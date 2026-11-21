@@ -101,7 +101,7 @@ private let streamedTurn = """
     var u = tracker()
     let reason = run(
       &u,
-      #"{"type":"result","subtype":"success","is_error":false,"terminal_reason":"interrupted","session_id":"s1"}"#
+      #"{"type":"result","subtype":"success","is_error":false,"terminal_reason":"interrupted","session_id":"s1","user_message_uuid":"turn-1"}"#
     )
     #expect(reason[0].payload["outcome"]?.stringValue == "cancelled")
   }
@@ -179,7 +179,7 @@ private let streamedTurn = """
       {"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"denied","is_error":true}]},"session_id":"s1","uuid":"u2"}
       {"type":"assistant","message":{"id":"m3","role":"assistant","content":[{"type":"tool_use","id":"toolu_2","name":"Bash","input":{"command":"false"}}]},"session_id":"s1"}
       {"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_2","content":"exit 1","is_error":true}]},"session_id":"s1","uuid":"u3"}
-      {"type":"result","subtype":"success","is_error":false,"session_id":"s1","permission_denials":[{"tool_name":"Write","tool_use_id":"toolu_1","tool_input":{}},{"tool_name":"Read","tool_use_id":"toolu_gone","tool_input":{}}]}
+      {"type":"result","subtype":"success","is_error":false,"session_id":"s1","user_message_uuid":"turn-1","permission_denials":[{"tool_name":"Write","tool_use_id":"toolu_1","tool_input":{}},{"tool_name":"Read","tool_use_id":"toolu_gone","tool_input":{}}]}
       """)
     #expect(
       events.map(\.kind) == [

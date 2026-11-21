@@ -33,7 +33,11 @@ import WorkspaceProtocol
 
   @Test func theRecordedRunYieldsTheCallItsChildrenAndTheReply() throws {
     var t = tracker()
-    let events = run(&t, try recording())
+    // The recording has no replayed frame of the sent message (and its result names none); the one
+    // Claude Code sends for a send is put first, so the result finishes the send's turn.
+    let replayedSend =
+      #"{"type":"user","message":{"role":"user","content":"go"},"parent_tool_use_id":null,"session_id":"session-1","uuid":"turn-1","isReplay":true}"#
+    let events = run(&t, [replayedSend] + (try recording()))
     let shown = events.filter { $0.kind != .turnStateChanged && $0.kind != .usageChanged }
     let rows = shown.map { event in
       "\(event.kind.rawValue) \(event.nativeIds["itemId"] ?? "-") \(event.payload["item"]?["name"]?.stringValue ?? event.payload["type"]?.stringValue ?? "")"

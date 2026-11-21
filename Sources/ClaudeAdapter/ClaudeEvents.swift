@@ -3,7 +3,9 @@ import WorkspaceProtocol
 
 /// Turns Claude Code stream-json frames into normalized adapter events for one native session.
 /// Holds only what the protocol forces: the current assistant message id and block types from
-/// `stream_event`, tool uses awaiting results, the active turn uuid, and the interrupt flag.
+/// `stream_event`, tool uses awaiting results, the active turn uuid, the pending send, and the interrupt
+/// flag. A turn is the owner's when a send is pending at its first top-level frame, else Claude Code's own
+/// (a runtime turn, with an id of the tracker's making).
 public struct ClaudeTurnTracker: Sendable {
   public let connectionId: String
   public let sessionId: String
@@ -11,6 +13,20 @@ public struct ClaudeTurnTracker: Sendable {
   public private(set) var activeTurnUuid: String?
   public private(set) var model: String?
   public private(set) var apiKeySource: String?
+  /// A send written to Claude Code whose replayed frame has not been seen. While it is set, the work
+  /// Claude Code does (a wake-up turn run first included) is the send's turn, and only a result naming
+  /// it (or one after a stop) finishes that turn.
+  public private(set) var pendingSendUuid: String?
+  /// The pending send's turn has begun: its replayed frame, a top-level stream or assistant frame, or a
+  /// result naming it has arrived since `beginTurn`.
+  public private(set) var sendAcknowledged = false
+  /// The id of a turn Claude Code begins itself (a wake-up turn).
+  public var makeTurnId: @Sendable () -> String = { UUID().uuidString.lowercased() }
+  /// The active turn was begun by Claude Code, not sent: its finish names its origin.
+  private var activeTurnIsRuntime = false
+  /// The `turn.state_changed` payload of an `init` that came with no turn and no send: it goes out once
+  /// the turn's owner is decided, under that turn.
+  private var heldInit: JSONValue?
   private var interruptRequested = false
   private var currentMessageId: String?
   private var blocks: [Int: (type: String, itemId: String)] = [:]
@@ -62,11 +78,46 @@ public struct ClaudeTurnTracker: Sendable {
     self.generation = generation
   }
 
+  /// A send is written to Claude Code under `uuid`: the active turn and the pending send. A runtime turn
+  /// already running is adopted: its remaining frames are the send's turn (the coordinator refuses the
+  /// runtime turn a row while the send's turn is unfinished, D-263).
   public mutating func beginTurn(uuid: String) {
     activeTurnUuid = uuid
+    pendingSendUuid = uuid
+    sendAcknowledged = false
+    activeTurnIsRuntime = false
     tasks.beginTurn()
     interruptRequested = false
     lastErrorCode = nil
+  }
+
+  /// The held `init`'s event under the active turn, if one is held.
+  private mutating func releaseHeldInit() -> [AdapterEvent] {
+    guard let payload = heldInit else { return [] }
+    heldInit = nil
+    return [event(.turnStateChanged, payload)]
+  }
+
+  /// The pending send's turn has begun: the held `init` goes out under it.
+  private mutating func acknowledgeSend() -> [AdapterEvent] {
+    guard pendingSendUuid != nil, !sendAcknowledged else { return [] }
+    sendAcknowledged = true
+    return releaseHeldInit()
+  }
+
+  /// What a top-level stream or assistant frame brings before its own events. With no turn and no send,
+  /// Claude Code has begun a turn itself: its acknowledgement (origin `runtime`), the held `init`, then the
+  /// held closes. With a send waiting, the frame acknowledges it.
+  private mutating func topLevelFrame() -> [AdapterEvent] {
+    guard activeTurnUuid == nil else { return acknowledgeSend() + releaseHeldCloses() }
+    let id = makeTurnId()
+    activeTurnUuid = id
+    activeTurnIsRuntime = true
+    tasks.beginTurn()
+    interruptRequested = false
+    lastErrorCode = nil
+    let acknowledged = event(.turnAcknowledged, ["origin": "runtime"])
+    return [acknowledged] + releaseHeldInit() + releaseHeldCloses()
   }
 
   /// The background agents launched and not ended, by call id, in launch order.
@@ -255,15 +306,18 @@ public struct ClaudeTurnTracker: Sendable {
     case .systemInit(let info):
       model = info.model
       apiKeySource = info.apiKeySource
-      var events = [
-        event(
-          .turnStateChanged,
-          [
-            "status": .string(TurnStatus.running.rawValue), "nativeStatus": "init",
-            "model": info.model.map(JSONValue.string) ?? .null,
-            "claudeCodeVersion": info.claudeCodeVersion.map(JSONValue.string) ?? .null,
-          ])
+      let state: JSONValue = [
+        "status": .string(TurnStatus.running.rawValue), "nativeStatus": "init",
+        "model": info.model.map(JSONValue.string) ?? .null,
+        "claudeCodeVersion": info.claudeCodeVersion.map(JSONValue.string) ?? .null,
       ]
+      var events: [AdapterEvent] = []
+      // With no turn and no send, whose turn this is is not known until its first top-level frame.
+      if activeTurnUuid == nil {
+        heldInit = state
+      } else {
+        events.append(event(.turnStateChanged, state))
+      }
       if let source = info.apiKeySource, source != "none" {
         events.append(
           event(
@@ -315,12 +369,20 @@ public struct ClaudeTurnTracker: Sendable {
       }
     case .streamEvent(let value):
       let parent = value["parent_tool_use_id"]?.stringValue
-      let released = parent == nil ? releaseHeldCloses() : []
-      return released + streamEvent(value["event"] ?? [:], parent: parent)
+      let before = parent == nil ? topLevelFrame() : []
+      return before + streamEvent(value["event"] ?? [:], parent: parent)
     case .assistant(let value):
-      let released = value["parent_tool_use_id"]?.stringValue == nil ? releaseHeldCloses() : []
-      return released + assistant(value)
+      let before = value["parent_tool_use_id"]?.stringValue == nil ? topLevelFrame() : []
+      return before + assistant(value)
     case .user(let value):
+      // The pending send's replayed frame: its turn has begun, and the send waits no longer.
+      if value["isReplay"]?.boolValue == true, let uuid = pendingSendUuid,
+        value["uuid"]?.stringValue == uuid, value["origin"] == nil
+      {
+        let acknowledged = acknowledgeSend()
+        pendingSendUuid = nil
+        return acknowledged
+      }
       return toolResults(value)
     case .result(let result):
       return finish(result)
@@ -554,8 +616,29 @@ public struct ClaudeTurnTracker: Sendable {
   }
 
   private mutating func finish(_ result: ClaudeStream.ResultFrame) -> [AdapterEvent] {
-    // The turn's list item ends with the turn: a turn Claude Code starts itself is never begun by the
-    // app, and history starts a new item at its user line.
+    // Claude Code's own record of what it refused this turn; `permission_denied` frames are advisory.
+    let redeclined = result.permissionDenials.flatMap { redecline($0) }
+    failedToolUses = [:]
+    blocks = [:]
+    unfinished = [:]
+    // An empty wake-up (no top-level frame since the last result) is no turn: nothing finishes. Held and
+    // missed closes still go out; each carries its agent's turn.
+    guard activeTurnUuid != nil else {
+      heldInit = nil
+      return redeclined + releaseHeldCloses() + closeMissingAgents()
+    }
+    var acknowledged: [AdapterEvent] = []
+    if let pending = pendingSendUuid, result.userMessageUuid == pending { acknowledged = acknowledgeSend() }
+    // A wake-up turn run while a send waits is folded into the send's turn: only the result naming the
+    // send (or any result after a stop) finishes it.
+    if let pending = pendingSendUuid, result.userMessageUuid != pending, !interruptRequested {
+      return redeclined + releaseHeldCloses() + closeMissingAgents()
+    }
+    return acknowledged + redeclined + finishActiveTurn(result)
+  }
+
+  private mutating func finishActiveTurn(_ result: ClaudeStream.ResultFrame) -> [AdapterEvent] {
+    // The turn's list item ends with the turn: history starts a new item at its user line.
     tasks.beginTurn()
     let reason = (result.terminalReason ?? "").lowercased()
     let outcome: TurnOutcome
@@ -584,16 +667,15 @@ public struct ClaudeTurnTracker: Sendable {
       payload["errorCode"] = .string(
         (lastErrorCode ?? Self.errorCode(forResultSubtype: result.subtype)).rawValue)
     }
-    // Claude Code's own record of what it refused this turn; `permission_denied` frames are advisory.
-    let redeclined = result.permissionDenials.flatMap { redecline($0) }
-    failedToolUses = [:]
+    // A turn Claude Code began itself names what began it, from the result.
+    if activeTurnIsRuntime { payload["origin"] = .string(result.originKind ?? "runtime") }
     let ended = releaseHeldCloses() + closeMissingAgents() + closeForegroundAgents(outcome: outcome)
     let finished = event(.turnFinished, .object(payload))
     activeTurnUuid = nil
+    activeTurnIsRuntime = false
+    pendingSendUuid = nil
     interruptRequested = false
-    blocks = [:]
-    unfinished = [:]
-    return redeclined + ended + [finished]
+    return ended + [finished]
   }
 
   private func requestOpened(_ request: ClaudeStream.ControlRequestFrame) -> AdapterEvent {
@@ -622,7 +704,10 @@ public struct ClaudeTurnTracker: Sendable {
             "error": ["message": .string("claude exited (\(status)) before the turn finished.")],
           ]))
       activeTurnUuid = nil
+      activeTurnIsRuntime = false
+      pendingSendUuid = nil
     }
+    heldInit = nil
     events.append(
       AdapterEvent(
         kind: .connectionChanged, connectionId: connectionId, nativeIds: ["threadId": sessionId],

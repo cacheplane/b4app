@@ -297,7 +297,7 @@ private func lists(_ events: [AdapterEvent]) -> [(id: String?, list: TaskList)] 
   @Test func aTurnClaudeCodeStartsItselfGetsItsOwnItem() {
     var t = tracker()
     let done =
-      #"{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"num_turns":1,"total_cost_usd":0.01,"result":"ok","session_id":"s1"}"#
+      #"{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"num_turns":1,"total_cost_usd":0.01,"result":"ok","session_id":"s1","user_message_uuid":"turn-1"}"#
     let first = run(
       &t,
       [

@@ -299,6 +299,16 @@ func replay(_ fixture: String, sends: [Int: Int] = [0: 0]) -> [AdapterEvent] {
     #expect(closedAt == [49])
     // The first agent's close, held at line 60, goes out with the next turn's first frame (line 63).
     #expect(full.byLine.indices.filter { full.byLine[$0].contains { isClose($0, of: Self.first) } } == [63])
+    // That frame begins a runtime turn: its acknowledgement, the held `init`, then the held close.
+    for (line, id) in [(49, Self.second), (63, Self.first)] {
+      let events = Array(full.byLine[line].prefix(3))
+      #expect(events.count == 3)
+      guard events.count == 3 else { continue }
+      #expect(events[0].kind == .turnAcknowledged && events[0].payload["origin"]?.stringValue == "runtime")
+      #expect(events[1].kind == .turnStateChanged && events[1].payload["nativeStatus"]?.stringValue == "init")
+      #expect(events[1].nativeIds["turnId"] == events[0].nativeIds["turnId"])
+      #expect(isClose(events[2], of: id))
+    }
     // A stopped close is never held.
     let stopped = replayed("subagent-background-stopped", through: 45)
     #expect(stopped.byLine[45].contains { isClose($0, of: Self.stoppedAgent) })
