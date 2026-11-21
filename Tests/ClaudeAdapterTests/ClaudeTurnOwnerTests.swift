@@ -106,7 +106,60 @@ import WorkspaceProtocol
           #"{"type":"result","subtype":"\#(subtype)","is_error":\#(subtype != "success"),"num_turns":0,"session_id":"s1"}"#
         ))
       #expect(events.isEmpty)
+      // An `init` held before a lone result is dropped with it: the next turn's acknowledgement is followed by
+      // no state change of that `init`.
+      #expect(run.tracker.translate(frame(Self.initLine)).isEmpty)
+      #expect(
+        run.tracker.translate(
+          frame(#"{"type":"result","subtype":"success","is_error":false,"num_turns":0,"session_id":"s1"}"#)
+        ).isEmpty)
+      let next = run.tracker.translate(frame(Self.wakeStart))
+      #expect(next.count == 1)
+      #expect(next.first.map(isRuntimeAck) == true)
+      #expect(!next.contains(where: isInit))
     }
+  }
+
+  private static let initLine =
+    #"{"type":"system","subtype":"init","session_id":"s1","model":"claude-x","apiKeySource":"none","tools":[],"capabilities":[]}"#
+  private static let wakeStart =
+    #"{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_w","role":"assistant","content":[]}},"parent_tool_use_id":null,"session_id":"s1"}"#
+
+  @Test func aRuntimeTurnEndedByAnExitNamesItsOrigin() throws {
+    var tracker = ClaudeTurnTracker(connectionId: "c1", sessionId: "s1", generation: 1)
+    tracker.makeTurnId = { "runtime-1" }
+    _ = tracker.translate(frame(Self.initLine))
+    _ = tracker.translate(frame(Self.wakeStart))
+    let finished = finishes(tracker.processExited(status: "exited(1)"))
+    #expect(finished.count == 1)
+    #expect(finished.first?.nativeIds["turnId"] == "runtime-1")
+    #expect(finished.first?.payload["origin"]?.stringValue == "runtime")
+    #expect(finished.first?.payload["outcome"]?.stringValue == "failed")
+    // A sent turn ended by an exit names no origin.
+    var sent = ClaudeTurnTracker(connectionId: "c1", sessionId: "s1", generation: 1)
+    sent.beginTurn(uuid: "owner")
+    let owner = finishes(sent.processExited(status: "exited(1)"))
+    #expect(owner.count == 1)
+    #expect(owner.first?.payload["origin"] == nil)
+  }
+
+  /// A wake-up folded into a pending send ends with its own error; the send's turn does not inherit it.
+  @Test func aFoldedWakeUpResultClearsItsErrorCode() throws {
+    var tracker = ClaudeTurnTracker(connectionId: "c1", sessionId: "s1", generation: 1)
+    tracker.beginTurn(uuid: "owner")
+    let woke = [
+      #"{"type":"assistant","message":{"id":"msg_w","role":"assistant","content":[{"type":"text","text":"Limit"}]},"error":"rate_limit","parent_tool_use_id":null,"session_id":"s1"}"#,
+      #"{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"s1","origin":{"kind":"task-notification"}}"#,
+    ].flatMap { tracker.translate(frame($0)) }
+    #expect(finishes(woke).isEmpty)
+    let last = tracker.translate(
+      frame(
+        #"{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"s1","user_message_uuid":"owner"}"#
+      ))
+    let finished = finishes(last)
+    #expect(finished.count == 1)
+    #expect(finished.first?.payload["outcome"]?.stringValue == "failed")
+    #expect(finished.first?.payload["errorCode"]?.stringValue == ErrorCode.internalError.rawValue)
   }
 
   @Test func aSendAdoptsARuntimeTurnAlreadyBegun() throws {

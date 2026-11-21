@@ -135,6 +135,17 @@ public struct ClaudeTurnTracker: Sendable {
     return outermost
   }
 
+  /// Whether `toolUseId` runs under the call `agent`, at any depth.
+  public func toolUse(_ toolUseId: String, runsUnder agent: String) -> Bool {
+    var current = toolUseId
+    var seen: Set<String> = [toolUseId]
+    while let parent = toolParents[current], seen.insert(parent).inserted {
+      if parent == agent { return true }
+      current = parent
+    }
+    return false
+  }
+
   /// Whether a completed agent's close waits for the next turn (`releaseHeldCloses`).
   public var hasHeldCloses: Bool { !heldCloses.isEmpty }
 
@@ -632,6 +643,8 @@ public struct ClaudeTurnTracker: Sendable {
     // A wake-up turn run while a send waits is folded into the send's turn: only the result naming the
     // send (or any result after a stop) finishes it.
     if let pending = pendingSendUuid, result.userMessageUuid != pending, !interruptRequested {
+      // The wake-up's own error ends with it: the send's turn is judged by its own frames.
+      lastErrorCode = nil
       return redeclined + releaseHeldCloses() + closeMissingAgents()
     }
     return acknowledged + redeclined + finishActiveTurn(result)
@@ -695,14 +708,14 @@ public struct ClaudeTurnTracker: Sendable {
     var events = closeOpenAgents(status: "stopped")
     if activeTurnUuid != nil {
       events += closeForegroundAgents(outcome: .failed)
-      events.append(
-        event(
-          .turnFinished,
-          [
-            "outcome": .string(TurnOutcome.failed.rawValue), "status": "exited",
-            "errorCode": .string((lastErrorCode ?? .internalError).rawValue),
-            "error": ["message": .string("claude exited (\(status)) before the turn finished.")],
-          ]))
+      var payload: [String: JSONValue] = [
+        "outcome": .string(TurnOutcome.failed.rawValue), "status": "exited",
+        "errorCode": .string((lastErrorCode ?? .internalError).rawValue),
+        "error": ["message": .string("claude exited (\(status)) before the turn finished.")],
+      ]
+      // A turn Claude Code began itself names its origin even when no result came to say which.
+      if activeTurnIsRuntime { payload["origin"] = "runtime" }
+      events.append(event(.turnFinished, .object(payload)))
       activeTurnUuid = nil
       activeTurnIsRuntime = false
       pendingSendUuid = nil
