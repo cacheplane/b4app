@@ -873,20 +873,17 @@ public actor SessionService {
     }
     if let outage = await managedServerOutage(connection) { throw outage }
     try await assertContinuable(thread, connection: connection)
-    if let active = try db.activeTurn(threadId: thread.id) {
-      throw WorkspaceError(
-        .protocolInvalid,
-        "A turn is still \(active.status.rawValue) on this thread. Wait for it to finish or stop it first.",
-        details: [
-          "reason": "turn_active", "turnId": .string(active.id), "status": .string(active.status.rawValue),
-        ])
-    }
+    try assertNoActiveTurn(thread)
     let ref = NativeSessionRef(nativeSessionId: thread.nativeThreadId, nativeScope: thread.nativeScope)
     let input = TurnInput(
       operationId: operationId, text: text, workingDirectory: thread.context, model: thread.model,
       permission: thread.permission, additionalDirectories: try additionalDirectories(for: thread))
     // The adapter may refuse before anything is written: a refusal leaves no turn and no message.
     try await adapter.admitSend(ref, input: input)
+    // The adapter was awaited: another send of this thread, or a retry of this one, may have made its
+    // turn meanwhile. Nothing suspends between these checks and the insert below.
+    if let existing = try db.turn(operationId: operationId) { return TurnSend.Result(turn: existing) }
+    try assertNoActiveTurn(thread)
     var turn = try db.insertTurn(
       Turn(id: UUID().uuidString.lowercased(), threadId: thread.id, operationId: operationId))
     let userItem = try db.upsertDisplayItem(
@@ -942,6 +939,17 @@ public actor SessionService {
       throw WorkspaceError(
         failure.code, failure.message,
         details: ["turnId": .string(turn.id), "cause": failure.details ?? .null])
+    }
+  }
+
+  private func assertNoActiveTurn(_ thread: ConversationThread) throws {
+    if let active = try db.activeTurn(threadId: thread.id) {
+      throw WorkspaceError(
+        .protocolInvalid,
+        "A turn is still \(active.status.rawValue) on this thread. Wait for it to finish or stop it first.",
+        details: [
+          "reason": "turn_active", "turnId": .string(active.id), "status": .string(active.status.rawValue),
+        ])
     }
   }
 
