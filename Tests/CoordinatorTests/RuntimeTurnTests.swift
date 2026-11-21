@@ -247,6 +247,101 @@ func injecting() async throws -> (Harness, AsyncStream<AdapterEvent>.Continuatio
   }
 }
 
+/// Counts what the coordinator asks of an adapter around a send, and refuses `admitSend` when told to.
+actor AdmitLog {
+  var refuse = false
+  private(set) var admitted: [TurnInput] = []
+  private(set) var sent: [TurnInput] = []
+  func setRefuse(_ value: Bool) { refuse = value }
+  func admit(_ input: TurnInput) { admitted.append(input) }
+  func send(_ input: TurnInput) { sent.append(input) }
+}
+
+struct RefusingAdapter: AgentAdapter {
+  let inner: any AgentAdapter
+  let log: AdmitLog
+  var kind: ConnectionKind { inner.kind }
+  func inspectConnection() async throws -> ConnectionInspection { try await inner.inspectConnection() }
+  func createSession(_ input: NewSessionInput) async throws -> NativeSessionRef {
+    try await inner.createSession(input)
+  }
+  func loadSession(_ ref: NativeSessionRef) async throws -> SessionSnapshot {
+    try await inner.loadSession(ref)
+  }
+  func admitSend(_ ref: NativeSessionRef, input: TurnInput) async throws {
+    await log.admit(input)
+    if await log.refuse {
+      throw WorkspaceError(.protocolInvalid, "no", details: ["reason": "open_work", "openWork": 1])
+    }
+  }
+  func sendTurn(_ ref: NativeSessionRef, input: TurnInput) async throws -> SubmissionReceipt {
+    await log.send(input)
+    return try await inner.sendTurn(ref, input: input)
+  }
+  func interrupt(_ ref: NativeSessionRef, turn: ActiveTurnRef) async throws -> StopReceipt {
+    try await inner.interrupt(ref, turn: turn)
+  }
+  func respond(_ ref: RuntimeRequestRef, response: RuntimeResponse) async throws {
+    try await inner.respond(ref, response: response)
+  }
+  func reconcile(_ ref: NativeSessionRef, turn: ActiveTurnRef?) async throws -> ReconcileResult {
+    try await inner.reconcile(ref, turn: turn)
+  }
+  func events() -> AsyncStream<AdapterEvent> { inner.events() }
+  func dispose() async { await inner.dispose() }
+}
+
+@Suite struct AdmitSendTests {
+  private func start(_ log: AdmitLog) async throws -> Harness {
+    try await Harness.start(adapterFactory: { connection, environment, version, secrets in
+      RefusingAdapter(
+        inner: try SessionService.defaultAdapterFactory(connection, environment, version, secrets),
+        log: log)
+    })
+  }
+
+  @Test func aRefusedSendMakesNoTurn() async throws {
+    let log = AdmitLog()
+    let h = try await start(log)
+    let connection = try await h.addCodex()
+    let thread = try await h.newThread(connection)
+    let first = try await h.send(thread, "hello there")
+    _ = try await h.events.waitFor { $0.kind == .turnFinished && $0.turnId == first.id }
+    let db = h.coordinator.database
+    let turnsBefore = try db.turns(threadId: thread.id)
+    let itemsBefore = try db.displayItems(threadId: thread.id)
+    let eventsBefore = await h.events.events.count
+    let sentBefore = await log.sent.count
+    await log.setRefuse(true)
+    do {
+      _ = try await h.send(thread, "x")
+      Issue.record("expected the refusal")
+    } catch let error as WorkspaceError {
+      #expect(error.details?["reason"]?.stringValue == "open_work")
+    }
+    #expect(try db.turns(threadId: thread.id) == turnsBefore)
+    #expect(try db.displayItems(threadId: thread.id) == itemsBefore)
+    let after = await h.events.events.dropFirst(eventsBefore).map(\.event)
+    #expect(!after.contains { $0.kind == .turnStateChanged || $0.kind == .messageCompleted })
+    #expect(await log.sent.count == sentBefore)
+    await h.stop()
+  }
+
+  @Test func anAdmittedSendCallsTheAdapterWithTheSameInput() async throws {
+    let log = AdmitLog()
+    let h = try await start(log)
+    let connection = try await h.addCodex()
+    let thread = try await h.newThread(connection)
+    let turn = try await h.send(thread, "hello there")
+    _ = try await h.events.waitFor { $0.kind == .turnFinished && $0.turnId == turn.id }
+    let admitted = await log.admitted
+    #expect(admitted.count == 1)
+    #expect(await log.sent == admitted)
+    #expect(admitted.first?.text == "hello there")
+    await h.stop()
+  }
+}
+
 /// Holds `sendTurn` until the test opens the gate, so an owner's turn stays submitting.
 actor SendGate {
   private var opened = false

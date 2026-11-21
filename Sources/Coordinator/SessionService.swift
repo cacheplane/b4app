@@ -881,6 +881,12 @@ public actor SessionService {
           "reason": "turn_active", "turnId": .string(active.id), "status": .string(active.status.rawValue),
         ])
     }
+    let ref = NativeSessionRef(nativeSessionId: thread.nativeThreadId, nativeScope: thread.nativeScope)
+    let input = TurnInput(
+      operationId: operationId, text: text, workingDirectory: thread.context, model: thread.model,
+      permission: thread.permission, additionalDirectories: try additionalDirectories(for: thread))
+    // The adapter may refuse before anything is written: a refusal leaves no turn and no message.
+    try await adapter.admitSend(ref, input: input)
     var turn = try db.insertTurn(
       Turn(id: UUID().uuidString.lowercased(), threadId: thread.id, operationId: operationId))
     let userItem = try db.upsertDisplayItem(
@@ -893,14 +899,8 @@ public actor SessionService {
         kind: .messageCompleted, connectionId: connection.id, threadId: thread.id, turnId: turn.id,
         payload: ["displayItem": try JSONValue(encoding: userItem), "role": "user"]))
     await publishTurn(.turnStateChanged, turn, thread: thread)
-    let ref = NativeSessionRef(nativeSessionId: thread.nativeThreadId, nativeScope: thread.nativeScope)
     do {
-      let receipt = try await adapter.sendTurn(
-        ref,
-        input: TurnInput(
-          operationId: operationId, text: text, workingDirectory: thread.context, model: thread.model,
-          permission: thread.permission,
-          additionalDirectories: try additionalDirectories(for: thread)))
+      let receipt = try await adapter.sendTurn(ref, input: input)
       turn =
         try db.updateTurn(id: turn.id) {
           if $0.nativeTurnId == nil { $0.nativeTurnId = receipt.nativeTurnId }
@@ -1550,10 +1550,7 @@ public actor SessionService {
   /// A turn's open work is how many of its agent items are still in progress, counted from the stored
   /// items every time so it never drifts. Written, and published, only when the number changes.
   private func recountOpenWork(turnId: String, thread: ConversationThread) async throws {
-    let open = try db.displayItems(threadId: thread.id).filter {
-      $0.turnId == turnId && $0.payload["agent"]?.boolValue == true
-        && $0.payload["status"]?.stringValue == "inProgress"
-    }.count
+    let open = try db.openAgentCount(turnId: turnId)
     guard let current = try db.turn(id: turnId), current.openWork != open else { return }
     guard let updated = try db.updateTurn(id: turnId, { $0.openWork = open }) else { return }
     await publishTurn(.turnStateChanged, updated, thread: thread)
@@ -1561,16 +1558,7 @@ public actor SessionService {
 
   /// The ids of the agent items still in progress, by thread id, for the turns with open work.
   private func openAgentItems(threadId: String? = nil) throws -> [String: [String]] {
-    var open: [String: [String]] = [:]
-    for turn in try db.turnsWithOpenWork(threadId: threadId) {
-      for item in try db.displayItems(threadId: turn.threadId)
-      where item.turnId == turn.id && item.payload["agent"]?.boolValue == true
-        && item.payload["status"]?.stringValue == "inProgress"
-      {
-        open[turn.threadId, default: []].append(item.id)
-      }
-    }
-    return open
+    try db.openAgentItemIds(threadId: threadId)
   }
 
   /// The session that ran a thread's agents is gone, so none of them will ever end: each agent in

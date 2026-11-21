@@ -206,9 +206,15 @@ public protocol AgentAdapter: Sendable {
   /// An implementation must be safe to call when nothing is open, and right after `interrupt` (the
   /// coordinator asks again after an interrupt, from its own count, which may lag the runtime's).
   func stopOpenWork(_ ref: NativeSessionRef) async throws
+  /// Throws a refusal when this send cannot be taken now. Called before the turn row is made; a refusal
+  /// leaves no trace.
+  func admitSend(_ ref: NativeSessionRef, input: TurnInput) async throws
 }
 
 extension AgentAdapter {
+  /// By default every send is taken.
+  public func admitSend(_ ref: NativeSessionRef, input: TurnInput) async throws {}
+
   /// An adapter without its own delete leaves the runtime's copy alone.
   public func deleteSession(_ ref: NativeSessionRef) async throws -> SessionDeletion { .unsupported }
 

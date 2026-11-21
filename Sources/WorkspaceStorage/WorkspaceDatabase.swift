@@ -561,6 +561,39 @@ public final class WorkspaceDatabase: Sendable {
     }
   }
 
+  /// How many of a turn's display items are agents still in progress.
+  public func openAgentCount(turnId: String) throws -> Int {
+    try read {
+      try $0.execute(
+        """
+        SELECT COUNT(*) AS "n" FROM "displayItems"
+        WHERE "turnId" = $1 AND "payload"->>'agent' = 'true' AND "payload"->>'status' = 'inProgress'
+        """, [turnId]
+      ).rows.first?.int("n") ?? 0
+    }
+  }
+
+  /// The ids of the agent items still in progress, by thread id, for the turns with open work (of one
+  /// thread when given), in display order.
+  public func openAgentItemIds(threadId: String?) throws -> [String: [String]] {
+    try read { c in
+      let rows = try c.execute(
+        """
+        SELECT i."id" AS "id", i."threadId" AS "threadId" FROM "displayItems" i
+        JOIN "turns" t ON t."id" = i."turnId"
+        WHERE t."openWork" > 0 AND i."payload"->>'agent' = 'true' AND i."payload"->>'status' = 'inProgress'
+          AND ($1::text IS NULL OR i."threadId" = $1)
+        ORDER BY i."threadId", i."sequence"
+        """, [threadId]
+      ).rows
+      var open: [String: [String]] = [:]
+      for row in rows {
+        if let id = row.text("id"), let thread = row.text("threadId") { open[thread, default: []].append(id) }
+      }
+      return open
+    }
+  }
+
   public func updateTurn(id: String, _ mutate: @Sendable (inout Turn) -> Void) throws -> Turn? {
     try write { c in
       guard var turn = try byId(c, Turn.self, "turns", id) else { return nil }
