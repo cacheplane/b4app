@@ -175,4 +175,159 @@ func replay(_ fixture: String, sends: [Int: Int] = [0: 0]) -> [AdapterEvent] {
     }
     #expect(kinds == [nil, "task-notification", "task-notification"])
   }
+
+  // MARK: - How an agent ends
+
+  /// The text of a recorded line's first content block.
+  private func text(_ fixture: String, line: Int) -> String? {
+    fixtureFrames(fixture)[line]["message"]?["content"]?.arrayValue?.first?["text"]?.stringValue
+  }
+
+  /// The close of agent `id`: its `tool.completed` with a final status.
+  private func isClose(_ event: AdapterEvent, of id: String) -> Bool {
+    event.kind == .toolCompleted && event.nativeIds["itemId"] == id && status(event) != "inProgress"
+  }
+
+  @Test func notificationsCloseAgentsWithTheirReport() throws {
+    let fixture = "subagent-background-parallel"
+    let lines = fixtureLines(fixture)
+    let sent = try #require(sentUuids(fixture).first)
+    var tracker = ClaudeTurnTracker(connectionId: "c1", sessionId: "session-1", generation: 1)
+    tracker.beginTurn(uuid: sent)
+    var events: [AdapterEvent] = []
+    var openCounts: [Int] = []
+    for line in lines {
+      events += tracker.translate(ClaudeStream.decodeFrame(line))
+      if tracker.hasHeldCloses { events += tracker.releaseHeldCloses() }
+      if openCounts.last != tracker.openAgentIds.count { openCounts.append(tracker.openAgentIds.count) }
+    }
+    #expect(openCounts == [0, 1, 2, 1, 0])
+    for (id, line) in [(Self.second, 41), (Self.first, 57)] {
+      let closes = events.filter { isClose($0, of: id) }
+      #expect(closes.count == 1)
+      let close = try #require(closes.first)
+      #expect(status(close) == "completed")
+      #expect(item(close)?["output"]?.stringValue == text(fixture, line: line))
+      #expect(item(close)?["output"]?.stringValue?.isEmpty == false)
+      #expect(item(close)?["agent"]?.boolValue == true)
+      #expect(close.nativeIds["turnId"] == sent)
+    }
+  }
+
+  @Test func aStoppedNotificationClosesAsStopped() throws {
+    let fixture = "subagent-background-stopped"
+    let run = replayed(fixture)
+    let closes = run.events.filter { isClose($0, of: Self.stoppedAgent) }
+    #expect(closes.count == 1)
+    #expect(run.byLine[45].contains { isClose($0, of: Self.stoppedAgent) })
+    let close = try #require(closes.first)
+    #expect(status(close) == "stopped")
+    #expect(item(close)?["output"]?.stringValue == text(fixture, line: 40))
+    #expect(item(close)?["output"]?.stringValue?.isEmpty == false)
+    #expect(run.tracker.openAgentIds.isEmpty)
+    #expect(!run.tracker.hasHeldCloses)
+  }
+
+  private static let foregroundCall =
+    #"{"type":"assistant","message":{"id":"msg_f1","role":"assistant","content":[{"type":"tool_use","id":"toolu_fg","name":"Agent","input":{"description":"Look around","prompt":"Look"}}]},"session_id":"s1","uuid":"f1"}"#
+
+  private func errorResult(_ tracker: inout ClaudeTurnTracker) -> [AdapterEvent] {
+    tracker.translate(
+      ClaudeStream.decodeFrame(
+        #"{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"s1","errors":["boom"]}"#
+      ))
+  }
+
+  @Test func aForegroundAgentLeftByAStoppedTurnIsClosed() throws {
+    for interrupted in [true, false] {
+      // The parallel recording through its second launch: two background agents are open.
+      var run = replayed("subagent-background-parallel", through: 15)
+      #expect(run.tracker.openAgentIds.count == 2)
+      _ = run.tracker.translate(ClaudeStream.decodeFrame(Self.foregroundCall))
+      if interrupted { run.tracker.markInterruptRequested() }
+      let events = errorResult(&run.tracker)
+      let close = try #require(events.firstIndex { isClose($0, of: "toolu_fg") })
+      let finished = try #require(events.firstIndex { $0.kind == .turnFinished })
+      #expect(close < finished)
+      #expect(status(events[close]) == (interrupted ? "stopped" : "failed"))
+      #expect(item(events[close])?["agent"]?.boolValue == true)
+      #expect(events[finished].payload["outcome"]?.stringValue == (interrupted ? "cancelled" : "failed"))
+      // The background agents run on.
+      #expect(!events.contains { isClose($0, of: Self.first) || isClose($0, of: Self.second) })
+      #expect(run.tracker.openAgentIds == [Self.first, Self.second])
+    }
+  }
+
+  @Test func shellNotificationsProduceNothing() throws {
+    let run = replayed("background-shell-wake")
+    #expect(!run.events.contains { item($0)?["agent"]?.boolValue == true })
+    #expect(run.byLine[21].isEmpty)
+  }
+
+  @Test func aMissedNotificationClosesAtTheNextLiveTaskFrame() throws {
+    let fixture = "subagent-background-parallel"
+    let sent = try #require(sentUuids(fixture).first)
+    let lines = fixtureLines(fixture)
+    var tracker = ClaudeTurnTracker(connectionId: "c1", sessionId: "session-1", generation: 1)
+    tracker.beginTurn(uuid: sent)
+    var byLine: [Int: [AdapterEvent]] = [:]
+    for (index, line) in lines.enumerated() where index != 44 {
+      byLine[index] = tracker.translate(ClaudeStream.decodeFrame(line))
+    }
+    let closedAt = byLine.keys.sorted().filter { line in
+      byLine[line]!.contains { isClose($0, of: Self.second) }
+    }
+    // Absent from line 42's task list, with no notification, it is closed at the next live-task frame
+    // or result: the wake-up turn's result at line 56 comes before line 58's task list.
+    #expect(closedAt == [56])
+    let close = try #require(byLine[56]?.first { isClose($0, of: Self.second) })
+    #expect(status(close) == "completed")
+    #expect(item(close)?["output"]?.stringValue == text(fixture, line: 41))
+    #expect(close.nativeIds["turnId"] == sent)
+    #expect(tracker.openAgentIds.isEmpty)
+  }
+
+  @Test func aCompletedCloseIsHeldUntilTheNextTurnBegins() throws {
+    let run = replayed("subagent-background-parallel", through: 44)
+    #expect(!run.byLine[44].contains { isClose($0, of: Self.second) })
+    #expect(run.tracker.hasHeldCloses)
+    #expect(run.tracker.openAgentIds == [Self.first])
+    let full = replayed("subagent-background-parallel")
+    let closedAt = full.byLine.indices.filter { line in
+      full.byLine[line].contains { isClose($0, of: Self.second) }
+    }
+    #expect(closedAt == [49])
+    // The first agent's close, held at line 60, goes out with the next turn's first frame (line 63).
+    #expect(full.byLine.indices.filter { full.byLine[$0].contains { isClose($0, of: Self.first) } } == [63])
+    // A stopped close is never held.
+    let stopped = replayed("subagent-background-stopped", through: 45)
+    #expect(stopped.byLine[45].contains { isClose($0, of: Self.stoppedAgent) })
+    #expect(!stopped.tracker.hasHeldCloses)
+  }
+
+  @Test func aCloseDuringARunningTurnIsNotHeld() throws {
+    var run = replayed("subagent-background-parallel", through: 15)
+    let events = run.tracker.translate(
+      ClaudeStream.decodeFrame(
+        #"{"type":"system","subtype":"task_notification","task_id":"a5c5285229561efed","tool_use_id":"toolu_01FE3VwFN3RiarcpMYMjBrLh","status":"completed","summary":"Done.","session_id":"s1"}"#
+      ))
+    let close = try #require(events.first { isClose($0, of: Self.second) })
+    #expect(status(close) == "completed")
+    #expect(item(close)?["output"]?.stringValue == "Done.")
+    #expect(!run.tracker.hasHeldCloses)
+    #expect(run.tracker.openAgentIds == [Self.first])
+  }
+
+  @Test func exitClosesOpenAgentsAsStopped() throws {
+    var run = replayed("subagent-background-parallel", through: 30)
+    #expect(run.tracker.openAgentIds == [Self.first, Self.second])
+    let events = run.tracker.processExited(status: "1")
+    let connection = try #require(events.firstIndex { $0.kind == .connectionChanged })
+    for id in [Self.first, Self.second] {
+      let close = try #require(events.firstIndex { isClose($0, of: id) })
+      #expect(close < connection)
+      #expect(status(events[close]) == "stopped")
+    }
+    #expect(run.tracker.openAgentIds.isEmpty)
+  }
 }

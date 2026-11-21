@@ -317,6 +317,24 @@ private let streamedTurn = """
     #expect(items[2].payload["output"]?.stringValue == "total 0")
   }
 
+  /// A history load replaces a row's payload, so an agent's row keeps its flag and title there too.
+  @Test func snapshotAgentItemsCarryTheFlagAndTitle() {
+    let items = ClaudeTurnTracker.snapshotItems(transcriptLines: [
+      #"{"type":"user","uuid":"u1","message":{"role":"user","content":"go"}}"#,
+      #"{"type":"assistant","uuid":"a1","message":{"id":"msg_1","role":"assistant","content":[{"type":"tool_use","id":"toolu_a","name":"Agent","input":{"description":"Count lines","prompt":"Count"}}]}}"#,
+      #"{"type":"assistant","uuid":"a2","message":{"id":"msg_2","role":"assistant","content":[{"type":"tool_use","id":"toolu_t","name":"Task","input":{"prompt":"First line\nSecond"}}]}}"#,
+      #"{"type":"assistant","uuid":"a3","message":{"id":"msg_3","role":"assistant","content":[{"type":"tool_use","id":"toolu_b","name":"Bash","input":{"command":"ls"}}]}}"#,
+    ])
+    let tools = items.filter { $0.type == "toolUse" }
+    #expect(tools.map(\.nativeItemId) == ["toolu_a", "toolu_t", "toolu_b"])
+    #expect(tools[0].payload["agent"]?.boolValue == true)
+    #expect(tools[0].payload["title"]?.stringValue == "Count lines")
+    #expect(tools[1].payload["agent"]?.boolValue == true)
+    #expect(tools[1].payload["title"]?.stringValue == "First line")
+    #expect(tools[2].payload["agent"] == nil)
+    #expect(tools[2].payload["title"] == nil)
+  }
+
   /// D-238: the transcript writes a message one block a line, and each block gets the id the stream
   /// gave it, so a reconcile finds the live rows. Thinking blocks are items here as they are live.
   @Test func transcriptBlocksAreNamedAsTheStreamNamesThem() {

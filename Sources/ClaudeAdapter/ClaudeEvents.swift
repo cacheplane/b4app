@@ -32,6 +32,15 @@ public struct ClaudeTurnTracker: Sendable {
   private var openAgents: [String: (turn: String?, taskId: String?, lastText: String?)] = [:]
   /// The calls of `openAgents`, in launch order.
   private var agentLaunches: [String] = []
+  /// The task of each background agent's call, from its `task_started`, which comes before the call's
+  /// launch note. Kept until the agent ends.
+  private var agentTasks: [String: String] = [:]
+  /// Open agents a live-task frame left out: closed as completed at the next live-task frame or result,
+  /// should their notification not come first.
+  private var missingAgents: Set<String> = []
+  /// Completed closes that arrived with no turn running. Claude Code begins a wake-up turn after each;
+  /// the close waits for that turn's first frame, so the hub sees the turn before the agent's end.
+  private var heldCloses: [AdapterEvent] = []
   /// Tool uses whose permission the app refused (the user's "Deny", a decline, a stop). Claude Code
   /// reports each as an error result; it is the user's refusal, not the tool's failure (D-227).
   private var declinedToolUses: Set<String> = []
@@ -73,6 +82,102 @@ public struct ClaudeTurnTracker: Sendable {
       current = parent
     }
     return outermost
+  }
+
+  /// Whether a completed agent's close waits for the next turn (`releaseHeldCloses`).
+  public var hasHeldCloses: Bool { !heldCloses.isEmpty }
+
+  /// The held closes, in order; none are held afterwards. The adapter calls this when the hold's time
+  /// runs out; the next turn's first frame, a result, and `closeOpenAgents` release them too.
+  public mutating func releaseHeldCloses() -> [AdapterEvent] {
+    defer { heldCloses = [] }
+    return heldCloses
+  }
+
+  /// Close every open agent with `status` (the process is gone or dropped), after the held closes.
+  /// `openAgentIds` is empty afterwards.
+  public mutating func closeOpenAgents(status: String) -> [AdapterEvent] {
+    releaseHeldCloses() + openAgentIds.map { closeAgent($0, status: status, summary: nil) }
+  }
+
+  /// End background agent `id`: its row completes with `status` and its report, its last text, else
+  /// `summary`. Its uses' parents and turns stay, for its late frames.
+  private mutating func closeAgent(_ id: String, status: String, summary: String?) -> AdapterEvent {
+    let agent = openAgents[id]
+    var extra: [String: JSONValue] = [:]
+    if let output = agent?.lastText ?? summary { extra["output"] = .string(output) }
+    let close = event(
+      .toolCompleted, toolItem(id: id, status: status, extra: extra), itemId: id,
+      turn: agent?.turn ?? toolTurns[id])
+    openAgents[id] = nil
+    agentLaunches.removeAll { $0 == id }
+    agentTasks[id] = nil
+    missingAgents.remove(id)
+    toolUses[id] = nil
+    return close
+  }
+
+  /// Close, as completed, the agents a live-task frame left out that no notification has ended since.
+  private mutating func closeMissingAgents() -> [AdapterEvent] {
+    let missing = openAgentIds.filter { missingAgents.contains($0) }
+    missingAgents = []
+    return missing.map { closeAgent($0, status: "completed", summary: nil) }
+  }
+
+  /// Foreground agents of the active turn still in progress (an Agent or Task use with no result and no
+  /// launch note) when it ends cancelled or failed: closed `stopped` or `failed`, before the finish.
+  private mutating func closeForegroundAgents(outcome: TurnOutcome) -> [AdapterEvent] {
+    guard let turn = activeTurnUuid, outcome == .cancelled || outcome == .failed else { return [] }
+    let status = outcome == .cancelled ? "stopped" : "failed"
+    let left = toolUses.filter { id, use in
+      Self.agentToolNames.contains(use.name) && openAgents[id] == nil && toolTurns[id] == turn
+        && !(agent(of: id).map { openAgents[$0] != nil } ?? false)
+    }.keys.sorted()
+    return left.map { id in
+      defer { toolUses[id] = nil }
+      return event(.toolCompleted, toolItem(id: id, status: status), itemId: id, turn: toolTurns[id])
+    }
+  }
+
+  // MARK: - Background tasks
+
+  private mutating func taskStarted(_ body: JSONValue) {
+    guard body["task_type"]?.stringValue == "local_agent", let call = body["tool_use_id"]?.stringValue,
+      let task = body["task_id"]?.stringValue
+    else { return }
+    agentTasks[call] = task
+    openAgents[call]?.taskId = task
+  }
+
+  private mutating func taskNotification(_ body: JSONValue) -> [AdapterEvent] {
+    guard let id = body["tool_use_id"]?.stringValue, openAgents[id] != nil else { return [] }
+    let status: String
+    switch body["status"]?.stringValue {
+    case "completed": status = "completed"
+    case "stopped": status = "stopped"
+    default: status = "failed"
+    }
+    let close = closeAgent(id, status: status, summary: body["summary"]?.stringValue)
+    if activeTurnUuid == nil, status == "completed" {
+      heldCloses.append(close)
+      return []
+    }
+    return [close]
+  }
+
+  /// The live tasks: open agents whose task is left out are marked missing, after the ones an earlier
+  /// frame left out are closed. An agent whose task is not known is never marked.
+  private mutating func backgroundTasksChanged(_ body: JSONValue) -> [AdapterEvent] {
+    let closed = closeMissingAgents()
+    let live = Set(
+      (body["tasks"]?.arrayValue ?? []).filter { $0["task_type"]?.stringValue == "local_agent" }
+        .compactMap { $0["task_id"]?.stringValue })
+    for id in openAgentIds {
+      if let task = openAgents[id]?.taskId ?? agentTasks[id], !live.contains(task) {
+        missingAgents.insert(id)
+      }
+    }
+    return closed
   }
 
   public mutating func markInterruptRequested() { interruptRequested = true }
@@ -191,6 +296,13 @@ public struct ClaudeTurnTracker: Sendable {
               "errorCode": .string(ErrorCode.endpointUnavailable.rawValue),
             ])
         ]
+      case "task_started":
+        taskStarted(body)
+        return []
+      case "task_notification":
+        return taskNotification(body)
+      case "background_tasks_changed":
+        return backgroundTasksChanged(body)
       case "permission_denied":
         // Claude Code refused the tool use without asking (a deny rule, the permission mode). The
         // frame can come before the tool use's error result or after it.
@@ -202,9 +314,12 @@ public struct ClaudeTurnTracker: Sendable {
         return []
       }
     case .streamEvent(let value):
-      return streamEvent(value["event"] ?? [:], parent: value["parent_tool_use_id"]?.stringValue)
+      let parent = value["parent_tool_use_id"]?.stringValue
+      let released = parent == nil ? releaseHeldCloses() : []
+      return released + streamEvent(value["event"] ?? [:], parent: parent)
     case .assistant(let value):
-      return assistant(value)
+      let released = value["parent_tool_use_id"]?.stringValue == nil ? releaseHeldCloses() : []
+      return released + assistant(value)
     case .user(let value):
       return toolResults(value)
     case .result(let result):
@@ -379,10 +494,12 @@ public struct ClaudeTurnTracker: Sendable {
         toolTurns[id] = turn(ofToolUse: value["parent_tool_use_id"]?.stringValue) ?? activeTurnUuid
       }
       // A background agent's launch note: the agent runs on, so its row stays open, with its use.
-      if value["tool_use_result"]?["isAsync"]?.boolValue == true {
+      if value["tool_use_result"]?["isAsync"]?.boolValue == true,
+        let name = toolUses[id]?.name, Self.agentToolNames.contains(name)
+      {
         declinedToolUses.remove(id)
         if openAgents[id] == nil {
-          openAgents[id] = (toolTurns[id], taskId: nil, lastText: nil)
+          openAgents[id] = (toolTurns[id], taskId: agentTasks[id], lastText: nil)
           agentLaunches.append(id)
         }
         continue
@@ -470,12 +587,13 @@ public struct ClaudeTurnTracker: Sendable {
     // Claude Code's own record of what it refused this turn; `permission_denied` frames are advisory.
     let redeclined = result.permissionDenials.flatMap { redecline($0) }
     failedToolUses = [:]
+    let ended = releaseHeldCloses() + closeMissingAgents() + closeForegroundAgents(outcome: outcome)
     let finished = event(.turnFinished, .object(payload))
     activeTurnUuid = nil
     interruptRequested = false
     blocks = [:]
     unfinished = [:]
-    return redeclined + [finished]
+    return redeclined + ended + [finished]
   }
 
   private func requestOpened(_ request: ClaudeStream.ControlRequestFrame) -> AdapterEvent {
@@ -490,9 +608,11 @@ public struct ClaudeTurnTracker: Sendable {
   }
 
   /// Process exit with a turn in flight: the CLI process is the execution, so the turn is over.
+  /// Its agents die with it: each open one closes as stopped.
   public mutating func processExited(status: String) -> [AdapterEvent] {
-    var events: [AdapterEvent] = []
+    var events = closeOpenAgents(status: "stopped")
     if activeTurnUuid != nil {
+      events += closeForegroundAgents(outcome: .failed)
       events.append(
         event(
           .turnFinished,
@@ -701,6 +821,10 @@ public struct ClaudeTurnTracker: Sendable {
             "status": "inProgress",
           ]
           if let command = block["input"]?["command"]?.stringValue { body["command"] = .string(command) }
+          if agentToolNames.contains(name) {
+            body["agent"] = true
+            body["title"] = .string(agentTitle(input: block["input"] ?? .null))
+          }
           items.append(
             SnapshotItem(nativeItemId: toolId, role: "tool", type: "toolUse", payload: .object(body)))
         case "tool_result":
