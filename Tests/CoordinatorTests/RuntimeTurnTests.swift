@@ -330,7 +330,8 @@ struct HoldingAdmitAdapter: AgentAdapter {
     if await hold.arrive() { await hold.gate.wait() }
   }
   func sendTurn(_ ref: NativeSessionRef, input: TurnInput) async throws -> SubmissionReceipt {
-    try await inner.sendTurn(ref, input: input)
+    await hold.sendGate?.wait()
+    return try await inner.sendTurn(ref, input: input)
   }
   func interrupt(_ ref: NativeSessionRef, turn: ActiveTurnRef) async throws -> StopReceipt {
     try await inner.interrupt(ref, turn: turn)
