@@ -176,6 +176,13 @@ public struct ClaudeTurnTracker: Sendable {
     releaseHeldCloses() + openAgentIds.map { closeAgent($0, status: status, summary: nil) }
   }
 
+  /// Close with `status` those of `ids` still open, in launch order; held closes stay held. Stop's wait
+  /// uses it for the agents open at the Stop, so an agent launched after it runs on.
+  public mutating func closeAgents(_ ids: [String], status: String) -> [AdapterEvent] {
+    let wanted = Set(ids)
+    return openAgentIds.filter { wanted.contains($0) }.map { closeAgent($0, status: status, summary: nil) }
+  }
+
   /// End background agent `id`: its row completes with `status` and its report, its last text, else
   /// `summary`. Its uses' parents and turns stay, for its late frames.
   private mutating func closeAgent(_ id: String, status: String, summary: String?) -> AdapterEvent {

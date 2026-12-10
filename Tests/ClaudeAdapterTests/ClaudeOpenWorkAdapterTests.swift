@@ -143,6 +143,37 @@ import WorkspaceProtocol
     await rig.adapter.dispose()
   }
 
+  /// Stop's wait closes only the agents open at the Stop: two agents launched after it (the parallel
+  /// recording's launches, lines 3–16, sent once the interrupt arrives) keep running. Its task lists
+  /// (lines 8 and 13) are left out: they would close the first agent as missing before the wait runs out.
+  @Test func stopsWaitLeavesAgentsLaunchedAfterTheStopOpen() async throws {
+    let rig = try Rig()
+    await rig.adapter.setStopWait(.milliseconds(300))
+    let stopped = fixtureLines("subagent-background-stopped")
+    let parallel = fixtureLines("subagent-background-parallel")
+    let path = try cut(
+      rig, Array(stopped[0...42]) + [3, 4, 5, 6, 7, 9, 10, 11, 12, 14, 15, 16].map { parallel[$0] })
+    let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+    let receipt = try await rig.turn(ref, "replay \(path) pause 43")
+    try await rig.collector.waitFor {
+      $0.kind == .turnFinished && $0.nativeIds["turnId"] == receipt.nativeTurnId
+    }
+    try await rig.adapter.stopOpenWork(ref)
+    // The launches after the Stop: the second agent's launch note (parallel line 15) is their last write.
+    try await rig.collector.waitFor(timeout: .seconds(5)) {
+      $0.kind == .toolStarted && $0.nativeIds["itemId"] == Self.parallelSecond
+    }
+    let close = try await rig.collector.waitFor(timeout: .seconds(5)) {
+      Self.isAgentClose($0, Self.stoppedAgent)
+    }
+    #expect(close.payload["item"]?["status"]?.stringValue == "stopped")
+    try await Task.sleep(for: .milliseconds(600))
+    let events = await rig.collector.events
+    #expect(!events.contains { Self.isAgentClose($0, Self.parallelFirst) })
+    #expect(!events.contains { Self.isAgentClose($0, Self.parallelSecond) })
+    await rig.adapter.dispose()
+  }
+
   @Test func stopOpenWorkInterruptsOnlyWithAgentsOpen() async throws {
     let rig = try Rig()
     let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
