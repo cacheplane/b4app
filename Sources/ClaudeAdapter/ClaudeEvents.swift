@@ -105,11 +105,14 @@ public struct ClaudeTurnTracker: Sendable {
     return [event(.turnStateChanged, payload)]
   }
 
-  /// The pending send's turn has begun: the held `init` goes out under it.
+  /// The pending send's turn has begun: its acknowledgement (no origin: the owner's), then the held `init`
+  /// under it. The acknowledgement travels in the event stream, ahead of the turn's own events, so the
+  /// coordinator marks the turn acknowledged and running before it sees a request or a finish of it;
+  /// `sendTurn`'s receipt reaches the coordinator on another path and can come after both.
   private mutating func acknowledgeSend() -> [AdapterEvent] {
-    guard pendingSendUuid != nil, !sendAcknowledged else { return [] }
+    guard let pending = pendingSendUuid, !sendAcknowledged else { return [] }
     sendAcknowledged = true
-    return releaseHeldInit()
+    return [event(.turnAcknowledged, turn: pending)] + releaseHeldInit()
   }
 
   /// What a top-level stream or assistant frame brings before its own events. With no turn and no send,

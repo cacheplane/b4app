@@ -230,6 +230,36 @@ import WorkspaceProtocol
     #expect(tracker.pendingSendUuid == "owner")
   }
 
+  /// The coordinator projects events in stream order, and the send's receipt can reach it after them: the
+  /// send's acknowledgement is an event of its own, once, ahead of the turn's request and finish.
+  @Test func aSendIsAcknowledgedInTheStreamBeforeItsRequestAndFinish() throws {
+    let turnFrames = [
+      #"{"type":"control_request","request_id":"req_1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"toolu_1"}}"#,
+      #"{"type":"result","subtype":"success","is_error":false,"num_turns":1,"session_id":"s1","user_message_uuid":"owner"}"#,
+    ]
+    let starts = [
+      "replayed":
+        #"{"type":"user","message":{"role":"user","content":"hi"},"parent_tool_use_id":null,"uuid":"owner","isReplay":true,"session_id":"s1"}"#,
+      "streamed":
+        #"{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_1","role":"assistant","content":[]}},"parent_tool_use_id":null,"session_id":"s1"}"#,
+    ]
+    for (name, start) in starts {
+      var tracker = ClaudeTurnTracker(connectionId: "c1", sessionId: "s1", generation: 1)
+      tracker.beginTurn(uuid: "owner")
+      let initFrame =
+        #"{"type":"system","subtype":"init","session_id":"s1","model":"claude-x","apiKeySource":"none","tools":[],"capabilities":[]}"#
+      let events = ([initFrame, start] + turnFrames).flatMap { tracker.translate(frame($0)) }
+      let acks = events.indices.filter { events[$0].kind == .turnAcknowledged }
+      #expect(acks.count == 1, "\(name)")
+      let ack = try #require(acks.first)
+      #expect(events[ack].nativeIds["turnId"] == "owner", "\(name)")
+      #expect(events[ack].payload["origin"] == nil, "\(name)")
+      let opened = try #require(events.firstIndex { $0.kind == .runtimeRequestOpened })
+      let finished = try #require(events.firstIndex { $0.kind == .turnFinished })
+      #expect(ack < opened && opened < finished, "\(name)")
+    }
+  }
+
   @Test func aRuntimeTurnUsesMakeTurnId() throws {
     var tracker = ClaudeTurnTracker(connectionId: "c1", sessionId: "s1", generation: 1)
     tracker.makeTurnId = { "runtime-1" }

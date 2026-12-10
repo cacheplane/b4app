@@ -135,6 +135,36 @@ private struct SlowRespondAdapter: AgentAdapter {
   func dispose() async { await inner.dispose() }
 }
 
+/// A real adapter whose `sendTurn` receipt reaches the coordinator a second late, as on a contended machine:
+/// the turn's events (a request, a finish) are projected before the receipt.
+private struct LateReceiptAdapter: AgentAdapter {
+  let inner: any AgentAdapter
+  var kind: ConnectionKind { inner.kind }
+  func inspectConnection() async throws -> ConnectionInspection { try await inner.inspectConnection() }
+  func createSession(_ input: NewSessionInput) async throws -> NativeSessionRef {
+    try await inner.createSession(input)
+  }
+  func loadSession(_ ref: NativeSessionRef) async throws -> SessionSnapshot {
+    try await inner.loadSession(ref)
+  }
+  func sendTurn(_ ref: NativeSessionRef, input: TurnInput) async throws -> SubmissionReceipt {
+    let receipt = try await inner.sendTurn(ref, input: input)
+    try await Task.sleep(for: .seconds(1))
+    return receipt
+  }
+  func interrupt(_ ref: NativeSessionRef, turn: ActiveTurnRef) async throws -> StopReceipt {
+    try await inner.interrupt(ref, turn: turn)
+  }
+  func respond(_ ref: RuntimeRequestRef, response: RuntimeResponse) async throws {
+    try await inner.respond(ref, response: response)
+  }
+  func reconcile(_ ref: NativeSessionRef, turn: ActiveTurnRef?) async throws -> ReconcileResult {
+    try await inner.reconcile(ref, turn: turn)
+  }
+  func events() -> AsyncStream<AdapterEvent> { inner.events() }
+  func dispose() async { await inner.dispose() }
+}
+
 /// A real adapter (the fake Codex runtime) that also delivers the events a test hands it.
 struct InjectingAdapter: AgentAdapter {
   let inner: any AgentAdapter
@@ -706,6 +736,32 @@ actor EventCollector {
     #expect(tool.type == "toolUse")
     #expect(tool.payload["status"]?.stringValue == "completed")
     #expect(read.items.last?.payload["text"]?.stringValue == "The directory is empty.")
+    await h.stop()
+  }
+
+  /// The send's receipt can reach the coordinator after the turn's own events (CI's contended runners):
+  /// the acknowledgement in the event stream comes first, so a turn that finished is still acknowledged
+  /// and a request that opened still makes the turn wait for the user.
+  @Test func aLateReceiptLosesNeitherTheAcknowledgementNorTheRequest() async throws {
+    let h = try await Harness.start(adapterFactory: { connection, environment, version, secrets in
+      LateReceiptAdapter(
+        inner: try SessionService.defaultAdapterFactory(connection, environment, version, secrets))
+    })
+    let claude = try await h.addClaude()
+    let thread = try await h.newThread(claude)
+    let finishing = try await h.send(thread, "hello claude")
+    #expect(finishing.submission == .acknowledged)
+    #expect(finishing.status == .terminal)
+    let asking = try await h.send(thread, "use a tool, quiet")
+    #expect(asking.submission == .acknowledged)
+    #expect(asking.status == .waitingForUser)
+    let opened = try await h.events.waitFor { $0.kind == .runtimeRequestOpened && $0.turnId == asking.id }
+    let request = try #require(try opened.payload["runtimeRequest"]?.decode(RuntimeRequest.self))
+    _ = try await h.client.request(
+      RequestRespond.self, RequestRespond.Params(requestId: request.id, decision: .allowOnce),
+      options: RequestOptions(operationId: UUID().uuidString))
+    let finished = try await h.events.waitFor { $0.kind == .turnFinished && $0.turnId == asking.id }
+    #expect(finished.payload["outcome"]?.stringValue == "completed")
     await h.stop()
   }
 

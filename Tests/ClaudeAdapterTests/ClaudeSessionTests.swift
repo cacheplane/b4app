@@ -169,7 +169,13 @@ func values(of flag: String, in argv: [String]) -> [String] {
     let kinds = await rig.collector.events.map(\.kind).filter {
       $0 != .turnStateChanged && $0 != .usageChanged && $0 != .commandsChanged
     }
-    #expect(kinds == [.messageStarted, .messageDelta, .messageDelta, .messageCompleted, .turnFinished])
+    #expect(
+      kinds == [
+        .turnAcknowledged, .messageStarted, .messageDelta, .messageDelta, .messageCompleted, .turnFinished,
+      ])
+    let acknowledged = await rig.collector.events.first { $0.kind == .turnAcknowledged }
+    #expect(acknowledged?.nativeIds["turnId"] == receipt.nativeTurnId)
+    #expect(acknowledged?.payload["origin"] == nil)
     let completed = await rig.collector.events.first { $0.kind == .messageCompleted }
     #expect(completed?.payload["item"]?["text"]?.stringValue == "Hello from fake Claude.")
     await rig.adapter.dispose()

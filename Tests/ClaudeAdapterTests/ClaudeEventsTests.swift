@@ -26,27 +26,42 @@ private let streamedTurn = """
   """
 
 @Suite struct ClaudeTurnTrackerTests {
-  private func tracker() -> ClaudeTurnTracker {
+  /// A tracker whose send `turn-1` is written and not yet acknowledged.
+  private func sent() -> ClaudeTurnTracker {
     var tracker = ClaudeTurnTracker(connectionId: "c1", sessionId: "s1", generation: 2)
     tracker.beginTurn(uuid: "turn-1")
     return tracker
   }
 
+  /// A tracker whose send `turn-1` Claude Code has acknowledged by its replayed frame, as it does first.
+  private func tracker() -> ClaudeTurnTracker {
+    var tracker = sent()
+    _ = run(
+      &tracker,
+      #"{"type":"user","message":{"role":"user","content":"hi"},"session_id":"s1","uuid":"turn-1","isReplay":true}"#
+    )
+    return tracker
+  }
+
   @Test func translatesAStreamedTurnInOrder() {
-    var t = tracker()
+    var t = sent()
     let events = run(&t, streamedTurn)
     #expect(
       events.map(\.kind) == [
-        .turnStateChanged, .messageStarted, .messageDelta, .messageDelta, .messageCompleted, .turnFinished,
+        .turnStateChanged, .turnAcknowledged, .messageStarted, .messageDelta, .messageDelta,
+        .messageCompleted,
+        .turnFinished,
       ])
     #expect(events.allSatisfy { $0.nativeIds["threadId"] == "s1" && $0.adapterGeneration == 2 })
-    #expect(events[1].nativeIds["itemId"] == "msg_1#0")
-    #expect(events[2].payload["delta"]?.stringValue == "Hel")
-    #expect(events[4].nativeIds["itemId"] == "msg_1#0")
-    #expect(events[4].payload["item"]?["text"]?.stringValue == "Hello")
-    #expect(events[4].payload["role"]?.stringValue == "assistant")
-    #expect(events[5].payload["outcome"]?.stringValue == "completed")
-    #expect(events[5].nativeIds["turnId"] == "turn-1")
+    #expect(events[1].nativeIds["turnId"] == "turn-1")
+    #expect(events[1].payload["origin"] == nil)
+    #expect(events[2].nativeIds["itemId"] == "msg_1#0")
+    #expect(events[3].payload["delta"]?.stringValue == "Hel")
+    #expect(events[5].nativeIds["itemId"] == "msg_1#0")
+    #expect(events[5].payload["item"]?["text"]?.stringValue == "Hello")
+    #expect(events[5].payload["role"]?.stringValue == "assistant")
+    #expect(events[6].payload["outcome"]?.stringValue == "completed")
+    #expect(events[6].nativeIds["turnId"] == "turn-1")
     #expect(t.activeTurnUuid == nil)
     #expect(t.model == "claude-x")
   }
@@ -171,7 +186,6 @@ private let streamedTurn = """
 
   @Test func theResultsDenialsCloseARefusedToolUseAsDeclinedAndLeaveAFailureAlone() {
     var t = tracker()
-    t.beginTurn(uuid: "turn-1")
     let events = run(
       &t,
       """

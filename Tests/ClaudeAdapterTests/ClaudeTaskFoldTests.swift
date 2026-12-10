@@ -209,9 +209,14 @@ private func lists(_ events: [AdapterEvent]) -> [(id: String?, list: TaskList)] 
 }
 
 @Suite struct ClaudeTaskListTrackerTests {
+  /// A tracker whose send `turn-1` Claude Code has acknowledged by its replayed frame, as it does first.
   private func tracker() -> ClaudeTurnTracker {
     var tracker = ClaudeTurnTracker(connectionId: "c1", sessionId: "s1", generation: 2)
     tracker.beginTurn(uuid: "turn-1")
+    _ = run(
+      &tracker,
+      #"{"type":"user","message":{"role":"user","content":"hi"},"session_id":"s1","uuid":"turn-1","isReplay":true}"#
+    )
     return tracker
   }
 

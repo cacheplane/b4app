@@ -44,6 +44,7 @@ import WorkspaceProtocol
     }
     #expect(
       rows == [
+        "turn.acknowledged - ",
         "tool.started \(Self.agentCall) Agent",
         "tool.started \(Self.agentCall) Agent",
         "tool.started \(Self.bash) Bash",
@@ -189,8 +190,9 @@ import WorkspaceProtocol
         #"{"type":"assistant","message":{"id":"msg_t1","role":"assistant","content":[{"type":"tool_use","id":"toolu_top","name":"Bash","input":{"command":"ls"}}]},"parent_tool_use_id":null,"session_id":"s1","uuid":"a1"}"#,
         #"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_top","content":"x"}]},"parent_tool_use_id":"toolu_agent","session_id":"s1","uuid":"u1"}"#,
       ])
-    #expect(events.map { $0.payload["item"]?["status"]?.stringValue } == ["inProgress", "completed"])
-    #expect(events.allSatisfy { parent($0) == nil })
+    let tools = events.filter { $0.kind == .toolStarted || $0.kind == .toolCompleted }
+    #expect(tools.map { $0.payload["item"]?["status"]?.stringValue } == ["inProgress", "completed"])
+    #expect(tools.allSatisfy { parent($0) == nil })
   }
 
   /// A child closed as failed and then refused by Claude Code (`permission_denied` after the error
