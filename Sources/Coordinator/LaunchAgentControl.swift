@@ -153,6 +153,11 @@ public enum LaunchAgentControl {
     return job
   }
 
+  /// True when launchd has the job loaded but is not running it: its coordinator exited cleanly
+  /// (`coordinator stop`, or it found the lock held by one the app or the CLI started), and `KeepAlive`
+  /// restarts only a failed exit. Without a start the app waits for it in vain and hosts its own (D-271).
+  public static func mustStart(_ job: JobState?) -> Bool { job?.state == "not running" }
+
   /// True when a coordinator holds the lock but is not launchd's instance of the job (the app or
   /// the CLI started it). `kickstart -k` cannot replace it: launchd's new process finds the lock
   /// held and exits 0, and the old one keeps serving, possibly from a deleted binary.

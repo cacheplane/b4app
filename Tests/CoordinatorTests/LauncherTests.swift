@@ -112,6 +112,17 @@ import WorkspaceProtocol
     #expect(!LaunchAgentControl.mustStopBeforeKickstart(running: nil, job: notRunning))
   }
 
+  /// A loaded job whose coordinator exited cleanly (`coordinator stop`, or one that lost the lock to
+  /// a coordinator the app or the CLI started) is not restarted by launchd (`KeepAlive` restarts only
+  /// a failed exit), so the app must start it rather than wait for it and host its own (D-271).
+  @Test func aLoadedJobThatIsNotRunningMustBeStarted() {
+    #expect(
+      LaunchAgentControl.mustStart(LaunchAgentControl.JobState(state: "not running", lastExitCode: "0")))
+    #expect(!LaunchAgentControl.mustStart(LaunchAgentControl.JobState(state: "running", pid: 100)))
+    #expect(!LaunchAgentControl.mustStart(nil))
+    #expect(!LaunchAgentControl.mustStart(LaunchAgentControl.JobState(state: "spawn scheduled")))
+  }
+
   @Test func confirmReplacedFailsOnlyWhenTheSamePidSurvives() throws {
     let old = record(pid: 100)
     let new = record(pid: 101)
