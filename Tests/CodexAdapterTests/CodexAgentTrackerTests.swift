@@ -263,6 +263,8 @@ private func childTurnCompleted(_ status: String) throws -> RpcMessage {
     let opened = tracker.process(request, connectionId: "c", generation: 1)
     #expect(opened.first?.nativeIds["threadId"] == "p1")
     #expect(tracker.pendingRequests(ofAgent: "ch") == ["4"])
+    #expect(tracker.parentThreadId(ofAgent: "ch") == "p1")
+    #expect(tracker.parentThreadId(ofAgent: "other") == nil)
   }
 
   @Test func anAgentStartedOnlyAtItsCompletedItemStarts() throws {

@@ -57,6 +57,11 @@ public struct CodexAgentTracker: Sendable {
     children[agentThreadId]?.pending ?? []
   }
 
+  /// The thread an agent runs under; its requests and items are drawn on it.
+  public func parentThreadId(ofAgent agentThreadId: String) -> String? {
+    children[agentThreadId]?.parentThreadId
+  }
+
   public static func nativeItemId(agent threadId: String) -> String { "agent:\(threadId)" }
 
   // MARK: - Processing
