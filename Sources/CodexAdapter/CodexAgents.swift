@@ -22,7 +22,7 @@ public struct CodexAgentTracker: Sendable {
   private var children: [String: Child] = [:]
   /// Threads that turned out to be a child (their turn names a root turn that is not their own) with no
   /// `started` activity seen: everything on them is dropped.
-  private var foreign: Set<String> = []
+  private var foreign: [String: (turnId: String, rootTurnId: String)] = [:]
   private var pendingSends: [String: Int] = [:]
   public private(set) var closedByLastMessage: [String] = []
 
@@ -32,7 +32,7 @@ public struct CodexAgentTracker: Sendable {
 
   public mutating func reset() {
     children = [:]
-    foreign = []
+    foreign = [:]
     pendingSends = [:]
     closedByLastMessage = []
   }
@@ -85,9 +85,9 @@ public struct CodexAgentTracker: Sendable {
     guard let threadId = params["threadId"]?.stringValue ?? params["conversationId"]?.stringValue else {
       return events
     }
-    if foreign.contains(threadId) { return [] }
+    if foreign[threadId] != nil { return dropped(threadId, "request on a thread with no started activity") }
     guard var child = children[threadId] else { return events }
-    if child.closed { return [] }
+    if child.closed { return dropped(threadId, "request on a closed agent") }
     let requestId = CodexEventTranslator.requestIdString(id)
     child.pending.append(requestId)
     children[threadId] = child
@@ -102,18 +102,19 @@ public struct CodexAgentTracker: Sendable {
     switch method {
     case "turn/started":
       guard let threadId, let turnId = params["turn"]?["id"]?.stringValue else { break }
-      if foreign.contains(threadId) { return [] }
+      let root = params["turn"]?["rootTurnId"]?.stringValue
+      if foreign[threadId] != nil { return dropped(threadId, "turn on a thread with no started activity") }
       if var child = children[threadId] {
         if !child.closed {
           child.currentTurnId = turnId
+          child.rootTurnId = root ?? child.rootTurnId
           children[threadId] = child
         }
         return []
       }
-      if let root = params["turn"]?["rootTurnId"]?.stringValue, root != turnId {
-        foreign.insert(threadId)
-        Self.log.debug("dropping thread \(threadId, privacy: .public): a child with no started activity")
-        return []
+      if let root, root != turnId {
+        foreign[threadId] = (turnId: turnId, rootTurnId: root)
+        return dropped(threadId, "turn before the started activity")
       }
       var events = CodexEventTranslator.translate(
         message, connectionId: connectionId, generation: generation)
@@ -136,9 +137,9 @@ public struct CodexAgentTracker: Sendable {
           generation: generation)
       }
       guard let threadId else { break }
-      if foreign.contains(threadId) { return [] }
+      if foreign[threadId] != nil { return dropped(threadId, "item before the started activity") }
       guard var child = children[threadId] else { break }
-      if child.closed { return [] }
+      if child.closed { return dropped(threadId, "item on a closed agent") }
       if method == "item/completed", params["item"]?["type"]?.stringValue == "agentMessage",
         let text = params["item"]?["text"]?.stringValue
       {
@@ -158,8 +159,10 @@ public struct CodexAgentTracker: Sendable {
       return events
     case "turn/completed":
       guard let threadId else { break }
-      if foreign.contains(threadId) { return [] }
-      guard children[threadId] != nil else { break }
+      if foreign[threadId] != nil { return [] }
+      guard var child = children[threadId] else { break }
+      child.currentTurnId = nil
+      children[threadId] = child
       let status = params["turn"]?["status"]?.stringValue
       switch status {
       case "interrupted":
@@ -179,12 +182,11 @@ public struct CodexAgentTracker: Sendable {
         for index in events.indices { readdress(&events[index], child) }
         return events
       }
-    case "item/agentMessage/delta", "turn/plan/updated", "thread/status/changed":
-      if let threadId, foreign.contains(threadId) || children[threadId] != nil { return [] }
     default:
       break
     }
-    if let threadId, foreign.contains(threadId) || children[threadId] != nil { return [] }
+    // Every other child notification is dropped on purpose (completed items carry the output).
+    if let threadId, foreign[threadId] != nil || children[threadId] != nil { return [] }
     return CodexEventTranslator.translate(message, connectionId: connectionId, generation: generation)
   }
 
@@ -196,17 +198,24 @@ public struct CodexAgentTracker: Sendable {
     guard let kind = item["kind"]?.stringValue, let agent = item["agentThreadId"]?.stringValue,
       let parent = params["threadId"]?.stringValue, let turn = params["turnId"]?.stringValue
     else { return [] }
+    if children[parent] != nil || foreign[parent] != nil {
+      return dropped(parent, "sub-agent activity on an agent's own thread")
+    }
     switch kind {
     case "started":
       guard children[agent] == nil else { return [] }
       let path = item["agentPath"]?.stringValue
       let title = path?.split(separator: "/").last.map(String.init) ?? "agent"
-      children[agent] = Child(
-        parentThreadId: parent, rootTurnId: turn, title: title, agentPath: path)
+      // A turn the child sent before this activity names the root turn, and is its current turn.
+      let earlier = foreign.removeValue(forKey: agent)
+      let child = Child(
+        parentThreadId: parent, rootTurnId: earlier?.rootTurnId ?? turn, currentTurnId: earlier?.turnId,
+        title: title, agentPath: path)
+      children[agent] = child
       Self.log.debug("agent \(agent, privacy: .public) started under \(parent, privacy: .public)")
       return [
         agentEvent(
-          .toolStarted, agent: children[agent]!, agentThreadId: agent, status: "inProgress",
+          .toolStarted, agent: child, agentThreadId: agent, status: "inProgress",
           connectionId: connectionId, generation: generation)
       ]
     case "completed":
@@ -250,6 +259,11 @@ public struct CodexAgentTracker: Sendable {
       nativeIds: ["threadId": child.parentThreadId, "turnId": child.rootTurnId, "itemId": itemId],
       adapterGeneration: generation,
       payload: ["item": .object(item), "role": "tool", "type": "subAgent"])
+  }
+
+  private func dropped(_ threadId: String, _ why: String) -> [AdapterEvent] {
+    Self.log.debug("dropped on \(threadId, privacy: .public): \(why, privacy: .public)")
+    return []
   }
 
   private func readdress(_ event: inout AdapterEvent, _ child: Child) {

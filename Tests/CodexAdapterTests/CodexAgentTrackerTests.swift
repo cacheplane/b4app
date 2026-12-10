@@ -79,6 +79,7 @@ private func childTurnCompleted(_ status: String) throws -> RpcMessage {
     for line in [8, 9, 10, 21, 22] { #expect(lines[line - 1].isEmpty, "line \(line)") }
     #expect(lines[13].map(\.kind) == [.turnFinished])
     for line in 15...20 {
+      #expect(lines[line - 1].count == 1, "line \(line)")
       for event in lines[line - 1] {
         #expect(event.nativeIds["threadId"] == root)
         #expect(event.nativeIds["turnId"] == rootTurn)
@@ -205,7 +206,7 @@ private func childTurnCompleted(_ status: String) throws -> RpcMessage {
     #expect(tracker.openChildTurns(parentThreadId: root).isEmpty)
   }
 
-  @Test func resetForgetsChildren() throws {
+  @Test func afterResetAChildItemIsNotReaddressed() throws {
     var tracker = CodexAgentTracker()
     _ = tracker.process(try startActivity(thread: "p1", turn: "rt"), connectionId: "c", generation: 1)
     tracker.reset()
@@ -216,6 +217,73 @@ private func childTurnCompleted(_ status: String) throws -> RpcMessage {
     let events = tracker.process(item, connectionId: "c", generation: 1)
     #expect(events.count == 1)
     #expect(events.first?.nativeIds["threadId"] == "ch")
+    #expect(events.first?.payload["item"]?["parentNativeItemId"] == nil)
     #expect(tracker.openChildTurns(parentThreadId: "p1").isEmpty)
+  }
+
+  @Test func anAgentsOwnActivityIsDropped() throws {
+    var tracker = CodexAgentTracker()
+    _ = tracker.process(try startActivity(thread: "p1", turn: "rt"), connectionId: "c", generation: 1)
+    let grandchild = try startActivity(thread: "ch", turn: "ct", agent: "gc")
+    #expect(tracker.process(grandchild, connectionId: "c", generation: 1).isEmpty)
+    #expect(tracker.openChildTurns(parentThreadId: "ch").isEmpty)
+    _ = tracker.process(try childTurnCompleted("interrupted"), connectionId: "c", generation: 1)
+    #expect(tracker.process(grandchild, connectionId: "c", generation: 1).isEmpty)
+  }
+
+  @Test func theRootTurnIsTheChildsRootTurnId() throws {
+    var tracker = CodexAgentTracker()
+    _ = tracker.process(try startActivity(thread: "p1", turn: "late"), connectionId: "c", generation: 1)
+    _ = tracker.process(try childTurnStarted(), connectionId: "c", generation: 1)  // rootTurnId "rt"
+    let item = try rpc(
+      """
+      {"method":"item/started","params":{"item":{"type":"agentMessage","id":"m","text":""},"threadId":"ch","turnId":"ct"}}
+      """)
+    #expect(tracker.process(item, connectionId: "c", generation: 1).first?.nativeIds["turnId"] == "rt")
+    let closed = tracker.process(try childTurnCompleted("failed"), connectionId: "c", generation: 1)
+    #expect(closed.first?.nativeIds["turnId"] == "rt")
+  }
+
+  @Test func aChildTurnBeforeItsStartedActivityIsAdopted() throws {
+    var tracker = CodexAgentTracker()
+    #expect(tracker.process(try childTurnStarted(), connectionId: "c", generation: 1).isEmpty)
+    _ = tracker.process(try startActivity(thread: "p1", turn: "late"), connectionId: "c", generation: 1)
+    #expect(tracker.openChildTurns(parentThreadId: "p1").map(\.turnId) == ["ct"])
+    let item = try rpc(
+      """
+      {"method":"item/started","params":{"item":{"type":"agentMessage","id":"m","text":""},"threadId":"ch","turnId":"ct"}}
+      """)
+    let events = tracker.process(item, connectionId: "c", generation: 1)
+    #expect(events.first?.nativeIds["threadId"] == "p1")
+    #expect(events.first?.nativeIds["turnId"] == "rt")
+    let request = try rpc(
+      """
+      {"id":4,"method":"item/commandExecution/requestApproval","params":{"threadId":"ch","turnId":"ct","itemId":"i","command":"ls"}}
+      """)
+    let opened = tracker.process(request, connectionId: "c", generation: 1)
+    #expect(opened.first?.nativeIds["threadId"] == "p1")
+    #expect(tracker.pendingRequests(ofAgent: "ch") == ["4"])
+  }
+
+  @Test func anAgentStartedOnlyAtItsCompletedItemStarts() throws {
+    var tracker = CodexAgentTracker()
+    let message = try rpc(
+      """
+      {"method":"item/completed","params":{"item":{"type":"subAgentActivity","id":"a1","kind":"started","agentThreadId":"ch","agentPath":"/root/worker"},"threadId":"p1","turnId":"rt"}}
+      """)
+    let events = tracker.process(message, connectionId: "c", generation: 1)
+    #expect(events.map(\.kind) == [.toolStarted])
+    #expect(events.first?.nativeIds["itemId"] == "agent:ch")
+  }
+
+  @Test func aChildTurnCompletedGivesNothingAndEndsItsTurn() throws {
+    var tracker = CodexAgentTracker()
+    _ = tracker.process(try startActivity(thread: "p1", turn: "rt"), connectionId: "c", generation: 1)
+    _ = tracker.process(try childTurnStarted(), connectionId: "c", generation: 1)
+    #expect(tracker.openChildTurns(parentThreadId: "p1").count == 1)
+    #expect(tracker.process(try childTurnCompleted("completed"), connectionId: "c", generation: 1).isEmpty)
+    #expect(tracker.openChildTurns(parentThreadId: "p1").isEmpty)
+    #expect(
+      tracker.process(try endActivity(), connectionId: "c", generation: 1).map(\.kind) == [.toolCompleted])
   }
 }
