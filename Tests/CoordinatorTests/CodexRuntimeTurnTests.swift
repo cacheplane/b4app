@@ -32,7 +32,6 @@ import WorkspaceProtocol
       return Array(series.drop { $0 == 0 })
     }
 
-    /// Waits until the turn's open work has gone to one and back to zero.
     /// The indices, in `kinds`, of the turn's first event with open work 1 and of the first with 0 after it.
     func agentSpan(_ kinds: [AdapterEvent]) -> (opened: Int, closed: Int)? {
       func count(_ event: AdapterEvent) -> Int? {
@@ -45,6 +44,7 @@ import WorkspaceProtocol
       return (opened, closed)
     }
 
+    /// Waits until the turn's open work has gone to one and back to zero.
     func untilAgentClosed() async {
       _ = await h.events.until { events in
         let counts = events.filter { $0.kind == .turnStateChanged && $0.turnId == turn.id }

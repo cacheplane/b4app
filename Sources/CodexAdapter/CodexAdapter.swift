@@ -372,7 +372,8 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
     let command = CodexProtocol.commandRequest(threadId: ref.nativeSessionId, text: input.text)
     let result: JSONValue
     // The turn this starts is the owner's: the tracker counts it so the `turn/started` that follows is
-    // not taken for a turn the runtime began itself. A request that throws (a timeout too) is undone.
+    // not taken for a turn the runtime began itself. A definite failure gives the count back; a timeout
+    // keeps it, since the turn may still have started and its `turn/started` is then the owner's.
     agents.noteSend(threadId: ref.nativeSessionId)
     do {
       if let command {
@@ -385,13 +386,13 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
             model: input.model, permission: input.permission, writableRoots: input.additionalDirectories))
       }
     } catch {
-      agents.sendFailed(threadId: ref.nativeSessionId)
       let failure = WorkspaceError.from(error)
       if failure.details?["reason"]?.stringValue == "timeout" {
         throw WorkspaceError(
           .submissionUnknown, "Codex did not acknowledge the turn; it may still have started.",
           details: failure.details)
       }
+      agents.sendFailed(threadId: ref.nativeSessionId)
       throw Self.openElsewhere(failure) ?? failure
     }
     // `thread/compact/start` answers `{}`; its turn is named by the `turn/started` that follows.
@@ -465,12 +466,22 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
     return StopReceipt(confirmed: true, outcome: nil)
   }
 
-  /// Interrupts the current turn of every agent still open under this thread. Nothing open sends
-  /// nothing. The agents' ends arrive as ordinary item events.
+  /// Interrupts the current turn of every agent still open under this thread; their ends arrive as
+  /// ordinary item events. An open agent with no turn to interrupt is closed `stopped` here. Nothing
+  /// open sends nothing.
   public func stopOpenWork(_ ref: NativeSessionRef) async throws {
     let open = agents.openChildTurns(parentThreadId: ref.nativeSessionId)
-    guard !open.isEmpty else { return }
-    let server = try await ensureStarted()
+    if !open.isEmpty {
+      let server = try await ensureStarted()
+      await interruptAgents(open, server: server)
+    }
+    let ended = agents.stopUnreachable(
+      parentThreadId: ref.nativeSessionId, connectionId: connectionId, generation: loadedGeneration)
+    for event in ended { eventContinuation.yield(event) }
+    for agent in agents.closedByLastMessage { await resolveEndedAgent(agent, generation: loadedGeneration) }
+  }
+
+  private func interruptAgents(_ open: [(threadId: String, turnId: String)], server: CodexAppServer) async {
     for child in open {
       do {
         _ = try await server.request(

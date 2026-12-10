@@ -521,7 +521,8 @@ extension DenseTranscript {
   }
 
   /// A call that starts a sub-agent: Claude Code's `Task` (`Agent` since 2.1), Codex's agent item
-  /// (`agent: true`) and its `collabAgentToolCall`, except `wait`, which waits for agents already started.
+  /// (`agent: true`) and its `collabAgentToolCall`, except `wait`, which waits for agents already
+  /// started.
   private static func startsAgent(_ item: DisplayItem) -> Bool {
     if item.payload["agent"]?.boolValue == true { return true }
     switch item.type {

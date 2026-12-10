@@ -5,9 +5,11 @@ from the turn text: "approve" asks for a command approval, "permissions" asks fo
 grant, "question" asks a user question, "hang" waits for turn/interrupt, "partial" streams part of a
 reply and then waits for turn/interrupt without completing it (as the real server does when a reply is
 stopped; with "emptied" too, the interrupt completes the item with no text), "crash" exits mid-turn.
-"replay <name>" replays Fixtures/<name>.jsonl (notifications only, the recording's root thread id mapped
-to the request's), "subagent" starts a sub-agent that outlives the turn and ends on a turn/interrupt
-naming its turn (with "approve" it also asks a command approval from the agent's thread), "unsent"
+"replay <name>" replays Fixtures/<name>.jsonl (every line but `thread/started`, requests included, the
+recording's root thread id mapped to the request's), "subagent" starts a sub-agent that outlives the turn and ends on a turn/interrupt
+naming its turn (with "approve" it also asks a command approval from the agent's thread), "noturn"
+with it leaves the agent without a turn of its own, "late start" answers nothing until the RPC times
+out and then starts the turn, "unsent"
 completes the sent turn and then runs a second turn nobody sent. FAKE_CODEX_TURN_FAIL_ONCE=1 refuses
 the first turn/start.
 "background" starts a command and waits for turn/interrupt, which (as in 0.166) leaves the command
@@ -164,7 +166,7 @@ def agent_activity(agent, kind):
             "reasoningEffort": None}
 
 
-def start_subagent(thread_id, turn_id, approve):
+def start_subagent(thread_id, turn_id, approve, child_turn_started=True):
     """An agent that outlives the parent's turn: the parent completes, the agent waits for an interrupt."""
     child_thread = "thr_agent_%s" % turn_id
     child_turn = "turn_agent_%s" % turn_id
@@ -173,8 +175,9 @@ def start_subagent(thread_id, turn_id, approve):
     activity = agent_activity(agent, "started")
     notify("item/started", {"threadId": thread_id, "turnId": turn_id, "item": activity, "startedAtMs": 1})
     notify("item/completed", {"threadId": thread_id, "turnId": turn_id, "item": activity, "completedAtMs": 2})
-    notify("turn/started", {"threadId": child_thread, "turn": {"id": child_turn, "rootTurnId": turn_id,
-                                                                "status": "inProgress", "items": [], "error": None}})
+    if child_turn_started:
+        notify("turn/started", {"threadId": child_thread, "turn": {"id": child_turn, "rootTurnId": turn_id,
+                                                                    "status": "inProgress", "items": [], "error": None}})
     notify("item/started", {"threadId": child_thread, "turnId": child_turn, "startedAtMs": 1,
                             "item": {"id": "exec-child", "type": "commandExecution", "command": "sleep 60",
                                      "cwd": "/tmp", "status": "inProgress", "commandActions": []}})
@@ -197,7 +200,7 @@ def replay(req_id, thread_id, name):
     for line in lines:
         if line.get("method") == "thread/started":
             continue
-        send(json.loads(json.dumps(line).replace(root_thread, thread_id)))
+        send(json.loads(json.dumps(line).replace(json.dumps(root_thread), json.dumps(thread_id))))
         time.sleep(0.02)
 
 
@@ -326,12 +329,14 @@ while True:
             continue
         turn_counter += 1
         turn_id = "turn_%s%d" % (ID_PREFIX, turn_counter)
-        if "late ack" not in text:
+        if "late start" in text:
+            time.sleep(1.5)
+        elif "late ack" not in text:
             send({"id": req_id, "result": {"turn": {"id": turn_id, "status": "inProgress", "items": [], "error": None}}})
         # "late ack": the turn runs and its notifications flow, but the RPC response is lost.
         notify("turn/started", {"threadId": thread_id, "turn": {"id": turn_id, "status": "inProgress", "items": [], "error": None}})
         if "subagent" in text:
-            start_subagent(thread_id, turn_id, "approve" in text)
+            start_subagent(thread_id, turn_id, "approve" in text, "noturn" not in text)
             continue
         if "crash" in text:
             log("crashing on request")

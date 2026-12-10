@@ -53,6 +53,23 @@ public struct CodexAgentTracker: Sendable {
     }.sorted { $0.threadId < $1.threadId }
   }
 
+  /// Closes `stopped` every open agent under this thread with no turn to interrupt (its child turn
+  /// finished `completed` and the `completed` activity has not come, or it was adopted without a turn),
+  /// so Stop never leaves it working. The returned events are its ends; `closedByLastMessage` names them.
+  public mutating func stopUnreachable(
+    parentThreadId: String, connectionId: String, generation: Int
+  ) -> [AdapterEvent] {
+    let ids = children.filter { _, child in
+      !child.closed && child.parentThreadId == parentThreadId && child.currentTurnId == nil
+    }.keys.sorted()
+    var events: [AdapterEvent] = []
+    for id in ids {
+      events += close(id, status: "stopped", connectionId: connectionId, generation: generation)
+    }
+    closedByLastMessage = ids
+    return events
+  }
+
   public func pendingRequests(ofAgent agentThreadId: String) -> [String] {
     children[agentThreadId]?.pending ?? []
   }

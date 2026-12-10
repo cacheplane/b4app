@@ -288,4 +288,35 @@ private func childTurnCompleted(_ status: String) throws -> RpcMessage {
     #expect(
       tracker.process(try endActivity(), connectionId: "c", generation: 1).map(\.kind) == [.toolCompleted])
   }
+
+  @Test func aKeptSendLeavesTheNextTurnStartedUnmarked() throws {
+    // A send that timed out is not given back: its late `turn/started` is the owner's, no origin.
+    var tracker = CodexAgentTracker()
+    tracker.noteSend(threadId: "t")
+    let late = try rpc(
+      """
+      {"method":"turn/started","params":{"threadId":"t","turn":{"id":"a","rootTurnId":"a","status":"inProgress"}}}
+      """)
+    #expect(tracker.process(late, connectionId: "c", generation: 1).first?.payload["origin"] == nil)
+  }
+
+  @Test func stopUnreachableClosesOpenAgentsWithNoTurn() throws {
+    var tracker = CodexAgentTracker()
+    _ = tracker.process(try startActivity(), connectionId: "c", generation: 1)
+    _ = tracker.process(try childTurnStarted(), connectionId: "c", generation: 1)
+    // The child's turn finished `completed`; its `completed` activity has not come.
+    _ = tracker.process(try childTurnCompleted("completed"), connectionId: "c", generation: 1)
+    #expect(tracker.openChildTurns(parentThreadId: root).isEmpty)
+    _ = tracker.process(try startActivity(agent: "other"), connectionId: "c", generation: 1)
+    #expect(tracker.stopUnreachable(parentThreadId: "elsewhere", connectionId: "c", generation: 1).isEmpty)
+
+    let events = tracker.stopUnreachable(parentThreadId: root, connectionId: "c", generation: 1)
+    #expect(events.count == 2)
+    #expect(events.allSatisfy { $0.kind == .toolCompleted })
+    #expect(events.allSatisfy { $0.payload["item"]?["status"]?.stringValue == "stopped" })
+    #expect(Set(tracker.closedByLastMessage) == ["ch", "other"])
+    // Closed once: the late `completed` activity and a second stop add nothing.
+    #expect(tracker.process(try endActivity(), connectionId: "c", generation: 1).isEmpty)
+    #expect(tracker.stopUnreachable(parentThreadId: root, connectionId: "c", generation: 1).isEmpty)
+  }
 }

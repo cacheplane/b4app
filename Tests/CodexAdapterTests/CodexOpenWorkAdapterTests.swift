@@ -126,6 +126,42 @@ private func isAgent(_ event: AdapterEvent, _ kind: EventKind) -> Bool {
     await adapter.dispose()
   }
 
+  @Test func aTimedOutSendKeepsItsPendingAck() async throws {
+    let adapter = makeAdapter(["B4APP_CODEX_REQUEST_TIMEOUT": "1"])
+    let collector = EventCollector(adapter.events())
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
+    do {
+      _ = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "late start"))
+      Issue.record("the send should have timed out")
+    } catch {
+      #expect(WorkspaceError.from(error).code == .submissionUnknown)
+    }
+    // The turn did start, after the timeout: it is the owner's, not a runtime turn.
+    let acknowledged = try await collector.waitFor { $0.kind == .turnAcknowledged }
+    #expect(acknowledged.payload["origin"] == nil)
+    await adapter.dispose()
+  }
+
+  @Test func stopEndsAnAgentWithNoTurnAndResolvesItsRequest() async throws {
+    let file = paramsFile()
+    defer { try? FileManager.default.removeItem(at: file) }
+    let adapter = makeAdapter(["FAKE_CODEX_PARAMS": file.path])
+    let collector = EventCollector(adapter.events())
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
+    _ = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "subagent noturn approve"))
+    try await collector.waitFor { $0.kind == .turnFinished }
+    try await collector.waitFor { $0.kind == .runtimeRequestOpened }
+    #expect(await collector.events.filter { isAgent($0, .toolCompleted) }.isEmpty)
+
+    try await adapter.stopOpenWork(ref)
+    let ended = try await collector.waitFor { isAgent($0, .toolCompleted) }
+    #expect(ended.payload["item"]?["status"]?.stringValue == "stopped")
+    let resolved = try await collector.waitFor { $0.kind == .runtimeRequestResolved }
+    #expect(resolved.payload["source"]?.stringValue == "agent_ended")
+    #expect(try recorded("turn/interrupt", in: file).isEmpty)
+    await adapter.dispose()
+  }
+
   @Test func aReplayedRecordingDrawsOneAgentRow() async throws {
     let adapter = makeAdapter()
     let collector = EventCollector(adapter.events())
