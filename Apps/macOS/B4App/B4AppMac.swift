@@ -233,7 +233,11 @@ enum LaunchAgent {
     let current = LaunchAgentControl.installedProgramPath()
     let stale = current != program || job == nil || (job?.state.contains("spawn") ?? false)
     do {
-      if stale { try await LaunchAgentControl.install(programPath: program) }
+      if stale {
+        try await LaunchAgentControl.install(programPath: program)
+      } else if LaunchAgentControl.mustStart(job) {
+        try await LaunchAgentControl.kickstart()
+      }
       return .enabled
     } catch {
       return .failed(error.localizedDescription)
