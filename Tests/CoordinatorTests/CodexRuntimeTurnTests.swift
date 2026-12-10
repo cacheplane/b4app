@@ -33,6 +33,18 @@ import WorkspaceProtocol
     }
 
     /// Waits until the turn's open work has gone to one and back to zero.
+    /// The indices, in `kinds`, of the turn's first event with open work 1 and of the first with 0 after it.
+    func agentSpan(_ kinds: [AdapterEvent]) -> (opened: Int, closed: Int)? {
+      func count(_ event: AdapterEvent) -> Int? {
+        guard event.kind == .turnStateChanged, event.turnId == turn.id else { return nil }
+        return event.payload["turn"]?["openWork"]?.numberValue.map(Int.init)
+      }
+      guard let opened = kinds.firstIndex(where: { count($0) == 1 }),
+        let closed = kinds[opened...].firstIndex(where: { count($0) == 0 })
+      else { return nil }
+      return (opened, closed)
+    }
+
     func untilAgentClosed() async {
       _ = await h.events.until { events in
         let counts = events.filter { $0.kind == .turnStateChanged && $0.turnId == turn.id }
@@ -58,7 +70,8 @@ import WorkspaceProtocol
     let agents = read.items.filter { $0.type == "subAgent" }
     #expect(agents.count == 1)
     let agent = try #require(agents.first)
-    #expect(agent.nativeItemId?.hasPrefix("agent:") == true)
+    let child = try #require(agent.payload["agentThreadId"]?.stringValue)
+    #expect(agent.nativeItemId == "agent:\(child)")
     #expect(agent.payload["title"]?.stringValue == "read_swift")
     #expect(agent.payload["status"]?.stringValue == "completed")
     #expect(agent.turnId == turn.id)
@@ -74,20 +87,10 @@ import WorkspaceProtocol
     // The turn finished while the agent was open.
     let kinds = await run.h.events.events.map(\.event)
     let finished = try #require(kinds.firstIndex { $0.kind == .turnFinished && $0.turnId == turn.id })
-    let opened = try #require(
-      kinds.firstIndex {
-        $0.kind == .turnStateChanged && $0.payload["turn"]?["openWork"]?.numberValue == 1
-      })
-    let closed = try #require(
-      kinds.lastIndex {
-        $0.kind == .turnStateChanged && $0.payload["turn"]?["openWork"]?.numberValue == 0
-      })
-    #expect(opened < closed)
-    #expect(finished < closed)
-    let between = kinds[finished..<closed].filter {
-      $0.kind == .turnStateChanged && $0.turnId == turn.id
-    }
-    #expect(between.allSatisfy { $0.payload["turn"]?["openWork"]?.numberValue == 1 })
+    let span = try #require(run.agentSpan(kinds))
+    #expect(span.opened < finished)
+    // The turn finished after the count went to 1 and before it went back to 0.
+    #expect(finished < span.closed)
     await run.h.stop()
   }
 
@@ -99,11 +102,9 @@ import WorkspaceProtocol
     #expect(series == [1, 0], "\(series)")
     let kinds = await run.h.events.events.map(\.event)
     let finished = try #require(kinds.firstIndex { $0.kind == .turnFinished && $0.turnId == run.turn.id })
-    let closed = try #require(
-      kinds.firstIndex {
-        $0.kind == .turnStateChanged && $0.payload["turn"]?["openWork"]?.numberValue == 0
-      })
-    #expect(closed < finished)
+    let span = try #require(run.agentSpan(kinds))
+    #expect(span.opened < span.closed)
+    #expect(span.closed < finished)
     let read = try await run.h.read(run.thread)
     let wait = try #require(read.items.first { $0.type == "collabAgentToolCall" })
     #expect(wait.payload["agent"] == nil)

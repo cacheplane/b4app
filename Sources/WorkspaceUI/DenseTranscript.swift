@@ -123,8 +123,7 @@ enum DenseTranscript {
       return
         "\(item.payload["server"]?.stringValue ?? "mcp") / \(item.payload["tool"]?.stringValue ?? "tool")"
     case "webSearch": return "Web search"
-    case "collabAgentToolCall":
-      return item.payload["tool"]?.stringValue == "wait" ? "Wait for agents" : item.type
+    case "collabAgentToolCall" where item.payload["tool"]?.stringValue == "wait": return "Wait for agents"
     case TaskList.itemType: return "Plan"
     case "toolUse":
       let name = item.payload["name"]?.stringValue ?? "Tool"
