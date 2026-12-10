@@ -315,6 +315,80 @@ func replay(_ fixture: String, sends: [Int: Int] = [0: 0]) -> [AdapterEvent] {
     #expect(!stopped.tracker.hasHeldCloses)
   }
 
+  /// The wake-up's `init` (line 45) comes right after the notification (line 44), and its first frame
+  /// (line 49) after the API's time to first byte: from the `init` on, the hold lasts until that frame.
+  @Test func anInitWhileClosesAreHeldExtendsTheHold() throws {
+    let lines = fixtureLines("subagent-background-parallel")
+    var run = replayed("subagent-background-parallel", through: 44)
+    #expect(run.tracker.hasHeldCloses)
+    #expect(!run.tracker.holdExtended)
+    #expect(run.tracker.translate(ClaudeStream.decodeFrame(lines[45])).isEmpty)
+    #expect(run.tracker.holdExtended)
+    for line in lines[46...48] {
+      let events = run.tracker.translate(ClaudeStream.decodeFrame(line))
+      #expect(!events.contains { isClose($0, of: Self.second) })
+    }
+    #expect(run.tracker.holdExtended)
+    let events = run.tracker.translate(ClaudeStream.decodeFrame(lines[49]))
+    let ack = try #require(events.firstIndex { $0.kind == .turnAcknowledged })
+    let close = try #require(events.firstIndex { isClose($0, of: Self.second) })
+    #expect(ack < close)
+    #expect(events[ack].payload["origin"]?.stringValue == "runtime")
+    #expect(!run.tracker.hasHeldCloses)
+    #expect(!run.tracker.holdExtended)
+  }
+
+  /// A live-task list from the parallel recording: `tasks` are its agents' task ids.
+  private static func taskList(_ tasks: [String]) -> ClaudeStream.Frame {
+    let entries = tasks.map { #"{"task_id":"\#($0)","task_type":"local_agent","description":"agent"}"# }
+    return ClaudeStream.decodeFrame(
+      #"{"type":"system","subtype":"background_tasks_changed","tasks":[\#(entries.joined(separator: ","))],"session_id":"s1"}"#
+    )
+  }
+
+  private static let firstTask = "a03e211a9c6e08bfb"
+  private static let secondTask = "a5c5285229561efed"
+
+  /// Line 42's list leaves the second agent out; a later list that names it again keeps it open.
+  @Test func anAgentListedAgainStaysOpen() throws {
+    var run = replayed("subagent-background-parallel", through: 42)
+    #expect(run.tracker.openAgentIds == [Self.first, Self.second])
+    for _ in 0..<2 {
+      let events = run.tracker.translate(Self.taskList([Self.firstTask, Self.secondTask]))
+      #expect(!events.contains { isClose($0, of: Self.second) })
+      #expect(run.tracker.openAgentIds == [Self.first, Self.second])
+    }
+    // Left out again, it closes at the next list.
+    _ = run.tracker.translate(Self.taskList([Self.firstTask]))
+    let events = run.tracker.translate(Self.taskList([Self.firstTask]))
+    #expect(events.contains { isClose($0, of: Self.second) })
+    #expect(run.tracker.openAgentIds == [Self.first])
+  }
+
+  /// A missing agent closed at the result of a turn the owner stopped was stopped, not completed.
+  @Test func aMissingAgentClosedAfterAStopIsStopped() throws {
+    var run = replayed("subagent-background-parallel", through: 15)
+    #expect(run.tracker.openAgentIds == [Self.first, Self.second])
+    _ = run.tracker.translate(Self.taskList([Self.firstTask]))
+    run.tracker.markInterruptRequested()
+    let events = errorResult(&run.tracker)
+    let close = try #require(events.first { isClose($0, of: Self.second) })
+    #expect(status(close) == "stopped")
+    #expect(run.tracker.openAgentIds == [Self.first])
+  }
+
+  /// An agent closed `stopped` by the adapter (its notification never came in time) stays closed: a
+  /// notification arriving afterwards emits nothing.
+  @Test func aLateNotificationForAClosedAgentEmitsNothing() throws {
+    let lines = fixtureLines("subagent-background-stopped")
+    var run = replayed("subagent-background-stopped", through: 42)
+    #expect(run.tracker.openAgentIds == [Self.stoppedAgent])
+    let closes = run.tracker.closeOpenAgents(status: "stopped")
+    #expect(closes.filter { isClose($0, of: Self.stoppedAgent) }.count == 1)
+    #expect(run.tracker.translate(ClaudeStream.decodeFrame(lines[45])).isEmpty)
+    #expect(run.tracker.openAgentIds.isEmpty)
+  }
+
   @Test func aCloseDuringARunningTurnIsNotHeld() throws {
     var run = replayed("subagent-background-parallel", through: 15)
     let events = run.tracker.translate(

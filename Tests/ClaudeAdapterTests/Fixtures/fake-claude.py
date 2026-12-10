@@ -11,7 +11,8 @@ the real CLI does; "missing-late" fails the same way, but its stderr line is wri
 anything the docs call live-tested. "replay <fixture> [pause <n>[,<n>...]]" replays a recording: <fixture>
 is a name in this folder (".jsonl" optional) or an absolute path. Its lines go out from 0 up to the first
 pause (all of them with no pause); each later user message or control request (answered as below) sends
-the lines up to the next pause, then the rest. The k-th user message from the replay's own on replaces,
+the lines up to the next pause, then the rest. A pause written <n>@<seconds> waits that long instead
+and reads nothing. The k-th user message from the replay's own on replaces,
 in every line sent, the uuid of the recording's k-th replayed owner message (a replayed user frame with
 no origin). Nothing else is sent for those messages and no transcript is written; afterwards the fake
 answers stdin as usual. FAKE_CLAUDE_LOG=<file> appends one JSON line for the argv at
@@ -217,7 +218,11 @@ def answer_control(msg):
 def replay(msg, text):
     parts = text.split()
     name = parts[1]
-    pauses = [int(n) for n in parts[3].split(",")] if len(parts) >= 4 and parts[2] == "pause" else []
+    pauses = []
+    if len(parts) >= 4 and parts[2] == "pause":
+        for entry in parts[3].split(","):
+            at, _, seconds = entry.partition("@")
+            pauses.append((int(at), float(seconds) if seconds else None))
     if not os.path.isabs(name):
         name = os.path.join(os.path.dirname(os.path.abspath(__file__)), name if name.endswith(".jsonl") else name + ".jsonl")
     with open(name) as f:
@@ -247,12 +252,15 @@ def replay(msg, text):
 
     take(msg)
     position = 0
-    for stop in pauses + [len(lines)]:
+    for stop, seconds in pauses + [(len(lines), None)]:
         stop = max(position, min(stop, len(lines)))
         emit(lines[position:stop])
         position = stop
         if position >= len(lines):
             return
+        if seconds is not None:
+            time.sleep(seconds)
+            continue
         while True:
             pending = read()
             if pending.get("type") == "control_request":

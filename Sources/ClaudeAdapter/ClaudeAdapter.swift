@@ -43,10 +43,23 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
   private var pendingRequests: [String: PendingRequest] = [:]
   /// Per session, the send waiting for its acknowledgement: its uuid and the waiting `sendTurn`.
   private var ackWaiters: [String: (uuid: String, continuation: CheckedContinuation<Ack, Never>)] = [:]
-  /// Per session, the timer that releases a completed agent's held close when no wake-up turn comes.
-  private var holdReleases: [String: (token: UUID, task: Task<Void, Never>)] = [:]
+  /// Per session, the timer that releases a completed agent's held closes when no wake-up turn comes.
+  /// One timer covers the whole held set, armed at the first close held: a close held later may wait
+  /// less than the full window. `extended` once the wake-up's `init` has re-armed it at `holdCap`.
+  private var holdReleases: [String: (token: UUID, task: Task<Void, Never>, extended: Bool)] = [:]
   /// How long a completed agent's close waits for the wake-up turn (the spec's "When the phone is told").
   static let holdLimit: Duration = .seconds(2)
+  /// How long it waits, at most, once the wake-up's `init` has come: its first frame follows the API's
+  /// time to first byte, which can pass `holdLimit`.
+  static let holdCap: Duration = .seconds(30)
+  /// Per session, the wait after Stop's interrupt for the open agents' notifications; when it runs out,
+  /// every agent still open is closed `stopped`.
+  private var stopWaits: [String: (token: UUID, task: Task<Void, Never>)] = [:]
+  /// How long Stop waits for the agents' notifications. Internal, so a test can shorten it.
+  var stopWait: Duration = .seconds(10)
+
+  /// Shorten (or lengthen) Stop's wait for the agents' notifications, for tests.
+  func setStopWait(_ limit: Duration) { stopWait = limit }
   private var generation = 0
   private var scope: String?
   private var projectsDirectory: String?
@@ -245,6 +258,7 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
       for event in events { eventContinuation.yield(event) }
       ackWaiters.removeValue(forKey: id)?.continuation.resume(returning: .exited(tail))
       holdReleases.removeValue(forKey: id)?.task.cancel()
+      stopWaits.removeValue(forKey: id)?.task.cancel()
       pendingRequests = pendingRequests.filter { $0.value.sessionId != id }
       sessions[id] = nil
       applied[id] = nil
@@ -289,20 +303,26 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
   }
 
   /// Start the hold's timer when the tracker holds a completed agent's close, and drop it once nothing is
-  /// held (the wake-up turn released it).
+  /// held (the wake-up turn released it). Once the wake-up's `init` has come (`holdExtended`), the 2 s
+  /// timer is replaced by one of `holdCap`: the closes then wait for the turn's first frame or result.
   private func scheduleHoldRelease(sessionId id: String) {
     guard let tracker = trackers[id], tracker.hasHeldCloses else {
       holdReleases.removeValue(forKey: id)?.task.cancel()
       return
     }
-    guard holdReleases[id] == nil else { return }
+    let extended = tracker.holdExtended
+    if let running = holdReleases[id] {
+      guard extended, !running.extended else { return }
+      running.task.cancel()
+    }
     let token = UUID()
     let generation = tracker.generation
+    let limit = extended ? Self.holdCap : Self.holdLimit
     let task = Task { [weak self] in
-      guard (try? await Task.sleep(for: Self.holdLimit)) != nil else { return }
+      guard (try? await Task.sleep(for: limit)) != nil else { return }
       await self?.releaseHeldCloses(sessionId: id, generation: generation, token: token)
     }
-    holdReleases[id] = (token, task)
+    holdReleases[id] = (token, task, extended)
   }
 
   /// The hold's time is up: the held closes go out, unless the session's process is gone or another.
@@ -328,6 +348,7 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
       emit(closes, sessionId: id)
     }
     holdReleases.removeValue(forKey: id)?.task.cancel()
+    stopWaits.removeValue(forKey: id)?.task.cancel()
     trackers[id] = nil
     applied[id] = nil
     pendingRequests = pendingRequests.filter { $0.value.sessionId != id }
@@ -426,6 +447,8 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
         continuation.resume(returning: .acknowledged)
         return
       }
+      // A send still waiting on this session is overwritten: it is told it timed out, never left hanging.
+      ackWaiters.removeValue(forKey: id)?.continuation.resume(returning: .timedOut)
       ackWaiters[id] = (turnUuid, continuation)
       Task {
         try? await Task.sleep(for: .seconds(30))
@@ -490,7 +513,9 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
 
   /// The same `interrupt` control request as Stop: Claude Code kills its background agents, and their rows
   /// close through their notifications. Nothing open (or no process): nothing is sent. The interrupt is
-  /// marked on the tracker only while a turn runs, so a later turn is never taken for a stopped one.
+  /// marked on the tracker only while a turn runs, so a later turn is never taken for a stopped one. A
+  /// notification can be lost (or its `task_started` never seen): `stopWait` after the interrupt, every
+  /// agent still open is closed `stopped`, so the open work cannot outlive the stop.
   public func stopOpenWork(_ ref: NativeSessionRef) async throws {
     let id = ref.nativeSessionId
     guard let session = sessions[id], await session.isRunning, let tracker = trackers[id],
@@ -504,6 +529,34 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
         .cancellationUnconfirmed,
         "Claude Code did not confirm the stop of its agents: \(WorkspaceError.from(error).message)")
     }
+    scheduleStopWait(sessionId: id)
+  }
+
+  /// Arm Stop's wait, keyed like the hold's timer: a restart or an exit cancels it, and a later process
+  /// (another generation) is never touched.
+  private func scheduleStopWait(sessionId id: String) {
+    guard let tracker = trackers[id], !tracker.openAgentIds.isEmpty else { return }
+    stopWaits.removeValue(forKey: id)?.task.cancel()
+    let token = UUID()
+    let generation = tracker.generation
+    let limit = stopWait
+    let task = Task { [weak self] in
+      guard (try? await Task.sleep(for: limit)) != nil else { return }
+      await self?.closeStoppedAgents(sessionId: id, generation: generation, token: token)
+    }
+    stopWaits[id] = (token, task)
+  }
+
+  /// Stop's wait is up: every agent whose notification did not come closes `stopped`, after any held
+  /// closes; one that comes afterwards finds no open agent and emits nothing.
+  private func closeStoppedAgents(sessionId id: String, generation: Int, token: UUID) {
+    guard stopWaits[id]?.token == token else { return }
+    stopWaits[id] = nil
+    guard var tracker = trackers[id], tracker.generation == generation else { return }
+    let events = tracker.closeOpenAgents(status: "stopped")
+    trackers[id] = tracker
+    emit(events, sessionId: id)
+    scheduleHoldRelease(sessionId: id)
   }
 
   public func interrupt(_ ref: NativeSessionRef, turn: ActiveTurnRef) async throws -> StopReceipt {

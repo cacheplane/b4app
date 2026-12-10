@@ -38,10 +38,13 @@ public struct ClaudeTurnTracker: Sendable {
   /// The tool call that started the sub-agent a tool use belongs to, by tool use id: every write of the
   /// item names it, so the app draws the step under that call. Kept for the session: a refusal can
   /// close the use again, and a background agent's frames arrive after its turn, even after its end.
+  /// It, `toolTurns`, `agentTasks` and `declinedToolUses` live for the session (the tracker's life, one
+  /// process): a few short strings per tool use, bounded by the uses one process makes, and dropped
+  /// with the tracker at an exit or restart. Pruning them could lose a late frame's parent or turn.
   private var toolParents: [String: String] = [:]
   /// The turn each tool use belongs to, by tool use id: the turn of the agent it runs under, else the
   /// turn active at the use. Every write about the use, and every frame of a sub-agent, carries it,
-  /// whichever turn is active when it arrives. Kept for the session.
+  /// whichever turn is active when it arrives. Kept for the session (see `toolParents`).
   private var toolTurns: [String: String] = [:]
   /// Background agents launched and not ended, by their call's tool use id: the turn that started
   /// each, its task, and the last text it sent (its report, should its end carry none).
@@ -49,7 +52,8 @@ public struct ClaudeTurnTracker: Sendable {
   /// The calls of `openAgents`, in launch order.
   private var agentLaunches: [String] = []
   /// The task of each background agent's call, from its `task_started`, which comes before the call's
-  /// launch note. Kept until the agent ends.
+  /// launch note. Kept until the agent ends; a `task_started` for a call never launched stays for the
+  /// session (see `toolParents`).
   private var agentTasks: [String: String] = [:]
   /// Open agents a live-task frame left out: closed as completed at the next live-task frame or result,
   /// should their notification not come first.
@@ -57,8 +61,11 @@ public struct ClaudeTurnTracker: Sendable {
   /// Completed closes that arrived with no turn running. Claude Code begins a wake-up turn after each;
   /// the close waits for that turn's first frame, so the hub sees the turn before the agent's end.
   private var heldCloses: [AdapterEvent] = []
+  /// An `init` came while closes were held and no turn ran: the wake-up has begun (`holdExtended`).
+  private var wakeUpBegun = false
   /// Tool uses whose permission the app refused (the user's "Deny", a decline, a stop). Claude Code
-  /// reports each as an error result; it is the user's refusal, not the tool's failure (D-227).
+  /// reports each as an error result; it is the user's refusal, not the tool's failure (D-227). An
+  /// entry whose result never comes stays for the session (see `toolParents`).
   private var declinedToolUses: Set<String> = []
   /// Tool uses this turn closed as failed, as they were closed. Claude Code can say afterwards that it
   /// refused one itself (a `permission_denied` frame, the result's `permission_denials`); that one
@@ -149,10 +156,17 @@ public struct ClaudeTurnTracker: Sendable {
   /// Whether a completed agent's close waits for the next turn (`releaseHeldCloses`).
   public var hasHeldCloses: Bool { !heldCloses.isEmpty }
 
+  /// The wake-up turn has begun: its `init` arrived while closes were held and no turn ran. Its first
+  /// frame follows the API's time to first byte, so the adapter holds the closes longer (D-265).
+  public var holdExtended: Bool { wakeUpBegun && !heldCloses.isEmpty }
+
   /// The held closes, in order; none are held afterwards. The adapter calls this when the hold's time
   /// runs out; the next turn's first frame, a result, and `closeOpenAgents` release them too.
   public mutating func releaseHeldCloses() -> [AdapterEvent] {
-    defer { heldCloses = [] }
+    defer {
+      heldCloses = []
+      wakeUpBegun = false
+    }
     return heldCloses
   }
 
@@ -179,11 +193,18 @@ public struct ClaudeTurnTracker: Sendable {
     return close
   }
 
-  /// Close, as completed, the agents a live-task frame left out that no notification has ended since.
-  private mutating func closeMissingAgents() -> [AdapterEvent] {
-    let missing = openAgentIds.filter { missingAgents.contains($0) }
+  /// Close the agents a live-task frame left out that no notification has ended since, and that
+  /// `live` (the task ids a newer list names) does not name again: as completed, or as stopped once a
+  /// stop was asked for (no notification came to say how they ended).
+  private mutating func closeMissingAgents(live: Set<String> = []) -> [AdapterEvent] {
+    let missing = openAgentIds.filter { id in
+      guard missingAgents.contains(id) else { return false }
+      guard let task = openAgents[id]?.taskId ?? agentTasks[id] else { return true }
+      return !live.contains(task)
+    }
     missingAgents = []
-    return missing.map { closeAgent($0, status: "completed", summary: nil) }
+    let status = interruptRequested ? "stopped" : "completed"
+    return missing.map { closeAgent($0, status: status, summary: nil) }
   }
 
   /// Foreground agents of the active turn still in progress (an Agent or Task use with no result and no
@@ -228,12 +249,13 @@ public struct ClaudeTurnTracker: Sendable {
   }
 
   /// The live tasks: open agents whose task is left out are marked missing, after the ones an earlier
-  /// frame left out are closed. An agent whose task is not known is never marked.
+  /// frame left out, and this one does not list again, are closed. An agent whose task is not known is
+  /// never marked.
   private mutating func backgroundTasksChanged(_ body: JSONValue) -> [AdapterEvent] {
-    let closed = closeMissingAgents()
     let live = Set(
       (body["tasks"]?.arrayValue ?? []).filter { $0["task_type"]?.stringValue == "local_agent" }
         .compactMap { $0["task_id"]?.stringValue })
+    let closed = closeMissingAgents(live: live)
     for id in openAgentIds {
       if let task = openAgents[id]?.taskId ?? agentTasks[id], !live.contains(task) {
         missingAgents.insert(id)
@@ -326,6 +348,7 @@ public struct ClaudeTurnTracker: Sendable {
       // With no turn and no send, whose turn this is is not known until its first top-level frame.
       if activeTurnUuid == nil {
         heldInit = state
+        if !heldCloses.isEmpty { wakeUpBegun = true }
       } else {
         events.append(event(.turnStateChanged, state))
       }
@@ -721,6 +744,7 @@ public struct ClaudeTurnTracker: Sendable {
       pendingSendUuid = nil
     }
     heldInit = nil
+    wakeUpBegun = false
     events.append(
       AdapterEvent(
         kind: .connectionChanged, connectionId: connectionId, nativeIds: ["threadId": sessionId],

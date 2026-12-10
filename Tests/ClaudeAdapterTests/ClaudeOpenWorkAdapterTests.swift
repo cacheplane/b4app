@@ -98,6 +98,51 @@ import WorkspaceProtocol
     await rig.adapter.dispose()
   }
 
+  /// The wake-up's `init` comes right after the notification, but its first frame waits on the API: here
+  /// 3 s (`pause <n>@3`), past the 2 s hold. From the `init` on, the close waits for that frame.
+  @Test func aHeldCloseWaitsForASlowWakeUpsFirstFrame() async throws {
+    let rig = try Rig()
+    let lines = fixtureLines("subagent-background-parallel")
+    // Lines 0–29 (the first turn), 44 (the notification), 45 (the wake-up's `init`), then 46–56.
+    let path = try cut(rig, Array(lines[0...29]) + Array(lines[44...56]))
+    let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+    _ = try await rig.turn(ref, "replay \(path) pause 32@3")
+    try await rig.collector.waitFor(timeout: .seconds(10), Self.isRuntimeAck)
+    try await rig.collector.waitFor(timeout: .seconds(10)) { Self.isAgentClose($0, Self.parallelSecond) }
+    let events = await rig.collector.events
+    let ack = try #require(events.firstIndex(where: Self.isRuntimeAck))
+    let close = try #require(events.firstIndex { Self.isAgentClose($0, Self.parallelSecond) })
+    #expect(ack < close)
+    #expect(events[close].payload["item"]?["status"]?.stringValue == "completed")
+    await rig.adapter.dispose()
+  }
+
+  /// Stop with an agent open whose notification never comes: the adapter closes it `stopped` once the
+  /// stop's wait (shortened here) runs out.
+  @Test func stopClosesAnAgentWhoseNotificationNeverComes() async throws {
+    let rig = try Rig()
+    await rig.adapter.setStopWait(.milliseconds(300))
+    let lines = fixtureLines("subagent-background-stopped")
+    // Through line 42: the turn has ended and the agent runs; its notification (line 45) is never sent.
+    let path = try cut(rig, Array(lines[0...42]))
+    let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+    let receipt = try await rig.turn(ref, "replay \(path)")
+    try await rig.collector.waitFor {
+      $0.kind == .turnFinished && $0.nativeIds["turnId"] == receipt.nativeTurnId
+    }
+    try await rig.adapter.stopOpenWork(ref)
+    #expect(try rig.controls("interrupt").count == 1)
+    let close = try await rig.collector.waitFor(timeout: .seconds(5)) {
+      Self.isAgentClose($0, Self.stoppedAgent)
+    }
+    #expect(close.payload["item"]?["status"]?.stringValue == "stopped")
+    #expect(close.nativeIds["turnId"] == receipt.nativeTurnId)
+    // Nothing is open any more: a second Stop sends nothing.
+    try await rig.adapter.stopOpenWork(ref)
+    #expect(try rig.controls("interrupt").count == 1)
+    await rig.adapter.dispose()
+  }
+
   @Test func stopOpenWorkInterruptsOnlyWithAgentsOpen() async throws {
     let rig = try Rig()
     let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
@@ -189,7 +234,7 @@ import WorkspaceProtocol
   /// A restart under open agents cannot be reached through `sendTurn`, which refuses it
   /// (`aRestartingSendIsRefusedWhileAgentsRun`); the closes a restart emits are the tracker's
   /// `closeOpenAgents` (`exitClosesOpenAgentsAsStopped`). Here: a restart with none open closes nothing.
-  @Test func aRestartClosesOpenAgents() async throws {
+  @Test func aRestartWithNothingOpenClosesNothing() async throws {
     let rig = try Rig()
     let ref = try await rig.adapter.createSession(
       NewSessionInput(workingDirectory: rig.workDir, model: "opus"))
