@@ -26,3 +26,10 @@ A fix wave after the final review: a held close waits through the wake-up's star
 - `swift test --filter "ClaudeAdapterTests|ClaudeRuntimeTurnTests"`, three runs: `Test run with 164 tests in 17 suites passed` each time (about 8.3 s).
 - With `B4APP_TEST_POSTGRES_DIR=/tmp/b4pg-vb`: `swift test --filter "WorkspaceStorageTests|CoordinatorTests"`: `Test run with 578 tests in 76 suites passed`, exit 0. `swift test --skip "WorkspaceStorageTests|CoordinatorTests"`: `Test run with 1806 tests in 193 suites passed`, exit 0. 2384 tests in all, none failed and none rerun.
 - `swift format lint --strict --recursive Sources Tests Apps Package.swift`: no output, exit 0.
+
+### Live check (2026-12-10, Claude Code 2.1.282)
+
+- `B4APP_LIVE_CLAUDE=1 swift test --filter ClaudeOpenWorkLiveTests`: 2 tests passed against the real CLI (Sonnet, bypass permissions in a scratch folder).
+  - `aBackgroundAgentOutlivesItsTurnAndWakesClaudeCode` (28 s): the agent stayed open past the turn that launched it, the wake-up was acknowledged as a runtime turn before the agent closed `completed`, and the wake-up turn finished with origin `task-notification`.
+  - `stopEndsARunningBackgroundAgent` (23 s): `stopOpenWork` closed a running agent `stopped`, and no turn was left unfinished.
+- Not checked live: the coordinator path, since the store refuses commands until a passkey sign-in in the app; the recordings cover it (`ClaudeRuntimeTurnTests`). Also not checked: the app's screens and the phone.

@@ -23,7 +23,8 @@ struct ClaudeOpenWorkLiveTests {
       try #require(inspection.authStatus == .authenticated, "Run `claude auth login` before the live test")
       let cwd = NSTemporaryDirectory() + "b4app-claude-agents-\(UUID().uuidString.prefix(8))"
       try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
-      let ref = try await adapter.createSession(NewSessionInput(workingDirectory: cwd, model: "sonnet"))
+      let ref = try await adapter.createSession(
+        NewSessionInput(workingDirectory: cwd, model: "sonnet", permission: "bypassPermissions"))
       return Rig(adapter: adapter, events: events, ref: ref, cwd: cwd)
     }
 
