@@ -34,6 +34,8 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
   private let eventStream: AsyncStream<AdapterEvent>
   private let eventContinuation: AsyncStream<AdapterEvent>.Continuation
   private var loadedThreads: Set<String> = []
+  /// The command items each running turn started, by native turn id; dropped when the turn completes.
+  private var commandItems: [String: Set<String>] = [:]
   private var loadedGeneration = 0
   private var pendingRequests: [String: PendingRequest] = [:]
   private var account: CodexAccount?
@@ -125,6 +127,7 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
       if case .notification("account/rateLimits/updated", _) = message {
         Task { await self.followRateLimits(generation: generation) }
       }
+      noteCommands(message)
       if case .notification("serverRequest/resolved", let params) = message {
         let requestId = params["requestId"]
         let key = requestId?.stringValue ?? requestId?.numberValue.map { String(Int($0)) } ?? ""
@@ -281,6 +284,7 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
       return result
     } catch {
       let failure = WorkspaceError.from(error)
+      if let busy = Self.openElsewhere(failure) { throw busy }
       if failure.details?["rpcCode"]?.numberValue == -32600 {
         let id = ref.nativeSessionId
         let message = failure.message.lowercased()
@@ -349,7 +353,7 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
           .submissionUnknown, "Codex did not acknowledge the turn; it may still have started.",
           details: failure.details)
       }
-      throw failure
+      throw Self.openElsewhere(failure) ?? failure
     }
     // `thread/compact/start` answers `{}`; its turn is named by the `turn/started` that follows.
     if command?.method == "thread/compact/start" {
@@ -382,6 +386,22 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
   }
 
   /// Codex's words for a thread it has nothing of: "… not found", or "no rollout found for thread id …".
+  /// Codex lets one process write a thread at a time (`~/.codex/thread-writer-locks`). When another
+  /// holds it, Codex refuses with "thread <id> already has an active writer", under more than one
+  /// RPC code, and its own clients match on the words; so does this. Nil for any other failure.
+  static func openElsewhere(_ failure: WorkspaceError) -> WorkspaceError? {
+    guard failure.details?["rpcCode"] != nil,
+      failure.message.localizedCaseInsensitiveContains("already has an active writer")
+    else { return nil }
+    var details = failure.details?.objectValue ?? [:]
+    details["reason"] = "native_session_busy"
+    details["nativeMessage"] = .string(failure.message)
+    return WorkspaceError(
+      .protocolInvalid,
+      "This Codex thread is open in another app, which holds it for writing. Close the thread there, or quit that app, then choose Check again. Nothing was sent.",
+      details: .object(details))
+  }
+
   static func saysAlreadyGone(_ message: String) -> Bool {
     message.localizedCaseInsensitiveContains("not found")
       || message.localizedCaseInsensitiveContains("no rollout found")
@@ -389,6 +409,9 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
 
   public func interrupt(_ ref: NativeSessionRef, turn: ActiveTurnRef) async throws -> StopReceipt {
     let server = try await ensureStarted()
+    // Taken before the interrupt: Codex reports the turn completed right after answering it, and that
+    // report drops the turn's commands here.
+    let started = commandItems[turn.nativeTurnId] ?? []
     do {
       _ = try await server.request(
         "turn/interrupt",
@@ -398,7 +421,43 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
         .cancellationUnconfirmed, "Codex did not confirm the interrupt: \(WorkspaceError.from(error).message)"
       )
     }
+    commandItems[turn.nativeTurnId] = nil
+    await endCommands(started, threadId: ref.nativeSessionId, server: server)
     return StopReceipt(confirmed: true, outcome: nil)
+  }
+
+  private func noteCommands(_ message: RpcMessage) {
+    guard case .notification(let method, let params) = message else { return }
+    switch method {
+    case "item/started":
+      guard params["item"]?["type"]?.stringValue == "commandExecution",
+        let turnId = params["turnId"]?.stringValue, let itemId = params["item"]?["id"]?.stringValue
+      else { return }
+      commandItems[turnId, default: []].insert(itemId)
+    case "turn/completed":
+      if let turnId = params["turn"]?["id"]?.stringValue { commandItems[turnId] = nil }
+    default:
+      break
+    }
+  }
+
+  /// Codex 0.166 ends an interrupted turn but leaves its running commands alive as background
+  /// terminals. End the ones this turn started; any an earlier turn left running are not touched. A
+  /// Codex that refuses the requests (not offered, or not experimental) leaves the stop as it was.
+  private func endCommands(_ started: Set<String>, threadId: String, server: CodexAppServer) async {
+    guard !started.isEmpty else { return }
+    guard
+      let listed = try? await server.request(
+        "thread/backgroundTerminals/list", ["threadId": .string(threadId)])
+    else { return }
+    for terminal in listed["data"]?.arrayValue ?? [] {
+      guard let itemId = terminal["itemId"]?.stringValue, started.contains(itemId),
+        let processId = terminal["processId"]?.stringValue
+      else { continue }
+      _ = try? await server.request(
+        "thread/backgroundTerminals/terminate",
+        ["threadId": .string(threadId), "processId": .string(processId)])
+    }
   }
 
   public func respond(_ ref: RuntimeRequestRef, response: RuntimeResponse) async throws {

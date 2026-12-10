@@ -352,8 +352,8 @@ private func seeded() throws -> WorkspaceDatabase {
     _ = try item("ta", "a3", ["agent": true, "status": "completed"])
     _ = try item("ta", "a4", ["status": "inProgress"])
     _ = try item("tb", "b1", ["agent": true, "status": "inProgress"])
-    #expect(try db.openAgentCount(turnId: "ta") == 2)
-    #expect(try db.openAgentCount(turnId: "tb") == 1)
+    #expect(try db.openAgentCount(threadId: "t1", turnId: "ta") == 2)
+    #expect(try db.openAgentCount(threadId: "t1", turnId: "tb") == 1)
     _ = try db.updateTurn(id: "ta") { $0.openWork = 2 }
     _ = try db.updateTurn(id: "tb") { $0.openWork = 0 }
     #expect(try db.openAgentItemIds(threadId: nil) == ["t1": [a1, a2]])
