@@ -1,0 +1,259 @@
+import Foundation
+import WorkspaceProtocol
+
+/// Sits in front of `CodexEventTranslator` and gives Codex's sub-agents their one-row shape (design
+/// 2026-11-19, "Codex" and "An agent's life"). A sub-agent is a thread of its own, named by a `started`
+/// `subAgentActivity` item on its parent and ended by a `completed` one; this tracker turns the pair into
+/// one `subAgent` item (`agent: true`) on the parent's turn, re-addresses the child's items and requests
+/// to the parent thread and the root turn under that item, and drops the child's other traffic. It also
+/// marks a `turn/started` the owner did not send as `origin: "runtime"`.
+public struct CodexAgentTracker: Sendable {
+  private struct Child: Sendable {
+    var parentThreadId: String
+    var rootTurnId: String
+    var currentTurnId: String?
+    var title: String
+    var agentPath: String?
+    var lastMessage: String?
+    var pending: [String] = []
+    var closed = false
+  }
+
+  private var children: [String: Child] = [:]
+  /// Threads that turned out to be a child (their turn names a root turn that is not their own) with no
+  /// `started` activity seen: everything on them is dropped.
+  private var foreign: Set<String> = []
+  private var pendingSends: [String: Int] = [:]
+  public private(set) var closedByLastMessage: [String] = []
+
+  private static let log = CodexLog.logger("codex.agents")
+
+  public init() {}
+
+  public mutating func reset() {
+    children = [:]
+    foreign = []
+    pendingSends = [:]
+    closedByLastMessage = []
+  }
+
+  public mutating func noteSend(threadId: String) { pendingSends[threadId, default: 0] += 1 }
+
+  public mutating func sendFailed(threadId: String) {
+    guard let count = pendingSends[threadId], count > 0 else { return }
+    pendingSends[threadId] = count == 1 ? nil : count - 1
+  }
+
+  public func openChildTurns(parentThreadId: String) -> [(threadId: String, turnId: String)] {
+    children.compactMap { id, child in
+      guard !child.closed, child.parentThreadId == parentThreadId, let turn = child.currentTurnId else {
+        return nil
+      }
+      return (threadId: id, turnId: turn)
+    }.sorted { $0.threadId < $1.threadId }
+  }
+
+  public func pendingRequests(ofAgent agentThreadId: String) -> [String] {
+    children[agentThreadId]?.pending ?? []
+  }
+
+  public static func nativeItemId(agent threadId: String) -> String { "agent:\(threadId)" }
+
+  // MARK: - Processing
+
+  public mutating func process(
+    _ message: RpcMessage, connectionId: String, generation: Int
+  )
+    -> [AdapterEvent]
+  {
+    closedByLastMessage = []
+    switch message {
+    case .request(let id, _, let params):
+      return request(message, id: id, params: params, connectionId: connectionId, generation: generation)
+    case .notification(let method, let params):
+      return notification(
+        message, method: method, params: params, connectionId: connectionId, generation: generation)
+    default:
+      return CodexEventTranslator.translate(message, connectionId: connectionId, generation: generation)
+    }
+  }
+
+  private mutating func request(
+    _ message: RpcMessage, id: RpcId, params: JSONValue, connectionId: String, generation: Int
+  ) -> [AdapterEvent] {
+    var events = CodexEventTranslator.translate(message, connectionId: connectionId, generation: generation)
+    guard let threadId = params["threadId"]?.stringValue ?? params["conversationId"]?.stringValue else {
+      return events
+    }
+    if foreign.contains(threadId) { return [] }
+    guard var child = children[threadId] else { return events }
+    if child.closed { return [] }
+    let requestId = CodexEventTranslator.requestIdString(id)
+    child.pending.append(requestId)
+    children[threadId] = child
+    for index in events.indices { readdress(&events[index], child) }
+    return events
+  }
+
+  private mutating func notification(
+    _ message: RpcMessage, method: String, params: JSONValue, connectionId: String, generation: Int
+  ) -> [AdapterEvent] {
+    let threadId = params["threadId"]?.stringValue
+    switch method {
+    case "turn/started":
+      guard let threadId, let turnId = params["turn"]?["id"]?.stringValue else { break }
+      if foreign.contains(threadId) { return [] }
+      if var child = children[threadId] {
+        if !child.closed {
+          child.currentTurnId = turnId
+          children[threadId] = child
+        }
+        return []
+      }
+      if let root = params["turn"]?["rootTurnId"]?.stringValue, root != turnId {
+        foreign.insert(threadId)
+        Self.log.debug("dropping thread \(threadId, privacy: .public): a child with no started activity")
+        return []
+      }
+      var events = CodexEventTranslator.translate(
+        message, connectionId: connectionId, generation: generation)
+      let sends = pendingSends[threadId] ?? 0
+      if sends > 0 {
+        pendingSends[threadId] = sends == 1 ? nil : sends - 1
+      } else {
+        for index in events.indices where events[index].kind == .turnAcknowledged {
+          if case .object(var payload) = events[index].payload {
+            payload["origin"] = "runtime"
+            events[index].payload = .object(payload)
+          }
+        }
+      }
+      return events
+    case "item/started", "item/completed":
+      if let item = params["item"], item["type"]?.stringValue == "subAgentActivity" {
+        return activity(
+          item, params: params, completed: method == "item/completed", connectionId: connectionId,
+          generation: generation)
+      }
+      guard let threadId else { break }
+      if foreign.contains(threadId) { return [] }
+      guard var child = children[threadId] else { break }
+      if child.closed { return [] }
+      if method == "item/completed", params["item"]?["type"]?.stringValue == "agentMessage",
+        let text = params["item"]?["text"]?.stringValue
+      {
+        child.lastMessage = text
+        children[threadId] = child
+      }
+      var events = CodexEventTranslator.translate(
+        message, connectionId: connectionId, generation: generation)
+      for index in events.indices {
+        readdress(&events[index], child)
+        if case .object(var payload) = events[index].payload, case .object(var item)? = payload["item"] {
+          item["parentNativeItemId"] = .string(Self.nativeItemId(agent: threadId))
+          payload["item"] = .object(item)
+          events[index].payload = .object(payload)
+        }
+      }
+      return events
+    case "turn/completed":
+      guard let threadId else { break }
+      if foreign.contains(threadId) { return [] }
+      guard children[threadId] != nil else { break }
+      let status = params["turn"]?["status"]?.stringValue
+      switch status {
+      case "interrupted":
+        return close(threadId, status: "stopped", connectionId: connectionId, generation: generation)
+      case "failed":
+        return close(threadId, status: "failed", connectionId: connectionId, generation: generation)
+      default: return []
+      }
+    case "serverRequest/resolved":
+      guard let requestId = params["requestId"] else { break }
+      let text = requestId.stringValue ?? requestId.numberValue.map { String(Int($0)) } ?? ""
+      for (agent, var child) in children where child.pending.contains(text) {
+        child.pending.removeAll { $0 == text }
+        children[agent] = child
+        var events = CodexEventTranslator.translate(
+          message, connectionId: connectionId, generation: generation)
+        for index in events.indices { readdress(&events[index], child) }
+        return events
+      }
+    case "item/agentMessage/delta", "turn/plan/updated", "thread/status/changed":
+      if let threadId, foreign.contains(threadId) || children[threadId] != nil { return [] }
+    default:
+      break
+    }
+    if let threadId, foreign.contains(threadId) || children[threadId] != nil { return [] }
+    return CodexEventTranslator.translate(message, connectionId: connectionId, generation: generation)
+  }
+
+  // MARK: - The agent's row
+
+  private mutating func activity(
+    _ item: JSONValue, params: JSONValue, completed: Bool, connectionId: String, generation: Int
+  ) -> [AdapterEvent] {
+    guard let kind = item["kind"]?.stringValue, let agent = item["agentThreadId"]?.stringValue,
+      let parent = params["threadId"]?.stringValue, let turn = params["turnId"]?.stringValue
+    else { return [] }
+    switch kind {
+    case "started":
+      guard children[agent] == nil else { return [] }
+      let path = item["agentPath"]?.stringValue
+      let title = path?.split(separator: "/").last.map(String.init) ?? "agent"
+      children[agent] = Child(
+        parentThreadId: parent, rootTurnId: turn, title: title, agentPath: path)
+      Self.log.debug("agent \(agent, privacy: .public) started under \(parent, privacy: .public)")
+      return [
+        agentEvent(
+          .toolStarted, agent: children[agent]!, agentThreadId: agent, status: "inProgress",
+          connectionId: connectionId, generation: generation)
+      ]
+    case "completed":
+      guard completed else { return [] }
+      return close(agent, status: "completed", connectionId: connectionId, generation: generation)
+    default:
+      return []
+    }
+  }
+
+  private mutating func close(
+    _ agent: String, status: String, connectionId: String, generation: Int
+  )
+    -> [AdapterEvent]
+  {
+    guard var child = children[agent], !child.closed else { return [] }
+    child.closed = true
+    children[agent] = child
+    closedByLastMessage = [agent]
+    Self.log.debug("agent \(agent, privacy: .public) closed: \(status, privacy: .public)")
+    return [
+      agentEvent(
+        .toolCompleted, agent: child, agentThreadId: agent, status: status, connectionId: connectionId,
+        generation: generation)
+    ]
+  }
+
+  private func agentEvent(
+    _ kind: EventKind, agent child: Child, agentThreadId: String, status: String, connectionId: String,
+    generation: Int
+  ) -> AdapterEvent {
+    let itemId = Self.nativeItemId(agent: agentThreadId)
+    var item: [String: JSONValue] = [
+      "id": .string(itemId), "type": "subAgent", "agent": true, "title": .string(child.title),
+      "status": .string(status), "agentThreadId": .string(agentThreadId),
+    ]
+    if let path = child.agentPath { item["agentPath"] = .string(path) }
+    if kind == .toolCompleted, let output = child.lastMessage { item["output"] = .string(output) }
+    return AdapterEvent(
+      kind: kind, connectionId: connectionId,
+      nativeIds: ["threadId": child.parentThreadId, "turnId": child.rootTurnId, "itemId": itemId],
+      adapterGeneration: generation,
+      payload: ["item": .object(item), "role": "tool", "type": "subAgent"])
+  }
+
+  private func readdress(_ event: inout AdapterEvent, _ child: Child) {
+    event.nativeIds["threadId"] = child.parentThreadId
+    event.nativeIds["turnId"] = child.rootTurnId
+  }
+}
