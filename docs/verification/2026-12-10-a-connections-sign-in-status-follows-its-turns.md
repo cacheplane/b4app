@@ -1,0 +1,8 @@
+## 2026-12-10: A connection's sign-in status follows its turns (D-269)
+
+- **Found.** Smoke test of the Local build from main (3148207f): `connection list` gave Claude Code `required` (last changed 2026-11-21) and Codex `authenticated`, while `claude auth status` said signed in and Codex's app-server found no account. A Claude Code turn completed and the connection still read `required`; Settings → Connections showed Claude Code "Sign-in needed" beside "As of 2 min ago, from the last turn". `connection inspect` set each right.
+- **Red.** `aCompletedTurnClearsSignInNeeded` (Codex and Claude Code: still `required` after the completed turn, 2 issues) and `aReconcileChecksSignInNeededAgain` (`connectionsRechecked` 0, still `required`, 2 issues). A first form of the first test waited for an `authenticated` `connection.changed` and passed on an earlier event; it now reads the stored state and the last such event.
+- **Green.** The three cases and the rest of `FailureTests` pass (4 tests listed).
+- **Gates.** `swift test` in CI's two processes: 618 tests in 88 suites (`WorkspaceStorageTests`, `CoordinatorTests`) and 1911 tests in 201 suites, all passed. `swift format lint --strict` and `Scripts/docs-index.sh --check` clean.
+- **On screen (CLI).** A Local build of this branch: with Codex signed in again by the owner and its connection reading `required`, making a Codex thread read the account and set `authenticated` before any turn, so the completed-turn rule was not what changed it live. A Codex turn then completed (`- Apple - Banana - Mango`, the command, `done`), and a Codex Stop ended its `sleep 90` within a second (D-267 on main).
+- **Not checked.** The completed-turn rule against a real runtime; the reconcile on a real wake or reconnect.
