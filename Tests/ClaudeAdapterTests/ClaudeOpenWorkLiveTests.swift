@@ -4,7 +4,7 @@ import WorkspaceProtocol
 
 @testable import ClaudeAdapter
 
-/// Opt-in live check of background agents against the installed `claude` CLI (D-269): an agent outlives
+/// Opt-in live check of background agents against the installed `claude` CLI (D-272): an agent outlives
 /// the turn that launched it, its end wakes Claude Code into a runtime turn that is acknowledged before
 /// the agent closes, and Stop ends an agent that is still running. Needs `claude auth login`. Enabled only
 /// with `B4APP_LIVE_CLAUDE=1`; never in CI.

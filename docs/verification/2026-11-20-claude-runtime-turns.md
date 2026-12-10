@@ -1,4 +1,4 @@
-## 2026-11-20: Claude Code runtime turns and open work (D-269)
+## 2026-11-20: Claude Code runtime turns and open work (D-272)
 
 The third part of the runtime turns design: the Claude adapter keeps background agents open past their turn, makes a runtime turn of each wake-up, folds a wake-up into a waiting send, refuses a send that would restart Claude Code under open agents, and stops open work; the coordinator counts open work in SQL and asks the adapter before it makes a send's row. Built on `blove/claude-runtime-turns`. Fixture-tested on the replayed recordings; not live-tested, and not seen in the app.
 
@@ -9,7 +9,7 @@ The third part of the runtime turns design: the Claude adapter keeps background 
 - CI's split, with `B4APP_TEST_POSTGRES_DIR=/tmp/b4pg-vb`: `swift test --filter "WorkspaceStorageTests|CoordinatorTests"`: `Test run with 578 tests in 76 suites passed`, exit 0. `swift test --skip "WorkspaceStorageTests|CoordinatorTests"`: `Test run with 1800 tests in 193 suites passed`, exit 0. 2378 tests in all, none failed and none rerun.
 - Earlier, the whole suite in one process (not CI's split) on a Mac with a load average near 60 on 10 cores: `Test run with 2378 tests in 269 suites`, three runs failing with 2, 1 and 13 issues, every one a timeout in a suite this change does not touch and different each run: `PairLinkTests/aSwitchKeepsTheNewSignInBeforeEndingTheOldSession` and `TurnEndGuardTests/aTurnEndingKeepsTheLiveTextOfAnotherRunningTurn` (run 1), `DenseTranscriptViewTests/openingATurnLeavesItsLineWhereItWas` (run 2), and the fake Codex's handshake reported `incompatible` in `CodexAppServerTests/inspectsThroughTheHandshakeAndAccountRead`, `SessionServiceTests/runsAWholeConversationOverTheSocket`, `aStartWithNoFolderMakesOneAndHasNoEnvironment` and `UsageTests/codexCheckStoresUsage` (run 3). Each suite passed when run again on its own.
 - `swift format lint --strict --recursive Sources Tests Apps Package.swift`: no output, exit 0.
-- `Scripts/docs-index.sh --check`: passes after main was merged and the decision renumbered to D-269 (D-265 to D-268 were taken on main meanwhile).
+- `Scripts/docs-index.sh --check`: passes after main was merged and the decision renumbered to D-269 (D-265 to D-268 were taken on main meanwhile), then to D-272 when main took D-269 and open pull requests D-270 and D-271.
 
 ### Tests added in the change
 

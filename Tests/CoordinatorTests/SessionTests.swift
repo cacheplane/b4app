@@ -2099,6 +2099,47 @@ actor EventCollector {
     await h.stop()
   }
 
+  /// A turn that completes shows the sign-in works: a connection marked `required` by an earlier
+  /// failure is `authenticated` again, and viewers are told.
+  @Test(arguments: ["codex", "claude"])
+  func aCompletedTurnClearsSignInNeeded(kind: String) async throws {
+    let h = try await Harness.start()
+    let connection = kind == "codex" ? try await h.addCodex() : try await h.addClaude()
+    let thread = try await h.newThread(connection)
+    let failed = try await h.send(thread, kind == "codex" ? "signout now" : "fail now")
+    try await h.events.waitFor { $0.kind == .turnFinished && $0.turnId == failed.id }
+    try await h.events.waitFor {
+      $0.kind == .connectionChanged && $0.connectionId == connection.id
+        && $0.payload["authStatus"]?.stringValue == "required"
+    }
+    let again = try await h.send(thread, "hello again")
+    let finished = try await h.events.waitFor { $0.kind == .turnFinished && $0.turnId == again.id }
+    #expect(finished.payload["outcome"]?.stringValue == "completed")
+    // Stored by the time the turn's end is published.
+    let listed = try await h.client.request(ConnectionList.self, ConnectionList.Params())
+    #expect(listed.connections.first { $0.id == connection.id }?.authStatus == .authenticated)
+    let told = await h.events.events.map(\.event).filter {
+      $0.kind == .connectionChanged && $0.connectionId == connection.id
+    }
+    #expect(told.last?.payload["authStatus"]?.stringValue == "authenticated")
+    await h.stop()
+  }
+
+  /// A wake or reconnect checks again a connection marked `required`, as it does an offline one, so
+  /// a sign-in made outside the app (`claude auth login`, `codex login`) shows without a turn.
+  @Test func aReconcileChecksSignInNeededAgain() async throws {
+    let h = try await Harness.start()
+    let connection = try await h.addCodex()
+    _ = try h.coordinator.database.updateConnection(id: connection.id) { $0.authStatus = .required }
+    let result = try await h.client.request(
+      WorkspaceReconcile.self, .init(reason: "test-wake"),
+      options: RequestOptions(operationId: UUID().uuidString, timeout: .seconds(60)))
+    #expect(result.connectionsRechecked == 1)
+    let listed = try await h.client.request(ConnectionList.self, ConnectionList.Params())
+    #expect(listed.connections.first { $0.id == connection.id }?.authStatus == .authenticated)
+    await h.stop()
+  }
+
   /// A15: an allowance failure is recorded with the connection's label and never retried.
   @Test func allowanceFailuresAreRecordedNotRetried() async throws {
     let h = try await Harness.start()
