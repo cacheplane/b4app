@@ -522,6 +522,10 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
     guard let session = sessions[id], await session.isRunning, let tracker = trackers[id],
       !tracker.openAgentIds.isEmpty
     else { return }
+    // The agents open at the Stop, taken before the interrupt goes out: while it is awaited the actor
+    // handles the process's frames, and an agent launched meanwhile is not the Stop's to close.
+    let agents = tracker.openAgentIds
+    let generation = tracker.generation
     if tracker.activeTurnUuid != nil { trackers[id]?.markInterruptRequested() }
     do {
       _ = try await session.control("interrupt", ["cancel_queued": true], timeout: .seconds(15))
@@ -530,17 +534,17 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
         .cancellationUnconfirmed,
         "Claude Code did not confirm the stop of its agents: \(WorkspaceError.from(error).message)")
     }
-    scheduleStopWait(sessionId: id)
+    scheduleStopWait(sessionId: id, agents: agents, generation: generation)
   }
 
-  /// Arm Stop's wait, keyed like the hold's timer: a restart or an exit cancels it, and a later process
-  /// (another generation) is never touched.
-  private func scheduleStopWait(sessionId id: String) {
-    guard let tracker = trackers[id], !tracker.openAgentIds.isEmpty else { return }
-    let agents = tracker.openAgentIds
+  /// Arm Stop's wait for `agents` (those open at the Stop), keyed like the hold's timer: a restart or an
+  /// exit cancels it, and a later process (another generation) is never touched.
+  private func scheduleStopWait(sessionId id: String, agents: [String], generation: Int) {
+    guard let tracker = trackers[id], tracker.generation == generation,
+      tracker.openAgentIds.contains(where: agents.contains)
+    else { return }
     stopWaits.removeValue(forKey: id)?.task.cancel()
     let token = UUID()
-    let generation = tracker.generation
     let limit = stopWait
     let task = Task { [weak self] in
       guard (try? await Task.sleep(for: limit)) != nil else { return }
