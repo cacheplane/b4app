@@ -482,16 +482,24 @@ import WorkspaceProtocol
     #expect(Set(ids(result)).count == result.count)
   }
 
-  /// A message sent while the turn ran joins it: both of the owner's messages stand above the line,
-  /// in the order sent, and the answer stays the turn's last message with text.
-  @Test func aMessageSentDuringTheTurnStandsAboveItsLine() {
+  /// A message sent while the turn ran joins it. Closed and ended, the work is folded: both of the
+  /// owner's messages stand above the line, in the order sent, and the answer stays the turn's last
+  /// message with text. Where the turn's work is drawn (running, or opened) the later message stands
+  /// where it came, after what came before it (seen live 2026-12-11: above Codex's "I'll run it now").
+  @Test func aMessageSentDuringTheTurnStandsWhereItCame() {
     let sent = [
       user("u1"), reasoning("r1"), message("m1", text: "Looking."), user("u2"), tool("k1"), message("m2"),
     ]
     let ended = entries(sent, turns: [turn("t1")])
     #expect(ids(ended) == ["u1", "u2", "steps-t1", "m2"])
     let running = entries(sent, turns: [turn("t1", .running, nil)])
-    #expect(Array(ids(running).prefix(3)) == ["u1", "u2", "steps-t1"])
+    #expect(ids(running) == ["u1", "steps-t1", "m1", "u2", "m2"])
+    let opened = entries(sent, turns: [turn("t1")], open: ["t1"])
+    #expect(ids(opened) == ["u1", "steps-t1", "r1", "m1", "u2", "k1", "m2"])
+    // Sent before anything came back: it stands with the first, above the line.
+    let early = entries(
+      [user("u1"), user("u2"), message("m1")], turns: [turn("t1", .running, nil)])
+    #expect(ids(early) == ["u1", "u2", "steps-t1", "m1"])
   }
 
   @Test func aTurnTheListDoesNotKnowIsDrawnAsEnded() throws {

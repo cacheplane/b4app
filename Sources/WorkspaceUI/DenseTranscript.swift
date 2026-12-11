@@ -354,19 +354,28 @@ enum DenseTranscript {
     let shownIds = Set(visible.map(\.id))
     let folded = rest.filter { !shownIds.contains($0.id) }
 
-    var entries: [Entry] = users.map(Entry.item)
+    let opened = isOpen && !folded.isEmpty
+    // The owner's messages sent before anything came back stand above the line. One sent during the
+    // turn (D-277) does too while the work is folded; where the work is drawn (running, or opened) it
+    // stands where it came, after what came before it.
+    let lead = shown.prefix(while: { $0.role == .user }).map(\.id)
+    let placed = Set((running || opened) ? lead : users.map(\.id))
+    var entries: [Entry] = users.filter { placed.contains($0.id) }.map(Entry.item)
     // A running turn always has its line: it is the one place that says the turn is working. An ended
     // one has it when something folds.
     if running || !folded.isEmpty {
       entries.append(.line(activityLine(key: key, folded: folded, turn: turn, tree: rows.tree)))
     }
-    if isOpen && !folded.isEmpty {
-      // Opened, the work is drawn row by row where it stands; what the closed group shows is unchanged.
-      entries += rest.flatMap { item in
-        shownIds.contains(item.id) ? [.item(item)] : rows.entries(for: item, turn: turn)
+    // What follows the line, in the order it came: the owner's later messages among it.
+    entries += shown.flatMap { item -> [Entry] in
+      switch item.role {
+      case .user: return placed.contains(item.id) ? [] : [.item(item)]
+      case .system: return []
+      default:
+        if shownIds.contains(item.id) { return [.item(item)] }
+        // Opened, the work is drawn row by row where it stands; what the closed group shows is unchanged.
+        return opened ? rows.entries(for: item, turn: turn) : []
       }
-    } else {
-      entries += visible.map(Entry.item)
     }
     entries += systems.map(Entry.item)
     // "Turn failed." under a line that already reads "N failed" says it twice (D-261). A stopped turn
