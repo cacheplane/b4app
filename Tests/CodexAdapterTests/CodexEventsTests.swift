@@ -53,6 +53,19 @@ private let turnStream = """
     #expect(event.payload["item"]?["explanation"] == nil)
   }
 
+  /// Defect 10: a running command's output reaches the coordinator as it prints, keyed by its item.
+  @Test func commandOutputIsAToolOutputDelta() throws {
+    let translated = events(
+      """
+      {"method":"item/commandExecution/outputDelta","params":{"threadId":"thr_1","turnId":"t1","itemId":"cmd_1","delta":"line 1\\n"}}
+      {"method":"item/commandExecution/outputDelta","params":{"threadId":"thr_1","turnId":"t1","itemId":"cmd_1","delta":""}}
+      """)
+    #expect(translated.map(\.kind) == [.toolOutputDelta])
+    let event = try #require(translated.first)
+    #expect(event.nativeIds == ["threadId": "thr_1", "turnId": "t1", "itemId": "cmd_1"])
+    #expect(event.payload["delta"]?.stringValue == "line 1\n")
+  }
+
   @Test func aPlanUpdateWithNoTurnIsDropped() {
     #expect(events(#"{"method":"turn/plan/updated","params":{"threadId":"thr_1","plan":[]}}"#).isEmpty)
   }

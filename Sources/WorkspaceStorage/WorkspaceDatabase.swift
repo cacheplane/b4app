@@ -732,6 +732,16 @@ public final class WorkspaceDatabase: Sendable {
     try read { try byId($0, DisplayItem.self, "displayItems", id) }
   }
 
+  /// The thread's item with this native id (the first, as `upsertDisplayItem` replaces).
+  public func displayItem(threadId: String, nativeItemId: String) throws -> DisplayItem? {
+    try read {
+      try one(
+        $0, DisplayItem.self,
+        "SELECT * FROM \"displayItems\" WHERE \"threadId\" = $1 AND \"nativeItemId\" = $2 ORDER BY \"sequence\" LIMIT 1",
+        [threadId, nativeItemId])
+    }
+  }
+
   public func updateDisplayItem(
     id: String, _ mutate: @Sendable (inout DisplayItem) -> Void
   ) throws -> DisplayItem? {

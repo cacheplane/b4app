@@ -29,6 +29,10 @@ public enum EventKind: String, Codable, Sendable, CaseIterable {
   /// it; the coordinator stores the list on the connection and tells clients with
   /// `connection.changed`, so no client sees this kind.
   case commandsChanged = "commands.changed"
+  /// Output a running tool printed (Codex's `item/commandExecution/outputDelta`), keyed by the item's
+  /// native id; `payload["delta"]` is the text. Adapters emit it; the coordinator adds it to the stored
+  /// item's `aggregatedOutput` and tells clients with `tool.started`, so no client sees this kind.
+  case toolOutputDelta = "tool.output_delta"
   /// The phone's view of its hub link and of one Mac's presence (M8c). Only the phone's
   /// `MirrorTransport` emits it; the Mac never does. The payload is described on `HostPresence`.
   case hostPresence = "host.presence"
