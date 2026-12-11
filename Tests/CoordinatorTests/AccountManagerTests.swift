@@ -381,8 +381,9 @@ private let acme = AuthSession(
     #expect(await fake.pushed.flatMap { $0 }.allSatisfy { $0.rowId != profile.id })
   }
 
-  @Test func replacingTheCredentialRefusesSyncWithTheOldProof() async throws {
-    let rig = try await AccountRig.start()
+  @Test func verifiedAccountProjectsAtomicallyAndCredentialReplacementRefusesOldProof() async throws {
+    let factory = HistoricalFactoryWitness()
+    let rig = try await AccountRig.start(adapterFactory: factory.makeFactory())
     defer { Task { await rig.close() } }
     let fake = await rig.hub.add(ann)
     await fake.setReadiness(Self.protocolReadiness(minimum: 2))
@@ -406,20 +407,9 @@ private let acme = AuthSession(
     #expect(outbound.value?["agentId"] == .string("fixture-agent"))
     #expect(outbound.value?["authMode"] == nil)
     #expect(outbound.value?["authHeaderName"] == nil)
-    let owned = try await scope.sessions.insertStagedProtocolProfile(
-      Connection(
-        id: "owned-projection", kind: .agentProtocol, label: "Projection", target: "https://example.invalid",
-        nativeScope: #"["agent-protocol-v1","agentProtocol","https://example.invalid"]"#,
-        peerProfile: .agentProtocol, agentId: "fixture", authMode: .some(.none)))
-    let thread = try db.insertThread(
-      ConversationThread(
-        id: "owned-projection-thread", connectionId: owned.id, nativeThreadId: "native",
-        nativeScope: try #require(owned.nativeScope)))
-    let epoch = ProtocolProjectionEpoch.local("observation")
-    let coverage = ProtocolProjectionCoverage(
-      channels: ["messages"], namespaces: [[]], descriptor: try ProtocolProjectionJSON(utf8: Data("{}".utf8)))
-    let prepared = try await scope.sessions.prepareStagedProtocolProjection(
-      connectionId: owned.id, threadId: thread.id, epoch: epoch, coverage: coverage)
+    try await ProtocolProjectionChecks.verifyAdmission(in: scope)
+    let staged = try await ProtocolProjectionChecks.verifyAtomicProjection(
+      in: scope, log: rig.coordinator.eventLog)
     #expect(throws: WorkspaceError.self) {
       try db.saveLegacyHubLink(link, membershipChange: .replace)
     }
@@ -427,7 +417,8 @@ private let acme = AuthSession(
 
     db.deviceId = "another-device"
     let wrongDevice = await #expect(throws: WorkspaceError.self) {
-      try await scope.sessions.applyStagedProtocolProjection(prepared, position: .genericImage, segments: [])
+      try await scope.sessions.applyStagedProtocolProjection(
+        staged.projection, position: staged.next, segments: [])
     }
     db.deviceId = link.deviceId
     #expect(wrongDevice?.code == .protocolInvalid)
@@ -435,18 +426,25 @@ private let acme = AuthSession(
     link.tokenRef = SecretRef.make().rawValue
     try db.saveHubLink(link)
     let stale = await #expect(throws: WorkspaceError.self) {
-      try await scope.sessions.applyStagedProtocolProjection(prepared, position: .genericImage, segments: [])
+      try await scope.sessions.applyStagedProtocolProjection(
+        staged.projection, position: staged.next, segments: [])
     }
     #expect(stale?.code == .protocolInvalid)
-    let owner = try db.protocolProjectionOwner(connectionId: owned.id, threadId: thread.id)
-    let restored = try db.protocolProjectionState(owner: owner, epoch: epoch, coverage: coverage)
-    #expect(restored.revision == prepared.precondition.revision)
+    #expect(try staged.stored(in: db).revision == staged.projection.precondition.revision)
     try rig.addThread("after-credential-change")
     let before = await fake.pushed.count
     await #expect(throws: WorkspaceError.self) { _ = try await scope.hub.pushNow() }
     #expect(await fake.pushed.count == before)
     #expect(try db.unsyncedChanges(limit: 500).contains { $0.rowId == "after-credential-change" })
     #expect(try db.hubLink()?.tokenRef == link.tokenRef)
+
+    await scope.sessions.shutdown()
+    let closed = await #expect(throws: WorkspaceError.self) {
+      try await scope.sessions.applyStagedProtocolProjection(
+        staged.projection, position: staged.next, segments: [])
+    }
+    #expect(closed?.code == .unsupportedCapability)
+    #expect(factory.count == 0)
   }
 
   private static func protocolReadiness(minimum: Int) -> HubReadiness {
