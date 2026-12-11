@@ -980,6 +980,19 @@ public actor SessionService {
     }
   }
 
+  /// A completed turn shows the runtime's sign-in works: a connection a failure marked `required` is
+  /// `authenticated` again (D-269). Published before the turn's own end, so a viewer never sees the
+  /// turn done while its connection still asks for a sign-in.
+  private func noteTurnCompleted(connection: Connection) async {
+    guard connection.authStatus == .required,
+      let updated = try? db.updateConnection(id: connection.id, { $0.authStatus = .authenticated })
+    else { return }
+    await publishVisibleEvent(
+      AdapterEvent.connectionChanged(
+        connectionId: updated.id, status: updated.status, authStatus: .authenticated, transport: .connected,
+        message: "Signed in: a turn completed."))
+  }
+
   /// Spec 12 and A15: a failed turn that reveals an auth, allowance, or compatibility problem updates
   /// the connection's state and the diagnostics so the user gets a specific next action. Nothing is
   /// retried and no billing mode changes.
@@ -1265,8 +1278,9 @@ public actor SessionService {
     return open
   }
 
-  /// Wake, reconnect, or an explicit request: reconcile every unresolved turn and re-check offline
-  /// connections. Turns still `submitting` are mid-dispatch and left to their own path.
+  /// Wake, reconnect, or an explicit request: reconcile every unresolved turn and re-check connections
+  /// that are offline or marked `required` (a sign-in made outside the app shows here, D-269). Turns
+  /// still `submitting` are mid-dispatch and left to their own path.
   public func reconcileAll(reason: String) async -> WorkspaceReconcile.Result {
     var reconciled = 0
     var unknown = 0
@@ -1277,7 +1291,8 @@ public actor SessionService {
       let after = (try? db.turn(id: turn.id))?.status ?? turn.status
       if after != turn.status { reconciled += 1 } else if after == .reconciling { unknown += 1 }
     }
-    for connection in (try? db.listConnections()) ?? [] where connection.status == .offline {
+    for connection in (try? db.listConnections()) ?? []
+    where connection.status == .offline || (connection.enabled && connection.authStatus == .required) {
       if (try? await connectionInspect(ConnectionInspect.Params(connectionId: connection.id))) != nil {
         rechecked += 1
       }
@@ -1519,6 +1534,8 @@ public actor SessionService {
           await noteTurnFailure(
             code: code, message: raw.payload["error"]?["message"]?.stringValue ?? code.rawValue,
             connection: connection)
+        } else if outcome == .completed, let connection = try db.connection(id: thread.connectionId) {
+          await noteTurnCompleted(connection: connection)
         }
         // Last, and never fatal: a failed count must not skip the failure handling above.
         try? recordTokens(raw, turn: turn, connectionId: thread.connectionId)
