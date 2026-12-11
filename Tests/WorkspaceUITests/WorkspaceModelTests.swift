@@ -289,11 +289,19 @@ func waitUntil(
 
 /// One turn's end must not clear a different turn of the thread that is running (the design keeps one
 /// unfinished turn per thread; this makes a future ordering mistake visible instead of silent).
+///
+/// Every turn event also refetches the thread, and a refetch replaces its turns with what the store
+/// reads, so the scripted store is kept in step with the turns sent, as the coordinator's is. With
+/// the refetch at once, no check can pass only because it ran before a refetch (on a slow runner a
+/// stale read removed turn C before it was looked for).
 @Suite(.serialized) @MainActor struct TurnEndGuardTests {
+  private static let running = PhoneFixture.turn("A", operationId: "op-a")
+
   private func open(clock: TestClock) async throws -> (WorkspaceModel, ScriptedTransport) {
-    let running = PhoneFixture.turn("A", operationId: "op-a")
+    let running = Self.running
     let transport = PhoneFixture.transport(turns: [running])
     let model = try await PhoneFixture.model(transport, clock: clock)
+    model.refetchDelay = .zero
     transport.emit(PhoneFixture.turnEvent(.turnStateChanged, running))
     try await waitUntil("A running") { model.activeTurns["t1"]?.id == "A" }
     return (model, transport)
@@ -303,12 +311,24 @@ func waitUntil(
     PhoneFixture.turn(id, operationId: "op-\(id)", status: .terminal)
   }
 
+  /// Store `turn` (replacing a turn of its id) where a refetch reads it, then send its event.
+  private func send(
+    _ kind: EventKind, _ turn: Turn, on transport: ScriptedTransport, stored: inout [Turn]
+  ) {
+    stored.removeAll { $0.id == turn.id }
+    stored.append(turn)
+    transport.setRead(
+      ThreadRead.Result(thread: PhoneFixture.thread(), turns: stored, items: [], requests: []))
+    transport.emit(PhoneFixture.turnEvent(kind, turn))
+  }
+
   @Test func aTurnEndingDoesNotClearAnotherTurnThatIsRunning() async throws {
     let (model, transport) = try await open(clock: TestClock())
     model.stopStates["t1"] = .waiting
     // A turn of its own for each kind, so each wait is on the event that iteration sent.
+    var stored = [Self.running]
     for (kind, id) in [(EventKind.turnFinished, "B"), (.turnStateChanged, "C")] {
-      transport.emit(PhoneFixture.turnEvent(kind, ended(id)))
+      send(kind, ended(id), on: transport, stored: &stored)
       try await waitUntil("\(id) seen") { model.detail?.turns.contains { $0.id == id } == true }
       #expect(model.activeTurns["t1"]?.id == "A")
       #expect(model.stopStates["t1"] == .waiting)
@@ -319,7 +339,8 @@ func waitUntil(
   @Test func aTurnEndingClearsItself() async throws {
     let (model, transport) = try await open(clock: TestClock())
     model.stopStates["t1"] = .waiting
-    transport.emit(PhoneFixture.turnEvent(.turnFinished, ended("A")))
+    var stored = [Self.running]
+    send(.turnFinished, ended("A"), on: transport, stored: &stored)
     try await waitUntil("A cleared") { model.activeTurns["t1"] == nil }
     #expect(model.stopStates["t1"] == nil)
     await model.disconnect()
@@ -332,10 +353,11 @@ func waitUntil(
         kind: .messageDelta, connectionId: "c1", threadId: "t1", nativeIds: ["itemId": "i1"],
         payload: ["delta": "x"]))
     try await waitUntil("streaming") { model.streams.isStreaming("i1") }
-    transport.emit(PhoneFixture.turnEvent(.turnFinished, ended("B")))
+    var stored = [Self.running]
+    send(.turnFinished, ended("B"), on: transport, stored: &stored)
     try await waitUntil("B seen") { model.detail?.turns.contains { $0.id == "B" } == true }
     #expect(model.streams.isStreaming("i1"))
-    transport.emit(PhoneFixture.turnEvent(.turnFinished, ended("A")))
+    send(.turnFinished, ended("A"), on: transport, stored: &stored)
     try await waitUntil("ended") { !model.streams.isStreaming("i1") }
     await model.disconnect()
   }
