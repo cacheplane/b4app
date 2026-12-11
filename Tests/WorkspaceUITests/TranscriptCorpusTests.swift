@@ -127,7 +127,12 @@ import WorkspaceProtocol
     _ id: String, _ status: TurnStatus = .terminal, _ outcome: TurnOutcome? = .completed
   )
     -> Turn
-  { Turn(id: id, threadId: "th", operationId: "op-\(id)", status: status, outcome: outcome) }
+  {
+    // Every corpus turn reached its runtime.
+    Turn(
+      id: id, threadId: "th", operationId: "op-\(id)", status: status, submission: .acknowledged,
+      outcome: outcome)
+  }
 
   private func numbered(_ items: [DisplayItem]) -> [DisplayItem] {
     items.enumerated().map { index, item in
