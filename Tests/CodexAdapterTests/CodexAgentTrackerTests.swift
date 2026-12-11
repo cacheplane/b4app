@@ -206,6 +206,24 @@ private func childTurnCompleted(_ status: String) throws -> RpcMessage {
     #expect(tracker.openChildTurns(parentThreadId: root).isEmpty)
   }
 
+  /// A sub-agent's running command shows its output too: the delta reaches the parent's thread and turn,
+  /// keyed by the child's item, whose started and completed events are re-addressed the same way.
+  @Test func aChildCommandsOutputIsReaddressed() throws {
+    var tracker = CodexAgentTracker()
+    _ = tracker.process(try startActivity(thread: "p1", turn: "rt"), connectionId: "c", generation: 1)
+    _ = tracker.process(try childTurnStarted(), connectionId: "c", generation: 1)
+    let delta = try rpc(
+      """
+      {"method":"item/commandExecution/outputDelta","params":{"threadId":"ch","turnId":"ct","itemId":"cmd","delta":"tick\\n"}}
+      """)
+    let events = tracker.process(delta, connectionId: "c", generation: 1)
+    #expect(events.map(\.kind) == [.toolOutputDelta])
+    #expect(events.first?.nativeIds == ["threadId": "p1", "turnId": "rt", "itemId": "cmd"])
+    #expect(events.first?.payload["delta"]?.stringValue == "tick\n")
+    _ = tracker.process(try childTurnCompleted("interrupted"), connectionId: "c", generation: 1)
+    #expect(tracker.process(delta, connectionId: "c", generation: 1).isEmpty)
+  }
+
   @Test func afterResetAChildItemIsNotReaddressed() throws {
     var tracker = CodexAgentTracker()
     _ = tracker.process(try startActivity(thread: "p1", turn: "rt"), connectionId: "c", generation: 1)

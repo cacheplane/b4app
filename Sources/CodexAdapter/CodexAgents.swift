@@ -179,6 +179,14 @@ public struct CodexAgentTracker: Sendable {
         }
       }
       return events
+    case "item/commandExecution/outputDelta":
+      // A child's running command prints under the parent, like its started and completed items.
+      guard let threadId, let child = children[threadId] else { break }
+      if child.closed { return dropped(threadId, "output on a closed agent") }
+      var events = CodexEventTranslator.translate(
+        message, connectionId: connectionId, generation: generation)
+      for index in events.indices { readdress(&events[index], child) }
+      return events
     case "turn/completed":
       guard let threadId else { break }
       if foreign[threadId] != nil { return [] }
