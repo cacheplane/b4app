@@ -142,6 +142,51 @@
       #expect(open == height(reference))
     }
 
+    /// A terminal turn with open work draws its running line, and opened, the line and an open
+    /// agent's rows: each opening adds height.
+    @Test func anOpenWorkTurnLaysOut() {
+      func nativeItem(_ item: DisplayItem, parent: String? = nil) -> DisplayItem {
+        var copy = item
+        copy.nativeItemId = "n-\(item.id)"
+        if let parent, case .object(var members) = copy.payload {
+          members["parentNativeItemId"] = .string("n-\(parent)")
+          copy.payload = .object(members)
+        }
+        return copy
+      }
+      let items = [
+        item("u1", role: .user, type: "userMessage", payload: ["text": .string("Start an agent")]),
+        nativeItem(
+          item(
+            "a1", role: .tool, type: "toolUse", status: "inProgress",
+            payload: [
+              "name": .string("Task"), "agent": true, "input": .object(["description": .string("look")]),
+            ])),
+        nativeItem(
+          item(
+            "k1", role: .tool, type: "commandExecution", status: "inProgress",
+            payload: ["command": .string("swift test")]), parent: "a1"),
+        item("m1", role: .assistant, type: "agentMessage", payload: ["text": .string("Started.")]),
+      ].enumerated().map { index, item in
+        var copy = item
+        copy.sequence = index + 1
+        return copy
+      }
+      var working = turn()
+      working.openWork = 1
+      func drawn(_ open: Set<String>) -> CGFloat {
+        height(
+          TranscriptContent(
+            detail: detail(items, turns: [working]), streams: streams, folds: TranscriptFolds(open: open)))
+      }
+      let closed = drawn([])
+      let line = drawn(["t1"])
+      let agent = drawn(["t1", "a1"])
+      #expect(closed > 0)
+      #expect(line > closed)
+      #expect(agent > line)
+    }
+
     @Test func aThreadFromHistoryDrawsAsAThreadWithATurn() {
       let withTurn = height(
         TranscriptContent(detail: detail(fiveItems()), streams: streams, folds: TranscriptFolds()))

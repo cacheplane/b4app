@@ -211,6 +211,12 @@ extension WorkspaceModel {
     return activeTurns[threadId]
   }
 
+  /// Agents still running after the turn ended: known only for the opened thread.
+  private func openWork(of threadId: String) -> Int {
+    guard let detail, detail.thread.id == threadId else { return 0 }
+    return detail.openWork
+  }
+
   /// A turn whose outcome is unknown, or a thread whose native session cannot continue.
   func needsRecovery(_ thread: ConversationThread) -> Bool {
     openTurn(of: thread.id)?.status == .reconciling || thread.continuity != .available
@@ -246,7 +252,11 @@ extension WorkspaceModel {
       }
       list.append(.threadNewWithRuntime)
       let turn = openTurn(of: id)
-      if let turn, turn.status != .reconciling { list.append(.threadStop) }
+      if let turn, turn.status != .reconciling {
+        list.append(.threadStop)
+      } else if turn == nil, openWork(of: id) > 0 {
+        list.append(.threadStop)
+      }
       if needsRecovery(thread) { list.append(.threadCheckAgain) }
       if turn?.status == .reconciling { list.append(.threadAbandon) }
       return list
@@ -426,13 +436,22 @@ extension WorkspaceModel {
       }
       return connection.kind == .b4 ? .unavailable("A B4 agent's route decides this.") : .available
     case .threadStop:
-      guard let turn = openTurn(of: thread.id) else { return .unavailable("No turn is running.") }
+      guard let turn = openTurn(of: thread.id) else {
+        guard openWork(of: thread.id) > 0 else { return .unavailable("No turn is running.") }
+        if let reason = controlsDisabledReason(for: thread) { return .unavailable(reason) }
+        return canStop(thread)
+          ? .available
+          : .unavailable(runtimeUnavailableReason(for: thread) ?? "The turn is already stopping.")
+      }
       guard detail?.thread.id == thread.id else {
         return .unavailable("Open the thread to stop its turn.")
       }
       if let reason = controlsDisabledReason(for: thread) { return .unavailable(reason) }
       if turn.nativeTurnId == nil { return .unavailable("The turn has not started yet.") }
-      if turn.status == .stopping || !canStop(thread) { return .unavailable("The turn is already stopping.") }
+      if turn.status == .stopping { return .unavailable("The turn is already stopping.") }
+      if !canStop(thread) {
+        return .unavailable(runtimeUnavailableReason(for: thread) ?? "The turn is already stopping.")
+      }
       return .available
     case .threadCheckAgain, .threadAbandon:
       if let reason = controlsDisabledReason(for: thread) { return .unavailable(reason) }

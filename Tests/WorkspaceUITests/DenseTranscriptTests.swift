@@ -71,11 +71,13 @@ import WorkspaceProtocol
   /// A turn the runtime took (`.acknowledged`) unless `submission` says otherwise.
   private func turn(
     _ id: String = "t1", _ status: TurnStatus = .terminal, _ outcome: TurnOutcome? = .completed,
+    openWork: Int = 0, origin: String? = nil, updatedAt: String? = nil,
     submission: SubmissionState = .acknowledged
   ) -> Turn {
     Turn(
       id: id, threadId: "th", operationId: "op-\(id)", status: status, submission: submission,
-      outcome: outcome, createdAt: Self.began, updatedAt: Self.began)
+      outcome: outcome, openWork: openWork, origin: origin, createdAt: Self.began,
+      updatedAt: updatedAt ?? Self.began)
   }
 
   private func ids(_ entries: [DenseTranscript.Entry]) -> [String] { entries.map(\.id) }
@@ -313,7 +315,7 @@ import WorkspaceProtocol
       if case .step(let row) = entry, row.id == "k2" { return row.item }
       return nil
     }.first
-    #expect(second?.payload["status"] == .string("stopped"))
+    #expect(second?.payload["status"] == .string("unfinished"))
     #expect(second?.id == "k2")
   }
 
@@ -682,9 +684,10 @@ import WorkspaceProtocol
       let result = entries(
         [user("u1"), tool("k1", status: "inProgress")], turns: [turn("t1", .terminal, outcome)],
         open: ["t1"])
-      #expect(status("k1", in: result) == "stopped", "\(outcome)")
+      #expect(status("k1", in: result) == "unfinished", "\(outcome)")
     }
-    #expect(DenseTranscript.statusLabel("stopped") == "Unfinished")
+    #expect(DenseTranscript.statusLabel("unfinished") == "Unfinished")
+    #expect(DenseTranscript.statusLabel("stopped") == "Stopped")
   }
 
   @Test(arguments: [TurnStatus.submitting, .running, .waitingForUser, .stopping])
@@ -707,7 +710,7 @@ import WorkspaceProtocol
   @Test func historyStepsSettleByTheGroupTheyFollow() {
     let history = entries(
       [user("u1", turn: nil), tool("k1", turn: nil, status: "inProgress")], turns: [], open: ["h-u1"])
-    #expect(status("k1", in: history) == "stopped")
+    #expect(status("k1", in: history) == "unfinished")
     let live = entries(
       [user("u1"), tool("k1", turn: nil, status: "inProgress")], turns: [turn("t1", .running, nil)],
       open: ["t1"])
@@ -833,12 +836,14 @@ import WorkspaceProtocol
   /// A sub-agent's call: Claude Code's `Task` (or `Agent`) tool use, with its description.
   private func agent(
     _ id: String, turn: String? = "t1", status: String = "completed", name: String = "Task",
-    description: String? = "find the slow query", output: JSONValue? = nil, parent: String? = nil
+    description: String? = "find the slow query", output: JSONValue? = nil, parent: String? = nil,
+    agent: Bool = false
   ) -> DisplayItem {
     var input: [String: JSONValue] = ["prompt": "Look."]
     if let description { input["description"] = .string(description) }
     var payload: [String: JSONValue] = ["name": .string(name), "input": .object(input)]
     if let output { payload["output"] = output }
+    if agent { payload["agent"] = true }
     return native(
       item(id, turn: turn, role: .tool, type: "toolUse", status: status, payload: payload), parent: parent)
   }
@@ -1130,5 +1135,151 @@ import WorkspaceProtocol
       "s2", role: .tool, type: "commandExecution", status: "inProgress", payload: ["endedAt": stamp])
     #expect(DenseTranscript.stepRow(running, in: .running).duration == nil)
     #expect(DenseTranscript.stepRow(running, in: .waitingForUser).duration == nil)
+  }
+
+  // MARK: open work
+
+  /// The agent a turn started and left running: the turn is terminal, its agent is not.
+  private func openWorkItems(extra: [DisplayItem] = []) -> [DisplayItem] {
+    [
+      user("u1"), agent("a1", status: "inProgress", agent: true),
+    ] + extra + [message("m1", text: "I started an agent.")]
+  }
+
+  @Test func aTerminalTurnWithOpenWorkDrawsARunningLine() throws {
+    let result = entries(openWorkItems(), turns: [turn("t1", .terminal, .completed, openWork: 1)])
+    #expect(ids(result) == ["u1", "steps-t1", "m1"])
+    let steps = try #require(line(result))
+    #expect(steps.state == .running)
+    #expect(steps.text == "Agent: find the slow query")
+    #expect(steps.startedAt == Self.began)
+    #expect(steps.duration == nil)
+    #expect(steps.marked)
+    #expect(!result.contains { if case .note = $0 { return true } else { return false } })
+  }
+
+  @Test func itsOpenAgentRunsAndItsOtherStepsDoNot() throws {
+    let items = [
+      user("u1"), agent("a1", status: "inProgress", agent: true),
+      command("c1", status: "inProgress"),
+      native(command("k1", status: "inProgress"), parent: "a1"),
+      message("m1", text: "I started an agent."),
+    ]
+    let result = entries(
+      items, turns: [turn("t1", .terminal, .completed, openWork: 1)], open: ["t1", "a1"])
+    let agentRow = try #require(row("a1", in: result))
+    #expect(agentRow.mark == .running)
+    #expect(agentRow.startedAt == Self.began)
+    let child = try #require(row("k1", in: result))
+    #expect(child.mark == .running)
+    #expect(child.startedAt != nil)
+    let other = try #require(row("c1", in: result))
+    #expect(other.mark == .unfinished)
+    #expect(other.state == "Unfinished")
+  }
+
+  @Test func aNestedOpenAgentRunsWithItsChild() throws {
+    let items = [
+      user("u1"), agent("a1", status: "inProgress", agent: true),
+      agent("a2", status: "inProgress", parent: "a1", agent: true),
+      native(command("k1", status: "inProgress"), parent: "a2"),
+      message("m1", text: "I started agents."),
+    ]
+    let result = entries(
+      items, turns: [turn("t1", .terminal, .completed, openWork: 2)], open: ["t1", "a1", "a2"])
+    let nested = try #require(row("a2", in: result))
+    #expect(nested.mark == .running)
+    #expect(nested.startedAt != nil)
+    #expect(try #require(row("k1", in: result)).mark == .running)
+  }
+
+  @Test func anUnflaggedTaskSettlesUnfinishedWhileTheLineStillRuns() throws {
+    let result = entries(
+      [user("u1"), agent("a1", status: "inProgress"), message("m1", text: "Started.")],
+      turns: [turn("t1", .terminal, .completed, openWork: 1)], open: ["t1"])
+    let unflagged = try #require(row("a1", in: result))
+    #expect(unflagged.mark == .unfinished)
+    #expect(unflagged.startedAt == nil)
+    let steps = try #require(line(result))
+    #expect(steps.state == .running)
+    #expect(steps.text == "Working")
+  }
+
+  @Test func everyMessageStaysVisibleWhileOpenWorkRuns() {
+    let items = [
+      user("u1"), message("m1", text: "First."), command("c1"),
+      message("m2", text: "Second."), agent("a1", status: "inProgress", agent: true),
+    ]
+    let result = entries(items, turns: [turn("t1", .terminal, .completed, openWork: 1)])
+    #expect(ids(result) == ["u1", "steps-t1", "m1", "m2"])
+  }
+
+  @Test func theLineEndsWhenOpenWorkReachesZero() throws {
+    let result = entries(
+      [user("u1"), agent("a1", status: "completed", agent: true), message("m1")],
+      turns: [turn("t1", .terminal, .completed, openWork: 0, updatedAt: "2026-11-18T10:01:12.000Z")])
+    let steps = try #require(line(result))
+    #expect(steps.state == .ended)
+    #expect(steps.text == "1 step")
+    #expect(steps.durationText == ActivityTime.duration(72))
+  }
+
+  @Test func aStoppedAgentReadsStopped() throws {
+    let result = entries(
+      [user("u1"), agent("a1", status: "stopped", agent: true), message("m1")],
+      turns: [turn("t1", .terminal, .completed)], open: ["t1"])
+    let agentRow = try #require(row("a1", in: result))
+    #expect(agentRow.mark == .unfinished)
+    #expect(agentRow.state == "Stopped")
+  }
+
+  @Test func anOldTurnsOpenAgentStaysUnfinished() throws {
+    for flagged in [false, true] {
+      let result = entries(
+        [user("u1"), agent("a1", status: "inProgress", agent: flagged), message("m1")],
+        turns: [turn("t1", .terminal, .completed)], open: ["t1"])
+      let agentRow = try #require(row("a1", in: result))
+      #expect(agentRow.mark == .unfinished, "\(flagged)")
+      #expect(agentRow.state == "Unfinished", "\(flagged)")
+      #expect(try #require(line(result)).state == .ended)
+    }
+  }
+
+  // MARK: runtime turns
+
+  private static let wakeUp = "task-notification"
+
+  @Test func aRuntimeTurnStandsAloneAfterTheOwnersTurn() throws {
+    let result = entries(
+      [
+        user("u1"), agent("a1", agent: true), message("m1", text: "I started an agent."),
+        message("m2", turn: "t2", text: "The query sorts without the index."),
+      ],
+      turns: [turn("t1"), turn("t2", origin: Self.wakeUp)])
+    #expect(ids(result) == ["u1", "steps-t1", "m1", "m2"])
+    #expect(line(result, "t2") == nil)
+  }
+
+  @Test func aRunningRuntimeTurnHasItsLine() throws {
+    let result = entries([], turns: [turn("t2", .running, nil, origin: Self.wakeUp)])
+    #expect(ids(result) == ["steps-t2"])
+    #expect(try #require(line(result, "t2")).state == .running)
+  }
+
+  @Test func aRuntimeTurnThatWorkedHasItsLine() {
+    let result = entries(
+      [command("c2", turn: "t2"), message("m2", turn: "t2", text: "Done.")],
+      turns: [turn("t2", origin: Self.wakeUp)])
+    #expect(ids(result) == ["steps-t2", "m2"])
+  }
+
+  @Test func aTurnlessItemAfterARuntimeTurnJoinsIt() {
+    let result = entries(
+      [
+        user("u1"), message("m1"), message("m2", turn: "t2", text: "Done."),
+        system("s1", turn: nil),
+      ],
+      turns: [turn("t1"), turn("t2", origin: Self.wakeUp)])
+    #expect(ids(result) == ["u1", "m1", "m2", "s1"])
   }
 }

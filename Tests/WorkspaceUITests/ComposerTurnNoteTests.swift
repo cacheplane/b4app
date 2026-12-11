@@ -21,3 +21,31 @@ import WorkspaceProtocol
       ComposerView.turnNote(for: .running) == "A turn is running. Your draft stays here until it finishes.")
   }
 }
+
+/// Stop stands beside Send while a thread's agents work after its turn ended.
+@Suite struct ComposerControlsTests {
+  private func turn(_ status: TurnStatus, openWork: Int = 0) -> Turn {
+    Turn(
+      id: "t", threadId: "th", operationId: "op", status: status, submission: .acknowledged,
+      outcome: status == .terminal ? .completed : nil, openWork: openWork,
+      createdAt: "2026-11-01T10:00:00Z", updatedAt: "2026-11-01T10:00:00Z")
+  }
+
+  @Test func theControlsFollowTheTurnAndItsOpenWork() {
+    #expect(ComposerView.controls(activeTurn: nil, openWork: 0) == .send)
+    #expect(ComposerView.controls(activeTurn: nil, openWork: 2) == .sendAndStop)
+    #expect(ComposerView.controls(activeTurn: turn(.running), openWork: 0) == .stop)
+    #expect(ComposerView.controls(activeTurn: turn(.running), openWork: 1) == .stop)
+  }
+
+  @Test func aThreadsOpenWorkIsTheSumOverItsTurns() {
+    let thread = ConversationThread(
+      id: "th", connectionId: "c", nativeThreadId: "n", title: "T",
+      createdAt: "2026-11-01T10:00:00Z", updatedAt: "2026-11-01T10:00:00Z")
+    let detail = ThreadDetail(
+      thread: thread, turns: [turn(.terminal, openWork: 1), turn(.terminal, openWork: 2)], items: [],
+      requests: [])
+    #expect(detail.openWork == 3)
+    #expect(detail.activeTurn == nil)
+  }
+}
