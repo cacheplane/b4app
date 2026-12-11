@@ -74,6 +74,9 @@ public struct ThreadDetail: Sendable, Equatable {
 
   public var activeTurn: Turn? { turns.last { $0.status != .terminal } }
 
+  /// Agents the thread's turns started that are still running, summed over its turns.
+  public var openWork: Int { turns.reduce(0) { $0 + $1.openWork } }
+
   mutating func upsert(_ item: DisplayItem) {
     if let index = items.firstIndex(where: { $0.id == item.id }) {
       items[index] = item

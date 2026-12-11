@@ -21,6 +21,15 @@ struct ComposerView: View {
   }
 
   private var activeTurn: Turn? { detail.activeTurn }
+
+  /// What the round buttons are: Stop in Send's place while a turn runs, Stop beside Send while only
+  /// the agents a finished turn started still work, else Send.
+  enum Controls: Equatable { case send, stop, sendAndStop }
+
+  static func controls(activeTurn: Turn?, openWork: Int) -> Controls {
+    if activeTurn != nil { return .stop }
+    return openWork > 0 ? .sendAndStop : .send
+  }
   private var canSend: Bool {
     activeTurn == nil && !model.busy && detail.thread.continuity == .available
       && model.sendBlockedReason(for: detail.thread) == nil
@@ -146,10 +155,18 @@ struct ComposerView: View {
         )
         .accessibilityIdentifier("stop")
     } else {
-      Button("Send", systemImage: "arrow.up", action: send)
-        .buttonStyle(ComposerCircleStyle(diameter: controlSize, glyph: 15 * scale))
-        .disabled(!canSend)
-        .accessibilityIdentifier("send")
+      HStack(spacing: LLA.Space.s) {
+        if Self.controls(activeTurn: nil, openWork: detail.openWork) == .sendAndStop {
+          Button("Stop", systemImage: "stop.fill") { Task { await model.stop() } }
+            .buttonStyle(ComposerCircleStyle(diameter: controlSize, glyph: 11 * scale))
+            .disabled(!model.canStop(detail.thread))
+            .accessibilityIdentifier("stop")
+        }
+        Button("Send", systemImage: "arrow.up", action: send)
+          .buttonStyle(ComposerCircleStyle(diameter: controlSize, glyph: 15 * scale))
+          .disabled(!canSend)
+          .accessibilityIdentifier("send")
+      }
     }
   }
 
