@@ -98,8 +98,11 @@ struct RuntimeRequestCard: View {
     }
   }
 
-  private var title: String {
-    switch request.kind {
+  private var title: String { Self.title(of: request.kind) }
+
+  /// The card's heading, which VoiceOver also hears when the request arrives (`Announcement`).
+  static func title(of kind: RuntimeRequestKind) -> String {
+    switch kind {
     case .commandApproval: return "The agent wants to run a command"
     case .fileChangeApproval: return "The agent wants to change files"
     case .userQuestion: return "The agent has a question"
