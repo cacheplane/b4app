@@ -209,6 +209,12 @@ public protocol AgentAdapter: Sendable {
   /// Throws a refusal when this send cannot be taken now. Called before the turn row is made; a refusal
   /// leaves no trace.
   func admitSend(_ ref: NativeSessionRef, input: TurnInput) async throws
+  /// Whether a send during a running turn can be handed to `steer` instead of refused.
+  var canSteer: Bool { get }
+  /// Hand a message the owner sent during `turn` to the runtime. The coordinator has already stored it as
+  /// the user item `itemId` of that turn; the adapter names it by that id so its echo links to the item.
+  /// Only the event stream makes a new turn row for it (if the turn ended first), never this return.
+  func steer(_ ref: NativeSessionRef, turn: ActiveTurnRef, text: String, itemId: String) async throws
 }
 
 extension AgentAdapter {
@@ -223,6 +229,17 @@ extension AgentAdapter {
     throw WorkspaceError(
       .unsupportedCapability,
       "Stopping background agents arrives with the Claude Code and Codex adapter changes of the runtime turns design."
+    )
+  }
+
+  /// By default a send during a running turn is refused, as before.
+  public var canSteer: Bool { false }
+
+  /// An adapter that cannot steer says so; it never reports a steer that did not happen.
+  public func steer(_ ref: NativeSessionRef, turn: ActiveTurnRef, text: String, itemId: String) async throws {
+    throw WorkspaceError(
+      .unsupportedCapability,
+      "Sending during a running turn arrives with the Claude Code and Codex adapter changes of the send-during-a-turn plan."
     )
   }
 }
