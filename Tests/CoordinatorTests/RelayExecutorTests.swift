@@ -1032,6 +1032,31 @@ private func failure(
 
   // MARK: - turn.lookup
 
+  @Test func turnLookupAnswersNoneForARefusedSteer() async throws {
+    let (injected, _) = AsyncStream<AdapterEvent>.makeStream()
+    let log = SteerLog()
+    let h = try await RelayHarness.start(
+      adapterFactory: steerFactory(log: log, canSteer: true, injected: injected))
+    defer { Task { await h.close() } }
+    let connection = try await h.addCodex()
+    let thread = try await h.newThread(connection, in: try h.folder("work"))
+    _ = try result(
+      try await run(h.executor, .turnSend, TurnSend.Params(threadId: thread.id, text: "first")),
+      as: TurnSend.Result.self)
+    await log.setRefusal(WorkspaceError(.protocolInvalid, "Another turn is running."))
+    let id = UUID().uuidString.lowercased()
+    let refused = try #require(
+      failure(
+        try await run(h.executor, id: id, .turnSend, TurnSend.Params(threadId: thread.id, text: "also"))))
+    #expect(refused.details?["turnId"] == nil)
+    #expect(refused.details?["itemId"] != nil)
+    let lookup = try result(
+      try await run(h.executor, .turnLookup, TurnLookup.Params(operationId: id, threadId: thread.id)),
+      as: TurnLookup.Result.self)
+    #expect(lookup.state == .none)
+    #expect(lookup.turn == nil)
+  }
+
   @Test func turnLookupFindsASteeredSend() async throws {
     let (injected, _) = AsyncStream<AdapterEvent>.makeStream()
     let log = SteerLog()

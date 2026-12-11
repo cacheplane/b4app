@@ -212,8 +212,9 @@ public actor RelayExecutor {
       return TurnLookup.Result(state: .found, turn: turn)
     }
     // A send during a running turn made no turn: its item names the turn it joined (or was moved to).
+    // One the runtime refused (`notSent`) was not taken: `none`.
     if let item = try db.userItem(threadId: params.threadId, operationId: params.operationId),
-      let turnId = item.turnId, let turn = try db.turn(id: turnId)
+      item.payload["notSent"]?.boolValue != true, let turnId = item.turnId, let turn = try db.turn(id: turnId)
     {
       return TurnLookup.Result(state: .found, turn: turn)
     }

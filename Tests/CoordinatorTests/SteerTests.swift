@@ -319,4 +319,118 @@ func steerFactory(
     #expect(try rig.turns().last?.origin == "runtime")
     await rig.h.stop()
   }
+
+  // MARK: - Fix round 1
+
+  func refusedSteer(_ rig: Rig) async throws -> DisplayItem {
+    await rig.log.setRefusal(WorkspaceError(.protocolInvalid, "Another turn is running."))
+    await #expect(throws: WorkspaceError.self) { _ = try await rig.send("too late", operationId: "op-2") }
+    await rig.log.setRefusal(nil)
+    return try #require(try rig.userItems().first { $0.payload["operationId"]?.stringValue == "op-2" })
+  }
+
+  func echo(_ rig: Rig, turn: String, itemId: String, native: String) -> AdapterEvent {
+    rig.event(
+      .messageCompleted, turn: turn, item: native,
+      payload: [
+        "role": "user", "type": "userMessage", "item": ["text": "too late", "clientId": .string(itemId)],
+      ])
+  }
+
+  @Test func aRetryOfARefusedSteerIsRefused() async throws {
+    let (rig, _) = try await Rig.make()
+    let unsent = try await refusedSteer(rig)
+    let error = await #expect(throws: WorkspaceError.self) {
+      _ = try await rig.h.coordinator.sessions.turnSend(
+        TurnSend.Params(threadId: rig.thread.id, text: "too late"), operationId: "op-2")
+    }
+    #expect(error?.details?["reason"]?.stringValue == "not_sent")
+    #expect(error?.details?["itemId"]?.stringValue == unsent.id)
+    #expect(error?.details?["turnId"] == nil)
+    #expect(await rig.log.calls.count == 1)
+    #expect(try rig.userItems().count == 2)
+    await rig.h.stop()
+  }
+
+  @Test func anEchoAfterARefusedSteerClearsNotSent() async throws {
+    let (rig, first) = try await Rig.make()
+    let unsent = try await refusedSteer(rig)
+    await rig.settle(echo(rig, turn: "n-1", itemId: unsent.id, native: "echo-1"))
+    let item = try #require(try rig.db.displayItem(id: unsent.id))
+    #expect(item.payload["notSent"] == nil)
+    #expect(item.nativeItemId == "echo-1")
+    #expect(item.turnId == first.id)
+    let published = await rig.h.events.events.map(\.event).last {
+      $0.kind == .messageCompleted && $0.payload["displayItem"]?["id"]?.stringValue == unsent.id
+    }
+    #expect(published != nil)
+    #expect(published?.payload["displayItem"]?["payload"]?["notSent"] == nil)
+    await rig.h.stop()
+  }
+
+  @Test func anAcknowledgementAfterARefusedSteerClearsNotSent() async throws {
+    let (rig, _) = try await Rig.make()
+    let unsent = try await refusedSteer(rig)
+    await rig.finish("n-1")
+    await rig.settle(
+      rig.event(
+        .turnAcknowledged, turn: "n-2", payload: ["userItemId": .string(unsent.id), "status": "inProgress"]))
+    let made = try #require(try rig.turns().first { $0.nativeTurnId == "n-2" })
+    let item = try #require(try rig.db.displayItem(id: unsent.id))
+    #expect(item.turnId == made.id)
+    #expect(item.payload["notSent"] == nil)
+    let published = await rig.h.events.events.map(\.event).last {
+      $0.kind == .messageCompleted && $0.payload["displayItem"]?["id"]?.stringValue == unsent.id
+    }
+    #expect(published?.payload["displayItem"]?["payload"]?["notSent"] == nil)
+    #expect(published?.turnId == made.id)
+    await rig.h.stop()
+  }
+
+  @Test func anAcknowledgementNamingAMissingItemMakesNoRowAndTakesNoTurn() async throws {
+    let (rig, first) = try await Rig.make()
+    // The owner's turn as if not yet acknowledged: the fallback would give it the stray id.
+    _ = try rig.db.updateTurn(id: first.id) {
+      $0.nativeTurnId = nil
+      $0.status = .submitting
+    }
+    await rig.settle(
+      rig.event(
+        .turnAcknowledged, turn: "n-9", payload: ["userItemId": "no-such-item", "status": "inProgress"]))
+    let turns = try rig.turns()
+    #expect(turns.map(\.id) == [first.id])
+    #expect(turns.first?.nativeTurnId == nil)
+    #expect(turns.first?.status == .submitting)
+    await rig.h.stop()
+  }
+
+  @Test func anEchoNamingNoItemIsDropped() async throws {
+    let (rig, _) = try await Rig.make()
+    await rig.settle(echo(rig, turn: "n-1", itemId: "no-such-item", native: "echo-1"))
+    let items = try rig.userItems()
+    #expect(items.count == 1)
+    // Not taken by the fallback either: the first message stays unlinked.
+    #expect(items.first?.nativeItemId == nil)
+    await rig.h.stop()
+  }
+
+  @Test func anEchoInAnotherTurnMovesTheItem() async throws {
+    let (rig, first) = try await Rig.make()
+    let itemId = try #require(try await rig.send("also this", operationId: "op-2").itemId)
+    await rig.finish("n-1")
+    await rig.settle(runtimeAck(rig.connection, rig.thread, turn: "rt-1"))
+    let runtime = try #require(try rig.turns().first { $0.nativeTurnId == "rt-1" })
+    await rig.settle(echo(rig, turn: "rt-1", itemId: itemId, native: "echo-1"))
+    let item = try #require(try rig.db.displayItem(id: itemId))
+    #expect(item.turnId == runtime.id)
+    #expect(item.turnId != first.id)
+    #expect(item.nativeItemId == "echo-1")
+    let published = await rig.h.events.events.map(\.event).last {
+      $0.kind == .messageCompleted && $0.payload["displayItem"]?["id"]?.stringValue == itemId
+    }
+    #expect(published?.turnId == runtime.id)
+    #expect(published?.payload["displayItem"]?["turnId"]?.stringValue == runtime.id)
+    #expect(try rig.userItems().count == 2)
+    await rig.h.stop()
+  }
 }
