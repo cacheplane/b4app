@@ -376,18 +376,15 @@ actor EventCollector {
     await h.stop()
   }
 
-  @Test func refusesASecondTurnWhileOneIsActiveAndDeduplicatesRetries() async throws {
+  @Test func aSecondSendWhileOneIsActiveSteersAndRetriesDeduplicate() async throws {
     let h = try await Harness.start()
     let connection = try await h.addCodex()
     let thread = try await h.newThread(connection)
     let first = try await h.send(thread, "hang around", operationId: "op-hang")
-    do {
-      _ = try await h.send(thread, "another")
-      Issue.record("second turn must be refused")
-    } catch let error as WorkspaceError {
-      #expect(error.code == .protocolInvalid)
-      #expect(error.details?["reason"]?.stringValue == "turn_active")
-    }
+    // Codex steers: the second message joins the running turn and makes no turn of its own.
+    let steered = try await h.send(thread, "another", operationId: "op-another")
+    #expect(steered.id == first.id)
+    #expect(try await h.send(thread, "another", operationId: "op-another").id == first.id)
     let retried = try await h.send(thread, "hang around", operationId: "op-hang")
     #expect(retried.id == first.id)
     let stopped = try await h.client.request(
@@ -399,6 +396,10 @@ actor EventCollector {
     let read = try await h.read(thread)
     #expect(read.turns.count == 1)
     #expect(read.turns[0].outcome == .cancelled)
+    let another = read.items.filter { $0.role == .user && $0.payload["text"]?.stringValue == "another" }
+    #expect(another.count == 1)
+    #expect(another.first?.turnId == first.id)
+    #expect(another.first?.nativeItemId != nil)
     let next = try await h.send(thread, "hello again")
     try await h.events.waitFor { $0.kind == .turnFinished && $0.turnId == next.id }
     await h.stop()
