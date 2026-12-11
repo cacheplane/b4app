@@ -329,7 +329,7 @@ public actor HubSync {
     try database.compareOriginalLinkedCredentialReference(
       expectedSnapshot: anchor, expectedTokenRef: origin.rawReference)
     let snapshot: ProtocolVerificationSnapshot
-    if requirement == .protocolTwo {
+    if requirement == .protocolTwo || !finalPush {
       let readiness: HubReadiness
       let org: String
       let memory = ProtocolProofMemoryAdmission(checkOwner)
@@ -347,27 +347,29 @@ public actor HubSync {
           })
       } catch {
         try checkOwner()
-        if ProtocolSyncAdmission.isUnavailable(error),
-          anchor.wasObservedWithCredential(origin.rawReference),
-          anchor.observation?.binding.hubUserID.utf8.elementsEqual(account.hubUserId.utf8) == true
-        {
-          let admitted = ProtocolSyncAdmission(snapshot: anchor, origin: origin, checkOwner: checkOwner)
-          try admitted.requireCurrent()
-          return admitted
-        }
-        if !ProtocolSyncAdmission.isUnavailable(error), let binding = anchor.observation?.binding
-        {
+        let unavailable = ProtocolSyncAdmission.isUnavailable(error)
+        let retained: ProtocolVerificationSnapshot
+        if !unavailable, let binding = anchor.observation?.binding {
           let receipt = database.fenceProtocolVerification(
             expectedSnapshot: anchor, expectedBinding: binding, expectedTokenRef: origin.rawReference,
             memoryAdmission: memory)
-          _ = try receipt.currentSuccessor(
+          retained = try receipt.currentSuccessor(
             expectedSnapshot: anchor, expectedTokenRef: origin.rawReference, memoryAdmission: memory)
+        } else {
+          retained = anchor
         }
-        throw error
+        let offlineProof = unavailable && retained.wasObservedWithCredential(origin.rawReference)
+          && retained.observation?.binding.hubUserID.utf8.elementsEqual(account.hubUserId.utf8) == true
+        guard requirement == .legacyOnly || offlineProof else { throw error }
+        let admitted = ProtocolSyncAdmission(snapshot: retained, origin: origin, checkOwner: checkOwner)
+        try admitted.requireCurrent()
+        if !finalPush { protocolAdmission = admitted }
+        return admitted
       }
       try checkOwner()
       if let cached = protocolAdmission, cached.origin === origin,
-        !finalPush, cached.snapshot.observation != nil, (try? cached.requireCurrent()) != nil
+        !finalPush, cached.snapshot.wasObservedWithCredential(origin.rawReference),
+        (try? cached.requireCurrent()) != nil
       {
         return cached
       }

@@ -390,13 +390,7 @@ private let acme = AuthSession(
     _ = try await rig.accounts.signIn(session: ann, hubURL: hubURL)
     let scope = try rig.accounts.scope()
     let db = scope.database
-    _ = try HistoricalCoordinatorFixture.seedDormantConnection(db)
     _ = try await scope.hub.pushNow()
-    let outbound = try #require(await fake.pushed.flatMap { $0 }.first { $0.rowId == "dormant" })
-    #expect(outbound.value?["peerProfile"] == .string("agentProtocol"))
-    #expect(outbound.value?["agentId"] == .string("fixture-agent"))
-    #expect(outbound.value?["authMode"] == nil)
-    #expect(outbound.value?["authHeaderName"] == nil)
     var link = try #require(try db.hubLink())
     let capture = try db.captureProtocolVerification(
       accountID: scope.account.id,
@@ -405,6 +399,13 @@ private let acme = AuthSession(
     #expect(capture.observation?.binding.hubUserID == ann.userId)
     #expect(capture.observation?.binding.hubOrgID == "stable-org")
 
+    _ = try HistoricalCoordinatorFixture.seedDormantConnection(db)
+    _ = try await scope.hub.pushNow()
+    let outbound = try #require(await fake.pushed.flatMap { $0 }.first { $0.rowId == "dormant" })
+    #expect(outbound.value?["peerProfile"] == .string("agentProtocol"))
+    #expect(outbound.value?["agentId"] == .string("fixture-agent"))
+    #expect(outbound.value?["authMode"] == nil)
+    #expect(outbound.value?["authHeaderName"] == nil)
     link.tokenRef = SecretRef.make().rawValue
     try db.saveHubLink(link)
     try rig.addThread("after-credential-change")
