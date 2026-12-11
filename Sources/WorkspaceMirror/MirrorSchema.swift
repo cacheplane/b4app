@@ -80,7 +80,7 @@ enum MirrorSchema {
   static let migrations: [(version: Int, statements: [String])] = [
     (1, version1), (2, version2), (3, version3), (4, version4), (5, version5), (6, version6),
     (7, version7), (8, version8), (9, version9), (10, version10),
-    (11, version11),
+    (11, version11), (12, version12),
   ]
 
   /// M8a's schema.
@@ -362,5 +362,51 @@ enum MirrorSchema {
   static let version11 = [
     #"ALTER TABLE "turns" ADD COLUMN "openWork" INTEGER"#,
     #"ALTER TABLE "turns" ADD COLUMN "origin" TEXT"#,
+  ]
+
+  /// Protocol 2's public profile and retirement metadata. Credentials, grants, operation intents
+  /// and upstream replay state belong to the Mac and have no mirror columns.
+  static let version12 = [
+    """
+    CREATE TABLE "protocolConnections" (
+      "id" TEXT PRIMARY KEY,
+      "kind" TEXT NOT NULL CHECK ("kind" IN ('codex', 'claude', 'b4', 'agentProtocol')),
+      "label" TEXT NOT NULL,
+      "enabled" INTEGER NOT NULL DEFAULT 1 CHECK ("enabled" IN (0, 1)),
+      "profileRevision" INTEGER NOT NULL DEFAULT 0,
+      "target" TEXT NOT NULL,
+      "routeKey" TEXT,
+      "b4Mode" TEXT,
+      "localServerId" TEXT,
+      "authReference" TEXT,
+      "nativeScope" TEXT,
+      "capabilities" TEXT NOT NULL,
+      "status" TEXT NOT NULL,
+      "authStatus" TEXT NOT NULL,
+      "createdAt" TEXT NOT NULL,
+      "updatedAt" TEXT NOT NULL,
+      "ownerDeviceId" TEXT,
+      "environmentId" TEXT,
+      "models" TEXT,
+      "commands" TEXT,
+      "peerProfile" TEXT,
+      "agentId" TEXT,
+      "protocolRetiredAt" TEXT,
+      "protocolRetiredReason" TEXT
+    ) STRICT
+    """,
+    """
+    INSERT INTO "protocolConnections" (
+      "id", "kind", "label", "enabled", "profileRevision", "target", "routeKey", "b4Mode",
+      "localServerId", "authReference", "nativeScope", "capabilities", "status", "authStatus",
+      "createdAt", "updatedAt", "ownerDeviceId", "environmentId", "models", "commands"
+    )
+    SELECT "id", "kind", "label", "enabled", "profileRevision", "target", "routeKey", "b4Mode",
+      "localServerId", "authReference", "nativeScope", "capabilities", "status", "authStatus",
+      "createdAt", "updatedAt", "ownerDeviceId", "environmentId", "models", "commands"
+    FROM "connections"
+    """,
+    #"DROP TABLE "connections""#,
+    #"ALTER TABLE "protocolConnections" RENAME TO "connections""#,
   ]
 }

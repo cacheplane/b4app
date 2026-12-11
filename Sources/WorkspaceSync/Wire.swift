@@ -219,14 +219,17 @@ public struct EnrollResponse: Codable, Sendable, Equatable, CustomStringConverti
   public var debugDescription: String { description }
 }
 
-/// The coordinator can retain protocol-2 data. The current phone mirror can retain protocol 1.
+/// Sync versions correspond to the storage schema installed by the client.
 public enum HubSyncClient: Sendable {
   case coordinator
+  /// The wire profile of a phone with Mirror11 or earlier.
   case phoneMirror
+  /// A phone whose Mirror12 schema retains the public protocol-2 fields.
+  case phoneMirrorV2
 
   var advertisedVersion: Int {
     switch self {
-    case .coordinator: HubReadiness.clientProtocolVersion
+    case .coordinator, .phoneMirrorV2: HubReadiness.clientProtocolVersion
     case .phoneMirror: 1
     }
   }

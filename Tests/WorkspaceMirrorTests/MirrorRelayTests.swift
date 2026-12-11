@@ -180,12 +180,19 @@ func relayTurn(
 
 @Suite(.timeLimit(.minutes(1)))
 struct MirrorRelayTests {
-  @Test func sendGoesThroughTheRelayWithTheOperationId() async throws {
+  @Test(arguments: [1, 2])
+  func sendGoesThroughTheRelayWithTheOperationId(minimum: Int) async throws {
     let store = try MirrorStore.inMemory()
     _ = try store.apply(try fixtureAsStored())
     let h = RelayHarness()
-    let socket = try await h.connect()
-    #expect(socket.protocolVersion == 1)
+    await h.relay.start()
+    let socket = try await h.connection.nextSocket()
+    #expect(socket.protocolVersion == 2)
+    socket.deliver(
+      .hello(
+        protocol: minimum, minClientProtocol: minimum, deviceId: "phone-1", role: .client,
+        heartbeatSeconds: 10, hubTime: Timestamp.string(from: Date())))
+    await waitUntil("connected") { await h.relay.isConnected }
     let client = WorkspaceClient(transport: MirrorTransport(store: store, version: "0.2.0", relay: h.relay))
     _ = try await client.ready()
 

@@ -131,10 +131,20 @@ extension MirrorStore {
     }
     for pragma in MirrorSchema.pragmas { try execute(db, pragma) }
     guard current < MirrorSchema.version else { return }
+    // Mirror12 replaces the connections table to widen its kind constraint. Disable FK actions
+    // on this connection before the transaction so dropping the old table preserves its children.
+    let rebuildsConnections = current < 12
+    if rebuildsConnections { try execute(db, "PRAGMA foreign_keys = OFF") }
+    defer {
+      if rebuildsConnections { try? execute(db, "PRAGMA foreign_keys = ON") }
+    }
     try execute(db, "BEGIN IMMEDIATE")
     do {
       for migration in MirrorSchema.migrations where migration.version > current {
         for statement in migration.statements { try execute(db, statement) }
+      }
+      if rebuildsConnections, try !rows(db, "PRAGMA foreign_key_check", []).isEmpty {
+        throw SQLiteError(code: SQLITE_CONSTRAINT, message: "The upgraded mirror has invalid references.")
       }
       try execute(db, "PRAGMA user_version = \(MirrorSchema.version)")
       try execute(db, "COMMIT")

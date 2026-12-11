@@ -97,8 +97,8 @@ private func writeVersion1File(_ path: String) throws {
     let raw = try RawSQLite(path: path)
     defer { raw.close() }
     #expect(try raw.integer("PRAGMA user_version") == MirrorSchema.version)
-    #expect(MirrorSchema.version == 11)
-    #expect(MirrorSchema.migrations.map(\.version) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+    #expect(MirrorSchema.version == 12)
+    #expect(MirrorSchema.migrations.map(\.version) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
     for table in ["environments", "environmentFolders", "devices", "outbox", "columnClocks"] {
       #expect(try raw.integer("SELECT count(*) FROM sqlite_master WHERE name = '\(table)'") == 1, "\(table)")
     }
@@ -337,7 +337,7 @@ private func writeVersion1File(_ path: String) throws {
       try raw.exec("PRAGMA user_version = 7")
       try raw.exec("COMMIT")
     }
-    #expect(MirrorSchema.version == 11)
+    #expect(MirrorSchema.version == 12)
 
     let store = try MirrorStore(path: path)
     #expect(try store.thread(id: "thread-1")?.title == "Kept")
@@ -446,7 +446,7 @@ private func writeVersion1File(_ path: String) throws {
     }
     let raw = try RawSQLite(path: path)
     defer { raw.close() }
-    #expect(try raw.integer("PRAGMA user_version") == 11)
+    #expect(try raw.integer("PRAGMA user_version") == 12)
   }
 
   /// A version 9 file with no view settings row opens at version 10 with none, and an empty outbox.
@@ -495,6 +495,71 @@ private func writeVersion1File(_ path: String) throws {
     #expect(turn.id == "turn-1")
     #expect(turn.openWork == 0)
     #expect(turn.origin == nil)
+  }
+
+  @Test func version12AddsPublicProtocolFieldsAndKeepsVersion11State() throws {
+    let path = temporaryPath()
+    defer { MirrorStoreTests.remove(path) }
+    try writeVersion1File(path)
+    do {
+      let raw = try RawSQLite(path: path)
+      defer { raw.close() }
+      try raw.exec("BEGIN")
+      for migration in MirrorSchema.migrations where (2...11).contains(migration.version) {
+        for statement in migration.statements { try raw.exec(statement) }
+      }
+      try raw.exec(#"UPDATE "turns" SET "openWork"=3, "origin"='runtime' WHERE "id"='turn-1'"#)
+      try raw.exec("PRAGMA user_version = 11")
+      try raw.exec("COMMIT")
+    }
+    let store = try MirrorStore(path: path)
+    #expect(try store.turns(threadId: "thread-1").first?.openWork == 3)
+    #expect(try store.turns(threadId: "thread-1").first?.origin == "runtime")
+    let link = try store.link()
+    let cursor = store.cursor
+    let outbox = store.outboxCount
+    let profile = try Self.protocolProfile()
+    _ = try store.apply([profile])
+    #expect(try store.link() == link)
+    #expect(store.cursor == cursor)
+    #expect(store.outboxCount == outbox)
+    let connection = try #require(try store.connections().first { $0.id == "conn-1" })
+    #expect(connection.kind == .agentProtocol)
+    #expect(connection.peerProfile == .agentProtocol)
+    #expect(connection.agentId == "fixture-agent")
+    #expect(connection.authMode == nil)
+    #expect(connection.authHeaderName == nil)
+  }
+
+  private static func protocolProfile() throws -> StoredChange {
+    let old = try #require(try fixtureAsStored().first)
+    var row = try #require(old.value?.objectValue)
+    row["kind"] = "agentProtocol"
+    row["peerProfile"] = "agentProtocol"
+    row["agentId"] = "fixture-agent"
+    row["authMode"] = "header"
+    row["authHeaderName"] = "X-Private"
+    return StoredChange(
+      hubSeq: old.hubSeq, deviceId: old.deviceId, deviceSeq: old.deviceSeq, wall: old.wall,
+      table: old.table, rowId: old.rowId, op: old.op, column: old.column, value: .object(row), hlc: old.hlc)
+  }
+
+  @Test func modernSnapshotKeepsRetirementAndDoesNotConsumePrivateProtocolRows() throws {
+    let store = try MirrorStore.inMemory()
+    let profile = try Self.protocolProfile()
+    let retired = change("connections", "conn-1", "update", column: "protocolRetiredAt", value: "retired")
+    let reason = change(
+      "connections", "conn-1", "update", column: "protocolRetiredReason", value: "agent_protocol_cutover")
+    let privateRow = change("protocolGrants", "private", "insert", value: .object(["id": "private"]))
+    let result = try store.applySnapshot(
+      SnapshotResponse(changes: [profile, retired, reason, privateRow], clocks: [], next: 138))
+    let connection = try #require(try store.connections().first)
+    #expect(store.cursor == 138)
+    #expect(result.skipped == 1)
+    #expect(connection.peerProfile == .agentProtocol)
+    #expect(connection.protocolRetiredAt == "retired")
+    #expect(connection.protocolRetiredReason == .agentProtocolCutover)
+    #expect(connection.authMode == nil)
   }
 
   @Test func aNewFileHasTheNativeItemIndex() throws {
