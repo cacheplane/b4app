@@ -50,8 +50,11 @@
       }
     }
 
+    /// A turn the runtime took (its submission acknowledged), as every turn that ran is.
     private func turn(_ status: TurnStatus = .terminal, _ outcome: TurnOutcome? = .completed) -> Turn {
-      Turn(id: "t1", threadId: "th", operationId: "op-t1", status: status, outcome: outcome)
+      Turn(
+        id: "t1", threadId: "th", operationId: "op-t1", status: status, submission: .acknowledged,
+        outcome: outcome)
     }
 
     private func conversation(_ id: String) -> ConversationThread {
@@ -158,6 +161,26 @@
       #expect(TurnNoteRow(turn: turn(.terminal, .failed)).isFailure)
       #expect(TurnNoteRow(turn: turn(.terminal, .cancelled)).text == "Turn stopped.")
       #expect(!TurnNoteRow(turn: turn(.terminal, .cancelled)).isFailure)
+    }
+
+    /// A send the runtime refused before it took the message (another app holds the thread, the folder
+    /// is gone) never ran: its note says so, muted, where a red "Turn failed." said it had failed.
+    @Test func aTurnThatWasNeverSentSaysNotSent() {
+      let unsent = TurnNoteRow(
+        turn: Turn(
+          id: "t1", threadId: "th", operationId: "op-t1", status: .terminal, submission: .prepared,
+          outcome: .failed))
+      #expect(unsent.text == "Not sent.")
+      #expect(!unsent.isFailure)
+      let failed = TurnNoteRow(turn: turn(.terminal, .failed))
+      #expect(failed.text == "Turn failed.")
+      #expect(failed.isFailure)
+      // Its outcome unknown after a lost reply, a turn may have run: it is not called unsent.
+      let unknown = TurnNoteRow(
+        turn: Turn(
+          id: "t1", threadId: "th", operationId: "op-t1", status: .terminal, submission: .unknown,
+          outcome: .failed))
+      #expect(unknown.text == "Turn failed.")
     }
 
     @Test func aFailedTurnsNoteIsDrawn() {
