@@ -38,6 +38,26 @@ import WorkspaceProtocol
       ComposerView.turnNote(for: .waitingForUser, steers: true)
         == "The turn is waiting for you. What you send joins it.")
   }
+
+  /// A running turn the runtime has not named yet takes no message (Send is not offered), so its note
+  /// must not say the message joins it.
+  @Test func aTurnWithoutItsNativeIdKeepsTheDraft() {
+    for status in [TurnStatus.running, .waitingForUser] {
+      func turn(_ nativeTurnId: String?) -> Turn {
+        Turn(
+          id: "t", threadId: "th", operationId: "op", nativeTurnId: nativeTurnId, status: status,
+          submission: .acknowledged, outcome: nil, openWork: 0,
+          createdAt: "2026-11-01T10:00:00Z", updatedAt: "2026-11-01T10:00:00Z")
+      }
+      #expect(
+        ComposerView.turnNote(for: turn(nil), steers: true).hasSuffix(
+          "Your draft stays here until it finishes."))
+      #expect(ComposerView.turnNote(for: turn("n-t"), steers: true).hasSuffix("What you send joins it."))
+      #expect(
+        ComposerView.turnNote(for: turn("n-t"), steers: false).hasSuffix(
+          "Your draft stays here until it finishes."))
+    }
+  }
 }
 
 /// Stop stands beside Send while a thread's agents work after its turn ended.

@@ -221,13 +221,18 @@ struct ComposerView: View {
     return state + " Your draft stays here until it finishes."
   }
 
+  /// The note for `turn`: it says the message joins only a turn that takes one (`joins`), as Send does.
+  static func turnNote(for turn: Turn, steers: Bool) -> String {
+    turnNote(for: turn.status, steers: steers && joins(turn))
+  }
+
   /// What the running turn means for the draft, and the reconcile pair when its outcome is unknown.
   /// The words line up with the text inside the field.
   private func turnRow(_ turn: Turn) -> some View {
     // Two lines at most on the Mac, whose smallest window must still fit the detail
     // (`DetailMinimumSizeTests`); the phone wraps it whole, for large text.
     let words =
-      model.activeTurnLabel(for: detail.thread) ?? Self.turnNote(for: turn.status, steers: steers)
+      model.activeTurnLabel(for: detail.thread) ?? Self.turnNote(for: turn, steers: steers)
     let text = Text(words)
       .llaCaption()
       #if os(macOS)
