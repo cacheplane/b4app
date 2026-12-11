@@ -325,7 +325,8 @@ public actor HubSync {
       if finalPush {
         let observedUser = cached.snapshot.observation?.binding.hubUserID
         if observedUser == nil || observedUser?.utf8.elementsEqual(account.hubUserId.utf8) == true {
-          let admitted = ProtocolSyncAdmission(snapshot: cached.snapshot, origin: origin, checkOwner: checkOwner)
+          let admitted = ProtocolSyncAdmission(
+            snapshot: cached.snapshot, origin: origin, checkOwner: checkOwner)
           if (try? admitted.requireCurrent()) != nil { return admitted }
         }
       } else if (try? cached.requireCurrent()) != nil {
