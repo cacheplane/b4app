@@ -55,6 +55,13 @@ import WorkspaceProtocol
   {
     item(id, turn: turn, role: .tool, type: type, status: status)
   }
+  /// A Codex message with its `phase`.
+  private func phased(_ id: String, _ phase: String, turn: String? = "t1", text: String? = nil) -> DisplayItem
+  {
+    item(
+      id, turn: turn, role: .assistant, type: "agentMessage",
+      payload: ["text": .string(text ?? "Reply \(id)."), "phase": .string(phase)])
+  }
   private func system(_ id: String, turn: String? = "t1") -> DisplayItem {
     item(id, turn: turn, role: .system, type: "contextCompaction")
   }
@@ -89,6 +96,100 @@ import WorkspaceProtocol
     _ items: [DisplayItem], turns: [Turn], open: Set<String> = []
   ) -> [DenseTranscript.Entry] {
     DenseTranscript.entries(items: numbered(items), turns: turns, open: open)
+  }
+
+  // MARK: message phase
+
+  /// An ended Codex turn folds its commentary and keeps its partial answers above the final answer.
+  @Test func partialAnswersStandAboveTheFinalAnswer() throws {
+    let result = entries(
+      [
+        user("u1"), phased("m1", "commentary"), command("c1"), phased("p1", "partial_answer"),
+        phased("m2", "commentary"), command("c2"), phased("f1", "final_answer"),
+      ], turns: [turn()])
+    #expect(ids(result) == ["u1", "steps-t1", "p1", "f1"])
+    let steps = try #require(line(result))
+    #expect(steps.messages == 2)
+    #expect(steps.folded.map(\.id) == ["m1", "c1", "m2", "c2"])
+  }
+
+  /// The model declared it: steps after a final answer do not hide it.
+  @Test func aFinalAnswerFollowedByStepsIsStillTheAnswer() {
+    let result = entries(
+      [user("u1"), phased("f1", "final_answer"), command("c1"), phased("m1", "commentary")], turns: [turn()])
+    #expect(ids(result) == ["u1", "steps-t1", "f1"])
+  }
+
+  @Test func anEarlierFinalAnswerStaysVisible() {
+    let result = entries(
+      [user("u1"), phased("f1", "final_answer"), command("c1"), phased("f2", "final_answer")], turns: [turn()]
+    )
+    #expect(ids(result) == ["u1", "steps-t1", "f1", "f2"])
+  }
+
+  /// A final answer with no words is no answer: the turn is read by position.
+  @Test func aBlankFinalAnswerFallsBackToPosition() {
+    let result = entries(
+      [user("u1"), command("c1"), phased("m1", "commentary"), phased("f1", "final_answer", text: "  \n")],
+      turns: [turn()])
+    #expect(ids(result) == ["u1", "steps-t1", "m1"])
+  }
+
+  @Test func aStoppedTurnEndingOnCommentaryShowsItsLastWords() {
+    let result = entries(
+      [user("u1"), phased("p1", "partial_answer"), command("c1"), phased("m1", "commentary")],
+      turns: [turn("t1", .terminal, .cancelled)])
+    #expect(ids(result) == ["u1", "steps-t1", "p1", "m1", "note-t1"])
+  }
+
+  @Test func partialAnswersShowWhenTheLastStepHidesTheAnswer() {
+    let result = entries(
+      [user("u1"), phased("p1", "partial_answer"), phased("m1", "commentary"), command("c1")], turns: [turn()]
+    )
+    #expect(ids(result) == ["u1", "steps-t1", "p1"])
+  }
+
+  @Test func anUnphasedMessageInAPhasedTurnFolds() throws {
+    let result = entries(
+      [user("u1"), message("a1"), command("c1"), phased("f1", "final_answer")], turns: [turn()])
+    #expect(ids(result) == ["u1", "steps-t1", "f1"])
+    #expect(try #require(line(result)).messages == 1)
+  }
+
+  /// B4's protocol has its own `phase`; only Codex's three values are read.
+  @Test func onlyCodexsThreePhasesCount() {
+    for value in ["settled", "FINAL_ANSWER", "final"] {
+      let result = entries(
+        [user("u1"), phased("a1", value), command("c1"), phased("a2", value)], turns: [turn()])
+      #expect(ids(result) == ["u1", "steps-t1", "a2"])
+      #expect(DenseTranscript.phase(of: phased("a1", value)) == nil)
+    }
+    #expect(DenseTranscript.phase(of: phased("a1", "partial_answer")) == .partialAnswer)
+    #expect(DenseTranscript.phase(of: command("c1")) == nil)
+  }
+
+  @Test func aSubAgentsFinalAnswerIsNotTheTurns() {
+    var child = phased("s1", "final_answer")
+    child.payload = .object(
+      (child.payload.objectValue ?? [:]).merging(["parentNativeItemId": "missing"]) { $1 })
+    let result = entries([user("u1"), command("c1"), child, phased("m1", "commentary")], turns: [turn()])
+    #expect(ids(result) == ["u1", "steps-t1", "m1"])
+  }
+
+  @Test func aRunningPhasedTurnDrawsEveryMessage() {
+    let result = entries(
+      [user("u1"), phased("m1", "commentary"), command("c1"), phased("p1", "partial_answer")],
+      turns: [turn("t1", .running, nil)])
+    #expect(ids(result) == ["u1", "steps-t1", "m1", "p1"])
+  }
+
+  @Test func anOpenedPhasedTurnDrawsEachMessageOnce() {
+    let result = entries(
+      [
+        user("u1"), phased("m1", "commentary"), command("c1"), phased("p1", "partial_answer"),
+        phased("f1", "final_answer"),
+      ], turns: [turn()], open: ["t1"])
+    #expect(ids(result) == ["u1", "steps-t1", "m1", "c1", "p1", "f1"])
   }
 
   // MARK: ended turns
