@@ -508,18 +508,32 @@ struct TranscriptRow: View {
   let item: DisplayItem
   let streams: MessageStreamStore
 
+  /// What a user message says under it: "Not sent." for one sent during a turn that the runtime
+  /// refused after the Mac stored it (`notSent`), in the muted words of a turn that never ran (D-270).
+  /// It stays on its turn, where it was sent; D-275's hiding of a never-sent turn is about turns.
+  static func note(for item: DisplayItem) -> String? {
+    item.role == .user && item.payload["notSent"]?.boolValue == true ? "Not sent." : nil
+  }
+
   var body: some View {
     switch item.role {
     case .user:
-      HStack {
-        Spacer(minLength: 60)
-        Text(item.payload["text"]?.stringValue ?? "")
-          .llaBody()
-          .textSelection(.enabled)
-          .padding(.horizontal, LLA.Space.l)
-          .padding(.vertical, LLA.Space.m)
-          .background(
-            RoundedRectangle(cornerRadius: LLA.Radius.card, style: .continuous).fill(LLA.Color.surface))
+      VStack(alignment: .trailing, spacing: LLA.Space.xs) {
+        HStack {
+          Spacer(minLength: 60)
+          Text(item.payload["text"]?.stringValue ?? "")
+            .llaBody()
+            .textSelection(.enabled)
+            .padding(.horizontal, LLA.Space.l)
+            .padding(.vertical, LLA.Space.m)
+            .background(
+              RoundedRectangle(cornerRadius: LLA.Radius.card, style: .continuous).fill(LLA.Color.surface))
+        }
+        if let note = Self.note(for: item) {
+          Text(note)
+            .font(LLAFont.caption)
+            .foregroundStyle(LLA.Color.muted)
+        }
       }
     case .assistant:
       if item.type == "agentMessage" {

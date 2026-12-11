@@ -474,7 +474,13 @@ public enum TurnSend: WorkspaceCommand {
   }
   public struct Result: Codable, Sendable, Equatable {
     public var turn: Turn
-    public init(turn: Turn) { self.turn = turn }
+    /// The user item a send during a running turn was stored as (it steered that turn); nil for a send
+    /// that made a turn. Absent on the wire reads as nil.
+    public var itemId: String?
+    public init(turn: Turn, itemId: String? = nil) {
+      self.turn = turn
+      self.itemId = itemId
+    }
   }
   public static let method = Method.turnSend
 }

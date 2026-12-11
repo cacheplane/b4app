@@ -2,12 +2,13 @@
 """A stand-in for `codex app-server` used by fixture tests. It speaks the same NDJSON JSON-RPC
 shapes as codex-cli 0.166.0 for the handful of methods the adapter uses, and scripts its behavior
 from the turn text: "approve" asks for a command approval, "permissions" asks for a permissions
-grant, "question" asks a user question, "hang" waits for turn/interrupt, "partial" streams part of a
-reply and then waits for turn/interrupt without completing it (as the real server does when a reply is
-stopped; with "emptied" too, the interrupt completes the item with no text), "crash" exits mid-turn.
-"replay <name>" replays Fixtures/<name>.jsonl (every line but `thread/started`, requests included, the
-recording's root thread id mapped to the request's), "subagent" starts a sub-agent that outlives the turn and ends on a turn/interrupt
-naming its turn (with "approve" it also asks a command approval from the agent's thread), "noturn"
+grant, "question" asks a user question, "hang" waits for turn/interrupt (and takes a turn/steer),
+"partial" streams part of a reply and then waits for turn/interrupt without completing it (as the
+real server does when a reply is stopped; with "emptied" too, the interrupt completes the item with
+no text), "crash" exits mid-turn. "replay <name>" replays Fixtures/<name>.jsonl (every line but
+`thread/started`, the recording's root thread id mapped to the request's; a recorded `turn/steer`
+waits for the client's and is answered as recorded, the steer recordings' mode), "subagent" starts a
+sub-agent that outlives the turn and ends on a turn/interrupt naming its turn (with "approve" it also asks a command approval from the agent's thread), "noturn"
 with it leaves the agent without a turn of its own, "late start" answers nothing until the RPC times
 out and then starts the turn, "unsent"
 completes the sent turn and then runs a second turn nobody sent. FAKE_CODEX_TURN_FAIL_ONCE=1 refuses
@@ -134,6 +135,7 @@ def finish_turn(thread_id, turn_id, status, error=None):
 
 turn_counter = 0
 thread_counter = 0
+steer_counter = 0
 # Real runtimes mint unique ids across restarts; a restarted fixture would reuse thr_1 and turn_1,
 # so tests that restart it pass a prefix.
 ID_PREFIX = os.environ.get("FAKE_CODEX_ID_PREFIX", "")
@@ -189,18 +191,66 @@ def start_subagent(thread_id, turn_id, approve, child_turn_started=True):
     finish_turn(thread_id, turn_id, "completed")
 
 
+def wait_request(method):
+    """Reads until the client sends `method`, answering the reads it may make meanwhile; returns it."""
+    while True:
+        msg = read()
+        if msg.get("method") == method and "id" in msg:
+            return msg
+        if msg.get("method") == "account/rateLimits/read":
+            send({"id": msg["id"], "result": {"rateLimits": rate_limits(), "ordinaryUsageAllowed": True}})
+            continue
+        if msg.get("method") == "thread/read":
+            thread_id = msg["params"]["threadId"]
+            send({"id": msg["id"], "result": {"thread": thread_record(thread_id, loaded.get(thread_id, "/tmp"))}})
+            continue
+        log("ignoring %s while waiting for %s" % (msg.get("method"), method))
+
+
 def replay(req_id, thread_id, name):
-    """Replays a recording: its notifications in order, ~20 ms apart, its root thread id mapped to the request's."""
+    """Replays a recording: its notifications in order, ~20 ms apart, its root thread id mapped to
+    the request's. A recorded `turn/steer` (the steer recordings) waits for the client's own
+    `turn/steer` and answers it as recorded; the recording's `clientUserMessageId` is then mapped to
+    the client's in what follows. After a recorded "no active turn to steer", the next `turn/started`
+    waits for the client's fallback `turn/start` and answers it with that turn's id."""
     with open(os.path.join(FIXTURES, name + ".jsonl")) as f:
         lines = [json.loads(line) for line in f if line.strip()]
     first = next(l for l in lines if l.get("method") == "turn/started")
     root_thread = first["params"]["threadId"]
     root_turn = first["params"]["turn"]["id"]
     send({"id": req_id, "result": {"turn": {"id": root_turn, "status": "inProgress", "items": [], "error": None}}})
+    mapped = [(json.dumps(root_thread), json.dumps(thread_id))]
+    fallback = False
+
+    def mapping(value):
+        text = json.dumps(value)
+        for old, new in mapped:
+            text = text.replace(old, new)
+        return json.loads(text)
+
     for line in lines:
         if line.get("method") == "thread/started":
             continue
-        send(json.loads(json.dumps(line).replace(json.dumps(root_thread), json.dumps(thread_id))))
+        if line.get("request") == "turn/steer":
+            steer = wait_request("turn/steer")
+            if "error" in line:
+                send({"id": steer["id"], "error": line["error"]})
+                fallback = line["error"].get("message") == "no active turn to steer"
+            else:
+                recorded_client = line["params"].get("clientUserMessageId")
+                client = steer["params"].get("clientUserMessageId")
+                if recorded_client and client:
+                    mapped.append((json.dumps(recorded_client), json.dumps(client)))
+                send({"id": steer["id"], "result": line["result"]})
+            continue
+        if "request" in line:
+            continue
+        if fallback and line.get("method") == "turn/started":
+            fallback = False
+            start = wait_request("turn/start")
+            send({"id": start["id"], "result": {"turn": {"id": line["params"]["turn"]["id"], "status": "inProgress",
+                                                         "items": [], "error": None}}})
+        send(mapping(line))
         time.sleep(0.02)
 
 
@@ -449,6 +499,24 @@ while True:
         activity = agent_activity(agent, "completed")
         notify("item/started", {"threadId": agent["parent"], "turnId": agent["root"], "item": activity, "startedAtMs": 1})
         notify("item/completed", {"threadId": agent["parent"], "turnId": agent["root"], "item": activity, "completedAtMs": 2})
+    elif method == "turn/steer":
+        # As 0.166.0 answers (the 2026-12-10 recordings): a hanging turn takes the message and echoes it
+        # at once with the request's `clientUserMessageId` as `clientId`; otherwise one of the two -32600s.
+        thread_id = params["threadId"]
+        expected = params.get("expectedTurnId")
+        if not (hanging and hanging[0] == thread_id):
+            send({"id": req_id, "error": {"code": -32600, "message": "no active turn to steer"}})
+        elif hanging[1] != expected:
+            send({"id": req_id, "error": {"code": -32600, "message": "expected active turn id `%s` but found `%s`"
+                                          % (expected, hanging[1])}})
+        else:
+            send({"id": req_id, "result": {"turnId": hanging[1]}})
+            steer_counter += 1
+            steered = {"type": "userMessage", "id": "user_steer_%d" % steer_counter,
+                       "clientId": params.get("clientUserMessageId"),
+                       "content": [{"type": "text", "text": params["input"][0]["text"], "text_elements": []}]}
+            notify("item/started", {"threadId": thread_id, "turnId": hanging[1], "item": steered, "startedAtMs": 1})
+            notify("item/completed", {"threadId": thread_id, "turnId": hanging[1], "item": steered, "completedAtMs": 1})
     elif method == "turn/interrupt":
         if hanging and hanging[1] == params.get("turnId") and any(
                 t["itemId"] == "exec-%s" % hanging[1] for t in terminals.get(hanging[0], [])):

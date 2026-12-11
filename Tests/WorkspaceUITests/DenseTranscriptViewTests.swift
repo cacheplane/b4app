@@ -237,6 +237,24 @@
       #expect(height(content(turn(.terminal, .failed))) > height(content(turn())))
     }
 
+    /// A message sent during a turn that the runtime refused stays on its turn and says "Not sent."
+    /// under it, muted, as a turn that never ran does (D-270); a sent one says nothing more.
+    @Test func aMessageTheRuntimeRefusedSaysNotSent() {
+      func user(_ payload: [String: JSONValue]) -> DisplayItem {
+        item(
+          "u2", role: .user, type: "userMessage", payload: payload.merging(["text": "And this"]) { a, _ in a }
+        )
+      }
+      let refused = user(["notSent": true, "operationId": "op-2"])
+      let sent = user(["operationId": "op-2"])
+      #expect(TranscriptRow.note(for: refused) == "Not sent.")
+      #expect(TranscriptRow.note(for: sent) == nil)
+      #expect(TranscriptRow.note(for: user(["notSent": false])) == nil)
+      #expect(
+        height(TranscriptRow(item: refused, streams: streams))
+          > height(TranscriptRow(item: sent, streams: streams)))
+    }
+
     // MARK: the line
 
     @Test func theLineReadsAsOneElement() {

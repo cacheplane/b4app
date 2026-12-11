@@ -24,4 +24,18 @@ import Testing
     let back = try JSONCoding.decoder.decode(Turn.self, from: JSONCoding.encoder.encode(turn))
     #expect(back == turn)
   }
+
+  @Test func aSendResultWithoutAnItemIdReadsAsNil() throws {
+    let json = #"{"turn":\#(old)}"#
+    let result = try JSONCoding.decoder.decode(TurnSend.Result.self, from: Data(json.utf8))
+    #expect(result.itemId == nil)
+    #expect(result.turn.id == "u1")
+  }
+
+  @Test func aSendResultWithAnItemIdRoundTrips() throws {
+    let result = TurnSend.Result(turn: Turn(id: "u1", threadId: "t1", operationId: "op1"), itemId: "i1")
+    let back = try JSONCoding.decoder.decode(TurnSend.Result.self, from: JSONCoding.encoder.encode(result))
+    #expect(back == result)
+    #expect(back.itemId == "i1")
+  }
 }

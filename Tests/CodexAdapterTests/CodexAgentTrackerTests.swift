@@ -319,4 +319,57 @@ private func childTurnCompleted(_ status: String) throws -> RpcMessage {
     #expect(tracker.process(try endActivity(), connectionId: "c", generation: 1).isEmpty)
     #expect(tracker.stopUnreachable(parentThreadId: root, connectionId: "c", generation: 1).isEmpty)
   }
+
+  @Test func aSteerIsNotAPendingSend() throws {
+    // The steer recording as Codex sent it (the steer's own answer left out): the sent turn takes the one
+    // pending send, the steered message's echo takes nothing, and a later turn nobody sent is runtime.
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("Fixtures/steer-mid-turn.jsonl")
+    let messages = try String(contentsOf: url, encoding: .utf8).split(separator: "\n").compactMap {
+      JSONRPC.classify(try JSONDecoder().decode(JSONValue.self, from: Data($0.utf8)))
+    }
+    var tracker = CodexAgentTracker()
+    tracker.noteSend(threadId: "01a2635c-0263-7ce1-84c1-26af77fc250c")
+    let events = messages.flatMap { tracker.process($0, connectionId: "c", generation: 1) }
+    let acknowledged = events.filter { $0.kind == .turnAcknowledged }
+    #expect(acknowledged.count == 1)
+    #expect(acknowledged.first?.payload["origin"] == nil)
+    #expect(acknowledged.first?.payload["userItemId"] == nil)
+    let later = try rpc(
+      """
+      {"method":"turn/started","params":{"threadId":"01a2635c-0263-7ce1-84c1-26af77fc250c","turn":{"id":"z","rootTurnId":"z","status":"inProgress"}}}
+      """)
+    #expect(
+      tracker.process(later, connectionId: "c", generation: 1).first?.payload["origin"]?.stringValue
+        == "runtime")
+  }
+
+  @Test func pendingSendsAreTakenInOrderAndNameTheirItem() throws {
+    func started(_ id: String) throws -> RpcMessage {
+      try rpc(
+        """
+        {"method":"turn/started","params":{"threadId":"t","turn":{"id":"\(id)","rootTurnId":"\(id)","status":"inProgress"}}}
+        """)
+    }
+    var tracker = CodexAgentTracker()
+    tracker.noteSend(threadId: "t")
+    tracker.noteSend(threadId: "t", itemId: "item-1")
+    let first = try #require(tracker.process(try started("a"), connectionId: "c", generation: 1).first)
+    #expect(first.payload["origin"] == nil)
+    #expect(first.payload["userItemId"] == nil)
+    let second = try #require(tracker.process(try started("b"), connectionId: "c", generation: 1).first)
+    #expect(second.payload["origin"] == nil)
+    #expect(second.payload["userItemId"]?.stringValue == "item-1")
+    // A failed fallback gives back its own entry, not another's.
+    tracker.noteSend(threadId: "t")
+    tracker.noteSend(threadId: "t", itemId: "item-2")
+    tracker.sendFailed(threadId: "t", itemId: "item-2")
+    let third = try #require(tracker.process(try started("c"), connectionId: "c", generation: 1).first)
+    #expect(third.payload["userItemId"] == nil)
+    #expect(third.payload["origin"] == nil)
+    #expect(
+      tracker.process(try started("d"), connectionId: "c", generation: 1).first?.payload["origin"]?
+        .stringValue
+        == "runtime")
+  }
 }
