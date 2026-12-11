@@ -8,17 +8,35 @@ import WorkspaceProtocol
 @Suite struct ComposerTurnNoteTests {
   @Test(arguments: TurnStatus.allCases)
   func everyStatusReadsAsWords(_ status: TurnStatus) {
-    let note = ComposerView.turnNote(for: status)
+    let note = ComposerView.turnNote(for: status, steers: false)
     #expect(!note.contains("_"), "\(status): \(note)")
     #expect(note.hasSuffix("Your draft stays here until it finishes."))
   }
 
+  /// A turn that can take a message no longer holds the draft; the statuses that still refuse do.
+  @Test(arguments: TurnStatus.allCases)
+  func aSteerableTurnSaysTheMessageJoinsIt(_ status: TurnStatus) {
+    let note = ComposerView.turnNote(for: status, steers: true)
+    #expect(!note.contains("_"), "\(status): \(note)")
+    if status == .running || status == .waitingForUser {
+      #expect(note.hasSuffix("What you send joins it."), "\(status): \(note)")
+    } else {
+      #expect(note.hasSuffix("Your draft stays here until it finishes."), "\(status): \(note)")
+    }
+  }
+
   @Test func waitingSaysItIsWaitingForYou() {
     #expect(
-      ComposerView.turnNote(for: .waitingForUser)
+      ComposerView.turnNote(for: .waitingForUser, steers: false)
         == "The turn is waiting for you. Your draft stays here until it finishes.")
     #expect(
-      ComposerView.turnNote(for: .running) == "A turn is running. Your draft stays here until it finishes.")
+      ComposerView.turnNote(for: .running, steers: false)
+        == "A turn is running. Your draft stays here until it finishes.")
+    #expect(
+      ComposerView.turnNote(for: .running, steers: true) == "A turn is running. What you send joins it.")
+    #expect(
+      ComposerView.turnNote(for: .waitingForUser, steers: true)
+        == "The turn is waiting for you. What you send joins it.")
   }
 }
 
@@ -32,10 +50,35 @@ import WorkspaceProtocol
   }
 
   @Test func theControlsFollowTheTurnAndItsOpenWork() {
-    #expect(ComposerView.controls(activeTurn: nil, openWork: 0) == .send)
-    #expect(ComposerView.controls(activeTurn: nil, openWork: 2) == .sendAndStop)
-    #expect(ComposerView.controls(activeTurn: turn(.running), openWork: 0) == .stop)
-    #expect(ComposerView.controls(activeTurn: turn(.running), openWork: 1) == .stop)
+    #expect(ComposerView.controls(activeTurn: nil, openWork: 0, steers: false) == .send)
+    #expect(ComposerView.controls(activeTurn: nil, openWork: 2, steers: false) == .sendAndStop)
+    #expect(ComposerView.controls(activeTurn: turn(.running), openWork: 0, steers: false) == .stop)
+    #expect(ComposerView.controls(activeTurn: turn(.running), openWork: 1, steers: false) == .stop)
+  }
+
+  /// Send stands beside Stop while a turn runs or waits on a runtime that takes a message mid-turn;
+  /// while the turn is being sent, stopping or unknown, Stop alone, as before.
+  @Test(arguments: TurnStatus.allCases)
+  func aSteerableTurnOffersSendBesideStop(_ status: TurnStatus) {
+    let controls = ComposerView.controls(activeTurn: turn(status), openWork: 0, steers: true)
+    switch status {
+    case .running, .waitingForUser: #expect(controls == .sendAndStop)
+    case .submitting, .stopping, .reconciling: #expect(controls == .stop)
+    case .terminal: #expect(controls == .stop)
+    }
+    #expect(ComposerView.controls(activeTurn: nil, openWork: 0, steers: true) == .send)
+  }
+
+  /// Only Codex and Claude Code take a message during a turn; B4 never does, so its turn keeps Stop.
+  @Test func onlyCodexAndClaudeSteer() {
+    #expect(ComposerView.steers(.codex))
+    #expect(ComposerView.steers(.claude))
+    #expect(!ComposerView.steers(.b4))
+    #expect(!ComposerView.steers(.agentProtocol))
+    #expect(!ComposerView.steers(nil))
+    #expect(
+      ComposerView.controls(activeTurn: turn(.running), openWork: 0, steers: ComposerView.steers(.b4))
+        == .stop)
   }
 
   @Test func aThreadsOpenWorkIsTheSumOverItsTurns() {

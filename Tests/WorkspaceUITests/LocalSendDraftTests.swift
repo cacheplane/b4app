@@ -57,4 +57,39 @@ import WorkspaceProtocol
     #expect(transport.calls(.turnSend).count == 1, "Restoring a draft must not resend it")
     await model.disconnect()
   }
+
+  /// A message sent during a running turn that the runtime refused after the Mac stored it (the item
+  /// reads "Not sent.") comes back to the composer, as any failed send's does (D-270).
+  @Test func aRefusedSteerRestoresTheDraft() async throws {
+    let transport = ScriptedTransport()
+    let connection = Connection(
+      id: "codex", kind: .codex, label: "Codex", enabled: true, target: "/fixture/codex", status: .ready,
+      authStatus: .authenticated)
+    let thread = ConversationThread(id: "th", connectionId: connection.id, nativeThreadId: "native-thread")
+    let running = Turn(
+      id: "turn-1", threadId: thread.id, operationId: "op-first", nativeTurnId: "n-1", status: .running,
+      submission: .acknowledged)
+    transport.set(connections: [connection], threads: [thread])
+    transport.setRead(ThreadRead.Result(thread: thread, turns: [running], items: [], requests: []))
+    transport.script(
+      .turnSend,
+      [
+        .failure(
+          WorkspaceError(
+            .protocolInvalid, "Codex did not take the message.",
+            details: ["reason": "command_during_turn", "itemId": "u2"]))
+      ])
+    let model = WorkspaceModel(transportProvider: { transport })
+    model.draftSaveDelay = .seconds(30)
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    await model.openThread(id: thread.id)
+    #expect(model.detail?.activeTurn?.id == "turn-1")
+    model.composerText = "and this"
+    await model.send()
+    #expect(transport.calls(.turnSend).count == 1)
+    #expect(model.lastFailure?.code == .protocolInvalid)
+    #expect(model.composerText == "and this")
+    await model.disconnect()
+  }
 }

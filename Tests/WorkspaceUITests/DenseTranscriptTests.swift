@@ -454,6 +454,18 @@ import WorkspaceProtocol
     #expect(Set(ids(result)).count == result.count)
   }
 
+  /// A message sent while the turn ran joins it: both of the owner's messages stand above the line,
+  /// in the order sent, and the answer stays the turn's last message with text.
+  @Test func aMessageSentDuringTheTurnStandsAboveItsLine() {
+    let sent = [
+      user("u1"), reasoning("r1"), message("m1", text: "Looking."), user("u2"), tool("k1"), message("m2"),
+    ]
+    let ended = entries(sent, turns: [turn("t1")])
+    #expect(ids(ended) == ["u1", "u2", "steps-t1", "m2"])
+    let running = entries(sent, turns: [turn("t1", .running, nil)])
+    #expect(Array(ids(running).prefix(3)) == ["u1", "u2", "steps-t1"])
+  }
+
   @Test func aTurnTheListDoesNotKnowIsDrawnAsEnded() throws {
     let result = entries(
       [
