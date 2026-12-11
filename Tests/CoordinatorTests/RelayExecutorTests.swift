@@ -714,21 +714,29 @@ private func failure(
   /// A refusal made before this send's turn exists names the turn in the way as `blockingTurnId`, never
   /// `turnId`, which the phone reads as "accepted".
   @Test func refusalsBeforeTheTurnExistsNameTheBlockingTurnApart() async throws {
-    let h = try await RelayHarness.start()
+    let h = try await RelayHarness.start(extraEnvironment: ["B4APP_CODEX_REQUEST_TIMEOUT": "1"])
     defer { Task { await h.close() } }
     let connection = try await h.addCodex()
     let work = try h.folder("work")
     let thread = try await h.newThread(connection, in: work)
-    let active = try result(
-      try await run(h.executor, .turnSend, TurnSend.Params(threadId: thread.id, text: "hang around")),
-      as: TurnSend.Result.self
-    ).turn
+    // A running Codex turn takes a second message (it steers); a reconciling one still refuses it.
+    var blocking: String?
+    do {
+      _ = try await h.client.request(
+        TurnSend.self, TurnSend.Params(threadId: thread.id, text: "please swallow this"),
+        options: RequestOptions(operationId: UUID().uuidString, timeout: .seconds(30)))
+      Issue.record("a swallowed request must not look acknowledged")
+    } catch let error as WorkspaceError {
+      #expect(error.code == .submissionUnknown)
+      blocking = error.details?["turnId"]?.stringValue
+    }
+    let activeId = try #require(blocking)
 
     let busy = try #require(
       failure(try await run(h.executor, .turnSend, TurnSend.Params(threadId: thread.id, text: "next"))))
     #expect(busy.details?["reason"]?.stringValue == "turn_active")
     #expect(busy.details?["turnId"] == nil)
-    #expect(busy.details?["blockingTurnId"]?.stringValue == active.id)
+    #expect(busy.details?["blockingTurnId"]?.stringValue == activeId)
 
     // The local socket still gets `turnId`, unchanged.
     do {
@@ -737,10 +745,12 @@ private func failure(
         options: RequestOptions(operationId: UUID().uuidString, timeout: .seconds(30)))
       Issue.record("a second turn must be refused")
     } catch let error as WorkspaceError {
-      #expect(error.details?["turnId"]?.stringValue == active.id)
+      #expect(error.details?["turnId"]?.stringValue == activeId)
     }
-    _ = try await h.coordinator.sessions.turnInterrupt(TurnInterrupt.Params(threadId: thread.id))
-    try await h.waitForFinish(active)
+    let abandoned = try await h.client.request(
+      TurnAbandon.self, TurnInterrupt.Params(threadId: thread.id),
+      options: RequestOptions(operationId: UUID().uuidString, timeout: .seconds(30)))
+    #expect(abandoned.turn.id == activeId)
   }
 
   /// A NUL cannot be stored; a relayed text with one is refused before any `SessionService` call.
@@ -1031,6 +1041,60 @@ private func failure(
   }
 
   // MARK: - turn.lookup
+
+  @Test func turnLookupAnswersNoneForARefusedSteer() async throws {
+    let (injected, _) = AsyncStream<AdapterEvent>.makeStream()
+    let log = SteerLog()
+    let h = try await RelayHarness.start(
+      adapterFactory: steerFactory(log: log, canSteer: true, injected: injected))
+    defer { Task { await h.close() } }
+    let connection = try await h.addCodex()
+    let thread = try await h.newThread(connection, in: try h.folder("work"))
+    _ = try result(
+      try await run(h.executor, .turnSend, TurnSend.Params(threadId: thread.id, text: "first")),
+      as: TurnSend.Result.self)
+    await log.setRefusal(WorkspaceError(.protocolInvalid, "Another turn is running."))
+    let id = UUID().uuidString.lowercased()
+    let refused = try #require(
+      failure(
+        try await run(h.executor, id: id, .turnSend, TurnSend.Params(threadId: thread.id, text: "also"))))
+    #expect(refused.details?["turnId"] == nil)
+    #expect(refused.details?["itemId"] != nil)
+    let lookup = try result(
+      try await run(h.executor, .turnLookup, TurnLookup.Params(operationId: id, threadId: thread.id)),
+      as: TurnLookup.Result.self)
+    #expect(lookup.state == .none)
+    #expect(lookup.turn == nil)
+  }
+
+  @Test func turnLookupFindsASteeredSend() async throws {
+    let (injected, _) = AsyncStream<AdapterEvent>.makeStream()
+    let log = SteerLog()
+    let h = try await RelayHarness.start(
+      adapterFactory: steerFactory(log: log, canSteer: true, injected: injected))
+    defer { Task { await h.close() } }
+    let connection = try await h.addCodex()
+    let thread = try await h.newThread(connection, in: try h.folder("work"))
+    let first = try result(
+      try await run(h.executor, .turnSend, TurnSend.Params(threadId: thread.id, text: "first")),
+      as: TurnSend.Result.self
+    ).turn
+    let id = UUID().uuidString.lowercased()
+    let steered = try result(
+      try await run(h.executor, id: id, .turnSend, TurnSend.Params(threadId: thread.id, text: "also")),
+      as: TurnSend.Result.self)
+    #expect(steered.turn.id == first.id)
+    #expect(steered.itemId != nil)
+    let found = try result(
+      try await run(h.executor, .turnLookup, TurnLookup.Params(operationId: id, threadId: thread.id)),
+      as: TurnLookup.Result.self)
+    #expect(found.state == .found)
+    #expect(found.turn?.id == first.id)
+    let elsewhere = try result(
+      try await run(h.executor, .turnLookup, TurnLookup.Params(operationId: id, threadId: "t-other")),
+      as: TurnLookup.Result.self)
+    #expect(elsewhere.state == .none)
+  }
 
   @Test func turnLookupReportsInFlightFoundAndNone() async throws {
     let h = try await RelayHarness.start(extraEnvironment: ["B4APP_CODEX_REQUEST_TIMEOUT": "2"])

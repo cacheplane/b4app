@@ -12,11 +12,12 @@ anything the docs call live-tested. "replay <fixture> [pause <n>[,<n>...]]" repl
 is a name in this folder (".jsonl" optional) or an absolute path. Its lines go out from 0 up to the first
 pause (all of them with no pause); each later user message or control request (answered as below) sends
 the lines up to the next pause, then the rest. A pause written <n>@<seconds> waits that long instead
-and reads nothing. The k-th user message from the replay's own on replaces,
+and reads nothing. "steer <n>" is the same as "pause <n>": the test writes the steered message when
+the fake has reached line n, and the fake sends nothing new for it. The k-th user message from the replay's own on replaces,
 in every line sent, the uuid of the recording's k-th replayed owner message (a replayed user frame with
 no origin). Nothing else is sent for those messages and no transcript is written; afterwards the fake
 answers stdin as usual. FAKE_CLAUDE_LOG=<file> appends one JSON line for the argv at
-start, one per control request and one per user message, in order; FAKE_CLAUDE_REJECT_CONTROL=<subtype>
+start, one per control request and one per user message (its text and uuid), in order; FAKE_CLAUDE_REJECT_CONTROL=<subtype>
 answers that control request with an error."""
 import json
 import os
@@ -134,7 +135,7 @@ def read():
     if msg.get("type") == "control_request":
         record_log({"control": msg["request"].get("subtype"), "request": msg["request"]})
     elif msg.get("type") == "user":
-        record_log({"user": msg["message"]["content"][0]["text"]})
+        record_log({"user": msg["message"]["content"][0]["text"], "uuid": msg.get("uuid")})
     return msg
 
 
@@ -219,7 +220,7 @@ def replay(msg, text):
     parts = text.split()
     name = parts[1]
     pauses = []
-    if len(parts) >= 4 and parts[2] == "pause":
+    if len(parts) >= 4 and parts[2] in ("pause", "steer"):
         for entry in parts[3].split(","):
             at, _, seconds = entry.partition("@")
             pauses.append((int(at), float(seconds) if seconds else None))

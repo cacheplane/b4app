@@ -406,6 +406,81 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
     return SubmissionReceipt(nativeTurnId: turnId, acknowledged: true)
   }
 
+  public nonisolated var canSteer: Bool { true }
+
+  /// A message sent during `turn`: `turn/steer` naming that turn and the app's item, which Codex takes into
+  /// the running turn (no `turn/started`; its `userMessage` echo carries the item id as `clientId`). A steer
+  /// is never a pending send. If the turn ended first, Codex answers "no active turn to steer" and the
+  /// message starts a turn of its own, whose `turn/started` names the item (`userItemId`). If another
+  /// turn runs than the one named, it is refused: never a `turn/start` beside a running turn. A command
+  /// (`/review`, `/compact`) is refused before anything is sent.
+  public func steer(_ ref: NativeSessionRef, turn: ActiveTurnRef, text: String, itemId: String) async throws {
+    // A command is a request of its own, not words for the turn: it waits for the turn to end.
+    if CodexProtocol.commandRequest(threadId: ref.nativeSessionId, text: text) != nil {
+      throw WorkspaceError(
+        .protocolInvalid, "A command runs once the turn ends. Send it again when this turn has finished.",
+        details: ["reason": "command_during_turn"])
+    }
+    let server = try await ensureStarted()
+    _ = try await ensureLoaded(ref, cwd: nil, server: server)
+    do {
+      _ = try await server.request(
+        "turn/steer",
+        CodexProtocol.turnSteerParams(
+          threadId: ref.nativeSessionId, text: text, expectedTurnId: turn.nativeTurnId,
+          clientUserMessageId: itemId))
+      return
+    } catch {
+      let failure = WorkspaceError.from(error)
+      if failure.details?["reason"]?.stringValue == "timeout" {
+        throw WorkspaceError(
+          .submissionUnknown, "Codex did not acknowledge the message; it may still have joined the turn.",
+          details: failure.details)
+      }
+      if Self.saysRpc(failure, "no active turn to steer") {
+        try await startSteered(ref, text: text, itemId: itemId, server: server)
+        return
+      }
+      if Self.saysRpc(failure, "expected active turn id") {
+        var details = failure.details?.objectValue ?? [:]
+        details["reason"] = "steer_refused"
+        details["nativeMessage"] = .string(failure.message)
+        throw WorkspaceError(
+          .protocolInvalid, "Codex is running another turn on this thread, so the message was not sent.",
+          details: .object(details))
+      }
+      throw Self.openElsewhere(failure) ?? failure
+    }
+  }
+
+  /// The message of a steer whose turn had ended, as a turn of its own: `turn/start` as `sendTurn` sends
+  /// it, counted as a pending send naming the item. A timeout keeps the count, as `sendTurn`'s does.
+  private func startSteered(
+    _ ref: NativeSessionRef, text: String, itemId: String, server: CodexAppServer
+  ) async throws {
+    agents.noteSend(threadId: ref.nativeSessionId, itemId: itemId)
+    do {
+      _ = try await server.request(
+        "turn/start", CodexProtocol.turnStartParams(threadId: ref.nativeSessionId, text: text, cwd: nil))
+    } catch {
+      let failure = WorkspaceError.from(error)
+      if failure.details?["reason"]?.stringValue == "timeout" {
+        throw WorkspaceError(
+          .submissionUnknown, "Codex did not acknowledge the turn; it may still have started.",
+          details: failure.details)
+      }
+      agents.sendFailed(threadId: ref.nativeSessionId, itemId: itemId)
+      throw Self.openElsewhere(failure) ?? failure
+    }
+  }
+
+  /// A `-32600` whose message begins with `words`. Codex's steer errors share the code, and its own
+  /// clients tell them apart by the words; so does this (as `openElsewhere`, D-264).
+  static func saysRpc(_ failure: WorkspaceError, _ words: String) -> Bool {
+    failure.details?["rpcCode"]?.numberValue == -32600
+      && failure.message.lowercased().hasPrefix(words.lowercased())
+  }
+
   /// `thread/delete` (codex-cli 0.166.0). Method-not-found means this Codex has no delete; an error
   /// whose message says the thread is not found, or that Codex has no rollout of it (`no rollout found
   /// for thread id …`, its answer for a thread it keeps nothing of), means it is already gone. Any

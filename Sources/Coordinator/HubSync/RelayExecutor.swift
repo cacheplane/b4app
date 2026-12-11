@@ -202,13 +202,20 @@ public actor RelayExecutor {
   // MARK: - turn.lookup
 
   /// `in_flight` while this Mac is still running that send on that thread, `found` once a turn of the
-  /// thread has that operationId, otherwise `none`. A command is dropped after its deadline, so `none`
-  /// after the deadline is final.
+  /// thread has that operationId (or a user item does: a send that joined a running turn), otherwise
+  /// `none`. A command is dropped after its deadline, so `none` after the deadline is final.
   private func turnLookup(_ params: TurnLookup.Params) throws -> TurnLookup.Result {
     if let running = inFlight[params.operationId], running.threadId == params.threadId {
       return TurnLookup.Result(state: .inFlight)
     }
     if let turn = try db.turn(operationId: params.operationId), turn.threadId == params.threadId {
+      return TurnLookup.Result(state: .found, turn: turn)
+    }
+    // A send during a running turn made no turn: its item names the turn it joined (or was moved to).
+    // One the runtime refused (`notSent`) was not taken: `none`.
+    if let item = try db.userItem(threadId: params.threadId, operationId: params.operationId),
+      item.payload["notSent"]?.boolValue != true, let turnId = item.turnId, let turn = try db.turn(id: turnId)
+    {
       return TurnLookup.Result(state: .found, turn: turn)
     }
     return TurnLookup.Result(state: .none)

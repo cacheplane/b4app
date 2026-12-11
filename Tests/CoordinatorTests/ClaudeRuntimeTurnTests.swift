@@ -43,6 +43,13 @@ import WorkspaceStorage
 
     func send(_ text: String) async throws -> Turn { try await h.send(thread, text) }
 
+    /// A send through `turnSend`, with the whole result (a steered send names its item).
+    func sendDuringTurn(_ text: String) async throws -> TurnSend.Result {
+      try await h.client.request(
+        TurnSend.self, TurnSend.Params(threadId: thread.id, text: text),
+        options: RequestOptions(operationId: UUID().uuidString, timeout: .seconds(60)))
+    }
+
     func finished(_ turn: Turn) async throws {
       try await h.events.waitFor { $0.kind == .turnFinished && $0.turnId == turn.id }
     }
@@ -62,16 +69,7 @@ import WorkspaceStorage
 
     /// The most turns unfinished at once, after each published turn event in order.
     func mostUnfinishedAtOnce() async -> Int {
-      var status: [String: String] = [:]
-      var most = 0
-      for event in await turnEvents() {
-        guard let id = event.turnId, let value = event.payload["turn"]?["status"]?.stringValue else {
-          continue
-        }
-        status[id] = value
-        most = max(most, status.values.filter { $0 != TurnStatus.terminal.rawValue }.count)
-      }
-      return most
+      ClaudeRuntimeTurnTests.mostUnfinishedAtOnce(thread.id, in: await h.events.events.map(\.event))
     }
 
     func launches() throws -> Int {
@@ -92,6 +90,18 @@ import WorkspaceStorage
   }
 
   private static func text(_ item: DisplayItem) -> String { item.payload["text"]?.stringValue ?? "" }
+
+  /// The most turns of `threadId` unfinished at once, after each of its published turn events in order.
+  static func mostUnfinishedAtOnce(_ threadId: String, in events: [AdapterEvent]) -> Int {
+    var status: [String: String] = [:]
+    var most = 0
+    for event in events where event.threadId == threadId {
+      guard let id = event.turnId, let value = event.payload["turn"]?["status"]?.stringValue else { continue }
+      status[id] = value
+      most = max(most, status.values.filter { $0 != TurnStatus.terminal.rawValue }.count)
+    }
+    return most
+  }
 
   /// The open-work values published for `turnId` in `events`, each change once, from the first above zero on.
   static func openWorkSeries(_ turnId: String, in events: [AdapterEvent]) -> [Int] {
@@ -268,6 +278,83 @@ import WorkspaceStorage
     #expect(try await rig.turns().count == turnsBefore)
     #expect(try await rig.items().filter { $0.role == .user }.count == usersBefore)
     #expect(try rig.launches() == launches)
+    await rig.h.stop()
+  }
+
+  /// The second owner message of the steer recordings (`docs/verification/2026-12-10-mid-turn-send-recordings.md`).
+  private static let banana = "Also say the word banana at the end."
+
+  /// The finishes published for `turnId`.
+  private static func finishes(_ turnId: String, in events: [AdapterEvent]) -> Int {
+    events.filter { $0.kind == .turnFinished && $0.turnId == turnId }.count
+  }
+
+  /// `steer-mid-turn.jsonl`: the second message sent through `turnSend` while `sleep 6` runs (after line
+  /// 11). Claude Code takes it into the running turn: one turn, both messages on it in order, one finish.
+  @Test func aSendWhileAToolRunsJoinsTheTurn() async throws {
+    let rig = try await Rig.start()
+    let first = try await rig.send("replay steer-mid-turn steer 11")
+    let firstId = first.id
+    // Line 11: the `sleep 6` tool use.
+    try await rig.h.events.waitFor { $0.kind == .toolStarted && $0.turnId == firstId }
+    let steered = try await rig.sendDuringTurn(Self.banana)
+    #expect(steered.turn.id == first.id)
+    let itemId = try #require(steered.itemId)
+    try await rig.finished(first)
+    let turns = try await rig.turns()
+    #expect(turns.map(\.id) == [first.id])
+    #expect(turns.allSatisfy { $0.origin == nil && $0.status == .terminal && $0.outcome == .completed })
+    let users = try await rig.items().filter { $0.role == .user }
+    #expect(users.map(\.turnId) == [first.id, first.id])
+    #expect(users.last?.id == itemId)
+    #expect(users.last.map(Self.text) == Self.banana)
+    #expect(users.last?.payload["notSent"] == nil)
+    let events = await rig.h.events.events.map(\.event)
+    #expect(Self.finishes(first.id, in: events) == 1)
+    #expect(
+      try await rig.items().contains {
+        $0.type == "agentMessage" && Self.text($0).hasSuffix("banana") && $0.turnId == first.id
+      })
+    #expect(await rig.mostUnfinishedAtOnce() == 1)
+    await rig.h.stop()
+  }
+
+  /// `steer-turn-ends-first.jsonl`: the second message sent at the reply's first delta (after line 6).
+  /// The running turn's result comes first, and Claude Code runs the message as a turn of its own: two sent
+  /// turns, the message's item moved to the second, never two unfinished at once.
+  @Test func aSendAsTheTurnEndsOpensASentTurn() async throws {
+    let rig = try await Rig.start()
+    let first = try await rig.send("replay steer-turn-ends-first steer 6")
+    let firstId = first.id
+    try await rig.h.events.waitFor { $0.kind == .messageDelta && $0.turnId == firstId }
+    let steered = try await rig.sendDuringTurn(Self.banana)
+    let itemId = try #require(steered.itemId)
+    try await rig.finished(first)
+    let thread = rig.thread.id
+    let bothFinished = await rig.h.events.until { events in
+      events.filter { $0.kind == .turnFinished && $0.threadId == thread }.count >= 2
+    }
+    try #require(bothFinished != nil)
+    let turns = try await rig.turns()
+    try #require(turns.count == 2)
+    #expect(turns.first?.id == first.id)
+    let second = turns[1]
+    #expect(turns.allSatisfy { $0.origin == nil && $0.status == .terminal && $0.outcome == .completed })
+    let users = try await rig.items().filter { $0.role == .user }
+    #expect(users.map(\.turnId) == [first.id, second.id])
+    #expect(users.last?.id == itemId)
+    #expect(users.last?.payload["notSent"] == nil)
+    #expect(users.last?.payload["operationId"] != nil)
+    let items = try await rig.items()
+    #expect(items.contains { $0.type == "agentMessage" && Self.text($0) == "hello" && $0.turnId == first.id })
+    #expect(
+      items.contains {
+        $0.type == "agentMessage" && Self.text($0) == "hello banana" && $0.turnId == second.id
+      })
+    let events = await rig.h.events.events.map(\.event)
+    #expect(Self.finishes(first.id, in: events) == 1)
+    #expect(Self.finishes(second.id, in: events) == 1)
+    #expect(await rig.mostUnfinishedAtOnce() == 1)
     await rig.h.stop()
   }
 }

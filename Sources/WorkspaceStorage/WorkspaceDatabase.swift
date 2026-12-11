@@ -728,6 +728,17 @@ public final class WorkspaceDatabase: Sendable {
     }
   }
 
+  /// The user item of a thread that a send during a running turn was stored as: it keeps the send's
+  /// operationId in its payload (a send that made a turn keeps it on the turn instead).
+  public func userItem(threadId: String, operationId: String) throws -> DisplayItem? {
+    try read {
+      try one(
+        $0, DisplayItem.self,
+        "SELECT * FROM \"displayItems\" WHERE \"threadId\" = $1 AND \"role\" = 'user' AND \"payload\"->>'operationId' = $2 ORDER BY \"sequence\" LIMIT 1",
+        [threadId, operationId])
+    }
+  }
+
   public func displayItem(id: String) throws -> DisplayItem? {
     try read { try byId($0, DisplayItem.self, "displayItems", id) }
   }

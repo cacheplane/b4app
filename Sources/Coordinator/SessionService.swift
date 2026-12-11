@@ -898,7 +898,7 @@ public actor SessionService {
   public func turnSend(_ params: TurnSend.Params, operationId: String) async throws -> TurnSend.Result {
     let text = params.text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else { throw WorkspaceError(.protocolInvalid, "Turn text must not be empty.") }
-    if let existing = try db.turn(operationId: operationId) { return TurnSend.Result(turn: existing) }
+    if let existing = try priorSend(threadId: params.threadId, operationId: operationId) { return existing }
     let (thread, connection, adapter) = try threadContext(id: params.threadId)
     // A Codex or Claude thread's folder deleted or unmounted since: its runtime has nowhere to work. The
     // cached transcript still reads; the remedy is a new thread.
@@ -911,8 +911,16 @@ public actor SessionService {
     }
     if let outage = await managedServerOutage(connection) { throw outage }
     try await assertContinuable(thread, connection: connection)
-    try assertNoActiveTurn(thread)
     let ref = NativeSessionRef(nativeSessionId: thread.nativeThreadId, nativeScope: thread.nativeScope)
+    // A send during a running turn joins it, when the runtime can take it there.
+    if adapter.canSteer, let active = try db.activeTurn(threadId: thread.id),
+      active.status == .running || active.status == .waitingForUser, let nativeTurnId = active.nativeTurnId
+    {
+      return try await steer(
+        text, operationId: operationId, into: active, nativeTurnId: nativeTurnId, thread: thread,
+        adapter: adapter, ref: ref)
+    }
+    try assertNoActiveTurn(thread)
     let input = TurnInput(
       operationId: operationId, text: text, workingDirectory: thread.context, model: thread.model,
       permission: thread.permission, additionalDirectories: try additionalDirectories(for: thread))
@@ -920,7 +928,7 @@ public actor SessionService {
     try await adapter.admitSend(ref, input: input)
     // The adapter was awaited: another send of this thread, or a retry of this one, may have made its
     // turn meanwhile. Nothing suspends between these checks and the insert below.
-    if let existing = try db.turn(operationId: operationId) { return TurnSend.Result(turn: existing) }
+    if let existing = try priorSend(threadId: thread.id, operationId: operationId) { return existing }
     try assertNoActiveTurn(thread)
     var turn = try db.insertTurn(
       Turn(id: UUID().uuidString.lowercased(), threadId: thread.id, operationId: operationId))
@@ -977,6 +985,97 @@ public actor SessionService {
       throw WorkspaceError(
         failure.code, failure.message,
         details: ["turnId": .string(turn.id), "cause": failure.details ?? .null])
+    }
+  }
+
+  /// What an earlier send with this operationId made: its turn, or the user item it steered into a turn
+  /// (with that item's turn now, which the runtime may have moved it to).
+  private func priorSend(threadId: String, operationId: String) throws -> TurnSend.Result? {
+    if let item = try db.userItem(threadId: threadId, operationId: operationId), let turnId = item.turnId,
+      let turn = try db.turn(id: turnId)
+    {
+      // A steer the runtime refused stays refused: a retry must not read as taken.
+      if item.payload["notSent"]?.boolValue == true { throw Self.steerNotSent(itemId: item.id) }
+      return TurnSend.Result(turn: turn, itemId: item.id)
+    }
+    return try db.turn(operationId: operationId).map { TurnSend.Result(turn: $0) }
+  }
+
+  /// A retry of a steer the runtime refused. Like the first refusal it names the item and no turn.
+  private static func steerNotSent(itemId: String) -> WorkspaceError {
+    WorkspaceError(
+      .protocolInvalid, "This message was not sent.",
+      details: ["reason": "not_sent", "itemId": .string(itemId)])
+  }
+
+  /// The payload with `notSent` removed: the runtime took the message after all.
+  private static func sent(_ payload: JSONValue) -> JSONValue {
+    guard var fields = payload.objectValue, fields["notSent"] != nil else { return payload }
+    fields["notSent"] = nil
+    return .object(fields)
+  }
+
+  /// Store a send during `active` as a user item of that turn and hand it to the adapter. No turn row is
+  /// made here: if the runtime takes it as a turn of its own, the event stream makes that row (an
+  /// acknowledgement naming the item). A refusal keeps the item, marked not sent, and is rethrown so
+  /// the sender keeps its draft (D-190).
+  private func steer(
+    _ text: String, operationId: String, into active: Turn, nativeTurnId: String, thread: ConversationThread,
+    adapter: any AgentAdapter, ref: NativeSessionRef
+  ) async throws -> TurnSend.Result {
+    // Nothing suspends between this check and the insert below.
+    if let existing = try priorSend(threadId: thread.id, operationId: operationId) { return existing }
+    let stored = try db.upsertDisplayItem(
+      threadId: thread.id, turnId: active.id, nativeItemId: nil, role: .user, type: "userMessage",
+      payload: ["text": .string(text), "operationId": .string(operationId)], provenance: .live)
+    try? db.clearDraft(threadId: thread.id)
+    await publishUserItem(stored, thread: thread)
+    do {
+      try await adapter.steer(
+        ref, turn: ActiveTurnRef(nativeTurnId: nativeTurnId), text: text, itemId: stored.id)
+    } catch {
+      var failure = WorkspaceError.from(error)
+      failure.message = LogRedactor.redact(failure.message)
+      if failure.code == .nativeSessionMissing { await setContinuity(thread, .missing) }
+      // The runtime's own events may already have taken the message while the request's answer was lost
+      // (its echo linked the item, or a turn of its own moved it). State the events established wins
+      // over the error, as for an ordinary send.
+      if let current = try db.displayItem(id: stored.id),
+        current.nativeItemId != nil || (current.turnId != nil && current.turnId != active.id)
+      {
+        let turn = try current.turnId.flatMap { try db.turn(id: $0) } ?? active
+        return TurnSend.Result(turn: turn, itemId: current.id)
+      }
+      if let unsent = try db.updateDisplayItem(
+        id: stored.id,
+        {
+          var payload = $0.payload.objectValue ?? [:]
+          payload["notSent"] = true
+          $0.payload = .object(payload)
+        })
+      {
+        await publishUserItem(unsent, thread: thread)
+      }
+      // No `turnId`: the turn named would be the running one, not a turn this send made.
+      throw WorkspaceError(
+        failure.code, failure.message,
+        details: ["itemId": .string(stored.id), "cause": failure.details ?? .null])
+    }
+    // The echo may already have moved the item to a turn of its own.
+    let item = try db.displayItem(id: stored.id) ?? stored
+    let turn = try item.turnId.flatMap { try db.turn(id: $0) } ?? active
+    return TurnSend.Result(turn: turn, itemId: item.id)
+  }
+
+  private func publishUserItem(_ item: DisplayItem, thread: ConversationThread) async {
+    do {
+      await publishVisibleEvent(
+        AdapterEvent(
+          kind: .messageCompleted, connectionId: thread.connectionId, threadId: thread.id,
+          turnId: item.turnId,
+          payload: ["displayItem": try JSONValue(encoding: item), "role": "user"]))
+    } catch {
+      logger.error("user item publication failed: \(String(describing: error), privacy: .public)")
     }
   }
 
@@ -1487,6 +1586,55 @@ public actor SessionService {
           )
           break
         }
+        // A message sent during a turn that the runtime ran as a turn of its own (the turn had ended when
+        // it arrived): the acknowledgement names the item, which gets a sent turn and moves to it.
+        if raw.payload["origin"]?.stringValue == nil, let itemId = raw.payload["userItemId"]?.stringValue,
+          let thread,
+          let nativeTurnId = raw.nativeIds["turnId"],
+          try db.turn(threadId: thread.id, nativeTurnId: nativeTurnId) == nil
+        {
+          // Never the "active turn without a native id" fallback: that turn is not this message's.
+          guard let item = try db.displayItem(id: itemId), item.threadId == thread.id, item.role == .user
+          else {
+            refusedRuntimeTurns[thread.id, default: []].insert(nativeTurnId)
+            event.turnId = nil
+            logger.error(
+              "sent turn \(nativeTurnId, privacy: .public) names no user item of its thread; no row made")
+            break
+          }
+          if try db.activeTurn(threadId: thread.id) == nil {
+            let made = try db.insertTurn(
+              Turn(
+                id: UUID().uuidString.lowercased(), threadId: thread.id,
+                operationId: item.payload["operationId"]?.stringValue ?? "steer:\(thread.id):\(item.id)",
+                nativeTurnId: nativeTurnId, status: .running, submission: .acknowledged))
+            if let moved = try db.updateDisplayItem(
+              id: item.id,
+              {
+                $0.turnId = made.id
+                $0.payload = Self.sent($0.payload)
+              })
+            {
+              await publishUserItem(moved, thread: thread)
+            }
+            turn = made
+            event.turnId = made.id
+            event.payload = merge(raw.payload, ["turn": try JSONValue(encoding: made)])
+            break
+          }
+          refusedRuntimeTurns[thread.id, default: []].insert(nativeTurnId)
+          event.turnId = nil
+          logger.error(
+            "sent turn \(nativeTurnId, privacy: .public) acknowledged while a turn is unfinished; no row made"
+          )
+          // The runtime took the message even so.
+          if item.payload["notSent"] != nil,
+            let taken = try db.updateDisplayItem(id: item.id, { $0.payload = Self.sent($0.payload) })
+          {
+            await publishUserItem(taken, thread: thread)
+          }
+          break
+        }
         // A late acknowledgement of a turn that ended changes nothing, and `updateTurn` would still move
         // `updatedAt`, which is when the turn ended (the line's duration reads it).
         if let turn, let thread, turn.status != .terminal {
@@ -1756,6 +1904,25 @@ public actor SessionService {
     let nativeItemId = raw.nativeIds["itemId"]
     if role == .user {
       guard raw.kind == .messageCompleted else { return nil }
+      // The echo of a message sent during a turn names the stored item: link it, and follow the runtime
+      // if it ran the message in another turn. Before the fallback below, which would take the turn's
+      // first unlinked message instead.
+      if let clientId = item["clientId"]?.stringValue {
+        guard let local = try db.displayItem(id: clientId), local.threadId == thread.id, local.role == .user
+        else {
+          logger.error("user echo names no user item of its thread; dropped")
+          return nil
+        }
+        let moves = turn.map { $0.id != local.turnId } ?? false
+        // An echo is the runtime taking the message, even after a send that timed out.
+        let wasUnsent = local.payload["notSent"] != nil
+        let linked = try db.updateDisplayItem(id: local.id) {
+          $0.nativeItemId = nativeItemId
+          if moves, let turn { $0.turnId = turn.id }
+          $0.payload = Self.sent($0.payload)
+        }
+        return moves || wasUnsent ? linked : nil
+      }
       if let turn, let local = try db.unlinkedUserItem(threadId: thread.id, turnId: turn.id) {
         _ = try db.updateDisplayItem(id: local.id) { $0.nativeItemId = nativeItemId }
         return nil

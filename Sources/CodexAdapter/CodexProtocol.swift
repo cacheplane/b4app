@@ -91,6 +91,17 @@ public enum CodexProtocol {
     return .object(params)
   }
 
+  /// `turn/steer` (codex-cli 0.166.0): a message for the running turn `expectedTurnId`, named by the app's
+  /// item id so its `userMessage` echo carries it as `clientId`.
+  public static func turnSteerParams(
+    threadId: String, text: String, expectedTurnId: String, clientUserMessageId: String
+  ) -> JSONValue {
+    [
+      "threadId": .string(threadId), "input": [["type": "text", "text": .string(text)]],
+      "expectedTurnId": .string(expectedTurnId), "clientUserMessageId": .string(clientUserMessageId),
+    ]
+  }
+
   /// The commands this adapter runs for Codex. Codex's own slash commands belong to its terminal UI
   /// and the app-server lists none, so these are the ones with an app-server method behind them
   /// (codex-cli 0.166.0: `review/start`, `thread/compact/start`).

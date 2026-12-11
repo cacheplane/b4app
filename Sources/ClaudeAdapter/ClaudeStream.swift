@@ -197,6 +197,9 @@ public enum ClaudeStream {
     /// `origin.kind`: what started a turn Claude Code began itself (`task-notification`); nil for a
     /// turn the owner sent.
     public var originKind: String? = nil
+    /// `user_message_uuids`: every message the turn took, in order (the first, then any written while it
+    /// ran and replayed into it).
+    public var userMessageUuids: [String] = []
     public var isSuccess: Bool { subtype == "success" && !isError }
   }
 
@@ -274,7 +277,8 @@ public enum ClaudeStream {
           permissionDenials: value["permission_denials"]?.arrayValue?.compactMap {
             $0["tool_use_id"]?.stringValue
           } ?? [],
-          originKind: value["origin"]?["kind"]?.stringValue))
+          originKind: value["origin"]?["kind"]?.stringValue,
+          userMessageUuids: value["user_message_uuids"]?.arrayValue?.compactMap(\.stringValue) ?? []))
     case "control_request":
       guard let requestId = value["request_id"]?.stringValue, let request = value["request"] else {
         return .unknown(type: type, body: value)
