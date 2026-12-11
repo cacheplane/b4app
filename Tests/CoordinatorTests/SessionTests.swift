@@ -2005,8 +2005,10 @@ actor EventCollector {
     let beside = try await h.send(second, "me too")
     try await h.events.waitFor { $0.kind == .turnFinished && $0.turnId == beside.id }
     #expect(try h.coordinator.database.turn(id: running.id)?.status != .terminal)
-    _ = await expectRefusal(
-      { try await h.send(first, "while it runs") }, code: .protocolInvalid, reason: "turn_active")
+    // Claude Code steers a send during its turn (written to the running process): no second turn.
+    let steered = try await h.send(first, "while it runs")
+    #expect(steered.id == running.id)
+    #expect(try h.coordinator.database.turns(threadId: first.id).count == 1)
 
     _ = try await h.client.request(
       TurnInterrupt.self, TurnInterrupt.Params(threadId: first.id), options: mutation())

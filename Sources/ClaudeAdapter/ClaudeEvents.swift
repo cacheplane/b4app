@@ -22,6 +22,11 @@ public struct ClaudeTurnTracker: Sendable {
   public private(set) var sendAcknowledged = false
   /// The id of a turn Claude Code begins itself (a wake-up turn).
   public var makeTurnId: @Sendable () -> String = { UUID().uuidString.lowercased() }
+  /// Messages written to Claude Code during a turn (`noteSteer`) whose replayed frame has not been seen.
+  /// A replay of one while a turn runs is a user item of that turn; with no turn running it begins a sent
+  /// turn of its own (Claude Code took it only after the turn's result). Forgotten at its replay, when a
+  /// result lists it, and at Stop (`forgetSteers`).
+  public private(set) var steeredUuids: Set<String> = []
   /// The active turn was begun by Claude Code, not sent: its finish names its origin.
   private var activeTurnIsRuntime = false
   /// The `turn.state_changed` payload of an `init` that came with no turn and no send: it goes out once
@@ -96,6 +101,40 @@ public struct ClaudeTurnTracker: Sendable {
     tasks.beginTurn()
     interruptRequested = false
     lastErrorCode = nil
+  }
+
+  /// A message was written to Claude Code under `uuid` during a turn. Whether it joins that turn or runs
+  /// as its own is decided by its replay; the pending send and its acknowledgement are not touched.
+  public mutating func noteSteer(uuid: String) { steeredUuids.insert(uuid) }
+
+  /// Stop's interrupt (`cancel_queued`) cancels the steered messages Claude Code has not taken: none of
+  /// them will be replayed, and their uuids must not claim a later frame.
+  public mutating func forgetSteers() { steeredUuids = [] }
+
+  /// A steered message that was never written: nothing will replay it.
+  public mutating func forgetSteers(uuid: String) { steeredUuids.remove(uuid) }
+
+  /// The replay of a steered message. While a turn runs it is a user item of that turn. With none, it
+  /// begins a sent turn under its uuid (as `beginTurn`, acknowledged at once: the replay is the
+  /// acknowledgement): the acknowledgement naming the item, the held `init`, then the item.
+  private mutating func steeredReplay(uuid: String, value: JSONValue) -> [AdapterEvent] {
+    steeredUuids.remove(uuid)
+    var events: [AdapterEvent] = []
+    if activeTurnUuid == nil {
+      activeTurnUuid = uuid
+      activeTurnIsRuntime = false
+      tasks.beginTurn()
+      interruptRequested = false
+      lastErrorCode = nil
+      events.append(event(.turnAcknowledged, ["userItemId": .string(uuid)]))
+      events += releaseHeldInit()
+    }
+    let text = Self.text(of: value["message"]?["content"]) ?? ""
+    events.append(
+      event(
+        .messageCompleted,
+        item("userMessage", role: .user, ["text": .string(text), "clientId": .string(uuid)]), itemId: uuid))
+    return events
   }
 
   /// The held `init`'s event under the active turn, if one is held.
@@ -427,6 +466,11 @@ public struct ClaudeTurnTracker: Sendable {
         pendingSendUuid = nil
         return acknowledged
       }
+      if value["isReplay"]?.boolValue == true, value["origin"] == nil, let uuid = value["uuid"]?.stringValue,
+        steeredUuids.contains(uuid)
+      {
+        return steeredReplay(uuid: uuid, value: value)
+      }
       return toolResults(value)
     case .result(let result):
       return finish(result)
@@ -662,6 +706,8 @@ public struct ClaudeTurnTracker: Sendable {
   private mutating func finish(_ result: ClaudeStream.ResultFrame) -> [AdapterEvent] {
     // Claude Code's own record of what it refused this turn; `permission_denied` frames are advisory.
     let redeclined = result.permissionDenials.flatMap { redecline($0) }
+    // A message the result lists was taken by its turn: its replay, if not yet seen, claims nothing more.
+    steeredUuids.subtract(result.userMessageUuids)
     failedToolUses = [:]
     blocks = [:]
     unfinished = [:]
