@@ -296,6 +296,11 @@ public actor HubSync {
     _ origin: ConfiguredClientOrigin, finalPush: Bool = false
   ) async throws -> ProtocolSyncAdmission? {
     try origin.requireInstalledMemory()
+    if !finalPush, let cached = protocolAdmission, cached.origin === origin,
+      (try? cached.requireCurrent()) != nil
+    {
+      return cached
+    }
     guard let link = try database.hubLink(), link.tokenRef.utf8.elementsEqual(origin.rawReference.utf8)
     else { throw HubOwnerCarrier.comparisonFailure }
     guard let currentAccount else {
@@ -321,16 +326,12 @@ public actor HubSync {
         active.tokenRef?.utf8.elementsEqual(origin.rawReference.utf8) == true
       else { throw HubOwnerCarrier.comparisonFailure }
     }
-    if let cached = protocolAdmission, cached.origin === origin {
-      if finalPush {
-        let observedUser = cached.snapshot.observation?.binding.hubUserID
-        if observedUser == nil || observedUser?.utf8.elementsEqual(account.hubUserId.utf8) == true {
-          let admitted = ProtocolSyncAdmission(
-            snapshot: cached.snapshot, origin: origin, checkOwner: checkOwner)
-          if (try? admitted.requireCurrent()) != nil { return admitted }
-        }
-      } else if (try? cached.requireCurrent()) != nil {
-        return cached
+    if finalPush, let cached = protocolAdmission, cached.origin === origin {
+      let observedUser = cached.snapshot.observation?.binding.hubUserID
+      if observedUser == nil || observedUser?.utf8.elementsEqual(account.hubUserId.utf8) == true {
+        let admitted = ProtocolSyncAdmission(
+          snapshot: cached.snapshot, origin: origin, checkOwner: checkOwner)
+        if (try? admitted.requireCurrent()) != nil { return admitted }
       }
     }
     try checkOwner()
@@ -714,7 +715,11 @@ public actor HubSync {
   }
 
   private func push(finalPush: Bool) async throws -> Int {
-    await waitForPush()
+    // Observe idleness and install the next push in the same turn of this actor.
+    while let running = inFlight {
+      _ = try? await running.value
+      if inFlight == running { inFlight = nil }
+    }
     let task = Task { try await self.drain(finalPush: finalPush) }
     inFlight = task
     defer { if inFlight == task { inFlight = nil } }
@@ -820,7 +825,6 @@ public actor HubSync {
   ) throws {
     try origin.requireInstalledMemory()
     if let admission {
-      try admission.requireCurrent()
       try database.markSynced(
         through: through, expectedProtocolSnapshot: admission.snapshot, expectedTokenRef: origin.rawReference,
         requireOwner: admission.checkOwner)

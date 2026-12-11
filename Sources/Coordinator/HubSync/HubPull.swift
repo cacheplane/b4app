@@ -99,7 +99,6 @@ public actor HubPull {
       do {
         let admitted = try await admission?()
         guard !stopped, !Task.isCancelled, let link = try database.hubLink() else { break }
-        try admitted?.requireCurrent()
         let macs = try await knownMacs()
         do {
           try admitted?.requireCurrent()
@@ -144,7 +143,6 @@ public actor HubPull {
     _ changes: [RemoteChange], macs: Set<String>, cursor: Int, admission: ProtocolSyncAdmission?
   ) throws -> RemoteApplied {
     if let admission {
-      try admission.requireCurrent()
       return try database.applyRemote(
         changes, ownDeviceId: ownDeviceId, macDeviceIds: macs, cursor: cursor,
         expectedProtocolSnapshot: admission.snapshot, expectedTokenRef: admission.origin.rawReference,

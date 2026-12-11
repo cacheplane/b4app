@@ -408,15 +408,13 @@ private struct HubHarness {
     // Threads from before the first sign-in: the joining account adopts them.
     let seeded = try h.workspace()
     try h.seedThread(seeded)
-    #expect(!(try seeded.changes(after: 0).compactMap(SyncFilter.outbound)).isEmpty)
+    let seededChanges = try seeded.changes(after: 0).compactMap(SyncFilter.outbound).map(\.deviceSeq)
+    #expect(!seededChanges.isEmpty)
     #expect(try seeded.unsyncedChangeCount() > 0)
     try seeded.close()
 
     let joined = try await h.join()
     let db = h.coordinator.database
-    // Everything the store held when the join pushed: the seeded rows and what the sign-in's environment
-    // backfill added for them.
-    let backlog = try db.changes(after: 0).compactMap(SyncFilter.outbound)
     #expect(joined.joined)
     #expect(joined.deviceId == "dev-mac")
     #expect(joined.deviceName == "Test Mac")
@@ -427,6 +425,11 @@ private struct HubHarness {
     #expect(joined.lastPushAt != nil)
     #expect(joined.lastError == nil)
 
+    let sentAtJoin = await h.fake.pushed.flatMap { $0 }.map(\.deviceSeq)
+    #expect(Set(seededChanges).isSubset(of: Set(sentAtJoin)))
+    // The account can add ownership or profile updates while its new sync tasks start.
+    try await h.untilSyncQuiet(db)
+    let backlog = try db.changes(after: 0).compactMap(SyncFilter.outbound)
     let pushed = await h.fake.pushed.flatMap { $0 }
     #expect(pushed.map(\.deviceSeq) == backlog.map(\.deviceSeq))
     #expect(pushed.allSatisfy { $0.table != "localServers" })
