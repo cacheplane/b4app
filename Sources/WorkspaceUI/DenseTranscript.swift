@@ -184,6 +184,12 @@ enum DenseTranscript {
     #if DEBUG
       countProjection(items)
     #endif
+    // A send that never reached the runtime stands, with "Not sent.", until a later turn exists; then it
+    // is not drawn, so a resend of the restored draft does not show the message twice. Its turn and
+    // items stay in the store.
+    let superseded = Set(turns.dropLast().filter(isNeverSent).map(\.id))
+    let turns = turns.filter { !superseded.contains($0.id) }
+    let items = items.filter { $0.turnId.map { !superseded.contains($0) } ?? true }
     let known = Dictionary(turns.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     let ordered = drawn(items).enumerated().sorted {
       ($0.element.sequence, $0.offset) < ($1.element.sequence, $1.offset)
@@ -290,6 +296,9 @@ enum DenseTranscript {
   }
 
   private static let runningStatuses: Set<TurnStatus> = [.submitting, .running, .waitingForUser, .stopping]
+
+  /// A send the runtime never took: it failed while still prepared (D-270's "Not sent.").
+  static func isNeverSent(_ turn: Turn) -> Bool { turn.outcome == .failed && turn.submission == .prepared }
 
   private static func hasNote(_ turn: Turn) -> Bool {
     turn.status == .terminal && turn.outcome != .completed
