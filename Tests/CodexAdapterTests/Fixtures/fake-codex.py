@@ -5,6 +5,13 @@ from the turn text: "approve" asks for a command approval, "permissions" asks fo
 grant, "question" asks a user question, "hang" waits for turn/interrupt, "partial" streams part of a
 reply and then waits for turn/interrupt without completing it (as the real server does when a reply is
 stopped; with "emptied" too, the interrupt completes the item with no text), "crash" exits mid-turn.
+"replay <name>" replays Fixtures/<name>.jsonl (every line but `thread/started`, requests included, the
+recording's root thread id mapped to the request's), "subagent" starts a sub-agent that outlives the turn and ends on a turn/interrupt
+naming its turn (with "approve" it also asks a command approval from the agent's thread), "noturn"
+with it leaves the agent without a turn of its own, "late start" answers nothing until the RPC times
+out and then starts the turn, "unsent"
+completes the sent turn and then runs a second turn nobody sent. FAKE_CODEX_TURN_FAIL_ONCE=1 refuses
+the first turn/start.
 "background" starts a command and waits for turn/interrupt, which (as in 0.166) leaves the command
 running as a background terminal; "leave" starts one and completes the turn with it still running.
 Never run in place of the real server for anything the docs call live-tested."""
@@ -136,6 +143,10 @@ hanging = None
 experimental = False
 # Background terminals by thread: {"itemId", "processId", "command"}, as `thread/backgroundTerminals/list`.
 terminals = {}
+# Sub-agents that outlive their turn, by the agent's current turn id.
+agents = {}
+fail_turn_once = os.environ.get("FAKE_CODEX_TURN_FAIL_ONCE") == "1"
+FIXTURES = os.path.dirname(os.path.abspath(__file__))
 
 
 def start_command(thread_id, turn_id, command):
@@ -146,6 +157,52 @@ def start_command(thread_id, turn_id, command):
     terminals.setdefault(thread_id, []).append(
         {"itemId": item_id, "processId": "p-%s" % turn_id, "command": command, "cwd": "/tmp",
          "osPid": None, "cpuPercent": None, "rssKb": None})
+
+
+
+def agent_activity(agent, kind):
+    return {"type": "subAgentActivity", "id": "activity-%s-%s" % (kind, agent["thread"]), "kind": kind,
+            "agentThreadId": agent["thread"], "agentPath": "/root/worker", "model": None,
+            "reasoningEffort": None}
+
+
+def start_subagent(thread_id, turn_id, approve, child_turn_started=True):
+    """An agent that outlives the parent's turn: the parent completes, the agent waits for an interrupt."""
+    child_thread = "thr_agent_%s" % turn_id
+    child_turn = "turn_agent_%s" % turn_id
+    agent = {"thread": child_thread, "parent": thread_id, "root": turn_id}
+    agents[child_turn] = agent
+    activity = agent_activity(agent, "started")
+    notify("item/started", {"threadId": thread_id, "turnId": turn_id, "item": activity, "startedAtMs": 1})
+    notify("item/completed", {"threadId": thread_id, "turnId": turn_id, "item": activity, "completedAtMs": 2})
+    if child_turn_started:
+        notify("turn/started", {"threadId": child_thread, "turn": {"id": child_turn, "rootTurnId": turn_id,
+                                                                    "status": "inProgress", "items": [], "error": None}})
+    notify("item/started", {"threadId": child_thread, "turnId": child_turn, "startedAtMs": 1,
+                            "item": {"id": "exec-child", "type": "commandExecution", "command": "sleep 60",
+                                     "cwd": "/tmp", "status": "inProgress", "commandActions": []}})
+    if approve:
+        send({"id": 21, "method": "item/commandExecution/requestApproval",
+              "params": {"threadId": child_thread, "turnId": child_turn, "itemId": "item_child_cmd",
+                         "command": "ls -la", "cwd": "/tmp", "reason": None, "environmentId": "env_1",
+                         "startedAtMs": 1}})
+    finish_turn(thread_id, turn_id, "completed")
+
+
+def replay(req_id, thread_id, name):
+    """Replays a recording: its notifications in order, ~20 ms apart, its root thread id mapped to the request's."""
+    with open(os.path.join(FIXTURES, name + ".jsonl")) as f:
+        lines = [json.loads(line) for line in f if line.strip()]
+    first = next(l for l in lines if l.get("method") == "turn/started")
+    root_thread = first["params"]["threadId"]
+    root_turn = first["params"]["turn"]["id"]
+    send({"id": req_id, "result": {"turn": {"id": root_turn, "status": "inProgress", "items": [], "error": None}}})
+    for line in lines:
+        if line.get("method") == "thread/started":
+            continue
+        send(json.loads(json.dumps(line).replace(json.dumps(root_thread), json.dumps(thread_id))))
+        time.sleep(0.02)
+
 
 while True:
     msg = read()
@@ -258,6 +315,13 @@ while True:
             send({"id": req_id, "error": {"code": -32600, "message": "thread %s is not loaded" % thread_id}})
             continue
         text = params["input"][0]["text"]
+        if fail_turn_once:
+            fail_turn_once = False
+            send({"id": req_id, "error": {"code": -32603, "message": "turn/start refused once"}})
+            continue
+        if text.startswith("replay "):
+            replay(req_id, thread_id, text.split(None, 1)[1].strip())
+            continue
         if "swallow" in text:
             # Lost request: no acknowledgement, nothing started. The adapter must report an unknown
             # submission and nothing may be re-sent.
@@ -265,10 +329,15 @@ while True:
             continue
         turn_counter += 1
         turn_id = "turn_%s%d" % (ID_PREFIX, turn_counter)
-        if "late ack" not in text:
+        if "late start" in text:
+            time.sleep(1.5)
+        elif "late ack" not in text:
             send({"id": req_id, "result": {"turn": {"id": turn_id, "status": "inProgress", "items": [], "error": None}}})
         # "late ack": the turn runs and its notifications flow, but the RPC response is lost.
         notify("turn/started", {"threadId": thread_id, "turn": {"id": turn_id, "status": "inProgress", "items": [], "error": None}})
+        if "subagent" in text:
+            start_subagent(thread_id, turn_id, "approve" in text, "noturn" not in text)
+            continue
         if "crash" in text:
             log("crashing on request")
             os._exit(1)
@@ -342,6 +411,12 @@ while True:
                                                   {"step": "Write", "status": "inProgress"}]})
         stream_message(thread_id, turn_id, reply)
         finish_turn(thread_id, turn_id, "completed")
+        if "unsent" in text:
+            # A turn the runtime starts on its own, with nothing sent for it.
+            turn_counter += 1
+            own = "turn_%s%d" % (ID_PREFIX, turn_counter)
+            notify("turn/started", {"threadId": thread_id, "turn": {"id": own, "status": "inProgress", "items": [], "error": None}})
+            finish_turn(thread_id, own, "completed")
     elif method == "review/start":
         # As 0.166.0 answers: like turn/start, then the review as items and a final message.
         thread_id = params["threadId"]
@@ -365,6 +440,15 @@ while True:
         notify("item/completed", {"threadId": thread_id, "turnId": turn_id, "completedAtMs": 1,
                                   "item": {"id": "item_%s_compact" % turn_id, "type": "contextCompaction"}})
         finish_turn(thread_id, turn_id, "completed")
+    elif method == "turn/interrupt" and params.get("turnId") in agents:
+        agent = agents.pop(params["turnId"])
+        send({"id": req_id, "result": {}})
+        notify("turn/completed", {"threadId": agent["thread"],
+                                  "turn": {"id": params["turnId"], "rootTurnId": agent["root"], "status": "interrupted",
+                                           "items": [], "error": None}})
+        activity = agent_activity(agent, "completed")
+        notify("item/started", {"threadId": agent["parent"], "turnId": agent["root"], "item": activity, "startedAtMs": 1})
+        notify("item/completed", {"threadId": agent["parent"], "turnId": agent["root"], "item": activity, "completedAtMs": 2})
     elif method == "turn/interrupt":
         if hanging and hanging[1] == params.get("turnId") and any(
                 t["itemId"] == "exec-%s" % hanging[1] for t in terminals.get(hanging[0], [])):
@@ -388,5 +472,7 @@ while True:
         kept = [t for t in running if t["processId"] != params["processId"]]
         terminals[params["threadId"]] = kept
         send({"id": req_id, "result": {"terminated": len(kept) < len(running)}})
+    elif method is None:
+        pass  # the answer to a request of the server's own
     elif req_id is not None:
         send({"id": req_id, "error": {"code": -32601, "message": "fake-codex does not implement %s" % method}})
