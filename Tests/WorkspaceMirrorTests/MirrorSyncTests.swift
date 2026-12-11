@@ -226,12 +226,13 @@ private let link = MirrorLink(
       session: session, client: modern ? .phoneMirrorV2 : .phoneMirror)
     let signal = SyncSignal()
     let batches = BatchRecorder()
+    let onBatch: @Sendable (AppliedBatch) async -> Void = { batch in
+      await batches.record(batch)
+      signal.fire()
+    }
     let sync = MirrorSync(
-      store: store, api: api, onBatch: { batch in
-        await batches.record(batch)
-        signal.fire()
-      }, onStatus: { _ in signal.fire() }, initialBackoff: .seconds(60),
-      startFromSnapshot: startFromSnapshot)
+      store: store, api: api, onBatch: onBatch, onStatus: { _ in signal.fire() },
+      initialBackoff: .seconds(60), startFromSnapshot: startFromSnapshot)
     let running = Task { await sync.run() }
     do {
       try await signal.until("phone sync result") {
