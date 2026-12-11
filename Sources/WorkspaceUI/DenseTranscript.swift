@@ -112,6 +112,20 @@ enum DenseTranscript {
   /// The longest name the running line draws.
   static let nameLimit = 120
 
+  /// The words a system item is drawn with: its own text, else its kind in words, else its type.
+  static func systemText(of item: DisplayItem) -> String {
+    if let text = item.payload["text"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !text.isEmpty
+    {
+      return text
+    }
+    switch item.type {
+    case "contextCompaction": return "Conversation compacted."
+    case "hookPrompt": return "A hook added to the prompt."
+    default: return item.type
+    }
+  }
+
   /// The title a tool item's step row draws.
   static func title(of item: DisplayItem) -> String {
     switch item.type {

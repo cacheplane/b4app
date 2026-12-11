@@ -539,6 +539,15 @@ import WorkspaceProtocol
 
   // MARK: titles
 
+  /// A system item is drawn in words, never its raw type ("contextCompaction" was, live 2026-12-11).
+  @Test func aSystemItemIsDrawnInWords() {
+    #expect(DenseTranscript.systemText(of: system("c1")) == "Conversation compacted.")
+    let abandoned = item(
+      "n1", role: .system, type: "turnAbandoned", payload: ["text": .string("You abandoned this turn.")])
+    #expect(DenseTranscript.systemText(of: abandoned) == "You abandoned this turn.")
+    #expect(DenseTranscript.systemText(of: item("x1", role: .system, type: "somethingNew")) == "somethingNew")
+  }
+
   @Test func theStepTitleIsTheCardsWas() {
     #expect(DenseTranscript.title(of: command("c", command: "swift test")) == "swift test")
     #expect(DenseTranscript.title(of: item("c", role: .tool, type: "commandExecution")) == "Command")
