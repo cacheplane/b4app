@@ -124,6 +124,11 @@ public struct ProtocolVerificationSnapshot: Sendable, CustomStringConvertible,
   fileprivate let record: ProtocolActivationControl.Record
   fileprivate let capturedContext: ProtocolActivationControl.CapturedContext?
   public var observation: ProtocolVerificationObservation? { record.observation }
+
+  package func wasObservedWithCredential(_ rawReference: String) -> Bool {
+    guard let reference = ProtocolCredentialReference(rawReference) else { return false }
+    return record.observation != nil && record.observedReference == reference
+  }
   fileprivate init(
     database: WorkspaceDatabase, record: ProtocolActivationControl.Record,
     capturedContext: ProtocolActivationControl.CapturedContext? = nil
@@ -199,6 +204,7 @@ extension WorkspaceDatabase {
         guard record == expectedSnapshot.record else { throw ProtocolActivationControl.failure }
         record.revision = try ProtocolActivationControl.next(record.revision)
         record.observation = observation
+        record.observedReference = nil
         try ProtocolActivationControl.store(c, record)
         return ProtocolVerificationSnapshot(
           database: self, record: record, capturedContext: expectedSnapshot.capturedContext)
@@ -275,6 +281,7 @@ extension WorkspaceDatabase {
           self, state: state, snapshot: expectedSnapshot, allowingLaterRevision: true)
         record.revision = try ProtocolActivationControl.next(record.revision)
         record.observation = nil
+        record.observedReference = nil
         try ProtocolActivationControl.store(c, record)
       }
     } catch { throw ProtocolActivationControl.failure }
@@ -284,7 +291,7 @@ extension WorkspaceDatabase {
   /// save wrappers keep their behavior; this overload never recaptures an unrelated newer epoch.
   public func saveHubLink(
     _ link: HubLink, membershipChange: ProtocolMembershipChange,
-    expectedProtocolSnapshot: ProtocolVerificationSnapshot
+    expectedProtocolSnapshot: ProtocolVerificationSnapshot, expectedPreviousTokenRef: String? = nil
   ) throws -> ProtocolVerificationSnapshot {
     do {
       guard expectedProtocolSnapshot.database === self,
@@ -300,6 +307,11 @@ extension WorkspaceDatabase {
         // this synchronous transaction for the original cursor/ownedAs preservation witness.
         let previousRow = try c.execute("SELECT * FROM public.\"hubLink\" WHERE id=1").rows.first
         let previous = try previousRow.map { try Rows.decode(HubLink.self, from: $0) }
+        if let expectedPreviousTokenRef {
+          guard let previous,
+            ProtocolActivationControl.bytesEqual(previous.tokenRef, expectedPreviousTokenRef)
+          else { throw ProtocolActivationControl.failure }
+        }
         let changed = try ProtocolActivationControl.changedMembership(
           record, oldLink: previous, newLink: link, change: membershipChange)
         let writtenRecord = changed ?? record
@@ -458,7 +470,7 @@ extension WorkspaceDatabase {
   /// effect. Locks cover the actual COMMIT; the reference grants no credential or runtime authority.
   func writeProtocolSyncEffect<T>(
     expectedSnapshot: ProtocolVerificationSnapshot, expectedTokenRef: String,
-    body: (PostgresConnection) throws -> T
+    requireOwner: () throws -> Void = {}, body: (PostgresConnection) throws -> T
   ) throws -> T {
     do {
       guard expectedSnapshot.database === self,
@@ -472,12 +484,14 @@ extension WorkspaceDatabase {
           self, current: before, snapshot: expectedSnapshot)
         guard let currentReference = before.state.credentialReference, currentReference == expectedReference
         else { throw ProtocolActivationControl.failure }
+        try requireOwner()
         let value = try body(c)
         let after = try ProtocolActivationControl.syncState(c)
         try ProtocolActivationControl.requireSyncEligibility(
           self, current: after, snapshot: expectedSnapshot)
         guard let currentReference = after.state.credentialReference, currentReference == expectedReference
         else { throw ProtocolActivationControl.failure }
+        try requireOwner()
         return value
       }
     } catch { throw ProtocolActivationControl.failure }
@@ -553,6 +567,7 @@ enum ProtocolActivationControl {
     record.membershipIncarnation = UUID().uuidString
     record.binding = nil
     record.observation = nil
+    record.observedReference = nil
     return record
   }
 
@@ -717,6 +732,7 @@ enum ProtocolActivationControl {
     var revision: Int64
     var binding: ProtocolMembershipBinding?
     var observation: ProtocolVerificationObservation?
+    var observedReference: ProtocolCredentialReference? = nil
     static func fresh(revision: Int64) -> Self {
       Self(
         storeIncarnation: UUID().uuidString, membershipIncarnation: UUID().uuidString,
@@ -726,6 +742,7 @@ enum ProtocolActivationControl {
       bytesEqual(a.storeIncarnation, b.storeIncarnation)
         && bytesEqual(a.membershipIncarnation, b.membershipIncarnation)
         && a.revision == b.revision && a.binding == b.binding && a.observation == b.observation
+        && a.observedReference == b.observedReference
     }
   }
   fileprivate struct State: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
@@ -859,7 +876,7 @@ enum ProtocolActivationControl {
     let object = try dictionary(JSONSerialization.jsonObject(with: Data(text.utf8)))
     let required: Set<String> = ["version", "storeIncarnation", "membershipIncarnation", "revision"]
     guard required.isSubset(of: Set(object.keys)),
-      Set(object.keys).isSubset(of: required.union(["binding", "observation"])),
+      Set(object.keys).isSubset(of: required.union(["binding", "observation", "observedReference"])),
       try exactInteger(object["version"]) == 1, let revisionText = object["revision"] as? String,
       let revision = Int64(revisionText), revision >= 0, bytesEqual(String(revision), revisionText)
     else { throw failure }
@@ -880,10 +897,16 @@ enum ProtocolActivationControl {
         binding: matched, reportedMinimum: 2,
         reportedVersion: version, healthy: true)
     }
+    var observedReference: ProtocolCredentialReference?
+    if let raw = object["observedReference"] {
+      guard observation != nil, let text = raw as? String, let reference = ProtocolCredentialReference(text)
+      else { throw failure }
+      observedReference = reference
+    }
     return try Record(
       storeIncarnation: uuid(object["storeIncarnation"]),
       membershipIncarnation: uuid(object["membershipIncarnation"]), revision: revision,
-      binding: binding, observation: observation)
+      binding: binding, observation: observation, observedReference: observedReference)
   }
   private static func bindingObject(_ binding: ProtocolMembershipBinding) -> [String: Any] {
     Dictionary(
@@ -910,6 +933,7 @@ enum ProtocolActivationControl {
           "healthy": observation.healthy,
         ] as [String: Any]
     }
+    if let reference = record.observedReference { object["observedReference"] = reference.rawValue }
     let text = String(
       decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
     // Initial prepare must never overwrite a row inserted since its absent-state read. Existing
@@ -1443,6 +1467,7 @@ extension ProtocolOwnedProofWriter {
       // Positive always mutates once, including an already equal observation.
       candidate.revision = try ProtocolActivationControl.next(predecessor.revision)
       candidate.observation = observation
+      candidate.observedReference = reference
       try ProtocolActivationControl.store(c, candidate)
       stage = .successorStoredOrNoop
       let successor = ProtocolVerificationSnapshot(
@@ -1622,6 +1647,7 @@ extension ProtocolOwnedProofWriter {
       // Copying the whole predecessor preserves its binding and every other retained field.
       candidate.revision = try ProtocolActivationControl.next(predecessor.revision)
       candidate.observation = nil
+      candidate.observedReference = nil
       try ProtocolActivationControl.store(c, candidate)
       stage = .successorStoredOrNoop
       let successor = ProtocolVerificationSnapshot(

@@ -105,6 +105,7 @@ private struct RoutedAPI: HubAPI {
     hub.enrolled(response)
     return response
   }
+  func readiness() async throws -> HubReadiness { try await fake().readiness() }
   func me() async throws -> MeResponse { try await fake().me() }
   func push(_ changes: [SyncChange]) async throws -> PushResponse {
     let fake = try await fake()
@@ -357,6 +358,68 @@ private let acme = AuthSession(
     #expect(second.database == AccountRegistry.databaseName(id: second.id))
     #expect(second.database != rig.paths.postgres.database)
     #expect(await rig.accounts.status().known.count == 2)
+  }
+
+  @Test func floorOneRefusesProtocolStoreSignInAndLeavesItsBacklog() async throws {
+    let rig = try await AccountRig.start()
+    defer { Task { await rig.close() } }
+    let fake = await rig.hub.add(ann)
+    _ = try await rig.accounts.signIn(session: ann, hubURL: hubURL)
+    let scope = try rig.accounts.scope()
+    _ = try await scope.hub.pushNow()
+    let original = try #require(try scope.database.hubLink())
+    await fake.setReadiness(Self.protocolReadiness(minimum: 1))
+    let profile = try HistoricalCoordinatorFixture.seedDormantConnection(scope.database)
+
+    await #expect(throws: WorkspaceError.self) {
+      _ = try await rig.accounts.signIn(session: ann, hubURL: hubURL)
+    }
+    #expect(try rig.accounts.scope() === scope)
+    #expect(try scope.database.hubLink()?.tokenRef == original.tokenRef)
+    await #expect(throws: WorkspaceError.self) { _ = try await scope.hub.pushNow() }
+    #expect(try scope.database.unsyncedChanges(limit: 500).contains { $0.rowId == profile.id })
+    #expect(await fake.pushed.flatMap { $0 }.allSatisfy { $0.rowId != profile.id })
+  }
+
+  @Test func replacingTheCredentialRefusesSyncWithTheOldProof() async throws {
+    let rig = try await AccountRig.start()
+    defer { Task { await rig.close() } }
+    let fake = await rig.hub.add(ann)
+    await fake.setReadiness(Self.protocolReadiness(minimum: 2))
+    await fake.setOrgId("stable-org")
+    _ = try await rig.accounts.signIn(session: ann, hubURL: hubURL)
+    let scope = try rig.accounts.scope()
+    let db = scope.database
+    _ = try await scope.hub.pushNow()
+    var link = try #require(try db.hubLink())
+    let capture = try db.captureProtocolVerification(
+      accountID: scope.account.id,
+      expectedMembership: ProtocolNativeMembership(
+        canonicalHubBase: link.url, deviceID: link.deviceId, linkJoinedAt: link.joinedAt))
+    #expect(capture.observation?.binding.hubUserID == ann.userId)
+    #expect(capture.observation?.binding.hubOrgID == "stable-org")
+
+    _ = try HistoricalCoordinatorFixture.seedDormantConnection(db)
+    _ = try await scope.hub.pushNow()
+    let outbound = try #require(await fake.pushed.flatMap { $0 }.first { $0.rowId == "dormant" })
+    #expect(outbound.value?["peerProfile"] == .string("agentProtocol"))
+    #expect(outbound.value?["agentId"] == .string("fixture-agent"))
+    #expect(outbound.value?["authMode"] == nil)
+    #expect(outbound.value?["authHeaderName"] == nil)
+    link.tokenRef = SecretRef.make().rawValue
+    try db.saveHubLink(link)
+    try rig.addThread("after-credential-change")
+    let before = await fake.pushed.count
+    await #expect(throws: WorkspaceError.self) { _ = try await scope.hub.pushNow() }
+    #expect(await fake.pushed.count == before)
+    #expect(try db.unsyncedChanges(limit: 500).contains { $0.rowId == "after-credential-change" })
+    #expect(try db.hubLink()?.tokenRef == link.tokenRef)
+  }
+
+  private static func protocolReadiness(minimum: Int) -> HubReadiness {
+    HubReadiness(
+      ok: true, migrations: "current", minClientProtocol: minimum, supportedClientProtocol: 2,
+      relay: "ok", instances: "ok")
   }
 
   @Test func installedProtocolComparisonExpiresWhenTheAccountChanges() async throws {

@@ -66,10 +66,12 @@ extension WorkspaceDatabase {
 
   /// Mark the accepted prefix only while the original linked snapshot and reference both match.
   package func markSynced(
-    through seq: Int, expectedProtocolSnapshot: ProtocolVerificationSnapshot, expectedTokenRef: String
+    through seq: Int, expectedProtocolSnapshot: ProtocolVerificationSnapshot, expectedTokenRef: String,
+    requireOwner: () throws -> Void = {}
   ) throws {
     try writeProtocolSyncEffect(
-      expectedSnapshot: expectedProtocolSnapshot, expectedTokenRef: expectedTokenRef
+      expectedSnapshot: expectedProtocolSnapshot, expectedTokenRef: expectedTokenRef,
+      requireOwner: requireOwner
     ) {
       _ = try $0.execute(
         "UPDATE \"changes\" SET \"synced\" = true WHERE \"seq\" <= $1::bigint AND NOT \"synced\"",
