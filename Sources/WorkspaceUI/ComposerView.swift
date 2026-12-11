@@ -21,6 +21,15 @@ struct ComposerView: View {
   }
 
   private var activeTurn: Turn? { detail.activeTurn }
+
+  /// What the round buttons are: Stop in Send's place while a turn runs, Stop beside Send while only
+  /// the agents a finished turn started still work, else Send.
+  enum Controls: Equatable { case send, stop, sendAndStop }
+
+  static func controls(activeTurn: Turn?, openWork: Int) -> Controls {
+    if activeTurn != nil { return .stop }
+    return openWork > 0 ? .sendAndStop : .send
+  }
   private var canSend: Bool {
     activeTurn == nil && !model.busy && detail.thread.continuity == .available
       && model.sendBlockedReason(for: detail.thread) == nil
@@ -137,20 +146,37 @@ struct ComposerView: View {
         .buttonStyle(ComposerCircleStyle(diameter: controlSize, glyph: 13 * scale))
         .disabled(slash.selected?.isAvailable != true)
         .accessibilityIdentifier("slash-choose")
-    } else if let turn = activeTurn {
-      Button("Stop", systemImage: "stop.fill") { Task { await model.stop() } }
-        .buttonStyle(ComposerCircleStyle(diameter: controlSize, glyph: 11 * scale))
-        .disabled(
-          turn.nativeTurnId == nil || turn.status == .stopping || turn.status == .reconciling
-            || !model.canStop(detail.thread)
-        )
-        .accessibilityIdentifier("stop")
     } else {
-      Button("Send", systemImage: "arrow.up", action: send)
-        .buttonStyle(ComposerCircleStyle(diameter: controlSize, glyph: 15 * scale))
-        .disabled(!canSend)
-        .accessibilityIdentifier("send")
+      switch Self.controls(activeTurn: activeTurn, openWork: detail.openWork) {
+      case .stop:
+        stopButton(
+          disabled: activeTurn.map {
+            $0.nativeTurnId == nil || $0.status == .stopping || $0.status == .reconciling
+              || !model.canStop(detail.thread)
+          } ?? true)
+      case .sendAndStop:
+        HStack(spacing: LLA.Space.s) {
+          stopButton(disabled: !model.canStop(detail.thread))
+          sendButton
+        }
+      case .send:
+        HStack(spacing: LLA.Space.s) { sendButton }
+      }
     }
+  }
+
+  private func stopButton(disabled: Bool) -> some View {
+    Button("Stop", systemImage: "stop.fill") { Task { await model.stop() } }
+      .buttonStyle(ComposerCircleStyle(diameter: controlSize, glyph: 11 * scale))
+      .disabled(disabled)
+      .accessibilityIdentifier("stop")
+  }
+
+  private var sendButton: some View {
+    Button("Send", systemImage: "arrow.up", action: send)
+      .buttonStyle(ComposerCircleStyle(diameter: controlSize, glyph: 15 * scale))
+      .disabled(!canSend)
+      .accessibilityIdentifier("send")
   }
 
   private func send() { Task { await model.send() } }

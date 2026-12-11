@@ -245,7 +245,8 @@ enum DenseTranscript {
     case "completed": return "Completed"
     case "failed": return "Failed"
     case "declined": return "Declined"
-    case "stopped": return "Unfinished"
+    case "stopped": return "Stopped"
+    case "unfinished": return "Unfinished"
     case "unknown": return "Unknown"
     default: return status
     }
@@ -291,6 +292,18 @@ enum DenseTranscript {
 
   private static let runningStatuses: Set<TurnStatus> = [.submitting, .running, .waitingForUser, .stopping]
 
+  /// An agent that is still running: its item says it is an agent (`payload.agent`, whatever its type)
+  /// and its status is `inProgress`.
+  static func isOpenAgent(_ item: DisplayItem) -> Bool {
+    item.payload["agent"]?.boolValue == true && item.payload["status"]?.stringValue == "inProgress"
+  }
+
+  /// The turn has ended but agents it started are still running (D-263).
+  static func hasOpenWork(_ turn: Turn?) -> Bool {
+    guard let turn else { return false }
+    return turn.status == .terminal && turn.openWork > 0
+  }
+
   private static func hasNote(_ turn: Turn) -> Bool {
     turn.status == .terminal && turn.outcome != .completed
   }
@@ -299,7 +312,8 @@ enum DenseTranscript {
   private static func layout(
     key: String, items: [DisplayItem], turn: Turn?, isOpen: Bool, rows: Rows
   ) -> [Entry] {
-    let running = turn.map { runningStatuses.contains($0.status) } ?? false
+    // A turn with open work is drawn as running: its messages, its plan and its line.
+    let running = (turn.map { runningStatuses.contains($0.status) } ?? false) || hasOpenWork(turn)
     let shown = items.map { settled($0, in: turn) }
 
     let users = shown.filter { $0.role == .user }
@@ -372,6 +386,7 @@ enum DenseTranscript {
     case .submitting?, .running?: state = .running
     case .waitingForUser?: state = .waiting
     case .stopping?: state = .stopping
+    case .terminal? where hasOpenWork(turn): state = .running
     default: state = .ended
     }
     return ActivityLine(
@@ -424,13 +439,23 @@ enum DenseTranscript {
     return String(name.prefix(nameLimit - 1)) + "…"
   }
 
-  /// A step still in progress in a turn that is not running never reads as in progress: "stopped"
-  /// (drawn "Unfinished") once the turn has ended, since nothing recorded says it finished, and
-  /// "unknown" while the turn's outcome is unknown. The stored item is untouched.
-  private static func settled(_ item: DisplayItem, in turn: Turn?) -> DisplayItem {
+  /// A step still in progress in a turn that is not running never reads as in progress: "unfinished"
+  /// once the turn has ended, since nothing recorded says it finished, and "unknown" while the turn's
+  /// outcome is unknown. (A stored "stopped" is an agent the coordinator closed, and speaks as such.)
+  /// A turn with open work keeps its open agents, and everything under them, in progress
+  /// (`underOpenAgent`). The stored item is untouched.
+  private static func settled(
+    _ item: DisplayItem, in turn: Turn?, underOpenAgent: Bool = false
+  )
+    -> DisplayItem
+  {
     if let turn, runningStatuses.contains(turn.status) { return item }
-    let word = turn?.status == .reconciling ? "unknown" : "stopped"
-    // A task list's own status is always completed; it is its steps that a turn can leave open.
+    if hasOpenWork(turn), underOpenAgent || isOpenAgent(item) { return item }
+    let reconciling = turn?.status == .reconciling
+    let toolWord = reconciling ? "unknown" : "unfinished"
+    let taskWord = reconciling ? "unknown" : "stopped"
+    // A task list's own status is always completed; it is its steps that a turn can leave open. Its
+    // steps say "stopped" (`TaskListRow` reads it).
     if item.type == TaskList.itemType, case .object(var members) = item.payload,
       let steps = members["steps"]?.arrayValue
     {
@@ -439,7 +464,7 @@ enum DenseTranscript {
           guard step["status"]?.stringValue == "inProgress", case .object(var fields) = step else {
             return step
           }
-          fields["status"] = .string(word)
+          fields["status"] = .string(taskWord)
           return .object(fields)
         })
       var copy = item
@@ -449,7 +474,7 @@ enum DenseTranscript {
     guard item.role == .tool, item.payload["status"]?.stringValue == "inProgress",
       case .object(var members) = item.payload
     else { return item }
-    members["status"] = .string(word)
+    members["status"] = .string(toolWord)
     var copy = item
     copy.payload = .object(members)
     return copy
@@ -607,12 +632,23 @@ extension DenseTranscript {
     let open: Set<String>
 
     /// A child settles with the turn of the row it stands under, whatever turn it names.
-    func entries(for item: DisplayItem, turn: Turn?, depth: Int = 1) -> [Entry] {
+    /// `underOpenAgent`: a running agent of a turn with open work stands above this row, so its work
+    /// is still running whatever its turn says.
+    func entries(
+      for item: DisplayItem, turn: Turn?, depth: Int = 1, underOpenAgent: Bool = false
+    )
+      -> [Entry]
+    {
       let children = tree.children(of: item)
-      let row = stepRow(settled(item, in: turn), in: turn?.status, depth: depth, children: children)
+      let row = stepRow(
+        settled(item, in: turn, underOpenAgent: underOpenAgent), in: turn?.status, depth: depth,
+        children: children)
       guard case .agent = row.kind, open.contains(row.id) else { return [.step(row)] }
       var result: [Entry] = [.step(row)]
-      for child in children { result += entries(for: child, turn: turn, depth: depth + 1) }
+      let below = underOpenAgent || (hasOpenWork(turn) && isOpenAgent(item))
+      for child in children {
+        result += entries(for: child, turn: turn, depth: depth + 1, underOpenAgent: below)
+      }
       // Its result; with none, what else the call recorded, only when it has no children to show: a
       // sub-agent's prompt is never drawn under its steps.
       let detail = ToolEvidence.detail(of: row.item)
@@ -643,7 +679,7 @@ extension DenseTranscript {
     case (_, "inProgress"?): mark = status == .waitingForUser ? .waiting : .running
     case (_, "failed"?): mark = .failed
     case (_, "declined"?): mark = .declined
-    case (_, "stopped"?), (_, "unknown"?): mark = .unfinished
+    case (_, "stopped"?), (_, "unfinished"?), (_, "unknown"?): mark = .unfinished
     default: mark = .none
     }
     let title: String

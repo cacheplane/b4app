@@ -90,7 +90,7 @@ import WorkspaceProtocol
       Array(steps.map(\.title).prefix(5)) == [
         "swift build", "File change (1 file)", "rm -rf .build", "swift test", "Thought",
       ])
-    #expect(steps[3].item.payload["status"] == .string("stopped"))
+    #expect(steps[3].item.payload["status"] == .string("unfinished"))
   }
 
   @Test func aClosedTurnDrawsNoStepRows() {
