@@ -605,18 +605,25 @@ enum Clipboard {
 
 /// How a turn that did not complete ended. Only a recorded failure is drawn as one: a turn that is
 /// terminal with no outcome (its status synced ahead of its outcome, or an outcome this build does
-/// not know) says only that it ended, as the list and the hub's notifications already read it.
+/// not know) says only that it ended, as the list and the hub's notifications already read it. A send
+/// the runtime refused before taking it (failed while its submission is still `prepared`) never ran,
+/// and says "Not sent." in muted text (D-270).
 struct TurnNoteRow: View {
   let turn: Turn
 
+  /// Failed before the runtime took it: the coordinator marks every turn it hands over `acknowledged`,
+  /// or `unknown` when the answer was lost.
+  var neverSent: Bool { turn.outcome == .failed && turn.submission == .prepared }
+
   var text: String {
+    if neverSent { return "Not sent." }
     switch turn.outcome {
-    case .failed: "Turn failed."
-    case .cancelled: "Turn stopped."
-    case .completed, nil: "Turn ended."
+    case .failed: return "Turn failed."
+    case .cancelled: return "Turn stopped."
+    case .completed, nil: return "Turn ended."
     }
   }
-  var isFailure: Bool { turn.outcome == .failed }
+  var isFailure: Bool { turn.outcome == .failed && !neverSent }
 
   var body: some View {
     Text(text)

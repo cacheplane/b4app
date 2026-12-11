@@ -1,7 +1,10 @@
 import Foundation
+import NIOTransport
 import Testing
 import WorkspaceClient
+import WorkspacePlatform
 import WorkspaceProtocol
+import WorkspaceStorage
 
 @testable import Coordinator
 
@@ -243,6 +246,236 @@ func injecting() async throws -> (Harness, AsyncStream<AdapterEvent>.Continuatio
     let sent = try await sending.value
     #expect(sent.id == owners)
     #expect(sent.status != .terminal || sent.nativeTurnId != "rt-1")
+    await h.stop()
+  }
+}
+
+/// Counts what the coordinator asks of an adapter around a send, and refuses `admitSend` when told to.
+actor AdmitLog {
+  var refuse = false
+  private(set) var admitted: [TurnInput] = []
+  private(set) var sent: [TurnInput] = []
+  func setRefuse(_ value: Bool) { refuse = value }
+  func admit(_ input: TurnInput) { admitted.append(input) }
+  func send(_ input: TurnInput) { sent.append(input) }
+}
+
+struct RefusingAdapter: AgentAdapter {
+  let inner: any AgentAdapter
+  let log: AdmitLog
+  var kind: ConnectionKind { inner.kind }
+  func inspectConnection() async throws -> ConnectionInspection { try await inner.inspectConnection() }
+  func createSession(_ input: NewSessionInput) async throws -> NativeSessionRef {
+    try await inner.createSession(input)
+  }
+  func loadSession(_ ref: NativeSessionRef) async throws -> SessionSnapshot {
+    try await inner.loadSession(ref)
+  }
+  func admitSend(_ ref: NativeSessionRef, input: TurnInput) async throws {
+    await log.admit(input)
+    if await log.refuse {
+      throw WorkspaceError(.protocolInvalid, "no", details: ["reason": "open_work", "openWork": 1])
+    }
+  }
+  func sendTurn(_ ref: NativeSessionRef, input: TurnInput) async throws -> SubmissionReceipt {
+    await log.send(input)
+    return try await inner.sendTurn(ref, input: input)
+  }
+  func interrupt(_ ref: NativeSessionRef, turn: ActiveTurnRef) async throws -> StopReceipt {
+    try await inner.interrupt(ref, turn: turn)
+  }
+  func respond(_ ref: RuntimeRequestRef, response: RuntimeResponse) async throws {
+    try await inner.respond(ref, response: response)
+  }
+  func reconcile(_ ref: NativeSessionRef, turn: ActiveTurnRef?) async throws -> ReconcileResult {
+    try await inner.reconcile(ref, turn: turn)
+  }
+  func events() -> AsyncStream<AdapterEvent> { inner.events() }
+  func dispose() async { await inner.dispose() }
+}
+
+/// Holds the first `holding` calls of `admitSend` at a gate and counts how many have arrived.
+actor AdmitHold {
+  let gate = SendGate()
+  /// When set, `sendTurn` waits here, so a turn it was asked to start stays submitting.
+  let sendGate: SendGate?
+  private var holding: Int
+  private(set) var entered = 0
+  init(holding: Int, holdSends: Bool = false) {
+    self.holding = holding
+    sendGate = holdSends ? SendGate() : nil
+  }
+  func arrive() -> Bool {
+    entered += 1
+    if holding > 0 {
+      holding -= 1
+      return true
+    }
+    return false
+  }
+}
+
+struct HoldingAdmitAdapter: AgentAdapter {
+  let inner: any AgentAdapter
+  let hold: AdmitHold
+  var kind: ConnectionKind { inner.kind }
+  func inspectConnection() async throws -> ConnectionInspection { try await inner.inspectConnection() }
+  func createSession(_ input: NewSessionInput) async throws -> NativeSessionRef {
+    try await inner.createSession(input)
+  }
+  func loadSession(_ ref: NativeSessionRef) async throws -> SessionSnapshot {
+    try await inner.loadSession(ref)
+  }
+  func admitSend(_ ref: NativeSessionRef, input: TurnInput) async throws {
+    if await hold.arrive() { await hold.gate.wait() }
+  }
+  func sendTurn(_ ref: NativeSessionRef, input: TurnInput) async throws -> SubmissionReceipt {
+    await hold.sendGate?.wait()
+    return try await inner.sendTurn(ref, input: input)
+  }
+  func interrupt(_ ref: NativeSessionRef, turn: ActiveTurnRef) async throws -> StopReceipt {
+    try await inner.interrupt(ref, turn: turn)
+  }
+  func respond(_ ref: RuntimeRequestRef, response: RuntimeResponse) async throws {
+    try await inner.respond(ref, response: response)
+  }
+  func reconcile(_ ref: NativeSessionRef, turn: ActiveTurnRef?) async throws -> ReconcileResult {
+    try await inner.reconcile(ref, turn: turn)
+  }
+  func events() -> AsyncStream<AdapterEvent> { inner.events() }
+  func dispose() async { await inner.dispose() }
+}
+
+private func raceTestPaths() throws -> PlatformPaths {
+  let base = NSTemporaryDirectory() + "b4s-\(UUID().uuidString.prefix(8))"
+  try FileManager.default.createDirectory(atPath: base + "/work", withIntermediateDirectories: true)
+  return try EphemeralPostgres.paths(runtimeDir: base + "/rt", dataDir: base + "/data")
+}
+
+@Suite struct AdmitSendRaceTests {
+  /// A connection serves its requests one at a time, so an overlapping send needs a connection of its own.
+  private func sendOnOwnConnection(
+    _ paths: PlatformPaths, _ thread: ConversationThread, _ text: String, operationId: String
+  ) async throws -> Turn {
+    let client = try await UnixSocketTransport.client(path: paths.socketPath)
+    defer { Task { await client.close() } }
+    return try await client.request(
+      TurnSend.self, TurnSend.Params(threadId: thread.id, text: text),
+      options: RequestOptions(operationId: operationId, timeout: .seconds(30))
+    ).turn
+  }
+
+  private func start(_ hold: AdmitHold, paths: PlatformPaths) async throws -> Harness {
+    try await Harness.start(
+      paths: paths,
+      adapterFactory: { connection, environment, version, secrets in
+        HoldingAdmitAdapter(
+          inner: try SessionService.defaultAdapterFactory(connection, environment, version, secrets),
+          hold: hold)
+      })
+  }
+
+  private func arrived(_ hold: AdmitHold, _ n: Int) async throws {
+    for _ in 0..<500 {
+      if await hold.entered >= n { return }
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    Issue.record("admitSend was not reached \(n) times")
+  }
+
+  @Test func aSendHeldInAdmitIsRefusedWhenAnotherSendMadeTheTurn() async throws {
+    let hold = AdmitHold(holding: 1, holdSends: true)
+    let paths = try raceTestPaths()
+    let h = try await start(hold, paths: paths)
+    let connection = try await h.addCodex()
+    let thread = try await h.newThread(connection)
+    let a = Task { try await h.send(thread, "first") }
+    try await arrived(hold, 1)
+    // A is held in its adapter; B takes the thread's turn on its own connection.
+    // B's turn stays submitting (its runtime send is held), so it is the thread's active turn.
+    let b = Task { try await sendOnOwnConnection(paths, thread, "second", operationId: "op-b") }
+    for _ in 0..<500 {
+      if try !h.coordinator.database.turns(threadId: thread.id).isEmpty { break }
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    await hold.gate.open()
+    do {
+      _ = try await a.value
+      Issue.record("expected turn_active")
+    } catch let error as WorkspaceError {
+      #expect(error.details?["reason"]?.stringValue == "turn_active")
+    }
+    let turns = try h.coordinator.database.turns(threadId: thread.id)
+    #expect(turns.count == 1)
+    await hold.sendGate?.open()
+    #expect(try await b.value.id == turns.first?.id)
+    await h.stop()
+  }
+
+  @Test func twoSendsWithOneOperationIdOverlappingInAdmitMakeOneTurn() async throws {
+    let hold = AdmitHold(holding: 2)
+    let paths = try raceTestPaths()
+    let h = try await start(hold, paths: paths)
+    let connection = try await h.addCodex()
+    let thread = try await h.newThread(connection)
+    let a = Task { try await h.send(thread, "same", operationId: "op-same") }
+    let b = Task { try await sendOnOwnConnection(paths, thread, "same", operationId: "op-same") }
+    try await arrived(hold, 2)
+    await hold.gate.open()
+    let (first, second) = try await (a.value, b.value)
+    #expect(first.id == second.id)
+    #expect(try h.coordinator.database.turns(threadId: thread.id).count == 1)
+    await h.stop()
+  }
+}
+
+@Suite struct AdmitSendTests {
+  private func start(_ log: AdmitLog) async throws -> Harness {
+    try await Harness.start(adapterFactory: { connection, environment, version, secrets in
+      RefusingAdapter(
+        inner: try SessionService.defaultAdapterFactory(connection, environment, version, secrets),
+        log: log)
+    })
+  }
+
+  @Test func aRefusedSendMakesNoTurn() async throws {
+    let log = AdmitLog()
+    let h = try await start(log)
+    let connection = try await h.addCodex()
+    let thread = try await h.newThread(connection)
+    let first = try await h.send(thread, "hello there")
+    _ = try await h.events.waitFor { $0.kind == .turnFinished && $0.turnId == first.id }
+    let db = h.coordinator.database
+    let turnsBefore = try db.turns(threadId: thread.id)
+    let itemsBefore = try db.displayItems(threadId: thread.id)
+    let eventsBefore = await h.events.events.count
+    let sentBefore = await log.sent.count
+    await log.setRefuse(true)
+    do {
+      _ = try await h.send(thread, "x")
+      Issue.record("expected the refusal")
+    } catch let error as WorkspaceError {
+      #expect(error.details?["reason"]?.stringValue == "open_work")
+    }
+    #expect(try db.turns(threadId: thread.id) == turnsBefore)
+    #expect(try db.displayItems(threadId: thread.id) == itemsBefore)
+    let after = await h.events.events.dropFirst(eventsBefore).map(\.event)
+    #expect(!after.contains { $0.kind == .turnStateChanged || $0.kind == .messageCompleted })
+    #expect(await log.sent.count == sentBefore)
+    await h.stop()
+  }
+
+  @Test func anAdmittedSendCallsTheAdapterWithTheSameInput() async throws {
+    let log = AdmitLog()
+    let h = try await start(log)
+    let connection = try await h.addCodex()
+    let thread = try await h.newThread(connection)
+    let turn = try await h.send(thread, "hello there")
+    _ = try await h.events.waitFor { $0.kind == .turnFinished && $0.turnId == turn.id }
+    let admitted = await log.admitted
+    #expect(admitted.count == 1)
+    #expect(await log.sent == admitted)
+    #expect(admitted.first?.text == "hello there")
     await h.stop()
   }
 }

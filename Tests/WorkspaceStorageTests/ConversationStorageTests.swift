@@ -337,5 +337,30 @@ private func seeded() throws -> WorkspaceDatabase {
     try db.close()
   }
 
+  @Test func openAgentCountCountsOnlyOpenAgentsOfTheTurn() throws {
+    let db = try seeded()
+    _ = try db.insertTurn(Turn(id: "ta", threadId: "t1", operationId: "op-a"))
+    _ = try db.insertTurn(Turn(id: "tb", threadId: "t1", operationId: "op-b"))
+    func item(_ turn: String, _ native: String, _ payload: JSONValue) throws -> String {
+      try db.upsertDisplayItem(
+        threadId: "t1", turnId: turn, nativeItemId: native, role: .tool, type: "toolUse",
+        payload: payload, provenance: .live
+      ).id
+    }
+    let a1 = try item("ta", "a1", ["agent": true, "status": "inProgress"])
+    let a2 = try item("ta", "a2", ["agent": true, "status": "inProgress"])
+    _ = try item("ta", "a3", ["agent": true, "status": "completed"])
+    _ = try item("ta", "a4", ["status": "inProgress"])
+    _ = try item("tb", "b1", ["agent": true, "status": "inProgress"])
+    #expect(try db.openAgentCount(threadId: "t1", turnId: "ta") == 2)
+    #expect(try db.openAgentCount(threadId: "t1", turnId: "tb") == 1)
+    _ = try db.updateTurn(id: "ta") { $0.openWork = 2 }
+    _ = try db.updateTurn(id: "tb") { $0.openWork = 0 }
+    #expect(try db.openAgentItemIds(threadId: nil) == ["t1": [a1, a2]])
+    #expect(try db.openAgentItemIds(threadId: "t1") == ["t1": [a1, a2]])
+    #expect(try db.openAgentItemIds(threadId: "other").isEmpty)
+    try db.close()
+  }
+
   private static func text(_ item: DisplayItem) -> String? { item.payload["text"]?.stringValue }
 }
