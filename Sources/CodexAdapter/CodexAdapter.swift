@@ -39,6 +39,8 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
   private var loadedGeneration = 0
   private var pendingRequests: [String: PendingRequest] = [:]
   private var account: CodexAccount?
+  /// Sub-agents, the sends not yet answered by a `turn/started`, and what each agent still has pending.
+  private var agents = CodexAgentTracker()
   private let logger = CodexLog.logger("codex.adapter")
 
   public init(
@@ -114,11 +116,16 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
         let key = CodexEventTranslator.requestIdString(id)
         pendingRequests[key] = PendingRequest(
           id: id, method: known, rawMethod: method, generation: generation)
-        for event in CodexEventTranslator.translate(
-          message, connectionId: connectionId, generation: generation)
-        {
-          eventContinuation.yield(event)
+        let events = agents.process(message, connectionId: connectionId, generation: generation)
+        if events.isEmpty {
+          // The tracker drops a request of a thread it does not draw (a foreign or closed agent, a
+          // grandchild): nothing shows it to the owner, so it is answered here and Codex never waits.
+          logger.info(
+            "answering a request nobody can see: \(method, privacy: .public) \(key, privacy: .public)")
+          await decline(key: key)
+          return
         }
+        for event in events { eventContinuation.yield(event) }
         if autoDeclineUnsupported, !(known?.answerable ?? false) {
           await autoDecline(key: key, nativeIds: ["requestId": key], generation: generation, method: method)
         }
@@ -133,13 +140,16 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
         let key = requestId?.stringValue ?? requestId?.numberValue.map { String(Int($0)) } ?? ""
         pendingRequests[key] = nil
       }
-      for event in CodexEventTranslator.translate(message, connectionId: connectionId, generation: generation)
-      {
+      for event in agents.process(message, connectionId: connectionId, generation: generation) {
         eventContinuation.yield(event)
+      }
+      for agent in agents.closedByLastMessage {
+        await resolveEndedAgent(agent, generation: generation)
       }
     case .exited(let generation, let status, let stderrTail):
       loadedThreads = []
       pendingRequests = [:]
+      agents.reset()
       let tail = stderrTail.split(separator: "\n").suffix(3).joined(separator: " | ")
       eventContinuation.yield(
         AdapterEvent.connectionChanged(
@@ -150,24 +160,49 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
     }
   }
 
-  private func autoDecline(key: String, nativeIds: [String: String], generation: Int, method: String) async {
-    guard let server, let pending = pendingRequests.removeValue(forKey: key) else { return }
+  /// Answers a pending request with its decline body (or a method-not-found error when it has none)
+  /// and forgets it. False when it was not pending or the answer could not be written.
+  @discardableResult
+  private func decline(key: String) async -> Bool {
+    guard let server, let pending = pendingRequests.removeValue(forKey: key) else { return false }
     do {
       if let known = pending.method, let body = CodexProtocol.declineResponse(method: known) {
         try await server.respond(id: pending.id, result: body)
       } else {
         try await server.respondError(
-          id: pending.id, code: -32601, message: "\(method) is not supported by Personal Agent Workspace.")
+          id: pending.id, code: -32601,
+          message: "\(pending.rawMethod) is not supported by Personal Agent Workspace.")
       }
+      return true
     } catch {
       logger.warning(
-        "auto-decline of \(method, privacy: .public) failed: \(String(describing: error), privacy: .public)")
+        "decline of \(pending.rawMethod, privacy: .public) failed: \(String(describing: error), privacy: .public)"
+      )
+      return false
     }
+  }
+
+  private func autoDecline(key: String, nativeIds: [String: String], generation: Int, method: String) async {
+    guard pendingRequests[key] != nil else { return }
+    await decline(key: key)
     eventContinuation.yield(
       AdapterEvent(
         kind: .runtimeRequestResolved, connectionId: connectionId, nativeIds: nativeIds,
         adapterGeneration: generation,
         payload: ["source": "auto_decline", "autoDeclined": true, "method": .string(method)]))
+  }
+
+  /// An agent that ended with a request still open: Codex gets its decline and the owner's card clears.
+  private func resolveEndedAgent(_ agent: String, generation: Int) async {
+    guard let parent = agents.parentThreadId(ofAgent: agent) else { return }
+    for key in agents.pendingRequests(ofAgent: agent) where pendingRequests[key] != nil {
+      await decline(key: key)
+      eventContinuation.yield(
+        AdapterEvent(
+          kind: .runtimeRequestResolved, connectionId: connectionId,
+          nativeIds: ["threadId": parent, "requestId": key], adapterGeneration: generation,
+          payload: ["source": "agent_ended"]))
+    }
   }
 
   // MARK: - Account
@@ -336,6 +371,10 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
     // A message that is one of the adapter's commands runs that command instead of a turn.
     let command = CodexProtocol.commandRequest(threadId: ref.nativeSessionId, text: input.text)
     let result: JSONValue
+    // The turn this starts is the owner's: the tracker counts it so the `turn/started` that follows is
+    // not taken for a turn the runtime began itself. A definite failure gives the count back; a timeout
+    // keeps it, since the turn may still have started and its `turn/started` is then the owner's.
+    agents.noteSend(threadId: ref.nativeSessionId)
     do {
       if let command {
         result = try await server.request(command.method, command.params)
@@ -353,6 +392,7 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
           .submissionUnknown, "Codex did not acknowledge the turn; it may still have started.",
           details: failure.details)
       }
+      agents.sendFailed(threadId: ref.nativeSessionId)
       throw Self.openElsewhere(failure) ?? failure
     }
     // `thread/compact/start` answers `{}`; its turn is named by the `turn/started` that follows.
@@ -424,6 +464,34 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
     commandItems[turn.nativeTurnId] = nil
     await endCommands(started, threadId: ref.nativeSessionId, server: server)
     return StopReceipt(confirmed: true, outcome: nil)
+  }
+
+  /// Interrupts the current turn of every agent still open under this thread; their ends arrive as
+  /// ordinary item events. An open agent with no turn to interrupt is closed `stopped` here. Nothing
+  /// open sends nothing.
+  public func stopOpenWork(_ ref: NativeSessionRef) async throws {
+    let open = agents.openChildTurns(parentThreadId: ref.nativeSessionId)
+    if !open.isEmpty {
+      let server = try await ensureStarted()
+      await interruptAgents(open, server: server)
+    }
+    let ended = agents.stopUnreachable(
+      parentThreadId: ref.nativeSessionId, connectionId: connectionId, generation: loadedGeneration)
+    for event in ended { eventContinuation.yield(event) }
+    for agent in agents.closedByLastMessage { await resolveEndedAgent(agent, generation: loadedGeneration) }
+  }
+
+  private func interruptAgents(_ open: [(threadId: String, turnId: String)], server: CodexAppServer) async {
+    for child in open {
+      do {
+        _ = try await server.request(
+          "turn/interrupt", CodexProtocol.turnInterruptParams(threadId: child.threadId, turnId: child.turnId))
+      } catch {
+        logger.warning(
+          "stopping agent \(child.threadId, privacy: .public) failed: \(String(describing: error), privacy: .public)"
+        )
+      }
+    }
   }
 
   private func noteCommands(_ message: RpcMessage) {

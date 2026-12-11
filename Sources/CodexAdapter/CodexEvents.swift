@@ -182,12 +182,39 @@ public enum CodexEventTranslator {
     }
   }
 
-  /// Items from a `thread/turns/list` page (oldest first), for history snapshots.
+  /// Items from a `thread/turns/list` page (oldest first), for history snapshots. A sub-agent's
+  /// `started` and `completed` activity items are one `subAgent` item (`agent:<thread>`), where the
+  /// first of them lands; it is `completed` once any `completed` activity of the page names it.
   public static func snapshotItems(turnsListResult: JSONValue) -> [SnapshotItem] {
+    let turns = turnsListResult["data"]?.arrayValue ?? []
+    func isActivity(_ item: JSONValue) -> Bool { item["type"]?.stringValue == "subAgentActivity" }
+    var ended: Set<String> = []
+    for turn in turns {
+      for item in turn["items"]?.arrayValue ?? []
+      where isActivity(item) && item["kind"]?.stringValue == "completed" {
+        if let agent = item["agentThreadId"]?.stringValue { ended.insert(agent) }
+      }
+    }
     var items: [SnapshotItem] = []
-    for turn in turnsListResult["data"]?.arrayValue ?? [] {
+    var drawn: Set<String> = []
+    for turn in turns {
       for item in turn["items"]?.arrayValue ?? [] {
         guard let type = item["type"]?.stringValue else { continue }
+        if isActivity(item) {
+          guard let agent = item["agentThreadId"]?.stringValue, drawn.insert(agent).inserted else { continue }
+          let path = item["agentPath"]?.stringValue
+          var row: [String: JSONValue] = [
+            "id": .string(CodexAgentTracker.nativeItemId(agent: agent)), "type": "subAgent", "agent": true,
+            "title": .string(path?.split(separator: "/").last.map(String.init) ?? "agent"),
+            "status": ended.contains(agent) ? "completed" : "inProgress", "agentThreadId": .string(agent),
+          ]
+          if let path { row["agentPath"] = .string(path) }
+          items.append(
+            SnapshotItem(
+              nativeItemId: CodexAgentTracker.nativeItemId(agent: agent), role: DisplayItemRole.tool.rawValue,
+              type: "subAgent", payload: .object(row)))
+          continue
+        }
         items.append(
           SnapshotItem(
             nativeItemId: item["id"]?.stringValue, role: role(forItemType: type).rawValue, type: type,
