@@ -53,10 +53,13 @@ public actor HubSync {
     let rawReference: String
     let token: HubToken
     let api: any HubAPI
+    private let credentials: HubCredentialSource
+    private let configured: ConfiguredHubClient
+    private let isFixture: Bool
 
     fileprivate init(
       hub: HubSync, database: WorkspaceDatabase, baseURL: URL, reference: SecretRef,
-      store: any SecretStore, makeAPI: APIFactory
+      store: any SecretStore, makeAPI: APIFactory?
     ) {
       hubIdentity = ObjectIdentifier(hub)
       self.database = database
@@ -64,7 +67,26 @@ public actor HubSync {
       rawReference = reference.rawValue
       let token = HubToken(store: store, ref: reference)
       self.token = token
-      api = makeAPI(baseURL, { try await token.value() })
+      let credentials = HubCredentialSource { try await token.value() }
+      self.credentials = credentials
+      if let makeAPI {
+        configured = .fixtureAPI(
+          makeAPI(baseURL, { try await credentials.value() }), baseURL: baseURL, credentials: credentials)
+        isFixture = true
+      } else {
+        configured = .liveHTTP(baseURL: baseURL, credentials: credentials)
+        isFixture = false
+      }
+      api = configured.api
+    }
+
+    func verificationAPI() throws -> any HubAPI {
+      if isFixture {
+        try configured.requireBinding(baseURL: baseURL, credentials: credentials)
+      } else {
+        _ = try configured.requireHTTPProofSource(baseURL: baseURL, credentials: credentials)
+      }
+      return api
     }
 
     var description: String { "ConfiguredClientOrigin(redacted)" }
@@ -168,9 +190,11 @@ public actor HubSync {
   private let database: WorkspaceDatabase
   private let secretStore: any SecretStore
   private let eventLog: EventLog
-  private let makeAPI: APIFactory
+  private let makeAPI: APIFactory?
   private let makeLink: LinkFactory?
   private let onUnauthorized: (@Sendable () async -> Void)?
+  private let currentAccount: (@Sendable (Bool) -> AccountRow?)?
+  private var protocolAdmission: ProtocolSyncAdmission?
   private let logger = Log.logger("hub")
 
   private var configuredClient: ConfiguredClientOrigin?
@@ -213,9 +237,10 @@ public actor HubSync {
   /// `onUnauthorized` is called (once, unawaited) when the hub refuses the token.
   init(
     database: WorkspaceDatabase, secretStore: any SecretStore, eventLog: EventLog,
-    makeAPI: @escaping APIFactory = { HTTPHubAPI(baseURL: $0, token: $1) }, makeLink: LinkFactory? = nil,
+    makeAPI: APIFactory? = nil, makeLink: LinkFactory? = nil,
     pairing: Pairing = Pairing(), powerAssertions: any PowerAssertions = IOKitPowerAssertions(),
-    flavor: Flavor = .current, onUnauthorized: (@Sendable () async -> Void)? = nil
+    flavor: Flavor = .current, currentAccount: (@Sendable (Bool) -> AccountRow?)? = nil,
+    onUnauthorized: (@Sendable () async -> Void)? = nil
   ) {
     self.flavor = flavor
     self.database = database
@@ -224,6 +249,7 @@ public actor HubSync {
     self.makeAPI = makeAPI
     self.makeLink = makeLink
     self.onUnauthorized = onUnauthorized
+    self.currentAccount = currentAccount
     self.pairing = pairing
     self.keepAwake = KeepAwake(assertions: powerAssertions)
   }
@@ -242,6 +268,7 @@ public actor HubSync {
     displaced?.retireMemory()
     try origin.installMemory()
     configuredClient = origin
+    protocolAdmission = nil
     withExtendedLifetime(displaced) {}
   }
 
@@ -250,6 +277,7 @@ public actor HubSync {
     let displaced = configuredClient
     displaced?.retireMemory()
     configuredClient = nil
+    protocolAdmission = nil
     return displaced
   }
 
@@ -257,6 +285,109 @@ public actor HubSync {
     guard !closed, let origin = configuredClient else { throw HubOwnerCarrier.comparisonFailure }
     try origin.requireInstalledMemory()
     return origin
+  }
+
+  /// A v2 store needs a proof from this exact configured client and current account. A cached
+  /// proof remains usable across a temporary outage while its owner and native facts still match.
+  private func admitSync(
+    _ origin: ConfiguredClientOrigin, finalPush: Bool = false
+  ) async throws -> ProtocolSyncAdmission? {
+    try origin.requireInstalledMemory()
+    guard let link = try database.hubLink(), link.tokenRef.utf8.elementsEqual(origin.rawReference.utf8)
+    else { throw HubOwnerCarrier.comparisonFailure }
+    let requirement = try database.protocolSyncRequirement()
+    guard let currentAccount else {
+      guard requirement == .legacyOnly else { throw ProtocolSyncAdmission.requiresProtocolTwo }
+      return nil
+    }
+    let base = try HubURL.canonical(origin.baseURL.absoluteString)
+    guard let account = currentAccount(finalPush), account.database == database.endpoint.database,
+      account.tokenRef?.utf8.elementsEqual(origin.rawReference.utf8) == true,
+      account.deviceId.utf8.elementsEqual(link.deviceId.utf8),
+      try HubURL.canonical(account.hubURL).utf8.elementsEqual(base.utf8),
+      try HubURL.canonical(link.url).utf8.elementsEqual(base.utf8)
+    else { throw HubOwnerCarrier.comparisonFailure }
+    let checkOwner: @Sendable () throws -> Void = {
+      try origin.requireInstalledMemory()
+      guard let active = currentAccount(finalPush), active.id.utf8.elementsEqual(account.id.utf8),
+        active.database.utf8.elementsEqual(account.database.utf8),
+        active.hubURL.utf8.elementsEqual(account.hubURL.utf8),
+        active.hubUserId.utf8.elementsEqual(account.hubUserId.utf8),
+        active.deviceId.utf8.elementsEqual(account.deviceId.utf8),
+        active.tokenRef?.utf8.elementsEqual(origin.rawReference.utf8) == true
+      else { throw HubOwnerCarrier.comparisonFailure }
+    }
+    if let cached = protocolAdmission, cached.origin === origin {
+      let admitted = ProtocolSyncAdmission(snapshot: cached.snapshot, origin: origin, checkOwner: checkOwner)
+      if (try? admitted.requireCurrent()) != nil { return admitted }
+    }
+    try checkOwner()
+    let membership = try ProtocolNativeMembership(
+      canonicalHubBase: link.url, deviceID: link.deviceId, linkJoinedAt: link.joinedAt)
+    let anchor = try database.captureProtocolVerification(
+      accountID: account.id, expectedMembership: membership)
+    try database.compareOriginalLinkedCredentialReference(
+      expectedSnapshot: anchor, expectedTokenRef: origin.rawReference)
+    let snapshot: ProtocolVerificationSnapshot
+    if requirement == .protocolTwo {
+      let readiness: HubReadiness
+      let org: String
+      let memory = ProtocolProofMemoryAdmission(checkOwner)
+      do {
+        (readiness, org) = try await ProtocolSyncAdmission.verify(
+          api: try origin.verificationAPI(), userID: account.hubUserId, deviceID: link.deviceId,
+          requireCurrent: checkOwner)
+      } catch {
+        try checkOwner()
+        if ProtocolSyncAdmission.isUnavailable(error),
+          anchor.wasObservedWithCredential(origin.rawReference),
+          anchor.observation?.binding.hubUserID.utf8.elementsEqual(account.hubUserId.utf8) == true
+        {
+          let admitted = ProtocolSyncAdmission(snapshot: anchor, origin: origin, checkOwner: checkOwner)
+          try admitted.requireCurrent()
+          return admitted
+        }
+        if !ProtocolSyncAdmission.isUnavailable(error), anchor.observation != nil,
+          let binding = anchor.observation?.binding
+        {
+          let receipt = database.fenceProtocolVerification(
+            expectedSnapshot: anchor, expectedBinding: binding, expectedTokenRef: origin.rawReference,
+            memoryAdmission: memory)
+          _ = try receipt.currentSuccessor(
+            expectedSnapshot: anchor, expectedTokenRef: origin.rawReference, memoryAdmission: memory)
+        }
+        throw error
+      }
+      try checkOwner()
+      if let cached = protocolAdmission, cached.origin === origin,
+        !finalPush, cached.snapshot.observation != nil, (try? cached.requireCurrent()) != nil
+      {
+        return cached
+      }
+      let binding = try ProtocolMembershipBinding(
+        accountID: account.id, canonicalHubBase: origin.baseURL.absoluteString,
+        hubUserID: account.hubUserId, hubOrgID: org, deviceID: link.deviceId,
+        databaseName: account.database, linkJoinedAt: link.joinedAt)
+      let observation = try ProtocolVerificationObservation(
+        binding: binding, reportedMinimum: readiness.minClientProtocol,
+        reportedVersion: readiness.supportedClientProtocol ?? 0, healthy: readiness.reportsActiveProtocolTwo)
+      let bound = database.prepareProtocolVerification(
+        expectedSnapshot: anchor, expectedBinding: binding, expectedTokenRef: origin.rawReference,
+        memoryAdmission: memory)
+      let predecessor = try bound.currentSuccessor(
+        expectedSnapshot: anchor, expectedTokenRef: origin.rawReference, memoryAdmission: memory)
+      let committed = database.commitObservedProtocolFact(
+        expectedSnapshot: predecessor, expectedBindingReceipt: bound, observation: observation,
+        expectedTokenRef: origin.rawReference, memoryAdmission: memory)
+      snapshot = try committed.currentSuccessor(
+        expectedSnapshot: predecessor, expectedTokenRef: origin.rawReference, memoryAdmission: memory)
+    } else {
+      snapshot = anchor
+    }
+    let admitted = ProtocolSyncAdmission(snapshot: snapshot, origin: origin, checkOwner: checkOwner)
+    try admitted.requireCurrent()
+    if !finalPush { protocolAdmission = admitted }
+    return admitted
   }
 
   // MARK: - Lifecycle
@@ -288,7 +419,7 @@ public actor HubSync {
       fetchDisplayNameIfMissing()
     }
     let events = await eventLog.subscribe()
-    if api != nil, claimOwnedRows() > 0 { nudge() }
+    if api != nil { nudge() }
     nudgeTask = Task { [weak self] in
       for await _ in events {
         guard let self else { return }
@@ -371,6 +502,9 @@ public actor HubSync {
     // The actor is reentrant across the enroll call; a second join must not enroll a second device.
     joining = true
     defer { joining = false }
+    guard try database.protocolSyncRequirement() == .legacyOnly else {
+      throw ProtocolSyncAdmission.requiresProtocolTwo
+    }
     let name = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !name.isEmpty else { throw WorkspaceError(.protocolInvalid, "The device name is empty.") }
     let ref = SecretRef.make()
@@ -409,8 +543,6 @@ public actor HubSync {
     refreshKeepAwake()
     logger.info(
       "joined \(base.host ?? "hub", privacy: .public) as device \(enrolled.deviceId, privacy: .public)")
-    // Nothing is synced yet, so this only records the device: the push below uploads the whole log.
-    claimOwnedRows()
     do {
       _ = try await pushNow()
     } catch {
@@ -550,8 +682,17 @@ public actor HubSync {
   /// not joined). Throws the push failure after recording it as `lastError`.
   @discardableResult
   public func pushNow() async throws -> Int {
+    try await push(finalPush: false)
+  }
+
+  /// The logout path has closed ordinary work admission and still owns this account's link.
+  func pushBeforeLogout() async throws -> Int {
+    try await push(finalPush: true)
+  }
+
+  private func push(finalPush: Bool) async throws -> Int {
     await waitForPush()
-    let task = Task { try await self.drain() }
+    let task = Task { try await self.drain(finalPush: finalPush) }
     inFlight = task
     defer { if inFlight == task { inFlight = nil } }
     return try await task.value
@@ -566,24 +707,6 @@ public actor HubSync {
   }
 
   // MARK: - Pushing
-
-  /// The rows this Mac re-announced as its current device (D-184); a failure is logged and tried again
-  /// at the next start.
-  @discardableResult
-  private func claimOwnedRows() -> Int {
-    do {
-      let claimed = try database.claimOwnedRows()
-      if claimed > 0 {
-        logger.notice(
-          "re-announced \(claimed, privacy: .public) rows as device \(self.database.deviceId, privacy: .public)"
-        )
-      }
-      return claimed
-    } catch {
-      logger.error("could not re-announce this Mac's rows: \(Self.describe(error), privacy: .public)")
-      return 0
-    }
-  }
 
   private func nudge() {
     guard pendingNudge == nil, api != nil, !suspended else { return }
@@ -609,21 +732,33 @@ public actor HubSync {
     }
   }
 
-  private func drain() async throws -> Int {
-    guard let api else { return 0 }
+  private func drain(finalPush: Bool) async throws -> Int {
+    guard let origin = configuredClient else { return 0 }
+    let api = origin.api
     var accepted = 0
     var pushed = false
     var refused: [RejectedChange] = []
     do {
+      let initialAdmission = try await admitSync(origin, finalPush: finalPush)
+      if let initialAdmission {
+        try initialAdmission.requireCurrent()
+        try database.claimOwnedRows(
+          expectedProtocolSnapshot: initialAdmission.snapshot, expectedTokenRef: origin.rawReference,
+          requireOwner: initialAdmission.checkOwner)
+      } else {
+        try database.claimOwnedRows()
+      }
       while !closed {
+        let admission = try await admitSync(origin, finalPush: finalPush)
         let records = try database.unsyncedChanges(limit: Self.batchRows)
         guard !records.isEmpty else { break }
         let (batch, through) = Self.batch(records)
         guard let last = batch.last else {
           // Nothing in this window may leave the Mac.
-          try database.markSynced(through: through)
+          try markSynced(through: through, admission: admission, origin: origin)
           continue
         }
+        try admission?.requireCurrent()
         let response = try await api.push(batch)
         pushed = true
         // `through` also covers filtered rows after the last one sent; they never travel.
@@ -635,24 +770,38 @@ public actor HubSync {
             status: 200)
         }
         // A refused change is final and covered by `acceptedThrough`: it leaves the queue with the rest.
-        try database.markSynced(through: covered)
+        try markSynced(through: covered, admission: admission, origin: origin)
         accepted += batch.filter { $0.deviceSeq <= covered }.count
         refused += response.rejected
       }
       if pushed {
         let message = Self.refusalMessage(refused)
         if let message { logger.warning("\(message, privacy: .public)") }
-        try record(error: message, pushed: true)
+        try record(error: message, pushed: true, origin: origin)
       }
       return accepted
     } catch {
-      if (error as? HubError)?.code == "unauthorized" {
+      if configuredClient === origin, (error as? HubError)?.code == "unauthorized" {
         suspended = true
         await link?.stop()
         reportUnauthorized()
       }
-      try? record(error: Self.describe(error), pushed: false)
+      try? record(error: Self.describe(error), pushed: false, origin: origin)
       throw error
+    }
+  }
+
+  private func markSynced(
+    through: Int, admission: ProtocolSyncAdmission?, origin: ConfiguredClientOrigin
+  ) throws {
+    try origin.requireInstalledMemory()
+    if let admission {
+      try admission.requireCurrent()
+      try database.markSynced(
+        through: through, expectedProtocolSnapshot: admission.snapshot, expectedTokenRef: origin.rawReference,
+        requireOwner: admission.checkOwner)
+    } else {
+      try database.markSynced(through: through)
     }
   }
 
@@ -689,16 +838,21 @@ public actor HubSync {
 
   /// Start the pull loop for this device, when `start()` has run and none is running.
   private func startPull(deviceId: String) {
-    guard started, pull == nil, let api else { return }
+    guard started, pull == nil, let origin = configuredClient else { return }
     let generation = UUID()
     let pull = HubPull(
-      database: database, api: api, eventLog: eventLog, ownDeviceId: deviceId,
+      database: database, api: origin.api, eventLog: eventLog, ownDeviceId: deviceId,
       onError: { [weak self] message in await self?.recordPull(error: message, generation: generation) },
       onUnauthorized: { [weak self] message in await self?.pullUnauthorized(message, generation: generation) }
     )
     self.pull = pull
     pullGeneration = generation
-    Task { await pull.launch() }
+    Task { [weak self] in
+      await pull.launch {
+        guard let self else { throw HubOwnerCarrier.comparisonFailure }
+        return try await self.admitSync(origin)
+      }
+    }
   }
 
   private func stopPull() async {
@@ -711,16 +865,14 @@ public actor HubSync {
 
   /// A pull failure is shown as `lastError` until a pull succeeds again (or a push records its own).
   private func recordPull(error: String?, generation: UUID) {
-    guard generation == pullGeneration, pull != nil, var link = try? database.hubLink() else { return }
+    guard generation == pullGeneration, pull != nil, let origin = configuredClient,
+      let link = try? database.hubLink()
+    else { return }
     if error == nil { fetchDisplayNameIfMissing() }
-    if let error {
-      link.lastError = Self.pullErrorPrefix + error
-    } else if link.lastError?.hasPrefix(Self.pullErrorPrefix) == true {
-      link.lastError = nil
-    } else {
-      return
+    if error != nil || link.lastError?.hasPrefix(Self.pullErrorPrefix) == true {
+      try? database.recordHubSyncStatus(
+        expectedTokenRef: origin.rawReference, error: error.map { Self.pullErrorPrefix + $0 })
     }
-    try? database.saveHubLink(link)
   }
 
   /// The pull loop has ended on a 401; it must not be awaited here (it is waiting for this call).
@@ -746,11 +898,24 @@ public actor HubSync {
   /// Start the relay link for the joined hub, when `start()` has run, a link factory was given, and no
   /// 401 has suspended this Mac. A join replaces an earlier link (it carries the old token).
   private func startLink() async {
-    guard started, !suspended, let makeLink, let baseURL, let token else { return }
+    guard started, !suspended, let makeLink, let origin = configuredClient else { return }
     if let link { await link.stop() }
-    let link = makeLink(baseURL, { try await token.value() })
+    guard configuredClient === origin, started, !suspended else { return }
+    let link = makeLink(origin.baseURL) { [weak self] in
+      guard let self else { throw HubOwnerCarrier.comparisonFailure }
+      let admission = try await self.admitSync(origin)
+      let token = try await origin.token.value()
+      try admission?.requireCurrent()
+      try origin.requireInstalledMemory()
+      return token
+    }
     self.link = link
-    await link.start()
+    await link.start { [weak self] in
+      guard let self else { throw HubOwnerCarrier.comparisonFailure }
+      let admission = try await self.admitSync(origin)
+      try admission?.requireCurrent()
+      try origin.requireInstalledMemory()
+    }
   }
 
   /// The relay link's status while joined; nil when not joined.
@@ -760,15 +925,15 @@ public actor HubSync {
 
   /// Reopen the relay link at once (the Mac woke up), skipping its backoff.
   public func reconnectLink() async {
+    protocolAdmission = nil
     await link?.reconnectNow()
   }
 
-  private func record(error: String?, pushed: Bool) throws {
-    guard var link = try database.hubLink() else { return }
+  private func record(error: String?, pushed: Bool, origin: ConfiguredClientOrigin) throws {
+    try origin.requireInstalledMemory()
     if error == nil, pushed { fetchDisplayNameIfMissing() }
-    if pushed { link.lastPushAt = Timestamp.now() }
-    link.lastError = error
-    try database.saveHubLink(link)
+    try database.recordHubSyncStatus(
+      expectedTokenRef: origin.rawReference, error: error, pushedAt: pushed ? Timestamp.now() : nil)
   }
 
   // MARK: - Helpers

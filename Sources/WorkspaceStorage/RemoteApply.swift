@@ -121,10 +121,12 @@ extension WorkspaceDatabase {
   @discardableResult
   package func applyRemote(
     _ changes: [RemoteChange], ownDeviceId: String, macDeviceIds: Set<String>, cursor: Int,
-    expectedProtocolSnapshot: ProtocolVerificationSnapshot, expectedTokenRef: String
+    expectedProtocolSnapshot: ProtocolVerificationSnapshot, expectedTokenRef: String,
+    requireOwner: () throws -> Void = {}
   ) throws -> RemoteApplied {
     try writeProtocolSyncEffect(
-      expectedSnapshot: expectedProtocolSnapshot, expectedTokenRef: expectedTokenRef
+      expectedSnapshot: expectedProtocolSnapshot, expectedTokenRef: expectedTokenRef,
+      requireOwner: requireOwner
     ) { c in
       try applyRemoteBatch(
         c, changes, ownDeviceId: ownDeviceId, macDeviceIds: macDeviceIds, cursor: cursor)

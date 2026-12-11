@@ -119,6 +119,7 @@ public actor HubLink {
 
   private var relay: RelayLink?
   private var running = false
+  private var requireSync: (@Sendable () async throws -> Void)?
   /// Changes on every `start` and `stop`, so a `start` that a `stop` overtook while it was suspended
   /// leaves nothing running.
   private var epoch = 0
@@ -161,7 +162,12 @@ public actor HubLink {
 
   /// Subscribes to the event log and starts connecting. Does nothing while running.
   public func start() async {
+    await start(requireSync: nil)
+  }
+
+  func start(requireSync: (@Sendable () async throws -> Void)?) async {
     guard !running else { return }
+    self.requireSync = requireSync
     running = true
     epoch += 1
     let started = epoch
@@ -237,6 +243,7 @@ public actor HubLink {
   private func received(_ message: RelayMessage) async {
     switch message {
     case .command(let id, let method, let params, let deadline, _):
+      let requireSync = requireSync
       let due = deadline.flatMap(Self.date(from:)) ?? .distantPast
       let executor = executor
       let relay = relay
@@ -244,12 +251,24 @@ public actor HubLink {
         // The hub's clock (R1: nil only before a hello), read just before running, so time spent
         // getting here counts against the deadline.
         let hubNow = await relay?.hubNow() ?? Date()
-        let reply = await executor.execute(
-          id: id, method: method, params: params, deadline: due, hubNow: hubNow)
-        await self?.enqueue(reply, generation: nil)
+        do {
+          try await requireSync?()
+          let reply = await executor.execute(
+            id: id, method: method, params: params, deadline: due, hubNow: hubNow)
+          await self?.enqueue(reply, generation: nil)
+        } catch {
+          let error = WorkspaceError.from(error)
+          let reply = RelayMessage.reply(id: id, error: RelayWireError(error.code, error.message))
+          await self?.enqueue(reply, generation: nil)
+        }
       }
     case .watching(let threadIds, let refresh):
-      watch(threadIds, refresh: Set(refresh))
+      do {
+        try await requireSync?()
+        watch(threadIds, refresh: Set(refresh))
+      } catch {
+        watchedThreads = []
+      }
     case .error(let code, _, _):
       logger.warning("the hub reported \(code, privacy: .public) on the link")
     default:

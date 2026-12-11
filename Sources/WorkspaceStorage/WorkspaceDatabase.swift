@@ -1088,6 +1088,17 @@ public final class WorkspaceDatabase: Sendable {
     try read { try one($0, HubLink.self, "SELECT * FROM \"hubLink\" WHERE \"id\" = 1") }
   }
 
+  /// A finished sync attempt can update status only on the link whose credential it used.
+  package func recordHubSyncStatus(expectedTokenRef: String, error: String?, pushedAt: String? = nil) throws {
+    try write { c in
+      _ = try c.execute(
+        """
+        UPDATE "hubLink" SET "lastError"=$2, "lastPushAt"=COALESCE($3,"lastPushAt")
+        WHERE id=1 AND "tokenRef"=$1
+        """, [expectedTokenRef, error, pushedAt])
+    }
+  }
+
   /// Insert or replace the one link row. Replacing keeps the stored `cursor`, which only the pull moves
   /// (`applyRemote`, `setHubCursor`), so a push recording its outcome never rewinds a pull that committed
   /// meanwhile.
@@ -1176,10 +1187,12 @@ public final class WorkspaceDatabase: Sendable {
   /// Re-announce owned rows only while the original linked snapshot and reference both match.
   @discardableResult
   package func claimOwnedRows(
-    expectedProtocolSnapshot: ProtocolVerificationSnapshot, expectedTokenRef: String
+    expectedProtocolSnapshot: ProtocolVerificationSnapshot, expectedTokenRef: String,
+    requireOwner: () throws -> Void = {}
   ) throws -> Int {
     try writeProtocolSyncEffect(
-      expectedSnapshot: expectedProtocolSnapshot, expectedTokenRef: expectedTokenRef
+      expectedSnapshot: expectedProtocolSnapshot, expectedTokenRef: expectedTokenRef,
+      requireOwner: requireOwner
     ) { c in
       try claimOwnedRows(c)
     }

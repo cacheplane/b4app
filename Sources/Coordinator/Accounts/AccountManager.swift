@@ -1159,6 +1159,28 @@ public actor AccountManager {
       row: row, cluster: cluster, paths: scopeContext.paths, createIfMissing: existing == nil)
     migrationObserver?(.targetOpenReturned, nil)
 
+    let link: WorkspaceDatabase.HubLink?
+    let original: ProtocolVerificationSnapshot?
+    do {
+      link = try database.hubLink()
+      if try database.protocolSyncRequirement() == .protocolTwo {
+        let membership = try link.map {
+          try ProtocolNativeMembership(
+            canonicalHubBase: $0.url, deviceID: $0.deviceId, linkJoinedAt: $0.joinedAt)
+        }
+        original = try database.captureProtocolVerification(accountID: row.id, expectedMembership: membership)
+        let token = session.token
+        _ = try await ProtocolSyncAdmission.verify(
+          api: scopeContext.makeAPI(try HubURL.validate(base), { token }), userID: hubUserId,
+          deviceID: session.deviceId)
+      } else {
+        original = nil
+      }
+    } catch {
+      try? database.close()
+      throw error
+    }
+
     // Signing in again as the active account replaces its scope: it is closed now, so its `HubSync`
     // cannot write the link below, and its servers stay running for the new scope to adopt.
     if reopening, let previous, !migrationQuiesced {
@@ -1168,16 +1190,23 @@ public actor AccountManager {
     }
 
     let ref = SecretRef.make()
-    let link = try? database.hubLink()
     var inserted = false
+    var wroteLink = false
     do {
       try await scopeContext.secretStore.put(ref, value: session.token)
       let name = deviceName ?? link?.deviceName ?? HubSync.defaultDeviceName()
-      try database.saveHubLink(
-        WorkspaceDatabase.HubLink(
-          url: base, deviceId: session.deviceId, deviceName: name, tokenRef: ref.rawValue,
-          orgSlug: session.org.slug, username: session.user.username, lastPushAt: link?.lastPushAt,
-          joinedAt: link?.joinedAt ?? Timestamp.now()))
+      let nextLink = WorkspaceDatabase.HubLink(
+        url: base, deviceId: session.deviceId, deviceName: name, tokenRef: ref.rawValue,
+        orgSlug: session.org.slug, username: session.user.username, lastPushAt: link?.lastPushAt,
+        joinedAt: link?.joinedAt ?? Timestamp.now())
+      if let original {
+        _ = try database.saveHubLink(
+          nextLink, membershipChange: .replace, expectedProtocolSnapshot: original,
+          expectedPreviousTokenRef: link?.tokenRef)
+      } else {
+        try database.saveHubLink(nextLink, membershipChange: .replace)
+      }
+      wroteLink = true
       try database.saveDevice(id: session.deviceId, name: name)
       if existing == nil {
         try registry.insert(row)
@@ -1199,7 +1228,9 @@ public actor AccountManager {
           displayName: existing.displayName, orgName: existing.orgName)
         try? registry.setNeedsOnboarding(id: existing.id, existing.needsOnboarding)
       }
-      if let link { try? database.saveHubLink(link) } else { try? database.clearHubLink() }
+      if wroteLink {
+        if let link { try? database.saveHubLink(link) } else { try? database.clearHubLink() }
+      }
       _ = try? await scopeContext.secretStore.remove(ref)
       try? database.close()
       if reopening {
@@ -1401,8 +1432,14 @@ public actor AccountManager {
     let instance = UUID()
     let scope = await AccountScope.open(
       row: row, database: database, context: scopeContext, instance: instance,
+      currentAccount: { [weak slot] finalPush in
+        guard let scope = slot?.get(), scope.instance == instance, scope.isClosing == finalPush
+        else { return nil }
+        return scope.account
+      },
       onUnauthorized: { [weak self] in await self?.hubRejected(instance: instance) })
     slot.set(scope)
+    await scope.hub.start()
     await scopeContext.diagnostics.invalidate()
     if refreshNames { refreshProfile(scope) }
     return scope

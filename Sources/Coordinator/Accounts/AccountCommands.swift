@@ -429,7 +429,7 @@ extension AccountManager {
 
     // 2. Push once.
     let pushDeadline = ContinuousClock.now + timeouts.push
-    switch await Bounded.run(within: timeouts.push, { try await scope.hub.pushNow() }) {
+    switch await Bounded.run(within: timeouts.push, { try await scope.hub.pushBeforeLogout() }) {
     case .none:
       logger.warning("log-out of \(id, privacy: .public): the push did not finish in time")
     case .failure(let error):

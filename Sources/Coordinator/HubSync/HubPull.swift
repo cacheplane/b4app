@@ -39,6 +39,7 @@ public actor HubPull {
 
   private var loop: Task<Void, Never>?
   private var stopped = false
+  private var admission: (@Sendable () async throws -> ProtocolSyncAdmission?)?
   /// `nil` until `devices()` first succeeds; nothing is applied before then.
   private var macDeviceIds: Set<String>?
   private var devicesLoadedAt: ContinuousClock.Instant?
@@ -71,8 +72,9 @@ public actor HubPull {
   }
 
   /// Start `run()` without waiting for it.
-  func launch() {
+  func launch(admission: (@Sendable () async throws -> ProtocolSyncAdmission?)? = nil) {
     guard loop == nil, !stopped else { return }
+    self.admission = admission
     loop = Task { await self.pullLoop() }
   }
 
@@ -95,21 +97,24 @@ public actor HubPull {
     var backoff = initialBackoff
     while !stopped, !Task.isCancelled {
       do {
-        guard let link = try database.hubLink() else { break }
+        let admitted = try await admission?()
+        guard !stopped, !Task.isCancelled, let link = try database.hubLink() else { break }
+        try admitted?.requireCurrent()
         let macs = try await knownMacs()
         do {
+          try admitted?.requireCurrent()
           let page = try await api.pull(after: link.cursor, limit: Self.pageLimit, wait: Self.waitSeconds)
           guard !stopped, !Task.isCancelled else { break }
-          let applied = try database.applyRemote(
-            page.changes.map(Self.remoteChange), ownDeviceId: ownDeviceId, macDeviceIds: macs,
-            cursor: page.next)
+          let applied = try apply(
+            page.changes.map(Self.remoteChange), macs: macs, cursor: page.next, admission: admitted)
           await publish(applied)
         } catch let error as HubError where error.code == "resync_required" {
+          try admitted?.requireCurrent()
           let snapshot = try await api.snapshot()
           guard !stopped, !Task.isCancelled else { break }
-          let applied = try database.applyRemote(
-            Self.remoteChanges(fromSnapshot: snapshot), ownDeviceId: ownDeviceId, macDeviceIds: macs,
-            cursor: snapshot.next)
+          let applied = try apply(
+            Self.remoteChanges(fromSnapshot: snapshot), macs: macs, cursor: snapshot.next,
+            admission: admitted)
           logger.info("resynced from the hub's snapshot at \(snapshot.next, privacy: .public)")
           await publish(applied)
         }
@@ -133,6 +138,19 @@ public actor HubPull {
         backoff = min(backoff * 2, maxBackoff)
       }
     }
+  }
+
+  private func apply(
+    _ changes: [RemoteChange], macs: Set<String>, cursor: Int, admission: ProtocolSyncAdmission?
+  ) throws -> RemoteApplied {
+    if let admission {
+      try admission.requireCurrent()
+      return try database.applyRemote(
+        changes, ownDeviceId: ownDeviceId, macDeviceIds: macs, cursor: cursor,
+        expectedProtocolSnapshot: admission.snapshot, expectedTokenRef: admission.origin.rawReference,
+        requireOwner: admission.checkOwner)
+    }
+    return try database.applyRemote(changes, ownDeviceId: ownDeviceId, macDeviceIds: macs, cursor: cursor)
   }
 
   /// The user's `macos` devices, revoked ones included, from a list at most a minute old. Throws until
