@@ -1,4 +1,4 @@
-## 2026-12-10: Codex runtime turns and open work (D-271)
+## 2026-12-10: Codex runtime turns and open work (D-273)
 
 The fourth part of the runtime turns design: the Codex adapter draws a sub-agent as one agent row on its parent thread, keeps it open past the turn that spawned it, marks a turn Codex started itself as a runtime turn, and stops open work. Live run against Codex on this Mac, signed in with ChatGPT.
 
