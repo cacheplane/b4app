@@ -2,13 +2,13 @@
 """A stand-in for `codex app-server` used by fixture tests. It speaks the same NDJSON JSON-RPC
 shapes as codex-cli 0.166.0 for the handful of methods the adapter uses, and scripts its behavior
 from the turn text: "approve" asks for a command approval, "permissions" asks for a permissions
-grant, "question" asks a user question, "hang" waits for turn/interrupt (and takes a turn/steer), "partial" streams part of a
-reply and then waits for turn/interrupt without completing it (as the real server does when a reply is
-stopped; with "emptied" too, the interrupt completes the item with no text), "crash" exits mid-turn.
-"replay <name>" replays Fixtures/<name>.jsonl (every line but `thread/started`, the recording's root
-thread id mapped to the request's; a recorded `turn/steer` waits for the client's and is answered as
-recorded, the steer recordings' mode), "subagent" starts a sub-agent that outlives the turn and ends on a turn/interrupt
-naming its turn (with "approve" it also asks a command approval from the agent's thread), "noturn"
+grant, "question" asks a user question, "hang" waits for turn/interrupt (and takes a turn/steer),
+"partial" streams part of a reply and then waits for turn/interrupt without completing it (as the
+real server does when a reply is stopped; with "emptied" too, the interrupt completes the item with
+no text), "crash" exits mid-turn. "replay <name>" replays Fixtures/<name>.jsonl (every line but
+`thread/started`, the recording's root thread id mapped to the request's; a recorded `turn/steer`
+waits for the client's and is answered as recorded, the steer recordings' mode), "subagent" starts a
+sub-agent that outlives the turn and ends on a turn/interrupt naming its turn (with "approve" it also asks a command approval from the agent's thread), "noturn"
 with it leaves the agent without a turn of its own, "late start" answers nothing until the RPC times
 out and then starts the turn, "unsent"
 completes the sent turn and then runs a second turn nobody sent. FAKE_CODEX_TURN_FAIL_ONCE=1 refuses
@@ -208,11 +208,11 @@ def wait_request(method):
 
 
 def replay(req_id, thread_id, name):
-    """Replays a recording: its notifications in order, ~20 ms apart, its root thread id mapped to the request's.
-    A recorded `turn/steer` (the steer recordings) waits for the client's own `turn/steer` and answers it as
-    recorded; the recording's `clientUserMessageId` is then mapped to the client's in what follows. After a
-    recorded "no active turn to steer", the next `turn/started` waits for the client's fallback `turn/start`
-    and answers it with that turn's id."""
+    """Replays a recording: its notifications in order, ~20 ms apart, its root thread id mapped to
+    the request's. A recorded `turn/steer` (the steer recordings) waits for the client's own
+    `turn/steer` and answers it as recorded; the recording's `clientUserMessageId` is then mapped to
+    the client's in what follows. After a recorded "no active turn to steer", the next `turn/started`
+    waits for the client's fallback `turn/start` and answers it with that turn's id."""
     with open(os.path.join(FIXTURES, name + ".jsonl")) as f:
         lines = [json.loads(line) for line in f if line.strip()]
     first = next(l for l in lines if l.get("method") == "turn/started")

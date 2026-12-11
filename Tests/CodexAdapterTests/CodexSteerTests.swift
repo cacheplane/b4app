@@ -174,4 +174,62 @@ private let banana = "Also say the word banana at the end."
     #expect(events.filter { $0.kind == .turnAcknowledged }.allSatisfy { $0.payload["origin"] == nil })
     await adapter.dispose()
   }
+
+  @Test func aCommandDuringATurnIsRefusedAndSendsNothing() async throws {
+    let file = paramsFile()
+    defer { try? FileManager.default.removeItem(at: file) }
+    let adapter = makeAdapter(["FAKE_CODEX_PARAMS": file.path])
+    let collector = EventCollector(adapter.events())
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
+    let receipt = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "hang"))
+    let turn = try #require(receipt.nativeTurnId)
+    try await collector.waitFor { $0.kind == .turnAcknowledged }
+    do {
+      try await adapter.steer(
+        ref, turn: ActiveTurnRef(nativeTurnId: turn), text: "/compact", itemId: "item-cmd")
+      Issue.record("a command during a turn should be refused")
+    } catch {
+      #expect(WorkspaceError.from(error).details?["reason"]?.stringValue == "command_during_turn")
+    }
+    #expect(try recorded("turn/steer", in: file).isEmpty)
+    #expect(try recorded("turn/start", in: file).count == 1)
+    #expect(try recorded("thread/compact/start", in: file).isEmpty)
+    await adapter.dispose()
+  }
+
+  @Test func aTimedOutFallbackKeepsItsPendingSend() async throws {
+    // No turn runs, so the steer falls back to `turn/start`, which answers only after the timeout: the
+    // turn it then starts is still the message's, not a runtime turn.
+    let adapter = makeAdapter(["B4APP_CODEX_REQUEST_TIMEOUT": "1"])
+    let collector = EventCollector(adapter.events())
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
+    do {
+      try await adapter.steer(
+        ref, turn: ActiveTurnRef(nativeTurnId: "gone"), text: "late start", itemId: "item-late")
+      Issue.record("the fallback should have timed out")
+    } catch {
+      #expect(WorkspaceError.from(error).code == .submissionUnknown)
+    }
+    let acknowledged = try await collector.waitFor { $0.kind == .turnAcknowledged }
+    #expect(acknowledged.payload["userItemId"]?.stringValue == "item-late")
+    #expect(acknowledged.payload["origin"] == nil)
+    await adapter.dispose()
+  }
+
+  @Test func aFailedFallbackGivesItsPendingSendBack() async throws {
+    let adapter = makeAdapter(["FAKE_CODEX_TURN_FAIL_ONCE": "1"])
+    let collector = EventCollector(adapter.events())
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
+    await #expect(throws: WorkspaceError.self) {
+      try await adapter.steer(ref, turn: ActiveTurnRef(nativeTurnId: "gone"), text: "hello", itemId: "item-1")
+    }
+    _ = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op2", text: "unsent"))
+    try await collector.waitFor { $0.kind == .turnFinished && $0.nativeIds["turnId"] == "turn_2" }
+    let acknowledged = await collector.events.filter { $0.kind == .turnAcknowledged }
+    #expect(acknowledged.count == 2)
+    #expect(acknowledged.allSatisfy { $0.payload["userItemId"] == nil })
+    #expect(acknowledged.first?.payload["origin"] == nil)
+    #expect(acknowledged.last?.payload["origin"]?.stringValue == "runtime")
+    await adapter.dispose()
+  }
 }

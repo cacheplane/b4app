@@ -412,8 +412,15 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
   /// the running turn (no `turn/started`; its `userMessage` echo carries the item id as `clientId`). A steer
   /// is never a pending send. If the turn ended first, Codex answers "no active turn to steer" and the
   /// message starts a turn of its own, whose `turn/started` names the item (`userItemId`). If another
-  /// turn runs than the one named, it is refused: never a `turn/start` beside a running turn.
+  /// turn runs than the one named, it is refused: never a `turn/start` beside a running turn. A command
+  /// (`/review`, `/compact`) is refused before anything is sent.
   public func steer(_ ref: NativeSessionRef, turn: ActiveTurnRef, text: String, itemId: String) async throws {
+    // A command is a request of its own, not words for the turn: it waits for the turn to end.
+    if CodexProtocol.commandRequest(threadId: ref.nativeSessionId, text: text) != nil {
+      throw WorkspaceError(
+        .protocolInvalid, "A command runs once the turn ends. Send it again when this turn has finished.",
+        details: ["reason": "command_during_turn"])
+    }
     let server = try await ensureStarted()
     _ = try await ensureLoaded(ref, cwd: nil, server: server)
     do {

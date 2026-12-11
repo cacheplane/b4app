@@ -319,6 +319,7 @@ private func childTurnCompleted(_ status: String) throws -> RpcMessage {
     #expect(tracker.process(try endActivity(), connectionId: "c", generation: 1).isEmpty)
     #expect(tracker.stopUnreachable(parentThreadId: root, connectionId: "c", generation: 1).isEmpty)
   }
+
   @Test func aSteerIsNotAPendingSend() throws {
     // The steer recording as Codex sent it (the steer's own answer left out): the sent turn takes the one
     // pending send, the steered message's echo takes nothing, and a later turn nobody sent is runtime.
