@@ -125,9 +125,10 @@ extension SessionService {
       !profile.id.isEmpty, !profile.id.utf8.contains(0), !agent.utf8.contains(0)
     else { throw Self.projectionAdmissionFailure }
     let reference = profile.authReference.flatMap(SecretRef.init(rawValue:))
-    let referenceValid = reference.map {
-      !$0.rawValue.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
-    } ?? false
+    let referenceValid =
+      reference.map {
+        !$0.rawValue.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+      } ?? false
     do {
       switch (profile.authMode, profile.authHeaderName, profile.authReference) {
       case (.some(.none), nil, nil):
