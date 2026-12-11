@@ -509,20 +509,27 @@ private func writeVersion1File(_ path: String) throws {
         for statement in migration.statements { try raw.exec(statement) }
       }
       try raw.exec(#"UPDATE "turns" SET "openWork"=3, "origin"='runtime' WHERE "id"='turn-1'"#)
+      try raw.exec(#"INSERT INTO "connectionUsage" ("connectionId") VALUES ('conn-1')"#)
+      try raw.exec(#"UPDATE "syncState" SET "cursor"=87, "lastDeviceSeq"=14"#)
+      try raw.exec(
+        """
+        INSERT INTO "outbox" ("deviceSeq", "hlc", "table", "rowId", "op", "column", "value")
+        VALUES (14, '0000000000a1-0000-phone-1', 'threads', 'thread-1', 'update', 'title', '"New title"')
+        """)
       try raw.exec("PRAGMA user_version = 11")
       try raw.exec("COMMIT")
     }
     let store = try MirrorStore(path: path)
     #expect(try store.turns(threadId: "thread-1").first?.openWork == 3)
     #expect(try store.turns(threadId: "thread-1").first?.origin == "runtime")
-    let link = try store.link()
-    let cursor = store.cursor
-    let outbox = store.outboxCount
+    #expect(try store.link()?.tokenRef == phoneLink.tokenRef)
+    #expect(store.cursor == 87)
+    #expect(store.outboxCount == 1)
+    #expect(try store.connectionUsage().map(\.connectionId) == ["conn-1"])
     let profile = try Self.protocolProfile()
     _ = try store.apply([profile])
-    #expect(try store.link() == link)
-    #expect(store.cursor == cursor)
-    #expect(store.outboxCount == outbox)
+    #expect(store.cursor == 87)
+    #expect(store.outboxCount == 1)
     let connection = try #require(try store.connections().first { $0.id == "conn-1" })
     #expect(connection.kind == .agentProtocol)
     #expect(connection.peerProfile == .agentProtocol)

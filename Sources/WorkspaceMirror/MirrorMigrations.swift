@@ -133,17 +133,18 @@ extension MirrorStore {
     guard current < MirrorSchema.version else { return }
     // Mirror12 replaces the connections table to widen its kind constraint. Disable FK actions
     // on this connection before the transaction so dropping the old table preserves its children.
-    let rebuildsConnections = current < 12
-    if rebuildsConnections { try execute(db, "PRAGMA foreign_keys = OFF") }
-    defer {
-      if rebuildsConnections { try? execute(db, "PRAGMA foreign_keys = ON") }
-    }
+    try execute(db, "PRAGMA foreign_keys = OFF")
     try execute(db, "BEGIN IMMEDIATE")
     do {
-      for migration in MirrorSchema.migrations where migration.version > current {
+      // Another handle may have completed the upgrade while this one waited for the write lock.
+      let lockedVersion = try integer(db, "PRAGMA user_version")
+      guard lockedVersion <= MirrorSchema.version else {
+        throw MirrorStoreError.needsRebuild(outboxEmpty: outboxEmpty(db))
+      }
+      for migration in MirrorSchema.migrations where migration.version > lockedVersion {
         for statement in migration.statements { try execute(db, statement) }
       }
-      if rebuildsConnections, try !rows(db, "PRAGMA foreign_key_check", []).isEmpty {
+      guard try rows(db, "PRAGMA foreign_key_check", []).isEmpty else {
         throw SQLiteError(code: SQLITE_CONSTRAINT, message: "The upgraded mirror has invalid references.")
       }
       try execute(db, "PRAGMA user_version = \(MirrorSchema.version)")
@@ -151,6 +152,10 @@ extension MirrorStore {
     } catch {
       try? execute(db, "ROLLBACK")
       throw MirrorStoreError.needsRebuild(outboxEmpty: outboxEmpty(db))
+    }
+    try execute(db, "PRAGMA foreign_keys = ON")
+    guard try integer(db, "PRAGMA foreign_keys") == 1 else {
+      throw SQLiteError(code: SQLITE_ERROR, message: "Could not re-enable mirror foreign keys.")
     }
   }
 

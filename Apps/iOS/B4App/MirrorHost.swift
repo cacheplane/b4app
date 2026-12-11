@@ -414,7 +414,7 @@ extension MirrorAccount: @retroactive AccountHost {}
       let bundleId = Bundle.main.bundleIdentifier
     else { return }
     let api = HTTPHubAPI(
-      baseURL: base, token: { [secrets] in try await secrets.read(ref) }, client: .phoneMirror)
+      baseURL: base, token: { [secrets] in try await secrets.read(ref) }, client: .phoneMirrorV2)
     let environment = Self.pushEnvironment
     Task {
       do {

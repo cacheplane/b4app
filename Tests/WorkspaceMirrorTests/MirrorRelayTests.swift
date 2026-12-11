@@ -190,7 +190,7 @@ struct MirrorRelayTests {
     #expect(socket.protocolVersion == 2)
     socket.deliver(
       .hello(
-        protocol: minimum, minClientProtocol: minimum, deviceId: "phone-1", role: .client,
+        protocol: 2, minClientProtocol: minimum, deviceId: "phone-1", role: .client,
         heartbeatSeconds: 10, hubTime: Timestamp.string(from: Date())))
     await waitUntil("connected") { await h.relay.isConnected }
     let client = WorkspaceClient(transport: MirrorTransport(store: store, version: "0.2.0", relay: h.relay))

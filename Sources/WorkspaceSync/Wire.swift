@@ -229,7 +229,8 @@ public enum HubSyncClient: Sendable {
 
   var advertisedVersion: Int {
     switch self {
-    case .coordinator, .phoneMirrorV2: HubReadiness.clientProtocolVersion
+    case .coordinator: HubReadiness.clientProtocolVersion
+    case .phoneMirrorV2: 2
     case .phoneMirror: 1
     }
   }
