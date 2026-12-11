@@ -467,6 +467,10 @@ extension WorkspaceModel {
     current.retryable = retryable
     pendingSends[threadId] = current
     if state == .notConfirmed {
+      // Its item may already be in the transcript, having arrived while the reply was awaited (when
+      // items settle nothing): it settles the send now, since no event will bring it again.
+      prunePendingSends()
+      guard pendingSends[threadId]?.state == .notConfirmed else { return }
       // The link came back while this attempt was out: the return already passed it by.
       if retryable, hubLinkPhase == .connected, linkGeneration > current.linkGeneration { retryLostSends() }
       advancePendingSends()

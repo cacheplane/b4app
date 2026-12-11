@@ -741,6 +741,28 @@ enum PhoneFixture {
     await model.disconnect()
   }
 
+  /// The stored item reached the phone while the reply was awaited, and then the reply was lost: the
+  /// item already in the transcript settles the send at once, with no event left to bring it again.
+  @Test func aStoredItemAheadOfALostReplySettlesIt() async throws {
+    let clock = TestClock()
+    let transport = runningTurnTransport()
+    transport.script(.turnSend, [.hold])
+    let model = try await PhoneFixture.model(transport, clock: clock)
+    let task = send(model, "and this")
+    try await waitUntil("sending") { transport.heldCount(.turnSend) == 1 }
+    let pending = try #require(model.pendingSends["t1"])
+    transport.emit(try itemEvent(userItem("u2", text: "and this", operationId: pending.id, sequence: 2)))
+    try await waitUntil("the stored item") { model.detail?.items.contains { $0.id == "u2" } == true }
+    #expect(model.pendingSends["t1"]?.state == .sending)
+    try #require(transport.release(.turnSend, with: PhoneFixture.notConfirmed("timeout")))
+    await task.value
+    #expect(model.pendingSends["t1"] == nil)
+    #expect(model.composerText.isEmpty)
+    #expect(model.pendingMessage(for: "t1") == nil)
+    #expect(model.sendStatus(for: "t1") == nil)
+    await model.disconnect()
+  }
+
   /// A lookup that finds the turn a steer joined settles it, and the bubble still waits for its item.
   @Test func aSteerFoundByLookupWaitsForItsItem() async throws {
     let clock = TestClock()
