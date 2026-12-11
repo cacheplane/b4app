@@ -106,7 +106,7 @@ public actor MirrorRelay {
     inbound = stream
     self.clock = clock
     link = RelayLink(
-      url: url, token: token, connection: connection, client: .phoneMirror, maxBackoff: maxBackoff,
+      url: url, token: token, connection: connection, client: .phoneMirrorV2, maxBackoff: maxBackoff,
       clock: clock, jitter: jitter,
       onMessage: { continuation.yield(.message($0)) }, onState: { continuation.yield(.state($0)) })
   }
