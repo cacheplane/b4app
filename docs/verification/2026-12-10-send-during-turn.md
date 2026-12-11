@@ -1,4 +1,4 @@
-## 2026-12-10: A send during a running turn joins it (D-276)
+## 2026-12-10: A send during a running turn joins it (D-277)
 
 Branch `blove/send-during-turn` (PRs 249, 252 and 254 merged locally), at the docs commit. Claude Code 2.1.282, Codex 0.166.0.
 

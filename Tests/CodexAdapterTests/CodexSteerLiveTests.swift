@@ -5,7 +5,7 @@ import WorkspaceProtocol
 @testable import CodexAdapter
 
 /// Opt-in live check of a message sent during a running turn against the installed `codex app-server`
-/// (D-276): `turn/steer` while a shell command runs joins the turn, Codex echoes the message with the item
+/// (D-277): `turn/steer` while a shell command runs joins the turn, Codex echoes the message with the item
 /// id as its `clientId`, and the turn's answer follows it. Needs `codex login`. Enabled only with
 /// `B4APP_LIVE_CODEX=1`; never in CI.
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["B4APP_LIVE_CODEX"] == "1"))

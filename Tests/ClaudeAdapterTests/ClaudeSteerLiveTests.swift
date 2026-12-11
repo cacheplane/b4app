@@ -4,7 +4,7 @@ import WorkspaceProtocol
 
 @testable import ClaudeAdapter
 
-/// Opt-in live check of a message sent during a running turn against the installed `claude` CLI (D-276):
+/// Opt-in live check of a message sent during a running turn against the installed `claude` CLI (D-277):
 /// written while a shell command runs, it is replayed under its item id as a user item of that turn, and
 /// the turn's answer follows it. Needs `claude auth login`. Enabled only with `B4APP_LIVE_CLAUDE=1`; never
 /// in CI.
