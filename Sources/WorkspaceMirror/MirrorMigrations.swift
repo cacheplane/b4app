@@ -154,9 +154,8 @@ extension MirrorStore {
         throw MirrorStoreError.needsRebuild(outboxEmpty: outboxEmpty(db))
       }
       if current < target {
-        for migration in MirrorSchema.migrations
-        where migration.version > current && migration.version <= target
-        {
+        let pending = MirrorSchema.migrations.filter { $0.version > current && $0.version <= target }
+        for migration in pending {
           for statement in migration.statements { try execute(db, statement) }
         }
         if checkReferences, try !rows(db, "PRAGMA foreign_key_check", []).isEmpty {
