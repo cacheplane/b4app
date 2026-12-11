@@ -121,9 +121,8 @@ extension MirrorStore {
     }
   }
 
-  /// Before anything else touches the file: refuses a schema newer than this build's, then sets the
-  /// pragmas and runs the migrations after the file's `user_version`, all in one transaction. A
-  /// migration that fails is rolled back, so the file is as it was.
+  /// Refuse newer files and apply the historical migrations with foreign keys enabled. Mirror12
+  /// replaces the connections table in a separate transaction, preserving its dependent rows.
   static func prepare(_ db: OpaquePointer) throws {
     let current = try integer(db, "PRAGMA user_version")
     guard current <= MirrorSchema.version else {
@@ -131,12 +130,39 @@ extension MirrorStore {
     }
     for pragma in MirrorSchema.pragmas { try execute(db, pragma) }
     guard current < MirrorSchema.version else { return }
+
+    // Mirror7 relies on SQLite rewriting foreign keys while it renames projects and folders.
+    if current < 11 { try migrate(db, through: 11) }
+    // With FK actions disabled only for this table replacement, dropping connections neither
+    // rejects existing threads nor cascades to connection usage.
+    try execute(db, "PRAGMA foreign_keys = OFF")
+    try migrate(db, through: MirrorSchema.version, checkReferences: true)
+    try execute(db, "PRAGMA foreign_keys = ON")
+    guard try integer(db, "PRAGMA foreign_keys") == 1 else {
+      throw SQLiteError(code: SQLITE_ERROR, message: "Could not re-enable mirror foreign keys.")
+    }
+  }
+
+  private static func migrate(
+    _ db: OpaquePointer, through target: Int, checkReferences: Bool = false
+  ) throws {
     try execute(db, "BEGIN IMMEDIATE")
     do {
-      for migration in MirrorSchema.migrations where migration.version > current {
-        for statement in migration.statements { try execute(db, statement) }
+      // Another handle may have upgraded the file while this one waited for the write lock.
+      let current = try integer(db, "PRAGMA user_version")
+      guard current <= MirrorSchema.version else {
+        throw MirrorStoreError.needsRebuild(outboxEmpty: outboxEmpty(db))
       }
-      try execute(db, "PRAGMA user_version = \(MirrorSchema.version)")
+      if current < target {
+        let pending = MirrorSchema.migrations.filter { $0.version > current && $0.version <= target }
+        for migration in pending {
+          for statement in migration.statements { try execute(db, statement) }
+        }
+        if checkReferences, try !rows(db, "PRAGMA foreign_key_check", []).isEmpty {
+          throw SQLiteError(code: SQLITE_CONSTRAINT, message: "The upgraded mirror has invalid references.")
+        }
+        try execute(db, "PRAGMA user_version = \(target)")
+      }
       try execute(db, "COMMIT")
     } catch {
       try? execute(db, "ROLLBACK")

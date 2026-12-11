@@ -173,6 +173,9 @@ final class TokenSequence: @unchecked Sendable {
     let phone = HTTPHubAPI(
       baseURL: URL(string: "https://\(host)")!, token: { nil }, session: session, client: .phoneMirror)
     await #expect(throws: HubError.self) { try await phone.readiness() }
+    let currentPhone = HTTPHubAPI(
+      baseURL: URL(string: "https://\(host)")!, token: { nil }, session: session, client: .phoneMirrorV2)
+    #expect(try await currentPhone.readiness().reportsActiveProtocolTwo)
     // No account binding, persistence or write admission is constructed by this HTTP fact.
   }
 

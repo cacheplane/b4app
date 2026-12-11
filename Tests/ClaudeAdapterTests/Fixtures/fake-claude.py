@@ -3,7 +3,7 @@
 recorded from Claude Code 2.1.282 (docs/research/2026-10-30-claude-cli-stream-protocol.md and the
 2026-10-31 probe). Behavior is scripted by the user text: "tool" asks for a Bash permission,
 "question" asks an AskUserQuestion, "elicitation" sends an MCP elicitation, "hang" waits for an
-interrupt, "crash" exits mid-turn, "fail" returns an error result, "subagent" replays subagent-run.jsonl (a turn in which one Agent call runs
+interrupt, "crash" exits mid-turn, "fail" returns an error result, "brokenstep" runs a Bash step that fails and then fails the turn, "subagent" replays subagent-run.jsonl (a turn in which one Agent call runs
 two tools, recorded on 2.1.282) frame by frame, and writes only the parent's lines to the transcript, as the
 real CLI does. Resuming session "missing" fails as
 the real CLI does; "missing-late" fails the same way, but its stderr line is written by a grandchild
@@ -305,6 +305,22 @@ while True:
         send({"type": "user", "message": {"role": "user", "content": "<command-name>/context</command-name>"},
               "parent_tool_use_id": None, "uuid": user_uuid, "isReplay": True})
         result(user_uuid, text="## Context Usage\n\n**Tokens:** 35.2k / 1m (4%)")
+        continue
+    if "brokenstep" in text:
+        # A Bash step whose command exits non-zero (is_error), then an API error that fails the turn.
+        tool_use_id = next_id("toolu")
+        message = {"id": next_id("msg"), "role": "assistant", "model": "claude-fake",
+                   "content": [{"type": "tool_use", "id": tool_use_id, "name": "Bash", "input": {"command": "false"}}], "stop_reason": "tool_use"}
+        send({"type": "assistant", "message": message, "parent_tool_use_id": None, "uuid": next_id("uuid"), "user_message_uuid": user_uuid})
+        record({"type": "assistant", "uuid": next_id("uuid"), "message": message})
+        tool_result = {"type": "tool_result", "tool_use_id": tool_use_id, "content": "Exit code 1", "is_error": True}
+        send({"type": "user", "message": {"role": "user", "content": [tool_result]}, "parent_tool_use_id": None, "uuid": next_id("uuid")})
+        record({"type": "user", "uuid": next_id("uuid"), "message": {"role": "user", "content": [tool_result]}})
+        message = {"id": next_id("msg"), "role": "assistant", "model": "<synthetic>",
+                   "content": [{"type": "text", "text": "API Error: 529 Overloaded"}], "stop_reason": "stop_sequence"}
+        send({"type": "assistant", "message": message, "error": "server_error", "is_api_error_message": True,
+              "parent_tool_use_id": None, "uuid": next_id("uuid"), "user_message_uuid": user_uuid})
+        result(user_uuid, is_error=True, text="API Error: 529 Overloaded", terminal_reason="api_error")
         continue
     if "fail" in text:
         message = {"id": next_id("msg"), "role": "assistant", "model": "<synthetic>",

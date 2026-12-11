@@ -1117,3 +1117,42 @@ struct UnstoppableAdapter: AgentAdapter {
     await f.h.stop()
   }
 }
+
+@Suite struct FinishBeforeReceiptTests {
+  /// The runtime ends the turn before its send call returns: the runtime took the turn, so it is never
+  /// left as a send that was not sent ("Not sent.", hidden once a later turn exists).
+  @Test func aTurnTheRuntimeFinishedIsNotLeftUnsent() async throws {
+    let (injected, deliver) = AsyncStream<AdapterEvent>.makeStream()
+    let hold = AdmitHold(holding: 0, holdSends: true)
+    let h = try await Harness.start(adapterFactory: { connection, environment, version, secrets in
+      HoldingAdmitAdapter(
+        inner: InjectingAdapter(
+          inner: try SessionService.defaultAdapterFactory(connection, environment, version, secrets),
+          injected: injected),
+        hold: hold)
+    })
+    let connection = try await h.addCodex()
+    let thread = try await h.newThread(connection)
+    let sending = Task { try await h.send(thread, "hello there") }
+    var turn: Turn?
+    for _ in 0..<500 {
+      turn = try h.coordinator.database.turns(threadId: thread.id).first
+      if turn != nil { break }
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    let made = try #require(turn)
+    #expect(made.submission == .prepared)
+    deliver.yield(
+      AdapterEvent(
+        kind: .turnFinished, connectionId: connection.id,
+        nativeIds: ["threadId": thread.nativeThreadId, "turnId": "native-1"],
+        payload: ["outcome": "failed", "errorCode": "runtime_error", "error": ["message": "It broke."]]))
+    _ = try await h.events.waitFor { $0.kind == .turnFinished && $0.turnId == made.id }
+    await hold.sendGate?.open()
+    _ = try? await sending.value
+    let stored = try #require(try h.coordinator.database.turn(id: made.id))
+    #expect(stored.outcome == .failed)
+    #expect(stored.submission == .acknowledged)
+    await h.stop()
+  }
+}

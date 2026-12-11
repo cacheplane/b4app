@@ -161,7 +161,7 @@ private struct HubHarness {
   func seedThread(_ db: WorkspaceDatabase) throws {
     let id = UUID().uuidString.lowercased()
     _ = try db.insertConnection(
-      Connection(id: "c-\(id)", kind: .codex, label: "Fake Codex", target: fakeCodex))
+      Connection(id: "c-\(id)", kind: .codex, label: "Fake Codex", target: fakeCodex, commands: []))
     _ = try db.insertThread(
       ConversationThread(
         id: id, connectionId: "c-\(id)", nativeThreadId: "n-\(id)", nativeScope: "me", title: "T",
@@ -341,14 +341,21 @@ private struct HubHarness {
     var row: [String: JSONValue] = [:]
     for column in SyncFilter.connectionColumns { row[column] = .string("v-\(column)") }
     row["futureSecret"] = "do-not-upload"
+    row["authMode"] = "header"
+    row["authHeaderName"] = "X-Private"
     let out = try #require(SyncFilter.outbound(try record(3, "connections", "insert", value: .object(row))))
     guard case .object(let sent) = out.value else {
       Issue.record("expected an object")
       return
     }
     #expect(sent["futureSecret"] == nil)
+    #expect(sent["authMode"] == nil)
+    #expect(sent["authHeaderName"] == nil)
+    for column in ["authMode", "authHeaderName"] {
+      let update = try record(4, "connections", "update", column: column, value: "local")
+      #expect(SyncFilter.outbound(update) == nil)
+    }
     #expect(Set(sent.keys) == SyncFilter.connectionColumns)
-    #expect(sent.count == 19)
     #expect(sent["environmentId"] == .string("v-environmentId"))
     #expect(sent["models"] == .string("v-models"))
     #expect(sent["commands"] == .string("v-commands"))

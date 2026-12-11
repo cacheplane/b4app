@@ -68,13 +68,16 @@ import WorkspaceProtocol
     }
   }
 
+  /// A turn the runtime took (`.acknowledged`) unless `submission` says otherwise.
   private func turn(
     _ id: String = "t1", _ status: TurnStatus = .terminal, _ outcome: TurnOutcome? = .completed,
-    openWork: Int = 0, origin: String? = nil, updatedAt: String? = nil
+    openWork: Int = 0, origin: String? = nil, updatedAt: String? = nil,
+    submission: SubmissionState = .acknowledged
   ) -> Turn {
     Turn(
-      id: id, threadId: "th", operationId: "op-\(id)", status: status, outcome: outcome,
-      openWork: openWork, origin: origin, createdAt: Self.began, updatedAt: updatedAt ?? Self.began)
+      id: id, threadId: "th", operationId: "op-\(id)", status: status, submission: submission,
+      outcome: outcome, openWork: openWork, origin: origin, createdAt: Self.began,
+      updatedAt: updatedAt ?? Self.began)
   }
 
   private func ids(_ entries: [DenseTranscript.Entry]) -> [String] { entries.map(\.id) }
@@ -250,6 +253,31 @@ import WorkspaceProtocol
       [user("u1"), command("c1"), command("c2", status: "failed"), message("a1")],
       turns: [turn("t1", .terminal, .failed)], open: ["t1"])
     #expect(!ids(open).contains("note-t1"))
+  }
+
+  /// A send that never reached the runtime, sent again: only the later turn is drawn, so the message
+  /// does not stand twice. Its turn and items are still in the store.
+  @Test func aNeverSentTurnIsHiddenOnceALaterTurnExists() {
+    let neverSent = turn("t1", .terminal, .failed, submission: .prepared)
+    let result = entries(
+      [user("u1"), user("u2", turn: "t2"), message("a2", turn: "t2")],
+      turns: [neverSent, turn("t2")])
+    #expect(ids(result) == ["u2", "a2"])
+  }
+
+  /// Until something is sent after it, the never-sent message stands with its note.
+  @Test func aNeverSentTurnThatIsLatestKeepsItsMessageAndNote() {
+    let result = entries(
+      [user("u1")], turns: [turn("t1", .terminal, .failed, submission: .prepared)])
+    #expect(ids(result) == ["u1", "note-t1"])
+  }
+
+  /// A turn that ran and failed is part of the thread's history: a later turn does not hide it.
+  @Test func aFailedTurnThatWasSentStaysWhenALaterTurnExists() {
+    let result = entries(
+      [user("u1"), user("u2", turn: "t2"), message("a2", turn: "t2")],
+      turns: [turn("t1", .terminal, .failed), turn("t2")])
+    #expect(ids(result) == ["u1", "note-t1", "u2", "a2"])
   }
 
   /// A stopped turn keeps its note whatever its steps did: the line never says "stopped".

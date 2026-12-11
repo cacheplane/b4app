@@ -32,7 +32,9 @@ extension MirrorStore {
         try exec(#"DELETE FROM "columnClocks""#)
         let now = wall()
         for entry in snapshot.clocks {
-          guard let parsed = HLC(rawValue: entry.hlc) else { continue }
+          guard SyncColumns.clocked[entry.table]?.contains(entry.column) == true,
+            let parsed = HLC(rawValue: entry.hlc)
+          else { continue }
           let hlc = parsed.clamped(toWall: now)
           clock.observe(hlc)
           try run(

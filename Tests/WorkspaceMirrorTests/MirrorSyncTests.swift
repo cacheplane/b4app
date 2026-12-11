@@ -210,8 +210,8 @@ private let link = MirrorLink(
     #expect(calls.withLock { $0 } == 0)
   }
 
-  @Test(arguments: [false, true])
-  func aRaisedFloorPreservesTheCachedMirrorAndCursor(startFromSnapshot: Bool) async throws {
+  @Test(arguments: [false, true], [false, true])
+  func floorTwoFeedAndSnapshotRequireACompatibleMirror(startFromSnapshot: Bool, modern: Bool) async throws {
     let store = try MirrorStore.inMemory()
     try store.saveLink(link)
     _ = try store.apply(try fixtureAsStored())
@@ -223,15 +223,22 @@ private let link = MirrorLink(
     defer { session.invalidateAndCancel() }
     let api = HTTPHubAPI(
       baseURL: URL(string: "https://mirror-floor.test")!, token: { "fixture-token" },
-      session: session, client: .phoneMirror)
+      session: session, client: modern ? .phoneMirrorV2 : .phoneMirror)
     let signal = SyncSignal()
     let batches = BatchRecorder()
+    let onBatch: @Sendable (AppliedBatch) async -> Void = { batch in
+      await batches.record(batch)
+      signal.fire()
+    }
     let sync = MirrorSync(
-      store: store, api: api, onBatch: { await batches.record($0) }, onStatus: { _ in signal.fire() },
+      store: store, api: api, onBatch: onBatch, onStatus: { _ in signal.fire() },
       initialBackoff: .seconds(60), startFromSnapshot: startFromSnapshot)
     let running = Task { await sync.run() }
     do {
-      try await signal.until("phone sync refusal") { try store.link()?.lastError != nil }
+      try await signal.until("phone sync result") {
+        if modern { return store.cursor == 16 }
+        return try store.link()?.lastError != nil
+      }
     } catch {
       await sync.stop()
       await running.value
@@ -240,11 +247,20 @@ private let link = MirrorLink(
     await sync.stop()
     await running.value
 
-    let endpoint = startFromSnapshot ? "snapshot" : "changes"
-    #expect(try store.link()?.lastError == "Hub error 409 client_too_old: refused \(endpoint)")
-    #expect(store.cursor == 15)
-    #expect(try store.thread(id: "thread-1") == cachedThread)
-    #expect(await batches.batches.isEmpty)
+    if modern {
+      let connection = try #require(try store.connections().first { $0.id == "protocol-connection" })
+      #expect(connection.peerProfile == .agentProtocol)
+      #expect(connection.agentId == "fixture-agent")
+      #expect(connection.authMode == nil)
+      #expect(store.cursor == 16)
+      #expect(!(await batches.batches.isEmpty))
+    } else {
+      let endpoint = startFromSnapshot ? "snapshot" : "changes"
+      #expect(try store.link()?.lastError == "Hub error 409 client_too_old: refused \(endpoint)")
+      #expect(store.cursor == 15)
+      #expect(try store.thread(id: "thread-1") == cachedThread)
+      #expect(await batches.batches.isEmpty)
+    }
   }
 
   @Test func resyncUsesTheSnapshot() async throws {
@@ -888,10 +904,10 @@ private final class MirrorFloorProtocol: URLProtocol, @unchecked Sendable {
     let status: Int
     let body: String
     switch (request.value(forHTTPHeaderField: "B4-Protocol"), request.httpMethod, url.path) {
-    case ("1", "POST", "/v1/changes"):
+    case ("1", "POST", "/v1/changes"), ("2", "POST", "/v1/changes"):
       status = 200
       body = #"{"acceptedThrough":0,"rejected":[]}"#
-    case ("1", "GET", "/v1/devices"):
+    case ("1", "GET", "/v1/devices"), ("2", "GET", "/v1/devices"):
       status = 200
       body = #"{"devices":[]}"#
     case ("1", "GET", "/v1/changes"), ("1", "GET", "/v1/snapshot"):
@@ -901,6 +917,19 @@ private final class MirrorFloorProtocol: URLProtocol, @unchecked Sendable {
         {"error":{"kind":"request_error","message":"refused \(endpoint)",
         "details":{"code":"client_too_old","minClientProtocol":2}}}
         """
+    case ("2", "GET", "/v1/changes"), ("2", "GET", "/v1/snapshot"):
+      status = 200
+      let changes = """
+        [{"hubSeq":16,"deviceId":"mac","deviceSeq":7,"wall":0,"table":"connections",
+          "rowId":"protocol-connection","op":"insert","hlc":"0000000000a1-0000-mac",
+          "value":{"id":"protocol-connection","kind":"agentProtocol","label":"Protocol",
+            "enabled":true,"profileRevision":1,"target":"","nativeScope":"opaque",
+            "capabilities":{},"status":"ready","authStatus":"not_required",
+            "createdAt":"2026-11-19T00:00:00Z","updatedAt":"2026-11-19T00:00:00Z",
+            "peerProfile":"agentProtocol","agentId":"fixture-agent"}}]
+        """
+      let metadata = url.lastPathComponent == "snapshot" ? #""clocks":[]"# : #""more":false"#
+      body = #"{\#(metadata),"next":16,"changes":\#(changes)}"#
     default:
       status = 400
       body = "{}"

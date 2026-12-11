@@ -166,8 +166,10 @@ public final class AccountScope: Sendable {
   ) async throws -> AccountScope {
     let database = try openDatabase(
       row: row, cluster: cluster, paths: context.paths, createIfMissing: true)
-    return await open(
+    let scope = await open(
       row: row, database: database, context: context, instance: instance, onUnauthorized: onUnauthorized)
+    await scope.hub.start()
+    return scope
   }
 
   /// Open and migrate the account's database without starting anything on it, so a database that
@@ -194,10 +196,11 @@ public final class AccountScope: Sendable {
   }
 
   /// Start the account's services on its opened database: the environment backfill, sessions, the managed
-  /// servers this store remembers, and `HubSync` (with its pull and link when the database has joined).
+  /// servers this store remembers. The manager starts `HubSync` after publishing the scope.
   /// Nothing here can fail; a failed backfill is logged and tried again at the next open.
   static func open(
     row: AccountRow, database: WorkspaceDatabase, context: Context, instance: UUID,
+    currentAccount: (@Sendable (Bool) -> AccountRow?)? = nil,
     onUnauthorized: @escaping @Sendable () async -> Void
   ) async -> AccountScope {
     let logger = Log.logger("accounts")
@@ -238,10 +241,9 @@ public final class AccountScope: Sendable {
     }
     let hub = HubSync(
       database: database, secretStore: context.secretStore, eventLog: eventLog,
-      makeAPI: { context.makeAPI($0, $1) }, makeLink: makeLink,
+      makeAPI: context.hubAPIFactory, makeLink: makeLink,
       powerAssertions: context.powerAssertions ?? IOKitPowerAssertions(), flavor: context.flavor,
-      onUnauthorized: onUnauthorized)
-    await hub.start()
+      currentAccount: currentAccount, onUnauthorized: onUnauthorized)
     return AccountScope(
       row: row, instance: instance, gate: gate, database: database, sessions: sessions, servers: servers,
       environments: environments, hub: hub, relay: relay)

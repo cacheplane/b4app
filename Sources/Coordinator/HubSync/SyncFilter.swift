@@ -26,14 +26,15 @@ import WorkspaceSync
 enum SyncFilter {
   static let payloadLimit = 1_048_576
   static let blankedConnectionColumns: Set<String> = ["authReference", "localServerId", "target"]
-  /// The 19 columns of `connections` (`0001_init.sql`, `0005_relay.sql`,
+  private static let privateProtocolColumns: Set<String> = ["authMode", "authHeaderName"]
+  /// The mirrored columns of `connections` (`0001_init.sql`, `0005_relay.sql`,
   /// `0009_thread_runtime_choice.sql`, and `0014_connection_commands.sql`), equal to the hub's
   /// `TableSpec`.
   static let connectionColumns: Set<String> = [
     "id", "kind", "label", "enabled", "profileRevision", "target", "routeKey", "b4Mode", "localServerId",
     "authReference", "nativeScope", "environmentId", "capabilities", "models", "commands", "status",
     "authStatus",
-    "createdAt", "updatedAt",
+    "createdAt", "updatedAt", "peerProfile", "agentId", "protocolRetiredAt", "protocolRetiredReason",
   ]
   private static let scopedTables: Set<String> = ["connections", "threads"]
   private static let payloadTables: Set<String> = ["displayItems", "runtimeRequests"]
@@ -51,7 +52,11 @@ enum SyncFilter {
       kept["target"] = .string("")
       value = .object(kept)
     case ("connections", "update"):
-      if let column = record.column, blankedConnectionColumns.contains(column) { return nil }
+      if let column = record.column,
+        blankedConnectionColumns.contains(column) || privateProtocolColumns.contains(column)
+      {
+        return nil
+      }
     default:
       break
     }

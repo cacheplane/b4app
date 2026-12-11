@@ -1677,6 +1677,8 @@ public actor SessionService {
           if $0.nativeTurnId == nil { $0.nativeTurnId = raw.nativeIds["turnId"] }
           $0.status = .terminal
           $0.outcome = outcome
+          // The runtime ended it, so the runtime took it, even if its send call has not returned yet.
+          if $0.submission == .prepared { $0.submission = .acknowledged }
           if $0.origin != nil, let origin = raw.payload["origin"]?.stringValue { $0.origin = origin }
         }
         if let updated { event.payload = merge(raw.payload, ["turn": try JSONValue(encoding: updated)]) }
