@@ -712,6 +712,28 @@ enum PhoneFixture {
     await model.disconnect()
   }
 
+  /// The other order: the refusal arrives first, then the item the Mac stored before the runtime refused
+  /// it, not yet marked `notSent`. Only a send whose reply was lost settles from an item, so the refusal
+  /// stands and the draft is still there.
+  @Test func aStoredItemAfterARefusalSettlesNothing() async throws {
+    let clock = TestClock()
+    let transport = runningTurnTransport()
+    let refused = WorkspaceError(
+      .protocolInvalid, "Codex did not take the message.",
+      details: ["reason": "steer_refused", "itemId": "u2"])
+    transport.script(.turnSend, [.failure(refused)])
+    let model = try await PhoneFixture.model(transport, clock: clock)
+    await send(model, "and this").value
+    let pending = try #require(model.pendingSends["t1"])
+    #expect(pending.state == .refused(refused))
+    transport.emit(try itemEvent(userItem("u2", text: "and this", operationId: pending.id, sequence: 2)))
+    try await waitUntil("the stored item") { model.detail?.items.contains { $0.id == "u2" } == true }
+    #expect(model.pendingSends["t1"]?.state == .refused(refused))
+    #expect(model.composerText == "and this")
+    #expect(model.sendStatus(for: "t1") == refused.message)
+    await model.disconnect()
+  }
+
   /// The same item ahead of a successful reply: the reply accepts the steer once, and the item that is
   /// already there takes its bubble away.
   @Test func aStoredItemAheadOfASuccessIsAcceptedOnce() async throws {
