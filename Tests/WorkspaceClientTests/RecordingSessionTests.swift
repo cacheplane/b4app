@@ -164,7 +164,7 @@ import WorkspaceProtocol
     try await starting.value
     let finishing = Task { try await session.finish() }
     try await respond(transport, index: 3, result: EventsReplay.Result(events: []))
-    let sent = await transport.sent(atLeast: 5, timeout: .milliseconds(100))
+    let sent = await transport.sent(atLeast: 5)
     #expect(sent.count == 5)
     if sent.count == 5 {
       let thread = ConversationThread(id: "thread", connectionId: "connection", nativeThreadId: "private")

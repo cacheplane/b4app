@@ -6,3 +6,5 @@
 - **Fixed.** The suite's tests store each turn where a refetch reads it before sending its event (`send(_:_:on:stored:)`), and keep `refetchDelay` at zero so no check can pass only by running before a refetch. The suite passed 15 of 15 runs.
 - **Gates.** `swift test` without `WorkspaceStorageTests` and `CoordinatorTests` (only a WorkspaceUI test file changed): 1911 tests in 201 suites passed. `swift format lint --strict` clean.
 - **Not done.** The two other tests seen failing under load (`TranscriptScrollTests.openingATurnLeavesItsLineWhereItWas`, `UsageTests.codexCheckStoresUsage`).
+
+- The same PR's first CI run failed in `RecordingLifecycleTests.finishAuditsTheThreadBeforeReturningARecording`, which waited only 100 ms for the client's fifth request (`sent.count → 4`). It now waits with the helper's default timeout, which returns as soon as the request arrives; the suite passed locally.
