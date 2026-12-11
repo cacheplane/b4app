@@ -192,6 +192,17 @@ import WorkspaceProtocol
     #expect(ids(result) == ["u1", "steps-t1", "m1", "c1", "p1", "f1"])
   }
 
+  /// Closed or opened, the drawn messages keep their sequence order: a partial answer sent after the
+  /// final answer stays below it rather than jumping above it.
+  @Test func aLatePartialAnswerKeepsItsPlaceBelowTheFinalAnswer() {
+    let items = [
+      user("u1"), phased("m1", "commentary"), command("c1"), phased("f1", "final_answer"),
+      phased("p1", "partial_answer"),
+    ]
+    #expect(ids(entries(items, turns: [turn()])) == ["u1", "steps-t1", "f1", "p1"])
+    #expect(ids(entries(items, turns: [turn()], open: ["t1"])) == ["u1", "steps-t1", "m1", "c1", "f1", "p1"])
+  }
+
   // MARK: ended turns
 
   @Test func anEndedTurnIsMessageLineAnswer() throws {

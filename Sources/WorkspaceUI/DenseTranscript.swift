@@ -44,7 +44,8 @@ enum DenseTranscript {
     /// What the closed line hides, in sequence order.
     var folded: [DisplayItem]
     /// The agent's own messages among `folded`: ones with text, and not a sub-agent's. A Codex partial
-    /// answer is drawn after the line, not folded, so it is not counted.
+    /// answer, and a final answer before the last, are drawn after the line, not folded, so neither is
+    /// counted.
     var messages: Int
     /// Counted steps, whatever their status.
     var counted: Int
@@ -323,7 +324,8 @@ enum DenseTranscript {
       visible = rest.filter { isMessage($0) || ($0.type == TaskList.itemType && !isSubAgents($0)) }
     } else {
       // Ended: a Codex turn with a final answer in words is read by phase, and every other turn by
-      // position, as before. Partial answers, and final answers before the last, stand above the answer.
+      // position, as before. Partial answers, and final answers before the last, are drawn too, all in
+      // sequence order, as the opened group draws them: one sent after the answer stays below it.
       let worded = rest.filter { isMessage($0) && hasText($0) }
       let answer: DisplayItem?
       if let final = worded.last(where: { phase(of: $0) == .finalAnswer }) {
@@ -335,10 +337,9 @@ enum DenseTranscript {
       } else {
         answer = nil
       }
-      let above = worded.filter {
-        $0.id != answer?.id && [.partialAnswer, .finalAnswer].contains(phase(of: $0))
+      visible = worded.filter {
+        $0.id == answer?.id || [.partialAnswer, .finalAnswer].contains(phase(of: $0))
       }
-      visible = above + (answer.map { [$0] } ?? [])
     }
     let shownIds = Set(visible.map(\.id))
     let folded = rest.filter { !shownIds.contains($0.id) }
