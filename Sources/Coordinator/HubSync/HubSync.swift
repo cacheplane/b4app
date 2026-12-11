@@ -195,6 +195,7 @@ public actor HubSync {
   private let onUnauthorized: (@Sendable () async -> Void)?
   private let currentAccount: (@Sendable (Bool) -> AccountRow?)?
   private var protocolAdmission: ProtocolSyncAdmission?
+  private var claimedOrigin: UUID?
   private let logger = Log.logger("hub")
 
   private var configuredClient: ConfiguredClientOrigin?
@@ -269,6 +270,7 @@ public actor HubSync {
     try origin.installMemory()
     configuredClient = origin
     protocolAdmission = nil
+    claimedOrigin = nil
     withExtendedLifetime(displaced) {}
   }
 
@@ -278,6 +280,7 @@ public actor HubSync {
     displaced?.retireMemory()
     configuredClient = nil
     protocolAdmission = nil
+    claimedOrigin = nil
     return displaced
   }
 
@@ -295,9 +298,10 @@ public actor HubSync {
     try origin.requireInstalledMemory()
     guard let link = try database.hubLink(), link.tokenRef.utf8.elementsEqual(origin.rawReference.utf8)
     else { throw HubOwnerCarrier.comparisonFailure }
-    let requirement = try database.protocolSyncRequirement()
     guard let currentAccount else {
-      guard requirement == .legacyOnly else { throw ProtocolSyncAdmission.requiresProtocolTwo }
+      guard try database.protocolSyncRequirement() == .legacyOnly else {
+        throw ProtocolSyncAdmission.requiresProtocolTwo
+      }
       return nil
     }
     let base = try HubURL.canonical(origin.baseURL.absoluteString)
@@ -318,10 +322,18 @@ public actor HubSync {
       else { throw HubOwnerCarrier.comparisonFailure }
     }
     if let cached = protocolAdmission, cached.origin === origin {
-      let admitted = ProtocolSyncAdmission(snapshot: cached.snapshot, origin: origin, checkOwner: checkOwner)
-      if (try? admitted.requireCurrent()) != nil { return admitted }
+      if finalPush {
+        let observedUser = cached.snapshot.observation?.binding.hubUserID
+        if observedUser == nil || observedUser?.utf8.elementsEqual(account.hubUserId.utf8) == true {
+          let admitted = ProtocolSyncAdmission(snapshot: cached.snapshot, origin: origin, checkOwner: checkOwner)
+          if (try? admitted.requireCurrent()) != nil { return admitted }
+        }
+      } else if (try? cached.requireCurrent()) != nil {
+        return cached
+      }
     }
     try checkOwner()
+    let requirement = try database.protocolSyncRequirement()
     let membership = try ProtocolNativeMembership(
       canonicalHubBase: link.url, deviceID: link.deviceId, linkJoinedAt: link.joinedAt)
     let anchor = try database.captureProtocolVerification(
@@ -748,17 +760,18 @@ public actor HubSync {
     var pushed = false
     var refused: [RejectedChange] = []
     do {
-      let initialAdmission = try await admitSync(origin, finalPush: finalPush)
-      if let initialAdmission {
-        try initialAdmission.requireCurrent()
-        try database.claimOwnedRows(
-          expectedProtocolSnapshot: initialAdmission.snapshot, expectedTokenRef: origin.rawReference,
-          requireOwner: initialAdmission.checkOwner)
-      } else {
-        try database.claimOwnedRows()
-      }
       while !closed {
         let admission = try await admitSync(origin, finalPush: finalPush)
+        if claimedOrigin != origin.identity {
+          if let admission {
+            try database.claimOwnedRows(
+              expectedProtocolSnapshot: admission.snapshot, expectedTokenRef: origin.rawReference,
+              requireOwner: admission.checkOwner)
+          } else {
+            try database.claimOwnedRows()
+          }
+          claimedOrigin = origin.identity
+        }
         let records = try database.unsyncedChanges(limit: Self.batchRows)
         guard !records.isEmpty else { break }
         let (batch, through) = Self.batch(records)
@@ -856,12 +869,11 @@ public actor HubSync {
     )
     self.pull = pull
     pullGeneration = generation
-    Task { [weak self] in
-      await pull.launch {
-        guard let self else { throw HubOwnerCarrier.comparisonFailure }
-        return try await self.admitSync(origin)
-      }
+    let admit: @Sendable () async throws -> ProtocolSyncAdmission? = { [weak self] in
+      guard let self else { throw HubOwnerCarrier.comparisonFailure }
+      return try await self.admitSync(origin)
     }
+    Task { await pull.launch(admission: admit) }
   }
 
   private func stopPull() async {
