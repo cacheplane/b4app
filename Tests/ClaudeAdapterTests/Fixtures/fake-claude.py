@@ -8,7 +8,14 @@ two tools, recorded on 2.1.282) frame by frame, and writes only the parent's lin
 real CLI does. Resuming session "missing" fails as
 the real CLI does; "missing-late" fails the same way, but its stderr line is written by a grandchild
 300 ms after the fake has exited (stderr ends only then). Never a substitute for the real CLI in
-anything the docs call live-tested. FAKE_CLAUDE_LOG=<file> appends one JSON line for the argv at
+anything the docs call live-tested. "replay <fixture> [pause <n>[,<n>...]]" replays a recording: <fixture>
+is a name in this folder (".jsonl" optional) or an absolute path. Its lines go out from 0 up to the first
+pause (all of them with no pause); each later user message or control request (answered as below) sends
+the lines up to the next pause, then the rest. A pause written <n>@<seconds> waits that long instead
+and reads nothing. The k-th user message from the replay's own on replaces,
+in every line sent, the uuid of the recording's k-th replayed owner message (a replayed user frame with
+no origin). Nothing else is sent for those messages and no transcript is written; afterwards the fake
+answers stdin as usual. FAKE_CLAUDE_LOG=<file> appends one JSON line for the argv at
 start, one per control request and one per user message, in order; FAKE_CLAUDE_REJECT_CONTROL=<subtype>
 answers that control request with an error."""
 import json
@@ -190,30 +197,93 @@ def result(user_uuid, is_error=False, text="", terminal_reason=None, subtype="su
           "permission_denials": [], "user_message_uuid": user_uuid, "errors": []})
 
 
+def answer_control(msg):
+    request = msg["request"]
+    if request.get("subtype") == "initialize":
+        send({"type": "system", "subtype": "hook_started", "hook_name": "SessionStart:startup", "uuid": next_id("uuid")})
+        send({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"], "response": {
+            "commands": COMMANDS, "agents": [], "models": [], "account": {"email": "owner@example.com", "organization": "Owner",
+                                                                    "subscriptionType": "max", "apiProvider": "firstParty"},
+            "current_permission_mode": "default", "session_state": "idle", "pid": os.getpid()}}})
+    elif request.get("subtype") == os.environ.get("FAKE_CLAUDE_REJECT_CONTROL"):
+        send({"type": "control_response", "response": {"subtype": "error", "request_id": msg["request_id"],
+                                                       "error": "Unsupported control request: " + request["subtype"]}})
+    elif request.get("subtype") == "interrupt":
+        send({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"],
+                                                       "response": {"still_queued": 0, "cancelled": False}}})
+    else:
+        send({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"], "response": {}}})
+
+
+def replay(msg, text):
+    parts = text.split()
+    name = parts[1]
+    pauses = []
+    if len(parts) >= 4 and parts[2] == "pause":
+        for entry in parts[3].split(","):
+            at, _, seconds = entry.partition("@")
+            pauses.append((int(at), float(seconds) if seconds else None))
+    if not os.path.isabs(name):
+        name = os.path.join(os.path.dirname(os.path.abspath(__file__)), name if name.endswith(".jsonl") else name + ".jsonl")
+    with open(name) as f:
+        lines = [line.rstrip("\n") for line in f if line.strip()]
+    owners = []
+    for line in lines:
+        frame = json.loads(line)
+        if frame.get("type") == "user" and frame.get("isReplay") and "origin" not in frame and frame.get("uuid"):
+            owners.append(frame["uuid"])
+    uuids = {}
+
+    def take(message):
+        k = len(uuids)
+        if k < len(owners) and message.get("uuid"):
+            uuids[owners[k]] = message["uuid"]
+        elif k < len(owners):
+            uuids[owners[k]] = owners[k]
+
+    def emit(chunk):
+        for line in chunk:
+            for old, new in uuids.items():
+                line = line.replace(old, new)
+            frame = json.loads(line)
+            if "session_id" in frame:
+                frame["session_id"] = session_id
+            send(frame)
+
+    take(msg)
+    position = 0
+    for stop, seconds in pauses + [(len(lines), None)]:
+        stop = max(position, min(stop, len(lines)))
+        emit(lines[position:stop])
+        position = stop
+        if position >= len(lines):
+            return
+        if seconds is not None:
+            time.sleep(seconds)
+            continue
+        while True:
+            pending = read()
+            if pending.get("type") == "control_request":
+                answer_control(pending)
+                break
+            if pending.get("type") == "user":
+                take(pending)
+                break
+
+
 while True:
     msg = read()
     kind = msg.get("type")
     if kind == "control_request":
-        request = msg["request"]
-        if request.get("subtype") == "initialize":
-            send({"type": "system", "subtype": "hook_started", "hook_name": "SessionStart:startup", "uuid": next_id("uuid")})
-            send({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"], "response": {
-                "commands": COMMANDS, "agents": [], "models": [], "account": {"email": "owner@example.com", "organization": "Owner",
-                                                                        "subscriptionType": "max", "apiProvider": "firstParty"},
-                "current_permission_mode": "default", "session_state": "idle", "pid": os.getpid()}}})
-        elif request.get("subtype") == os.environ.get("FAKE_CLAUDE_REJECT_CONTROL"):
-            send({"type": "control_response", "response": {"subtype": "error", "request_id": msg["request_id"],
-                                                           "error": "Unsupported control request: " + request["subtype"]}})
-        elif request.get("subtype") == "interrupt":
-            send({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"],
-                                                           "response": {"still_queued": 0, "cancelled": False}}})
-        else:
-            send({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"], "response": {}}})
+        answer_control(msg)
         continue
     if kind != "user":
         continue
     user_uuid = msg.get("uuid") or next_id("user")
     text = msg["message"]["content"][0]["text"]
+    if text.startswith("replay "):
+        replay(msg, text)
+        continue
     record({"type": "user", "uuid": user_uuid, "message": {"role": "user", "content": text}})
     send({"type": "system", "subtype": "init", "cwd": os.getcwd(), "tools": ["Bash", "Read", "AskUserQuestion"],
           "mcp_servers": [], "model": "claude-fake", "permissionMode": "default", "apiKeySource": "none",
