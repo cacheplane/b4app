@@ -112,7 +112,7 @@ public struct ClaudeTurnTracker: Sendable {
   public mutating func forgetSteers() { steeredUuids = [] }
 
   /// A steered message that was never written: nothing will replay it.
-  public mutating func forgetSteers(uuid: String) { steeredUuids.remove(uuid) }
+  public mutating func forgetSteer(uuid: String) { steeredUuids.remove(uuid) }
 
   /// The replay of a steered message. While a turn runs it is a user item of that turn. With none, it
   /// begins a sent turn under its uuid (as `beginTurn`, acknowledged at once: the replay is the

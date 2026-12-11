@@ -331,9 +331,10 @@ import WorkspaceStorage
     let itemId = try #require(steered.itemId)
     try await rig.finished(first)
     let thread = rig.thread.id
-    _ = await rig.h.events.until { events in
+    let bothFinished = await rig.h.events.until { events in
       events.filter { $0.kind == .turnFinished && $0.threadId == thread }.count >= 2
     }
+    try #require(bothFinished != nil)
     let turns = try await rig.turns()
     try #require(turns.count == 2)
     #expect(turns.first?.id == first.id)

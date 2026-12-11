@@ -213,7 +213,9 @@ import WorkspaceProtocol
   /// `steer-after-turn.jsonl`: the second message sent after Codex completed the turn but before the store
   /// saw it (the turn's finish is held back until the send returns). The steer finds no active turn, the
   /// adapter starts one, and the store makes it a sent turn holding the message: two sent turns, never two
-  /// unfinished. The recording's later steer naming the wrong turn is refused and marks its item not sent.
+  /// unfinished. The recording's later wrong-turn refusal is staged: the fake answers the next steer with
+  /// the recorded error whichever turn it names (here the second, which is right), and the store marks
+  /// its item not sent.
   @Test func aSendAfterCodexEndedTheTurnOpensASentTurn() async throws {
     let gate = FinishGate()
     let h = try await Harness.start(adapterFactory: { connection, environment, version, secrets in
@@ -233,7 +235,8 @@ import WorkspaceProtocol
       $0.kind == .toolStarted && $0.threadId == thread.id && $0.turnId != first.id
     }
     let secondId = try #require(second.turnId)
-    // Line 17: the recorded steer names the first turn, so Codex refuses it as recorded.
+    // Line 17, staged: the recording's steer named the first turn and Codex refused it. This one names
+    // the second turn, but the fake answers as recorded, so the refusal is the recording's, not Codex's.
     let refused = await #expect(throws: WorkspaceError.self) {
       _ = try await Self.send(h, thread, Self.banana)
     }

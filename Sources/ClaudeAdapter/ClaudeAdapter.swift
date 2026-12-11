@@ -487,7 +487,7 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
     do {
       try await session.send(try ClaudeStream.userMessage(text: text, uuid: itemId))
     } catch {
-      trackers[id]?.forgetSteers(uuid: itemId)
+      trackers[id]?.forgetSteer(uuid: itemId)
       throw error
     }
   }
