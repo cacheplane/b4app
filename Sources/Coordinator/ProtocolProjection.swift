@@ -4,7 +4,8 @@ import WorkspacePlatform
 import WorkspaceProtocol
 import WorkspaceStorage
 
-/// An internal staging path. No RPC, sync import or adapter event can enroll a profile.
+/// Enrollment lasts for this account scope. A later scope must reauthorize the profile before
+/// using its durable projection. RPC, import and adapter events do not enroll profiles.
 struct StagedProtocolProfile: Sendable {
   fileprivate let profile: Connection
   fileprivate let admission: ProtocolProjectionAdmission
@@ -24,7 +25,7 @@ extension SessionService {
     let admission = try captureProjectionAdmission()
     var profile = configured
     profile.ownerDeviceId = nil
-    try validateStagedProtocolProfile(profile)
+    profile.target = try validatedProtocolTarget(profile)
     let inserted = try db.insertProtocolProjectionProfile(profile, admission: admission)
     stagedProtocolProfiles[Data(inserted.id.utf8)] = StagedProtocolProfile(
       profile: inserted, admission: admission)
@@ -61,7 +62,7 @@ extension SessionService {
       // normal refresh path. A concurrent account switch or deletion suppresses the notification.
       do {
         try await context.eventLog.publishProtocolProjection(
-          database: db, threadId: state.threadId, requireAccount: prepared.admission.requireAccount)
+          database: db, state: state, admission: prepared.admission)
       } catch {
         logger.warning("Could not notify viewers of a committed protocol projection")
       }
@@ -117,7 +118,7 @@ extension SessionService {
       .map { $0.map { Data($0.utf8) } }
   }
 
-  private func validateStagedProtocolProfile(_ profile: Connection) throws {
+  private func validatedProtocolTarget(_ profile: Connection) throws -> String {
     guard profile.kind == .agentProtocol, profile.enabled, profile.profileRevision >= 0,
       let peer = profile.peerProfile, let agent = profile.agentId, !agent.isEmpty,
       let scope = profile.nativeScope,
@@ -143,6 +144,7 @@ extension SessionService {
       encoder.outputFormatting = [.withoutEscapingSlashes]
       let encoded = try encoder.encode(["agent-protocol-v1", peer.rawValue, base])
       guard encoded.elementsEqual(scope.utf8) else { throw Self.projectionAdmissionFailure }
+      return base
     } catch {
       throw Self.projectionAdmissionFailure
     }

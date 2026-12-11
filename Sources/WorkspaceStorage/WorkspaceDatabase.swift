@@ -1106,19 +1106,6 @@ public final class WorkspaceDatabase: Sendable {
     try saveHubLink(link, membershipChange: .preserveIfUnchanged)
   }
 
-  /// Invalidate local comparison facts when the membership changes. Labels, token refreshes and
-  /// cursor/status updates for the same native membership preserve those facts byte for byte.
-  public func saveHubLink(_ link: HubLink, membershipChange: ProtocolMembershipChange) throws {
-    do {
-      try write(exclusive: true) { c -> Void in
-        let previous = try one(c, HubLink.self, "SELECT * FROM \"hubLink\" WHERE \"id\" = 1 FOR UPDATE")
-        try ProtocolActivationControl.mutateMembership(
-          c, oldLink: previous, newLink: link, change: membershipChange)
-        try persistHubLink(c, link: link, insertingOnly: false)
-      }
-    } catch { throw ProtocolActivationControl.failure }
-  }
-
   /// Transaction borrower only. The owner already locked hubLink→control and owns rollback/COMMIT.
   /// Ordinary wrappers retain the exact original UPSERT; checked captured absence uses INSERT-only.
   @discardableResult

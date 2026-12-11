@@ -27,15 +27,12 @@ public actor EventLog {
 
   /// Only the committed, public thread view crosses the viewer boundary.
   func publishProtocolProjection(
-    database: WorkspaceDatabase, threadId: String, requireAccount: @Sendable () throws -> Void
+    database: WorkspaceDatabase, state: ProtocolProjectionPrecondition,
+    admission: ProtocolProjectionAdmission
   ) throws {
-    try requireAccount()
-    guard let thread = try database.thread(id: threadId) else { return }
-    let event = AdapterEvent(
-      kind: .threadUpdated, connectionId: thread.connectionId, threadId: thread.id,
-      payload: ["thread": try JSONValue(encoding: thread)])
-    try database.withVisibleThread(id: threadId) {
-      guard (try? requireAccount()) != nil else { return }
+    try database.withVisibleProtocolProjection(state, admission: admission) { thread in
+      let event = try AdapterEvent.threadUpdated(thread)
+      try admission.requireAccount()
       publish(event)
     }
   }

@@ -406,8 +406,41 @@ private let acme = AuthSession(
     #expect(outbound.value?["agentId"] == .string("fixture-agent"))
     #expect(outbound.value?["authMode"] == nil)
     #expect(outbound.value?["authHeaderName"] == nil)
+    let owned = try await scope.sessions.insertStagedProtocolProfile(
+      Connection(
+        id: "owned-projection", kind: .agentProtocol, label: "Projection", target: "https://example.invalid",
+        nativeScope: #"["agent-protocol-v1","agentProtocol","https://example.invalid"]"#,
+        peerProfile: .agentProtocol, agentId: "fixture", authMode: .some(.none)))
+    let thread = try db.insertThread(
+      ConversationThread(
+        id: "owned-projection-thread", connectionId: owned.id, nativeThreadId: "native",
+        nativeScope: try #require(owned.nativeScope)))
+    let epoch = ProtocolProjectionEpoch.local("observation")
+    let coverage = ProtocolProjectionCoverage(
+      channels: ["messages"], namespaces: [[]], descriptor: try ProtocolProjectionJSON(utf8: Data("{}".utf8)))
+    let prepared = try await scope.sessions.prepareStagedProtocolProjection(
+      connectionId: owned.id, threadId: thread.id, epoch: epoch, coverage: coverage)
+    #expect(throws: WorkspaceError.self) {
+      try db.saveLegacyHubLink(link, membershipChange: .replace)
+    }
+    #expect(try db.hubLink()?.tokenRef == link.tokenRef)
+
+    db.deviceId = "another-device"
+    let wrongDevice = await #expect(throws: WorkspaceError.self) {
+      try await scope.sessions.applyStagedProtocolProjection(prepared, position: .genericImage, segments: [])
+    }
+    db.deviceId = link.deviceId
+    #expect(wrongDevice?.code == .protocolInvalid)
+
     link.tokenRef = SecretRef.make().rawValue
     try db.saveHubLink(link)
+    let stale = await #expect(throws: WorkspaceError.self) {
+      try await scope.sessions.applyStagedProtocolProjection(prepared, position: .genericImage, segments: [])
+    }
+    #expect(stale?.code == .protocolInvalid)
+    let owner = try db.protocolProjectionOwner(connectionId: owned.id, threadId: thread.id)
+    let restored = try db.protocolProjectionState(owner: owner, epoch: epoch, coverage: coverage)
+    #expect(restored.revision == prepared.precondition.revision)
     try rig.addThread("after-credential-change")
     let before = await fake.pushed.count
     await #expect(throws: WorkspaceError.self) { _ = try await scope.hub.pushNow() }

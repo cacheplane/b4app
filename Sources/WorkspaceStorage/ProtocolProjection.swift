@@ -29,6 +29,7 @@ public struct ProtocolProjectionOwner: Sendable, CustomReflectable {
   fileprivate let database: WorkspaceDatabase
   fileprivate let binding: [String?]
   fileprivate let peerProfile: String
+  fileprivate let profileCreatedAt: String?
   public var customMirror: Mirror { Mirror(self, children: EmptyCollection<(label: String?, value: Any)>()) }
 }
 
@@ -64,8 +65,6 @@ public struct ProtocolProjectionPrecondition: Sendable {
   public let revision: String
   fileprivate let owner: ProtocolProjectionOwner
   fileprivate let coverage: ProtocolProjectionCoverage
-  package var connectionId: String { owner.connectionId }
-  package var threadId: String { owner.threadId }
 }
 
 public enum ProtocolProjectionPosition: Sendable {
@@ -154,9 +153,11 @@ extension WorkspaceDatabase {
     try ProjectionStore.transaction(self, admission: admission) { c in
       try ProjectionStore.text(threadId)
       let owner = try ProjectionStore.owner(self, c, connectionId: profile.id, threadId: threadId)
-      guard zip(owner.binding, ProjectionStore.profileBinding(profile)).allSatisfy({
-        ProjectionStore.equal($0.0, $0.1)
-      }) else { throw ProjectionStore.failure() }
+      guard ProjectionStore.equal(owner.profileCreatedAt, profile.createdAt),
+        zip(owner.binding, ProjectionStore.profileBinding(profile)).allSatisfy({
+          ProjectionStore.equal($0.0, $0.1)
+        })
+      else { throw ProjectionStore.failure() }
       return try prepareProtocolProjection(c, owner: owner, epoch: epoch, coverage: coverage)
     }
   }
@@ -205,6 +206,26 @@ extension WorkspaceDatabase {
       try ProjectionStore.checkOwner(self, c, owner)
       let encoded = try ProjectionStore.coverage(c, owner: owner, epoch: epoch, coverage: coverage)
       return try ProjectionStore.state(c, owner: owner, epoch: epoch, coverage: coverage, encoded: encoded)
+    }
+  }
+
+  /// After COMMIT, read the public thread on the same lease that fences deletion and archive
+  /// replacement. An account change can suppress the notification but cannot undo the commit.
+  package func withVisibleProtocolProjection(
+    _ state: ProtocolProjectionPrecondition, admission: ProtocolProjectionAdmission,
+    _ publish: (ConversationThread) throws -> Void
+  ) throws {
+    try admission.requireAccount()
+    let owner = state.owner
+    guard owner.database === self else { throw ProjectionStore.failure() }
+    _ = try withVisibleThreadConnection(id: owner.threadId) { c in
+      try admission.requireCurrent(self, c, writing: false)
+      guard let thread = try threadWithActivity(c, id: owner.threadId),
+        ProjectionStore.equal(thread.connectionId, owner.connectionId),
+        ProjectionStore.equal(thread.nativeThreadId, owner.nativeThreadId)
+      else { return }
+      try admission.requireAccount()
+      try publish(thread)
     }
   }
 
@@ -306,11 +327,11 @@ private enum ProjectionStore {
       // The admitted writer holds the exclusive fence so join, restore and RemoteApply cannot
       // replace the native account while the profile, projection and cursor are being written.
       return try db.write(exclusive: admission != nil, readCommitted: admission != nil) { c in
-        try admission?.requireCurrent(db, c)
+        try admission?.requireCurrent(db, c, writing: true)
         try ProtocolGrantProtection.establish(c)
         let value = try body(c)
         try ProtocolGrantProtection.verify(c)
-        try admission?.requireCurrent(db, c)
+        try admission?.requireCurrent(db, c, writing: true)
         return value
       }
     } catch { throw failure() }
@@ -320,13 +341,13 @@ private enum ProjectionStore {
   }
   static let profileFields = [
     "id", "kind", "enabled", "profileRevision", "target", "peerProfile", "agentId", "nativeScope", "authMode",
-    "authHeaderName", "authReference", "createdAt",
+    "authHeaderName", "authReference",
   ]
   static func profileBinding(_ profile: Connection) -> [String?] {
     [
       profile.id, profile.kind.rawValue, profile.enabled ? "t" : "f", String(profile.profileRevision),
       profile.target, profile.peerProfile?.rawValue, profile.agentId, profile.nativeScope,
-      profile.authMode?.rawValue, profile.authHeaderName, profile.authReference, profile.createdAt,
+      profile.authMode?.rawValue, profile.authHeaderName, profile.authReference,
     ]
   }
   static let threadFields = [
@@ -337,9 +358,10 @@ private enum ProjectionStore {
     _ db: WorkspaceDatabase, _ c: PostgresConnection, connectionId: String, threadId: String
   ) throws -> ProtocolProjectionOwner {
     // Fixed order shared with future tailored A6 operations: connection, thread, subscription.
+    let profileColumns = (profileFields + ["createdAt"]).map(Rows.quote).joined(separator: ",")
     guard
       let profile = try c.execute(
-        "SELECT \(profileFields.map(Rows.quote).joined(separator: ",")) FROM public.connections WHERE id=$1 FOR UPDATE",
+        "SELECT \(profileColumns) FROM public.connections WHERE id=$1 FOR UPDATE",
         [connectionId]
       ).rows.first,
       profile.text("kind") == "agentProtocol", profile.text("enabled") == "t",
@@ -366,7 +388,7 @@ private enum ProjectionStore {
     return ProtocolProjectionOwner(
       connectionId: connectionId, threadId: threadId, nativeThreadId: native,
       database: db, binding: profileFields.map { profile.text($0) } + threadFields.map { thread.text($0) },
-      peerProfile: peer)
+      peerProfile: peer, profileCreatedAt: profile.text("createdAt"))
   }
   static func checkOwner(
     _ db: WorkspaceDatabase, _ c: PostgresConnection, _ captured: ProtocolProjectionOwner
@@ -374,6 +396,7 @@ private enum ProjectionStore {
     guard captured.database === db else { throw failure() }
     let now = try owner(db, c, connectionId: captured.connectionId, threadId: captured.threadId)
     guard now.binding.count == captured.binding.count,
+      equal(now.profileCreatedAt, captured.profileCreatedAt),
       zip(now.binding, captured.binding).allSatisfy({ equal($0.0, $0.1) })
     else { throw failure() }
   }

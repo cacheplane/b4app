@@ -225,7 +225,8 @@ public final class AccountScope: Sendable {
       database: database, eventLog: eventLog, diagnostics: context.diagnostics,
       environment: context.environment, clientVersion: CoordinatorVersion.current,
       secretStore: context.secretStore, environments: environments, adapterFactory: context.adapterFactory,
-      servers: servers, checkRetryDelays: context.checkRetryDelays, threadDeleteSweep: context.threadDeleteSweep)
+      servers: servers, checkRetryDelays: context.checkRetryDelays,
+      threadDeleteSweep: context.threadDeleteSweep)
     if let currentAccount { sessionContext.currentProtocolAccount = { currentAccount(false) } }
     let sessions = SessionService(context: sessionContext)
     await sessions.start()
