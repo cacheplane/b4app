@@ -18,7 +18,11 @@ actor SteerLog {
   private(set) var calls: [Call] = []
   private var refusal: WorkspaceError?
   private var sends = 0
+  /// Runs inside the next steers before the refusal (if any) is thrown: the runtime's events arriving
+  /// before the request's answer.
+  private(set) var during: (@Sendable (Call) async -> Void)?
   func setRefusal(_ error: WorkspaceError?) { refusal = error }
+  func setDuring(_ hook: (@Sendable (Call) async -> Void)?) { during = hook }
   func steer(_ call: Call) throws {
     calls.append(call)
     if let refusal { throw refusal }
@@ -59,7 +63,9 @@ struct SteerAdapter: AgentAdapter {
   func events() -> AsyncStream<AdapterEvent> { inner.events() }
   func dispose() async { await inner.dispose() }
   func steer(_ ref: NativeSessionRef, turn: ActiveTurnRef, text: String, itemId: String) async throws {
-    try await log.steer(SteerLog.Call(nativeTurnId: turn.nativeTurnId, text: text, itemId: itemId))
+    let call = SteerLog.Call(nativeTurnId: turn.nativeTurnId, text: text, itemId: itemId)
+    if let during = await log.during { await during(call) }
+    try await log.steer(call)
   }
 }
 
@@ -431,6 +437,56 @@ func steerFactory(
     #expect(published?.turnId == runtime.id)
     #expect(published?.payload["displayItem"]?["turnId"]?.stringValue == runtime.id)
     #expect(try rig.userItems().count == 2)
+    await rig.h.stop()
+  }
+
+  // MARK: - Final fix wave
+
+  /// The runtime echoed the message, then the request's answer was lost: the message was taken.
+  @Test func aSteerThatTimesOutAfterItsEchoIsTaken() async throws {
+    let (rig, first) = try await Rig.make()
+    await rig.log.setDuring { call in
+      await rig.settle(echo(rig, turn: "n-1", itemId: call.itemId, native: "echo-1"))
+    }
+    await rig.log.setRefusal(WorkspaceError(.submissionUnknown, "The runtime did not answer."))
+    let result = try await rig.send("too late", operationId: "op-2")
+    let itemId = try #require(result.itemId)
+    #expect(result.turn.id == first.id)
+    let item = try #require(try rig.db.displayItem(id: itemId))
+    #expect(item.payload["notSent"] == nil)
+    #expect(item.nativeItemId == "echo-1")
+    #expect(item.turnId == first.id)
+    // A retry reads it as taken too.
+    await rig.log.setDuring(nil)
+    await rig.log.setRefusal(nil)
+    let again = try await rig.h.coordinator.sessions.turnSend(
+      TurnSend.Params(threadId: rig.thread.id, text: "too late"), operationId: "op-2")
+    #expect(again.itemId == itemId)
+    #expect(await rig.log.calls.count == 1)
+    await rig.h.stop()
+  }
+
+  /// The runtime started a turn of its own for the message (the fallback `turn/start`), then the request
+  /// timed out: the result names that turn and the item stays sent on it.
+  @Test func aSteerThatTimesOutAfterItsTurnStartedNamesThatTurn() async throws {
+    let (rig, first) = try await Rig.make()
+    await rig.log.setDuring { call in
+      await rig.finish("n-1")
+      await rig.settle(
+        rig.event(
+          .turnAcknowledged, turn: "n-2",
+          payload: ["userItemId": .string(call.itemId), "status": "inProgress"]))
+    }
+    await rig.log.setRefusal(WorkspaceError(.submissionUnknown, "The runtime did not answer."))
+    let result = try await rig.send("too late", operationId: "op-2")
+    let itemId = try #require(result.itemId)
+    let made = try #require(try rig.turns().first { $0.nativeTurnId == "n-2" })
+    #expect(made.id != first.id)
+    #expect(result.turn.id == made.id)
+    let item = try #require(try rig.db.displayItem(id: itemId))
+    #expect(item.turnId == made.id)
+    #expect(item.payload["notSent"] == nil)
+    #expect(try rig.turns().count == 2)
     await rig.h.stop()
   }
 }

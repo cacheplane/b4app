@@ -1034,6 +1034,15 @@ public actor SessionService {
       var failure = WorkspaceError.from(error)
       failure.message = LogRedactor.redact(failure.message)
       if failure.code == .nativeSessionMissing { await setContinuity(thread, .missing) }
+      // The runtime's own events may already have taken the message while the request's answer was lost
+      // (its echo linked the item, or a turn of its own moved it). State the events established wins
+      // over the error, as for an ordinary send.
+      if let current = try db.displayItem(id: stored.id),
+        current.nativeItemId != nil || (current.turnId != nil && current.turnId != active.id)
+      {
+        let turn = try current.turnId.flatMap { try db.turn(id: $0) } ?? active
+        return TurnSend.Result(turn: turn, itemId: current.id)
+      }
       if let unsent = try db.updateDisplayItem(
         id: stored.id,
         {
