@@ -924,7 +924,7 @@ private final class MirrorFloorProtocol: URLProtocol, @unchecked Sendable {
           "rowId":"protocol-connection","op":"insert","hlc":"0000000000a1-0000-mac",
           "value":{"id":"protocol-connection","kind":"agentProtocol","label":"Protocol",
             "enabled":true,"profileRevision":1,"target":"","nativeScope":"opaque",
-            "capabilities":{},"status":"ready","authStatus":"notRequired",
+            "capabilities":{},"status":"ready","authStatus":"not_required",
             "createdAt":"2026-11-19T00:00:00Z","updatedAt":"2026-11-19T00:00:00Z",
             "peerProfile":"agentProtocol","agentId":"fixture-agent"}}]
         """
