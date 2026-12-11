@@ -41,7 +41,25 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
   private var trackers: [String: ClaudeTurnTracker] = [:]
   private var pumps: [String: Task<Void, Never>] = [:]
   private var pendingRequests: [String: PendingRequest] = [:]
-  private var ackWaiters: [String: CheckedContinuation<Ack, Never>] = [:]
+  /// Per session, the send waiting for its acknowledgement: its uuid and the waiting `sendTurn`.
+  private var ackWaiters: [String: (uuid: String, continuation: CheckedContinuation<Ack, Never>)] = [:]
+  /// Per session, the timer that releases a completed agent's held closes when no wake-up turn comes.
+  /// One timer covers the whole held set, armed at the first close held: a close held later may wait
+  /// less than the full window. `extended` once the wake-up's `init` has re-armed it at `holdCap`.
+  private var holdReleases: [String: (token: UUID, task: Task<Void, Never>, extended: Bool)] = [:]
+  /// How long a completed agent's close waits for the wake-up turn (the spec's "When the phone is told").
+  static let holdLimit: Duration = .seconds(2)
+  /// How long it waits, at most, once the wake-up's `init` has come: its first frame follows the API's
+  /// time to first byte, which can pass `holdLimit`.
+  static let holdCap: Duration = .seconds(30)
+  /// Per session, the wait after Stop's interrupt for the notifications of the agents open at the Stop
+  /// (`agents`); when it runs out, those still open are closed `stopped`.
+  private var stopWaits: [String: (token: UUID, task: Task<Void, Never>, agents: [String])] = [:]
+  /// How long Stop waits for the agents' notifications. Internal, so a test can shorten it.
+  var stopWait: Duration = .seconds(10)
+
+  /// Shorten (or lengthen) Stop's wait for the agents' notifications, for tests.
+  func setStopWait(_ limit: Duration) { stopWait = limit }
   private var generation = 0
   private var scope: String?
   private var projectsDirectory: String?
@@ -215,13 +233,12 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
     case .frame(let frame):
       let events = tracker.translate(frame)
       trackers[id] = tracker
-      switch frame {
-      case .systemInit, .assistant, .streamEvent, .result:
-        ackWaiters.removeValue(forKey: id)?.resume(returning: .acknowledged)
-      default:
-        break
+      // The send's turn has begun (or ended) by the tracker's reckoning; an `init` alone is not that.
+      if let waiter = ackWaiters[id], Self.acknowledges(tracker, uuid: waiter.uuid) {
+        ackWaiters.removeValue(forKey: id)?.continuation.resume(returning: .acknowledged)
       }
-      for event in events { eventContinuation.yield(event) }
+      emit(events, sessionId: id)
+      scheduleHoldRelease(sessionId: id)
       if case .controlRequest(let request) = frame {
         let (_, answerable) = ClaudeTurnTracker.requestKind(
           subtype: request.subtype, toolName: request.toolName)
@@ -237,8 +254,11 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
       if case .controlCancel(let requestId) = frame { pendingRequests[requestId] = nil }
     case .exited(let status, let tail):
       let events = tracker.processExited(status: String(describing: status))
+      // The session's requests expire with it (the coordinator's exit handling): none is resolved here.
       for event in events { eventContinuation.yield(event) }
-      ackWaiters.removeValue(forKey: id)?.resume(returning: .exited(tail))
+      ackWaiters.removeValue(forKey: id)?.continuation.resume(returning: .exited(tail))
+      holdReleases.removeValue(forKey: id)?.task.cancel()
+      stopWaits.removeValue(forKey: id)?.task.cancel()
       pendingRequests = pendingRequests.filter { $0.value.sessionId != id }
       sessions[id] = nil
       applied[id] = nil
@@ -247,12 +267,88 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
     }
   }
 
+  /// Whether the send `uuid` waits no longer: its turn has begun, or it is no longer the pending send (its
+  /// replayed frame came, or its turn finished first).
+  private static func acknowledges(_ tracker: ClaudeTurnTracker, uuid: String) -> Bool {
+    tracker.pendingSendUuid != uuid || tracker.sendAcknowledged
+  }
+
+  /// Publish a session's events. An agent's end resolves the requests its steps left open: the agent will
+  /// never use their answers (the spec's "An agent's life").
+  private func emit(_ events: [AdapterEvent], sessionId id: String) {
+    for event in events {
+      eventContinuation.yield(event)
+      guard event.kind == .toolCompleted, let item = event.payload["item"], item["agent"]?.boolValue == true,
+        let status = item["status"]?.stringValue, status != "inProgress",
+        let agent = event.nativeIds["itemId"]
+      else { continue }
+      resolveRequests(ofAgent: agent, sessionId: id)
+    }
+  }
+
+  private func resolveRequests(ofAgent agent: String, sessionId id: String) {
+    guard let tracker = trackers[id] else { return }
+    let ended = pendingRequests.filter { _, pending in
+      pending.sessionId == id && !pending.toolUseId.isEmpty
+        && tracker.toolUse(pending.toolUseId, runsUnder: agent)
+    }
+    for (requestId, pending) in ended.sorted(by: { $0.key < $1.key }) {
+      pendingRequests[requestId] = nil
+      eventContinuation.yield(
+        AdapterEvent(
+          kind: .runtimeRequestResolved, connectionId: connectionId,
+          nativeIds: ["threadId": id, "requestId": requestId], adapterGeneration: pending.generation,
+          payload: ["source": "agent_ended", "method": .string(pending.subtype)]))
+    }
+  }
+
+  /// Start the hold's timer when the tracker holds a completed agent's close, and drop it once nothing is
+  /// held (the wake-up turn released it). Once the wake-up's `init` has come (`holdExtended`), the 2 s
+  /// timer is replaced by one of `holdCap`: the closes then wait for the turn's first frame or result.
+  private func scheduleHoldRelease(sessionId id: String) {
+    guard let tracker = trackers[id], tracker.hasHeldCloses else {
+      holdReleases.removeValue(forKey: id)?.task.cancel()
+      return
+    }
+    let extended = tracker.holdExtended
+    if let running = holdReleases[id] {
+      guard extended, !running.extended else { return }
+      running.task.cancel()
+    }
+    let token = UUID()
+    let generation = tracker.generation
+    let limit = extended ? Self.holdCap : Self.holdLimit
+    let task = Task { [weak self] in
+      guard (try? await Task.sleep(for: limit)) != nil else { return }
+      await self?.releaseHeldCloses(sessionId: id, generation: generation, token: token)
+    }
+    holdReleases[id] = (token, task, extended)
+  }
+
+  /// The hold's time is up: the held closes go out, unless the session's process is gone or another.
+  private func releaseHeldCloses(sessionId id: String, generation: Int, token: UUID) {
+    guard holdReleases[id]?.token == token else { return }
+    holdReleases[id] = nil
+    guard var tracker = trackers[id], tracker.generation == generation else { return }
+    let events = tracker.releaseHeldCloses()
+    trackers[id] = tracker
+    emit(events, sessionId: id)
+  }
+
   /// Stop the session's process and start it again on the same conversation (`--resume`) with new
   /// launch flags. A deliberate stop between turns: its exit is not reported as the runtime exiting.
   private func restart(id: String, workingDirectory: String, settings: Settings) async throws -> ClaudeSession
   {
     let old = sessions.removeValue(forKey: id)
     let pump = pumps.removeValue(forKey: id)
+    // The process's agents die with it, and no exit is reported for a restart: their rows close here.
+    if var tracker = trackers[id] {
+      let closes = tracker.closeOpenAgents(status: "stopped")
+      trackers[id] = tracker
+      emit(closes, sessionId: id)
+    }
+    holdReleases.removeValue(forKey: id)?.task.cancel()
+    stopWaits.removeValue(forKey: id)?.task.cancel()
     trackers[id] = nil
     applied[id] = nil
     pendingRequests = pendingRequests.filter { $0.value.sessionId != id }
@@ -319,42 +415,44 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
   public func sendTurn(_ ref: NativeSessionRef, input: TurnInput) async throws -> SubmissionReceipt {
     let id = ref.nativeSessionId
     let directory = input.workingDirectory ?? NSHomeDirectory()
-    let wanted = Settings(
-      model: input.model, permission: Self.permissionMode(input.permission),
-      directories: input.additionalDirectories)
+    let wanted = Self.settings(input)
     let session: ClaudeSession
-    if let live = sessions[id], await live.isRunning, let current = applied[id] {
-      // `--add-dir` is a launch flag, and no control request clears a model or permission back to
-      // Claude Code's own setting: either takes a restart, so a live process runs as a fresh launch would.
-      // Nor does Claude Code switch a live process into `bypassPermissions` unless it launched in it.
-      let cleared =
-        (wanted.model == nil && current.model != nil)
-        || (wanted.permission == nil && current.permission != nil)
-      let bypassing = wanted.permission == "bypassPermissions" && current.permission != "bypassPermissions"
-      if cleared || bypassing || Set(wanted.directories) != Set(current.directories) {
-        session = try await restart(id: id, workingDirectory: directory, settings: wanted)
-      } else {
-        if let model = wanted.model, model != current.model {
-          try await change("set_model") { try await live.setModel(model) }
-          applied[id]?.model = model
-        }
-        if let mode = wanted.permission, mode != current.permission {
-          try await change("set_permission_mode") { try await live.setPermissionMode(mode) }
-          applied[id]?.permission = mode
-        }
-        session = live
+    if await needsRestart(id: id, wanted: wanted) {
+      try refuseUnderOpenWork(id)
+      session = try await restart(id: id, workingDirectory: directory, settings: wanted)
+    } else if let live = sessions[id], await live.isRunning, let current = applied[id] {
+      if let model = wanted.model, model != current.model {
+        try await change("set_model") { try await live.setModel(model) }
+        applied[id]?.model = model
       }
+      if let mode = wanted.permission, mode != current.permission {
+        try await change("set_permission_mode") { try await live.setPermissionMode(mode) }
+        applied[id]?.permission = mode
+      }
+      session = live
     } else {
       session = try await startSession(id: id, workingDirectory: directory, resume: true, settings: wanted)
     }
     let turnUuid = UUID().uuidString.lowercased()
     trackers[id]?.beginTurn(uuid: turnUuid)
+    let generation = trackers[id]?.generation
     try await session.send(try ClaudeStream.userMessage(text: input.text, uuid: turnUuid))
     let ack: Ack = await withCheckedContinuation { continuation in
-      ackWaiters[id] = continuation
+      // Frames handled while the send was written may already have settled it.
+      guard let tracker = trackers[id], tracker.generation == generation else {
+        continuation.resume(returning: .exited(""))
+        return
+      }
+      if Self.acknowledges(tracker, uuid: turnUuid) {
+        continuation.resume(returning: .acknowledged)
+        return
+      }
+      // A send still waiting on this session is overwritten: it is told it timed out, never left hanging.
+      ackWaiters.removeValue(forKey: id)?.continuation.resume(returning: .timedOut)
+      ackWaiters[id] = (turnUuid, continuation)
       Task {
         try? await Task.sleep(for: .seconds(30))
-        self.ackWaiters.removeValue(forKey: id)?.resume(returning: .timedOut)
+        self.timeOutAck(sessionId: id, uuid: turnUuid)
       }
     }
     switch ack {
@@ -371,6 +469,100 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
         "Claude Code did not acknowledge the turn within 30 s; it may still have started.",
         details: ["turnUuid": .string(turnUuid)])
     }
+  }
+
+  private func timeOutAck(sessionId id: String, uuid: String) {
+    guard ackWaiters[id]?.uuid == uuid else { return }
+    ackWaiters.removeValue(forKey: id)?.continuation.resume(returning: .timedOut)
+  }
+
+  /// The settings a send asks for.
+  private static func settings(_ input: TurnInput) -> Settings {
+    Settings(
+      model: input.model, permission: permissionMode(input.permission),
+      directories: input.additionalDirectories)
+  }
+
+  /// Whether a send with `wanted` would stop the session's live process and start it again. `--add-dir` is
+  /// a launch flag, and no control request clears a model or permission back to Claude Code's own setting:
+  /// either takes a restart, so a live process runs as a fresh launch would. Nor does Claude Code switch a
+  /// live process into `bypassPermissions` unless it launched in it. No live process: no restart.
+  private func needsRestart(id: String, wanted: Settings) async -> Bool {
+    guard let live = sessions[id], await live.isRunning, let current = applied[id] else { return false }
+    let cleared =
+      (wanted.model == nil && current.model != nil)
+      || (wanted.permission == nil && current.permission != nil)
+    let bypassing = wanted.permission == "bypassPermissions" && current.permission != "bypassPermissions"
+    return cleared || bypassing || Set(wanted.directories) != Set(current.directories)
+  }
+
+  /// A restart would kill the session's background agents: refused while any runs (reason `open_work`).
+  private func refuseUnderOpenWork(_ id: String) throws {
+    let open = trackers[id]?.openAgentIds.count ?? 0
+    guard open > 0 else { return }
+    throw WorkspaceError(
+      .protocolInvalid,
+      "This send would restart Claude Code and end the \(open == 1 ? "agent" : "\(open) agents") still working. Wait for \(open == 1 ? "it" : "them") to finish, or stop \(open == 1 ? "it" : "them"), then send again.",
+      details: ["reason": "open_work", "openWork": .number(Double(open))])
+  }
+
+  public func admitSend(_ ref: NativeSessionRef, input: TurnInput) async throws {
+    let id = ref.nativeSessionId
+    if await needsRestart(id: id, wanted: Self.settings(input)) { try refuseUnderOpenWork(id) }
+  }
+
+  /// The same `interrupt` control request as Stop: Claude Code kills its background agents, and their rows
+  /// close through their notifications. Nothing open (or no process): nothing is sent. The interrupt is
+  /// marked on the tracker only while a turn runs, so a later turn is never taken for a stopped one. A
+  /// notification can be lost (or its `task_started` never seen): `stopWait` after the interrupt, every
+  /// agent that was open at the Stop and still is is closed `stopped`, so the open work cannot outlive
+  /// the stop; an agent launched after the Stop is not touched.
+  public func stopOpenWork(_ ref: NativeSessionRef) async throws {
+    let id = ref.nativeSessionId
+    guard let session = sessions[id], await session.isRunning, let tracker = trackers[id],
+      !tracker.openAgentIds.isEmpty
+    else { return }
+    // The agents open at the Stop, taken before the interrupt goes out: while it is awaited the actor
+    // handles the process's frames, and an agent launched meanwhile is not the Stop's to close.
+    let agents = tracker.openAgentIds
+    let generation = tracker.generation
+    if tracker.activeTurnUuid != nil { trackers[id]?.markInterruptRequested() }
+    do {
+      _ = try await session.control("interrupt", ["cancel_queued": true], timeout: .seconds(15))
+    } catch {
+      throw WorkspaceError(
+        .cancellationUnconfirmed,
+        "Claude Code did not confirm the stop of its agents: \(WorkspaceError.from(error).message)")
+    }
+    scheduleStopWait(sessionId: id, agents: agents, generation: generation)
+  }
+
+  /// Arm Stop's wait for `agents` (those open at the Stop), keyed like the hold's timer: a restart or an
+  /// exit cancels it, and a later process (another generation) is never touched.
+  private func scheduleStopWait(sessionId id: String, agents: [String], generation: Int) {
+    guard let tracker = trackers[id], tracker.generation == generation,
+      tracker.openAgentIds.contains(where: agents.contains)
+    else { return }
+    stopWaits.removeValue(forKey: id)?.task.cancel()
+    let token = UUID()
+    let limit = stopWait
+    let task = Task { [weak self] in
+      guard (try? await Task.sleep(for: limit)) != nil else { return }
+      await self?.closeStoppedAgents(sessionId: id, generation: generation, token: token)
+    }
+    stopWaits[id] = (token, task, agents)
+  }
+
+  /// Stop's wait is up: each agent open at the Stop whose notification did not come closes `stopped`
+  /// (held completed closes stay held); a notification that comes afterwards finds no open agent and
+  /// emits nothing. None of them still open: nothing is emitted.
+  private func closeStoppedAgents(sessionId id: String, generation: Int, token: UUID) {
+    guard let wait = stopWaits[id], wait.token == token else { return }
+    stopWaits[id] = nil
+    guard var tracker = trackers[id], tracker.generation == generation else { return }
+    let events = tracker.closeAgents(wait.agents, status: "stopped")
+    trackers[id] = tracker
+    emit(events, sessionId: id)
   }
 
   public func interrupt(_ ref: NativeSessionRef, turn: ActiveTurnRef) async throws -> StopReceipt {

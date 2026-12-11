@@ -26,27 +26,42 @@ private let streamedTurn = """
   """
 
 @Suite struct ClaudeTurnTrackerTests {
-  private func tracker() -> ClaudeTurnTracker {
+  /// A tracker whose send `turn-1` is written and not yet acknowledged.
+  private func sent() -> ClaudeTurnTracker {
     var tracker = ClaudeTurnTracker(connectionId: "c1", sessionId: "s1", generation: 2)
     tracker.beginTurn(uuid: "turn-1")
     return tracker
   }
 
+  /// A tracker whose send `turn-1` Claude Code has acknowledged by its replayed frame, as it does first.
+  private func tracker() -> ClaudeTurnTracker {
+    var tracker = sent()
+    _ = run(
+      &tracker,
+      #"{"type":"user","message":{"role":"user","content":"hi"},"session_id":"s1","uuid":"turn-1","isReplay":true}"#
+    )
+    return tracker
+  }
+
   @Test func translatesAStreamedTurnInOrder() {
-    var t = tracker()
+    var t = sent()
     let events = run(&t, streamedTurn)
     #expect(
       events.map(\.kind) == [
-        .turnStateChanged, .messageStarted, .messageDelta, .messageDelta, .messageCompleted, .turnFinished,
+        .turnStateChanged, .turnAcknowledged, .messageStarted, .messageDelta, .messageDelta,
+        .messageCompleted,
+        .turnFinished,
       ])
     #expect(events.allSatisfy { $0.nativeIds["threadId"] == "s1" && $0.adapterGeneration == 2 })
-    #expect(events[1].nativeIds["itemId"] == "msg_1#0")
-    #expect(events[2].payload["delta"]?.stringValue == "Hel")
-    #expect(events[4].nativeIds["itemId"] == "msg_1#0")
-    #expect(events[4].payload["item"]?["text"]?.stringValue == "Hello")
-    #expect(events[4].payload["role"]?.stringValue == "assistant")
-    #expect(events[5].payload["outcome"]?.stringValue == "completed")
-    #expect(events[5].nativeIds["turnId"] == "turn-1")
+    #expect(events[1].nativeIds["turnId"] == "turn-1")
+    #expect(events[1].payload["origin"] == nil)
+    #expect(events[2].nativeIds["itemId"] == "msg_1#0")
+    #expect(events[3].payload["delta"]?.stringValue == "Hel")
+    #expect(events[5].nativeIds["itemId"] == "msg_1#0")
+    #expect(events[5].payload["item"]?["text"]?.stringValue == "Hello")
+    #expect(events[5].payload["role"]?.stringValue == "assistant")
+    #expect(events[6].payload["outcome"]?.stringValue == "completed")
+    #expect(events[6].nativeIds["turnId"] == "turn-1")
     #expect(t.activeTurnUuid == nil)
     #expect(t.model == "claude-x")
   }
@@ -101,7 +116,7 @@ private let streamedTurn = """
     var u = tracker()
     let reason = run(
       &u,
-      #"{"type":"result","subtype":"success","is_error":false,"terminal_reason":"interrupted","session_id":"s1"}"#
+      #"{"type":"result","subtype":"success","is_error":false,"terminal_reason":"interrupted","session_id":"s1","user_message_uuid":"turn-1"}"#
     )
     #expect(reason[0].payload["outcome"]?.stringValue == "cancelled")
   }
@@ -171,7 +186,6 @@ private let streamedTurn = """
 
   @Test func theResultsDenialsCloseARefusedToolUseAsDeclinedAndLeaveAFailureAlone() {
     var t = tracker()
-    t.beginTurn(uuid: "turn-1")
     let events = run(
       &t,
       """
@@ -179,7 +193,7 @@ private let streamedTurn = """
       {"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"denied","is_error":true}]},"session_id":"s1","uuid":"u2"}
       {"type":"assistant","message":{"id":"m3","role":"assistant","content":[{"type":"tool_use","id":"toolu_2","name":"Bash","input":{"command":"false"}}]},"session_id":"s1"}
       {"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_2","content":"exit 1","is_error":true}]},"session_id":"s1","uuid":"u3"}
-      {"type":"result","subtype":"success","is_error":false,"session_id":"s1","permission_denials":[{"tool_name":"Write","tool_use_id":"toolu_1","tool_input":{}},{"tool_name":"Read","tool_use_id":"toolu_gone","tool_input":{}}]}
+      {"type":"result","subtype":"success","is_error":false,"session_id":"s1","user_message_uuid":"turn-1","permission_denials":[{"tool_name":"Write","tool_use_id":"toolu_1","tool_input":{}},{"tool_name":"Read","tool_use_id":"toolu_gone","tool_input":{}}]}
       """)
     #expect(
       events.map(\.kind) == [
@@ -315,6 +329,24 @@ private let streamedTurn = """
     #expect(items.map(\.role) == ["user", "assistant", "tool"])
     #expect(items[2].payload["status"]?.stringValue == "completed")
     #expect(items[2].payload["output"]?.stringValue == "total 0")
+  }
+
+  /// A history load replaces a row's payload, so an agent's row keeps its flag and title there too.
+  @Test func snapshotAgentItemsCarryTheFlagAndTitle() {
+    let items = ClaudeTurnTracker.snapshotItems(transcriptLines: [
+      #"{"type":"user","uuid":"u1","message":{"role":"user","content":"go"}}"#,
+      #"{"type":"assistant","uuid":"a1","message":{"id":"msg_1","role":"assistant","content":[{"type":"tool_use","id":"toolu_a","name":"Agent","input":{"description":"Count lines","prompt":"Count"}}]}}"#,
+      #"{"type":"assistant","uuid":"a2","message":{"id":"msg_2","role":"assistant","content":[{"type":"tool_use","id":"toolu_t","name":"Task","input":{"prompt":"First line\nSecond"}}]}}"#,
+      #"{"type":"assistant","uuid":"a3","message":{"id":"msg_3","role":"assistant","content":[{"type":"tool_use","id":"toolu_b","name":"Bash","input":{"command":"ls"}}]}}"#,
+    ])
+    let tools = items.filter { $0.type == "toolUse" }
+    #expect(tools.map(\.nativeItemId) == ["toolu_a", "toolu_t", "toolu_b"])
+    #expect(tools[0].payload["agent"]?.boolValue == true)
+    #expect(tools[0].payload["title"]?.stringValue == "Count lines")
+    #expect(tools[1].payload["agent"]?.boolValue == true)
+    #expect(tools[1].payload["title"]?.stringValue == "First line")
+    #expect(tools[2].payload["agent"] == nil)
+    #expect(tools[2].payload["title"] == nil)
   }
 
   /// D-238: the transcript writes a message one block a line, and each block gets the id the stream
