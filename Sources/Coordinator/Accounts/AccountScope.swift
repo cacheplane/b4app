@@ -221,13 +221,13 @@ public final class AccountScope: Sendable {
     } catch {
       logger.error("environment backfill failed: \(String(describing: error), privacy: .public)")
     }
-    let sessions = SessionService(
-      context: SessionService.Context(
-        database: database, eventLog: eventLog, diagnostics: context.diagnostics,
-        environment: context.environment, clientVersion: CoordinatorVersion.current,
-        secretStore: context.secretStore, environments: environments, adapterFactory: context.adapterFactory,
-        servers: servers, checkRetryDelays: context.checkRetryDelays,
-        threadDeleteSweep: context.threadDeleteSweep))
+    var sessionContext = SessionService.Context(
+      database: database, eventLog: eventLog, diagnostics: context.diagnostics,
+      environment: context.environment, clientVersion: CoordinatorVersion.current,
+      secretStore: context.secretStore, environments: environments, adapterFactory: context.adapterFactory,
+      servers: servers, checkRetryDelays: context.checkRetryDelays, threadDeleteSweep: context.threadDeleteSweep)
+    if let currentAccount { sessionContext.currentProtocolAccount = { currentAccount(false) } }
+    let sessions = SessionService(context: sessionContext)
     await sessions.start()
     await servers.startAll()
     let relay = RelayExecutor(

@@ -142,6 +142,38 @@ public struct ProtocolVerificationSnapshot: Sendable, CustomStringConvertible,
   public var customMirror: Mirror { Mirror(self, children: EmptyCollection<(label: String?, value: Any)>()) }
 }
 
+/// A coordinator account lease coupled to the original native account/link state.
+package struct ProtocolProjectionAdmission: Sendable {
+  let snapshot: ProtocolVerificationSnapshot
+  let tokenRef: String?
+  package let requireAccount: @Sendable () throws -> Void
+
+  package init(
+    snapshot: ProtocolVerificationSnapshot, tokenRef: String?,
+    requireAccount: @escaping @Sendable () throws -> Void
+  ) {
+    self.snapshot = snapshot
+    self.tokenRef = tokenRef
+    self.requireAccount = requireAccount
+  }
+
+  func requireCurrent(_ database: WorkspaceDatabase, _ c: PostgresConnection) throws {
+    try requireAccount()
+    let state = try ProtocolActivationControl.state(c, locking: true)
+    let record = try ProtocolActivationControl.capturedRecord(
+      database, state: state, snapshot: snapshot, allowingLaterRevision: false)
+    if let tokenRef {
+      guard let reference = ProtocolCredentialReference(tokenRef), state.credentialReference == reference,
+        record.observation != nil, record.observedReference == reference,
+        snapshot.capturedContext?.membership != nil
+      else { throw ProtocolActivationControl.failure }
+    } else {
+      guard snapshot.capturedContext?.membership == nil, state.credentialReference == nil
+      else { throw ProtocolActivationControl.failure }
+    }
+  }
+}
+
 public enum ProtocolMembershipChange: Sendable, Equatable { case preserveIfUnchanged, replace }
 
 extension WorkspaceDatabase {

@@ -1,5 +1,6 @@
 import Foundation
 import WorkspaceProtocol
+import WorkspaceStorage
 
 /// In-memory event stream with a new epoch per coordinator start and a bounded replay buffer.
 public actor EventLog {
@@ -22,6 +23,21 @@ public actor EventLog {
     if buffer.count > bufferSize { buffer.removeFirst(buffer.count - bufferSize) }
     for continuation in subscribers.values { continuation.yield(envelope) }
     return envelope
+  }
+
+  /// Only the committed, public thread view crosses the viewer boundary.
+  func publishProtocolProjection(
+    database: WorkspaceDatabase, threadId: String, requireAccount: @Sendable () throws -> Void
+  ) throws {
+    try requireAccount()
+    guard let thread = try database.thread(id: threadId) else { return }
+    let event = AdapterEvent(
+      kind: .threadUpdated, connectionId: thread.connectionId, threadId: thread.id,
+      payload: ["thread": try JSONValue(encoding: thread)])
+    try database.withVisibleThread(id: threadId) {
+      guard (try? requireAccount()) != nil else { return }
+      publish(event)
+    }
   }
 
   public func subscribe() -> AsyncStream<EventEnvelope> {
