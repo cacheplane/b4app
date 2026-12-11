@@ -1164,4 +1164,42 @@ import WorkspaceProtocol
       #expect(try #require(line(result)).state == .ended)
     }
   }
+
+  // MARK: runtime turns
+
+  private static let wakeUp = "task-notification"
+
+  @Test func aRuntimeTurnStandsAloneAfterTheOwnersTurn() throws {
+    let result = entries(
+      [
+        user("u1"), agent("a1", agent: true), message("m1", text: "I started an agent."),
+        message("m2", turn: "t2", text: "The query sorts without the index."),
+      ],
+      turns: [turn("t1"), turn("t2", origin: Self.wakeUp)])
+    #expect(ids(result) == ["u1", "steps-t1", "m1", "m2"])
+    #expect(line(result, "t2") == nil)
+  }
+
+  @Test func aRunningRuntimeTurnHasItsLine() throws {
+    let result = entries([], turns: [turn("t2", .running, nil, origin: Self.wakeUp)])
+    #expect(ids(result) == ["steps-t2"])
+    #expect(try #require(line(result, "t2")).state == .running)
+  }
+
+  @Test func aRuntimeTurnThatWorkedHasItsLine() {
+    let result = entries(
+      [command("c2", turn: "t2"), message("m2", turn: "t2", text: "Done.")],
+      turns: [turn("t2", origin: Self.wakeUp)])
+    #expect(ids(result) == ["steps-t2", "m2"])
+  }
+
+  @Test func aTurnlessItemAfterARuntimeTurnJoinsIt() {
+    let result = entries(
+      [
+        user("u1"), message("m1"), message("m2", turn: "t2", text: "Done."),
+        system("s1", turn: nil),
+      ],
+      turns: [turn("t1"), turn("t2", origin: Self.wakeUp)])
+    #expect(ids(result) == ["u1", "m1", "m2", "s1"])
+  }
 }
