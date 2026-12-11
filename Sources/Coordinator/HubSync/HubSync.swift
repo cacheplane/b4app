@@ -336,7 +336,15 @@ public actor HubSync {
       do {
         (readiness, org) = try await ProtocolSyncAdmission.verify(
           api: try origin.verificationAPI(), userID: account.hubUserId, deviceID: link.deviceId,
-          requireCurrent: checkOwner)
+          requireCurrent: {
+            try checkOwner()
+            guard let current = try origin.database.hubLink(),
+              current.tokenRef.utf8.elementsEqual(origin.rawReference.utf8),
+              current.url.utf8.elementsEqual(link.url.utf8),
+              current.deviceId.utf8.elementsEqual(link.deviceId.utf8),
+              current.joinedAt.utf8.elementsEqual(link.joinedAt.utf8)
+            else { throw HubOwnerCarrier.comparisonFailure }
+          })
       } catch {
         try checkOwner()
         if ProtocolSyncAdmission.isUnavailable(error),
@@ -347,8 +355,7 @@ public actor HubSync {
           try admitted.requireCurrent()
           return admitted
         }
-        if !ProtocolSyncAdmission.isUnavailable(error), anchor.observation != nil,
-          let binding = anchor.observation?.binding
+        if !ProtocolSyncAdmission.isUnavailable(error), let binding = anchor.observation?.binding
         {
           let receipt = database.fenceProtocolVerification(
             expectedSnapshot: anchor, expectedBinding: binding, expectedTokenRef: origin.rawReference,
@@ -396,7 +403,8 @@ public actor HubSync {
   /// Mac's rows if its device changed since it last did (D-184), and start the write nudge and the
   /// 30 s timer.
   public func start() async {
-    guard !closed else { return }
+    guard !closed, !started else { return }
+    started = true
     do {
       if let link = try database.hubLink() {
         if let url = URL(string: link.url), let ref = SecretRef(rawValue: link.tokenRef) {
@@ -410,8 +418,6 @@ public actor HubSync {
     } catch {
       logger.error("could not load the hub link: \(String(describing: error), privacy: .public)")
     }
-    guard nudgeTask == nil else { return }
-    started = true
     refreshKeepAwake()
     if let link = try? database.hubLink(), api != nil {
       startPull(deviceId: link.deviceId)
@@ -419,6 +425,7 @@ public actor HubSync {
       fetchDisplayNameIfMissing()
     }
     let events = await eventLog.subscribe()
+    guard started, !closed else { return }
     if api != nil { nudge() }
     nudgeTask = Task { [weak self] in
       for await _ in events {

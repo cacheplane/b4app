@@ -28,7 +28,8 @@ struct ProtocolSyncAdmission: Sendable {
   /// Both responses must describe the same configured account and device. The HTTP client checks
   /// the exact endpoint, and the caller rechecks native and in-memory identity after suspension.
   static func verify(
-    api: any HubAPI, userID: String, deviceID: String, requireCurrent: () throws -> Void = {}
+    api: any HubAPI, userID: String, deviceID: String,
+    requireCurrent: @Sendable () throws -> Void = {}
   ) async throws -> (HubReadiness, String) {
     try requireCurrent()
     let readiness = try await api.readiness()

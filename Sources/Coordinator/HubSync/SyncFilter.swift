@@ -54,7 +54,9 @@ enum SyncFilter {
     case ("connections", "update"):
       if let column = record.column,
         blankedConnectionColumns.contains(column) || privateProtocolColumns.contains(column)
-      { return nil }
+      {
+        return nil
+      }
     default:
       break
     }

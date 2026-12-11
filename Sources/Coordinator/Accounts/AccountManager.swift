@@ -1170,9 +1170,14 @@ public actor AccountManager {
         }
         original = try database.captureProtocolVerification(accountID: row.id, expectedMembership: membership)
         let token = session.token
-        _ = try await ProtocolSyncAdmission.verify(
+        let (_, org) = try await ProtocolSyncAdmission.verify(
           api: scopeContext.makeAPI(try HubURL.validate(base), { token }), userID: hubUserId,
           deviceID: session.deviceId)
+        if let originalOrg = original?.observation?.binding.hubOrgID,
+          !originalOrg.utf8.elementsEqual(org.utf8)
+        {
+          throw HubOwnerCarrier.comparisonFailure
+        }
       } else {
         original = nil
       }
