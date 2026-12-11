@@ -613,7 +613,7 @@ struct TurnNoteRow: View {
 
   /// Failed before the runtime took it: the coordinator marks every turn it hands over `acknowledged`,
   /// or `unknown` when the answer was lost.
-  var neverSent: Bool { turn.outcome == .failed && turn.submission == .prepared }
+  var neverSent: Bool { DenseTranscript.isNeverSent(turn) }
 
   var text: String {
     if neverSent { return "Not sent." }
