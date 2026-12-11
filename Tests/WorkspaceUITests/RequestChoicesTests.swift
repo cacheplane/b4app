@@ -54,11 +54,18 @@ import WorkspaceProtocol
 
   @Test func severalAnswersGoInTheOrderTheQuestionListsThem() {
     let options = ["red", "green", "blue"]
-    #expect(RequestChoices.answer(options: options, chosen: ["blue", "red"], other: "") == ["red", "blue"])
-    #expect(
-      RequestChoices.answer(options: options, chosen: ["green"], other: "  teal ") == ["green", "teal"])
+    #expect(RequestChoices.answer(options: options, chosen: [2, 0], other: "") == ["red", "blue"])
+    #expect(RequestChoices.answer(options: options, chosen: [1], other: "  teal ") == ["green", "teal"])
     #expect(RequestChoices.answer(options: options, chosen: [], other: " ") == [])
-    // A label the question does not list is not an answer to it.
-    #expect(RequestChoices.answer(options: options, chosen: ["pink"], other: "") == [])
+    // A position the question does not have is not an answer to it.
+    #expect(RequestChoices.answer(options: options, chosen: [3, -1], other: "") == [])
+  }
+
+  /// Ticks are kept by position: two options with the same label are two ticks, and ticking one
+  /// answers it once.
+  @Test func twoOptionsWithOneLabelAreTickedApart() {
+    let options = ["Yes", "No", "Yes"]
+    #expect(RequestChoices.answer(options: options, chosen: [2], other: "") == ["Yes"])
+    #expect(RequestChoices.answer(options: options, chosen: [0, 2], other: "") == ["Yes", "Yes"])
   }
 }

@@ -35,7 +35,7 @@ struct RuntimeRequestCard: View {
   let request: RuntimeRequest
   @State private var answers: [String: String] = [:]
   /// The options ticked in each question that takes several, by question id.
-  @State private var chosen: [String: Set<String>] = [:]
+  @State private var chosen: [String: Set<Int>] = [:]  // ticked options by position, per question
 
   private var details: JSONValue? { request.payload["request"] }
   private var answerable: Bool { request.payload["answerable"]?.boolValue ?? false }
@@ -118,9 +118,9 @@ struct RuntimeRequestCard: View {
         Text(question["question"]?.stringValue ?? "").llaSmall().fixedSize(horizontal: false, vertical: true)
         let options = question["options"]?.arrayValue ?? []
         if RequestChoices.isMultiSelect(question) {
-          ForEach(Array(options.enumerated()), id: \.offset) { _, option in
+          ForEach(Array(options.enumerated()), id: \.offset) { index, option in
             let label = option["label"]?.stringValue ?? ""
-            Toggle(label, isOn: ticked(label, in: id))
+            Toggle(label, isOn: ticked(index, in: id))
               .font(LLAFont.small)
               #if os(macOS)
                 .toggleStyle(.checkbox)
@@ -175,18 +175,18 @@ struct RuntimeRequestCard: View {
     var payload = answers.filter { !$0.value.isEmpty }.mapValues { [$0] }
     for question in questions where RequestChoices.isMultiSelect(question) {
       let id = question["id"]?.stringValue ?? ""
-      let options = (question["options"]?.arrayValue ?? []).compactMap { $0["label"]?.stringValue }
+      let options = (question["options"]?.arrayValue ?? []).map { $0["label"]?.stringValue ?? "" }
       let answer = RequestChoices.answer(options: options, chosen: chosen[id] ?? [], other: answers[id] ?? "")
       payload[id] = answer.isEmpty ? nil : answer
     }
     return payload
   }
 
-  private func ticked(_ label: String, in id: String) -> Binding<Bool> {
+  private func ticked(_ index: Int, in id: String) -> Binding<Bool> {
     Binding(
-      get: { chosen[id]?.contains(label) ?? false },
+      get: { chosen[id]?.contains(index) ?? false },
       set: { on in
-        if on { chosen[id, default: []].insert(label) } else { chosen[id]?.remove(label) }
+        if on { chosen[id, default: []].insert(index) } else { chosen[id]?.remove(index) }
       })
   }
 
