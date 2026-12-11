@@ -142,6 +142,7 @@ ID_PREFIX = os.environ.get("FAKE_CODEX_ID_PREFIX", "")
 loaded = {}
 deleted = set()
 hanging = None
+compacting = False
 experimental = False
 # Background terminals by thread: {"itemId", "processId", "command"}, as `thread/backgroundTerminals/list`.
 terminals = {}
@@ -402,6 +403,7 @@ while True:
             continue
         if "hang" in text:
             hanging = (thread_id, turn_id)
+            compacting = "compacting" in text
             continue
         if "background" in text:
             start_command(thread_id, turn_id, "sleep 60")
@@ -506,6 +508,10 @@ while True:
         expected = params.get("expectedTurnId")
         if not (hanging and hanging[0] == thread_id):
             send({"id": req_id, "error": {"code": -32600, "message": "no active turn to steer"}})
+        elif compacting:
+            # As 0.166.0 answered live (2026-12-11) a steer sent while `/compact` ran.
+            send({"id": req_id, "error": {"code": -32600, "message": "cannot steer a compact turn", "data": {
+                "codexErrorInfo": {"activeTurnNotSteerable": {"turnKind": "compact"}}}}})
         elif hanging[1] != expected:
             send({"id": req_id, "error": {"code": -32600, "message": "expected active turn id `%s` but found `%s`"
                                           % (expected, hanging[1])}})

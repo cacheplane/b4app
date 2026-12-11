@@ -175,6 +175,30 @@ private let banana = "Also say the word banana at the end."
     await adapter.dispose()
   }
 
+  /// Codex refuses a steer while it compacts the thread (`activeTurnNotSteerable`, seen live 2026-12-11):
+  /// refused in the app's words, as the wrong-turn refusal is, never Codex's own as an internal error.
+  @Test func aSteerDuringACompactionIsRefusedInTheAppsWords() async throws {
+    let file = paramsFile()
+    defer { try? FileManager.default.removeItem(at: file) }
+    let adapter = makeAdapter(["FAKE_CODEX_PARAMS": file.path])
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
+    let receipt = try await adapter.sendTurn(
+      ref, input: TurnInput(operationId: "op1", text: "hang compacting"))
+    let turn = try #require(receipt.nativeTurnId)
+    do {
+      try await adapter.steer(ref, turn: ActiveTurnRef(nativeTurnId: turn), text: banana, itemId: "item-1")
+      Issue.record("a steer during a compaction should be refused")
+    } catch {
+      let failure = WorkspaceError.from(error)
+      #expect(failure.code == .protocolInvalid)
+      #expect(failure.details?["reason"]?.stringValue == "steer_refused")
+      #expect(failure.details?["nativeMessage"]?.stringValue == "cannot steer a compact turn")
+      #expect(failure.message == "Codex is compacting this thread, so the message was not sent.")
+    }
+    #expect(try recorded("turn/start", in: file).count == 1)
+    await adapter.dispose()
+  }
+
   @Test func aCommandDuringATurnIsRefusedAndSendsNothing() async throws {
     let file = paramsFile()
     defer { try? FileManager.default.removeItem(at: file) }
