@@ -371,8 +371,9 @@ public actor HubSync {
         } else {
           retained = anchor
         }
-        let offlineProof = unavailable && retained.wasObservedWithCredential(origin.rawReference)
-          && retained.observation?.binding.hubUserID.utf8.elementsEqual(account.hubUserId.utf8) == true
+        let observedUser = retained.observation?.binding.hubUserID
+        let sameUser = observedUser?.utf8.elementsEqual(account.hubUserId.utf8) == true
+        let offlineProof = unavailable && sameUser && retained.wasObservedWithCredential(origin.rawReference)
         guard requirement == .legacyOnly || offlineProof else { throw error }
         let admitted = ProtocolSyncAdmission(snapshot: retained, origin: origin, checkOwner: checkOwner)
         try admitted.requireCurrent()
