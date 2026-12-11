@@ -123,6 +123,7 @@ enum DenseTranscript {
       return
         "\(item.payload["server"]?.stringValue ?? "mcp") / \(item.payload["tool"]?.stringValue ?? "tool")"
     case "webSearch": return "Web search"
+    case "collabAgentToolCall" where item.payload["tool"]?.stringValue == "wait": return "Wait for agents"
     case TaskList.itemType: return "Plan"
     case "toolUse":
       let name = item.payload["name"]?.stringValue ?? "Tool"
@@ -142,7 +143,7 @@ enum DenseTranscript {
 
   private static let toolTypes: Set<String> = [
     "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch", "imageView",
-    "toolCall", "toolUse", "collabAgentToolCall", "imageGeneration",
+    "toolCall", "toolUse", "collabAgentToolCall", "imageGeneration", "subAgent",
   ]
 
   /// Claude Code tools that keep a plan, a task list or the conversation, rather than act.
@@ -544,11 +545,13 @@ extension DenseTranscript {
     item.role == .tool || (item.role == .assistant && item.type != "agentMessage")
   }
 
-  /// A call that starts a sub-agent: Claude Code's `Task` (`Agent` since 2.1) and Codex's
-  /// `collabAgentToolCall`.
+  /// A call that starts a sub-agent: Claude Code's `Task` (`Agent` since 2.1), Codex's agent item
+  /// (`agent: true`) and its `collabAgentToolCall`, except `wait`, which waits for agents already
+  /// started.
   private static func startsAgent(_ item: DisplayItem) -> Bool {
+    if item.payload["agent"]?.boolValue == true { return true }
     switch item.type {
-    case "collabAgentToolCall": return true
+    case "collabAgentToolCall": return item.payload["tool"]?.stringValue != "wait"
     case "toolUse": return ["Task", "Agent"].contains(item.payload["name"]?.stringValue)
     default: return false
     }
@@ -559,7 +562,7 @@ extension DenseTranscript {
     !children.isEmpty || startsAgent(item)
   }
 
-  /// "Agent: <text>": the call's `input.description`, else the first line of its prompt (Codex's
+  /// "Agent: <text>": the item's `title`, else the call's `input.description`, else the first line of its prompt (Codex's
   /// `prompt`, or `input.prompt`), trimmed and cut at `nameLimit`; "Agent" without one.
   static func agentTitle(of item: DisplayItem) -> String {
     func firstLine(_ value: JSONValue?) -> String {
@@ -568,7 +571,8 @@ extension DenseTranscript {
       return first.trimmingCharacters(in: .whitespacesAndNewlines)
     }
     let sources = [
-      item.payload["input"]?["description"], item.payload["prompt"], item.payload["input"]?["prompt"],
+      item.payload["title"], item.payload["input"]?["description"], item.payload["prompt"],
+      item.payload["input"]?["prompt"],
     ]
     guard let name = sources.lazy.map(firstLine).first(where: { !$0.isEmpty }) else { return "Agent" }
     return "Agent: " + (name.count > nameLimit ? String(name.prefix(nameLimit - 1)) + "…" : name)

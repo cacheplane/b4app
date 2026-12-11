@@ -843,6 +843,29 @@ import WorkspaceProtocol
     ]
   }
 
+  /// Codex's agent item: one row from `subAgentActivity`, titled by its own payload.
+  @Test func codexAgentRowIsTitledFromPayload() {
+    let agent = item(
+      "k1", role: .tool, type: "subAgent", status: "completed",
+      payload: ["agent": true, "title": "read_swift", "prompt": "ignored"])
+    #expect(DenseTranscript.isAgent(agent, children: []))
+    #expect(DenseTranscript.agentTitle(of: agent) == "Agent: read_swift")
+    #expect(DenseTranscript.isCountedStep(agent))
+    let call = item(
+      "k2", role: .tool, type: "collabAgentToolCall", payload: ["tool": "spawnAgent", "prompt": "Look."])
+    #expect(DenseTranscript.isAgent(call, children: []))
+    #expect(DenseTranscript.agentTitle(of: call) == "Agent: Look.")
+  }
+
+  /// Codex's `wait` call waits for agents; it is a step, titled as such, and starts none.
+  @Test func waitCallIsAStepNotAnAgent() {
+    let wait = item(
+      "w1", role: .tool, type: "collabAgentToolCall", status: "completed", payload: ["tool": "wait"])
+    #expect(!DenseTranscript.isAgent(wait, children: []))
+    #expect(DenseTranscript.title(of: wait) == "Wait for agents")
+    #expect(DenseTranscript.isCountedStep(wait))
+  }
+
   @Test func aRunningSubAgentIsNamedAndItsChildrenStayInside() throws {
     let running = entries(oneAgent(running: true), turns: [turn("t1", .running, nil)])
     let steps = try #require(line(running))

@@ -246,7 +246,7 @@ The B4 live check needs a server you run yourself: a B4 project with one `agent(
 
 ### Protocol qualification
 
-Everyday CI runs the package tests using the same workflow as main. They cover protocol admission and refusal, archive restore, phone compatibility and ownership changes. PR 180 also qualifies the storage and coordinator suites on the same revision with bounded parallelism and serial execution. To reproduce those two runs on an Apple silicon Mac with the project's Xcode toolchain:
+Everyday CI covers protocol admission and refusal, archive restore, phone compatibility and ownership changes. To include the native lock-contention regression, run the storage and coordinator suites on an Apple silicon Mac with the project's Xcode toolchain:
 
 ```bash
 ./Scripts/fetch-postgres.sh
