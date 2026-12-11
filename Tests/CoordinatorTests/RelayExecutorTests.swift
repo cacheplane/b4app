@@ -1032,6 +1032,35 @@ private func failure(
 
   // MARK: - turn.lookup
 
+  @Test func turnLookupFindsASteeredSend() async throws {
+    let (injected, _) = AsyncStream<AdapterEvent>.makeStream()
+    let log = SteerLog()
+    let h = try await RelayHarness.start(
+      adapterFactory: steerFactory(log: log, canSteer: true, injected: injected))
+    defer { Task { await h.close() } }
+    let connection = try await h.addCodex()
+    let thread = try await h.newThread(connection, in: try h.folder("work"))
+    let first = try result(
+      try await run(h.executor, .turnSend, TurnSend.Params(threadId: thread.id, text: "first")),
+      as: TurnSend.Result.self
+    ).turn
+    let id = UUID().uuidString.lowercased()
+    let steered = try result(
+      try await run(h.executor, id: id, .turnSend, TurnSend.Params(threadId: thread.id, text: "also")),
+      as: TurnSend.Result.self)
+    #expect(steered.turn.id == first.id)
+    #expect(steered.itemId != nil)
+    let found = try result(
+      try await run(h.executor, .turnLookup, TurnLookup.Params(operationId: id, threadId: thread.id)),
+      as: TurnLookup.Result.self)
+    #expect(found.state == .found)
+    #expect(found.turn?.id == first.id)
+    let elsewhere = try result(
+      try await run(h.executor, .turnLookup, TurnLookup.Params(operationId: id, threadId: "t-other")),
+      as: TurnLookup.Result.self)
+    #expect(elsewhere.state == .none)
+  }
+
   @Test func turnLookupReportsInFlightFoundAndNone() async throws {
     let h = try await RelayHarness.start(extraEnvironment: ["B4APP_CODEX_REQUEST_TIMEOUT": "2"])
     defer { Task { await h.close() } }
