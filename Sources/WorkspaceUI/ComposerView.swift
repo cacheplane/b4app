@@ -38,9 +38,12 @@ struct ComposerView: View {
   /// cannot see that, so it goes by the connection's kind: Codex and Claude Code steer, B4 never does.
   static func steers(_ kind: ConnectionKind?) -> Bool { kind == .codex || kind == .claude }
 
-  /// A turn that a send can join: running or waiting for the owner. One being sent, stopping, or whose
-  /// outcome is unknown still refuses a send, as before.
-  static func joins(_ turn: Turn) -> Bool { turn.status == .running || turn.status == .waitingForUser }
+  /// A turn that a send can join: running or waiting for the owner, with the runtime's own id (the
+  /// coordinator steers only a turn the runtime has named). One being sent, stopping, or whose outcome
+  /// is unknown still refuses a send, as before.
+  static func joins(_ turn: Turn) -> Bool {
+    (turn.status == .running || turn.status == .waitingForUser) && turn.nativeTurnId != nil
+  }
 
   private var steers: Bool { Self.steers(model.connection(id: detail.thread.connectionId)?.kind) }
 

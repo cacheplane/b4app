@@ -536,8 +536,12 @@ extension WorkspaceModel {
       accept(threadId: turn.threadId, id: send.id, as: .accepted(turnId: turn.id), turnId: turn.id)
     }
     // One the runtime refused (`notSent`) was not taken: it settles nothing; the reply or a lookup does.
+    // Nor does any item while the send's reply is awaited: the Mac stores the item before the runtime
+    // takes it, and its event can arrive ahead of a refusal. Only a send whose reply was lost settles here.
     for item in items where item.payload["notSent"]?.boolValue != true {
-      guard let send = pendingSends[item.threadId], Self.carries(item, send.id) else { continue }
+      guard let send = pendingSends[item.threadId], !send.inFlight, Self.carries(item, send.id) else {
+        continue
+      }
       if send.itemId == nil { pendingSends[item.threadId]?.itemId = item.id }
       guard send.state.turnId == nil, let turnId = item.turnId else { continue }
       accept(threadId: item.threadId, id: send.id, as: .accepted(turnId: turnId), turnId: turnId)

@@ -42,9 +42,10 @@ import WorkspaceProtocol
 
 /// Stop stands beside Send while a thread's agents work after its turn ended.
 @Suite struct ComposerControlsTests {
-  private func turn(_ status: TurnStatus, openWork: Int = 0) -> Turn {
+  private func turn(_ status: TurnStatus, openWork: Int = 0, nativeTurnId: String? = "n-t") -> Turn {
     Turn(
-      id: "t", threadId: "th", operationId: "op", status: status, submission: .acknowledged,
+      id: "t", threadId: "th", operationId: "op", nativeTurnId: nativeTurnId, status: status,
+      submission: .acknowledged,
       outcome: status == .terminal ? .completed : nil, openWork: openWork,
       createdAt: "2026-11-01T10:00:00Z", updatedAt: "2026-11-01T10:00:00Z")
   }
@@ -67,6 +68,18 @@ import WorkspaceProtocol
     case .terminal: #expect(controls == .stop)
     }
     #expect(ComposerView.controls(activeTurn: nil, openWork: 0, steers: true) == .send)
+  }
+
+  /// The coordinator steers only a turn the runtime has named: before its native id arrives a running
+  /// turn keeps Stop alone, as Stop's own check does.
+  @Test func aTurnWithoutItsNativeIdKeepsStop() {
+    for status in [TurnStatus.running, .waitingForUser] {
+      #expect(
+        ComposerView.controls(activeTurn: turn(status, nativeTurnId: nil), openWork: 0, steers: true) == .stop
+      )
+      #expect(!ComposerView.joins(turn(status, nativeTurnId: nil)))
+      #expect(ComposerView.joins(turn(status)))
+    }
   }
 
   /// Only Codex and Claude Code take a message during a turn; B4 never does, so its turn keeps Stop.
