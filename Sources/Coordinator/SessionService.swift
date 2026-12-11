@@ -29,6 +29,7 @@ public actor SessionService {
     public var checkRetryDelays: [Duration]
     /// How often deleted threads' runtime copies are retried (deleting threads); zero runs no sweep loop.
     public var threadDeleteSweep: Duration
+    var currentProtocolAccount: (@Sendable () -> AccountRow?)?
 
     public init(
       database: WorkspaceDatabase, eventLog: EventLog, diagnostics: DiagnosticsService,
@@ -71,6 +72,7 @@ public actor SessionService {
 
   let context: Context
   var adapters: [String: any AgentAdapter] = [:]
+  var stagedProtocolProfiles: [Data: StagedProtocolProfile] = [:]
   var pumps: [String: Task<Void, Never>] = [:]
   /// Connections with a background check in progress (`inspectInBackground`).
   var runningChecks: Set<String> = []
@@ -152,6 +154,7 @@ public actor SessionService {
   /// before the first suspension, so a second call does nothing.
   public func shutdown() async {
     closing = true
+    stagedProtocolProfiles.removeAll()
     for (id, pump) in pumps { pump.cancel(); pumps[id] = nil }
     let disposing = Array(adapters.values)
     adapters = [:]

@@ -381,8 +381,9 @@ private let acme = AuthSession(
     #expect(await fake.pushed.flatMap { $0 }.allSatisfy { $0.rowId != profile.id })
   }
 
-  @Test func replacingTheCredentialRefusesSyncWithTheOldProof() async throws {
-    let rig = try await AccountRig.start()
+  @Test func verifiedAccountProjectsAtomicallyAndCredentialReplacementRefusesOldProof() async throws {
+    let factory = HistoricalFactoryWitness()
+    let rig = try await AccountRig.start(adapterFactory: factory.makeFactory())
     defer { Task { await rig.close() } }
     let fake = await rig.hub.add(ann)
     await fake.setReadiness(Self.protocolReadiness(minimum: 2))
@@ -406,14 +407,51 @@ private let acme = AuthSession(
     #expect(outbound.value?["agentId"] == .string("fixture-agent"))
     #expect(outbound.value?["authMode"] == nil)
     #expect(outbound.value?["authHeaderName"] == nil)
+    try await ProtocolProjectionChecks.verifyAdmission(in: scope)
+    let staged = try await ProtocolProjectionChecks.verifyAtomicProjection(
+      in: scope, log: rig.coordinator.eventLog)
+    #expect(throws: WorkspaceError.self) {
+      try db.saveLegacyHubLink(link, membershipChange: .replace)
+    }
+    #expect(try db.hubLink()?.tokenRef == link.tokenRef)
+
+    scope.refuseNewWork()
+    let retired = await #expect(throws: WorkspaceError.self) {
+      try await scope.sessions.applyStagedProtocolProjection(
+        staged.projection, position: staged.next, segments: [])
+    }
+    scope.admitWorkAgain()
+    #expect(retired?.code == .protocolInvalid)
+
+    db.deviceId = "another-device"
+    let wrongDevice = await #expect(throws: WorkspaceError.self) {
+      try await scope.sessions.applyStagedProtocolProjection(
+        staged.projection, position: staged.next, segments: [])
+    }
+    db.deviceId = link.deviceId
+    #expect(wrongDevice?.code == .protocolInvalid)
+
     link.tokenRef = SecretRef.make().rawValue
     try db.saveHubLink(link)
+    let stale = await #expect(throws: WorkspaceError.self) {
+      try await scope.sessions.applyStagedProtocolProjection(
+        staged.projection, position: staged.next, segments: [])
+    }
+    #expect(stale?.code == .protocolInvalid)
+    #expect(try staged.stored(in: db).revision == staged.projection.precondition.revision)
     try rig.addThread("after-credential-change")
-    let before = await fake.pushed.count
     await #expect(throws: WorkspaceError.self) { _ = try await scope.hub.pushNow() }
-    #expect(await fake.pushed.count == before)
+    #expect(await fake.pushed.flatMap { $0 }.allSatisfy { $0.rowId != "after-credential-change" })
     #expect(try db.unsyncedChanges(limit: 500).contains { $0.rowId == "after-credential-change" })
     #expect(try db.hubLink()?.tokenRef == link.tokenRef)
+
+    await scope.sessions.shutdown()
+    let closed = await #expect(throws: WorkspaceError.self) {
+      try await scope.sessions.applyStagedProtocolProjection(
+        staged.projection, position: staged.next, segments: [])
+    }
+    #expect(closed?.code == .unsupportedCapability)
+    #expect(factory.count == 0)
   }
 
   private static func protocolReadiness(minimum: Int) -> HubReadiness {
