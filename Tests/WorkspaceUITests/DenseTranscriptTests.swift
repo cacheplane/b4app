@@ -1119,10 +1119,39 @@ import WorkspaceProtocol
     let agentRow = try #require(row("a1", in: result))
     #expect(agentRow.mark == .running)
     #expect(agentRow.startedAt == Self.began)
-    #expect(try #require(row("k1", in: result)).mark == .running)
+    let child = try #require(row("k1", in: result))
+    #expect(child.mark == .running)
+    #expect(child.startedAt != nil)
     let other = try #require(row("c1", in: result))
     #expect(other.mark == .unfinished)
     #expect(other.state == "Unfinished")
+  }
+
+  @Test func aNestedOpenAgentRunsWithItsChild() throws {
+    let items = [
+      user("u1"), agent("a1", status: "inProgress", agent: true),
+      agent("a2", status: "inProgress", parent: "a1", agent: true),
+      native(command("k1", status: "inProgress"), parent: "a2"),
+      message("m1", text: "I started agents."),
+    ]
+    let result = entries(
+      items, turns: [turn("t1", .terminal, .completed, openWork: 2)], open: ["t1", "a1", "a2"])
+    let nested = try #require(row("a2", in: result))
+    #expect(nested.mark == .running)
+    #expect(nested.startedAt != nil)
+    #expect(try #require(row("k1", in: result)).mark == .running)
+  }
+
+  @Test func anUnflaggedTaskSettlesUnfinishedWhileTheLineStillRuns() throws {
+    let result = entries(
+      [user("u1"), agent("a1", status: "inProgress"), message("m1", text: "Started.")],
+      turns: [turn("t1", .terminal, .completed, openWork: 1)], open: ["t1"])
+    let unflagged = try #require(row("a1", in: result))
+    #expect(unflagged.mark == .unfinished)
+    #expect(unflagged.startedAt == nil)
+    let steps = try #require(line(result))
+    #expect(steps.state == .running)
+    #expect(steps.text == "Working")
   }
 
   @Test func everyMessageStaysVisibleWhileOpenWorkRuns() {

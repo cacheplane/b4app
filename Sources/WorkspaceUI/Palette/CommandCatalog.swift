@@ -439,14 +439,19 @@ extension WorkspaceModel {
       guard let turn = openTurn(of: thread.id) else {
         guard openWork(of: thread.id) > 0 else { return .unavailable("No turn is running.") }
         if let reason = controlsDisabledReason(for: thread) { return .unavailable(reason) }
-        return canStop(thread) ? .available : .unavailable("The turn is already stopping.")
+        return canStop(thread)
+          ? .available
+          : .unavailable(runtimeUnavailableReason(for: thread) ?? "The turn is already stopping.")
       }
       guard detail?.thread.id == thread.id else {
         return .unavailable("Open the thread to stop its turn.")
       }
       if let reason = controlsDisabledReason(for: thread) { return .unavailable(reason) }
       if turn.nativeTurnId == nil { return .unavailable("The turn has not started yet.") }
-      if turn.status == .stopping || !canStop(thread) { return .unavailable("The turn is already stopping.") }
+      if turn.status == .stopping { return .unavailable("The turn is already stopping.") }
+      if !canStop(thread) {
+        return .unavailable(runtimeUnavailableReason(for: thread) ?? "The turn is already stopping.")
+      }
       return .available
     case .threadCheckAgain, .threadAbandon:
       if let reason = controlsDisabledReason(for: thread) { return .unavailable(reason) }

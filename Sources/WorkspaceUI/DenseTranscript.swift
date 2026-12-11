@@ -450,7 +450,9 @@ enum DenseTranscript {
   {
     if let turn, runningStatuses.contains(turn.status) { return item }
     if hasOpenWork(turn), underOpenAgent || isOpenAgent(item) { return item }
-    let word = turn?.status == .reconciling ? "unknown" : "unfinished"
+    let reconciling = turn?.status == .reconciling
+    let toolWord = reconciling ? "unknown" : "unfinished"
+    let taskWord = reconciling ? "unknown" : "stopped"
     // A task list's own status is always completed; it is its steps that a turn can leave open. Its
     // steps say "stopped" (`TaskListRow` reads it).
     if item.type == TaskList.itemType, case .object(var members) = item.payload,
@@ -461,7 +463,7 @@ enum DenseTranscript {
           guard step["status"]?.stringValue == "inProgress", case .object(var fields) = step else {
             return step
           }
-          fields["status"] = .string(word == "unfinished" ? "stopped" : word)
+          fields["status"] = .string(taskWord)
           return .object(fields)
         })
       var copy = item
@@ -471,7 +473,7 @@ enum DenseTranscript {
     guard item.role == .tool, item.payload["status"]?.stringValue == "inProgress",
       case .object(var members) = item.payload
     else { return item }
-    members["status"] = .string(word)
+    members["status"] = .string(toolWord)
     var copy = item
     copy.payload = .object(members)
     return copy

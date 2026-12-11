@@ -238,6 +238,22 @@ struct SelectionMotionTests {
     await model.disconnect()
   }
 
+  @Test func stopNamesTheRuntimeWhenItsConnectionIsGone() async throws {
+    let (model, transport) = try await connected()
+    var orphan = try #require(model.threads.first { $0.id == "quiet" })
+    orphan.connectionId = "gone"
+    let finished = Turn(
+      id: "u-quiet", threadId: "quiet", operationId: "op", nativeTurnId: "nt", status: .terminal,
+      submission: .acknowledged, outcome: .completed, openWork: 1,
+      createdAt: "2026-11-01T10:09:00Z", updatedAt: "2026-11-01T10:09:00Z")
+    transport.setRead(ThreadRead.Result(thread: orphan, turns: [finished], items: [], requests: []))
+    await model.openThread(id: "quiet")
+    #expect(
+      model.availability(of: .threadStop, target: .thread("quiet"))
+        == .unavailable("This thread's runtime is unavailable."))
+    await model.disconnect()
+  }
+
   @Test func modelChoicesAreTheComposerPickersOwn() async throws {
     let (model, _) = try await connected()
     let choices = model.choices(for: .threadModel, target: .thread("quiet"))
