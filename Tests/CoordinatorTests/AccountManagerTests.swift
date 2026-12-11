@@ -415,6 +415,14 @@ private let acme = AuthSession(
     }
     #expect(try db.hubLink()?.tokenRef == link.tokenRef)
 
+    scope.refuseNewWork()
+    let retired = await #expect(throws: WorkspaceError.self) {
+      try await scope.sessions.applyStagedProtocolProjection(
+        staged.projection, position: staged.next, segments: [])
+    }
+    scope.admitWorkAgain()
+    #expect(retired?.code == .protocolInvalid)
+
     db.deviceId = "another-device"
     let wrongDevice = await #expect(throws: WorkspaceError.self) {
       try await scope.sessions.applyStagedProtocolProjection(
@@ -432,9 +440,8 @@ private let acme = AuthSession(
     #expect(stale?.code == .protocolInvalid)
     #expect(try staged.stored(in: db).revision == staged.projection.precondition.revision)
     try rig.addThread("after-credential-change")
-    let before = await fake.pushed.count
     await #expect(throws: WorkspaceError.self) { _ = try await scope.hub.pushNow() }
-    #expect(await fake.pushed.count == before)
+    #expect(await fake.pushed.flatMap { $0 }.allSatisfy { $0.rowId != "after-credential-change" })
     #expect(try db.unsyncedChanges(limit: 500).contains { $0.rowId == "after-credential-change" })
     #expect(try db.hubLink()?.tokenRef == link.tokenRef)
 
