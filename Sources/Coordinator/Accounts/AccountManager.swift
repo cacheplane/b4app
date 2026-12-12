@@ -990,6 +990,7 @@ public actor AccountManager {
 
   private func restore(_ row: AccountRow) async {
     active = row
+    reason = nil
     // The last word on onboarding until `/v1/me` answers (the refresh below asks).
     needsOnboarding = row.needsOnboarding
     do {
@@ -998,10 +999,12 @@ public actor AccountManager {
       await copyLegacySecrets(row: row, database: database)
       await install(row: row, database: database)
     } catch {
-      logger.error(
-        "could not open account \(row.id, privacy: .public): \(WorkspaceError.from(error).message, privacy: .public)"
-      )
+      let failure = WorkspaceError.from(error)
+      logger.error("could not open account \(row.id, privacy: .public): \(failure.message, privacy: .public)")
       active = nil
+      // The registry row stays active, so the next start tries again; until then the sign-in screen
+      // says why this Mac is signed out, rather than nothing.
+      reason = .storeFailure(failure.code, orgName: row.orgName.isEmpty ? Self.unnamedOrg : row.orgName)
     }
   }
 

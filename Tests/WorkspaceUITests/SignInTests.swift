@@ -190,6 +190,24 @@ extension Array where Element == ScreenElement {
     #expect(tree.shows("This Mac was signed out of Brian's Org."))
   }
 
+  /// A start that could not open the account's data (D-280): the line names the fix.
+  @Test func aStoreThatWouldNotOpenSaysWhatToDo() async throws {
+    let tooNew = AccountStatus.Result(
+      state: .signedOut, reason: SignOutReason(kind: .storeTooNew, orgName: "Brian's Org"))
+    let newer = try await connected(tooNew)
+    let newerLine =
+      "A newer version of Agent Workspace updated this Mac's data for Brian's Org. Install that version to sign back in."
+    #expect(newer.accountState == .signedOut(reason: newerLine))
+    #expect(signInScreen(newer).shows(newerLine))
+
+    let unavailable = AccountStatus.Result(
+      state: .signedOut, reason: SignOutReason(kind: .storeUnavailable, orgName: "Brian's Org"))
+    let model = try await connected(unavailable)
+    let line = "This Mac couldn't open its data for Brian's Org. Sign in to try again."
+    #expect(model.accountState == .signedOut(reason: line))
+    #expect(signInScreen(model).shows(line))
+  }
+
   @Test func rootShowsOnboardingWhenNeeded() async throws {
     let transport = ScriptedTransport()
     let model = try await connected(onboarding(name: "Brian Love"), transport: transport)

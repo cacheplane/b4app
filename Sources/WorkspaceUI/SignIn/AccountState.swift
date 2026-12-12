@@ -10,7 +10,7 @@ public enum AccountState: Sendable, Equatable {
   /// restart never flashes one of them.
   case unknown
   /// Nobody is signed in. `reason` is the line the sign-in screen shows, when the hub signed this Mac
-  /// out ("This Mac was signed out of <org name>.").
+  /// out ("This Mac was signed out of <org name>.") or its account's data could not be opened.
   case signedOut(reason: String?)
   /// Signed up, not named yet. `prefillName` is Apple's name when Apple gave one.
   case needsOnboarding(prefillName: String?)
@@ -20,7 +20,7 @@ public enum AccountState: Sendable, Equatable {
   init(_ status: AccountStatus.Result, device: String = "Mac") {
     switch status.state {
     case .signedOut:
-      self = .signedOut(reason: status.reason.map { SignInCopy.signedOut(of: $0.orgName, device: device) })
+      self = .signedOut(reason: status.reason.map { SignInCopy.signedOut($0, device: device) })
     case .needsOnboarding:
       let name = status.account?.displayName.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
       self = .needsOnboarding(prefillName: name.isEmpty ? nil : name)
@@ -138,6 +138,23 @@ public enum SignInCopy {
 
   public static func signedOut(of orgName: String, device: String = "Mac") -> String {
     "This \(device) was signed out of \(orgName)."
+  }
+
+  /// The sign-in screen's line for `reason`.
+  public static func signedOut(_ reason: SignOutReason, device: String = "Mac") -> String {
+    switch reason.kind {
+    case .rejectedByHub: return signedOut(of: reason.orgName, device: device)
+    case .storeTooNew: return storeTooNew(reason.orgName, device: device)
+    case .storeUnavailable: return storeUnavailable(reason.orgName, device: device)
+    }
+  }
+
+  public static func storeTooNew(_ orgName: String, device: String = "Mac") -> String {
+    "A newer version of Agent Workspace updated this \(device)'s data for \(orgName). Install that version to sign back in."
+  }
+
+  public static func storeUnavailable(_ orgName: String, device: String = "Mac") -> String {
+    "This \(device) couldn't open its data for \(orgName). Sign in to try again."
   }
 
   /// The banner for the coordinator's left-open notice, in the UI's own words whatever its text.
