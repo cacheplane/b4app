@@ -12,7 +12,8 @@ import WorkspaceStorage
 
 enum TestAccount {
   /// Register an active account for `paths`' store, unless one is active already (a restart).
-  static func register(_ paths: PlatformPaths) throws {
+  /// `database` names another database for the account (one that does not exist, to fail its restore).
+  static func register(_ paths: PlatformPaths, database: String? = nil) throws {
     let endpoint = paths.postgres
     let registry = try AccountRegistry(
       endpoint: endpoint, binDir: endpoint.binDir!,
@@ -22,7 +23,7 @@ enum TestAccount {
     let row = AccountRow(
       id: AccountRegistry.newId(), hubURL: "http://localhost:8080",
       hubUserId: "o-test/u-\(UUID().uuidString.prefix(8).lowercased())", deviceId: "local",
-      database: endpoint.database, displayName: "Test", orgName: "Test Org")
+      database: database ?? endpoint.database, displayName: "Test", orgName: "Test Org")
     try registry.insert(row)
     try registry.activate(id: row.id, tokenRef: SecretRef.make().rawValue)
   }
@@ -30,9 +31,21 @@ enum TestAccount {
 
 extension Coordinator {
   /// `start`, signed in to a test account (`TestAccount.register`).
+  ///
+  /// A start that cannot open the account's database (the shared cluster refusing a connection with
+  /// "too many clients already", say) logs it and runs signed out, as a Mac's would. That throws here,
+  /// failing the one test: the accessors below would otherwise stop the whole test process on their
+  /// precondition, and with it every other test in the run.
   static func startSignedIn(options: CoordinatorOptions) async throws -> StartOutcome {
     try TestAccount.register(options.paths)
-    return try await start(options: options)
+    let outcome = try await start(options: options)
+    if case .running(let coordinator) = outcome, coordinator.accounts.current == nil {
+      await coordinator.close()
+      throw WorkspaceError(
+        .internalError,
+        "the coordinator started signed out: it could not restore the test account (see its log)")
+    }
+    return outcome
   }
 }
 
