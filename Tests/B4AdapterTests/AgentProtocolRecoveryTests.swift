@@ -1,0 +1,89 @@
+import Foundation
+import Testing
+
+@testable import B4Adapter
+
+@Suite struct AgentProtocolRecoveryTests {
+  private func recovery(_ value: AgentProtocol.Value) throws -> AgentProtocol.Recovery {
+    try JSONDecoder().decode(AgentProtocol.Recovery.self, from: JSONEncoder().encode(value))
+  }
+
+  @Test func replayIsScopedToTheCommittedImageAndGenericRequiresNoExtensions() throws {
+    let generic = try AgentProtocol.Replay(recovery: nil, channels: ["messages"], namespaces: [[]])
+    #expect(generic.body["since"] == nil)
+    #expect(generic.body["b4"] == nil)
+    let image = try recovery(protocolFixture("recovery"))
+    let replay = try AgentProtocol.Replay(recovery: image, channels: ["messages"], namespaces: [[]])
+    let generation = image.generation.rawValue.uuidString.lowercased()
+    #expect(replay.body["since"] == .unsignedInteger(2))
+    #expect(replay.body["b4"]?["generation"] == .string(generation))
+    func event(_ sequence: Int, _ epoch: String) throws -> AgentProtocolFrame {
+      let json = """
+        {"type":"event","method":"custom","params":{},"eventId":"b4e1.\(epoch).\(sequence)",
+         "seq":\(sequence),"b4":{"v":1,"generation":"\(epoch)"}}
+        """
+      return try AgentProtocolDecoder.decode(Data(json.utf8), policy: .negotiatedB4V1)
+    }
+    #expect(try replay.next(event(2, generation), after: 2) == nil)
+    #expect(try replay.next(event(7, generation), after: 2) == 7)
+    #expect(throws: AgentProtocolDiagnostic.resyncRequired) {
+      try replay.next(event(8, UUID().uuidString.lowercased()), after: 7)
+    }
+    var empty = try protocolFixture("empty recovery boundary")
+    empty["activity"] = .array([])
+    let zero = try AgentProtocol.Replay(recovery: recovery(empty), channels: ["messages"], namespaces: [[]])
+    #expect(zero.body["since"] == .unsignedInteger(0))
+  }
+
+  private func permissions(_ grants: String = "required") throws -> AgentProtocol.PermissionPolicy {
+    var agent = try protocolFixture("supported injection advertises schema and limits")
+    agent["capabilities"]?["run.b4.permissions"] = .object([
+      "v": .integer(1), "completeSet": .bool(true), "allowAlways": .bool(false),
+      "decisions": .array([.string("once"), .string("always"), .string("deny")]),
+      "grants": .string(grants), "responseSchema": .object(["type": .string("object")]),
+    ])
+    let value = try JSONDecoder().decode(AgentProtocol.Agent.self, from: JSONEncoder().encode(agent))
+    return try #require(AgentProtocol.PermissionPolicy(agent: value, selected: "/chat#agent"))
+  }
+
+  @Test func permissionChoicesRequireBothAgentAndPromptAuthority() throws {
+    var image = try protocolFixture("recovery")
+    var entry = try protocolFixture("pending")
+    entry["data"]?["payload"]?["allowAlways"] = .bool(true)
+    image["pending"] = .array([entry])
+    let item = try recovery(image).pending[0]
+    let policy = try permissions()
+    let now = Date()
+    #expect(AgentProtocol.Proposal(item, policy: nil, now: now).choices.isEmpty)
+    #expect(AgentProtocol.Proposal(item, policy: policy, now: now).choices == [.once, .deny])
+    let off = try permissions("off")
+    #expect(AgentProtocol.Proposal(item, policy: off, now: now).choices.isEmpty)
+    entry["data"]?["b4"]?["grant"] = nil
+    image["pending"] = .array([entry])
+    let missing = try recovery(image).pending[0]
+    #expect(AgentProtocol.Proposal(missing, policy: policy, now: now).choices.isEmpty)
+    #expect(AgentProtocol.Proposal(missing, policy: off, now: now).choices == [.once, .deny])
+  }
+
+  @Test func expiredPermissionCanOnlyBeDeniedAndUnknownSchemasStayReadOnly() throws {
+    var image = try protocolFixture("recovery")
+    var entry = try protocolFixture("pending")
+    entry["data"]?["b4"]?["status"] = .string("expired")
+    image["pending"] = .array([entry])
+    let current = try recovery(image)
+    let policy = try permissions()
+    let now = Date()
+    #expect(AgentProtocol.Proposal(current.pending[0], policy: policy, now: now).choices == [.deny])
+    #expect(throws: AgentProtocolTransportError.self) {
+      try AgentProtocol.response(current, policy: policy, id: UUID(), choices: [.once], now: now)
+    }
+    let command = try AgentProtocol.response(current, policy: policy, id: UUID(), choices: [.deny], now: now)
+    #expect(command.method == .inputRespond)
+    #expect(command.params["response"]?["decision"] == .string("deny"))
+    #expect(command.params["responses"] == nil)
+    entry["data"]?["payload"]?["type"] = .string("future")
+    image["pending"] = .array([entry])
+    let unknown = try recovery(image)
+    #expect(AgentProtocol.Proposal(unknown.pending[0], policy: policy, now: now).choices.isEmpty)
+  }
+}

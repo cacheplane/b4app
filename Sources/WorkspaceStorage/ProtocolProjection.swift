@@ -28,7 +28,7 @@ public struct ProtocolProjectionOwner: Sendable, CustomReflectable {
   public let nativeThreadId: String
   fileprivate let database: WorkspaceDatabase
   let binding: [String?]
-  fileprivate let peerProfile: String
+  let peerProfile: String
   let profileCreatedAt: String?
   public var customMirror: Mirror { Mirror(self, children: EmptyCollection<(label: String?, value: Any)>()) }
 }
@@ -64,7 +64,7 @@ public struct ProtocolProjectionPrecondition: Sendable {
   public let appliedSequence: UInt64?
   public let revision: String
   package let owner: ProtocolProjectionOwner
-  let coverage: ProtocolProjectionCoverage
+  package let coverage: ProtocolProjectionCoverage
 }
 
 public enum ProtocolProjectionPosition: Sendable {

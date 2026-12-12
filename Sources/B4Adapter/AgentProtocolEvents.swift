@@ -114,7 +114,7 @@ public struct AgentProtocolFailureReceipt: Encodable, Sendable {
     case inputID = "inputId", acceptedAt, replayed, disposition
   }
 
-  init(_ receipt: AgentProtocol.Receipt) {
+  package init(_ receipt: AgentProtocol.Receipt) {
     switch receipt.submission {
     case .b4(let id): submissionKind = .b4; submissionID = id
     case .agui: submissionKind = .agui; submissionID = nil

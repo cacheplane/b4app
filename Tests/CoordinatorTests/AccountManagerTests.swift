@@ -456,6 +456,32 @@ private let acme = AuthSession(
     #expect(factory.count == 0)
   }
 
+  @Test func stagedProtocolPermissionTestsRecoverAfterRestart() async throws {
+    let paths = try AccountRig.paths()
+    let secrets = MemorySecretStore()
+    let hub = AccountsHub()
+    let fake = await hub.add(ann)
+    await fake.setReadiness(Self.protocolReadiness(minimum: 2))
+    await fake.setOrgId("stable-org")
+    let peer = RecoveryPeer()
+    let first = try await AccountRig.start(paths: paths, secrets: secrets, hub: hub)
+    do {
+      _ = try await first.accounts.signIn(session: ann, hubURL: hubURL)
+      let scope = try first.accounts.scope()
+      _ = try await scope.hub.pushNow()
+      try await ProtocolPermissionTests.seed(scope, peer)
+    } catch {
+      await first.close()
+      throw error
+    }
+    await first.close()
+    let second = try await AccountRig.start(paths: paths, secrets: secrets, hub: hub)
+    defer { Task { await second.close() } }
+    let reopened = try second.accounts.scope()
+    _ = try await reopened.hub.pushNow()
+    try await ProtocolPermissionTests.verify(reopened, peer)
+  }
+
   private static func protocolReadiness(minimum: Int) -> HubReadiness {
     HubReadiness(
       ok: true, migrations: "current", minClientProtocol: minimum, supportedClientProtocol: 2,

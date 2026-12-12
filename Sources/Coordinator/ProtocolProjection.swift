@@ -1,4 +1,5 @@
 import B4Adapter
+import CryptoKit
 import Foundation
 import WorkspacePlatform
 import WorkspaceProtocol
@@ -21,15 +22,64 @@ extension SessionService {
   /// A future owner-local setup path can enroll a newly configured profile in this account scope.
   /// Existing rows (including archive rows with private auth) cannot acquire local provenance here.
   @discardableResult
-  func insertStagedProtocolProfile(_ configured: Connection) throws -> Connection {
+  func insertStagedProtocolProfile(_ configured: Connection) async throws -> Connection {
     let admission = try captureProjectionAdmission()
     var profile = configured
     profile.ownerDeviceId = nil
     profile.target = try validatedProtocolTarget(profile)
+    guard try db.connection(id: profile.id) == nil else { throw Self.projectionAdmissionFailure }
+    // Use a fresh creation identity for this enrollment. A failed keychain write must leave
+    // no database row, and an existing or imported row must never gain provenance.
+    profile.createdAt = Timestamp.now()
+    profile.updatedAt = profile.createdAt
+    let seal = try enrollmentReference(profile)
+    try admission.requireAccount()
+    do {
+      try await context.secretStore.putHere(seal, value: "protocol-enrolled-v1")
+    } catch { throw Self.projectionAdmissionFailure }
+    try admission.requireAccount()
+    guard !closing else { throw Self.projectionAdmissionFailure }
     let inserted = try db.insertProtocolProjectionProfile(profile, admission: admission)
     stagedProtocolProfiles[Data(inserted.id.utf8)] = StagedProtocolProfile(
       profile: inserted, admission: admission)
     return inserted
+  }
+
+  /// An imported row cannot authorize itself. This device-local marker is outside the workspace
+  /// archive and includes the original active account, device, credential references and endpoint.
+  private func enrollmentReference(_ profile: Connection) throws -> SecretRef {
+    guard let account = context.currentProtocolAccount?(), account.active else {
+      throw Self.projectionAdmissionFailure
+    }
+    let binding: [String?] = [
+      account.id, account.database, account.hubURL, account.hubUserId, account.deviceId, account.tokenRef,
+      profile.id, profile.createdAt, String(profile.profileRevision), profile.target, profile.nativeScope,
+      profile.peerProfile?.rawValue, profile.agentId, profile.authMode?.rawValue,
+      profile.authHeaderName, profile.authReference,
+    ]
+    let digest = SHA256.hash(data: try JSONEncoder().encode(binding))
+    guard let ref = SecretRef(rawValue: "secret:protocol-enrollment." + Data(digest).base64EncodedString())
+    else { throw Self.projectionAdmissionFailure }
+    return ref
+  }
+
+  func recoveryProfile(connectionId: String, threadId: String) async throws -> StagedProtocolProfile {
+    guard !closing else { throw Self.projectionAdmissionFailure }
+    let key = Data(connectionId.utf8)
+    if let existing = stagedProtocolProfiles[key] { return existing }
+    let admission = try captureProjectionAdmission()
+    guard let profile = try db.connection(id: connectionId),
+      try validatedProtocolTarget(profile).utf8.elementsEqual(profile.target.utf8)
+    else { throw Self.projectionAdmissionFailure }
+    _ = try db.protocolRecoveryFence(profile: profile, threadId: threadId, admission: admission)
+    let seal = try enrollmentReference(profile)
+    guard try await context.secretStore.readHere(seal) == "protocol-enrolled-v1", !closing else {
+      throw Self.projectionAdmissionFailure
+    }
+    _ = try db.protocolRecoveryFence(profile: profile, threadId: threadId, admission: admission)
+    let restored = StagedProtocolProfile(profile: profile, admission: admission)
+    stagedProtocolProfiles[key] = restored
+    return restored
   }
 
   func prepareStagedProtocolProjection(

@@ -42,6 +42,16 @@ final class ProtocolGrantSecretStore {
     }
   }
 
+  /// Use the enclosing admitted projection transaction without starting a second writer.
+  static func borrow<T>(
+    _ connection: PostgresConnection, owner: Owner, _ body: (ProtocolGrantSecretStore) throws -> T
+  ) throws -> T {
+    try ProtocolGrantProtection.verify(connection)
+    let store = ProtocolGrantSecretStore(connection: connection, owner: owner)
+    defer { store.connection = nil }
+    return try body(store)
+  }
+
   /// A reference is fresh; any collision refuses without overwriting an existing owner's value.
   func put(_ material: String, reference: SecretRef) throws {
     do {
@@ -60,6 +70,21 @@ final class ProtocolGrantSecretStore {
     } catch {
       throw Self.failure()
     }
+  }
+
+  /// Reject echoed authority inside the same protected transaction, including on later pages.
+  func refuseEchoes(in fields: [String]) throws {
+    guard let connection else { throw Self.failure() }
+    guard !fields.isEmpty else { return }
+    try ProtocolGrantProtection.verify(connection)
+    guard
+      try connection.execute(
+        """
+        SELECT 1 FROM public."protocolGrantSecrets" s, jsonb_array_elements_text($3::jsonb) AS f(value)
+        WHERE s."connectionId"=$1 AND s."threadId"=$2 AND strpos(f.value,s.material)>0 LIMIT 1
+        """, [owner.connectionId, owner.threadId, try ProjectionStore.json(fields)]
+      ).rows.isEmpty
+    else { throw Self.failure() }
   }
 
   /// No global/reference-only lookup: the transaction's fixed connection/thread owner is required.
