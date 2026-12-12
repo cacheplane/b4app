@@ -704,7 +704,9 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
         .nativeSessionMissing, "No Claude Code transcript found for session \(ref.nativeSessionId).")
     }
     let text = try String(contentsOfFile: file, encoding: .utf8)
-    let items = ClaudeTurnTracker.snapshotItems(transcriptLines: text.split(separator: "\n").map(String.init))
+    let items = ClaudeTurnTracker.snapshotItems(
+      transcriptLines: text.split(separator: "\n").map(String.init),
+      agents: Self.agentTranscripts(beside: file, sessionId: ref.nativeSessionId))
     return SessionSnapshot(
       ref: ref, title: nil, items: items, activeTurn: nil, pendingRequests: [], truncated: false)
   }
@@ -718,6 +720,26 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
       else { return nil }
       return ClaudeTurnTracker.tasks(transcriptLines: text.split(separator: "\n").map(String.init))
     }.value
+  }
+
+  /// The sub-agents' transcripts Claude Code keeps beside a session's (`<sessionId>/subagents/`):
+  /// each `agent-<id>.jsonl` whose `agent-<id>.meta.json` names the call that started it. A file
+  /// with no meta (Claude Code before the meta file) or no `toolUseId` names no call and is left out.
+  static func agentTranscripts(beside transcript: String, sessionId: String) -> [ClaudeAgentTranscript] {
+    let folder = ((transcript as NSString).deletingLastPathComponent as NSString)
+      .appendingPathComponent("\(sessionId)/subagents")
+    guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder) else { return [] }
+    return names.filter { $0.hasSuffix(".meta.json") }.sorted().compactMap { metaName in
+      let base = String(metaName.dropLast(".meta.json".count))
+      let meta = (folder as NSString).appendingPathComponent(metaName)
+      let lines = (folder as NSString).appendingPathComponent("\(base).jsonl")
+      guard let data = FileManager.default.contents(atPath: meta),
+        let value = try? JSONCoding.decoder.decode(JSONValue.self, from: data),
+        let call = value["toolUseId"]?.stringValue,
+        let text = try? String(contentsOfFile: lines, encoding: .utf8)
+      else { return nil }
+      return ClaudeAgentTranscript(toolUseId: call, lines: text.split(separator: "\n").map(String.init))
+    }
   }
 
   static func transcript(sessionId: String, under root: String) -> String? {
