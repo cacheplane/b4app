@@ -67,6 +67,16 @@ struct RuntimeRequestCard: View {
         }
         if connection?.kind == .b4 {
           Text("Historical request. No response will be sent.").llaCaption()
+          if request.kind == .userQuestion {
+            questions.disabled(true)
+          } else if answerable {
+            HStack(spacing: LLA.Space.s) {
+              ForEach(RequestChoices(payload: request.payload).choices) { choice in
+                if choice.decision != .allowAlways { choiceButton(choice) }
+              }
+            }
+            .disabled(true)
+          }
         } else if connection?.kind == .agentProtocol || request.id.hasPrefix("protocol.prompt.") {
           protocolPrompt
         } else if request.kind == .userQuestion {

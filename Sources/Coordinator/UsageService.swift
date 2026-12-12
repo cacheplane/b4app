@@ -233,12 +233,14 @@ extension SessionService {
     if try db.listConnections(includeDisabled: true).contains(where: { $0.authReference == ref.rawValue }) {
       return CredentialRemove.Result(removed: false)
     }
-    if protocolCredentialsInUse.contains(ref) {
+    if !closing && protocolCredentialsInUse.contains(ref) {
       pendingCredentialRemovals.insert(ref)
       return CredentialRemove.Result(removed: false)
     }
     protocolCredentials.removeValue(forKey: ref)
-    return CredentialRemove.Result(removed: try await context.secretStore.remove(ref))
+    let removed = try await context.secretStore.remove(ref)
+    temporaryCredentials.remove(ref)
+    return CredentialRemove.Result(removed: removed)
   }
 
   /// Close a connection's adapter so the next use builds one from the stored profile.

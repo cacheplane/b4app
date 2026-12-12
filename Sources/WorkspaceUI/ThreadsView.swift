@@ -268,7 +268,7 @@ struct ContinuityBanner: View {
         RecoveryNoticeActions {
           Button("Check again") { Task { await model.reconcileThread(id: thread.id) } }
             .buttonStyle(.llaSecondary)
-            .disabled(model.busy || model.runtimeUnavailableReason(for: thread) != nil)
+            .disabled(model.busy)
           Button("New thread") { Task { await model.openNewThread(environmentId: thread.environmentId) } }
             .buttonStyle(.llaPrimary)
             .disabled(model.newThreadEntryReason != nil)

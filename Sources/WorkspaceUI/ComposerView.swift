@@ -268,7 +268,7 @@ struct ComposerView: View {
   @ViewBuilder private var reconcileButtons: some View {
     Button("Check again") { Task { await model.reconcileThread(id: detail.thread.id) } }
       .buttonStyle(.llaSecondary)
-      .disabled(model.busy || model.runtimeUnavailableReason(for: detail.thread) != nil)
+      .disabled(model.busy)
       .accessibilityIdentifier("check-again")
     Button("Abandon turn", role: .destructive) {
       Task { await model.abandonTurn(threadId: detail.thread.id) }

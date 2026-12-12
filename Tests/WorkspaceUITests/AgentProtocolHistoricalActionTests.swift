@@ -233,8 +233,8 @@ nonisolated struct HistoricalActionCase: Sendable {
       for request in detail.requests { #expect(!model.canAnswer(request)) }
       let target = CommandTarget.thread(detail.thread.id)
       let commands = model.commands(for: target)
-      #expect(!commands.contains(.threadCheckAgain))
-      #expect(model.availability(of: .threadCheckAgain, target: target).reason != nil)
+      #expect(commands.contains(.threadCheckAgain))
+      #expect(model.availability(of: .threadCheckAgain, target: target) == .available)
       #expect(commands.contains(.threadAbandon) == (id == "staged-protocol"))
       #expect(!commands.contains(.threadModel) && !commands.contains(.threadPermission))
       // Historical unavailability must never masquerade as an offline Mac.

@@ -536,9 +536,12 @@ public enum CredentialAdd: WorkspaceCommand {
   public struct Params: Codable, Sendable, Equatable {
     public var label: String
     public var value: String
-    public init(label: String, value: String) {
+    /// A settings sheet owns this credential until save. Ordinary CLI credentials remain durable.
+    public var temporary: Bool?
+    public init(label: String, value: String, temporary: Bool? = nil) {
       self.label = label
       self.value = value
+      self.temporary = temporary
     }
   }
   public struct Result: Codable, Sendable, Equatable {

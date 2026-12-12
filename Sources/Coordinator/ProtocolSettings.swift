@@ -39,7 +39,10 @@ extension SessionService {
     }
     try db.checkProtocolSettings(admission)
     let inserted = try await insertStagedProtocolProfile(profile, under: admission)
-    if let ref { protocolCredentials.removeValue(forKey: ref) }
+    if let ref {
+      protocolCredentials.removeValue(forKey: ref)
+      temporaryCredentials.remove(ref)
+    }
     return try await publishSettings(inserted)
   }
 
@@ -96,7 +99,10 @@ extension SessionService {
     guard !closing, !Task.isCancelled else { throw Self.settingsRefusal }
     let changes = try db.changeProtocolSettings(
       from: current, to: next, rotate: rotate, admission: admission)
-    if let ref { protocolCredentials.removeValue(forKey: ref) }
+    if let ref {
+      protocolCredentials.removeValue(forKey: ref)
+      temporaryCredentials.remove(ref)
+    }
     if rotate {
       stagedProtocolProfiles[Data(current.id.utf8)] = nil
       for id in changes.threads {

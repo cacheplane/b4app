@@ -466,9 +466,19 @@ private let acme = AuthSession(
     let scope = try rig.accounts.scope()
     _ = try await scope.hub.pushNow()
     let saved = try await ProtocolSettingsChecks.verify(in: scope)
+    let picker = try await scope.sessions.credentialAdd(
+      .init(label: "Unsaved", value: "picker-fixture", temporary: true))
+    let cli = try await scope.sessions.credentialAdd(.init(label: "CLI", value: "cli-fixture"))
+    let temporary = try #require(SecretRef(rawValue: picker.reference))
+    let durable = try #require(SecretRef(rawValue: cli.reference))
+    let committed = try #require(saved.authReference.flatMap(SecretRef.init(rawValue:)))
     _ = try await rig.accounts.signIn(session: ann, hubURL: hubURL)
     let reopened = try rig.accounts.scope()
     _ = try await reopened.hub.pushNow()
+    let discarded = try await rig.secrets.read(temporary) == nil
+    let preserved = try await rig.secrets.read(durable) != nil
+    let retained = try await rig.secrets.read(committed) != nil
+    #expect(discarded && preserved && retained)
     try await ProtocolSettingsChecks.verifyAfterSignIn(saved, in: reopened, secrets: rig.secrets)
   }
 

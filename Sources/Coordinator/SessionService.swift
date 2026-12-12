@@ -80,6 +80,7 @@ public actor SessionService {
   var protocolCredentials: [SecretRef: Data] = [:]
   var protocolCredentialsInUse: Set<SecretRef> = []
   var pendingCredentialRemovals: Set<SecretRef> = []
+  var temporaryCredentials: Set<SecretRef> = []
   var stagedProtocolProfiles: [Data: StagedProtocolProfile] = [:]
   var pumps: [String: Task<Void, Never>] = [:]
   /// Connections with a background check in progress (`inspectInBackground`).
@@ -176,6 +177,11 @@ public actor SessionService {
     for (id, pump) in pumps { pump.cancel(); pumps[id] = nil }
     let disposing = Array(adapters.values)
     adapters = [:]
+    // Release unfinished picker credentials in their original scope before its database closes.
+    // Consult the stored rows too, in case a save committed but its reply was lost.
+    for ref in temporaryCredentials {
+      _ = try? await credentialRemove(.init(reference: ref.rawValue))
+    }
     await withTaskGroup(of: Void.self) { group in
       for adapter in disposing { group.addTask { await adapter.dispose() } }
     }
@@ -360,6 +366,13 @@ public actor SessionService {
     }
     let ref = SecretRef.make()
     try await context.secretStore.put(ref, value: params.value)
+    if params.temporary == true {
+      guard !closing, !Task.isCancelled else {
+        _ = try? await context.secretStore.remove(ref)
+        throw Self.settingsRefusal
+      }
+      temporaryCredentials.insert(ref)
+    }
     protocolCredentials[ref] = Data()
     return CredentialAdd.Result(reference: ref.rawValue, label: label)
   }

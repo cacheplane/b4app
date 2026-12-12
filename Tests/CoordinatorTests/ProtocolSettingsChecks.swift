@@ -104,7 +104,9 @@ enum ProtocolSettingsChecks {
   static func verify(in scope: AccountScope) async throws -> Connection {
     let sessions = scope.sessions
     let peer = CatalogPeer()
-    let key = try await sessions.credentialAdd(.init(label: "Test", value: "example-only")).reference
+    let key = try await sessions.credentialAdd(
+      .init(label: "Test", value: "example-only", temporary: true)
+    ).reference
     let params = ConnectionCatalog.Params(
       url: "https://EXAMPLE.invalid:443/Path/", peerProfile: .agentProtocol,
       authMode: .header, authHeaderName: "X-Api-Key", authReference: key)

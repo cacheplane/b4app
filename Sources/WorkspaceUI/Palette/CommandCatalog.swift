@@ -257,9 +257,8 @@ extension WorkspaceModel {
       } else if turn == nil, openWork(of: id) > 0 {
         list.append(.threadStop)
       }
-      if needsRecovery(thread), runtimeUnavailableReason(for: thread) == nil {
-        list.append(.threadCheckAgain)
-      }
+      // For read-only profiles the coordinator returns the local cache before adapter lookup.
+      if needsRecovery(thread) { list.append(.threadCheckAgain) }
       if turn?.status == .reconciling, canAbandon(thread) { list.append(.threadAbandon) }
       return list
     }
@@ -456,9 +455,6 @@ extension WorkspaceModel {
       }
       return .available
     case .threadCheckAgain, .threadAbandon:
-      if id == .threadCheckAgain, let reason = runtimeUnavailableReason(for: thread) {
-        return .unavailable(reason)
-      }
       if id == .threadAbandon, !canAbandon(thread) || openTurn(of: thread.id)?.status != .reconciling {
         return .unavailable("There is no turn you can abandon here.")
       }

@@ -41,6 +41,7 @@ actor CountingSecretStore: SecretStore {
     let selection = await model.discoverProtocolAgents(config, key: "private-fixture")
     let (bound, agents) = try #require(selection)
     #expect(agents == list.agents)
+    #expect(transport.recorded(.credentialAdd).first?.params["temporary"] == .bool(true))
     let saved = await model.saveProtocolSelection(bound, agentId: agents[0].id, label: "Remote")
     #expect(!saved)
     let catalog = try #require(transport.recorded(.connectionCatalog).first)

@@ -31,7 +31,8 @@ extension WorkspaceModel {
     let generation = accountGeneration
     var bound = config
     if config.authMode != .none {
-      guard !key.isEmpty, let ref = await storeKey(key, label: "Agent Protocol") else { return nil }
+      guard !key.isEmpty, let ref = await storeKey(key, label: "Agent Protocol", temporary: true)
+      else { return nil }
       guard generation == accountGeneration else { return nil }
       bound.authReference = ref
     } else if !key.isEmpty || config.authReference != nil {
@@ -78,7 +79,7 @@ extension WorkspaceModel {
     var reference: String?
     if let auth, auth != .none {
       guard !key.isEmpty else { return false }
-      reference = await storeKey(key, label: connection.label)
+      reference = await storeKey(key, label: connection.label, temporary: true)
       guard reference != nil else { return false }
     }
     guard generation == accountGeneration else { return false }
@@ -167,10 +168,11 @@ extension WorkspaceModel {
       CredentialRemove.self, CredentialRemove.Params(reference: reference), options: Self.mutation())
   }
 
-  private func storeKey(_ value: String, label: String) async -> String? {
+  private func storeKey(_ value: String, label: String, temporary: Bool? = nil) async -> String? {
     await perform {
       try await $0.request(
-        CredentialAdd.self, CredentialAdd.Params(label: label, value: value), options: Self.mutation()
+        CredentialAdd.self, CredentialAdd.Params(label: label, value: value, temporary: temporary),
+        options: Self.mutation()
       ).reference
     }
   }
