@@ -76,6 +76,9 @@ public actor SessionService {
   var protocolObservers: [Data: UUID] = [:]
   var protocolAnswersInFlight: Set<Data> = []
   var protocolOperationsInFlight: Set<UUID> = []
+  // Only newly issued, uncommitted endpoint references may be bound to a new destination.
+  var protocolCredentials: [SecretRef: Data] = [:]
+  var protocolCredentialsInUse: Set<SecretRef> = []
   var stagedProtocolProfiles: [Data: StagedProtocolProfile] = [:]
   var pumps: [String: Task<Void, Never>] = [:]
   /// Connections with a background check in progress (`inspectInBackground`).
@@ -228,7 +231,7 @@ public actor SessionService {
     case .b4:
       throw Self.legacyProtocolReadOnlyError
     case .agentProtocol:
-      throw Self.protocolUnavailableError
+      return try await addProtocolConnection(params)
     }
     let located = ExecutableLocator.find(
       executableName, explicitPath: params.executablePath, environment: context.environment)
@@ -356,6 +359,7 @@ public actor SessionService {
     }
     let ref = SecretRef.make()
     try await context.secretStore.put(ref, value: params.value)
+    protocolCredentials[ref] = Data()
     return CredentialAdd.Result(reference: ref.rawValue, label: label)
   }
 

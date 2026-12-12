@@ -456,6 +456,18 @@ private let acme = AuthSession(
     #expect(factory.count == 0)
   }
 
+  @Test func protocolSettingsBindDiscoveryAndCredentialChangesToTheOwner() async throws {
+    let rig = try await AccountRig.start()
+    defer { Task { await rig.close() } }
+    let fake = await rig.hub.add(ann)
+    await fake.setReadiness(Self.protocolReadiness(minimum: 2))
+    await fake.setOrgId("stable-org")
+    _ = try await rig.accounts.signIn(session: ann, hubURL: hubURL)
+    let scope = try rig.accounts.scope()
+    _ = try await scope.hub.pushNow()
+    try await ProtocolSettingsChecks.verify(in: scope, secrets: rig.secrets)
+  }
+
   @Test func stagedProtocolPermissionTestsRecoverAfterRestart() async throws {
     let paths = try AccountRig.paths()
     let secrets = MemorySecretStore()

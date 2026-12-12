@@ -85,7 +85,9 @@ enum B4ProjectInspector {
   }
 
   /// `node <cli> routes --json --cwd <root>` from the project directory with a 60 s budget.
-  static func routes(
+  /// The manifest describes the local project, including non-chat routes. Only the running
+  /// server's Agent Protocol catalog and schemas can establish selectable agent IDs.
+  static func projectRoutes(
     project: Project, node: String, environment: [String: String]
   ) async throws -> [LocalServerRoute] {
     let result = try await CommandRunner.run(

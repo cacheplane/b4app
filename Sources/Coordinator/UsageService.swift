@@ -196,7 +196,12 @@ extension SessionService {
     guard let connection = try db.connection(id: params.connectionId) else {
       throw WorkspaceError(.notFound, "Connection \(params.connectionId) does not exist.")
     }
-    if params.authReference != nil || params.clearAuth == true {
+    if connection.kind == .agentProtocol {
+      return try await editProtocolConnection(connection, params)
+    }
+    if params.authReference != nil || params.clearAuth == true || params.authMode != nil
+      || params.authHeaderName != nil
+    {
       if connection.kind == .b4 { throw Self.legacyProtocolReadOnlyError }
       throw WorkspaceError(.protocolInvalid, "Credential changes are not available for this connection.")
     }
@@ -228,6 +233,8 @@ extension SessionService {
     if try db.listConnections(includeDisabled: true).contains(where: { $0.authReference == ref.rawValue }) {
       return CredentialRemove.Result(removed: false)
     }
+    guard !protocolCredentialsInUse.contains(ref) else { return CredentialRemove.Result(removed: false) }
+    protocolCredentials.removeValue(forKey: ref)
     return CredentialRemove.Result(removed: try await context.secretStore.remove(ref))
   }
 

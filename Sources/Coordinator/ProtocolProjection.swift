@@ -6,7 +6,7 @@ import WorkspaceProtocol
 import WorkspaceStorage
 
 /// Enrollment lasts for this account scope. A later scope must reauthorize the profile before
-/// using its durable projection. RPC, import and adapter events do not enroll profiles.
+/// using its durable projection. Import and adapter events cannot enroll profiles.
 struct StagedProtocolProfile: Sendable {
   let profile: Connection
   let admission: ProtocolProjectionAdmission
@@ -19,11 +19,13 @@ struct StagedProtocolProjection: Sendable {
 }
 
 extension SessionService {
-  /// A future owner-local setup path can enroll a newly configured profile in this account scope.
+  /// Enroll a newly verified owner-local profile in this account scope.
   /// Existing rows (including archive rows with private auth) cannot acquire local provenance here.
   @discardableResult
-  func insertStagedProtocolProfile(_ configured: Connection) async throws -> Connection {
-    let admission = try captureProjectionAdmission()
+  func insertStagedProtocolProfile(
+    _ configured: Connection, under verified: ProtocolProjectionAdmission? = nil
+  ) async throws -> Connection {
+    let admission = try verified ?? captureProjectionAdmission()
     var profile = configured
     profile.ownerDeviceId = nil
     profile.target = try validatedProtocolTarget(profile)
@@ -47,7 +49,7 @@ extension SessionService {
 
   /// An imported row cannot authorize itself. This device-local marker is outside the workspace
   /// archive and includes the original active account, device, credential references and endpoint.
-  private func enrollmentReference(_ profile: Connection) throws -> SecretRef {
+  func enrollmentReference(_ profile: Connection) throws -> SecretRef {
     guard let account = context.currentProtocolAccount?(), account.active else {
       throw Self.projectionAdmissionFailure
     }
@@ -120,7 +122,7 @@ extension SessionService {
     return commit
   }
 
-  private func captureProjectionAdmission() throws -> ProtocolProjectionAdmission {
+  func captureProjectionAdmission() throws -> ProtocolProjectionAdmission {
     guard !closing, let current = context.currentProtocolAccount, let account = current(),
       account.active, !account.id.isEmpty, !account.deviceId.isEmpty,
       account.database.utf8.elementsEqual(db.endpoint.database.utf8)
@@ -168,7 +170,7 @@ extension SessionService {
       .map { $0.map { Data($0.utf8) } }
   }
 
-  private func validatedProtocolTarget(_ profile: Connection) throws -> String {
+  func validatedProtocolTarget(_ profile: Connection) throws -> String {
     guard profile.kind == .agentProtocol, profile.enabled, profile.profileRevision >= 0,
       let peer = profile.peerProfile, let agent = profile.agentId, !agent.isEmpty,
       let scope = profile.nativeScope,

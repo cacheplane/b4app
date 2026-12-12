@@ -144,7 +144,7 @@ public final class MirrorTransport: WorkspaceTransport {
       return "Starting a thread outside an environment is done on the Mac."
     case .turnAbandon, .threadReconcile, .workspaceReconcile, .workspaceStopLocalWork:
       return "Recovering and stopping local work is done on the Mac."
-    case .connectionAdd, .connectionInspect, .connectionLogin, .credentialAdd:
+    case .connectionCatalog, .connectionAdd, .connectionInspect, .connectionLogin, .credentialAdd:
       return "Setting up connections is done on the Mac."
     case .serverAdd, .serverStart, .serverStatus, .serverLogs, .serverRestart, .serverStop, .serverInspect,
       .serverRemove:

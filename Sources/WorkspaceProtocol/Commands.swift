@@ -11,6 +11,7 @@ public enum Method: String, Codable, Sendable, CaseIterable {
   case draftSave = "draft.save"
   case eventsSnapshot = "events.snapshot"
   case eventsReplay = "events.replay"
+  case connectionCatalog = "connection.catalog"
   case connectionAdd = "connection.add"
   case connectionInspect = "connection.inspect"
   case connectionLogin = "connection.login"
@@ -97,7 +98,8 @@ public enum Method: String, Codable, Sendable, CaseIterable {
       .accountAddPasskeyFinish, .accountRemoveIdentity, .accountDelete, .accountDismissNotice,
       .accountAppleLinkFinish, .credentialRemove, .threadDelete, .viewSettingsSet:
       return true
-    case .systemPing, .diagnosticsRead, .connectionList, .threadList, .draftRead, .eventsSnapshot,
+    case .systemPing, .diagnosticsRead, .connectionList, .connectionCatalog, .threadList, .draftRead,
+      .eventsSnapshot,
       .eventsReplay, .threadRead, .serverList, .serverStatus, .serverLogs, .workspaceActiveWork,
       .databaseStatus, .hubStatus, .environmentList, .turnLookup, .hubPair, .hubPairStatus, .settingsRead,
       .usageRead, .accountStatus, .accountPasskeyBegin, .accountAppleStart, .accountIdentities,

@@ -1,12 +1,11 @@
-import B4Adapter
 import Foundation
 import WorkspacePlatform
 import WorkspaceProtocol
 import WorkspaceStorage
 
 /// Owns local B4 project registrations and their servers (spec 9.4, 9.5, 10.3): one row per project,
-/// one owned instance per row, verified identity before every signal, readiness through `/healthz`,
-/// logs on disk. Attached endpoints are never touched here.
+/// one owned instance per row, verified identity before every signal, separate liveness and
+/// readiness checks, logs on disk. Attached endpoints are never touched here.
 public actor LocalServerService {
   public struct Context: Sendable {
     public var database: WorkspaceDatabase
@@ -37,6 +36,9 @@ public actor LocalServerService {
   // MARK: - Registry
 
   public func add(_ params: ServerAdd.Params) async throws -> ServerAdd.Result {
+    if let port = params.port, !(1...65535).contains(port) {
+      throw WorkspaceError(.protocolInvalid, "A managed server port must be between 1 and 65535.")
+    }
     let project = try B4ProjectInspector.locate(projectPath: params.projectPath)
     guard let node = await NodeLocator.resolve(environment: context.environment) else {
       throw WorkspaceError(
@@ -80,7 +82,7 @@ public actor LocalServerService {
     let port = try params.port ?? Ports.allocate()
     let environment = try B4ProjectInspector.childEnvironment(
       node: node.path, envFilePath: envFilePath, base: context.environment)
-    let routes = try await B4ProjectInspector.routes(
+    let routes = try await B4ProjectInspector.projectRoutes(
       project: project, node: node.path, environment: environment)
     let logDir = context.paths.logDir + "/servers"
     try PrivateFiles.ensurePrivateDirectory(logDir)
@@ -101,13 +103,13 @@ public actor LocalServerService {
     ServerAdd.Result(server: try require(id))
   }
 
-  /// Re-run route discovery for a registered project.
+  /// Refresh the CLI manifest without starting or contacting the server.
   public func inspect(id: String) async throws -> ServerAdd.Result {
     let server = try require(id)
     let project = try B4ProjectInspector.locate(projectPath: server.projectPath)
     let environment = try B4ProjectInspector.childEnvironment(
       node: server.nodePath, envFilePath: server.envFilePath, base: context.environment)
-    let routes = try await B4ProjectInspector.routes(
+    let routes = try await B4ProjectInspector.projectRoutes(
       project: project, node: server.nodePath, environment: environment)
     let updated =
       try db.updateLocalServer(id: server.id) {
@@ -159,7 +161,7 @@ public actor LocalServerService {
       await settle(id, current.task)
     }
     let server = try require(id)
-    if server.health == .ready, running[id] != nil { return ServerAdd.Result(server: server) }
+    if isReady(id: id) { return ServerAdd.Result(server: server) }
     // A stop of everything may have begun while this waited for an earlier operation.
     if closing { throw WorkspaceError(.signedOut, AccountManager.signedOutMessage) }
     let task = Task { try await self.launch(server) }
@@ -177,7 +179,7 @@ public actor LocalServerService {
   }
 
   private func launch(_ server: LocalServer) async throws -> ServerAdd.Result {
-    guard let port = server.requestedPort, let logPath = server.logPath else {
+    guard let port = server.requestedPort, (1...65535).contains(port), let logPath = server.logPath else {
       throw WorkspaceError(.internalError, "Server \(server.name) has no port or log path.")
     }
     if let live = running[server.id] {
@@ -227,9 +229,8 @@ public actor LocalServerService {
     running[server.id] = Running(process: process, identity: process.identity, monitor: nil)
     await publish(row)
 
-    let client = try B4HTTPClient(baseURL: "http://127.0.0.1:\(port)", timeout: 2)
     let deadline = ContinuousClock.now + Self.readinessTimeout
-    var ready = false
+    var probe = B4ManagedServerProbe.unreachable
     var exit: ExitStatus?
     // A stop of everything (the account signing out) cancels a start in flight rather than waiting
     // out the readiness timeout; the process is then terminated like one that never became ready.
@@ -238,23 +239,24 @@ public actor LocalServerService {
         exit = status
         break
       }
-      if (try? await client.health())?.status == "ready" {
-        ready = true
-        break
-      }
+      probe = await probeServer(row)
+      if probe == .ready { break }
       try? await Task.sleep(for: .milliseconds(250))
     }
-    guard ready else {
+    guard probe == .ready, !Task.isCancelled, verifyOwnership(row) else {
       running[server.id] = nil
       let reason: String
       if let exit {
         reason = "Server \(server.name) exited with status \(Self.describe(exit)) before it was ready"
-      } else if Task.isCancelled {
+      } else if verifyOwnership(row) {
         _ = await ManagedProcess.terminateGroup(pid: process.pid, gracePeriod: .seconds(3), process: process)
-        reason = "Server \(server.name) was stopped before it was ready"
+        let endpoint = probe == .notReady ? "/readyz" : "/healthz"
+        reason =
+          Task.isCancelled
+          ? "Server \(server.name) was stopped before it was ready"
+          : "Server \(server.name) failed \(endpoint) within \(Self.readinessTimeout)"
       } else {
-        _ = await ManagedProcess.terminateGroup(pid: process.pid, gracePeriod: .seconds(3), process: process)
-        reason = "Server \(server.name) did not answer /healthz within \(Self.readinessTimeout)"
+        reason = "Server \(server.name) lost its process identity before it was ready"
       }
       let tail = (try? LogRedactor.tail(path: logPath, lines: 20, afterOffset: nil).lines) ?? []
       row =
@@ -382,8 +384,30 @@ public actor LocalServerService {
       lines: tail.lines, offset: tail.offset, truncated: tail.truncated, logPath: logPath)
   }
 
+  /// Resolve an explicit managed catalog request against the owned process, never a caller URL,
+  /// cached route key or remembered port alone. No process is started or adopted by discovery.
+  func catalogTarget(id: String) throws -> String {
+    if closing { throw WorkspaceError(.signedOut, AccountManager.signedOutMessage) }
+    let server = try require(id)
+    guard server.health == .ready, inFlight[id]?.kind != .stop, let live = running[id] else {
+      throw WorkspaceError(
+        .endpointUnavailable, "Start \(server.name) and wait for readiness before inspecting its agents.",
+        details: ["serverId": .string(id)])
+    }
+    guard server.ownershipVerified, let port = server.actualPort, (1...65535).contains(port),
+      port == server.requestedPort, server.pid == live.identity.pid,
+      let startedAt = server.processStartedAt, abs(startedAt - live.identity.startedAt) < 1,
+      verifyOwnership(server)
+    else {
+      throw WorkspaceError(
+        .ownedProcessConflict, "The running project or its port no longer matches \(server.name).",
+        details: ["serverId": .string(id)])
+    }
+    return "http://127.0.0.1:\(port)"
+  }
+
   public func isReady(id: String) -> Bool {
-    running[id] != nil && (try? db.localServer(id: id))?.health == .ready
+    (try? catalogTarget(id: id)) != nil
   }
 
   /// Coordinator start: re-verify every remembered pid. A match is adopted; anything else is left
@@ -394,17 +418,21 @@ public actor LocalServerService {
       guard let references = try? db.connections(localServerId: server.id) else { continue }
       if !references.isEmpty, references.allSatisfy(\.isProtocolReadOnly) { continue }
       let pid = server.pid!
+      let probe = await probeServer(server)
+      if closing { return }
       if verifyOwnership(server), let identity = ProcessInspector.identity(pid: pid) {
-        let healthy = await isHealthy(server)
+        let healthy = probe == .ready
+        let endpoint = probe == .notReady ? "/readyz" : "/healthz"
         running[server.id] = Running(process: nil, identity: identity, monitor: nil)
         let row =
           try? db.updateLocalServer(id: server.id) {
             $0.health = healthy ? .ready : .unhealthy
+            $0.actualPort = healthy ? server.requestedPort : nil
             $0.ownershipVerified = true
             $0.statusMessage =
               healthy
               ? "ready on http://127.0.0.1:\(server.requestedPort ?? 0) (pid \(pid), adopted)"
-              : "pid \(pid) is alive but /healthz is not answering (adopted)"
+              : "pid \(pid) is alive but \(endpoint) failed (adopted)"
           }
         running[server.id]?.monitor = monitor(server.id)
         if let row { await publish(row) }
@@ -471,11 +499,9 @@ public actor LocalServerService {
       pid: pid, startedAt: startedAt, requiredArguments: [server.cliPath, String(port)])
   }
 
-  private func isHealthy(_ server: LocalServer) async -> Bool {
-    guard let port = server.requestedPort,
-      let client = try? B4HTTPClient(baseURL: "http://127.0.0.1:\(port)", timeout: 2)
-    else { return false }
-    return (try? await client.health())?.status == "ready"
+  private func probeServer(_ server: LocalServer) async -> B4ManagedServerProbe {
+    guard let port = server.requestedPort, verifyOwnership(server) else { return .unreachable }
+    return await B4ManagedServerProbe.check(port: port)
   }
 
   private func monitor(_ id: String) -> Task<Void, Never> {
@@ -488,12 +514,18 @@ public actor LocalServerService {
         if await self.checkProcess(id) { return }
         tick += 1
         if tick % 10 == 0 {
-          if let server = try? await self.require(id), await self.isHealthy(server) {
+          guard let server = try? await self.require(id) else { return }
+          let probe = await self.probeServer(server)
+          guard !Task.isCancelled else { return }
+          if probe == .ready {
             failures = 0
             if server.health == .unhealthy { await self.markHealth(id, .ready, "ready again") }
           } else {
             failures += 1
-            if failures >= 3 { await self.markHealth(id, .unhealthy, "/healthz failed \(failures) times") }
+            if failures >= 3 {
+              let endpoint = probe == .notReady ? "/readyz" : "/healthz"
+              await self.markHealth(id, .unhealthy, "\(failures) failed probes, last at \(endpoint)")
+            }
           }
         }
       }
@@ -521,10 +553,11 @@ public actor LocalServerService {
   }
 
   private func markHealth(_ id: String, _ health: LocalServerHealth, _ message: String) async {
-    guard
+    guard !Task.isCancelled, running[id] != nil,
       let row = try? db.updateLocalServer(
         id: id,
         {
+          if health == .ready { $0.actualPort = $0.requestedPort }
           $0.health = health
           $0.statusMessage = message
         })
@@ -561,13 +594,14 @@ public actor LocalServerService {
     return ids
   }
 
-  /// Route connections follow their server: `ready` while it answers, `offline` otherwise. The row
+  /// Process readiness alone cannot enable an Agent Protocol profile or revive historical B4.
+  /// Other connections follow their server: `ready` while it answers, `offline` otherwise. The row
   /// is updated here so a caller reads the new status as soon as the operation returns; the event
   /// goes through the session service's projection (`events()`), which also marks running turns
   /// `reconciling` and expires prompts when the transport is gone, exactly as for a harness exit.
   private func notifyConnections(serverId: String, ready: Bool) async {
     for connection in (try? db.connections(localServerId: serverId)) ?? []
-    where !connection.isProtocolReadOnly {
+    where !connection.isProtocolReadOnly && connection.kind != .agentProtocol {
       let status: ConnectionStatus = ready ? .ready : .offline
       guard connection.status != status || !ready else { continue }
       _ = try? db.updateConnection(id: connection.id) { $0.status = status }
