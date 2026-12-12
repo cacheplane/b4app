@@ -439,6 +439,7 @@ private let acme = AuthSession(
         staged.projection, position: staged.next, segments: [])
     }
     #expect(stale?.code == .protocolInvalid)
+    try await ProtocolOperationTests.verifyRevocation(in: scope)
     #expect(try staged.stored(in: db).revision == staged.projection.precondition.revision)
     try rig.addThread("after-credential-change")
     await #expect(throws: WorkspaceError.self) { _ = try await scope.hub.pushNow() }

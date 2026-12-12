@@ -162,7 +162,12 @@ extension WorkspaceDatabase {
           AND "targetRunId" IS NOT DISTINCT FROM $6 AND payload=$7::jsonb
           AND expectations=$8::jsonb AND fingerprint=$9 AND "grantReferences"='[]'::jsonb) AS exact,
         ("createdAt"::timestamptz <= clock_timestamp()
-          AND clock_timestamp() < "createdAt"::timestamptz + interval '604800 seconds') AS recent
+          AND clock_timestamp() < "createdAt"::timestamptz + interval '604800 seconds'
+          AND (kind<>'run.start' OR EXISTS (
+            SELECT 1 FROM public.turns t WHERE t."threadId"=$3 AND t."operationId"=$1
+              AND t.status='reconciling' AND t.submission='unknown' AND t."nativeTurnId" IS NULL
+              AND NOT EXISTS (SELECT 1 FROM public."displayItems" d
+                WHERE d."turnId"=t.id AND d.type='turnAbandoned')))) AS recent
       FROM public."protocolOperations" WHERE "operationId"=$1 FOR UPDATE
       """, fields
     ).rows.first

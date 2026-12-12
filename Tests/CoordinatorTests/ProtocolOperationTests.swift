@@ -99,13 +99,41 @@ enum ProtocolOperationTests {
     #expect(try await cancel(run, .check).status == .completed)
     #expect(try db.turns(threadId: thread.id).first?.outcome == .completed)
     #expect(await peer.cancelled == [run])
+    await peer.advanceSegment()
+    let staleStop = try await sessions.stagedProtocolOperation(
+      prepared, id: UUID(), action: .stop(run: run), attempt: .submit, via: link)
+    #expect(staleStop.status == .unknown)
+    #expect(await peer.cancelled == [run])
     let outcome = try await sessions.checkStagedProtocolOperation(prepared, id: id, via: link)
     #expect(outcome.status == .completed)
+    let nextID = UUID()
+    let nextAction = AgentProtocol.Action.start(message: UUID(), text: "next")
     let next = try await sessions.stagedProtocolOperation(
-      prepared, id: UUID(), action: .start(message: UUID(), text: "next"), attempt: .submit, via: link)
+      prepared, id: nextID, action: nextAction, attempt: .submit, via: link)
     #expect(next.status == .unknown)
     #expect(try db.turns(threadId: thread.id).count == 2)
+    let nextTurn = try #require(try db.turn(operationId: nextID.uuidString.lowercased()))
+    let beforeAbandon = await peer.commands.count
+    await peer.onSearch {
+      _ = try db.updateTurn(id: nextTurn.id) {
+        $0.status = .terminal
+        $0.outcome = .failed
+      }
+    }
+    await #expect(throws: WorkspaceError.self) {
+      try await sessions.stagedProtocolOperation(
+        prepared, id: nextID, action: nextAction, attempt: .retry, via: link)
+    }
+    #expect(await peer.commands.count == beforeAbandon)
     try await verifyUncertainOperations(scope, peer, prepared, coverage)
+  }
+
+  static func verifyRevocation(in scope: AccountScope) async throws {
+    let peer = OperationPeer()
+    await #expect(throws: WorkspaceError.self) {
+      try await scope.sessions.createStagedProtocolThread(connectionId: "owned", id: UUID(), via: peer.link)
+    }
+    #expect(await peer.creations.isEmpty)
   }
 
   private static func verifyUncertainOperations(
@@ -175,6 +203,11 @@ private actor OperationPeer: ProtocolOperationTransport {
   let generation = UUID().uuidString.lowercased()
   let token = UUID()
   let runID = UUID().uuidString.lowercased()
+  var successor: String?
+  var current: String { successor ?? runID }
+
+  func advanceSegment() { successor = UUID().uuidString.lowercased() }
+
   var creations: [UUID] = []
   var commands: [AgentProtocol.Object] = []
   var cancelled: [UUID] = []
@@ -226,7 +259,7 @@ private actor OperationPeer: ProtocolOperationTransport {
   }
 
   func run(id: UUID) async throws -> AgentProtocol.Run {
-    #expect(id.uuidString.lowercased() == runID)
+    #expect(id.uuidString.lowercased() == current)
     return try JSONDecoder().decode(AgentProtocol.Run.self, from: runData())
   }
 
@@ -237,7 +270,7 @@ private actor OperationPeer: ProtocolOperationTransport {
     let phase = cancelled.isEmpty ? "running" : "settled"
     let reason = cancelled.isEmpty ? "" : #","reason":"completed""#
     let body = """
-      {"run_id":"\(runID)","thread_id":"\(native)","status":"\(status)",
+      {"run_id":"\(current)","thread_id":"\(native)","status":"\(status)",
        "created_at":"2026-11-05T12:00:00Z","updated_at":"2026-11-05T12:00:00Z",
        "metadata":{"b4":{"v":1,"generation":"\(generation)","turnId":"\(runID)",
        "submissionId":"\(operation)","phase":"\(phase)","continuation":"none","effectsUncertain":false,
@@ -262,8 +295,8 @@ private actor OperationPeer: ProtocolOperationTransport {
        "history":{"anchor":"a","complete":true,"nextBefore":null},
        "retention":{"replaySeconds":1,"replayBytes":1,"oldestSeq":1,"latestSeq":1,
        "receiptSecondsAfterSettlement":604800},
-       "turn":{"turnId":"\(runID)","currentRunId":"\(runID)","state":"\(state)","continuation":"none"},
-       "run":{"runId":"\(runID)","turnId":"\(runID)","agentId":"fixture","status":"\(status)",
+       "turn":{"turnId":"\(runID)","currentRunId":"\(current)","state":"\(state)","continuation":"none"},
+       "run":{"runId":"\(current)","turnId":"\(runID)","agentId":"fixture","status":"\(status)",
        "phase":"\(phase)","continuation":"none","effectsUncertain":false\(reason)}}}}
       """
     return try JSONDecoder().decode(AgentProtocol.Thread.self, from: Data(body.utf8))

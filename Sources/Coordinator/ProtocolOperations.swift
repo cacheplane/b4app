@@ -191,8 +191,23 @@ extension SessionService {
       let peer = try transport()
       if let generation {
         guard let snapshot = try? await peer.thread(id: thread), snapshot.threadID == thread,
-          let image = try? Self.recovery(snapshot, generation: generation, run: run)
+          let recovery = try? Self.recovery(snapshot, generation: generation)
         else { return saved }
+        let followsTurn: Bool
+        if case .start = action { followsTurn = true } else { followsTurn = false }
+        guard let turn = recovery.turn, let summary = recovery.run,
+          turn.currentRunID == summary.runID, turn.turnID == summary.turnID,
+          (followsTurn ? turn.turnID : summary.runID).rawValue == run
+        else {
+          // A newer unrelated turn cannot settle this one. Only its own original Run can.
+          guard followsTurn, recovery.turn?.turnID.rawValue != run else { return saved }
+          let reader = try transport()
+          guard let original = try? await reader.run(id: run),
+            let outcome = Self.historicalOutcome(original, thread, generation, run)
+          else { return saved }
+          return try await commit(ProtocolResolution(outcome, run: run, root: run))
+        }
+        let image = CurrentSegment(generation: generation, run: summary, turn: turn)
         if cancel {
           guard image.turn.state == .running || image.turn.state == .waiting else { return saved }
           let sender = try transport()
@@ -200,7 +215,7 @@ extension SessionService {
           return try await commit(ProtocolResolution(.stopping, run: run, root: image.turn.turnID.rawValue))
         }
         let reader = try transport()
-        guard let segment = try? await reader.run(id: run),
+        guard let segment = try? await reader.run(id: summary.runID.rawValue),
           let outcome = Self.settlement(segment, thread: thread, image: image)
         else { return saved }
         return try await commit(ProtocolResolution(outcome, run: run, root: image.turn.turnID.rawValue))
@@ -312,15 +327,32 @@ extension SessionService {
   }
 
   private static func recovery(
-    _ thread: AgentProtocol.Thread, generation: UUID, run: UUID
-  ) throws -> CurrentSegment {
+    _ thread: AgentProtocol.Thread, generation: UUID
+  ) throws -> AgentProtocol.Recovery {
     let snapshot = try JSONDecoder().decode(AgentProtocol.B4Thread.self, from: JSONEncoder().encode(thread))
     let recovery = snapshot.recovery
-    guard recovery.generation.rawValue == generation, recovery.maintenance == nil,
-      let segment = recovery.run, let turn = recovery.turn,
-      segment.runID.rawValue == run, turn.currentRunID == segment.runID, turn.turnID == segment.turnID
-    else { throw operationRefusal }
-    return CurrentSegment(generation: generation, run: segment, turn: turn)
+    guard recovery.generation.rawValue == generation, recovery.maintenance == nil else {
+      throw operationRefusal
+    }
+    return recovery
+  }
+
+  private static func historicalOutcome(
+    _ segment: AgentProtocol.Run, _ thread: UUID, _ generation: UUID, _ root: UUID
+  ) -> ProtocolOperationState.Status? {
+    guard segment.threadID == thread, segment.runID == root,
+      let run = try? JSONDecoder().decode(AgentProtocol.B4Run.self, from: JSONEncoder().encode(segment)),
+      run.metadata.generation.rawValue == generation, run.metadata.turnID.rawValue == root,
+      run.metadata.phase == .settled
+    else { return nil }
+    if run.metadata.effectsUncertain { return .uncertain }
+    switch (run.metadata.reason, segment.status) {
+    case (.completed, .success): return .completed
+    case (.executionError, .error), (.deadline, .timeout): return .failed
+    case (.userStop, .interrupted): return .stopped
+    case (.executionLost, _): return .uncertain
+    default: return nil
+    }
   }
 
   private static func settlement(
