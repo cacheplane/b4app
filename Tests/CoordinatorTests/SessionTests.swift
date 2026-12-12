@@ -488,6 +488,27 @@ actor EventCollector {
     await h.stop()
   }
 
+  /// A request the app cannot answer is declined by the adapter, and its own resolution names the
+  /// thread, so the row it opened leaves the thread then and not only when Codex clears it.
+  @Test func anAutoDeclinedRequestLeavesItsThread() async throws {
+    let h = try await Harness.start()
+    let connection = try await h.addCodex()
+    let thread = try await h.newThread(connection)
+    let turn = try await h.send(thread, "needs permissions")
+    let opened = try await h.events.waitFor { $0.kind == .runtimeRequestOpened && $0.threadId == thread.id }
+    let request = try #require(try opened.payload["runtimeRequest"]?.decode(RuntimeRequest.self))
+    let declined = try await h.events.waitFor {
+      $0.kind == .runtimeRequestResolved && $0.threadId == thread.id
+        && $0.payload["autoDeclined"]?.boolValue == true
+    }
+    let resolved = try #require(try declined.payload["runtimeRequest"]?.decode(RuntimeRequest.self))
+    #expect(resolved.id == request.id)
+    #expect(resolved.state == .resolved)
+    try await h.events.waitFor { $0.kind == .turnFinished && $0.turnId == turn.id }
+    #expect(try await h.read(thread).requests.isEmpty)
+    await h.stop()
+  }
+
   /// First answer wins at the runtime, not only in the database: an answer that arrives while another
   /// is still with the runtime is refused before it reaches the adapter.
   @Test func simultaneousAnswersReachTheRuntimeOnce() async throws {

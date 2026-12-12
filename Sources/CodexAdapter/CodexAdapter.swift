@@ -127,7 +127,11 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
         }
         for event in events { eventContinuation.yield(event) }
         if autoDeclineUnsupported, !(known?.answerable ?? false) {
-          await autoDecline(key: key, nativeIds: ["requestId": key], generation: generation, method: method)
+          // The opened event's ids (its thread and turn, re-addressed to a parent for a sub-agent's
+          // request), so the coordinator finds the row it made and the card does not stay pending.
+          var ids = events.last { $0.kind == .runtimeRequestOpened }?.nativeIds ?? [:]
+          if ids["requestId"] == nil { ids["requestId"] = key }
+          await autoDecline(key: key, nativeIds: ids, generation: generation, method: method)
         }
         return
       }
