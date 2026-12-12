@@ -133,7 +133,9 @@ check_against_main() {
     name=$(basename "$file")
     number=$(number_of "$file")
     theirs=$(git ls-tree --name-only origin/main "$decisions/" | grep -E "^$decisions/$number-" | sed 's|.*/||' || true)
-    if [ -n "$theirs" ] && [ "$theirs" != "$name" ]; then
+    # A file main already holds under its own name is not a clash, even when main also holds
+    # a second file with that number (two pull requests that took one number both merged).
+    if [ -n "$theirs" ] && ! grep -qxF "$name" <<<"$theirs"; then
       problem "$number is taken on origin/main by $theirs; renumber $name (Scripts/docs-index.sh --next)"
     fi
   done
