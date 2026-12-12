@@ -26,10 +26,11 @@ import uuid
 
 def seconds(text):
     """`ps` CPU time ([[dd-]hh:]mm:ss.ss) in seconds."""
+    days, _, clock = text.rpartition('-')
     total = 0.0
-    for part in text.replace('-', ':').split(':'):
+    for part in clock.split(':'):
         total = total * 60 + float(part)
-    return total
+    return total + 86400 * int(days or 0)
 
 
 def device_cpu(udid, ps_output):

@@ -157,10 +157,13 @@ class SimulatorWorkflowTests(unittest.TestCase):
             wrapper = root / 'Scripts/test-ios-layout.sh'
             wrapper.write_text('#!/bin/sh\nprintf "%s\\n" "$B4APP_LAYOUT_DESTINATION" > ran-tests\n')
             wrapper.chmod(0o755)
+            # The settle step runs between the boot and the tests; a stand-in notes that it ran.
+            (root / 'Scripts/settle_ios_simulator.py').write_text('open("settled", "w").close()\n')
             for status in [0, 29]:
                 with self.subTest(readiness_exit=status):
                     marker = root / 'ran-tests'
                     marker.unlink(missing_ok=True)
+                    (root / 'settled').unlink(missing_ok=True)
                     destination = f'platform=iOS Simulator,id={FIRST}'
                     env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ['PATH'],
                                SIM_CALLS=str(root / 'calls'), SIM_FAIL_STATUS=str(status),
@@ -170,6 +173,7 @@ class SimulatorWorkflowTests(unittest.TestCase):
                     self.assertEqual(result.returncode, status, result.stderr)
                     self.assertEqual((root / 'calls').read_text().strip(), f'simctl bootstatus {FIRST} -b')
                     self.assertEqual(marker.exists(), status == 0)
+                    self.assertEqual((root / 'settled').exists(), status == 0)
                     if status == 0:
                         self.assertEqual(marker.read_text().strip(), destination)
 
