@@ -103,6 +103,11 @@ public enum CodexEventTranslator {
         return []
       }
       return [event(.messageDelta, ["delta": .string(delta)], extra: ["itemId": itemId])]
+    case "item/commandExecution/outputDelta":
+      guard let itemId = params["itemId"]?.stringValue, let delta = params["delta"]?.stringValue,
+        !delta.isEmpty
+      else { return [] }
+      return [event(.toolOutputDelta, ["delta": .string(delta)], extra: ["itemId": itemId])]
     case "turn/completed":
       guard let turn = params["turn"], let status = turn["status"]?.stringValue else { return [] }
       var payload: [String: JSONValue] = ["status": .string(status)]

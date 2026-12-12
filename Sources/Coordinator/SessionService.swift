@@ -85,6 +85,13 @@ public actor SessionService {
   /// The text each open message has streamed so far, by thread id and native item id. A runtime that is
   /// stopped mid-reply (Codex) never completes the item, so without this the reply is stored empty.
   private var streamed: [String: [String: String]] = [:]
+  /// Output running tools have printed and not yet written to their item, by thread id and native item
+  /// id (`tool.output_delta`). A write is due `outputFlushDelay` after the first unwritten delta.
+  private var liveOutput: [String: [String: String]] = [:]
+  private var outputFlushDue: Set<String> = []  // "<thread id> <native item id>"
+  static let outputFlushDelay: Duration = .milliseconds(250)
+  /// The most of a running tool's output its item keeps (the end of it); its completion stores the whole.
+  static let liveOutputLimit = 64_000
   /// Deleted threads whose runtime copy is being deleted right now, so two sweeps never both try one.
   var deletingThreads: Set<String> = []
   let logger = Log.logger("sessions")
@@ -1222,6 +1229,7 @@ public actor SessionService {
     }
     // The runtime never ended the turn; whatever streamed is of unknown standing and is not stored.
     streamed[thread.id] = nil
+    liveOutput[thread.id] = nil
     let note = try db.upsertDisplayItem(
       threadId: thread.id, turnId: active.id, nativeItemId: nil, role: .system, type: "turnAbandoned",
       payload: [
@@ -1656,6 +1664,10 @@ public actor SessionService {
         {
           raw.payload = Self.withStreamedText(raw.payload, text)
         }
+        // The completion carries the whole output; what the item printed live is done with.
+        if raw.kind == .toolCompleted, let native = raw.nativeIds["itemId"] {
+          liveOutput[thread.id]?.removeValue(forKey: native)
+        }
         if let item = try environmentItem(raw, thread: thread, turn: turn) {
           event.payload = merge(raw.payload, ["displayItem": try JSONValue(encoding: item)])
           // A completion replaces the payload, so one that leaves out `agent` still recounts a turn
@@ -1672,9 +1684,26 @@ public actor SessionService {
         if let native = raw.nativeIds["itemId"], let delta = raw.payload["delta"]?.stringValue {
           streamed[thread.id, default: [:]][native, default: ""] += delta
         }
+      case .toolOutputDelta:
+        // Clients see the output as the item's `tool.started`, written at most every flush delay.
+        guard let thread, let native = raw.nativeIds["itemId"], let delta = raw.payload["delta"]?.stringValue
+        else { return }
+        var text = liveOutput[thread.id]?[native] ?? ""
+        text += delta
+        if text.count > Self.liveOutputLimit { text = String(text.suffix(Self.liveOutputLimit)) }
+        liveOutput[thread.id, default: [:]][native] = text
+        let key = "\(thread.id) \(native)"
+        if outputFlushDue.insert(key).inserted {
+          Task { [weak self] in
+            try? await Task.sleep(for: Self.outputFlushDelay)
+            await self?.flushLiveOutput(threadId: thread.id, nativeItemId: native)
+          }
+        }
+        return
       case .turnFinished:
         guard let thread, let turn else { break }
         try await completeStreamedItems(thread: thread)
+        liveOutput[thread.id] = nil
         let outcome = raw.payload["outcome"]?.stringValue.flatMap(TurnOutcome.init(rawValue:))
         let updated = try db.updateTurn(id: turn.id) {
           if $0.nativeTurnId == nil { $0.nativeTurnId = raw.nativeIds["turnId"] }
@@ -1768,6 +1797,34 @@ public actor SessionService {
         await context.diagnostics.recordError(
           scope: "projection", code: "internal", message: String(describing: error))
       }
+    }
+  }
+
+  /// Writes what a running tool has printed since the last write into its item's `aggregatedOutput` and
+  /// announces the item as `tool.started`. An item that has ended, or whose output was cleared (its
+  /// completion, its turn's end, a reconcile), is left as it is.
+  private func flushLiveOutput(threadId: String, nativeItemId: String) async {
+    outputFlushDue.remove("\(threadId) \(nativeItemId)")
+    guard let text = liveOutput[threadId]?[nativeItemId] else { return }
+    do {
+      guard let thread = try db.thread(id: threadId),
+        let stored = try db.displayItem(threadId: threadId, nativeItemId: nativeItemId),
+        stored.payload["endedAt"] == nil, var fields = stored.payload.objectValue
+      else { return }
+      fields["aggregatedOutput"] = .string(text)
+      let payload = JSONValue.object(fields)
+      guard let updated = try db.updateDisplayItem(id: stored.id, { $0.payload = payload }) else { return }
+      guard thread.userDeletedAt == nil else { return }
+      await publishVisibleEvent(
+        AdapterEvent(
+          kind: .toolStarted, connectionId: thread.connectionId, threadId: thread.id, turnId: updated.turnId,
+          nativeIds: ["threadId": thread.nativeThreadId, "itemId": nativeItemId],
+          payload: [
+            "item": payload, "role": .string(updated.role.rawValue), "type": .string(updated.type),
+            "displayItem": try JSONValue(encoding: updated),
+          ]))
+    } catch {
+      logger.error("live output write failed: \(String(describing: error), privacy: .public)")
     }
   }
 
