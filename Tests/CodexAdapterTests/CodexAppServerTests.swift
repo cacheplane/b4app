@@ -272,6 +272,8 @@ private func paramsFile() -> URL {
     let snapshot = try await adapter.loadSession(known)
     #expect(snapshot.title == "Resumed thread")
     #expect(snapshot.items.map(\.nativeItemId) == ["u_h1", "a_h1"])
+    // History keeps a message's phase, so a reopened thread folds as it did live (D-276).
+    #expect(snapshot.items.map { $0.payload["phase"]?.stringValue } == [nil, "final_answer"])
     #expect(snapshot.activeTurn == nil)
     await adapter.dispose()
   }

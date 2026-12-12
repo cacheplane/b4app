@@ -38,6 +38,10 @@ struct CodexLiveTests {
     let text = reply?.payload["item"]?["text"]?.stringValue ?? ""
     print("live reply:", text)
     #expect(text.lowercased().contains("pong"))
+    // The transcript reads an ended turn's answer by this field (docs/superpowers/specs/2026-12-10-codex-message-phase-design.md).
+    let phase = reply?.payload["item"]?["phase"]?.stringValue
+    print("live reply phase:", phase ?? "-")
+    #expect(phase == "final_answer")
 
     let second = try await adapter.sendTurn(
       ref,
@@ -61,6 +65,11 @@ struct CodexLiveTests {
     let reopened = CodexAdapter(connectionId: "live", executablePath: nil, clientVersion: "live-test")
     let snapshot = try await reopened.loadSession(ref)
     print("live reopen items:", snapshot.items.map { "\($0.role)/\($0.type)" })
+    let reopenedPhases = snapshot.items.filter { $0.type == "agentMessage" }.map {
+      $0.payload["phase"]?.stringValue ?? "-"
+    }
+    print("live reopen phases:", reopenedPhases)
+    #expect(reopenedPhases.contains("final_answer"))
     #expect(
       snapshot.items.contains { $0.payload["text"]?.stringValue?.lowercased().contains("pong") == true })
     #expect(snapshot.activeTurn == nil)
