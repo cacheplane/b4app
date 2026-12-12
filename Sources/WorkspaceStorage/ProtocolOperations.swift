@@ -17,15 +17,18 @@ package struct ProtocolIntent: Sendable {
   let kind: Kind
   let target: String?
   let payload: String
+  let normalized: String
   let optimistic: (message: String, text: String)?
 
   package init(
-    id: UUID, kind: Kind, target: UUID?, payload: Data, optimistic: (UUID, String)? = nil
+    id: UUID, kind: Kind, target: UUID?, payload: Data, normalized: Data? = nil,
+    optimistic: (UUID, String)? = nil
   ) {
     self.id = id.uuidString.lowercased()
     self.kind = kind
     self.target = target?.uuidString.lowercased()
     self.payload = String(decoding: payload, as: UTF8.self)
+    self.normalized = String(decoding: normalized ?? payload, as: UTF8.self)
     self.optimistic = optimistic.map { ($0.0.uuidString.lowercased(), $0.1) }
   }
 }
@@ -33,7 +36,7 @@ package struct ProtocolIntent: Sendable {
 package struct ProtocolOperationState: Sendable {
   package enum Status: String, Sendable {
     case unknown, created, accepted, applied, notApplied, expired, gone, conflict, noMatch
-    case stopping, completed, failed, waiting, stopped, uncertain
+    case lookupRequired, stopping, completed, failed, waiting, stopped, uncertain
   }
 
   package let status: Status
@@ -86,6 +89,29 @@ extension WorkspaceDatabase {
     }
   }
 
+  /// Rebuild only the original action, never an executable queue or a raw private payload.
+  /// The caller must still revalidate the entire reconstructed intent before any network read.
+  package func protocolInquiry(
+    _ state: ProtocolProjectionPrecondition, id: UUID, admission: ProtocolProjectionAdmission
+  ) throws -> (kind: ProtocolIntent.Kind, target: UUID?, text: String?) {
+    try ProjectionStore.transaction(self, admission: admission) { c in
+      try ProjectionStore.checkOwner(self, c, state.owner)
+      guard
+        let row = try c.execute(
+          """
+          SELECT kind, COALESCE("targetRunId",payload#>>'{params,checkpointId}',
+            payload#>>'{params,input,messages,0,id}') AS target,
+            COALESCE(payload#>>'{params,input,messages,0,content}',payload#>>'{params,message,content}') AS body
+          FROM public."protocolOperations" WHERE "operationId"=$1 AND "threadId"=$2 AND "connectionId"=$3
+            AND kind IN ('run.start','input.inject','state.fork','runs.cancel')
+          """, [id.uuidString.lowercased(), state.owner.threadId, state.owner.connectionId]
+        ).rows.first,
+        let raw = row.text("kind"), let kind = ProtocolIntent.Kind(rawValue: raw)
+      else { throw ProjectionStore.failure() }
+      return (kind, row.text("target").flatMap(UUID.init(uuidString:)), row.text("body"))
+    }
+  }
+
   /// Same account fence and subscription as projection. Receipt lookup can race stream progress,
   /// so validate the epoch/coverage here without requiring the cursor to stand still.
   package func protocolOperation(
@@ -122,7 +148,7 @@ extension WorkspaceDatabase {
     ])
     let bytes = ProjectionStore.framed([
       owner.connectionId, owner.threadId, owner.nativeThreadId, intent.kind.rawValue, intent.target ?? "",
-      epoch?.kind ?? "", epoch?.id ?? "", try ProjectionStore.json(owner.binding), intent.payload,
+      epoch?.kind ?? "", epoch?.id ?? "", try ProjectionStore.json(owner.binding), intent.normalized,
     ])
     let fingerprint = Data(SHA256.hash(data: bytes)).base64EncodedString()
     let fields: [String?] = [
@@ -135,7 +161,8 @@ extension WorkspaceDatabase {
         ("connectionId"=$2 AND "threadId"=$3 AND kind=$4 AND "operationThreadId"=$5
           AND "targetRunId" IS NOT DISTINCT FROM $6 AND payload=$7::jsonb
           AND expectations=$8::jsonb AND fingerprint=$9 AND "grantReferences"='[]'::jsonb) AS exact,
-        (clock_timestamp()-"createdAt"::timestamptz BETWEEN interval '0' AND interval '7 days') AS recent
+        ("createdAt"::timestamptz <= clock_timestamp()
+          AND clock_timestamp() < "createdAt"::timestamptz + interval '604800 seconds') AS recent
       FROM public."protocolOperations" WHERE "operationId"=$1 FOR UPDATE
       """, fields
     ).rows.first
@@ -180,16 +207,18 @@ extension WorkspaceDatabase {
     guard let resolution else { return current }
     if let prior, resolution.run != prior { throw ProjectionStore.failure() }
     switch status {
-    case .unknown, .noMatch, .stopping, .uncertain, .waiting: break
-    case .accepted where intent.kind == .inject: break
+    case .unknown, .noMatch, .lookupRequired, .stopping, .uncertain, .waiting: break
+    case .accepted where intent.kind == .inject || intent.kind == .start: break
     default: return current
     }
     let stamp = try ProjectionStore.nextStamp(c, after: row.text("updatedAt"))
-    if intent.kind == .start, let epoch, let run = resolution.run {
+    if intent.kind == .start, prior == nil, let epoch, let run = resolution.run {
       try linkSubmission(c, owner, epoch, intent, run, resolution.root, stamp)
     }
-    if intent.kind == .stop, let root = resolution.root {
-      try updateStoppedTurn(c, owner, root, resolution.status, stamp)
+    if (intent.kind == .stop || (intent.kind == .start && prior != nil)), let root = resolution.root,
+      let epoch
+    {
+      try updateOperationTurn(c, owner, epoch, root, resolution.status, stamp)
     }
     try c.execute(
       """
@@ -225,10 +254,20 @@ extension WorkspaceDatabase {
         AND (s."rootRunId" IS NULL OR s."rootRunId"=$6) AND s."predecessorRunId" IS NULL
       """, [owner.connectionId, owner.threadId, epoch.kind, epoch.id, run, root, local, intent.id, stamp])
     guard linked.affected == 1 else { throw ProjectionStore.failure() }
+    // The stream can beat its receipt. Only attach items indexed by this exact root segment.
+    try c.execute(
+      """
+      UPDATE public."displayItems" d SET "turnId"=$5
+      WHERE d."threadId"=$1 AND d."turnId" IS NULL AND d.id=d."nativeItemId" AND d.id IN (
+        SELECT jsonb_array_elements_text(facts->'projectedItems') FROM public."protocolRunSegments"
+        WHERE "threadId"=$1 AND "identityEpochKind"=$2 AND "identityEpochId"=$3 AND namespace='[]'
+          AND "nativeRunId"=$4 AND "localTurnId"=$5 AND facts->>'format'='projection-v1')
+      """, [owner.threadId, epoch.kind, epoch.id, run, local])
   }
 
-  private func updateStoppedTurn(
-    _ c: PostgresConnection, _ owner: ProtocolProjectionOwner, _ root: String,
+  private func updateOperationTurn(
+    _ c: PostgresConnection, _ owner: ProtocolProjectionOwner, _ epoch: ProtocolProjectionEpoch,
+    _ root: String,
     _ status: ProtocolOperationState.Status, _ stamp: String
   ) throws {
     let state: TurnStatus
@@ -245,6 +284,9 @@ extension WorkspaceDatabase {
       """
       UPDATE public.turns SET status=$3,outcome=$4,"updatedAt"=$5
       WHERE "threadId"=$1 AND "nativeTurnId"=$2 AND status<>'terminal'
-      """, [owner.threadId, root, state.rawValue, outcome?.rawValue, stamp])
+        AND id IN (SELECT "localTurnId" FROM public."protocolRunSegments"
+          WHERE "threadId"=$1 AND "identityEpochKind"=$6 AND "identityEpochId"=$7
+            AND namespace='[]' AND "nativeRunId"=$2)
+      """, [owner.threadId, root, state.rawValue, outcome?.rawValue, stamp, epoch.kind, epoch.id])
   }
 }

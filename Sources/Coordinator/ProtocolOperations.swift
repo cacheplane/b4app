@@ -61,9 +61,11 @@ extension SessionService {
   func createStagedProtocolThread(
     connectionId: String, id: UUID, via link: StagedProtocolLink
   ) async throws -> ConversationThread {
-    guard !closing, link.online(), let staged = stagedProtocolProfiles[Data(connectionId.utf8)],
-      let scope = staged.profile.nativeScope
+    guard !closing, !Task.isCancelled, link.online(),
+      let staged = stagedProtocolProfiles[Data(connectionId.utf8)], let scope = staged.profile.nativeScope,
+      protocolOperationsInFlight.insert(id).inserted
     else { throw Self.operationRefusal }
+    defer { protocolOperationsInFlight.remove(id) }
     let native = id.uuidString.lowercased()
     let thread = ConversationThread(
       id: "protocol.thread." + native, connectionId: connectionId, nativeThreadId: native,
@@ -102,9 +104,35 @@ extension SessionService {
     case .stop: kind = .stop
     }
     let body = outgoing.command?.raw ?? ["action": .string("interrupt"), "wait": .bool(false)]
+    // Keep the exact command for replay, but exclude transport and submission tokens from
+    // the content fingerprint. Object keys sort deterministically. Array order is significant.
+    var normalized = body
+    normalized.removeValue(forKey: "id")
+    normalized["params"]?["metadata"]?["b4"]?["submissionId"] = nil
+    normalized["params"]?["message"]?["b4"]?["submissionId"] = nil
+    normalized["b4"]?["submissionId"] = nil
     return ProtocolIntent(
       id: outgoing.id, kind: kind, target: outgoing.action.target,
-      payload: try operationBody(.object(body)), optimistic: optimistic)
+      payload: try operationBody(.object(body)), normalized: try operationBody(.object(normalized)),
+      optimistic: optimistic)
+  }
+
+  /// Explicit read-only reconciliation by durable ID. This path cannot create or resend a command.
+  func checkStagedProtocolOperation(
+    _ prepared: StagedProtocolProjection, id: UUID, via link: StagedProtocolLink
+  ) async throws -> ProtocolOperationState {
+    guard !closing, prepared.session == ObjectIdentifier(self) else { throw Self.operationRefusal }
+    let stored = try db.protocolInquiry(prepared.precondition, id: id, admission: prepared.admission)
+    guard let target = stored.target else { throw Self.operationRefusal }
+    let action: AgentProtocol.Action
+    switch (stored.kind, stored.text) {
+    case (.start, let text?): action = .start(message: target, text: text)
+    case (.inject, let text?): action = .inject(run: target, text: text)
+    case (.fork, nil): action = .fork(checkpoint: target)
+    case (.stop, nil): action = .stop(run: target)
+    default: throw Self.operationRefusal
+    }
+    return try await stagedProtocolOperation(prepared, id: id, action: action, attempt: .check, via: link)
   }
 
   func stagedProtocolOperation(
@@ -113,7 +141,7 @@ extension SessionService {
   ) async throws -> ProtocolOperationState {
     let state = prepared.precondition
     let owner = state.owner
-    guard !closing, prepared.session == ObjectIdentifier(self), link.online(),
+    guard !closing, !Task.isCancelled, prepared.session == ObjectIdentifier(self), link.online(),
       let staged = stagedProtocolProfiles[Data(owner.connectionId.utf8)],
       let agent = staged.profile.agentId, let thread = UUID(uuidString: owner.nativeThreadId),
       thread.uuidString.lowercased() == owner.nativeThreadId,
@@ -121,21 +149,31 @@ extension SessionService {
       protocolOperationsInFlight.insert(id).inserted
     else { throw Self.operationRefusal }
     defer { protocolOperationsInFlight.remove(id) }
-    var generation: UUID?
+    let generation: UUID?
     if case .b4(let value) = state.epoch {
       guard let uuid = UUID(uuidString: value) else { throw Self.operationRefusal }
       generation = uuid
+    } else {
+      generation = nil
     }
     let outgoing = try AgentProtocol.Outgoing(
       id: id, thread: thread, generation: generation, agent: agent, action: action)
+    if attempt == .submit, generation != nil, outgoing.command != nil, (link.receiptSeconds ?? 0) < 604_800 {
+      throw Self.operationRefusal
+    }
     let intent = try Self.intent(outgoing)
     let current = try db.protocolOperation(
       state, intent: intent, admission: prepared.admission, insertIfMissing: attempt == .submit)
     if !current.inserted && attempt == .submit { return current }
 
-    func transport() throws -> any ProtocolOperationTransport {
+    func transport(replaying: Bool = false) throws -> any ProtocolOperationTransport {
       guard link.observing(owner.connectionId, thread, state.epoch) else { throw Self.operationRefusal }
-      _ = try db.protocolOperation(state, intent: intent, admission: prepared.admission)
+      let fresh = try db.protocolOperation(state, intent: intent, admission: prepared.admission)
+      if replaying {
+        guard fresh.replayPermitted, fresh.run == nil, fresh.status == .unknown || fresh.status == .noMatch,
+          (link.receiptSeconds ?? 0) >= 604_800
+        else { throw Self.operationRefusal }
+      }
       return try operationTransport(staged, link)
     }
     func commit(_ resolution: ProtocolResolution) async throws -> ProtocolOperationState {
@@ -147,28 +185,62 @@ extension SessionService {
       return result
     }
 
-    if case .stop(let run) = action {
-      // Never retry a cancellation. Subsequent checks read the exact segment and current snapshot.
+    func refresh(
+      _ saved: ProtocolOperationState, run: UUID, cancel: Bool
+    ) async throws -> ProtocolOperationState {
       let peer = try transport()
-      guard let snapshot = try? await peer.thread(id: thread), snapshot.threadID == thread,
-        let generation, let image = try? Self.recovery(snapshot, generation: generation, run: run)
-      else { return current }
-      if current.inserted {
-        guard image.turn.state == .running || image.turn.state == .waiting else { return current }
-        let sender = try transport()
-        do { try await sender.cancelRun(id: run, wait: false) } catch { return current }
-        return try await commit(ProtocolResolution(.stopping, run: run, root: image.turn.turnID.rawValue))
+      if let generation {
+        guard let snapshot = try? await peer.thread(id: thread), snapshot.threadID == thread,
+          let image = try? Self.recovery(snapshot, generation: generation, run: run)
+        else { return saved }
+        if cancel {
+          guard image.turn.state == .running || image.turn.state == .waiting else { return saved }
+          let sender = try transport()
+          do { try await sender.cancelRun(id: run, wait: false) } catch { return saved }
+          return try await commit(ProtocolResolution(.stopping, run: run, root: image.turn.turnID.rawValue))
+        }
+        let reader = try transport()
+        guard let segment = try? await reader.run(id: run),
+          let outcome = Self.settlement(segment, thread: thread, image: image)
+        else { return saved }
+        return try await commit(ProtocolResolution(outcome, run: run, root: image.turn.turnID.rawValue))
       }
-      let reader = try transport()
-      guard let segment = try? await reader.run(id: run),
-        let outcome = Self.settlement(segment, thread: thread, image: image)
-      else { return current }
-      return try await commit(ProtocolResolution(outcome, run: run, root: image.turn.turnID.rawValue))
+      // Generic peers supply no generation, continuation or receipt semantics.
+      guard let segment = try? await peer.run(id: run), segment.threadID == thread, segment.runID == run
+      else { return saved }
+      let outcome: ProtocolOperationState.Status
+      switch segment.status {
+      case .pending where cancel:
+        let sender = try transport()
+        do { try await sender.cancelRun(id: run, wait: false) } catch { return saved }
+        outcome = .stopping
+      case .success: outcome = .completed
+      case .error, .timeout: outcome = .failed
+      default: return saved
+      }
+      return try await commit(ProtocolResolution(outcome, run: run, root: run))
+    }
+
+    func accepted(_ resolution: ProtocolResolution) async throws -> ProtocolOperationState {
+      let saved = try await commit(resolution)
+      guard case .start = action, let raw = saved.run, let run = UUID(uuidString: raw) else { return saved }
+      return try await refresh(saved, run: run, cancel: false)
+    }
+
+    if case .stop(let run) = action {
+      // A later check never repeats the Stop, even if the first response was lost.
+      return try await refresh(current, run: run, cancel: current.inserted)
+    }
+    if case .start = action, let raw = current.run, let run = UUID(uuidString: raw) {
+      guard attempt == .check, [.accepted, .waiting, .uncertain].contains(current.status) else {
+        return current
+      }
+      return try await refresh(current, run: run, cancel: false)
     }
 
     if !current.inserted {
       guard generation != nil,
-        current.status == .unknown || current.status == .noMatch
+        current.status == .unknown || current.status == .noMatch || current.status == .lookupRequired
           || (current.status == .accepted && outgoing.action.target != nil)
       else { return current }
       let peer = try transport()
@@ -176,25 +248,25 @@ extension SessionService {
       do {
         matches = try await peer.lookupOperation(outgoing.lookup)
       } catch {
-        guard current.run == nil else { return current }
+        guard current.run == nil, current.status != .lookupRequired else { return current }
         return try await commit(Self.unresolved(error))
       }
       let ack: AgentProtocol.Acknowledgement?
       do {
         ack = try outgoing.reconcile(matches)
       } catch {
-        guard current.run == nil else { return current }
+        guard current.run == nil, current.status != .lookupRequired else { return current }
         return try await commit(Self.unresolved(error))
       }
-      if let ack { return try await commit(Self.resolution(ack)) }
-      guard current.run == nil else { return current }
+      if let ack { return try await accepted(Self.resolution(ack)) }
+      guard current.run == nil, current.status != .lookupRequired else { return current }
       guard attempt == .retry, current.replayPermitted, (link.receiptSeconds ?? 0) >= 604_800 else {
         return try await commit(ProtocolResolution(.noMatch))
       }
     }
 
     guard let command = outgoing.command else { throw Self.operationRefusal }
-    let sender = try transport()
+    let sender = try transport(replaying: !current.inserted)
     let resolution: ProtocolResolution
     do {
       let frame = try await sender.command(threadID: owner.nativeThreadId, command: command)
@@ -203,7 +275,7 @@ extension SessionService {
       resolution = Self.unresolved(error)
     }
     // A failed local commit must escape. In particular it must never become an acknowledgement.
-    return try await commit(resolution)
+    return try await accepted(resolution)
   }
 
   private static func unresolved(_ error: any Error) -> ProtocolResolution {
@@ -212,6 +284,7 @@ extension SessionService {
     case .receiptExpired: return ProtocolResolution(.expired)
     case .submissionTargetGone: return ProtocolResolution(.gone)
     case .submissionConflict, .submissionAmbiguous: return ProtocolResolution(.conflict)
+    case .submissionAlreadyAccepted: return ProtocolResolution(.lookupRequired)
     default: return ProtocolResolution(.unknown)
     }
   }

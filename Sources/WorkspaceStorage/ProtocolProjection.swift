@@ -275,7 +275,9 @@ extension WorkspaceDatabase {
       let stamp = try ProjectionStore.nextStamp(c, after: current.revision)
       var linked: [(ProtocolProjectionSegment, String?)] = []
       for segment in batch.segments {
-        linked.append((segment, try ProjectionStore.saveSegment(c, owner, expected.epoch, segment, stamp)))
+        let local = try ProjectionStore.saveSegment(
+          c, owner, expected.epoch, segment, stamp, indexItems: admission != nil)
+        linked.append((segment, local))
       }
       try observe?(.segments)
       var changed: [String] = []
@@ -560,7 +562,7 @@ enum ProjectionStore {
   }
   static func saveSegment(
     _ c: PostgresConnection, _ owner: ProtocolProjectionOwner, _ epoch: ProtocolProjectionEpoch,
-    _ segment: ProtocolProjectionSegment, _ stamp: String
+    _ segment: ProtocolProjectionSegment, _ stamp: String, indexItems: Bool
   ) throws -> String? {
     let key: [String?] = [
       owner.connectionId, owner.threadId, epoch.kind, epoch.id, try json(segment.namespace),
@@ -578,17 +580,29 @@ enum ProjectionStore {
     ] {
       if let stored = old?.text(column), let incoming, !equal(stored, incoming) { throw failure() }
     }
+    // Keep the private image opaque. Index locally derived item IDs separately so that a
+    // receipt arriving after the last event can attach those items without replaying the event.
+    let itemIds = segment.presentation.map { item in
+      "protocol.v1." + identity(owner, epoch, segment, item: item.nativeItemId).base64EncodedString()
+    }
+    let index = indexItems ? try json(itemIds) : nil
     try ProtocolGrantProtection.verify(c)
     let saved = try c.execute(
       """
       INSERT INTO public."protocolRunSegments" AS retained
         ("connectionId","threadId","identityEpochKind","identityEpochId",namespace,"nativeRunId","rootRunId","predecessorRunId",facts,"updatedAt")
-      VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9::jsonb,$10)
+      VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,
+        CASE WHEN $11::jsonb IS NULL THEN $9::jsonb ELSE jsonb_build_object(
+          'format','projection-v1','image',$9::jsonb,'projectedItems',$11::jsonb) END,$10)
       ON CONFLICT ("connectionId","threadId","identityEpochKind","identityEpochId",namespace,"nativeRunId") DO UPDATE SET
         "rootRunId"=COALESCE(retained."rootRunId",EXCLUDED."rootRunId"),
         "predecessorRunId"=COALESCE(retained."predecessorRunId",EXCLUDED."predecessorRunId"),
-        facts=EXCLUDED.facts,"updatedAt"=EXCLUDED."updatedAt"
-      """, key + [segment.rootRunId, segment.predecessorRunId, segment.facts.source, stamp])
+        facts=CASE WHEN $11::jsonb IS NULL OR retained.facts->>'format' IS DISTINCT FROM 'projection-v1'
+          THEN EXCLUDED.facts ELSE jsonb_set(EXCLUDED.facts,'{projectedItems}',
+            (SELECT COALESCE(jsonb_agg(DISTINCT item),'[]'::jsonb)
+             FROM jsonb_array_elements((retained.facts->'projectedItems') || $11::jsonb) AS elements(item)))
+          END,"updatedAt"=EXCLUDED."updatedAt"
+      """, key + [segment.rootRunId, segment.predecessorRunId, segment.facts.source, stamp, index])
     guard saved.affected == 1 else { throw failure() }
     return old?.text("localTurnId")
   }

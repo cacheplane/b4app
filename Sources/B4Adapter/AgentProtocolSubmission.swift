@@ -89,6 +89,9 @@ extension AgentProtocol {
         }
       }
       guard let receipt = lookup.receipt else { throw AgentProtocolDiagnostic.receiptExpired }
+      if action.target == nil, let admission = match.metadata.submission, admission != lookup.submission {
+        throw AgentProtocolTransportError.correlationMismatch
+      }
       guard receipt.turnID == match.metadata.turnID else {
         throw AgentProtocolTransportError.correlationMismatch
       }
@@ -98,6 +101,9 @@ extension AgentProtocol {
     package func acknowledge(_ frame: AgentProtocolFrame) throws -> Acknowledgement {
       guard let command else { throw AgentProtocolTransportError.correlationMismatch }
       if case .failure(let error) = frame, error.id == command.id {
+        if let receipt = error.receipt, receipt.submissionID == .init(id), receipt.submissionKind == .b4 {
+          throw AgentProtocolDiagnostic.submissionAlreadyAccepted
+        }
         throw error.diagnostic ?? AgentProtocolDiagnostic.unrecognized
       }
       guard case .success(let response) = frame, response.id == command.id else {

@@ -67,6 +67,27 @@ import Testing
     #expect(try inject.reconcile([]) == nil)
   }
 
+  @Test func directReceiptRequiresTheOriginalTokenAndResultRun() throws {
+    let outgoing = try request(.start(message: UUID(), text: "hello"))
+    var receipt = try protocolFixture("receipt")
+    receipt["submissionId"] = .string(id.uuidString.lowercased())
+    let run = try #require(receipt["runId"])
+    var frame = AgentProtocol.Value.object([
+      "type": .string("success"), "id": .integer(1), "result": .object(["runId": run]),
+      "meta": .object(["b4": .object(["v": .integer(1), "receipt": receipt])]),
+    ])
+    func acknowledge() throws -> AgentProtocol.Acknowledgement {
+      let data = try JSONEncoder().encode(frame)
+      return try outgoing.acknowledge(AgentProtocolDecoder.decode(data, policy: .negotiatedB4V1))
+    }
+    #expect(try acknowledge().receipt?.submissionID?.rawValue == id)
+    frame["result"]?["runId"] = .string(UUID().uuidString.lowercased())
+    #expect(throws: AgentProtocolTransportError.self) { try acknowledge() }
+    frame["result"]?["runId"] = run
+    frame["meta"]?["b4"]?["receipt"]?["submissionId"] = .string(UUID().uuidString.lowercased())
+    #expect(throws: AgentProtocolTransportError.self) { try acknowledge() }
+  }
+
   @Test func genericSuccessNeedsRunIdentityAndDoesNotSendPrivateExtensions() throws {
     let request = try AgentProtocol.Outgoing(
       id: id, thread: source, generation: nil, agent: "fixture", action: .start(message: UUID(), text: "hi"))

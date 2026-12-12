@@ -381,7 +381,7 @@ private let acme = AuthSession(
     #expect(await fake.pushed.flatMap { $0 }.allSatisfy { $0.rowId != profile.id })
   }
 
-  @Test func verifiedAccountProjectsAtomicallyAndCredentialReplacementRefusesOldProof() async throws {
+  @Test func verifiedAccountProjectsAtomicallyAndProtocolOperationsRejectStaleProof() async throws {
     let factory = HistoricalFactoryWitness()
     let rig = try await AccountRig.start(adapterFactory: factory.makeFactory())
     defer { Task { await rig.close() } }
