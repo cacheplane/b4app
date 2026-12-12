@@ -445,6 +445,11 @@ private func raceTestPaths() throws -> PlatformPaths {
     let thread = try await h.newThread(connection)
     let first = try await h.send(thread, "hello there")
     _ = try await h.events.waitFor { $0.kind == .turnFinished && $0.turnId == first.id }
+    // The fake runtime then reports the thread idle (`thread/status/changed`, no turn id), a late event
+    // of the first turn: taken before the snapshot, so it is not counted against the refused send.
+    _ = try await h.events.waitFor {
+      $0.kind == .turnStateChanged && $0.payload["nativeStatus"]?.stringValue == "idle"
+    }
     let db = h.coordinator.database
     let turnsBefore = try db.turns(threadId: thread.id)
     let itemsBefore = try db.displayItems(threadId: thread.id)

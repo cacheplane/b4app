@@ -568,6 +568,239 @@ enum PhoneFixture {
     await model.disconnect()
   }
 
+  // MARK: A send during a running turn (it steers the turn)
+
+  private func userItem(
+    _ id: String, turn: String = "turn-1", text: String, operationId: String? = nil, notSent: Bool = false,
+    sequence: Int
+  ) -> DisplayItem {
+    var payload: [String: JSONValue] = ["text": .string(text)]
+    if let operationId { payload["operationId"] = .string(operationId) }
+    if notSent { payload["notSent"] = true }
+    return DisplayItem(
+      id: id, threadId: "t1", turnId: turn, role: .user, type: "userMessage", payload: .object(payload),
+      sequence: sequence, provenance: .live, createdAt: PhoneFixture.at(0))
+  }
+
+  private func itemEvent(_ item: DisplayItem) throws -> AdapterEvent {
+    AdapterEvent(
+      kind: .messageCompleted, connectionId: "c1", threadId: "t1", turnId: item.turnId,
+      payload: ["displayItem": try JSONValue(encoding: item)])
+  }
+
+  /// `t1` with `turn-1` running and its first message already in the transcript.
+  private func runningTurnTransport() -> ScriptedTransport {
+    let running = PhoneFixture.turn("turn-1", operationId: "op-first")
+    let transport = PhoneFixture.transport(turns: [running])
+    transport.setRead(
+      ThreadRead.Result(
+        thread: PhoneFixture.thread(), turns: [running],
+        items: [userItem("u1", text: "first", sequence: 1)], requests: []))
+    return transport
+  }
+
+  /// The Mac answers a steer with the running turn and the item it stored. The turn already has the
+  /// first message, so the bubble stays until this send's own item arrives.
+  @Test func aSteerStaysPendingUntilItsOwnItemArrives() async throws {
+    let clock = TestClock()
+    let transport = runningTurnTransport()
+    transport.script(.turnSend, [.hold])
+    let model = try await PhoneFixture.model(transport, clock: clock)
+    #expect(model.detail?.activeTurn?.id == "turn-1")
+    let task = send(model, "and this")
+    try await waitUntil("sending") { transport.heldCount(.turnSend) == 1 }
+    let pending = try #require(model.pendingSends["t1"])
+    try #require(
+      transport.release(
+        .turnSend,
+        with: .result(
+          try JSONValue(
+            encoding: TurnSend.Result(
+              turn: PhoneFixture.turn("turn-1", operationId: "op-first"), itemId: "u2")))))
+    await task.value
+    #expect(model.pendingSends["t1"]?.state == .accepted(turnId: "turn-1"))
+    #expect(model.composerText.isEmpty)
+    // Only the first message is on the turn: the steer's bubble is still there, never "Not sent".
+    #expect(model.pendingMessage(for: "t1")?.text == "and this")
+    #expect(model.sendStatus(for: "t1") == nil)
+    // Another surface's item on the same turn is not this send's either.
+    transport.emit(try itemEvent(userItem("u3", text: "other", operationId: "op-other", sequence: 2)))
+    await Task.yield()
+    #expect(model.pendingMessage(for: "t1") != nil)
+
+    transport.emit(try itemEvent(userItem("u2", text: "and this", operationId: pending.id, sequence: 3)))
+    try await waitUntil("the steer's own message") { model.pendingMessage(for: "t1") == nil }
+    await model.disconnect()
+  }
+
+  /// A steer whose reply was lost settles when an item carrying its operationId syncs, whatever its
+  /// turn: the steer made no turn of its own for `resolvePendingSends` to find.
+  @Test func aNotConfirmedSteerSettlesFromItsItem() async throws {
+    let clock = TestClock()
+    let transport = runningTurnTransport()
+    transport.script(.turnSend, [PhoneFixture.notConfirmed("timeout")])
+    let model = try await PhoneFixture.model(transport, clock: clock)
+    await send(model, "and this").value
+    let pending = try #require(model.pendingSends["t1"])
+    #expect(pending.state == .notConfirmed)
+    // The running turn syncing again does not settle it: it was made by another send.
+    transport.emit(
+      PhoneFixture.turnEvent(.turnStateChanged, PhoneFixture.turn("turn-1", operationId: "op-first")))
+    await Task.yield()
+    #expect(model.pendingSends["t1"]?.state == .notConfirmed)
+
+    // The mirror has the item, as a refetch of the thread reads it.
+    let steered = userItem("u2", text: "and this", operationId: pending.id, sequence: 2)
+    transport.setRead(
+      ThreadRead.Result(
+        thread: PhoneFixture.thread(), turns: [PhoneFixture.turn("turn-1", operationId: "op-first")],
+        items: [userItem("u1", text: "first", sequence: 1), steered], requests: []))
+    transport.emit(try itemEvent(steered))
+    // Accepted on its turn, and with its message there, done with at once.
+    try await waitUntil("settled by its item") { model.pendingSends["t1"] == nil }
+    #expect(model.composerText.isEmpty)
+    #expect(model.pendingMessage(for: "t1") == nil)
+    #expect(model.sendStatus(for: "t1") == nil)
+    await model.disconnect()
+  }
+
+  /// A steer the runtime refused after the Mac stored it is refused: its stored item (`notSent`, which
+  /// draws "Not sent.") does not turn it into a send that was taken, and the draft stays.
+  @Test func aRefusedSteersItemSettlesNothing() async throws {
+    let clock = TestClock()
+    let transport = runningTurnTransport()
+    let refused = WorkspaceError(
+      .protocolInvalid, "Codex did not take the message.",
+      details: ["reason": "command_during_turn", "itemId": "u2"])
+    transport.script(.turnSend, [.failure(refused)])
+    let model = try await PhoneFixture.model(transport, clock: clock)
+    await send(model, "/compact").value
+    let pending = try #require(model.pendingSends["t1"])
+    #expect(pending.state == .refused(refused))
+    transport.emit(
+      try itemEvent(userItem("u2", text: "/compact", operationId: pending.id, notSent: true, sequence: 2)))
+    try await waitUntil("the refused item") { model.detail?.items.contains { $0.id == "u2" } == true }
+    #expect(model.pendingSends["t1"]?.state == .refused(refused))
+    #expect(model.composerText == "/compact")
+    await model.disconnect()
+  }
+
+  /// The Mac stores a steered item before the runtime takes it, and its event can reach the phone ahead
+  /// of the reply. While the reply is awaited the item settles nothing: a refusal then reads refused,
+  /// and the draft is still there, never cleared as if accepted.
+  @Test func aStoredItemAheadOfARefusalSettlesNothing() async throws {
+    let clock = TestClock()
+    let transport = runningTurnTransport()
+    transport.script(.turnSend, [.hold])
+    let model = try await PhoneFixture.model(transport, clock: clock)
+    let task = send(model, "and this")
+    try await waitUntil("sending") { transport.heldCount(.turnSend) == 1 }
+    let pending = try #require(model.pendingSends["t1"])
+    transport.emit(try itemEvent(userItem("u2", text: "and this", operationId: pending.id, sequence: 2)))
+    try await waitUntil("the stored item") { model.detail?.items.contains { $0.id == "u2" } == true }
+    #expect(model.pendingSends["t1"]?.state == .sending)
+    #expect(model.composerText == "and this")
+    let refused = WorkspaceError(
+      .protocolInvalid, "Codex did not take the message.",
+      details: ["reason": "steer_refused", "itemId": "u2"])
+    try #require(transport.release(.turnSend, with: .failure(refused)))
+    await task.value
+    #expect(model.pendingSends["t1"]?.state == .refused(refused))
+    #expect(model.composerText == "and this")
+    #expect(model.pendingMessage(for: "t1") == nil)
+    #expect(model.sendStatus(for: "t1") == refused.message)
+    await model.disconnect()
+  }
+
+  /// The other order: the refusal arrives first, then the item the Mac stored before the runtime refused
+  /// it, not yet marked `notSent`. Only a send whose reply was lost settles from an item, so the refusal
+  /// stands and the draft is still there.
+  @Test func aStoredItemAfterARefusalSettlesNothing() async throws {
+    let clock = TestClock()
+    let transport = runningTurnTransport()
+    let refused = WorkspaceError(
+      .protocolInvalid, "Codex did not take the message.",
+      details: ["reason": "steer_refused", "itemId": "u2"])
+    transport.script(.turnSend, [.failure(refused)])
+    let model = try await PhoneFixture.model(transport, clock: clock)
+    await send(model, "and this").value
+    let pending = try #require(model.pendingSends["t1"])
+    #expect(pending.state == .refused(refused))
+    transport.emit(try itemEvent(userItem("u2", text: "and this", operationId: pending.id, sequence: 2)))
+    try await waitUntil("the stored item") { model.detail?.items.contains { $0.id == "u2" } == true }
+    #expect(model.pendingSends["t1"]?.state == .refused(refused))
+    #expect(model.composerText == "and this")
+    #expect(model.sendStatus(for: "t1") == refused.message)
+    await model.disconnect()
+  }
+
+  /// The same item ahead of a successful reply: the reply accepts the steer once, and the item that is
+  /// already there takes its bubble away.
+  @Test func aStoredItemAheadOfASuccessIsAcceptedOnce() async throws {
+    let clock = TestClock()
+    let transport = runningTurnTransport()
+    transport.script(.turnSend, [.hold])
+    let model = try await PhoneFixture.model(transport, clock: clock)
+    let task = send(model, "and this")
+    try await waitUntil("sending") { transport.heldCount(.turnSend) == 1 }
+    let pending = try #require(model.pendingSends["t1"])
+    transport.emit(try itemEvent(userItem("u2", text: "and this", operationId: pending.id, sequence: 2)))
+    try await waitUntil("the stored item") { model.detail?.items.contains { $0.id == "u2" } == true }
+    #expect(model.pendingSends["t1"]?.state == .sending)
+    try #require(
+      transport.release(
+        .turnSend,
+        with: .result(
+          try JSONValue(
+            encoding: TurnSend.Result(
+              turn: PhoneFixture.turn("turn-1", operationId: "op-first"), itemId: "u2")))))
+    await task.value
+    #expect(model.pendingSends["t1"]?.state == .accepted(turnId: "turn-1"))
+    #expect(model.pendingSends["t1"]?.attempts == 1)
+    #expect(model.composerText.isEmpty)
+    #expect(model.pendingMessage(for: "t1") == nil)
+    #expect(transport.recorded(.turnSend).count == 1)
+    await model.disconnect()
+  }
+
+  /// The stored item reached the phone while the reply was awaited, and then the reply was lost: the
+  /// item already in the transcript settles the send at once, with no event left to bring it again.
+  @Test func aStoredItemAheadOfALostReplySettlesIt() async throws {
+    let clock = TestClock()
+    let transport = runningTurnTransport()
+    transport.script(.turnSend, [.hold])
+    let model = try await PhoneFixture.model(transport, clock: clock)
+    let task = send(model, "and this")
+    try await waitUntil("sending") { transport.heldCount(.turnSend) == 1 }
+    let pending = try #require(model.pendingSends["t1"])
+    transport.emit(try itemEvent(userItem("u2", text: "and this", operationId: pending.id, sequence: 2)))
+    try await waitUntil("the stored item") { model.detail?.items.contains { $0.id == "u2" } == true }
+    #expect(model.pendingSends["t1"]?.state == .sending)
+    try #require(transport.release(.turnSend, with: PhoneFixture.notConfirmed("timeout")))
+    await task.value
+    #expect(model.pendingSends["t1"] == nil)
+    #expect(model.composerText.isEmpty)
+    #expect(model.pendingMessage(for: "t1") == nil)
+    #expect(model.sendStatus(for: "t1") == nil)
+    await model.disconnect()
+  }
+
+  /// A lookup that finds the turn a steer joined settles it, and the bubble still waits for its item.
+  @Test func aSteerFoundByLookupWaitsForItsItem() async throws {
+    let clock = TestClock()
+    let transport = runningTurnTransport()
+    transport.script(.turnSend, [PhoneFixture.notConfirmed("timeout")])
+    transport.script(
+      .turnLookup, [PhoneFixture.lookup(.found, PhoneFixture.turn("turn-1", operationId: "op-first"))])
+    let model = try await PhoneFixture.model(transport, clock: clock)
+    await send(model, "and this").value
+    #expect(model.pendingSends["t1"]?.state == .notConfirmed)
+    clock.advance(by: .seconds(31))
+    try await waitUntil("found") { model.pendingSends["t1"]?.state == .accepted(turnId: "turn-1") }
+    #expect(model.pendingMessage(for: "t1")?.text == "and this")
+    await model.disconnect()
+  }
+
   @Test func stopWaitsNinetySecondsThenNotConfirmed() async throws {
     // The client gives up only after the relay's own 90 s answer, never before it.
     #expect(WorkspaceModel.relayTimeout(for: .turnInterrupt) >= .seconds(95))

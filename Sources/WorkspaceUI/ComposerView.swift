@@ -2,8 +2,10 @@ import SwiftUI
 import WorkspaceProtocol
 
 /// Draft text, Send, and Stop. One active turn per thread; the draft is kept locally, never queued
-/// into the provider (spec 3.3). The field itself is `ComposerField` (D-061); this view puts a thread's
-/// banners, relay lines, and turn row around it and supplies send or stop as its trailing control.
+/// into the provider (spec 3.3). While a Codex or Claude Code turn runs or waits, a send joins that
+/// turn (it steers it); otherwise the draft waits for the turn to finish. The field itself is
+/// `ComposerField` (D-061); this view puts a thread's banners, relay lines, and turn row around it and
+/// supplies send or stop as its trailing control.
 struct ComposerView: View {
   @Bindable var model: WorkspaceModel
   let detail: ThreadDetail
@@ -22,16 +24,34 @@ struct ComposerView: View {
 
   private var activeTurn: Turn? { detail.activeTurn }
 
-  /// What the round buttons are: Stop in Send's place while a turn runs, Stop beside Send while only
-  /// the agents a finished turn started still work, else Send.
+  /// What the round buttons are: Stop beside Send while a turn that takes a message runs or waits, or
+  /// while only the agents a finished turn started still work; Stop in Send's place while any other
+  /// turn is active; else Send.
   enum Controls: Equatable { case send, stop, sendAndStop }
 
-  static func controls(activeTurn: Turn?, openWork: Int) -> Controls {
-    if activeTurn != nil { return .stop }
+  static func controls(activeTurn: Turn?, openWork: Int, steers: Bool) -> Controls {
+    if let activeTurn { return steers && joins(activeTurn) ? .sendAndStop : .stop }
     return openWork > 0 ? .sendAndStop : .send
   }
+
+  /// The runtime takes a message during its turn. The coordinator asks the adapter (`canSteer`); the UI
+  /// cannot see that, so it goes by the connection's kind: Codex and Claude Code steer, B4 never does.
+  static func steers(_ kind: ConnectionKind?) -> Bool { kind == .codex || kind == .claude }
+
+  /// A turn that a send can join: running or waiting for the owner, with the runtime's own id (the
+  /// coordinator steers only a turn the runtime has named). One being sent, stopping, or whose outcome
+  /// is unknown still refuses a send, as before.
+  static func joins(_ turn: Turn) -> Bool {
+    (turn.status == .running || turn.status == .waitingForUser) && turn.nativeTurnId != nil
+  }
+
+  private var steers: Bool { Self.steers(model.connection(id: detail.thread.connectionId)?.kind) }
+
+  /// The active turn takes what is sent now.
+  private var sendJoinsTurn: Bool { activeTurn.map { steers && Self.joins($0) } ?? false }
+
   private var canSend: Bool {
-    activeTurn == nil && !model.busy && detail.thread.continuity == .available
+    (activeTurn == nil || sendJoinsTurn) && !model.busy && detail.thread.continuity == .available
       && model.sendBlockedReason(for: detail.thread) == nil
       && !model.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
@@ -106,9 +126,10 @@ struct ComposerView: View {
       switch await slash.choose() {
       case .text(let text): model.composerText = text
       case .send(let text):
-        // A runtime command is a message. While a turn runs it waits in the draft, never a stop.
+        // A runtime command is a message. While a turn runs it waits in the draft, never a stop, and
+        // never joins the turn: a runtime refuses a command mid-turn.
         model.composerText = text
-        if canSend { await model.send() } else { model.composerText = text + " " }
+        if canSend, activeTurn == nil { await model.send() } else { model.composerText = text + " " }
       case nil: break
       }
     }
@@ -147,7 +168,7 @@ struct ComposerView: View {
         .disabled(slash.selected?.isAvailable != true)
         .accessibilityIdentifier("slash-choose")
     } else {
-      switch Self.controls(activeTurn: activeTurn, openWork: detail.openWork) {
+      switch Self.controls(activeTurn: activeTurn, openWork: detail.openWork, steers: steers) {
       case .stop:
         stopButton(
           disabled: activeTurn.map {
@@ -156,7 +177,8 @@ struct ComposerView: View {
           } ?? true)
       case .sendAndStop:
         HStack(spacing: LLA.Space.s) {
-          stopButton(disabled: !model.canStop(detail.thread))
+          stopButton(
+            disabled: !model.canStop(detail.thread) || activeTurn.map { $0.nativeTurnId == nil } == true)
           sendButton
         }
       case .send:
@@ -183,8 +205,9 @@ struct ComposerView: View {
 
   // MARK: Above the field
 
-  /// The line above the field while a turn holds the draft, in the thread header's words.
-  static func turnNote(for status: TurnStatus) -> String {
+  /// The line above the field while a turn is active, in the thread header's words: what is sent now
+  /// joins a turn that takes a message (`steers`, running or waiting), else the draft waits for it.
+  static func turnNote(for status: TurnStatus, steers: Bool) -> String {
     let state =
       switch status {
       case .submitting: "A turn is being sent."
@@ -194,7 +217,13 @@ struct ComposerView: View {
       case .reconciling: "A turn's outcome is unknown."
       case .terminal: "A turn is finishing."
       }
+    if steers, status == .running || status == .waitingForUser { return state + " What you send joins it." }
     return state + " Your draft stays here until it finishes."
+  }
+
+  /// The note for `turn`: it says the message joins only a turn that takes one (`joins`), as Send does.
+  static func turnNote(for turn: Turn, steers: Bool) -> String {
+    turnNote(for: turn.status, steers: steers && joins(turn))
   }
 
   /// What the running turn means for the draft, and the reconcile pair when its outcome is unknown.
@@ -203,7 +232,7 @@ struct ComposerView: View {
     // Two lines at most on the Mac, whose smallest window must still fit the detail
     // (`DetailMinimumSizeTests`); the phone wraps it whole, for large text.
     let words =
-      model.activeTurnLabel(for: detail.thread) ?? Self.turnNote(for: turn.status)
+      model.activeTurnLabel(for: detail.thread) ?? Self.turnNote(for: turn, steers: steers)
     let text = Text(words)
       .llaCaption()
       #if os(macOS)

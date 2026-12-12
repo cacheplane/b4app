@@ -56,6 +56,9 @@ public struct PendingSend: Sendable, Equatable, Identifiable {
   public internal(set) var retryable = false
   /// A `turn.lookup` is waiting for its reply.
   public internal(set) var lookupInFlight = false
+  /// The user item the Mac stored this send as, when it joined a running turn (it steered it) rather
+  /// than making one; from the reply, or from the synced item carrying this send's id.
+  public internal(set) var itemId: String?
   /// No `turn.lookup` before this: 30 s after the tap and past every attempt's deadline, then 5 s
   /// after an `in_flight`, and longer after lookups that got no answer.
   public internal(set) var nextLookupAt: Date
@@ -238,7 +241,7 @@ extension WorkspaceModel {
     switch send.state {
     case .refused: return nil
     case .accepted(let turnId), .acceptedWithError(let turnId, _):
-      return transcriptShows(turnId: turnId, threadId: threadId) ? nil : send
+      return transcriptShows(send, turnId: turnId) ? nil : send
     default: return send
     }
   }
@@ -309,9 +312,23 @@ extension WorkspaceModel {
     return runtimeUnavailableReason(for: thread) == nil && controlsDisabledReason(for: thread) == nil
   }
 
-  private func transcriptShows(turnId: String, threadId: String) -> Bool {
-    guard let detail, detail.thread.id == threadId else { return false }
-    return detail.items.contains { $0.turnId == turnId && $0.role == .user }
+  /// The send's own message is in the open transcript: the item carrying its id, or for a send that
+  /// made its turn, any user message of that turn. A send that joined a running turn (it steered it)
+  /// shares its turn with the message that started it, so only its own item counts.
+  private func transcriptShows(_ send: PendingSend, turnId: String) -> Bool {
+    guard let detail, detail.thread.id == send.threadId else { return false }
+    let turn = detail.turns.first { $0.id == turnId }
+    let joined = send.itemId != nil || turn.map { $0.operationId != send.id } == true
+    return detail.items.contains { item in
+      guard item.role == .user else { return false }
+      if item.id == send.itemId || Self.carries(item, send.id) { return true }
+      return !joined && item.turnId == turnId
+    }
+  }
+
+  /// A user item stored with `operationId` in its payload (a send that joined a running turn).
+  private static func carries(_ item: DisplayItem, _ operationId: String) -> Bool {
+    item.role == .user && item.payload["operationId"]?.stringValue == operationId
   }
 
   // MARK: Sending
@@ -427,6 +444,9 @@ extension WorkspaceModel {
         let sent = try await client.request(
           TurnSend.self, TurnSend.Params(threadId: threadId, text: send.text),
           options: RequestOptions(operationId: id, timeout: Self.relayTimeout(for: .turnSend)))
+        if let itemId = sent.itemId, pendingSends[threadId]?.id == id {
+          pendingSends[threadId]?.itemId = itemId
+        }
         result = .success(sent.turn.id)
       }
     } catch {
@@ -447,6 +467,10 @@ extension WorkspaceModel {
     current.retryable = retryable
     pendingSends[threadId] = current
     if state == .notConfirmed {
+      // Its item may already be in the transcript, having arrived while the reply was awaited (when
+      // items settle nothing): it settles the send now, since no event will bring it again.
+      prunePendingSends()
+      guard pendingSends[threadId]?.state == .notConfirmed else { return }
       // The link came back while this attempt was out: the return already passed it by.
       if retryable, hubLinkPhase == .connected, linkGeneration > current.linkGeneration { retryLostSends() }
       advancePendingSends()
@@ -506,13 +530,26 @@ extension WorkspaceModel {
     pendingSends.values.contains { $0.start != nil && $0.state.isUnsettled } ? RelayCopy.startPending : nil
   }
 
-  /// A synced or relayed turn carrying a pending send's id settles it as accepted.
-  func resolvePendingSends(with turns: [Turn]) {
+  /// A synced or relayed turn carrying a pending send's id settles it as accepted, and so does a user
+  /// item carrying it (a send that joined a running turn made no turn of its own), whatever its turn.
+  func resolvePendingSends(with turns: [Turn], items: [DisplayItem] = []) {
     guard !pendingSends.isEmpty else { return }
     for turn in turns {
       guard let send = pendingSends[turn.threadId], send.id == turn.operationId, send.state.turnId == nil
       else { continue }
       accept(threadId: turn.threadId, id: send.id, as: .accepted(turnId: turn.id), turnId: turn.id)
+    }
+    // One the runtime refused (`notSent`) was not taken: it settles nothing; the reply or a lookup does.
+    // Nor does any item while the send's reply is awaited, or after a refusal: the Mac stores the item
+    // before the runtime takes it, and its event can arrive on either side of the refusal's reply. Only a
+    // send whose reply was lost (not confirmed) settles here.
+    for item in items where item.payload["notSent"]?.boolValue != true {
+      guard let send = pendingSends[item.threadId], !send.inFlight, Self.carries(item, send.id) else {
+        continue
+      }
+      if send.itemId == nil { pendingSends[item.threadId]?.itemId = item.id }
+      guard send.state == .notConfirmed, let turnId = item.turnId else { continue }
+      accept(threadId: item.threadId, id: send.id, as: .accepted(turnId: turnId), turnId: turnId)
     }
   }
 
@@ -621,12 +658,13 @@ extension WorkspaceModel {
     presenceRevision += 1
   }
 
-  /// Drop accepted sends whose turn's own message is now in the open transcript.
+  /// Settle sends whose item is in the open transcript, then drop accepted sends whose own message is
+  /// now there.
   func prunePendingSends() {
-    guard let detail, let send = pendingSends[detail.thread.id], let turnId = send.state.turnId else {
-      return
-    }
-    if transcriptShows(turnId: turnId, threadId: detail.thread.id) { pendingSends[detail.thread.id] = nil }
+    guard let detail else { return }
+    resolvePendingSends(with: [], items: detail.items)
+    guard let send = pendingSends[detail.thread.id], let turnId = send.state.turnId else { return }
+    if transcriptShows(send, turnId: turnId) { pendingSends[detail.thread.id] = nil }
   }
 
   // MARK: Stop and answers

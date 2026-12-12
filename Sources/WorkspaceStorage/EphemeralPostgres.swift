@@ -53,6 +53,11 @@ public enum EphemeralPostgres {
     return endpoint
   }
 
+  /// The shared cluster's connection limit. Every test opens its own database on it, and the storage and
+  /// coordinator suites run in one process: on 2026-12-11 their peak was about 260 open connections (about
+  /// 226 before D-277's tests), and CI, under the old limit of 300, refused some with "too many clients already".
+  static let testMaxConnections = 600
+
   private static func ensureStarted() throws -> Shared {
     startLock.lock()
     defer { startLock.unlock() }
@@ -84,7 +89,7 @@ public enum EphemeralPostgres {
       let cluster = PostgresCluster(
         binDir: binDir, dataDir: (directory as NSString).appendingPathComponent("data"),
         socketDir: directory, logPath: (directory as NSString).appendingPathComponent("postgres.log"),
-        maxConnections: 300)
+        maxConnections: testMaxConnections)
       // The socket is made in the directory, and a Unix socket path is limited to 104 bytes.
       guard cluster.socketPath.utf8.count < 104 else {
         throw WorkspaceError(
@@ -105,7 +110,7 @@ public enum EphemeralPostgres {
       binDir: binDir, dataDir: (tmp as NSString).appendingPathComponent("b4pg-shared-\(short)/data"),
       socketDir: (tmp as NSString).appendingPathComponent("b4pgs-\(short)"),
       logPath: (tmp as NSString).appendingPathComponent("b4pg-shared-\(short)/postgres.log"),
-      maxConnections: 300)
+      maxConnections: testMaxConnections)
     try initdb(cluster)
     try PrivateFiles.ensurePrivateDirectory(cluster.socketDir)
     try start(cluster)

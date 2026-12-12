@@ -73,11 +73,15 @@ public enum CodexEventTranslator {
       } else {
         kind = started ? .toolStarted : .toolCompleted
       }
-      return [
-        event(
-          kind, ["item": item, "role": .string(role(forItemType: type).rawValue), "type": .string(type)],
-          extra: ["itemId": itemId])
+      var payload: [String: JSONValue] = [
+        "item": item, "role": .string(role(forItemType: type).rawValue), "type": .string(type),
       ]
+      // A message sent during a turn comes back naming the app's item (`turn/steer`'s
+      // `clientUserMessageId`), so its echo links to the stored item instead of being drawn twice.
+      if type == "userMessage", let clientId = item["clientId"]?.stringValue {
+        payload["clientId"] = .string(clientId)
+      }
+      return [event(kind, .object(payload), extra: ["itemId": itemId])]
     case "turn/plan/updated":
       // The whole plan each time: one task list per turn, replaced in place (its id names the turn).
       guard let turnId = ids["turnId"] else { return [] }
@@ -227,5 +231,69 @@ public enum CodexEventTranslator {
       }
     }
     return items
+  }
+}
+
+/// The agent messages each turn started and has not completed. A steer while a reply streams abandons that
+/// reply (recorded 2026-12-10): it has `item/started` and deltas but never `item/completed`. At the turn's
+/// end each such message is completed here, with the text it streamed and `"abandoned": true`, before the
+/// turn's finish, so no message is left streaming.
+public struct CodexOpenMessages: Sendable {
+  private struct Open: Sendable {
+    var threadId: String
+    var turnId: String
+    var item: [String: JSONValue]
+    var text: String
+  }
+
+  /// By native item id, and each turn's ids in the order they started.
+  private var open: [String: Open] = [:]
+  private var order: [String: [String]] = [:]
+
+  public init() {}
+
+  /// Follows one notification of a thread the tracker draws as itself (not a sub-agent's).
+  public mutating func note(method: String, params: JSONValue) {
+    switch method {
+    case "item/started":
+      guard case .object(let item)? = params["item"], item["type"]?.stringValue == "agentMessage",
+        let itemId = item["id"]?.stringValue, let threadId = params["threadId"]?.stringValue,
+        let turnId = params["turnId"]?.stringValue, open[itemId] == nil
+      else { return }
+      open[itemId] = Open(
+        threadId: threadId, turnId: turnId, item: item, text: item["text"]?.stringValue ?? "")
+      order[turnId, default: []].append(itemId)
+    case "item/agentMessage/delta":
+      guard let itemId = params["itemId"]?.stringValue, let delta = params["delta"]?.stringValue,
+        open[itemId] != nil
+      else { return }
+      open[itemId]?.text += delta
+    case "item/completed":
+      guard let itemId = params["item"]?["id"]?.stringValue, let message = open.removeValue(forKey: itemId)
+      else { return }
+      order[message.turnId]?.removeAll { $0 == itemId }
+      if order[message.turnId]?.isEmpty == true { order[message.turnId] = nil }
+    default:
+      return
+    }
+  }
+
+  /// The completions of the messages `turnId` left open, in the order they started, and forgets them.
+  public mutating func abandoned(turnId: String, connectionId: String, generation: Int) -> [AdapterEvent] {
+    let ids = order.removeValue(forKey: turnId) ?? []
+    return ids.compactMap { itemId in
+      guard let message = open.removeValue(forKey: itemId) else { return nil }
+      var item = message.item
+      item["text"] = .string(message.text)
+      item["abandoned"] = true
+      return AdapterEvent(
+        kind: .messageCompleted, connectionId: connectionId,
+        nativeIds: ["threadId": message.threadId, "turnId": message.turnId, "itemId": itemId],
+        adapterGeneration: generation,
+        payload: [
+          "item": .object(item), "role": .string(DisplayItemRole.assistant.rawValue), "type": "agentMessage",
+          "abandoned": true,
+        ])
+    }
   }
 }

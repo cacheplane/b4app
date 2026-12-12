@@ -190,15 +190,16 @@ The page query sorts without the index; the fix is one line.     (the wake-up tu
 
 ## Sending during a turn
 
-The last change, and the largest of the four revisions. It can ship after the rest; until it does, a send during an active turn is refused with `turn_active`, as today.
+The last change, and the largest of the four revisions. It can ship after the rest; until it does, a send during an active turn is refused with `turn_active`, as today. Revised 2026-12-10 after the two runtimes were recorded (`docs/verification/2026-12-10-mid-turn-send-recordings.md`).
 
-- A send while a turn is `running` or `waiting_for_user` makes no turn row. The message is stored as a user item of the active turn and handed to the adapter's new `steer(ref, turn, text)`.
-- Claude: the adapter writes the user frame, as for a send. Claude Code is documented to deliver it when the running tool calls finish, within the same turn.
-- Codex: `turn/steer` with `expectedTurnId`. It is documented to fail when no turn is active and to emit no `turn/started`. Not a second `turn/start`: that joins the running turn too (recorded, `second-turn-start.jsonl`), but in both runs made the first message's command was never run and the turn ended with the second message's answer.
-- **If the turn ends first.** The message then begins a turn of its own in the runtime. The adapter reports it as a sent turn's acknowledgement naming the message (Claude: the replayed frame's uuid; Codex: the adapter falls back to `turn/start`), and the session service makes the turn row then and moves the user item to it.
+- A send while a turn is `running` or `waiting_for_user` makes no turn row. The message is stored as a user item of the active turn and handed to the adapter's new `steer(ref, turn, text, itemId)`.
+- **Codex** (recorded): `turn/steer` with `expectedTurnId` and `clientUserMessageId` set to the app's item id. It answers with the running turn's id and emits no `turn/started`; the message comes back at once as a `userMessage` item of the same turn whose `clientId` is that id, which the adapter matches to the stored item instead of drawing it twice. The steered message's steps and the first message's both run, and the turn ends once. Not a second `turn/start`, which joins the turn but in both recorded runs dropped the first message's command.
+- **Claude Code** (recorded): the adapter writes the user frame, with its uuid, as for a send. Claude Code takes it into the running turn only if the turn makes another model request after a tool result: the frame is then replayed (`isReplay`) right after that result, and the turn's one `result` lists both uuids in `user_message_uuids` (its `user_message_uuid` still names the first). Written while the final reply streams, it is not taken: the running turn's `result` comes first, then an `init`, the replayed frame and a `result` naming it, a turn of its own. The adapter cannot know which when it writes, so it decides from what comes back: a replay of a steered uuid inside a running turn is a user item of that turn; one after the turn's `result` opens a sent turn.
+- **If the turn ends first.** The message then begins a turn of its own in the runtime. The adapter reports it as a sent turn's acknowledgement naming the message (Claude: the replayed frame's uuid, as above; Codex: `turn/steer` fails with `-32600` "no active turn to steer", and the adapter falls back to `turn/start`), and the session service makes the turn row then and moves the user item to it. Codex's other `-32600`, "expected active turn id … but found …", means another turn is running: never fall back to `turn/start` on it; it is a refused send.
+- **Two answers in one turn** (recorded, Codex). A steer near the turn's end joins it after its answer, and the turn has two final messages; the later is the answer. A steer while a reply streams abandons that reply (`item/started` and deltas, never `item/completed`) and a new reply follows. The adapter completes or drops an abandoned message when the turn ends, so no message is left streaming.
 - A send while a turn is `submitting`, `stopping` or `reconciling` is still refused.
-- **Transcript.** A turn's later messages are drawn below its first, above the line, in the order sent.
-- **Not recorded.** Neither runtime's frames for a message delivered mid-turn. The plan records both before this change is built, and this section is revised if they differ from the documented behaviour.
+- **Transcript.** A turn's later messages are drawn below its first, above the line, in the order sent. The answer is the turn's last message with text, as today.
+- **Not recorded.** A steer during an approval (`waiting_for_user`), during a background agent, and Stop after a steer.
 
 ## What is left to the builder
 
@@ -247,7 +248,6 @@ While a thread has open work, a completed turn sends nothing. What ends the sile
 
 - What a Stop does to a message waiting behind a wake-up turn (whether the message still runs).
 - A wake-up turn that fails while a message waits.
-- Claude Code's frames for a message delivered during a running turn, and Codex's for `turn/steer`.
 - An empty wake-up result (`num_turns` 0) on the wire.
 - Whether Codex, with default flags, ever starts a turn on the parent when a child ends; the source says no, and the one recording agrees.
 - Whether the app's own setting sources (`user,project,local`) change any recorded shape.

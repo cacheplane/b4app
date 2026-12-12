@@ -471,6 +471,27 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
     }
   }
 
+  public nonisolated var canSteer: Bool { true }
+
+  /// A message sent during a turn: written to the live process under the item's id as its uuid, as a
+  /// send is, with no restart and no wait. Claude Code decides what becomes of it, and the tracker reads
+  /// that from its replay (`noteSteer`): an item of the running turn, or a sent turn of its own. The
+  /// pending send and its acknowledgement are left alone.
+  public func steer(_ ref: NativeSessionRef, turn: ActiveTurnRef, text: String, itemId: String) async throws {
+    let id = ref.nativeSessionId
+    guard let session = sessions[id], await session.isRunning, trackers[id] != nil else {
+      throw WorkspaceError(.endpointUnavailable, "No Claude process is running for this thread.")
+    }
+    // Noted before the write: the replay can be handled while the write is awaited.
+    trackers[id]?.noteSteer(uuid: itemId)
+    do {
+      try await session.send(try ClaudeStream.userMessage(text: text, uuid: itemId))
+    } catch {
+      trackers[id]?.forgetSteer(uuid: itemId)
+      throw error
+    }
+  }
+
   private func timeOutAck(sessionId id: String, uuid: String) {
     guard ackWaiters[id]?.uuid == uuid else { return }
     ackWaiters.removeValue(forKey: id)?.continuation.resume(returning: .timedOut)
@@ -527,6 +548,8 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
     let agents = tracker.openAgentIds
     let generation = tracker.generation
     if tracker.activeTurnUuid != nil { trackers[id]?.markInterruptRequested() }
+    // `cancel_queued` cancels a steered message Claude Code has not taken.
+    trackers[id]?.forgetSteers()
     do {
       _ = try await session.control("interrupt", ["cancel_queued": true], timeout: .seconds(15))
     } catch {
@@ -570,6 +593,8 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
       throw WorkspaceError(.cancellationUnconfirmed, "No Claude process is running for this thread.")
     }
     trackers[ref.nativeSessionId]?.markInterruptRequested()
+    // `cancel_queued` cancels a steered message Claude Code has not taken.
+    trackers[ref.nativeSessionId]?.forgetSteers()
     do {
       _ = try await session.control("interrupt", ["cancel_queued": true], timeout: .seconds(15))
     } catch {

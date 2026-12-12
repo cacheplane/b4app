@@ -23,7 +23,12 @@ public struct CodexAgentTracker: Sendable {
   /// Threads that turned out to be a child (their turn names a root turn that is not their own) with no
   /// `started` activity seen: everything on them is dropped.
   private var foreign: [String: (turnId: String, rootTurnId: String)] = [:]
-  private var pendingSends: [String: Int] = [:]
+  /// Each thread's sends not yet answered by a `turn/started`, oldest first: nil for an ordinary send, the
+  /// app's item id for a message sent during a turn that ended first (`turn/steer`'s fallback). A steer
+  /// that joins the running turn is never one of them.
+  private var pendingSends: [String: [String?]] = [:]
+  /// Agent messages started and not completed, completed `abandoned` at their turn's end.
+  private var messages = CodexOpenMessages()
   public private(set) var closedByLastMessage: [String] = []
 
   private static let log = CodexLog.logger("codex.agents")
@@ -34,14 +39,21 @@ public struct CodexAgentTracker: Sendable {
     children = [:]
     foreign = [:]
     pendingSends = [:]
+    messages = CodexOpenMessages()
     closedByLastMessage = []
   }
 
-  public mutating func noteSend(threadId: String) { pendingSends[threadId, default: 0] += 1 }
+  public mutating func noteSend(threadId: String, itemId: String? = nil) {
+    pendingSends[threadId, default: []].append(itemId)
+  }
 
-  public mutating func sendFailed(threadId: String) {
-    guard let count = pendingSends[threadId], count > 0 else { return }
-    pendingSends[threadId] = count == 1 ? nil : count - 1
+  /// Gives back the oldest pending send naming `itemId` (nil: an ordinary send).
+  public mutating func sendFailed(threadId: String, itemId: String? = nil) {
+    guard var queue = pendingSends[threadId], let index = queue.firstIndex(where: { $0 == itemId }) else {
+      return
+    }
+    queue.remove(at: index)
+    pendingSends[threadId] = queue.isEmpty ? nil : queue
   }
 
   public func openChildTurns(parentThreadId: String) -> [(threadId: String, turnId: String)] {
@@ -140,9 +152,18 @@ public struct CodexAgentTracker: Sendable {
       }
       var events = CodexEventTranslator.translate(
         message, connectionId: connectionId, generation: generation)
-      let sends = pendingSends[threadId] ?? 0
-      if sends > 0 {
-        pendingSends[threadId] = sends == 1 ? nil : sends - 1
+      if var queue = pendingSends[threadId], !queue.isEmpty {
+        let itemId = queue.removeFirst()
+        pendingSends[threadId] = queue.isEmpty ? nil : queue
+        // The turn a message sent during a turn began once that turn had ended: it names the message.
+        if let itemId {
+          for index in events.indices where events[index].kind == .turnAcknowledged {
+            if case .object(var payload) = events[index].payload {
+              payload["userItemId"] = .string(itemId)
+              events[index].payload = .object(payload)
+            }
+          }
+        }
       } else {
         for index in events.indices where events[index].kind == .turnAcknowledged {
           if case .object(var payload) = events[index].payload {
@@ -217,7 +238,14 @@ public struct CodexAgentTracker: Sendable {
     }
     // Every other child notification is dropped on purpose (completed items carry the output).
     if let threadId, foreign[threadId] != nil || children[threadId] != nil { return [] }
-    return CodexEventTranslator.translate(message, connectionId: connectionId, generation: generation)
+    messages.note(method: method, params: params)
+    let events = CodexEventTranslator.translate(message, connectionId: connectionId, generation: generation)
+    if method == "turn/completed", events.contains(where: { $0.kind == .turnFinished }),
+      let turnId = params["turn"]?["id"]?.stringValue
+    {
+      return messages.abandoned(turnId: turnId, connectionId: connectionId, generation: generation) + events
+    }
+    return events
   }
 
   // MARK: - The agent's row
