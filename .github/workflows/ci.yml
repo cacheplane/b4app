@@ -180,12 +180,17 @@ jobs:
         run: swift test --filter 'AccountRegistryTests/aLedgerIsCreatedOnlyWhenMissing'
       # The parser's linearity checks (ParserTimingTests) compare CPU times, so they run only with
       # B4APP_TIMING, in a third process of their own after the others, with no other test running.
+      # The storage and coordinator tests run at most 8 at a time: uncapped, hundreds started at once,
+      # the median test took 91 s and the slowest 245 s (past its 120 s limit on one queue run), and
+      # their connections reached the cluster's limit. At 8 that process finished sooner (3.9 min
+      # against 4.6) and its slowest test took 90 s (#270).
       - name: Test
         env:
           B4APP_TEST_POSTGRES_DIR: ${{ runner.temp }}/pg
         run: |
           status=0
-          swift test --skip-build --filter '^(WorkspaceStorageTests|CoordinatorTests)\.' || status=1
+          SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=8 \
+            swift test --skip-build --filter '^(WorkspaceStorageTests|CoordinatorTests)\.' || status=1
           swift test --skip-build --skip '^(WorkspaceStorageTests|CoordinatorTests)\.' || status=1
           B4APP_TIMING=1 swift test --skip-build --filter ParserTimingTests || status=1
           exit "$status"
