@@ -138,9 +138,13 @@ jobs:
   # parameters to `Turn`'s initialiser (D-259) left test objects from main's build naming the old
   # symbol, since their own sources had not changed, and the test bundle failed to link.
   package:
-    name: Package build and tests
+    name: Package build and tests (width ${{ matrix.width }})
     runs-on: macos-26
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        width: ["none", "24", "8"]
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.apple != 'false' }}
     steps:
@@ -185,7 +189,11 @@ jobs:
           B4APP_TEST_POSTGRES_DIR: ${{ runner.temp }}/pg
         run: |
           status=0
+          if [ "${{ matrix.width }}" != none ]; then export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="${{ matrix.width }}"; fi
+          echo "storage+coordinator start $(date +%s)"
           swift test --skip-build --filter '^(WorkspaceStorageTests|CoordinatorTests)\.' || status=1
+          echo "storage+coordinator end $(date +%s)"
+          unset SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH
           swift test --skip-build --skip '^(WorkspaceStorageTests|CoordinatorTests)\.' || status=1
           B4APP_TIMING=1 swift test --skip-build --filter ParserTimingTests || status=1
           exit "$status"
