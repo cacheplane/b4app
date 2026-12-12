@@ -62,16 +62,16 @@ Severity is S4 (integrity or control), S3 (misleads or blocks a core task), S2 (
 | 5 | An opened B4 or Claude Code tool card draws a dump of the payload beside its output, and a running command with no output draws only the dump; exit codes are not drawn | Read from `ToolCard` | S2 | D-235 |
 | 6 | A closed code fence collapses into inline code with its language joined to the first line ("bash swift test ..."); an open fence shows its backticks; there is no Copy | Reproduced: capture `docs/screenshots/transcript-code-reply-before.png` | S3 | D-236 |
 | 7 | Normal density has no line saying what is running; neither density shows anything between a send and the first item | Read from the views | S2 | D-239 |
-| 8 | "Allow for session" is offered where the runtime treats it as once (Claude Code always, B4 when the prompt says so) | Read from the adapters; D-018 chose it | S2 | Open; D-018 would change |
-| 9 | Nothing is announced to VoiceOver: no request, failure or completion announcement exists | Read: no announcement call in `WorkspaceUI` | S2 | Open |
-| 10 | Plans and task lists have no presentation of their own; Codex plan updates and command output deltas are dropped | Read from the adapters | S2 | Plans and task lists: D-243. Command output deltas: open |
+| 8 | "Allow for session" is offered where the runtime treats it as once (Claude Code always, B4 when the prompt says so) | Read from the adapters; D-018 chose it | S2 | D-248 (a request offers only the allow its runtime applies), D-250 (Claude Code's session allow) |
+| 9 | Nothing is announced to VoiceOver: no request, failure or completion announcement exists | Read: no announcement call in `WorkspaceUI` | S2 | D-279: announced in the open thread, fixture-tested with `announce` replaced; not yet heard with VoiceOver |
+| 10 | Plans and task lists have no presentation of their own; Codex plan updates and command output deltas are dropped | Read from the adapters | S2 | Plans and task lists: D-243, D-246. Command output deltas: D-278 |
 | 11 | Claude Code sub-agent frames lose their parent | Risk; no fixture sends them; a live recording on 2.1.282 (2026-11-18) showed every sub-agent frame carries `parent_tool_use_id` | S2 if sent | D-255: items name the call in `parentNativeItemId` and the transcript draws them under it. A sub-agent's own text and thinking frames, a nested one, two at once and a backgrounded one were not recorded |
 | 12 | A Claude Code reconcile can add a second copy of each text row (live and history ids differ) | Risk when written; since reproduced in a coordinator test, behind a second defect that marked the thread missing | S3 | D-238 |
 | 13 | A turn that ends with no outcome draws "Turn failed." | Read | S1 | Fixed (D-251) |
 | 14 | The Mac's approval buttons come back between the reply and the resolved event; the coordinator refuses the second answer | Read; the refusal is fixture-tested | S1 | Fixed (D-253) |
 | 15 | A new turn started from another device takes a reader who scrolled back to the end, as a local send does | Read (D-223 call 7) | S1 | Fixed (D-254) |
-| 16 | A Codex request the adapter declines automatically resolves without a thread id, so its row can stay pending until Codex resolves it | Risk | S2 | Open |
-| 17 | Headings, lists and tables in a reply are literal text; tool output and diffs have no Copy | Read | S1 | Headings, lists, task lists, quotes, tables, breaks and links: D-252. No syntax colouring; tool output and diffs still have no Copy: open |
+| 16 | A Codex request the adapter declines automatically resolves without a thread id, so its row can stay pending until Codex resolves it | Risk | S2 | Fixed (PR 277) |
+| 17 | Headings, lists and tables in a reply are literal text; tool output and diffs have no Copy | Read | S1 | Headings, lists, task lists, quotes, tables, breaks and links: D-252. Copy on a step's output, input and each diff: PR 278. No syntax colouring |
 | 18 | A thread whose first message is several windows tall opens partway up it in the running app, the later messages not laid out; also on `main` | Reproduced in the harness app on both; not in a hosted view | S2 | D-237 |
 
 ## What was reusable
