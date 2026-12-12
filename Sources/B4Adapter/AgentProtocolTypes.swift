@@ -101,6 +101,12 @@ public enum AgentProtocol {
   /// CDDL js_uint, used for command correlation and stream sequence positions.
   public struct JSUInt: Codable, Sendable, Equatable, Hashable {
     public static let maximum: UInt64 = 9_007_199_254_740_991
+
+    init(_ number: UInt64) throws {
+      guard number <= Self.maximum else { throw AgentProtocolTransportError.invalidResponse }
+      rawValue = number
+    }
+
     public let rawValue: UInt64
 
     public init(from decoder: Decoder) throws {
@@ -928,15 +934,19 @@ public enum AgentProtocol {
     public let method: CommandMethod
     public let params: Object
 
-    public init(id: JSUInt, start: RunStartRequest) {
-      let parameters = start.params
+    init(id: JSUInt, method: CommandMethod, params: Object, b4: Value? = nil) {
       self.id = id
-      method = .runStart
-      params = parameters
-      raw = [
-        "id": .unsignedInteger(id.rawValue), "method": .string(CommandMethod.runStart.rawValue),
-        "params": .object(parameters),
+      self.method = method
+      self.params = params
+      var body: Object = [
+        "id": .unsignedInteger(id.rawValue), "method": .string(method.rawValue), "params": .object(params),
       ]
+      body["b4"] = b4
+      raw = body
+    }
+
+    public init(id: JSUInt, start: RunStartRequest) {
+      self.init(id: id, method: .runStart, params: start.params)
     }
 
     public init(from decoder: Decoder) throws {

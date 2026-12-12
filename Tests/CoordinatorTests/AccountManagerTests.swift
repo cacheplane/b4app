@@ -410,6 +410,7 @@ private let acme = AuthSession(
     try await ProtocolProjectionChecks.verifyAdmission(in: scope)
     let staged = try await ProtocolProjectionChecks.verifyAtomicProjection(
       in: scope, log: rig.coordinator.eventLog)
+    try await ProtocolOperationTests.verify(in: scope, coverage: staged.coverage)
     #expect(throws: WorkspaceError.self) {
       try db.saveLegacyHubLink(link, membershipChange: .replace)
     }

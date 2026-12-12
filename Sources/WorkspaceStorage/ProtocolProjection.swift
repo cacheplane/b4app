@@ -27,9 +27,9 @@ public struct ProtocolProjectionOwner: Sendable, CustomReflectable {
   public let threadId: String
   public let nativeThreadId: String
   fileprivate let database: WorkspaceDatabase
-  fileprivate let binding: [String?]
+  let binding: [String?]
   fileprivate let peerProfile: String
-  fileprivate let profileCreatedAt: String?
+  let profileCreatedAt: String?
   public var customMirror: Mirror { Mirror(self, children: EmptyCollection<(label: String?, value: Any)>()) }
 }
 
@@ -39,8 +39,8 @@ public enum ProtocolProjectionEpoch: Sendable, Equatable {
   public static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.kind == rhs.kind && lhs.id.utf8.elementsEqual(rhs.id.utf8)
   }
-  fileprivate var kind: String { if case .b4 = self { "b4" } else { "local" } }
-  fileprivate var id: String {
+  var kind: String { if case .b4 = self { "b4" } else { "local" } }
+  var id: String {
     switch self {
     case .b4(let id), .local(let id): id
     }
@@ -63,8 +63,8 @@ public struct ProtocolProjectionPrecondition: Sendable {
   public let appliedEventId: String?
   public let appliedSequence: UInt64?
   public let revision: String
-  fileprivate let owner: ProtocolProjectionOwner
-  fileprivate let coverage: ProtocolProjectionCoverage
+  package let owner: ProtocolProjectionOwner
+  let coverage: ProtocolProjectionCoverage
 }
 
 public enum ProtocolProjectionPosition: Sendable {
@@ -87,7 +87,7 @@ public struct ProtocolProjectionPresentation: Sendable {
 
 /// Whole private partial-state images, never additive deltas. Root/predecessor associations can be
 /// filled once, but a conflict refuses. No incoming event can acknowledge a local operation: existing
-/// localTurnId/submissionId are preserved; A6 receipt reconciliation is a separate future boundary.
+/// localTurnId/submissionId are preserved; only receipt reconciliation can supply these links.
 public struct ProtocolProjectionSegment: Sendable {
   public let namespace: [String]
   public let nativeRunId: String
@@ -302,7 +302,7 @@ extension WorkspaceDatabase {
   }
 }
 
-private enum ProjectionStore {
+enum ProjectionStore {
   static let maximumSequence: UInt64 = 9_007_199_254_740_991
   static func failure() -> WorkspaceError {
     WorkspaceError(.protocolInvalid, "The protocol projection could not be committed.")
@@ -604,7 +604,7 @@ private enum ProjectionStore {
   static func savePresentation(
     _ c: PostgresConnection, _ owner: ProtocolProjectionOwner, _ epoch: ProtocolProjectionEpoch,
     _ segment: ProtocolProjectionSegment, _ item: ProtocolProjectionPresentation, _ localTurn: String?,
-    _ stamp: String
+    _ stamp: String, inserting: Bool = false
   ) throws -> String {
     // Keep exact raw namespace separately in the segment; this local composite ID is never an
     // upstream selector. Full length-framed identity is retained, not a hash used as equality proof.
@@ -614,7 +614,7 @@ private enum ProjectionStore {
       [id]
     ).rows.first
     if let old {
-      guard equal(old.text("threadId"), owner.threadId), equal(old.text("nativeItemId"), id),
+      guard !inserting, equal(old.text("threadId"), owner.threadId), equal(old.text("nativeItemId"), id),
         old.text("role") == item.role.rawValue
       else { throw failure() }
       if let turn = old.text("turnId") {
