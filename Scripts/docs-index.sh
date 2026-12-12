@@ -133,8 +133,10 @@ check_against_main() {
     name=$(basename "$file")
     number=$(number_of "$file")
     theirs=$(git ls-tree --name-only origin/main "$decisions/" | grep -E "^$decisions/$number-" | sed 's|.*/||' || true)
-    if [ -n "$theirs" ] && [ "$theirs" != "$name" ]; then
-      problem "$number is taken on origin/main by $theirs; renumber $name (Scripts/docs-index.sh --next)"
+    # Main may hold more than one file for a number (two pull requests that took it landed); a file
+    # that is one of them is main's own, and only a file main does not have is renumbered.
+    if [ -n "$theirs" ] && ! grep -Fxq "$name" <<<"$theirs"; then
+      problem "$number is taken on origin/main by ${theirs//$'\n'/ }; renumber $name (Scripts/docs-index.sh --next)"
     fi
   done
 }
