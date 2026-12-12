@@ -217,7 +217,7 @@ struct StepOutput: View {
 
   @ViewBuilder private var result: some View {
     switch detail.output {
-    case .text(let output): StepOutputBlock(text: output)
+    case .text(let output): StepOutputBlock(text: output, copyLabel: "Copy output")
     case .empty, .none: Text("No text output.").llaSmallMuted()
     }
   }
@@ -228,7 +228,7 @@ struct StepOutput: View {
     }
     if let input = detail.input {
       Text("Input").llaCaption()
-      StepOutputBlock(text: input)
+      StepOutputBlock(text: input, copyLabel: "Copy input")
     }
     switch detail.output {
     case .none: EmptyView()
@@ -236,7 +236,7 @@ struct StepOutput: View {
     case .empty: Text("No text output.").llaSmallMuted()
     case .text(let output):
       if detail.input != nil { Text("Output").llaCaption() }
-      StepOutputBlock(text: output)
+      StepOutputBlock(text: output, copyLabel: "Copy output")
     }
     if let exitCode = detail.exitCode {
       Text("Exit code \(exitCode)").llaSmallMuted()
@@ -244,7 +244,7 @@ struct StepOutput: View {
     ForEach(Array(detail.changes.enumerated()), id: \.offset) { _, change in
       Text(change.path).font(LLAFont.mono(12, weight: .semibold)).foregroundStyle(LLA.Color.ink)
       if let diff = change.diff {
-        StepOutputBlock(text: diff)
+        StepOutputBlock(text: diff, copyLabel: "Copy diff")
       }
     }
     if let raw = detail.raw {
@@ -257,11 +257,16 @@ struct StepOutput: View {
 }
 
 /// A step's text, quiet: small code type on the raised surface, leading-aligned, a long line scrolling
-/// sideways inside the block. Past `limit` lines the rest waits behind a link-style control.
+/// sideways inside the block. Past `limit` lines the rest waits behind a link-style control. Copy takes
+/// the whole text exactly, the lines past the cut included; `copyLabel` names what it takes for
+/// VoiceOver ("Copy output", "Copy diff").
 struct StepOutputBlock: View {
   let text: String
+  var copyLabel = "Copy"
   @State private var showAll = false
+  @State private var copied = false
   @Environment(\.holdTranscript) private var holdTranscript
+  @Environment(\.copyText) private var copyText
   @State private var memo = Memo()
 
   static let limit = 20
@@ -312,21 +317,41 @@ struct StepOutputBlock: View {
         RoundedRectangle(cornerRadius: LLA.Radius.input, style: .continuous).fill(LLA.Color.surfaceRaised)
       )
       .clipShape(RoundedRectangle(cornerRadius: LLA.Radius.input, style: .continuous))
-      if cut.control != nil {
+      HStack(spacing: LLA.Space.m) {
+        if cut.control != nil {
+          Button {
+            // As every toggle in the transcript does: the block grows under its row, which stays put.
+            holdTranscript()
+            showAll.toggle()
+          } label: {
+            Text(showAll ? "Show fewer lines" : (cut.control ?? ""))
+              .font(LLAFont.small)
+              .foregroundStyle(LLA.Color.muted)
+              .underline()
+              .frame(minHeight: LLA.Metrics.row)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+        }
         Button {
-          // As every toggle in the transcript does: the block grows under its row, which stays put.
-          holdTranscript()
-          showAll.toggle()
+          copyText(text)
+          copied = true
+          Task {
+            try? await Task.sleep(for: .seconds(2))
+            copied = false
+          }
         } label: {
-          Text(showAll ? "Show fewer lines" : (cut.control ?? ""))
+          Text(copied ? "Copied" : "Copy")
             .font(LLAFont.small)
             .foregroundStyle(LLA.Color.muted)
-            .underline()
             .frame(minHeight: LLA.Metrics.row)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(copied ? "Copied" : copyLabel)
+        .frame(maxWidth: .infinity, alignment: .trailing)
       }
+      .fixedSize(horizontal: false, vertical: true)
     }
   }
 }
@@ -335,4 +360,6 @@ extension EnvironmentValues {
   /// Holds the transcript's view (`TranscriptFolds.hold()`) before a control inside a row changes the
   /// row's height; nothing outside a transcript.
   @Entry var holdTranscript: @MainActor () -> Void = {}
+  /// Where a Copy in the transcript puts its text: the system pasteboard, or a recorder in tests.
+  @Entry var copyText: @MainActor (String) -> Void = { Clipboard.copy($0) }
 }

@@ -496,6 +496,54 @@ import WorkspaceProtocol
       #expect(!heard.contains("Input"), "\(heard)")
     }
 
+    /// Copy takes the whole output exactly, the lines past the cut included, and says so; the reader's
+    /// pasteboard is never touched by the test (the copy goes through the environment).
+    @Test func copyTakesTheWholeOutput() throws {
+      let text = (1...25).map { "  line \($0) \\" }.joined(separator: "\n") + "\n"
+      let copied = CopyRecorder()
+      let screen = HostedScreen(
+        VStack(spacing: 0) {
+          view(output(text), open: true)
+          Spacer(minLength: 0)
+        }
+        .environment(\.copyText) { copied.texts.append($0) }, size: CGSize(width: 600, height: 900))
+      defer { screen.close() }
+      let copy = try #require(screen.elements.first { $0.role == .button && $0.label == "Copy output" })
+      _ = copy.object.accessibilityPerformPress?()
+      #expect(copied.texts == [text])
+      try screen.layout("the control to say Copied") {
+        screen.elements.contains { $0.role == .button && $0.label == "Copied" }
+      }
+    }
+
+    /// Each block of an opened step has its own Copy, named for what it takes: the input, and each
+    /// file's diff with nothing but the diff.
+    @Test func inputAndEachDiffHaveTheirOwnCopy() throws {
+      let row = DenseTranscript.stepRow(
+        DisplayItem(
+          id: "f1", threadId: "th", turnId: "t1", role: .tool, type: "fileChange",
+          payload: [
+            "status": "completed",
+            "changes": [
+              ["path": "Sources/A.swift", "diff": "@@ -1 +1 @@\n-a\n+b\n"],
+              ["path": "Sources/B.swift", "diff": "@@ -2 +2 @@\n-c\n+d\n"],
+            ],
+          ],
+          sequence: 1, provenance: .live), in: .terminal)
+      let copied = CopyRecorder()
+      let screen = HostedScreen(
+        VStack(spacing: 0) {
+          view(row, open: true)
+          Spacer(minLength: 0)
+        }
+        .environment(\.copyText) { copied.texts.append($0) }, size: CGSize(width: 600, height: 900))
+      defer { screen.close() }
+      let buttons = screen.elements.filter { $0.role == .button && $0.label == "Copy diff" }
+      #expect(buttons.count == 2)
+      for button in buttons { _ = button.object.accessibilityPerformPress?() }
+      #expect(Set(copied.texts) == ["@@ -1 +1 @@\n-a\n+b\n", "@@ -2 +2 @@\n-c\n+d\n"])
+    }
+
     /// Twenty-five lines draw twenty and a button; pressing it draws all of them, and pressing again
     /// draws twenty. The row above stays where it was.
     @Test func theShowAllControlTogglesWithoutMovingTheRow() throws {
@@ -525,5 +573,10 @@ import WorkspaceProtocol
       #expect(button("Show all 25 lines") != nil)
       #expect(abs(try #require(screen.frame("step-row")).maxY - top) <= 0.5)
     }
+  }
+
+  /// What a Copy in the view under test took, in place of the pasteboard.
+  @MainActor private final class CopyRecorder {
+    var texts: [String] = []
   }
 #endif
