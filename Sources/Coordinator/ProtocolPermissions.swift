@@ -70,7 +70,8 @@ extension SessionService {
         id: fence.promptID(for: try digest([set, key])), pause: pause, namespace: item.namespace,
         interrupt: item.data.interruptID, proposal: item.metadata.proposalHash,
         run: target, root: root, choices: actionable ? proposal.choices.map(\.rawValue) : [],
-        label: proposal.label, detail: proposal.detail, grant: item.metadata.grant)
+        label: proposal.label, detail: proposal.detail, grant: item.metadata.grant,
+        expired: item.metadata.status == .expired, expiresAt: item.metadata.expiresAt?.rawValue)
     }
   }
 

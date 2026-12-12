@@ -37,6 +37,30 @@ private actor CatalogPeer: ProtocolCatalogPeer {
   }
 }
 
+@Suite struct ProtocolChatTests {
+  @Test func incompatibleMessageSchemasAndUnnegotiatedPeersAreExcluded() async throws {
+    let agent = try await CatalogPeer().agent(id: "chat")
+    #expect(ProtocolChat.supports(agent, profile: .agentProtocol))
+    #expect(!ProtocolChat.supports(agent, profile: .b4))
+    func accepts(_ items: AgentProtocol.Value, maximum: Int64 = 10) -> Bool {
+      let list: AgentProtocol.Value = .object([
+        "type": .string("array"), "items": items, "maxItems": .integer(maximum),
+      ])
+      let document: AgentProtocol.Value = .object(["properties": .object(["messages": list])])
+      return ProtocolChat.accepts(
+        .object(["agent_id": .string("chat"), "input_schema": document, "output_schema": document]),
+        for: "chat")
+    }
+    #expect(accepts(.object(["type": .string("object")])))
+    #expect(!accepts(.object([:]), maximum: 0))
+    #expect(!accepts(.object(["required": .array([.string("invoice")])])))
+    #expect(!accepts(.object(["additionalProperties": .bool(false)])))
+    let role: AgentProtocol.Value = .object(["const": .string("assistant")])
+    #expect(!accepts(.object(["properties": .object(["role": role])])))
+    #expect(!accepts(.object(["$ref": .string("https://example.invalid/message")])))
+  }
+}
+
 enum ProtocolSettingsChecks {
   static func verify(in scope: AccountScope, secrets: MemorySecretStore) async throws {
     let sessions = scope.sessions

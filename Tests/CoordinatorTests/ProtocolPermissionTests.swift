@@ -85,6 +85,15 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
     if changed { pending["data"]?["b4"]?["proposalHash"] = .string("new proposal") }
     var image = try fixture("recovery")
     image["pending"] = .array([pending, second])
+    if case .array(let activities) = image["activity"], var first = activities.first {
+      first["id"] = .string("answer")
+      first["namespace"] = .array([])
+      first["type"] = .string("message")
+      first["state"] = .string("open")
+      first["effectsUncertain"] = .bool(true)
+      first["payload"] = .object(["id": .string("answer")])
+      image["activity"] = .array([first])
+    }
     image["throughSeq"] = .integer(Int64(sequence))
     image["eventId"] = .string("b4e1.\(generation).\(sequence)")
     image["history"]?["nextBefore"] = .string("b4h1.original")
@@ -102,6 +111,7 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
       source["messages"] = .array([message("answer", "echo private-authorized-token")])
     }
     if rolledBack {
+      image["activity"] = .array([])
       image["revision"] = .string("rollback")
       image["checkpoint"] = nil
       source["messages"] = .array([])
@@ -216,6 +226,9 @@ enum ProtocolPermissionTests {
     #expect(try db.draft(threadId: "recover")?.text == "unsent")
     let texts = try db.displayItems(threadId: "recover").map { $0.payload["text"]?.stringValue }
     #expect(texts == ["older", "partial 7"])
+    let last = try #require(try db.displayItems(threadId: "recover").last)
+    #expect(last.payload["partial"]?.boolValue == true)
+    #expect(last.payload["effectsUncertain"]?.boolValue == true)
     let old = try db.pendingRuntimeRequests(threadId: "recover")
     #expect(old.count == 2)
     let publicData = try JSONEncoder().encode(old)

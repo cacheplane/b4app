@@ -154,7 +154,7 @@ struct PaletteResults {
       ? "Archived"
       : unknown ? "Outcome unknown" : ["Read", "No messages yet"].contains(reason) ? nil : reason
     var context = [place, connection?.label ?? "Unknown connection"]
-    if let connection, connection.kind != .b4 {
+    if let connection, connection.kind.usesHarnessControls {
       context.append(ComposerPickerRow.modelName(thread.model, in: connection))
     }
     return PaletteItem(

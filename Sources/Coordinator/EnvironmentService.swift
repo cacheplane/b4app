@@ -50,7 +50,9 @@ public actor EnvironmentService {
   /// The canonical project directory of the managed server a local B4 connection runs on; nil for any
   /// other connection, or when the server row is gone.
   func serverFolder(of connection: Connection) throws -> String? {
-    guard connection.kind == .b4 || (connection.kind == .agentProtocol && connection.peerProfile == .b4),
+    let managed = connection.kind == .agentProtocol && connection.peerProfile == .b4
+      && connection.b4Mode == .managedLocal
+    guard connection.kind == .b4 || managed,
       let serverId = connection.localServerId,
       let server = try db.localServer(id: serverId), !server.projectPath.isEmpty
     else { return nil }

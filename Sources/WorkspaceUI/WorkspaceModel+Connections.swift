@@ -22,6 +22,74 @@ extension WorkspaceModel {
     usage = Dictionary(result.usage.map { ($0.connectionId, $0) }, uniquingKeysWith: { _, new in new })
   }
 
+  /// The caller exchanges the secure field for a reference before a catalog or settings request.
+  /// Only the reference survives long enough to select an agent.
+  func discoverProtocolAgents(
+    _ config: ConnectionCatalog.Params, key: String
+  ) async -> (ConnectionCatalog.Params, [ConnectionCatalog.Entry])? {
+    guard !relaysThroughHub else { return nil }
+    var bound = config
+    if config.authMode != .none {
+      guard !key.isEmpty, let ref = await storeKey(key, label: "Agent Protocol") else { return nil }
+      bound.authReference = ref
+    } else if !key.isEmpty || config.authReference != nil {
+      return nil
+    }
+    let agents = await perform {
+      let options = RequestOptions(timeout: .seconds(60))
+      return try await $0.request(ConnectionCatalog.self, bound, options: options).agents
+    }
+    guard let agents, !agents.isEmpty else {
+      if let ref = bound.authReference { await takeBackKey(ref) }
+      if agents != nil { lastError = "This server has no compatible chat agents." }
+      return nil
+    }
+    return (bound, agents)
+  }
+
+  func saveProtocolSelection(
+    _ config: ConnectionCatalog.Params, agentId: String, label: String?
+  ) async -> Bool {
+    guard !relaysThroughHub else { return false }
+    let connection = await perform {
+      try await $0.request(
+        ConnectionAdd.self, config.add(agentId: agentId, label: label),
+        options: Self.mutation(timeout: .seconds(60))
+      ).connection
+    }
+    guard let connection else {
+      if let ref = config.authReference { await takeBackKey(ref) }
+      return false
+    }
+    merge(connection)
+    return true
+  }
+
+  func editProtocolSettings(
+    _ connection: Connection, label: String?, auth: ConnectionAuthMode?, header: String?, key: String
+  ) async -> Bool {
+    guard !relaysThroughHub, connection.kind == .agentProtocol else { return false }
+    var reference: String?
+    if let auth, auth != .none {
+      guard !key.isEmpty else { return false }
+      reference = await storeKey(key, label: connection.label)
+      guard reference != nil else { return false }
+    }
+    let params = ConnectionUpdate.Params(
+      connectionId: connection.id, label: label, authReference: reference, authMode: auth,
+      authHeaderName: header)
+    let edited = await perform {
+      let options = Self.mutation(timeout: .seconds(60))
+      return try await $0.request(ConnectionUpdate.self, params, options: options).connection
+    }
+    guard let edited else {
+      if let reference { await takeBackKey(reference) }
+      return false
+    }
+    merge(edited)
+    return true
+  }
+
   /// Attach a B4 endpoint. A key is stored first with `credential.add`, so only its `secret:` reference
   /// reaches the connection; the caller clears its field when this returns.
   @discardableResult
@@ -86,7 +154,7 @@ extension WorkspaceModel {
 
   /// Delete a key stored for an add or edit that then failed, so no Keychain item is left with no
   /// connection. Quiet: the failure the person sees is the add's or the edit's.
-  private func takeBackKey(_ reference: String) async {
+  func takeBackKey(_ reference: String) async {
     _ = try? await client?.request(
       CredentialRemove.self, CredentialRemove.Params(reference: reference), options: Self.mutation())
   }

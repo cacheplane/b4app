@@ -181,13 +181,17 @@ struct ThreadDetailView: View {
       }
       if connection?.kind == .b4 {
         parts.append("route \(thread.context ?? "?")")
+      } else if connection?.kind == .agentProtocol {
+        if let agent = connection?.agentId, agent != parts[0] { parts.append(agent) }
       } else if let context = thread.context, !context.isEmpty {
         parts.append((context as NSString).lastPathComponent)
       }
     #else
+      let place =
+        connection?.kind == .b4 ? "route \(thread.context ?? "?")" : (thread.context ?? "no directory")
       var parts = [
         connection?.label ?? "Unknown connection", connection?.kind.rawValue ?? "?",
-        connection?.kind == .b4 ? "route \(thread.context ?? "?")" : (thread.context ?? "no directory"),
+        connection?.agentId ?? place,
       ]
     #endif
     if let device = thread.ownerDeviceName, !device.isEmpty { parts.append("on \(device)") }
@@ -264,7 +268,7 @@ struct ContinuityBanner: View {
         RecoveryNoticeActions {
           Button("Check again") { Task { await model.reconcileThread(id: thread.id) } }
             .buttonStyle(.llaSecondary)
-            .disabled(model.busy)
+            .disabled(model.busy || model.runtimeUnavailableReason(for: thread) != nil)
           Button("New thread") { Task { await model.openNewThread(environmentId: thread.environmentId) } }
             .buttonStyle(.llaPrimary)
             .disabled(model.newThreadEntryReason != nil)

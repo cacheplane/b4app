@@ -572,7 +572,7 @@ public final class WorkspaceModel {
 
   /// Connections that can start a thread right now.
   public var conversationReadyConnections: [Connection] {
-    connections.filter { $0.enabled && $0.status == .ready }
+    connections.filter { $0.enabled && $0.status == .ready && $0.kind.usesHarnessControls }
   }
 
   public func connect() {

@@ -71,11 +71,8 @@ extension SessionService {
         url: current.localServerId == nil ? current.target : nil, serverId: current.localServerId,
         peerProfile: peer, authMode: mode, authHeaderName: params.authHeaderName,
         authReference: params.authReference)
-      let verified = try await readCatalog(
-        config, selected: agent, admission: admission, transport: transport)
-      guard verified.target.absoluteString.utf8.elementsEqual(current.target.utf8) else {
-        throw Self.settingsRefusal
-      }
+      _ = try await readCatalog(
+        config, selected: agent, admission: admission, transport: transport, expectedTarget: current.target)
       next.authMode = mode
       next.authHeaderName = params.authHeaderName
       next.authReference = params.authReference
@@ -94,22 +91,40 @@ extension SessionService {
       try await context.secretStore.putHere(seal, value: "protocol-enrolled-v1")
     }
     guard !closing, !Task.isCancelled else { throw Self.settingsRefusal }
-    let threads = try db.changeProtocolSettings(from: current, to: next, rotate: rotate, admission: admission)
+    let changes = try db.changeProtocolSettings(
+      from: current, to: next, rotate: rotate, admission: admission)
     if let ref { protocolCredentials.removeValue(forKey: ref) }
     if rotate {
       stagedProtocolProfiles[Data(current.id.utf8)] = nil
-      for id in threads {
+      for id in changes.threads {
         let key = Data(id.utf8)
         protocolObservers[key] = nil
         protocolObserverCancellations.removeValue(forKey: key)?()
       }
       await evictAdapter(connectionId: current.id)
-      if let oldKey = current.authReference {
-        _ = try await credentialRemove(.init(reference: oldKey))
+      for request in changes.expired {
+        await publishVisibleEvent(
+          AdapterEvent(
+            kind: .runtimeRequestExpired, connectionId: current.id, threadId: request.threadId,
+            turnId: request.turnId, nativeIds: ["requestId": request.nativeRequestId],
+            adapterGeneration: request.adapterGeneration,
+            payload: ["runtimeRequest": try JSONValue(encoding: request), "reason": "credential_changed"]))
       }
-      _ = try? await context.secretStore.remove(previous)
     }
-    return try await publishSettings(next)
+    let result = try await publishSettings(next)
+    if rotate {
+      do {
+        if let oldKey = current.authReference {
+          _ = try await credentialRemove(.init(reference: oldKey))
+        }
+        _ = try await context.secretStore.remove(previous)
+      } catch {
+        await context.diagnostics.recordError(
+          scope: "credential_cleanup", code: "internal",
+          message: "Settings saved. An unused Keychain entry could not be deleted.")
+      }
+    }
+    return result
   }
 
   private func reserveCredential(_ raw: String?) throws -> SecretRef? {

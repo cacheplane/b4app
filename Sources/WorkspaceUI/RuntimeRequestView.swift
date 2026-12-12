@@ -37,6 +37,10 @@ struct RuntimeRequestCard: View {
   /// The options ticked in each question that takes several, by question id.
   @State private var chosen: [String: Set<Int>] = [:]  // ticked options by position, per question
 
+  private var connection: Connection? {
+    model.actionThread(id: request.threadId).flatMap { model.connection(id: $0.connectionId) }
+  }
+
   private var details: JSONValue? { request.payload["request"] }
   private var answerable: Bool { request.payload["answerable"]?.boolValue ?? false }
 
@@ -61,7 +65,11 @@ struct RuntimeRequestCard: View {
         if let reason = details?["reason"]?.stringValue {
           Text(reason).llaSmall().fixedSize(horizontal: false, vertical: true)
         }
-        if request.kind == .userQuestion {
+        if connection?.kind == .b4 {
+          Text("Historical request. No response will be sent.").llaCaption()
+        } else if connection?.kind == .agentProtocol || request.id.hasPrefix("protocol.prompt.") {
+          protocolPrompt
+        } else if request.kind == .userQuestion {
           questions
         } else if answerable {
           if let reach = RequestChoices(payload: request.payload).reach {
@@ -78,6 +86,32 @@ struct RuntimeRequestCard: View {
         } else {
           Text("This request type cannot be answered here and was declined automatically.").llaCaption()
         }
+      }
+    }
+  }
+
+  @ViewBuilder private var protocolPrompt: some View {
+    if let detail = request.payload["detail"]?.stringValue {
+      Text(detail).llaCode().textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+    }
+    TimelineView(.periodic(from: .now, by: 1)) { context in
+      let supported =
+        connection?.kind == .agentProtocol && connection?.peerProfile == .b4
+        && request.id.hasPrefix("protocol.prompt.")
+      let choices = supported ? RequestChoices.protocolChoices(request, now: context.date) : []
+      if choices.isEmpty {
+        Text("This request cannot be answered here. No response was sent.").llaCaption()
+      } else {
+        ViewThatFits(in: .horizontal) {
+          HStack { ForEach(choices) { choiceButton($0) } }
+          VStack(alignment: .leading) { ForEach(choices) { choiceButton($0) } }
+        }
+        .disabled(!model.canAnswer(request))
+        if !model.canAnswer(request) {
+          Text("Saved request. Your Mac must verify access before you can respond.").llaCaption()
+        }
+        Text("Declining answers this request. Stop ends the whole turn.").llaCaption()
+        answerState
       }
     }
   }

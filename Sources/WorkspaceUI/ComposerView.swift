@@ -80,6 +80,11 @@ struct ComposerView: View {
           .accessibilityIdentifier(
             model.connection(id: detail.thread.connectionId)?.kind == .b4
               ? "historical-read-only-reason" : "runtime-unavailable-reason")
+        if WorkspaceDevice.managesWorkspace {
+          Button("Open Connections") { model.openSettings(.connections) }
+            .buttonStyle(.llaLink)
+            .padding(.horizontal, Self.textLeading)
+        }
       }
       if let turn = activeTurn { turnRow(turn) }
       ComposerField(
@@ -263,7 +268,7 @@ struct ComposerView: View {
   @ViewBuilder private var reconcileButtons: some View {
     Button("Check again") { Task { await model.reconcileThread(id: detail.thread.id) } }
       .buttonStyle(.llaSecondary)
-      .disabled(model.busy)
+      .disabled(model.busy || model.runtimeUnavailableReason(for: detail.thread) != nil)
       .accessibilityIdentifier("check-again")
     Button("Abandon turn", role: .destructive) {
       Task { await model.abandonTurn(threadId: detail.thread.id) }

@@ -386,10 +386,15 @@ class Handler(BaseHTTPRequestHandler):
                 attempt = getattr(self.server, "readiness_attempts", 0) + 1
                 self.server.readiness_attempts = attempt
                 if attempt == 1:
-                    return self.send_json(503, ready)
+                    return self.send_json(503, {
+                        "status": "not_ready",
+                        "checks": {"storage": {"status": "not_ready", "code": "storage_unavailable"}},
+                    })
                 if attempt == 2:
-                    return self.send_json(200, {"status": "not_ready", "checks": {}})
+                    return self.send_json(503, ready)
                 if attempt == 3:
+                    return self.send_json(200, {"status": "not_ready", "checks": {}})
+                if attempt == 4:
                     ready["checks"]["threads"]["status"] = "not_ready"
             return self.send_json(200, ready)
         parts = path.strip("/").split("/")

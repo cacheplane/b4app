@@ -1511,7 +1511,7 @@ public actor SessionService {
 
   /// A captured thread may predate another device's deletion. Decide visibility at publication,
   /// holding the row lease through EventLog.publish so deletion cannot commit between them.
-  private func publishVisibleEvent(_ event: AdapterEvent) async {
+  func publishVisibleEvent(_ event: AdapterEvent) async {
     do {
       try await publishVisibleEnvelope(event, database: db, eventLog: context.eventLog)
     } catch {

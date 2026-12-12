@@ -177,7 +177,7 @@ struct ComposerPickerRow: View {
   // MARK: Permissions
 
   @ViewBuilder private var permissionMenu: some View {
-    if let kind = connection?.kind, kind != .b4 {
+    if let kind = connection?.kind, kind.usesHarnessControls {
       let text = RuntimeOptions.permissionLabel(chosenPermission, kind: kind)
       Menu {
         ForEach(PickerMenus.permissions(kind: kind, chosen: chosenPermission, forThread: isThread)) {
@@ -223,7 +223,7 @@ struct ComposerPickerRow: View {
         .accessibilityIdentifier("picker-runtime")
       }
     case .thread(let thread):
-      if let connection, connection.kind != .b4 {
+      if let connection, connection.kind.usesHarnessControls {
         let label = runtimeLabel
         Menu {
           Section {
@@ -250,7 +250,7 @@ struct ComposerPickerRow: View {
   private var runtimeLabel: (full: String, short: String) {
     guard let connection else { return ("Runtime", "Runtime") }
     let full = ComposerSummary.runtimeText(connection, model: chosenModel, in: model)
-    if connection.kind == .b4 { return (full, full) }
+    if !connection.kind.usesHarnessControls { return (full, full) }
     return (full, Self.modelName(chosenModel, in: connection))
   }
 
@@ -465,7 +465,7 @@ enum PickerMenus {
   /// subsequent turns" and has no way to clear it, and Claude follows the same rule. A thread's own
   /// choice is listed even when the runtime no longer offers it. None for B4, whose route decides.
   static func permissions(kind: ConnectionKind, chosen: String?, forThread: Bool) -> [PickerChoice] {
-    guard kind != .b4 else { return [] }
+    guard kind.usesHarnessControls else { return [] }
     var items: [PickerChoice] = []
     if !forThread || chosen == nil {
       items.append(PickerChoice(title: RuntimeOptions.asConfiguredLabel, value: nil, selected: chosen == nil))
@@ -485,7 +485,7 @@ enum PickerMenus {
   static func models(
     _ connection: Connection, chosen: String?, isChosenConnection: Bool, forThread: Bool
   ) -> [PickerChoice] {
-    guard connection.kind != .b4 else { return [] }
+    guard connection.kind.usesHarnessControls else { return [] }
     let chosen = isChosenConnection ? chosen : nil
     var items: [PickerChoice] = []
     if !forThread || chosen == nil {

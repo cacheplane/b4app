@@ -61,10 +61,30 @@ enum ProtocolChat {
     {
       return false
     }
+    if case .integer(let max) = list["maxItems"], max < 1 { return false }
+    if input, case .integer(let min) = list["minItems"], min > 1 { return false }
     if let items = list["items"] {
       guard let item = resolve(items), case .object = item,
         item["type"] == nil || item["type"] == .string("object")
       else { return false }
+      let fields: [AgentProtocol.Value] = [.string("role"), .string("content")]
+      if input, case .array(let required) = item["required"], !required.allSatisfy(fields.contains) {
+        return false
+      }
+      for field in ["role", "content"] {
+        guard let property = item["properties"]?[field] else {
+          if item["additionalProperties"] == .bool(false) { return false }
+          continue
+        }
+        guard let value = resolve(property), case .object = value else { return false }
+        if input || field == "role" {
+          if let type = value["type"], type != .string("string") { return false }
+        }
+        if input && field == "role" {
+          if let role = value["const"], role != .string("user") { return false }
+          if case .array(let roles) = value["enum"], !roles.contains(.string("user")) { return false }
+        }
+      }
     }
     return true
   }
@@ -86,7 +106,7 @@ extension SessionService {
   /// Re-read the selected resource and schema on save. A prior picker result grants no authority.
   func readCatalog(
     _ params: ConnectionCatalog.Params, selected: String?, admission: ProtocolProjectionAdmission,
-    transport: CatalogTransport
+    transport: CatalogTransport, expectedTarget: String? = nil
   ) async throws -> (target: URL, agents: [ConnectionCatalog.Entry]) {
     let auth: AgentProtocolClient.Authentication
     let ref = params.authReference.flatMap(SecretRef.init(rawValue:))
@@ -112,6 +132,9 @@ extension SessionService {
     } catch { throw Self.settingsRefusal }
     try db.checkProtocolSettings(admission)
     guard !closing, !Task.isCancelled else { throw Self.settingsRefusal }
+    if let expectedTarget, !target.absoluteString.utf8.elementsEqual(expectedTarget.utf8) {
+      throw Self.settingsRefusal
+    }
     // A caller cannot supply another profile's or the account's reference. Pin a newly issued
     // reference to the first exact destination and scheme before any read of the credential.
     if let ref {
@@ -144,7 +167,8 @@ extension SessionService {
         decodingPolicy: params.peerProfile == .b4 ? .negotiatedB4V1 : .generic,
         resolveSecret: { requested in
           if let id = params.serverId {
-            guard let servers, try AgentProtocolClient.normalize(await servers.catalogTarget(id: id)) == target
+            guard let servers,
+              try AgentProtocolClient.normalize(await servers.catalogTarget(id: id)) == target
             else { throw Self.settingsRefusal }
           }
           try database.checkProtocolSettings(admission)
@@ -173,7 +197,8 @@ extension SessionService {
           }
           guard ProtocolChat.supports(agent, profile: params.peerProfile) else { continue }
           if let id = params.serverId {
-            guard let servers, try AgentProtocolClient.normalize(await servers.catalogTarget(id: id)) == target
+            guard let servers,
+              try AgentProtocolClient.normalize(await servers.catalogTarget(id: id)) == target
             else { throw Self.settingsRefusal }
           }
           try database.checkProtocolSettings(admission)

@@ -247,7 +247,7 @@ extension WorkspaceModel {
     case .thread(let id):
       guard let thread = thread(id: id) else { return [] }
       var list: [CommandID] = [.threadOpen, .threadRename, .threadPin, .threadArchive, .threadMarkUnread]
-      if let kind = connection(id: thread.connectionId)?.kind, kind != .b4 {
+      if let kind = connection(id: thread.connectionId)?.kind, kind.usesHarnessControls {
         list += [.threadModel, .threadPermission]
       }
       list.append(.threadNewWithRuntime)
@@ -368,11 +368,11 @@ extension WorkspaceModel {
       return draft.environment?.displayName ?? "No folder"
     case (.draftRuntime, _):
       guard let connection = newThreadDraft.connection else { return nil }
-      if connection.kind == .b4 { return startLabel(for: connection) }
+      if !connection.kind.usesHarnessControls { return startLabel(for: connection) }
       return
         "\(connection.label) \u{00B7} \(ComposerPickerRow.modelName(newThreadDraft.model, in: connection))"
     case (.draftPermission, _):
-      guard let kind = newThreadDraft.connection?.kind, kind != .b4 else { return nil }
+      guard let kind = newThreadDraft.connection?.kind, kind.usesHarnessControls else { return nil }
       return RuntimeOptions.permissionLabel(newThreadDraft.permission, kind: kind)
     default: return nil
     }

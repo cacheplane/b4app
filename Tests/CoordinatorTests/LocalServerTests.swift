@@ -239,6 +239,27 @@ struct ServerHarness {
     }
   }
 
+  @Test func managedProbeChecksClosedResponseShapes() {
+    let health = B4ManagedServerProbe.Endpoint.healthz
+    let readiness = B4ManagedServerProbe.Endpoint.readyz
+    #expect(health.accepts(["status": "ready"]))
+    #expect(!health.accepts(["status": "ready", "extra": true]))
+    #expect(!readiness.accepts(["status": "ready"]))
+    #expect(!readiness.accepts(["status": "ready", "checks": [:], "extra": true]))
+    #expect(readiness.accepts(["status": "ready", "checks": [:]]))
+    let component: JSONValue = ["status": "ready", "code": "ok"]
+    #expect(readiness.accepts(["status": "ready", "checks": ["storage": component]]))
+    let invalid: [JSONValue] = [
+      ["status": "ready", "extra": "ignored"],
+      ["status": "ready", "code": .null],
+      ["status": "ready", "code": 42],
+      ["code": "ok"],
+    ]
+    for check in invalid {
+      #expect(!readiness.accepts(["status": "ready", "checks": ["storage": check]]))
+    }
+  }
+
   @Test func startupWaitsForReadinessAfterLiveness() async throws {
     let h = try await ServerHarness.start()
     defer { Task { await h.close() } }
@@ -248,8 +269,8 @@ struct ServerHarness {
     let started = try await h.start(try await h.add(path))
     let log = try await h.logs(started)
     _ = try await h.stop(started)
-    // A 503, a non-ready body and a failing component all answer while /healthz succeeds.
-    #expect(log.lines.filter { $0 == "fake-b4: GET /readyz" }.count >= 4)
+    // First a normal 503/not_ready, then inconsistent HTTP, status and component replies.
+    #expect(log.lines.filter { $0 == "fake-b4: GET /readyz" }.count >= 5)
     #expect(log.lines.contains("fake-b4: GET /healthz"))
     #expect(started.health == .ready)
   }
@@ -630,11 +651,24 @@ struct ServerHarness {
         id: "staged", kind: .agentProtocol, label: "Managed", target: target, b4Mode: .managedLocal,
         localServerId: server.id, nativeScope: #"["agent-protocol-v1","b4","\#(target)"]"#,
         peerProfile: .b4, agentId: "catalog-agent", authMode: ConnectionAuthMode.none, status: .offline))
+    let db = h.coordinator.database
+    #expect(try await h.coordinator.environments.backfillConnections() == 1)
+    let automatic = try #require(try db.connection(id: profile.id)?.environmentId)
+    let folder = SessionService.canonicalDirectory(server.projectPath)
+    #expect(try db.environment(folderPath: folder)?.id == automatic)
+    let manual = try await h.client.request(
+      EnvironmentCreate.self, .init(name: "Research", folders: [server.projectPath]), options: h.mutation()
+    ).environment
+    #expect(manual.id != automatic)
+    #expect(try db.connection(id: profile.id)?.environmentId == manual.id)
+    #expect(try await h.status(server).generation == 0)
+
     let started = try await h.start(server)
     #expect(started.health == .ready)
-    #expect(try h.coordinator.database.connection(id: profile.id)?.status == .offline)
+    #expect(try db.connection(id: profile.id)?.status == .offline)
     _ = try await h.stop(started)
-    #expect(try h.coordinator.database.connection(id: profile.id)?.status == .offline)
+    #expect(try db.connection(id: profile.id)?.status == .offline)
+    #expect(try db.connection(id: profile.id)?.environmentId == manual.id)
   }
 
   @Test func ownedManagedLifecyclePreservesHistoricalCache() async throws {

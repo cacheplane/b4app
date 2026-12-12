@@ -10,7 +10,7 @@ extension WorkspaceDatabase {
   /// are never taken from the update payload. Reject stale edits, including a concurrent restore.
   package func changeProtocolSettings(
     from old: Connection, to next: Connection, rotate: Bool, admission: ProtocolProjectionAdmission
-  ) throws -> [String] {
+  ) throws -> (threads: [String], expired: [RuntimeRequest]) {
     try ProjectionStore.transaction(self, admission: admission) { c in
       guard old.kind == .agentProtocol, old.enabled,
         let stored = try one(
@@ -33,7 +33,7 @@ extension WorkspaceDatabase {
           try ProjectionStore.json(next.capabilities),
         ])
       guard changed.affected == 1 else { throw ProjectionStore.failure() }
-      guard rotate else { return [] }
+      guard rotate else { return ([], []) }
       // An old cursor and unsubmitted choices cannot authorize actions under a new credential.
       // Retain cached messages, user drafts, pending operations and receipts for reconciliation.
       let rows = try c.execute(
@@ -45,13 +45,14 @@ extension WorkspaceDatabase {
         UPDATE public."protocolGrants" SET disposition='superseded',"updatedAt"=$2
         WHERE "connectionId"=$1 AND disposition='pending'
         """, [old.id, next.updatedAt])
-      try c.execute(
+      let expired = try all(
+        c, RuntimeRequest.self,
         """
         UPDATE public."runtimeRequests" SET state='expired',"updatedAt"=$2
         WHERE "threadId" IN (SELECT id FROM public.threads WHERE "connectionId"=$1)
-          AND state='pending' AND id LIKE 'protocol.prompt.%'
+          AND state='pending' AND id LIKE 'protocol.prompt.%' RETURNING *
         """, [old.id, next.updatedAt])
-      return rows.rows.compactMap { $0.text("threadId") }
+      return (rows.rows.compactMap { $0.text("threadId") }, expired)
     }
   }
 }

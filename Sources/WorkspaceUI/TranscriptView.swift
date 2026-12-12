@@ -512,7 +512,14 @@ struct TranscriptRow: View {
   /// refused after the Mac stored it (`notSent`), in the muted words of a turn that never ran (D-270).
   /// It stays on its turn, where it was sent; D-275's hiding of a never-sent turn is about turns.
   static func note(for item: DisplayItem) -> String? {
-    item.role == .user && item.payload["notSent"]?.boolValue == true ? "Not sent." : nil
+    if item.role == .assistant, item.id.hasPrefix("protocol.v1.") {
+      let partial = item.payload["partial"]?.boolValue == true
+      if item.payload["effectsUncertain"]?.boolValue == true {
+        return partial ? "Partial reply. External effects are uncertain." : "External effects are uncertain."
+      }
+      return partial ? "Partial reply." : nil
+    }
+    return item.role == .user && item.payload["notSent"]?.boolValue == true ? "Not sent." : nil
   }
 
   var body: some View {
@@ -541,6 +548,7 @@ struct TranscriptRow: View {
         MarkdownText(
           document: streams.document(for: item),
           streaming: item.nativeItemId.map(streams.isStreaming) ?? false)
+        if let note = Self.note(for: item) { Text(note).llaCaption() }
       }
     case .tool:
       if item.type == TaskList.itemType, let display = TaskListDisplay(item: item) {
