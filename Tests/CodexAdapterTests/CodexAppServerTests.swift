@@ -230,6 +230,10 @@ private func paramsFile() -> URL {
     #expect(opened.payload["answerable"]?.boolValue == false)
     let resolved = try await collector.waitFor { $0.kind == .runtimeRequestResolved }
     #expect(resolved.payload["autoDeclined"]?.boolValue == true)
+    // The coordinator finds the request's row by its thread: without it the row stays pending.
+    #expect(resolved.nativeIds["threadId"] != nil)
+    #expect(resolved.nativeIds["threadId"] == opened.nativeIds["threadId"])
+    #expect(resolved.nativeIds["requestId"] == opened.nativeIds["requestId"])
     let message = try await collector.waitFor { $0.kind == .messageCompleted }
     #expect(message.payload["item"]?["text"]?.stringValue?.contains("\"permissions\": {}") == true)
     try await collector.waitFor { $0.kind == .turnFinished }
