@@ -6,7 +6,7 @@ import WorkspaceProtocol
 package struct ProtocolRecoveryFence: Sendable {
   package let owner: ProtocolProjectionOwner
   package let localEpoch: String?
-  fileprivate let revision: String?
+  package let revision: String?
   fileprivate let generation: String?
 }
 
@@ -17,10 +17,11 @@ package struct ProtocolHistoryPage: Sendable {
   let next: String?
   let image: String
   let messages: [ProtocolProjectionPresentation]
+  let coversMessages: Bool
 
   package init(
     anchor: String, revision: String, before: String?, next: String?, image: Data,
-    messages: [ProtocolProjectionPresentation]
+    messages: [ProtocolProjectionPresentation], coversMessages: Bool = true
   ) {
     self.anchor = anchor
     self.revision = revision
@@ -28,12 +29,14 @@ package struct ProtocolHistoryPage: Sendable {
     self.next = next
     self.image = String(decoding: image, as: UTF8.self)
     self.messages = messages
+    self.coversMessages = coversMessages
   }
 }
 
 extension WorkspaceDatabase {
   package func protocolRecoveryFence(
-    profile: Connection, threadId: String, admission: ProtocolProjectionAdmission
+    profile: Connection, threadId: String, admission: ProtocolProjectionAdmission,
+    expected: ProtocolProjectionPrecondition? = nil
   ) throws -> ProtocolRecoveryFence {
     try ProjectionStore.transaction(self, admission: admission) { c in
       try ProjectionStore.text(threadId)
@@ -43,6 +46,13 @@ extension WorkspaceDatabase {
           ProjectionStore.equal($0.0, $0.1)
         })
       else { throw ProjectionStore.failure() }
+      if let expected {
+        try ProjectionStore.checkOwner(self, c, expected.owner)
+        let encoded = try ProjectionStore.coverage(
+          c, owner: owner, epoch: expected.epoch, coverage: expected.coverage)
+        _ = try ProjectionStore.state(
+          c, owner: owner, epoch: expected.epoch, coverage: expected.coverage, encoded: encoded)
+      }
       let row = try ProjectionStore.subscription(c, threadId: threadId)
       if let row {
         guard ProjectionStore.equal(row.text("nativeThreadId"), owner.nativeThreadId),
@@ -64,7 +74,7 @@ extension WorkspaceDatabase {
   package func installProtocolRecovery(
     _ fence: ProtocolRecoveryFence, admission: ProtocolProjectionAdmission, epoch: ProtocolProjectionEpoch,
     coverage: ProtocolProjectionCoverage, through: UInt64, page: ProtocolHistoryPage,
-    segments: [ProtocolProjectionSegment], prompts: [ProtocolPrompt], invalidateHistory: Bool
+    segments: [ProtocolProjectionSegment], prompts: [ProtocolPrompt]
   ) throws -> ProtocolProjectionPrecondition {
     try ProjectionStore.transaction(self, admission: admission) { c in
       let owner = fence.owner
@@ -81,16 +91,25 @@ extension WorkspaceDatabase {
       }
       let encoded = try ProjectionStore.coverage(c, owner: owner, epoch: epoch, coverage: coverage)
       let stamp = try ProjectionStore.nextStamp(c, after: fence.revision)
-      if invalidateHistory || (!same && prior != nil) {
-        // Keep local unsent and uncertain work. Removing an old history image never touches drafts,
-        // preferences, operation receipts or a turn's outcome.
+      // Only an authorized replacement image defines coverage. A custom notification may
+      // already be behind H or unrecognized, so it never authorizes a destructive reset.
+      let visible = try recoveryIDs(owner, epoch, page)
+      if page.coversMessages || !same {
         try c.execute(
           """
-          DELETE FROM public."displayItems" d WHERE "threadId"=$1 AND id LIKE 'protocol.v1.%'
+          DELETE FROM public."displayItems" d USING public."protocolHistoryAnchors" h
+          WHERE d."threadId"=$1 AND h."threadId"=$1 AND d.id=d."nativeItemId" AND d.id LIKE 'protocol.v1.%'
+            AND NOT ($2::jsonb ? d.id)
+            AND (h.coverage->'visible' ? d.id OR
+              ((h.generation<>$3 OR h.anchor<>$4 OR $5::boolean) AND h.coverage->'older' ? d.id))
             AND NOT EXISTS (SELECT 1 FROM public.turns t
               WHERE t.id=d."turnId" AND t.submission<>'acknowledged')
-          """, [owner.threadId])
-        try c.execute(#"DELETE FROM public."protocolHistoryAnchors" WHERE "threadId"=$1"#, [owner.threadId])
+          """, [owner.threadId, visible, epoch.id, page.anchor, page.next == nil ? "true" : "false"])
+        try c.execute(
+          """
+          DELETE FROM public."protocolHistoryAnchors" WHERE "threadId"=$1
+            AND (generation<>$2 OR anchor<>$3 OR $4::boolean)
+          """, [owner.threadId, epoch.id, page.anchor, page.next == nil ? "true" : "false"])
       }
       var linked = Set<Data>()
       for segment in segments {
@@ -111,14 +130,19 @@ extension WorkspaceDatabase {
         """
         INSERT INTO public."protocolHistoryAnchors" AS h
           ("threadId",generation,anchor,"connectionId",coverage,revision,"nextBefore","updatedAt")
-        VALUES ($1,$2,$3,$4,jsonb_build_object('snapshot',$5::jsonb,'pages','[]'::jsonb),$6,$7,$8)
+        VALUES ($1,$2,$3,$4,jsonb_build_object('snapshot',$5::jsonb,'pages','[]'::jsonb,
+          'visible',$9::jsonb,'older','[]'::jsonb),$6,$7,$8)
         ON CONFLICT ("threadId",generation,anchor) DO UPDATE SET
-          coverage=CASE WHEN h.revision=$6 THEN jsonb_set(h.coverage,'{snapshot}',$5::jsonb)
-            ELSE EXCLUDED.coverage END,
+          coverage=h.coverage || jsonb_build_object('snapshot',$5::jsonb,
+            'visible',CASE WHEN $10::boolean THEN $9::jsonb ELSE h.coverage->'visible' END,
+            'pages',CASE WHEN h.revision=$6 THEN h.coverage->'pages' ELSE '[]'::jsonb END),
           "nextBefore"=CASE WHEN h.revision=$6 THEN h."nextBefore" ELSE $7 END,
           revision=$6,"updatedAt"=$8
         """,
-        [owner.threadId, epoch.id, page.anchor, owner.connectionId, page.image, page.revision, page.next, stamp])
+        [
+          owner.threadId, epoch.id, page.anchor, owner.connectionId, page.image, page.revision, page.next,
+          stamp, visible, page.coversMessages ? "true" : "false",
+        ])
       // H=0 is an empty journal. The subscription has no fabricated event identity for it.
       let event = through == 0 ? nil : "b4e1.\(epoch.id).\(through)"
       try c.execute(
@@ -186,16 +210,31 @@ extension WorkspaceDatabase {
       let written = try c.execute(
         """
         UPDATE public."protocolHistoryAnchors"
-        SET coverage=jsonb_set(coverage,'{pages}',(coverage->'pages') || jsonb_build_array($6::jsonb)),
+        SET coverage=coverage || jsonb_build_object(
+          'pages',(coverage->'pages') || jsonb_build_array($6::jsonb),
+          'older',(coverage->'older') || $9::jsonb),
           "nextBefore"=$7,"updatedAt"=$8
         WHERE "threadId"=$1 AND generation=$2 AND anchor=$3 AND revision=$4 AND "nextBefore"=$5
         """,
         [
-          state.owner.threadId, state.epoch.id, page.anchor, page.revision, before, page.image, page.next, stamp,
+          state.owner.threadId, state.epoch.id, page.anchor, page.revision, before, page.image, page.next,
+          stamp, try recoveryIDs(state.owner, state.epoch, page),
         ])
       guard written.affected == 1 else { throw ProjectionStore.failure() }
       try saveRecoveryMessages(c, state.owner, state.epoch, page, stamp, excluding: [])
     }
+  }
+
+  private func recoveryIDs(
+    _ owner: ProtocolProjectionOwner, _ epoch: ProtocolProjectionEpoch, _ page: ProtocolHistoryPage
+  ) throws -> String {
+    let container = ProtocolProjectionSegment(
+      namespace: [], nativeRunId: "", facts: try ProtocolProjectionJSON(utf8: Data("{}".utf8)))
+    return try ProjectionStore.json(
+      page.messages.map { item in
+        let key = ProjectionStore.identity(owner, epoch, container, item: item.nativeItemId)
+        return "protocol.v1." + key.base64EncodedString()
+      })
   }
 
   private func saveRecoveryMessages(

@@ -128,10 +128,11 @@ extension WorkspaceDatabase {
 
   /// The same native transaction wins the last choice and claims the complete set. A competing
   /// phone or Mac can neither replace a choice nor issue another command after an uncertain reply.
-  package func claimProtocolAnswer(
+  package func claimProtocolAnswer<Command>(
     _ state: ProtocolProjectionPrecondition, admission: ProtocolProjectionAdmission,
-    prompts: [ProtocolPrompt], request: String, decision: String, operation: UUID
-  ) throws -> [String]? {
+    prompts: [ProtocolPrompt], request: String, decision: String, operation: UUID,
+    build: ([String]) throws -> Command
+  ) throws -> Command? {
     try ProjectionStore.transaction(self, admission: admission) { c in
       try requireRecovery(c, state)
       let owner = state.owner
@@ -174,6 +175,8 @@ extension WorkspaceDatabase {
         }
       }
       guard answers.count == prompts.count else { return nil }
+      // Reject an expired or otherwise invalid batch before any claim can commit.
+      let command = try build(answers)
       let id = operation.uuidString.lowercased()
       let pairs = Dictionary(uniqueKeysWithValues: zip(prompts.map(\.id), answers))
       let payload = try ProjectionStore.json(pairs)
@@ -199,7 +202,24 @@ extension WorkspaceDatabase {
           id, owner.connectionId, thread, owner.nativeThreadId, first.run, payload, expected,
           try ProjectionStore.json(references), stamp,
         ])
-      return answers
+      return command
+    }
+  }
+
+  /// Reopening a thread recovers outstanding receipt selectors without replaying commands.
+  package func unresolvedProtocolAnswers(
+    _ state: ProtocolProjectionPrecondition, admission: ProtocolProjectionAdmission
+  ) throws -> [UUID] {
+    try ProjectionStore.transaction(self, admission: admission) { c in
+      try requireRecovery(c, state)
+      return try c.execute(
+        """
+        SELECT "operationId" FROM public."protocolOperations"
+        WHERE "connectionId"=$1 AND "threadId"=$2 AND "operationThreadId"=$3
+          AND kind='input.respond' AND status='unknown' AND expectations->>'generation'=$4
+        ORDER BY "createdAt"
+        """, [state.owner.connectionId, state.owner.threadId, state.owner.nativeThreadId, state.epoch.id]
+      ).rows.compactMap { $0.text("operationId").flatMap(UUID.init(uuidString:)) }
     }
   }
 
@@ -247,6 +267,13 @@ extension WorkspaceDatabase {
           String(decoding: receipt, as: UTF8.self), stamp, root.uuidString.lowercased(),
         ])
       guard let payload = result.rows.first?.text("payload") else { throw ProjectionStore.failure() }
+      try c.execute(
+        """
+        UPDATE public."protocolGrants" g SET disposition='resolved',"updatedAt"=$3
+        FROM public."protocolPromptAnswers" a WHERE a."threadId"=$1 AND a.status=$2
+          AND (g."threadId",g."pausedGeneration",g.namespace,g."interruptId",g."proposalHash")
+            = (a."threadId",a."pausedGeneration",a.namespace,a."interruptId",a."proposalHash")
+        """, [state.owner.threadId, id, stamp])
       try c.execute(
         """
         UPDATE public."runtimeRequests" SET state='resolved',"updatedAt"=$3

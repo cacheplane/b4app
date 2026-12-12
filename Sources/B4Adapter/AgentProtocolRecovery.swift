@@ -66,19 +66,47 @@ extension AgentProtocol {
 
   package enum Decision: String, Sendable, Codable { case once, always, deny }
 
+  /// Only the selected Agent's validated B4 v1 declaration can enable a prompt.
+  package struct PermissionPolicy: Sendable {
+    let grants: String
+    let allowAlways: Bool
+    let schema: Object
+    let agentID: String
+
+    package init?(agent: Agent, selected: String) {
+      guard agent.agentID.utf8.elementsEqual(selected.utf8),
+        let data = try? JSONEncoder().encode(agent),
+        let verified = try? JSONDecoder().decode(B4Agent.self, from: data),
+        case .object(let flags) = verified.agent.capabilities["run.b4.permissions"],
+        case .string(let mode) = flags["grants"], case .bool(let persistent) = flags["allowAlways"],
+        case .object(let response) = flags["responseSchema"], response["type"] == .string("object")
+      else { return nil }
+      grants = mode
+      allowAlways = persistent
+      schema = response
+      agentID = selected
+    }
+
+    func accepts(_ grant: String?) -> Bool {
+      if let grant { return grants != "off" && !grant.isEmpty }
+      return grants != "required"
+    }
+  }
+
   package struct Proposal: Sendable {
     package let input: PendingInput
     package let choices: [Decision]
     package let label: String
     package let detail: String
 
-    package init(_ input: PendingInput, now: Date) {
+    package init(_ input: PendingInput, policy: PermissionPolicy?, now: Date) {
       self.input = input
       let payload = input.data.payload
-      guard payload["type"] == .string("b4.permission"), payload["v"] == .integer(1),
+      guard let policy, policy.accepts(input.metadata.grant),
+        payload["type"] == .string("b4.permission"), payload["v"] == .integer(1),
         case .object(let request) = payload["request"], case .string(let kind) = request["kind"],
         case .string(let text) = request["detail"], case .object(let schema) = payload["responseSchema"],
-        schema["type"] == .string("object"), case .bool(let persistent) = payload["allowAlways"],
+        schema == policy.schema, case .bool(let persistent) = payload["allowAlways"],
         case .array(let allowed) = payload["allowedDecisions"]
       else {
         choices = []
@@ -91,7 +119,8 @@ extension AgentProtocol {
       let expired =
         input.metadata.status == .expired || (input.metadata.expiresAt?.date ?? .distantFuture) <= now
       choices = [Decision.once, .always, .deny].filter { choice in
-        allowed.contains(.string(choice.rawValue)) && (choice != .always || persistent)
+        allowed.contains(.string(choice.rawValue))
+          && (choice != .always || (persistent && policy.allowAlways))
           && (!expired || choice == .deny)
       }
     }
@@ -99,18 +128,19 @@ extension AgentProtocol {
 
   /// Grants are taken only from a newly authorized complete set. This command is transient.
   package static func response(
-    _ recovery: Recovery, id: UUID, choices: [Decision], now: Date
+    _ recovery: Recovery, policy: PermissionPolicy, id: UUID, choices: [Decision], now: Date
   ) throws -> Command {
     let pending = recovery.pending.filter { $0.metadata.status == .waiting || $0.metadata.status == .expired }
     guard let first = pending.first, pending.count == choices.count,
       let run = recovery.run, let turn = recovery.turn, turn.state == .waiting,
+      run.agentID.utf8.elementsEqual(policy.agentID.utf8),
       turn.currentRunID == run.runID, turn.turnID == run.turnID, run.reason == .permission
     else { throw AgentProtocolTransportError.invalidResponse }
     let pause = first.metadata.pausedGeneration
     var entries: [Value] = []
     for (item, choice) in zip(pending, choices) {
       guard item.runID == run.runID, item.turnID == run.turnID, item.metadata.pausedGeneration == pause,
-        Proposal(item, now: now).choices.contains(choice)
+        Proposal(item, policy: policy, now: now).choices.contains(choice)
       else { throw AgentProtocolTransportError.invalidResponse }
       var answer: Object = ["decision": .string(choice.rawValue)]
       if let grant = item.metadata.grant { answer["grant"] = .string(grant) }

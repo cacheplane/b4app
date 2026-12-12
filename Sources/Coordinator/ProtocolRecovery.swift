@@ -1,10 +1,10 @@
 import B4Adapter
-import CryptoKit
 import Foundation
 import WorkspaceProtocol
 import WorkspaceStorage
 
 protocol ProtocolRecoveryTransport: ProtocolOperationTransport {
+  func agent(id: String) async throws -> AgentProtocol.Agent
   func history(thread: UUID, before: String) async throws -> [AgentProtocol.B4ThreadState]
   func observe(threadID: String, body: AgentProtocol.Value) async throws -> AgentProtocolClient.Observation
 }
@@ -32,21 +32,23 @@ extension SessionService {
     ).thread
   }
 
-  struct RecoveryResult {
+  struct RecoveryResult: Sendable {
     let thread: RecoveredProtocolThread
     let recovery: AgentProtocol.Recovery?
     let prompts: [ProtocolPrompt]
+    let policy: AgentProtocol.PermissionPolicy?
   }
 
   func recoverProtocolImage(
     connectionId: String, threadId: String, coverage: ProtocolProjectionCoverage,
-    via link: StagedProtocolLink, minimum: UInt64 = 0, invalidateHistory: Bool = false, observer: UUID? = nil,
+    via link: StagedProtocolLink, minimum: UInt64 = 0, expected: ProtocolProjectionPrecondition? = nil,
+    observer: UUID? = nil,
     genericInterrupt: String? = nil
   ) async throws -> RecoveryResult {
     let profile = try await recoveryProfile(connectionId: connectionId, threadId: threadId)
     let admission = profile.admission
     let fence = try db.protocolRecoveryFence(
-      profile: profile.profile, threadId: threadId, admission: admission)
+      profile: profile.profile, threadId: threadId, admission: admission, expected: expected)
     guard let native = UUID(uuidString: fence.owner.nativeThreadId),
       native.uuidString.lowercased() == fence.owner.nativeThreadId
     else { throw Self.recoveryRefusal }
@@ -72,22 +74,54 @@ extension SessionService {
       recovery: recovery, channels: coverage.channels, namespaces: coverage.namespaces)
     let anchor = recovery?.history.anchor ?? "standard"
     let revision = recovery?.revision ?? "standard"
-    let prompts = try Self.prompts(recovery, threadId: threadId, genericInterrupt: genericInterrupt)
+    var policy: AgentProtocol.PermissionPolicy?
+    if let recovery, let selected = profile.profile.agentId, recovery.run?.reason == .permission,
+      recovery.run?.agentID.utf8.elementsEqual(selected.utf8) == true,
+      recovery.pending.contains(where: { $0.metadata.status == .waiting || $0.metadata.status == .expired })
+    {
+      // Refresh capabilities under the same admission as the snapshot. Missing capabilities
+      // keep the prompt visible but cannot authorize a decision.
+      try admission.requireAccount()
+      if let source = peer as? any ProtocolRecoveryTransport,
+        let agent = try? await source.agent(id: selected)
+      {
+        policy = AgentProtocol.PermissionPolicy(agent: agent, selected: selected)
+      }
+      guard !closing, !Task.isCancelled, link.online() else { throw Self.recoveryRefusal }
+    }
+    let prompts = try Self.prompts(
+      recovery, policy: policy, threadId: threadId, genericInterrupt: genericInterrupt)
     let messages = try Self.recoveryMessages(image.messages ?? [], coverage)
+    let coversMessages =
+      image.messages != nil && coverage.channels.contains("messages") && coverage.namespaces.contains([])
     let page = ProtocolHistoryPage(
       anchor: anchor, revision: revision, before: nil, next: recovery?.history.nextBefore,
-      image: try Self.privateImage(image, recovery), messages: messages)
+      image: try Self.privateImage(image, recovery), messages: messages, coversMessages: coversMessages)
     let segments =
       coverage.namespaces.contains([]) ? try Self.recoverySegments(recovery, messages: messages) : []
-    let state = try db.installProtocolRecovery(
-      fence, admission: admission, epoch: epoch, coverage: coverage, through: replay.through, page: page,
-      segments: segments, prompts: prompts, invalidateHistory: invalidateHistory)
+    let state: ProtocolProjectionPrecondition
+    do {
+      state = try db.installProtocolRecovery(
+        fence, admission: admission, epoch: epoch, coverage: coverage, through: replay.through, page: page,
+        segments: segments, prompts: prompts)
+    } catch {
+      // An answer can win while the observer awaits GET. Resubscribe only if the same
+      // binding and filters survived and another committed hydration superseded this one.
+      if observer != nil,
+        let latest = try? db.protocolRecoveryFence(
+          profile: profile.profile, threadId: threadId, admission: admission, expected: expected),
+        latest.revision != fence.revision
+      {
+        throw AgentProtocolDiagnostic.resyncRequired
+      }
+      throw error
+    }
     let prepared = StagedProtocolProjection(
       precondition: state, session: ObjectIdentifier(self), admission: admission)
     let result = RecoveredProtocolThread(
       projection: prepared, replay: replay, anchor: anchor, revision: revision)
     try? await context.eventLog.publishProtocolProjection(database: db, state: state, admission: admission)
-    return RecoveryResult(thread: result, recovery: recovery, prompts: prompts)
+    return RecoveryResult(thread: result, recovery: recovery, prompts: prompts, policy: policy)
   }
 
   private static func privateImage(
@@ -175,13 +209,20 @@ extension SessionService {
     guard
       let before = try db.protocolHistoryCursor(state, admission: prepared.admission, anchor: current.anchor)
     else { return false }
-    let rows = try await peer.history(thread: native, before: before)
+    let rows: [AgentProtocol.B4ThreadState]
+    do {
+      rows = try await peer.history(thread: native, before: before)
+    } catch AgentProtocolTransportError.http(let status) where status == 409 || status == 410 {
+      throw AgentProtocolDiagnostic.resyncRequired
+    }
     guard !closing, !Task.isCancelled, let last = rows.last else { throw Self.recoveryRefusal }
     var fragments = Set<String>()
     var messages: [ProtocolProjectionPresentation] = []
     for row in rows {
       let page = row.history
-      let fragment = "\(row.state.checkpoint.checkpointID).\(page.lineage.fragmentIndex.rawValue)"
+      let namespace = try JSONEncoder().encode(page.namespace).base64EncodedString()
+      let fragment =
+        "\(namespace).\(row.state.checkpoint.checkpointID).\(page.lineage.fragmentIndex.rawValue)"
       guard page.generation.rawValue == generation, page.revision.utf8.elementsEqual(current.revision.utf8),
         page.history.anchor.utf8.elementsEqual(current.anchor.utf8),
         page.history.complete == (page.history.nextBefore == nil),
@@ -214,34 +255,38 @@ extension SessionService {
     guard protocolObservers[key] == nil else { throw Self.recoveryRefusal }
     protocolObservers[key] = token
     defer { protocolObservers[key] = nil }
+    var expected: ProtocolProjectionPrecondition?
     for attempt in 0...1 {
       var current = try await recoverProtocolImage(
-        connectionId: connectionId, threadId: threadId, coverage: coverage, via: link, observer: token
+        connectionId: connectionId, threadId: threadId, coverage: coverage, via: link,
+        expected: expected, observer: token
       ).thread
+      expected = current.projection.precondition
       let replay = current.replay
       let peer = try recoveryTransport(current, link)
       do {
         let stream = try await peer.observe(
           threadID: current.projection.precondition.owner.nativeThreadId, body: replay.body)
-        defer { stream.cancel() }
+        defer {
+          protocolObserverCancellations[key] = nil
+          stream.cancel()
+        }
         guard !closing, protocolObservers[key] == token else { throw Self.recoveryRefusal }
+        protocolObserverCancellations[key] = stream.cancel
         for try await event in stream.events {
           try Task.checkCancellation()
           guard let minimum = try replay.next(event.frame, after: current.replay.through) else { continue }
-          var reset = false
           var interrupt: String?
-          if case .event(let signal) = event.frame {
-            reset = signal.method == "custom" && signal.params["data"]?["name"] == .string("b4.history")
-            if replay.generation == nil, signal.method == "input.requested",
-              case .string(let id) = signal.params["data"]?["interruptId"]
-            {
-              interrupt = id
-            }
+          if replay.generation == nil, case .event(let signal) = event.frame,
+            signal.method == "input.requested", case .string(let id) = signal.params["data"]?["interruptId"]
+          {
+            interrupt = id
           }
           current = try await recoverProtocolImage(
             connectionId: connectionId, threadId: threadId, coverage: coverage, via: link,
-            minimum: minimum, invalidateHistory: reset, observer: token, genericInterrupt: interrupt
+            minimum: minimum, expected: expected, observer: token, genericInterrupt: interrupt
           ).thread
+          expected = current.projection.precondition
           if current.replay.generation != replay.generation { throw AgentProtocolDiagnostic.resyncRequired }
         }
         return

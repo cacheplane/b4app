@@ -27,14 +27,19 @@ extension SessionService {
     var profile = configured
     profile.ownerDeviceId = nil
     profile.target = try validatedProtocolTarget(profile)
-    let inserted = try db.insertProtocolProjectionProfile(profile, admission: admission)
-    let seal = try enrollmentReference(inserted)
+    guard try db.connection(id: profile.id) == nil else { throw Self.projectionAdmissionFailure }
+    // Use a fresh creation identity for this enrollment. A failed keychain write must leave
+    // no database row, and an existing or imported row must never gain provenance.
+    profile.createdAt = Timestamp.now()
+    profile.updatedAt = profile.createdAt
+    let seal = try enrollmentReference(profile)
     try admission.requireAccount()
     do {
       try await context.secretStore.putHere(seal, value: "protocol-enrolled-v1")
     } catch { throw Self.projectionAdmissionFailure }
     try admission.requireAccount()
     guard !closing else { throw Self.projectionAdmissionFailure }
+    let inserted = try db.insertProtocolProjectionProfile(profile, admission: admission)
     stagedProtocolProfiles[Data(inserted.id.utf8)] = StagedProtocolProfile(
       profile: inserted, admission: admission)
     return inserted

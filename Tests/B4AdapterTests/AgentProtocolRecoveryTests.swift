@@ -35,24 +35,55 @@ import Testing
     #expect(zero.body["since"] == .unsignedInteger(0))
   }
 
+  private func permissions(_ grants: String = "required") throws -> AgentProtocol.PermissionPolicy {
+    var agent = try protocolFixture("supported injection advertises schema and limits")
+    agent["capabilities"]?["run.b4.permissions"] = .object([
+      "v": .integer(1), "completeSet": .bool(true), "allowAlways": .bool(false),
+      "decisions": .array([.string("once"), .string("always"), .string("deny")]),
+      "grants": .string(grants), "responseSchema": .object(["type": .string("object")]),
+    ])
+    let value = try JSONDecoder().decode(AgentProtocol.Agent.self, from: JSONEncoder().encode(agent))
+    return try #require(AgentProtocol.PermissionPolicy(agent: value, selected: "/chat#agent"))
+  }
+
+  @Test func permissionChoicesRequireBothAgentAndPromptAuthority() throws {
+    var image = try protocolFixture("recovery")
+    var entry = try protocolFixture("pending")
+    entry["data"]?["payload"]?["allowAlways"] = .bool(true)
+    image["pending"] = .array([entry])
+    let item = try recovery(image).pending[0]
+    let policy = try permissions()
+    let now = Date()
+    #expect(AgentProtocol.Proposal(item, policy: nil, now: now).choices.isEmpty)
+    #expect(AgentProtocol.Proposal(item, policy: policy, now: now).choices == [.once, .deny])
+    let off = try permissions("off")
+    #expect(AgentProtocol.Proposal(item, policy: off, now: now).choices.isEmpty)
+    entry["data"]?["b4"]?["grant"] = nil
+    image["pending"] = .array([entry])
+    let missing = try recovery(image).pending[0]
+    #expect(AgentProtocol.Proposal(missing, policy: policy, now: now).choices.isEmpty)
+    #expect(AgentProtocol.Proposal(missing, policy: off, now: now).choices == [.once, .deny])
+  }
+
   @Test func expiredPermissionCanOnlyBeDeniedAndUnknownSchemasStayReadOnly() throws {
     var image = try protocolFixture("recovery")
     var entry = try protocolFixture("pending")
     entry["data"]?["b4"]?["status"] = .string("expired")
     image["pending"] = .array([entry])
     let current = try recovery(image)
+    let policy = try permissions()
     let now = Date()
-    #expect(AgentProtocol.Proposal(current.pending[0], now: now).choices == [.deny])
+    #expect(AgentProtocol.Proposal(current.pending[0], policy: policy, now: now).choices == [.deny])
     #expect(throws: AgentProtocolTransportError.self) {
-      try AgentProtocol.response(current, id: UUID(), choices: [.once], now: now)
+      try AgentProtocol.response(current, policy: policy, id: UUID(), choices: [.once], now: now)
     }
-    let command = try AgentProtocol.response(current, id: UUID(), choices: [.deny], now: now)
+    let command = try AgentProtocol.response(current, policy: policy, id: UUID(), choices: [.deny], now: now)
     #expect(command.method == .inputRespond)
     #expect(command.params["response"]?["decision"] == .string("deny"))
     #expect(command.params["responses"] == nil)
     entry["data"]?["payload"]?["type"] = .string("future")
     image["pending"] = .array([entry])
     let unknown = try recovery(image)
-    #expect(AgentProtocol.Proposal(unknown.pending[0], now: now).choices.isEmpty)
+    #expect(AgentProtocol.Proposal(unknown.pending[0], policy: policy, now: now).choices.isEmpty)
   }
 }

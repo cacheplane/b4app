@@ -15,6 +15,8 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
   var commands = 0
   var changed = false
   var denied = false
+  var rolledBack = false
+  var leaking = false
   var sequence = 2
 
   nonisolated var link: StagedProtocolLink {
@@ -43,6 +45,20 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
   }
 
   func changeProposal() { changed = true }
+  func rollback() { rolledBack = true; sequence += 1 }
+  func repeatGrant(_ value: Bool) { leaking = value }
+
+  func agent(id: String) async throws -> AgentProtocol.Agent {
+    #expect(id == "/chat#agent")
+    var row = try fixture("supported injection advertises schema and limits")
+    row["capabilities"]?["run.b4.permissions"] = .object([
+      "v": .integer(1), "completeSet": .bool(true), "allowAlways": .bool(false),
+      "decisions": .array([.string("once"), .string("always"), .string("deny")]),
+      "grants": .string("required"), "responseSchema": .object(["type": .string("object")]),
+    ])
+    return try JSONDecoder().decode(AgentProtocol.Agent.self, from: JSONEncoder().encode(row))
+  }
+
   func denyReads() { denied = true }
 
   func thread(id: UUID) async throws -> AgentProtocol.Thread {
@@ -54,6 +70,10 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
     var second = pending
     second["data"]?["interruptId"] = .string("another")
     second["data"]?["payload"]?["request"]?["detail"] = .string("another request")
+    if leaking {
+      second["data"]?["b4"]?["grant"] = .string("different-token")
+      second["data"]?["payload"]?["request"]?["detail"] = .string("echo private-authorized-token")
+    }
     if changed { pending["data"]?["b4"]?["proposalHash"] = .string("new proposal") }
     var image = try fixture("recovery")
     image["pending"] = .array([pending, second])
@@ -61,8 +81,20 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
     image["eventId"] = .string("b4e1.\(generation).\(sequence)")
     image["history"]?["nextBefore"] = .string("b4h1.original")
     image["history"]?["complete"] = .bool(false)
-    source["metadata"] = .object(["b4": image])
+
     source["messages"] = .array([message("answer", "partial \(sequence)")])
+    if sequence == 2 {
+      source["messages"] = .array([message("removed", "rolled back")])
+    } else {
+      image["revision"] = .string("after-event")
+    }
+    if rolledBack {
+      image["revision"] = .string("rollback")
+      image["history"]?["complete"] = .bool(true)
+      image["history"]?["nextBefore"] = .null
+      source["messages"] = .array([])
+    }
+    source["metadata"] = .object(["b4": image])
     return try JSONDecoder().decode(AgentProtocol.Thread.self, from: JSONEncoder().encode(source))
   }
 
@@ -73,8 +105,8 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
     if observations == 1 { throw AgentProtocolTransportError.http(status: 409) }
     sequence = 7
     let data = """
-      {"type":"event","method":"custom","params":{},"seq":7,
-       "eventId":"b4e1.\(generation).7","b4":{"v":1,"generation":"\(generation)"}}
+      {"type":"event","method":"custom","params":{},"seq":6,
+       "eventId":"b4e1.\(generation).6","b4":{"v":1,"generation":"\(generation)"}}
       """
     let frame = try AgentProtocolDecoder.decode(Data(data.utf8), policy: .negotiatedB4V1)
     let pair = AsyncThrowingStream<AgentProtocolReceivedEvent, any Error>.makeStream()
@@ -87,7 +119,7 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
     #expect(before == "b4h1.original")
     var row = try fixture("history fragment resource envelope")
     row["messages"] = .array([message("old", "older"), message("answer", "stale")])
-    row["metadata"]?["b4"]?["revision"] = .string("opaque-revision")
+    row["metadata"]?["b4"]?["revision"] = .string("after-event")
     row["metadata"]?["b4"]?["history"]?["nextBefore"] = .null
     row["metadata"]?["b4"]?["history"]?["complete"] = .bool(true)
     return [try JSONDecoder().decode(AgentProtocol.B4ThreadState.self, from: JSONEncoder().encode(row))]
@@ -183,6 +215,13 @@ enum ProtocolPermissionTests {
     #expect(current.projection.precondition.appliedSequence == 7)
     #expect(try db.rowCount(table: "protocolGrantSecrets") == 2)
     let oldID = try #require(old.first).id
+    await peer.repeatGrant(true)
+    await #expect(throws: WorkspaceError.self) {
+      try await sessions.answerStagedProtocolRequest(current, request: oldID, decision: .once, via: link)
+    }
+    let remaining = try db.pendingRuntimeRequests(threadId: "recover")
+    #expect(Set(remaining.map(\.id)) == Set(old.map(\.id)))
+    await peer.repeatGrant(false)
     await peer.changeProposal()
     await #expect(throws: WorkspaceError.self) {
       try await sessions.answerStagedProtocolRequest(current, request: oldID, decision: .once, via: link)
@@ -197,6 +236,17 @@ enum ProtocolPermissionTests {
     await #expect(throws: WorkspaceError.self) {
       try await sessions.answerStagedProtocolRequest(current, request: one, decision: .deny, via: link)
     }
+    let fresh = try await sessions.recoverProtocolImage(
+      connectionId: "recovery", threadId: "recover", coverage: coverage(wide: true), via: link)
+    let prepared = fresh.thread.projection
+    #expect(throws: WorkspaceError.self) {
+      try db.claimProtocolAnswer(
+        prepared.precondition, admission: prepared.admission, prompts: fresh.prompts, request: two,
+        decision: "deny", operation: UUID()
+      ) { _ -> Bool in throw AgentProtocolTransportError.invalidResponse }
+    }
+    #expect(try db.rowCount(table: "protocolPromptAnswers") == 1)
+    #expect(try db.rowCount(table: "protocolOperations") == 0)
     let sent = try await sessions.answerStagedProtocolRequest(
       current, request: two, decision: .deny, via: link)
     guard case .uncertain(let id) = sent else {
@@ -206,14 +256,26 @@ enum ProtocolPermissionTests {
     #expect(try db.pendingRuntimeRequests(threadId: "recover").count == 2)
     let refreshed = try await sessions.recoverStagedProtocolThread(
       connectionId: "recovery", threadId: "recover", coverage: coverage(wide: true), via: link)
+    let unresolved = try db.unresolvedProtocolAnswers(
+      refreshed.projection.precondition, admission: refreshed.projection.admission)
+    #expect(unresolved == [id])
     let result = try await sessions.checkStagedProtocolAnswer(refreshed, id: id, via: link)
     #expect(result == .accepted(id))
     #expect(try db.pendingRuntimeRequests(threadId: "recover").isEmpty)
     #expect(try db.turns(threadId: "recover").isEmpty)
     #expect(await peer.commands == 1)
+    await peer.rollback()
+    let replaced = try await sessions.recoverStagedProtocolThread(
+      connectionId: "recovery", threadId: "recover", coverage: coverage(wide: true), via: link)
+    #expect(try db.displayItems(threadId: "recover").isEmpty)
+    #expect(try db.draft(threadId: "recover")?.text == "unsent")
+    await #expect(throws: WorkspaceError.self) {
+      try await sessions.loadStagedProtocolHistory(refreshed, via: link)
+    }
+    #expect(try db.displayItems(threadId: "recover").isEmpty)
     await peer.denyReads()
     await #expect(throws: WorkspaceError.self) {
-      try await sessions.answerStagedProtocolRequest(refreshed, request: two, decision: .deny, via: link)
+      try await sessions.answerStagedProtocolRequest(replaced, request: two, decision: .deny, via: link)
     }
     #expect(await peer.commands == 1)
   }

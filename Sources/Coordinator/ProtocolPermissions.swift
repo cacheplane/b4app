@@ -19,7 +19,8 @@ extension SessionService {
   /// Public references identify this complete set, including the proposal and pause, without
   /// exposing upstream identifiers, grants or server-selected hashes to the phone.
   static func prompts(
-    _ recovery: AgentProtocol.Recovery?, threadId: String, genericInterrupt: String?
+    _ recovery: AgentProtocol.Recovery?, policy: AgentProtocol.PermissionPolicy?, threadId: String,
+    genericInterrupt: String?
   ) throws -> [ProtocolPrompt] {
     guard let recovery else {
       guard let genericInterrupt else { return [] }
@@ -37,7 +38,9 @@ extension SessionService {
       run.turnID == turn.turnID, run.runID == turn.currentRunID
     else { throw recoveryRefusal }
     let now = Date()
-    let proposals = pending.map { AgentProtocol.Proposal($0, now: now) }
+    let grants = recovery.pending.compactMap { $0.metadata.grant }
+    let proposals = pending.map { AgentProtocol.Proposal($0, policy: policy, now: now) }
+    let actionable = run.reason == .permission && proposals.allSatisfy { !$0.choices.isEmpty }
     let pause = first.metadata.pausedGeneration.rawValue.uuidString.lowercased()
     let target = run.runID.rawValue.uuidString.lowercased()
     let root = turn.turnID.rawValue.uuidString.lowercased()
@@ -45,13 +48,14 @@ extension SessionService {
     let keys = try proposals.map { proposal in
       let item = proposal.input
       let address = try digest(item.namespace + [item.data.interruptID])
-      guard addresses.insert(address).inserted, item.runID == run.runID, item.turnID == run.turnID,
+      guard !grants.contains(where: { proposal.label.contains($0) || proposal.detail.contains($0) }),
+        addresses.insert(address).inserted, item.runID == run.runID, item.turnID == run.turnID,
         item.metadata.pausedGeneration == first.metadata.pausedGeneration
       else { throw recoveryRefusal }
       let encoder = JSONEncoder()
       encoder.outputFormatting = [.sortedKeys]
       let payload = try encoder.encode(item.data.payload)
-      let choices = proposal.choices.map(\.rawValue)
+      let choices = actionable ? proposal.choices.map(\.rawValue) : []
       return try digest(
         [
           address, item.metadata.proposalHash, Data(SHA256.hash(data: payload)).base64EncodedString(),
@@ -65,7 +69,7 @@ extension SessionService {
       return ProtocolPrompt(
         id: "protocol.prompt." + (try digest([set, key])), pause: pause, namespace: item.namespace,
         interrupt: item.data.interruptID, proposal: item.metadata.proposalHash,
-        run: target, root: root, choices: proposal.choices.map(\.rawValue),
+        run: target, root: root, choices: actionable ? proposal.choices.map(\.rawValue) : [],
         label: proposal.label, detail: proposal.detail, grant: item.metadata.grant)
     }
   }
@@ -86,21 +90,26 @@ extension SessionService {
     else { throw Self.recoveryRefusal }
     defer { protocolAnswersInFlight.remove(key) }
     let fresh = try await recoverProtocolImage(
-      connectionId: owner.connectionId, threadId: owner.threadId, coverage: state.coverage, via: link)
+      connectionId: owner.connectionId, threadId: owner.threadId, coverage: state.coverage, via: link,
+      expected: state)
     let prepared = fresh.thread.projection
-    guard let recovery = fresh.recovery, let turn = recovery.turn,
+    guard let recovery = fresh.recovery, let turn = recovery.turn, let policy = fresh.policy,
       prepared.precondition.epoch == state.epoch, !closing, !Task.isCancelled,
       link.online(), link.observing(owner.connectionId, native, state.epoch)
     else { throw Self.recoveryRefusal }
     let id = UUID()
-    guard
-      let choices = try db.claimProtocolAnswer(
-        prepared.precondition, admission: prepared.admission, prompts: fresh.prompts, request: request,
-        decision: decision.rawValue, operation: id)
-    else { return .draft }
     let peer = try recoveryTransport(fresh.thread, link)
-    let command = try AgentProtocol.response(
-      recovery, id: id, choices: choices.compactMap(AgentProtocol.Decision.init(rawValue:)), now: Date())
+    let batch = try db.claimProtocolAnswer(
+      prepared.precondition, admission: prepared.admission, prompts: fresh.prompts, request: request,
+      decision: decision.rawValue, operation: id
+    ) { choices in
+      guard !Task.isCancelled, link.online(), link.observing(owner.connectionId, native, state.epoch)
+      else { throw Self.recoveryRefusal }
+      return try AgentProtocol.response(
+        recovery, policy: policy, id: id, choices: choices.compactMap(AgentProtocol.Decision.init(rawValue:)),
+        now: Date())
+    }
+    guard let command = batch else { return .draft }
     let receipt: AgentProtocolFailureReceipt
     do {
       let frame = try await peer.command(threadID: owner.nativeThreadId, command: command)
@@ -135,9 +144,11 @@ extension SessionService {
     _ prepared: StagedProtocolProjection, _ id: UUID, _ receipt: AgentProtocolFailureReceipt
   ) async throws -> ProtocolAnswerResult {
     guard !closing, receipt.disposition != .notApplied else { return .uncertain(id) }
-    try db.commitProtocolAnswer(
-      prepared.precondition, admission: prepared.admission, operation: id, run: receipt.runID.rawValue,
-      root: receipt.turnID.rawValue, receipt: JSONEncoder().encode(receipt))
+    do {
+      try db.commitProtocolAnswer(
+        prepared.precondition, admission: prepared.admission, operation: id, run: receipt.runID.rawValue,
+        root: receipt.turnID.rawValue, receipt: JSONEncoder().encode(receipt))
+    } catch { return .uncertain(id) }
     try? await context.eventLog.publishProtocolProjection(
       database: db, state: prepared.precondition, admission: prepared.admission)
     return .accepted(id)
