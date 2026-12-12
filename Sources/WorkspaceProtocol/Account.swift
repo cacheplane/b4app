@@ -67,13 +67,22 @@ public enum AccountStatus: WorkspaceCommand {
   }
 }
 
-/// Why the coordinator signed an account out on its own. The sign-in screen shows
-/// "This Mac was signed out of <orgName>." for `rejectedByHub`.
+/// Why the coordinator signed an account out on its own, or could not sign it back in. The sign-in
+/// screen shows "This Mac was signed out of <orgName>." for `rejectedByHub`, and a line naming the
+/// fix for the other two (D-280).
 public struct SignOutReason: Codable, Sendable, Equatable {
   public enum Kind: String, Codable, Sendable, Equatable {
     /// The hub refused the account's token (401): the Mac was removed from the account, or the
     /// account was deleted, on another device.
     case rejectedByHub
+    /// The coordinator could not open the active account's database as it started: a newer build
+    /// migrated it. The account stays active, so a start of a build that knows the migrations
+    /// restores it.
+    case storeTooNew
+    /// The coordinator could not open the active account's database as it started, for any other
+    /// reason (it is missing, or its backup could not be written). The account stays active: the next
+    /// start, or signing in again, opens it again.
+    case storeUnavailable
   }
 
   public var kind: Kind
@@ -86,6 +95,11 @@ public struct SignOutReason: Codable, Sendable, Equatable {
 
   public static func rejectedByHub(_ orgName: String) -> SignOutReason {
     SignOutReason(kind: .rejectedByHub, orgName: orgName)
+  }
+
+  /// The reason for an account whose database could not be opened with `error`'s code.
+  public static func storeFailure(_ code: ErrorCode, orgName: String) -> SignOutReason {
+    SignOutReason(kind: code == .incompatibleVersion ? .storeTooNew : .storeUnavailable, orgName: orgName)
   }
 }
 
