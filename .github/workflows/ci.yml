@@ -335,6 +335,15 @@ jobs:
         run: |
           set -euo pipefail
           xcrun simctl bootstatus "$B4APP_LAYOUT_SIMULATOR_UDID" -b
+          # One launch of the harness before the tests. A booted Simulator's first launch of it took 10
+          # to 83 s on a hosted runner, most of it before the app ran at all, and the test it fell in
+          # stalled past XCTest's limits; once launched, it launches in seconds (D-283).
+          harness=.build/DerivedData/Build/Products/Debug-iphonesimulator/WorkspaceLayoutHarness.app
+          xcrun simctl install "$B4APP_LAYOUT_SIMULATOR_UDID" "$harness"
+          SIMCTL_CHILD_LAYOUT_SCREEN=list xcrun simctl launch "$B4APP_LAYOUT_SIMULATOR_UDID" \
+            com.cacheplane.b4app.layout-harness
+          sleep 5
+          xcrun simctl terminate "$B4APP_LAYOUT_SIMULATOR_UDID" com.cacheplane.b4app.layout-harness || true
           ./Scripts/test-ios-layout.sh --without-building -clonedSourcePackagesDirPath .spm
       - name: Save iOS layout screenshots and test results
         if: always()

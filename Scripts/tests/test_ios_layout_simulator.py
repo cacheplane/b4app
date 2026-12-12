@@ -152,7 +152,7 @@ class SimulatorWorkflowTests(unittest.TestCase):
             root = Path(directory)
             (root / 'Scripts').mkdir()
             fake = root / 'xcrun'
-            fake.write_text('#!/bin/sh\nprintf "%s\\n" "$*" > "$SIM_CALLS"\nexit "$SIM_FAIL_STATUS"\n')
+            fake.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$SIM_CALLS"\nexit "$SIM_FAIL_STATUS"\n')
             fake.chmod(0o755)
             wrapper = root / 'Scripts/test-ios-layout.sh'
             wrapper.write_text('#!/bin/sh\nprintf "%s\\n" "$B4APP_LAYOUT_DESTINATION" > ran-tests\n')
@@ -161,6 +161,7 @@ class SimulatorWorkflowTests(unittest.TestCase):
                 with self.subTest(readiness_exit=status):
                     marker = root / 'ran-tests'
                     marker.unlink(missing_ok=True)
+                    (root / 'calls').unlink(missing_ok=True)
                     destination = f'platform=iOS Simulator,id={FIRST}'
                     env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ['PATH'],
                                SIM_CALLS=str(root / 'calls'), SIM_FAIL_STATUS=str(status),
@@ -168,7 +169,13 @@ class SimulatorWorkflowTests(unittest.TestCase):
                     result = subprocess.run(['bash', '-c', body], cwd=root, env=env,
                                             capture_output=True, text=True, timeout=10)
                     self.assertEqual(result.returncode, status, result.stderr)
-                    self.assertEqual((root / 'calls').read_text().strip(), f'simctl bootstatus {FIRST} -b')
+                    calls = (root / 'calls').read_text().splitlines()
+                    self.assertEqual(calls[0], f'simctl bootstatus {FIRST} -b')
+                    if status == 0:
+                        # One launch of the harness after the boot and before the tests (D-283).
+                        self.assertEqual([c.split()[1] for c in calls[1:]], ['install', 'launch', 'terminate'])
+                    else:
+                        self.assertEqual(len(calls), 1)
                     self.assertEqual(marker.exists(), status == 0)
                     if status == 0:
                         self.assertEqual(marker.read_text().strip(), destination)

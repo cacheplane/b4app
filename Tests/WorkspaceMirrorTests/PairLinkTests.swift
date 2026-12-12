@@ -56,6 +56,8 @@ private struct LoggingHub: HubAPI {
   /// When set, `endSession` waits for it and then answers without reaching the fake: the real hub
   /// ends only the presented token, which the fake (which does not check tokens) cannot model.
   var holdEndSession: Gate? = nil
+  /// Opened as `endSession` is called, so a test waits for that call rather than polling for it.
+  var endSessionCalled: Gate? = nil
 
   func enroll(_ request: EnrollRequest) async throws -> EnrollResponse {
     try await enroll(request, replacingToken: nil)
@@ -94,6 +96,7 @@ private struct LoggingHub: HubAPI {
   }
   func endSession() async throws {
     log.append("endSession")
+    endSessionCalled?.open()
     if let holdEndSession {
       await holdEndSession.wait()
       log.append("endSession answered")
@@ -129,13 +132,14 @@ private struct Rig {
 
   init(
     flavor: PhoneFlavor = .prod, mergeRefusal: String?? = nil, refuseToken: Bool = false,
-    unsupportedCheck: Bool = false, holdEndSession: Gate? = nil
+    unsupportedCheck: Bool = false, holdEndSession: Gate? = nil, endSessionCalled: Gate? = nil
   ) throws {
     store = try MirrorStore.inMemory()
     fake = FakeHubAPI(enrollmentCodes: [code: enrolled()])
     let hub = LoggingHub(
       fake: fake, log: log, mergeRefusal: mergeRefusal, refuseToken: refuseToken,
-      unsupportedCheck: unsupportedCheck, holdEndSession: holdEndSession)
+      unsupportedCheck: unsupportedCheck, holdEndSession: holdEndSession,
+      endSessionCalled: endSessionCalled)
     account = MirrorAccount(
       store: store, secrets: secrets,
       configuration: MirrorAccount.Configuration(
@@ -605,7 +609,8 @@ private let withAMac = [
   /// keeps the new sign-in.
   @MainActor @Test func aSwitchKeepsTheNewSignInBeforeEndingTheOldSession() async throws {
     let held = Gate()
-    let rig = try Rig(mergeRefusal: "has_mac", holdEndSession: held)
+    let called = Gate()
+    let rig = try Rig(mergeRefusal: "has_mac", holdEndSession: held, endSessionCalled: called)
     try await rig.signIn(devices: withAMac)
     let old = try #require(try rig.store.link())
     let oldRef = try #require(SecretRef(rawValue: old.tokenRef))
@@ -613,8 +618,15 @@ private let withAMac = [
     #expect(
       try await rig.account.pair(link, deviceName: "Brian's iPhone") == .askToSwitch(from: "Phone's Org"))
 
-    let switching = Task { try await rig.account.switchAndPair(link, deviceName: "Brian's iPhone") }
-    try await eventually("the old session is being ended") { rig.log.all.contains("endSession") }
+    // Waits for the call itself, not for a wall-clock deadline: in the full package run every
+    // main-actor test shares one thread, and the switch took more than ten seconds to reach the hub.
+    // A switch that ends without the call opens the gate too, and fails the next expectation.
+    let switching = Task {
+      defer { called.open() }
+      return try await rig.account.switchAndPair(link, deviceName: "Brian's iPhone")
+    }
+    await called.wait()
+    #expect(rig.log.all.contains("endSession"), "the switch ended the old session")
     // While the hub is still answering, the new sign-in is already kept, and the old token forgotten.
     #expect(try rig.store.link()?.deviceId == "dev-paired")
     #expect(try await rig.token() == "tok-paired")

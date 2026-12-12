@@ -2,6 +2,34 @@ import UIKit
 import XCTest
 
 final class BannerLayoutTests: XCTestCase {
+  /// The app the test launched last, whose accessibility tree goes with any failure.
+  @MainActor private var launched: XCUIApplication?
+
+  /// Every failure carries the app's accessibility tree as it was then. Each check used to attach the
+  /// tree whether or not anything failed, one more full snapshot of the app per check. Reading the
+  /// tree can fail in turn (a stalled Simulator); that failure is recorded without a tree.
+  override func record(_ issue: XCTIssue) {
+    var issue = issue
+    // XCTest records an assertion's failure on the thread that made it: the main thread here.
+    nonisolated(unsafe) let test = self
+    let tree = Thread.isMainThread ? MainActor.assumeIsolated { test.treeForFailure() } : nil
+    if let tree {
+      let attachment = XCTAttachment(string: tree)
+      attachment.name = "accessibility-at-failure"
+      attachment.lifetime = .keepAlways
+      issue.add(attachment)
+    }
+    super.record(issue)
+  }
+  @MainActor private var readingTree = false
+
+  @MainActor private func treeForFailure() -> String? {
+    guard !readingTree, let launched, launched.state == .runningForeground else { return nil }
+    readingTree = true
+    defer { readingTree = false }
+    return launched.debugDescription
+  }
+
   @MainActor
   func launch(_ screen: String, notice: String = "sync") -> XCUIApplication {
     continueAfterFailure = false
@@ -12,6 +40,7 @@ final class BannerLayoutTests: XCTestCase {
     let app = XCUIApplication()
     app.launchEnvironment = ["LAYOUT_SCREEN": screen, "LAYOUT_NOTICE": notice]
     app.launch()
+    launched = app
     return app
   }
 
@@ -28,31 +57,29 @@ final class BannerLayoutTests: XCTestCase {
     // Slow CI app/Simulator startup can stall accessibility queries beyond ten seconds while the
     // requested detail is still opening. Wait for that screen before judging layout; every
     // rendered-title, banner and control assertion below remains required.
-    XCTAssertTrue(heading.appears(within: 60), app.debugDescription)
+    XCTAssertTrue(heading.appears(within: 60), "\(title) is not shown")
     let banners = app.descendants(matching: .any).matching(identifier: "sync.banner")
     let banner = hasBanner ? waitForVisible(banners) : visible(banners)
-    XCTAssertEqual(banner != nil, hasBanner, app.debugDescription)
-    let tree = XCTAttachment(
-      string: app.debugDescription + "\nBANNERS:\n"
+    XCTAssertEqual(
+      banner != nil, hasBanner,
+      "BANNERS:\n"
         + banners.allElementsBoundByIndex.map {
           "\($0.elementType) \($0.frame) hittable=\($0.isHittable) \($0.label)"
         }
         .joined(separator: "\n"))
-    tree.name = "\(screen)-accessibility"
-    tree.lifetime = .keepAlways
-    add(tree)
     let shot = XCTAttachment(screenshot: app.screenshot())
     shot.name = screen
     shot.lifetime = .keepAlways
     add(shot)
     do {
       XCTAssertGreaterThan(heading.frame.height, 0)
-      let titleShot = XCTAttachment(screenshot: heading.screenshot())
+      let titleImage = heading.screenshot()
+      let titleShot = XCTAttachment(screenshot: titleImage)
       titleShot.name = "\(screen)-title"
       titleShot.lifetime = .keepAlways
       add(titleShot)
       XCTAssertGreaterThan(
-        foregroundFraction(heading.screenshot().image), 0.01,
+        foregroundFraction(titleImage.image), 0.01,
         "The navigation title exists in accessibility but its text is not drawn")
       if let banner {
         XCTAssertLessThanOrEqual(
@@ -81,8 +108,9 @@ final class BannerLayoutTests: XCTestCase {
   func waitForVisible(_ query: XCUIElementQuery, timeout: TimeInterval = 10) -> XCUIElement? {
     let deadline = Date.now.addingTimeInterval(timeout)
     repeat {
+      let began = Date.now
       if let shown = visible(query) { return shown }
-      RunLoop.current.run(until: Date.now.addingTimeInterval(0.25))
+      pause(afterLookStartedAt: began, atLeast: 0.25)
     } while Date.now < deadline
     // One look after the deadline. A look is a snapshot of the app, and on a stalled runner one took
     // 18 s and reported the app as it was when the look began: the wait ended after two looks with
