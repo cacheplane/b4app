@@ -38,8 +38,36 @@ private actor CatalogPeer: ProtocolCatalogPeer {
 }
 
 @Suite struct ProtocolChatTests {
+  @Test func b4ChatRequiresTheNegotiatedTransportsAndRecovery() async throws {
+    let selected = try await RecoveryPeer().agent(id: "/chat#agent")
+    #expect(!ProtocolChat.supports(selected, profile: .b4))
+    var row = selected.raw
+    row["capabilities"]?["run.b4.protocol"] = .object([
+      "v": .integer(1), "openapi": .string("0.1.6"), "cddl": .string("0.0.20"),
+      "profile": .string("node-sqlite"), "backgroundRuns": .bool(true),
+      "continueAfterDisconnect": .bool(true), "webhooks": .bool(false),
+      "transports": .object(["commands": .bool(true), "sse": .bool(true), "websocket": .bool(false)]),
+    ])
+    row["capabilities"]?["run.b4.recovery"] = .object([
+      "v": .integer(1), "threadMetadata": .string("b4"), "historyMetadata": .string("b4"),
+      "eventEnvelope": .string("b4"), "replaySeconds": .integer(60), "replayBytes": .integer(1024),
+      "resultSecondsAfterTemporaryCleanup": .integer(60), "receiptSecondsAfterSettlement": .integer(60),
+    ])
+    row["metadata"]?["b4"]?["schemas"]?["recovery"] = .object([:])
+    row["metadata"]?["b4"]?["limits"]?["viewer"] = .object(["events": .integer(10), "bytes": .integer(1024)])
+    let verified = try JSONDecoder().decode(AgentProtocol.Agent.self, from: JSONEncoder().encode(row))
+    #expect(ProtocolChat.supports(verified, profile: .b4))
+  }
+
   @Test func incompatibleMessageSchemasAndUnnegotiatedPeersAreExcluded() async throws {
-    let agent = try await CatalogPeer().agent(id: "chat")
+    let peer = CatalogPeer()
+    let agent = try await peer.agent(id: "chat")
+    var malformed = await peer.schemas(agentID: "chat")
+    let content: AgentProtocol.Value = .object(["type": .string("integer")])
+    malformed["output_schema"]?["properties"]?["messages"]?["items"] = .object([
+      "properties": .object(["content": content])
+    ])
+    #expect(!ProtocolChat.accepts(malformed, for: "chat"))
     #expect(ProtocolChat.supports(agent, profile: .agentProtocol))
     #expect(!ProtocolChat.supports(agent, profile: .b4))
     func accepts(_ items: AgentProtocol.Value, maximum: Int64 = 10) -> Bool {

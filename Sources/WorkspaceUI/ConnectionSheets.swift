@@ -153,10 +153,10 @@ struct B4ConnectionSheet: View {
   @ViewBuilder private var authentication: some View {
     LLAFormRow(label: "Authentication") {
       Picker("Authentication", selection: $auth) {
-        Text(editing ? "Keep current settings" : "Choose…").tag(ConnectionAuthMode?.none)
-        Text("None").tag(ConnectionAuthMode?.some(.none))
-        Text("Bearer token").tag(ConnectionAuthMode?.some(.bearer))
-        Text("Named header").tag(ConnectionAuthMode?.some(.header))
+        Text(editing ? "Keep current settings" : "Choose…").tag(Optional<ConnectionAuthMode>.none)
+        Text("None").tag(Optional<ConnectionAuthMode>.some(.none))
+        Text("Bearer token").tag(Optional<ConnectionAuthMode>.some(.bearer))
+        Text("Named header").tag(Optional<ConnectionAuthMode>.some(.header))
       }.labelsHidden()
     }
     if auth == .header {

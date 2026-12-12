@@ -17,7 +17,7 @@ extension SessionService {
       authHeaderName: params.authHeaderName, authReference: params.authReference)
     let catalog = try await readCatalog(config, selected: agent, admission: admission, transport: transport)
     let ref = try reserveCredential(params.authReference)
-    defer { if let ref { protocolCredentialsInUse.remove(ref) } }
+    defer { if let ref { releaseCredential(ref) } }
     let target = catalog.target.absoluteString
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.withoutEscapingSlashes]
@@ -84,7 +84,7 @@ extension SessionService {
       throw Self.settingsRefusal
     }
     let ref = try reserveCredential(params.authReference)
-    defer { if let ref { protocolCredentialsInUse.remove(ref) } }
+    defer { if let ref { releaseCredential(ref) } }
     next.updatedAt = Timestamp.now()
     if rotate {
       let seal = try enrollmentReference(next)
@@ -125,6 +125,16 @@ extension SessionService {
       }
     }
     return result
+  }
+
+  /// If the picker timed out while discovery still held a key, honor its cleanup request
+  /// after the last read. A save that committed in the meantime already consumed the reference.
+  func releaseCredential(_ ref: SecretRef) {
+    protocolCredentialsInUse.remove(ref)
+    guard pendingCredentialRemovals.remove(ref) != nil,
+      protocolCredentials.removeValue(forKey: ref) != nil
+    else { return }
+    Task { _ = try? await credentialRemove(.init(reference: ref.rawValue)) }
   }
 
   private func reserveCredential(_ raw: String?) throws -> SecretRef? {

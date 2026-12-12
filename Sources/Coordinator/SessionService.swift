@@ -79,6 +79,7 @@ public actor SessionService {
   // Only newly issued, uncommitted endpoint references may be bound to a new destination.
   var protocolCredentials: [SecretRef: Data] = [:]
   var protocolCredentialsInUse: Set<SecretRef> = []
+  var pendingCredentialRemovals: Set<SecretRef> = []
   var stagedProtocolProfiles: [Data: StagedProtocolProfile] = [:]
   var pumps: [String: Task<Void, Never>] = [:]
   /// Connections with a background check in progress (`inspectInBackground`).

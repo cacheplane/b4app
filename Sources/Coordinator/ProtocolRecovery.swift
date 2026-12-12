@@ -104,7 +104,9 @@ extension SessionService {
     do {
       state = try db.installProtocolRecovery(
         fence, admission: admission, epoch: epoch, coverage: coverage, through: replay.through, page: page,
-        segments: segments, prompts: prompts)
+        segments: segments, prompts: prompts,
+        effectsUncertain: recovery?.run?.effectsUncertain == true
+          || recovery?.activity.contains(where: { $0.effectsUncertain }) == true)
     } catch {
       // An answer can win while the observer awaits GET. Resubscribe only if the same
       // binding and filters survived and another committed hydration superseded this one.

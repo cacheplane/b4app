@@ -77,8 +77,8 @@ enum ProtocolChat {
           continue
         }
         guard let value = resolve(property), case .object = value else { return false }
-        if input || field == "role" {
-          if let type = value["type"], type != .string("string") { return false }
+        if let type = value["type"], type != .string("string") {
+          guard !input, field == "content", type == .string("array") else { return false }
         }
         if input && field == "role" {
           if let role = value["const"], role != .string("user") { return false }
@@ -147,7 +147,7 @@ extension SessionService {
       else { throw Self.settingsRefusal }
       protocolCredentials[ref] = binding
     }
-    defer { if let ref { protocolCredentialsInUse.remove(ref) } }
+    defer { if let ref { releaseCredential(ref) } }
     let database = db
     let servers = context.servers
     let secrets = context.secretStore

@@ -91,6 +91,7 @@ struct RuntimeRequestCard: View {
   }
 
   @ViewBuilder private var protocolPrompt: some View {
+    if let kind = request.payload["kind"]?.stringValue { Text(kind).llaCaption() }
     if let detail = request.payload["detail"]?.stringValue {
       Text(detail).llaCode().textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
     }

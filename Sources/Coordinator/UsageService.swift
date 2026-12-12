@@ -233,7 +233,10 @@ extension SessionService {
     if try db.listConnections(includeDisabled: true).contains(where: { $0.authReference == ref.rawValue }) {
       return CredentialRemove.Result(removed: false)
     }
-    guard !protocolCredentialsInUse.contains(ref) else { return CredentialRemove.Result(removed: false) }
+    if protocolCredentialsInUse.contains(ref) {
+      pendingCredentialRemovals.insert(ref)
+      return CredentialRemove.Result(removed: false)
+    }
     protocolCredentials.removeValue(forKey: ref)
     return CredentialRemove.Result(removed: try await context.secretStore.remove(ref))
   }

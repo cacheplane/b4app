@@ -57,7 +57,7 @@ extension SessionService {
       account.id, account.database, account.hubURL, account.hubUserId, account.deviceId, account.tokenRef,
       profile.id, profile.createdAt, String(profile.profileRevision), profile.target, profile.nativeScope,
       profile.peerProfile?.rawValue, profile.agentId, profile.authMode?.rawValue,
-      profile.authHeaderName, profile.authReference,
+      profile.authHeaderName, profile.authReference, profile.b4Mode?.rawValue, profile.localServerId,
     ]
     let digest = SHA256.hash(data: try JSONEncoder().encode(binding))
     guard let ref = SecretRef(rawValue: "secret:protocol-enrollment." + Data(digest).base64EncodedString())

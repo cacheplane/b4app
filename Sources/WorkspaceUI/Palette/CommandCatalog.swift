@@ -257,8 +257,10 @@ extension WorkspaceModel {
       } else if turn == nil, openWork(of: id) > 0 {
         list.append(.threadStop)
       }
-      if needsRecovery(thread) { list.append(.threadCheckAgain) }
-      if turn?.status == .reconciling { list.append(.threadAbandon) }
+      if needsRecovery(thread), runtimeUnavailableReason(for: thread) == nil {
+        list.append(.threadCheckAgain)
+      }
+      if turn?.status == .reconciling, canAbandon(thread) { list.append(.threadAbandon) }
       return list
     }
   }
@@ -434,7 +436,7 @@ extension WorkspaceModel {
       guard let connection = connection(id: thread.connectionId) else {
         return .unavailable("This thread's connection is gone.")
       }
-      return connection.kind == .b4 ? .unavailable("A B4 agent's route decides this.") : .available
+      return connection.kind.usesHarnessControls ? .available : .unavailable("The agent decides this.")
     case .threadStop:
       guard let turn = openTurn(of: thread.id) else {
         guard openWork(of: thread.id) > 0 else { return .unavailable("No turn is running.") }
@@ -454,6 +456,12 @@ extension WorkspaceModel {
       }
       return .available
     case .threadCheckAgain, .threadAbandon:
+      if id == .threadCheckAgain, let reason = runtimeUnavailableReason(for: thread) {
+        return .unavailable(reason)
+      }
+      if id == .threadAbandon, !canAbandon(thread) || openTurn(of: thread.id)?.status != .reconciling {
+        return .unavailable("There is no turn you can abandon here.")
+      }
       if let reason = controlsDisabledReason(for: thread) { return .unavailable(reason) }
       return busy ? .unavailable("Another request is still out.") : .available
     default:
