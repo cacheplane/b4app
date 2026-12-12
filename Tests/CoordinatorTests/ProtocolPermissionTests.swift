@@ -312,7 +312,7 @@ enum ProtocolPermissionTests {
     }
     #expect(await peer.commands == 1)
     let reads = await peer.reads
-    var rotated = try #require(db.hubLink())
+    var rotated = try #require(try db.hubLink())
     rotated.tokenRef = SecretRef.make().rawValue
     try db.saveHubLink(rotated)
     await #expect(throws: WorkspaceError.self) {
