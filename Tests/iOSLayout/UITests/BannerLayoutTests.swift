@@ -108,8 +108,9 @@ final class BannerLayoutTests: XCTestCase {
   func waitForVisible(_ query: XCUIElementQuery, timeout: TimeInterval = 10) -> XCUIElement? {
     let deadline = Date.now.addingTimeInterval(timeout)
     repeat {
+      let began = Date.now
       if let shown = visible(query) { return shown }
-      RunLoop.current.run(until: Date.now.addingTimeInterval(0.25))
+      pause(afterLookStartedAt: began, atLeast: 0.25)
     } while Date.now < deadline
     // One look after the deadline. A look is a snapshot of the app, and on a stalled runner one took
     // 18 s and reported the app as it was when the look began: the wait ended after two looks with

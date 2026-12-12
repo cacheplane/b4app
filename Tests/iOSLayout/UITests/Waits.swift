@@ -13,11 +13,22 @@ extension XCUIElement {
   @MainActor private func settles(to wanted: Bool, within timeout: TimeInterval) -> Bool {
     let deadline = Date.now.addingTimeInterval(timeout)
     repeat {
+      let began = Date.now
       if exists == wanted { return true }
-      RunLoop.current.run(until: Date.now.addingTimeInterval(0.1))
+      pause(afterLookStartedAt: began, atLeast: 0.1)
     } while Date.now < deadline
     // One look after the deadline: a slow look must not end the wait on its own (the gate record
     // 2026-11-14-layout-shards-hosted).
     return exists == wanted
   }
+}
+
+/// Wait between two looks at the app: `minimum`, or as long as the last look took if that was longer.
+/// XCTest answers every look (`exists`, `frame`, a query) on the app's main thread, walking the app's
+/// accessibility tree; on a hosted runner a look took seconds, and looks every 0.1 s held the app's
+/// main thread almost wholly (102 of 107 samples in one, run 48923779428), so the app could not draw
+/// what the test waited for. Pausing as long as the look leaves the app at least half its main thread.
+@MainActor func pause(afterLookStartedAt began: Date, atLeast minimum: TimeInterval) {
+  let look = Date.now.timeIntervalSince(began)
+  RunLoop.current.run(until: Date.now.addingTimeInterval(max(minimum, look)))
 }
