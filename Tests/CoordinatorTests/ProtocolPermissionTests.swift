@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import WorkspacePlatform
 import WorkspaceProtocol
 
 @testable import B4Adapter
@@ -17,6 +18,8 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
   var denied = false
   var rolledBack = false
   var leaking = false
+  var unavailable = false
+  var unsafeMessage = false
   var sequence = 2
 
   nonisolated var link: StagedProtocolLink {
@@ -44,11 +47,14 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
     .object(["role": .string("assistant"), "id": .string(id), "content": .string(text)])
   }
 
-  func changeProposal() { changed = true }
+  func changeProposal(_ value: Bool) { changed = value }
+  func failAgentLookup(_ value: Bool) { unavailable = value }
+  func echoGrant(_ value: Bool) { unsafeMessage = value }
   func rollback() { rolledBack = true; sequence += 1 }
   func repeatGrant(_ value: Bool) { leaking = value }
 
   func agent(id: String) async throws -> AgentProtocol.Agent {
+    if unavailable { throw AgentProtocolTransportError.unavailable(code: nil) }
     #expect(id == "/chat#agent")
     var row = try fixture("supported injection advertises schema and limits")
     row["capabilities"]?["run.b4.permissions"] = .object([
@@ -88,10 +94,11 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
     } else {
       image["revision"] = .string("after-event")
     }
+    if unsafeMessage {
+      source["messages"] = .array([message("answer", "echo private-authorized-token")])
+    }
     if rolledBack {
       image["revision"] = .string("rollback")
-      image["history"]?["complete"] = .bool(true)
-      image["history"]?["nextBefore"] = .null
       source["messages"] = .array([])
     }
     source["metadata"] = .object(["b4": image])
@@ -215,6 +222,20 @@ enum ProtocolPermissionTests {
     #expect(current.projection.precondition.appliedSequence == 7)
     #expect(try db.rowCount(table: "protocolGrantSecrets") == 2)
     let oldID = try #require(old.first).id
+    await peer.failAgentLookup(true)
+    await #expect(throws: WorkspaceError.self) {
+      try await sessions.answerStagedProtocolRequest(current, request: oldID, decision: .once, via: link)
+    }
+    await peer.failAgentLookup(false)
+    await peer.echoGrant(true)
+    await #expect(throws: WorkspaceError.self) {
+      try await sessions.recoverStagedProtocolThread(
+        connectionId: "recovery", threadId: "recover", coverage: coverage(wide: true), via: link)
+    }
+    await peer.echoGrant(false)
+    let retained = try db.displayItems(threadId: "recover").map { $0.payload["text"]?.stringValue }
+    #expect(retained == texts)
+    #expect(try db.rowCount(table: "protocolPromptAnswers") == 1)
     await peer.repeatGrant(true)
     await #expect(throws: WorkspaceError.self) {
       try await sessions.answerStagedProtocolRequest(current, request: oldID, decision: .once, via: link)
@@ -222,12 +243,18 @@ enum ProtocolPermissionTests {
     let remaining = try db.pendingRuntimeRequests(threadId: "recover")
     #expect(Set(remaining.map(\.id)) == Set(old.map(\.id)))
     await peer.repeatGrant(false)
-    await peer.changeProposal()
+    await peer.changeProposal(true)
     await #expect(throws: WorkspaceError.self) {
       try await sessions.answerStagedProtocolRequest(current, request: oldID, decision: .once, via: link)
     }
     #expect(try db.rowCount(table: "protocolPromptAnswers") == 0)
+    await peer.changeProposal(false)
+    await #expect(throws: WorkspaceError.self) {
+      try await sessions.answerStagedProtocolRequest(current, request: oldID, decision: .once, via: link)
+    }
     let updated = try db.pendingRuntimeRequests(threadId: "recover")
+    #expect(updated.count == 2)
+    #expect(Set(updated.map(\.id)).isDisjoint(with: old.map(\.id)))
     let one = try #require(updated.first).id
     let two = try #require(updated.last).id
     let draft = try await sessions.answerStagedProtocolRequest(
@@ -278,5 +305,14 @@ enum ProtocolPermissionTests {
       try await sessions.answerStagedProtocolRequest(replaced, request: two, decision: .deny, via: link)
     }
     #expect(await peer.commands == 1)
+    let reads = await peer.reads
+    var rotated = try #require(db.hubLink())
+    rotated.tokenRef = SecretRef.make().rawValue
+    try db.saveHubLink(rotated)
+    await #expect(throws: WorkspaceError.self) {
+      try await sessions.recoverStagedProtocolThread(
+        connectionId: "recovery", threadId: "recover", coverage: coverage(wide: true), via: link)
+    }
+    #expect(await peer.reads == reads)
   }
 }

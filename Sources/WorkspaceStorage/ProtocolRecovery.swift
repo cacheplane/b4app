@@ -8,6 +8,13 @@ package struct ProtocolRecoveryFence: Sendable {
   package let localEpoch: String?
   package let revision: String?
   fileprivate let generation: String?
+  fileprivate let requests: [String: String]
+
+  /// An uninterrupted set keeps its local reference across restarts. A withdrawn set that
+  /// later returns gets a new reference so delayed taps cannot address it.
+  package func promptID(for fingerprint: String) -> String {
+    requests[fingerprint] ?? "protocol.prompt." + fingerprint + "." + UUID().uuidString.lowercased()
+  }
 }
 
 package struct ProtocolHistoryPage: Sendable {
@@ -65,9 +72,20 @@ extension WorkspaceDatabase {
           ).rows.count == 1
         else { throw ProjectionStore.failure() }
       }
+      var requests: [String: String] = [:]
+      for row in try c.execute(
+        """
+        SELECT id FROM public."runtimeRequests" WHERE "threadId"=$1
+          AND state IN ('pending','resolved') AND id LIKE 'protocol.prompt.%'
+        """, [threadId]
+      ).rows {
+        guard let id = row.text("id") else { throw ProjectionStore.failure() }
+        let parts = id.split(separator: ".")
+        if parts.count == 4 { requests[String(parts[2])] = id }
+      }
       return ProtocolRecoveryFence(
         owner: owner, localEpoch: row?.text("localObservationEpoch"),
-        revision: row?.text("updatedAt"), generation: row?.text("generation"))
+        revision: row?.text("updatedAt"), generation: row?.text("generation"), requests: requests)
     }
   }
 
@@ -101,15 +119,19 @@ extension WorkspaceDatabase {
           WHERE d."threadId"=$1 AND h."threadId"=$1 AND d.id=d."nativeItemId" AND d.id LIKE 'protocol.v1.%'
             AND NOT ($2::jsonb ? d.id)
             AND (h.coverage->'visible' ? d.id OR
-              ((h.generation<>$3 OR h.anchor<>$4 OR $5::boolean) AND h.coverage->'older' ? d.id))
+              ((h.generation<>$3 OR h.anchor<>$4 OR $5::boolean OR h.revision<>$6)
+                AND h.coverage->'older' ? d.id))
             AND NOT EXISTS (SELECT 1 FROM public.turns t
               WHERE t.id=d."turnId" AND t.submission<>'acknowledged')
-          """, [owner.threadId, visible, epoch.id, page.anchor, page.next == nil ? "true" : "false"])
+          """,
+          [
+            owner.threadId, visible, epoch.id, page.anchor, page.next == nil ? "true" : "false", page.revision,
+          ])
         try c.execute(
           """
           DELETE FROM public."protocolHistoryAnchors" WHERE "threadId"=$1
-            AND (generation<>$2 OR anchor<>$3 OR $4::boolean)
-          """, [owner.threadId, epoch.id, page.anchor, page.next == nil ? "true" : "false"])
+            AND (generation<>$2 OR anchor<>$3 OR $4::boolean OR revision<>$5)
+          """, [owner.threadId, epoch.id, page.anchor, page.next == nil ? "true" : "false", page.revision])
       }
       var linked = Set<Data>()
       for segment in segments {
@@ -123,6 +145,7 @@ extension WorkspaceDatabase {
       }
       try saveRecoveryMessages(c, owner, epoch, page, stamp, excluding: linked)
       try saveProtocolPrompts(c, owner, prompts, stamp)
+      try refuseGrantEchoes(c, owner, page, prompts)
       try ProjectionStore.text(page.anchor)
       try ProjectionStore.text(page.revision)
       if let next = page.next { try ProjectionStore.text(next) }
@@ -221,8 +244,23 @@ extension WorkspaceDatabase {
           stamp, try recoveryIDs(state.owner, state.epoch, page),
         ])
       guard written.affected == 1 else { throw ProjectionStore.failure() }
+      try refuseGrantEchoes(c, state.owner, page, [])
       try saveRecoveryMessages(c, state.owner, state.epoch, page, stamp, excluding: [])
     }
+  }
+
+  private func refuseGrantEchoes(
+    _ c: PostgresConnection, _ owner: ProtocolProjectionOwner, _ page: ProtocolHistoryPage,
+    _ prompts: [ProtocolPrompt]
+  ) throws {
+    guard owner.peerProfile == "b4" else { return }
+    var fields = prompts.flatMap { [$0.label, $0.detail] }
+    for message in page.messages {
+      fields.append(message.nativeItemId)
+      if case .text(let body) = message.content { fields.append(body) }
+    }
+    let binding = ProtocolGrantSecretStore.Owner(connectionId: owner.connectionId, threadId: owner.threadId)
+    try ProtocolGrantSecretStore.borrow(c, owner: binding) { try $0.refuseEchoes(in: fields) }
   }
 
   private func recoveryIDs(

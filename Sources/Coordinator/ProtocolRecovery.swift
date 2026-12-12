@@ -81,16 +81,16 @@ extension SessionService {
     {
       // Refresh capabilities under the same admission as the snapshot. Missing capabilities
       // keep the prompt visible but cannot authorize a decision.
+      _ = try db.protocolRecoveryFence(
+        profile: profile.profile, threadId: threadId, admission: admission, expected: expected)
       try admission.requireAccount()
-      if let source = peer as? any ProtocolRecoveryTransport,
-        let agent = try? await source.agent(id: selected)
-      {
-        policy = AgentProtocol.PermissionPolicy(agent: agent, selected: selected)
-      }
-      guard !closing, !Task.isCancelled, link.online() else { throw Self.recoveryRefusal }
+      guard let source = peer as? any ProtocolRecoveryTransport,
+        let agent = try? await source.agent(id: selected), !closing, !Task.isCancelled, link.online()
+      else { throw Self.recoveryRefusal }
+      policy = AgentProtocol.PermissionPolicy(agent: agent, selected: selected)
     }
     let prompts = try Self.prompts(
-      recovery, policy: policy, threadId: threadId, genericInterrupt: genericInterrupt)
+      recovery, policy: policy, threadId: threadId, genericInterrupt: genericInterrupt, fence: fence)
     let messages = try Self.recoveryMessages(image.messages ?? [], coverage)
     let coversMessages =
       image.messages != nil && coverage.channels.contains("messages") && coverage.namespaces.contains([])
@@ -212,6 +212,11 @@ extension SessionService {
     let rows: [AgentProtocol.B4ThreadState]
     do {
       rows = try await peer.history(thread: native, before: before)
+    } catch let failure as AgentProtocolRESTFailure {
+      guard failure.diagnostic == .historyChanged || failure.diagnostic == .historyExpired else {
+        throw failure
+      }
+      throw AgentProtocolDiagnostic.resyncRequired
     } catch AgentProtocolTransportError.http(let status) where status == 409 || status == 410 {
       throw AgentProtocolDiagnostic.resyncRequired
     }
@@ -257,14 +262,14 @@ extension SessionService {
     defer { protocolObservers[key] = nil }
     var expected: ProtocolProjectionPrecondition?
     for attempt in 0...1 {
-      var current = try await recoverProtocolImage(
-        connectionId: connectionId, threadId: threadId, coverage: coverage, via: link,
-        expected: expected, observer: token
-      ).thread
-      expected = current.projection.precondition
-      let replay = current.replay
-      let peer = try recoveryTransport(current, link)
       do {
+        var current = try await recoverProtocolImage(
+          connectionId: connectionId, threadId: threadId, coverage: coverage, via: link,
+          expected: expected, observer: token
+        ).thread
+        expected = current.projection.precondition
+        let replay = current.replay
+        let peer = try recoveryTransport(current, link)
         let stream = try await peer.observe(
           threadID: current.projection.precondition.owner.nativeThreadId, body: replay.body)
         defer {
@@ -290,7 +295,8 @@ extension SessionService {
           if current.replay.generation != replay.generation { throw AgentProtocolDiagnostic.resyncRequired }
         }
         return
-      } catch AgentProtocolTransportError.http(status: 409) where replay.generation != nil && attempt == 0 {
+      } catch AgentProtocolTransportError.http(status: 409) where attempt == 0 {
+        guard case .b4 = expected?.epoch else { throw Self.recoveryRefusal }
         continue
       } catch AgentProtocolDiagnostic.resyncRequired where attempt == 0 {
         continue

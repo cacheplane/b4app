@@ -72,6 +72,21 @@ final class ProtocolGrantSecretStore {
     }
   }
 
+  /// Reject echoed authority inside the same protected transaction, including on later pages.
+  func refuseEchoes(in fields: [String]) throws {
+    guard let connection else { throw Self.failure() }
+    guard !fields.isEmpty else { return }
+    try ProtocolGrantProtection.verify(connection)
+    guard
+      try connection.execute(
+        """
+        SELECT 1 FROM public."protocolGrantSecrets" s, jsonb_array_elements_text($3::jsonb) AS f(value)
+        WHERE s."connectionId"=$1 AND s."threadId"=$2 AND strpos(f.value,s.material)>0 LIMIT 1
+        """, [owner.connectionId, owner.threadId, try ProjectionStore.json(fields)]
+      ).rows.isEmpty
+    else { throw Self.failure() }
+  }
+
   /// No global/reference-only lookup: the transaction's fixed connection/thread owner is required.
   func read(_ reference: SecretRef) throws -> String? {
     do {

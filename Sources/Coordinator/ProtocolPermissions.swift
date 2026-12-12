@@ -20,7 +20,7 @@ extension SessionService {
   /// exposing upstream identifiers, grants or server-selected hashes to the phone.
   static func prompts(
     _ recovery: AgentProtocol.Recovery?, policy: AgentProtocol.PermissionPolicy?, threadId: String,
-    genericInterrupt: String?
+    genericInterrupt: String?, fence: ProtocolRecoveryFence
   ) throws -> [ProtocolPrompt] {
     guard let recovery else {
       guard let genericInterrupt else { return [] }
@@ -67,7 +67,7 @@ extension SessionService {
     return try zip(proposals, keys).map { proposal, key in
       let item = proposal.input
       return ProtocolPrompt(
-        id: "protocol.prompt." + (try digest([set, key])), pause: pause, namespace: item.namespace,
+        id: fence.promptID(for: try digest([set, key])), pause: pause, namespace: item.namespace,
         interrupt: item.data.interruptID, proposal: item.metadata.proposalHash,
         run: target, root: root, choices: actionable ? proposal.choices.map(\.rawValue) : [],
         label: proposal.label, detail: proposal.detail, grant: item.metadata.grant)
