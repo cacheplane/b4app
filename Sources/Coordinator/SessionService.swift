@@ -72,6 +72,7 @@ public actor SessionService {
 
   let context: Context
   var adapters: [String: any AgentAdapter] = [:]
+  var protocolOperationsInFlight: Set<UUID> = []
   var stagedProtocolProfiles: [Data: StagedProtocolProfile] = [:]
   var pumps: [String: Task<Void, Never>] = [:]
   /// Connections with a background check in progress (`inspectInBackground`).

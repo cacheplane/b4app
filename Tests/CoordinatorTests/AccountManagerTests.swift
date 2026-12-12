@@ -381,7 +381,7 @@ private let acme = AuthSession(
     #expect(await fake.pushed.flatMap { $0 }.allSatisfy { $0.rowId != profile.id })
   }
 
-  @Test func verifiedAccountProjectsAtomicallyAndCredentialReplacementRefusesOldProof() async throws {
+  @Test func verifiedAccountProjectsAtomicallyAndProtocolOperationsRejectStaleProof() async throws {
     let factory = HistoricalFactoryWitness()
     let rig = try await AccountRig.start(adapterFactory: factory.makeFactory())
     defer { Task { await rig.close() } }
@@ -410,6 +410,7 @@ private let acme = AuthSession(
     try await ProtocolProjectionChecks.verifyAdmission(in: scope)
     let staged = try await ProtocolProjectionChecks.verifyAtomicProjection(
       in: scope, log: rig.coordinator.eventLog)
+    try await ProtocolOperationTests.verify(in: scope, coverage: staged.coverage)
     #expect(throws: WorkspaceError.self) {
       try db.saveLegacyHubLink(link, membershipChange: .replace)
     }
@@ -438,6 +439,7 @@ private let acme = AuthSession(
         staged.projection, position: staged.next, segments: [])
     }
     #expect(stale?.code == .protocolInvalid)
+    try await ProtocolOperationTests.verifyRevocation(in: scope)
     #expect(try staged.stored(in: db).revision == staged.projection.precondition.revision)
     try rig.addThread("after-credential-change")
     await #expect(throws: WorkspaceError.self) { _ = try await scope.hub.pushNow() }

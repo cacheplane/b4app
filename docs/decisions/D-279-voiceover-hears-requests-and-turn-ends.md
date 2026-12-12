@@ -1,0 +1,7 @@
+## 2026-12-11 (VoiceOver announcements)
+
+- **D-279 VoiceOver hears a request that needs the owner and how a turn ended, in the open thread, once each.** The hill-climb audit's defect 9: nothing in `WorkspaceUI` posted an announcement, so a VoiceOver user learned of an approval or a failure only by moving through the transcript.
+  - **What is said.** `Announcement.of` (`Sources/WorkspaceUI/Announcement.swift`) reads a live event: a pending `runtime_request.opened` says the card's heading (`RuntimeRequestCard.title(of:)`, "The agent wants to run a command."), and a terminal `turn.finished` says the turn note's words ("Turn failed.", "Turn stopped.", "Not sent.", "Turn ended.") or "Turn finished." for one that completed. Nothing else is announced: steps, streaming text and the thread list stay quiet, so speech is not interrupted by every token.
+  - **Where.** `WorkspaceModel.applyToDetail` posts it for the open thread only, through `announce` (by default `AccessibilityNotification.Announcement`, on both apps), and keeps the keys (`request:<id>`, `turn:<id>`) it has said, so an event that arrives twice is heard once. Another thread's events say nothing; the list's marks and the phone's notifications cover those.
+  - **Not done.** Announcements were not heard with VoiceOver running; the tests replace `announce`.
+  - **Tests.** `AnnouncementTests` (the words for each ending and request, and silence for other events) and `AnnouncementModelTests.theOpenThreadIsHeardOnceAndOthersNotAtAll`.

@@ -454,6 +454,11 @@ public final class WorkspaceModel {
   /// Threads deleted here or elsewhere: nothing about them is shown again, whatever arrives later.
   @ObservationIgnored private var deletedThreadIds: Set<String> = []
 
+  /// Speaks to VoiceOver (`Announcement`); tests replace it to hear what would be said.
+  @ObservationIgnored var announce: @MainActor (String) -> Void = { Announcement.post($0) }
+  /// The keys of what has been announced, so a repeated event is heard once.
+  @ObservationIgnored private var announced: Set<String> = []
+
   public init(
     transportProvider: @escaping TransportProvider, accountSource: AccountSource = .coordinator,
     preferences: any LocalPreferences = InMemoryPreferences(),
@@ -2072,6 +2077,7 @@ public final class WorkspaceModel {
 
   private func applyToDetail(_ event: AdapterEvent) {
     guard var current = detail, event.threadId == current.thread.id else { return }
+    if let spoken = Announcement.of(event), announced.insert(spoken.key).inserted { announce(spoken.text) }
     switch event.kind {
     case .messageDelta:
       // The stream is outside `detail`: a token re-evaluates only the row that reads it.
