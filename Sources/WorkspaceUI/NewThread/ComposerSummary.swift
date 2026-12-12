@@ -54,7 +54,9 @@ struct ComposerSummary: Equatable {
   @MainActor static func placeText(_ draft: NewThreadDraft) -> String {
     if let chosen = draft.chosenFolder { return ComposerPickerRow.folderName(chosen) }
     guard let environment = draft.environment else { return "No folder" }
-    guard draft.connection?.kind != .b4, environment.folders.count > 1, let folder = draft.folder else {
+    guard draft.connection?.kind.usesHarnessControls != false, environment.folders.count > 1,
+      let folder = draft.folder
+    else {
       return environment.displayName
     }
     return "\(environment.displayName) · \(ComposerPickerRow.folderName(folder))"
@@ -65,7 +67,7 @@ struct ComposerSummary: Equatable {
   @MainActor static func placeText(_ thread: ConversationThread, in model: WorkspaceModel) -> String {
     guard let environmentId = thread.environmentId else { return "No folder" }
     let environment = model.environments.first { $0.id == environmentId }
-    let b4 = model.connection(id: thread.connectionId)?.kind == .b4
+    let b4 = model.connection(id: thread.connectionId)?.kind.usesHarnessControls == false
     guard let environment else {
       guard !b4, let context = thread.context, !context.isEmpty else { return "No folder" }
       return ComposerPickerRow.folderName(context)
@@ -81,12 +83,12 @@ struct ComposerSummary: Equatable {
     _ connection: Connection?, model chosen: String?, in model: WorkspaceModel
   ) -> String {
     guard let connection else { return noRuntime }
-    if connection.kind == .b4 { return model.startLabel(for: connection) }
+    if !connection.kind.usesHarnessControls { return model.startLabel(for: connection) }
     return "\(connection.label) · \(ComposerPickerRow.modelName(chosen, in: connection))"
   }
 
   private static func permissionText(_ connection: Connection?, chosen: String?) -> String? {
-    guard let connection, connection.kind != .b4, let chosen else { return nil }
+    guard let connection, connection.kind.usesHarnessControls, let chosen else { return nil }
     return RuntimeOptions.permissionLabel(chosen, kind: connection.kind)
   }
 }

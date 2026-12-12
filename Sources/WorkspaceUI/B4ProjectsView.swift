@@ -94,6 +94,7 @@ struct B4ProjectsView: View {
 struct B4ProjectCard: View {
   @Bindable var model: WorkspaceModel
   let server: LocalServer
+  @State private var choosingAgent = false
   @State private var showingLog = false
   @State private var confirmingRemove = false
   @Environment(\.dynamicTypeSize) private var typeSize
@@ -120,6 +121,9 @@ struct B4ProjectCard: View {
         }
         agents
       }
+    }
+    .sheet(isPresented: $choosingAgent) {
+      B4ConnectionSheet(model: model, connection: nil, project: server)
     }
     .sheet(isPresented: $showingLog) { ServerLogSheet(model: model, server: server) }
     .alert(model.removeConfirmation(for: server).title, isPresented: $confirmingRemove) {
@@ -217,8 +221,6 @@ struct B4ProjectCard: View {
   private var menu: some View {
     Menu {
       Button("Restart") { Task { await model.restartServer(id: server.id) } }.disabled(!running)
-      Button("Inspect agents") { Task { await model.inspectServer(id: server.id) } }
-        .disabled(running && server.health == .starting)
       Button("Show log") { showingLog = true }
       Divider()
       Button("Remove…", role: .destructive) { confirmingRemove = true }
@@ -239,29 +241,18 @@ struct B4ProjectCard: View {
   }
 
   @ViewBuilder private var agents: some View {
-    if server.routes.isEmpty {
-      Text("No agents found yet. Inspect agents after adding one under src/app.")
-        .font(LLAFont.caption).foregroundStyle(LLA.Color.muted)
-    } else {
-      VStack(spacing: 0) {
-        ForEach(server.routes, id: \.key) { route in
-          Rectangle().fill(LLA.Color.rule).frame(height: 1)
-          HStack(spacing: LLA.Space.s) {
-            Text(route.key).font(LLAFont.code).foregroundStyle(LLA.Color.ink).lineLimit(1)
-              .truncationMode(.middle)
-            Spacer(minLength: LLA.Space.s)
-            if model.connection(serverId: server.id, route: route.key) != nil {
-              Label("Connected", systemImage: "checkmark")
-                .font(LLAFont.small).foregroundStyle(LLA.Color.muted)
-            } else if WorkspaceDevice.managesWorkspace {
-              Button("Connect") { Task { await model.connectRoute(serverId: server.id, route: route.key) } }
-                .buttonStyle(.llaOutline)
-                .disabled(model.busy)
-                .accessibilityIdentifier("connect-\(server.name)-\(route.id)")
-            }
-          }
-          .frame(minHeight: max(40, LLA.Metrics.row))
-        }
+    ForEach(model.enabledConnections.filter { $0.localServerId == server.id && $0.kind == .agentProtocol }) {
+      connection in
+      Label(connection.agentId ?? connection.label, systemImage: "checkmark")
+        .font(LLAFont.small).foregroundStyle(LLA.Color.muted)
+    }
+    if WorkspaceDevice.managesWorkspace {
+      if server.health == .ready {
+        Button("Connect an agent…") { choosingAgent = true }
+          .buttonStyle(.llaOutline)
+          .disabled(model.busy)
+      } else {
+        Text("Start this project to browse its chat agents.").llaCaption()
       }
     }
   }

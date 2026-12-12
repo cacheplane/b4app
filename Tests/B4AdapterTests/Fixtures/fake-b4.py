@@ -380,7 +380,23 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/healthz":
             return self.send_json(200, {"status": "ready"})
         if path == "/readyz":
-            return self.send_json(200, {"status": "ready", "checks": {"threads": {"status": "ok"}}})
+            ready = {"status": "ready", "checks": {"threads": {"status": "ready"}}}
+            if os.environ.get("FAKE_B4_READINESS_TRANSITIONS") == "1":
+                # Each response must keep startup pending until the first consistent ready reply.
+                attempt = getattr(self.server, "readiness_attempts", 0) + 1
+                self.server.readiness_attempts = attempt
+                if attempt == 1:
+                    return self.send_json(503, {
+                        "status": "not_ready",
+                        "checks": {"storage": {"status": "not_ready", "code": "storage_unavailable"}},
+                    })
+                if attempt == 2:
+                    return self.send_json(503, ready)
+                if attempt == 3:
+                    return self.send_json(200, {"status": "not_ready", "checks": {}})
+                if attempt == 4:
+                    ready["checks"]["threads"]["status"] = "not_ready"
+            return self.send_json(200, ready)
         parts = path.strip("/").split("/")
         if parts[0] != "threads" or len(parts) < 2:
             return self.send_json(404, error_body("Not found"))

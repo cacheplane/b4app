@@ -90,7 +90,8 @@ public actor Router {
       .accountAddPasskeyFinish, .accountRemoveIdentity, .accountDelete, .accountDismissNotice,
       .accountAppleLinkStart, .accountAppleLinkFinish, .accountStepUpBegin, .accountStepUpAppleStart:
       return false
-    case .connectionList, .threadList, .draftRead, .draftSave, .eventsSnapshot, .connectionAdd,
+    case .connectionList, .connectionCatalog, .threadList, .draftRead, .draftSave, .eventsSnapshot,
+      .connectionAdd,
       .connectionInspect, .connectionLogin, .threadCreate, .threadRead, .threadUpdate, .threadReconcile,
       .turnSend, .turnInterrupt, .turnAbandon, .requestRespond, .credentialAdd, .serverAdd, .serverList,
       .serverStart, .serverStatus, .serverLogs, .serverRestart, .serverStop, .serverInspect, .serverRemove,
@@ -248,6 +249,9 @@ public actor Router {
           connections: try db.listConnections(includeDisabled: true),
           threads: try db.listThreads(ThreadFilter(includeArchived: true)),
           activeTurns: try db.unresolvedTurns()))
+    case .connectionCatalog:
+      return try JSONValue(
+        encoding: try await sessions.connectionCatalog(try command.params(for: ConnectionCatalog.self)))
     case .connectionAdd:
       return try JSONValue(
         encoding: try await sessions.connectionAdd(try command.params(for: ConnectionAdd.self)))

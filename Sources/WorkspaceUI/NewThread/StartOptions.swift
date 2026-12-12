@@ -3,6 +3,10 @@ import WorkspaceProtocol
 
 // MARK: - What a new thread can start in (M8c, "A new thread from the phone"; the new-thread composer)
 
+extension ConnectionKind {
+  var usesHarnessControls: Bool { self == .codex || self == .claude }
+}
+
 extension WorkspaceModel {
   /// The environments a thread can be started in, the one with the newest thread activity first. The Mac
   /// offers every environment; the phone those whose owning Mac is known.
@@ -43,6 +47,7 @@ extension WorkspaceModel {
   /// How a connection reads in the sheet: a B4 connection by its route's name, as the Mac titles its
   /// threads (`/research#agent` is "research"); the others by their label.
   public func startLabel(for connection: Connection) -> String {
+    if connection.kind == .agentProtocol { return connection.agentId ?? connection.label }
     guard connection.kind == .b4, let key = connection.routeKey else { return connection.label }
     let route = key.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(
       String.init)

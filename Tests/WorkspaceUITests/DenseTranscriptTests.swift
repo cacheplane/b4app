@@ -102,6 +102,13 @@ import WorkspaceProtocol
     DenseTranscript.entries(items: numbered(items), turns: turns, open: open)
   }
 
+  @Test func interruptedProtocolReplyStaysVisibleBeforeTheLastMessage() {
+    var partial = message("protocol.v1.first")
+    partial.payload = ["text": "Earlier", "partial": true]
+    let result = entries([user("u"), partial, message("last")], turns: [turn()])
+    #expect(ids(result) == ["u", "protocol.v1.first", "last"])
+  }
+
   // MARK: message phase
 
   /// An ended Codex turn folds its commentary and keeps its partial answers above the final answer.

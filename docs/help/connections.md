@@ -24,19 +24,23 @@ Your phone shows the same usage: the Mac sends each connection's latest figures 
 
 ## Server
 
-The address of your B4 server, such as `https://agents.example.com`. A server on this Mac can use `http://127.0.0.1:<port>` or `http://localhost:<port>`. Anything else must use HTTPS.
+On your Mac, open **Settings → Connections → + → Agent Protocol or B4**. Select the profile your deployment supports. Use **Agent Protocol** for a standard server or **B4** for one that supports B4 recovery and permissions.
+
+Enter the deployment address, including any base path. Use HTTPS for remote servers. Local servers can use an address such as `http://127.0.0.1:8080`. Leave credentials, queries and fragments out of the address.
+
+For a managed project, start it from **B4 projects**. Once it is ready, select **Connect an agent**. The app uses the address of the server it started. Managed projects support **None** only. The Mac can verify the launcher but cannot confirm which process receives a key when a worker reloads.
 
 ## Agent
 
-The route your B4 server exposes for the agent, such as `/chat#agent`. Only agent routes can hold a conversation.
+Select **Find chat agents**, choose a compatible agent from the catalog and select **Add**. Discovery checks the agent’s message schemas without starting a conversation. The Mac verifies your selection again when you save.
 
-A connection is one server and one agent. To talk to another server or another agent, add another connection; your existing threads stay with the connection they started on.
+To change the server, profile or agent, add another connection. You can edit the name or authentication in place. Conversations on these new connections remain disabled during rollout. Older B4 conversations stay available to read.
 
 ## API key
 
-If your B4 server checks a bearer token, enter it here. The app keeps it in your Keychain and sends it only to this connection's server.
+Choose **None**, **Bearer token** or **Named header** explicitly. For a named header, enter the header name and its entire value. For example, a server may require `X-API-Key`. Your Mac stores the value in Keychain and clears the field when you submit it.
 
-Once saved, the key is never shown again. In Edit you can replace it or remove it. A key no other connection uses is deleted from the Keychain when you replace or remove it.
+In **Edit**, keep the existing authentication, replace it or select **None**. Changing authentication clears pending approvals for that connection. Check the server for any work that may still be running.
 
 ## B4 project folder
 

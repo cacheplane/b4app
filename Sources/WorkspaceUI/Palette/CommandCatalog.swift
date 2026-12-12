@@ -247,7 +247,7 @@ extension WorkspaceModel {
     case .thread(let id):
       guard let thread = thread(id: id) else { return [] }
       var list: [CommandID] = [.threadOpen, .threadRename, .threadPin, .threadArchive, .threadMarkUnread]
-      if let kind = connection(id: thread.connectionId)?.kind, kind != .b4 {
+      if let kind = connection(id: thread.connectionId)?.kind, kind.usesHarnessControls {
         list += [.threadModel, .threadPermission]
       }
       list.append(.threadNewWithRuntime)
@@ -257,8 +257,9 @@ extension WorkspaceModel {
       } else if turn == nil, openWork(of: id) > 0 {
         list.append(.threadStop)
       }
+      // For read-only profiles the coordinator returns the local cache before adapter lookup.
       if needsRecovery(thread) { list.append(.threadCheckAgain) }
-      if turn?.status == .reconciling { list.append(.threadAbandon) }
+      if turn?.status == .reconciling, canAbandon(thread) { list.append(.threadAbandon) }
       return list
     }
   }
@@ -368,11 +369,11 @@ extension WorkspaceModel {
       return draft.environment?.displayName ?? "No folder"
     case (.draftRuntime, _):
       guard let connection = newThreadDraft.connection else { return nil }
-      if connection.kind == .b4 { return startLabel(for: connection) }
+      if !connection.kind.usesHarnessControls { return startLabel(for: connection) }
       return
         "\(connection.label) \u{00B7} \(ComposerPickerRow.modelName(newThreadDraft.model, in: connection))"
     case (.draftPermission, _):
-      guard let kind = newThreadDraft.connection?.kind, kind != .b4 else { return nil }
+      guard let kind = newThreadDraft.connection?.kind, kind.usesHarnessControls else { return nil }
       return RuntimeOptions.permissionLabel(newThreadDraft.permission, kind: kind)
     default: return nil
     }
@@ -434,7 +435,7 @@ extension WorkspaceModel {
       guard let connection = connection(id: thread.connectionId) else {
         return .unavailable("This thread's connection is gone.")
       }
-      return connection.kind == .b4 ? .unavailable("A B4 agent's route decides this.") : .available
+      return connection.kind.usesHarnessControls ? .available : .unavailable("The agent decides this.")
     case .threadStop:
       guard let turn = openTurn(of: thread.id) else {
         guard openWork(of: thread.id) > 0 else { return .unavailable("No turn is running.") }
@@ -454,6 +455,9 @@ extension WorkspaceModel {
       }
       return .available
     case .threadCheckAgain, .threadAbandon:
+      if id == .threadAbandon, !canAbandon(thread) || openTurn(of: thread.id)?.status != .reconciling {
+        return .unavailable("There is no turn you can abandon here.")
+      }
       if let reason = controlsDisabledReason(for: thread) { return .unavailable(reason) }
       return busy ? .unavailable("Another request is still out.") : .available
     default:

@@ -34,10 +34,8 @@ public actor EnvironmentService {
       guard let context = thread.context, !context.isEmpty else { return nil }
       let canonical = SessionService.canonicalDirectory(context)
       return try isAppFolder(canonical) ? nil : canonical
-    case .b4:
+    case .b4, .agentProtocol:
       return try serverFolder(of: connection)
-    case .agentProtocol:
-      return nil
     }
   }
 
@@ -52,7 +50,10 @@ public actor EnvironmentService {
   /// The canonical project directory of the managed server a local B4 connection runs on; nil for any
   /// other connection, or when the server row is gone.
   func serverFolder(of connection: Connection) throws -> String? {
-    guard connection.kind == .b4, let serverId = connection.localServerId,
+    let managed =
+      connection.kind == .agentProtocol && connection.peerProfile == .b4 && connection.b4Mode == .managedLocal
+    guard connection.kind == .b4 || managed,
+      let serverId = connection.localServerId,
       let server = try db.localServer(id: serverId), !server.projectPath.isEmpty
     else { return nil }
     return SessionService.canonicalDirectory(server.projectPath)
@@ -165,7 +166,7 @@ public actor EnvironmentService {
   private func alignConnections(onlyUnassigned: Bool = false) async throws -> Int {
     var moved = 0
     for connection in try db.listConnections(includeDisabled: true)
-    where connection.kind == .b4 && connection.localServerId != nil
+    where connection.localServerId != nil
       && (!onlyUnassigned || connection.environmentId == nil)
     {
       guard let environmentId = try await environmentId(forConnection: connection),

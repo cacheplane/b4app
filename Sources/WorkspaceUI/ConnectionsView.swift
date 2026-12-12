@@ -20,7 +20,7 @@ struct ConnectionsView: View {
         if model.enabledConnections.isEmpty {
           Text(
             WorkspaceDevice.managesWorkspace
-              ? "No connections yet. Add Codex, Claude, or a B4 agent with +." : "No connections yet."
+              ? "Add a connection with +." : "No connections yet."
           )
           .llaSmallMuted()
         }
@@ -38,7 +38,7 @@ struct ConnectionsView: View {
     .background(LLA.Color.bg)
     .navigationTitle("Connections")
     .sheet(item: $editing) { connection in
-      if connection.kind == .b4 {
+      if connection.kind == .agentProtocol {
         B4ConnectionSheet(model: model, connection: connection)
       } else {
         ConnectionNameSheet(model: model, connection: connection)
@@ -54,7 +54,8 @@ struct ConnectionsView: View {
       // alone, and one checked in the last two minutes is not checked again.
       let busy = Set(
         model.activeTurns.keys.compactMap { id in model.threads.first { $0.id == id }?.connectionId })
-      for connection in model.enabledConnections where !busy.contains(connection.id) {
+      for connection in model.enabledConnections
+      where !busy.contains(connection.id) && connection.kind != .b4 && connection.kind != .agentProtocol {
         await model.checkInBackground(id: connection.id)
       }
     }
@@ -71,7 +72,7 @@ struct ConnectionAddMenu: View {
     Menu {
       runtime(.codex, title: "Codex")
       runtime(.claude, title: "Claude")
-      Button("B4 agent…", action: addB4)
+      Button("Agent Protocol or B4…", action: addB4)
     } label: {
       Image(systemName: "plus")
         .font(.system(size: 13, weight: .semibold))

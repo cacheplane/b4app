@@ -239,6 +239,71 @@ struct ServerHarness {
     }
   }
 
+  @Test func managedProbeChecksClosedResponseShapes() {
+    let health = B4ManagedServerProbe.Endpoint.healthz
+    let readiness = B4ManagedServerProbe.Endpoint.readyz
+    #expect(health.accepts(["status": "ready"]))
+    #expect(!health.accepts(["status": "ready", "extra": true]))
+    #expect(!readiness.accepts(["status": "ready"]))
+    #expect(!readiness.accepts(["status": "ready", "checks": [:], "extra": true]))
+    #expect(readiness.accepts(["status": "ready", "checks": [:]]))
+    let component: JSONValue = ["status": "ready", "code": "ok"]
+    #expect(readiness.accepts(["status": "ready", "checks": ["storage": component]]))
+    let invalid: [JSONValue] = [
+      ["status": "ready", "extra": "ignored"],
+      ["status": "ready", "code": .null],
+      ["status": "ready", "code": 42],
+      ["code": "ok"],
+    ]
+    for check in invalid {
+      #expect(!readiness.accepts(["status": "ready", "checks": ["storage": check]]))
+    }
+  }
+
+  @Test func startupWaitsForReadinessAfterLiveness() async throws {
+    let h = try await ServerHarness.start()
+    defer { Task { await h.close() } }
+    let path = try h.project()
+    try "FAKE_B4_READINESS_TRANSITIONS=1\n".write(
+      toFile: path + "/.env", atomically: true, encoding: .utf8)
+    let started = try await h.start(try await h.add(path))
+    let log = try await h.logs(started)
+    _ = try await h.stop(started)
+    // First a normal 503/not_ready, then inconsistent HTTP, status and component replies.
+    #expect(log.lines.filter { $0 == "fake-b4: GET /readyz" }.count >= 5)
+    #expect(log.lines.contains("fake-b4: GET /healthz"))
+    #expect(started.health == .ready)
+  }
+
+  @Test func catalogRequiresTheLiveOwnerAndItsRegisteredPort() async throws {
+    let h = try await ServerHarness.start()
+    defer { Task { await h.close() } }
+    let server = try await h.add(try h.project())
+    let servers = h.coordinator.servers
+    let stopped = await h.failure { try await servers.catalogTarget(id: server.id) }
+    #expect(stopped?.code == .endpointUnavailable)
+    #expect(try await h.status(server).pid == nil)
+
+    let started = try await h.start(server)
+    let port = try #require(started.actualPort)
+    let target = try await servers.catalogTarget(id: server.id)
+    #expect(target == "http://127.0.0.1:\(port)")
+    _ = try h.coordinator.database.updateLocalServer(id: server.id) { $0.actualPort = port + 1 }
+    let moved = await h.failure { try await servers.catalogTarget(id: server.id) }
+    #expect(moved?.code == .ownedProcessConflict)
+    _ = try h.coordinator.database.updateLocalServer(id: server.id) {
+      $0.actualPort = port
+      $0.processStartedAt = 0
+    }
+    let reused = await h.failure { try await servers.catalogTarget(id: server.id) }
+    #expect(reused?.code == .ownedProcessConflict)
+    #expect(ProcessInspector.isAlive(pid: started.pid!))
+    _ = try h.coordinator.database.updateLocalServer(id: server.id) {
+      $0.processStartedAt = started.processStartedAt
+    }
+    _ = try await h.stop(started)
+  }
+
   @Test func startsInDevelopmentModeWithTheEnvFile() async throws {
     let h = try await ServerHarness.start()
     defer { Task { await h.close() } }
@@ -486,11 +551,11 @@ struct ServerHarness {
     // No wait: the server's output goes straight to the log file, and the fixture writes the request
     // line there before it sends the response.
     _ = try await URLSession.shared.data(
-      from: URL(string: "http://127.0.0.1:\(started.actualPort ?? 0)/readyz")!)
+      from: URL(string: "http://127.0.0.1:\(started.actualPort ?? 0)/readyz?follow=1")!)
     let more = try await h.logs(started, afterOffset: first.offset)
-    // The owned server monitor can append a health poll independently of this explicit request.
-    // Every other incremental line must still be exactly this one readiness request.
-    #expect(more.lines.filter { $0 != "fake-b4: GET /healthz" } == ["fake-b4: GET /readyz"])
+    // Distinguish this request from either poll of the owned server monitor.
+    let polls = ["fake-b4: GET /healthz", "fake-b4: GET /readyz"]
+    #expect(more.lines.filter { !polls.contains($0) } == ["fake-b4: GET /readyz?follow=1"])
     #expect(more.offset > first.offset)
     let two = try await h.logs(started, lines: 2)
     #expect(two.lines.count == 2 && two.truncated)
@@ -553,6 +618,11 @@ struct ServerHarness {
     let connection = try await HistoricalCoordinatorFixture.seedEarlierManagedConnection(h, server: server)
     let before = try HistoricalCoordinatorFixture.seedEarlierConversation(
       h.coordinator.database, connection: connection)
+    let cached = try await h.client.request(ThreadRead.self, .init(threadId: before.thread.id))
+    #expect(cached.items == before.items)
+    #expect(try await h.status(server).generation == 0)
+    let log = try #require(server.logPath)
+    #expect(!FileManager.default.fileExists(atPath: log))
     try await HistoricalCoordinatorFixture.expectCutover { _ = try await thread(h, connection) }
     try await HistoricalCoordinatorFixture.expectCutover {
       _ = try await send(h, before.thread, "never dispatch")
@@ -568,6 +638,37 @@ struct ServerHarness {
     #expect(try h.coordinator.database.listAppFolders().isEmpty)
     #expect(try await h.status(server).health == .stopped)
     #expect(witness.count == 0)
+  }
+
+  @Test func processReadinessCannotEnableAStagedProtocolProfile() async throws {
+    let h = try await ServerHarness.start()
+    defer { Task { await h.close() } }
+    let server = try await h.add(try h.project())
+    let port = try #require(server.requestedPort)
+    let target = "http://127.0.0.1:\(port)"
+    let profile = try h.coordinator.database.insertConnection(
+      Connection(
+        id: "staged", kind: .agentProtocol, label: "Managed", target: target, b4Mode: .managedLocal,
+        localServerId: server.id, nativeScope: #"["agent-protocol-v1","b4","\#(target)"]"#,
+        peerProfile: .b4, agentId: "catalog-agent", authMode: ConnectionAuthMode.none, status: .offline))
+    let db = h.coordinator.database
+    #expect(try await h.coordinator.environments.backfillConnections() == 1)
+    let automatic = try #require(try db.connection(id: profile.id)?.environmentId)
+    let folder = SessionService.canonicalDirectory(server.projectPath)
+    #expect(try db.environment(folderPath: folder)?.id == automatic)
+    let manual = try await h.client.request(
+      EnvironmentCreate.self, .init(name: "Research", folders: [server.projectPath]), options: h.mutation()
+    ).environment
+    #expect(manual.id != automatic)
+    #expect(try db.connection(id: profile.id)?.environmentId == manual.id)
+    #expect(try await h.status(server).generation == 0)
+
+    let started = try await h.start(server)
+    #expect(started.health == .ready)
+    #expect(try db.connection(id: profile.id)?.status == .offline)
+    _ = try await h.stop(started)
+    #expect(try db.connection(id: profile.id)?.status == .offline)
+    #expect(try db.connection(id: profile.id)?.environmentId == manual.id)
   }
 
   @Test func ownedManagedLifecyclePreservesHistoricalCache() async throws {

@@ -76,6 +76,11 @@ public actor SessionService {
   var protocolObservers: [Data: UUID] = [:]
   var protocolAnswersInFlight: Set<Data> = []
   var protocolOperationsInFlight: Set<UUID> = []
+  // Only newly issued, uncommitted endpoint references may be bound to a new destination.
+  var protocolCredentials: [SecretRef: Data] = [:]
+  var protocolCredentialsInUse: Set<SecretRef> = []
+  var pendingCredentialRemovals: Set<SecretRef> = []
+  var temporaryCredentials: Set<SecretRef> = []
   var stagedProtocolProfiles: [Data: StagedProtocolProfile] = [:]
   var pumps: [String: Task<Void, Never>] = [:]
   /// Connections with a background check in progress (`inspectInBackground`).
@@ -172,6 +177,11 @@ public actor SessionService {
     for (id, pump) in pumps { pump.cancel(); pumps[id] = nil }
     let disposing = Array(adapters.values)
     adapters = [:]
+    // Release unfinished picker credentials in their original scope before its database closes.
+    // Consult the stored rows too, in case a save committed but its reply was lost.
+    for ref in temporaryCredentials {
+      _ = try? await credentialRemove(.init(reference: ref.rawValue))
+    }
     await withTaskGroup(of: Void.self) { group in
       for adapter in disposing { group.addTask { await adapter.dispose() } }
     }
@@ -228,7 +238,7 @@ public actor SessionService {
     case .b4:
       throw Self.legacyProtocolReadOnlyError
     case .agentProtocol:
-      throw Self.protocolUnavailableError
+      return try await addProtocolConnection(params)
     }
     let located = ExecutableLocator.find(
       executableName, explicitPath: params.executablePath, environment: context.environment)
@@ -356,6 +366,14 @@ public actor SessionService {
     }
     let ref = SecretRef.make()
     try await context.secretStore.put(ref, value: params.value)
+    if params.temporary == true {
+      guard !closing, !Task.isCancelled else {
+        _ = try? await context.secretStore.remove(ref)
+        throw Self.settingsRefusal
+      }
+      temporaryCredentials.insert(ref)
+    }
+    protocolCredentials[ref] = Data()
     return CredentialAdd.Result(reference: ref.rawValue, label: label)
   }
 
@@ -1507,7 +1525,7 @@ public actor SessionService {
 
   /// A captured thread may predate another device's deletion. Decide visibility at publication,
   /// holding the row lease through EventLog.publish so deletion cannot commit between them.
-  private func publishVisibleEvent(_ event: AdapterEvent) async {
+  func publishVisibleEvent(_ event: AdapterEvent) async {
     do {
       try await publishVisibleEnvelope(event, database: db, eventLog: context.eventLog)
     } catch {

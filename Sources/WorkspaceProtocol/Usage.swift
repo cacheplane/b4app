@@ -102,18 +102,23 @@ public enum ConnectionUpdate: WorkspaceCommand {
   public struct Params: Codable, Sendable, Equatable {
     public var connectionId: String
     public var label: String?
-    /// A `secret:` reference from `credential.add`; B4 connections only.
+    /// Omit the mode to retain the complete stored bundle. Replacement needs an explicit mode.
+    public var authMode: ConnectionAuthMode?
+    public var authHeaderName: String?
     public var authReference: String?
     /// Drop the connection's credential; B4 connections only.
     public var clearAuth: Bool?
 
     public init(
-      connectionId: String, label: String? = nil, authReference: String? = nil, clearAuth: Bool? = nil
+      connectionId: String, label: String? = nil, authReference: String? = nil, clearAuth: Bool? = nil,
+      authMode: ConnectionAuthMode? = nil, authHeaderName: String? = nil
     ) {
       self.connectionId = connectionId
       self.label = label
       self.authReference = authReference
       self.clearAuth = clearAuth
+      self.authMode = authMode
+      self.authHeaderName = authHeaderName
     }
   }
   public typealias Result = ConnectionAdd.Result

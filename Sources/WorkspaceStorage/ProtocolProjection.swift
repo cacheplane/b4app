@@ -80,7 +80,14 @@ public struct ProtocolProjectionPresentation: Sendable {
   public let nativeItemId: String
   public let role: DisplayItemRole
   public let content: Content
-  public init(nativeItemId: String, role: DisplayItemRole, content: Content) {
+  public let partial: Bool
+  public let effectsUncertain: Bool
+  public init(
+    nativeItemId: String, role: DisplayItemRole, content: Content, partial: Bool = false,
+    effectsUncertain: Bool = false
+  ) {
+    self.partial = partial
+    self.effectsUncertain = effectsUncertain
     self.nativeItemId = nativeItemId; self.role = role; self.content = content
   }
 }
@@ -608,7 +615,8 @@ enum ProjectionStore {
   }
   static func sameImage(_ lhs: ProtocolProjectionPresentation, _ rhs: ProtocolProjectionPresentation) -> Bool
   {
-    guard lhs.role == rhs.role else { return false }
+    guard lhs.role == rhs.role, lhs.partial == rhs.partial, lhs.effectsUncertain == rhs.effectsUncertain
+    else { return false }
     switch (lhs.content, rhs.content) {
     case (.unknown, .unknown): return true
     case (.text(let lhs), .text(let rhs)): return equal(lhs, rhs)
@@ -643,12 +651,16 @@ enum ProjectionStore {
         else { throw failure() }
       }
     }
-    let content: [String: String]
+    var content: [String: JSONValue]
     let type: String
     switch item.content {
-    case .text(let text): content = ["text": text]; type = item.role == .user ? "userMessage" : "agentMessage"
+    case .text(let text):
+      content = ["text": .string(text)]
+      type = item.role == .user ? "userMessage" : "agentMessage"
     case .unknown: content = ["text": "Unsupported protocol content."]; type = "unknown"
     }
+    if item.partial { content["partial"] = true }
+    if item.effectsUncertain { content["effectsUncertain"] = true }
     let payload = try json(content)
     let saved: (rows: [Row], affected: Int)
     if old == nil {

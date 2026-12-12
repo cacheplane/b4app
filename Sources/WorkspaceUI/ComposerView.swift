@@ -80,6 +80,11 @@ struct ComposerView: View {
           .accessibilityIdentifier(
             model.connection(id: detail.thread.connectionId)?.kind == .b4
               ? "historical-read-only-reason" : "runtime-unavailable-reason")
+        if WorkspaceDevice.managesWorkspace {
+          Button("Open Connections") { model.openSettings(.connections) }
+            .buttonStyle(.llaLink)
+            .padding(.horizontal, Self.textLeading)
+        }
       }
       if let turn = activeTurn { turnRow(turn) }
       ComposerField(

@@ -15,11 +15,14 @@ package struct ProtocolPrompt: Sendable, CustomReflectable {
   let label: String
   let detail: String
   let grant: String?
+  let expired: Bool
+  let expiresAt: String?
   package var customMirror: Mirror { Mirror(self, children: EmptyCollection<(label: String?, value: Any)>()) }
 
   package init(
     id: String, pause: String, namespace: [String], interrupt: String, proposal: String,
-    run: String, root: String, choices: [String], label: String, detail: String, grant: String?
+    run: String, root: String, choices: [String], label: String, detail: String, grant: String?,
+    expired: Bool = false, expiresAt: String? = nil
   ) {
     self.id = id
     self.pause = pause
@@ -32,6 +35,8 @@ package struct ProtocolPrompt: Sendable, CustomReflectable {
     self.label = label
     self.detail = detail
     self.grant = grant
+    self.expired = expired
+    self.expiresAt = expiresAt
   }
 
   func key(_ thread: String) throws -> [String] {
@@ -112,6 +117,7 @@ extension WorkspaceDatabase {
           "kind": .string(item.label), "detail": .string(item.detail),
           "allowedDecisions": .array(item.choices.map(JSONValue.string)),
           "allowAlways": .bool(item.choices.contains("always")),
+          "expired": .bool(item.expired), "expiresAt": item.expiresAt.map(JSONValue.string) ?? .null,
         ]
         let kind: RuntimeRequestKind = item.choices.isEmpty ? .unknown : .toolPermission
         try c.execute(

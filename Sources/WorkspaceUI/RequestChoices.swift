@@ -37,6 +37,30 @@ struct RequestChoices: Equatable {
     }
   }
 
+  /// A protocol request supplies its complete allowlist. A cached or unsupported schema
+  /// cannot inherit the choices of a harness request.
+  static func protocolChoices(_ request: RuntimeRequest, now: Date = Date()) -> [Choice] {
+    guard request.kind == .toolPermission, request.state == .pending,
+      let allowed = request.payload["allowedDecisions"]?.arrayValue
+    else { return [] }
+    let expiry = request.payload["expiresAt"]?.stringValue
+    let deadline = expiry.map {
+      Timestamp.date(from: $0) ?? (try? Date.ISO8601FormatStyle().parse($0)) ?? .distantPast
+    }
+    let expired = request.payload["expired"]?.boolValue == true || (deadline ?? .distantFuture) <= now
+    var choices: [Choice] = []
+    if !expired && allowed.contains("once") {
+      choices.append(Choice(decision: .allowOnce, label: "Allow once", identifier: "allow-once"))
+    }
+    if !expired && allowed.contains("always") && request.payload["allowAlways"]?.boolValue == true {
+      choices.append(Choice(decision: .allowAlways, label: "Always allow", identifier: "allow-wider"))
+    }
+    if allowed.contains("deny") {
+      choices.append(Choice(decision: .deny, label: expired ? "Abandon request" : "Deny", identifier: "deny"))
+    }
+    return choices
+  }
+
   /// Whether a question takes several of its options. One with no options is a text field either way.
   static func isMultiSelect(_ question: JSONValue) -> Bool {
     question["multiSelect"]?.boolValue == true && !(question["options"]?.arrayValue ?? []).isEmpty

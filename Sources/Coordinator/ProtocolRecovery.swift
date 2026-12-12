@@ -91,7 +91,8 @@ extension SessionService {
     }
     let prompts = try Self.prompts(
       recovery, policy: policy, threadId: threadId, genericInterrupt: genericInterrupt, fence: fence)
-    let messages = try Self.recoveryMessages(image.messages ?? [], coverage)
+    let messages = try Self.recoveryMessages(
+      image.messages ?? [], coverage, activity: recovery?.activity ?? [])
     let coversMessages =
       image.messages != nil && coverage.channels.contains("messages") && coverage.namespaces.contains([])
     let page = ProtocolHistoryPage(
@@ -103,7 +104,9 @@ extension SessionService {
     do {
       state = try db.installProtocolRecovery(
         fence, admission: admission, epoch: epoch, coverage: coverage, through: replay.through, page: page,
-        segments: segments, prompts: prompts)
+        segments: segments, prompts: prompts,
+        effectsUncertain: recovery?.run?.effectsUncertain == true
+          || recovery?.activity.contains(where: { $0.effectsUncertain }) == true)
     } catch {
       // An answer can win while the observer awaits GET. Resubscribe only if the same
       // binding and filters survived and another committed hydration superseded this one.
@@ -141,10 +144,14 @@ extension SessionService {
   }
 
   private static func recoveryMessages(
-    _ messages: [AgentProtocol.Message], _ coverage: ProtocolProjectionCoverage
+    _ messages: [AgentProtocol.Message], _ coverage: ProtocolProjectionCoverage,
+    activity: [AgentProtocol.Activity]
   ) throws -> [ProtocolProjectionPresentation] {
     guard coverage.channels.contains("messages"), coverage.namespaces.contains([]) else { return [] }
     var seen = Set<Data>()
+    let facts = Dictionary(
+      activity.filter { $0.type == "message" && $0.namespace.isEmpty }.map { (Data($0.id.utf8), $0) },
+      uniquingKeysWith: { $0.sourceSeq.rawValue > $1.sourceSeq.rawValue ? $0 : $1 })
     var result: [ProtocolProjectionPresentation] = []
     for message in messages {
       // Id-less messages are preserved in the private snapshot without guessing a durable identity.
@@ -157,7 +164,12 @@ extension SessionService {
       } else {
         content = .unknown
       }
-      result.append(ProtocolProjectionPresentation(nativeItemId: id, role: role, content: content))
+      let fact = facts[Data(id.utf8)]
+      result.append(
+        ProtocolProjectionPresentation(
+          nativeItemId: id, role: role, content: content,
+          partial: fact?.state == .open || fact?.state == .interrupted,
+          effectsUncertain: fact?.effectsUncertain == true))
     }
     return result
   }
@@ -237,7 +249,8 @@ extension SessionService {
         fragments.insert(fragment).inserted
       else { throw Self.recoveryRefusal }
       if page.namespace.isEmpty {
-        messages += try Self.recoveryMessages(row.state.messages ?? [], state.coverage)
+        messages += try Self.recoveryMessages(
+          row.state.messages ?? [], state.coverage, activity: page.activity)
       }
     }
     let page = ProtocolHistoryPage(
@@ -259,7 +272,7 @@ extension SessionService {
     let token = UUID()
     guard protocolObservers[key] == nil else { throw Self.recoveryRefusal }
     protocolObservers[key] = token
-    defer { protocolObservers[key] = nil }
+    defer { if protocolObservers[key] == token { protocolObservers[key] = nil } }
     var expected: ProtocolProjectionPrecondition?
     for attempt in 0...1 {
       do {
@@ -273,7 +286,7 @@ extension SessionService {
         let stream = try await peer.observe(
           threadID: current.projection.precondition.owner.nativeThreadId, body: replay.body)
         defer {
-          protocolObserverCancellations[key] = nil
+          if protocolObservers[key] == token { protocolObserverCancellations[key] = nil }
           stream.cancel()
         }
         guard !closing, protocolObservers[key] == token else { throw Self.recoveryRefusal }

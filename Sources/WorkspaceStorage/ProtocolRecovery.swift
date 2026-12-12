@@ -92,7 +92,7 @@ extension WorkspaceDatabase {
   package func installProtocolRecovery(
     _ fence: ProtocolRecoveryFence, admission: ProtocolProjectionAdmission, epoch: ProtocolProjectionEpoch,
     coverage: ProtocolProjectionCoverage, through: UInt64, page: ProtocolHistoryPage,
-    segments: [ProtocolProjectionSegment], prompts: [ProtocolPrompt]
+    segments: [ProtocolProjectionSegment], prompts: [ProtocolPrompt], effectsUncertain: Bool
   ) throws -> ProtocolProjectionPrecondition {
     try ProjectionStore.transaction(self, admission: admission) { c in
       let owner = fence.owner
@@ -151,6 +151,9 @@ extension WorkspaceDatabase {
         }
       }
       try saveRecoveryMessages(c, owner, epoch, page, stamp, excluding: linked)
+      if epoch.kind == "b4" {
+        try saveEffectsWarning(c, owner.threadId, effectsUncertain, stamp)
+      }
       try saveProtocolPrompts(c, owner, prompts, stamp)
       try refuseGrantEchoes(c, owner, page, prompts)
       try ProjectionStore.text(page.anchor)
@@ -268,6 +271,31 @@ extension WorkspaceDatabase {
     }
     let binding = ProtocolGrantSecretStore.Owner(connectionId: owner.connectionId, threadId: owner.threadId)
     try ProtocolGrantSecretStore.borrow(c, owner: binding) { try $0.refuseEchoes(in: fields) }
+  }
+
+  /// A worker can report uncertain effects without producing a message. Keep one local
+  /// warning per thread, independent of upstream message IDs, until a fresh image clears it.
+  private func saveEffectsWarning(
+    _ c: PostgresConnection, _ thread: String, _ uncertain: Bool, _ stamp: String
+  ) throws {
+    let id = "protocol.effects." + Data(thread.utf8).base64EncodedString()
+    if uncertain {
+      try c.execute(
+        """
+        INSERT INTO public."displayItems" (id,"threadId",role,type,payload,sequence,provenance,"createdAt")
+        SELECT $1,$2,'system','protocolEffects',
+          '{"text":"External effects are uncertain. Check what happened before trying again."}'::jsonb,
+          COALESCE(MAX(sequence),-1)+1,'snapshot',$3
+        FROM public."displayItems" WHERE "threadId"=$2
+        ON CONFLICT (id) DO NOTHING
+        """, [id, thread, stamp])
+    } else {
+      try c.execute(
+        """
+        DELETE FROM public."displayItems" WHERE id=$1 AND "threadId"=$2
+          AND role='system' AND type='protocolEffects' AND "nativeItemId" IS NULL
+        """, [id, thread])
+    }
   }
 
   private func recoveryIDs(

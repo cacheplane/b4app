@@ -7,6 +7,7 @@ enum ConnectionSummary {
   static func subtitle(
     _ connection: Connection, reading: UsageReading?, check: ConnectionCheck?, now: Date = Date()
   ) -> String {
+    if connection.kind == .agentProtocol { return connection.agentId ?? connection.label }
     if let check {
       return check.attempt > 1 ? "Checking… try \(check.attempt) of \(check.attempts)" : "Checking…"
     }
@@ -154,7 +155,7 @@ struct ConnectionCardView: View {
       LLAStatusIcon(
         status: status,
         detail: ConnectionSummary.reason(connection, blocked: blocked))
-      if WorkspaceDevice.managesWorkspace { menu }
+      if WorkspaceDevice.managesWorkspace && connection.kind != .b4 { menu }
     }
     let mark = RuntimeMark(kind: connection.kind, height: 16).frame(width: markSlot, height: markSlot)
     if typeSize.isAccessibilitySize {
@@ -178,9 +179,11 @@ struct ConnectionCardView: View {
 
   private var menu: some View {
     Menu {
-      Button("Check") { Task { await model.checkConnection(id: connection.id) } }
+      if connection.kind != .agentProtocol {
+        Button("Check") { Task { await model.checkConnection(id: connection.id) } }
+      }
       Button("Edit…", action: edit)
-      if connection.kind != .b4, connection.authStatus != .authenticated {
+      if connection.kind == .codex || connection.kind == .claude, connection.authStatus != .authenticated {
         Button(connection.kind == .codex ? "Sign in with ChatGPT…" : "Sign in to Claude…") {
           Task { await model.login(connectionId: connection.id) }
         }
@@ -201,7 +204,10 @@ struct ConnectionCardView: View {
   }
 
   @ViewBuilder private func details(now: Date) -> some View {
-    if connection.kind == .b4 {
+    if connection.kind == .agentProtocol {
+      note("Agent Protocol · Runtime disabled during rollout")
+    } else if connection.kind == .b4 {
+      note("Historical connection · Read-only")
       if let tokens = usage?.tokens {
         let titles = ConnectionSummary.tokenTitles(tokens, now: now)
         HStack(alignment: .top, spacing: LLA.Space.l) {

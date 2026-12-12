@@ -85,6 +85,15 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
     if changed { pending["data"]?["b4"]?["proposalHash"] = .string("new proposal") }
     var image = try fixture("recovery")
     image["pending"] = .array([pending, second])
+    if case .array(let activities) = image["activity"], var first = activities.first {
+      first["id"] = .string("answer")
+      first["namespace"] = .array([])
+      first["type"] = .string("message")
+      first["state"] = .string("open")
+      first["effectsUncertain"] = .bool(false)
+      first["payload"] = .object(["id": .string("answer")])
+      image["activity"] = .array(activities + [first])
+    }
     image["throughSeq"] = .integer(Int64(sequence))
     image["eventId"] = .string("b4e1.\(generation).\(sequence)")
     image["history"]?["nextBefore"] = .string("b4h1.original")
@@ -102,6 +111,8 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
       source["messages"] = .array([message("answer", "echo private-authorized-token")])
     }
     if rolledBack {
+      image["activity"] = .array([])
+      image["run"]?["effectsUncertain"] = .bool(false)
       image["revision"] = .string("rollback")
       image["checkpoint"] = nil
       source["messages"] = .array([])
@@ -214,8 +225,13 @@ enum ProtocolPermissionTests {
     let link = peer.link
     #expect(try db.thread(id: "recover")?.pinned == true)
     #expect(try db.draft(threadId: "recover")?.text == "unsent")
-    let texts = try db.displayItems(threadId: "recover").map { $0.payload["text"]?.stringValue }
-    #expect(texts == ["older", "partial 7"])
+    let items = try db.displayItems(threadId: "recover")
+    let texts = items.map { $0.payload["text"]?.stringValue }
+    let replies = items.filter { $0.role == .assistant }
+    #expect(replies.map { $0.payload["text"]?.stringValue } == ["older", "partial 7"])
+    #expect(replies.last?.payload["partial"]?.boolValue == true)
+    #expect(replies.last?.payload["effectsUncertain"] == nil)
+    #expect(items.filter { $0.role == .system && $0.type == "protocolEffects" }.count == 1)
     let old = try db.pendingRuntimeRequests(threadId: "recover")
     #expect(old.count == 2)
     let publicData = try JSONEncoder().encode(old)

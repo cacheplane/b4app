@@ -18,6 +18,9 @@ enum B4ConnectionForm {
     guard let url = URL(string: text), let scheme = url.scheme?.lowercased(), let host = url.host(),
       !host.isEmpty, ["http", "https"].contains(scheme)
     else { return "Enter a full address, like https://host." }
+    if url.user != nil || url.password != nil || url.query != nil || url.fragment != nil {
+      return "Use the deployment address without credentials, query or fragment."
+    }
     if scheme == "http", !["127.0.0.1", "localhost", "::1", "[::1]"].contains(host.lowercased()) {
       return "Remote servers need HTTPS."
     }
@@ -30,130 +33,206 @@ enum B4ConnectionForm {
   }
 }
 
-/// Adding or editing a B4 connection (settings connections design, form option B): Name, Server,
-/// Agent, and API key, with ⓘ help on the fields that need it. Editing keeps the connection's identity:
-/// Server and Agent are read-only, and the key can be replaced or removed but never shown.
+/// Changing the destination or authentication discards the catalog. Only the exact identifier
+/// returned by the coordinator can be saved. Editing exposes no mutable identity fields.
 struct B4ConnectionSheet: View {
   @Bindable var model: WorkspaceModel
-  /// Nil adds a connection.
   let connection: Connection?
+  let project: LocalServer?
   @Environment(\.dismiss) private var dismiss
   @State private var name: String
   @State private var server: String
-  @State private var agent: String
+  @State private var profile: ProtocolPeerProfile
+  @State private var auth: ConnectionAuthMode?
+  @State private var header = ""
   @State private var key = ""
-  @State private var replacingKey = false
-  @State private var removingKey = false
+  @State private var selection: ConnectionCatalog.Params?
+  @State private var agents: [ConnectionCatalog.Entry] = []
+  @State private var selectedIndex = 0
+  @State private var working = false
+  @State private var closed = false
   @State private var failure: String?
 
-  init(model: WorkspaceModel, connection: Connection?) {
+  init(model: WorkspaceModel, connection: Connection?, project: LocalServer? = nil) {
     self.model = model
     self.connection = connection
+    self.project = project
     _name = State(initialValue: connection?.label ?? "")
     _server = State(initialValue: connection?.target ?? "")
-    _agent = State(initialValue: connection?.routeKey ?? "/chat#agent")
+    _profile = State(initialValue: connection?.peerProfile ?? .b4)
   }
 
   private var editing: Bool { connection != nil }
-  private var title: String { editing ? "Edit B4 connection" : "Add a B4 connection" }
+  private var url: String { server.trimmingCharacters(in: .whitespacesAndNewlines) }
+  private var headerName: String? { auth == .header ? header.trimmingCharacters(in: .whitespaces) : nil }
+  private var validAuth: Bool {
+    guard let auth else { return editing }
+    if auth == .none { return true }
+    return !key.isEmpty && headerName?.isEmpty != true
+  }
+
   private var canSave: Bool {
-    !model.busy && (editing || B4ConnectionForm.ready(server: server, agent: agent))
+    guard !working && !model.busy else { return false }
+    if editing { return validAuth && connection?.kind == .agentProtocol }
+    return selection != nil && agents.indices.contains(selectedIndex)
   }
 
   var body: some View {
     LLASheet(
-      title: title, lede: editing ? nil : "Connect to a B4 agent server.",
+      title: editing ? "Edit connection" : "Add an agent",
+      lede: "Verify a chat agent now. Conversations are disabled during rollout.",
       confirmTitle: editing ? "Save" : "Add",
-      disabled: !canSave, cancel: close, confirm: { Task { await save() } }
+      disabled: !canSave, cancel: { dismiss() }, confirm: { Task { await save() } }
     ) {
       LLAFormGroup {
-        LLAFormRow(label: "Name") {
-          LLAFormField(placeholder: "Optional", text: $name)
+        LLAFormRow(label: "Name") { LLAFormField(placeholder: "Optional", text: $name) }
+        LLAFormRow(label: "Profile") {
+          if editing || project != nil || selection != nil {
+            Text(profile == .b4 ? "B4" : "Agent Protocol")
+          } else {
+            Picker("Profile", selection: $profile) {
+              Text("B4").tag(ProtocolPeerProfile.b4)
+              Text("Agent Protocol").tag(ProtocolPeerProfile.agentProtocol)
+            }.labelsHidden()
+          }
         }
         LLAFormRow(label: "Server") {
-          if editing {
-            Text(server).font(LLAFont.code).foregroundStyle(LLA.Color.muted).lineLimit(1).truncationMode(
-              .middle)
+          if let project {
+            Text(project.name)
+          } else if editing || selection != nil {
+            Text(url).font(LLAFont.code).lineLimit(1).truncationMode(.middle)
           } else {
             LLAFormField(placeholder: "https://agents.example.com", text: $server, mono: true)
           }
         }
-        LLAFormRow(label: "Agent", info: agentInfo) {
-          if editing {
-            Text(agent).font(LLAFont.code).foregroundStyle(LLA.Color.muted).lineLimit(1)
-          } else {
-            LLAFormField(placeholder: "/chat#agent", text: $agent, mono: true)
+        if selection == nil { authentication }
+        if let connection {
+          LLAFormRow(label: "Agent") { Text(connection.agentId ?? "Unavailable").font(LLAFont.code) }
+        } else if selection != nil {
+          LLAFormRow(label: "Agent") {
+            Picker("Agent", selection: $selectedIndex) {
+              ForEach(agents.indices, id: \.self) { index in
+                let entry = agents[index]
+                Text("\(entry.name) · \(entry.id)").tag(index)
+              }
+            }.labelsHidden()
           }
         }
-        LLAFormRow(label: "API key", info: keyInfo) { keyField }
       }
-      if let problem = B4ConnectionForm.serverProblem(server), !editing {
-        Text(problem).font(LLAFont.caption).foregroundStyle(LLA.Color.danger)
+      .disabled(working)
+      if !editing {
+        if selection != nil {
+          Button("Change server or authentication", action: reset).buttonStyle(.llaLink)
+        } else if let problem = B4ConnectionForm.serverProblem(url), project == nil {
+          Text(problem).font(LLAFont.caption).foregroundStyle(LLA.Color.danger)
+        } else {
+          Button("Find chat agents") { Task { await discover() } }
+            .buttonStyle(.llaSecondary)
+            .disabled(working || model.busy || !validAuth || (project == nil && url.isEmpty))
+        }
       }
+      if working { ProgressView().controlSize(.small) }
       if let failure {
         Text(failure).font(LLAFont.caption).foregroundStyle(LLA.Color.danger)
           .fixedSize(horizontal: false, vertical: true)
       }
     }
-  }
-
-  @ViewBuilder private var keyField: some View {
-    if editing, connection?.authReference != nil, !replacingKey {
-      HStack(spacing: LLA.Space.s) {
-        Text(removingKey ? "Removed on save" : "Saved in Keychain")
-          .font(LLAFont.small).foregroundStyle(LLA.Color.muted)
-        Spacer(minLength: 0)
-        if !removingKey {
-          Button("Replace") { replacingKey = true }.buttonStyle(.llaLink)
-        }
-        Button(removingKey ? "Keep" : "Remove") { removingKey.toggle() }.buttonStyle(.llaLink)
-      }
-    } else {
-      LLAFormField(placeholder: "Optional", text: $key, mono: true, secure: true)
+    .onChange(of: model.accountGeneration) { _, _ in
+      selection = nil
+      key = ""
+      dismiss()
+    }
+    .onChange(of: server) { _, _ in key = "" }
+    .onChange(of: profile) { _, _ in key = "" }
+    .onChange(of: header) { _, _ in key = "" }
+    .onChange(of: auth) { _, _ in
+      key = ""
+      header = ""
+    }
+    .onDisappear {
+      closed = true
+      reset()
     }
   }
 
-  private var agentInfo: LLAInfo {
-    LLAInfo(
-      text: editing
-        ? "Another server or agent is a new connection, so these stay as they are."
-        : "The route your B4 server exposes for the agent, such as /chat#agent.",
-      learnMore: HelpLink.connections("agent"))
+  @ViewBuilder private var authentication: some View {
+    LLAFormRow(label: "Authentication") {
+      Picker("Authentication", selection: $auth) {
+        Text(editing ? "Keep current settings" : "Choose…").tag(Optional<ConnectionAuthMode>.none)
+        Text("None").tag(Optional<ConnectionAuthMode>.some(.none))
+        if project == nil && connection?.localServerId == nil {
+          Text("Bearer token").tag(Optional<ConnectionAuthMode>.some(.bearer))
+          Text("Named header").tag(Optional<ConnectionAuthMode>.some(.header))
+        }
+      }.labelsHidden()
+    }
+    if auth == .header {
+      LLAFormRow(label: "Header name") {
+        LLAFormField(placeholder: "X-API-Key", text: $header, mono: true)
+      }
+    }
+    if let auth, auth != .none {
+      LLAFormRow(label: auth == .header ? "Header value" : "Token") {
+        LLAFormField(placeholder: "Saved in Keychain", text: $key, mono: true, secure: true)
+      }
+    }
   }
 
-  private var keyInfo: LLAInfo {
-    LLAInfo(
-      text: "Sent as a bearer token to this server only. It is kept in your Keychain and never shown again.",
-      learnMore: HelpLink.connections("api-key"))
+  private func discover() async {
+    guard let auth, !working else { return }
+    working = true
+    defer { working = false }
+    failure = nil
+    let config = ConnectionCatalog.Params(
+      url: project == nil ? url : nil, serverId: project?.id, peerProfile: profile, authMode: auth,
+      authHeaderName: headerName)
+    let entry = key
+    key = ""
+    guard let (bound, list) = await model.discoverProtocolAgents(config, key: entry) else {
+      failure = model.lastError ?? "Could not load the agent catalog."
+      return
+    }
+    if closed {
+      if let ref = bound.authReference { await model.takeBackKey(ref) }
+      return
+    }
+    selection = bound
+    agents = list
+    selectedIndex = 0
   }
 
   private func save() async {
+    guard canSave else { return }
+    working = true
+    defer { working = false }
     failure = nil
-    let typedKey = key
-    // The key leaves the view's state as soon as it is sent, whether or not the save works.
+    let entry = key
     key = ""
     let label = name.trimmingCharacters(in: .whitespaces)
     let saved: Bool
     if let connection {
-      saved = await model.updateConnection(
-        id: connection.id, label: label.isEmpty ? nil : label, apiKey: typedKey.isEmpty ? nil : typedKey,
-        clearKey: removingKey)
+      saved = await model.editProtocolSettings(
+        connection, label: label, auth: auth, header: headerName, key: entry)
+    } else if let selection {
+      self.selection = nil
+      saved = await model.saveProtocolSelection(selection, agentId: agents[selectedIndex].id, label: label)
     } else {
-      saved =
-        await model.addB4Connection(
-          label: label.isEmpty ? nil : label, url: server.trimmingCharacters(in: .whitespaces),
-          route: agent.trimmingCharacters(in: .whitespaces), apiKey: typedKey.isEmpty ? nil : typedKey) != nil
+      return
     }
     if saved {
-      close()
+      dismiss()
     } else {
       failure = model.lastError ?? "The connection could not be saved."
     }
   }
 
-  private func close() {
+  private func reset() {
+    if let ref = selection?.authReference { Task { await model.takeBackKey(ref) } }
+    selection = nil
+    agents = []
+    selectedIndex = 0
     key = ""
-    dismiss()
+    failure = nil
   }
 }
 
