@@ -63,6 +63,5 @@ schemes:
         WorkspaceLayoutHarness: all
         WorkspaceLayoutTests: [test]
     test:
-      captureScreenshotsAutomatically: false
       targets:
         - WorkspaceLayoutTests
