@@ -72,6 +72,8 @@ public actor SessionService {
 
   let context: Context
   var adapters: [String: any AgentAdapter] = [:]
+  var protocolObservers: [Data: UUID] = [:]
+  var protocolAnswersInFlight: Set<Data> = []
   var protocolOperationsInFlight: Set<UUID> = []
   var stagedProtocolProfiles: [Data: StagedProtocolProfile] = [:]
   var pumps: [String: Task<Void, Never>] = [:]
@@ -163,6 +165,7 @@ public actor SessionService {
   public func shutdown() async {
     closing = true
     stagedProtocolProfiles.removeAll()
+    protocolObservers.removeAll()
     for (id, pump) in pumps { pump.cancel(); pumps[id] = nil }
     let disposing = Array(adapters.values)
     adapters = [:]

@@ -42,6 +42,16 @@ final class ProtocolGrantSecretStore {
     }
   }
 
+  /// Use the enclosing admitted projection transaction without starting a second writer.
+  static func borrow<T>(
+    _ connection: PostgresConnection, owner: Owner, _ body: (ProtocolGrantSecretStore) throws -> T
+  ) throws -> T {
+    try ProtocolGrantProtection.verify(connection)
+    let store = ProtocolGrantSecretStore(connection: connection, owner: owner)
+    defer { store.connection = nil }
+    return try body(store)
+  }
+
   /// A reference is fresh; any collision refuses without overwriting an existing owner's value.
   func put(_ material: String, reference: SecretRef) throws {
     do {

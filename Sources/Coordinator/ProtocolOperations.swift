@@ -30,7 +30,7 @@ extension SessionService {
   private static let operationRefusal = WorkspaceError(
     .unsupportedCapability, "This protocol operation is unavailable. Recheck the account and connection.")
 
-  private func operationTransport(
+  func operationTransport(
     _ staged: StagedProtocolProfile, _ link: StagedProtocolLink
   ) throws -> any ProtocolOperationTransport {
     guard !closing, link.online(), !Task.isCancelled else { throw Self.operationRefusal }
