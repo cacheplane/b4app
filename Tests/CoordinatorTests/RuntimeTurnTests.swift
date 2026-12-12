@@ -1156,3 +1156,54 @@ struct UnstoppableAdapter: AgentAdapter {
     await h.stop()
   }
 }
+
+/// Defect 10: a running command's output is written to its step as it prints, not only at its end.
+@Suite struct LiveOutputTests {
+  func command(_ f: RuntimeTurnTests.Fixture, _ kind: EventKind, output: JSONValue = .null) -> AdapterEvent {
+    var item: [String: JSONValue] = [
+      "type": "commandExecution", "command": "tick", "aggregatedOutput": output,
+      "status": kind == .toolStarted ? "inProgress" : "completed",
+    ]
+    if kind == .toolCompleted { item["exitCode"] = 0 }
+    return f.event(
+      kind, turn: "rt-out", payload: ["type": "commandExecution", "role": "tool", "item": .object(item)],
+      item: "cmd-1")
+  }
+
+  func delta(_ f: RuntimeTurnTests.Fixture, _ text: String) -> AdapterEvent {
+    f.event(.toolOutputDelta, turn: "rt-out", payload: ["delta": .string(text)], item: "cmd-1")
+  }
+
+  func stored(_ f: RuntimeTurnTests.Fixture) async throws -> DisplayItem {
+    try #require(try await f.h.read(f.thread).items.first { $0.nativeItemId == "cmd-1" })
+  }
+
+  @Test func outputPrintedSoFarIsOnTheRunningStep() async throws {
+    let f = try await RuntimeTurnTests.Fixture.make()
+    await f.send(command(f, .toolStarted))
+    let started = await f.h.events.events.filter { $0.event.kind == .toolStarted }.count
+    f.deliver.yield(delta(f, "one\n"))
+    f.deliver.yield(delta(f, "two\n"))
+    let shown = try await f.h.events.waitFor {
+      $0.kind == .toolStarted
+        && $0.payload["displayItem"]?["payload"]?["aggregatedOutput"]?.stringValue == "one\ntwo\n"
+    }
+    #expect(shown.threadId == f.thread.id)
+    #expect(await f.h.events.events.filter { $0.event.kind == .toolStarted }.count == started + 1)
+    #expect(await f.h.events.events.allSatisfy { $0.event.kind != .toolOutputDelta })
+    #expect(try await stored(f).payload["aggregatedOutput"]?.stringValue == "one\ntwo\n")
+    await f.h.stop()
+  }
+
+  @Test func theCompletionsOutputStandsOverLateOutput() async throws {
+    let f = try await RuntimeTurnTests.Fixture.make()
+    await f.send(command(f, .toolStarted))
+    f.deliver.yield(delta(f, "partial"))
+    await f.send(command(f, .toolCompleted, output: "whole output"))
+    try await Task.sleep(for: SessionService.outputFlushDelay * 3)
+    f.deliver.yield(delta(f, "late"))
+    try await Task.sleep(for: SessionService.outputFlushDelay * 3)
+    #expect(try await stored(f).payload["aggregatedOutput"]?.stringValue == "whole output")
+    await f.h.stop()
+  }
+}
