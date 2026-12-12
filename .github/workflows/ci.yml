@@ -335,10 +335,6 @@ jobs:
         run: |
           set -euo pipefail
           xcrun simctl bootstatus "$B4APP_LAYOUT_SIMULATOR_UDID" -b
-          # A first boot's background work outlasts bootstatus and starved the tests on three cores:
-          # launch the harness once, then wait (four minutes at most) for the device to go quiet.
-          python3 Scripts/settle_ios_simulator.py --udid "$B4APP_LAYOUT_SIMULATOR_UDID" \
-            --app .build/DerivedData/Build/Products/Debug-iphonesimulator/WorkspaceLayoutHarness.app
           ./Scripts/test-ios-layout.sh --without-building -clonedSourcePackagesDirPath .spm
       - name: Save iOS layout screenshots and test results
         if: always()
