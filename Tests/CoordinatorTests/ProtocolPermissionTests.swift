@@ -17,6 +17,7 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
   var changed = false
   var denied = false
   var rolledBack = false
+  var advanced = false
   var leaking = false
   var unavailable = false
   var unsafeMessage = false
@@ -50,6 +51,7 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
   func changeProposal(_ value: Bool) { changed = value }
   func failAgentLookup(_ value: Bool) { unavailable = value }
   func echoGrant(_ value: Bool) { unsafeMessage = value }
+  func advanceHead() { advanced = true }
   func rollback() { rolledBack = true; sequence += 1 }
   func repeatGrant(_ value: Bool) { leaking = value }
 
@@ -94,11 +96,14 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
     } else {
       image["revision"] = .string("after-event")
     }
+    image["checkpoint"] = .object(["checkpoint_id": .string(native), "namespace": .array([])])
+    if advanced { image["revision"] = .string("same-checkpoint") }
     if unsafeMessage {
       source["messages"] = .array([message("answer", "echo private-authorized-token")])
     }
     if rolledBack {
       image["revision"] = .string("rollback")
+      image["checkpoint"] = nil
       source["messages"] = .array([])
     }
     source["metadata"] = .object(["b4": image])
@@ -217,6 +222,7 @@ enum ProtocolPermissionTests {
     #expect(!String(decoding: publicData, as: UTF8.self).contains("private-authorized-token"))
     #expect(try db.rowCount(table: "protocolGrantSecrets") == 2)
     #expect(try db.rowCount(table: "protocolPromptAnswers") == 1)
+    await peer.advanceHead()
     let current = try await sessions.recoverStagedProtocolThread(
       connectionId: "recovery", threadId: "recover", coverage: coverage(wide: true), via: link)
     #expect(current.projection.precondition.appliedSequence == 7)

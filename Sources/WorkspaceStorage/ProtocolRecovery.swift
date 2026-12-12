@@ -113,25 +113,32 @@ extension WorkspaceDatabase {
       // already be behind H or unrecognized, so it never authorizes a destructive reset.
       let visible = try recoveryIDs(owner, epoch, page)
       if page.coversMessages || !same {
+        // The watermark may advance without changing ancestry. Keep previously loaded pages
+        // when the anchor is intact and the new head proves continuity with the old checkpoint.
+        let lineage = try c.execute(
+          """
+          SELECT 1 FROM public."protocolHistoryAnchors" h
+          WHERE "threadId"=$1 AND generation=$2 AND anchor=$3
+            AND (revision=$4 OR h.coverage #>> '{snapshot,checkpoint,checkpoint_id}' IN
+              ($5::jsonb #>> '{checkpoint,checkpoint_id}', $5::jsonb #>> '{checkpoint,parent_checkpoint_id}'))
+          """, [owner.threadId, epoch.id, page.anchor, page.revision, page.image])
+        let resetPages = page.next == nil || lineage.rows.isEmpty ? "true" : "false"
         try c.execute(
           """
           DELETE FROM public."displayItems" d USING public."protocolHistoryAnchors" h
           WHERE d."threadId"=$1 AND h."threadId"=$1 AND d.id=d."nativeItemId" AND d.id LIKE 'protocol.v1.%'
             AND NOT ($2::jsonb ? d.id)
             AND (h.coverage->'visible' ? d.id OR
-              ((h.generation<>$3 OR h.anchor<>$4 OR $5::boolean OR h.revision<>$6)
+              ((h.generation<>$3 OR h.anchor<>$4 OR $5::boolean)
                 AND h.coverage->'older' ? d.id))
             AND NOT EXISTS (SELECT 1 FROM public.turns t
               WHERE t.id=d."turnId" AND t.submission<>'acknowledged')
-          """,
-          [
-            owner.threadId, visible, epoch.id, page.anchor, page.next == nil ? "true" : "false", page.revision,
-          ])
+          """, [owner.threadId, visible, epoch.id, page.anchor, resetPages])
         try c.execute(
           """
           DELETE FROM public."protocolHistoryAnchors" WHERE "threadId"=$1
-            AND (generation<>$2 OR anchor<>$3 OR $4::boolean OR revision<>$5)
-          """, [owner.threadId, epoch.id, page.anchor, page.next == nil ? "true" : "false", page.revision])
+            AND (generation<>$2 OR anchor<>$3 OR $4::boolean)
+          """, [owner.threadId, epoch.id, page.anchor, resetPages])
       }
       var linked = Set<Data>()
       for segment in segments {
