@@ -1,0 +1,156 @@
+import B4Adapter
+import Foundation
+import WorkspacePlatform
+import WorkspaceProtocol
+import WorkspaceStorage
+
+/// Enrollment lasts for this account scope. A later scope must reauthorize the profile before
+/// using its durable projection. RPC, import and adapter events do not enroll profiles.
+struct StagedProtocolProfile: Sendable {
+  fileprivate let profile: Connection
+  fileprivate let admission: ProtocolProjectionAdmission
+}
+
+struct StagedProtocolProjection: Sendable {
+  let precondition: ProtocolProjectionPrecondition
+  fileprivate let session: ObjectIdentifier
+  fileprivate let admission: ProtocolProjectionAdmission
+}
+
+extension SessionService {
+  /// A future owner-local setup path can enroll a newly configured profile in this account scope.
+  /// Existing rows (including archive rows with private auth) cannot acquire local provenance here.
+  @discardableResult
+  func insertStagedProtocolProfile(_ configured: Connection) throws -> Connection {
+    let admission = try captureProjectionAdmission()
+    var profile = configured
+    profile.ownerDeviceId = nil
+    profile.target = try validatedProtocolTarget(profile)
+    let inserted = try db.insertProtocolProjectionProfile(profile, admission: admission)
+    stagedProtocolProfiles[Data(inserted.id.utf8)] = StagedProtocolProfile(
+      profile: inserted, admission: admission)
+    return inserted
+  }
+
+  func prepareStagedProtocolProjection(
+    connectionId: String, threadId: String, epoch: ProtocolProjectionEpoch,
+    coverage: ProtocolProjectionCoverage
+  ) throws -> StagedProtocolProjection {
+    guard !closing, let staged = stagedProtocolProfiles[Data(connectionId.utf8)] else {
+      throw Self.projectionAdmissionFailure
+    }
+    let precondition = try db.prepareProtocolProjection(
+      profile: staged.profile, threadId: threadId, epoch: epoch, coverage: coverage,
+      admission: staged.admission)
+    return StagedProtocolProjection(
+      precondition: precondition, session: ObjectIdentifier(self), admission: staged.admission)
+  }
+
+  /// Takes already correlated projection images. The caller keeps the original cursor on any
+  /// refusal. The runtime adapter factory and generic event ingestion remain gated.
+  func applyStagedProtocolProjection(
+    _ prepared: StagedProtocolProjection, position: ProtocolProjectionPosition,
+    segments: [ProtocolProjectionSegment]
+  ) async throws -> ProtocolProjectionCommit {
+    guard !closing, prepared.session == ObjectIdentifier(self) else { throw Self.projectionAdmissionFailure }
+    let state = prepared.precondition
+    let commit = try db.applyProtocolProjection(
+      ProtocolProjectionBatch(precondition: state, position: position, segments: segments),
+      admission: prepared.admission)
+    if !commit.changedItemIds.isEmpty {
+      // The database commit has returned. A viewer reads the persisted presentation through its
+      // normal refresh path. A concurrent account switch or deletion suppresses the notification.
+      do {
+        try await context.eventLog.publishProtocolProjection(
+          database: db, state: state, admission: prepared.admission)
+      } catch {
+        logger.warning("Could not notify viewers of a committed protocol projection")
+      }
+    }
+    return commit
+  }
+
+  private func captureProjectionAdmission() throws -> ProtocolProjectionAdmission {
+    guard !closing, let current = context.currentProtocolAccount, let account = current(),
+      account.active, !account.id.isEmpty, !account.deviceId.isEmpty,
+      account.database.utf8.elementsEqual(db.endpoint.database.utf8)
+    else { throw Self.projectionAdmissionFailure }
+    let requireAccount: @Sendable () throws -> Void = {
+      guard let now = current(), now.active,
+        Self.projectionAccountIdentity(now) == Self.projectionAccountIdentity(account)
+      else { throw Self.projectionAdmissionFailure }
+    }
+
+    do {
+      let link = try db.hubLink()
+      let membership: ProtocolNativeMembership?
+      if let link {
+        let native = try ProtocolNativeMembership(
+          canonicalHubBase: link.url, deviceID: link.deviceId, linkJoinedAt: link.joinedAt)
+        let accountBase = try HubURL.canonical(account.hubURL)
+        guard link.deviceId.utf8.elementsEqual(account.deviceId.utf8),
+          account.tokenRef?.utf8.elementsEqual(link.tokenRef.utf8) == true,
+          native.canonicalHubBase.utf8.elementsEqual(accountBase.utf8)
+        else { throw Self.projectionAdmissionFailure }
+        membership = native
+      } else {
+        guard account.deviceId == "local", db.deviceId == "local" else {
+          throw Self.projectionAdmissionFailure
+        }
+        membership = nil
+      }
+      let snapshot = try db.captureProtocolVerification(accountID: account.id, expectedMembership: membership)
+      if let link {
+        guard snapshot.wasObservedWithCredential(link.tokenRef),
+          snapshot.observation?.binding.hubUserID.utf8.elementsEqual(account.hubUserId.utf8) == true
+        else { throw Self.projectionAdmissionFailure }
+      }
+      try requireAccount()
+      return ProtocolProjectionAdmission(
+        snapshot: snapshot, tokenRef: link?.tokenRef, requireAccount: requireAccount)
+    } catch {
+      throw Self.projectionAdmissionFailure
+    }
+  }
+
+  private static func projectionAccountIdentity(_ account: AccountRow) -> [Data?] {
+    [account.id, account.database, account.deviceId, account.hubURL, account.hubUserId, account.tokenRef]
+      .map { $0.map { Data($0.utf8) } }
+  }
+
+  private func validatedProtocolTarget(_ profile: Connection) throws -> String {
+    guard profile.kind == .agentProtocol, profile.enabled, profile.profileRevision >= 0,
+      let peer = profile.peerProfile, let agent = profile.agentId, !agent.isEmpty,
+      let scope = profile.nativeScope,
+      !profile.id.isEmpty, !profile.id.utf8.contains(0), !agent.utf8.contains(0)
+    else { throw Self.projectionAdmissionFailure }
+    let reference = profile.authReference.flatMap(SecretRef.init(rawValue:))
+    let referenceValid =
+      reference.map {
+        !$0.rawValue.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+      } ?? false
+    do {
+      switch (profile.authMode, profile.authHeaderName, profile.authReference) {
+      case (.some(.none), nil, nil):
+        break
+      case (.some(.bearer), nil, .some) where referenceValid:
+        break
+      case (.some(.header), .some(let name), .some) where referenceValid:
+        try AgentProtocolClient.validateHeaderName(name)
+      default:
+        throw Self.projectionAdmissionFailure
+      }
+      let base = try AgentProtocolClient.normalize(profile.target).absoluteString
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = [.withoutEscapingSlashes]
+      let encoded = try encoder.encode(["agent-protocol-v1", peer.rawValue, base])
+      guard encoded.elementsEqual(scope.utf8) else { throw Self.projectionAdmissionFailure }
+      return base
+    } catch {
+      throw Self.projectionAdmissionFailure
+    }
+  }
+
+  private static let projectionAdmissionFailure = WorkspaceError(
+    .unsupportedCapability, "The Agent Protocol profile is not admitted in this account scope.")
+}

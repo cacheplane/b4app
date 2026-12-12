@@ -43,7 +43,9 @@ enum DenseTranscript {
     var group: String
     /// What the closed line hides, in sequence order.
     var folded: [DisplayItem]
-    /// The agent's own messages among `folded`: ones with text, and not a sub-agent's.
+    /// The agent's own messages among `folded`: ones with text, and not a sub-agent's. A Codex partial
+    /// answer, and a final answer before the last, are drawn after the line, not folded, so neither is
+    /// counted.
     var messages: Int
     /// Counted steps, whatever their status.
     var counted: Int
@@ -358,12 +360,24 @@ enum DenseTranscript {
     if running {
       // A running turn's plan is drawn as its messages are: it says what the agent is doing.
       visible = rest.filter { isMessage($0) || ($0.type == TaskList.itemType && !isSubAgents($0)) }
-    } else if let last = rest.last(where: { isMessage($0) && hasText($0) }),
-      !rest.drop(while: { $0.id != last.id }).contains(where: isCountedStep)
-    {
-      visible = [last]
     } else {
-      visible = []
+      // Ended: a Codex turn with a final answer in words is read by phase, and every other turn by
+      // position, as before. Partial answers, and final answers before the last, are drawn too, all in
+      // sequence order, as the opened group draws them: one sent after the answer stays below it.
+      let worded = rest.filter { isMessage($0) && hasText($0) }
+      let answer: DisplayItem?
+      if let final = worded.last(where: { phase(of: $0) == .finalAnswer }) {
+        answer = final
+      } else if let last = worded.last,
+        !rest.drop(while: { $0.id != last.id }).contains(where: isCountedStep)
+      {
+        answer = last
+      } else {
+        answer = nil
+      }
+      visible = worded.filter {
+        $0.id == answer?.id || [.partialAnswer, .finalAnswer].contains(phase(of: $0))
+      }
     }
     let shownIds = Set(visible.map(\.id))
     let folded = rest.filter { !shownIds.contains($0.id) }
@@ -399,6 +413,20 @@ enum DenseTranscript {
       && folded.contains { isCountedStep($0) && $0.payload["status"]?.stringValue == "failed" }
     if let turn, hasNote(turn), !lineSaysFailed { entries.append(.note(turn)) }
     return entries
+  }
+
+  /// What Codex says a message is: its `agentMessage` item's `phase`, read only here.
+  enum MessagePhase: String, Equatable, Sendable {
+    case commentary
+    case partialAnswer = "partial_answer"
+    case finalAnswer = "final_answer"
+  }
+
+  /// A message's phase: nil unless it is an `agentMessage` whose `payload.phase` is exactly one of
+  /// Codex's three values (B4's protocol has a `phase` of its own, which is no phase here).
+  static func phase(of item: DisplayItem) -> MessagePhase? {
+    guard item.type == "agentMessage" else { return nil }
+    return item.payload["phase"]?.stringValue.flatMap(MessagePhase.init(rawValue:))
   }
 
   /// The agent's own words: a message with text that is not a sub-agent's.

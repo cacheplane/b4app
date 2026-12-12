@@ -38,6 +38,12 @@ public enum EventKind: String, Codable, Sendable, CaseIterable {
   /// The account's view settings changed, by a local `viewSettings.set` or a pulled edit. The payload's
   /// `settings` is the stored `ViewSettings`.
   case viewSettingsChanged = "viewSettings.changed"
+  /// Output a running tool printed (Codex's `item/commandExecution/outputDelta`), keyed by the item's
+  /// native id; `payload["delta"]` is the text. Adapters emit it; the coordinator adds it to the stored
+  /// item's `aggregatedOutput` and tells clients with `tool.started`, so no client sees this kind.
+  /// Last, as a new kind must be: a case added in the middle moves the cases after it, and a build that
+  /// kept objects compiled before it (an incremental one, as CI's cached `.build`) compares them wrongly.
+  case toolOutputDelta = "tool.output_delta"
 }
 
 /// One normalized adapter event. Identity fields are always present; the payload shape depends on `kind`.

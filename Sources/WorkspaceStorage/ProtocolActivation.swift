@@ -142,6 +142,59 @@ public struct ProtocolVerificationSnapshot: Sendable, CustomStringConvertible,
   public var customMirror: Mirror { Mirror(self, children: EmptyCollection<(label: String?, value: Any)>()) }
 }
 
+/// A coordinator account lease coupled to the original native account/link state.
+package struct ProtocolProjectionAdmission: Sendable {
+  let snapshot: ProtocolVerificationSnapshot
+  let tokenRef: String?
+  package let requireAccount: @Sendable () throws -> Void
+
+  package init(
+    snapshot: ProtocolVerificationSnapshot, tokenRef: String?,
+    requireAccount: @escaping @Sendable () throws -> Void
+  ) {
+    self.snapshot = snapshot
+    self.tokenRef = tokenRef
+    self.requireAccount = requireAccount
+  }
+
+  func requireCurrent(_ database: WorkspaceDatabase, _ c: PostgresConnection, writing: Bool) throws {
+    let state = try ProtocolActivationControl.state(c, locking: writing)
+    let record = try ProtocolActivationControl.capturedRecord(
+      database, state: state, snapshot: snapshot, allowingLaterRevision: true)
+    let membership = snapshot.capturedContext?.membership
+    if let tokenRef {
+      guard let reference = ProtocolCredentialReference(tokenRef), state.credentialReference == reference,
+        let membership, snapshot.wasObservedWithCredential(tokenRef),
+        record.binding == snapshot.record.binding,
+        let observation = record.observation, observation.binding == record.binding,
+        record.observedReference == reference
+      else { throw ProtocolActivationControl.failure }
+      try requireDevice(membership.deviceID, database, c, writing: writing)
+    } else {
+      guard membership == nil, !state.linkPresent else { throw ProtocolActivationControl.failure }
+      try requireDevice("local", database, c, writing: writing)
+    }
+    // The scope comparison is memory-only. Keep it adjacent to the protected effect and COMMIT.
+    try requireAccount()
+  }
+
+  private func requireDevice(
+    _ device: String, _ database: WorkspaceDatabase, _ c: PostgresConnection, writing: Bool
+  ) throws {
+    guard ProtocolActivationControl.bytesEqual(device, database.deviceId) else {
+      throw ProtocolActivationControl.failure
+    }
+    if writing {
+      // write() captures the stamp before waiting for the advisory lock. Compare the actual
+      // transaction-local value so a concurrent join or account replacement cannot misattribute it.
+      let stamp = try c.execute(
+        "SELECT COALESCE(NULLIF(current_setting('b4app.device_id', true), ''), 'local') AS device"
+      ).rows.first?.text("device")
+      guard stamp?.utf8.elementsEqual(device.utf8) == true else { throw ProtocolActivationControl.failure }
+    }
+  }
+}
+
 public enum ProtocolMembershipChange: Sendable, Equatable { case preserveIfUnchanged, replace }
 
 extension WorkspaceDatabase {
@@ -283,6 +336,34 @@ extension WorkspaceDatabase {
         record.observation = nil
         record.observedReference = nil
         try ProtocolActivationControl.store(c, record)
+      }
+    } catch { throw ProtocolActivationControl.failure }
+  }
+
+  /// Invalidate local comparison facts when the membership changes. Labels, token refreshes and
+  /// cursor/status updates for the same native membership preserve those facts byte for byte.
+  public func saveHubLink(_ link: HubLink, membershipChange: ProtocolMembershipChange) throws {
+    try saveHubLink(link, membershipChange: membershipChange, legacyOnly: false)
+  }
+
+  /// The earlier read can become stale while sign-in is suspended. Recheck under the same
+  /// exclusive fence used by the staged protocol writer before installing an unverified link.
+  package func saveLegacyHubLink(_ link: HubLink, membershipChange: ProtocolMembershipChange) throws {
+    try saveHubLink(link, membershipChange: membershipChange, legacyOnly: true)
+  }
+
+  private func saveHubLink(
+    _ link: HubLink, membershipChange: ProtocolMembershipChange, legacyOnly: Bool
+  ) throws {
+    do {
+      try write(exclusive: true, readCommitted: legacyOnly) { c -> Void in
+        if legacyOnly, try ProtocolActivationControl.syncState(c).requirement != .legacyOnly {
+          throw ProtocolActivationControl.failure
+        }
+        let previous = try one(c, HubLink.self, "SELECT * FROM \"hubLink\" WHERE \"id\" = 1 FOR UPDATE")
+        try ProtocolActivationControl.mutateMembership(
+          c, oldLink: previous, newLink: link, change: membershipChange)
+        try persistHubLink(c, link: link, insertingOnly: false)
       }
     } catch { throw ProtocolActivationControl.failure }
   }

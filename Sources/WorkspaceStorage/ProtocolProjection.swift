@@ -29,6 +29,7 @@ public struct ProtocolProjectionOwner: Sendable, CustomReflectable {
   fileprivate let database: WorkspaceDatabase
   fileprivate let binding: [String?]
   fileprivate let peerProfile: String
+  fileprivate let profileCreatedAt: String?
   public var customMirror: Mirror { Mirror(self, children: EmptyCollection<(label: String?, value: Any)>()) }
 }
 
@@ -135,6 +136,32 @@ extension WorkspaceDatabase {
     }
   }
 
+  /// Only a new coordinator-local profile can be enrolled. Import and sync use separate writers.
+  package func insertProtocolProjectionProfile(
+    _ profile: Connection, admission: ProtocolProjectionAdmission
+  ) throws -> Connection {
+    try ProjectionStore.transaction(self, admission: admission) { c in
+      try insert(c, "connections", profile)
+      return profile
+    }
+  }
+
+  package func prepareProtocolProjection(
+    profile: Connection, threadId: String, epoch: ProtocolProjectionEpoch,
+    coverage: ProtocolProjectionCoverage, admission: ProtocolProjectionAdmission
+  ) throws -> ProtocolProjectionPrecondition {
+    try ProjectionStore.transaction(self, admission: admission) { c in
+      try ProjectionStore.text(threadId)
+      let owner = try ProjectionStore.owner(self, c, connectionId: profile.id, threadId: threadId)
+      guard ProjectionStore.equal(owner.profileCreatedAt, profile.createdAt),
+        zip(owner.binding, ProjectionStore.profileBinding(profile)).allSatisfy({
+          ProjectionStore.equal($0.0, $0.1)
+        })
+      else { throw ProjectionStore.failure() }
+      return try prepareProtocolProjection(c, owner: owner, epoch: epoch, coverage: coverage)
+    }
+  }
+
   /// Initialize an absent subscription only. Reconfiguration/coverage widening requires A7 and is
   /// deliberately unavailable here; an existing exact subscription is returned without rewriting it.
   public func prepareProtocolProjection(
@@ -143,23 +170,30 @@ extension WorkspaceDatabase {
   ) throws -> ProtocolProjectionPrecondition {
     try ProjectionStore.transaction(self) { c in
       try ProjectionStore.checkOwner(self, c, owner)
-      let encoded = try ProjectionStore.coverage(c, owner: owner, epoch: epoch, coverage: coverage)
-      if try ProjectionStore.subscription(c, threadId: owner.threadId) == nil {
-        let stamp = try ProjectionStore.nextStamp(c, after: nil)
-        try c.execute(
-          """
-          INSERT INTO public."protocolSubscriptions"
-            ("threadId","connectionId","nativeThreadId",generation,"localObservationEpoch",channels,namespaces,coverage,"updatedAt")
-          VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8::jsonb,$9)
-          """,
-          [
-            owner.threadId, owner.connectionId, owner.nativeThreadId,
-            epoch.kind == "b4" ? epoch.id : nil, epoch.kind == "local" ? epoch.id : nil,
-            encoded.channels, encoded.namespaces, encoded.binding, stamp,
-          ])
-      }
-      return try ProjectionStore.state(c, owner: owner, epoch: epoch, coverage: coverage, encoded: encoded)
+      return try prepareProtocolProjection(c, owner: owner, epoch: epoch, coverage: coverage)
     }
+  }
+
+  private func prepareProtocolProjection(
+    _ c: PostgresConnection, owner: ProtocolProjectionOwner, epoch: ProtocolProjectionEpoch,
+    coverage: ProtocolProjectionCoverage
+  ) throws -> ProtocolProjectionPrecondition {
+    let encoded = try ProjectionStore.coverage(c, owner: owner, epoch: epoch, coverage: coverage)
+    if try ProjectionStore.subscription(c, threadId: owner.threadId) == nil {
+      let stamp = try ProjectionStore.nextStamp(c, after: nil)
+      try c.execute(
+        """
+        INSERT INTO public."protocolSubscriptions"
+          ("threadId","connectionId","nativeThreadId",generation,"localObservationEpoch",channels,namespaces,coverage,"updatedAt")
+        VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8::jsonb,$9)
+        """,
+        [
+          owner.threadId, owner.connectionId, owner.nativeThreadId,
+          epoch.kind == "b4" ? epoch.id : nil, epoch.kind == "local" ? epoch.id : nil,
+          encoded.channels, encoded.namespaces, encoded.binding, stamp,
+        ])
+    }
+    return try ProjectionStore.state(c, owner: owner, epoch: epoch, coverage: coverage, encoded: encoded)
   }
 
   /// Re-read after restart or an uncertain COMMIT result. No lost-reply rollback assertion, reset,
@@ -175,15 +209,41 @@ extension WorkspaceDatabase {
     }
   }
 
+  /// After COMMIT, read the public thread on the same lease that fences deletion and archive
+  /// replacement. An account change can suppress the notification but cannot undo the commit.
+  package func withVisibleProtocolProjection(
+    _ state: ProtocolProjectionPrecondition, admission: ProtocolProjectionAdmission,
+    _ publish: (ConversationThread) throws -> Void
+  ) throws {
+    try admission.requireAccount()
+    let owner = state.owner
+    guard owner.database === self else { throw ProjectionStore.failure() }
+    _ = try withVisibleThreadConnection(id: owner.threadId) { c in
+      try admission.requireCurrent(self, c, writing: false)
+      guard let thread = try threadWithActivity(c, id: owner.threadId),
+        ProjectionStore.equal(thread.connectionId, owner.connectionId),
+        ProjectionStore.equal(thread.nativeThreadId, owner.nativeThreadId)
+      else { return }
+      try admission.requireAccount()
+      try publish(thread)
+    }
+  }
+
   public func applyProtocolProjection(_ batch: ProtocolProjectionBatch) throws -> ProtocolProjectionCommit {
     try applyProtocolProjection(batch, observe: nil)
   }
 
+  package func applyProtocolProjection(
+    _ batch: ProtocolProjectionBatch, admission: ProtocolProjectionAdmission
+  ) throws -> ProtocolProjectionCommit {
+    try applyProtocolProjection(batch, admission: admission, observe: nil)
+  }
+
   func applyProtocolProjection(
-    _ batch: ProtocolProjectionBatch,
+    _ batch: ProtocolProjectionBatch, admission: ProtocolProjectionAdmission? = nil,
     observe: ((ProtocolProjectionStage) throws -> Void)?
   ) throws -> ProtocolProjectionCommit {
-    try ProjectionStore.transaction(self) { c in
+    try ProjectionStore.transaction(self, admission: admission) { c in
       let expected = batch.precondition, owner = expected.owner
       try ProjectionStore.checkOwner(self, c, owner)
       let encoded = try ProjectionStore.coverage(
@@ -259,14 +319,19 @@ private enum ProjectionStore {
   static func text(_ value: String, empty: Bool = false) throws {
     guard (empty || !value.isEmpty), !value.utf8.contains(0) else { throw failure() }
   }
-  static func transaction<T>(_ db: WorkspaceDatabase, _ body: (PostgresConnection) throws -> T) throws -> T {
+  static func transaction<T>(
+    _ db: WorkspaceDatabase, admission: ProtocolProjectionAdmission? = nil,
+    _ body: (PostgresConnection) throws -> T
+  ) throws -> T {
     do {
-      // Existing shared remoteApply fence precedes owner/subscription row locks. Exactly one BEGIN
-      // and actual COMMIT, including privacy verification and deferred SQL failures, is sanitized.
-      return try db.write { c in
+      // The admitted writer holds the exclusive fence so join, restore and RemoteApply cannot
+      // replace the native account while the profile, projection and cursor are being written.
+      return try db.write(exclusive: admission != nil, readCommitted: admission != nil) { c in
+        try admission?.requireCurrent(db, c, writing: true)
         try ProtocolGrantProtection.establish(c)
         let value = try body(c)
         try ProtocolGrantProtection.verify(c)
+        try admission?.requireCurrent(db, c, writing: true)
         return value
       }
     } catch { throw failure() }
@@ -278,6 +343,13 @@ private enum ProjectionStore {
     "id", "kind", "enabled", "profileRevision", "target", "peerProfile", "agentId", "nativeScope", "authMode",
     "authHeaderName", "authReference",
   ]
+  static func profileBinding(_ profile: Connection) -> [String?] {
+    [
+      profile.id, profile.kind.rawValue, profile.enabled ? "t" : "f", String(profile.profileRevision),
+      profile.target, profile.peerProfile?.rawValue, profile.agentId, profile.nativeScope,
+      profile.authMode?.rawValue, profile.authHeaderName, profile.authReference,
+    ]
+  }
   static let threadFields = [
     "id", "connectionId", "nativeThreadId", "nativeScope", "continuity", "userDeletedAt",
   ]
@@ -286,9 +358,10 @@ private enum ProjectionStore {
     _ db: WorkspaceDatabase, _ c: PostgresConnection, connectionId: String, threadId: String
   ) throws -> ProtocolProjectionOwner {
     // Fixed order shared with future tailored A6 operations: connection, thread, subscription.
+    let profileColumns = (profileFields + ["createdAt"]).map(Rows.quote).joined(separator: ",")
     guard
       let profile = try c.execute(
-        "SELECT \(profileFields.map(Rows.quote).joined(separator: ",")) FROM public.connections WHERE id=$1 FOR UPDATE",
+        "SELECT \(profileColumns) FROM public.connections WHERE id=$1 FOR UPDATE",
         [connectionId]
       ).rows.first,
       profile.text("kind") == "agentProtocol", profile.text("enabled") == "t",
@@ -315,7 +388,7 @@ private enum ProjectionStore {
     return ProtocolProjectionOwner(
       connectionId: connectionId, threadId: threadId, nativeThreadId: native,
       database: db, binding: profileFields.map { profile.text($0) } + threadFields.map { thread.text($0) },
-      peerProfile: peer)
+      peerProfile: peer, profileCreatedAt: profile.text("createdAt"))
   }
   static func checkOwner(
     _ db: WorkspaceDatabase, _ c: PostgresConnection, _ captured: ProtocolProjectionOwner
@@ -323,6 +396,7 @@ private enum ProjectionStore {
     guard captured.database === db else { throw failure() }
     let now = try owner(db, c, connectionId: captured.connectionId, threadId: captured.threadId)
     guard now.binding.count == captured.binding.count,
+      equal(now.profileCreatedAt, captured.profileCreatedAt),
       zip(now.binding, captured.binding).allSatisfy({ equal($0.0, $0.1) })
     else { throw failure() }
   }

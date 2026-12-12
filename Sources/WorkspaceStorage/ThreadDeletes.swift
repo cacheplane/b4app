@@ -14,6 +14,12 @@ extension WorkspaceDatabase {
   /// exactly as for local writes. The callback must not suspend or reenter the database.
   @discardableResult
   public func withVisibleThread(id: String, _ publish: () -> Void) throws -> Bool {
+    try withVisibleThreadConnection(id: id) { _ in publish() }
+  }
+
+  func withVisibleThreadConnection(
+    id: String, _ publish: (PostgresConnection) throws -> Void
+  ) throws -> Bool {
     try read { c in
       try c.execute("BEGIN")
       do {
@@ -22,7 +28,7 @@ extension WorkspaceDatabase {
         let visible = try !c.execute(
           #"SELECT 1 FROM "threads" WHERE "id" = $1 AND "userDeletedAt" IS NULL FOR SHARE"#, [id]
         ).rows.isEmpty
-        if visible { publish() }
+        if visible { try publish(c) }
         try c.execute("COMMIT")
         return visible
       } catch {

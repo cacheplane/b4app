@@ -544,10 +544,11 @@ public actor HubSync {
     guard !closed else { throw WorkspaceError(.signedOut, AccountManager.signedOutMessage) }
     try await secretStore.put(ref, value: enrolled.token)
     do {
-      try database.saveHubLink(
+      try database.saveLegacyHubLink(
         WorkspaceDatabase.HubLink(
           url: base.absoluteString, deviceId: enrolled.deviceId, deviceName: name, tokenRef: ref.rawValue,
-          orgSlug: enrolled.org.slug, username: enrolled.user.username, joinedAt: Timestamp.now()))
+          orgSlug: enrolled.org.slug, username: enrolled.user.username, joinedAt: Timestamp.now()),
+        membershipChange: .preserveIfUnchanged)
       try database.saveDevice(id: enrolled.deviceId, name: name)
     } catch {
       _ = try? await secretStore.remove(ref)

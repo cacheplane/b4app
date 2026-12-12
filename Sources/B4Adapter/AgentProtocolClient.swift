@@ -80,7 +80,7 @@ public struct AgentProtocolClient: Sendable {
       timeout: timeout)
   }
 
-  private static func normalize(_ raw: String) throws -> URL {
+  package static func normalize(_ raw: String) throws -> URL {
     guard !raw.contains("\\"),
       !raw.unicodeScalars.contains(where: {
         CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0)
@@ -128,7 +128,7 @@ public struct AgentProtocolClient: Sendable {
     return result
   }
 
-  private static func validateHeaderName(_ name: String) throws {
+  package static func validateHeaderName(_ name: String) throws {
     let token = CharacterSet(
       charactersIn: "!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
     let forbidden: Set<String> = [

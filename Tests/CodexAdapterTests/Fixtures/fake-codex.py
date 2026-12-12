@@ -101,16 +101,22 @@ def thread_record(thread_id, cwd, name=None):
     }
 
 
-def stream_message(thread_id, turn_id, text):
-    item_id = "item_%s_msg" % turn_id
-    notify("item/started", {"threadId": thread_id, "turnId": turn_id,
-                            "item": {"id": item_id, "type": "agentMessage", "text": ""}, "startedAtMs": 1})
+def stream_message(thread_id, turn_id, text, phase=None, item_id=None):
+    item_id = item_id or "item_%s_msg" % turn_id
+
+    def message(body):
+        # As the app-server sends it: `phase` on both the started and the completed item.
+        item = {"id": item_id, "type": "agentMessage", "text": body}
+        if phase:
+            item["phase"] = phase
+        return item
+
+    notify("item/started", {"threadId": thread_id, "turnId": turn_id, "item": message(""), "startedAtMs": 1})
     half = max(1, len(text) // 2)
     for piece in (text[:half], text[half:]):
         if piece:
             notify("item/agentMessage/delta", {"threadId": thread_id, "turnId": turn_id, "itemId": item_id, "delta": piece})
-    notify("item/completed", {"threadId": thread_id, "turnId": turn_id,
-                              "item": {"id": item_id, "type": "agentMessage", "text": text}, "completedAtMs": 2})
+    notify("item/completed", {"threadId": thread_id, "turnId": turn_id, "item": message(text), "completedAtMs": 2})
 
 
 finished = {}
@@ -354,7 +360,7 @@ while True:
         thread_id = params["threadId"]
         turns = [{"id": "turn_h1", "status": "completed", "error": None, "items": [
             {"id": "u_h1", "type": "userMessage", "content": [{"type": "text", "text": "earlier question"}]},
-            {"id": "a_h1", "type": "agentMessage", "text": "earlier answer"},
+            {"id": "a_h1", "type": "agentMessage", "text": "earlier answer", "phase": "final_answer"},
         ]}]
         turns += [{"id": t, "status": s, "error": None, "items": []} for (t, s) in finished.get(thread_id, [])]
         if params.get("sortDirection") == "desc":
@@ -461,7 +467,12 @@ while True:
             notify("turn/plan/updated", {"threadId": thread_id, "turnId": turn_id, "explanation": "Reading is done.",
                                          "plan": [{"step": "Read", "status": "completed"},
                                                   {"step": "Write", "status": "inProgress"}]})
-        stream_message(thread_id, turn_id, reply)
+        if "phased" in text:
+            # A commentary message, then the reply as the final answer.
+            stream_message(thread_id, turn_id, "Looking around.", phase="commentary", item_id="item_%s_c" % turn_id)
+            stream_message(thread_id, turn_id, reply, phase="final_answer")
+        else:
+            stream_message(thread_id, turn_id, reply)
         finish_turn(thread_id, turn_id, "completed")
         if "unsent" in text:
             # A turn the runtime starts on its own, with nothing sent for it.

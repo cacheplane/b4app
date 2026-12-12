@@ -743,6 +743,16 @@ public final class WorkspaceDatabase: Sendable {
     try read { try byId($0, DisplayItem.self, "displayItems", id) }
   }
 
+  /// The thread's item with this native id (the first, as `upsertDisplayItem` replaces).
+  public func displayItem(threadId: String, nativeItemId: String) throws -> DisplayItem? {
+    try read {
+      try one(
+        $0, DisplayItem.self,
+        "SELECT * FROM \"displayItems\" WHERE \"threadId\" = $1 AND \"nativeItemId\" = $2 ORDER BY \"sequence\" LIMIT 1",
+        [threadId, nativeItemId])
+    }
+  }
+
   public func updateDisplayItem(
     id: String, _ mutate: @Sendable (inout DisplayItem) -> Void
   ) throws -> DisplayItem? {
@@ -1115,19 +1125,6 @@ public final class WorkspaceDatabase: Sendable {
   /// meanwhile.
   public func saveHubLink(_ link: HubLink) throws {
     try saveHubLink(link, membershipChange: .preserveIfUnchanged)
-  }
-
-  /// Invalidate local comparison facts when the membership changes. Labels, token refreshes and
-  /// cursor/status updates for the same native membership preserve those facts byte for byte.
-  public func saveHubLink(_ link: HubLink, membershipChange: ProtocolMembershipChange) throws {
-    do {
-      try write(exclusive: true) { c -> Void in
-        let previous = try one(c, HubLink.self, "SELECT * FROM \"hubLink\" WHERE \"id\" = 1 FOR UPDATE")
-        try ProtocolActivationControl.mutateMembership(
-          c, oldLink: previous, newLink: link, change: membershipChange)
-        try persistHubLink(c, link: link, insertingOnly: false)
-      }
-    } catch { throw ProtocolActivationControl.failure }
   }
 
   /// Transaction borrower only. The owner already locked hubLink→control and owns rollback/COMMIT.

@@ -1209,7 +1209,7 @@ public actor AccountManager {
           nextLink, membershipChange: .replace, expectedProtocolSnapshot: original,
           expectedPreviousTokenRef: link?.tokenRef)
       } else {
-        try database.saveHubLink(nextLink, membershipChange: .replace)
+        try database.saveLegacyHubLink(nextLink, membershipChange: .replace)
       }
       wroteLink = true
       try database.saveDevice(id: session.deviceId, name: name)

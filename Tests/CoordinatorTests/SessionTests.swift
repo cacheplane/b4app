@@ -292,6 +292,21 @@ actor EventCollector {
     await h.stop()
   }
 
+  /// Codex's `phase` survives the coordinator, including a streamed message's completion, since the
+  /// transcript reads an ended turn's answer by it.
+  @Test func aCodexMessageKeepsItsPhase() async throws {
+    let h = try await Harness.start()
+    let connection = try await h.addCodex()
+    let thread = try await h.newThread(connection)
+    let turn = try await h.send(thread, "phased hello")
+    _ = try await h.events.waitFor { $0.kind == .turnFinished && $0.turnId == turn.id }
+    let messages = try await h.read(thread).items.filter { $0.type == "agentMessage" }
+    #expect(messages.map { $0.payload["phase"]?.stringValue } == ["commentary", "final_answer"])
+    #expect(
+      messages.map { $0.payload["text"]?.stringValue } == ["Looking around.", "Hello from fake Codex."])
+    await h.stop()
+  }
+
   /// `updatedAt` is when a terminal turn ended (the transcript's duration reads it), so a late
   /// acknowledgement of an ended turn does not move it.
   @Test func aLateAcknowledgementLeavesAnEndedTurnAlone() async throws {
