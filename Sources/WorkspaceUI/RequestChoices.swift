@@ -42,10 +42,12 @@ struct RequestChoices: Equatable {
     question["multiSelect"]?.boolValue == true && !(question["options"]?.arrayValue ?? []).isEmpty
   }
 
-  /// A several-answer question's answer: the chosen labels in the order the question lists them, then
-  /// what was typed, when anything was.
-  static func answer(options: [String], chosen: Set<String>, other: String) -> [String] {
+  /// A several-answer question's answer: the labels of the chosen options (by position, so two options
+  /// with one label are ticked apart) in the order the question lists them, then what was typed, when
+  /// anything was.
+  static func answer(options: [String], chosen: Set<Int>, other: String) -> [String] {
     let typed = other.trimmingCharacters(in: .whitespacesAndNewlines)
-    return options.filter(chosen.contains) + (typed.isEmpty ? [] : [typed])
+    let labels = options.indices.filter(chosen.contains).map { options[$0] }
+    return labels + (typed.isEmpty ? [] : [typed])
   }
 }
