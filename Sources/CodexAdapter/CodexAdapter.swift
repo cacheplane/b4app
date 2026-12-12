@@ -441,13 +441,20 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
         try await startSteered(ref, text: text, itemId: itemId, server: server)
         return
       }
-      if Self.saysRpc(failure, "expected active turn id") {
+      // Refusals: another turn runs than the one named, or the running turn takes no message (a
+      // compaction answers "cannot steer a compact turn", codex-cli 0.166.0).
+      let refusals = [
+        (
+          "expected active turn id",
+          "Codex is running another turn on this thread, so the message was not sent."
+        ),
+        ("cannot steer a compact turn", "Codex is compacting this thread, so the message was not sent."),
+      ]
+      if let (_, words) = refusals.first(where: { Self.saysRpc(failure, $0.0) }) {
         var details = failure.details?.objectValue ?? [:]
         details["reason"] = "steer_refused"
         details["nativeMessage"] = .string(failure.message)
-        throw WorkspaceError(
-          .protocolInvalid, "Codex is running another turn on this thread, so the message was not sent.",
-          details: .object(details))
+        throw WorkspaceError(.protocolInvalid, words, details: .object(details))
       }
       throw Self.openElsewhere(failure) ?? failure
     }

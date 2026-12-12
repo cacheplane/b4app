@@ -547,7 +547,7 @@ struct TranscriptRow: View {
         TaskListRow(display: display)
       }
     case .system:
-      Text(item.type).llaCaption()
+      Text(DenseTranscript.systemText(of: item)).llaCaption()
     }
   }
 }
