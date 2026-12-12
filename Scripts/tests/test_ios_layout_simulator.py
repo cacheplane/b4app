@@ -172,7 +172,7 @@ class SimulatorWorkflowTests(unittest.TestCase):
                     calls = (root / 'calls').read_text().splitlines()
                     self.assertEqual(calls[0], f'simctl bootstatus {FIRST} -b')
                     if status == 0:
-                        # One launch of the harness after the boot and before the tests (D-280).
+                        # One launch of the harness after the boot and before the tests (D-283).
                         self.assertEqual([c.split()[1] for c in calls[1:]], ['install', 'launch', 'terminate'])
                     else:
                         self.assertEqual(len(calls), 1)
