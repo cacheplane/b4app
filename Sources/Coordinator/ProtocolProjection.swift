@@ -7,14 +7,14 @@ import WorkspaceStorage
 /// Enrollment lasts for this account scope. A later scope must reauthorize the profile before
 /// using its durable projection. RPC, import and adapter events do not enroll profiles.
 struct StagedProtocolProfile: Sendable {
-  fileprivate let profile: Connection
-  fileprivate let admission: ProtocolProjectionAdmission
+  let profile: Connection
+  let admission: ProtocolProjectionAdmission
 }
 
 struct StagedProtocolProjection: Sendable {
   let precondition: ProtocolProjectionPrecondition
-  fileprivate let session: ObjectIdentifier
-  fileprivate let admission: ProtocolProjectionAdmission
+  let session: ObjectIdentifier
+  let admission: ProtocolProjectionAdmission
 }
 
 extension SessionService {

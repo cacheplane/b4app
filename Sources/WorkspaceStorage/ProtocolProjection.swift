@@ -27,9 +27,9 @@ public struct ProtocolProjectionOwner: Sendable, CustomReflectable {
   public let threadId: String
   public let nativeThreadId: String
   fileprivate let database: WorkspaceDatabase
-  fileprivate let binding: [String?]
+  let binding: [String?]
   fileprivate let peerProfile: String
-  fileprivate let profileCreatedAt: String?
+  let profileCreatedAt: String?
   public var customMirror: Mirror { Mirror(self, children: EmptyCollection<(label: String?, value: Any)>()) }
 }
 
@@ -39,8 +39,8 @@ public enum ProtocolProjectionEpoch: Sendable, Equatable {
   public static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.kind == rhs.kind && lhs.id.utf8.elementsEqual(rhs.id.utf8)
   }
-  fileprivate var kind: String { if case .b4 = self { "b4" } else { "local" } }
-  fileprivate var id: String {
+  var kind: String { if case .b4 = self { "b4" } else { "local" } }
+  var id: String {
     switch self {
     case .b4(let id), .local(let id): id
     }
@@ -63,8 +63,8 @@ public struct ProtocolProjectionPrecondition: Sendable {
   public let appliedEventId: String?
   public let appliedSequence: UInt64?
   public let revision: String
-  fileprivate let owner: ProtocolProjectionOwner
-  fileprivate let coverage: ProtocolProjectionCoverage
+  package let owner: ProtocolProjectionOwner
+  let coverage: ProtocolProjectionCoverage
 }
 
 public enum ProtocolProjectionPosition: Sendable {
@@ -87,7 +87,7 @@ public struct ProtocolProjectionPresentation: Sendable {
 
 /// Whole private partial-state images, never additive deltas. Root/predecessor associations can be
 /// filled once, but a conflict refuses. No incoming event can acknowledge a local operation: existing
-/// localTurnId/submissionId are preserved; A6 receipt reconciliation is a separate future boundary.
+/// localTurnId/submissionId are preserved; only receipt reconciliation can supply these links.
 public struct ProtocolProjectionSegment: Sendable {
   public let namespace: [String]
   public let nativeRunId: String
@@ -275,7 +275,9 @@ extension WorkspaceDatabase {
       let stamp = try ProjectionStore.nextStamp(c, after: current.revision)
       var linked: [(ProtocolProjectionSegment, String?)] = []
       for segment in batch.segments {
-        linked.append((segment, try ProjectionStore.saveSegment(c, owner, expected.epoch, segment, stamp)))
+        let local = try ProjectionStore.saveSegment(
+          c, owner, expected.epoch, segment, stamp, indexItems: admission != nil)
+        linked.append((segment, local))
       }
       try observe?(.segments)
       var changed: [String] = []
@@ -302,7 +304,7 @@ extension WorkspaceDatabase {
   }
 }
 
-private enum ProjectionStore {
+enum ProjectionStore {
   static let maximumSequence: UInt64 = 9_007_199_254_740_991
   static func failure() -> WorkspaceError {
     WorkspaceError(.protocolInvalid, "The protocol projection could not be committed.")
@@ -560,7 +562,7 @@ private enum ProjectionStore {
   }
   static func saveSegment(
     _ c: PostgresConnection, _ owner: ProtocolProjectionOwner, _ epoch: ProtocolProjectionEpoch,
-    _ segment: ProtocolProjectionSegment, _ stamp: String
+    _ segment: ProtocolProjectionSegment, _ stamp: String, indexItems: Bool
   ) throws -> String? {
     let key: [String?] = [
       owner.connectionId, owner.threadId, epoch.kind, epoch.id, try json(segment.namespace),
@@ -578,17 +580,29 @@ private enum ProjectionStore {
     ] {
       if let stored = old?.text(column), let incoming, !equal(stored, incoming) { throw failure() }
     }
+    // Keep the private image opaque. Index locally derived item IDs separately so that a
+    // receipt arriving after the last event can attach those items without replaying the event.
+    let itemIds = segment.presentation.map { item in
+      "protocol.v1." + identity(owner, epoch, segment, item: item.nativeItemId).base64EncodedString()
+    }
+    let index = indexItems ? try json(itemIds) : nil
     try ProtocolGrantProtection.verify(c)
     let saved = try c.execute(
       """
       INSERT INTO public."protocolRunSegments" AS retained
         ("connectionId","threadId","identityEpochKind","identityEpochId",namespace,"nativeRunId","rootRunId","predecessorRunId",facts,"updatedAt")
-      VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9::jsonb,$10)
+      VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,
+        CASE WHEN $11::jsonb IS NULL THEN $9::jsonb ELSE jsonb_build_object(
+          'format','projection-v1','image',$9::jsonb,'projectedItems',$11::jsonb) END,$10)
       ON CONFLICT ("connectionId","threadId","identityEpochKind","identityEpochId",namespace,"nativeRunId") DO UPDATE SET
         "rootRunId"=COALESCE(retained."rootRunId",EXCLUDED."rootRunId"),
         "predecessorRunId"=COALESCE(retained."predecessorRunId",EXCLUDED."predecessorRunId"),
-        facts=EXCLUDED.facts,"updatedAt"=EXCLUDED."updatedAt"
-      """, key + [segment.rootRunId, segment.predecessorRunId, segment.facts.source, stamp])
+        facts=CASE WHEN $11::jsonb IS NULL OR retained.facts->>'format' IS DISTINCT FROM 'projection-v1'
+          THEN EXCLUDED.facts ELSE jsonb_set(EXCLUDED.facts,'{projectedItems}',
+            (SELECT COALESCE(jsonb_agg(DISTINCT item),'[]'::jsonb)
+             FROM jsonb_array_elements((retained.facts->'projectedItems') || $11::jsonb) AS elements(item)))
+          END,"updatedAt"=EXCLUDED."updatedAt"
+      """, key + [segment.rootRunId, segment.predecessorRunId, segment.facts.source, stamp, index])
     guard saved.affected == 1 else { throw failure() }
     return old?.text("localTurnId")
   }
@@ -604,7 +618,7 @@ private enum ProjectionStore {
   static func savePresentation(
     _ c: PostgresConnection, _ owner: ProtocolProjectionOwner, _ epoch: ProtocolProjectionEpoch,
     _ segment: ProtocolProjectionSegment, _ item: ProtocolProjectionPresentation, _ localTurn: String?,
-    _ stamp: String
+    _ stamp: String, inserting: Bool = false
   ) throws -> String {
     // Keep exact raw namespace separately in the segment; this local composite ID is never an
     // upstream selector. Full length-framed identity is retained, not a hash used as equality proof.
@@ -614,7 +628,7 @@ private enum ProjectionStore {
       [id]
     ).rows.first
     if let old {
-      guard equal(old.text("threadId"), owner.threadId), equal(old.text("nativeItemId"), id),
+      guard !inserting, equal(old.text("threadId"), owner.threadId), equal(old.text("nativeItemId"), id),
         old.text("role") == item.role.rawValue
       else { throw failure() }
       if let turn = old.text("turnId") {

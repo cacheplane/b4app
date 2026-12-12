@@ -1,0 +1,304 @@
+import B4Adapter
+import Foundation
+import Testing
+import WorkspaceProtocol
+
+@testable import Coordinator
+@testable import WorkspaceStorage
+
+/// A single linked account exercises both the A5 event writer and A6 receipt writer.
+enum ProtocolOperationTests {
+  static func verify(in scope: AccountScope, coverage: ProtocolProjectionCoverage) async throws {
+    let db = scope.database
+    let sessions = scope.sessions
+    let peer = OperationPeer()
+    let link = peer.link
+    let native = UUID()
+    await #expect(throws: WorkspaceError.self) {
+      try await sessions.createStagedProtocolThread(connectionId: "owned", id: native, via: link)
+    }
+    let thread = try await sessions.createStagedProtocolThread(connectionId: "owned", id: native, via: link)
+    #expect(await peer.creations == [native, native])
+    let epoch = ProtocolProjectionEpoch.b4(peer.generation)
+    let prepared = try await sessions.prepareStagedProtocolProjection(
+      connectionId: "owned", threadId: thread.id, epoch: epoch, coverage: coverage)
+    let id = peer.token
+    let message = UUID()
+    let action = AgentProtocol.Action.start(message: message, text: "hello")
+    func send(_ attempt: ProtocolAttempt) async throws -> ProtocolOperationState {
+      try await sessions.stagedProtocolOperation(
+        prepared, id: id, action: action, attempt: attempt, via: link)
+    }
+    await #expect(throws: WorkspaceError.self) {
+      try await sessions.stagedProtocolOperation(
+        prepared, id: id, action: action, attempt: .submit, via: peer.offline)
+    }
+    #expect(try db.turns(threadId: thread.id).isEmpty)
+    _ = try db.write { c in
+      try c.execute(
+        """
+        CREATE CONSTRAINT TRIGGER refuse_intent AFTER INSERT ON public."protocolOperations"
+          DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.refuse_projection_commit()
+        """)
+    }
+    await #expect(throws: WorkspaceError.self) { try await send(.submit) }
+    #expect(try db.turns(threadId: thread.id).isEmpty)
+    #expect(try db.displayItems(threadId: thread.id).isEmpty)
+    #expect(await peer.commands.isEmpty)
+    _ = try db.write { try $0.execute(#"DROP TRIGGER refuse_intent ON public."protocolOperations""#) }
+    #expect(try await send(.submit).status == .unknown)
+    #expect(try await send(.check).status == .noMatch)
+    #expect(try await send(.retry).status == .unknown)
+    let commands = await peer.commands
+    #expect(commands.count == 2 && commands.first == commands.last)
+    #expect(commands.first?["metadata"]?["b4"]?["submissionId"] == .string(id.uuidString.lowercased()))
+    #expect(try db.turns(threadId: thread.id).map(\.submission) == [.unknown])
+    #expect(try db.displayItems(threadId: thread.id).count == 1)
+
+    // The event arrives first. Its matching message must not acknowledge the operation.
+    let segment = ProtocolProjectionSegment(
+      namespace: [], nativeRunId: peer.runID, rootRunId: peer.runID,
+      facts: try ProtocolProjectionJSON(utf8: Data(#"{"partial":true}"#.utf8)),
+      presentation: [
+        ProtocolProjectionPresentation(
+          nativeItemId: message.uuidString.lowercased(), role: .user, content: .text("hello")),
+        ProtocolProjectionPresentation(nativeItemId: "response", role: .assistant, content: .text("ready")),
+      ])
+    _ = try await sessions.applyStagedProtocolProjection(
+      prepared, position: .b4(eventId: "b4e1.\(peer.generation).1", sequence: 1), segments: [segment])
+    #expect(try db.turns(threadId: thread.id).first?.nativeTurnId == nil)
+    _ = try db.write { c in
+      try c.execute(
+        """
+        CREATE CONSTRAINT TRIGGER refuse_receipt AFTER UPDATE ON public."protocolOperations"
+          DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.refuse_projection_commit()
+        """)
+    }
+    await #expect(throws: WorkspaceError.self) { try await send(.retry) }
+    #expect(try db.turns(threadId: thread.id).map(\.submission) == [.unknown])
+    _ = try db.write { try $0.execute(#"DROP TRIGGER refuse_receipt ON public."protocolOperations""#) }
+    #expect(try await send(.retry).status == .accepted)
+    #expect(try await send(.retry).run == peer.runID)
+    #expect(await peer.commands.count == 2)
+    #expect(try db.turns(threadId: thread.id).map(\.nativeTurnId) == [peer.runID])
+    let confirmed = try #require(try db.turn(operationId: id.uuidString.lowercased()))
+    #expect(try db.displayItems(threadId: thread.id).map(\.turnId) == [confirmed.id, confirmed.id])
+    await #expect(throws: WorkspaceError.self) {
+      try await sessions.stagedProtocolOperation(
+        prepared, id: id, action: .start(message: message, text: "different"), attempt: .retry, via: link)
+    }
+    let run = try #require(UUID(uuidString: peer.runID))
+    let stop = UUID()
+    func cancel(_ target: UUID, _ attempt: ProtocolAttempt) async throws -> ProtocolOperationState {
+      try await sessions.stagedProtocolOperation(
+        prepared, id: target == run ? stop : UUID(), action: .stop(run: target), attempt: attempt, via: link)
+    }
+    #expect(try await cancel(UUID(), .submit).status == .unknown)
+    #expect(try await cancel(run, .submit).status == .stopping)
+    #expect(try db.turns(threadId: thread.id).first?.outcome == nil)
+    #expect(try await cancel(run, .check).status == .completed)
+    #expect(try db.turns(threadId: thread.id).first?.outcome == .completed)
+    #expect(await peer.cancelled == [run])
+    await peer.advanceSegment()
+    let staleStop = try await sessions.stagedProtocolOperation(
+      prepared, id: UUID(), action: .stop(run: run), attempt: .submit, via: link)
+    #expect(staleStop.status == .unknown)
+    #expect(await peer.cancelled == [run])
+    let outcome = try await sessions.checkStagedProtocolOperation(prepared, id: id, via: link)
+    #expect(outcome.status == .completed)
+    let nextID = UUID()
+    let nextAction = AgentProtocol.Action.start(message: UUID(), text: "next")
+    let next = try await sessions.stagedProtocolOperation(
+      prepared, id: nextID, action: nextAction, attempt: .submit, via: link)
+    #expect(next.status == .unknown)
+    #expect(try db.turns(threadId: thread.id).count == 2)
+    let nextTurn = try #require(try db.turn(operationId: nextID.uuidString.lowercased()))
+    let beforeAbandon = await peer.commands.count
+    await peer.onSearch {
+      _ = try db.updateTurn(id: nextTurn.id) {
+        $0.status = .terminal
+        $0.outcome = .failed
+      }
+    }
+    await #expect(throws: WorkspaceError.self) {
+      try await sessions.stagedProtocolOperation(
+        prepared, id: nextID, action: nextAction, attempt: .retry, via: link)
+    }
+    #expect(await peer.commands.count == beforeAbandon)
+    try await verifyUncertainOperations(scope, peer, prepared, coverage)
+  }
+
+  static func verifyRevocation(in scope: AccountScope) async throws {
+    let peer = OperationPeer()
+    await #expect(throws: WorkspaceError.self) {
+      try await scope.sessions.createStagedProtocolThread(connectionId: "owned", id: UUID(), via: peer.link)
+    }
+    #expect(await peer.creations.isEmpty)
+  }
+
+  private static func verifyUncertainOperations(
+    _ scope: AccountScope, _ peer: OperationPeer, _ prepared: StagedProtocolProjection,
+    _ coverage: ProtocolProjectionCoverage
+  ) async throws {
+    let sessions = scope.sessions
+    let link = peer.link
+    let run = try #require(UUID(uuidString: peer.runID))
+    let injection = AgentProtocol.Action.inject(run: run, text: "more")
+    let refusals: [(AgentProtocolDiagnostic, ProtocolOperationState.Status)] = [
+      (.submissionConflict, .conflict), (.submissionTargetGone, .gone), (.receiptExpired, .expired),
+    ]
+    for (diagnostic, expected) in refusals {
+      let id = UUID()
+      await peer.refuse(with: diagnostic)
+      let refusal = try await sessions.stagedProtocolOperation(
+        prepared, id: id, action: injection, attempt: .submit, via: link)
+      #expect(refusal.status == expected)
+      let count = await peer.commands.count
+      let retry = try await sessions.stagedProtocolOperation(
+        prepared, id: id, action: injection, attempt: .retry, via: link)
+      #expect(retry.status == expected)
+      #expect(await peer.commands.count == count)
+    }
+    await peer.refuse(with: nil)
+    let delayed = UUID()
+    _ = try await sessions.stagedProtocolOperation(
+      prepared, id: delayed, action: injection, attempt: .submit, via: link)
+    let beforeLookup = await peer.commands.count
+    let db = scope.database
+    await peer.onSearch {
+      _ = try db.write { c in
+        try c.execute(
+          #"UPDATE "protocolOperations" SET "createdAt"='2000-01-01T00:00:00.000000Z' WHERE "operationId"=$1"#,
+          [delayed.uuidString.lowercased()])
+      }
+    }
+    await #expect(throws: WorkspaceError.self) {
+      try await sessions.stagedProtocolOperation(
+        prepared, id: delayed, action: injection, attempt: .retry, via: link)
+    }
+    #expect(await peer.commands.count == beforeLookup)
+
+    let generic = Connection(
+      id: "generic", kind: .agentProtocol, label: "Generic", target: "https://example.invalid",
+      nativeScope: #"["agent-protocol-v1","agentProtocol","https://example.invalid"]"#,
+      peerProfile: .agentProtocol, agentId: "fixture", authMode: .some(.none))
+    try await sessions.insertStagedProtocolProfile(generic)
+    let thread = try await sessions.createStagedProtocolThread(
+      connectionId: generic.id, id: UUID(), via: link)
+    let local = try await sessions.prepareStagedProtocolProjection(
+      connectionId: generic.id, threadId: thread.id, epoch: .local("local"), coverage: coverage)
+    let token = UUID()
+    let action = AgentProtocol.Action.start(message: UUID(), text: "generic")
+    let first = try await sessions.stagedProtocolOperation(
+      local, id: token, action: action, attempt: .submit, via: link)
+    let count = await peer.commands.count
+    let retry = try await sessions.stagedProtocolOperation(
+      local, id: token, action: action, attempt: .retry, via: link)
+    #expect(first.status == .unknown && retry.status == .unknown)
+    #expect(await peer.commands.count == count)
+  }
+}
+
+private actor OperationPeer: ProtocolOperationTransport {
+  let generation = UUID().uuidString.lowercased()
+  let token = UUID()
+  let runID = UUID().uuidString.lowercased()
+  var successor: String?
+  var current: String { successor ?? runID }
+
+  func advanceSegment() { successor = UUID().uuidString.lowercased() }
+
+  var creations: [UUID] = []
+  var commands: [AgentProtocol.Object] = []
+  var cancelled: [UUID] = []
+  var refusal: AgentProtocolDiagnostic?
+  var pendingSearch: (@Sendable () throws -> Void)?
+
+  func onSearch(_ action: @escaping @Sendable () throws -> Void) { pendingSearch = action }
+
+  func refuse(with diagnostic: AgentProtocolDiagnostic?) { refusal = diagnostic }
+
+  nonisolated var link: StagedProtocolLink {
+    StagedProtocolLink(
+      online: { true }, observing: { _, _, _ in true }, receiptSeconds: 604_800, transport: { _ in self })
+  }
+
+  nonisolated var offline: StagedProtocolLink {
+    StagedProtocolLink(
+      online: { false }, observing: { _, _, _ in false }, receiptSeconds: nil, transport: { _ in self })
+  }
+
+  func createThread(_ request: AgentProtocol.ThreadCreateRequest) async throws -> AgentProtocol.Thread {
+    creations.append(request.threadID)
+    #expect(request.body["if_exists"] == .string("do_nothing"))
+    if creations.count == 1 { throw AgentProtocolTransportError.invalidResponse }
+    return try await thread(id: request.threadID)
+  }
+
+  func command(threadID: String, command: AgentProtocol.Command) async throws -> AgentProtocolFrame {
+    commands.append(command.params)
+    if let refusal { throw refusal }
+    throw AgentProtocolTransportError.invalidResponse
+  }
+
+  func cancelRun(id: UUID, wait: Bool) async throws {
+    cancelled.append(id)
+    #expect(!wait)
+  }
+
+  func lookupOperation(_ query: AgentProtocol.OperationLookupRequest) async throws -> [AgentProtocol.B4Run] {
+    if let pendingSearch {
+      self.pendingSearch = nil
+      try pendingSearch()
+      return []
+    }
+    #expect(query.submissionID.rawValue == token)
+    #expect(query.operationThreadID.rawValue == creations.first)
+    guard commands.count >= 2 else { return [] }
+    return [try JSONDecoder().decode(AgentProtocol.B4Run.self, from: runData())]
+  }
+
+  func run(id: UUID) async throws -> AgentProtocol.Run {
+    #expect(id.uuidString.lowercased() == current)
+    return try JSONDecoder().decode(AgentProtocol.Run.self, from: runData())
+  }
+
+  private func runData() throws -> Data {
+    let native = try #require(creations.first).uuidString.lowercased()
+    let operation = token.uuidString.lowercased()
+    let status = cancelled.isEmpty ? "pending" : "success"
+    let phase = cancelled.isEmpty ? "running" : "settled"
+    let reason = cancelled.isEmpty ? "" : #","reason":"completed""#
+    let body = """
+      {"run_id":"\(current)","thread_id":"\(native)","status":"\(status)",
+       "created_at":"2026-11-05T12:00:00Z","updated_at":"2026-11-05T12:00:00Z",
+       "metadata":{"b4":{"v":1,"generation":"\(generation)","turnId":"\(runID)",
+       "submissionId":"\(operation)","phase":"\(phase)","continuation":"none","effectsUncertain":false,
+       "acceptedAt":"2026-11-05T12:00:00Z"\(reason),
+       "lookup":{"state":"accepted","submissionKind":"b4","submissionId":"\(operation)",
+       "receipt":{"submissionId":"\(operation)","submissionKind":"b4","runId":"\(runID)",
+       "turnId":"\(runID)","acceptedAt":"2026-11-05T12:00:00Z","replayed":false,"disposition":"accepted"}}}}}
+      """
+    return Data(body.utf8)
+  }
+
+  func thread(id: UUID) async throws -> AgentProtocol.Thread {
+    let status = cancelled.isEmpty ? "pending" : "success"
+    let phase = cancelled.isEmpty ? "running" : "settled"
+    let state = cancelled.isEmpty ? "running" : "completed"
+    let reason = cancelled.isEmpty ? "" : #","reason":"completed""#
+    let body = """
+      {"thread_id":"\(id.uuidString.lowercased())","status":"idle",
+       "created_at":"2026-11-05T12:00:00Z","updated_at":"2026-11-05T12:00:00Z",
+       "metadata":{"b4":{"v":1,"generation":"\(generation)","throughSeq":1,
+       "eventId":"b4e1.\(generation).1","revision":"r","maintenance":null,"pending":[],"activity":[],
+       "history":{"anchor":"a","complete":true,"nextBefore":null},
+       "retention":{"replaySeconds":1,"replayBytes":1,"oldestSeq":1,"latestSeq":1,
+       "receiptSecondsAfterSettlement":604800},
+       "turn":{"turnId":"\(runID)","currentRunId":"\(current)","state":"\(state)","continuation":"none"},
+       "run":{"runId":"\(current)","turnId":"\(runID)","agentId":"fixture","status":"\(status)",
+       "phase":"\(phase)","continuation":"none","effectsUncertain":false\(reason)}}}}
+      """
+    return try JSONDecoder().decode(AgentProtocol.Thread.self, from: Data(body.utf8))
+  }
+}
