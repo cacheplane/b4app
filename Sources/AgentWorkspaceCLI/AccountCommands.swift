@@ -10,14 +10,26 @@ struct AccountCommand: AsyncParsableCommand {
     commandName: "account", abstract: "Show who this Mac is signed in as, or log out.",
     subcommands: [Status.self, Logout.self])
 
+  /// Why the Mac is signed out, in the sign-in screen's words (`SignInCopy`, which the CLI does not link).
+  static func line(for reason: SignOutReason) -> String {
+    switch reason.kind {
+    case .rejectedByHub:
+      return "This Mac was signed out of \(reason.orgName)."
+    case .storeTooNew:
+      return
+        "A newer version of Agent Workspace updated this Mac's data for \(reason.orgName). Install that version to sign back in."
+    case .storeUnavailable:
+      return
+        "This Mac couldn't open its data for \(reason.orgName). Sign in again in the app, or restart the coordinator, to try again; its log has the error."
+    }
+  }
+
   static func describe(_ status: AccountStatus.Result) -> String {
     var lines: [String] = []
     switch status.state {
     case .signedOut:
       lines.append("signed out")
-      if let reason = status.reason, reason.kind == .rejectedByHub {
-        lines.append("This Mac was signed out of \(reason.orgName).")
-      }
+      if let reason = status.reason { lines.append(line(for: reason)) }
     case .needsOnboarding, .signedIn:
       let account = status.account
       lines.append(status.state == .signedIn ? "signed in" : "signed in, onboarding not finished")

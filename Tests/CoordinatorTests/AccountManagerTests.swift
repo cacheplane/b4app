@@ -627,6 +627,63 @@ private let acme = AuthSession(
     #expect(try registry.find(hubURL: hubURL, hubUserId: bob.userId!) == bobBefore)
   }
 
+  /// A start that cannot open the active account's database runs signed out and says why (D-280),
+  /// where it used to say nothing; the row stays active, so the next start tries again.
+  @Test func aRestoreThatCannotOpenTheDatabaseSaysWhy() async throws {
+    // A database that is not there: any failure other than a newer build's migrations.
+    let missing = try AccountRig.paths()
+    let missingId = try Self.activate(missing, orgName: "Ann's Org") { _ in }
+    let first = try await AccountRig.start(paths: missing)
+    let status = await first.accounts.status()
+    #expect(status.state == .signedOut)
+    #expect(status.reason == SignOutReason(kind: .storeUnavailable, orgName: "Ann's Org"))
+    #expect(first.accounts.current == nil)
+    // Commands still answer signed out, and the account is not forgotten.
+    let error = await #expect(throws: WorkspaceError.self) { _ = try await first.threadIds() }
+    #expect(error?.code == .signedOut)
+    let registry = try first.registry()
+    #expect(try registry.active()?.id == missingId)
+    registry.close()
+    await first.close()
+
+    // A database a newer build has migrated, of an account whose names were never learned.
+    let newer = try AccountRig.paths()
+    _ = try Self.activate(newer, orgName: "") { endpoint in
+      let future = try WorkspaceDatabase(endpoint: endpoint, binDir: endpoint.binDir!)
+      _ = try future.read { connection in
+        try connection.execute(
+          "INSERT INTO \"schemaMigrations\" (\"name\", \"appliedAt\") VALUES ('9999_from_the_future', 'now')")
+      }
+      try future.close()
+    }
+    let second = try await AccountRig.start(paths: newer)
+    #expect(
+      await second.accounts.status().reason
+        == SignOutReason(kind: .storeTooNew, orgName: AccountManager.unnamedOrg))
+    await second.close()
+  }
+
+  /// Register and activate an account on `paths`' cluster whose database is its own
+  /// (`workspace_<id>`), after `prepare` has had the chance to make it; returns its id.
+  private static func activate(
+    _ paths: PlatformPaths, orgName: String, prepare: (PostgresEndpoint) throws -> Void
+  ) throws -> String {
+    let registry = try AccountRegistry(
+      endpoint: paths.postgres, binDir: paths.postgres.binDir!,
+      databaseName: AccountManager.registryDatabaseName(for: paths.postgres))
+    defer { registry.close() }
+    let id = AccountRegistry.newId()
+    var endpoint = paths.postgres
+    endpoint.database = AccountRegistry.databaseName(id: id)
+    try prepare(endpoint)
+    try registry.insert(
+      AccountRow(
+        id: id, hubURL: hubURL, hubUserId: "o-test/u-\(id.prefix(8))", deviceId: "dev-restore",
+        database: endpoint.database, displayName: "Ann", orgName: orgName))
+    try registry.activate(id: id, tokenRef: SecretRef.make().rawValue)
+    return id
+  }
+
   @Test func storeCommandsSignedOut() async throws {
     let rig = try await AccountRig.start()
     defer { Task { await rig.close() } }
