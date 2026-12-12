@@ -6,7 +6,7 @@ import WorkspaceStorage
 
 extension SessionService {
   func addProtocolConnection(
-    _ params: ConnectionAdd.Params, transport: CatalogTransport = { $0 }
+    _ params: ConnectionAdd.Params, transport: @escaping CatalogTransport = { $0 }
   ) async throws -> ConnectionAdd.Result {
     guard params.kind == .agentProtocol, params.route == nil, params.executablePath == nil,
       let agent = params.agentId, !agent.isEmpty, let peer = params.peerProfile, let mode = params.authMode
@@ -46,17 +46,18 @@ extension SessionService {
   /// A caller can rename the profile or replace the entire auth bundle. Changing the endpoint,
   /// kind, header destination or agent by reusing a stored key is deliberately impossible.
   func editProtocolConnection(
-    _ old: Connection, _ params: ConnectionUpdate.Params, transport: CatalogTransport = { $0 }
+    _ old: Connection, _ params: ConnectionUpdate.Params, transport: @escaping CatalogTransport = { $0 }
   ) async throws -> ConnectionAdd.Result {
     let admission = try captureProjectionAdmission()
     guard old.id == params.connectionId, old.enabled, let peer = old.peerProfile, let agent = old.agentId,
       params.clearAuth != true, let current = try db.connection(id: old.id), current == old,
       try validatedProtocolTarget(current).utf8.elementsEqual(current.target.utf8)
     else { throw Self.settingsRefusal }
-    let previous = try enrollmentReference(current)
-    guard try await context.secretStore.readHere(previous) == "protocol-enrolled-v1", !closing else {
-      throw Self.settingsRefusal
-    }
+    let settings = try enrollmentReference(current, settingsOnly: true)
+    guard let prior = try await context.secretStore.readHere(settings),
+      prior.hasPrefix("secret:protocol-enrollment."), let previous = SecretRef(rawValue: prior),
+      try await context.secretStore.readHere(previous) == "protocol-enrolled-v1", !closing
+    else { throw Self.settingsRefusal }
     try db.checkProtocolSettings(admission)
     var next = current
     if let label = params.label?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
@@ -88,7 +89,9 @@ extension SessionService {
     next.updatedAt = Timestamp.now()
     if rotate {
       let seal = try enrollmentReference(next)
+      let replacement = try enrollmentReference(next, settingsOnly: true)
       try await context.secretStore.putHere(seal, value: "protocol-enrolled-v1")
+      try await context.secretStore.putHere(replacement, value: seal.rawValue)
     }
     guard !closing, !Task.isCancelled else { throw Self.settingsRefusal }
     let changes = try db.changeProtocolSettings(
@@ -118,6 +121,7 @@ extension SessionService {
           _ = try await credentialRemove(.init(reference: oldKey))
         }
         _ = try await context.secretStore.remove(previous)
+        _ = try await context.secretStore.remove(settings)
       } catch {
         await context.diagnostics.recordError(
           scope: "credential_cleanup", code: "internal",

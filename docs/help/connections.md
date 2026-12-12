@@ -28,7 +28,7 @@ On your Mac, open **Settings → Connections → + → Agent Protocol or B4**. S
 
 Enter the deployment address, including any base path. Use HTTPS for remote servers. Local servers can use an address such as `http://127.0.0.1:8080`. Leave credentials, queries and fragments out of the address.
 
-For a managed project, start it from **B4 projects**. Once it is ready, select **Connect an agent**. The app uses the address of the server it started.
+For a managed project, start it from **B4 projects**. Once it is ready, select **Connect an agent**. The app uses the address of the server it started. Managed projects support **None** only. The Mac can verify the launcher but cannot confirm which process receives a key when a worker reloads.
 
 ## Agent
 

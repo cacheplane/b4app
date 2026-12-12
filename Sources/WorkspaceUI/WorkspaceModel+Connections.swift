@@ -28,9 +28,11 @@ extension WorkspaceModel {
     _ config: ConnectionCatalog.Params, key: String
   ) async -> (ConnectionCatalog.Params, [ConnectionCatalog.Entry])? {
     guard !relaysThroughHub else { return nil }
+    let generation = accountGeneration
     var bound = config
     if config.authMode != .none {
       guard !key.isEmpty, let ref = await storeKey(key, label: "Agent Protocol") else { return nil }
+      guard generation == accountGeneration else { return nil }
       bound.authReference = ref
     } else if !key.isEmpty || config.authReference != nil {
       return nil
@@ -39,6 +41,7 @@ extension WorkspaceModel {
       let options = RequestOptions(timeout: .seconds(60))
       return try await $0.request(ConnectionCatalog.self, bound, options: options).agents
     }
+    guard generation == accountGeneration else { return nil }
     guard let agents, !agents.isEmpty else {
       if let ref = bound.authReference { await takeBackKey(ref) }
       if agents != nil { lastError = "This server has no compatible chat agents." }
@@ -51,12 +54,14 @@ extension WorkspaceModel {
     _ config: ConnectionCatalog.Params, agentId: String, label: String?
   ) async -> Bool {
     guard !relaysThroughHub else { return false }
+    let generation = accountGeneration
     let connection = await perform {
       try await $0.request(
         ConnectionAdd.self, config.add(agentId: agentId, label: label),
         options: Self.mutation(timeout: .seconds(60))
       ).connection
     }
+    guard generation == accountGeneration else { return false }
     guard let connection else {
       if let ref = config.authReference { await takeBackKey(ref) }
       return false
@@ -69,12 +74,14 @@ extension WorkspaceModel {
     _ connection: Connection, label: String?, auth: ConnectionAuthMode?, header: String?, key: String
   ) async -> Bool {
     guard !relaysThroughHub, connection.kind == .agentProtocol else { return false }
+    let generation = accountGeneration
     var reference: String?
     if let auth, auth != .none {
       guard !key.isEmpty else { return false }
       reference = await storeKey(key, label: connection.label)
       guard reference != nil else { return false }
     }
+    guard generation == accountGeneration else { return false }
     let params = ConnectionUpdate.Params(
       connectionId: connection.id, label: label, authReference: reference, authMode: auth,
       authHeaderName: header)
@@ -82,6 +89,7 @@ extension WorkspaceModel {
       let options = Self.mutation(timeout: .seconds(60))
       return try await $0.request(ConnectionUpdate.self, params, options: options).connection
     }
+    guard generation == accountGeneration else { return false }
     guard let edited else {
       if let reference { await takeBackKey(reference) }
       return false

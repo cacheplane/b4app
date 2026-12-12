@@ -377,6 +377,9 @@ enum DenseTranscript {
       }
       visible = worded.filter {
         $0.id == answer?.id || [.partialAnswer, .finalAnswer].contains(phase(of: $0))
+          || ($0.id.hasPrefix("protocol.v1.")
+            && ($0.payload["partial"]?.boolValue == true
+              || $0.payload["effectsUncertain"]?.boolValue == true))
       }
     }
     let shownIds = Set(visible.map(\.id))

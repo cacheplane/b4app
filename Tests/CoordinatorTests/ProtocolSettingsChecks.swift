@@ -9,10 +9,13 @@ import WorkspaceProtocol
 
 private actor CatalogPeer: ProtocolCatalogPeer {
   private(set) var reads = 0
+  var slow = false
+  func delayDiscovery() { slow = true }
   private(set) var schemasRead: [String] = []
 
-  func searchAgents(body: AgentProtocol.Value) throws -> [AgentProtocol.Agent] {
+  func searchAgents(body: AgentProtocol.Value) async throws -> [AgentProtocol.Agent] {
     reads += 1
+    if slow { try await Task.sleep(for: .seconds(60)) }
     return try ["chat/#agent", "wrong", "disabled", "raw"].map { try agent(id: $0) }
   }
 
@@ -83,6 +86,14 @@ private actor CatalogPeer: ProtocolCatalogPeer {
     #expect(!accepts(.object([:]), maximum: 0))
     #expect(!accepts(.object(["required": .array([.string("invoice")])])))
     #expect(!accepts(.object(["additionalProperties": .bool(false)])))
+    #expect(accepts(.object(["required": .array([.string("id")])])))
+    let number: AgentProtocol.Value = .object(["type": .string("integer")])
+    #expect(!accepts(.object(["properties": .object(["id": number])])))
+    let closed: AgentProtocol.Value = .object([
+      "additionalProperties": .bool(false),
+      "properties": .object(["role": .object([:]), "content": .object([:])]),
+    ])
+    #expect(!accepts(closed))
     let role: AgentProtocol.Value = .object(["const": .string("assistant")])
     #expect(!accepts(.object(["properties": .object(["role": role])])))
     #expect(!accepts(.object(["$ref": .string("https://example.invalid/message")])))
@@ -90,13 +101,27 @@ private actor CatalogPeer: ProtocolCatalogPeer {
 }
 
 enum ProtocolSettingsChecks {
-  static func verify(in scope: AccountScope, secrets: MemorySecretStore) async throws {
+  static func verify(in scope: AccountScope) async throws -> Connection {
     let sessions = scope.sessions
     let peer = CatalogPeer()
     let key = try await sessions.credentialAdd(.init(label: "Test", value: "example-only")).reference
     let params = ConnectionCatalog.Params(
       url: "https://EXAMPLE.invalid:443/Path/", peerProfile: .agentProtocol,
       authMode: .header, authHeaderName: "X-Api-Key", authReference: key)
+    let managed = ConnectionCatalog.Params(
+      serverId: "project", peerProfile: .b4, authMode: .bearer, authReference: key)
+    let refusal = await #expect(throws: WorkspaceError.self) {
+      try await sessions.connectionCatalog(managed) { _ in peer }
+    }
+    #expect(refusal?.code == .unsupportedCapability)
+    let slow = CatalogPeer()
+    await slow.delayDiscovery()
+    let anonymous = ConnectionCatalog.Params(
+      url: "https://example.invalid", peerProfile: .agentProtocol, authMode: .none)
+    let deadline = await #expect(throws: WorkspaceError.self) {
+      try await sessions.connectionCatalog(anonymous, timeout: .milliseconds(20)) { _ in slow }
+    }
+    #expect(deadline?.code == .endpointUnavailable)
     let result = try await sessions.connectionCatalog(params) { _ in peer }
     #expect(result.agents.map(\.id) == ["chat/#agent"])
     #expect(await peer.schemasRead == ["chat/#agent", "wrong", "raw"])
@@ -118,9 +143,24 @@ enum ProtocolSettingsChecks {
     #expect(added.authReference == key && added.authMode == .header)
     #expect(added.status != .ready)
     await #expect(throws: WorkspaceError.self) { try await sessions.adapter(for: added) }
+    return added
+  }
+
+  static func verifyAfterSignIn(
+    _ added: Connection, in scope: AccountScope, secrets: MemorySecretStore
+  ) async throws {
+    let sessions = scope.sessions
+    let peer = CatalogPeer()
+    let key = try #require(added.authReference)
+    let current = try await sessions.enrollmentReference(added)
+    let freshSeal = try await secrets.readHere(current)
+    #expect(freshSeal == nil)
     let edited = try await sessions.editProtocolConnection(
       added, .init(connectionId: added.id, label: "Renamed", authMode: .some(.none))
     ) { _ in peer }
+    let replacement = try await sessions.enrollmentReference(edited.connection)
+    let verified = try await secrets.readHere(replacement)
+    #expect(verified == "protocol-enrolled-v1")
     #expect(edited.connection.label == "Renamed" && edited.connection.authReference == nil)
     #expect(edited.connection.nativeScope == added.nativeScope && edited.connection.agentId == added.agentId)
     let ref = try #require(SecretRef(rawValue: key))

@@ -884,11 +884,6 @@ public final class WorkspaceModel {
 
   public func server(id: String) -> LocalServer? { servers.first { $0.id == id } }
 
-  /// The route connection on a managed server, when one exists.
-  public func connection(serverId: String, route: String) -> Connection? {
-    connections.first { $0.localServerId == serverId && $0.routeKey == route }
-  }
-
   private static let serverOperation: Duration = .seconds(150)
 
   public func addServer(
@@ -1000,10 +995,6 @@ public final class WorkspaceModel {
     } else {
       serverLogs[id] = result
     }
-  }
-
-  public func connectRoute(serverId: String, route: String) async {
-    await addConnection(kind: .b4, route: route, serverId: serverId)
   }
 
   private func merge(_ server: LocalServer) {

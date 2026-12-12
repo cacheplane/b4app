@@ -137,6 +137,11 @@ struct B4ConnectionSheet: View {
           .fixedSize(horizontal: false, vertical: true)
       }
     }
+    .onChange(of: model.accountGeneration) { _, _ in
+      selection = nil
+      key = ""
+      dismiss()
+    }
     .onChange(of: server) { _, _ in key = "" }
     .onChange(of: profile) { _, _ in key = "" }
     .onChange(of: header) { _, _ in key = "" }
@@ -155,8 +160,10 @@ struct B4ConnectionSheet: View {
       Picker("Authentication", selection: $auth) {
         Text(editing ? "Keep current settings" : "Choose…").tag(Optional<ConnectionAuthMode>.none)
         Text("None").tag(Optional<ConnectionAuthMode>.some(.none))
-        Text("Bearer token").tag(Optional<ConnectionAuthMode>.some(.bearer))
-        Text("Named header").tag(Optional<ConnectionAuthMode>.some(.header))
+        if project == nil && connection?.localServerId == nil {
+          Text("Bearer token").tag(Optional<ConnectionAuthMode>.some(.bearer))
+          Text("Named header").tag(Optional<ConnectionAuthMode>.some(.header))
+        }
       }.labelsHidden()
     }
     if auth == .header {

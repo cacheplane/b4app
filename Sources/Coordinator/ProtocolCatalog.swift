@@ -67,11 +67,13 @@ enum ProtocolChat {
       guard let item = resolve(items), case .object = item,
         item["type"] == nil || item["type"] == .string("object")
       else { return false }
-      let fields: [AgentProtocol.Value] = [.string("role"), .string("content")]
-      if input, case .array(let required) = item["required"], !required.allSatisfy(fields.contains) {
+      let fields = input ? ["role", "content", "id"] : ["role", "content"]
+      if input, case .array(let required) = item["required"],
+        !required.allSatisfy(fields.map(AgentProtocol.Value.string).contains)
+      {
         return false
       }
-      for field in ["role", "content"] {
+      for field in fields {
         guard let property = item["properties"]?[field] else {
           if item["additionalProperties"] == .bool(false) { return false }
           continue
@@ -96,18 +98,41 @@ extension SessionService {
   }
 
   func connectionCatalog(
-    _ params: ConnectionCatalog.Params, transport: CatalogTransport = { $0 }
+    _ params: ConnectionCatalog.Params, timeout: Duration = .seconds(45),
+    transport: @escaping CatalogTransport = { $0 }
   ) async throws -> ConnectionCatalog.Result {
     let admission = try captureProjectionAdmission()
-    let catalog = try await readCatalog(params, selected: nil, admission: admission, transport: transport)
+    let catalog = try await readCatalog(
+      params, selected: nil, admission: admission, transport: transport, timeout: timeout)
     return ConnectionCatalog.Result(agents: catalog.agents)
   }
 
   /// Re-read the selected resource and schema on save. A prior picker result grants no authority.
   func readCatalog(
     _ params: ConnectionCatalog.Params, selected: String?, admission: ProtocolProjectionAdmission,
-    transport: CatalogTransport, expectedTarget: String? = nil
+    transport: @escaping CatalogTransport, expectedTarget: String? = nil, timeout: Duration = .seconds(45)
   ) async throws -> (target: URL, agents: [ConnectionCatalog.Entry]) {
+    // Bound the entire authenticated walk, including all pages and schemas. The UI waits 60s.
+    let result = await Bounded.run(within: timeout) {
+      try await self.loadCatalog(
+        params, selected: selected, admission: admission, transport: transport,
+        expectedTarget: expectedTarget)
+    }
+    guard let result, !Task.isCancelled, !closing else {
+      throw WorkspaceError(.endpointUnavailable, "The agent catalog took too long to respond.")
+    }
+    return try result.get()
+  }
+
+  private func loadCatalog(
+    _ params: ConnectionCatalog.Params, selected: String?, admission: ProtocolProjectionAdmission,
+    transport: CatalogTransport, expectedTarget: String?
+  ) async throws -> (target: URL, agents: [ConnectionCatalog.Entry]) {
+    // A dev supervisor can outlive its HTTP worker. PID and launch arguments establish
+    // process ownership, but cannot authenticate a replacement listener on a loopback port.
+    if params.serverId != nil && params.authMode != .none {
+      throw WorkspaceError(.unsupportedCapability, "Managed projects require explicit None authentication.")
+    }
     let auth: AgentProtocolClient.Authentication
     let ref = params.authReference.flatMap(SecretRef.init(rawValue:))
     switch (params.authMode, params.authHeaderName, ref) {
@@ -154,7 +179,7 @@ extension SessionService {
     do {
       let secret: String?
       if let ref {
-        guard let value = try await secrets.read(ref), !value.isEmpty,
+        guard let value = try await secrets.readHere(ref), !value.isEmpty,
           !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
         else { throw Self.settingsRefusal }
         secret = value
@@ -166,13 +191,8 @@ extension SessionService {
         baseURL: target.absoluteString, authentication: auth,
         decodingPolicy: params.peerProfile == .b4 ? .negotiatedB4V1 : .generic,
         resolveSecret: { requested in
-          if let id = params.serverId {
-            guard let servers,
-              try AgentProtocolClient.normalize(await servers.catalogTarget(id: id)) == target
-            else { throw Self.settingsRefusal }
-          }
           try database.checkProtocolSettings(admission)
-          guard requested == ref else { throw Self.settingsRefusal }
+          guard !Task.isCancelled, requested == ref else { throw Self.settingsRefusal }
           return secret
         })
       let peer = transport(client)
@@ -181,6 +201,10 @@ extension SessionService {
       repeat {
         try database.checkProtocolSettings(admission)
         guard !closing, !Task.isCancelled else { throw Self.settingsRefusal }
+        if let id = params.serverId {
+          guard let servers, try AgentProtocolClient.normalize(await servers.catalogTarget(id: id)) == target
+          else { throw Self.settingsRefusal }
+        }
         let page: [AgentProtocol.Agent]
         if let selected {
           let agent = try await peer.agent(id: selected)
@@ -189,6 +213,9 @@ extension SessionService {
         } else {
           page = try await peer.searchAgents(
             body: .object(["limit": .integer(10), "offset": .integer(Int64(seen.count))]))
+        }
+        guard page.count <= 10, seen.count + page.count <= 200 else {
+          throw WorkspaceError(.unsupportedCapability, "The server returned too many agents to inspect.")
         }
         for agent in page {
           guard seen.insert(Data(agent.agentID.utf8)).inserted else { throw Self.settingsRefusal }

@@ -465,7 +465,11 @@ private let acme = AuthSession(
     _ = try await rig.accounts.signIn(session: ann, hubURL: hubURL)
     let scope = try rig.accounts.scope()
     _ = try await scope.hub.pushNow()
-    try await ProtocolSettingsChecks.verify(in: scope, secrets: rig.secrets)
+    let saved = try await ProtocolSettingsChecks.verify(in: scope)
+    _ = try await rig.accounts.signIn(session: ann, hubURL: hubURL)
+    let reopened = try rig.accounts.scope()
+    _ = try await reopened.hub.pushNow()
+    try await ProtocolSettingsChecks.verifyAfterSignIn(saved, in: reopened, secrets: rig.secrets)
   }
 
   @Test func stagedProtocolPermissionTestsRecoverAfterRestart() async throws {

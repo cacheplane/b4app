@@ -35,9 +35,13 @@ extension SessionService {
     profile.createdAt = Timestamp.now()
     profile.updatedAt = profile.createdAt
     let seal = try enrollmentReference(profile)
+    let settings = verified == nil ? nil : try enrollmentReference(profile, settingsOnly: true)
     try admission.requireAccount()
     do {
       try await context.secretStore.putHere(seal, value: "protocol-enrolled-v1")
+      if let settings {
+        try await context.secretStore.putHere(settings, value: seal.rawValue)
+      }
     } catch { throw Self.projectionAdmissionFailure }
     try admission.requireAccount()
     guard !closing else { throw Self.projectionAdmissionFailure }
@@ -49,18 +53,22 @@ extension SessionService {
 
   /// An imported row cannot authorize itself. This device-local marker is outside the workspace
   /// archive and includes the original active account, device, credential references and endpoint.
-  func enrollmentReference(_ profile: Connection) throws -> SecretRef {
+  /// Only the settings marker survives a fresh login on this device. It can identify a profile
+  /// for editing but cannot authorize recovery or execution with the old endpoint credential.
+  func enrollmentReference(_ profile: Connection, settingsOnly: Bool = false) throws -> SecretRef {
     guard let account = context.currentProtocolAccount?(), account.active else {
       throw Self.projectionAdmissionFailure
     }
     let binding: [String?] = [
-      account.id, account.database, account.hubURL, account.hubUserId, account.deviceId, account.tokenRef,
+      account.id, account.database, account.hubURL, account.hubUserId, account.deviceId,
+      settingsOnly ? nil : account.tokenRef,
       profile.id, profile.createdAt, String(profile.profileRevision), profile.target, profile.nativeScope,
       profile.peerProfile?.rawValue, profile.agentId, profile.authMode?.rawValue,
       profile.authHeaderName, profile.authReference, profile.b4Mode?.rawValue, profile.localServerId,
     ]
     let digest = SHA256.hash(data: try JSONEncoder().encode(binding))
-    guard let ref = SecretRef(rawValue: "secret:protocol-enrollment." + Data(digest).base64EncodedString())
+    let prefix = settingsOnly ? "secret:protocol-settings." : "secret:protocol-enrollment."
+    guard let ref = SecretRef(rawValue: prefix + Data(digest).base64EncodedString())
     else { throw Self.projectionAdmissionFailure }
     return ref
   }
