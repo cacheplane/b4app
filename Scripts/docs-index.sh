@@ -119,8 +119,20 @@ check_decisions() {
     fi
   done
   while read -r number; do
+    on_main_twice "$number" && continue
     problem "$number is used by more than one file: $(find "$decisions" -name "$number-*.md" | sort | tr '\n' ' ')"
   done < <(for file in $(decision_files); do number_of "$file"; done | sort | uniq -d)
+}
+
+# Whether every file of the tree that holds `number` is on origin/main: two pull requests that took one
+# number both landed, and an entry on main is never renumbered, so main's own pair stands. A new file
+# with that number is still a duplicate.
+on_main_twice() {
+  local number=$1 file
+  git rev-parse --verify --quiet origin/main >/dev/null || return 1
+  for file in "$decisions/$number"-*.md; do
+    git cat-file -e "origin/main:$file" 2>/dev/null || return 1
+  done
 }
 
 check_against_main() {
