@@ -10,8 +10,8 @@ import WorkspaceProtocol
 ///
 /// The Mac (and any regular width) centres the headline and the field in the reading column, the
 /// headline centred over the field (the thread list and environments design, "Starting a thread"); a
-/// compact width pins the field and the row to the bottom, above the keyboard, under the "New thread"
-/// title. On the Mac the place picker opens the place palette over this view, which it veils.
+/// compact width pins the glass cluster (`GlassComposer`, whose ＋ holds the row's menus, D-287) to the
+/// bottom, above the keyboard, under the "New thread" title. On the Mac the place picker opens the place palette over this view, which it veils.
 struct NewThreadView: View {
   @Bindable var model: WorkspaceModel
   @FocusState private var focused: Bool
@@ -27,6 +27,8 @@ struct NewThreadView: View {
   @ScaledMetric(relativeTo: .callout) private var growth: CGFloat = 1
   #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
+    /// The phone's "Start in" sheet, opened from the glass ＋ menu's place.
+    @State private var showingPlaces = false
   #endif
 
   /// The words over the field.
@@ -186,23 +188,49 @@ struct NewThreadView: View {
         .frame(maxWidth: .infinity, alignment: compact ? .leading : .center)
         .padding(.horizontal, LLA.Space.xs)
         .padding(.bottom, LLA.Space.l)
-      ComposerField(
-        text: Bindable(draft).text, placeholder: placeholder(draft), focused: $focused,
-        onSlashKey: { slash.handle($0, text: Bindable(draft).text) { chooseSlash(draft) } },
-        onReturn: { if draft.canSend { Task { await draft.send() } } }
-      ) {
-        send(draft)
+      #if os(iOS)
+        if compact {
+          // The iPhone (D-287): the field and the picker row's menus in one glass cluster; the place
+          // item opens the "Start in" sheet, hosted here since a menu's item cannot hold a sheet.
+          GlassComposer(
+            text: Bindable(draft).text, placeholder: placeholder(draft), focused: $focused,
+            onSlashKey: { slash.handle($0, text: Bindable(draft).text) { chooseSlash(draft) } },
+            onReturn: { if draft.canSend { Task { await draft.send() } } }, onSwipe: { _ in }
+          ) {
+            ComposerPickerMenu(model: model, .draft(draft)) { showingPlaces = true }
+          } trailing: {
+            send(draft)
+          }
+          .slashCompletions(slash, placement: .below) { chooseSlash(draft) }
+          .onChange(of: draft.text) { old, new in slash.textChanged(from: old, to: new) }
+          .placeSheet(for: .draft(draft), isPresented: $showingPlaces)
+          statusLine(draft)
+        }
+      #endif
+      if !compact {
+        field(draft)
       }
-      // Below the field, over the picker row, so the headline above never moves.
-      .slashCompletions(slash, placement: .below) { chooseSlash(draft) }
-      .onChange(of: draft.text) { old, new in slash.textChanged(from: old, to: new) }
-      if model.denseComposer {
-        denseLines(draft)
-      } else {
-        ComposerPickerRow(model: model, .draft(draft), openPlaces: openPlaces)
-          .padding(.top, LLA.Space.s)
-        statusLine(draft)
-      }
+    }
+  }
+
+  /// The field and, under it, the picker row (at dense, on the Mac, one line) and the start status.
+  @ViewBuilder private func field(_ draft: NewThreadDraft) -> some View {
+    ComposerField(
+      text: Bindable(draft).text, placeholder: placeholder(draft), focused: $focused,
+      onSlashKey: { slash.handle($0, text: Bindable(draft).text) { chooseSlash(draft) } },
+      onReturn: { if draft.canSend { Task { await draft.send() } } }
+    ) {
+      send(draft)
+    }
+    // Below the field, over the picker row, so the headline above never moves.
+    .slashCompletions(slash, placement: .below) { chooseSlash(draft) }
+    .onChange(of: draft.text) { old, new in slash.textChanged(from: old, to: new) }
+    if model.denseComposer {
+      denseLines(draft)
+    } else {
+      ComposerPickerRow(model: model, .draft(draft), openPlaces: openPlaces)
+        .padding(.top, LLA.Space.s)
+      statusLine(draft)
     }
   }
 

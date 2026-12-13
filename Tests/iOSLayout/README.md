@@ -4,12 +4,13 @@ Run `./Scripts/test-ios-layout.sh` from the repository root. It requires Xcode, 
 
 The fixture app renders the shipped `WorkspaceRootView` and `SyncBanner` over an in-memory mirror and fake relay. It never accesses the owner's account, Keychain, hub, mirror, or installed app. These are fixture UI checks, not physical-device or live-hub checks.
 
-Three journeys, five app launches (D-244):
+Three journeys, five app launches (D-244), and the glass composer's checks (D-287):
 
 | Journey | What it drives |
 | --- | --- |
 | `testWorkspaceNavigationJourney` | The list with a sync notice, into a thread and Back, the Search sheet; a scrolling list's large and collapsed titles |
-| `testHealthyComposerJourney` | No notice when healthy; the home composer's 16 pt gutters; the thread and new-thread composers' 32 pt text inset and picker ink; the "Start in" sheet |
+| `testHealthyComposerJourney` | No notice when healthy; the home composer's 16 pt gutters; the thread and new-thread glass composers' ＋, draft and Send insets; the "Start in" sheet from the ＋ menu |
+| `GlassComposerTests` | The glass ＋ and capsule on a thread and a new thread, no picker row, the ＋ menu's items, the ＋ and Send hittable at the largest text size |
 | `testNotificationOpenJourneys` | Opening a notified thread cold and warm, waiting for its sync |
 
 Every layout check confirms the screen's title is drawn (from its own screenshot), that a notice does not cover the title or the navigation buttons, and that the list's controls can be hit. The banner's copy, precedence and timestamps are checked by `SyncBannerContentTests` in the Swift package.

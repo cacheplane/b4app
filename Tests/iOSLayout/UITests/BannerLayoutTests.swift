@@ -159,29 +159,32 @@ final class BannerLayoutTests: XCTestCase {
     return Double(count) / Double(image.width * image.height)
   }
 
+  /// The glass cluster (D-287): the ＋ at the page's 16 pt gutter, the draft 16 pt into the capsule
+  /// that follows it, and Send at the capsule's trailing end. The picker row is gone.
   @MainActor
   func checkComposerAlignment(_ app: XCUIApplication) {
     let editor = app.textFields["composer"]
     XCTAssertTrue(editor.appears(within: 5))
-    XCTAssertEqual(editor.frame.minX, 32, accuracy: 0.5, "Draft text uses the page and field insets")
-    let environment = app.descendants(matching: .any).matching(identifier: "picker-place").firstMatch
-    let runtime = app.descendants(matching: .any).matching(identifier: "picker-runtime").firstMatch
+    let plus = app.buttons["composer-plus"]
+    XCTAssertTrue(plus.isHittable)
+    XCTAssertEqual(plus.frame.minX, 16, accuracy: 0.5, "The ＋ uses the page gutter")
     XCTAssertEqual(
-      inkBounds(environment).minX, editor.frame.minX, accuracy: 1.5, "Environment text aligns with draft text"
-    )
-    XCTAssertEqual(
-      app.frame.maxX - inkBounds(runtime).maxX, 32, accuracy: 1.5,
-      "Trailing control ink uses the same inner and outer insets")
-    XCTAssertTrue(app.buttons["picker-permission"].isHittable)
-    XCTAssertTrue(runtime.isHittable)
+      editor.frame.minX, plus.frame.maxX + 8 + 16, accuracy: 0.5, "Draft text is 16 pt into the capsule")
+    // Send's frame is its 44 pt target, which reaches the capsule's edge: the circle is 6 pt inside it.
+    let send = app.buttons["send"]
+    XCTAssertEqual(app.frame.maxX - send.frame.maxX, 16, accuracy: 0.5, "Send ends at the capsule's edge")
+    XCTAssertFalse(app.descendants(matching: .any)["picker-place"].exists)
   }
 
-  /// The place picker opens the "Start in" sheet (D-209): the environment, then "No folder" (checked,
-  /// the fresh default), and no "Choose folder…". Choosing the environment closes it and names it.
+  /// The ＋ menu's place opens the "Start in" sheet (D-209): the environment, then "No folder"
+  /// (checked, the fresh default), and no "Choose folder…". Choosing the environment closes it and
+  /// names it in the menu.
   @MainActor
   func checkPlaceSheet(_ app: XCUIApplication) {
-    let place = app.descendants(matching: .any).matching(identifier: "picker-place").firstMatch
-    XCTAssertEqual(place.value as? String, "No folder")
+    app.buttons["composer-plus"].tap()
+    let place = app.buttons["menu-place"]
+    XCTAssertTrue(place.appears(within: 5))
+    XCTAssertEqual(place.label, "No folder")
     place.tap()
     let sheet = app.descendants(matching: .any).matching(identifier: "place-sheet").firstMatch
     XCTAssertTrue(sheet.appears(within: 5), "The place opens the Start in sheet")
@@ -192,42 +195,8 @@ final class BannerLayoutTests: XCTestCase {
     XCTAssertFalse(app.buttons["choose-folder"].exists)
     environment.tap()
     XCTAssertTrue(sheet.disappears(within: 5), "Choosing closes the sheet")
-    XCTAssertEqual(place.value as? String, "Layout environment")
-  }
-
-  // Menu labels expose different accessibility bounds from plain labels. Measure rendered ink so
-  // their extra hit areas cannot hide a visible alignment error. These cases use the light theme.
-  @MainActor
-  private func inkBounds(_ element: XCUIElement) -> CGRect {
-    guard let image = element.screenshot().image.cgImage else { return .null }
-    var pixels = [UInt8](repeating: 0, count: image.width * image.height * 4)
-    let rendered = pixels.withUnsafeMutableBytes { buffer in
-      guard
-        let context = CGContext(
-          data: buffer.baseAddress, width: image.width, height: image.height, bitsPerComponent: 8,
-          bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
-          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-      else { return false }
-      context.setFillColor(CGColor(gray: 1, alpha: 1))
-      context.fill(CGRect(x: 0, y: 0, width: image.width, height: image.height))
-      context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-      return true
-    }
-    guard rendered else { return .null }
-    var first = image.width
-    var last = -1
-    for index in stride(from: 0, to: pixels.count, by: 4) {
-      if pixels[index...index + 2].allSatisfy({ $0 < 190 }) {
-        let x = (index / 4) % image.width
-        first = min(first, x)
-        last = max(last, x)
-      }
-    }
-    guard last >= first else { return .null }
-    let frame = element.frame
-    let scale = frame.width / CGFloat(image.width)
-    return CGRect(
-      x: frame.minX + CGFloat(first) * scale, y: frame.minY,
-      width: CGFloat(last - first + 1) * scale, height: frame.height)
+    app.buttons["composer-plus"].tap()
+    XCTAssertTrue(place.appears(within: 5))
+    XCTAssertEqual(place.label, "Layout environment")
   }
 }

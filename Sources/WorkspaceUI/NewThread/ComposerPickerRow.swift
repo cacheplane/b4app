@@ -67,11 +67,7 @@ struct ComposerPickerRow: View {
       .font(LLAFont.small)
       // Row and label padding together match the field's inner text inset.
       .padding(.horizontal, ComposerField<EmptyView>.textLeading - PickerLabel.horizontalInset)
-      .sheet(isPresented: $showingPlaces) {
-        if case .draft(let draft) = source { PlaceSheet(draft: draft) }
-      }
-      // A start accepted while the sheet is up (a retry, a lookup) opens the thread: the sheet goes.
-      .onChange(of: draftFinished) { _, finished in if finished { showingPlaces = false } }
+      .placeSheet(for: source, isPresented: $showingPlaces)
     #else
       // 12 pt on the Mac, the design's size for these words.
       .font(LLAFont.caption)
@@ -79,43 +75,11 @@ struct ComposerPickerRow: View {
     #endif
   }
 
-  /// Whether the draft this row speaks for has been accepted; false for a thread.
-  private var draftFinished: Bool {
-    if case .draft(let draft) = source { return draft.finished }
-    return false
-  }
-
   /// The least the place keeps when the row is short of room (a shorter name keeps its own width).
   static let placeFloor: CGFloat = 88
 
-  // MARK: What the source has chosen
-
-  /// The connection the permission and runtime menus speak for.
-  private var connection: Connection? {
-    switch source {
-    case .draft(let draft): draft.connection
-    case .thread(let thread): model.connection(id: thread.connectionId)
-    }
-  }
-
-  private var chosenModel: String? {
-    switch source {
-    case .draft(let draft): draft.model
-    case .thread(let thread): thread.model
-    }
-  }
-
-  private var chosenPermission: String? {
-    switch source {
-    case .draft(let draft): draft.permission
-    case .thread(let thread): thread.permission
-    }
-  }
-
-  private var isThread: Bool {
-    if case .thread = source { return true }
-    return false
-  }
+  /// What the source has chosen, and the menus' items.
+  private var menus: ComposerPickerMenu { ComposerPickerMenu(model: model, source) }
 
   /// The phone's compact width shortens the runtime to its mark and the model's name.
   private var compact: Bool {
@@ -177,13 +141,10 @@ struct ComposerPickerRow: View {
   // MARK: Permissions
 
   @ViewBuilder private var permissionMenu: some View {
-    if let kind = connection?.kind, kind.usesHarnessControls {
-      let text = RuntimeOptions.permissionLabel(chosenPermission, kind: kind)
+    if let kind = menus.connection?.kind, kind.usesHarnessControls {
+      let text = menus.permissionText
       Menu {
-        ForEach(PickerMenus.permissions(kind: kind, chosen: chosenPermission, forThread: isThread)) {
-          item in
-          choice(item.title, selected: item.selected) { choosePermission(item.value) }
-        }
+        menus.permissionItems
       } label: {
         PickerLabel(text: text)
       }
@@ -192,6 +153,135 @@ struct ComposerPickerRow: View {
       .accessibilityLabel("Permissions")
       .accessibilityValue(text)
       .accessibilityIdentifier("picker-permission")
+    }
+  }
+
+  // MARK: Runtime · model
+
+  @ViewBuilder private var runtimeMenu: some View {
+    if menus.hasRuntimeMenu {
+      let label = menus.runtimeLabel
+      Menu {
+        menus.runtimeItems
+      } label: {
+        PickerLabel(mark: menus.connection?.kind, text: compact ? label.short : label.full)
+      }
+      .pickerMenu()
+      .quietPicker()
+      .accessibilityLabel(menus.runtimeTitle)
+      .accessibilityValue(label.full)
+      .accessibilityIdentifier("picker-runtime")
+    }
+  }
+
+  static func folderName(_ path: String) -> String {
+    let name = URL(fileURLWithPath: path).lastPathComponent
+    return name.isEmpty ? path : name
+  }
+
+  static func modelName(_ id: String?, in connection: Connection) -> String {
+    guard let id else { return RuntimeOptions.defaultModelLabel }
+    return connection.models?.first { $0.id == id }?.label ?? id
+  }
+}
+
+/// The picker row's three menus as content for one `Menu` (the iPhone's glass ＋, D-287): the place,
+/// named as the row names it, then the permission and the runtime · model as submenus, each titled as
+/// the row's accessibility label and carrying its choice as a subtitle. A thread's place is shown but fixed; a draft's calls
+/// `openPlaces` (the phone's "Start in" sheet, which the caller hosts with `placeSheet`, since a sheet
+/// cannot hang off a menu's item). Also the row's own source of what is chosen and what each menu lists.
+struct ComposerPickerMenu: View {
+  @Bindable var model: WorkspaceModel
+  let source: ComposerPickerRow.Source
+  var openPlaces: () -> Void = {}
+
+  init(model: WorkspaceModel, _ source: ComposerPickerRow.Source, openPlaces: @escaping () -> Void = {}) {
+    self.model = model
+    self.source = source
+    self.openPlaces = openPlaces
+  }
+
+  var body: some View {
+    place
+    if let kind = connection?.kind, kind.usesHarnessControls {
+      Menu {
+        permissionItems
+      } label: {
+        Text("Permissions")
+        Text(permissionText)
+      }
+      .accessibilityIdentifier("menu-permission")
+    }
+    if hasRuntimeMenu {
+      Menu {
+        runtimeItems
+      } label: {
+        Text(runtimeTitle)
+        Text(runtimeLabel.full)
+      }
+      .accessibilityIdentifier("menu-runtime")
+    }
+  }
+
+  /// The place in its own words, as the row shows it: a draft's opens the "Start in" sheet, a thread's
+  /// is shown but fixed. One title, no subtitle: a button's subtitle did not always draw in the menu.
+  @ViewBuilder private var place: some View {
+    switch source {
+    case .draft(let draft):
+      // A remote B4 has no environment; the runtime menu is the way back to one.
+      Button(draft.isRemoteB4 ? "No folder" : ComposerSummary.placeText(draft)) { openPlaces() }
+        .disabled(draft.isRemoteB4)
+        .accessibilityIdentifier("menu-place")
+    case .thread(let thread):
+      Button(ComposerSummary.placeText(thread, in: model)) {}
+        .disabled(true)
+        .accessibilityIdentifier("menu-place")
+    }
+  }
+
+  // MARK: What the source has chosen
+
+  /// The connection the permission and runtime menus speak for.
+  var connection: Connection? {
+    switch source {
+    case .draft(let draft): draft.connection
+    case .thread(let thread): model.connection(id: thread.connectionId)
+    }
+  }
+
+  private var chosenModel: String? {
+    switch source {
+    case .draft(let draft): draft.model
+    case .thread(let thread): thread.model
+    }
+  }
+
+  private var chosenPermission: String? {
+    switch source {
+    case .draft(let draft): draft.permission
+    case .thread(let thread): thread.permission
+    }
+  }
+
+  private var isThread: Bool {
+    if case .thread = source { return true }
+    return false
+  }
+
+  // MARK: Permissions
+
+  /// The chosen permission's words.
+  var permissionText: String {
+    guard let kind = connection?.kind else { return RuntimeOptions.asConfiguredLabel }
+    return RuntimeOptions.permissionLabel(chosenPermission, kind: kind)
+  }
+
+  /// The permission menu's items; none for B4, whose route decides.
+  @ViewBuilder var permissionItems: some View {
+    if let kind = connection?.kind {
+      ForEach(PickerMenus.permissions(kind: kind, chosen: chosenPermission, forThread: isThread)) { item in
+        choice(item.title, selected: item.selected) { choosePermission(item.value) }
+      }
     }
   }
 
@@ -206,52 +296,43 @@ struct ComposerPickerRow: View {
 
   // MARK: Runtime · model
 
-  @ViewBuilder private var runtimeMenu: some View {
+  /// A draft offers runtimes when it has any; a thread offers its own connection's models, and a B4
+  /// thread, whose route decides, none.
+  var hasRuntimeMenu: Bool {
     switch source {
-    case .draft(let draft):
-      if !draft.connections.isEmpty {
-        let label = runtimeLabel
-        Menu {
-          draftRuntimeItems(draft)
-        } label: {
-          PickerLabel(mark: connection?.kind, text: compact ? label.short : label.full)
-        }
-        .pickerMenu()
-        .quietPicker()
-        .accessibilityLabel("Runtime and model")
-        .accessibilityValue(label.full)
-        .accessibilityIdentifier("picker-runtime")
-      }
-    case .thread(let thread):
-      if let connection, connection.kind.usesHarnessControls {
-        let label = runtimeLabel
-        Menu {
-          Section {
-            modelItems(connection, chosen: thread.model, isChosenConnection: true) { chosen in
-              guard let chosen, chosen != thread.model else { return }
-              Task { await model.setThreadRuntime(threadId: thread.id, model: chosen, permission: nil) }
-            }
-          } header: {
-            MenuHeader(title: connection.label, kind: connection.kind)
-          }
-        } label: {
-          PickerLabel(mark: connection.kind, text: compact ? label.short : label.full)
-        }
-        .pickerMenu()
-        .quietPicker()
-        .accessibilityLabel("Model")
-        .accessibilityValue(label.full)
-        .accessibilityIdentifier("picker-runtime")
-      }
+    case .draft(let draft): !draft.connections.isEmpty
+    case .thread: connection?.kind.usesHarnessControls == true
     }
   }
 
+  /// "Runtime and model" for a draft, "Model" for a thread (only its model changes).
+  var runtimeTitle: String { isThread ? "Model" : "Runtime and model" }
+
   /// "Claude Code · Sonnet" in full; "Sonnet" short, beside the mark. A B4 agent by its route's name.
-  private var runtimeLabel: (full: String, short: String) {
+  var runtimeLabel: (full: String, short: String) {
     guard let connection else { return ("Runtime", "Runtime") }
     let full = ComposerSummary.runtimeText(connection, model: chosenModel, in: model)
     if !connection.kind.usesHarnessControls { return (full, full) }
-    return (full, Self.modelName(chosenModel, in: connection))
+    return (full, ComposerPickerRow.modelName(chosenModel, in: connection))
+  }
+
+  /// The runtime menu's items: for a draft every runtime it offers, for a thread its connection's models.
+  @ViewBuilder var runtimeItems: some View {
+    switch source {
+    case .draft(let draft):
+      draftRuntimeItems(draft)
+    case .thread(let thread):
+      if let connection {
+        Section {
+          modelItems(connection, chosen: thread.model, isChosenConnection: true) { chosen in
+            guard let chosen, chosen != thread.model else { return }
+            Task { await model.setThreadRuntime(threadId: thread.id, model: chosen, permission: nil) }
+          }
+        } header: {
+          MenuHeader(title: connection.label, kind: connection.kind)
+        }
+      }
+    }
   }
 
   /// One group per Codex or Claude connection (Claude Code first, then Codex), then this environment's
@@ -306,24 +387,29 @@ struct ComposerPickerRow: View {
     }
   }
 
-  // MARK: Pieces
-
   /// A menu item with a checkmark while it is the current choice. Choosing the current one again
   /// changes nothing.
   private func choice(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
     Toggle(title, isOn: Binding(get: { selected }, set: { _ in action() }))
   }
-
-  static func folderName(_ path: String) -> String {
-    let name = URL(fileURLWithPath: path).lastPathComponent
-    return name.isEmpty ? path : name
-  }
-
-  static func modelName(_ id: String?, in connection: Connection) -> String {
-    guard let id else { return RuntimeOptions.defaultModelLabel }
-    return connection.models?.first { $0.id == id }?.label ?? id
-  }
 }
+
+#if os(iOS)
+  extension View {
+    /// The phone's "Start in" sheet for a draft's place, open while `isPresented`. A start accepted
+    /// while the sheet is up (a retry, a lookup) opens the thread: the sheet goes.
+    func placeSheet(for source: ComposerPickerRow.Source, isPresented: Binding<Bool>) -> some View {
+      let finished: Bool =
+        if case .draft(let draft) = source { draft.finished } else { false }
+      return
+        self
+        .sheet(isPresented: isPresented) {
+          if case .draft(let draft) = source { PlaceSheet(draft: draft) }
+        }
+        .onChange(of: finished) { _, finished in if finished { isPresented.wrappedValue = false } }
+    }
+  }
+#endif
 
 /// A picker's face: the runtime's mark when there is one, and the choice in one line. No chevron:
 /// the hover fill says it opens.

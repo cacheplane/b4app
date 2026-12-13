@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// D-061: one rounded field in two shapes, for the thread composer and a new thread's first message.
-/// The box (every iPhone, and any wider screen once the draft wraps) has the text on top and a tool
+/// A compact width (the iPhone) draws `GlassComposer` instead (D-287), with the same editor.
+/// The box (any wider screen once the draft wraps) has the text on top and a tool
 /// row underneath, the trailing control at its end. The line (iPad and Mac while the draft fits) is a
 /// 44 pt capsule with the control inline. The text grows to three lines, then scrolls inside the
 /// field. Attachments,
@@ -147,35 +148,10 @@ struct ComposerField<Trailing: View>: View {
   }
 
   #if os(iOS)
-    /// A vertical text field: it grows a line at a time to three, then scrolls, with no inner inset,
-    /// so its text sits exactly at the padding above. The on-screen Return adds a line. A hardware
-    /// keyboard's Return submits the field instead, which SwiftUI follows by ending editing; the
-    /// field picks the `/` completion while they show, or else asks the caller to send, and takes focus
-    /// back, so Return with nothing to send leaves the caret where it was (D-220). A Return shortcut on
-    /// the round control would take the key first, but only while the control is on, and before an
-    /// input method could commit a candidate with it. (`onKeyPress` never sees a hardware Return
-    /// before the submit; the arrows and Escape reach it.)
+    /// The phone's editor, shared with the iPhone's glass composer (`ComposerEditor`).
     private var editor: some View {
-      TextField(
-        "", text: $text,
-        prompt: Text(placeholder).foregroundStyle(LLA.Color.muted), axis: .vertical
-      )
-      .textFieldStyle(.plain)
-      .font(LLAFont.composer)
-      .foregroundStyle(LLA.Color.ink)
-      .lineLimit(1...3)
-      .onSubmit {
-        if onSlashKey?(.choose) != true { onReturn() }
-        focused.wrappedValue = true
-      }
-      .focused(focused)
-      .onKeyPress(keys: [.upArrow, .downArrow, .escape, .return]) { press in
-        guard let onSlashKey, let key = SlashKey(press) else { return .ignored }
-        return onSlashKey(key) ? .handled : .ignored
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .accessibilityLabel(placeholder)
-      .accessibilityIdentifier("composer")
+      ComposerEditor(
+        text: $text, placeholder: placeholder, focused: focused, onSlashKey: onSlashKey, onReturn: onReturn)
     }
   #else
     /// The Mac's own text view (D-219): it reports its height, one line to three, and scrolls inside

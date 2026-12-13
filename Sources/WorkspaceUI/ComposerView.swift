@@ -4,8 +4,9 @@ import WorkspaceProtocol
 /// Draft text, Send, and Stop. One active turn per thread; the draft is kept locally, never queued
 /// into the provider (spec 3.3). While a Codex or Claude Code turn runs or waits, a send joins that
 /// turn (it steers it); otherwise the draft waits for the turn to finish. The field itself is
-/// `ComposerField` (D-061); this view puts a thread's banners, relay lines, and turn row around it and
-/// supplies send or stop as its trailing control.
+/// `ComposerField` (D-061), or on a compact width the glass cluster `GlassComposer`, whose ＋ holds the
+/// picker row's menus (D-287); this view puts a thread's banners, relay lines, and turn row around it
+/// and supplies send or stop as its trailing control.
 struct ComposerView: View {
   @Bindable var model: WorkspaceModel
   let detail: ThreadDetail
@@ -15,6 +16,9 @@ struct ComposerView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   /// How far Dynamic Type has grown the draft text; the button follows it like the field does.
   @ScaledMetric(relativeTo: .callout) private var growth: CGFloat = 1
+  #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+  #endif
 
   init(model: WorkspaceModel, detail: ThreadDetail) {
     self.model = model
@@ -23,6 +27,15 @@ struct ComposerView: View {
   }
 
   private var activeTurn: Turn? { detail.activeTurn }
+
+  /// The iPhone's glass cluster (D-287) in place of the field and the picker row: a compact width only.
+  private var glass: Bool {
+    #if os(iOS)
+      sizeClass == .compact
+    #else
+      false
+    #endif
+  }
 
   /// What the round buttons are: Stop beside Send while a turn that takes a message runs or waits, or
   /// while only the agents a finished turn started still work; Stop in Send's place while any other
@@ -87,21 +100,37 @@ struct ComposerView: View {
         }
       }
       if let turn = activeTurn { turnRow(turn) }
-      ComposerField(
-        text: $model.composerText, placeholder: placeholder, focused: $focused,
-        onSlashKey: { slash.handle($0, text: $model.composerText) { chooseSlash() } },
-        onReturn: { if canSend { send() } }
-      ) {
-        sendOrStop
-      }
-      .slashCompletions(slash, placement: .above) { chooseSlash() }
-      .disabled(unreachable != nil)
-      // Where the thread runs, and the permission and model its next turn uses; at dense, on the Mac,
-      // one line naming the runtime and permission.
-      if model.denseComposer {
-        ComposerSummaryLine(summary: .thread(detail.thread, in: model))
+      if glass {
+        // The iPhone (D-287): the field and the picker row's menus in one glass cluster.
+        #if os(iOS)
+          GlassComposer(
+            text: $model.composerText, placeholder: placeholder, focused: $focused,
+            onSlashKey: { slash.handle($0, text: $model.composerText) { chooseSlash() } },
+            onReturn: { if canSend { send() } }, onSwipe: { _ in }, fieldDisabled: unreachable != nil
+          ) {
+            ComposerPickerMenu(model: model, .thread(detail.thread))
+          } trailing: {
+            sendOrStop
+          }
+          .slashCompletions(slash, placement: .above) { chooseSlash() }
+        #endif
       } else {
-        ComposerPickerRow(model: model, .thread(detail.thread))
+        ComposerField(
+          text: $model.composerText, placeholder: placeholder, focused: $focused,
+          onSlashKey: { slash.handle($0, text: $model.composerText) { chooseSlash() } },
+          onReturn: { if canSend { send() } }
+        ) {
+          sendOrStop
+        }
+        .slashCompletions(slash, placement: .above) { chooseSlash() }
+        .disabled(unreachable != nil)
+        // Where the thread runs, and the permission and model its next turn uses; at dense, on the Mac,
+        // one line naming the runtime and permission.
+        if model.denseComposer {
+          ComposerSummaryLine(summary: .thread(detail.thread, in: model))
+        } else {
+          ComposerPickerRow(model: model, .thread(detail.thread))
+        }
       }
     }
     .padding(.horizontal, LLA.Metrics.margin)
