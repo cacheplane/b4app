@@ -16,6 +16,7 @@ let package = Package(
     .library(name: "WorkspaceProtocol", targets: ["WorkspaceProtocol"]),
     .library(name: "WorkspaceClient", targets: ["WorkspaceClient"]),
     .library(name: "StreamingMarkdown", targets: ["StreamingMarkdown"]),
+    .library(name: "CodeHighlight", targets: ["CodeHighlight"]),
     .library(name: "WorkspaceSecrets", targets: ["WorkspaceSecrets"]),
     .library(name: "WorkspaceSync", targets: ["WorkspaceSync"]),
     .library(name: "WorkspaceMirror", targets: ["WorkspaceMirror"]),
@@ -42,6 +43,8 @@ let package = Package(
     .target(name: "WorkspaceClient", dependencies: ["WorkspaceProtocol"], swiftSettings: concurrency),
     // The append-only markdown block parser: Foundation only, links on both platforms.
     .target(name: "StreamingMarkdown", swiftSettings: concurrency),
+    // The line-by-line code colouring for a reply's fenced blocks: Foundation only, links on both platforms.
+    .target(name: "CodeHighlight", swiftSettings: concurrency),
 
     // Keychain-backed secret store: Foundation and Security only, links on both platforms.
     .target(name: "WorkspaceSecrets", swiftSettings: concurrency),
@@ -111,7 +114,8 @@ let package = Package(
 
     // SwiftUI shared by the macOS and iOS apps.
     .target(
-      name: "WorkspaceUI", dependencies: ["WorkspaceProtocol", "WorkspaceClient", "StreamingMarkdown"],
+      name: "WorkspaceUI",
+      dependencies: ["WorkspaceProtocol", "WorkspaceClient", "StreamingMarkdown", "CodeHighlight"],
       resources: [.copy("Resources/Fonts"), .copy("Resources/Brand")],
       swiftSettings: mainActorDefault),
 
@@ -122,6 +126,7 @@ let package = Package(
     .testTarget(
       name: "StreamingMarkdownTests", dependencies: ["StreamingMarkdown"],
       resources: [.copy("Corpus")], swiftSettings: concurrency),
+    .testTarget(name: "CodeHighlightTests", dependencies: ["CodeHighlight"], swiftSettings: concurrency),
     .testTarget(
       name: "AgentWorkspaceCLITests", dependencies: ["AgentWorkspaceCLI", "WorkspaceClient"],
       swiftSettings: concurrency),
@@ -158,7 +163,7 @@ let package = Package(
       name: "WorkspaceUITests",
       dependencies: [
         "WorkspaceUI", "Coordinator", "NIOTransport", "WorkspaceMirror", "WorkspaceSync", "WorkspaceSecrets",
-        "WorkspacePlatform",
+        "WorkspacePlatform", "CodeHighlight",
       ],
       swiftSettings: mainActorDefault),
   ],
