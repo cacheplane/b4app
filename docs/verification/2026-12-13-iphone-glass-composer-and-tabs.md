@@ -34,9 +34,16 @@ The harness's "tabs" fixture now gives thread 03 a long transcript (24 paragraph
 
 The other two were worked on. At the largest size the strip's text stops at `accessibility1` (about where the cluster stops at 1.5 times), `titleMax` grows with Dynamic Type (`@ScaledMetric`), the track's ends grow with it and clip to the capsule, and the strip scrolls a trailing hairline to its end: in the capture the titles are whole ("Layout thread 02"), and `TabStripTests.testStripAtTheLargestText` checks that a tab is over 150 pt wide, inside the strip, and can be tapped. Two tabs at that size are wider than the strip, so with the hairline at the end the first tab is scrolled partly under the strip's leading end ("x the login bug"); that is the track's scroll position, and a scroll shows it whole. The long-press tab now has `contentShape(.contextMenuPreview, Capsule())` and side padding, but in the suite's capture of the open menu the lifted tab still reads as its bare title; a pill platter was not seen.
 
+### After the pull request opened
+
+Two changes, each from a finding on the pull request.
+
+- **The fade under the glass (open finding 1, fixed).** The cause: the composer and strip are the pager's bottom bar, so the system's soft scroll edge belongs to the pager's sideways scroll view and never reaches the transcript's own. Two system routes were tried and seen not to draw an edge: a clear bottom bar of the same height on each page's transcript, and that with `scrollEdgeEffectStyle(.soft, for: .bottom)`. The fix is `BarScrim` (`Sources/WorkspaceUI/ThreadsView.swift`), drawn behind the bar: a thin material and the page's colour, fading in from 28 pt above the bar and running to the bottom of the screen. In `phone-glass-long-light.png` and `phone-glass-long-dark.png` the transcript fades out as it reaches the composer, and the placeholder, the ＋ and the strip's title sit on a plain ground with nothing legible behind them. The cost, as seen: the glass shows little of the transcript through it now, less than the system's own edge would. `TabStripTests.testGlassOverALongTranscript` takes both captures and checks that the composer does not move when the transcript scrolls and that the strip's tab can be tapped over it.
+- **A closed tab stays closed.** Closing a tab whose thread still needed the owner, or Close other tabs, was undone by the next sync. `ThreadTabs` keeps the closed ids until the thread stops needing the owner (`ThreadTabsTests.aClosedTabThatStillNeedsTheOwnerStaysClosed`, `closeOthersKeepsTheOthersClosedAndOpeningBringsOneBack`, `ThreadTabsModelTests.closingTabsThatNeedTheOwnerKeepsThemClosed`). Not seen on screen.
+
 ### Open findings
 
-1. Over a scrolled transcript the glass's refraction of the text behind the composer and strip sits in a grey near the strip's muted titles; they read, but less easily than over the plain background (light more than dark). Not fixed: no small token change does it.
+1. Fixed after the pull request opened (above). As first recorded: over a scrolled transcript the glass's refraction of the text behind the composer and strip sits in a grey near the strip's muted titles; they read, but less easily than over the plain background (light more than dark). Not fixed: no small token change does it.
 2. The long-press tab's lifted preview: the capsule preview shape is set, but no pill platter was seen in a capture (above).
 3. At the largest size two tabs are wider than the strip, so one of them is always partly scrolled under an end of the strip.
 
@@ -57,4 +64,4 @@ The other two were worked on. At the largest size the strip's text stops at `acc
 - After the final review's fixes: `./Scripts/test-ios-layout.sh`, the whole suite: 12 tests passed (adding `TabStripTests.testClosingATabToTheLeftKeepsThePage`, `TabStripTests.testStripAtTheLargestText` and `TabSwipeTests.testEdgeAndCapsuleSwipesRight`); `swift test --filter` `WorkspaceUITests` (989), `WorkspaceMirrorTests` (254) and `WorkspaceProtocolTests` (123) passed.
 - `swift test --filter WorkspaceUITests`; `swift format lint --strict --recursive Sources Tests Apps Package.swift`; `Scripts/docs-index.sh --check`; `xcodebuild build` of `B4App-iOS` (generic iOS Simulator) and `B4App-macOS`.
 
-Captures: `docs/screenshots/phone-glass-composer-light.png`, `phone-glass-composer-dark.png`, `phone-glass-mid-swipe.png`, `phone-glass-largest-text.png`.
+Captures: `docs/screenshots/phone-glass-composer-light.png`, `phone-glass-composer-dark.png`, `phone-glass-mid-swipe.png`, `phone-glass-largest-text.png`, `phone-glass-long-light.png`, `phone-glass-long-dark.png`.

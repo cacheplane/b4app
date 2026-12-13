@@ -8,11 +8,12 @@ final class TabStripTests: XCTestCase {
   private let second = ("thread-2", "Layout thread 02")
   private let third = ("thread-3", "Layout thread 03")
 
-  @MainActor private func launch(largestText: Bool = false) -> XCUIApplication {
+  @MainActor private func launch(largestText: Bool = false, dark: Bool = false) -> XCUIApplication {
     continueAfterFailure = false
     if XCUIDevice.shared.orientation.isLandscape { XCUIDevice.shared.orientation = .portrait }
     let app = XCUIApplication()
     app.launchEnvironment = ["LAYOUT_SCREEN": "tabs", "LAYOUT_NOTICE": "healthy"]
+    if dark { app.launchEnvironment["LAYOUT_DARK"] = "1" }
     if largestText {
       app.launchArguments += [
         "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
@@ -147,6 +148,35 @@ final class TabStripTests: XCTestCase {
     XCTAssertTrue(
       app.navigationBars.staticTexts[second.1].appears(within: 10), "A swipe right reaches the second tab")
     app.terminate()
+  }
+
+  /// Over a long transcript the composer and the strip stay where they are and stay pressable while
+  /// the text scrolls under them, light and dark; the captures show the soft scroll edge behind them.
+  @MainActor func testGlassOverALongTranscript() {
+    for dark in [false, true] {
+      let app = launch(dark: dark)
+      open(app, first)
+      back(app)
+      open(app, third)
+      let latest = app.staticTexts.matching(
+        NSPredicate(format: "label BEGINSWITH 'Long answer, paragraph 24:'")
+      )
+      .firstMatch
+      XCTAssertTrue(latest.appears(within: 10), "The long transcript shows")
+      let composer = element(app, "composer-plus").frame
+      let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+      from.press(
+        forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)),
+        withVelocity: .slow, thenHoldForDuration: 0.2)
+      pause(afterLookStartedAt: .now, atLeast: 1)
+      shot(app, dark ? "long-dark" : "long-light")
+      XCTAssertEqual(element(app, "composer-plus").frame, composer, "The composer stays put")
+      let tab = element(app, "tab-\(first.0)")
+      XCTAssertTrue(tab.isHittable, "The strip's tab is pressable over the transcript")
+      tab.tap()
+      XCTAssertTrue(app.navigationBars.staticTexts[first.1].appears(within: 10), "The tab opens")
+      app.terminate()
+    }
   }
 
   /// At the largest text size the strip's text stops growing at the composer's cap, and a tab is wide

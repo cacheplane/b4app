@@ -69,9 +69,11 @@ struct ThreadDetailView: View {
       if pages {
         #if os(iOS)
           // The iPhone's tabs as pages; the composer stays put while they slide under it.
+          // The bar is the pager's, so the system's soft scroll edge goes to the pager's sideways
+          // scroll view and never reaches the transcript; `BarScrim` fades the text under the glass.
           ThreadPager(model: model, live: live, composing: composing)
             .safeAreaBar(edge: .bottom, spacing: 0) {
-              if let live { bottom(live) }
+              if let live { bottom(live).background { BarScrim() } }
             }
             .onPreferenceChange(ComposerFocusKey.self) { composing = $0 }
         #endif
@@ -356,3 +358,35 @@ struct TurnStatusBadge: View {
     }
   }
 }
+
+#if os(iOS)
+  /// The fade behind the iPhone's composer and tab strip (D-287): the transcript blurs and sinks into
+  /// the page's colour as it passes under them, as under the system's soft scroll edge, so the glass
+  /// and the strip's muted titles are read over a quiet ground and not over sharp text. It starts a
+  /// little above the bar and runs to the bottom of the screen.
+  private struct BarScrim: View {
+    private static let lead: CGFloat = 28
+
+    var body: some View {
+      ZStack {
+        Rectangle().fill(.ultraThinMaterial)
+          .mask(fade(to: 1, by: 0.35))
+        fade(to: 0.8, by: 0.5)
+      }
+      .padding(.top, -Self.lead)
+      .ignoresSafeArea(edges: .bottom)
+      .allowsHitTesting(false)
+      .accessibilityHidden(true)
+    }
+
+    /// Clear at the top, `opacity` of the page's colour from `stop` of the way down.
+    private func fade(to opacity: Double, by stop: Double) -> LinearGradient {
+      LinearGradient(
+        stops: [
+          .init(color: LLA.Color.bg.opacity(0), location: 0),
+          .init(color: LLA.Color.bg.opacity(opacity), location: stop),
+          .init(color: LLA.Color.bg.opacity(opacity), location: 1),
+        ], startPoint: .top, endPoint: .bottom)
+    }
+  }
+#endif
