@@ -73,7 +73,7 @@ test('real B4 settles a tool its permissions refuse as denied, on the stream and
   assert.equal(events.some((e) => e.event === 'interrupt'), false, 'a denied tool must not prompt');
   const results = events.filter((e) => e.event === 'tool_result');
   assert.equal(results.length, 1);
-  // What `B4TurnTranslator.toolRefused` reads: the step B4 stamps on the serialized ToolMessage.
+  // The pinned runtime stamps the refusal on its serialized ToolMessage.
   const message = results[0].data.output;
   assert.equal(message.lc, 1, JSON.stringify(results[0].data));
   assert.equal(message.kwargs.additional_kwargs.b4_step.status, 'denied');
@@ -81,7 +81,7 @@ test('real B4 settles a tool its permissions refuse as denied, on the stream and
   assert.deepEqual(await fixture.toolCalls(), [], 'the refused tool must not run');
   assert.equal(text(events), 'The guarded tool was refused.');
   assertCompleted(events);
-  // What `B4Protocol.snapshotItems` reads: the same step on the checkpointed message.
+  // Its checkpoint preserves the same refusal.
   const state = await fixture.get(`/threads/${thread.id}/state`);
   const stored = state.values.messages.map((m) => m.kwargs ?? m).find((m) => m.tool_call_id === 'call_fixture_guarded');
   assert.ok(stored, JSON.stringify(state.values.messages));

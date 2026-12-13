@@ -1,4 +1,3 @@
-import B4Adapter
 import ClaudeAdapter
 import CodexAdapter
 import Foundation
@@ -253,93 +252,6 @@ public actor SessionService {
     return try await connectionInspect(ConnectionInspect.Params(connectionId: connection.id))
   }
 
-  /// Attach a B4 endpoint: base URL (HTTPS, or HTTP on loopback), exact route key, optional
-  /// credential reference. A non-agent route is stored and inspected as `incompatible` (D-023).
-  private func addB4Connection(_ params: ConnectionAdd.Params) async throws -> ConnectionAdd.Result {
-    if let serverId = params.serverId { return try await addManagedConnection(params, serverId: serverId) }
-    guard var url = params.url?.trimmingCharacters(in: .whitespacesAndNewlines), !url.isEmpty else {
-      throw WorkspaceError(.protocolInvalid, "A B4 connection needs url, the endpoint base URL.")
-    }
-    let base = try B4HTTPClient.assertAllowedOrigin(url)
-    while url.hasSuffix("/") { url.removeLast() }
-    guard let routeText = params.route?.trimmingCharacters(in: .whitespacesAndNewlines),
-      let route = B4RouteKey(routeText)
-    else {
-      throw WorkspaceError(
-        .protocolInvalid, "A B4 connection needs route in the form /<path>#agent.",
-        details: ["route": .string(params.route ?? "")])
-    }
-    if let reference = params.authReference {
-      guard let ref = SecretRef(rawValue: reference) else {
-        throw WorkspaceError(
-          .protocolInvalid, "authReference must be a secret: reference returned by `credential add`.",
-          details: ["authReference": .string(reference)])
-      }
-      guard try await context.secretStore.read(ref) != nil else {
-        throw WorkspaceError(
-          .notFound, "Credential \(reference) is not in the credential store.",
-          details: ["authReference": .string(reference)])
-      }
-    }
-    // Same endpoint, route, and credential: the same profile. A different credential is a different
-    // account context and gets its own connection (spec 5.2).
-    if let existing = try db.connections(kind: .b4).first(where: {
-      $0.target == url && $0.routeKey == route.key && $0.authReference == params.authReference
-    }) {
-      return try await connectionInspect(ConnectionInspect.Params(connectionId: existing.id))
-    }
-    let mode: B4Mode = B4HTTPClient.isLoopback(base.host ?? "") ? .attachedLocal : .remote
-    let connection = try db.insertConnection(
-      Connection(
-        id: UUID().uuidString.lowercased(), kind: .b4,
-        label: params.label ?? "\(route.displayName) @ \(base.host ?? url)", target: url, routeKey: route.key,
-        b4Mode: mode, authReference: params.authReference, status: .connecting))
-    return try await connectionInspect(ConnectionInspect.Params(connectionId: connection.id))
-  }
-
-  /// A route connection on a managed server: the target is the server's loopback origin, which is
-  /// stable for the life of the registration (D-027). The route must be one the inspection found.
-  private func addManagedConnection(
-    _ params: ConnectionAdd.Params, serverId: String
-  ) async throws -> ConnectionAdd.Result {
-    guard let servers = context.servers else {
-      throw WorkspaceError.unsupported("managed servers", plannedFor: "M4")
-    }
-    if params.url != nil || params.authReference != nil {
-      throw WorkspaceError(
-        .protocolInvalid, "A managed route connection takes a server and a route, not a url or a credential.")
-    }
-    let server = try await servers.resolve(serverId)
-    guard let routeText = params.route?.trimmingCharacters(in: .whitespacesAndNewlines),
-      let route = B4RouteKey(routeText)
-    else {
-      throw WorkspaceError(
-        .protocolInvalid, "A route connection needs route in the form /<path>#agent.",
-        details: ["route": .string(params.route ?? "")])
-    }
-    guard server.routes.contains(where: { $0.key == route.key }) else {
-      throw WorkspaceError(
-        .notFound,
-        "Server \(server.name) has no route \(route.key). Known: \(server.routes.map(\.key).joined(separator: ", ")). Run `agent-workspace server inspect \(server.name)` after adding routes.",
-        details: ["route": .string(route.key), "serverId": .string(server.id)])
-    }
-    guard let port = server.requestedPort else {
-      throw WorkspaceError(.internalError, "Server \(server.name) has no port.")
-    }
-    if let existing = try db.connections(localServerId: server.id).first(where: { $0.routeKey == route.key })
-    {
-      return try await connectionInspect(ConnectionInspect.Params(connectionId: existing.id))
-    }
-    var managed = Connection(
-      id: UUID().uuidString.lowercased(), kind: .b4,
-      label: params.label ?? "\(route.displayName) @ \(server.name)", target: "http://127.0.0.1:\(port)",
-      routeKey: route.key, b4Mode: .managedLocal, localServerId: server.id, status: .connecting)
-    // The connection serves its server folder's environment, from its first change-log entry on.
-    managed.environmentId = try await context.environments.environmentId(forConnection: managed)
-    let connection = try db.insertConnection(managed)
-    return try await connectionInspect(ConnectionInspect.Params(connectionId: connection.id))
-  }
-
   /// A managed route connection is reachable only while its server is ready; nothing is auto-started.
   private func managedServerOutage(_ connection: Connection) async -> WorkspaceError? {
     guard connection.b4Mode == .managedLocal, let servers = context.servers else { return nil }
@@ -441,37 +353,30 @@ public actor SessionService {
     let defaultTitle: String
     // The folder this call made for the thread, taken back (only while still empty) if the create fails.
     var madeFolder: String?
-    if connection.kind == .b4 {
-      // A B4 thread is bound to the connection's route, not a directory (spec 3.3, D-013 analog).
-      input = NewSessionInput(routeKey: connection.routeKey)
-      threadContext = connection.routeKey
-      defaultTitle = connection.routeKey.flatMap(B4RouteKey.init)?.displayName ?? connection.label
-    } else {
-      let directory: String
-      if let requested = params.workingDirectory, !requested.isEmpty {
-        var isDirectory: ObjCBool = false
-        directory = (requested as NSString).expandingTildeInPath
-        guard FileManager.default.fileExists(atPath: directory, isDirectory: &isDirectory),
-          isDirectory.boolValue
-        else {
-          throw WorkspaceError(
-            .protocolInvalid, "Working directory \(requested) does not exist.",
-            details: ["workingDirectory": .string(requested)])
-        }
-      } else {
-        let made = try makeAppFolder(forThread: threadId)
-        directory = made.path
-        if made.created { madeFolder = made.path }
+    let directory: String
+    if let requested = params.workingDirectory, !requested.isEmpty {
+      var isDirectory: ObjCBool = false
+      directory = (requested as NSString).expandingTildeInPath
+      guard FileManager.default.fileExists(atPath: directory, isDirectory: &isDirectory),
+        isDirectory.boolValue
+      else {
+        throw WorkspaceError(
+          .protocolInvalid, "Working directory \(requested) does not exist.",
+          details: ["workingDirectory": .string(requested)])
       }
-      // The environment that owns its folder may already list other folders for the runtime to reach.
-      let canonical = Self.canonicalDirectory(directory)
-      let others = try db.environment(folderPath: canonical)?.folders.map(\.path).filter { $0 != canonical }
-      input = NewSessionInput(
-        workingDirectory: directory, model: model, permission: permission,
-        additionalDirectories: Self.existingDirectories(others ?? []))
-      threadContext = directory
-      defaultTitle = (directory as NSString).lastPathComponent
+    } else {
+      let made = try makeAppFolder(forThread: threadId)
+      directory = made.path
+      if made.created { madeFolder = made.path }
     }
+    // The environment that owns its folder may already list other folders for the runtime to reach.
+    let canonical = Self.canonicalDirectory(directory)
+    let others = try db.environment(folderPath: canonical)?.folders.map(\.path).filter { $0 != canonical }
+    input = NewSessionInput(
+      workingDirectory: directory, model: model, permission: permission,
+      additionalDirectories: Self.existingDirectories(others ?? []))
+    threadContext = directory
+    defaultTitle = (directory as NSString).lastPathComponent
     let thread: ConversationThread
     let ref: NativeSessionRef
     do {
@@ -846,30 +751,7 @@ public actor SessionService {
           "That folder is not one of this environment's folders.", reason: "folder_outside_environment")
       }
       folder = canonical
-    case .b4:
-      let remote = connection.b4Mode == .remote
-      if remote, fromAnotherDevice {
-        throw Self.refusal(
-          "A remote B4 connection cannot start a thread from another device.", reason: "remote_b4")
-      }
-      if !remote, environment == nil, fromAnotherDevice { throw environmentMissing }
-      guard requested == nil else {
-        throw Self.refusal(
-          "A B4 thread is bound to its route and takes no folder.", reason: "folder_not_allowed")
-      }
-      // A local connection's synced environment and the coordinator's own resolution (its managed
-      // server's folder) must both name the given environment. A remote thread has no environment (D-048).
-      if let environment, !remote {
-        guard connection.localServerId != nil, connection.environmentId == environment.id,
-          let serverFolder = try await context.environments.serverFolder(of: connection),
-          environmentFolders.contains(serverFolder)
-        else {
-          throw Self.refusal(
-            "Connection \(connection.label) does not serve this environment.",
-            reason: "connection_outside_environment")
-        }
-      }
-      folder = nil
+    case .b4: throw Self.legacyProtocolReadOnlyError
     case .agentProtocol:
       throw Self.protocolUnavailableError
     }

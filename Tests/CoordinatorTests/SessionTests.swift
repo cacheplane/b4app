@@ -1606,7 +1606,14 @@ actor EventCollector {
     #expect(await secrets.reads == 0)
     #expect(await secrets.removals == 0)
     #expect(witness.count == 0)
-    // Endpoint acceptance is retired under D240; this is the live reference-only command boundary.
+    _ = try HistoricalCoordinatorFixture.seedEarlierConnection(
+      h.coordinator.database, authReference: stored.reference)
+    let report = try await h.client.request(
+      DiagnosticsRead.self, EmptyParams(), options: RequestOptions(timeout: .seconds(60)))
+    let historical = try #require(report.runtimes.first { $0.kind == .b4 })
+    #expect(historical.status == .unconfigured && historical.authStatus == .unknown)
+    #expect(historical.message?.contains("read-only") == true)
+    #expect(await secrets.reads == 0)
     await h.stop()
   }
 

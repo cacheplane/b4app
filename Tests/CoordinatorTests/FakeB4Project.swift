@@ -41,6 +41,11 @@ enum FakeB4Project {
         toPath: cli + "/dist/index.js")
       try fm.copyItem(
         atPath: fixturesDirectory.appendingPathComponent("fake-b4.py").path, toPath: cli + "/dist/fake_b4.py")
+      // Managed discovery and permission prompts use the same pinned examples as the adapter tests.
+      let corpus = "agent-protocol/agent-protocol.fixtures.json"
+      try fm.createDirectory(atPath: cli + "/dist/agent-protocol", withIntermediateDirectories: true)
+      try fm.copyItem(
+        atPath: fixturesDirectory.appendingPathComponent(corpus).path, toPath: cli + "/dist/" + corpus)
     }
     return root
   }

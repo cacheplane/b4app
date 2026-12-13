@@ -23,7 +23,7 @@ final class FakeB4Server: Sendable {
   }
 
   static func start(port: Int = 0, environment extra: [String: String] = [:]) async throws -> FakeB4Server {
-    var env = ProcessInfo.processInfo.environment
+    var env = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("FAKE_B4_") }
     for (key, value) in extra { env[key] = value }
     let process = try StreamingProcess.start(
       executable: fakeB4Path(), arguments: ["--port", String(port)], environment: env)
@@ -37,77 +37,83 @@ final class FakeB4Server: Sendable {
         return FakeB4Server(process: process, port: bound)
       }
     }
-    throw WorkspaceError(.internalError, "fake-b4 did not start: \(process.recentStderr())")
+    process.terminate()
+    _ = await process.waitForExit()
+    throw WorkspaceError(.internalError, "Protocol fixture did not start")
   }
 
   func stop() async {
     process.terminate()
     _ = await process.waitForExit()
   }
+}
 
-  /// Waits (bounded) until the server's stderr holds `text`. The fixture flushes each line, but the
-  /// parent reads stderr asynchronously, so a line can land just after the event that caused it.
-  func stderrContains(_ text: String, timeout: Duration = .seconds(5)) async -> Bool {
-    let deadline = ContinuousClock.now + timeout
-    while ContinuousClock.now < deadline {
-      if process.recentStderr().contains(text) { return true }
-      try? await Task.sleep(for: .milliseconds(20))
+struct ProtocolFixture {
+  struct Ledger: Decodable {
+    struct Request: Decodable {
+      let method: String
+      let path: String
+      let query: String
+      let command: String?
     }
-    return process.recentStderr().contains(text)
+
+    let requests: [Request]
+    let effects: [String: Int]
   }
 
-  /// Raw read for assertions about server-side state (turn counts, thread status).
-  func get(_ path: String, token: String? = nil) async throws -> JSONValue? {
-    var request = URLRequest(url: URL(string: baseURL + path)!)
-    if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-    let (data, _) = try await URLSession.shared.data(for: request)
-    return try? JSONCoding.decoder.decode(JSONValue.self, from: data)
+  let directory: URL
+  let policy: AgentProtocolDecodingPolicy
+
+  static func withFixture(
+    _ policy: AgentProtocolDecodingPolicy = .generic,
+    _ body: (ProtocolFixture) async throws -> Void
+  ) async throws {
+    let manager = FileManager.default
+    let directory = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try manager.createDirectory(
+      at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? manager.removeItem(at: directory) }
+    try await body(ProtocolFixture(directory: directory, policy: policy))
+  }
+
+  private var ledgerURL: URL { directory.appendingPathComponent("requests.json") }
+
+  func ledger() throws -> Ledger {
+    try JSONDecoder().decode(Ledger.self, from: Data(contentsOf: ledgerURL))
+  }
+
+  /// Restart against the same durable state without sharing processes or client sessions.
+  func run(
+    _ options: [String: String] = [:], _ body: (AgentProtocolClient) async throws -> Void
+  ) async throws {
+    var environment = options
+    environment["FAKE_B4_STATE"] = directory.appendingPathComponent("state.json").path
+    environment["FAKE_B4_LEDGER"] = ledgerURL.path
+    environment["FAKE_B4_MODE"] = policy == .generic ? "generic" : "b4"
+    let peer = try await FakeB4Server.start(environment: environment)
+    do {
+      let token = options["FAKE_B4_TOKEN"]
+      let client = try AgentProtocolClient(
+        baseURL: peer.baseURL, authentication: token == nil ? .none : .bearer(.make()),
+        decodingPolicy: policy, resolveSecret: { _ in token })
+      try await body(client)
+    } catch {
+      await peer.stop()
+      throw error
+    }
+    await peer.stop()
   }
 }
 
-actor EventCollector {
-  private(set) var events: [AdapterEvent] = []
-  init(_ stream: AsyncStream<AdapterEvent>) {
-    Task { for await event in stream { await self.append(event) } }
-  }
-  /// Suspended `waitFor` calls, resumed by the next event (or a deadline).
-  private var waiters: [CheckedContinuation<Void, Never>] = []
-
-  private func append(_ event: AdapterEvent) {
-    events.append(event)
-    wake()
+extension AgentProtocolClient {
+  func recovery(_ id: UUID) async throws -> AgentProtocol.Recovery {
+    let image = try await thread(id: id)
+    return try JSONDecoder().decode(AgentProtocol.B4Thread.self, from: JSONEncoder().encode(image)).recovery
   }
 
-  private func wake() {
-    let waiting = waiters
-    waiters = []
-    for waiter in waiting { waiter.resume() }
-  }
-
-  /// The first event matching `predicate`, checked now and again as each event arrives. The timeout
-  /// only ends a test that would otherwise hang.
-  @discardableResult
-  func waitFor(
-    timeout: Duration = .seconds(60), _ predicate: @Sendable (AdapterEvent) -> Bool
-  ) async throws -> AdapterEvent {
-    let deadline = ContinuousClock.now + timeout
-    let alarm = Task { [weak self] in
-      guard (try? await Task.sleep(until: deadline, clock: .continuous)) != nil else { return }
-      await self?.wake()
-    }
-    defer { alarm.cancel() }
-    while true {
-      if let match = events.first(where: predicate) { return match }
-      guard ContinuousClock.now < deadline else {
-        throw WorkspaceError(
-          .internalError, "timed out waiting for event; saw \(events.map(\.kind.rawValue))")
-      }
-      await withCheckedContinuation { waiters.append($0) }
-    }
-  }
-
-  func deltas(turnId: String) -> String {
-    events.filter { $0.kind == .messageDelta && $0.nativeIds["turnId"] == turnId }
-      .compactMap { $0.payload["delta"]?.stringValue }.joined()
+  func submit(_ outgoing: AgentProtocol.Outgoing) async throws -> AgentProtocol.Acknowledgement {
+    let command = try #require(outgoing.command)
+    let frame = try await self.command(threadID: outgoing.thread.uuidString.lowercased(), command: command)
+    return try outgoing.acknowledge(frame)
   }
 }

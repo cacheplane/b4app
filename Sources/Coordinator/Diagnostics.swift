@@ -1,4 +1,3 @@
-import B4Adapter
 import ClaudeAdapter
 import CodexAdapter
 import Foundation
@@ -121,16 +120,11 @@ public actor DiagnosticsService {
     }
     for connection in try database.listConnections()
     where connection.kind == .b4 && connection.b4Mode != .managedLocal {
-      var authorization: String?
-      if let reference = connection.authReference, let ref = SecretRef(rawValue: reference) {
-        authorization = (try? await context.secretStore.read(ref)).map(
-          B4HTTPClient.authorizationHeader(secret:))
-      }
-      let result = await B4Inspector.inspect(baseURL: connection.target, authorization: authorization)
+      // Reading diagnostics must never authenticate or probe a retired endpoint.
       runtimes.append(
         RuntimeDiagnostic(
-          kind: .b4, executablePath: nil, source: .explicit, version: nil, status: result.status,
-          authStatus: result.authStatus, message: "\(connection.label): \(result.message ?? "")"))
+          kind: .b4, executablePath: nil, source: .explicit, version: nil, status: .unconfigured,
+          authStatus: .unknown, message: "\(connection.label): Historical connection (read-only)."))
     }
     return runtimes
   }

@@ -45,7 +45,9 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
   }
 
   private func message(_ id: String, _ text: String) -> AgentProtocol.Value {
-    .object(["role": .string("assistant"), "id": .string(id), "content": .string(text)])
+    let parts = [String(text.prefix(4)), String(text.dropFirst(4))]
+    let blocks = parts.map { AgentProtocol.Value.object(["type": .string("text"), "text": .string($0)]) }
+    return .object(["role": .string("assistant"), "id": .string(id), "content": .array(blocks)])
   }
 
   func changeProposal(_ value: Bool) { changed = value }
@@ -213,6 +215,14 @@ enum ProtocolPermissionTests {
     let requests = try scope.database.pendingRuntimeRequests(threadId: "recover")
     #expect(requests.count == 2)
     let first = try #require(requests.first { $0.payload["detail"]?.stringValue == "echo ok" })
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+      .appendingPathComponent("Fixtures/sync/agent-protocol.json")
+    let wire = try JSONCoding.decoder.decode([JSONValue].self, from: Data(contentsOf: url))
+    let prompt = try #require(wire.first { $0["table"] == "runtimeRequests" })
+    let reply = try #require(wire.first { $0["table"] == "displayItems" })
+    let items = try scope.database.displayItems(threadId: "recover")
+    #expect(first.payload == prompt["value"]?["payload"])
+    #expect(items.last { $0.role == .assistant }?.payload == reply["value"]?["payload"])
     let draft = try await scope.sessions.answerStagedProtocolRequest(
       current, request: first.id, decision: .once, via: peer.link)
     #expect(draft == .draft)
