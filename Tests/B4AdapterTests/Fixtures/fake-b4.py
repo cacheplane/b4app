@@ -237,7 +237,7 @@ def message(thread, run, item):
                                    "sourceSeq": len(thread["events"]), "effectsUncertain": False})
 
 
-def reply(thread, run):
+def reply(thread, run, partial=False):
     blocks = [{"type": "text", "text": word} for word in ("Hello ", "from fake B4.")]
     item = {"id": identifier(), "role": "assistant", "content": blocks}
     emit(thread, "messages", {"event": "message-start", "role": "ai", "id": item["id"]})
@@ -246,6 +246,8 @@ def reply(thread, run):
                                   "content": {"type": "text", "text": ""}})
         emit(thread, "messages", {"event": "content-block-delta", "index": index,
                                   "delta": {"type": "text-delta", "text": block["text"]}})
+        if partial:
+            return
         emit(thread, "messages", {"event": "content-block-finish", "index": index, "content": block})
     emit(thread, "messages", {"event": "message-finish"})
     message(thread, run, item)
@@ -332,6 +334,7 @@ def start(thread, submission, user=None, previous=None, decisions=None):
         message(thread, run, user)
         text = user["content"]
     if text == "hang":
+        reply(thread, run, partial=True)
         return run
     if text == "approve" and B4:
         park(thread, run)
