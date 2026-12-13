@@ -69,8 +69,8 @@ extension ThreadTabs.Side {
             page(id)
               // Only the page the pager rests on takes touches: under Reduce Motion the others are
               // held over it, faded out, and the live page can be one of them until a settled page's
-              // thread is read.
-              .allowsHitTesting(id == (position ?? current))
+              // thread is read. A position that is no longer a tab is the current tab's.
+              .allowsHitTesting(id == resting)
               .containerRelativeFrame(.horizontal)
               .frame(maxHeight: .infinity)
               // Under Reduce Motion every page is held where the screen is while the pager scrolls,
@@ -100,6 +100,14 @@ extension ThreadTabs.Side {
           withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.3)) { position = id }
         }
       }
+      // A closed or deleted tab can be the one the pager rested on: it rests on the current tab again,
+      // without a slide, so a page always takes touches.
+      .onChange(of: model.tabs.ids) { _, ids in
+        guard let current, position.map({ !ids.contains($0) }) ?? true else { return }
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        withTransaction(instant) { position = current }
+      }
       .onScrollPhaseChange { _, phase in
         if phase == .idle { settle() }
       }
@@ -107,6 +115,12 @@ extension ThreadTabs.Side {
         let near = Set(nearIds)
         held = held.merging(old) { _, read in read }.filter { near.contains($0.key) }
       }
+    }
+
+    /// The page the pager rests on: its position while that is a tab, else the current tab.
+    private var resting: String? {
+      if let position, model.tabs.ids.contains(position) { return position }
+      return current
     }
 
     /// The page a swipe settled on becomes the thread on screen.

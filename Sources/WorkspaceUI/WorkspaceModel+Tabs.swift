@@ -20,11 +20,14 @@ extension WorkspaceModel {
   }
 
   /// A swipe between tabs (the pager's, or the message capsule's): the tab on `side` of the one on
-  /// screen takes the screen, keeping its origin. With none there, nothing happens.
+  /// screen takes the screen, keeping its origin. A swipe right on the first tab goes back to the list,
+  /// as the thread's own swipe there is the system's Back; otherwise, with no tab there, nothing happens.
   func moveTab(_ side: ThreadTabs.Side) async {
-    guard tabsEnabled, tabs.onScreen, let current = tabs.current,
-      let next = tabs.neighbour(of: current, side)
-    else { return }
+    guard tabsEnabled, tabs.onScreen, let current = tabs.current else { return }
+    guard let next = tabs.neighbour(of: current, side) else {
+      if side == .left, tabs.isFirst(current) { sidebarRequest += 1 }
+      return
+    }
     await openThread(id: next, from: .tab)
   }
 
@@ -53,11 +56,17 @@ extension WorkspaceModel {
     syncTabs()
   }
 
-  /// Reads the stored tabs as from the list (the stored ones may say a thread was on screen) and
-  /// brings them up to the threads, when a snapshot has been read.
+  /// Reads the stored tabs and brings them up to the threads, when a snapshot has been read. With a
+  /// thread loaded in the detail column (a regular width that turned compact: an iPad's split view, a
+  /// Plus or Max rotated) that thread is the owner's tab, on screen; otherwise the tabs start as from
+  /// the list (the stored ones may say a thread was on screen).
   func startTabs() {
     var stored = ThreadTabs.load(from: preferences)
-    stored.leaveToList()
+    if isDetailColumnShown, let id = selectedThreadId, detail?.thread.id == id {
+      stored.open(id)
+    } else {
+      stored.leaveToList()
+    }
     tabs = stored
     syncTabs()
   }

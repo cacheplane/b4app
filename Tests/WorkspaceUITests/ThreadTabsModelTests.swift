@@ -375,6 +375,76 @@ private func delete(_ transport: ScriptedTransport, _ model: WorkspaceModel, _ i
     #expect(model.tabs.ids == ["t1", "t2"])
   }
 
+  @Test func turningTabsOnWithAThreadShownMakesItTheCurrentTab() async throws {
+    let transport = transport([thread("t1"), thread("t2")])
+    let model = WorkspaceModel(transportProvider: { transport }, preferences: InMemoryPreferences())
+    model.isDetailOnScreen = true
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    await model.openThread(id: "t2")
+    #expect(model.tabs.ids.isEmpty)
+    // A regular width turned compact (an iPad's split view, a Plus or Max rotated) with t2 on screen.
+    model.tabsEnabled = true
+    #expect(model.tabs.ids == ["t2"])
+    #expect(model.tabs.current == "t2")
+    #expect(model.tabs.onScreen)
+  }
+
+  @Test func turningTabsOnWithTheListShownKeepsTheTabsOffScreen() async throws {
+    let transport = transport([thread("t1")])
+    let model = WorkspaceModel(transportProvider: { transport }, preferences: InMemoryPreferences())
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    await model.openThread(id: "t1")
+    model.isDetailColumnShown = false
+    model.tabsEnabled = true
+    #expect(model.tabs.ids.isEmpty)
+    #expect(!model.tabs.onScreen)
+  }
+
+  @Test func popInsArriveInAttentionOrder() async throws {
+    // A request to approve outranks a reply that needs an answer, whatever the list's order.
+    var reply = thread("reply")
+    reply.activity?.pendingRequests = 1
+    reply.activity?.lastActivityAt = at(9)
+    let approve = thread("approve", approvals: 1)
+    try #require(Attention.state(of: reply) == .reply && Attention.state(of: approve) == .approve)
+    let expected = Attention.ordered([reply, approve]).map(\.id)
+    try #require(expected == ["approve", "reply"])
+    let model = try await connected(transport([thread("t1"), reply, approve]))
+    #expect(model.tabs.ids == expected)
+    let reversed = try await connected(transport([thread("t1"), approve, reply]))
+    #expect(reversed.tabs.ids == expected)
+  }
+
+  @Test func deletingTheShownThreadWithAPendingSendLandsOnTheNeighbour() async throws {
+    let transport = transport([thread("t1"), thread("t2")])
+    let model = try await connected(transport)
+    await model.openThread(id: "t1")
+    await model.openThread(id: "t2")
+    model.pendingSends["t2"] = PendingSend(id: "s1", threadId: "t2", text: "Go", tappedAt: Date())
+    let requests = model.sidebarRequest
+    try await delete(transport, model, "t2")
+    #expect(model.selectedThreadId == "t1")
+    #expect(model.tabs.ids == ["t1"])
+    try await waitUntil("t1 open") { model.detail?.thread.id == "t1" }
+    #expect(model.sidebarRequest == requests)
+  }
+
+  @Test func swipingRightOnTheFirstTabGoesBack() async throws {
+    let model = try await connected(transport([thread("t1"), thread("t2")]))
+    await model.openThread(id: "t1")
+    await model.openThread(id: "t2")
+    let requests = model.sidebarRequest
+    // The last tab has nothing on its right: nothing happens.
+    await model.moveTab(.right)
+    #expect(model.tabs.current == "t2" && model.sidebarRequest == requests)
+    await model.moveTab(.left)
+    #expect(model.tabs.current == "t1" && model.sidebarRequest == requests)
+    await model.moveTab(.left)
+    #expect(model.sidebarRequest == requests + 1)
+  }
+
   @Test func disabledDoesNothing() async throws {
     let preferences = InMemoryPreferences()
     let transport = transport([thread("t1"), thread("t2"), thread("p", approvals: 1)])

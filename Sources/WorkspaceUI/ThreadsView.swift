@@ -128,10 +128,11 @@ struct ThreadDetailView: View {
     .deleteThreadAlert(model: model, thread: $deleting)
   }
 
-  /// The iPhone shows the thread as one of its tabs' pages (D-287): while it is read, or once it is.
+  /// The iPhone shows the thread as one of its tabs' pages (D-287): while it is the current tab on
+  /// screen and is read, or once it is.
   private var pages: Bool {
     #if os(iOS)
-      return model.tabsEnabled && model.tabs.ids.contains(thread.id)
+      return model.tabsEnabled && model.tabs.onScreen && model.tabs.current == thread.id
         && (model.detail?.thread.id == thread.id || model.detailLoading)
     #else
       return false

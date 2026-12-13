@@ -206,8 +206,9 @@ public final class WorkspaceModel {
       }
     }
   }
-  /// Set by the iPhone's root view (compact width); false on the Mac and the iPad, where every tab
-  /// path does nothing. Turning it on reads the stored tabs, as from the list.
+  /// Set by the iOS root view while the width is compact (the iPhone, and an iPad at compact width);
+  /// false on the Mac and at a regular width, where every tab path does nothing. Turning it on reads
+  /// the stored tabs (`startTabs`).
   var tabsEnabled = false {
     didSet {
       guard tabsEnabled != oldValue else { return }
@@ -1617,13 +1618,15 @@ public final class WorkspaceModel {
   func forget(threadId: String) {
     if pendingThreadOpen == threadId { stopThreadOpen() }
     deletedThreadIds.insert(threadId)
+    // Before the list changes: a pending send keeps its thread's tab (`syncTabs`), so cleared later the
+    // shown tab would not give way to its neighbour.
+    pendingSends[threadId] = nil
     threads.removeAll { $0.id == threadId }
     noteThreadList()
     activeTurns[threadId] = nil
     pendingRequestTargets = pendingRequestTargets.filter { $0.value.threadId != threadId }
     requestTargetRevisions[threadId, default: 0] += 1
     stopStates[threadId] = nil
-    pendingSends[threadId] = nil
     refetchTasks.removeValue(forKey: threadId)?.cancel()
     unreadHold.remove(threadId)
     neighbourDetails[threadId] = nil
