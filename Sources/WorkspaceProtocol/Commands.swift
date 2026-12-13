@@ -408,7 +408,26 @@ public enum ThreadCreate: WorkspaceCommand {
 public enum ThreadRead: WorkspaceCommand {
   public struct Params: Codable, Sendable, Equatable {
     public var threadId: String
-    public init(threadId: String) { self.threadId = threadId }
+    /// A look at a thread that is not the one on screen (the phone's neighbour tabs, a background
+    /// refetch): the phone's transport answers it without moving its relay watch or its live overlay to
+    /// the thread. The coordinator ignores it. Encoded only when true, so an ordinary read's wire is
+    /// unchanged; absent decodes as false.
+    public var peek: Bool
+    public init(threadId: String, peek: Bool = false) {
+      self.threadId = threadId
+      self.peek = peek
+    }
+    private enum CodingKeys: String, CodingKey { case threadId, peek }
+    public init(from decoder: any Decoder) throws {
+      let container = try decoder.container(keyedBy: CodingKeys.self)
+      threadId = try container.decode(String.self, forKey: .threadId)
+      peek = try container.decodeIfPresent(Bool.self, forKey: .peek) ?? false
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var container = encoder.container(keyedBy: CodingKeys.self)
+      try container.encode(threadId, forKey: .threadId)
+      if peek { try container.encode(true, forKey: .peek) }
+    }
   }
   public struct Result: Codable, Sendable, Equatable {
     public var thread: ConversationThread

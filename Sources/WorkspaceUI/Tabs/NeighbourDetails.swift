@@ -6,8 +6,9 @@ import WorkspaceProtocol
 /// one, so a swipe between tabs shows the next thread at once. Only the selected thread is live (its
 /// detail, composer, draft, read marks, streams and relay watch); a neighbour is a snapshot, read when it
 /// becomes a neighbour and again when its thread changes (`refetch`) or a snapshot is read, and nothing
-/// here touches the selected thread's state. `neighbourDetails` never holds a thread that is not a
-/// neighbour: every change to the tabs prunes it at once (`neighboursChanged`).
+/// here touches the selected thread's state. Every neighbour read is a peek (`ThreadRead.Params.peek`),
+/// so on the phone the relay watch stays on the selected thread. `neighbourDetails` never holds a thread
+/// that is not a neighbour: every change to the tabs prunes it at once (`neighboursChanged`).
 extension WorkspaceModel {
   /// The current tab's neighbours, left then right; none while tabs are off.
   var neighbourIds: [String] {
@@ -56,7 +57,7 @@ extension WorkspaceModel {
         for (index, start) in starts.enumerated() {
           group.addTask {
             let read = try? await client.request(
-              ThreadRead.self, ThreadRead.Params(threadId: start.id),
+              ThreadRead.self, ThreadRead.Params(threadId: start.id, peek: true),
               options: RequestOptions(timeout: .seconds(60)))
             return (index, read)
           }

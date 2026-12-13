@@ -65,6 +65,10 @@ private func onMiddleTab(_ transport: ScriptedTransport) async throws -> Workspa
     #expect(model.neighbourDetails.keys.sorted() == ["t1", "t3"])
     #expect(model.neighbourDetails["t1"]?.thread.id == "t1")
     #expect(transport.recorded(.threadRead).count == reads + 2)
+    // Neighbour reads are peeks, so the phone's relay watch stays on t2; the open thread's own read is not.
+    let neighbourReads = transport.recorded(.threadRead).dropFirst(reads)
+    #expect(neighbourReads.allSatisfy { $0.params["peek"] == true })
+    #expect(transport.recorded(.threadRead).contains { $0.params == ["threadId": "t2"] })
     #expect(transport.recorded(.draftRead).count == drafts)
     #expect(transport.recorded(.threadMarkRead).count == marks)
     #expect(model.detail?.thread.id == "t2")
@@ -91,6 +95,9 @@ private func onMiddleTab(_ transport: ScriptedTransport) async throws -> Workspa
     transport.emit(try .threadUpdated(thread("t3")))
     try await waitUntil("t3's neighbour grew") { model.neighbourDetails["t3"]?.items.count == 1 }
     #expect(model.detail?.thread.id == "t2")
+    // The background refetch of a thread that is not the open one is a peek too.
+    let refetch = try #require(transport.recorded(.threadRead).last)
+    #expect(refetch.params["threadId"] == "t3" && refetch.params["peek"] == true)
   }
 
   @Test func failedReadLeavesNoEntry() async throws {

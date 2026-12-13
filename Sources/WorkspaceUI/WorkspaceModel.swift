@@ -1676,9 +1676,13 @@ public final class WorkspaceModel {
     let neighbourSerial = beginNeighbourRead()
     requestTargetRevisions[threadId, default: 0] += 1
     let requestRevision = requestTargetRevisions[threadId, default: 0]
+    // A thread that is not the open one is peeked: on the phone an ordinary read would move the relay
+    // watch (and the live overlay) off the open thread.
+    let peek = threadId != selectedThreadId
     guard let client,
       let read = try? await client.request(
-        ThreadRead.self, ThreadRead.Params(threadId: threadId), options: RequestOptions(timeout: .seconds(60))
+        ThreadRead.self, ThreadRead.Params(threadId: threadId, peek: peek),
+        options: RequestOptions(timeout: .seconds(60))
       ),
       !Task.isCancelled, generation == accountGeneration,
       !deletedThreadIds.contains(threadId), read.thread.id == threadId, read.thread.userDeletedAt == nil,
