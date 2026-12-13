@@ -298,4 +298,58 @@ private func viewChanges(_ db: WorkspaceDatabase) throws -> [ChangeRecord] {
     #expect(try storedRow(target) == storedRow(source))
     #expect(try target.listConnections().map(\.id) == ["c1"])
   }
+
+  /// An archive with no view settings (written before any were set) leaves the local row, its clocks and
+  /// its changes in place (D-208's follow-up): the changes move after the archive's, so they still push.
+  @Test func aRestoreOfAnArchiveWithoutViewSettingsKeepsTheLocalRow() throws {
+    let source = try WorkspaceDatabase.temporary()
+    _ = try source.insertConnection(Connection(id: "c1", kind: .codex, label: "Codex", target: "/bin/codex"))
+    let path =
+      try AgentProtocolResourceFixture.physicalTemporaryDirectory()
+      + "b4export-\(UUID().uuidString.prefix(6)).jsonl"
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    let summary = try source.export(to: path)
+    #expect(try source.tableCounts()["viewSettings"] == 0)
+
+    let target = try WorkspaceDatabase.temporary()
+    let local = try target.setViewSettings(quietThreads: .hidden, showArchived: true)
+    let localRow = try storedRow(target)
+    let localChanges = try viewChanges(target)
+    #expect(!localChanges.isEmpty)
+    var clocks: [String: String] = [:]
+    for column in ["quietThreads", "showArchived", "updatedAt"] {
+      clocks[column] = try #require(
+        try target.columnClock(table: "viewSettings", rowId: "view", column: column))
+    }
+    #expect(try target.restore(from: path).rows == summary.rows)
+    #expect(try target.viewSettings() == local)
+    #expect(try storedRow(target) == localRow)
+    #expect(try target.listConnections().map(\.id) == ["c1"])
+    for column in ["quietThreads", "showArchived", "updatedAt"] {
+      #expect(try target.columnClock(table: "viewSettings", rowId: "view", column: column) == clocks[column])
+    }
+    // The kept changes follow the archive's, in their order, unsynced, and the sequence continues after.
+    let all = try target.changes(after: 0)
+    let kept = all.filter { $0.table == "viewSettings" }
+    let restored = all.filter { $0.table != "viewSettings" }
+    #expect(kept.map(\.hlc) == localChanges.map(\.hlc))
+    #expect(kept.allSatisfy { !$0.synced })
+    let lastRestored = try #require(restored.map(\.seq).max())
+    #expect(try #require(kept.first).seq > lastRestored)
+    _ = try target.setViewSettings(arrangement: .byEnvironment)
+    #expect(try target.changes(after: 0).last?.seq ?? 0 > kept.last?.seq ?? 0)
+  }
+
+  /// A set of an equal value stamps `updatedAt` and logs only that column; the phone's mirror does the
+  /// same (`MirrorViewSettingsTests`).
+  @Test func anEqualValueSetStampsOnlyUpdatedAt() throws {
+    let db = try WorkspaceDatabase.temporary()
+    let first = try db.setViewSettings(arrangement: .byEnvironment)
+    let before = try viewChanges(db).count
+    usleep(2000)  // `updatedAt` is in milliseconds: let it move.
+    #expect(try db.setViewSettings(arrangement: .byEnvironment) == first)
+    let logged = try viewChanges(db).dropFirst(before)
+    #expect(logged.map(\.column) == ["updatedAt"])
+    #expect(logged.allSatisfy { $0.op == "update" })
+  }
 }

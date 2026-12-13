@@ -168,11 +168,22 @@ extension WorkspaceDatabase {
             try c.execute("DELETE FROM \(Rows.quote(table))")
           }
         }
+        // An archive with no view settings leaves the local ones (D-208's follow-up): the row and its
+        // clocks stay, and its changes step aside (negative seqs) and follow the archive's afterwards.
+        let keepsViewSettings = !replace && (input.records["viewSettings"] ?? []).isEmpty
+        var keptChanges = 0
         if !replace {
-          // Only these admitted view-setting rows are replaced; no unrelated row is cleared.
-          try c.execute("DELETE FROM \"viewSettings\"")
-          try c.execute("DELETE FROM \"changes\" WHERE \"table\" = 'viewSettings'")
-          try c.execute("DELETE FROM \"columnClocks\" WHERE \"table\" = 'viewSettings'")
+          if keepsViewSettings {
+            keptChanges =
+              try c.execute(
+                "UPDATE \"changes\" SET \"seq\" = -\"seq\" WHERE \"table\" = 'viewSettings' RETURNING 1"
+              ).rows.count
+          } else {
+            // Only these admitted view-setting rows are replaced; no unrelated row is cleared.
+            try c.execute("DELETE FROM \"viewSettings\"")
+            try c.execute("DELETE FROM \"changes\" WHERE \"table\" = 'viewSettings'")
+            try c.execute("DELETE FROM \"columnClocks\" WHERE \"table\" = 'viewSettings'")
+          }
           // Retain the captured destination chronology while replaying every source row normally.
           try c.execute("DELETE FROM \"settings\" WHERE \"key\" = $1", [ProtocolActivationControl.key])
         }
@@ -180,10 +191,23 @@ extension WorkspaceDatabase {
           try ProtocolGrantProtection.verify(c)
           for statement in prepared[table] ?? [] { try c.execute(statement.sql, statement.params) }
         }
+        var nextSequence = input.nextSequence
+        if keptChanges > 0 {
+          // In their old order, right after the archive's; still below the sequence's maximum.
+          guard nextSequence <= maximum - Int64(keptChanges) else { throw WorkspaceArchive.Rejection.invalid }
+          try c.execute(
+            """
+            UPDATE "changes" SET "seq" = $1::bigint + "kept"."rank" - 1
+            FROM (SELECT "seq" AS "old", row_number() OVER (ORDER BY "seq" DESC) AS "rank"
+                  FROM "changes" WHERE "seq" < 0) AS "kept"
+            WHERE "changes"."seq" = "kept"."old"
+            """, [String(nextSequence)])
+          nextSequence += Int64(keptChanges)
+        }
         try c.execute("UPDATE \"changes\" SET \"synced\"=false")
         // This is a checked integer literal, never authority or user SQL. RESTART is transactional;
         // every restored seq was explicit, so no default nextval can escape a failed transaction.
-        try c.execute("ALTER SEQUENCE \"changes_seq_seq\" RESTART WITH \(input.nextSequence)")
+        try c.execute("ALTER SEQUENCE \"changes_seq_seq\" RESTART WITH \(nextSequence)")
         try ProtocolActivationControl.invalidateAfterRestore(c, capture: activation)
         try ProtocolGrantProtection.verify(c)
         return ArchiveSummary(path: path, rows: input.dataCount)
