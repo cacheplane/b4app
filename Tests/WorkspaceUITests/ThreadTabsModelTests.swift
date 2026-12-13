@@ -240,6 +240,90 @@ private func delete(_ transport: ScriptedTransport, _ model: WorkspaceModel, _ i
     #expect(model.selectedThreadId == "t2")
   }
 
+  @Test func landingOpenSkippedWhenSelectionMoved() async throws {
+    let transport = transport([thread("t1"), thread("t2"), thread("t3")])
+    let model = try await connected(transport)
+    await model.openThread(id: "t1")
+    await model.openThread(id: "t2")
+    await model.openThread(id: "t3")
+    await model.openThread(id: "t2", from: .tab)
+    let reads = transport.recorded(.threadRead).count
+    // t2 goes and t3 takes the screen, but the owner moves to the new-thread composer before the
+    // landing opens: it must not open over the owner's choice.
+    model.forget(threadId: "t2")
+    #expect(model.selectedThreadId == "t3")
+    model.selectedThreadId = nil
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(model.selectedThreadId == nil)
+    #expect(transport.recorded(.threadRead).count == reads)
+  }
+
+  @Test func landingOpenSkippedAfterAccountEnded() async throws {
+    let transport = transport([thread("t1"), thread("t2"), thread("t3")])
+    let model = try await connected(transport)
+    await model.openThread(id: "t1")
+    await model.openThread(id: "t2")
+    await model.openThread(id: "t3")
+    await model.openThread(id: "t2", from: .tab)
+    let reads = transport.recorded(.threadRead).count
+    model.forget(threadId: "t2")
+    model.forgetWorkspace()
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(transport.recorded(.threadRead).count == reads)
+    #expect(model.tabs.ids.isEmpty)
+  }
+
+  @Test func pendingSendKeepsItsTab() async throws {
+    let transport = transport([thread("t1"), thread("t2")])
+    let model = try await connected(transport)
+    await model.openThread(id: "t1")
+    await model.openThread(id: "t2")
+    model.pendingSends["t2"] = PendingSend(id: "s1", threadId: "t2", text: "Go", tappedAt: Date())
+    // A snapshot from before t2's start settled lacks it.
+    transport.set(threads: [thread("t1")])
+    try await model.refreshSnapshot()
+    #expect(model.tabs.ids == ["t1", "t2"])
+    #expect(model.tabs.current == "t2")
+    #expect(model.selectedThreadId == "t2")
+  }
+
+  @Test func pendingThreadOpenKeepsItsTab() async throws {
+    let transport = transport([thread("t1"), thread("t2")])
+    let model = try await connected(transport)
+    await model.openThread(id: "t1")
+    await model.openThread(id: "t2")
+    transport.script(.threadRead, [.hold])
+    model.requestOpenThread("t2")
+    try await waitUntil("t2 reading") { transport.heldCount(.threadRead) == 1 }
+    transport.set(threads: [thread("t1")])
+    try await model.refreshSnapshot()
+    #expect(model.tabs.ids == ["t1", "t2"])
+    #expect(model.selectedThreadId == "t2")
+  }
+
+  @Test func leavingForNewThreadDropsAnOnScreenPopIn() async throws {
+    let transport = transport([thread("t1"), thread("p", approvals: 1)])
+    let model = try await connected(transport)
+    await model.openThread(id: "p", from: .tab)
+    try update(transport, thread("p"))
+    try await waitUntil("p answered") {
+      model.threads.first { $0.id == "p" }?.activity?.pendingApprovals == 0
+    }
+    #expect(model.tabs.ids == ["p"])
+    await model.openNewThread()
+    #expect(model.tabs.ids.isEmpty)
+  }
+
+  @Test func notificationOpenMakesOpenedTab() async throws {
+    let model = try await connected(transport([thread("t1"), thread("p", approvals: 1)]))
+    #expect(model.tabs.tabs == [ThreadTabs.Tab(id: "p", origin: .poppedIn)])
+    model.requestOpenThread("p")
+    try await waitUntil("p open") { model.pendingThreadOpen == nil && model.detail?.thread.id == "p" }
+    #expect(model.tabs.tabs == [ThreadTabs.Tab(id: "p", origin: .opened)])
+    #expect(model.tabs.current == "p")
+    #expect(model.tabs.onScreen)
+  }
+
   @Test func disabledDoesNothing() async throws {
     let preferences = InMemoryPreferences()
     let transport = transport([thread("t1"), thread("t2"), thread("p", approvals: 1)])

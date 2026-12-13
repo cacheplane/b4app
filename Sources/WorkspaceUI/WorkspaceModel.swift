@@ -1624,7 +1624,12 @@ public final class WorkspaceModel {
     guard selectedThreadId == threadId else { return }
     if let landing = tabLanding(afterLosing: threadId) {
       selectedThreadId = landing
-      Task { await openThread(id: landing, from: .tab) }
+      let generation = accountGeneration
+      Task {
+        // Opened only if nothing else was chosen meanwhile, in the same account.
+        guard generation == accountGeneration, selectedThreadId == landing else { return }
+        await openThread(id: landing, from: .tab)
+      }
       return
     }
     selectedThreadId = nil

@@ -46,10 +46,12 @@ extension WorkspaceModel {
 
   /// Follows the threads: adds a tab for each thread that needs the owner, drops the ones that no
   /// longer exist, no longer need the owner (popped in), or were archived. A thread on screen that went
-  /// away is closed first, so its neighbour takes the screen (`tabLanding(afterLosing:)`).
+  /// away is closed first, so its neighbour takes the screen (`tabLanding(afterLosing:)`). A thread whose
+  /// start or notification open is still settling counts as existing: it may not be listed yet.
   func syncTabs() {
     guard tabsEnabled, tabsHaveThreads else { return }
-    let existing = Set(threads.map(\.id))
+    var existing = Set(threads.map(\.id)).union(pendingSends.keys)
+    if let pendingThreadOpen { existing.insert(pendingThreadOpen) }
     var next = tabs
     if next.onScreen, let current = next.current, !existing.contains(current) {
       next.close(current)
@@ -73,10 +75,12 @@ extension WorkspaceModel {
     syncTabs()
   }
 
-  /// Nothing is selected (the new-thread composer, or the thread went): the current tab is the anchor.
+  /// Nothing is selected (the new-thread composer, or the thread went): the current tab is the anchor,
+  /// and a tab kept only because it was on screen may go.
   func leaveTabsToList() {
     guard tabsEnabled else { return }
     tabs.leaveToList()
+    syncTabs()
   }
 
   /// The tab that took the screen when the selected thread went away while it was the tab on screen.
