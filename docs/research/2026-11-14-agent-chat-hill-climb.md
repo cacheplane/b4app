@@ -71,7 +71,7 @@ Severity is S4 (integrity or control), S3 (misleads or blocks a core task), S2 (
 | 14 | The Mac's approval buttons come back between the reply and the resolved event; the coordinator refuses the second answer | Read; the refusal is fixture-tested | S1 | Fixed (D-253) |
 | 15 | A new turn started from another device takes a reader who scrolled back to the end, as a local send does | Read (D-223 call 7) | S1 | Fixed (D-254) |
 | 16 | A Codex request the adapter declines automatically resolves without a thread id, so its row can stay pending until Codex resolves it | Risk | S2 | Fixed (PR 277) |
-| 17 | Headings, lists and tables in a reply are literal text; tool output and diffs have no Copy | Read | S1 | Headings, lists, task lists, quotes, tables, breaks and links: D-252. Copy on a step's output, input and each diff: PR 278. Syntax colouring of a reply's fenced code: D-286 (diffs not coloured) |
+| 17 | Headings, lists and tables in a reply are literal text; tool output and diffs have no Copy | Read | S1 | Headings, lists, task lists, quotes, tables, breaks and links: D-252. Copy on a step's output, input and each diff: PR 278. Syntax colouring of a reply's fenced code: D-287 (diffs not coloured) |
 | 18 | A thread whose first message is several windows tall opens partway up it in the running app, the later messages not laid out; also on `main` | Reproduced in the harness app on both; not in a hosted view | S2 | D-237 |
 
 ## What was reusable
