@@ -8,10 +8,10 @@ import WorkspaceSync
 /// The shared wire fixture (`Tests/Fixtures/sync/changes.json`, read in place as `WireTests` does) as
 /// the hub would serve it: `hubSeq = index + 1`, every change from `mac-1`. Its `connections` insert
 /// is unfiltered (`authReference`, an executable path), which is what the secret tests need.
-func fixtureAsStored(file: StaticString = #filePath) throws -> [StoredChange] {
+func fixtureAsStored(name: String = "changes", file: StaticString = #filePath) throws -> [StoredChange] {
   let url = URL(fileURLWithPath: "\(file)")
     .deletingLastPathComponent().deletingLastPathComponent()
-    .appendingPathComponent("Fixtures/sync/changes.json")
+    .appendingPathComponent("Fixtures/sync/\(name).json")
   let wire = try JSONCoding.decoder.decode([SyncChange].self, from: Data(contentsOf: url))
   return wire.enumerated().map { index, change in
     StoredChange(
@@ -42,6 +42,25 @@ func change(
 }
 
 @Suite struct MirrorStoreTests {
+  @Test func protocolMirrorReceivesOnlyPublicPresentation() throws {
+    let store = try MirrorStore.inMemory()
+    let wire = try fixtureAsStored(name: "agent-protocol")
+    let batch = try store.apply(wire)
+    #expect(batch.skipped == 0)
+    let connection = try #require(try store.connections().first)
+    #expect(connection.kind == .agentProtocol && connection.peerProfile == .b4)
+    #expect(connection.agentId == "/chat#agent" && connection.authReference == nil)
+    let item = try #require(try store.items(threadId: "thread-1").first)
+    #expect(item.payload == ["text": "partial 7", "partial": true])
+    let request = try #require(try store.requests(threadId: "thread-1").first)
+    #expect(request.kind == .toolPermission && request.state == .pending)
+    #expect(
+      request.payload == [
+        "kind": "bash", "detail": "echo ok", "allowedDecisions": ["once", "deny"],
+        "allowAlways": false, "expired": false, "expiresAt": nil,
+      ])
+  }
+
   @Test func applyingTheFixtureMaterialisesAndSkipsOrphans() throws {
     let store = try MirrorStore.inMemory()
     let batch = try store.apply(try fixtureAsStored())

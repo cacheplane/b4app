@@ -1606,7 +1606,14 @@ actor EventCollector {
     #expect(await secrets.reads == 0)
     #expect(await secrets.removals == 0)
     #expect(witness.count == 0)
-    // Endpoint acceptance is retired under D240; this is the live reference-only command boundary.
+    _ = try HistoricalCoordinatorFixture.seedEarlierConnection(
+      h.coordinator.database, authReference: stored.reference)
+    let report = try await h.client.request(
+      DiagnosticsRead.self, EmptyParams(), options: RequestOptions(timeout: .seconds(60)))
+    let historical = try #require(report.runtimes.first { $0.kind == .b4 })
+    #expect(historical.status == .unconfigured && historical.authStatus == .unknown)
+    #expect(historical.message?.contains("read-only") == true)
+    #expect(await secrets.reads == 0)
     await h.stop()
   }
 
@@ -1837,6 +1844,42 @@ actor EventCollector {
     let again = try await h.client.request(
       ThreadReconcile.self, ThreadReconcile.Params(threadId: thread.id), options: mutation())
     #expect(again.items.map(\.id) == cached.map(\.id))
+    await h.stop()
+  }
+
+  /// A Claude Code thread rebuilt from history keeps its sub-agents' steps: Claude Code keeps them in
+  /// `<session>/subagents/`, not in the session's transcript, and each names its call.
+  @Test func aClaudeThreadFromHistoryKeepsItsSubAgentsSteps() async throws {
+    let h = try await Harness.start()
+    let connection = try await h.addClaude()
+    let session = "44444444-4444-4444-8444-444444444444"
+    let project = (h.workDir as NSString).deletingLastPathComponent + "/claude-environments/-history"
+    let subagents = project + "/\(session)/subagents"
+    try FileManager.default.createDirectory(atPath: subagents, withIntermediateDirectories: true)
+    try [
+      #"{"type":"user","uuid":"u1","message":{"role":"user","content":"count the files"}}"#,
+      #"{"type":"assistant","uuid":"a1","message":{"id":"msg_1","role":"assistant","content":[{"type":"tool_use","id":"toolu_agent","name":"Agent","input":{"description":"Count files","prompt":"Count"}}]}}"#,
+      #"{"type":"user","uuid":"u2","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_agent","content":"3 files"}]}}"#,
+      #"{"type":"assistant","uuid":"a2","message":{"id":"msg_2","role":"assistant","content":[{"type":"text","text":"Three."}]}}"#,
+    ].joined(separator: "\n").write(toFile: project + "/\(session).jsonl", atomically: true, encoding: .utf8)
+    try [
+      #"{"type":"user","uuid":"s1","isSidechain":true,"message":{"role":"user","content":"Count"}}"#,
+      #"{"type":"assistant","uuid":"s2","isSidechain":true,"message":{"id":"msg_s","role":"assistant","content":[{"type":"tool_use","id":"toolu_ls","name":"Bash","input":{"command":"ls"}}]}}"#,
+      #"{"type":"user","uuid":"s3","isSidechain":true,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_ls","content":"a\nb\nc"}]}}"#,
+    ].joined(separator: "\n").write(toFile: subagents + "/agent-x.jsonl", atomically: true, encoding: .utf8)
+    try #"{"toolUseId":"toolu_agent","spawnDepth":1}"#.write(
+      toFile: subagents + "/agent-x.meta.json", atomically: true, encoding: .utf8)
+    let thread = try h.coordinator.database.insertThread(
+      ConversationThread(
+        id: "claude-history", connectionId: connection.id, nativeThreadId: session,
+        nativeScope: "owner@example.com", title: "From history", context: h.workDir))
+
+    let merged = try await h.client.request(
+      ThreadReconcile.self, ThreadReconcile.Params(threadId: thread.id), options: mutation())
+    #expect(merged.items.map(\.nativeItemId) == ["u1", "toolu_agent", "toolu_ls", "msg_2#0"])
+    let step = try #require(merged.items.first { $0.nativeItemId == "toolu_ls" })
+    #expect(step.payload["parentNativeItemId"]?.stringValue == "toolu_agent")
+    #expect(step.payload["output"]?.stringValue == "a\nb\nc")
     await h.stop()
   }
 

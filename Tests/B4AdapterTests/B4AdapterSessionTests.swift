@@ -1,421 +1,229 @@
 import Foundation
 import Testing
-import WorkspacePlatform
 import WorkspaceProtocol
 
 @testable import B4Adapter
 
-/// A fixture server plus one adapter bound to it.
-private struct Rig {
-  let server: FakeB4Server
-  let adapter: B4Adapter
-  let collector: EventCollector
+private let agentID = "/chat#agent"
 
-  static func start(
-    route: String = "/chat#agent", authorization: String? = nil, port: Int = 0,
-    serverEnvironment: [String: String] = [:]
-  ) async throws -> Rig {
-    let server = try await FakeB4Server.start(port: port, environment: serverEnvironment)
-    return attach(server, route: route, authorization: authorization)
-  }
-
-  static func attach(
-    _ server: FakeB4Server, route: String = "/chat#agent", authorization: String? = nil
-  ) -> Rig {
-    let adapter = B4Adapter(
-      connectionId: "b4-1", baseURL: server.baseURL, routeKey: route,
-      authorization: { authorization.map(B4HTTPClient.authorizationHeader(secret:)) },
-      authConfigured: authorization != nil, clientVersion: "test")
-    return Rig(server: server, adapter: adapter, collector: EventCollector(adapter.events()))
-  }
-
-  func turn(_ ref: NativeSessionRef, _ text: String) async throws -> SubmissionReceipt {
-    try await adapter.sendTurn(ref, input: TurnInput(operationId: UUID().uuidString, text: text))
-  }
-
-  func finished(_ receipt: SubmissionReceipt, timeout: Duration = .seconds(10)) async throws -> AdapterEvent {
-    try await collector.waitFor(timeout: timeout) {
-      $0.kind == .turnFinished && $0.nativeIds["turnId"] == receipt.nativeTurnId
-    }
-  }
-
-  func stop() async {
-    await adapter.dispose()
-    await server.stop()
-  }
-}
-
-@Suite(.serialized) struct B4AdapterSessionTests {
-  /// A dispose is final: no stream opens after it.
-  @Test func aDisposedAdapterOpensNoStream() async throws {
-    let rig = try await Rig.start()
-    let ref = try await rig.adapter.createSession(NewSessionInput(routeKey: "/chat#agent"))
-    await rig.adapter.dispose()
-    let sent = await #expect(throws: WorkspaceError.self) { _ = try await rig.turn(ref, "hello") }
-    #expect(sent?.code == .endpointUnavailable)
-    await #expect(throws: WorkspaceError.self) {
-      _ = try await rig.adapter.createSession(NewSessionInput(routeKey: "/chat#agent"))
-    }
-    await rig.stop()
-  }
-
-  @Test func inspectsCreatesAndStreamsATurn() async throws {
-    let rig = try await Rig.start()
-    let inspection = try await rig.adapter.inspectConnection()
-    #expect(inspection.status == .ready)
-    #expect(inspection.authStatus == .notRequired)
-    #expect(inspection.nativeScope == rig.server.baseURL)
-    #expect(inspection.capabilities[.streaming] == .supported)
-    #expect(inspection.capabilities[.userQuestions] == .unsupported)
-    #expect(inspection.message?.contains("not verified") == true)
-
-    let ref = try await rig.adapter.createSession(NewSessionInput(routeKey: "/chat#agent"))
-    #expect(ref.nativeSessionId == "thr_1")
-    #expect(ref.nativeScope == rig.server.baseURL)
-    let receipt = try await rig.turn(ref, "hello")
-    #expect(receipt.acknowledged)
-    #expect(receipt.nativeTurnId == "turn-1")
-    let finished = try await rig.finished(receipt)
-    #expect(finished.payload["outcome"]?.stringValue == "completed")
-    #expect(finished.payload["usage"]?["model"]?.stringValue == "fake-1")
-    #expect(await rig.collector.deltas(turnId: "turn-1") == "Hello from fake B4.")
-    let kinds = await rig.collector.events.map(\.kind)
-    #expect(kinds.first == .messageStarted)
-    #expect(kinds.contains(.messageCompleted))
-    #expect(!kinds.contains(.toolCompleted), "usage must not become a transcript item")
-    let second = try await rig.turn(ref, "hello again")
-    #expect(second.nativeTurnId == "turn-2")
-    try await rig.finished(second)
-    await rig.stop()
-  }
-
-  @Test func toolTurnsAndHistory() async throws {
-    let rig = try await Rig.start()
-    let ref = try await rig.adapter.createSession(NewSessionInput())
-    let receipt = try await rig.turn(ref, "use a tool")
-    try await rig.finished(receipt)
-    let tool = try await rig.collector.waitFor { $0.kind == .toolCompleted }
-    #expect(tool.nativeIds["itemId"] == "call_1")
-    #expect(tool.payload["item"]?["name"]?.stringValue == "search")
-    #expect(tool.payload["item"]?["output"]?.stringValue == "{\"hits\":2}")
-    #expect(tool.payload["item"]?["label"]?.stringValue == "Searched b4")
-    #expect(tool.payload["item"]?["input"] == ["q": "b4"])
-    let toolEvents = await rig.collector.events.filter { $0.nativeIds["itemId"] == "call_1" }.map(\.kind)
-    #expect(
-      toolEvents == [.toolStarted, .toolStarted, .toolCompleted], "args, call, step, result → one card")
-    let finishedTool = try await rig.collector.waitFor {
-      $0.kind == .turnFinished && $0.nativeIds["turnId"] == "turn-1"
-    }
-    #expect(finishedTool.payload["usage"]?["usage_metadata"]?["total_tokens"]?.numberValue == 15)
-    #expect(await rig.collector.events.contains { $0.payload["type"]?.stringValue == "step" } == false)
-    let snapshot = try await rig.adapter.loadSession(ref)
-    #expect(snapshot.items.map(\.type) == ["userMessage", "agentMessage", "toolCall", "agentMessage"])
-    #expect(snapshot.items[0].payload["text"]?.stringValue == "use a tool")
-    #expect(snapshot.items[2].payload["output"]?.stringValue == "{\"hits\":2}")
-    #expect(snapshot.items[3].payload["text"]?.stringValue == "Found 2 hits.")
-    #expect(snapshot.pendingRequests.isEmpty)
-    let empty = try await rig.adapter.createSession(NewSessionInput())
-    #expect(try await rig.adapter.loadSession(empty).items.isEmpty)
-    await rig.stop()
-  }
-
-  @Test func parksOnAPermissionAndResumesOnce() async throws {
-    let rig = try await Rig.start()
-    let ref = try await rig.adapter.createSession(NewSessionInput())
-    let receipt = try await rig.turn(ref, "please approve")
-    let opened = try await rig.collector.waitFor { $0.kind == .runtimeRequestOpened }
-    #expect(opened.payload["kind"]?.stringValue == "command_approval")
-    #expect(opened.payload["request"]?["command"]?.stringValue == "rm -rf tmp")
-    #expect(opened.nativeIds["turnId"] == "turn-1")
-    try await rig.collector.waitFor {
-      $0.kind == .turnStateChanged && $0.payload["status"]?.stringValue == "waiting_for_user"
-    }
-    #expect(await rig.collector.events.contains { $0.kind == .turnFinished } == false)
-    do {
-      _ = try await rig.turn(ref, "another")
-      Issue.record("a parked thread must refuse a new turn")
-    } catch let error as WorkspaceError {
-      #expect(error.details?["reason"]?.stringValue == "turn_active")
-    }
-    let request = RuntimeRequestRef(
-      nativeRequestId: opened.nativeIds["requestId"]!, kind: .commandApproval,
-      adapterGeneration: opened.adapterGeneration)
-    try await rig.adapter.respond(request, response: .decision(.allowOnce))
-    let finished = try await rig.finished(receipt)
-    #expect(finished.payload["outcome"]?.stringValue == "completed")
-    #expect(await rig.collector.deltas(turnId: "turn-1").contains("Approved (once)"))
-    do {
-      try await rig.adapter.respond(request, response: .decision(.deny))
-      Issue.record("a second answer must be stale")
-    } catch let error as WorkspaceError {
-      #expect(error.code == .staleRuntimeRequest)
-    }
-    let turns = try await rig.server.get("/threads/\(ref.nativeSessionId)/turns")
-    #expect(B4Protocol.turnList(turns)?.count == 1)
-    #expect(turns?["status"]?.stringValue == "idle")
-    await rig.stop()
-  }
-
-  @Test func alwaysDenyAndDeclineAllReachTheServer() async throws {
-    let rig = try await Rig.start()
-    for (response, expected) in [
-      (RuntimeResponse.decision(.allowAlways), "Approved (always)"),
-      (RuntimeResponse.decision(.deny), "Denied"),
-      (RuntimeResponse.decline(reason: "no"), "Cancelled by the user."),
-    ] {
-      let ref = try await rig.adapter.createSession(NewSessionInput())
-      let receipt = try await rig.turn(ref, "please approve")
-      let opened = try await rig.collector.waitFor {
-        $0.kind == .runtimeRequestOpened && $0.nativeIds["threadId"] == ref.nativeSessionId
+@Suite(.serialized, .timeLimit(.minutes(1))) struct B4AdapterSessionTests {
+  @Test func genericUsesOnlyStandardRequests() async throws {
+    try await ProtocolFixture.withFixture { fixture in
+      try await fixture.run(["FAKE_B4_TOKEN": "fixture-only"]) { client in
+        let agents = try await client.searchAgents()
+        #expect(agents.map(\.agentID) == [agentID])
+        let agent = try await client.agent(id: agentID)
+        #expect(agent.metadata?["b4"] == nil)
+        #expect(AgentProtocol.PermissionPolicy(agent: agent, selected: agentID) == nil)
+        _ = try await client.schemas(agentID: agentID)
+        let id = UUID()
+        let key = id.uuidString.lowercased()
+        let created = try await client.createThread(.init(threadID: id))
+        #expect(created.threadID == id)
+        #expect(created.metadata["b4"] == nil)
+        let replay = try AgentProtocol.Replay(
+          recovery: nil, channels: ["messages", "lifecycle"], namespaces: [[]])
+        let stream = try await client.observe(threadID: key, body: replay.body)
+        defer { stream.cancel() }
+        let ack = try await client.submit(
+          .init(
+            id: UUID(), thread: id, generation: nil, agent: agentID,
+            action: .start(message: UUID(), text: "hello")))
+        #expect(ack.root == nil && ack.receipt == nil)
+        var events: [String] = []
+        var streamed = ""
+        for try await sample in stream.events {
+          guard case .event(let event) = sample.frame,
+            case .string(let name) = event.params["data"]?["event"]
+          else { throw AgentProtocolTransportError.invalidResponse }
+          #expect(event.seq == nil && event.correlation == nil)
+          events.append(name)
+          if name == "content-block-delta" {
+            let delta = event.params["data"]?["delta"]
+            guard delta?["type"] == .string("text-delta"), case .string(let text) = delta?["text"] else {
+              throw AgentProtocolTransportError.invalidResponse
+            }
+            streamed += text
+          }
+          if name == "completed" { break }
+        }
+        #expect(
+          events == [
+            "started", "message-start", "content-block-start", "content-block-delta",
+            "content-block-finish", "content-block-start", "content-block-delta", "content-block-finish",
+            "message-finish", "completed",
+          ])
+        let run = try await client.run(id: ack.run)
+        #expect(run.threadID == id && run.status == .success)
+        let thread = try await client.thread(id: id)
+        #expect(thread.messages?.map(\.role) == ["user", "assistant"])
+        #expect(streamed == "Hello from fake B4.")
+        #expect(thread.messages?.last?.content.publicText == streamed)
+        let ledger = try fixture.ledger()
+        let routes = ledger.requests.map { "\($0.method) \($0.path)" }
+        #expect(
+          routes == [
+            "POST /agents/search", "GET /agents/%2Fchat%23agent", "GET /agents/%2Fchat%23agent/schemas",
+            "POST /threads", "POST /threads/\(key)/stream", "POST /threads/\(key)/commands",
+            "GET /runs/\(ack.run.uuidString.lowercased())", "GET /threads/\(key)",
+          ])
+        #expect(ledger.requests.allSatisfy { $0.query.isEmpty })
+        #expect(ledger.requests.compactMap(\.command) == ["run.start"])
+        #expect(ledger.effects.filter { $0.value > 0 } == ["create": 1, "run.start": 1])
       }
-      try await rig.adapter.respond(
-        RuntimeRequestRef(
-          nativeRequestId: opened.nativeIds["requestId"]!, kind: .commandApproval,
-          adapterGeneration: opened.adapterGeneration), response: response)
-      let finished = try await rig.collector.waitFor {
-        $0.kind == .turnFinished && $0.nativeIds["threadId"] == ref.nativeSessionId
+    }
+  }
+
+  @Test func lostAcknowledgementReconcilesAndReplaysAfterRestart() async throws {
+    try await ProtocolFixture.withFixture(.negotiatedB4V1) { fixture in
+      let id = UUID()
+      let key = id.uuidString.lowercased()
+      var baseline: AgentProtocol.Recovery?
+      let operation = UUID()
+      let message = UUID()
+      func start(_ image: AgentProtocol.Recovery) throws -> AgentProtocol.Outgoing {
+        try .init(
+          id: operation, thread: id, generation: image.generation.rawValue, agent: agentID,
+          action: .start(message: message, text: "hello"))
       }
-      #expect(finished.payload["outcome"]?.stringValue == "completed")
-      _ = receipt
-      let text = await rig.collector.events.filter {
-        $0.kind == .messageDelta && $0.nativeIds["threadId"] == ref.nativeSessionId
-      }.compactMap { $0.payload["delta"]?.stringValue }.joined()
-      #expect(text.contains(expected), "\(expected) in \(text)")
-    }
-    await rig.stop()
-  }
-
-  @Test func aDeniedOrStoppedCallIsClosedAsDeclinedAndAnApprovedOneIsNot() async throws {
-    let rig = try await Rig.start()
-    for (response, declined) in [
-      (RuntimeResponse.decision(.deny), true), (RuntimeResponse.decline(reason: "no"), true),
-      (RuntimeResponse.decision(.allowOnce), false),
-    ] {
-      let ref = try await rig.adapter.createSession(NewSessionInput())
-      _ = try await rig.turn(ref, "please approve, shown")
-      let opened = try await rig.collector.waitFor {
-        $0.kind == .runtimeRequestOpened && $0.nativeIds["threadId"] == ref.nativeSessionId
+      try await fixture.run(["FAKE_B4_DROP_ACK": "1"]) { client in
+        _ = try await client.createThread(.init(threadID: id))
+        let image = try await client.recovery(id)
+        baseline = image
+        do {
+          _ = try await client.submit(start(image))
+          Issue.record("Expected transport loss after admission")
+        } catch AgentProtocolTransportError.unavailable {}
       }
-      #expect(opened.payload["request"]?["toolCallId"]?.stringValue == "call_9")
-      try await rig.adapter.respond(
-        RuntimeRequestRef(
-          nativeRequestId: opened.nativeIds["requestId"]!, kind: .commandApproval,
-          adapterGeneration: opened.adapterGeneration), response: response)
-      try await rig.collector.waitFor {
-        $0.kind == .turnFinished && $0.nativeIds["threadId"] == ref.nativeSessionId
+      let image = try #require(baseline)
+      try await fixture.run { client in
+        let outgoing = try start(image)
+        let matches = try await client.lookupOperation(outgoing.lookup)
+        let ack = try #require(try outgoing.reconcile(matches))
+        #expect(ack.run == ack.root && ack.destination == id)
+        #expect(ack.receipt?.submissionID?.rawValue == operation)
+        let current = try await client.recovery(id)
+        #expect(current.turn?.state == .completed)
+        #expect(current.run?.runID.rawValue == ack.run)
+        let replay = try AgentProtocol.Replay(
+          recovery: image, channels: ["lifecycle", "messages"], namespaces: [[]])
+        let stream = try await client.observe(threadID: key, body: replay.body)
+        defer { stream.cancel() }
+        var cursor = replay.through
+        for try await sample in stream.events {
+          let next = try #require(try replay.next(sample.frame, after: cursor))
+          #expect(next == cursor + 1)
+          guard case .event(let event) = sample.frame else {
+            throw AgentProtocolTransportError.invalidResponse
+          }
+          #expect(event.correlation?.runID?.rawValue == ack.run)
+          #expect(event.correlation?.turnID?.rawValue == ack.root)
+          #expect(sample.lastEventID == event.eventID)
+          cursor = next
+          if cursor == current.throughSeq.rawValue { break }
+        }
+        #expect(cursor == current.throughSeq.rawValue && cursor > 0)
+        let value = try await client.request(.get, .threadHistory(key))
+        let rows = try JSONDecoder().decode(
+          [AgentProtocol.B4ThreadState].self, from: JSONEncoder().encode(value))
+        #expect(rows.count == 1)
+        #expect(rows.first?.history.lineage.originRunID?.rawValue == ack.run)
+        #expect(rows.first?.state.messages?.last?.content.publicText == "Hello from fake B4.")
+        let ledger = try fixture.ledger()
+        #expect(ledger.requests.compactMap(\.command) == ["run.start"])
+        #expect(ledger.effects["run.start"] == 1)
       }
-      let closed = await rig.collector.events.filter {
-        $0.kind == .toolCompleted && $0.nativeIds["threadId"] == ref.nativeSessionId
+    }
+  }
+
+  @Test func completePermissionSetResumesUnderOriginalRoot() async throws {
+    try await ProtocolFixture.withFixture(.negotiatedB4V1) { fixture in
+      let id = UUID()
+      var original: UUID?
+      try await fixture.run { client in
+        _ = try await client.createThread(.init(threadID: id))
+        let image = try await client.recovery(id)
+        let ack = try await client.submit(
+          .init(
+            id: UUID(), thread: id, generation: image.generation.rawValue, agent: agentID,
+            action: .start(message: UUID(), text: "approve")))
+        original = ack.run
       }
-      #expect(
-        closed.compactMap { $0.payload["item"]?["status"]?.stringValue } == (declined ? ["declined"] : []))
-      #expect(closed.allSatisfy { $0.nativeIds["itemId"] == "call_9" })
+      let root = try #require(original)
+      try await fixture.run { client in
+        let agent = try await client.agent(id: agentID)
+        let policy = try #require(AgentProtocol.PermissionPolicy(agent: agent, selected: agentID))
+        let waiting = try await client.recovery(id)
+        #expect(waiting.pending.count == 2 && waiting.turn?.state == .waiting)
+        #expect(waiting.run?.runID.rawValue == root)
+        let op = UUID()
+        #expect(throws: AgentProtocolTransportError.invalidResponse) {
+          try AgentProtocol.response(waiting, policy: policy, id: op, choices: [.once], now: Date())
+        }
+        let answer = try AgentProtocol.response(
+          waiting, policy: policy, id: op, choices: [.once, .deny], now: Date())
+        let frame = try await client.command(threadID: id.uuidString.lowercased(), command: answer)
+        let receipt = try AgentProtocol.responseReceipt(frame, command: answer, id: op, root: root)
+        #expect(receipt.turnID.rawValue == root && receipt.runID.rawValue != root)
+        let completed = try await client.recovery(id)
+        #expect(completed.pending.isEmpty && completed.turn?.state == .completed)
+        #expect(completed.turn?.turnID.rawValue == root)
+        #expect(completed.run?.runID == receipt.runID)
+        let before = try #require(completed.history.nextBefore)
+        let older = try await client.history(thread: id, before: before)
+        #expect(older.first?.history.lineage.originRunID?.rawValue == root)
+        #expect(try await client.run(id: root).status == .interrupted)
+        let retry = try await client.command(threadID: id.uuidString.lowercased(), command: answer)
+        let same = try AgentProtocol.responseReceipt(retry, command: answer, id: op, root: root)
+        #expect(same.replayed && same.runID == receipt.runID)
+        let ledger = try fixture.ledger()
+        #expect(ledger.effects["input.respond"] == 1)
+        let counts = waiting.pending.map { ledger.effects["tool." + $0.data.interruptID] }
+        #expect(counts == [1, 0])
+        let calls = waiting.pending.compactMap { $0.data.payload["request"]?["toolCallId"] }
+        let tools = completed.activity.filter { $0.type == "tool" }
+        #expect(tools.map { AgentProtocol.Value.string($0.id) } == calls)
+        #expect(tools.map(\.state) == [.completed, .denied])
+        #expect(tools.allSatisfy { $0.turnID.rawValue == root && $0.runID == receipt.runID })
+        let value = try await client.request(.get, .threadHistory(id.uuidString.lowercased()))
+        let rows = try JSONDecoder().decode(
+          [AgentProtocol.B4ThreadState].self, from: JSONEncoder().encode(value))
+        let latest = try #require(rows.first)
+        let saved = latest.history.activity.filter { $0.type == "tool" }
+        #expect(saved.map(\.raw) == tools.map(\.raw))
+      }
     }
-    await rig.stop()
   }
 
-  @Test func stopOnAParkedTurnDeclinesThePrompt() async throws {
-    let rig = try await Rig.start()
-    let ref = try await rig.adapter.createSession(NewSessionInput())
-    let receipt = try await rig.turn(ref, "please approve")
-    try await rig.collector.waitFor { $0.kind == .runtimeRequestOpened }
-    let stop = try await rig.adapter.interrupt(ref, turn: ActiveTurnRef(nativeTurnId: "turn-1"))
-    #expect(stop.confirmed)
-    #expect(stop.outcome == nil)
-    let finished = try await rig.finished(receipt)
-    #expect(finished.payload["outcome"]?.stringValue == "completed")
-    #expect(await rig.collector.deltas(turnId: "turn-1").contains("Cancelled by the user."))
-    await rig.stop()
-  }
-
-  /// Stop just after the prompt arrives, while the run has not yet ended and the turn is not yet
-  /// parked: the stop still declines the prompt once the run parks, so the turn finishes.
-  @Test func stopAsThePromptArrivesDeclinesItOnceTheTurnParks() async throws {
-    let rig = try await Rig.start()
-    let ref = try await rig.adapter.createSession(NewSessionInput())
-    let receipt = try await rig.turn(ref, "please approve, linger")
-    try await rig.collector.waitFor { $0.kind == .runtimeRequestOpened }
-    let stop = try await rig.adapter.interrupt(ref, turn: ActiveTurnRef(nativeTurnId: "turn-1"))
-    #expect(stop.confirmed)
-    #expect(stop.outcome == nil)
-    let finished = try await rig.finished(receipt)
-    #expect(finished.payload["outcome"]?.stringValue == "completed")
-    #expect(await rig.collector.deltas(turnId: "turn-1").contains("Cancelled by the user."))
-    await rig.stop()
-  }
-
-  @Test func cancelsAHangingRun() async throws {
-    let rig = try await Rig.start()
-    let ref = try await rig.adapter.createSession(NewSessionInput())
-    let receipt = try await rig.turn(ref, "hang around")
-    try await rig.collector.waitFor { $0.kind == .messageDelta }
-    let stop = try await rig.adapter.interrupt(ref, turn: ActiveTurnRef(nativeTurnId: "turn-1"))
-    #expect(stop.confirmed)
-    let finished = try await rig.finished(receipt)
-    #expect(finished.payload["outcome"]?.stringValue == "cancelled")
-    let thread = try await rig.server.get("/threads/\(ref.nativeSessionId)")
-    #expect(thread?["status"]?.stringValue == "interrupted")
-    #expect(
-      try await rig.server.get("/threads/\(ref.nativeSessionId)/pending_interrupts")?["interrupts"]?
-        .arrayValue?.isEmpty == true)
-    // A second stop after the fact is confirmed with the known outcome, not reported as a failure.
-    let again = try await rig.adapter.interrupt(ref, turn: ActiveTurnRef(nativeTurnId: "turn-1"))
-    #expect(again.confirmed)
-    #expect(again.outcome == .cancelled)
-    await rig.stop()
-  }
-
-  @Test func reportsAFailedRun() async throws {
-    let rig = try await Rig.start()
-    let ref = try await rig.adapter.createSession(NewSessionInput())
-    let receipt = try await rig.turn(ref, "fail please")
-    let finished = try await rig.finished(receipt)
-    #expect(finished.payload["outcome"]?.stringValue == "failed")
-    #expect(finished.payload["error"]?["message"]?.stringValue == "boom")
-    let stop = try await rig.adapter.interrupt(ref, turn: ActiveTurnRef(nativeTurnId: "turn-1"))
-    #expect(stop.outcome == .failed)
-    await rig.stop()
-  }
-
-  @Test func aDroppedStreamReattachesWithoutResubmitting() async throws {
-    let rig = try await Rig.start()
-    let ref = try await rig.adapter.createSession(NewSessionInput())
-    let receipt = try await rig.turn(ref, "drop it")
-    let finished = try await rig.finished(receipt, timeout: .seconds(15))
-    #expect(finished.payload["outcome"]?.stringValue == "completed")
-    #expect(await rig.collector.deltas(turnId: "turn-1") == "Part one. Part two.")
-    let turns = try await rig.server.get("/threads/\(ref.nativeSessionId)/turns")
-    #expect(B4Protocol.turnList(turns)?.count == 1)
-    #expect(await rig.server.stderrContains("GET /threads/\(ref.nativeSessionId)/runs/stream"))
-    await rig.stop()
-  }
-
-  @Test func aParkedPromptSurvivesAServerRestart() async throws {
-    let state = NSTemporaryDirectory() + "b4state-\(UUID().uuidString.prefix(8)).json"
-    let first = try await Rig.start(serverEnvironment: ["FAKE_B4_STATE": state])
-    let ref = try await first.adapter.createSession(NewSessionInput())
-    _ = try await first.turn(ref, "please approve")
-    try await first.collector.waitFor { $0.kind == .runtimeRequestOpened }
-    let port = first.server.port
-    await first.stop()
-
-    let server = try await FakeB4Server.start(port: port, environment: ["FAKE_B4_STATE": state])
-    let second = Rig.attach(server)
-    let result = try await second.adapter.reconcile(ref, turn: ActiveTurnRef(nativeTurnId: "turn-1"))
-    #expect(result.activeTurnOutcome == .parked)
-    let reopened = try await second.collector.waitFor { $0.kind == .runtimeRequestOpened }
-    #expect(reopened.payload["request"]?["command"]?.stringValue == "rm -rf tmp")
-    #expect(reopened.adapterGeneration == 2)
-    let snapshot = try await second.adapter.loadSession(ref)
-    #expect(snapshot.pendingRequests.map(\.nativeRequestId) == [reopened.nativeIds["requestId"]!])
-    try await second.adapter.respond(
-      RuntimeRequestRef(
-        nativeRequestId: reopened.nativeIds["requestId"]!, kind: .commandApproval, adapterGeneration: 2),
-      response: .decision(.allowOnce))
-    let finished = try await second.collector.waitFor { $0.kind == .turnFinished }
-    #expect(finished.payload["outcome"]?.stringValue == "completed")
-    #expect(finished.nativeIds["turnId"] == "turn-1")
-    await second.stop()
-  }
-
-  @Test func aServerRestartMidRunFailsTheTurnHonestly() async throws {
-    let state = NSTemporaryDirectory() + "b4state-\(UUID().uuidString.prefix(8)).json"
-    let first = try await Rig.start(serverEnvironment: ["FAKE_B4_STATE": state])
-    let ref = try await first.adapter.createSession(NewSessionInput())
-    _ = try await first.turn(ref, "slow please")
-    try await first.collector.waitFor { $0.kind == .messageDelta }
-    let port = first.server.port
-    await first.stop()
-
-    let server = try await FakeB4Server.start(port: port, environment: ["FAKE_B4_STATE": state])
-    let second = Rig.attach(server)
-    #expect(try await server.get("/threads/\(ref.nativeSessionId)")?["status"]?.stringValue == "busy")
-    let result = try await second.adapter.reconcile(ref, turn: ActiveTurnRef(nativeTurnId: "turn-1"))
-    #expect(result.activeTurnOutcome == .known(.failed))
-    let next = try await second.turn(ref, "hello")
-    #expect(next.nativeTurnId == "turn-2")
-    try await second.finished(next)
-    await second.stop()
-  }
-
-  @Test func reconcileDistinguishesRecordedFromUnrecordedTurns() async throws {
-    let rig = try await Rig.start()
-    let ref = try await rig.adapter.createSession(NewSessionInput())
-    try await rig.finished(try await rig.turn(ref, "hello"))
-    let recorded = try await rig.adapter.reconcile(ref, turn: ActiveTurnRef(nativeTurnId: "turn-1"))
-    #expect(recorded.activeTurnOutcome == .known(.completed))
-    // turn-1's stream may still be ending; while it is, a turn-3 reconcile can only say "unknown".
-    await rig.adapter.streamsSettled()
-    let missing = try await rig.adapter.reconcile(ref, turn: ActiveTurnRef(nativeTurnId: "turn-3"))
-    #expect(missing.activeTurnOutcome == .known(.failed))
-    let error = try await rig.collector.waitFor { $0.kind == .adapterError }
-    #expect(error.payload["errorCode"]?.stringValue == "submission_unknown")
-    #expect(error.nativeIds["turnId"] == "turn-3")
-    let idle = try await rig.adapter.reconcile(ref, turn: nil)
-    #expect(idle.activeTurnOutcome == nil)
-    await rig.stop()
-  }
-
-  @Test func endpointAuthIsVerifiedOnTheFirstTurn() async throws {
-    let server = try await FakeB4Server.start(environment: ["FAKE_B4_TOKEN": "s3cret"])
-    let anonymous = Rig.attach(server)
-    let inspection = try await anonymous.adapter.inspectConnection()
-    #expect(inspection.status == .ready)
-    let ref = try await anonymous.adapter.createSession(NewSessionInput())
-    do {
-      _ = try await anonymous.turn(ref, "hello")
-      Issue.record("an unauthorized turn must fail")
-    } catch let error as WorkspaceError {
-      #expect(error.code == .authRequired)
-      #expect(error.details?["status"]?.numberValue == 401)
+  @Test(arguments: ["hang", "approve", "fail"])
+  func exactRunSettlement(text: String) async throws {
+    try await ProtocolFixture.withFixture(.negotiatedB4V1) { fixture in
+      try await fixture.run { client in
+        let id = UUID()
+        _ = try await client.createThread(.init(threadID: id))
+        let generation = try await client.recovery(id).generation.rawValue
+        let ack = try await client.submit(
+          .init(
+            id: UUID(), thread: id, generation: generation, agent: agentID,
+            action: .start(message: UUID(), text: text)))
+        if text == "hang" {
+          let inject = try AgentProtocol.Outgoing(
+            id: UUID(), thread: id, generation: generation, agent: agentID,
+            action: .inject(run: ack.run, text: "continue"))
+          let accepted = try await client.submit(inject)
+          #expect(accepted.run == ack.run && accepted.root == ack.root)
+          let matches = try await client.lookupOperation(inject.lookup)
+          #expect(try inject.reconcile(matches)?.run == ack.run)
+          #expect(try fixture.ledger().effects["input.inject"] == 1)
+        }
+        if text != "fail" { try await client.cancelRun(id: ack.run) }
+        let run = try await client.run(id: ack.run)
+        let snapshot = try await client.recovery(id)
+        #expect(run.status == (text == "fail" ? .error : .interrupted))
+        #expect(snapshot.turn?.state == (text == "fail" ? .error : .stopped))
+        #expect(snapshot.pending.isEmpty)
+        #expect(try fixture.ledger().effects["cancel"] == (text == "fail" ? 0 : 1))
+      }
     }
-    let changed = try await anonymous.collector.waitFor { $0.kind == .connectionChanged }
-    #expect(changed.payload["authStatus"]?.stringValue == "error")
-    await anonymous.adapter.dispose()
-
-    let authorized = Rig.attach(server, authorization: "s3cret")
-    #expect(try await authorized.adapter.inspectConnection().authStatus == .unknown)
-    let receipt = try await authorized.turn(ref, "hello")
-    #expect(try await authorized.finished(receipt).payload["outcome"]?.stringValue == "completed")
-    await authorized.stop()
-  }
-
-  @Test func routeProblemsAreCompatibilityResults() async throws {
-    let server = try await FakeB4Server.start()
-    let wrong = Rig.attach(server, route: "/other#agent")
-    let ref = try await wrong.adapter.createSession(NewSessionInput())
-    do {
-      _ = try await wrong.turn(ref, "hello")
-      Issue.record("an unknown route must fail")
-    } catch let error as WorkspaceError {
-      #expect(error.code == .incompatibleVersion)
-      #expect(error.message.contains("Unknown route"))
-    }
-    let changed = try await wrong.collector.waitFor { $0.kind == .connectionChanged }
-    #expect(changed.payload["status"]?.stringValue == "incompatible")
-
-    let workflow = Rig.attach(server, route: "/dispatch#workflow")
-    let inspection = try await workflow.adapter.inspectConnection()
-    #expect(inspection.status == .incompatible)
-    #expect(inspection.error?.code == .unsupportedCapability)
-    do {
-      _ = try await workflow.adapter.createSession(NewSessionInput())
-      Issue.record("a workflow route must not start a thread")
-    } catch let error as WorkspaceError {
-      #expect(error.code == .unsupportedCapability)
-    }
-    let malformed = Rig.attach(server, route: "chat")
-    #expect(try await malformed.adapter.inspectConnection().status == .error)
-    await wrong.adapter.dispose()
-    await server.stop()
-  }
-
-  @Test func secretsAreSentOnlyToTheConfiguredOrigin() async throws {
-    let client = try B4HTTPClient(baseURL: "http://127.0.0.1:1", authorization: "Bearer t")
-    #expect(client.origin == "http://127.0.0.1:1")
-    #expect(B4HTTPClient.authorizationHeader(secret: "abc") == "Bearer abc")
-    #expect(B4HTTPClient.authorizationHeader(secret: "Basic xyz") == "Basic xyz")
-    #expect(B4HTTPClient.isLoopback("localhost"))
-    #expect(!B4HTTPClient.isLoopback("agent.example.com"))
   }
 }

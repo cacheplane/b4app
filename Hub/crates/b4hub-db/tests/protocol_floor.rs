@@ -689,3 +689,56 @@ async fn published_view_settings_remain_public_at_both_protocol_floors(pool: PgP
         assert_eq!(before, after);
     }
 }
+
+#[sqlx::test(migrations = false)]
+async fn public_protocol_payloads_round_trip_through_feed_and_snapshot(pool: PgPool) {
+    let (admin, app) = common::migrated(&pool).await;
+    let who = common::enrolled(&admin, &app, "protocol-mirror").await;
+    let batch: Vec<Change> = serde_json::from_str(include_str!(
+        "../../../../Tests/Fixtures/sync/agent-protocol.json"
+    ))
+    .unwrap();
+    let client = ClientProtocol::SUPPORTED;
+    assert!(matches!(
+        changes::push_for_protocol(&app, &who, &batch, client).await,
+        Err(Error::ProtocolNotActivated)
+    ));
+    settings::raise_protocol_floor(&admin, 2).await.unwrap();
+    changes::push_for_protocol(&app, &who, &batch, client)
+        .await
+        .unwrap();
+    let page = changes::pull_for_protocol(&app, &who, 0, 100, client)
+        .await
+        .unwrap();
+    let snapshot = snapshot::take_for_protocol(&app, &who, client)
+        .await
+        .unwrap();
+    for rows in [&page.changes, &snapshot.changes] {
+        for expected in &batch {
+            let row = rows
+                .iter()
+                .find(|row| row.table == expected.table && row.row_id == expected.row_id)
+                .unwrap();
+            let public = row.value.as_ref().unwrap();
+            if row.table == "connections" {
+                assert_eq!(public["peerProfile"], "b4");
+                for key in ["authReference", "target", "localServerId"] {
+                    assert_eq!(public.get(key), Some(&serde_json::Value::Null));
+                }
+                assert!(public.get("authMode").is_none());
+                assert!(public.get("authHeaderName").is_none());
+            }
+            if row.table == "connections" || row.table == "threads" {
+                assert_eq!(
+                    public["nativeScope"],
+                    expected.value.as_ref().unwrap()["nativeScope"]
+                );
+            } else {
+                assert_eq!(
+                    public["payload"],
+                    expected.value.as_ref().unwrap()["payload"]
+                );
+            }
+        }
+    }
+}
