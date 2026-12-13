@@ -62,4 +62,23 @@ import WorkspaceProtocol
     let old = Data(#"{"arrangement":"needsYouFirst","quietThreads":"tiny","showArchived":false}"#.utf8)
     #expect(try JSONDecoder().decode(ViewSettings.self, from: old) == ViewSettings(density: .dense))
   }
+
+  @Test func aSetDecodesLeniently() throws {
+    func params(_ json: String) throws -> ViewSettingsSet.Params {
+      try JSONCoding.decoder.decode(ViewSettingsSet.Params.self, from: Data(json.utf8))
+    }
+    // A newer client's unknown value is left out (the stored value stays); the known fields still set.
+    #expect(
+      try params(
+        #"{"arrangement":"byEnvironment","quietThreads":"micro","density":"huge","showArchived":true}"#)
+        == ViewSettingsSet.Params(arrangement: .byEnvironment, showArchived: true))
+    #expect(try params(#"{"arrangement":"sideways","showArchived":"yes"}"#) == ViewSettingsSet.Params())
+    // The old values read as the readers read them: `small` and `tiny` are `.shown`.
+    #expect(try params(#"{"quietThreads":"small"}"#) == ViewSettingsSet.Params(quietThreads: .shown))
+    #expect(try params(#"{"quietThreads":"tiny"}"#) == ViewSettingsSet.Params(quietThreads: .shown))
+    // A known set round-trips.
+    let all = ViewSettingsSet.Params(
+      arrangement: .byEnvironment, quietThreads: .hidden, showArchived: false, density: .dense)
+    #expect(try params(String(decoding: try JSONCoding.encoder.encode(all), as: UTF8.self)) == all)
+  }
 }
