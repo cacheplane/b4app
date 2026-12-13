@@ -9,13 +9,15 @@ extension WorkspaceModel {
   public enum OpenSource: Sendable { case explicit, tab }
 
   /// Closes a tab. The one on screen gives way to its neighbour, or to the list when it was the last.
+  /// A closed tab whose thread still needs the owner stays closed until it stops needing them.
   func closeTab(_ id: String) async {
     guard tabsEnabled else { return }
     let wasShown = tabs.onScreen && tabs.current == id
     if let landing = tabs.close(id) {
       await openThread(id: landing, from: .tab)
-    } else if wasShown {
-      sidebarRequest += 1
+    } else {
+      syncTabs()
+      if wasShown { sidebarRequest += 1 }
     }
   }
 

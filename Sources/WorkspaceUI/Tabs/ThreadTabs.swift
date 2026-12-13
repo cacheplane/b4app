@@ -19,6 +19,21 @@ struct ThreadTabs: Codable, Equatable {
   private(set) var current: String?
   /// Whether `current` is on screen (false on the list / new-thread composer).
   private(set) var onScreen = false
+  /// Threads whose tab the owner closed while they needed them: they do not pop in again until they
+  /// stop needing the owner (`sync` forgets them then) or the owner opens them.
+  private(set) var dismissed: Set<String> = []
+
+  init() {}
+
+  private enum CodingKeys: String, CodingKey { case tabs, current, onScreen, dismissed }
+
+  init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    tabs = try container.decode([Tab].self, forKey: .tabs)
+    current = try container.decodeIfPresent(String.self, forKey: .current)
+    onScreen = try container.decode(Bool.self, forKey: .onScreen)
+    dismissed = try container.decodeIfPresent(Set<String>.self, forKey: .dismissed) ?? []
+  }
 
   var ids: [String] { tabs.map(\.id) }
 
@@ -44,6 +59,7 @@ struct ThreadTabs: Codable, Equatable {
   /// An explicit open (list, search, notification, widget, new thread): the thread is a tab, right of
   /// the current one when new, and on screen.
   mutating func open(_ id: String) {
+    dismissed.remove(id)
     if let index = tabs.firstIndex(where: { $0.id == id }) {
       tabs[index].origin = .opened
     } else {
@@ -65,7 +81,8 @@ struct ThreadTabs: Codable, Equatable {
 
   /// Adds a tab for each thread that needs the owner, as one block right of the current tab (at the end
   /// with none), in the order given; drops popped-in tabs that no longer need them and archived tabs
-  /// (both unless current and on screen) and tabs whose thread no longer exists.
+  /// (both unless current and on screen) and tabs whose thread no longer exists. A thread whose tab the
+  /// owner closed stays closed while it goes on needing them.
   mutating func sync(needingYou: [String], existing: Set<String>, archived: Set<String>) {
     let needing = Set(needingYou)
     let shown = onScreen ? current : nil
@@ -79,7 +96,8 @@ struct ThreadTabs: Codable, Equatable {
       self.current = nil
       onScreen = false
     }
-    let known = Set(ids)
+    dismissed.formIntersection(needing.intersection(existing))
+    let known = Set(ids).union(dismissed)
     var added: [Tab] = []
     for id in needingYou where existing.contains(id) && !archived.contains(id) {
       if !known.contains(id), !added.contains(where: { $0.id == id }) {
@@ -97,6 +115,7 @@ struct ThreadTabs: Codable, Equatable {
     let wasShown = onScreen && current == id
     let landing = neighbour(of: id, .right) ?? neighbour(of: id, .left)
     tabs.remove(at: index)
+    dismissed.insert(id)
     guard current == id else { return nil }
     current = wasShown ? landing : nil
     onScreen = wasShown && landing != nil
@@ -105,6 +124,7 @@ struct ThreadTabs: Codable, Equatable {
 
   /// Keeps only `id`, which becomes the current tab.
   mutating func closeOthers(keeping id: String) {
+    dismissed.formUnion(ids.filter { $0 != id })
     tabs.removeAll { $0.id != id }
     current = tabs.isEmpty ? nil : id
     if tabs.isEmpty { onScreen = false }

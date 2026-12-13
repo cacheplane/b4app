@@ -142,6 +142,36 @@ import Testing
     #expect(ThreadTabs.Side.swiped(CGSize(width: 100, height: 50)) == nil)
   }
 
+  @Test func aClosedTabThatStillNeedsTheOwnerStaysClosed() {
+    var t = tabs(["a"])
+    sync(&t, needingYou: ["p", "q"], existing: ["a", "p", "q"])
+    t.close("p")
+    sync(&t, needingYou: ["p", "q"], existing: ["a", "p", "q"])
+    #expect(t.ids == ["a", "q"])
+    // Once it stops needing the owner it is forgotten, and pops in when it needs them again.
+    sync(&t, needingYou: ["q"], existing: ["a", "p", "q"])
+    sync(&t, needingYou: ["p", "q"], existing: ["a", "p", "q"])
+    #expect(t.ids == ["a", "p", "q"])
+  }
+
+  @Test func closeOthersKeepsTheOthersClosedAndOpeningBringsOneBack() {
+    var t = tabs(["a"])
+    sync(&t, needingYou: ["p", "q"], existing: ["a", "p", "q"])
+    t.closeOthers(keeping: "a")
+    sync(&t, needingYou: ["p", "q"], existing: ["a", "p", "q"])
+    #expect(t.ids == ["a"])
+    t.open("p")
+    sync(&t, needingYou: ["p", "q"], existing: ["a", "p", "q"])
+    #expect(t.ids == ["a", "p"])
+  }
+
+  @Test func storedTabsWithoutClosuresStillLoad() throws {
+    let preferences = InMemoryPreferences()
+    let old = #"{"tabs":[{"id":"a","origin":"opened"}],"current":"a","onScreen":true}"#
+    preferences.set(Data(old.utf8), forKey: ThreadTabs.key)
+    #expect(ThreadTabs.load(from: preferences).ids == ["a"])
+  }
+
   @Test func roundTripsThroughPreferences() {
     let preferences = InMemoryPreferences()
     var t = tabs(["a", "b"])

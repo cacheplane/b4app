@@ -431,6 +431,21 @@ private func delete(_ transport: ScriptedTransport, _ model: WorkspaceModel, _ i
     #expect(model.sidebarRequest == requests)
   }
 
+  @Test func closingTabsThatNeedTheOwnerKeepsThemClosed() async throws {
+    let approve = thread("approve", approvals: 1)
+    let other = thread("other", approvals: 1)
+    let model = try await connected(transport([thread("t1"), approve, other]))
+    await model.openThread(id: "t1")
+    #expect(Set(model.tabs.ids) == ["t1", "approve", "other"])
+    await model.closeTab("approve")
+    #expect(Set(model.tabs.ids) == ["t1", "other"])
+    await model.closeOtherTabs(keeping: "t1")
+    #expect(model.tabs.ids == ["t1"])
+    // Opening one by hand brings it back as the owner's tab.
+    await model.openThread(id: "approve")
+    #expect(Set(model.tabs.ids) == ["t1", "approve"])
+  }
+
   @Test func swipingRightOnTheFirstTabGoesBack() async throws {
     let model = try await connected(transport([thread("t1"), thread("t2")]))
     await model.openThread(id: "t1")
