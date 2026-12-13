@@ -1,0 +1,340 @@
+# Schema
+
+Written on 2026-12-13 from the migrations up to: coordinator `0017` (registry `0002`), hub `0024`, mirror schema 12. Everything here is read from the migrations and the code that applies them; where they do not say, this file says so. When a migration lands after these, the migration is right and this file is stale.
+
+There are three stores:
+
+| Store | Engine | Opened by | Migrations |
+| --- | --- | --- | --- |
+| The coordinator's store (one database per account, plus `registry`) | PostgreSQL 17, a private cluster per Mac (D-041) | `WorkspaceStorage`, used only by the coordinator | `Sources/WorkspaceStorage/SQL/NNNN_*.sql`, `SQL/registry/NNNN_*.sql` |
+| The hub | PostgreSQL, hosted or Compose | `Hub/crates/b4hub-db` | `Hub/crates/b4hub-db/migrations/NNNN_*.sql` (sqlx) |
+| The phone's mirror | SQLite (`mirror.sqlite`) | `WorkspaceMirror`, used only by the iOS app and, read-only, its widget | Swift statement lists in `Sources/WorkspaceMirror/MirrorSchema.swift` |
+
+Conventions shared by the Mac's store and the mirror: column names are the protocol structs' property names, quoted camelCase; timestamps are ISO 8601 text (`Timestamp.now()`), not `timestamptz`; JSON is `jsonb` on Postgres and JSON text on SQLite; ids are text. The hub keeps the Mac's quoted camelCase columns on the tables it mirrors and uses snake_case for its own tables and columns.
+
+A clock (`hlc`) is `<12 hex digits of epoch ms>-<4 hex digits of counter>-<device id>`, compared as a plain string; every SQL comparison of one uses `COLLATE "C"` (coordinator `0004`, hub `0003`).
+
+## 1. The coordinator's store
+
+**What it is for.** Everything the Mac knows: connections to runtimes, threads, turns, transcript items, runtime requests, drafts, environments, view settings, plus the change log that feeds the hub. The coordinator starts a private PostgreSQL cluster on a Unix socket (D-041) and is the only process that opens it, through `WorkspaceStorage` (`WorkspaceDatabase`, `AccountRegistry`). The cluster holds a `registry` database (the accounts that signed in on this Mac) and one `workspace_<id>` database per account (`AccountRegistry.databaseName(id:)`; `<id>` is 16 lowercase hex characters). `PlatformPaths`' default database name, before accounts, is `workspace`.
+
+### How migrations are applied
+
+- `Migrator` (`Sources/WorkspaceStorage/Migrator.swift`) applies `SQL/NNNN_name.sql` in name order, each file in its own transaction, and records it in `public."schemaMigrations"` (`name` text primary key, `appliedAt` text). A session advisory lock (`Migrator.migrationLockKey`) covers the whole chain; `WorkspaceDatabase.migrateWithBackup` also takes the remote-apply lock so no local or remote write runs during a migration.
+- Before any pending migration runs on a database that already has tables, the store writes a JSON-lines snapshot of it (`MigrationBackup.swift`) in `backups/<database>/` under the data directory (`StoreBoot`); if the snapshot cannot be saved, nothing is migrated. (The pinned PostgreSQL build has no `pg_dump`; D-041.)
+- A database whose ledger names a migration newer than the build knows is refused (`incompatible_version`), as is a ledger that is not a prefix of the bundled list.
+- `0011_environments` is applied by `EnvironmentHistoryMigrationGuard`, which refuses to run it unless its SHA-256 equals the pinned one. `EnvironmentHistoryGuardTests` pins `0011` to `0015`. After `0017` is applied (and on every open after), `validateProtocolGenerationSchema` checks the shape of `protocolSubscriptions` and `protocolRunSegments`.
+- The `registry` database has its own list (`SQL/registry/`), applied by `AccountRegistry` in name order, one transaction each, recorded in `"registryMigrations"`. No backup and no hash check.
+- Rule (D-178): a migration that has reached `main` is never edited, not even a comment; a change goes in a new migration. The hub enforces it with `migrations_frozen.rs`; the coordinator pins only `0011` to `0015` in tests.
+- The SQLite file of before 0.2 (`workspace.sqlite`) is imported once at first start (`SQLiteImporter.swift`) and retired as `.imported`.
+
+### The change log and its trigger
+
+`b4app_record_change()` (created in `0002`, replaced in `0004`, `0008`, `0009`, `0011`, `0013`, `0015`) runs `AFTER INSERT OR UPDATE OR DELETE` on every synced table. It writes to `changes`: an insert as the whole row, an update as one row per changed column, a delete as a tombstone. It stamps each change with the session setting `b4app.hlc` (set once per transaction by the coordinator; when missing, a clock is derived from the wall time with counter 0) and `b4app.device_id` (default `local`), and for clocked columns upserts `columnClocks` when the new clock is greater. A session with `b4app.replaying = 'on'` (applying remote changes, restoring) records nothing. The clocked column lists in the function must equal `SyncColumns.clocked` in `WorkspaceProtocol`; a test reads them back. For `viewSettings` an insert records and clocks only the key and the non-null columns (`0013`).
+
+Synced tables, in dependency order (`WorkspaceDatabase.syncedTables`), each with a `<table>Changes` trigger: `connections`, `environments`, `environmentFolders`, `threads`, `turns`, `displayItems`, `runtimeRequests`, `drafts`, `connectionUsage`, `viewSettings`.
+
+### Tables (per-account database)
+
+Types are PostgreSQL. "Synced" means the table has a change-log trigger.
+
+#### `connections` (synced)
+
+A configured runtime: Codex, Claude Code, B4, or an Agent Protocol peer. Created by `0001`; changed by `0005`, `0009`, `0011`, `0014`, `0017`.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | text | PK | |
+| `kind` | text | no | CHECK `codex`, `claude`, `b4`, `agentProtocol` (`agentProtocol` added by `0017`) |
+| `label` | text | no | |
+| `enabled` | boolean | no | default true |
+| `profileRevision` | integer | no | default 0 |
+| `target` | text | no | executable path or URL; machine-local, blanked on upload |
+| `routeKey`, `b4Mode` | text | yes | |
+| `localServerId` | text | yes | FK `localServers` ON DELETE SET NULL; blanked on upload |
+| `authReference` | text | yes | a `SecretRef`; blanked on upload |
+| `nativeScope` | text | yes | |
+| `capabilities` | jsonb | no | |
+| `status`, `authStatus` | text | no | vocabulary not constrained in SQL |
+| `createdAt`, `updatedAt` | text | no | |
+| `environmentId` | text | yes | FK `environments` ON DELETE SET NULL; the environment a managed B4 server serves (`0005` as `projectId`, renamed `0011`); index `connectionsByEnvironment` |
+| `models` | jsonb | yes | the runtime's model list (`0009`) |
+| `commands` | jsonb | yes | the runtime's slash commands (`0014`); written only by the owning Mac, not clocked |
+| `peerProfile`, `agentId` | text | yes | Agent Protocol identity (`0017`) |
+| `authMode`, `authHeaderName` | text | yes | Agent Protocol auth (`0017`); never uploaded (`SyncFilter.privateProtocolColumns`) |
+| `protocolRetiredAt`, `protocolRetiredReason` | text | yes | (`0017`) |
+
+`0017` constraints: `connections_protocol_profile_check` (an `agentProtocol` row needs `peerProfile` in `b4`/`agentProtocol`, a non-empty `agentId` and `nativeScope`, and either no auth fields or a consistent `authMode` in `none`/`bearer`/`header`); `connections_protocol_retirement_check` (both retirement fields null, or both set with reason `agent_protocol_cutover`).
+
+#### `threads` (synced)
+
+A conversation on one connection. Created by `0001`; changed by `0004`, `0008`, `0009`, `0011`, `0017`.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | text | PK | |
+| `connectionId` | text | no | FK `connections` ON DELETE RESTRICT |
+| `nativeThreadId` | text | no | the runtime's id |
+| `nativeScope` | text | no | default `''` |
+| `title` | text | no | default `''`; clocked |
+| `context` | text | yes | |
+| `pinned`, `archived` | boolean | no | default false; clocked |
+| `continuity` | text | no | CHECK `available`, `missing`, `identity_changed` |
+| `createdAt`, `updatedAt` | text | no | |
+| `environmentId` | text | yes | FK `environments` ON DELETE SET NULL (`0004` as `projectId`, renamed `0011`); clocked; index `threadsByEnvironment` |
+| `readTurnId` | text | yes | the read marker, the turn read through (`0004`, backfilled to the latest terminal turn); clocked |
+| `userDeletedAt` | text | yes | set when the owner deletes the thread; never cleared (`0008`); clocked |
+| `model`, `permission` | text | yes | the composer's choice (`0009`); clocked |
+
+UNIQUE (`connectionId`, `nativeScope`, `nativeThreadId`); index `threadsByConnection` (`connectionId`, `updatedAt`); `threads_protocol_owner_key` UNIQUE (`id`, `connectionId`) (`0017`, for the protocol tables' foreign keys).
+
+#### `turns` (synced)
+
+One send and the runtime's answer, or a turn the runtime started itself. Created by `0001`; changed by `0016`, `0017`.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | text | PK | |
+| `threadId` | text | no | FK `threads` ON DELETE CASCADE |
+| `operationId` | text | no | UNIQUE |
+| `nativeTurnId`, `inputRef`, `outcome` | text | yes | |
+| `status`, `submission` | text | no | not constrained in SQL (`0004`'s backfill reads `status = 'terminal'`) |
+| `createdAt`, `updatedAt` | text | no | |
+| `openWork` | integer | no | default 0; agents the turn started that are still running (`0016`); not clocked |
+| `origin` | text | yes | null for a turn the owner sent, else the runtime's word (`0016`) |
+
+Index `turnsByThread` (`threadId`, `createdAt`); `turns_protocol_owner_key` UNIQUE (`id`, `threadId`) (`0017`).
+
+#### `displayItems` (synced)
+
+One transcript item. Created by `0001`. Columns: `id` text PK; `threadId` text not null, FK `threads` CASCADE; `turnId` text null, FK `turns` SET NULL; `nativeItemId` text null; `role`, `type` text not null; `payload` jsonb not null (over 1 MiB travels truncated, `SyncFilter`); `sequence` integer not null; `provenance` text not null, CHECK `live`, `snapshot`, `cache`; `createdAt` text not null. UNIQUE (`threadId`, `sequence`).
+
+#### `runtimeRequests` (synced)
+
+An approval or question the runtime asked. Created by `0001`; index added by `0004`. Columns: `id` text PK; `nativeRequestId` text not null; `threadId` text not null, FK `threads` CASCADE; `turnId` text null, FK `turns` SET NULL; `adapterGeneration` integer not null; `kind` text not null; `state` text not null, CHECK `pending`, `resolved`, `expired`; `payload` jsonb not null; `createdAt`, `updatedAt` text not null. UNIQUE (`threadId`, `adapterGeneration`, `nativeRequestId`); index `runtimeRequestsByThread` (`threadId`, `state`).
+
+#### `drafts` (synced)
+
+The composer's unsent text for a thread. Created by `0001`. `threadId` text PK, FK `threads` CASCADE; `text` text not null; `updatedAt` text not null. All three clocked; the change log keys it by `threadId`.
+
+#### `environments` and `environmentFolders` (synced)
+
+An environment is a named set of folders threads work in. Created by `0004` as `projects` and `projectFolders`, renamed by `0011` (which also rewrote the names stored in `changes` and `columnClocks`).
+
+`environments`: `id` text PK; `name` text not null default `''`, clocked; `manual` boolean not null default false (true when a person made it, false when derived from a folder); `createdAt`, `updatedAt` text not null.
+
+`environmentFolders`: `id` text PK; `environmentId` text not null, FK `environments` CASCADE; `path` text not null UNIQUE (a `SessionService.canonicalDirectory` form); `createdAt` text not null. Index `environmentFoldersByEnvironment` (`environmentId`, `createdAt`).
+
+#### `connectionUsage` (synced)
+
+Each connection's latest plan reading and B4 token totals, for the phone, kept in step by the coordinator from `usageReadings` and `tokenUsage`. Created by `0007`. `connectionId` text PK, FK `connections` CASCADE; `reading` jsonb null; `tokens` jsonb null; `updatedAt` text not null.
+
+#### `viewSettings` (synced)
+
+The account's thread-list settings, one row whose id is the literal `view` (D-208). Created by `0013`; `density` added by `0015` (which also converted `quietThreads` `small`/`tiny` to `shown` plus a density, with replaying on so nothing was logged). Columns: `id` text PK; `arrangement`, `quietThreads`, `density` text null; `showArchived` boolean null; `updatedAt` text null. Values are not checked: unknown text is kept and read as the default. Every column is clocked; any device may insert the row; nobody deletes it.
+
+#### `changes` (local; the outbound log)
+
+Created by `0002`; `hlc` added by `0004`. `seq` bigserial PK (sent to the hub as `deviceSeq`); `deviceId` text not null; `wall` bigint not null (epoch ms); `table`, `rowId` text not null; `op` text not null, CHECK `insert`, `update`, `delete`; `column` text null (updates only); `value` jsonb null (the row for an insert, the new value for an update, null for a delete); `synced` boolean not null default false; `hlc` text not null. Index `changesUnsynced` (`synced`, `seq`). `HubSync` marks rows synced once the hub's `acceptedThrough` covers them; leaving the hub resets every row to unsynced.
+
+#### `columnClocks` (local)
+
+The clock of each clocked column's latest write, for last-writer-wins merging. Created by `0004`. `table`, `rowId`, `column`, `hlc` text not null; PK (`table`, `rowId`, `column`).
+
+#### `devices` (local)
+
+Created by `0002`. `id` text PK; `name` text not null default `''`; `createdAt` text not null. `saveDevice` records this Mac's hub device id and name here. Not synced (`SyncFilter`). Whether anything else reads it beyond backup and restore could not be determined from the code read for this file.
+
+#### `hubLink` (local)
+
+The hub this account's Mac is linked to, at most one row. Created by `0003`; `ownedAs` added by `0010`. `id` integer PK CHECK `id = 1`; `url`, `deviceId`, `deviceName`, `tokenRef` (a `SecretRef`; the token is in the secret store), `orgSlug`, `username`, `joinedAt` text not null; `cursor` bigint not null default 0 (the hub feed position pulled through); `lastPushAt`, `lastError` text null; `ownedAs` text null (the device this Mac last announced its rows as, D-184).
+
+#### Other local-only tables
+
+| Table | Migration | What a row is | Columns |
+| --- | --- | --- | --- |
+| `localServers` | `0001` | a managed B4 server process | `id` PK; `name` (unique index `localServersByName`); `projectPath` UNIQUE; `nodePath`, `cliPath`; `cliVersion`; `launchMode` CHECK `development`/`source`; `envFilePath`; `requestedPort`, `actualPort`; `generation`; `pid`, `processStartedAt`, `ownershipVerified`; `health`, `statusMessage`; `routes` jsonb; `logPath`; `createdAt`, `updatedAt` |
+| `settings` | `0005` | a Mac-only setting ("Keep the Mac awake") | `key` text PK; `value` jsonb not null |
+| `usageReadings` | `0006` | the latest plan reading per Codex or Claude connection | `connectionId` PK, FK `connections` CASCADE; `reading` text (JSON `UsageReading`); `observedAt` |
+| `tokenUsage` | `0006` | tokens of one finished B4 turn | `turnId` PK (no FK); `connectionId` FK CASCADE; `recordedAt`; `totalTokens` bigint; index (`connectionId`, `recordedAt`) |
+| `threadDeletes` | `0008` | progress deleting the runtime's copy of a deleted thread | `threadId` PK, FK `threads` CASCADE; `state` CHECK `waiting`/`done`/`unsupported`; `attempts`; `nextAttemptAt`; `lastError`; `updatedAt` |
+| `appFolders` | `0012` | a folder the app made for a thread started with no folder (D-203) | `path` PK; `threadId` UNIQUE (no FK); `createdAt` |
+
+#### Agent Protocol tables (local, `0017`)
+
+`0017` says of itself that it is unpublished and incomplete until the A3 owner-private work is incorporated before release. None of these tables has a change-log trigger. All text columns carry `<> ''` checks; each table has a foreign key (`threadId`, `connectionId`) to `threads (id, connectionId)` ON DELETE RESTRICT. Helper functions: `b4app_protocol_string_array`, `b4app_protocol_namespace_array`, `b4app_protocol_secret_reference` (`secret:` plus a non-empty tail), `b4app_protocol_secret_references`.
+
+| Table | Primary key | What a row is (from the migration's comments and names) |
+| --- | --- | --- |
+| `protocolSubscriptions` | `threadId` | a thread's subscription to its peer: `nativeThreadId`, exactly one of `generation` or `localObservationEpoch`, `channels` and `namespaces` (JSON arrays), the last applied `appliedEventId`/`appliedSeq`, `coverage` (object), `updatedAt` |
+| `protocolRunSegments` | (`connectionId`, `threadId`, `identityEpochKind`, `identityEpochId`, `namespace`, `nativeRunId`) | one run seen under an identity epoch (`b4` or `local`): `rootRunId`, `predecessorRunId`, `localTurnId` (FK `turns (id, threadId)` RESTRICT), `submissionId`, `facts` (object) |
+| `protocolOperations` | `operationId` | an operation sent to the peer: `kind`, `operationThreadId`, `targetRunId`, `payload`, `grantReferences` (array of secret references), `expectations`, `fingerprint`, `status`, `acceptedRunId`, `receipt`, timestamps |
+| `protocolGrantSecrets` | `reference` | credential material for a grant, referenced by `SecretRef`; the migration says values are written and read only by a dedicated credential component, never RPC, UI or sync. UNIQUE (`reference`, `threadId`, `connectionId`) |
+| `protocolGrants` | (`threadId`, `pausedGeneration`, `namespace`, `interruptId`, `proposalHash`) | the owner's decision on a permission interrupt: `grantReference` (FK `protocolGrantSecrets`), `disposition` |
+| `protocolPromptAnswers` | same key as `protocolGrants` | the owner's answer to a prompt interrupt: `answer` jsonb (JSON null allowed), `status` |
+| `protocolHistoryAnchors` | (`threadId`, `generation`, `anchor`) | a history page position: `coverage`, `revision`, `nextBefore` |
+
+### The `registry` database
+
+`accounts`, one row per hub user who signed in on this Mac. Created by `registry/0001`; two flags added by `registry/0002`.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | text | PK | 16 lowercase hex; the suffix of the database name |
+| `hub_url`, `hub_user_id` | text | no | UNIQUE together |
+| `device_id` | text | no | this Mac's device on that hub, reused at each sign-in |
+| `database` | text | no | UNIQUE; `workspace_<id>` |
+| `display_name`, `org_name` | text | no | |
+| `token_ref` | text | yes | `SecretRef` of the token; null while signed out |
+| `last_signed_in_at` | text | yes | |
+| `active` | boolean | no | default false; partial unique index `accounts_one_active` allows one active account |
+| `needs_onboarding` | boolean | no | default false (`0002`) |
+| `hub_session_left_open` | boolean | no | default false; a log-out that never reached the hub (`0002`) |
+
+## 2. The hub
+
+**What it is for.** The multi-tenant, multi-user server every device of a user syncs through: tenancy and sign-in, the org's change feed, a mirror of each user's synced rows (for snapshots, the relay's routing, and notifications), the relay's coordination between instances, and the push-notification ledger. Only `b4hub-db` opens it. The service connects as `b4hub_app`, which is not the table owner and has neither `SUPERUSER` nor `BYPASSRLS` (`migrate.rs` refuses to continue otherwise); operator commands connect as the owner.
+
+### How migrations are applied
+
+- `b4hub migrate` runs sqlx's embedded migrator (`sqlx::migrate!()`, ledger `_sqlx_migrations`) as the owner, then creates or updates the `b4hub_app` role (SCRAM verifier only) and grants it `SELECT, INSERT, UPDATE, DELETE` on all tables and default privileges for later ones, revoking writes on `_sqlx_migrations` and `hub_settings`. `0018` runs through a guard (`migrate/environment_history.rs`).
+- sqlx stores each applied migration's checksum and refuses a database whose applied migration has changed. D-178: never edit a migration once it is on `main`; `Hub/crates/b4hub-db/tests/migrations_frozen.rs` pins the SHA-256 of every file and fails on a change, a removal, or an unpinned new file. All 24 are pinned.
+- Numbers have gaps in history only (branches claimed numbers in parallel; several migrations' comments say so); sqlx applies whatever the ledger lacks, in order.
+- `docs/milestones.md` records that `0018` to `0024` are in no hub release yet (`hub-v0.5.2` ends at `0017`).
+
+### Tenancy and row-level security
+
+Every tenant-private table has `ENABLE` and `FORCE ROW LEVEL SECURITY` and the policy `tenant_isolation`: `org_id = NULLIF(current_setting('b4hub.org_id', true), '')::uuid`. A transaction that has not set `b4hub.org_id` sees and writes nothing. Migrations that rewrite rows across tenants lift `FORCE` for the statement and put it back (`0003`, `0005`, `0018`; `0020` and `0022` restore whatever flag they found).
+
+Tables without row-level security, and why (from the migrations): `orgs` (a directory, resolved by slug before a tenant is known); `device_tokens`, `enrollment_codes`, `step_up_grants` (looked up by the hash of a presented secret); `user_identities`, `auth_ceremonies`, `auth_handoffs` (looked up before the org is known); `hub_settings` (hub-wide); `hub_instances`, `user_links` (hub-internal routing).
+
+### Tables
+
+Types are PostgreSQL; `now()` defaults are noted as "default now".
+
+#### Tenancy and sign-in
+
+| Table | Migrations | Columns and keys | What a row is |
+| --- | --- | --- | --- |
+| `orgs` | `0001`, `0005` | `id` uuid PK; `slug` text UNIQUE not null; `name` text not null; `created_at` timestamptz default now; `personal` boolean not null default false; `owner_user_id` uuid null FK `users` ON DELETE SET NULL | a tenant; a sign-up makes a personal org with one user |
+| `users` | `0001`, `0005` | `id` uuid PK; `org_id` FK `orgs`; `username`, `display_name` text not null, UNIQUE (`org_id`, `username`); `email` text null (nullable since `0005`); `created_at`; `full_name` text null; `onboarded_at`, `deleted_at` timestamptz null. RLS | a person |
+| `devices` | `0001` | `id` uuid PK; `org_id`, `user_id` FKs; `name` text; `platform` CHECK `macos`/`ios`/`cli`; `created_at`; `last_seen_at`, `revoked_at` null. RLS | an enrolled Mac, phone or CLI |
+| `device_tokens` | `0001` | `id` uuid PK; `org_id`, `device_id` FKs; `token_hash` bytea UNIQUE; `created_at`; `revoked_at` null | a device's bearer token, stored as a hash |
+| `enrollment_codes` | `0001`, `0004` | `code_hash` bytea PK; `org_id`, `user_id` FKs; `expires_at`; `used_at` null; `created_by_device_id` uuid null FK `devices` (the Mac that minted a pairing code; null for `b4hub enroll`) | a single-use enrollment or pairing code |
+| `pairing_mints` | `0004` | `org_id`, `user_id` FKs; `minted_at` default now; index (`org_id`, `user_id`, `minted_at`). No key. RLS | one pairing code minted, for the ten-an-hour limit |
+| `user_identities` | `0005`, `0016` | `id` uuid PK; `org_id`, `user_id` FKs; `kind` CHECK `apple`/`passkey`; `created_at`, `last_used_at`; Apple: `apple_sub` UNIQUE, `apple_email`, `apple_refresh_token_enc` bytea (encrypted with `B4HUB_SECRET_KEY`); passkey: `credential_id` bytea UNIQUE, `passkey` jsonb, `user_handle` bytea, `name`. CHECKs tie each kind to its columns; index on `user_id`. `0016` cleared the old default passkey name | a sign-in method |
+| `auth_ceremonies` | `0005` | `id` uuid PK; `kind` text; `state` jsonb; `created_at`; `expires_at`; `used_at` null | a sign-in in progress, single use, five minutes |
+| `auth_handoffs` | `0005`, `0007` | `code_hash` bytea PK; `ceremony_id` FK `auth_ceremonies`; `org_id`, `user_id` null (since `0007`); `verifier_hash` bytea; `expires_at`; `used_at`; `pending` bytea null (sealed Apple result, `0007`). CHECKs: `pending` or `org_id` set; `org_id` and `user_id` null together | the web Apple flow's result waiting for the app |
+| `step_up_grants` | `0014`, `0015` | `token_hash` bytea PK; `org_id`, `user_id`, `device_id` FKs; `method` CHECK `passkey`/`apple`/`code` (`code` from `0015`); `created_at`; `expires_at`; `used_at` null; index on `user_id` | a two-minute, single-use proof of a fresh assertion (D-150, D-151) |
+
+#### The feed and the mirrored tables
+
+`changes` (`0002`, `0003`, `0018`) is the org's append-only feed. Columns: `org_id` uuid FK; `hub_seq` bigserial (the pull cursor); `device_id` uuid FK `devices`; `device_seq` bigint (the device's own sequence: the Mac's `changes.seq`, the phone's `outbox.deviceSeq`); `user_id` uuid FK; `wall` bigint; `"table"`, `row_id` text; `op` CHECK `insert`/`update`/`delete`; `"column"` text null; `value` jsonb null; `hlc` text not null (`0003`); `received_at` timestamptz not null default now (retention is measured by it, `0003`); `value_bytes` integer not null default 0 (the size of `value`, for paging, `0003`). PK (`org_id`, `hub_seq`); UNIQUE (`org_id`, `device_id`, `device_seq`), which makes a retried upload a no-op; index `changes_by_user` (`org_id`, `user_id`, `hub_seq`). RLS.
+
+`column_clocks` (`0003`): `org_id`, `"table"`, `row_id`, `"column"`, `hlc`; PK (`org_id`, `"table"`, `row_id`, `"column"`). A change applies to a clocked column only when its clock is greater. RLS.
+
+`org_sync_horizons` (`0003`): `org_id` PK, `horizon` bigint default 0. Pruning deletes changes with `hub_seq <= horizon` and records it; a reader below it gets `410 resync_required` and restores from `GET /v1/snapshot`. RLS.
+
+The mirrored tables hold the Mac's synced rows, with the Mac's quoted camelCase columns. Every Mac column is nullable except the key, because the hub never enforces the Mac's referential or uniqueness rules; instead `TableSpec.parent` (`b4hub-core/src/change.rs`) skips a change whose parent row is missing. Each also has:
+
+- `org_id`, `user_id` (uuid, not null, FKs), `device_id` (uuid, the last writer), `owner_device_id` (uuid not null, the device of the row's latest insert; `0003`), and `deleted_at` (timestamptz null; `0009`, D-089: a `delete` change sets it, a later insert clears it, every read skips such rows; never sent to clients).
+- PK (`org_id`, key), an index (`org_id`, `user_id`), RLS.
+
+| Table | Key | Created | Columns beyond the Mac's `0001` set, by migration |
+| --- | --- | --- | --- |
+| `connections` | `id` | `0002` | `environmentId` (`0004` as `projectId`, renamed `0018`), `models` (`0017`), `commands` (`0021`), `peerProfile`, `agentId`, `protocolRetiredAt`, `protocolRetiredReason` (`0024`). No `authMode` or `authHeaderName`: auth stays on the Mac |
+| `threads` | `id` | `0002` | `environmentId`, `readTurnId` (`0003`; renamed `0018`), `userDeletedAt` (`0011`), `model`, `permission` (`0017`) |
+| `turns` | `id` | `0002` | `openWork` integer null, `origin` text null (`0023`); index `turns_by_thread` (`org_id`, `user_id`, `threadId`) (`0013`) |
+| `displayItems` | `id` | `0002` | none |
+| `runtimeRequests` | `id` | `0002` | index `runtimeRequests_by_thread` (`0013`) |
+| `drafts` | `threadId` | `0002` | none |
+| `environments` | `id` | `0003` as `projects`, renamed `0018` | `id`, `name`, `manual`, `createdAt`, `updatedAt` |
+| `environmentFolders` | `id` | `0003` as `projectFolders`, renamed `0018` | `id`, `environmentId`, `path`, `createdAt` |
+| `connectionUsage` | `connectionId` | `0010` | `reading`, `tokens` jsonb, `updatedAt` |
+| `viewSettings` | `id` | `0019` | `arrangement`, `quietThreads`, `showArchived`, `updatedAt`, `density` (`0022`). Since `0020` each user's row is stored as `view:<userId>`; devices send and receive `view` and the hub maps the id. `0022` converted old `quietThreads` values and copied the `quietThreads` clock to `density` |
+
+`0018` also rewrote the table and column names stored in `changes` (recomputing `value_bytes`) and `column_clocks`.
+
+#### Notifications
+
+| Table | Migrations | Columns and keys | What a row is |
+| --- | --- | --- | --- |
+| `push_tokens` | `0012` | `device_id` uuid PK FK `devices`; `org_id` FK; `token`; `environment` CHECK `sandbox`/`production`; `bundle_id`; `updated_at`; index on `org_id`. RLS | one APNs token per iOS device |
+| `notifications_sent` | `0012`, `0013` | `org_id`; `kind` CHECK `request`/`turn`; `row_id`; `user_id`; `thread_id`; `reason`; `sent_at`; `withdrawn_at` null (`0013`). PK (`org_id`, `kind`, `row_id`); index (`org_id`, `sent_at`); partial index `notifications_sent_outstanding` (`org_id`, `thread_id`) WHERE `withdrawn_at IS NULL`. RLS | the at-most-once ledger of what the hub decided to notify about, and its withdrawal |
+
+#### Hub-wide and relay
+
+| Table | Migrations | Columns and keys | What a row is |
+| --- | --- | --- | --- |
+| `hub_settings` | `0006`, `0024` | `key` text PK; `value` jsonb; `updated_at`. `b4hub_app` may only read it | a hub-wide setting: `maintenance` while writes are paused; `client_protocol` (`{"minClientProtocol":1}`, inserted by `0024`), the client admission floor |
+| `hub_instances` | `0008` | `instance_id` uuid PK; `started_at`, `heartbeat_at`; `public_url` null | one running `serve` |
+| `user_links` | `0008` | `user_id` uuid PK (no FK); `instance_id` uuid; `claimed_at`; index on `instance_id` | which instance serves a user's relay links (D-085) |
+
+## 3. The phone's mirror
+
+**What it is for.** The phone's offline copy of the account's synced rows, plus its own unsent edits. `MirrorStore` (`Sources/WorkspaceMirror`) is the only code that opens it; the iOS app reads and writes it, and the widget opens it read-only (`MirrorGlance`, `prepareReadOnly`). The file is `mirror.sqlite` in the flavour's App Group folder (`MirrorLocation`, D-125), opened with WAL, `synchronous = FULL`, foreign keys on, and a 5 s busy timeout.
+
+### How migrations are applied
+
+- `MirrorSchema.migrations` is an ordered list of statement lists keyed by the `PRAGMA user_version` each leaves behind; the current version is the last one, 12.
+- `MirrorStore.prepare` (`MirrorMigrations.swift`) runs the pending versions inside `BEGIN IMMEDIATE` transactions and sets `user_version`: versions up to 11 in one, with foreign keys on (version 7's renames rely on SQLite rewriting foreign keys), then the rest in another with foreign keys off (version 12 rebuilds `connections`), which runs `PRAGMA foreign_key_check` and fails on any bad reference.
+- A file newer than the build, or a migration that fails, raises `needsRebuild(outboxEmpty:)`. A rebuild (only offered when the outbox is empty) deletes the file and starts fresh at the current version, carrying over only the link and the highest `deviceSeq` issued, so the phone keeps its device and never reuses a sequence number; the rows come back from the snapshot.
+- The same D-178 rule applies in spirit: a version's statements are never changed once shipped; a change is a new version. No test pins them by hash.
+
+### Tables (after version 12)
+
+All tables are `STRICT`. Booleans are `INTEGER` 0 or 1 with a CHECK; JSON is `TEXT`. `ownerDeviceId` is the mirror's own column (the device of the row's latest insert), never set by a change.
+
+| Table | Versions | Columns and keys | Differences from the Mac |
+| --- | --- | --- | --- |
+| `connections` | 1, 2, 3, 6, 7, 9, 12 | the Mac's `0001` columns; `ownerDeviceId`; `environmentId`; `models`, `commands` (JSON); `peerProfile`, `agentId`, `protocolRetiredAt`, `protocolRetiredReason`. `kind` CHECK includes `agentProtocol`. Version 12 rebuilt the table (copy, drop, rename) | no `localServers` FK; no `authMode` or `authHeaderName`; the machine-local columns arrive blanked |
+| `threads` | 1, 2, 5, 6, 7 | the Mac's columns: `environmentId` (no FK), `readTurnId`, `userDeletedAt`, `model`, `permission`, plus `ownerDeviceId`. UNIQUE (`connectionId`, `nativeScope`, `nativeThreadId`); FK `connections` RESTRICT; indexes `threadsByConnection`, `threadsByEnvironment` | `environmentId` has no FK: the phone never refuses a thread whose environment has not arrived |
+| `turns` | 1, 11 | the Mac's columns; `openWork` INTEGER null (null reads as 0), `origin` TEXT null; FK `threads` CASCADE; index `turnsByThread` | `openWork` nullable |
+| `displayItems` | 1, 3 | the Mac's columns; UNIQUE (`threadId`, `sequence`); index `displayItemsByNativeId` (`threadId`, `nativeItemId`) for the relay's per-delta lookup | extra index |
+| `runtimeRequests` | 1 | the Mac's columns; index `runtimeRequestsByThread` (`threadId`, `createdAt`) | index is on `createdAt`, the Mac's on `state` |
+| `drafts` | 1 | `threadId` PK FK `threads` CASCADE, `text`, `updatedAt` | |
+| `environments` | 2 (as `projects`), 7 | `id`, `name`, `manual`, `createdAt`, `updatedAt`, `ownerDeviceId` | |
+| `environmentFolders` | 2 (as `projectFolders`), 7 | `id`, `environmentId` FK CASCADE, `path`, `createdAt`; index `environmentFoldersByEnvironment` | `path` is not UNIQUE |
+| `connectionUsage` | 4 | `connectionId` PK FK `connections` CASCADE, `reading`, `tokens` (JSON), `updatedAt` (nullable) | `updatedAt` nullable |
+| `viewSettings` | 8, 10 | `id` PK (`view`), `arrangement`, `quietThreads`, `showArchived`, `updatedAt`, `density`, all nullable | |
+| `devices` | 2 | `id` PK, `name`, `platform`, `lastSeenAt`, `revokedAt` | the hub's device list, not the Mac's `devices` |
+| `columnClocks` | 2, 7 | `table`, `rowId`, `column`, `hlc`; PK (`table`, `rowId`, `column`) | same shape as the Mac's |
+| `outbox` | 2, 7 | `deviceSeq` INTEGER PK; `hlc`; `table`; `rowId`; `op` CHECK `insert`/`update` (the phone never deletes); `column` null; `value` null (JSON) | the phone's equivalent of the Mac's `changes`, holding only its own unsent edits |
+| `syncState` | 1, 2 | one row (`id` = 1): `cursor` (the hub feed position), `link` (JSON `MirrorLink`: hub URL, device id and name, `tokenRef`, org, user), `lastDeviceSeq` (high-water mark), `refusedUploads` | the Mac keeps this in `hubLink` |
+| `undecodableRows` | 1, 7 | `table`, `rowId`; PK both | rows this build cannot decode, for diagnostics |
+
+The Mac-only tables (`localServers`, `settings`, `usageReadings`, `tokenUsage`, `threadDeletes`, `appFolders`, `hubLink`, the `protocol*` tables) have no mirror.
+
+## 4. How the three relate
+
+**What syncs.** The ten synced tables (`WorkspaceDatabase.syncedTables` = `MirrorSchema.syncedTables` = the hub's `TableSpec` list): `connections`, `environments`, `environmentFolders`, `threads`, `turns`, `displayItems`, `runtimeRequests`, `drafts`, `connectionUsage`, `viewSettings`. Everything else is local to its store.
+
+**Mac to hub.** The trigger writes every change to the Mac's `changes`. `HubSync` sends unsynced rows in `seq` order through `SyncFilter` (`Sources/Coordinator/HubSync/SyncFilter.swift`), which drops non-synced tables, blanks `authReference`, `localServerId` and `target` on a `connections` insert and never sends updates of them or of `authMode`/`authHeaderName`, hashes a `nativeScope` containing `/` to `scope:<16 hex>`, and truncates payloads over 1 MiB. The hub appends to its `changes` (idempotent on `device_id`, `device_seq`), applies each change to its mirrored table if the parent exists and, for clocked columns, if the clock is greater, and answers `acceptedThrough`; the Mac then marks those rows `synced`.
+
+**Hub to devices.** Both the Mac (`HubPull`) and the phone pull `GET /v1/changes?after=<cursor>` by `hub_seq`; the Mac keeps its cursor in `hubLink.cursor`, the phone in `syncState.cursor`. The Mac applies remote changes with `b4app.replaying = 'on'` (so they are not logged again) under the remote-apply lock, merging clocked columns against `columnClocks`. A cursor below `org_sync_horizons.horizon` gets `410 resync_required` and restores from `GET /v1/snapshot`.
+
+**Phone to hub.** The phone writes its edits to its rows and to `outbox` (only the columns in `SyncColumns.phoneWritable`: on `threads` `title`, `pinned`, `archived`, `readTurnId`, `userDeletedAt`, `model`, `permission`; `environments.name`; all of `drafts`; all of `viewSettings`), pushes them with `deviceSeq`, and the hub refuses any other column (`column_not_writable`, `Hub/crates/b4hub-core/src/writable.rs`).
+
+**Clocks and ownership.** Clocked columns (`SyncColumns.clocked`, the phone-writable ones plus `threads.environmentId`) merge last-writer-wins by `hlc` in all three stores (`columnClocks` on the Mac and phone, `column_clocks` on the hub). `threads.userDeletedAt` is never cleared (`SyncColumns.neverCleared`). Columns written only by the owning Mac (`commands`, `openWork`, `origin`) are not clocked. A row's owner is the device of its latest insert (`owner_device_id` on the hub, `ownerDeviceId` in the mirror on `connections`, `threads`, `environments`); the Mac re-announces its rows when its device changes (`hubLink.ownedAs`, D-184).
+
+**Where the stores differ.** The hub never hard-deletes a synced row (`deleted_at`, D-089); the Mac and phone delete. The hub keeps one `viewSettings` row per user as `view:<userId>` while devices see `view`. `turns.openWork` is not null on the Mac and nullable on the hub and phone. The hub and mirror never enforce the Mac's foreign keys from `threads.environmentId`.
+
+**Wire contracts.** The fixtures in `Tests/Fixtures/sync/` are decoded by both the Swift and the Rust tests; edit one only with both suites:
+
+| Fixture | Covers | Read by (among others) |
+| --- | --- | --- |
+| `changes.json` | push and pull change rows across the synced tables | `WireTests`, `MirrorStoreTests`; `Hub/crates/b4hub/tests/changes.rs`, `b4hub-core/src/change.rs` |
+| `conflicts.json` | clock merges and their expected results | `RemoteApplyTests`, `MirrorWritesTests`, `WireTests`; `b4hub-db/tests/changes.rs` |
+| `agent-protocol.json` | `connections` rows of kind `agentProtocol` | `ProtocolPermissionTests`, `MirrorStoreTests`; `b4hub-db/tests/protocol_floor.rs` |
+| `attention.json` | the attention bands and badge from rows | `AttentionTests`, `ActivityQueryTests`, `MirrorActivityTests`; `b4hub-db/tests/push.rs` |
+| `push.json` | notification payloads and withdrawals | `HTTPHubAPITests`; `b4hub-core/src/push.rs` |
+| `relay.json` | the relay's WebSocket messages | `RelayWireTests`; `b4hub-core/src/relay.rs` |
+| `auth.json` | the sign-in and account routes | `AuthWireTests`; `b4hub/tests/auth_fixture.rs` |
+
+`Hub/API.md` is the wire reference for the routes.
+
+## Not determined from the migrations
+
+- The vocabularies of `connections.status` and `authStatus`, `turns.status` and `submission`, `displayItems.role` and `type`, `runtimeRequests.kind`, and the Agent Protocol tables' `status` and `disposition` columns: SQL does not constrain them; the Swift types do.
+- What reads the Mac's `devices` table apart from `saveDevice` and backup and restore.
+- `0017` describes itself as unpublished and incomplete; its tables may still change before release, against the D-178 rule only once it has shipped.

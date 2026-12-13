@@ -48,6 +48,13 @@ import WorkspaceProtocol
       EnvironmentHeading.accessibilityValue(isCollapsed: true, mostUrgent: .approve)
         == "collapsed, Needs your approval")
     #expect(EnvironmentHeading.accessibilityValue(isCollapsed: true, mostUrgent: nil) == "collapsed")
+    // An all-quiet group draws no mark (the quiet mark is hidden from VoiceOver), so nothing is spoken.
+    #expect(EnvironmentHeading.accessibilityValue(isCollapsed: true, mostUrgent: .quiet) == "collapsed")
+    // Hovering hides the mark only when an enabled button takes its column: the edit button of an
+    // environment, or "No folder"'s new-thread button while new thread is allowed.
+    #expect(EnvironmentHeading.hoverTakesMarkColumn(hasEditButton: true, newThreadEnabled: false))
+    #expect(EnvironmentHeading.hoverTakesMarkColumn(hasEditButton: false, newThreadEnabled: true))
+    #expect(!EnvironmentHeading.hoverTakesMarkColumn(hasEditButton: false, newThreadEnabled: false))
     let group = ListLayout.Group(id: "p", title: "Docs", environmentId: "p", threads: [])
     #expect(EnvironmentHeading.newThreadTitle(group) == "New thread in Docs")
     #expect(EnvironmentHeading.groupGap == 8)

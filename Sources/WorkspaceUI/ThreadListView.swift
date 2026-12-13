@@ -633,10 +633,19 @@ struct EnvironmentHeading: View {
   static func newThreadTitle(_ group: ListLayout.Group) -> String { "New thread in \(group.title)" }
   static func editTitle(_ group: ListLayout.Group) -> String { "Edit \(group.title)" }
 
-  /// "expanded", or "collapsed" and the spoken label of the group's most urgent state.
+  /// "expanded", or "collapsed" and the spoken label of the group's most urgent state; an all-quiet
+  /// group draws no mark (the quiet mark is hidden from VoiceOver), so it is "collapsed" alone.
   static func accessibilityValue(isCollapsed: Bool, mostUrgent: ThreadState?) -> String {
     guard isCollapsed else { return "expanded" }
-    return ["collapsed", mostUrgent?.spokenLabel].compactMap { $0 }.joined(separator: ", ")
+    let mark = mostUrgent.flatMap { $0 == .quiet ? nil : $0.spokenLabel }
+    return ["collapsed", mark].compactMap { $0 }.joined(separator: ", ")
+  }
+
+  /// Whether the hover buttons put an enabled button in the marks' column, hiding the mark: the edit
+  /// button (an environment's last), or "No folder"'s new-thread button while new thread is allowed.
+  /// A disabled new-thread button moves left of the column instead, so the mark stays.
+  static func hoverTakesMarkColumn(hasEditButton: Bool, newThreadEnabled: Bool) -> Bool {
+    hasEditButton || newThreadEnabled
   }
 
   var body: some View {
@@ -652,7 +661,7 @@ struct EnvironmentHeading: View {
             .foregroundStyle(LLA.Color.ink)
         }
         Spacer(minLength: LLA.Space.s)
-        mark.opacity(highlighted ? 0 : 1)
+        mark.opacity(highlighted && takesMarkColumn ? 0 : 1)
       }
       .padding(.horizontal, ThreadRow.contentInset)
       .frame(minHeight: Self.height)
@@ -692,6 +701,11 @@ struct EnvironmentHeading: View {
     #endif
   }
 
+  private var takesMarkColumn: Bool {
+    Self.hoverTakesMarkColumn(
+      hasEditButton: group.environmentId != nil, newThreadEnabled: model.newThreadEntryReason == nil)
+  }
+
   /// A collapsed group's most urgent mark; quiet, or an expanded group, draws nothing and keeps the
   /// box's place.
   private var mark: some View {
@@ -717,6 +731,8 @@ struct EnvironmentHeading: View {
             model.openEnvironmentForm(id: id)
           }
         }
+        // The marks' column stays the mark's when no enabled button takes it.
+        if !takesMarkColumn { Color.clear.frame(width: TopBarButton.side, height: TopBarButton.side) }
       }
       .padding(.trailing, ThreadRow.contentInset + LLA.Metrics.mark / 2 - TopBarButton.side / 2)
     }

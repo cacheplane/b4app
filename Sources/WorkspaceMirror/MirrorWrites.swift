@@ -168,7 +168,8 @@ extension MirrorStore {
   /// known to this build or not) and return the result. With the row missing, one insert of the key and
   /// the given fields is queued, and claims no clock for a field it does not set, so it never overrides
   /// another device's first write of that field; otherwise an update per changed field, and of
-  /// `updatedAt` when anything changed. A write that changes nothing queues nothing. Setting
+  /// `updatedAt`, even when no field changed, as the Mac's store does (D-208's follow-up). A write
+  /// that names no field queues nothing. Setting
   /// `quietThreads` without `density` over a stored value that implies one (`tiny` with a null density:
   /// `ViewSettings.impliedDensity`) also writes that density, so the rows keep their size when the old
   /// value is replaced; a stored density, even one this build does not know, is never replaced.
@@ -213,9 +214,7 @@ extension MirrorStore {
         }.map {
           LocalChange(table: "viewSettings", rowId: rowId, op: "update", column: $0.column, value: $0.value)
         }
-        if !changes.isEmpty,
-          stored["updatedAt"] != cell(bindable(updatedAt, table: "viewSettings", column: "updatedAt"))
-        {
+        if stored["updatedAt"] != cell(bindable(updatedAt, table: "viewSettings", column: "updatedAt")) {
           changes.append(
             LocalChange(
               table: "viewSettings", rowId: rowId, op: "update", column: "updatedAt", value: updatedAt))

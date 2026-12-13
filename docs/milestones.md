@@ -16,7 +16,7 @@ Every checklist item was checked against the code, the tests, the gate records i
 | M5: daily-use behavior and recovery | 11 | 2 | 9 | 0 | 0 | 0 | 0 | fixture gate met; A17 partial |
 | Visual system (LLA) | 6 | 0 | 4 | 2 | 0 | 0 | 0 | no gate line |
 | M6: package and accept the personal v0 | 10 | 5 | 0 | 2 | 2 | 1 | 0 | open |
-| M7: PostgreSQL store (D-041) | 7 | 4 | 2 | 0 | 0 | 1 | 0 | met except `docs/schema.md` |
+| M7: PostgreSQL store (D-041) | 7 | 4 | 2 | 1 | 0 | 0 | 0 | met |
 | Coordinator robustness and failed restores (D-030, D-052, D-280) | 3 | 0 | 3 | 0 | 0 | 0 | 0 | no gate line |
 | M8a: read-only mirror (D-043 to D-046) | 10 | 9 | 1 | 0 | 0 | 0 | 0 | closed |
 | M8b: organisation (D-048 to D-050) | 16 | 2 | 13 | 0 | 0 | 0 | 1 | closed |
@@ -43,7 +43,7 @@ Every checklist item was checked against the code, the tests, the gate records i
 | Command palette (D-207) | 48 | 24 | 24 | 0 | 0 | 0 | 0 | no gate line |
 | Transcript and request fixes without a decision (PRs #209, #211, #213, #219, #266, #277, #278) | 6 | 0 | 6 | 0 | 0 | 0 | 0 | no gate line |
 | Documentation authoring | 1 | 0 | 0 | 0 | 0 | 0 | 1 | no gate line |
-| **All sections** | **279** | **122** | **117** | **14** | **5** | **5** | **16** | |
+| **All sections** | **279** | **122** | **117** | **15** | **5** | **4** | **16** | |
 
 ### Remaining gaps
 
@@ -55,7 +55,6 @@ Every item that is open, blocked or partial, and the parts of finished items tha
 - M4: Start and Stop in Settings, B4 projects, never clicked on screen.
 - M5: the Quit dialog (only shown while the app hosts the coordinator in-process) and the rename alert never clicked; a real Mac sleep across a live turn; expired login and allowance exhaustion fixture-only (the spec forbids forcing them).
 - M6: the acceptance matrix (`partial`: A10 open, A17 partial, A18's lock removed by D-182, not re-run since 2026-10-31); the data-protection keychain's last old item (`secret:0bfa…`) never moved; Mac App Store `blocked` by design (D-051); no Mac release cut with `Scripts/release-mac.sh`.
-- M7: `docs/schema.md` does not exist.
 - Coordinator robustness: D-280's sign-in line never seen in the running app.
 - M8a: no `linux/amd64` image; revoke keeping history, a real `410 resync_required`, the restore refusal, the 1 MiB truncation and the 401 suspension fixture-only; no rate limit on `/v1/enroll`; the phone still says "Coordinator connected".
 - Environments rename: the Agent Protocol client (D-240, `partial`): A1 to A9 built and fixture-tested (A9, the legacy client's removal, in PR #283 on 2026-12-13); A10 (qualification against a real candidate) open; execution gated; the production floor, publication and release held. Hub migrations `0018` to `0024` are in no hub release (`hub-v0.5.2` ends at `0017`).
@@ -212,9 +211,9 @@ Design: `docs/superpowers/specs/2026-10-31-storage-and-sync-design.md`. Plan: `d
 - [x] `db status|migrate|backup|restore|import-sqlite` through the coordinator; JSON-lines export and restore. `fixture-tested` (`ChangeLogTests`), `live-tested` through the CLI.
 - [x] Change log written by triggers, read and replayed by the store (`changes(after:)`, `replay`). `fixture-tested`: every write leaves rows and the log replays into an equal store.
 - [x] Hybrid logical clock and device identity. `implemented` and `fixture-tested` in M8b (D-049): every change carries an `hlc`; `live-tested` in the M8b live gate on 2026-11-01 (offline phone and Mac edits converged by clock on the owner's Mac and hub, `docs/verification/2026-11-01-m8b-live-gate.md` item 3); the reversed-clock order is fixture-tested only.
-- [ ] Schema documentation (`docs/schema.md`). `open`: the file does not exist; the store has grown to migrations `0001` to `0017` plus the `registry` database.
+- [x] Schema documentation (`docs/schema.md`). `implemented` on 2026-12-13: the coordinator's store through `0017` and the `registry` database through `0002`, the hub through `0024`, and the phone's mirror at schema 12, with how they sync.
 
-Exit gate status: the store runs on Postgres end to end; sync shipped in M8a to M8f (below). `docs/schema.md` is still not written.
+Exit gate status: met. The store runs on Postgres end to end; sync shipped in M8a to M8f (below); `docs/schema.md` documents the schema as of coordinator `0017`, hub `0024`, mirror schema 12.
 
 ## Coordinator robustness and failed restores (D-030, D-052, D-280)
 
@@ -353,7 +352,7 @@ Exit gate status: the fixture gates pass (design exit items 4 to 6, locally: a c
 - [x] "Needs you first" (top list, lower list in Small, Tiny, Collapsed and Hidden (Shown, Collapsed and Hidden since D-218), the archived block) and "By environment" (headings, collapse, new thread here), built by `ListLayout`; the fix wave (46c6041) closes the opened stowed rows on an arrangement or mode change or an empty stowed set, scrolls Hidden's opened rows on the Mac, and drops the empty-text and padding stray. `fixture-tested` (`ListLayoutTests`, `AttentionModelTests`, `ThreadListTests`, rendered snapshots). `implemented` only on screen: no real pointer, hover, long press or second tap, no phone or Simulator run, and the iOS layout UI tests were not run (`docs/verification/2026-11-11-arrangements-and-view-settings.md`).
 - [x] One settings row per user (D-213): the hub stores `viewSettings` as `view:<userId>` and devices keep `view`; a change under any other row id is refused with `invalid_row_id`; migration `0020` moves the existing rows. `fixture-tested` (`b4hub-db/tests/changes.rs`, `tests/migrate.rs`, `FakeHubWritesTests`). Not run against a hosted hub or in an app (`docs/verification/2026-11-12-user-settings-rows.md`).
 - [x] Density and the sidebar setting (D-218): the settings row holds `density` (normal or dense, a Dense switch on the Mac's Settings, Display page) and a three-way `quietThreads` (shown, collapsed, hidden); hub migration `0022`, store `0015` and mirror schema 10 convert the old values; old values are also read leniently. `fixture-tested` (`ViewSettingsTests`, `ViewSettingsStoreTests`, `MirrorViewSettingsTests`, `b4hub-db/tests/migrate.rs`, `ViewSettingsModelTests`, `DisplaySettingsTests`). Not run against a hosted hub or on a device; the phone has no Display page yet (`docs/verification/2026-11-12-density-and-the-sidebar-setting.md`).
-- [ ] The follow-ups and deferred minors in D-208 other than the two above. Closed since: the dropped settings read (read again, D-211) and the hub accepting any row id (`invalid_row_id`, D-213). `open`, checked in the code: `ViewSettingsSet.Params` decodes its enums strictly; restoring an archive with no `viewSettings` deletes the local settings (`Export.swift`); the phone does not bump `updatedAt` on an equal-value set (`MirrorWrites.swift`); `SidebarView` reads `listLayout` more than once per pass; an all-quiet collapsed group's accessibility value is "collapsed, Quiet"; hovering a collapsed heading hides its mark when new thread is disabled. Not settled: the bare row after a failed pulled update (each change now runs in its own savepoint in `RemoteApply.swift`, with no test for this case), settings loading after threads on connect, the tiny-metrics test and the titles-only snapshot test. `partial`.
+- [ ] The follow-ups and deferred minors in D-208 other than the two above. Closed since: the dropped settings read (read again, D-211), the hub accepting any row id (`invalid_row_id`, D-213), and, in D-286, `ViewSettingsSet.Params` decoding strictly (now lenient: `ViewSettingsTests`), a restore of an archive with no `viewSettings` deleting the local settings (now kept: `ViewSettingsStoreTests`), the phone not bumping `updatedAt` on an equal-value set (now as the Mac: `ViewSettingsStoreTests`, `MirrorViewSettingsTests`), `SidebarView` reading `listLayout` more than once per pass (now once; not unit-tested), an all-quiet collapsed group spoken "collapsed, Quiet" (now "collapsed": `ThreadListTests`), and hover hiding a collapsed heading's mark when new thread is disabled (now kept unless an enabled button takes its column: `ThreadListTests`); the bare row after a failed pulled update is pinned by `RemoteApplyTests.aFailedUpdateOfAMissingViewRowLeavesNoBareRow` (the per-change savepoint in `RemoteApply.swift`; no code change). Not settled: settings loading after threads on connect, the tiny-metrics test and the titles-only snapshot test. `partial`.
 
 ## M8c: relay (D-054 to D-059, D-075 to D-080)
 
@@ -683,7 +682,7 @@ One row per checklist item above, in order (279 items). The state is the highest
 | M7 | `db status\|migrate\|backup\|restore\|import-sqlite` | Live-tested | `ChangeLogTests`; M7 record |
 | M7 | Change log by triggers; replay | Fixture-tested | `ChangeLogTests.everyWriteLeavesChangesAndTheLogReplaysIntoAnEqualStore` |
 | M7 | Hybrid logical clock and device identity | Live-tested | `HybridClockTests`; `docs/verification/2026-11-01-m8b-live-gate.md` item 3 |
-| M7 | Schema documentation `docs/schema.md` | Open / blocked | file does not exist |
+| M7 | Schema documentation `docs/schema.md` | Implemented only | `docs/schema.md` (coordinator `0017`, registry `0002`, hub `0024`, mirror schema 12) |
 | Coordinator robustness and failed restores | `server stop\|restart` refuse during a turn (D-030) | Fixture-tested | `LocalServerTests.stopRefusesWhileATurnIsRunningUnlessForced` |
 | Coordinator robustness and failed restores | Keychain off actors, token once, own cluster (D-052) | Fixture-tested | `KeychainCallTests`; `docs/verification/2026-11-01-coordinator-robustness.md` |
 | Coordinator robustness and failed restores | A start that cannot open the data says why (D-280) | Fixture-tested | `AccountManagerTests.aRestoreThatCannotOpenTheDatabaseSaysWhy`; `docs/verification/2026-12-11-a-failed-restore-says-why.md` |

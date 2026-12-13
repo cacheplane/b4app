@@ -22,11 +22,13 @@ struct SidebarView: View {
   #endif
 
   var body: some View {
-    shown
+    // Built once per pass: the stow check and the Mac's Hidden row read the same layout.
+    let layout = model.listLayout
+    shown(layout)
       .background(LLA.Color.surface)
       // Another arrangement or mode, or nothing left to stow, closes the stowed rows, so the row never
       // comes back already open.
-      .onChange(of: model.listLayout.stowing) { old, new in
+      .onChange(of: layout.stowing) { old, new in
         if !ListLayout.keepsStowedOpen(from: old, to: new) { showsStowed = false }
       }
       #if os(macOS)
@@ -50,12 +52,12 @@ struct SidebarView: View {
   }
 
   /// The list, or the phone's "Connect your Mac" in its place while the account has no Mac.
-  @ViewBuilder private var shown: some View {
+  @ViewBuilder private func shown(_ layout: ListLayout) -> some View {
     if model.showsConnectMac, let connectMacContent {
       connectMacContent()
         .safeAreaInset(edge: .top, spacing: 0) { statusBanner?() }
     } else {
-      content
+      content(layout)
     }
   }
 
@@ -74,7 +76,7 @@ struct SidebarView: View {
   #if os(macOS)
     // A scroll view and stacks rather than `List`: inside the split view's sidebar column a List drew
     // nothing on macOS 26 (seen in the app and reproduced by `SnapshotTests` in root mode).
-    private var content: some View {
+    private func content(_ layout: ListLayout) -> some View {
       VStack(alignment: .leading, spacing: 0) {
         listNotice
         ScrollViewReader { proxy in
@@ -88,7 +90,7 @@ struct SidebarView: View {
           // Hidden's opened rows are the list's last rows, maybe below the fold: as they open, the first
           // scrolls into view (animated unless Reduce Motion is on). Nothing scrolls as they close.
           .onChange(of: showsStowed) { _, open in
-            guard open, let target = ThreadListView.hiddenOpenedScrollTarget(model.listLayout) else { return }
+            guard open, let target = ThreadListView.hiddenOpenedScrollTarget(layout) else { return }
             // On the next turn of the run loop, once the opened rows are laid out.
             Task { @MainActor in
               withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo(target) }
@@ -97,7 +99,7 @@ struct SidebarView: View {
         }
         // Hidden's row: pinned to the bottom of the scrolling area, just above the profile footer. The
         // working threads it opens are the scrolling list's last rows (`ThreadListView`).
-        if case .needsYouFirst(_, .hidden(let working, _)) = model.listLayout.body, !working.isEmpty {
+        if case .needsYouFirst(_, .hidden(let working, _)) = layout.body, !working.isEmpty {
           HiddenWorkingRow(working: working.count, open: $showsStowed)
             .padding(.horizontal, 10)
             .padding(.vertical, LLA.Space.xs)
@@ -114,7 +116,7 @@ struct SidebarView: View {
     // The phone uses a List: rows need swipe actions, and the split view collapses to one column there.
     // The filters and search are in the navigation bar; the search button opens the Search sheet, so
     // no field sits above the list. New thread is the field at the bottom.
-    private var content: some View {
+    private func content(_ layout: ListLayout) -> some View {
       List {
         Section {
           ThreadListView(model: model, showsStowed: $showsStowed)
