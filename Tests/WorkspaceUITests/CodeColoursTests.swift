@@ -1,4 +1,5 @@
 import CodeHighlight
+import StreamingMarkdown
 import SwiftUI
 import Testing
 
@@ -34,5 +35,18 @@ import Testing
     #expect(CodeColours.colour(.string) == LLA.Color.codeString)
     #expect(CodeColours.colour(.number) == LLA.Color.codeNumber)
     #expect(CodeColours.colour(.comment) == LLA.Color.codeComment)
+  }
+
+  /// A fence streamed as "```" then "swift": the parser draws it with no language first, and the same
+  /// fence's colouring follows once the language arrives.
+  @Test func aFenceWhoseLanguageArrivesLateIsColoured() {
+    var parser = MarkdownParser()
+    parser.push("```")
+    #expect(parser.document.blocks.map(\.kind) == [.code(language: nil, text: "", closed: false)])
+    let colours = CodeFence.Colours()
+    #expect(colours.text(of: "", language: nil) == nil)
+    let text = colours.text(of: "let a", language: "swift")
+    let keywords = text.map { runs(in: $0, coloured: LLA.Color.codeKeyword) }
+    #expect(keywords == ["let"])
   }
 }

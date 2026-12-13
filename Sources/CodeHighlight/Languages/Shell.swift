@@ -166,6 +166,10 @@ struct Shell {
     var i = start + 2
     if i < line.count, line[i] == "-" { i += 1 }
     while i < line.count, line[i] == " " { i += 1 }
+    // A heredoc's word starts with a letter, `_` or a quote; `1 << 4` is a shift.
+    guard i < line.count,
+      line[i].properties.isAlphabetic || line[i] == "_" || line[i] == "'" || line[i] == "\""
+    else { return max(i, start + 2) }
     var expands = true
     var quote: Unicode.Scalar?
     if i < line.count, line[i] == "'" || line[i] == "\"" {
@@ -192,7 +196,7 @@ struct Shell {
   }
 
   private func trimmed() -> String {
-    string(0, line.count).trimmingCharacters(in: .whitespaces)
+    string(0, line.count).trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
   private func isDigit(_ c: Unicode.Scalar) -> Bool { c >= "0" && c <= "9" }

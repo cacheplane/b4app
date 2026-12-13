@@ -572,15 +572,14 @@ struct CodeFence: View, Equatable {
 
   /// The fence's colouring, kept across body evaluations so a streaming block tokenizes only its new
   /// lines (`CodeColouring`). Nil for a language that is drawn plain.
-  private final class Colours {
+  /// A fence streamed as "```" then "swift" is drawn with no language first, so the colouring follows
+  /// the language each time it is asked rather than the first.
+  final class Colours {
     var colouring: CodeColouring?
-    var made = false
 
     func text(of code: String, language: String?) -> AttributedString? {
-      if !made {
-        made = true
-        colouring = CodeLanguage(fenceInfo: language).map(CodeColouring.init(language:))
-      }
+      let wanted = CodeLanguage(fenceInfo: language)
+      if colouring?.language != wanted { colouring = wanted.map(CodeColouring.init(language:)) }
       guard let colouring, !code.isEmpty else { return nil }
       return CodeColours.attributed(code, lines: colouring.lines(of: code))
     }

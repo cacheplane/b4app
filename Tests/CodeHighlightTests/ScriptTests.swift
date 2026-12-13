@@ -62,4 +62,17 @@ struct ScriptTests {
     #expect(roles("plain: some words", .yaml) == ["plain:type"])
     #expect(roles("---", .yaml) == [])
   }
+
+  /// With Windows line endings each line keeps its `\r`; the heredoc's word still ends it.
+  @Test func aHeredocClosesOnACRLFLine() {
+    let open = end("cat <<EOF\r", .shell)
+    #expect(open != .start)
+    #expect(end("EOF\r", .shell, from: open) == .start)
+  }
+
+  /// `<<` followed by a number is a shift, not a heredoc.
+  @Test func anArithmeticShiftIsNotAHeredoc() {
+    #expect(end("echo $((1 << 4))", .shell) == .start)
+    #expect(end("x=$((a <<2))", .shell) == .start)
+  }
 }
