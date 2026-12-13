@@ -1,0 +1,6 @@
+## 2026-12-12 (Agent Protocol candidate qualification)
+
+- **D-285 Require matching executable evidence before Agent Protocol activation (amends D-019, D-020, D-021, D-023, D-240 and D-262).** The [A10 record](../verification/2026-12-12-agent-protocol-candidate-qualification.md) separates imported SDK evidence, client fixture checks and live acceptance.
+  - **Identity and settlement.** Staged B4 operations use Run and logical root IDs. Reconcile the original submission by receipt. Check the correlated Run and recovered state to distinguish a permission pause from a confirmed stop. A cancellation acknowledgement alone leaves the outcome open.
+  - **Permission and discovery.** Revalidate the complete pending set and submit decisions together through the standard command endpoint. Use the exact catalog ID, advertised capabilities and chat schemas. Historical routes stay read-only. A generic peer cannot supply B4 recovery or grant authority.
+  - **Release.** Require a matching packed candidate, real local and authenticated remote checks, and packaged Mac and physical phone evidence against the staged hub. A protocol-2 advertisement alone cannot authorize joined writes. Keep runtime execution gated and production at minimum 1 pending the separate coordinated decision.

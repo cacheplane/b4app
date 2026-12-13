@@ -238,11 +238,15 @@ B4APP_LIVE_CODEX=1 swift test --filter CodexLive
 B4APP_LIVE_CLAUDE=1 swift test --filter ClaudeLive
 ```
 
+### Agent Protocol live check
+
+Use the [candidate qualification record](docs/verification/2026-12-12-agent-protocol-candidate-qualification.md) to confirm the exact runtime and project pins before running this check.
+
 ```bash
 B4APP_LIVE_B4_URL=http://127.0.0.1:3001 B4APP_LIVE_B4_AGENT_ID='/chat#agent' swift test --filter B4Live
 ```
 
-Use a matching Agent Protocol B4 v1 candidate and the exact agent ID from its catalog. The example assumes a server on loopback. For a remote candidate use HTTPS. If the endpoint requires a bearer, supply it through `B4APP_LIVE_B4_SECRET`. Keep the model provider key on the server. This opt-in test creates a thread and makes real provider calls.
+Use a matching Agent Protocol B4 v1 candidate and the exact agent ID from its catalog. The example assumes a server on loopback. For a remote candidate use HTTPS. The remote check requires a bearer supplied through `B4APP_LIVE_B4_SECRET`. Loopback authentication is optional. Set both the URL and agent ID or leave both unset. Keep the model provider key on the server. This opt-in test creates a thread and makes real provider calls.
 
 ### Protocol qualification
 
