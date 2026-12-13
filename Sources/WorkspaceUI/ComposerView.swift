@@ -5,7 +5,7 @@ import WorkspaceProtocol
 /// into the provider (spec 3.3). While a Codex or Claude Code turn runs or waits, a send joins that
 /// turn (it steers it); otherwise the draft waits for the turn to finish. The field itself is
 /// `ComposerField` (D-061), or on a compact width the glass cluster `GlassComposer`, whose ＋ holds the
-/// picker row's menus (D-287); this view puts a thread's banners, relay lines, and turn row around it
+/// picker row's menus (D-288); this view puts a thread's banners, relay lines, and turn row around it
 /// and supplies send or stop as its trailing control.
 struct ComposerView: View {
   @Bindable var model: WorkspaceModel
@@ -28,7 +28,7 @@ struct ComposerView: View {
 
   private var activeTurn: Turn? { detail.activeTurn }
 
-  /// The iPhone's glass cluster (D-287) in place of the field and the picker row: a compact width only.
+  /// The iPhone's glass cluster (D-288) in place of the field and the picker row: a compact width only.
   private var glass: Bool {
     #if os(iOS)
       sizeClass == .compact
@@ -101,7 +101,7 @@ struct ComposerView: View {
       }
       if let turn = activeTurn { turnRow(turn) }
       if glass {
-        // The iPhone (D-287): the field and the picker row's menus in one glass cluster.
+        // The iPhone (D-288): the field and the picker row's menus in one glass cluster.
         #if os(iOS)
           GlassComposer(
             text: $model.composerText, placeholder: placeholder, focused: $focused,

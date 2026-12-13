@@ -1,6 +1,6 @@
 import XCTest
 
-/// The iPhone's composer is a Liquid Glass cluster (D-287): a glass ＋ and a glass capsule holding the
+/// The iPhone's composer is a Liquid Glass cluster (D-288): a glass ＋ and a glass capsule holding the
 /// draft and its round control. The pickers that sat in a row under the field are in the ＋ menu.
 final class GlassComposerTests: XCTestCase {
   @MainActor private func launch(_ screen: String, largestText: Bool = false) -> XCUIApplication {

@@ -4,7 +4,7 @@ Run `./Scripts/test-ios-layout.sh` from the repository root. It requires Xcode, 
 
 The fixture app renders the shipped `WorkspaceRootView` and `SyncBanner` over an in-memory mirror and fake relay. It never accesses the owner's account, Keychain, hub, mirror, or installed app. These are fixture UI checks, not physical-device or live-hub checks.
 
-Three journeys, five app launches (D-244), the glass composer's checks, the tab strip's and the tab swipes' (D-287):
+Three journeys, five app launches (D-244), the glass composer's checks, the tab strip's and the tab swipes' (D-288):
 
 | Journey | What it drives |
 | --- | --- |

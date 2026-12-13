@@ -1,6 +1,6 @@
 import XCTest
 
-/// Swiping between the iPhone's tabs (D-287): a horizontal swipe on the thread, or on the message
+/// Swiping between the iPhone's tabs (D-288): a horizontal swipe on the thread, or on the message
 /// capsule, pages to the neighbouring tab; a swipe right on the first tab is the system's Back to the
 /// list; a code block that scrolls sideways keeps its own swipe.
 final class TabSwipeTests: XCTestCase {
@@ -48,7 +48,7 @@ final class TabSwipeTests: XCTestCase {
   /// default drags too, but those ended with too little travel or speed for it to finish (a probe:
   /// it went back on every slow drag and none of the others), so Back is swiped slowly. The plain
   /// thread with tabs off, with no pager and no gate, did the same: back on the slow drag, on none of
-  /// four fast or default ones (D-287).
+  /// four fast or default ones (D-288).
   @MainActor private func swipe(
     _ app: XCUIApplication, left: Bool, velocity: XCUIGestureVelocity = .fast
   ) {

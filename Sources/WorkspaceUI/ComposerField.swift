@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// D-061: one rounded field in two shapes, for the thread composer and a new thread's first message.
-/// A compact width (the iPhone) draws `GlassComposer` instead (D-287), with the same editor.
+/// A compact width (the iPhone) draws `GlassComposer` instead (D-288), with the same editor.
 /// The box (any wider screen once the draft wraps) has the text on top and a tool
 /// row underneath, the trailing control at its end. The line (iPad and Mac while the draft fits) is a
 /// 44 pt capsule with the control inline. The text grows to three lines, then scrolls inside the

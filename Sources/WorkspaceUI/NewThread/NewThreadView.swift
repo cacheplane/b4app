@@ -10,7 +10,7 @@ import WorkspaceProtocol
 ///
 /// The Mac (and any regular width) centres the headline and the field in the reading column, the
 /// headline centred over the field (the thread list and environments design, "Starting a thread"); a
-/// compact width pins the glass cluster (`GlassComposer`, whose ＋ holds the row's menus, D-287) to the
+/// compact width pins the glass cluster (`GlassComposer`, whose ＋ holds the row's menus, D-288) to the
 /// bottom, above the keyboard, under the "New thread" title. On the Mac the place picker opens the place palette over this view, which it veils.
 struct NewThreadView: View {
   @Bindable var model: WorkspaceModel
@@ -190,7 +190,7 @@ struct NewThreadView: View {
         .padding(.bottom, LLA.Space.l)
       #if os(iOS)
         if compact {
-          // The iPhone (D-287): the field and the picker row's menus in one glass cluster; the place
+          // The iPhone (D-288): the field and the picker row's menus in one glass cluster; the place
           // item opens the "Start in" sheet, hosted here since a menu's item cannot hold a sheet.
           GlassComposer(
             text: Bindable(draft).text, placeholder: placeholder(draft), focused: $focused,

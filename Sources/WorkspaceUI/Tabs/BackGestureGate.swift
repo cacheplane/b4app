@@ -2,7 +2,7 @@
   import SwiftUI
   import UIKit
 
-  /// Lets the system's Back gestures start only while `allowsBack` (D-287): on the iPhone's first tab,
+  /// Lets the system's Back gestures start only while `allowsBack` (D-288): on the iPhone's first tab,
   /// a swipe right goes back to the list; on any other tab it pages to the tab on the left. iOS 26 has
   /// two: the leading edge's `interactivePopGestureRecognizer` and the content area's
   /// `interactiveContentPopGestureRecognizer`, which starts anywhere a swipe right is not taken.

@@ -139,7 +139,7 @@ jobs:
   # symbol, since their own sources had not changed, and the test bundle failed to link. `v3`: giving
   # `SignOutReason.Kind` more than one case (D-280) changed its size, and test objects from main's build
   # that had not been recompiled read the org name's bytes as a pointer and crashed the test process.
-  # `v4`: `ThreadRead.Params`'s initialiser gained `peek` (D-287), and test objects from main's build
+  # `v4`: `ThreadRead.Params`'s initialiser gained `peek` (D-288), and test objects from main's build
   # named the old symbol, as with `Turn`.
   package:
     name: Package build and tests

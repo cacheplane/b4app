@@ -1,7 +1,7 @@
 import CoreGraphics
 
 extension ThreadTabs.Side {
-  /// The tab a horizontal swipe goes to (D-287): the finger moving left brings in the tab on the right,
+  /// The tab a horizontal swipe goes to (D-288): the finger moving left brings in the tab on the right,
   /// as a page turns. Nil unless the swipe travelled more than 60 pt sideways and more than twice as
   /// far sideways as up or down.
   static func swiped(_ translation: CGSize) -> ThreadTabs.Side? {
@@ -21,7 +21,7 @@ extension ThreadTabs.Side {
     static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
   }
 
-  /// The iPhone's thread as a row of pages, one per tab in tab order (D-287). The page of the thread
+  /// The iPhone's thread as a row of pages, one per tab in tab order (D-288). The page of the thread
   /// on screen is today's live transcript; the pages beside it are read-only transcripts of the
   /// neighbours (`neighbourDetails`: no streaming, no read marks, nothing to press), and any other page,
   /// or a neighbour not read yet, is the thread's title and state mark, centred. A swipe that settles

@@ -130,7 +130,7 @@ struct ThreadDetailView: View {
     .deleteThreadAlert(model: model, thread: $deleting)
   }
 
-  /// The iPhone shows the thread as one of its tabs' pages (D-287): while it is the current tab on
+  /// The iPhone shows the thread as one of its tabs' pages (D-288): while it is the current tab on
   /// screen and is read, or once it is.
   private var pages: Bool {
     #if os(iOS)
@@ -360,7 +360,7 @@ struct TurnStatusBadge: View {
 }
 
 #if os(iOS)
-  /// The fade behind the iPhone's composer and tab strip (D-287): the transcript blurs and sinks into
+  /// The fade behind the iPhone's composer and tab strip (D-288): the transcript blurs and sinks into
   /// the page's colour as it passes under them, as under the system's soft scroll edge, so the glass
   /// and the strip's muted titles are read over a quiet ground and not over sharp text. It starts a
   /// little above the bar and runs to the bottom of the screen.

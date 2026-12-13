@@ -1,6 +1,6 @@
 import XCTest
 
-/// The iPhone's tab strip (D-287): a glass strip of the other open threads under the composer. The
+/// The iPhone's tab strip (D-288): a glass strip of the other open threads under the composer. The
 /// thread on screen is never in it; a tap switches to a tab, a long press closes one, and the strip
 /// goes while the keyboard is up.
 final class TabStripTests: XCTestCase {
@@ -197,6 +197,9 @@ final class TabStripTests: XCTestCase {
     XCTAssertGreaterThanOrEqual(
       nearest.frame.minX, strip.frame.minX, "The tab beside the hairline is inside the strip")
     XCTAssertLessThanOrEqual(nearest.frame.maxX, strip.frame.maxX)
+    XCTAssertLessThan(
+      nearest.frame.width, strip.frame.width - 60,
+      "A tab leaves room in the strip: its width follows the strip's capped text size")
     shot(app, "tab-strip-largest-text")
     nearest.tap()
     XCTAssertTrue(app.navigationBars.staticTexts[second.1].appears(within: 30), "The tap opens the tab")

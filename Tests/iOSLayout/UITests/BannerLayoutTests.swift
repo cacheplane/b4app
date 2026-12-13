@@ -159,7 +159,7 @@ final class BannerLayoutTests: XCTestCase {
     return Double(count) / Double(image.width * image.height)
   }
 
-  /// The glass cluster (D-287): the ＋ at the page's 16 pt gutter, the draft 16 pt into the capsule
+  /// The glass cluster (D-288): the ＋ at the page's 16 pt gutter, the draft 16 pt into the capsule
   /// that follows it, and Send at the capsule's trailing end. The picker row is gone.
   @MainActor
   func checkComposerAlignment(_ app: XCUIApplication) {

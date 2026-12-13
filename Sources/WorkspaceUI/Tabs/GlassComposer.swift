@@ -1,7 +1,7 @@
 #if os(iOS)
   import SwiftUI
 
-  /// The iPhone's composer (D-287): one glass cluster of a 44 pt ＋ and a capsule holding the draft and
+  /// The iPhone's composer (D-288): one glass cluster of a 44 pt ＋ and a capsule holding the draft and
   /// its round control. The ＋ opens a menu of what the picker row under the field held (the place,
   /// the permission, the runtime · model), so the row is gone on a compact width. The glass is the
   /// system's own; Reduce Transparency makes it opaque.

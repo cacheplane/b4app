@@ -185,7 +185,7 @@ struct ComposerPickerRow: View {
   }
 }
 
-/// The picker row's three menus as content for one `Menu` (the iPhone's glass ＋, D-287): the place,
+/// The picker row's three menus as content for one `Menu` (the iPhone's glass ＋, D-288): the place,
 /// named as the row names it, then the permission and the runtime · model as submenus, each titled as
 /// the row's accessibility label and carrying its choice as a subtitle. A thread's place is shown but fixed; a draft's calls
 /// `openPlaces` (the phone's "Start in" sheet, which the caller hosts with `placeSheet`, since a sheet
