@@ -99,13 +99,49 @@ extension AgentProtocol {
     package let label: String
     package let detail: String
 
+    /// Render the public request fields only. Never use the grant or a raw payload as a fallback.
+    private static func describe(_ detail: Value?, kind: String) -> String? {
+      if case .string(let text) = detail { return text.isEmpty ? nil : text }
+      guard case .object(let fields) = detail else { return nil }
+      let keys: [String]
+      switch kind {
+      case "command":
+        keys = ["command"]
+      case "path":
+        guard case .string(let operation) = fields["operation"],
+          ["readFile", "writeFile", "listDir"].contains(operation)
+        else { return nil }
+        keys = ["operation", "path"]
+      case "tool":
+        keys = ["toolName", "argsPreview"]
+      case "memory":
+        keys = ["namespace", "identity", "oldId", "oldContent", "newContent"]
+      case "subagent":
+        keys = ["parentRouteId", "subagentName", "subagentRouteId", "inputPreview"]
+          + (fields["reason"] == nil ? [] : ["reason"])
+      default:
+        return nil
+      }
+      let displayed = keys + ["suggestedPattern"]
+      guard Set(fields.keys) == Set(displayed) else { return nil }
+      var lines: [String] = []
+      for key in displayed {
+        guard case .string(let value) = fields[key],
+          !value.isEmpty || ["argsPreview", "inputPreview", "oldContent", "newContent"].contains(key)
+        else { return nil }
+        lines.append("\(key) = \(value.debugDescription)")
+      }
+      return lines.joined(separator: "\n")
+    }
+
     package init(_ input: PendingInput, policy: PermissionPolicy?, now: Date) {
       self.input = input
       let payload = input.data.payload
       guard let policy, policy.accepts(input.metadata.grant),
         payload["type"] == .string("b4.permission"), payload["v"] == .integer(1),
         case .object(let request) = payload["request"], case .string(let kind) = request["kind"],
-        case .string(let text) = request["detail"], case .object(let schema) = payload["responseSchema"],
+        let text = Self.describe(request["detail"], kind: kind),
+        case .object(let schema) = payload["responseSchema"],
         schema == policy.schema, case .bool(let persistent) = payload["allowAlways"],
         case .array(let allowed) = payload["allowedDecisions"]
       else {

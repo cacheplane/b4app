@@ -65,6 +65,38 @@ import Testing
     #expect(AgentProtocol.Proposal(missing, policy: off, now: now).choices == [.once, .deny])
   }
 
+  @Test func structuredPermissionDetailsRenderOnlyKnownShapes() throws {
+    let policy = try permissions()
+    let now = Date()
+    func proposal(_ kind: String, _ fields: AgentProtocol.Object) throws -> AgentProtocol.Proposal {
+      var image = try protocolFixture("recovery")
+      var entry = try protocolFixture("pending")
+      entry["data"]?["payload"]?["request"] = .object([
+        "kind": .string(kind), "detail": .object(fields),
+      ])
+      image["pending"] = .array([entry])
+      return try AgentProtocol.Proposal(recovery(image).pending[0], policy: policy, now: now)
+    }
+    let tool: AgentProtocol.Object = [
+      "toolName": .string("deployProd"), "argsPreview": .string("{}"),
+      "suggestedPattern": .string("deployProd"),
+    ]
+    let prompt = try proposal("tool", tool)
+    #expect(prompt.choices == [.once, .deny])
+    #expect(prompt.detail.contains("deployProd"))
+    #expect(prompt.detail.contains("argsPreview"))
+    #expect(try proposal("future", tool).choices.isEmpty)
+    #expect(try proposal("command", tool).choices.isEmpty)
+    var invalid = tool
+    invalid["argsPreview"] = .integer(42)
+    #expect(try proposal("tool", invalid).choices.isEmpty)
+    invalid = tool
+    invalid["grant"] = .string("hidden")
+    let unsupported = try proposal("tool", invalid)
+    #expect(unsupported.choices.isEmpty)
+    #expect(!unsupported.detail.contains("hidden"))
+  }
+
   @Test func expiredPermissionCanOnlyBeDeniedAndUnknownSchemasStayReadOnly() throws {
     var image = try protocolFixture("recovery")
     var entry = try protocolFixture("pending")
