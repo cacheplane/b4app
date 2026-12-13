@@ -28,20 +28,27 @@ private func transport(_ ids: [String]) -> ScriptedTransport {
   return transport
 }
 
-/// A connected model with tabs on, three tabs open and t2 on screen.
 @MainActor
-private func onMiddleTab(_ transport: ScriptedTransport) async throws -> WorkspaceModel {
+private func connected(_ transport: ScriptedTransport) async throws -> WorkspaceModel {
   let model = WorkspaceModel(transportProvider: { transport })
   model.tabsEnabled = true
   model.isDetailOnScreen = true
   model.connect()
   try #require(await model.settledLink() == .ready)
+  return model
+}
+
+/// A connected model with tabs on, three tabs open and t2 on screen.
+@MainActor
+private func onMiddleTab(_ transport: ScriptedTransport) async throws -> WorkspaceModel {
+  let model = try await connected(transport)
   await model.openThread(id: "t1")
   await model.openThread(id: "t2")
   await model.openThread(id: "t3")
   await model.openThread(id: "t2", from: .tab)
   try #require(model.tabs.ids == ["t1", "t2", "t3"])
   try #require(model.tabs.current == "t2")
+  await model.neighbourRefresh?.value
   return model
 }
 
@@ -87,16 +94,53 @@ private func onMiddleTab(_ transport: ScriptedTransport) async throws -> Workspa
   }
 
   @Test func failedReadLeavesNoEntry() async throws {
-    let transport = transport(["t1", "t2", "t3"])
-    let model = try await onMiddleTab(transport)
-    await model.refreshNeighbours()
-    transport.script(
-      .threadRead,
-      [.result(try JSONValue(encoding: read(thread("t1")))), .failure(WorkspaceError(.notFound, "gone"))])
-    await model.refreshNeighbours()
+    let transport = transport(["t1", "t2"])
+    let model = try await connected(transport)
+    await model.openThread(id: "t1")
+    await model.openThread(id: "t2")
+    await model.neighbourRefresh?.value
     #expect(model.neighbourDetails.keys.sorted() == ["t1"])
+    transport.script(.threadRead, [.failure(WorkspaceError(.notFound, "gone"))])
+    await model.refreshNeighbours()
+    #expect(model.neighbourDetails.isEmpty)
     #expect(model.lastError == nil)
     #expect(model.selectedThreadId == "t2")
+  }
+
+  @Test func closingANeighbourDropsItAtOnce() async throws {
+    let model = try await onMiddleTab(transport(["t1", "t2", "t3"]))
+    #expect(model.neighbourDetails.keys.sorted() == ["t1", "t3"])
+    await model.closeTab("t3")
+    #expect(model.tabs.ids == ["t1", "t2"])
+    #expect(model.neighbourDetails.keys.sorted() == ["t1"])
+  }
+
+  @Test func popInNeighbourGetsADetail() async throws {
+    let transport = transport(["t1", "p"])
+    let model = try await connected(transport)
+    await model.openThread(id: "t1")
+    await model.neighbourRefresh?.value
+    #expect(model.neighbourDetails.isEmpty)
+    // p starts needing the owner: it pops in beside t1.
+    var needing = thread("p")
+    needing.activity?.pendingApprovals = 1
+    needing.activity?.pendingRequests = 1
+    transport.setRead(read(needing))
+    transport.emit(try .threadUpdated(needing))
+    try await waitUntil("p popped in") { model.tabs.ids == ["t1", "p"] }
+    await model.neighbourRefresh?.value
+    #expect(model.neighbourDetails.keys.sorted() == ["p"])
+  }
+
+  @Test func turningTabsOffEmptiesAndOnRefills() async throws {
+    let model = try await onMiddleTab(transport(["t1", "t2", "t3"]))
+    #expect(model.neighbourDetails.count == 2)
+    model.tabsEnabled = false
+    #expect(model.neighbourDetails.isEmpty)
+    model.tabsEnabled = true
+    // Back from the list: the stored current tab (t2) is the anchor.
+    await model.neighbourRefresh?.value
+    #expect(model.neighbourDetails.keys.sorted() == ["t1", "t3"])
   }
 
   @Test func accountEndClearsNeighbours() async throws {

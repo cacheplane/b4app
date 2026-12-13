@@ -199,12 +199,21 @@ public final class WorkspaceModel {
   /// The iPhone's open threads (`WorkspaceModel+Tabs.swift`); stored on this device on every change,
   /// never synced. Empty and untouched while `tabsEnabled` is false.
   var tabs = ThreadTabs() {
-    didSet { if tabs != oldValue { tabs.save(to: preferences) } }
+    didSet {
+      if tabs != oldValue {
+        tabs.save(to: preferences)
+        neighboursChanged()
+      }
+    }
   }
   /// Set by the iPhone's root view (compact width); false on the Mac and the iPad, where every tab
   /// path does nothing. Turning it on reads the stored tabs, as from the list.
   var tabsEnabled = false {
-    didSet { if tabsEnabled, !oldValue { startTabs() } }
+    didSet {
+      guard tabsEnabled != oldValue else { return }
+      if tabsEnabled { startTabs() }
+      neighboursChanged()
+    }
   }
   /// Read-only transcripts of the threads beside the current tab (`refreshNeighbours()`); only the
   /// selected thread is live. Empty while `tabsEnabled` is false.
@@ -212,6 +221,9 @@ public final class WorkspaceModel {
   /// Neighbour reads started so far, and the latest whose answer each neighbour shows.
   @ObservationIgnored var neighbourReadsStarted = 0
   @ObservationIgnored var neighbourReadApplied: [String: Int] = [:]
+  /// The neighbour reads out now (`readNeighbours`), and which threads they read; tests await it.
+  @ObservationIgnored var neighbourRefresh: Task<Void, Never>?
+  @ObservationIgnored var neighbourReadsInFlight: Set<String> = []
   /// Whether `threads` holds a snapshot of this account yet: tabs are pruned only against one.
   @ObservationIgnored var tabsHaveThreads = false
   /// The thread whose tab was on screen when its row went, until its selection is dropped: only then
@@ -737,7 +749,6 @@ public final class WorkspaceModel {
           threadOpenTask = nil
           openTab(id, from: .explicit)
           await markReadIfNeeded(threadId: id)
-          await refreshNeighbours()
           return
         }
         guard !Task.isCancelled, pendingThreadOpen == id, generation == accountGeneration else { return }
@@ -891,7 +902,7 @@ public final class WorkspaceModel {
     await client.resetCursor(epoch: snapshot.epoch, sequence: snapshot.sequence)
     snapshotPosition = (snapshot.epoch, snapshot.sequence)
     if let id = selectedThreadId, detail != nil { await loadDetail(id: id) }
-    await refreshNeighbours()
+    if tabsEnabled, generation == accountGeneration { readNeighbours(neighbourIds) }
     await refreshUsage()
   }
 
@@ -1135,7 +1146,6 @@ public final class WorkspaceModel {
       acknowledgedActivity[id] = at
     }
     await markReadIfNeeded(threadId: id)
-    await refreshNeighbours()
   }
 
   /// Whether the thread was opened on this device since its latest activity. The open thread counts
