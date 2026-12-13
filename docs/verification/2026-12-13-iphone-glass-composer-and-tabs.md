@@ -22,13 +22,21 @@ The strip is quiet in every capture: titles in the muted colour, no counts, badg
 ### Fixed here
 
 1. The ＋ was 58 pt, not 44: `.buttonStyle(.glass)` padded the 44 pt label, so the ＋ stood taller than the capsule beside it (bottoms aligned, its top 14 pt above the capsule's) and its left edge sat 5 pt in from the strip's. The ＋ is now a plain-style menu with `.glassEffect(.regular.interactive(), in: .circle)` on the 44 pt label (`GlassComposer.swift`; D-287's text updated, as it is not yet on `main`). Re-captured: the ＋ and capsule are one height and the ＋ lines up with the strip.
-2. `ThreadPager`: only the page the pager rests on takes touches (`allowsHitTesting(id == position ?? current)`). Under Reduce Motion the other pages are held over it at opacity 0, and the live page could be one of them between a page settling and its thread being read. A review follow-up, not seen in a capture.
+2. `ThreadPager`: one page takes touches, the one the pager rests on, or the current tab's when the pager's position is not (or no longer) a tab (`allowsHitTesting(id == resting)`); a closed or deleted tab that the pager rested on moves it back to the current tab without a slide. Under Reduce Motion the other pages are held over it at opacity 0, and the live page could be one of them between a page settling and its thread being read. A review follow-up, not seen in a capture.
+
+### After the final review
+
+The harness's "tabs" fixture now gives thread 03 a long transcript (24 paragraphs). Captured with the composer and strip over scrolled text, light and dark (`LAYOUT_DARK`), by a throwaway UI test attaching a screenshot after a short drag up the transcript:
+
+- Light: the placeholder "Message Codex", the ＋ and the strip's titles ("Fix the login bug", "Layout thread 02") stay readable. The glass refracts the text behind it: lines of the transcript show through the capsule and the strip mirrored and smeared, in a grey close to the muted titles, so the titles read but compete with it.
+- Dark: the same; the refracted text is fainter, and the muted titles read a little better than in light.
+- No token change was made: the titles' contrast against the glass is the system's lensing, and a stronger title colour would break the strip's muted rule in the design. Left open (below).
+
+The other open findings were fixed: the long-press preview is now a pill (`contentShape(.contextMenuPreview, Capsule())` around the tab with padding), and at the largest size the strip's text stops at `accessibility1` (about where the cluster stops at 1.5 times), `titleMax` grows with Dynamic Type (`@ScaledMetric`), the track's ends grow with it and clip to the capsule, and the strip scrolls a trailing hairline to its end; `TabStripTests.testStripAtTheLargestText` checks that a tab is over 150 pt wide, inside the strip, and can be tapped.
 
 ### Open findings
 
-1. Glass over transcript content was not seen. The fixture's transcripts are short, so nothing sat behind the composer or strip in any capture; legibility was judged over the plain background only.
-2. The long-press tab menu's lifted preview is the bare title text, drawn just above the strip with no platter. Readable, but it looks loose; a `contentShape(.contextMenuPreview, …)` or a preview would tidy it.
-3. At the largest size each tab title truncates to a few letters ("Fix th…", "Layou…") because `ThreadTabStrip.titleMax` (160 pt) does not grow with Dynamic Type, and the strip scrolled to keep the hairline in view, clipping the first tab at its leading edge.
+1. Over a scrolled transcript the glass's refraction of the text behind the composer and strip sits in a grey near the strip's muted titles; they read, but less easily than over the plain background (light more than dark). Not fixed: no small token change does it.
 
 ### Not verified
 
@@ -36,11 +44,15 @@ The strip is quiet in every capture: titles in the muted colour, no counts, badg
 - A quick Back flick from the content area on the first tab: XCTest's fast and default drags begin the system's Back and do not finish it, with tabs off too (D-287), so only slow drags were checked.
 - Real APNs and the relay: the harness's relay is fake.
 - Dark mid-swipe under Reduce Motion, and Reduce Transparency mid-swipe or with the menus open.
-- VoiceOver.
+- VoiceOver. The strip's tabs now carry the hint "Switches to this tab" and the actions "Close tab" and "Close other tabs"; they were not heard.
+- The ＋'s press feedback (the interactive glass's response to a touch).
+- The live page's own scrolling and links after a swipe settles: the tests check the title, the transcript text being on screen and further swipes, not a scroll or a link tap on the page that settled.
+- Streaming through a real relay with neighbours shown: that a neighbour's read leaves the watch on the open thread is unit-tested at the transport level only (`MirrorTransportTests.aPeekReadKeepsTheWatchAndTheOverlayOnTheOpenThread`, `NeighbourDetailsTests`).
 
 ### Commands
 
 - `./Scripts/test-ios-layout.sh`, the whole suite after both fixes: 9 tests passed.
+- After the final review's fixes: `./Scripts/test-ios-layout.sh`, the whole suite: 12 tests passed (adding `TabStripTests.testClosingATabToTheLeftKeepsThePage`, `TabStripTests.testStripAtTheLargestText` and `TabSwipeTests.testEdgeAndCapsuleSwipesRight`); `swift test --filter` `WorkspaceUITests` (989), `WorkspaceMirrorTests` (254) and `WorkspaceProtocolTests` (123) passed.
 - `swift test --filter WorkspaceUITests`; `swift format lint --strict --recursive Sources Tests Apps Package.swift`; `Scripts/docs-index.sh --check`; `xcodebuild build` of `B4App-iOS` (generic iOS Simulator) and `B4App-macOS`.
 
 Captures: `docs/screenshots/phone-glass-composer-light.png`, `phone-glass-composer-dark.png`, `phone-glass-mid-swipe.png`, `phone-glass-largest-text.png`.
