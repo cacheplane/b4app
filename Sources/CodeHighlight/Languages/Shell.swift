@@ -122,7 +122,7 @@ struct Shell {
         let before = spans.count
         let stop = variable(at: i)
         if spans.count > before {
-          insertString(segment, i)
+          insertString(segment, i, at: before)
           segment = stop
         }
         i = stop
@@ -150,7 +150,7 @@ struct Shell {
         let before = spans.count
         let after = variable(at: i)
         if spans.count > before {
-          insertString(segment, i)
+          insertString(segment, i, at: before)
           segment = after
         }
         i = after
@@ -187,12 +187,11 @@ struct Shell {
 
   // MARK: Helpers
 
-  /// Adds a string span, keeping spans in order when a variable inside it was added first.
-  private mutating func insertString(_ start: Int, _ stop: Int) {
+  /// Adds a string span at `index` (the end by default): before the variable that ends it, when that
+  /// variable was just added, so spans stay in order without searching the earlier ones.
+  private mutating func insertString(_ start: Int, _ stop: Int, at index: Int? = nil) {
     guard stop > start else { return }
-    let span = CodeSpan(role: .string, range: start..<stop)
-    let at = spans.firstIndex { $0.range.lowerBound >= stop } ?? spans.endIndex
-    spans.insert(span, at: at)
+    spans.insert(CodeSpan(role: .string, range: start..<stop), at: index ?? spans.endIndex)
   }
 
   private func trimmed() -> String {
