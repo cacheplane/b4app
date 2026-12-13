@@ -1,0 +1,145 @@
+import Foundation
+import Testing
+
+@testable import WorkspaceUI
+
+@Suite struct ThreadTabsTests {
+  private func tabs(_ ids: [String], current: String? = nil) -> ThreadTabs {
+    var tabs = ThreadTabs()
+    for id in ids { tabs.open(id) }
+    if let current { tabs.land(on: current) }
+    return tabs
+  }
+
+  private func sync(
+    _ tabs: inout ThreadTabs, needingYou: [String] = [], existing: Set<String>,
+    archived: Set<String> = []
+  ) {
+    tabs.sync(needingYou: needingYou, existing: existing, archived: archived)
+  }
+
+  @Test func openInsertsRightOfCurrent() {
+    var t = tabs(["a", "b"], current: "a")
+    t.open("c")
+    #expect(t.ids == ["a", "c", "b"])
+    #expect(t.current == "c")
+  }
+
+  @Test func openExistingTabMovesNothing() {
+    var t = tabs(["a", "b"])
+    t.open("a")
+    #expect(t.ids == ["a", "b"])
+    #expect(t.current == "a")
+  }
+
+  @Test func openPromotesPopIn() {
+    var t = ThreadTabs()
+    sync(&t, needingYou: ["p"], existing: ["p"])
+    #expect(t.tabs.first?.origin == .poppedIn)
+    t.open("p")
+    #expect(t.tabs.first?.origin == .opened)
+    t.leaveToList()
+    sync(&t, existing: ["p"])
+    #expect(t.ids == ["p"])
+  }
+
+  @Test func landDoesNotPromote() {
+    var t = tabs(["a"])
+    sync(&t, needingYou: ["p"], existing: ["a", "p"])
+    t.land(on: "p")
+    sync(&t, existing: ["a", "p"])
+    #expect(t.ids == ["a", "p"])
+    t.land(on: "a")
+    sync(&t, existing: ["a", "p"])
+    #expect(t.ids == ["a"])
+  }
+
+  @Test func poppedInAnsweredWhileCurrentStaysUntilLeft() {
+    var t = tabs(["a"])
+    sync(&t, needingYou: ["p"], existing: ["a", "p"])
+    t.land(on: "p")
+    sync(&t, existing: ["a", "p"])
+    #expect(t.ids == ["a", "p"])
+    t.leaveToList()
+    sync(&t, existing: ["a", "p"])
+    #expect(t.ids == ["a"])
+  }
+
+  @Test func manyPopInsKeepListOrder() {
+    var t = tabs(["a", "z"], current: "a")
+    sync(&t, needingYou: ["p1", "p2", "p3"], existing: ["a", "z", "p1", "p2", "p3"])
+    #expect(t.ids == ["a", "p1", "p2", "p3", "z"])
+  }
+
+  @Test func noCurrentAppendsPopIns() {
+    var t = ThreadTabs()
+    sync(&t, needingYou: ["p"], existing: ["p"])
+    #expect(t.ids == ["p"])
+    #expect(t.current == nil)
+  }
+
+  @Test func prunesMissingAndArchived() {
+    var t = tabs(["a", "b", "c"], current: "b")
+    sync(&t, existing: ["b", "c"], archived: ["b", "c"])
+    #expect(t.ids == ["b"])
+  }
+
+  @Test func missingCurrentClearsCurrent() {
+    var t = tabs(["a", "b"], current: "b")
+    sync(&t, existing: ["a"])
+    #expect(t.ids == ["a"])
+    #expect(t.current == nil)
+  }
+
+  @Test func othersAndGap() {
+    var t = tabs(["a", "b", "c", "d"], current: "c")
+    #expect(t.others.tabs.map(\.id) == ["a", "b", "d"])
+    #expect(t.others.gap == 2)
+    t.leaveToList()
+    #expect(t.others.tabs.count == 4)
+    #expect(t.others.gap == nil)
+  }
+
+  @Test func closeCurrentLandsRightElseLeftElseList() {
+    var t = tabs(["a", "b", "c"], current: "b")
+    #expect(t.close("b") == "c")
+    #expect(t.ids == ["a", "c"])
+    t.land(on: "c")
+    #expect(t.close("c") == "a")
+    t.land(on: "a")
+    #expect(t.close("a") == nil)
+    #expect(t.ids.isEmpty)
+    #expect(t.current == nil)
+  }
+
+  @Test func closingAnotherTabKeepsCurrent() {
+    var t = tabs(["a", "b", "c"], current: "b")
+    #expect(t.close("c") == nil)
+    #expect(t.ids == ["a", "b"])
+    #expect(t.current == "b")
+  }
+
+  @Test func closeOthersKeepsPressed() {
+    var t = tabs(["a", "b", "c"], current: "a")
+    t.closeOthers(keeping: "c")
+    #expect(t.ids == ["c"])
+    #expect(t.current == "c")
+  }
+
+  @Test func neighboursAndFirst() {
+    let t = tabs(["a", "b", "c"])
+    #expect(t.neighbour(of: "b", .left) == "a")
+    #expect(t.neighbour(of: "c", .right) == nil)
+    #expect(t.isFirst("a"))
+  }
+
+  @Test func roundTripsThroughPreferences() {
+    let preferences = InMemoryPreferences()
+    var t = tabs(["a", "b"])
+    sync(&t, needingYou: ["p"], existing: ["a", "b", "p"])
+    t.save(to: preferences)
+    #expect(ThreadTabs.load(from: preferences) == t)
+    preferences.set(Data("garbage".utf8), forKey: ThreadTabs.key)
+    #expect(ThreadTabs.load(from: preferences).tabs.isEmpty)
+  }
+}
