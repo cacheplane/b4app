@@ -61,7 +61,18 @@ struct ThreadDetailView: View {
         HostNotice(message: notice)
         if notice.kind != .reconnecting { Hairline() }
       }
-      if let detail = model.detail, detail.thread.id == thread.id {
+      #if os(iOS)
+        let live = model.detail.flatMap { $0.thread.id == thread.id ? $0 : nil }
+      #endif
+      if pages {
+        #if os(iOS)
+          // The iPhone's tabs as pages; the composer stays put while they slide under it.
+          ThreadPager(model: model, live: live)
+            .safeAreaBar(edge: .bottom, spacing: 0) {
+              if let live { bottom(live) }
+            }
+        #endif
+      } else if let detail = model.detail, detail.thread.id == thread.id {
         #if os(iOS)
           // The transcript scrolls on under the composer, behind the system's soft scroll edge, as in
           // Messages; a rule or a hard cut above the field is not needed.
@@ -89,7 +100,11 @@ struct ThreadDetailView: View {
       .navigationBarTitleDisplayMode(.inline)
     #endif
     .task(id: thread.id) {
-      if model.detail?.thread.id != thread.id { await model.openThread(id: thread.id) }
+      // A tab that a swipe or the strip put on screen is already being opened, and keeps its origin.
+      let landed = model.tabsEnabled && model.tabs.onScreen && model.tabs.current == thread.id
+      if model.detail?.thread.id != thread.id {
+        await model.openThread(id: thread.id, from: landed ? .tab : .explicit)
+      }
     }
     .toolbar {
       #if os(macOS)
@@ -114,6 +129,16 @@ struct ThreadDetailView: View {
       Text("The title is local to this app; the runtime's own history is not changed.")
     }
     .deleteThreadAlert(model: model, thread: $deleting)
+  }
+
+  /// The iPhone shows the thread as one of its tabs' pages (D-287): while it is read, or once it is.
+  private var pages: Bool {
+    #if os(iOS)
+      return model.tabsEnabled && model.tabs.ids.contains(thread.id)
+        && (model.detail?.thread.id == thread.id || model.detailLoading)
+    #else
+      return false
+    #endif
   }
 
   private func transcript(_ detail: ThreadDetail) -> some View {

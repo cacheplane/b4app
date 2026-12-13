@@ -99,6 +99,29 @@ struct LayoutApp: App {
         ])
       }
     }
+    // "tabs": the second thread's answer holds a code block wider than the screen, which scrolls
+    // sideways under a swipe that would otherwise page between tabs.
+    if screen == "tabs", var turn = changes[2].value?.objectValue, var item = changes[5].value?.objectValue {
+      turn["id"] = "turn-wide"
+      turn["threadId"] = "thread-2"
+      turn["nativeTurnId"] = "native-turn-wide"
+      turn["operationId"] = "op-wide"
+      item["id"] = "item-wide"
+      item["threadId"] = "thread-2"
+      item["turnId"] = "turn-wide"
+      item["nativeItemId"] = "native-item-wide"
+      item["sequence"] = 1
+      let line = "let wide = [" + (1...40).map { "\"value \($0)\"" }.joined(separator: ", ") + "]"
+      item["payload"] = ["text": .string("Here is the list:\n\n```swift\n\(line)\n```\n")]
+      _ = try! store.apply([
+        StoredChange(
+          hubSeq: 2000, deviceId: "mac-1", deviceSeq: 2000, wall: changes[2].wall,
+          table: "turns", rowId: "turn-wide", op: "insert", column: nil, value: .object(turn)),
+        StoredChange(
+          hubSeq: 2001, deviceId: "mac-1", deviceSeq: 2001, wall: changes[5].wall,
+          table: "displayItems", rowId: "item-wide", op: "insert", column: nil, value: .object(item)),
+      ])
+    }
     let connection = FakeHubLinkConnection()
     self.connection = connection
     let relay = MirrorRelay(

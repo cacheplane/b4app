@@ -7,7 +7,9 @@
   /// system's own; Reduce Transparency makes it opaque.
   ///
   /// The caller owns what the text means and supplies the menu's items and the trailing control, sized
-  /// as `ComposerField`'s are. `onSwipe` is for paging between tabs from the capsule (not wired yet).
+  /// as `ComposerField`'s are. A sideways swipe on the capsule while the draft is not being written
+  /// calls `onSwipe` with the side of the tab to go to (`ThreadTabs.Side.swiped`), as Safari's bar
+  /// does; while it is being written a drag there moves the caret or the selection instead.
   struct GlassComposer<Trailing: View, Menu: View>: View {
     @Binding var text: String
     let placeholder: String
@@ -97,6 +99,12 @@
       .disabled(fieldDisabled)
       .glassEffect(.regular.interactive(), in: .rect(cornerRadius: lineSize / 2))
       .glassEffectID("capsule", in: glass)
+      .simultaneousGesture(
+        DragGesture(minimumDistance: 24).onEnded { value in
+          if let side = ThreadTabs.Side.swiped(value.translation) { onSwipe(side) }
+        },
+        isEnabled: !focused.wrappedValue
+      )
     }
   }
 #endif

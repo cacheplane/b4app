@@ -324,6 +324,26 @@ private func delete(_ transport: ScriptedTransport, _ model: WorkspaceModel, _ i
     #expect(model.tabs.onScreen)
   }
 
+  @Test func swipeMovesToNeighbourKeepingOrigin() async throws {
+    let model = try await connected(transport([thread("t1"), thread("t2"), thread("p", approvals: 1)]))
+    await model.openThread(id: "t1")
+    await model.openThread(id: "t2")
+    #expect(model.tabs.ids == ["p", "t1", "t2"])
+    // No tab right of the last: nothing happens.
+    await model.moveTab(.right)
+    #expect(model.tabs.current == "t2")
+    await model.moveTab(.left)
+    #expect(model.tabs.current == "t1")
+    #expect(model.detail?.thread.id == "t1")
+    await model.moveTab(.left)
+    #expect(model.selectedThreadId == "p")
+    // Landing by a swipe keeps a popped-in tab popped in.
+    #expect(model.tabs.tabs.first == ThreadTabs.Tab(id: "p", origin: .poppedIn))
+    // No tab left of the first: the swipe is the system's Back, not a move.
+    await model.moveTab(.left)
+    #expect(model.tabs.current == "p")
+  }
+
   @Test func disabledDoesNothing() async throws {
     let preferences = InMemoryPreferences()
     let transport = transport([thread("t1"), thread("t2"), thread("p", approvals: 1)])

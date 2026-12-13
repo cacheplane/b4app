@@ -133,6 +133,15 @@ import Testing
     #expect(t.isFirst("a"))
   }
 
+  @Test func swipeDirection() {
+    // The finger moving left brings in the tab on the right.
+    #expect(ThreadTabs.Side.swiped(CGSize(width: -80, height: 10)) == .right)
+    #expect(ThreadTabs.Side.swiped(CGSize(width: 80, height: -10)) == .left)
+    // Too short, or not mostly sideways.
+    #expect(ThreadTabs.Side.swiped(CGSize(width: -60, height: 0)) == nil)
+    #expect(ThreadTabs.Side.swiped(CGSize(width: 100, height: 50)) == nil)
+  }
+
   @Test func roundTripsThroughPreferences() {
     let preferences = InMemoryPreferences()
     var t = tabs(["a", "b"])

@@ -106,7 +106,8 @@ struct ComposerView: View {
           GlassComposer(
             text: $model.composerText, placeholder: placeholder, focused: $focused,
             onSlashKey: { slash.handle($0, text: $model.composerText) { chooseSlash() } },
-            onReturn: { if canSend { send() } }, onSwipe: { _ in }, fieldDisabled: unreachable != nil
+            onReturn: { if canSend { send() } }, onSwipe: { side in Task { await model.moveTab(side) } },
+            fieldDisabled: unreachable != nil
           ) {
             ComposerPickerMenu(model: model, .thread(detail.thread))
           } trailing: {

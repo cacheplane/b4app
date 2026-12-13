@@ -19,6 +19,15 @@ extension WorkspaceModel {
     }
   }
 
+  /// A swipe between tabs (the pager's, or the message capsule's): the tab on `side` of the one on
+  /// screen takes the screen, keeping its origin. With none there, nothing happens.
+  func moveTab(_ side: ThreadTabs.Side) async {
+    guard tabsEnabled, tabs.onScreen, let current = tabs.current,
+      let next = tabs.neighbour(of: current, side)
+    else { return }
+    await openThread(id: next, from: .tab)
+  }
+
   /// Keeps only `id`'s tab, on screen.
   func closeOtherTabs(keeping id: String) async {
     guard tabsEnabled else { return }

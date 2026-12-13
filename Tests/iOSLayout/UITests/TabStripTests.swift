@@ -82,6 +82,22 @@ final class TabStripTests: XCTestCase {
     editor.tap()
     XCTAssertTrue(strip.disappears(within: 10), "The strip goes while the keyboard is up")
     shot(app, "tab-strip-keyboard")
+
+    // Dragging the transcript down puts the keyboard away, and the strip comes back.
+    let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+    top.press(
+      forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)))
+    XCTAssertTrue(strip.appears(within: 10), "The strip is back once the keyboard is down")
+
+    // Close other tabs keeps only the pressed tab, on screen: no other tab, so no strip.
+    element(app, "tab-\(third.0)").press(forDuration: 1)
+    let closeOthers = app.buttons["Close other tabs"]
+    XCTAssertTrue(closeOthers.appears(within: 5), "The long press offers Close other tabs")
+    closeOthers.tap()
+    XCTAssertTrue(app.navigationBars.staticTexts[third.1].appears(within: 30), "The pressed tab is on screen")
+    XCTAssertTrue(strip.disappears(within: 10), "No other tab is left")
+    XCTAssertFalse(element(app, "tab-\(first.0)").exists)
+    shot(app, "tab-close-others")
     app.terminate()
   }
 }

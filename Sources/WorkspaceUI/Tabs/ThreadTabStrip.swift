@@ -90,7 +90,6 @@
             }
           }
           .padding(.horizontal, LLA.Space.m)
-          .padding(.vertical, LLA.Space.s)
           .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { contentWidth = $0 }
         }
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
@@ -116,6 +115,9 @@
             .lineLimit(1)
             .frame(maxWidth: Self.titleMax, alignment: .leading)
         }
+        // The strip's height is the tabs' own, so the whole 44 pt row is the tab's to tap.
+        .padding(.vertical, LLA.Space.s)
+        .frame(minHeight: LLA.Metrics.control)
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
