@@ -49,5 +49,13 @@
       let ended = size(MarkdownText(text: "```swift\nlet a", streaming: false), width: 420)
       #expect(streaming.height == ended.height, "Copy arriving must not move the code")
     }
+
+    /// Colour changes no glyph: a coloured fence measures the same as the same fence drawn plain.
+    @Test func colourDoesNotChangeTheBlocksSize() {
+      let code = "let package = Package(\n  name: \"b4app\" // the name\n)"
+      let coloured = size(CodeFence(language: "swift", code: code, copyable: true), width: 420)
+      let plain = size(CodeFence(language: "text", code: code, copyable: true), width: 420)
+      #expect(coloured == plain)
+    }
   }
 #endif

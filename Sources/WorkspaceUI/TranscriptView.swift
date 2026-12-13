@@ -1,3 +1,4 @@
+import CodeHighlight
 import SwiftUI
 import WorkspaceProtocol
 
@@ -567,6 +568,29 @@ struct CodeFence: View, Equatable {
   let code: String
   let copyable: Bool
   @State private var copied = false
+  @State private var colours = Colours()
+
+  /// The fence's colouring, kept across body evaluations so a streaming block tokenizes only its new
+  /// lines (`CodeColouring`). Nil for a language that is drawn plain.
+  private final class Colours {
+    var colouring: CodeColouring?
+    var made = false
+
+    func text(of code: String, language: String?) -> AttributedString? {
+      if !made {
+        made = true
+        colouring = CodeLanguage(fenceInfo: language).map(CodeColouring.init(language:))
+      }
+      guard let colouring, !code.isEmpty else { return nil }
+      return CodeColours.attributed(code, lines: colouring.lines(of: code))
+    }
+  }
+
+  /// The code as drawn: coloured when its language is one `CodeHighlight` knows, else plain.
+  private var codeText: Text {
+    if let coloured = colours.text(of: code, language: language) { return Text(coloured) }
+    return Text(code.isEmpty ? " " : code)
+  }
 
   nonisolated static func == (lhs: CodeFence, rhs: CodeFence) -> Bool {
     lhs.language == rhs.language && lhs.code == rhs.code && lhs.copyable == rhs.copyable
@@ -598,7 +622,7 @@ struct CodeFence: View, Equatable {
       .padding(.horizontal, LLA.Space.m)
       .frame(minHeight: max(LLA.Metrics.row, 32))
       ScrollView(.horizontal) {
-        Text(code.isEmpty ? " " : code)
+        codeText
           .font(LLAFont.codeSmall)
           .foregroundStyle(LLA.Color.codeFg)
           .textSelection(.enabled)

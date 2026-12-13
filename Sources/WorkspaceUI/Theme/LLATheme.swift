@@ -62,6 +62,13 @@ public enum LLA {
     public static let working = Dynamic(light: 0xB4CE37, dark: 0xB4CE37)
     public static let codeBg = Dynamic(light: 0x0D0D0D, dark: 0x161617)
     public static let codeFg = Dynamic(light: 0xECECEC, dark: 0xECECEC)
+    /// Code's colours (the Accent family): the card is dark in both modes, so each is one colour. Each
+    /// clears 4.5:1 on both `codeBg` values.
+    public static let codeKeyword = Dynamic(light: 0x7F98E0, dark: 0x7F98E0)
+    public static let codeType = Dynamic(light: 0xA3B5EA, dark: 0xA3B5EA)
+    public static let codeString = Dynamic(light: 0xD9C08A, dark: 0xD9C08A)
+    public static let codeNumber = Dynamic(light: 0xE0A07A, dark: 0xE0A07A)
+    public static let codeComment = Dynamic(light: 0x8E8E93, dark: 0x8E8E93)
     public static let selection = Dynamic(light: 0xD9E0F5, dark: 0x1F2A4D)
     /// Supplementary marks (the runtime logos on thread rows); below the graphics floor on purpose.
     public static let ghost = Dynamic(light: 0xB8B8BC, dark: 0x5A5A5E)
@@ -80,6 +87,11 @@ public enum LLA {
     public static let working = Palette.working.color
     public static let codeBg = Palette.codeBg.color
     public static let codeFg = Palette.codeFg.color
+    public static let codeKeyword = Palette.codeKeyword.color
+    public static let codeType = Palette.codeType.color
+    public static let codeString = Palette.codeString.color
+    public static let codeNumber = Palette.codeNumber.color
+    public static let codeComment = Palette.codeComment.color
     public static let selection = Palette.selection.color
     public static let ghost = Palette.ghost.color
   }
