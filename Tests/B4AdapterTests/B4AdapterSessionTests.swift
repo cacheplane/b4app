@@ -180,6 +180,17 @@ private let agentID = "/chat#agent"
         #expect(ledger.effects["input.respond"] == 1)
         let counts = waiting.pending.map { ledger.effects["tool." + $0.data.interruptID] }
         #expect(counts == [1, 0])
+        let calls = waiting.pending.compactMap { $0.data.payload["request"]?["toolCallId"] }
+        let tools = completed.activity.filter { $0.type == "tool" }
+        #expect(tools.map { AgentProtocol.Value.string($0.id) } == calls)
+        #expect(tools.map(\.state) == [.completed, .denied])
+        #expect(tools.allSatisfy { $0.turnID.rawValue == root && $0.runID == receipt.runID })
+        let value = try await client.request(.get, .threadHistory(id.uuidString.lowercased()))
+        let rows = try JSONDecoder().decode(
+          [AgentProtocol.B4ThreadState].self, from: JSONEncoder().encode(value))
+        let latest = try #require(rows.first)
+        let saved = latest.history.activity.filter { $0.type == "tool" }
+        #expect(saved.map(\.raw) == tools.map(\.raw))
       }
     }
   }

@@ -212,6 +212,10 @@ public struct AgentProtocolClient: Sendable {
         }
         throw AgentProtocolTransportError.http(status: response.statusCode)
       }
+      // A deferred DELETE is not evidence the thread has gone away.
+      if method == .delete, case .thread = resource, response.statusCode == 202 {
+        throw AgentProtocolTransportError.invalidResponse
+      }
       if data.isEmpty { return .null }
       do { return try JSONDecoder().decode(AgentProtocol.Value.self, from: data) } catch {
         throw AgentProtocolTransportError.invalidResponse
@@ -256,7 +260,7 @@ public struct AgentProtocolClient: Sendable {
         do {
           _ = try await thread(id: id)
           return .unsupported
-        } catch where Self.status(error) == 404 {
+        } catch  where Self.status(error) == 404 {
           return .alreadyGone
         }
       default: throw error

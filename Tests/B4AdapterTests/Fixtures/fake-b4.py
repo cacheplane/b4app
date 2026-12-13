@@ -289,7 +289,27 @@ def settle(thread, run, reason):
     thread["history"].append(row)
 
 
-def start(thread, submission, user=None, previous=None):
+def tool_outcomes(thread, run, decisions):
+    for prompt in thread["pending"]:
+        data = prompt["data"]
+        key = data["interruptId"]
+        call_id = data["payload"]["request"]["toolCallId"]
+        if decisions[key] == "once":
+            effect("tool." + key)
+            emit(thread, "tools", {"event": "tool-started", "toolCallId": call_id, "toolName": "echo"})
+            outcome = {"event": "tool-finished", "toolCallId": call_id, "output": "ok"}
+            state = "completed"
+        else:
+            outcome = {"event": "tool-error", "toolCallId": call_id, "message": "Permission denied"}
+            state = "denied"
+        emit(thread, "tools", outcome)
+        thread["activity"].append({"id": call_id, "namespace": [], "runId": run["run_id"],
+                                   "turnId": run["metadata"]["b4"]["turnId"], "type": "tool",
+                                   "payload": outcome, "state": state,
+                                   "sourceSeq": len(thread["events"]), "effectsUncertain": False})
+
+
+def start(thread, submission, user=None, previous=None, decisions=None):
     stamp, rid = now(), identifier()
     run = {"run_id": rid, "agent_id": AGENT, "thread_id": thread["row"]["thread_id"], "created_at": stamp,
            "updated_at": stamp, "status": "pending", "metadata": {}, "messages": []}
@@ -301,9 +321,12 @@ def start(thread, submission, user=None, previous=None):
             meta.update(previousRunId=previous["run_id"], turnId=previous["metadata"]["b4"]["turnId"])
         run["metadata"]["b4"] = meta
     STATE["runs"][rid] = run
-    thread.update(current=rid, turnState="running", pending=[])
+    thread.update(current=rid, turnState="running")
     thread["row"].update(status="busy", updated_at=stamp)
     emit(thread, "lifecycle", {"event": "started"})
+    if decisions:
+        tool_outcomes(thread, run, decisions)
+    thread["pending"] = []
     text = ""
     if user:
         message(thread, run, user)
@@ -403,10 +426,8 @@ def execute(thread, command):
         require(set(params) == {"metadata", "responses"}, "incomplete_responses")
         validate_answers(thread, params["responses"])
         # Only after the complete answer set validates can any simulated tool take effect.
-        for entry in params["responses"]:
-            if entry["response"]["decision"] == "once":
-                effect("tool." + entry["interruptId"])
-        run = start(thread, submission, previous=previous)
+        decisions = {entry["interruptId"]: entry["response"]["decision"] for entry in params["responses"]}
+        run = start(thread, submission, previous=previous, decisions=decisions)
     else:
         require(set(params) == {"checkpointId"})
         checkpoint = canonical(params["checkpointId"])
@@ -618,6 +639,8 @@ class Handler(BaseHTTPRequestHandler):
             require(method == "DELETE", "not_supported", 405)
             require(os.environ.get("FAKE_B4_NO_DELETE") != "1", "not_supported", 405)
             require(os.environ.get("FAKE_B4_DELETE_404") != "1", "not_found", 404)
+            if os.environ.get("FAKE_B4_DEFER_DELETE") == "1":
+                return 202, None
             del STATE["threads"][key]
             STATE["runs"] = {k: v for k, v in STATE["runs"].items() if v["thread_id"] != key}
             effect("delete")

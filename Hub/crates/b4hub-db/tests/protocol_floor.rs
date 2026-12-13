@@ -725,7 +725,10 @@ async fn public_protocol_payloads_round_trip_through_feed_and_snapshot(pool: PgP
                 assert!(public.get("authReference").is_none());
                 assert!(public.get("authMode").is_none());
             } else if row.table != "threads" {
-                assert_eq!(public["payload"], expected.value.as_ref().unwrap()["payload"]);
+                assert_eq!(
+                    public["payload"],
+                    expected.value.as_ref().unwrap()["payload"]
+                );
             }
         }
     }
