@@ -22,8 +22,9 @@ public struct LineState: Sendable, Hashable {
     case none
     /// Inside a block comment, `depth` deep (Swift and Rust nest them).
     case blockComment(depth: Int)
-    /// Inside a string that may span lines, closed by `close`.
-    case string(close: String)
+    /// Inside a string that may span lines, closed by `close`, with backslash escapes when `escapes`
+    /// and an interpolation opener whose inside is skipped.
+    case string(close: String, escapes: Bool, interpolation: String?)
     /// Inside a shell heredoc ended by a line that is `word`; `expands` when `$` variables count.
     case heredoc(word: String, expands: Bool)
   }
@@ -50,6 +51,12 @@ public struct LineResult: Sendable, Hashable {
 public enum CodeHighlighter {
   /// The spans of `text`, one line without its newline, read from `state`.
   public static func line(_ text: Substring, language: CodeLanguage, from state: LineState) -> LineResult {
-    LineResult(spans: [], end: .start)
+    switch language {
+    case .swift: Lexer.run(CFamily.swift, text, from: state)
+    case .typescript: Lexer.run(CFamily.typescript, text, from: state)
+    case .rust: Lexer.run(CFamily.rust, text, from: state)
+    case .json: Lexer.run(CFamily.json, text, from: state)
+    case .shell, .python, .yaml: LineResult(spans: [], end: .start)
+    }
   }
 }
