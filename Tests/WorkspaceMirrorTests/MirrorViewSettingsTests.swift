@@ -101,11 +101,23 @@ private func settingsEvent(_ events: AsyncStream<EventEnvelope>) async throws ->
     #expect(Set(updates.map(\.hlc)).count == 1)
     #expect(try stored(store, "showArchived") == "1")
 
-    // A write that changes nothing queues nothing.
-    let count = store.outboxCount
+    // A write of an equal value stamps `updatedAt` only, as the Mac's does (D-208's follow-up). The
+    // outbox folds it into an `updatedAt` update still queued, so the queued value is what is checked.
+    let before = try stored(store, "updatedAt")
+    let columns = try store.outbox(limit: 20).map(\.column)
+    usleep(2000)  // `updatedAt` is in milliseconds: let it move.
     #expect(try store.setViewSettings(arrangement: .byEnvironment) == second)
+    let after = try #require(try stored(store, "updatedAt"))
+    #expect(after != before)
+    let queued = try store.outbox(limit: 20)
+    #expect(queued.last { $0.column == "updatedAt" }?.value == .string(after))
+    #expect(Set(queued.map(\.column)) == Set(columns + ["updatedAt"]))
+    #expect(queued.filter { $0.column == "arrangement" }.count == 1)
+    // A write with no field queues nothing.
+    let count = store.outboxCount
     #expect(try store.setViewSettings() == second)
     #expect(store.outboxCount == count)
+    #expect(try stored(store, "updatedAt") == after)
   }
 
   @Test func aPulledChangeUpdatesTheMirrorAndEmitsChanged() async throws {

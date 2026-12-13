@@ -1,0 +1,7 @@
+## 2026-12-13: A Claude Code thread reconciled from history keeps its sub-agent's steps, live (D-284)
+
+- Live, Claude Code 2.1.282, a Local build of main at `e4160e1d` (PRs #282 and #283 in), packaged with `B4APP_FLAVOR=local B4APP_SKIP_NOTARIZE=1 ./Scripts/package.sh` and run from `/Applications`. Driven through the packaged `agent-workspace` CLI (`thread new`, `turn send`, `thread show --json`, `thread show --reconcile --json`); nothing was clicked.
+- A new Claude Code thread in a scratch folder of three text files was asked to start exactly one sub-agent with the Agent tool and have it read the files with Read only. The turn completed with one `Agent` call and three `Read` steps; Claude Code wrote `<session>/subagents/agent-<id>.jsonl` and its `.meta.json` (`toolUseId` the `Agent` call, `requestShape: "foreground"`).
+- Before the reconcile the cache held 7 rows: the message, the `Agent` call, its three `Read` steps (each `parentNativeItemId` the call, from the live stream), and the answer's thinking and text.
+- After `thread show --reconcile` it held 9 rows: the same three `Read` rows (same native ids, no second copy), plus the sub-agent's own thinking and final text under the call (`parentNativeItemId` the call), which the stream never sends. The user message took its native id. A second read returned the same 9 rows.
+- Not covered: a thread with no live rows at all (the CLI has no import of an existing session), a nested agent, and the rows drawn on screen.

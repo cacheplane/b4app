@@ -216,6 +216,9 @@ public enum ViewSettingsGet: WorkspaceCommand {
 /// Write the given fields of the account's view settings (a field left out keeps its stored value) and
 /// answer the result.
 public enum ViewSettingsSet: WorkspaceCommand {
+  /// Decoded leniently, as `ViewSettings` is: a value this build does not know (a newer client's) is
+  /// left out, so it keeps the stored value instead of failing the whole set, and the old
+  /// `quietThreads` values `small` and `tiny` read as `.shown`.
   public struct Params: Codable, Sendable, Equatable {
     public var arrangement: ViewSettings.Arrangement?
     public var quietThreads: ViewSettings.QuietThreads?
@@ -229,6 +232,22 @@ public enum ViewSettingsSet: WorkspaceCommand {
       self.quietThreads = quietThreads
       self.showArchived = showArchived
       self.density = density
+    }
+
+    private enum CodingKeys: String, CodingKey { case arrangement, quietThreads, showArchived, density }
+
+    public init(from decoder: any Decoder) throws {
+      let container = try decoder.container(keyedBy: CodingKeys.self)
+      func text(_ key: CodingKeys) -> String? {
+        (try? container.decodeIfPresent(String.self, forKey: key)) ?? nil
+      }
+      let quiet = text(.quietThreads)
+      self.init(
+        arrangement: text(.arrangement).flatMap(ViewSettings.Arrangement.init(rawValue:)),
+        quietThreads: quiet == "small" || quiet == "tiny"
+          ? .shown : quiet.flatMap(ViewSettings.QuietThreads.init(rawValue:)),
+        showArchived: (try? container.decodeIfPresent(Bool.self, forKey: .showArchived)) ?? nil,
+        density: text(.density).flatMap(ViewSettings.Density.init(rawValue:)))
     }
   }
   public typealias Result = ViewSettings
