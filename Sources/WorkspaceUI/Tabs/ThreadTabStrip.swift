@@ -21,9 +21,15 @@
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The tabs' own width, so a short strip hugs its tabs and a long one scrolls.
     @State private var contentWidth: CGFloat = 0
-
-    /// The most a tab's title takes before it truncates.
-    static let titleMax: CGFloat = 160
+    /// The most a tab's title takes before it truncates: 160 pt at the default size, growing with the
+    /// titles' Dynamic Type.
+    @ScaledMetric(relativeTo: .subheadline) private var titleMax: CGFloat = 160
+    /// The track's room at each end, growing with the strip's height so a tab at either end stays
+    /// clear of the capsule's rounded ends.
+    @ScaledMetric(relativeTo: .subheadline) private var endInset: CGFloat = LLA.Space.m
+    /// The strip's text grows no further than this: at the accessibility sizes the cluster above stops
+    /// growing at 1.5 times (`ComposerField.scale`), and the strip stops at about the same.
+    static let largestText = DynamicTypeSize.accessibility1
     private static let gapId = "tab-gap"
 
     init(model: WorkspaceModel, hidden: Bool = false, topPadding: CGFloat = 0) {
@@ -73,6 +79,7 @@
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, topPadding)
+        .dynamicTypeSize(...Self.largestText)
         // The track's glass grows or shrinks to take a tab coming or going.
         .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: entries.map(\.id))
       }
@@ -81,7 +88,8 @@
     private func track(_ entries: [Entry]) -> some View {
       ScrollViewReader { proxy in
         ScrollView(.horizontal, showsIndicators: false) {
-          HStack(spacing: LLA.Space.m) {
+          // Each entry carries `xs` on both sides (a tab for its lifted pill), so entries sit `m` apart.
+          HStack(spacing: LLA.Space.m - 2 * LLA.Space.xs) {
             ForEach(entries) { entry in
               switch entry {
               case .tab(let thread): tab(thread)
@@ -89,14 +97,17 @@
               }
             }
           }
-          .padding(.horizontal, LLA.Space.m)
+          .padding(.horizontal, max(endInset, LLA.Space.m))
           .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { contentWidth = $0 }
         }
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .frame(maxWidth: contentWidth > 0 ? contentWidth : nil)
+        // Tabs scrolled past an end go under the capsule's edge, not past it.
+        .clipShape(.capsule)
         .onChange(of: entries.map(\.id), initial: true) { _, ids in
           guard ids.contains(Self.gapId) else { return }
-          proxy.scrollTo(Self.gapId, anchor: .center)
+          // The hairline last: the track's end, so the tab before it shows whole.
+          proxy.scrollTo(Self.gapId, anchor: ids.last == Self.gapId ? .trailing : .center)
         }
       }
     }
@@ -113,12 +124,15 @@
             .font(LLAFont.small)
             .foregroundStyle(LLA.Color.muted)
             .lineLimit(1)
-            .frame(maxWidth: Self.titleMax, alignment: .leading)
+            .frame(maxWidth: titleMax, alignment: .leading)
         }
         // The strip's height is the tabs' own, so the whole 44 pt row is the tab's to tap.
         .padding(.vertical, LLA.Space.s)
         .frame(minHeight: LLA.Metrics.control)
         .contentShape(Rectangle())
+        // The long press lifts the tab as a pill, not its bare title.
+        .padding(.horizontal, LLA.Space.xs)
+        .contentShape(.contextMenuPreview, Capsule())
       }
       .buttonStyle(.plain)
       .contextMenu {
@@ -134,6 +148,12 @@
       }
       .accessibilityLabel(title)
       .accessibilityValue(state.spokenLabel)
+      .accessibilityHint("Switches to this tab")
+      // VoiceOver's actions rotor: the long press's menu without the long press.
+      .accessibilityAction(named: "Close tab") { Task { await model.closeTab(thread.id) } }
+      .accessibilityAction(named: "Close other tabs") {
+        Task { await model.closeOtherTabs(keeping: thread.id) }
+      }
       .accessibilityIdentifier("tab-\(thread.id)")
     }
 
@@ -142,6 +162,7 @@
       Rectangle()
         .fill(LLA.Color.rule)
         .frame(width: 1, height: 14)
+        .padding(.horizontal, LLA.Space.xs)
         .accessibilityHidden(true)
     }
   }
