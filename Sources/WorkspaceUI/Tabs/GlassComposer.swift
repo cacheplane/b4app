@@ -77,8 +77,10 @@
           .contentShape(Circle())
       }
       .menuIndicator(.hidden)
-      .buttonStyle(.glass)
-      .buttonBorderShape(.circle)
+      // Glass on the 44 pt circle itself: `.buttonStyle(.glass)` padded it to 58 pt, taller than the
+      // capsule beside it.
+      .buttonStyle(.plain)
+      .glassEffect(.regular.interactive(), in: .circle)
       .glassEffectID("plus", in: glass)
       .accessibilityIdentifier("composer-plus")
     }

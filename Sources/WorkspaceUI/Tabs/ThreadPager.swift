@@ -67,6 +67,10 @@ extension ThreadTabs.Side {
         LazyHStack(spacing: 0) {
           ForEach(model.tabs.ids, id: \.self) { id in
             page(id)
+              // Only the page the pager rests on takes touches: under Reduce Motion the others are
+              // held over it, faded out, and the live page can be one of them until a settled page's
+              // thread is read.
+              .allowsHitTesting(id == (position ?? current))
               .containerRelativeFrame(.horizontal)
               .frame(maxHeight: .infinity)
               // Under Reduce Motion every page is held where the screen is while the pager scrolls,
