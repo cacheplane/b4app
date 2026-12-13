@@ -925,12 +925,49 @@ public struct ClaudeTurnTracker: Sendable {
   ///
   /// The task tools are folded as the live tracker folds them: one `taskList` item for each turn that
   /// changed the list, under the same id, and no tool rows. A turn begins at a user line with text.
-  public static func snapshotItems(transcriptLines: [String]) -> [SnapshotItem] {
+  ///
+  /// `agents`: each sub-agent's own transcript (`<session>/subagents/agent-<id>.jsonl`), keyed by the
+  /// call that started it. Its steps follow that call, each naming it in `parentNativeItemId` as the
+  /// live tracker names them, and an agent's call inside another agent's steps takes that agent's
+  /// steps in turn. An agent whose call the history does not hold adds nothing.
+  public static func snapshotItems(
+    transcriptLines: [String], agents: [ClaudeAgentTranscript] = []
+  ) -> [SnapshotItem] {
     var tasks = ClaudeTaskFold()
-    return snapshotItems(transcriptLines: transcriptLines, tasks: &tasks)
+    return snapshotItems(transcriptLines: transcriptLines, agents: agents, tasks: &tasks)
   }
 
-  static func snapshotItems(transcriptLines: [String], tasks: inout ClaudeTaskFold) -> [SnapshotItem] {
+  static func snapshotItems(
+    transcriptLines: [String], agents: [ClaudeAgentTranscript] = [], tasks: inout ClaudeTaskFold
+  ) -> [SnapshotItem] {
+    let top = snapshotItems(lines: transcriptLines, parent: nil, tasks: &tasks)
+    guard !agents.isEmpty else { return top }
+    var steps: [String: [SnapshotItem]] = [:]
+    for agent in agents where steps[agent.toolUseId] == nil {
+      // An agent's task tools are its own, never the thread's list (the live tracker drops them too).
+      var ownTasks = ClaudeTaskFold()
+      steps[agent.toolUseId] = snapshotItems(lines: agent.lines, parent: agent.toolUseId, tasks: &ownTasks)
+    }
+    var placed: Set<String> = []
+    func splice(_ items: [SnapshotItem]) -> [SnapshotItem] {
+      var out: [SnapshotItem] = []
+      for item in items {
+        out.append(item)
+        guard item.type == "toolUse", let id = item.nativeItemId, let children = steps[id],
+          placed.insert(id).inserted
+        else { continue }
+        out.append(contentsOf: splice(children))
+      }
+      return out
+    }
+    return splice(top)
+  }
+
+  /// One transcript's items. `parent`: the call of the sub-agent whose transcript this is; its prompt
+  /// (a user line) makes no row, and every item names the call.
+  private static func snapshotItems(
+    lines transcriptLines: [String], parent: String?, tasks: inout ClaudeTaskFold
+  ) -> [SnapshotItem] {
     var items: [SnapshotItem] = []
     func place(_ list: SnapshotItem?, in items: inout [SnapshotItem]) {
       guard let list else { return }
@@ -952,6 +989,7 @@ public struct ClaudeTurnTracker: Sendable {
       // A compaction summary is a user line with text in the middle of a turn, not a turn.
       let beginsTurn = value["isCompactSummary"]?.boolValue != true
       if type == "user", let text = content?.stringValue {
+        if parent != nil { continue }
         if beginsTurn { tasks.beginTurn() }
         items.append(
           SnapshotItem(
@@ -976,6 +1014,7 @@ public struct ClaudeTurnTracker: Sendable {
               payload: ["text": block["thinking"] ?? ""]))
         case "text":
           if type == "user" {
+            if parent != nil { continue }
             if beginsTurn { tasks.beginTurn() }
             items.append(
               SnapshotItem(
@@ -990,7 +1029,7 @@ public struct ClaudeTurnTracker: Sendable {
           guard let toolId = block["id"]?.stringValue else { continue }
           let name = block["name"]?.stringValue ?? "tool"
           if ClaudeTaskFold.toolNames.contains(name) {
-            tasks.use(id: toolId, name: name, input: block["input"] ?? .null)
+            if parent == nil { tasks.use(id: toolId, name: name, input: block["input"] ?? .null) }
             continue
           }
           toolNames[toolId] = (name, block["input"] ?? .null)
@@ -1024,6 +1063,25 @@ public struct ClaudeTurnTracker: Sendable {
         }
       }
     }
-    return items
+    guard let parent else { return items }
+    return items.map { item in
+      var item = item
+      if var body = item.payload.objectValue {
+        body["parentNativeItemId"] = .string(parent)
+        item.payload = .object(body)
+      }
+      return item
+    }
+  }
+}
+
+/// A sub-agent's own transcript, as Claude Code keeps it beside the session's: its lines, and the
+/// call that started it (`toolUseId` in `agent-<id>.meta.json`).
+public struct ClaudeAgentTranscript: Sendable, Equatable {
+  public var toolUseId: String
+  public var lines: [String]
+  public init(toolUseId: String, lines: [String]) {
+    self.toolUseId = toolUseId
+    self.lines = lines
   }
 }
