@@ -338,6 +338,39 @@ private func storedDensity(_ db: WorkspaceDatabase) throws -> String? {
     #expect(try db.viewSettings().showArchived)
   }
 
+  /// A pulled update that would create the missing view row and then fails on its value rolls back to
+  /// the change's own savepoint: no bare row and no clock are left, it counts as skipped, and the next
+  /// change in the batch still applies (D-208's "bare row" follow-up).
+  @Test func aFailedUpdateOfAMissingViewRowLeavesNoBareRow() throws {
+    let db = try WorkspaceDatabase.temporary()
+    try seed(db)
+    let at = epochMillis() - 10_000
+    let bad = try db.applyRemote(
+      [
+        remote(
+          phone, stamp(at, phone), "viewSettings", "view", column: "showArchived", value: "not a boolean")
+      ], ownDeviceId: mac, macDeviceIds: [mac], cursor: 1)
+    #expect(bad.applied == 0 && bad.skipped == 1 && !bad.touchedViewSettings)
+    #expect(
+      try db.read { try $0.execute("SELECT 1 FROM \"viewSettings\"").rows.isEmpty })
+    for column in ["id", "showArchived"] {
+      #expect(try db.columnClock(table: "viewSettings", rowId: "view", column: column) == nil)
+    }
+    #expect(try db.hubLink()?.cursor == 1)
+
+    let next = try db.applyRemote(
+      [
+        remote(
+          phone, stamp(at, phone), "viewSettings", "view", column: "showArchived", value: "not a boolean"),
+        remote(
+          phone, stamp(at + 1, phone), "viewSettings", "view", column: "arrangement", value: "byEnvironment"),
+      ], ownDeviceId: mac, macDeviceIds: [mac], cursor: 2)
+    #expect(next.applied == 1 && next.skipped == 1)
+    #expect(try db.viewSettings() == ViewSettings(arrangement: .byEnvironment))
+    #expect(try db.columnClock(table: "viewSettings", rowId: "view", column: "id") == stamp(at + 1, phone))
+    #expect(try db.columnClock(table: "viewSettings", rowId: "view", column: "showArchived") == nil)
+  }
+
   /// The hub, not a Mac, is the view settings row's source of truth, so another Mac's insert and update
   /// of it apply here (by attribution and by clock), while that Mac's changes to any other table are
   /// still its own history and skipped.
