@@ -1,6 +1,7 @@
 import Foundation
 import Synchronization
 import WorkspacePlatform
+import WorkspaceProtocol
 
 /// One immutable deployment binding for standard Agent Protocol REST, SSE and WebSocket.
 /// All endpoints are selected from the standard inventory; callers cannot resolve arbitrary URLs.
@@ -211,6 +212,10 @@ public struct AgentProtocolClient: Sendable {
         }
         throw AgentProtocolTransportError.http(status: response.statusCode)
       }
+      // A deferred DELETE is not evidence the thread has gone away.
+      if method == .delete, case .thread = resource, response.statusCode == 202 {
+        throw AgentProtocolTransportError.invalidResponse
+      }
       if data.isEmpty { return .null }
       do { return try JSONDecoder().decode(AgentProtocol.Value.self, from: data) } catch {
         throw AgentProtocolTransportError.invalidResponse
@@ -239,6 +244,33 @@ public struct AgentProtocolClient: Sendable {
 
   public func thread(id: UUID) async throws -> AgentProtocol.Thread {
     try decode(AgentProtocol.Thread.self, value: await request(.get, .thread(id.uuidString.lowercased())))
+  }
+
+  /// A 404 can also mean the server lacks DELETE. Check the same resource before
+  /// classifying it as absent. This never routes a historical profile to a server.
+  package func deleteThread(id: UUID) async throws -> SessionDeletion {
+    let resource = Resource.thread(id.uuidString.lowercased())
+    do {
+      _ = try await request(.delete, resource)
+      return .deleted
+    } catch {
+      switch Self.status(error) {
+      case 405: return .unsupported
+      case 404:
+        do {
+          _ = try await thread(id: id)
+          return .unsupported
+        } catch  where Self.status(error) == 404 {
+          return .alreadyGone
+        }
+      default: throw error
+      }
+    }
+  }
+
+  private static func status(_ error: any Error) -> Int? {
+    if case AgentProtocolTransportError.http(let status) = error { return status }
+    return (error as? AgentProtocolRESTFailure)?.status
   }
 
   public func run(id: UUID) async throws -> AgentProtocol.Run {
@@ -454,5 +486,17 @@ private final class AgentProtocolWebSocketDelegate: NSObject, URLSessionWebSocke
   ) {
     completionHandler(nil)
     settle(.failure(.http(status: response.statusCode)))
+  }
+}
+
+/// Refuses every redirect so a credential is never replayed to another host or path.
+private final class RedirectRefusal: NSObject, URLSessionTaskDelegate, Sendable {
+  static let shared = RedirectRefusal()
+
+  func urlSession(
+    _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+  ) {
+    completionHandler(nil)
   }
 }

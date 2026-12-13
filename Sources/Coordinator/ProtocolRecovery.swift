@@ -159,7 +159,7 @@ extension SessionService {
       guard !id.isEmpty, seen.insert(Data(id.utf8)).inserted else { throw recoveryRefusal }
       let role = DisplayItemRole(rawValue: message.role) ?? .system
       let content: ProtocolProjectionPresentation.Content
-      if case .text(let body) = message.content, role == .assistant || role == .user {
+      if let body = message.content.publicText, role == .assistant || role == .user {
         content = .text(body)
       } else {
         content = .unknown

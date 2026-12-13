@@ -1,0 +1,104 @@
+[
+ {
+  "deviceSeq": 1,
+  "wall": 1761900001000,
+  "table": "connections",
+  "rowId": "conn-1",
+  "op": "insert",
+  "column": null,
+  "value": {
+   "id": "conn-1",
+   "kind": "agentProtocol",
+   "label": "Chat",
+   "enabled": true,
+   "profileRevision": 0,
+   "nativeScope": "scope:10d604cd10510331",
+   "capabilities": {},
+   "status": "unconfigured",
+   "authStatus": "not_required",
+   "createdAt": "2026-10-31T12:00:00Z",
+   "updatedAt": "2026-10-31T12:00:00Z",
+   "peerProfile": "b4",
+   "agentId": "/chat#agent",
+   "authReference": null,
+   "localServerId": null,
+   "target": null
+  }
+ },
+ {
+  "deviceSeq": 2,
+  "wall": 1761900002000,
+  "table": "threads",
+  "rowId": "thread-1",
+  "op": "insert",
+  "column": null,
+  "value": {
+   "id": "thread-1",
+   "connectionId": "conn-1",
+   "nativeThreadId": "871e7ea2-7a46-4678-bcac-3a912de1b008",
+   "nativeScope": "scope:10d604cd10510331",
+   "title": "Chat",
+   "context": null,
+   "pinned": false,
+   "archived": false,
+   "continuity": "available",
+   "createdAt": "2026-10-31T12:01:00Z",
+   "updatedAt": "2026-10-31T12:01:00Z",
+   "model": null,
+   "permission": null
+  }
+ },
+ {
+  "deviceSeq": 3,
+  "wall": 1761900005000,
+  "table": "displayItems",
+  "rowId": "protocol.v1.fixture",
+  "op": "insert",
+  "column": null,
+  "value": {
+   "id": "protocol.v1.fixture",
+   "threadId": "thread-1",
+   "turnId": null,
+   "nativeItemId": "protocol.v1.fixture",
+   "role": "assistant",
+   "type": "agentMessage",
+   "payload": {
+    "text": "partial 7",
+    "partial": true
+   },
+   "sequence": 1,
+   "provenance": "snapshot",
+   "createdAt": "2026-10-31T12:04:00Z"
+  }
+ },
+ {
+  "deviceSeq": 4,
+  "wall": 1761900009000,
+  "table": "runtimeRequests",
+  "rowId": "protocol.prompt.fixture",
+  "op": "insert",
+  "column": null,
+  "value": {
+   "id": "protocol.prompt.fixture",
+   "nativeRequestId": "protocol.prompt.fixture",
+   "threadId": "thread-1",
+   "turnId": null,
+   "adapterGeneration": 0,
+   "kind": "tool_permission",
+   "state": "pending",
+   "payload": {
+    "kind": "bash",
+    "detail": "echo ok",
+    "allowedDecisions": [
+     "once",
+     "deny"
+    ],
+    "allowAlways": false,
+    "expired": false,
+    "expiresAt": null
+   },
+   "createdAt": "2026-10-31T12:09:00Z",
+   "updatedAt": "2026-10-31T12:09:00Z"
+  }
+ }
+]

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """A stand-in for the `b4` CLI (`@b4run/cli` 0.15.8) for managed-server fixture tests. The scratch
 project builder copies this file to `node_modules/@b4run/cli/dist/index.js` and `fake-b4.py` beside
-it as `fake_b4.py`; `fake-node.sh` runs it with python3.
+it as `fake_b4.py` plus the pinned protocol corpus. `fake-node.sh` runs it with python3.
 
 Commands, with the real CLI's observable behavior:
   routes --json [--cwd DIR]   print a RouteManifest from src/app/*/index.ts (kind from the export)
   dev --port N [--env-file P] print "Loaded K variable(s) from …" when the env file exists, then
                               "B4.run dev ready at http://127.0.0.1:N" once listening; serves the
-                              Agent Protocol from fake_b4; forwards SIGTERM to a grandchild runtime
+                              standard Agent Protocol with B4 recovery; forwards SIGTERM to a grandchild runtime
                               when FAKE_B4_GRANDCHILD=1
   start --host H --port N     refuses without --host (the real default is 0.0.0.0); prints
                               "b4 start listening on http://127.0.0.1:N"; serves
@@ -127,7 +127,7 @@ def install_term_handler(child=None):
 
 def serve(port, ready_line):
     import fake_b4
-    fake_b4.load_state()
+    fake_b4.load_state(mode="b4")
     server = fake_b4.FixtureHTTPServer(("127.0.0.1", port), fake_b4.Handler)
     out(ready_line % server.server_address[1])
     try:

@@ -4,50 +4,43 @@ import WorkspaceProtocol
 
 @testable import B4Adapter
 
-private func adapter(_ server: FakeB4Server) -> B4Adapter {
-  B4Adapter(
-    connectionId: "b4-1", baseURL: server.baseURL, routeKey: "/chat#agent", authorization: { nil },
-    authConfigured: false, clientVersion: "test")
-}
-
 @Suite struct B4DeleteTests {
-  @Test func deletesAThread() async throws {
-    let server = try await FakeB4Server.start()
-    let b4 = adapter(server)
-    let ref = try await b4.createSession(NewSessionInput())
-    #expect(try await b4.deleteSession(ref) == .deleted)
-    // The server no longer has it.
-    #expect(try await b4.deleteSession(ref) == .alreadyGone)
-    await b4.dispose()
-    await server.stop()
+  @Test func deletionAndConfirmedAbsence() async throws {
+    try await ProtocolFixture.withFixture { fixture in
+      try await fixture.run { client in
+        let id = UUID()
+        _ = try await client.createThread(.init(threadID: id))
+        #expect(try await client.deleteThread(id: id) == .deleted)
+        #expect(try await client.deleteThread(id: id) == .alreadyGone)
+        #expect(try await client.deleteThread(id: UUID()) == .alreadyGone)
+        #expect(try fixture.ledger().effects["delete"] == 1)
+      }
+    }
   }
 
-  @Test func aMissingThreadIsAlreadyGone() async throws {
-    let server = try await FakeB4Server.start()
-    let b4 = adapter(server)
-    #expect(
-      try await b4.deleteSession(NativeSessionRef(nativeSessionId: "nope", nativeScope: server.baseURL))
-        == .alreadyGone)
-    await b4.dispose()
-    await server.stop()
+  @Test func deferredDeletionIsNotReportedAsComplete() async throws {
+    try await ProtocolFixture.withFixture { fixture in
+      try await fixture.run(["FAKE_B4_DEFER_DELETE": "1"]) { client in
+        let id = UUID()
+        _ = try await client.createThread(.init(threadID: id))
+        await #expect(throws: AgentProtocolTransportError.invalidResponse) {
+          try await client.deleteThread(id: id)
+        }
+        #expect(try await client.thread(id: id).threadID == id)
+      }
+    }
   }
 
-  @Test func aRoutelessNotFoundIsUnsupportedWhenTheThreadStillExists() async throws {
-    let server = try await FakeB4Server.start(environment: ["FAKE_B4_DELETE_404": "1"])
-    let b4 = adapter(server)
-    let ref = try await b4.createSession(NewSessionInput())
-    // DELETE says 404, but GET /threads/:id still finds the thread.
-    #expect(try await b4.deleteSession(ref) == .unsupported)
-    await b4.dispose()
-    await server.stop()
-  }
-
-  @Test func aServerWithoutTheRouteIsUnsupported() async throws {
-    let server = try await FakeB4Server.start(environment: ["FAKE_B4_NO_DELETE": "1"])
-    let b4 = adapter(server)
-    let ref = try await b4.createSession(NewSessionInput())
-    #expect(try await b4.deleteSession(ref) == .unsupported)
-    await b4.dispose()
-    await server.stop()
+  @Test(arguments: ["FAKE_B4_DELETE_404", "FAKE_B4_NO_DELETE"])
+  func unsupportedDeleteLeavesThreadIntact(option: String) async throws {
+    try await ProtocolFixture.withFixture { fixture in
+      try await fixture.run([option: "1"]) { client in
+        let id = UUID()
+        _ = try await client.createThread(.init(threadID: id))
+        #expect(try await client.deleteThread(id: id) == .unsupported)
+        #expect(try await client.thread(id: id).threadID == id)
+        #expect(try fixture.ledger().effects["delete"] == 0)
+      }
+    }
   }
 }

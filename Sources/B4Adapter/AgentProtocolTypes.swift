@@ -221,6 +221,24 @@ public enum AgentProtocol {
       case text(String)
       case blocks([Object])
 
+      /// Preserve the original wire blocks privately. Only an entirely textual message
+      /// can be shown as a complete plain reply. Never stringify a tool or reasoning block.
+      package var publicText: String? {
+        switch self {
+        case .text(let value): return value
+        case .blocks(let blocks):
+          guard !blocks.isEmpty else { return nil }
+          var result = ""
+          for block in blocks {
+            guard block["type"] == .string("text"), case .string(let text) = block["text"] else {
+              return nil
+            }
+            result += text
+          }
+          return result
+        }
+      }
+
       public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         if let text = try? container.decode(String.self) {
