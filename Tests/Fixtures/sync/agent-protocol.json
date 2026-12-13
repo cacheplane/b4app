@@ -12,14 +12,17 @@
    "label": "Chat",
    "enabled": true,
    "profileRevision": 0,
-   "nativeScope": "[\"agent-protocol-v1\",\"b4\",\"https://example.invalid\"]",
+   "nativeScope": "scope:10d604cd10510331",
    "capabilities": {},
    "status": "unconfigured",
    "authStatus": "not_required",
    "createdAt": "2026-10-31T12:00:00Z",
    "updatedAt": "2026-10-31T12:00:00Z",
    "peerProfile": "b4",
-   "agentId": "/chat#agent"
+   "agentId": "/chat#agent",
+   "authReference": null,
+   "localServerId": null,
+   "target": null
   }
  },
  {
@@ -33,7 +36,7 @@
    "id": "thread-1",
    "connectionId": "conn-1",
    "nativeThreadId": "871e7ea2-7a46-4678-bcac-3a912de1b008",
-   "nativeScope": "[\"agent-protocol-v1\",\"b4\",\"https://example.invalid\"]",
+   "nativeScope": "scope:10d604cd10510331",
    "title": "Chat",
    "context": null,
    "pinned": false,

@@ -722,9 +722,18 @@ async fn public_protocol_payloads_round_trip_through_feed_and_snapshot(pool: PgP
             let public = row.value.as_ref().unwrap();
             if row.table == "connections" {
                 assert_eq!(public["peerProfile"], "b4");
-                assert!(public.get("authReference").is_none());
+                for key in ["authReference", "target", "localServerId"] {
+                    assert_eq!(public.get(key), Some(&serde_json::Value::Null));
+                }
                 assert!(public.get("authMode").is_none());
-            } else if row.table != "threads" {
+                assert!(public.get("authHeaderName").is_none());
+            }
+            if row.table == "connections" || row.table == "threads" {
+                assert_eq!(
+                    public["nativeScope"],
+                    expected.value.as_ref().unwrap()["nativeScope"]
+                );
+            } else {
                 assert_eq!(
                     public["payload"],
                     expected.value.as_ref().unwrap()["payload"]
