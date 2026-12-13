@@ -32,11 +32,13 @@ The harness's "tabs" fixture now gives thread 03 a long transcript (24 paragraph
 - Dark: the same; the refracted text is fainter, and the muted titles read a little better than in light.
 - No token change was made: the titles' contrast against the glass is the system's lensing, and a stronger title colour would break the strip's muted rule in the design. Left open (below).
 
-The other open findings were fixed: the long-press preview is now a pill (`contentShape(.contextMenuPreview, Capsule())` around the tab with padding), and at the largest size the strip's text stops at `accessibility1` (about where the cluster stops at 1.5 times), `titleMax` grows with Dynamic Type (`@ScaledMetric`), the track's ends grow with it and clip to the capsule, and the strip scrolls a trailing hairline to its end; `TabStripTests.testStripAtTheLargestText` checks that a tab is over 150 pt wide, inside the strip, and can be tapped.
+The other two were worked on. At the largest size the strip's text stops at `accessibility1` (about where the cluster stops at 1.5 times), `titleMax` grows with Dynamic Type (`@ScaledMetric`), the track's ends grow with it and clip to the capsule, and the strip scrolls a trailing hairline to its end: in the capture the titles are whole ("Layout thread 02"), and `TabStripTests.testStripAtTheLargestText` checks that a tab is over 150 pt wide, inside the strip, and can be tapped. Two tabs at that size are wider than the strip, so with the hairline at the end the first tab is scrolled partly under the strip's leading end ("x the login bug"); that is the track's scroll position, and a scroll shows it whole. The long-press tab now has `contentShape(.contextMenuPreview, Capsule())` and side padding, but in the suite's capture of the open menu the lifted tab still reads as its bare title; a pill platter was not seen.
 
 ### Open findings
 
 1. Over a scrolled transcript the glass's refraction of the text behind the composer and strip sits in a grey near the strip's muted titles; they read, but less easily than over the plain background (light more than dark). Not fixed: no small token change does it.
+2. The long-press tab's lifted preview: the capsule preview shape is set, but no pill platter was seen in a capture (above).
+3. At the largest size two tabs are wider than the strip, so one of them is always partly scrolled under an end of the strip.
 
 ### Not verified
 
