@@ -14,6 +14,10 @@
 
 The [upstream route inventory](https://github.com/cacheplane/b4run/blob/521c8bae61d202db4104f22724e8e84e8795386f/packages/cli/src/lib/runtime-routes.ts#L15-L22) lacks the agents and runs roots. The [fetch handler](https://github.com/cacheplane/b4run/blob/521c8bae61d202db4104f22724e8e84e8795386f/packages/cli/src/lib/dev/runtime-fetch-core.ts#L2018-L2114) still exposes thread cancellation and the old run stream. A client expecting Agent discovery, Thread commands and exact Run cancellation cannot qualify against that host. No fallback was enabled.
 
+### Managed client checks
+
+[PR #285 CI](https://github.com/cacheplane/b4app/actions/runs/49076426889) passed all ten jobs on `ea6824f476f761dd660b5107673a553bdc1b5974`. The [package log](https://github.com/cacheplane/b4app/actions/runs/49076426889/job/150961813511) shows all four new checks ran and passed. The package suites reported 2,696 passes and 29 skips, excluding the separate database bootstrap invocation. The real-server check was among the skips. The hub reported 612 passes. This run covers the client test code. The subsequent milestone audit merge and this result entry change documentation only.
+
 ### Artifact verification
 
 | Artifact | SHA-256 | Result |
