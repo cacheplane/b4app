@@ -9,20 +9,20 @@
   ///
   /// Each enclosing navigation controller's two recognisers get a delegate that answers "no" while
   /// back is not allowed and otherwise asks the system's own delegate, to which it passes every other
-  /// question; leaving the screen puts the system's delegate back. The pager's horizontal scroll view
-  /// (the nearest enclosing one that scrolls sideways) waits for both to fail, so on the first tab a
-  /// swipe right is Back rather than the pager's bounce, and elsewhere the pager takes it at once.
+  /// question; leaving the screen puts the system's delegate back. The pager's scroll view (the nearest
+  /// enclosing one: the gate is drawn in its content) waits for both to fail, so on the first tab a
+  /// swipe right is Back rather than the pager's bounce, and elsewhere the pager takes it at once. Its
+  /// pan is off while `pages` is false, which leaves the scroll views inside the pages their own.
   struct BackGestureGate: UIViewControllerRepresentable {
     var allowsBack: Bool
-    /// Drawn in the pager's scroll content, whose scroll view then waits for Back to fail. Off for the
-    /// Reduce Motion pager, which has no scroll view of its own.
-    var inPager = true
+    /// Whether the pager's own swipe pages; off while the draft is being written.
+    var pages = true
 
     func makeUIViewController(context: Context) -> Controller { Controller() }
 
     func updateUIViewController(_ controller: Controller, context: Context) {
       controller.allowsBack = allowsBack
-      controller.inPager = inPager
+      controller.pages = pages
       controller.install()
     }
 
@@ -32,7 +32,9 @@
 
     final class Controller: UIViewController {
       var allowsBack = true
-      var inPager = true
+      var pages = true {
+        didSet { pager?.panGestureRecognizer.isEnabled = pages }
+      }
       private var gates: [Gate] = []
       private weak var pager: UIScrollView?
 
@@ -70,14 +72,16 @@
           gates.append(gate)
           recognizer.delegate = gate
         }
-        if inPager, pager == nil, let scroll = horizontalScrollView() {
+        if pager == nil, let scroll = horizontalScrollView() {
           pager = scroll
+          scroll.panGestureRecognizer.isEnabled = pages
           for gate in gates { scroll.panGestureRecognizer.require(toFail: gate.recognizer) }
         }
       }
 
       /// The system's delegates back, as they were.
       func uninstall() {
+        pager?.panGestureRecognizer.isEnabled = true
         for gate in gates where gate.recognizer.delegate === gate {
           gate.recognizer.delegate = gate.original
         }

@@ -8,11 +8,12 @@ final class TabSwipeTests: XCTestCase {
   private let second = ("thread-2", "Layout thread 02")
   private let third = ("thread-3", "Layout thread 03")
 
-  @MainActor private func launch() -> XCUIApplication {
+  @MainActor private func launch(reduceMotion: Bool = false) -> XCUIApplication {
     continueAfterFailure = false
     if XCUIDevice.shared.orientation.isLandscape { XCUIDevice.shared.orientation = .portrait }
     let app = XCUIApplication()
     app.launchEnvironment = ["LAYOUT_SCREEN": "tabs", "LAYOUT_NOTICE": "healthy"]
+    if reduceMotion { app.launchEnvironment["LAYOUT_REDUCE_MOTION"] = "1" }
     app.launch()
     return app
   }
@@ -45,7 +46,9 @@ final class TabSwipeTests: XCTestCase {
   /// A horizontal drag across the middle of the thread, well away from the screen's edges. `left` is
   /// the finger moving left. The system's Back from the content area began under XCTest's fast and
   /// default drags too, but those ended with too little travel or speed for it to finish (a probe:
-  /// it went back on every slow drag and none of the others), so Back is swiped slowly.
+  /// it went back on every slow drag and none of the others), so Back is swiped slowly. The plain
+  /// thread with tabs off, with no pager and no gate, did the same: back on the slow drag, on none of
+  /// four fast or default ones (D-287).
   @MainActor private func swipe(
     _ app: XCUIApplication, left: Bool, velocity: XCUIGestureVelocity = .fast
   ) {
@@ -74,6 +77,40 @@ final class TabSwipeTests: XCTestCase {
 
   @MainActor func testSwipesPageBetweenTabs() {
     let app = launch()
+    journey(app, prefix: "tab-swipe")
+
+    // While the draft is being written the thread does not page, so the keyboard stays.
+    editor(app).tap()
+    XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "The keyboard is up")
+    let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.3))
+    start.press(
+      forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.3)),
+      withVelocity: .fast, thenHoldForDuration: 0)
+    stays(app, third, "A swipe while writing does not page")
+    shot(app, "tab-swipe-writing")
+    app.terminate()
+  }
+
+  /// The same swipes with Reduce Motion on: the pages cross-fade, and a code block still keeps its swipe.
+  @MainActor func testSwipesUnderReduceMotion() {
+    let app = launch(reduceMotion: true)
+    XCTAssertTrue(
+      app.descendants(matching: .any)["fixture.reduce-motion"].appears(within: 30), "Reduce Motion is on")
+    journey(app, prefix: "tab-fade")
+    app.terminate()
+  }
+
+  @MainActor private func editor(_ app: XCUIApplication) -> XCUIElement {
+    app.descendants(matching: .any).matching(
+      NSPredicate(
+        format: "identifier == 'composer' AND (elementType == %d OR elementType == %d)",
+        XCUIElement.ElementType.textField.rawValue, XCUIElement.ElementType.textView.rawValue)
+    ).firstMatch
+  }
+
+  /// Opens three tabs, swipes through them to the list, then checks the code block and the capsule;
+  /// ends on the third tab.
+  @MainActor private func journey(_ app: XCUIApplication, prefix: String) {
     open(app, first)
     back(app)
     open(app, second)
@@ -84,10 +121,10 @@ final class TabSwipeTests: XCTestCase {
     swipe(app, left: true)
     stays(app, third, "A swipe left on the last tab stays on it")
 
-    // A swipe right pages to the tab on the left, the neighbour's transcript sliding in.
+    // A swipe right pages to the tab on the left, the neighbour's transcript coming in.
     swipe(app, left: false)
     XCTAssertTrue(title(app, second).appears(within: 10), "A swipe right pages to the left tab")
-    shot(app, "tab-swipe-second")
+    shot(app, "\(prefix)-second")
     swipe(app, left: false)
     XCTAssertTrue(title(app, first).appears(within: 10), "A swipe right pages to the first tab")
 
@@ -95,7 +132,7 @@ final class TabSwipeTests: XCTestCase {
     swipe(app, left: false, velocity: .slow)
     XCTAssertTrue(
       app.buttons["new-thread-dock"].appears(within: 10), "A swipe right on the first tab goes back")
-    shot(app, "tab-swipe-back")
+    shot(app, "\(prefix)-back")
 
     // A code block wider than the screen scrolls under the swipe; the tab stays.
     open(app, second)
@@ -105,18 +142,12 @@ final class TabSwipeTests: XCTestCase {
     swipeLeft(app, on: code)
     stays(app, second, "A swipe on a code block scrolls it, not the tabs")
     XCTAssertLessThan(code.frame.minX, before - 20, "The code block scrolled sideways")
-    shot(app, "tab-swipe-code")
+    shot(app, "\(prefix)-code")
 
     // A swipe left on the message capsule pages to the tab on the right.
-    let editor = app.descendants(matching: .any).matching(
-      NSPredicate(
-        format: "identifier == 'composer' AND (elementType == %d OR elementType == %d)",
-        XCUIElement.ElementType.textField.rawValue, XCUIElement.ElementType.textView.rawValue)
-    ).firstMatch
-    XCTAssertTrue(editor.appears(within: 10))
-    swipeLeft(app, on: editor, by: 160)
+    XCTAssertTrue(editor(app).appears(within: 10))
+    swipeLeft(app, on: editor(app), by: 160)
     XCTAssertTrue(title(app, third).appears(within: 10), "A swipe left on the capsule pages to the right tab")
-    shot(app, "tab-swipe-capsule")
-    app.terminate()
+    shot(app, "\(prefix)-capsule")
   }
 }

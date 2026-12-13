@@ -344,6 +344,37 @@ private func delete(_ transport: ScriptedTransport, _ model: WorkspaceModel, _ i
     #expect(model.tabs.current == "p")
   }
 
+  /// The thread view's `.task` for a tab a swipe landed on while its read is out does not read it again.
+  @Test func landingIsReadOnce() async throws {
+    let transport = transport([thread("t1"), thread("t2")])
+    let model = try await connected(transport)
+    await model.openThread(id: "t1")
+    await model.openThread(id: "t2")
+    try await waitUntil("t1 read as a neighbour") { model.neighbourDetails["t1"] != nil }
+    func reads() -> Int { transport.calls(.threadRead).filter { $0["threadId"]?.stringValue == "t1" }.count }
+    let before = reads()
+    transport.script(.threadRead, [.hold, .hold])
+    let landing = Task { await model.moveTab(.left) }
+    try await waitUntil("t1 being read") {
+      model.selectedThreadId == "t1" && model.detailLoading && reads() == before + 1
+    }
+    await model.openShownThread(id: "t1")
+    #expect(reads() == before + 1)
+    while transport.heldCount(.threadRead) > 0 {
+      transport.release(
+        .threadRead,
+        with: .result(
+          try JSONValue(
+            encoding: ThreadRead.Result(
+              thread: thread("t1"), turns: [], items: [], requests: []))))
+    }
+    _ = await landing.value
+    // Opening it when it is not being read still opens it.
+    await model.openShownThread(id: "t2")
+    #expect(model.selectedThreadId == "t2")
+    #expect(model.tabs.ids == ["t1", "t2"])
+  }
+
   @Test func disabledDoesNothing() async throws {
     let preferences = InMemoryPreferences()
     let transport = transport([thread("t1"), thread("t2"), thread("p", approvals: 1)])

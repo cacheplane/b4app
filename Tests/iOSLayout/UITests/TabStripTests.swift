@@ -96,8 +96,16 @@ final class TabStripTests: XCTestCase {
     closeOthers.tap()
     XCTAssertTrue(app.navigationBars.staticTexts[third.1].appears(within: 30), "The pressed tab is on screen")
     XCTAssertTrue(strip.disappears(within: 10), "No other tab is left")
-    XCTAssertFalse(element(app, "tab-\(first.0)").exists)
     shot(app, "tab-close-others")
+    // The only tab: a swipe left stays, and a swipe right is the system's Back (it is the first tab).
+    let left = app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.4))
+    let right = app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.4))
+    right.press(forDuration: 0.05, thenDragTo: left, withVelocity: .fast, thenHoldForDuration: 0)
+    pause(afterLookStartedAt: .now, atLeast: 1.5)
+    XCTAssertTrue(app.navigationBars.staticTexts[third.1].exists, "No tab is right of it")
+    // Slowly: XCTest's quicker drags begin the system's Back but do not finish it (TabSwipeTests).
+    left.press(forDuration: 0.05, thenDragTo: right, withVelocity: .slow, thenHoldForDuration: 0)
+    XCTAssertTrue(app.buttons["new-thread-dock"].appears(within: 10), "No tab is left of it")
     app.terminate()
   }
 }

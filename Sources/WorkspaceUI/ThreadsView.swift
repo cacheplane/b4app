@@ -49,6 +49,8 @@ struct ThreadDetailView: View {
   @State private var deleting: ConversationThread?
   @State private var newTitle = ""
   @Environment(\.dynamicTypeSize) private var typeSize
+  /// The iPhone's draft is being written (`ComposerFocusKey`), so the tab pager holds still.
+  @State private var composing = false
 
   private var connection: Connection? { model.connection(id: thread.connectionId) }
 
@@ -67,10 +69,11 @@ struct ThreadDetailView: View {
       if pages {
         #if os(iOS)
           // The iPhone's tabs as pages; the composer stays put while they slide under it.
-          ThreadPager(model: model, live: live)
+          ThreadPager(model: model, live: live, composing: composing)
             .safeAreaBar(edge: .bottom, spacing: 0) {
               if let live { bottom(live) }
             }
+            .onPreferenceChange(ComposerFocusKey.self) { composing = $0 }
         #endif
       } else if let detail = model.detail, detail.thread.id == thread.id {
         #if os(iOS)
@@ -99,13 +102,7 @@ struct ThreadDetailView: View {
       // copy, so the transcript starts under one title rather than two.
       .navigationBarTitleDisplayMode(.inline)
     #endif
-    .task(id: thread.id) {
-      // A tab that a swipe or the strip put on screen is already being opened, and keeps its origin.
-      let landed = model.tabsEnabled && model.tabs.onScreen && model.tabs.current == thread.id
-      if model.detail?.thread.id != thread.id {
-        await model.openThread(id: thread.id, from: landed ? .tab : .explicit)
-      }
-    }
+    .task(id: thread.id) { await model.openShownThread(id: thread.id) }
     .toolbar {
       #if os(macOS)
         // At the trailing edge: the bar has no title to push them there, and its middle is the

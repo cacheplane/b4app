@@ -174,6 +174,11 @@ struct LayoutApp: App {
             hasCamera: screen != "sign-in-no-camera", scan: {}, enroll: {}, sheetClosed: {})
         )
         .preferredColorScheme(ProcessInfo.processInfo.environment["LAYOUT_DARK"] == "1" ? .dark : .light)
+        .overlay(alignment: .topLeading) { ReduceMotionProbe() }
+        // Reduce Motion as the views read it, without changing the Simulator's own setting.
+        .environment(
+          \._accessibilityReduceMotion, ProcessInfo.processInfo.environment["LAYOUT_REDUCE_MOTION"] == "1"
+        )
         .overlay(alignment: .bottomTrailing) {
           if screen.hasPrefix("notification"), !notificationSynced {
             VStack {
@@ -255,6 +260,21 @@ struct LayoutApp: App {
     if notice == "action-error", screen != "detail" {
       _ = await model.settledLink()
       model.lastError = "The requested action could not be completed."
+    }
+  }
+}
+
+/// A 1 pt mark the tests find while the views read Reduce Motion as on (`LAYOUT_REDUCE_MOTION`).
+private struct ReduceMotionProbe: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  var body: some View {
+    if reduceMotion {
+      Color.clear
+        .frame(width: 1, height: 1)
+        .accessibilityElement()
+        .accessibilityLabel("Reduce Motion")
+        .accessibilityIdentifier("fixture.reduce-motion")
     }
   }
 }

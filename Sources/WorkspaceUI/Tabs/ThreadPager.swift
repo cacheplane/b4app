@@ -15,6 +15,12 @@ extension ThreadTabs.Side {
   import SwiftUI
   import WorkspaceProtocol
 
+  /// Whether the thread's draft is being written (the composer has focus), for the pager above it.
+  struct ComposerFocusKey: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+  }
+
   /// The iPhone's thread as a row of pages, one per tab in tab order (D-287). The page of the thread
   /// on screen is today's live transcript; the pages beside it are read-only transcripts of the
   /// neighbours (`neighbourDetails`: no streaming, no read marks, nothing to press), and any other page,
@@ -24,9 +30,10 @@ extension ThreadTabs.Side {
   ///
   /// The container is a paging `ScrollView` (`LazyHStack`, `.scrollPosition(id:)`), so the transcript's
   /// own vertical scroll and a code block's or table's sideways scroll keep their swipes. Back is the
-  /// system's only from the first tab (`BackGestureGate`). Under Reduce Motion the pages cross-fade: one
-  /// page at a time, changed by a sideways swipe on release. The title, header, composer and strip are
-  /// the thread on screen's and change when a page settles.
+  /// system's only from the first tab (`BackGestureGate`). Under Reduce Motion the same scroll view
+  /// takes the swipe, but the pages stay where the screen is and cross-fade instead of sliding. While
+  /// the draft is being written the pager does not page (`composing`). The title, header, composer and
+  /// strip are the thread on screen's and change when a page settles.
   struct ThreadPager: View {
     let model: WorkspaceModel
     /// The thread on screen's detail; nil while the page that settled is being read.
@@ -37,11 +44,14 @@ extension ThreadTabs.Side {
     @State private var held: [String: ThreadDetail] = [:]
     /// The streams of read-only pages: always empty.
     @State private var still = MessageStreamStore()
+    /// The draft is being written: the pager's own swipe is off, so the composer and keyboard stay.
+    let composing: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(model: WorkspaceModel, live: ThreadDetail?) {
+    init(model: WorkspaceModel, live: ThreadDetail?, composing: Bool = false) {
       self.model = model
       self.live = live
+      self.composing = composing
     }
 
     private var current: String? { model.tabs.current }
@@ -53,27 +63,27 @@ extension ThreadTabs.Side {
     }
 
     var body: some View {
-      Group {
-        if reduceMotion { fading } else { paging }
-      }
-      .onChange(of: model.neighbourDetails) { old, _ in
-        let near = Set(nearIds)
-        held = held.merging(old) { _, read in read }.filter { near.contains($0.key) }
-      }
-    }
-
-    private var paging: some View {
       ScrollView(.horizontal) {
         LazyHStack(spacing: 0) {
           ForEach(model.tabs.ids, id: \.self) { id in
             page(id)
               .containerRelativeFrame(.horizontal)
               .frame(maxHeight: .infinity)
+              // Under Reduce Motion every page is held where the screen is while the pager scrolls,
+              // and fades by how far it has moved: the finger cross-fades the pages.
+              .visualEffect { [reduceMotion] content, proxy in
+                let moved = reduceMotion ? proxy.frame(in: .scrollView(axis: .horizontal)).minX : 0
+                let width = max(proxy.size.width, 1)
+                return
+                  content
+                  .offset(x: -moved)
+                  .opacity(1 - min(abs(moved) / width, 1))
+              }
           }
         }
         .scrollTargetLayout()
         // Inside the scroll content, so it finds the pager's scroll view.
-        .background { BackGestureGate(allowsBack: allowsBack) }
+        .background { BackGestureGate(allowsBack: allowsBack, pages: !composing) }
       }
       .scrollTargetBehavior(.paging)
       .scrollPosition(id: $position)
@@ -83,31 +93,16 @@ extension ThreadTabs.Side {
         if position == nil {
           position = id
         } else {
-          withAnimation(.smooth(duration: 0.3)) { position = id }
+          withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.3)) { position = id }
         }
       }
       .onScrollPhaseChange { _, phase in
         if phase == .idle { settle() }
       }
-    }
-
-    /// One page at a time; a sideways swipe on release changes it, cross-fading.
-    private var fading: some View {
-      ZStack {
-        if let current {
-          page(current)
-            .id(current)
-            .transition(.opacity)
-        }
+      .onChange(of: model.neighbourDetails) { old, _ in
+        let near = Set(nearIds)
+        held = held.merging(old) { _, read in read }.filter { near.contains($0.key) }
       }
-      .animation(.easeInOut(duration: 0.2), value: current)
-      .simultaneousGesture(
-        DragGesture(minimumDistance: 24).onEnded { value in
-          guard let side = ThreadTabs.Side.swiped(value.translation) else { return }
-          Task { await model.moveTab(side) }
-        }
-      )
-      .background { BackGestureGate(allowsBack: allowsBack, inPager: false) }
     }
 
     /// The page a swipe settled on becomes the thread on screen.
@@ -151,6 +146,8 @@ extension ThreadTabs.Side {
       }
       .padding(LLA.Space.xxl)
       .frame(maxWidth: .infinity, maxHeight: .infinity)
+      // Under Reduce Motion it is drawn over the page on screen, faded out.
+      .allowsHitTesting(false)
       .accessibilityHidden(true)
     }
   }

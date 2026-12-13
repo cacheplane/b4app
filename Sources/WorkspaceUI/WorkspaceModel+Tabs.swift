@@ -28,6 +28,15 @@ extension WorkspaceModel {
     await openThread(id: next, from: .tab)
   }
 
+  /// The thread view came on screen for `id`: opens it unless it is open or already being opened (a
+  /// swipe's or the strip's landing selects it and reads it first). A tab that a move put on screen
+  /// keeps its origin; any other open is the owner's.
+  func openShownThread(id: String) async {
+    guard detail?.thread.id != id, !(selectedThreadId == id && detailLoading) else { return }
+    let landed = tabsEnabled && tabs.onScreen && tabs.current == id
+    await openThread(id: id, from: landed ? .tab : .explicit)
+  }
+
   /// Keeps only `id`'s tab, on screen.
   func closeOtherTabs(keeping id: String) async {
     guard tabsEnabled else { return }
