@@ -1,0 +1,99 @@
+import Foundation
+import WorkspaceProtocol
+
+/// The iPhone's open threads as tabs (`ThreadTabs`): kept on this device in `preferences`, never
+/// synced, and only while `tabsEnabled`; with it off every path here does nothing.
+extension WorkspaceModel {
+  /// How a thread was opened: by the owner choosing it (the list, search, a notification, a new
+  /// thread), which makes it the owner's tab, or by moving between tabs, which keeps its origin.
+  public enum OpenSource: Sendable { case explicit, tab }
+
+  /// Closes a tab. The one on screen gives way to its neighbour, or to the list when it was the last.
+  func closeTab(_ id: String) async {
+    guard tabsEnabled else { return }
+    let wasShown = tabs.onScreen && tabs.current == id
+    if let landing = tabs.close(id) {
+      await openThread(id: landing, from: .tab)
+    } else if wasShown {
+      sidebarRequest += 1
+    }
+  }
+
+  /// Keeps only `id`'s tab, on screen.
+  func closeOtherTabs(keeping id: String) async {
+    guard tabsEnabled else { return }
+    let isTab = tabs.ids.contains(id)
+    tabs.closeOthers(keeping: id)
+    await openThread(id: id, from: isTab ? .tab : .explicit)
+  }
+
+  /// The iPhone went back to the list: the current tab stays as the anchor, and a tab kept only because
+  /// it was on screen may go.
+  func threadLeftScreen() {
+    guard tabsEnabled else { return }
+    tabs.leaveToList()
+    syncTabs()
+  }
+
+  /// Reads the stored tabs as from the list (the stored ones may say a thread was on screen) and
+  /// brings them up to the threads, when a snapshot has been read.
+  func startTabs() {
+    var stored = ThreadTabs.load(from: preferences)
+    stored.leaveToList()
+    tabs = stored
+    syncTabs()
+  }
+
+  /// Follows the threads: adds a tab for each thread that needs the owner, drops the ones that no
+  /// longer exist, no longer need the owner (popped in), or were archived. A thread on screen that went
+  /// away is closed first, so its neighbour takes the screen (`tabLanding(afterLosing:)`).
+  func syncTabs() {
+    guard tabsEnabled, tabsHaveThreads else { return }
+    let existing = Set(threads.map(\.id))
+    var next = tabs
+    if next.onScreen, let current = next.current, !existing.contains(current) {
+      next.close(current)
+      tabLostOnScreen = current
+    }
+    let needingYou = Attention.ordered(threads)
+      .filter { !$0.archived && [.approve, .reply].contains(Attention.state(of: $0)) }
+      .map(\.id)
+    next.sync(
+      needingYou: needingYou, existing: existing, archived: Set(threads.filter(\.archived).map(\.id)))
+    tabs = next
+  }
+
+  /// Before loading a thread: an explicit open makes it the owner's tab, a move between tabs keeps it.
+  func openTab(_ id: String, from source: OpenSource) {
+    guard tabsEnabled else { return }
+    switch source {
+    case .explicit: tabs.open(id)
+    case .tab: tabs.land(on: id)
+    }
+    syncTabs()
+  }
+
+  /// Nothing is selected (the new-thread composer, or the thread went): the current tab is the anchor.
+  func leaveTabsToList() {
+    guard tabsEnabled else { return }
+    tabs.leaveToList()
+  }
+
+  /// The tab that took the screen when the selected thread went away while it was the tab on screen.
+  func tabLanding(afterLosing threadId: String) -> String? {
+    guard tabLostOnScreen == threadId else { return nil }
+    tabLostOnScreen = nil
+    guard tabsEnabled, tabs.onScreen, let landing = tabs.current, landing != threadId,
+      threads.contains(where: { $0.id == landing })
+    else { return nil }
+    return landing
+  }
+
+  /// The account ended: no tab of it stays, on screen or in the store.
+  func forgetTabs() {
+    tabsHaveThreads = false
+    tabLostOnScreen = nil
+    tabs = ThreadTabs()
+    preferences.set(nil, forKey: ThreadTabs.key)
+  }
+}

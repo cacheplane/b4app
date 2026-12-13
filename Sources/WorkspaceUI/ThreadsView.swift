@@ -163,6 +163,10 @@ struct ThreadDetailView: View {
     }
     .accessibilityIdentifier("archive")
     #if os(iOS)
+      if model.tabsEnabled {
+        Button("Close tab", systemImage: "xmark.square") { Task { await model.closeTab(thread.id) } }
+          .accessibilityIdentifier("close-tab")
+      }
       Divider()
     #endif
     Button("Delete…", systemImage: "trash", role: .destructive) { deleting = thread }
