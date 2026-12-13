@@ -56,7 +56,9 @@ public enum CodeHighlighter {
     case .typescript: Lexer.run(CFamily.typescript, text, from: state)
     case .rust: Lexer.run(CFamily.rust, text, from: state)
     case .json: Lexer.run(CFamily.json, text, from: state)
-    case .shell, .python, .yaml: LineResult(spans: [], end: .start)
+    case .python: Lexer.run(Python.rules, text, from: state)
+    case .shell: Shell.run(text, from: state)
+    case .yaml: YAML.run(text)
     }
   }
 }

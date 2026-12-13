@@ -114,7 +114,8 @@ let package = Package(
 
     // SwiftUI shared by the macOS and iOS apps.
     .target(
-      name: "WorkspaceUI", dependencies: ["WorkspaceProtocol", "WorkspaceClient", "StreamingMarkdown", "CodeHighlight"],
+      name: "WorkspaceUI",
+      dependencies: ["WorkspaceProtocol", "WorkspaceClient", "StreamingMarkdown", "CodeHighlight"],
       resources: [.copy("Resources/Fonts"), .copy("Resources/Brand")],
       swiftSettings: mainActorDefault),
 
