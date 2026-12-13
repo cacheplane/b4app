@@ -206,6 +206,12 @@ public final class WorkspaceModel {
   var tabsEnabled = false {
     didSet { if tabsEnabled, !oldValue { startTabs() } }
   }
+  /// Read-only transcripts of the threads beside the current tab (`refreshNeighbours()`); only the
+  /// selected thread is live. Empty while `tabsEnabled` is false.
+  public internal(set) var neighbourDetails: [String: ThreadDetail] = [:]
+  /// Neighbour reads started so far, and the latest whose answer each neighbour shows.
+  @ObservationIgnored var neighbourReadsStarted = 0
+  @ObservationIgnored var neighbourReadApplied: [String: Int] = [:]
   /// Whether `threads` holds a snapshot of this account yet: tabs are pruned only against one.
   @ObservationIgnored var tabsHaveThreads = false
   /// The thread whose tab was on screen when its row went, until its selection is dropped: only then
@@ -473,7 +479,7 @@ public final class WorkspaceModel {
   /// or a new reply finishes.
   @ObservationIgnored private var unreadHold: Set<String> = []
   /// Threads deleted here or elsewhere: nothing about them is shown again, whatever arrives later.
-  @ObservationIgnored private var deletedThreadIds: Set<String> = []
+  @ObservationIgnored private(set) var deletedThreadIds: Set<String> = []
 
   /// Speaks to VoiceOver (`Announcement`); tests replace it to hear what would be said.
   @ObservationIgnored var announce: @MainActor (String) -> Void = { Announcement.post($0) }
@@ -731,6 +737,7 @@ public final class WorkspaceModel {
           threadOpenTask = nil
           openTab(id, from: .explicit)
           await markReadIfNeeded(threadId: id)
+          await refreshNeighbours()
           return
         }
         guard !Task.isCancelled, pendingThreadOpen == id, generation == accountGeneration else { return }
@@ -884,6 +891,7 @@ public final class WorkspaceModel {
     await client.resetCursor(epoch: snapshot.epoch, sequence: snapshot.sequence)
     snapshotPosition = (snapshot.epoch, snapshot.sequence)
     if let id = selectedThreadId, detail != nil { await loadDetail(id: id) }
+    await refreshNeighbours()
     await refreshUsage()
   }
 
@@ -1127,6 +1135,7 @@ public final class WorkspaceModel {
       acknowledgedActivity[id] = at
     }
     await markReadIfNeeded(threadId: id)
+    await refreshNeighbours()
   }
 
   /// Whether the thread was opened on this device since its latest activity. The open thread counts
@@ -1607,6 +1616,7 @@ public final class WorkspaceModel {
     pendingSends[threadId] = nil
     refetchTasks.removeValue(forKey: threadId)?.cancel()
     unreadHold.remove(threadId)
+    neighbourDetails[threadId] = nil
     if detail?.thread.id == threadId {
       draftSaveTask?.cancel()
       draftSaveTask = nil
@@ -1653,6 +1663,7 @@ public final class WorkspaceModel {
 
   private func refetch(threadId: String) async {
     let generation = accountGeneration
+    let neighbourSerial = beginNeighbourRead()
     requestTargetRevisions[threadId, default: 0] += 1
     let requestRevision = requestTargetRevisions[threadId, default: 0]
     guard let client,
@@ -1664,6 +1675,11 @@ public final class WorkspaceModel {
       actionThread(id: threadId) != nil
     else { return }
     let requests = projectRequests(read, revision: requestRevision)
+    if neighbourIds.contains(threadId) {
+      showNeighbour(
+        ThreadDetail(thread: read.thread, turns: read.turns, items: read.items, requests: requests),
+        for: threadId, serial: neighbourSerial)
+    }
     if var current = detail, current.thread.id == threadId {
       current.turns = read.turns
       current.items = read.items
@@ -2054,13 +2070,7 @@ public final class WorkspaceModel {
     let id = read.thread.id
     guard requestTargetRevisions[id, default: 0] == revision else {
       if let detail, detail.thread.id == id { return detail.requests }
-      return read.requests.filter { request in
-        guard request.state == .pending, request.threadId == id,
-          let target = pendingRequestTargets[request.id]
-        else { return false }
-        return target.threadId == id && target.nativeRequestId == request.nativeRequestId
-          && target.adapterGeneration == request.adapterGeneration
-      }
+      return requestsStillTargeted(read)
     }
     pendingRequestTargets = pendingRequestTargets.filter { $0.value.threadId != id }
     for request in read.requests where request.threadId == id && request.state == .pending {
@@ -2068,6 +2078,30 @@ public final class WorkspaceModel {
         threadId: id, nativeRequestId: request.nativeRequestId, adapterGeneration: request.adapterGeneration)
     }
     return read.requests
+  }
+
+  /// A read's pending requests that this client still knows as pending (a request event came while the
+  /// read was out, so the read may be stale).
+  private func requestsStillTargeted(_ read: ThreadRead.Result) -> [RuntimeRequest] {
+    let id = read.thread.id
+    return read.requests.filter { request in
+      guard request.state == .pending, request.threadId == id,
+        let target = pendingRequestTargets[request.id]
+      else { return false }
+      return target.threadId == id && target.nativeRequestId == request.nativeRequestId
+        && target.adapterGeneration == request.adapterGeneration
+    }
+  }
+
+  /// How many request events (or request-bearing reads) a thread has seen; a read taken at one value
+  /// is current only while it holds.
+  func requestTargetRevision(of threadId: String) -> Int { requestTargetRevisions[threadId, default: 0] }
+
+  /// A neighbour's requests (`refreshNeighbours`), projected as `projectRequests` does but recording
+  /// nothing: a neighbour read must not move the request targets the live thread relies on.
+  func neighbourRequests(_ read: ThreadRead.Result, revision: Int) -> [RuntimeRequest] {
+    requestTargetRevisions[read.thread.id, default: 0] == revision
+      ? read.requests : requestsStillTargeted(read)
   }
 
   /// Background threads have the same identity lifecycle as the selected thread. Native ids are

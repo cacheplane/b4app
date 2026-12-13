@@ -98,6 +98,7 @@ extension WorkspaceModel {
     tabsHaveThreads = false
     tabLostOnScreen = nil
     tabs = ThreadTabs()
+    forgetNeighbours()
     preferences.set(nil, forKey: ThreadTabs.key)
   }
 }
