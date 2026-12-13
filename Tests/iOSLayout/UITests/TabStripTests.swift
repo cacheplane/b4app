@@ -8,11 +8,16 @@ final class TabStripTests: XCTestCase {
   private let second = ("thread-2", "Layout thread 02")
   private let third = ("thread-3", "Layout thread 03")
 
-  @MainActor private func launch() -> XCUIApplication {
+  @MainActor private func launch(largestText: Bool = false) -> XCUIApplication {
     continueAfterFailure = false
     if XCUIDevice.shared.orientation.isLandscape { XCUIDevice.shared.orientation = .portrait }
     let app = XCUIApplication()
     app.launchEnvironment = ["LAYOUT_SCREEN": "tabs", "LAYOUT_NOTICE": "healthy"]
+    if largestText {
+      app.launchArguments += [
+        "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+      ]
+    }
     app.launch()
     return app
   }
@@ -106,6 +111,70 @@ final class TabStripTests: XCTestCase {
     // Slowly: XCTest's quicker drags begin the system's Back but do not finish it (TabSwipeTests).
     left.press(forDuration: 0.05, thenDragTo: right, withVelocity: .slow, thenHoldForDuration: 0)
     XCTAssertTrue(app.buttons["new-thread-dock"].appears(within: 10), "No tab is left of it")
+    app.terminate()
+  }
+
+  /// Closing a tab left of the one on screen leaves that thread's page on screen, and a swipe right
+  /// still reaches the tab now on its left.
+  @MainActor func testClosingATabToTheLeftKeepsThePage() {
+    let app = launch()
+    open(app, first)
+    back(app)
+    open(app, second)
+    back(app)
+    open(app, third)
+    let answer = app.staticTexts.matching(
+      NSPredicate(format: "label BEGINSWITH 'Long answer, paragraph 24:'")
+    )
+    .firstMatch
+    XCTAssertTrue(answer.appears(within: 10), "The third thread's transcript shows")
+
+    element(app, "tab-\(first.0)").press(forDuration: 1)
+    let close = app.buttons["Close tab"]
+    XCTAssertTrue(close.appears(within: 5), "The long press offers Close tab")
+    pause(afterLookStartedAt: .now, atLeast: 1)
+    close.tap()
+    XCTAssertTrue(element(app, "tab-\(first.0)").disappears(within: 10), "The closed tab leaves")
+    pause(afterLookStartedAt: .now, atLeast: 1)
+    XCTAssertTrue(app.navigationBars.staticTexts[third.1].exists, "The third thread stays on screen")
+    XCTAssertTrue(answer.isHittable, "The third thread's page is the one on screen")
+    shot(app, "tab-closed-left")
+
+    let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.4))
+    start.press(
+      forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.4)),
+      withVelocity: .fast, thenHoldForDuration: 0)
+    XCTAssertTrue(
+      app.navigationBars.staticTexts[second.1].appears(within: 10), "A swipe right reaches the second tab")
+    app.terminate()
+  }
+
+  /// At the largest text size the strip's text stops growing at the composer's cap, and a tab is wide
+  /// enough to read and can be tapped.
+  @MainActor func testStripAtTheLargestText() {
+    let app = launch(largestText: true)
+    open(app, first)
+    back(app)
+    open(app, second)
+    back(app)
+    open(app, third)
+    let strip = element(app, "tab-strip")
+    XCTAssertTrue(strip.appears(within: 10), "The strip shows")
+    let nearest = element(app, "tab-\(second.0)")
+    XCTAssertTrue(nearest.exists)
+    XCTAssertTrue(nearest.isHittable, "The tab beside the hairline can be tapped")
+    XCTAssertGreaterThan(nearest.frame.width, 150, "The tab's title has room to be read")
+    XCTAssertGreaterThanOrEqual(
+      nearest.frame.minX, strip.frame.minX, "The tab beside the hairline is inside the strip")
+    XCTAssertLessThanOrEqual(nearest.frame.maxX, strip.frame.maxX)
+    shot(app, "tab-strip-largest-text")
+    nearest.tap()
+    XCTAssertTrue(app.navigationBars.staticTexts[second.1].appears(within: 30), "The tap opens the tab")
+    let other = element(app, "tab-\(first.0)")
+    XCTAssertTrue(other.exists)
+    XCTAssertTrue(other.isHittable, "The first tab can be tapped")
+    XCTAssertGreaterThan(other.frame.width, 150, "The first tab's title has room to be read")
+    shot(app, "tab-strip-largest-text-middle")
     app.terminate()
   }
 }

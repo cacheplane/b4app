@@ -122,6 +122,45 @@ struct LayoutApp: App {
           table: "displayItems", rowId: "item-wide", op: "insert", column: nil, value: .object(item)),
       ])
     }
+    // "tabs": the third thread is a long transcript, so the composer and the strip sit over text when
+    // it is on screen (and a test can tell its page from another's).
+    if screen == "tabs", var turn = changes[2].value?.objectValue,
+      var question = changes[4].value?.objectValue,
+      var answer = changes[5].value?.objectValue
+    {
+      turn["id"] = "turn-long"
+      turn["threadId"] = "thread-3"
+      turn["nativeTurnId"] = "native-turn-long"
+      turn["operationId"] = "op-long"
+      for (key, value) in [("id", "item-long-q"), ("nativeItemId", "native-item-long-q")] {
+        question[key] = .string(value)
+      }
+      question["threadId"] = "thread-3"
+      question["turnId"] = "turn-long"
+      question["sequence"] = 1
+      question["payload"] = ["text": "Walk me through the whole sync path, step by step."]
+      answer["id"] = "item-long-a"
+      answer["threadId"] = "thread-3"
+      answer["turnId"] = "turn-long"
+      answer["nativeItemId"] = "native-item-long-a"
+      answer["sequence"] = 2
+      let paragraphs = (1...24).map {
+        "Long answer, paragraph \($0): the phone reads its mirror first, then asks the hub for what "
+          + "changed since its last sequence, applies each row in order, and tells the views once."
+      }
+      answer["payload"] = ["text": .string(paragraphs.joined(separator: "\n\n"))]
+      _ = try! store.apply([
+        StoredChange(
+          hubSeq: 3000, deviceId: "mac-1", deviceSeq: 3000, wall: changes[2].wall,
+          table: "turns", rowId: "turn-long", op: "insert", column: nil, value: .object(turn)),
+        StoredChange(
+          hubSeq: 3001, deviceId: "mac-1", deviceSeq: 3001, wall: changes[4].wall,
+          table: "displayItems", rowId: "item-long-q", op: "insert", column: nil, value: .object(question)),
+        StoredChange(
+          hubSeq: 3002, deviceId: "mac-1", deviceSeq: 3002, wall: changes[5].wall,
+          table: "displayItems", rowId: "item-long-a", op: "insert", column: nil, value: .object(answer)),
+      ])
+    }
     let connection = FakeHubLinkConnection()
     self.connection = connection
     let relay = MirrorRelay(

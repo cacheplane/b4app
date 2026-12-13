@@ -91,6 +91,40 @@ final class TabSwipeTests: XCTestCase {
     app.terminate()
   }
 
+  /// From the screen's left edge on a tab that is not the first, a swipe right pages to the left tab
+  /// rather than going back; on the first tab a swipe right on the message capsule is the system's Back.
+  @MainActor func testEdgeAndCapsuleSwipesRight() {
+    let app = launch()
+    open(app, first)
+    back(app)
+    open(app, second)
+    back(app)
+    open(app, third)
+
+    // Slowly, as Back is swiped elsewhere: a slow drag is one that would finish the system's Back.
+    let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.4)).withOffset(
+      CGVector(dx: 2, dy: 0))
+    edge.press(
+      forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.4)),
+      withVelocity: .slow, thenHoldForDuration: 0)
+    XCTAssertTrue(title(app, second).appears(within: 10), "A left-edge swipe on the third tab pages left")
+    XCTAssertFalse(app.buttons["new-thread-dock"].exists, "It does not go back")
+    shot(app, "tab-swipe-edge")
+
+    swipe(app, left: false)
+    XCTAssertTrue(title(app, first).appears(within: 10), "A swipe right pages to the first tab")
+    let capsule = editor(app)
+    XCTAssertTrue(capsule.appears(within: 10))
+    let origin = app.coordinate(withNormalizedOffset: .zero)
+    let start = origin.withOffset(CGVector(dx: capsule.frame.minX + 20, dy: capsule.frame.midY))
+    start.press(
+      forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: app.frame.width * 0.6, dy: 0)),
+      withVelocity: .slow, thenHoldForDuration: 0)
+    XCTAssertTrue(
+      app.buttons["new-thread-dock"].appears(within: 10), "A capsule swipe right on the first tab goes back")
+    app.terminate()
+  }
+
   /// The same swipes with Reduce Motion on: the pages cross-fade, and a code block still keeps its swipe.
   @MainActor func testSwipesUnderReduceMotion() {
     let app = launch(reduceMotion: true)
