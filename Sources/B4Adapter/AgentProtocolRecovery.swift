@@ -117,7 +117,8 @@ extension AgentProtocol {
       case "memory":
         keys = ["namespace", "identity", "oldId", "oldContent", "newContent"]
       case "subagent":
-        keys = ["parentRouteId", "subagentName", "subagentRouteId", "inputPreview"]
+        keys =
+          ["parentRouteId", "subagentName", "subagentRouteId", "inputPreview"]
           + (fields["reason"] == nil ? [] : ["reason"])
       default:
         return nil
