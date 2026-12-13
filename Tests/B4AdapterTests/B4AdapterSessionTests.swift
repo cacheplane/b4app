@@ -31,24 +31,34 @@ private let agentID = "/chat#agent"
             action: .start(message: UUID(), text: "hello")))
         #expect(ack.root == nil && ack.receipt == nil)
         var events: [String] = []
+        var streamed = ""
         for try await sample in stream.events {
           guard case .event(let event) = sample.frame,
             case .string(let name) = event.params["data"]?["event"]
           else { throw AgentProtocolTransportError.invalidResponse }
           #expect(event.seq == nil && event.correlation == nil)
           events.append(name)
+          if name == "content-block-delta" {
+            let delta = event.params["data"]?["delta"]
+            guard delta?["type"] == .string("text-delta"), case .string(let text) = delta?["text"] else {
+              throw AgentProtocolTransportError.invalidResponse
+            }
+            streamed += text
+          }
           if name == "completed" { break }
         }
         #expect(
           events == [
-            "started", "message-start", "content-block-start", "content-block-finish",
-            "content-block-start", "content-block-finish", "message-finish", "completed",
+            "started", "message-start", "content-block-start", "content-block-delta",
+            "content-block-finish", "content-block-start", "content-block-delta", "content-block-finish",
+            "message-finish", "completed",
           ])
         let run = try await client.run(id: ack.run)
         #expect(run.threadID == id && run.status == .success)
         let thread = try await client.thread(id: id)
         #expect(thread.messages?.map(\.role) == ["user", "assistant"])
-        #expect(thread.messages?.last?.content.publicText == "Hello from fake B4.")
+        #expect(streamed == "Hello from fake B4.")
+        #expect(thread.messages?.last?.content.publicText == streamed)
         let ledger = try fixture.ledger()
         let routes = ledger.requests.map { "\($0.method) \($0.path)" }
         #expect(
@@ -163,7 +173,13 @@ private let agentID = "/chat#agent"
         let older = try await client.history(thread: id, before: before)
         #expect(older.first?.history.lineage.originRunID?.rawValue == root)
         #expect(try await client.run(id: root).status == .interrupted)
-        #expect(try fixture.ledger().effects["input.respond"] == 1)
+        let retry = try await client.command(threadID: id.uuidString.lowercased(), command: answer)
+        let same = try AgentProtocol.responseReceipt(retry, command: answer, id: op, root: root)
+        #expect(same.replayed && same.runID == receipt.runID)
+        let ledger = try fixture.ledger()
+        #expect(ledger.effects["input.respond"] == 1)
+        let counts = waiting.pending.map { ledger.effects["tool." + $0.data.interruptID] }
+        #expect(counts == [1, 0])
       }
     }
   }

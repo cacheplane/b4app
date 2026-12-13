@@ -239,10 +239,10 @@ B4APP_LIVE_CLAUDE=1 swift test --filter ClaudeLive
 ```
 
 ```bash
-B4APP_LIVE_B4_URL=http://127.0.0.1:3001 B4APP_LIVE_B4_ROUTE=/chat#agent swift test --filter B4Live
+B4APP_LIVE_B4_URL=http://127.0.0.1:3001 B4APP_LIVE_B4_AGENT_ID='/chat#agent' swift test --filter B4Live
 ```
 
-The B4 live check needs a server you run yourself: a B4 project with one `agent()` route, started with `b4 dev --port 3001 --env-file .env` where that `.env` holds the model provider key, or the same project registered with `server add` and started by the app. This repo's `.env` is gitignored for exactly that; B4 keeps the provider key, the app never sees it. On the owner's Mac the trusted project is `~/repos/b4app-live-check`.
+Use a matching Agent Protocol B4 v1 candidate and the exact agent ID from its catalog. The example assumes a server on loopback. For a remote candidate use HTTPS. If the endpoint requires a bearer, supply it through `B4APP_LIVE_B4_SECRET`. Keep the model provider key on the server. This opt-in test creates a thread and makes real provider calls.
 
 ### Protocol qualification
 

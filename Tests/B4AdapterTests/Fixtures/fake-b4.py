@@ -242,7 +242,10 @@ def reply(thread, run):
     item = {"id": identifier(), "role": "assistant", "content": blocks}
     emit(thread, "messages", {"event": "message-start", "role": "ai", "id": item["id"]})
     for index, block in enumerate(blocks):
-        emit(thread, "messages", {"event": "content-block-start", "index": index, "content": block})
+        emit(thread, "messages", {"event": "content-block-start", "index": index,
+                                  "content": {"type": "text", "text": ""}})
+        emit(thread, "messages", {"event": "content-block-delta", "index": index,
+                                  "delta": {"type": "text-delta", "text": block["text"]}})
         emit(thread, "messages", {"event": "content-block-finish", "index": index, "content": block})
     emit(thread, "messages", {"event": "message-finish"})
     message(thread, run, item)
@@ -258,6 +261,7 @@ def park(thread, run):
         data["payload"]["request"].update(detail="echo %d" % i, toolCallId=identifier())
         data["b4"].update(pausedGeneration=pause, proposalHash=identifier(), grant="private-" + identifier())
         thread["pending"].append(prompt)
+        STATE["ledger"]["effects"]["tool." + data["interruptId"]] = 0
         # Authority is available only in an authorized Thread read.
         emit(thread, "input.requested", {"interruptId": data["interruptId"], "payload": data["payload"]})
 
@@ -398,6 +402,10 @@ def execute(thread, command):
     elif method == "input.respond":
         require(set(params) == {"metadata", "responses"}, "incomplete_responses")
         validate_answers(thread, params["responses"])
+        # Only after the complete answer set validates can any simulated tool take effect.
+        for entry in params["responses"]:
+            if entry["response"]["decision"] == "once":
+                effect("tool." + entry["interruptId"])
         run = start(thread, submission, previous=previous)
     else:
         require(set(params) == {"checkpointId"})

@@ -7,7 +7,8 @@ import WorkspaceProtocol
 @Suite struct B4AdapterTests {
   @Test func rawFramingAtEveryByteBoundary() throws {
     let wire =
-      "\u{FEFF}: heartbeat\r\nid: cursor\rretry: 25\nevent: future\r\ndata: héllo 🌅\r\ndata: second\r\n\r\n"
+      "\u{FEFF}: heartbeat\r\nid: cursor\rretry: 25\nevent: future\r\n"
+      + "data: héllo 🌅\r\ndata: second\r\n\r\n"
       + "id: invalid\u{0}\nretry: -3\ndata: next\n\ndata: incomplete\n"
     let bytes = Array(wire.utf8)
     for index in 0...bytes.count {
