@@ -184,7 +184,7 @@ final class BannerLayoutTests: XCTestCase {
     app.buttons["composer-plus"].tap()
     let place = app.buttons["menu-place"]
     XCTAssertTrue(place.appears(within: 5))
-    XCTAssertEqual(place.label, "No folder")
+    XCTAssertEqual(place.label, "Environment, No folder")
     place.tap()
     let sheet = app.descendants(matching: .any).matching(identifier: "place-sheet").firstMatch
     XCTAssertTrue(sheet.appears(within: 5), "The place opens the Start in sheet")
@@ -197,6 +197,6 @@ final class BannerLayoutTests: XCTestCase {
     XCTAssertTrue(sheet.disappears(within: 5), "Choosing closes the sheet")
     app.buttons["composer-plus"].tap()
     XCTAssertTrue(place.appears(within: 5))
-    XCTAssertEqual(place.label, "Layout environment")
+    XCTAssertEqual(place.label, "Environment, Layout environment")
   }
 }

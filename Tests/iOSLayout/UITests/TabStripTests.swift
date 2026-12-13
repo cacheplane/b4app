@@ -1,0 +1,87 @@
+import XCTest
+
+/// The iPhone's tab strip (D-287): a glass strip of the other open threads under the composer. The
+/// thread on screen is never in it; a tap switches to a tab, a long press closes one, and the strip
+/// goes while the keyboard is up.
+final class TabStripTests: XCTestCase {
+  private let first = ("thread-1", "Fix the login bug")
+  private let second = ("thread-2", "Layout thread 02")
+  private let third = ("thread-3", "Layout thread 03")
+
+  @MainActor private func launch() -> XCUIApplication {
+    continueAfterFailure = false
+    if XCUIDevice.shared.orientation.isLandscape { XCUIDevice.shared.orientation = .portrait }
+    let app = XCUIApplication()
+    app.launchEnvironment = ["LAYOUT_SCREEN": "tabs", "LAYOUT_NOTICE": "healthy"]
+    app.launch()
+    return app
+  }
+
+  @MainActor private func shot(_ app: XCUIApplication, _ name: String) {
+    let attachment = XCTAttachment(screenshot: app.screenshot())
+    attachment.name = name
+    attachment.lifetime = .keepAlways
+    add(attachment)
+  }
+
+  /// Opens a thread from the list and waits for its title.
+  @MainActor private func open(_ app: XCUIApplication, _ thread: (String, String)) {
+    let row = app.buttons.matching(identifier: "thread-row")
+      .matching(NSPredicate(format: "label CONTAINS %@", thread.1)).firstMatch
+    XCTAssertTrue(row.appears(within: 60), "The list shows \(thread.1)")
+    row.tap()
+    XCTAssertTrue(app.navigationBars.staticTexts[thread.1].appears(within: 30))
+  }
+
+  @MainActor private func back(_ app: XCUIApplication) {
+    app.navigationBars.buttons.element(boundBy: 0).tap()
+    XCTAssertTrue(app.buttons["new-thread-dock"].appears(within: 30), "Back returns to the list")
+  }
+
+  @MainActor private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+    app.descendants(matching: .any).matching(identifier: id).firstMatch
+  }
+
+  @MainActor func testStripHoldsTheOtherTabs() {
+    let app = launch()
+    open(app, first)
+    back(app)
+    open(app, second)
+    back(app)
+    open(app, third)
+
+    let strip = element(app, "tab-strip")
+    XCTAssertTrue(strip.appears(within: 10), "The strip shows under the composer")
+    XCTAssertTrue(element(app, "tab-\(first.0)").exists)
+    XCTAssertTrue(element(app, "tab-\(second.0)").exists)
+    XCTAssertFalse(element(app, "tab-\(third.0)").exists, "The thread on screen is not in the strip")
+    shot(app, "tab-strip")
+
+    // A tap switches to the tab.
+    element(app, "tab-\(first.0)").tap()
+    XCTAssertTrue(app.navigationBars.staticTexts[first.1].appears(within: 30), "The tap opens the tab")
+    XCTAssertTrue(element(app, "tab-\(third.0)").appears(within: 10), "The thread left is in the strip")
+    XCTAssertFalse(element(app, "tab-\(first.0)").exists)
+
+    // A long press offers Close tab.
+    element(app, "tab-\(second.0)").press(forDuration: 1)
+    let close = app.buttons["Close tab"]
+    XCTAssertTrue(close.appears(within: 5), "The long press offers Close tab")
+    XCTAssertTrue(app.buttons["Close other tabs"].exists)
+    shot(app, "tab-menu")
+    close.tap()
+    XCTAssertTrue(element(app, "tab-\(second.0)").disappears(within: 10), "The closed tab leaves")
+    XCTAssertTrue(element(app, "tab-\(third.0)").exists)
+
+    // Writing hides the strip.
+    let editor = app.descendants(matching: .any).matching(
+      NSPredicate(
+        format: "identifier == 'composer' AND (elementType == %d OR elementType == %d)",
+        XCUIElement.ElementType.textField.rawValue, XCUIElement.ElementType.textView.rawValue)
+    ).firstMatch
+    editor.tap()
+    XCTAssertTrue(strip.disappears(within: 10), "The strip goes while the keyboard is up")
+    shot(app, "tab-strip-keyboard")
+    app.terminate()
+  }
+}

@@ -84,8 +84,9 @@ struct LayoutApp: App {
           value: try! JSONValue(encoding: folder)),
       ])
     }
-    if screen == "scrolling", let template = changes[1].value?.objectValue {
-      for index in 2...35 {
+    // "tabs": three threads to open as the iPhone's tabs.
+    if screen == "scrolling" || screen == "tabs", let template = changes[1].value?.objectValue {
+      for index in 2...(screen == "tabs" ? 3 : 35) {
         let id = "thread-\(index)"
         var value = template
         value["id"] = .string(id)

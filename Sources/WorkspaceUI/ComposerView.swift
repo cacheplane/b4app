@@ -113,6 +113,8 @@ struct ComposerView: View {
             sendOrStop
           }
           .slashCompletions(slash, placement: .above) { chooseSlash() }
+          // The other open threads, where the picker row was; gone while the draft is being written.
+          if model.tabsEnabled { ThreadTabStrip(model: model, hidden: focused) }
         #endif
       } else {
         ComposerField(

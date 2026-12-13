@@ -225,16 +225,22 @@ struct ComposerPickerMenu: View {
 
   /// The place in its own words, as the row shows it: a draft's opens the "Start in" sheet, a thread's
   /// is shown but fixed. One title, no subtitle: a button's subtitle did not always draw in the menu.
+  /// VoiceOver reads it as the row's place does, "Environment, <place>": in one label, since a menu
+  /// item drops an accessibility value.
   @ViewBuilder private var place: some View {
     switch source {
     case .draft(let draft):
       // A remote B4 has no environment; the runtime menu is the way back to one.
-      Button(draft.isRemoteB4 ? "No folder" : ComposerSummary.placeText(draft)) { openPlaces() }
+      let text = draft.isRemoteB4 ? "No folder" : ComposerSummary.placeText(draft)
+      Button(text) { openPlaces() }
         .disabled(draft.isRemoteB4)
+        .accessibilityLabel("Environment, \(text)")
         .accessibilityIdentifier("menu-place")
     case .thread(let thread):
-      Button(ComposerSummary.placeText(thread, in: model)) {}
+      let text = ComposerSummary.placeText(thread, in: model)
+      Button(text) {}
         .disabled(true)
+        .accessibilityLabel("Environment, \(text)")
         .accessibilityIdentifier("menu-place")
     }
   }

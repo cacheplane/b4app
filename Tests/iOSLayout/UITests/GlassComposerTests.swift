@@ -83,7 +83,9 @@ final class GlassComposerTests: XCTestCase {
     plus.tap()
     let place = app.buttons["menu-place"]
     XCTAssertTrue(place.appears(within: 5), "＋ holds the place")
-    XCTAssertEqual(place.label, "No folder", "The place is named by the draft's choice")
+    XCTAssertEqual(
+      place.label, "Environment, No folder",
+      "VoiceOver names the item as the row's place, by the draft's choice")
     XCTAssertTrue(item(app, "Permissions").exists)
     XCTAssertTrue(item(app, "Runtime").exists)
     shot(app, "new-thread-menu")

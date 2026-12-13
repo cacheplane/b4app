@@ -205,6 +205,10 @@ struct NewThreadView: View {
           .onChange(of: draft.text) { old, new in slash.textChanged(from: old, to: new) }
           .placeSheet(for: .draft(draft), isPresented: $showingPlaces)
           statusLine(draft)
+          // The open threads, with no gap: no tab is on screen here.
+          if model.tabsEnabled {
+            ThreadTabStrip(model: model, hidden: focused, topPadding: LLA.Space.s)
+          }
         }
       #endif
       if !compact {
