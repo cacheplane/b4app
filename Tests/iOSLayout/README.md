@@ -17,6 +17,8 @@ Three journeys, five app launches (D-244), the glass composer's checks, the tab 
 
 Every layout check confirms the screen's title is drawn (from its own screenshot), that a notice does not cover the title or the navigation buttons, and that the list's controls can be hit. The banner's copy, precedence and timestamps are checked by `SyncBannerContentTests` in the Swift package.
 
+The fixture app logs when its main thread stalls for more than a second and when each touch reaches it (`Harness/FixtureTrace.swift`, lines starting `LAYOUT-TRACE` in the Simulator's log); CI saves them as `layout-trace.log` beside the results, to read a failed gesture test by. A swipe that must end in the system's Back is `swipeBack` (`UITests/Waits.swift`): Back finishes only once the page is past the middle of the screen.
+
 The script fails when xcodebuild fails or when the run executed no test. To run one journey:
 
 ```sh
