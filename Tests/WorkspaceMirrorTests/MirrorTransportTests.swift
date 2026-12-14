@@ -532,6 +532,31 @@ private final class WriteCounter: Sendable {
     await h.relay.stop()
   }
 
+  @Test func aPeekReadKeepsTheWatchAndTheOverlayOnTheOpenThread() async throws {
+    let (store, h, socket) = try await relayedMirror()
+    let client = WorkspaceClient(transport: MirrorTransport(store: store, version: "0.2.0", relay: h.relay))
+    _ = try await client.ready()
+    var events = (await client.events()).makeAsyncIterator()
+    _ = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+    #expect(try await RelayHarness.nextFrame(socket) == .watch(threadId: "thread-1"))
+    let started = agent("item-9", native: "native-item-9", text: "", sequence: 9)
+    socket.deliver(.event(try itemEvent(.messageStarted, started)))
+    _ = try await collect(&events, until: .messageStarted)
+
+    // A neighbour's read is a peek: it answers from the store and moves neither the watch nor the overlay.
+    let peeked = try await client.request(ThreadRead.self, .init(threadId: "thread-2", peek: true))
+    #expect(peeked.thread.id == "thread-2")
+    #expect(await h.relay.watched == ["thread-1"])
+    let reread = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+    #expect(reread.items.map(\.id) == ["item-1", "item-2", "item-3", "item-4", "item-9"])
+    // Reading thread-1 again sends nothing: the next frame is thread-2's watch, from an ordinary read.
+    _ = try await client.request(ThreadRead.self, .init(threadId: "thread-2"))
+    #expect(try await RelayHarness.nextFrame(socket) == .unwatch(threadId: "thread-1"))
+    #expect(try await RelayHarness.nextFrame(socket) == .watch(threadId: "thread-2"))
+    await client.close()
+    await h.relay.stop()
+  }
+
   @Test func lateDeltaForACompletedItemIsIgnored() async throws {
     let (store, h, socket) = try await relayedMirror()
     let client = WorkspaceClient(transport: MirrorTransport(store: store, version: "0.2.0", relay: h.relay))

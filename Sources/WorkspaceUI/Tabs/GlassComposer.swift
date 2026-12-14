@@ -1,0 +1,112 @@
+#if os(iOS)
+  import SwiftUI
+
+  /// The iPhone's composer (D-288): one glass cluster of a 44 pt ＋ and a capsule holding the draft and
+  /// its round control. The ＋ opens a menu of what the picker row under the field held (the place,
+  /// the permission, the runtime · model), so the row is gone on a compact width. The glass is the
+  /// system's own; Reduce Transparency makes it opaque.
+  ///
+  /// The caller owns what the text means and supplies the menu's items and the trailing control, sized
+  /// as `ComposerField`'s are. A sideways swipe on the capsule while the draft is not being written
+  /// calls `onSwipe` with the side of the tab to go to (`ThreadTabs.Side.swiped`), as Safari's bar
+  /// does; while it is being written a drag there moves the caret or the selection instead.
+  struct GlassComposer<Trailing: View, Menu: View>: View {
+    @Binding var text: String
+    let placeholder: String
+    var focused: FocusState<Bool>.Binding
+    let onSlashKey: ((SlashKey) -> Bool)?
+    let onReturn: () -> Void
+    let onSwipe: (ThreadTabs.Side) -> Void
+    /// Turns the draft and its control off while the menu stays live (the phone's Mac unreachable).
+    let fieldDisabled: Bool
+    let menu: Menu
+    let trailing: Trailing
+    @Namespace private var glass
+    /// Grows the line and the ＋ with Dynamic Type, as `ComposerField` grows its line.
+    @ScaledMetric(relativeTo: .callout) private var growth: CGFloat = 1
+    /// One line of draft text, measured, so the first line sits centred in the 44 pt line.
+    @State private var lineHeight: CGFloat = 20
+
+    init(
+      text: Binding<String>, placeholder: String, focused: FocusState<Bool>.Binding,
+      onSlashKey: ((SlashKey) -> Bool)?, onReturn: @escaping () -> Void,
+      onSwipe: @escaping (ThreadTabs.Side) -> Void, fieldDisabled: Bool = false,
+      @ViewBuilder menu: () -> Menu, @ViewBuilder trailing: () -> Trailing
+    ) {
+      _text = text
+      self.placeholder = placeholder
+      self.focused = focused
+      self.onSlashKey = onSlashKey
+      self.onReturn = onReturn
+      self.onSwipe = onSwipe
+      self.fieldDisabled = fieldDisabled
+      self.menu = menu()
+      self.trailing = trailing()
+    }
+
+    private var scale: CGFloat { ComposerField<EmptyView>.scale(growth) }
+    /// 44 pt at the default text size.
+    private var lineSize: CGFloat { ComposerField<EmptyView>.line * scale }
+    private var insetSize: CGFloat { ComposerField<EmptyView>.inset * scale }
+    private var textTop: CGFloat { max((lineSize - lineHeight) / 2, insetSize) }
+
+    var body: some View {
+      GlassEffectContainer(spacing: LLA.Space.s) {
+        HStack(alignment: .bottom, spacing: LLA.Space.s) {
+          plus
+          capsule
+        }
+      }
+      .background(alignment: .topLeading) {
+        Text("Ag").font(LLAFont.composer)
+          .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { lineHeight = $0 }
+          .hidden()
+          .accessibilityHidden(true)
+      }
+    }
+
+    private var plus: some View {
+      SwiftUI.Menu {
+        menu
+      } label: {
+        Label("Options", systemImage: "plus")
+          .labelStyle(.iconOnly)
+          .font(.system(size: 17 * scale, weight: .semibold))
+          .foregroundStyle(LLA.Color.ink)
+          .frame(width: lineSize, height: lineSize)
+          .contentShape(Circle())
+      }
+      .menuIndicator(.hidden)
+      // Glass on the 44 pt circle itself: `.buttonStyle(.glass)` padded it to 58 pt, taller than the
+      // capsule beside it.
+      .buttonStyle(.plain)
+      .glassEffect(.regular.interactive(), in: .circle)
+      .glassEffectID("plus", in: glass)
+      .accessibilityIdentifier("composer-plus")
+    }
+
+    /// The draft on the leading side, the control at the trailing end, both at the line's bottom so
+    /// the control stays by the last line as the draft grows.
+    private var capsule: some View {
+      HStack(alignment: .bottom, spacing: LLA.Space.s) {
+        ComposerEditor(
+          text: $text, placeholder: placeholder, focused: focused, onSlashKey: onSlashKey, onReturn: onReturn
+        )
+        .padding(.leading, ComposerField<EmptyView>.textLeading - insetSize)
+        .padding(.vertical, textTop - insetSize)
+        trailing
+      }
+      .padding(insetSize)
+      .frame(minHeight: lineSize)
+      .disabled(fieldDisabled)
+      .glassEffect(.regular.interactive(), in: .rect(cornerRadius: lineSize / 2))
+      .glassEffectID("capsule", in: glass)
+      .simultaneousGesture(
+        DragGesture(minimumDistance: 24).onEnded { value in
+          if let side = ThreadTabs.Side.swiped(value.translation) { onSwipe(side) }
+        },
+        isEnabled: !focused.wrappedValue
+      )
+    }
+  }
+#endif

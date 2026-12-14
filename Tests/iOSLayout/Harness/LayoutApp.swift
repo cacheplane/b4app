@@ -84,8 +84,9 @@ struct LayoutApp: App {
           value: try! JSONValue(encoding: folder)),
       ])
     }
-    if screen == "scrolling", let template = changes[1].value?.objectValue {
-      for index in 2...35 {
+    // "tabs": three threads to open as the iPhone's tabs.
+    if screen == "scrolling" || screen == "tabs", let template = changes[1].value?.objectValue {
+      for index in 2...(screen == "tabs" ? 3 : 35) {
         let id = "thread-\(index)"
         var value = template
         value["id"] = .string(id)
@@ -97,6 +98,68 @@ struct LayoutApp: App {
             table: "threads", rowId: id, op: "insert", column: nil, value: .object(value))
         ])
       }
+    }
+    // "tabs": the second thread's answer holds a code block wider than the screen, which scrolls
+    // sideways under a swipe that would otherwise page between tabs.
+    if screen == "tabs", var turn = changes[2].value?.objectValue, var item = changes[5].value?.objectValue {
+      turn["id"] = "turn-wide"
+      turn["threadId"] = "thread-2"
+      turn["nativeTurnId"] = "native-turn-wide"
+      turn["operationId"] = "op-wide"
+      item["id"] = "item-wide"
+      item["threadId"] = "thread-2"
+      item["turnId"] = "turn-wide"
+      item["nativeItemId"] = "native-item-wide"
+      item["sequence"] = 1
+      let line = "let wide = [" + (1...40).map { "\"value \($0)\"" }.joined(separator: ", ") + "]"
+      item["payload"] = ["text": .string("Here is the list:\n\n```swift\n\(line)\n```\n")]
+      _ = try! store.apply([
+        StoredChange(
+          hubSeq: 2000, deviceId: "mac-1", deviceSeq: 2000, wall: changes[2].wall,
+          table: "turns", rowId: "turn-wide", op: "insert", column: nil, value: .object(turn)),
+        StoredChange(
+          hubSeq: 2001, deviceId: "mac-1", deviceSeq: 2001, wall: changes[5].wall,
+          table: "displayItems", rowId: "item-wide", op: "insert", column: nil, value: .object(item)),
+      ])
+    }
+    // "tabs": the third thread is a long transcript, so the composer and the strip sit over text when
+    // it is on screen (and a test can tell its page from another's).
+    if screen == "tabs", var turn = changes[2].value?.objectValue,
+      var question = changes[4].value?.objectValue,
+      var answer = changes[5].value?.objectValue
+    {
+      turn["id"] = "turn-long"
+      turn["threadId"] = "thread-3"
+      turn["nativeTurnId"] = "native-turn-long"
+      turn["operationId"] = "op-long"
+      for (key, value) in [("id", "item-long-q"), ("nativeItemId", "native-item-long-q")] {
+        question[key] = .string(value)
+      }
+      question["threadId"] = "thread-3"
+      question["turnId"] = "turn-long"
+      question["sequence"] = 1
+      question["payload"] = ["text": "Walk me through the whole sync path, step by step."]
+      answer["id"] = "item-long-a"
+      answer["threadId"] = "thread-3"
+      answer["turnId"] = "turn-long"
+      answer["nativeItemId"] = "native-item-long-a"
+      answer["sequence"] = 2
+      let paragraphs = (1...24).map {
+        "Long answer, paragraph \($0): the phone reads its mirror first, then asks the hub for what "
+          + "changed since its last sequence, applies each row in order, and tells the views once."
+      }
+      answer["payload"] = ["text": .string(paragraphs.joined(separator: "\n\n"))]
+      _ = try! store.apply([
+        StoredChange(
+          hubSeq: 3000, deviceId: "mac-1", deviceSeq: 3000, wall: changes[2].wall,
+          table: "turns", rowId: "turn-long", op: "insert", column: nil, value: .object(turn)),
+        StoredChange(
+          hubSeq: 3001, deviceId: "mac-1", deviceSeq: 3001, wall: changes[4].wall,
+          table: "displayItems", rowId: "item-long-q", op: "insert", column: nil, value: .object(question)),
+        StoredChange(
+          hubSeq: 3002, deviceId: "mac-1", deviceSeq: 3002, wall: changes[5].wall,
+          table: "displayItems", rowId: "item-long-a", op: "insert", column: nil, value: .object(answer)),
+      ])
     }
     let connection = FakeHubLinkConnection()
     self.connection = connection
@@ -150,6 +213,11 @@ struct LayoutApp: App {
             hasCamera: screen != "sign-in-no-camera", scan: {}, enroll: {}, sheetClosed: {})
         )
         .preferredColorScheme(ProcessInfo.processInfo.environment["LAYOUT_DARK"] == "1" ? .dark : .light)
+        .overlay(alignment: .topLeading) { ReduceMotionProbe() }
+        // Reduce Motion as the views read it, without changing the Simulator's own setting.
+        .environment(
+          \._accessibilityReduceMotion, ProcessInfo.processInfo.environment["LAYOUT_REDUCE_MOTION"] == "1"
+        )
         .overlay(alignment: .bottomTrailing) {
           if screen.hasPrefix("notification"), !notificationSynced {
             VStack {
@@ -231,6 +299,21 @@ struct LayoutApp: App {
     if notice == "action-error", screen != "detail" {
       _ = await model.settledLink()
       model.lastError = "The requested action could not be completed."
+    }
+  }
+}
+
+/// A 1 pt mark the tests find while the views read Reduce Motion as on (`LAYOUT_REDUCE_MOTION`).
+private struct ReduceMotionProbe: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  var body: some View {
+    if reduceMotion {
+      Color.clear
+        .frame(width: 1, height: 1)
+        .accessibilityElement()
+        .accessibilityLabel("Reduce Motion")
+        .accessibilityIdentifier("fixture.reduce-motion")
     }
   }
 }

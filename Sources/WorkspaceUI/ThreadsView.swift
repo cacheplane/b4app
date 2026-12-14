@@ -49,6 +49,8 @@ struct ThreadDetailView: View {
   @State private var deleting: ConversationThread?
   @State private var newTitle = ""
   @Environment(\.dynamicTypeSize) private var typeSize
+  /// The iPhone's draft is being written (`ComposerFocusKey`), so the tab pager holds still.
+  @State private var composing = false
 
   private var connection: Connection? { model.connection(id: thread.connectionId) }
 
@@ -61,7 +63,21 @@ struct ThreadDetailView: View {
         HostNotice(message: notice)
         if notice.kind != .reconnecting { Hairline() }
       }
-      if let detail = model.detail, detail.thread.id == thread.id {
+      #if os(iOS)
+        let live = model.detail.flatMap { $0.thread.id == thread.id ? $0 : nil }
+      #endif
+      if pages {
+        #if os(iOS)
+          // The iPhone's tabs as pages; the composer stays put while they slide under it.
+          // The bar is the pager's, so the system's soft scroll edge goes to the pager's sideways
+          // scroll view and never reaches the transcript; `BarScrim` fades the text under the glass.
+          ThreadPager(model: model, live: live, composing: composing)
+            .safeAreaBar(edge: .bottom, spacing: 0) {
+              if let live { bottom(live).background { BarScrim() } }
+            }
+            .onPreferenceChange(ComposerFocusKey.self) { composing = $0 }
+        #endif
+      } else if let detail = model.detail, detail.thread.id == thread.id {
         #if os(iOS)
           // The transcript scrolls on under the composer, behind the system's soft scroll edge, as in
           // Messages; a rule or a hard cut above the field is not needed.
@@ -88,9 +104,7 @@ struct ThreadDetailView: View {
       // copy, so the transcript starts under one title rather than two.
       .navigationBarTitleDisplayMode(.inline)
     #endif
-    .task(id: thread.id) {
-      if model.detail?.thread.id != thread.id { await model.openThread(id: thread.id) }
-    }
+    .task(id: thread.id) { await model.openShownThread(id: thread.id) }
     .toolbar {
       #if os(macOS)
         // At the trailing edge: the bar has no title to push them there, and its middle is the
@@ -114,6 +128,17 @@ struct ThreadDetailView: View {
       Text("The title is local to this app; the runtime's own history is not changed.")
     }
     .deleteThreadAlert(model: model, thread: $deleting)
+  }
+
+  /// The iPhone shows the thread as one of its tabs' pages (D-288): while it is the current tab on
+  /// screen and is read, or once it is.
+  private var pages: Bool {
+    #if os(iOS)
+      return model.tabsEnabled && model.tabs.onScreen && model.tabs.current == thread.id
+        && (model.detail?.thread.id == thread.id || model.detailLoading)
+    #else
+      return false
+    #endif
   }
 
   private func transcript(_ detail: ThreadDetail) -> some View {
@@ -163,6 +188,10 @@ struct ThreadDetailView: View {
     }
     .accessibilityIdentifier("archive")
     #if os(iOS)
+      if model.tabsEnabled {
+        Button("Close tab", systemImage: "xmark.square") { Task { await model.closeTab(thread.id) } }
+          .accessibilityIdentifier("close-tab")
+      }
       Divider()
     #endif
     Button("Delete…", systemImage: "trash", role: .destructive) { deleting = thread }
@@ -329,3 +358,35 @@ struct TurnStatusBadge: View {
     }
   }
 }
+
+#if os(iOS)
+  /// The fade behind the iPhone's composer and tab strip (D-288): the transcript blurs and sinks into
+  /// the page's colour as it passes under them, as under the system's soft scroll edge, so the glass
+  /// and the strip's muted titles are read over a quiet ground and not over sharp text. It starts a
+  /// little above the bar and runs to the bottom of the screen.
+  private struct BarScrim: View {
+    private static let lead: CGFloat = 28
+
+    var body: some View {
+      ZStack {
+        Rectangle().fill(.ultraThinMaterial)
+          .mask(fade(to: 1, by: 0.35))
+        fade(to: 0.8, by: 0.5)
+      }
+      .padding(.top, -Self.lead)
+      .ignoresSafeArea(edges: .bottom)
+      .allowsHitTesting(false)
+      .accessibilityHidden(true)
+    }
+
+    /// Clear at the top, `opacity` of the page's colour from `stop` of the way down.
+    private func fade(to opacity: Double, by stop: Double) -> LinearGradient {
+      LinearGradient(
+        stops: [
+          .init(color: LLA.Color.bg.opacity(0), location: 0),
+          .init(color: LLA.Color.bg.opacity(opacity), location: stop),
+          .init(color: LLA.Color.bg.opacity(opacity), location: 1),
+        ], startPoint: .top, endPoint: .bottom)
+    }
+  }
+#endif

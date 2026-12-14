@@ -25,6 +25,15 @@ private func parse(_ json: String) throws -> ParsedCommand { try parseCommand(Da
     #expect(try send.params(for: TurnSend.self) == TurnSend.Params(threadId: "t", text: "hi"))
   }
 
+  @Test func aPeekIsOnTheWireOnlyWhenItIsTrue() throws {
+    let plain = try JSONValue(encoding: ThreadRead.Params(threadId: "t"))
+    #expect(plain == ["threadId": "t"])
+    let peek = try JSONValue(encoding: ThreadRead.Params(threadId: "t", peek: true))
+    #expect(peek == ["threadId": "t", "peek": true])
+    #expect(try plain.decode(ThreadRead.Params.self).peek == false)
+    #expect(try peek.decode(ThreadRead.Params.self) == ThreadRead.Params(threadId: "t", peek: true))
+  }
+
   @Test func everyNewMethodDeclaresItsMutationFlag() {
     let mutations: Set<WorkspaceProtocol.Method> = [
       .connectionAdd, .connectionInspect, .connectionLogin, .threadCreate, .threadUpdate, .threadReconcile,

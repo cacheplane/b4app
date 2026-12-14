@@ -138,8 +138,17 @@ struct WorkspaceShell: View {
     // back to the list. A selection cleared for a new thread keeps the detail column, which shows it.
     .onChange(of: model.sidebarRequest) { compactColumn = .sidebar }
     .onChange(of: compactColumn) { _, column in
-      if column == .sidebar { model.cancelThreadOpen() }
+      guard column == .sidebar else { return }
+      model.cancelThreadOpen()
+      // The iPhone's tabs: the thread left the screen, so a tab kept only while it showed may go.
+      model.threadLeftScreen()
     }
+    #if os(iOS)
+      // Tabs are the iPhone's (a compact width); a regular width keeps none.
+      .onChange(of: horizontalSizeClass, initial: true) { _, sizeClass in
+        model.tabsEnabled = sizeClass == .compact
+      }
+    #endif
     .onDisappear { model.isDetailOnScreen = false }
     // The phone's New environment and Edit environment; the Mac's sheets hang off its sidebar.
     .sheet(item: $model.environmentSheet) { PhoneEnvironmentSheet(model: model, request: $0) }

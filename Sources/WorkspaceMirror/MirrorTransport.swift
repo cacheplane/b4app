@@ -441,11 +441,12 @@ public final class MirrorTransport: WorkspaceTransport {
         state.placeholders[stored.id] = nil
       } else if let placeholder = state.placeholders[params.threadId], let started = placeholder.thread {
         thread = started
-        state.placeholders[started.id]?.read = true
+        if !params.peek { state.placeholders[started.id]?.read = true }
       } else {
         throw WorkspaceError(.notFound, "Thread \(params.threadId) does not exist.")
       }
-      focus(thread.id, state: &state)
+      // A peek (a neighbour tab, a background refetch) leaves the watch and the overlays where they are.
+      if !params.peek { focus(thread.id, state: &state) }
       return try JSONValue(encoding: try read(thread, overlay: state.overlays[thread.id]))
     case .draftRead:
       let params = try command.params(for: DraftRead.self)

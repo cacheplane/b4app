@@ -108,7 +108,10 @@ public final class WorkspaceModel {
   /// Set only by the model itself; open to the module so a test can give a model a large list
   /// without sending it through a transport.
   public internal(set) var threads: [ConversationThread] = [] {
-    didSet { holdSelectedState() }
+    didSet {
+      holdSelectedState()
+      syncTabs()
+    }
   }
   public private(set) var diagnostics: DiagnosticsReport?
   public private(set) var diagnosticsError: String?
@@ -192,7 +195,41 @@ public final class WorkspaceModel {
   /// Counts each time the open thread went away (deleted, gone from the list, or the account ended);
   /// the root view moves the iPhone back to the list on a change. A selection cleared for a new thread
   /// asks for nothing.
-  public private(set) var sidebarRequest = 0
+  public internal(set) var sidebarRequest = 0
+  /// The iPhone's open threads (`WorkspaceModel+Tabs.swift`); stored on this device on every change,
+  /// never synced. Empty and untouched while `tabsEnabled` is false.
+  var tabs = ThreadTabs() {
+    didSet {
+      if tabs != oldValue {
+        tabs.save(to: preferences)
+        neighboursChanged()
+      }
+    }
+  }
+  /// Set by the iOS root view while the width is compact (the iPhone, and an iPad at compact width);
+  /// false on the Mac and at a regular width, where every tab path does nothing. Turning it on reads
+  /// the stored tabs (`startTabs`).
+  var tabsEnabled = false {
+    didSet {
+      guard tabsEnabled != oldValue else { return }
+      if tabsEnabled { startTabs() }
+      neighboursChanged()
+    }
+  }
+  /// Read-only transcripts of the threads beside the current tab (`refreshNeighbours()`); only the
+  /// selected thread is live. Empty while `tabsEnabled` is false.
+  public internal(set) var neighbourDetails: [String: ThreadDetail] = [:]
+  /// Neighbour reads started so far, and the latest whose answer each neighbour shows.
+  @ObservationIgnored var neighbourReadsStarted = 0
+  @ObservationIgnored var neighbourReadApplied: [String: Int] = [:]
+  /// The neighbour reads out now (`readNeighbours`), and which threads they read; tests await it.
+  @ObservationIgnored var neighbourRefresh: Task<Void, Never>?
+  @ObservationIgnored var neighbourReadsInFlight: Set<String> = []
+  /// Whether `threads` holds a snapshot of this account yet: tabs are pruned only against one.
+  @ObservationIgnored var tabsHaveThreads = false
+  /// The thread whose tab was on screen when its row went, until its selection is dropped: only then
+  /// does its neighbour take the screen instead of the list.
+  @ObservationIgnored var tabLostOnScreen: String?
   /// Counts each request to put the cursor in the new-thread composer; `NewThreadView` focuses its
   /// field on a change, as it does when it appears.
   public internal(set) var newThreadFocusRequest = 0
@@ -229,7 +266,10 @@ public final class WorkspaceModel {
   /// Set by the Settings views while they are on screen.
   public var settingsVisible = false
   public var selectedThreadId: String? {
-    didSet { if selectedThreadId != oldValue { holdSelectedState(restart: true) } }
+    didSet {
+      if selectedThreadId != oldValue { holdSelectedState(restart: true) }
+      if selectedThreadId == nil { leaveTabsToList() }
+    }
   }
   /// The most urgent state the selected thread has had since it was selected: the list orders it by
   /// the more urgent of this and its state now, so the thread being read does not move under the owner
@@ -452,7 +492,7 @@ public final class WorkspaceModel {
   /// or a new reply finishes.
   @ObservationIgnored private var unreadHold: Set<String> = []
   /// Threads deleted here or elsewhere: nothing about them is shown again, whatever arrives later.
-  @ObservationIgnored private var deletedThreadIds: Set<String> = []
+  @ObservationIgnored private(set) var deletedThreadIds: Set<String> = []
 
   /// Speaks to VoiceOver (`Announcement`); tests replace it to hear what would be said.
   @ObservationIgnored var announce: @MainActor (String) -> Void = { Announcement.post($0) }
@@ -708,6 +748,7 @@ public final class WorkspaceModel {
           guard !Task.isCancelled, pendingThreadOpen == id, generation == accountGeneration else { return }
           pendingThreadOpen = nil
           threadOpenTask = nil
+          openTab(id, from: .explicit)
           await markReadIfNeeded(threadId: id)
           return
         }
@@ -826,6 +867,7 @@ public final class WorkspaceModel {
     let generation = accountGeneration
     let snapshot = try await client.request(EventsSnapshot.self, EmptyParams())
     guard generation == accountGeneration else { return }
+    tabsHaveThreads = true
     connections = snapshot.connections
     // Progress from before the snapshot may never see its closing event.
     checks = [:]
@@ -861,6 +903,7 @@ public final class WorkspaceModel {
     await client.resetCursor(epoch: snapshot.epoch, sequence: snapshot.sequence)
     snapshotPosition = (snapshot.epoch, snapshot.sequence)
     if let id = selectedThreadId, detail != nil { await loadDetail(id: id) }
+    if tabsEnabled, generation == accountGeneration { readNeighbours(neighbourIds) }
     await refreshUsage()
   }
 
@@ -1092,9 +1135,10 @@ public final class WorkspaceModel {
     if let open { await saveDraft(threadId: open.threadId, text: open.text) }
   }
 
-  public func openThread(id: String) async {
+  public func openThread(id: String, from source: OpenSource = .explicit) async {
     stopThreadOpen()
     editingEnvironmentId = nil
+    openTab(id, from: source)
     if let current = detail, current.thread.id != id { await saveDraft(threadId: current.thread.id) }
     selectedThreadId = id
     unreadHold.remove(id)
@@ -1574,15 +1618,18 @@ public final class WorkspaceModel {
   func forget(threadId: String) {
     if pendingThreadOpen == threadId { stopThreadOpen() }
     deletedThreadIds.insert(threadId)
+    // Before the list changes: a pending send keeps its thread's tab (`syncTabs`), so cleared later the
+    // shown tab would not give way to its neighbour.
+    pendingSends[threadId] = nil
     threads.removeAll { $0.id == threadId }
     noteThreadList()
     activeTurns[threadId] = nil
     pendingRequestTargets = pendingRequestTargets.filter { $0.value.threadId != threadId }
     requestTargetRevisions[threadId, default: 0] += 1
     stopStates[threadId] = nil
-    pendingSends[threadId] = nil
     refetchTasks.removeValue(forKey: threadId)?.cancel()
     unreadHold.remove(threadId)
+    neighbourDetails[threadId] = nil
     if detail?.thread.id == threadId {
       draftSaveTask?.cancel()
       draftSaveTask = nil
@@ -1598,6 +1645,16 @@ public final class WorkspaceModel {
   /// The selected thread is gone: select nothing, and send the iPhone back to the list.
   private func dropSelection(of threadId: String) {
     guard selectedThreadId == threadId else { return }
+    if let landing = tabLanding(afterLosing: threadId) {
+      selectedThreadId = landing
+      let generation = accountGeneration
+      Task {
+        // Opened only if nothing else was chosen meanwhile, in the same account.
+        guard generation == accountGeneration, selectedThreadId == landing else { return }
+        await openThread(id: landing, from: .tab)
+      }
+      return
+    }
     selectedThreadId = nil
     sidebarRequest += 1
   }
@@ -1619,17 +1676,27 @@ public final class WorkspaceModel {
 
   private func refetch(threadId: String) async {
     let generation = accountGeneration
+    let neighbourSerial = beginNeighbourRead()
     requestTargetRevisions[threadId, default: 0] += 1
     let requestRevision = requestTargetRevisions[threadId, default: 0]
+    // A thread that is not the open one is peeked: on the phone an ordinary read would move the relay
+    // watch (and the live overlay) off the open thread.
+    let peek = threadId != selectedThreadId
     guard let client,
       let read = try? await client.request(
-        ThreadRead.self, ThreadRead.Params(threadId: threadId), options: RequestOptions(timeout: .seconds(60))
+        ThreadRead.self, ThreadRead.Params(threadId: threadId, peek: peek),
+        options: RequestOptions(timeout: .seconds(60))
       ),
       !Task.isCancelled, generation == accountGeneration,
       !deletedThreadIds.contains(threadId), read.thread.id == threadId, read.thread.userDeletedAt == nil,
       actionThread(id: threadId) != nil
     else { return }
     let requests = projectRequests(read, revision: requestRevision)
+    if neighbourIds.contains(threadId) {
+      showNeighbour(
+        ThreadDetail(thread: read.thread, turns: read.turns, items: read.items, requests: requests),
+        for: threadId, serial: neighbourSerial)
+    }
     if var current = detail, current.thread.id == threadId {
       current.turns = read.turns
       current.items = read.items
@@ -2020,13 +2087,7 @@ public final class WorkspaceModel {
     let id = read.thread.id
     guard requestTargetRevisions[id, default: 0] == revision else {
       if let detail, detail.thread.id == id { return detail.requests }
-      return read.requests.filter { request in
-        guard request.state == .pending, request.threadId == id,
-          let target = pendingRequestTargets[request.id]
-        else { return false }
-        return target.threadId == id && target.nativeRequestId == request.nativeRequestId
-          && target.adapterGeneration == request.adapterGeneration
-      }
+      return requestsStillTargeted(read)
     }
     pendingRequestTargets = pendingRequestTargets.filter { $0.value.threadId != id }
     for request in read.requests where request.threadId == id && request.state == .pending {
@@ -2034,6 +2095,30 @@ public final class WorkspaceModel {
         threadId: id, nativeRequestId: request.nativeRequestId, adapterGeneration: request.adapterGeneration)
     }
     return read.requests
+  }
+
+  /// A read's pending requests that this client still knows as pending (a request event came while the
+  /// read was out, so the read may be stale).
+  private func requestsStillTargeted(_ read: ThreadRead.Result) -> [RuntimeRequest] {
+    let id = read.thread.id
+    return read.requests.filter { request in
+      guard request.state == .pending, request.threadId == id,
+        let target = pendingRequestTargets[request.id]
+      else { return false }
+      return target.threadId == id && target.nativeRequestId == request.nativeRequestId
+        && target.adapterGeneration == request.adapterGeneration
+    }
+  }
+
+  /// How many request events (or request-bearing reads) a thread has seen; a read taken at one value
+  /// is current only while it holds.
+  func requestTargetRevision(of threadId: String) -> Int { requestTargetRevisions[threadId, default: 0] }
+
+  /// A neighbour's requests (`refreshNeighbours`), projected as `projectRequests` does but recording
+  /// nothing: a neighbour read must not move the request targets the live thread relies on.
+  func neighbourRequests(_ read: ThreadRead.Result, revision: Int) -> [RuntimeRequest] {
+    requestTargetRevisions[read.thread.id, default: 0] == revision
+      ? read.requests : requestsStillTargeted(read)
   }
 
   /// Background threads have the same identity lifecycle as the selected thread. Native ids are
@@ -2165,6 +2250,8 @@ public final class WorkspaceModel {
     pendingForceStop = nil
     diagnosticsError = nil
     connections = []
+    // Before the rows go, so emptying them prunes nothing into the store first.
+    forgetTabs()
     threads = []
     environments = []
     servers = []
