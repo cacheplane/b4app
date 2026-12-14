@@ -60,6 +60,11 @@ private actor CatalogPeer: ProtocolCatalogPeer {
     row["metadata"]?["b4"]?["limits"]?["viewer"] = .object(["events": .integer(10), "bytes": .integer(1024)])
     let verified = try JSONDecoder().decode(AgentProtocol.Agent.self, from: JSONEncoder().encode(row))
     #expect(ProtocolChat.supports(verified, profile: .b4))
+    row["capabilities"]?["run.b4.protocol"]?["profile"] = .string("host-reduced")
+    row["capabilities"]?["run.b4.protocol"]?["backgroundRuns"] = .bool(false)
+    row["capabilities"]?["run.b4.protocol"]?["continueAfterDisconnect"] = .bool(false)
+    let reduced = try JSONDecoder().decode(AgentProtocol.Agent.self, from: JSONEncoder().encode(row))
+    #expect(!ProtocolChat.supports(reduced, profile: .b4))
   }
 
   @Test func incompatibleMessageSchemasAndUnnegotiatedPeersAreExcluded() async throws {
