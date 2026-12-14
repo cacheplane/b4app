@@ -1,3 +1,4 @@
+import B4Adapter
 import Foundation
 import NIOTransport
 import Synchronization
@@ -506,6 +507,40 @@ private let acme = AuthSession(
     let reopened = try second.accounts.scope()
     _ = try await reopened.hub.pushNow()
     try await ProtocolPermissionTests.verify(reopened, peer)
+  }
+
+  /// b4run refuses a subscribe with `resync_required` when the thread moved after the GET; the
+  /// observer reads the thread again and retries, three subscribes in all.
+  @Test func stagedProtocolObservationRetriesAResyncTwice() async throws {
+    let rig = try await Self.protocolRig()
+    defer { Task { await rig.close() } }
+    let peer = RecoveryPeer()
+    try await ProtocolPermissionTests.observe(try rig.accounts.scope(), peer, thread: "retried", refused: 2)
+    #expect(await peer.observations == 3)
+  }
+
+  /// A third refusal is given up rather than retried again.
+  @Test func stagedProtocolObservationGivesUpAThirdResync() async throws {
+    let rig = try await Self.protocolRig()
+    defer { Task { await rig.close() } }
+    let peer = RecoveryPeer()
+    await #expect(throws: AgentProtocolRESTFailure.self) {
+      try await ProtocolPermissionTests.observe(try rig.accounts.scope(), peer, thread: "refused", refused: 3)
+    }
+    #expect(await peer.observations == 3)
+  }
+
+  /// A signed-in scope whose hub admits protocol 2, with the staged profile enrolled.
+  private static func protocolRig() async throws -> AccountRig {
+    let rig = try await AccountRig.start()
+    let fake = await rig.hub.add(ann)
+    await fake.setReadiness(protocolReadiness(minimum: 2))
+    await fake.setOrgId("stable-org")
+    _ = try await rig.accounts.signIn(session: ann, hubURL: hubURL)
+    let scope = try rig.accounts.scope()
+    _ = try await scope.hub.pushNow()
+    try await scope.sessions.insertStagedProtocolProfile(ProtocolPermissionTests.profile)
+    return rig
   }
 
   private static func protocolReadiness(minimum: Int) -> HubReadiness {

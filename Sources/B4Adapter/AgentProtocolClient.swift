@@ -328,6 +328,20 @@ public struct AgentProtocolClient: Sendable {
         throw AgentProtocolTransportError.invalidResponse
       }
       guard (200..<300).contains(response.statusCode) else {
+        // A refused subscription answers with the same REST error body as `request`, so a
+        // negotiated peer's code (`resync_required`, `stale_generation`, `thread_busy`) survives.
+        if decodingPolicy == .negotiatedB4V1 {
+          var data = Data()
+          for try await byte in bytes {
+            data.append(byte)
+            if data.count > Self.maximumFailureBody { break }
+          }
+          if data.count <= Self.maximumFailureBody,
+            let failure = AgentProtocolRESTFailure.decode(status: response.statusCode, data: data)
+          {
+            throw failure
+          }
+        }
         throw AgentProtocolTransportError.http(status: response.statusCode)
       }
       guard
@@ -358,11 +372,17 @@ public struct AgentProtocolClient: Sendable {
         cancel: {
           reader.cancel(); session.invalidateAndCancel()
         })
+    } catch let failure as AgentProtocolRESTFailure {
+      session.invalidateAndCancel()
+      throw failure
     } catch {
       session.invalidateAndCancel()
       throw AgentProtocolTransportError.sanitized(error)
     }
   }
+
+  /// A refused subscription's body larger than this is not read as a REST error.
+  static let maximumFailureBody = 64 * 1024
 
   /// Canceling send or receive closes this local socket. If a command was dispatched, reconcile
   /// its server outcome separately; cancellation sends no protocol Stop.
