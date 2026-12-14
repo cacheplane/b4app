@@ -11,6 +11,8 @@ struct Shell {
   var spans: [CodeSpan] = []
   /// A heredoc opened on this line, which starts on the next.
   var heredoc: LineState.Carry?
+  /// The line's last `}`, found once: a `${` after it cannot close, so it is not scanned for one again.
+  private lazy var lastBrace: Int? = line.lastIndex(of: "}")
 
   static func run(_ text: Substring, from state: LineState) -> LineResult {
     var shell = Shell(line: Array(text.unicodeScalars))
@@ -89,8 +91,8 @@ struct Shell {
     guard i < line.count else { return i }
     let c = line[i]
     if c == "{" {
-      while i < line.count, line[i] != "}" { i += 1 }
-      guard i < line.count else { return start + 1 }
+      guard let last = lastBrace, last > i else { return start + 1 }
+      while line[i] != "}" { i += 1 }
       i += 1
     } else if c.properties.isAlphabetic || c == "_" {
       while i < line.count,
