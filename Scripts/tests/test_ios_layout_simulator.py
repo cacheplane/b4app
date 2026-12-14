@@ -146,7 +146,7 @@ class SimulatorWorkflowTests(unittest.TestCase):
     def test_actual_ui_shell_body_stops_before_tests_when_readiness_fails(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
         step = workflow.split('      - name: iOS navigation and banner regression tests\n', 1)[1]
-        step = step.split('      - name: Save iOS layout screenshots and test results', 1)[0]
+        step = step.split("      - name: Collect the fixture app's trace", 1)[0]
         body = textwrap.dedent(step.split('        run: |\n', 1)[1])
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

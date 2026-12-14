@@ -350,9 +350,9 @@ jobs:
           sleep 5
           xcrun simctl terminate "$B4APP_LAYOUT_SIMULATOR_UDID" com.cacheplane.b4app.layout-harness || true
           ./Scripts/test-ios-layout.sh --without-building -clonedSourcePackagesDirPath .spm
-      # The fixture app's own account of the run (Tests/iOSLayout/Harness/FixtureTrace.swift): when
-      # its main thread stalled and when each touch reached it, to read a failed gesture test by.
       - name: Collect the fixture app's trace
+        # The fixture app's own account of the run (Tests/iOSLayout/Harness/FixtureTrace.swift): when
+        # its main thread stalled and when each touch reached it, to read a failed gesture test by.
         if: always() && steps.simulator.outputs.udid != ''
         env:
           B4APP_LAYOUT_SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
