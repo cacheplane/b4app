@@ -1174,13 +1174,32 @@ import WorkspaceProtocol
     for name in ["Task", "Agent"] {
       let childless = DenseTranscript.stepRow(agent("k1", name: name), in: .terminal)
       #expect(childless.kind == .agent(steps: 0))
-      #expect(childless.title == "Agent: find the slow query")
+      #expect(childless.title == "Agent: find the slow query · No steps recorded")
       #expect(childless.opens)
       let answered = DenseTranscript.stepRow(agent("k1", name: name, output: "Done."), in: .terminal)
       #expect(answered.opens)
     }
     // Without a description the prompt names it.
-    #expect(DenseTranscript.stepRow(agent("k1", description: nil), in: .terminal).title == "Agent: Look.")
+    #expect(DenseTranscript.agentTitle(of: agent("k1", description: nil)) == "Agent: Look.")
+  }
+
+  /// A settled agent with nothing under it says so (history kept none, or the stream never sent its
+  /// work); a running one, one with steps, and Codex's collab calls, which never hold steps, do not.
+  @Test func aSettledAgentWithNothingUnderItSaysNoStepsRecorded() {
+    let note = " · No steps recorded"
+    #expect(DenseTranscript.stepRow(agent("k1"), in: .terminal).title.hasSuffix(note))
+    #expect(DenseTranscript.stepRow(agent("k1", status: "stopped"), in: .terminal).title.hasSuffix(note))
+    let codexAgent = item("s1", role: .tool, type: "subAgent", status: "completed", payload: ["agent": true])
+    #expect(DenseTranscript.stepRow(codexAgent, in: .terminal).title.hasSuffix(note))
+    // Running, or waiting for the owner: its steps may still come.
+    #expect(!DenseTranscript.stepRow(agent("k1", status: "inProgress"), in: .running).title.contains(note))
+    #expect(
+      !DenseTranscript.stepRow(agent("k1", status: "inProgress"), in: .waitingForUser).title.contains(note))
+    // Something under it, even a message with no counted step.
+    let withText = DenseTranscript.stepRow(agent("k1"), in: .terminal, children: [message("m1")])
+    #expect(withText.title == "Agent: find the slow query")
+    let collab = item("x1", role: .tool, type: "collabAgentToolCall", status: "completed")
+    #expect(DenseTranscript.stepRow(collab, in: .terminal).title == "Agent")
   }
 
   /// Codex's call has no description: its title is the prompt's first line, and with no children and no
@@ -1205,7 +1224,7 @@ import WorkspaceProtocol
     let prompted = DenseTranscript.stepRow(
       item(
         "x2", role: .tool, type: "toolUse", payload: ["name": "Agent", "input": ["prompt": .string(long)]]),
-      in: .terminal)
+      in: .terminal, children: [message("m1")])
     #expect(prompted.title.count == "Agent: ".count + DenseTranscript.nameLimit)
     #expect(prompted.title.hasSuffix("…"))
   }

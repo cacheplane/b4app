@@ -758,7 +758,13 @@ extension DenseTranscript {
       title = DenseTranscript.title(of: item)
       opens = false
     case .agent(let steps):
-      let count = steps == 0 ? "" : steps == 1 ? " · 1 step" : " · \(steps) steps"
+      // A settled agent with nothing under it says so: history kept none (an agent from before Claude
+      // Code wrote its meta file, D-284) or the stream never sent its work. Codex's collab calls never
+      // hold steps, so they say nothing.
+      let unrecorded =
+        children.isEmpty && mark != .running && mark != .waiting && item.type != "collabAgentToolCall"
+      let count =
+        steps == 1 ? " · 1 step" : steps > 1 ? " · \(steps) steps" : unrecorded ? " · No steps recorded" : ""
       title = agentTitle(of: item) + count
       opens = !children.isEmpty || shows(ToolEvidence.detail(of: item))
     case .step, .other:
