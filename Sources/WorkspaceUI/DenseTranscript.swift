@@ -314,10 +314,10 @@ enum DenseTranscript {
 
   private static let runningStatuses: Set<TurnStatus> = [.submitting, .running, .waitingForUser, .stopping]
 
-  /// An agent that is still running: its item says it is an agent (`payload.agent`, whatever its type)
-  /// and its status is `inProgress`.
-  static func isOpenAgent(_ item: DisplayItem) -> Bool {
-    item.payload["agent"]?.boolValue == true && item.payload["status"]?.stringValue == "inProgress"
+  /// Work that is still running past its turn: an agent (`payload.agent`, whatever its type) or a shell
+  /// command run in the background (`payload.background`, D-292), whose status is `inProgress`.
+  static func isOpenWork(_ item: DisplayItem) -> Bool {
+    DisplayItem.isBackgroundWork(item.payload) && item.payload["status"]?.stringValue == "inProgress"
   }
 
   /// The turn has ended but agents it started are still running (D-263).
@@ -513,7 +513,7 @@ enum DenseTranscript {
     -> DisplayItem
   {
     if let turn, runningStatuses.contains(turn.status) { return item }
-    if hasOpenWork(turn), underOpenAgent || isOpenAgent(item) { return item }
+    if hasOpenWork(turn), underOpenAgent || isOpenWork(item) { return item }
     let reconciling = turn?.status == .reconciling
     let toolWord = reconciling ? "unknown" : "unfinished"
     let taskWord = reconciling ? "unknown" : "stopped"
@@ -708,7 +708,7 @@ extension DenseTranscript {
         children: children)
       guard case .agent = row.kind, open.contains(row.id) else { return [.step(row)] }
       var result: [Entry] = [.step(row)]
-      let below = underOpenAgent || (hasOpenWork(turn) && isOpenAgent(item))
+      let below = underOpenAgent || (hasOpenWork(turn) && isOpenWork(item))
       for child in children {
         result += entries(for: child, turn: turn, depth: depth + 1, underOpenAgent: below)
       }

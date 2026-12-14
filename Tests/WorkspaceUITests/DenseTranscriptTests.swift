@@ -1345,6 +1345,23 @@ import WorkspaceProtocol
     #expect(other.state == "Unfinished")
   }
 
+  /// A shell command run in the background (`background`, D-292) is open work as an agent is: it runs on
+  /// a terminal turn with open work, while a step that was simply left open reads "Unfinished".
+  @Test func anOpenBackgroundShellRuns() throws {
+    var shell = command("b1", status: "inProgress", command: "sleep 60")
+    shell.payload = .object(
+      (shell.payload.objectValue ?? [:]).merging(["background": true]) { _, new in new })
+    let items = [user("u1"), shell, command("c1", status: "inProgress"), message("m1", text: "Started.")]
+    let result = entries(items, turns: [turn("t1", .terminal, .completed, openWork: 1)], open: ["t1"])
+    let running = try #require(row("b1", in: result))
+    #expect(running.mark == .running)
+    let other = try #require(row("c1", in: result))
+    #expect(other.mark == .unfinished)
+    // Once the turn has no open work left, an open shell is no longer taken for running.
+    let settled = entries(items, turns: [turn("t1", .terminal, .completed, openWork: 0)], open: ["t1"])
+    #expect(try #require(row("b1", in: settled)).mark == .unfinished)
+  }
+
   @Test func aNestedOpenAgentRunsWithItsChild() throws {
     let items = [
       user("u1"), agent("a1", status: "inProgress", agent: true),

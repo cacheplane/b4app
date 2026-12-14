@@ -51,13 +51,14 @@ public struct ClaudeTurnTracker: Sendable {
   /// turn active at the use. Every write about the use, and every frame of a sub-agent, carries it,
   /// whichever turn is active when it arrives. Kept for the session (see `toolParents`).
   private var toolTurns: [String: String] = [:]
-  /// Background agents launched and not ended, by their call's tool use id: the turn that started
-  /// each, its task, and the last text it sent (its report, should its end carry none).
+  /// Background work launched and not ended, by its call's tool use id: agents, and shell commands run
+  /// with `run_in_background` (D-292). Each keeps the turn that started it, its task, and the last text
+  /// it sent (an agent's report, should its end carry none; a shell sends none).
   private var openAgents: [String: (turn: String?, taskId: String?, lastText: String?)] = [:]
   /// The calls of `openAgents`, in launch order.
   private var agentLaunches: [String] = []
-  /// The task of each background agent's call, from its `task_started`, which comes before the call's
-  /// launch note. Kept until the agent ends; a `task_started` for a call never launched stays for the
+  /// The task of each background call, an agent's or a shell's, from its `task_started`, which comes
+  /// before the call's launch note (a shell's note names it too). Kept until the agent ends; a `task_started` for a call never launched stays for the
   /// session (see `toolParents`).
   private var agentTasks: [String: String] = [:]
   /// Open agents a live-task frame left out: closed as completed at the next live-task frame or result,
@@ -169,8 +170,21 @@ public struct ClaudeTurnTracker: Sendable {
     return [acknowledged] + releaseHeldInit() + releaseHeldCloses()
   }
 
-  /// The background agents launched and not ended, by call id, in launch order.
+  /// The background work launched and not ended, agents and shells, by call id, in launch order.
   public var openAgentIds: [String] { agentLaunches.filter { openAgents[$0] != nil } }
+
+  /// The task of background call `id`, an agent's or a shell's, while it is known.
+  public func task(ofCall id: String) -> String? { openAgents[id]?.taskId ?? agentTasks[id] }
+
+  /// The open background shells' tasks, in launch order: Claude Code's `interrupt` ends background
+  /// agents but not shells, so Stop ends each with `stop_task`. A shell whose task is not known is
+  /// left out.
+  public var openShellTasks: [String] {
+    openAgentIds.compactMap { id in
+      guard toolUses[id]?.name == Self.shellToolName else { return nil }
+      return openAgents[id]?.taskId ?? agentTasks[id]
+    }
+  }
 
   /// The outermost Agent or Task call `toolUseId` runs under; nil for a use at the session's own level.
   public func agent(of toolUseId: String) -> String? {
@@ -274,8 +288,8 @@ public struct ClaudeTurnTracker: Sendable {
   // MARK: - Background tasks
 
   private mutating func taskStarted(_ body: JSONValue) {
-    guard body["task_type"]?.stringValue == "local_agent", let call = body["tool_use_id"]?.stringValue,
-      let task = body["task_id"]?.stringValue
+    guard let type = body["task_type"]?.stringValue, Self.backgroundTaskTypes.contains(type),
+      let call = body["tool_use_id"]?.stringValue, let task = body["task_id"]?.stringValue
     else { return }
     agentTasks[call] = task
     openAgents[call]?.taskId = task
@@ -302,8 +316,10 @@ public struct ClaudeTurnTracker: Sendable {
   /// never marked.
   private mutating func backgroundTasksChanged(_ body: JSONValue) -> [AdapterEvent] {
     let live = Set(
-      (body["tasks"]?.arrayValue ?? []).filter { $0["task_type"]?.stringValue == "local_agent" }
-        .compactMap { $0["task_id"]?.stringValue })
+      (body["tasks"]?.arrayValue ?? []).filter {
+        $0["task_type"]?.stringValue.map(Self.backgroundTaskTypes.contains) == true
+      }
+      .compactMap { $0["task_id"]?.stringValue })
     let closed = closeMissingAgents(live: live)
     for id in openAgentIds {
       if let task = openAgents[id]?.taskId ?? agentTasks[id], !live.contains(task) {
@@ -346,6 +362,17 @@ public struct ClaudeTurnTracker: Sendable {
 
   /// The tool names that start a sub-agent.
   static let agentToolNames: Set<String> = ["Agent", "Task"]
+  static let shellToolName = "Bash"
+
+  /// A shell command the session itself runs in the background: open work until its task ends, as an
+  /// agent is (D-292). A shell an agent starts is not: Claude Code ends it with its agent, whose row is
+  /// the open work.
+  private func isBackgroundShell(_ id: String, _ use: (name: String, input: JSONValue)) -> Bool {
+    use.name == Self.shellToolName && use.input["run_in_background"]?.boolValue == true
+      && toolParents[id] == nil
+  }
+  /// The background tasks the tracker follows: agents and shell commands.
+  static let backgroundTaskTypes: Set<String> = ["local_agent", "local_bash"]
 
   /// An agent's title: its description, else the first line of its prompt.
   static func agentTitle(input: JSONValue) -> String {
@@ -377,6 +404,7 @@ public struct ClaudeTurnTracker: Sendable {
       body["agent"] = true
       body["title"] = .string(Self.agentTitle(input: use.input))
     }
+    if let use, isBackgroundShell(id, use) { body["background"] = true }
     body.merge(extra) { _, new in new }
     return item("toolUse", role: .tool, body, parent: toolParents[id])
   }
@@ -643,11 +671,18 @@ public struct ClaudeTurnTracker: Sendable {
       if toolTurns[id] == nil {
         toolTurns[id] = turn(ofToolUse: value["parent_tool_use_id"]?.stringValue) ?? activeTurnUuid
       }
-      // A background agent's launch note: the agent runs on, so its row stays open, with its use.
-      if value["tool_use_result"]?["isAsync"]?.boolValue == true,
-        let name = toolUses[id]?.name, Self.agentToolNames.contains(name)
-      {
+      // A background agent's launch note, or a background shell's (it names the shell's task): the work
+      // runs on, so its row stays open, with its use.
+      let note = value["tool_use_result"]
+      let shellTask =
+        toolUses[id].map { isBackgroundShell(id, $0) } == true
+        ? note?["backgroundTaskId"]?.stringValue : nil
+      let launchedAgent =
+        note?["isAsync"]?.boolValue == true
+        && toolUses[id].map { Self.agentToolNames.contains($0.name) } == true
+      if launchedAgent || (shellTask != nil && !failed) {
         declinedToolUses.remove(id)
+        if let shellTask, agentTasks[id] == nil { agentTasks[id] = shellTask }
         if openAgents[id] == nil {
           openAgents[id] = (toolTurns[id], taskId: agentTasks[id], lastText: nil)
           agentLaunches.append(id)

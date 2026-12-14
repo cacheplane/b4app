@@ -662,3 +662,11 @@ public enum Timestamp {
   public static func string(from date: Date) -> String { date.formatted(style) }
   public static func date(from string: String) -> Date? { try? style.parse(string) }
 }
+
+extension DisplayItem {
+  /// Whether an item's payload is work that can outlive its turn: an agent (`agent`) or a shell command
+  /// run in the background (`background`, D-292). In progress, it is the turn's open work.
+  public static func isBackgroundWork(_ payload: JSONValue) -> Bool {
+    payload["agent"]?.boolValue == true || payload["background"]?.boolValue == true
+  }
+}
