@@ -295,7 +295,7 @@ jobs:
   ios-layout:
     name: iOS layout tests
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 50
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.apple != 'false' }}
     steps:
@@ -349,13 +349,25 @@ jobs:
             com.cacheplane.b4app.layout-harness
           sleep 5
           xcrun simctl terminate "$B4APP_LAYOUT_SIMULATOR_UDID" com.cacheplane.b4app.layout-harness || true
-          ./Scripts/test-ios-layout.sh --without-building -clonedSourcePackagesDirPath .spm
+          ./Scripts/test-ios-layout.sh --without-building -clonedSourcePackagesDirPath .spm \
+            -only-testing:WorkspaceLayoutTests/TabSwipeTests -only-testing:WorkspaceLayoutTests/TabStripTests \
+            -test-iterations 3
+      - name: B4TRACE log (temporary)
+        if: always()
+        env:
+          B4APP_LAYOUT_SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
+        run: |
+          xcrun simctl spawn "$B4APP_LAYOUT_SIMULATOR_UDID" log show --last 45m \
+            --predicate 'eventMessage CONTAINS "B4TRACE"' --style compact > .build/iOSLayout/b4trace.log || true
+          wc -l .build/iOSLayout/b4trace.log
       - name: Save iOS layout screenshots and test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ios-layout-results
-          path: .build/iOSLayout/Results-*.xcresult
+          path: |
+            .build/iOSLayout/Results-*.xcresult
+            .build/iOSLayout/b4trace.log
           retention-days: 7
       - name: Save DerivedData
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'

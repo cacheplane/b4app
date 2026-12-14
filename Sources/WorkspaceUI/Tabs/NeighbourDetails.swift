@@ -56,6 +56,9 @@ extension WorkspaceModel {
       await withTaskGroup(of: (Int, ThreadRead.Result?).self) { group in
         for (index, start) in starts.enumerated() {
           group.addTask {
+            if let ms = ProcessInfo.processInfo.environment["B4TRACE_NEIGHBOUR_MS"].flatMap(Int.init) {
+              try? await Task.sleep(for: .milliseconds(ms))
+            }
             let read = try? await client.request(
               ThreadRead.self, ThreadRead.Params(threadId: start.id, peek: true),
               options: RequestOptions(timeout: .seconds(60)))
@@ -88,6 +91,7 @@ extension WorkspaceModel {
   /// Puts a read's answer in `neighbourDetails` (nil removes it), when its thread is still a neighbour,
   /// still exists, and no later-started read has answered.
   func showNeighbour(_ detail: ThreadDetail?, for id: String, serial: Int) {
+    NSLog("B4TRACE neighbour %@ answered", id)
     guard serial > neighbourReadApplied[id, default: 0] else { return }
     neighbourReadApplied[id] = serial
     guard let detail, neighbourIds.contains(id), !deletedThreadIds.contains(id) else {

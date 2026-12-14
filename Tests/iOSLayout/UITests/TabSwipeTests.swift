@@ -14,6 +14,9 @@ final class TabSwipeTests: XCTestCase {
     let app = XCUIApplication()
     app.launchEnvironment = ["LAYOUT_SCREEN": "tabs", "LAYOUT_NOTICE": "healthy"]
     if reduceMotion { app.launchEnvironment["LAYOUT_REDUCE_MOTION"] = "1" }
+    for (key, value) in ProcessInfo.processInfo.environment where key.hasPrefix("B4TRACE") {
+      app.launchEnvironment[key] = value
+    }
     app.launch()
     return app
   }
@@ -131,6 +134,22 @@ final class TabSwipeTests: XCTestCase {
     XCTAssertTrue(
       app.descendants(matching: .any)["fixture.reduce-motion"].appears(within: 30), "Reduce Motion is on")
     journey(app, prefix: "tab-fade")
+    app.terminate()
+  }
+
+  @MainActor func testProbeBackTravel() {
+    let app = launch()
+    for end in [0.60, 0.66, 0.70, 0.74, 0.80, 0.90] {
+      open(app, first)
+      pause(afterLookStartedAt: .now, atLeast: 1.5)
+      let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.4))
+      let to = app.coordinate(withNormalizedOffset: CGVector(dx: end, dy: 0.4))
+      NSLog("B4TRACE probe end=%.2f", end)
+      from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0)
+      let went = app.buttons["new-thread-dock"].appears(within: 3)
+      NSLog("B4TRACE probe end=%.2f went=%d", end, went ? 1 : 0)
+      if !went { back(app) }
+    }
     app.terminate()
   }
 

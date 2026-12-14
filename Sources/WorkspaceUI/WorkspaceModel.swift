@@ -1138,8 +1138,10 @@ public final class WorkspaceModel {
   public func openThread(id: String, from source: OpenSource = .explicit) async {
     stopThreadOpen()
     editingEnvironmentId = nil
+    NSLog("B4TRACE openThread %@ begin", id)
     openTab(id, from: source)
     if let current = detail, current.thread.id != id { await saveDraft(threadId: current.thread.id) }
+    NSLog("B4TRACE openThread %@ selected", id)
     selectedThreadId = id
     unreadHold.remove(id)
     await loadDetail(id: id)
@@ -1147,6 +1149,7 @@ public final class WorkspaceModel {
       acknowledgedActivity[id] = at
     }
     await markReadIfNeeded(threadId: id)
+    NSLog("B4TRACE openThread %@ end", id)
   }
 
   /// Whether the thread was opened on this device since its latest activity. The open thread counts
@@ -1205,6 +1208,9 @@ public final class WorkspaceModel {
     requestTargetRevisions[id, default: 0] += 1
     let requestRevision = requestTargetRevisions[id, default: 0]
     do {
+      if let ms = ProcessInfo.processInfo.environment["B4TRACE_DETAIL_MS"].flatMap(Int.init) {
+        try? await Task.sleep(for: .milliseconds(ms))
+      }
       let read = try await client.request(
         ThreadRead.self, ThreadRead.Params(threadId: id), options: RequestOptions(timeout: .seconds(60)))
       guard !Task.isCancelled, generation == accountGeneration, selectedThreadId == id else { return true }
@@ -1230,6 +1236,7 @@ public final class WorkspaceModel {
       // A reload of the open thread mid-reply keeps the text streamed so far: the next delta appends
       // to it, and only a completion or the turn's end ends it, as without the reload.
       keepStreams(from: detail, to: next)
+      NSLog("B4TRACE detail set %@", id)
       detail = next
       store(read.thread)
       resolvePendingSends(with: read.turns)

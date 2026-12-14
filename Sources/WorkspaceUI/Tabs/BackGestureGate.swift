@@ -33,7 +33,10 @@
     final class Controller: UIViewController {
       var allowsBack = true
       var pages = true {
-        didSet { pager?.panGestureRecognizer.isEnabled = pages }
+        didSet {
+          if pages != oldValue { NSLog("B4TRACE pages=%d pager=%d", pages ? 1 : 0, pager == nil ? 0 : 1) }
+          pager?.panGestureRecognizer.isEnabled = pages
+        }
       }
       private var gates: [Gate] = []
       private weak var pager: UIScrollView?
@@ -71,16 +74,27 @@
           let gate = Gate(recognizer: recognizer, owner: self)
           gates.append(gate)
           recognizer.delegate = gate
+          recognizer.removeTarget(nil, action: #selector(b4trace(_:)))
+          recognizer.addTarget(B4Tracer.shared, action: #selector(B4Tracer.b4trace(_:)))
+          NSLog("B4TRACE gate installed on %@ allows=%d", String(describing: type(of: recognizer)), allowsBack ? 1 : 0)
         }
         if pager == nil, let scroll = horizontalScrollView() {
           pager = scroll
           scroll.panGestureRecognizer.isEnabled = pages
+          scroll.panGestureRecognizer.addTarget(self, action: #selector(b4trace(_:)))
+          NSLog("B4TRACE pager found")
           for gate in gates { scroll.panGestureRecognizer.require(toFail: gate.recognizer) }
         }
       }
 
+      @objc func b4trace(_ r: UIGestureRecognizer) {
+        NSLog("B4TRACE gesture %@ state=%d x=%.0f allows=%d pages=%d pager=%d", String(describing: type(of: r)), r.state.rawValue, r.location(in: nil).x, allowsBack ? 1 : 0, pages ? 1 : 0, pager == nil ? 0 : 1)
+      }
+
       /// The system's delegates back, as they were.
       func uninstall() {
+        NSLog("B4TRACE gate uninstall gates=%d", gates.count)
+
         pager?.panGestureRecognizer.isEnabled = true
         for gate in gates where gate.recognizer.delegate === gate {
           gate.recognizer.delegate = gate.original
@@ -104,6 +118,13 @@
       }
     }
 
+    final class B4Tracer: NSObject {
+      static let shared = B4Tracer()
+      @objc func b4trace(_ r: UIGestureRecognizer) {
+        NSLog("B4TRACE back %@ state=%d x=%.0f", String(describing: type(of: r)), r.state.rawValue, r.location(in: nil).x)
+      }
+    }
+
     /// One Back recogniser's delegate: "no" while back is not allowed, else the system's answer.
     final class Gate: NSObject, UIGestureRecognizerDelegate {
       let recognizer: UIGestureRecognizer
@@ -119,6 +140,7 @@
       }
 
       func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        NSLog("B4TRACE shouldBegin %@ owner=%d allows=%d", String(describing: type(of: gestureRecognizer)), owner == nil ? 0 : 1, (owner?.allowsBack ?? true) ? 1 : 0)
         guard owner?.allowsBack ?? true else { return false }
         return original?.gestureRecognizerShouldBegin?(gestureRecognizer) ?? true
       }

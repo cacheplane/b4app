@@ -19,6 +19,9 @@ final class TabStripTests: XCTestCase {
         "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
       ]
     }
+    for (key, value) in ProcessInfo.processInfo.environment where key.hasPrefix("B4TRACE") {
+      app.launchEnvironment[key] = value
+    }
     app.launch()
     return app
   }

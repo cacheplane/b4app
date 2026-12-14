@@ -214,6 +214,7 @@ struct LayoutApp: App {
         )
         .preferredColorScheme(ProcessInfo.processInfo.environment["LAYOUT_DARK"] == "1" ? .dark : .light)
         .overlay(alignment: .topLeading) { ReduceMotionProbe() }
+        .background { B4TouchTrace() }
         // Reduce Motion as the views read it, without changing the Simulator's own setting.
         .environment(
           \._accessibilityReduceMotion, ProcessInfo.processInfo.environment["LAYOUT_REDUCE_MOTION"] == "1"
@@ -316,4 +317,63 @@ private struct ReduceMotionProbe: View {
         .accessibilityIdentifier("fixture.reduce-motion")
     }
   }
+}
+
+// B4TRACE (temporary): every touch the window is sent, and the navigation transitions.
+import UIKit
+
+final class B4TouchRecognizer: UIGestureRecognizer {
+  private var last = Date.distantPast
+  private func note(_ what: String, _ touches: Set<UITouch>, _ event: UIEvent) {
+    let touch = touches.first
+    let point = touch?.location(in: nil) ?? .zero
+    let view = touch?.view.map { String(describing: type(of: $0)) } ?? "nil"
+    let nav = (view2nav())
+    NSLog(
+      "B4TRACE touch %@ x=%.0f y=%.0f view=%@ transition=%d uie=%d", what, point.x, point.y, view,
+      nav?.transitionCoordinator == nil ? 0 : 1, (self.view?.isUserInteractionEnabled ?? true) ? 1 : 0)
+  }
+  private func view2nav() -> UINavigationController? {
+    var stack = [(view as? UIWindow)?.rootViewController].compactMap { $0 }
+    while let controller = stack.popLast() {
+      if let nav = controller as? UINavigationController, nav.viewControllers.count > 1 { return nav }
+      stack += controller.children
+    }
+    return nil
+  }
+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) { note("began", touches, event) }
+  override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+    if Date.now.timeIntervalSince(last) > 0.1 {
+      last = .now
+      note("moved", touches, event)
+    }
+  }
+  override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+    note("ended", touches, event)
+    state = .failed
+  }
+  override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+    note("cancelled", touches, event)
+    state = .failed
+  }
+  override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+  override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+}
+
+private struct B4TouchTrace: UIViewRepresentable {
+  final class Probe: UIView {
+    override func didMoveToWindow() {
+      super.didMoveToWindow()
+      guard let window, !(window.gestureRecognizers ?? []).contains(where: { $0 is B4TouchRecognizer }) else {
+        return
+      }
+      let recognizer = B4TouchRecognizer()
+      recognizer.cancelsTouchesInView = false
+      recognizer.delaysTouchesBegan = false
+      recognizer.delaysTouchesEnded = false
+      window.addGestureRecognizer(recognizer)
+    }
+  }
+  func makeUIView(context: Context) -> Probe { Probe() }
+  func updateUIView(_ view: Probe, context: Context) {}
 }
