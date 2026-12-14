@@ -50,6 +50,53 @@
       #expect(streaming.height == ended.height, "Copy arriving must not move the code")
     }
 
+    /// A long block drawn while it streams measures what it measures once closed, so the close does not
+    /// move it, whether its last line is still arriving or has just ended.
+    @Test func aStreamingBlockMeasuresAsItWillOnceClosed() {
+      let lines = (0..<100).map { "let value\($0) = items.map { $0.name }.count + \($0) // keep" }
+      for code in [lines.joined(separator: "\n"), lines.joined(separator: "\n") + "\n"] {
+        let open = size(CodeFence(language: "swift", code: code, copyable: false), width: 420)
+        let closed = size(CodeFence(language: "swift", code: code, copyable: true), width: 420)
+        #expect(abs(open.height - closed.height) <= 0.5, "open \(open), closed \(closed)")
+      }
+    }
+
+    /// An open fence colours its ended lines into chunks made once: a block streamed line by line makes
+    /// each chunk once, the chunks and the tail are the code, and a change to an earlier line makes them
+    /// again from its chunk.
+    @Test func aStreamingFenceMakesEachChunkOnce() throws {
+      let colours = CodeFence.Colours()
+      var code = ""
+      for number in 0..<100 {
+        code += "let a\(number) = \(number)\n"
+        _ = colours.drawn(of: code, language: "swift", open: true)
+      }
+      // The tail keeps at least the last ended line: 96 lines in three chunks, four in the tail.
+      #expect(colours.madeChunks == 3)
+      func parts() throws -> (chunks: [AttributedString], tail: AttributedString) {
+        guard
+          case .streaming(let chunks, _, let tail) = colours.drawn(of: code, language: "swift", open: true)
+        else { throw CancellationError() }
+        return (chunks, tail)
+      }
+      let (chunks, tail) = try parts()
+      #expect(chunks.count == 3)
+      let joined = (chunks + [tail]).map { String($0.characters) }.joined(separator: "\n")
+      #expect(joined == code)
+      #expect(colours.madeChunks == 3)
+      // Line 40 changes: the second and third chunks are made again, the first is kept.
+      code = code.replacingOccurrences(of: "let a40 = 40", with: "var a40 = 40")
+      let changed = try parts()
+      #expect(colours.madeChunks == 5)
+      #expect(String(changed.chunks[1].characters).contains("var a40"))
+      // Closed, it is one text again.
+      guard case .whole(let whole) = colours.drawn(of: code, language: "swift", open: false) else {
+        Issue.record("a closed fence is one text")
+        return
+      }
+      #expect(String(whole.characters) == code)
+    }
+
     /// Colour changes no glyph: a coloured fence measures the same as the same fence drawn plain.
     @Test func colourDoesNotChangeTheBlocksSize() {
       let code = "let package = Package(\n  name: \"b4app\" // the name\n)"

@@ -99,7 +99,7 @@ private func expectLinear(
   }
 }
 
-/// A Swift block streamed in `count` pieces, coloured after each, as a reply's fence is. Each result is
+/// A Swift block streamed in `count` pieces into an open fence, coloured after each, as a reply's fence is. Each result is
 /// let go at once, as `CodeFence` does, so the colouring's own array is not copied on the next push.
 private func stream(
   pieces count: Int, piece: (Int) -> String
@@ -110,7 +110,8 @@ private func stream(
   var text = ""
   for index in 0..<count {
     text += piece(index)
-    _ = colouring.lines(of: text)
+    _ = colouring.lines(of: text, open: true)
   }
+  // The fence closes: its last line is coloured.
   return (colouring.lines(of: text), text, .swift)
 }

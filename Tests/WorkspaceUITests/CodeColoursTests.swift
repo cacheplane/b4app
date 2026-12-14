@@ -11,7 +11,7 @@ import Testing
   private let code = "é🙂 let x = \"a\"\r\nlet y"
 
   private func coloured() -> AttributedString {
-    CodeColours.attributed(code, lines: CodeColouring(language: .swift).lines(of: code))
+    CodeColours.attributed(Substring(code), lines: CodeColouring(language: .swift).lines(of: code)[...])
   }
 
   /// The runs drawn in `colour`, as text.
@@ -44,9 +44,13 @@ import Testing
     parser.push("```")
     #expect(parser.document.blocks.map(\.kind) == [.code(language: nil, text: "", closed: false)])
     let colours = CodeFence.Colours()
-    #expect(colours.text(of: "", language: nil) == nil)
-    let text = colours.text(of: "let a", language: "swift")
-    let keywords = text.map { runs(in: $0, coloured: LLA.Color.codeKeyword) }
-    #expect(keywords == ["let"])
+    #expect(colours.drawn(of: "", language: nil, open: true) == nil)
+    // Its first line has ended, so it is coloured while the fence is still open.
+    guard case .streaming(_, _, let tail)? = colours.drawn(of: "let a\n", language: "swift", open: true)
+    else {
+      Issue.record("an open fence in a known language is drawn streaming")
+      return
+    }
+    #expect(runs(in: tail, coloured: LLA.Color.codeKeyword) == ["let"])
   }
 }
