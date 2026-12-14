@@ -340,7 +340,8 @@ import WorkspaceProtocol
       #expect(height(AgentOutputRow(row: agent), width: 600) > 0)
       let screen = HostedScreen(VStack { view(agent) }, size: CGSize(width: 400, height: 80))
       defer { screen.close() }
-      #expect(screen.label("step-row") == "Completed, Agent: Count Swift files in src")
+      // Nothing under it: the row says so, spoken as it reads.
+      #expect(screen.label("step-row") == "Completed, Agent: Count Swift files in src · No steps recorded")
       #expect(screen.value("step-row") == "Collapsed")
     }
 
