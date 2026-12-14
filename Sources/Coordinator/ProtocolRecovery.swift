@@ -4,7 +4,6 @@ import WorkspaceProtocol
 import WorkspaceStorage
 
 protocol ProtocolRecoveryTransport: ProtocolOperationTransport {
-  func agent(id: String) async throws -> AgentProtocol.Agent
   func history(thread: UUID, before: String) async throws -> [AgentProtocol.B4ThreadState]
   func observe(threadID: String, body: AgentProtocol.Value) async throws -> AgentProtocolClient.Observation
 }
