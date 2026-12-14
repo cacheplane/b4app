@@ -22,6 +22,10 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
   var unavailable = false
   var unsafeMessage = false
   var sequence = 2
+  /// What the first subscribes are refused with, one per attempt, before one is served.
+  var refusals: [any Error] = [AgentProtocolTransportError.http(status: 409)]
+
+  func refuse(_ errors: [any Error]) { refusals = errors }
 
   nonisolated var link: StagedProtocolLink {
     StagedProtocolLink(
@@ -127,7 +131,7 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
     #expect(body["since"] == .unsignedInteger(2))
     #expect(body["b4"]?["generation"] == .string(generation))
     observations += 1
-    if observations == 1 { throw AgentProtocolTransportError.http(status: 409) }
+    if observations <= refusals.count { throw refusals[observations - 1] }
     sequence = 7
     let data = """
       {"type":"event","method":"custom","params":{},"seq":6,
@@ -192,16 +196,33 @@ enum ProtocolPermissionTests {
       descriptor: try ProtocolProjectionJSON(utf8: Data("{}".utf8)))
   }
 
-  static func seed(_ scope: AccountScope, _ peer: RecoveryPeer) async throws {
-    let profile = Connection(
-      id: "recovery", kind: .agentProtocol, label: "Recovery", target: "https://example.invalid",
-      nativeScope: #"["agent-protocol-v1","b4","https://example.invalid"]"#,
-      peerProfile: .b4, agentId: "/chat#agent", authMode: .some(.none))
-    try await scope.sessions.insertStagedProtocolProfile(profile)
+  static let profile = Connection(
+    id: "recovery", kind: .agentProtocol, label: "Recovery", target: "https://example.invalid",
+    nativeScope: #"["agent-protocol-v1","b4","https://example.invalid"]"#,
+    peerProfile: .b4, agentId: "/chat#agent", authMode: .some(.none))
+
+  static func insertThread(_ id: String, in scope: AccountScope, _ peer: RecoveryPeer) throws {
     _ = try scope.database.insertThread(
       ConversationThread(
-        id: "recover", connectionId: profile.id, nativeThreadId: peer.native,
+        id: id, connectionId: profile.id, nativeThreadId: peer.native,
         nativeScope: try #require(profile.nativeScope), pinned: true))
+  }
+
+  /// Observes a new thread whose first `refused` subscribes answer `resync_required`, as b4run does
+  /// when the thread moved between the GET and the subscribe.
+  static func observe(
+    _ scope: AccountScope, _ peer: RecoveryPeer, thread: String, refused: Int
+  ) async throws {
+    try insertThread(thread, in: scope, peer)
+    await peer.refuse(
+      Array(repeating: AgentProtocolRESTFailure(status: 409, diagnostic: .resyncRequired), count: refused))
+    try await scope.sessions.observeStagedProtocolThread(
+      connectionId: profile.id, threadId: thread, coverage: coverage(), via: peer.link)
+  }
+
+  static func seed(_ scope: AccountScope, _ peer: RecoveryPeer) async throws {
+    try await scope.sessions.insertStagedProtocolProfile(profile)
+    try insertThread("recover", in: scope, peer)
     _ = try scope.database.saveDraft(threadId: "recover", text: "unsent")
     try await scope.sessions.observeStagedProtocolThread(
       connectionId: profile.id, threadId: "recover", coverage: coverage(), via: peer.link)
