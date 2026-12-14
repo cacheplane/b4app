@@ -76,7 +76,9 @@
           recognizer.delegate = gate
           recognizer.removeTarget(nil, action: #selector(b4trace(_:)))
           recognizer.addTarget(B4Tracer.shared, action: #selector(B4Tracer.b4trace(_:)))
-          NSLog("B4TRACE gate installed on %@ allows=%d", String(describing: type(of: recognizer)), allowsBack ? 1 : 0)
+          NSLog(
+            "B4TRACE gate installed on %@ allows=%d", String(describing: type(of: recognizer)),
+            allowsBack ? 1 : 0)
         }
         if pager == nil, let scroll = horizontalScrollView() {
           pager = scroll
@@ -88,7 +90,9 @@
       }
 
       @objc func b4trace(_ r: UIGestureRecognizer) {
-        NSLog("B4TRACE gesture %@ state=%d x=%.0f allows=%d pages=%d pager=%d", String(describing: type(of: r)), r.state.rawValue, r.location(in: nil).x, allowsBack ? 1 : 0, pages ? 1 : 0, pager == nil ? 0 : 1)
+        NSLog(
+          "B4TRACE gesture %@ state=%d x=%.0f allows=%d pages=%d pager=%d", String(describing: type(of: r)),
+          r.state.rawValue, r.location(in: nil).x, allowsBack ? 1 : 0, pages ? 1 : 0, pager == nil ? 0 : 1)
       }
 
       /// The system's delegates back, as they were.
@@ -121,7 +125,10 @@
     final class B4Tracer: NSObject {
       static let shared = B4Tracer()
       @objc func b4trace(_ r: UIGestureRecognizer) {
-        NSLog("B4TRACE back %@ state=%d x=%.0f", String(describing: type(of: r)), r.state.rawValue, r.location(in: nil).x)
+        let pan = r as? UIPanGestureRecognizer
+        NSLog(
+          "B4TRACE back state=%d x=%.0f tx=%.0f vx=%.0f", r.state.rawValue, r.location(in: nil).x,
+          pan?.translation(in: nil).x ?? -1, pan?.velocity(in: nil).x ?? -1)
       }
     }
 
@@ -140,7 +147,9 @@
       }
 
       func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        NSLog("B4TRACE shouldBegin %@ owner=%d allows=%d", String(describing: type(of: gestureRecognizer)), owner == nil ? 0 : 1, (owner?.allowsBack ?? true) ? 1 : 0)
+        NSLog(
+          "B4TRACE shouldBegin %@ owner=%d allows=%d", String(describing: type(of: gestureRecognizer)),
+          owner == nil ? 0 : 1, (owner?.allowsBack ?? true) ? 1 : 0)
         guard owner?.allowsBack ?? true else { return false }
         return original?.gestureRecognizerShouldBegin?(gestureRecognizer) ?? true
       }

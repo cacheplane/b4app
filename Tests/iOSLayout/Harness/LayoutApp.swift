@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import WorkspaceMirror
 import WorkspaceProtocol
 import WorkspaceSecrets
@@ -161,6 +162,7 @@ struct LayoutApp: App {
           table: "displayItems", rowId: "item-long-a", op: "insert", column: nil, value: .object(answer)),
       ])
     }
+    B4Watchdog.start()
     let connection = FakeHubLinkConnection()
     self.connection = connection
     let relay = MirrorRelay(
@@ -320,7 +322,28 @@ private struct ReduceMotionProbe: View {
 }
 
 // B4TRACE (temporary): every touch the window is sent, and the navigation transitions.
-import UIKit
+
+/// B4TRACE (temporary): logs when the main thread does not answer for 1.5 s, and leaves a marker file
+/// that the runner's sampler answers with a stack sample.
+enum B4Watchdog {
+  nonisolated static func start() {
+    let marker = NSTemporaryDirectory() + "b4stall"
+    Thread.detachNewThread {
+      while true {
+        let answered = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async { answered.signal() }
+        if answered.wait(timeout: .now() + 1.5) == .timedOut {
+          let began = Date.now
+          NSLog("B4TRACE STALL begin")
+          FileManager.default.createFile(atPath: marker, contents: Data())
+          answered.wait()
+          NSLog("B4TRACE STALL end after %.1f s", Date.now.timeIntervalSince(began) + 1.5)
+        }
+        Thread.sleep(forTimeInterval: 0.1)
+      }
+    }
+  }
+}
 
 final class B4TouchRecognizer: UIGestureRecognizer {
   private var last = Date.distantPast
@@ -364,9 +387,8 @@ private struct B4TouchTrace: UIViewRepresentable {
   final class Probe: UIView {
     override func didMoveToWindow() {
       super.didMoveToWindow()
-      guard let window, !(window.gestureRecognizers ?? []).contains(where: { $0 is B4TouchRecognizer }) else {
-        return
-      }
+      guard let window, !(window.gestureRecognizers ?? []).contains(where: { $0 is B4TouchRecognizer })
+      else { return }
       let recognizer = B4TouchRecognizer()
       recognizer.cancelsTouchesInView = false
       recognizer.delaysTouchesBegan = false
