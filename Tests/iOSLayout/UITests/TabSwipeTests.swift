@@ -44,18 +44,12 @@ final class TabSwipeTests: XCTestCase {
   }
 
   /// A horizontal drag across the middle of the thread, well away from the screen's edges. `left` is
-  /// the finger moving left. The system's Back from the content area began under XCTest's fast and
-  /// default drags too, but those ended with too little travel or speed for it to finish (a probe:
-  /// it went back on every slow drag and none of the others), so Back is swiped slowly. The plain
-  /// thread with tabs off, with no pager and no gate, did the same: back on the slow drag, on none of
-  /// four fast or default ones (D-288).
-  @MainActor private func swipe(
-    _ app: XCUIApplication, left: Bool, velocity: XCUIGestureVelocity = .fast
-  ) {
+  /// the finger moving left.
+  @MainActor private func swipe(_ app: XCUIApplication, left: Bool) {
     let y = 0.4
     let start = app.coordinate(withNormalizedOffset: CGVector(dx: left ? 0.8 : 0.2, dy: y))
     let end = app.coordinate(withNormalizedOffset: CGVector(dx: left ? 0.2 : 0.8, dy: y))
-    start.press(forDuration: 0.05, thenDragTo: end, withVelocity: velocity, thenHoldForDuration: 0)
+    start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
   }
 
   /// A quick drag leftwards on `element`, from where its middle line crosses 80% of the screen's width
@@ -115,11 +109,7 @@ final class TabSwipeTests: XCTestCase {
     XCTAssertTrue(title(app, first).appears(within: 10), "A swipe right pages to the first tab")
     let capsule = editor(app)
     XCTAssertTrue(capsule.appears(within: 10))
-    let origin = app.coordinate(withNormalizedOffset: .zero)
-    let start = origin.withOffset(CGVector(dx: capsule.frame.minX + 20, dy: capsule.frame.midY))
-    start.press(
-      forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: app.frame.width * 0.6, dy: 0)),
-      withVelocity: .slow, thenHoldForDuration: 0)
+    swipeBack(app, fromX: capsule.frame.minX + 20, y: capsule.frame.midY)
     XCTAssertTrue(
       app.buttons["new-thread-dock"].appears(within: 10), "A capsule swipe right on the first tab goes back")
     app.terminate()
@@ -163,7 +153,7 @@ final class TabSwipeTests: XCTestCase {
     XCTAssertTrue(title(app, first).appears(within: 10), "A swipe right pages to the first tab")
 
     // On the first tab a swipe right is the system's Back.
-    swipe(app, left: false, velocity: .slow)
+    swipeBack(app, fromX: app.frame.width * 0.15, y: app.frame.height * 0.4)
     XCTAssertTrue(
       app.buttons["new-thread-dock"].appears(within: 10), "A swipe right on the first tab goes back")
     shot(app, "\(prefix)-back")

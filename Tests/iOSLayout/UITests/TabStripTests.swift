@@ -109,8 +109,7 @@ final class TabStripTests: XCTestCase {
     right.press(forDuration: 0.05, thenDragTo: left, withVelocity: .fast, thenHoldForDuration: 0)
     pause(afterLookStartedAt: .now, atLeast: 1.5)
     XCTAssertTrue(app.navigationBars.staticTexts[third.1].exists, "No tab is right of it")
-    // Slowly: XCTest's quicker drags begin the system's Back but do not finish it (TabSwipeTests).
-    left.press(forDuration: 0.05, thenDragTo: right, withVelocity: .slow, thenHoldForDuration: 0)
+    swipeBack(app, fromX: app.frame.width * 0.15, y: app.frame.height * 0.4)
     XCTAssertTrue(app.buttons["new-thread-dock"].appears(within: 10), "No tab is left of it")
     app.terminate()
   }
