@@ -235,7 +235,8 @@ struct Lexer {
     c.properties.isAlphabetic || c == "_" || rules.identifierExtras.contains(c)
   }
 
-  func isIdentifierPart(_ c: Unicode.Scalar) -> Bool { isIdentifierStart(c) || isDigit(c) }
+  /// A letter, digit, `_` or extra, or a combining mark, which belongs to the character before it.
+  func isIdentifierPart(_ c: Unicode.Scalar) -> Bool { isIdentifierStart(c) || isDigit(c) || c.isMark }
 
   func has(_ literal: String, at i: Int) -> Bool {
     var j = i
@@ -257,5 +258,16 @@ struct Lexer {
   mutating func add(_ role: CodeRole, _ start: Int, _ stop: Int) {
     guard stop > start else { return }
     spans.append(CodeSpan(role: role, range: start..<stop))
+  }
+}
+
+extension Unicode.Scalar {
+  /// A combining mark (nonspacing, spacing or enclosing): it joins the character before it, so a span
+  /// never ends just before one.
+  var isMark: Bool {
+    switch properties.generalCategory {
+    case .nonspacingMark, .spacingMark, .enclosingMark: return true
+    default: return false
+    }
   }
 }

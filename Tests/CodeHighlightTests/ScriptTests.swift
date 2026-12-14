@@ -75,4 +75,20 @@ struct ScriptTests {
     #expect(end("echo $((1 << 4))", .shell) == .start)
     #expect(end("x=$((a <<2))", .shell) == .start)
   }
+  /// `${` with no `}` on its line is not a variable: nothing after it takes a variable's colour.
+  @Test func anUnclosedBraceVariableStaysPlain() {
+    #expect(roles("echo ${HOME and more", .shell) == [])
+    #expect(roles(#"echo "${X and more""#, .shell) == [#""${X and more":string"#])
+  }
+
+  /// An apostrophe inside a plain value opens no quote, so a comment after it is still one.
+  @Test func anApostropheInAPlainValueHidesNoComment() {
+    #expect(roles("note: it's here  # c", .yaml) == ["note:type", "# c:comment"])
+    #expect(roles(#"say: "a # b"  # c"#, .yaml) == ["say:type", #""a # b":string"#, "# c:comment"])
+  }
+
+  /// A combining mark continues a shell variable's name.
+  @Test func aCombiningMarkContinuesAVariable() {
+    #expect(roles("echo $cafe\u{301}", .shell) == ["$cafe\u{301}:type"])
+  }
 }
