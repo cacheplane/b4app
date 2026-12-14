@@ -82,4 +82,10 @@ struct CFamilyTests {
   @Test func jsoncComments() {
     #expect(roles(#""a": 1 // why"#, .json) == [#""a":type"#, "1:number", "// why:comment"])
   }
+  /// A combining mark continues an identifier: `if` with a mark on it is no keyword, and a word is never
+  /// cut before its mark.
+  @Test func aCombiningMarkContinuesAnIdentifier() {
+    #expect(roles("if\u{301} x", .swift) == [])
+    #expect(roles("let Cafe\u{301} = 1", .swift) == ["let:keyword", "Cafe\u{301}:type", "1:number"])
+  }
 }

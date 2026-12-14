@@ -62,20 +62,25 @@ struct YAML {
 
   // MARK: Helpers
 
-  /// A `#` at the line's start or after whitespace, outside quotes.
+  /// A `#` at the line's start or after whitespace, outside quotes. A quote opens only where a scalar
+  /// can start (the line's start, after whitespace, `[`, `{` or `,`): an apostrophe inside a word is text.
   private func commentStart() -> Int? {
     var quote: Unicode.Scalar?
     for i in line.indices {
       let c = line[i]
       if let open = quote {
         if c == open { quote = nil }
-      } else if c == "\"" || c == "'" {
+      } else if c == "\"" || c == "'", i == 0 || opensScalar(line[i - 1]) {
         quote = c
       } else if c == "#", i == 0 || line[i - 1].properties.isWhitespace {
         return i
       }
     }
     return nil
+  }
+
+  private func opensScalar(_ c: Unicode.Scalar) -> Bool {
+    c.properties.isWhitespace || c == "[" || c == "{" || c == ","
   }
 
   private func closingQuote(from start: Int, before stop: Int) -> Int? {

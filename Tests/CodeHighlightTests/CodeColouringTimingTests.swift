@@ -40,6 +40,14 @@ struct CodeColouringTimingTests {
     }
   }
 
+  /// A shell line whose double-quoted string holds many `${` that never close, coloured once.
+  @Test func aShellStringFullOfUnclosedBracesIsLinear() throws {
+    try expectLinear("shell-unclosed-braces", n: 2_000) { count in
+      let text = "echo \"" + String(repeating: "${x ", count: count) + "\""
+      return (CodeColouring(language: .shell).lines(of: text), text, .shell)
+    }
+  }
+
   /// A shell line whose double-quoted string holds many variables, coloured once.
   @Test func aShellStringFullOfVariablesIsLinear() throws {
     try expectLinear("shell-variables", n: 2_000) { count in
