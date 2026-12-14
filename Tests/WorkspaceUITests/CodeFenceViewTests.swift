@@ -65,7 +65,7 @@
     /// each chunk once, the chunks and the tail are the code, and a change to an earlier line makes them
     /// again from its chunk.
     @Test func aStreamingFenceMakesEachChunkOnce() throws {
-      let colours = CodeFence.Colours()
+      let colours = CodeFence.Colours(chunkLines: 32)
       var code = ""
       for number in 0..<100 {
         code += "let a\(number) = \(number)\n"

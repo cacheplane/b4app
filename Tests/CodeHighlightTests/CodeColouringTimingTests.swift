@@ -6,6 +6,7 @@ import Testing
 /// size n and of size 16n, five rounds interleaved, and compares the fastest of each: linear work gives
 /// a ratio of about 16 and quadratic work about 256, so `long < short * 64` holds with room for noise
 /// and fails on quadratic work. Time is the calling thread's CPU time. No absolute bound is asserted.
+/// The one-line tests lift `CodeColouring.lineLimit`, so they time the lexer on a line longer than it.
 ///
 /// Run only when `B4APP_TIMING` is set, alone in a process (CI's Test step does, with
 /// `ParserTimingTests`). `B4APP_TIMING_DIR=<dir>` also writes each test's numbers to
@@ -36,7 +37,7 @@ struct CodeColouringTimingTests {
     try expectLinear("one-line", n: 2_000) { pairs in
       let text =
         "{" + (0..<pairs).map { #""key\#($0)": \#($0), "s\#($0)": "v""# }.joined(separator: ", ") + "}"
-      return (CodeColouring(language: .json).lines(of: text), text, .json)
+      return (CodeColouring(language: .json, lineLimit: .max).lines(of: text), text, .json)
     }
   }
 
@@ -44,7 +45,7 @@ struct CodeColouringTimingTests {
   @Test func aShellStringFullOfUnclosedBracesIsLinear() throws {
     try expectLinear("shell-unclosed-braces", n: 2_000) { count in
       let text = "echo \"" + String(repeating: "${x ", count: count) + "\""
-      return (CodeColouring(language: .shell).lines(of: text), text, .shell)
+      return (CodeColouring(language: .shell, lineLimit: .max).lines(of: text), text, .shell)
     }
   }
 
@@ -52,7 +53,7 @@ struct CodeColouringTimingTests {
   @Test func aShellStringFullOfVariablesIsLinear() throws {
     try expectLinear("shell-variables", n: 2_000) { count in
       let text = "echo \"" + String(repeating: "$X ", count: count) + "\""
-      return (CodeColouring(language: .shell).lines(of: text), text, .shell)
+      return (CodeColouring(language: .shell, lineLimit: .max).lines(of: text), text, .shell)
     }
   }
 }
@@ -87,7 +88,7 @@ private func expectLinear(
     sourceLocation: sourceLocation)
   let final = try #require(last, sourceLocation: sourceLocation)
   // Compared outside `#expect`, which would describe both arrays of a long run.
-  let same = final.lines == CodeColouring(language: final.language).lines(of: final.text)
+  let same = final.lines == CodeColouring(language: final.language, lineLimit: .max).lines(of: final.text)
   #expect(same, "\(name): the streamed colouring", sourceLocation: sourceLocation)
   if let directory = ProcessInfo.processInfo.environment["B4APP_TIMING_DIR"] {
     let numbers: [String: Double] = [

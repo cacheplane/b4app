@@ -585,7 +585,8 @@ struct CodeFence: View, Equatable {
       case streaming(chunks: [AttributedString], generation: Int, tail: AttributedString)
     }
 
-    static let chunkLines = 32
+    /// Ended lines per chunk: the tail holds fewer than twice this, and it is what a tick lays out.
+    let chunkLines: Int
 
     var colouring: CodeColouring?
     /// The ended lines, coloured, `chunkLines` at a time, without the newline after a chunk's last line.
@@ -598,7 +599,7 @@ struct CodeFence: View, Equatable {
     func drawn(of code: String, language: String?, open: Bool) -> Drawn? {
       let wanted = CodeLanguage(fenceInfo: language)
       if colouring?.language != wanted {
-        colouring = wanted.map(CodeColouring.init(language:))
+        colouring = wanted.map { CodeColouring(language: $0) }
         forget()
       }
       guard let colouring, !code.isEmpty else { return nil }
@@ -610,7 +611,7 @@ struct CodeFence: View, Equatable {
       }
       closed = nil
       let lines = colouring.lines(of: code, open: true)
-      let keep = min(chunks.count, colouring.keptLines / Self.chunkLines)
+      let keep = min(chunks.count, colouring.keptLines / chunkLines)
       if keep < chunks.count {
         chunks.removeLast(chunks.count - keep)
         generation += 1
@@ -621,17 +622,19 @@ struct CodeFence: View, Equatable {
       }
       // The tail always holds the last ended line, so it ends as the whole block does.
       let ended = lines.count - 1
-      while (chunks.count + 1) * Self.chunkLines < ended {
-        let first = chunks.count * Self.chunkLines
-        let after = first + Self.chunkLines
+      while (chunks.count + 1) * chunkLines < ended {
+        let first = chunks.count * chunkLines
+        let after = first + chunkLines
         let end = utf8.index(utf8.startIndex, offsetBy: colouring.end(ofLine: after - 1) - 1)
         chunks.append(CodeColours.attributed(code[start(ofLine: first)..<end], lines: lines[first..<after]))
         madeChunks += 1
       }
-      let first = chunks.count * Self.chunkLines
+      let first = chunks.count * chunkLines
       let tail = CodeColours.attributed(code[start(ofLine: first)...], lines: lines[first...])
       return .streaming(chunks: chunks, generation: generation, tail: tail)
     }
+
+    init(chunkLines: Int = 8) { self.chunkLines = chunkLines }
 
     private func forget() {
       chunks = []

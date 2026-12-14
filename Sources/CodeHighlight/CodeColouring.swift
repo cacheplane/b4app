@@ -11,6 +11,8 @@ public final class CodeColouring {
   public static let lineLimit = 20_000
 
   public let language: CodeLanguage
+  /// This colouring's cut-off: `lineLimit` unless a test asks for another.
+  public let limit: Int
   /// How many lines have been tokenized, for tests.
   public private(set) var tokenizedLines = 0
   /// How many ended lines the last `lines(of:open:)` kept from the call before it, unchanged.
@@ -25,7 +27,10 @@ public final class CodeColouring {
   /// next newline is looked for from here, not from its start.
   private var searched = 0
 
-  public init(language: CodeLanguage) { self.language = language }
+  public init(language: CodeLanguage, lineLimit: Int = CodeColouring.lineLimit) {
+    self.language = language
+    limit = lineLimit
+  }
 
   /// The UTF-8 offset where ended line `index` ends in the last text, after its newline.
   public func end(ofLine index: Int) -> Int { finished[index].end }
@@ -63,9 +68,9 @@ public final class CodeColouring {
     return output
   }
 
-  /// One line's result, or none past `lineLimit`: plain, and the state carried through.
+  /// One line's result, or none past `limit`: plain, and the state carried through.
   private func colour(_ text: Substring, bytes: Int, from state: LineState) -> LineResult {
-    guard bytes <= Self.lineLimit else { return LineResult(spans: [], end: state) }
+    guard bytes <= limit else { return LineResult(spans: [], end: state) }
     tokenizedLines += 1
     return CodeHighlighter.line(text, language: language, from: state)
   }
