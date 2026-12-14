@@ -200,7 +200,7 @@ The hub this account's Mac is linked to, at most one row. Created by `0003`; `ow
 - `b4hub migrate` runs sqlx's embedded migrator (`sqlx::migrate!()`, ledger `_sqlx_migrations`) as the owner, then creates or updates the `b4hub_app` role (SCRAM verifier only) and grants it `SELECT, INSERT, UPDATE, DELETE` on all tables and default privileges for later ones, revoking writes on `_sqlx_migrations` and `hub_settings`. `0018` runs through a guard (`migrate/environment_history.rs`).
 - sqlx stores each applied migration's checksum and refuses a database whose applied migration has changed. D-178: never edit a migration once it is on `main`; `Hub/crates/b4hub-db/tests/migrations_frozen.rs` pins the SHA-256 of every file and fails on a change, a removal, or an unpinned new file. All 24 are pinned.
 - Numbers have gaps in history only (branches claimed numbers in parallel; several migrations' comments say so); sqlx applies whatever the ledger lacks, in order.
-- `docs/milestones.md` records that `0018` to `0024` are in no hub release yet (`hub-v0.5.2` ends at `0017`).
+- `0018` to `0024` reached production with `hub-v0.6.0` on 2026-12-14 UTC (`docs/verification/2026-12-13-hub-v0-6-0-on-production.md`); `hub-v0.5.2` ended at `0017`.
 
 ### Tenancy and row-level security
 
