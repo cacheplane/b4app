@@ -16,7 +16,7 @@ enum CodeColours {
 
   /// `lines` holds one span list per line of `code` (split on newlines), offsets in Unicode scalars from
   /// each line's start, in order. One cursor walks the code forward, so this is linear in its length.
-  static func attributed(_ code: String, lines: [[CodeSpan]]) -> AttributedString {
+  static func attributed(_ code: Substring, lines: ArraySlice<[CodeSpan]>) -> AttributedString {
     let scalars = code.unicodeScalars
     var text = AttributedString()
     var cursor = scalars.startIndex

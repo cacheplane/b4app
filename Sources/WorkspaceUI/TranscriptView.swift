@@ -570,25 +570,109 @@ struct CodeFence: View, Equatable {
   @State private var copied = false
   @State private var colours = Colours()
 
-  /// The fence's colouring, kept across body evaluations so a streaming block tokenizes only its new
-  /// lines (`CodeColouring`). Nil for a language that is drawn plain.
+  /// The fence's colouring, kept across body evaluations so a streaming block tokenizes each line once,
+  /// when it ends (`CodeColouring`), and colours each `chunkLines` ended lines once into text that is
+  /// not built again. Nil colouring for a language that is drawn plain.
   /// A fence streamed as "```" then "swift" is drawn with no language first, so the colouring follows
   /// the language each time it is asked rather than the first.
   final class Colours {
-    var colouring: CodeColouring?
+    /// How a fence is drawn.
+    enum Drawn {
+      /// Closed: one text, so a selection runs across the whole block.
+      case whole(AttributedString)
+      /// Open: the ended lines in chunks that never change once made, then the rest, last line plain.
+      /// `generation` changes when the chunks are made again from an earlier line.
+      case streaming(chunks: [AttributedString], generation: Int, tail: AttributedString)
+    }
 
-    func text(of code: String, language: String?) -> AttributedString? {
+    /// Ended lines per chunk: the tail holds fewer than twice this, and it is what a tick lays out.
+    let chunkLines: Int
+
+    var colouring: CodeColouring?
+    /// The ended lines, coloured, `chunkLines` at a time, without the newline after a chunk's last line.
+    private(set) var chunks: [AttributedString] = []
+    /// How many chunks have been made, for tests.
+    private(set) var madeChunks = 0
+    private var generation = 0
+    private var closed: (code: String, text: AttributedString)?
+
+    func drawn(of code: String, language: String?, open: Bool) -> Drawn? {
       let wanted = CodeLanguage(fenceInfo: language)
-      if colouring?.language != wanted { colouring = wanted.map(CodeColouring.init(language:)) }
+      if colouring?.language != wanted {
+        colouring = wanted.map { CodeColouring(language: $0) }
+        forget()
+      }
       guard let colouring, !code.isEmpty else { return nil }
-      return CodeColours.attributed(code, lines: colouring.lines(of: code))
+      guard open else {
+        if let closed, closed.code == code { return .whole(closed.text) }
+        let text = CodeColours.attributed(Substring(code), lines: colouring.lines(of: code)[...])
+        closed = (code, text)
+        return .whole(text)
+      }
+      closed = nil
+      let lines = colouring.lines(of: code, open: true)
+      let keep = min(chunks.count, colouring.keptLines / chunkLines)
+      if keep < chunks.count {
+        chunks.removeLast(chunks.count - keep)
+        generation += 1
+      }
+      let utf8 = code.utf8
+      func start(ofLine index: Int) -> String.Index {
+        utf8.index(utf8.startIndex, offsetBy: index == 0 ? 0 : colouring.end(ofLine: index - 1))
+      }
+      // The tail always holds the last ended line, so it ends as the whole block does.
+      let ended = lines.count - 1
+      while (chunks.count + 1) * chunkLines < ended {
+        let first = chunks.count * chunkLines
+        let after = first + chunkLines
+        let end = utf8.index(utf8.startIndex, offsetBy: colouring.end(ofLine: after - 1) - 1)
+        chunks.append(CodeColours.attributed(code[start(ofLine: first)..<end], lines: lines[first..<after]))
+        madeChunks += 1
+      }
+      let first = chunks.count * chunkLines
+      let tail = CodeColours.attributed(code[start(ofLine: first)...], lines: lines[first...])
+      return .streaming(chunks: chunks, generation: generation, tail: tail)
+    }
+
+    init(chunkLines: Int = 8) { self.chunkLines = chunkLines }
+
+    private func forget() {
+      chunks = []
+      generation += 1
+      closed = nil
     }
   }
 
-  /// The code as drawn: coloured when its language is one `CodeHighlight` knows, else plain.
-  private var codeText: Text {
-    if let coloured = colours.text(of: code, language: language) { return Text(coloured) }
-    return Text(code.isEmpty ? " " : code)
+  /// One chunk of a streaming fence's ended lines: made once, so it is compared by place, not by text.
+  private struct Chunk: View, Equatable {
+    let index: Int
+    let generation: Int
+    let text: AttributedString
+
+    nonisolated static func == (lhs: Chunk, rhs: Chunk) -> Bool {
+      lhs.index == rhs.index && lhs.generation == rhs.generation
+    }
+
+    var body: some View { Text(text) }
+  }
+
+  /// The code as drawn: coloured when its language is one `CodeHighlight` knows, else plain. An open
+  /// fence is a column of texts, so a new line lays out only the last; a selection there stays within
+  /// one of them until the fence closes.
+  @ViewBuilder private var codeText: some View {
+    switch colours.drawn(of: code, language: language, open: !copyable) {
+    case .whole(let text):
+      Text(text)
+    case .streaming(let chunks, let generation, let tail):
+      VStack(alignment: .leading, spacing: 0) {
+        ForEach(chunks.indices, id: \.self) { index in
+          Chunk(index: index, generation: generation, text: chunks[index]).equatable()
+        }
+        Text(tail)
+      }
+    case nil:
+      Text(code.isEmpty ? " " : code)
+    }
   }
 
   nonisolated static func == (lhs: CodeFence, rhs: CodeFence) -> Bool {
