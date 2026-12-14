@@ -9,8 +9,12 @@ package enum ProtocolChat {
       flags["ap.io.messages"] != .bool(false), flags["ap.io.streaming"] != .bool(false)
     else { return false }
     if profile == .agentProtocol { return true }
-    let transports = flags["run.b4.protocol"]?["transports"]
-    return transports?["sse"] == .bool(true) && transports?["commands"] == .bool(true)
+    // A host without background runs (b4run's `host-reduced` profile) still lists commands, but
+    // refuses every `run.start` with `not_supported`: such an agent cannot chat.
+    let negotiated = flags["run.b4.protocol"]
+    let transports = negotiated?["transports"]
+    return negotiated?["backgroundRuns"] == .bool(true)
+      && transports?["sse"] == .bool(true) && transports?["commands"] == .bool(true)
       && flags["run.b4.recovery"] != nil
       && AgentProtocol.PermissionPolicy(agent: agent, selected: agent.agentID) != nil
   }

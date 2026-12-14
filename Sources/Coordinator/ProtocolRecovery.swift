@@ -273,7 +273,8 @@ extension SessionService {
     protocolObservers[key] = token
     defer { if protocolObservers[key] == token { protocolObservers[key] = nil } }
     var expected: ProtocolProjectionPrecondition?
-    for attempt in 0...1 {
+    for attempt in 0..<Self.observeAttempts {
+      let retry = attempt < Self.observeAttempts - 1
       do {
         var current = try await recoverProtocolImage(
           connectionId: connectionId, threadId: threadId, coverage: coverage, via: link,
@@ -307,12 +308,26 @@ extension SessionService {
           if current.replay.generation != replay.generation { throw AgentProtocolDiagnostic.resyncRequired }
         }
         return
-      } catch AgentProtocolTransportError.http(status: 409) where attempt == 0 {
+      } catch let failure as AgentProtocolRESTFailure
+        where retry && Self.observeRetried.contains(failure.diagnostic)
+      {
+        // The thread moved between the GET and the subscribe (b4run answers `resync_required`
+        // when its look-back finds no `values` fact) or its generation turned over: read again.
         guard case .b4 = expected?.epoch else { throw Self.recoveryRefusal }
+        try await Task.sleep(for: Self.observeBackoff(attempt))
         continue
-      } catch AgentProtocolDiagnostic.resyncRequired where attempt == 0 {
+      } catch AgentProtocolTransportError.http(status: 409) where retry {
+        guard case .b4 = expected?.epoch else { throw Self.recoveryRefusal }
+        try await Task.sleep(for: Self.observeBackoff(attempt))
+        continue
+      } catch AgentProtocolDiagnostic.resyncRequired where retry {
         continue
       }
     }
   }
+
+  /// A subscribe refused as stale is read again and retried, at most this many times in all.
+  static let observeAttempts = 3
+  static let observeRetried: Set<AgentProtocolDiagnostic> = [.resyncRequired, .staleGeneration]
+  static func observeBackoff(_ attempt: Int) -> Duration { .milliseconds(100 << attempt) }
 }

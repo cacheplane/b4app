@@ -102,6 +102,36 @@ import WorkspacePlatform
     }
   }
 
+  /// A refused subscription keeps its negotiated code, as a refused request does, so a resync can be
+  /// told from a busy thread; a generic peer, or a body that is not a REST failure, stays a bare 409.
+  @Test func refusedObservationsKeepTheNegotiatedMachineCode() async throws {
+    try await withProtocolPeer { peer in
+      let body = AgentProtocol.Value.object(["channels": .array([.string("values")])])
+      let cases: [(String, AgentProtocolDiagnostic?)] = [
+        ("resync_required", .resyncRequired), ("stale_generation", .staleGeneration),
+        ("thread_busy", .threadBusy), ("nested-only", nil), ("bad-extension", nil),
+      ]
+      for (code, expected) in cases {
+        for policy in [AgentProtocolDecodingPolicy.generic, .negotiatedB4V1] {
+          let client = try AgentProtocolClient(
+            baseURL: peer.baseURL + "/rest-failure/" + code, authentication: .none, decodingPolicy: policy)
+          do {
+            _ = try await client.observe(threadID: "id", body: body)
+            Issue.record("Expected a refused observation")
+          } catch {
+            if policy == .negotiatedB4V1, let expected {
+              let failure = try #require(error as? AgentProtocolRESTFailure)
+              #expect(failure.status == 409 && failure.diagnostic == expected)
+            } else {
+              #expect(error as? AgentProtocolTransportError == .http(status: 409))
+            }
+            expectRedacted(error)
+          }
+        }
+      }
+    }
+  }
+
   @Test func deploymentRejectsUserInfoQueryFragmentAndPathEscape() {
     for base in [
       "https://user:password@example.com/base", "https://example.com/base?token=private",
