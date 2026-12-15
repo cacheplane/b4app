@@ -1,0 +1,98 @@
+<style>
+@font-face{font-family:Hanken;src:url(../../../../Sources/WorkspaceUI/Resources/Fonts/HankenGrotesk-Regular.ttf);font-weight:400}
+@font-face{font-family:Hanken;src:url(../../../../Sources/WorkspaceUI/Resources/Fonts/HankenGrotesk-Medium.ttf);font-weight:500}
+@font-face{font-family:Hanken;src:url(../../../../Sources/WorkspaceUI/Resources/Fonts/HankenGrotesk-SemiBold.ttf);font-weight:600}
+@font-face{font-family:JBM;src:url(../../../../Sources/WorkspaceUI/Resources/Fonts/JetBrainsMono-Variable.ttf);font-weight:100 800}
+.lla{--bg:#0D0D0D;--surface:#161617;--raised:#202022;--ink:#ECECEC;--muted:#9C9C9C;--rule:#262628;--accent:#7F98E0;--danger:#E07A6A;--working:#B4CE37;--sel:#1F2A4D;
+ font-family:Hanken,-apple-system,sans-serif;color:var(--ink)}
+.mono{font-family:JBM,ui-monospace,monospace}
+.row2{display:flex;gap:22px;align-items:flex-start;flex-wrap:wrap;margin-top:10px}
+.phone{width:280px;height:580px;border-radius:42px;background:var(--bg);overflow:hidden;position:relative;border:7px solid #111;box-shadow:0 10px 30px #0003;display:flex;flex-direction:column}
+.status{height:38px;display:flex;justify-content:space-between;align-items:center;padding:0 24px;font-size:12px;font-weight:600;flex:none}
+.nav{display:flex;align-items:center;gap:6px;padding:2px 10px 6px;flex:none}
+.nav .t{flex:1;text-align:center;font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gbtn{height:34px;min-width:34px;padding:0 10px;border-radius:999px;display:flex;align-items:center;gap:6px;justify-content:center;font-size:13px;font-weight:500;flex:none;
+ background:color-mix(in srgb,#2a2a2c 75%,transparent);box-shadow:inset 0 0 0 .5px #fff3,0 2px 10px #0005;color:var(--ink)}
+.hl{outline:2px dashed var(--working);outline-offset:3px}
+.tx{flex:1;padding:8px 16px;font-size:13px;line-height:1.55;color:var(--muted);overflow:hidden}
+.tx .me{color:var(--ink);background:var(--raised);border-radius:14px;padding:7px 11px;display:inline-block;margin:6px 0 8px 40px}
+.tx .act{font-size:12px;margin:2px 0 8px}
+.wk{width:11px;height:11px;border-radius:50%;border:1.5px solid #9c9c9c55;position:relative;flex:none;box-sizing:border-box;display:inline-block}
+.wk::after{content:"";position:absolute;inset:-1.5px;border-radius:50%;border:1.5px solid transparent;border-top-color:var(--working);border-right-color:var(--working);animation:spin 1.6s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.cluster{display:flex;gap:8px;align-items:center;padding:6px 10px 4px;flex:none}
+.plus{width:40px;height:40px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:20px;background:color-mix(in srgb,#2a2a2c 75%,transparent);box-shadow:inset 0 0 0 .5px #fff3,0 2px 10px #0005}
+.cap{flex:1;height:40px;border-radius:999px;display:flex;align-items:center;padding:0 6px 0 14px;font-size:13px;color:var(--muted);background:color-mix(in srgb,#2a2a2c 75%,transparent);box-shadow:inset 0 0 0 .5px #fff3,0 2px 10px #0005}
+.send{margin-left:auto;width:30px;height:30px;border-radius:50%;background:var(--ink);color:var(--bg);display:flex;align-items:center;justify-content:center;font-size:14px}
+.strip{display:flex;gap:6px;padding:4px 10px 18px;font-size:11px;color:var(--muted);flex:none}
+.strip span{background:#1c1c1e;border-radius:999px;padding:4px 9px;white-space:nowrap}
+.menu{position:absolute;left:10px;bottom:104px;width:210px;border-radius:22px;padding:6px;background:color-mix(in srgb,#2a2a2c 88%,transparent);box-shadow:inset 0 0 0 .5px #fff3,0 10px 30px #0008;font-size:13px}
+.menu div{padding:9px 10px;border-radius:12px;display:flex;align-items:center;gap:8px}
+.menu .sep{height:1px;padding:0;background:#ffffff18;margin:4px 6px}
+.menu .muted{color:var(--muted);font-size:12px;margin-left:auto}
+.pill{align-self:center;margin:0 0 2px;height:30px;padding:0 12px;border-radius:999px;display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:500;background:color-mix(in srgb,#2a2a2c 75%,transparent);box-shadow:inset 0 0 0 .5px #fff3,0 2px 10px #0005;flex:none}
+.list .row{display:flex;align-items:center;gap:10px;padding:0 16px;height:44px;font-size:14px;border-bottom:1px solid var(--rule)}
+.list .row .ti{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--muted);flex:none;margin:0 2px}
+.ring{width:11px;height:11px;border-radius:50%;border:1.5px solid var(--accent);flex:none;box-sizing:border-box}
+.tbadge{display:flex;align-items:center;gap:4px;font-size:11px;color:var(--muted)}
+.tbadge .g{font-family:JBM,monospace;font-size:10px;border:1px solid #9c9c9c55;border-radius:5px;padding:0 4px;color:var(--working)}
+h1{font-size:30px;font-weight:600;letter-spacing:-.5px;margin:4px 16px 8px}
+.opt-h{font-size:15px;font-weight:600;margin:0 0 2px}.opt-p{font-size:13px;color:#666;margin:0 0 4px}
+.cap2{font-size:12px;color:#777;margin-top:6px;max-width:280px}
+</style>
+
+<h2>How the iPhone gets to a thread's Background page</h2>
+<p class="subtitle">Three entry points on the thread page (dashed outline). The Background page itself is style C. Click the one you prefer; comments in the terminal.</p>
+
+<div class="options">
+<div class="option" data-choice="a"><div class="letter">A</div><div class="content" style="width:100%">
+<p class="opt-h">A glass button in the navigation bar (my pick)</p>
+<p class="opt-p">Beside the thread's ⋯ menu: the lime arc and the count. Shown only while a task runs (or one ended in the last hour with a failure, then a red dot). Tap pushes the Background page.</p>
+<div class="row2"><div>
+ <div class="phone lla"><div class="status"><span>9:41</span><span>●●● ▮</span></div>
+  <div class="nav"><span class="gbtn">‹</span><span class="t">Fix the login redirect</span><span class="gbtn hl"><span class="wk"></span>2</span><span class="gbtn">⋯</span></div>
+  <div class="tx"><span class="me">Start the dev server and fix the redirect</span><div class="act">▸ Ran 4 steps · 38s</div>The redirect now goes to /home, and the dev server is running at localhost:5173.</div>
+  <div class="cluster"><span class="plus">＋</span><span class="cap">Reply…<span class="send">↑</span></span></div>
+  <div class="strip"><span>Upgrade sqlx</span><span>Storybook</span></div></div>
+ <p class="cap2">Always in the same place, visible from any scroll position, never covers the transcript.</p>
+</div></div></div></div>
+
+<div class="option" data-choice="b"><div class="letter">B</div><div class="content" style="width:100%">
+<p class="opt-h">A glass pill above the composer</p>
+<p class="opt-p">"2 running ›" floating above the ＋ and capsule, near the thumb. Same rule for when it shows.</p>
+<div class="row2"><div>
+ <div class="phone lla"><div class="status"><span>9:41</span><span>●●● ▮</span></div>
+  <div class="nav"><span class="gbtn">‹</span><span class="t">Fix the login redirect</span><span class="gbtn">⋯</span></div>
+  <div class="tx"><span class="me">Start the dev server and fix the redirect</span><div class="act">▸ Ran 4 steps · 38s</div>The redirect now goes to /home, and the dev server is running at localhost:5173.</div>
+  <span class="pill hl"><span class="wk"></span>2 running ›</span>
+  <div class="cluster"><span class="plus">＋</span><span class="cap">Reply…<span class="send">↑</span></span></div>
+  <div class="strip"><span>Upgrade sqlx</span><span>Storybook</span></div></div>
+ <p class="cap2">Easiest to reach; but it stacks with the caption lines that already sit above the cluster (errors, relay, the turn row).</p>
+</div></div></div></div>
+
+<div class="option" data-choice="c"><div class="letter">C</div><div class="content" style="width:100%">
+<p class="opt-h">An item in the ＋ menu</p>
+<p class="opt-p">"Background · 2 running" at the top of the glass menu that grows from ＋. Nothing new on the page itself.</p>
+<div class="row2"><div>
+ <div class="phone lla"><div class="status"><span>9:41</span><span>●●● ▮</span></div>
+  <div class="nav"><span class="gbtn">‹</span><span class="t">Fix the login redirect</span><span class="gbtn">⋯</span></div>
+  <div class="tx" style="opacity:.45"><span class="me">Start the dev server and fix the redirect</span><div class="act">▸ Ran 4 steps · 38s</div>The redirect now goes to /home…</div>
+  <div class="menu hl"><div><span class="wk"></span>Background<span class="muted">2 running</span></div><div class="sep"></div><div>Here · b4app</div><div>Ask before edits</div><div>Claude Code · Opus</div></div>
+  <div class="cluster"><span class="plus">✕</span><span class="cap">Reply…<span class="send">↑</span></span></div>
+  <div class="strip"><span>Upgrade sqlx</span><span>Storybook</span></div></div>
+ <p class="cap2">Cleanest page, but nothing on screen says a dev server is still running.</p>
+</div></div></div></div>
+</div>
+
+<h3 style="margin-top:22px">And on the thread list (any choice)</h3>
+<p class="subtitle">A quiet marker after the title of any thread with tasks running, so a forgotten dev server is findable. The thread's own state mark is unchanged. The Mac's sidebar gets the same marker.</p>
+<div class="row2"><div class="phone lla" style="height:330px"><div class="status"><span>9:41</span><span>●●● ▮</span></div>
+ <h1>Threads</h1>
+ <div class="list">
+  <div class="row"><span class="ring"></span><span class="ti">Approve: run migrations</span></div>
+  <div class="row"><span class="dot"></span><span class="ti">Fix the login redirect</span><span class="tbadge"><span class="g">▶ 2</span></span></div>
+  <div class="row"><span class="wk"></span><span class="ti">Upgrade the hub's sqlx</span></div>
+  <div class="row"><span class="dot"></span><span class="ti">Storybook for the composer</span><span class="tbadge"><span class="g">▶ 1</span></span></div>
+  <div class="row"><span class="dot"></span><span class="ti">Release notes for 0.6</span></div>
+ </div></div></div>
