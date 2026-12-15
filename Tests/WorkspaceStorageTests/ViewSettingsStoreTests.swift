@@ -239,7 +239,10 @@ private func viewChanges(_ db: WorkspaceDatabase) throws -> [ChangeRecord] {
       try AgentProtocolResourceFixture.physicalTemporaryDirectory()
       + "b4export-\(UUID().uuidString.prefix(6)).jsonl"
     defer { try? FileManager.default.removeItem(atPath: path) }
-    try source.write { c in try c.execute("UPDATE \"viewSettings\" SET \"density\" = 'dense'") }
+    try source.write { c in
+      try c.execute("SET LOCAL b4app.replaying = 'on'")
+      try c.execute("UPDATE \"viewSettings\" SET \"density\" = 'dense'")
+    }
     let summary = try source.export(to: path)
     #expect(try source.tableCounts()["viewSettings"] == 1)
 
