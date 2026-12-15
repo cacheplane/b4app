@@ -357,8 +357,17 @@ private func failure(
   /// restart would end; the same send with the owner's consent runs.
   @Test func aRelayedSendCarriesTheRefusalAndTheConsent() async throws {
     // A process that ignores the allow flag cannot switch into bypass live: a send in it restarts it.
-    let h = try await RelayHarness.start(extraEnvironment: ["FAKE_CLAUDE_IGNORE_ALLOW_FLAG": "1"])
+    let log = NSTemporaryDirectory() + "b4r-claude-\(UUID().uuidString.prefix(8)).log"
+    let h = try await RelayHarness.start(
+      extraEnvironment: ["FAKE_CLAUDE_IGNORE_ALLOW_FLAG": "1", "FAKE_CLAUDE_LOG": log])
     defer { Task { await h.close() } }
+    /// The fake's launches so far: one argv line each.
+    func launches() throws -> Int {
+      let text = (try? String(contentsOfFile: log, encoding: .utf8)) ?? ""
+      return try text.split(separator: "\n").filter {
+        try JSONDecoder().decode([String: JSONValue].self, from: Data($0.utf8))["argv"] != nil
+      }.count
+    }
     let connection = try await h.addClaude()
     let thread = try await h.newThread(connection, in: try h.folder("work"))
     let first = try result(
@@ -381,13 +390,20 @@ private func failure(
     #expect(refusal.details?["openWork"]?.numberValue == 2)
     #expect(refusal.details?["turnId"] == nil)
     #expect(refusal.details?["blockingTurnId"] == nil)
+    let launchesBefore = try launches()
     let consented = try result(
       try await run(
         h.executor, .turnSend, TurnSend.Params(threadId: thread.id, text: "hi", allowRestart: true)),
       as: TurnSend.Result.self
     ).turn
+    // Accepted: the reply is a result naming a new turn of this thread, and Claude Code was restarted
+    // once for it. When the turn ends is the fake's, not the reply's: it is waited for, not asserted.
     #expect(consented.id != first.id)
-    #expect(consented.status != .terminal)
+    #expect(consented.threadId == thread.id)
+    #expect(try h.db.turns(threadId: thread.id).map(\.id).contains(consented.id))
+    #expect(try launches() == launchesBefore + 1)
+    try await h.waitForFinish(consented)
+    #expect(try h.db.turn(id: consented.id)?.outcome == .completed)
   }
 
   // MARK: - thread.start
