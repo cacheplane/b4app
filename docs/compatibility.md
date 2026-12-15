@@ -30,6 +30,12 @@ The CLI and coordinator must both support `thread.import`. The command uses the 
 
 Both versions also passed [external writer contention and retry](verification/2026-12-15-import-contention-and-sync.md) on 2026-12-15. Codex enforces a writer lock. Claude Code 2.1.282 publishes a process registration beside its projects folder. Older versions or other clients may omit this signal. Close the other writer first. The paired sync check used the iOS 26.5 Simulator and local Rust hub ([D-302](decisions/D-302-import-writers-and-sync.md)).
 
+## Local discovery and reviewed import (D-305)
+
+`thread.discover` is a Mac socket read. Older coordinators return `method_unknown`. Await the socket hello before a reviewed `thread.import` and require `guardedSessionImportVersion` 1. Missing or unknown versions block submission. Unguarded known-ID import keeps its existing shape. No protocol version bump, migrations or phone relay changes.
+
+Codex CLI 0.166.0 accepted the index-only request in an isolated home with a synthetic saved session. A state-only index can be incomplete. The Claude Code 2.1.282 projects and registration layouts are covered by fixtures. Neither a successful listing nor a missing writer registration guarantees that import will succeed. See [discovery verification](verification/2026-12-15-session-discovery.md).
+
 ## Pinned dependencies
 
 | Package | Version | Used for |
