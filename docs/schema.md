@@ -1,6 +1,6 @@
 # Schema
 
-Written on 2026-12-13 from the migrations up to: coordinator `0018` (registry `0002`), hub `0024`, mirror schema 12. Everything here is read from the migrations and the code that applies them; where they do not say, this file says so. When a migration lands after these, the migration is right and this file is stale.
+Written on 2026-12-15 from the migrations up to: coordinator `0018` (registry `0002`), hub `0024`, mirror schema 12. Everything here is read from the migrations and the code that applies them; where they do not say, this file says so. When a migration lands after these, the migration is right and this file is stale.
 
 There are three stores:
 
@@ -32,7 +32,7 @@ A clock (`hlc`) is `<12 hex digits of epoch ms>-<4 hex digits of counter>-<devic
 
 `b4app_record_change()` (created in `0002`, replaced in `0004`, `0008`, `0009`, `0011`, `0013`, `0015`) runs `AFTER INSERT OR UPDATE OR DELETE` on every synced table. It writes to `changes`: an insert as the whole row, an update as one row per changed column, a delete as a tombstone. It stamps each change with the session setting `b4app.hlc` (set once per transaction by the coordinator; when missing, a clock is derived from the wall time with counter 0) and `b4app.device_id` (default `local`), and for clocked columns upserts `columnClocks` when the new clock is greater. A session with `b4app.replaying = 'on'` (applying remote changes, restoring) records nothing. The clocked column lists in the function must equal `SyncColumns.clocked` in `WorkspaceProtocol`; a test reads them back. For `viewSettings` an insert records and clocks only the key and the non-null columns (`0013`).
 
-Synced tables, in dependency order (`WorkspaceDatabase.syncedTables`), each with a `<table>Changes` trigger: `connections`, `environments`, `environmentFolders`, `threads`, `turns`, `displayItems`, `runtimeRequests`, `drafts`, `connectionUsage`, `viewSettings`.
+Synced tables, in dependency order (`WorkspaceDatabase.syncedTables`), each with a `<table>Changes` trigger: `connections`, `environments`, `environmentFolders`, `threads`, `turns`, `displayItems`, `backgroundTasks`, `runtimeRequests`, `drafts`, `connectionUsage`, `viewSettings`.
 
 ### Tables (per-account database)
 
@@ -330,13 +330,13 @@ The Mac-only tables (`localServers`, `settings`, `usageReadings`, `tokenUsage`, 
 
 ## 4. How the three relate
 
-**What syncs.** The ten synced tables (`WorkspaceDatabase.syncedTables` = `MirrorSchema.syncedTables`; the hub's `TableSpec` list already holds an eleventh, `backgroundTasks`, until the coordinator and mirror plans add it, D-304): `connections`, `environments`, `environmentFolders`, `threads`, `turns`, `displayItems`, `runtimeRequests`, `drafts`, `connectionUsage`, `viewSettings`. Everything else is local to its store.
+**What syncs.** The coordinator syncs eleven tables (`WorkspaceDatabase.syncedTables`): `connections`, `environments`, `environmentFolders`, `threads`, `turns`, `displayItems`, `backgroundTasks`, `runtimeRequests`, `drafts`, `connectionUsage`, `viewSettings`. The hub's `TableSpec` list holds the same eleven (D-304); `MirrorSchema.syncedTables` still names ten, without `backgroundTasks`, until the mirror plan adds it. Everything else is local to its store.
 
 **Mac to hub.** The trigger writes every change to the Mac's `changes`. `HubSync` sends unsynced rows in `seq` order through `SyncFilter` (`Sources/Coordinator/HubSync/SyncFilter.swift`), which drops non-synced tables, blanks `authReference`, `localServerId` and `target` on a `connections` insert and never sends updates of them or of `authMode`/`authHeaderName`, hashes a `nativeScope` containing `/` to `scope:<16 hex>`, and truncates payloads over 1 MiB. The hub appends to its `changes` (idempotent on `device_id`, `device_seq`), applies each change to its mirrored table if the parent exists and, for clocked columns, if the clock is greater, and answers `acceptedThrough`; the Mac then marks those rows `synced`.
 
 **Hub to devices.** Both the Mac (`HubPull`) and the phone pull `GET /v1/changes?after=<cursor>` by `hub_seq`; the Mac keeps its cursor in `hubLink.cursor`, the phone in `syncState.cursor`. The Mac applies remote changes with `b4app.replaying = 'on'` (so they are not logged again) under the remote-apply lock, merging clocked columns against `columnClocks`. A cursor below `org_sync_horizons.horizon` gets `410 resync_required` and restores from `GET /v1/snapshot`.
 
-**Phone to hub.** The phone writes its edits to its rows and to `outbox` (only the columns in `SyncColumns.phoneWritable`: on `threads` `title`, `pinned`, `archived`, `readTurnId`, `userDeletedAt`, `model`, `permission`; `environments.name`; all of `drafts`; all of `viewSettings`), pushes them with `deviceSeq`, and the hub refuses any other column (`column_not_writable`, `Hub/crates/b4hub-core/src/writable.rs`).
+**Phone to hub.** The phone writes its edits to its rows and to `outbox` (only the columns in `SyncColumns.phoneWritable`: on `threads` `title`, `pinned`, `archived`, `readTurnId`, `userDeletedAt`, `model`, `permission`, `tasksSeenAt` (the coordinator's list; the hub's `writable.rs` does not have it yet); `environments.name`; all of `drafts`; all of `viewSettings`), pushes them with `deviceSeq`, and the hub refuses any other column (`column_not_writable`, `Hub/crates/b4hub-core/src/writable.rs`).
 
 **Clocks and ownership.** Clocked columns (`SyncColumns.clocked`, the phone-writable ones plus `threads.environmentId`) merge last-writer-wins by `hlc` in all three stores (`columnClocks` on the Mac and phone, `column_clocks` on the hub). `threads.userDeletedAt` is never cleared (`SyncColumns.neverCleared`). Columns written only by the owning Mac (`commands`, `openWork`, `origin`) are not clocked. A row's owner is the device of its latest insert (`owner_device_id` on the hub, `ownerDeviceId` in the mirror on `connections`, `threads`, `environments`); the Mac re-announces its rows when its device changes (`hubLink.ownedAs`, D-184).
 
