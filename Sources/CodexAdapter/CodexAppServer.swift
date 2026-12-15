@@ -64,6 +64,7 @@ public actor CodexAppServer {
   }
 
   private func launch() async throws {
+    guard !closed else { throw WorkspaceError(.endpointUnavailable, "Codex app server was disposed.") }
     let child = try StreamingProcess.start(
       executable: options.executablePath, arguments: ["app-server"], environment: options.environment)
     generation += 1
@@ -181,20 +182,16 @@ public actor CodexAppServer {
       return
     }
     process.closeInput()
-    let exited = await withTaskGroup(of: Bool.self) { group in
-      group.addTask {
-        _ = await process.waitForExit()
-        return true
-      }
-      group.addTask {
-        try? await Task.sleep(for: .seconds(2))
-        return false
-      }
-      let first = await group.next() ?? false
-      group.cancelAll()
-      return first
+    // waitForExit uses a continuation, so cancelling a task group cannot interrupt it.
+    // Escalate from the timer itself, then reap the same child before returning.
+    let escalation = Task {
+      try await Task.sleep(for: .seconds(2))
+      process.terminate()
+      try await Task.sleep(for: .milliseconds(500))
+      process.kill()
     }
-    if !exited { process.terminate() }
+    _ = await process.waitForExit()
+    escalation.cancel()
   }
 }
 

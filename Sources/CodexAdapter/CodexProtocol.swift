@@ -62,6 +62,17 @@ public enum CodexProtocol {
     return .object(params)
   }
 
+  static let discoverySources: [JSONValue] = ["cli", "exec", "vscode", "appServer"]
+
+  static func threadListParams(cursor: String?) -> JSONValue {
+    var params: [String: JSONValue] = [
+      "limit": 50, "archived": false, "sortKey": "updated_at", "sortDirection": "desc",
+      "sourceKinds": .array(discoverySources), "useStateDbOnly": true,
+    ]
+    if let cursor { params["cursor"] = .string(cursor) }
+    return .object(params)
+  }
+
   public static func threadReadParams(threadId: String) -> JSONValue {
     ["threadId": .string(threadId), "includeTurns": false]
   }

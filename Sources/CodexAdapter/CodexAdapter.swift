@@ -5,7 +5,7 @@ import WorkspaceProtocol
 /// Codex adapter over `codex app-server` (spec section 7). Owns one app-server process, keeps the
 /// set of threads resumed in the current process generation, and tracks pending server requests so
 /// every one of them gets an explicit answer.
-public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
+public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDiscovering {
   public nonisolated let kind = ConnectionKind.codex
   public nonisolated let connectionId: String
   /// Answer requests the app cannot present (permissions, elicitation, dynamic tools) with an explicit
@@ -206,6 +206,50 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
           kind: .runtimeRequestResolved, connectionId: connectionId,
           nativeIds: ["threadId": parent, "requestId": key], adapterGeneration: generation,
           payload: ["source": "agent_ended"]))
+    }
+  }
+
+  public func discoverSessions(expectedScope: String) async throws -> NativeSessionPage {
+    try Task.checkCancellation()
+    guard !disposed else { throw Self.disposedError }
+    // A cached inspection can outlive a downgrade to a server that ignores useStateDbOnly.
+    let deadline = ContinuousClock.now + SessionDiscoveryBudget.timeout
+    let inspection = await CodexInspector.inspect(
+      explicitPath: executablePath, environment: environment, versionTimeout: SessionDiscoveryBudget.timeout)
+    try Task.checkCancellation()
+    guard !disposed else { throw Self.disposedError }
+    guard inspection.status == .ready, let path = inspection.executablePath else {
+      throw WorkspaceError(
+        inspection.error?.code ?? .incompatibleVersion, "Cannot verify session index support.")
+    }
+    let remaining = ContinuousClock.now.duration(to: deadline)
+    guard remaining > .zero else {
+      throw WorkspaceError(.endpointUnavailable, "Session discovery timed out.")
+    }
+    // An independent connection keeps discovery cancellation away from live turns.
+    let server = CodexAppServer(
+      options: .init(
+        executablePath: path, environment: environment,
+        clientVersion: clientVersion, handshakeTimeout: remaining))
+    let listing = CodexSessionDiscovery(
+      server: server, expectedScope: expectedScope,
+      deadline: deadline)
+    return try await withTaskCancellationHandler {
+      do {
+        do { try await server.ensureStarted() } catch {
+          throw WorkspaceError(.incompatibleVersion, "Could not start the session index reader.")
+        }
+        let page = try await listing.read()
+        await server.close()
+        try Task.checkCancellation()
+        return page
+      } catch {
+        await server.close()
+        try Task.checkCancellation()
+        throw error
+      }
+    } onCancel: {
+      Task { await server.close() }
     }
   }
 
