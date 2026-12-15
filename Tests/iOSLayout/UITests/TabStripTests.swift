@@ -203,7 +203,9 @@ final class TabStripTests: XCTestCase {
     nearest.tap()
     XCTAssertTrue(app.navigationBars.staticTexts[second.1].appears(within: 30), "The tap opens the tab")
     let other = element(app, "tab-\(first.0)")
-    XCTAssertTrue(other.exists)
+    // The title changes before the strip is drawn again for the new thread: a look 0.1 s after the
+    // title found no first tab (run 49438235684), so the strip is waited for, not looked at once.
+    XCTAssertTrue(other.appears(within: 10), "The strip holds the first tab")
     XCTAssertTrue(other.isHittable, "The first tab can be tapped")
     XCTAssertGreaterThan(other.frame.width, 150, "The first tab's title has room to be read")
     shot(app, "tab-strip-largest-text-middle")

@@ -12,7 +12,8 @@ public enum CodexInspector {
   /// Inspect the Codex executable without starting the app server or issuing inference.
   /// Account status (`account/read`) needs the app-server handshake; `CodexAdapter.inspectConnection` adds it.
   public static func inspect(
-    explicitPath: String? = nil, environment env: [String: String] = ProcessInfo.processInfo.environment
+    explicitPath: String? = nil, environment env: [String: String] = ProcessInfo.processInfo.environment,
+    versionTimeout: Duration = .seconds(8)
   ) async -> ConnectionInspection {
     guard let found = ExecutableLocator.find("codex", explicitPath: explicitPath, environment: env) else {
       let message =
@@ -25,12 +26,20 @@ public enum CodexInspector {
     let result: CommandResult
     do {
       result = try await CommandRunner.run(
-        found.path, ["--version"], options: CommandOptions(timeout: .seconds(8), environment: env))
+        found.path, ["--version"], options: CommandOptions(timeout: versionTimeout, environment: env))
     } catch {
       return ConnectionInspection(
         status: .error, executablePath: found.path,
         message: "Could not run \(found.path): \(WorkspaceError.from(error).message)",
         error: WorkspaceError(.missingExecutable, "Codex executable failed to launch."))
+    }
+    // A run that did not answer in time says nothing about the version: a busy machine is not an
+    // incompatible CLI.
+    if result.timedOut {
+      return ConnectionInspection(
+        status: .error, executablePath: found.path,
+        message: "`codex --version` did not answer within \(versionTimeout.components.seconds) s. Try again.",
+        error: WorkspaceError(.endpointUnavailable, "Codex did not answer `--version` in time."))
     }
     guard result.succeeded, let version = Versions.parse(result.stdout) ?? Versions.parse(result.stderr)
     else {
