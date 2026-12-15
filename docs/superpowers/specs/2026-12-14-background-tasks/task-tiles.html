@@ -1,0 +1,180 @@
+<style>
+@font-face{font-family:Hanken;src:url(../../../../Sources/WorkspaceUI/Resources/Fonts/HankenGrotesk-Regular.ttf);font-weight:400}
+@font-face{font-family:Hanken;src:url(../../../../Sources/WorkspaceUI/Resources/Fonts/HankenGrotesk-Medium.ttf);font-weight:500}
+@font-face{font-family:Hanken;src:url(../../../../Sources/WorkspaceUI/Resources/Fonts/HankenGrotesk-SemiBold.ttf);font-weight:600}
+@font-face{font-family:JBM;src:url(../../../../Sources/WorkspaceUI/Resources/Fonts/JetBrainsMono-Variable.ttf);font-weight:100 800}
+.lla{--bg:#fff;--surface:#F7F7F8;--raised:#ECECEE;--ink:#0D0D0D;--muted:#5D5D5D;--rule:#E8E8E8;--accent:#002FA7;--danger:#962E1F;--working:#B4CE37;--ghost:#B8B8BC;
+ font-family:Hanken,-apple-system,sans-serif;color:var(--ink)}
+.lla.dark{--bg:#0D0D0D;--surface:#161617;--raised:#202022;--ink:#ECECEC;--muted:#9C9C9C;--rule:#262628;--accent:#7F98E0;--danger:#E07A6A;--ghost:#5A5A5E}
+.mono{font-family:JBM,ui-monospace,monospace}
+.row2{display:flex;gap:28px;align-items:flex-start;flex-wrap:wrap;margin-top:10px}
+/* mac */
+.mac{width:640px;height:430px;border-radius:12px;overflow:hidden;display:flex;background:var(--bg);border:1px solid #0002;box-shadow:0 10px 30px #0002}
+.mac .main{flex:1;display:flex;flex-direction:column;border-right:1px solid var(--rule)}
+.mac .hdr{height:38px;border-bottom:1px solid var(--rule);display:flex;align-items:center;padding:0 14px;font-weight:600;font-size:13px}
+.mac .tx{flex:1;padding:16px;font-size:12.5px;color:var(--muted);line-height:1.6}
+.mac .tx b{color:var(--ink);font-weight:500}
+.mac .cmp{margin:10px 14px 14px;border:1px solid var(--rule);border-radius:8px;padding:9px 11px;font-size:12.5px;color:var(--muted)}
+.insp{width:290px;background:var(--surface);display:flex;flex-direction:column}
+.insp .tabs{height:38px;border-bottom:1px solid var(--rule);display:flex;align-items:center;gap:4px;padding:0 8px}
+.insp .tab{width:28px;height:24px;border-radius:6px;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:13px}
+.insp .tab.on{background:var(--raised);color:var(--ink)}
+.insp .title{font-size:11px;font-weight:600;color:var(--muted);letter-spacing:.04em;text-transform:uppercase;padding:12px 12px 6px}
+.insp .body{padding:0 10px 10px;overflow:hidden}
+/* marks */
+.wk{width:12px;height:12px;border-radius:50%;border:1.5px solid color-mix(in srgb,var(--muted) 35%,transparent);position:relative;flex:none;box-sizing:border-box}
+.wk::after{content:"";position:absolute;inset:-1.5px;border-radius:50%;border:1.5px solid transparent;border-top-color:var(--working);border-right-color:var(--working);animation:spin 1.6s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.fail{width:12px;height:12px;border-radius:50%;background:var(--danger);flex:none;display:flex;align-items:center;justify-content:center;color:#fff;font-size:8px;font-weight:700}
+.done{width:6px;height:6px;border-radius:50%;background:var(--muted);margin:3px;flex:none}
+.kind{width:22px;height:22px;border-radius:6px;background:var(--raised);display:flex;align-items:center;justify-content:center;font-size:10px;color:var(--muted);flex:none}
+.url{color:var(--accent);font-size:11.5px;display:flex;gap:5px;align-items:center;white-space:nowrap;overflow:hidden}
+.copy{font-size:10px;color:var(--muted);border:1px solid var(--rule);border-radius:5px;padding:0 4px;background:var(--bg)}
+.stopc{width:24px;height:24px;border-radius:50%;background:var(--raised);display:flex;align-items:center;justify-content:center;flex:none}
+.stopc i{width:8px;height:8px;border-radius:2px;background:var(--ink);display:block}
+.time{font-size:11px;color:var(--muted)}
+/* tile A: grid cards */
+.ga{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.ta{background:var(--bg);border-radius:16px;padding:10px;display:flex;flex-direction:column;gap:7px;min-height:118px;box-shadow:0 0 0 1px var(--rule)}
+.ta .top{display:flex;align-items:center;gap:6px}
+.ta .cmd{font-size:11.5px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;flex:1}
+.ta .foot{display:flex;align-items:center;justify-content:space-between}
+.ta.ended{opacity:.75}
+/* tile B: wide rows */
+.gb{display:flex;flex-direction:column;gap:6px}
+.tb{background:var(--bg);border-radius:14px;padding:9px 10px;display:flex;align-items:center;gap:9px;box-shadow:0 0 0 1px var(--rule)}
+.tb .mid{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.tb .cmd{font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tb .sub{display:flex;gap:6px;align-items:center;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden}
+/* tile C: widget-like */
+.gc{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.tc{background:var(--bg);border-radius:20px;padding:12px;display:flex;flex-direction:column;gap:4px;aspect-ratio:1/1;box-shadow:0 0 0 1px var(--rule);position:relative}
+.tc .big{font-size:24px;font-weight:600;letter-spacing:-.5px;font-variant-numeric:tabular-nums}
+.tc .cmd{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tc .stopc{position:absolute;right:10px;top:10px}
+.tc .spacer{flex:1}
+/* phone */
+.phone{width:300px;height:620px;border-radius:44px;background:var(--bg);overflow:hidden;position:relative;border:7px solid #111;box-shadow:0 10px 30px #0003}
+.phone .status{height:40px;display:flex;justify-content:space-between;align-items:center;padding:0 26px;font-size:12px;font-weight:600}
+.phone .nav{display:flex;align-items:center;justify-content:space-between;padding:4px 12px}
+.gbtn{height:36px;min-width:36px;padding:0 12px;border-radius:999px;display:flex;align-items:center;gap:6px;justify-content:center;font-size:13px;font-weight:500;
+ background:color-mix(in srgb,var(--surface) 70%,transparent);backdrop-filter:blur(14px);box-shadow:inset 0 0 0 .5px #fff8,0 2px 10px #0002;color:var(--ink)}
+.phone h1{font-size:30px;font-weight:600;letter-spacing:-.5px;margin:6px 16px 2px}
+.phone .sub{font-size:13px;color:var(--muted);margin:0 16px 12px}
+.phone .sec{font-size:12px;font-weight:600;color:var(--muted);margin:14px 16px 6px;text-transform:uppercase;letter-spacing:.04em}
+.phone .pad{padding:0 16px}
+.phone .ta{padding:12px;min-height:132px}
+.phone .ta .cmd{font-size:12.5px}
+.phone .url{font-size:12.5px}
+.phone .tb{padding:12px}
+.phone .tb .cmd{font-size:12.5px}
+.phone .stopc{width:30px;height:30px}
+.home{position:absolute;bottom:7px;left:50%;transform:translateX(-50%);width:110px;height:4px;border-radius:3px;background:var(--ink);opacity:.8}
+.opt-h{font-size:15px;font-weight:600;margin:0 0 2px}
+.opt-p{font-size:13px;color:#666;margin:0 0 4px}
+</style>
+
+<h2>Background task tiles</h2>
+<p class="subtitle">Three tile styles. Each is shown in the Mac's right inspector (Tasks tab) and on the iPhone's Tasks page (Liquid Glass on the navigation bar and buttons, solid cards for content, as iOS 26 does). Lime arc = running (the thread list's working mark); red = failed. Click the style you prefer; comments in the terminal.</p>
+
+<div class="options">
+
+<!-- ================= A ================= -->
+<div class="option" data-choice="a"><div class="letter">A</div><div class="content" style="width:100%">
+<p class="opt-h">Cards in a two-column grid</p>
+<p class="opt-p">Each card: kind and status on top, the command in two lines, the URL with copy, time and Stop at the foot. Room for a kind-specific line later (a monitor's last event, a server's port).</p>
+<div class="row2">
+ <div class="mac lla">
+  <div class="main"><div class="hdr">Fix the login redirect</div>
+   <div class="tx"><b>Start the dev server and fix the redirect</b><br>▸ Ran 4 steps · 38s<br>The redirect now goes to /home, and the dev server is running at localhost:5173.</div>
+   <div class="cmp">Reply…</div></div>
+  <div class="insp"><div class="tabs"><span class="tab">◎</span><span class="tab">▯</span><span class="tab">▤</span><span class="tab mono">&gt;_</span><span class="tab on">▶︎</span></div>
+   <div class="title">Background · 2 running</div>
+   <div class="body"><div class="ga">
+    <div class="ta"><div class="top"><span class="kind mono">&gt;_</span><span style="flex:1"></span><span class="wk"></span></div>
+     <div class="cmd mono">npm run dev</div><div class="url">localhost:5173 <span class="copy">⧉</span></div>
+     <div class="foot"><span class="time mono">12:04</span><span class="stopc"><i></i></span></div></div>
+    <div class="ta"><div class="top"><span class="kind mono">&gt;_</span><span style="flex:1"></span><span class="wk"></span></div>
+     <div class="cmd mono">npx tsc --watch --noEmit -p tsconfig.app.json</div>
+     <div class="foot"><span class="time mono">11:40</span><span class="stopc"><i></i></span></div></div>
+    <div class="ta ended"><div class="top"><span class="kind mono">&gt;_</span><span style="flex:1"></span><span class="fail">✕</span></div>
+     <div class="cmd mono">npm test -- --watch</div><div class="url" style="color:var(--danger)">Failed · exit 1</div>
+     <div class="foot"><span class="time">3m ago</span><span></span></div></div>
+   </div></div></div>
+ </div>
+ <div class="phone lla dark"><div class="status"><span>9:41</span><span>●●● ▮</span></div>
+  <div class="nav"><span class="gbtn">‹</span><span class="gbtn">Stop all</span></div>
+  <h1>Background</h1><div class="sub">Fix the login redirect · 2 running</div>
+  <div class="pad"><div class="ga">
+   <div class="ta"><div class="top"><span class="kind mono">&gt;_</span><span style="flex:1"></span><span class="wk"></span></div>
+    <div class="cmd mono">npm run dev</div><div class="url">localhost:5173 <span class="copy">⧉</span></div>
+    <div class="foot"><span class="time mono">12:04</span><span class="stopc"><i></i></span></div></div>
+   <div class="ta"><div class="top"><span class="kind mono">&gt;_</span><span style="flex:1"></span><span class="wk"></span></div>
+    <div class="cmd mono">npx tsc --watch --noEmit</div>
+    <div class="foot"><span class="time mono">11:40</span><span class="stopc"><i></i></span></div></div>
+  </div></div>
+  <div class="sec">Ended</div>
+  <div class="pad"><div class="ga"><div class="ta ended"><div class="top"><span class="kind mono">&gt;_</span><span style="flex:1"></span><span class="fail">✕</span></div>
+    <div class="cmd mono">npm test -- --watch</div><div class="url" style="color:var(--danger)">Failed · exit 1</div>
+    <div class="foot"><span class="time">3m ago</span><span></span></div></div></div></div>
+  <div class="home"></div></div>
+</div></div></div>
+
+<!-- ================= B ================= -->
+<div class="option" data-choice="b"><div class="letter">B</div><div class="content" style="width:100%">
+<p class="opt-h">Wide tiles, one per line</p>
+<p class="opt-p">Denser: the full command fits, more tasks show at once. Reads like iOS's Live Activities and grouped list cells.</p>
+<div class="row2">
+ <div class="mac lla">
+  <div class="main"><div class="hdr">Fix the login redirect</div>
+   <div class="tx"><b>Start the dev server and fix the redirect</b><br>▸ Ran 4 steps · 38s<br>The redirect now goes to /home…</div>
+   <div class="cmp">Reply…</div></div>
+  <div class="insp"><div class="tabs"><span class="tab">◎</span><span class="tab">▯</span><span class="tab">▤</span><span class="tab mono">&gt;_</span><span class="tab on">▶︎</span></div>
+   <div class="title">Background · 2 running</div>
+   <div class="body"><div class="gb">
+    <div class="tb"><span class="wk"></span><div class="mid"><span class="cmd mono">npm run dev</span><span class="sub"><span class="mono">12:04</span>·<span class="url">localhost:5173 <span class="copy">⧉</span></span></span></div><span class="stopc"><i></i></span></div>
+    <div class="tb"><span class="wk"></span><div class="mid"><span class="cmd mono">npx tsc --watch --noEmit -p tsconfig.app.json</span><span class="sub"><span class="mono">11:40</span></span></div><span class="stopc"><i></i></span></div>
+    <div class="tb" style="opacity:.75"><span class="fail">✕</span><div class="mid"><span class="cmd mono">npm test -- --watch</span><span class="sub"><span style="color:var(--danger)">Failed · exit 1</span>· 3m ago</span></div></div>
+   </div></div></div>
+ </div>
+ <div class="phone lla dark"><div class="status"><span>9:41</span><span>●●● ▮</span></div>
+  <div class="nav"><span class="gbtn">‹</span><span class="gbtn">Stop all</span></div>
+  <h1>Background</h1><div class="sub">Fix the login redirect · 2 running</div>
+  <div class="pad"><div class="gb">
+   <div class="tb"><span class="wk"></span><div class="mid"><span class="cmd mono">npm run dev</span><span class="sub"><span class="mono">12:04</span>·<span class="url">localhost:5173 <span class="copy">⧉</span></span></span></div><span class="stopc"><i></i></span></div>
+   <div class="tb"><span class="wk"></span><div class="mid"><span class="cmd mono">npx tsc --watch --noEmit</span><span class="sub"><span class="mono">11:40</span></span></div><span class="stopc"><i></i></span></div>
+  </div></div>
+  <div class="sec">Ended</div>
+  <div class="pad"><div class="gb"><div class="tb" style="opacity:.75"><span class="fail">✕</span><div class="mid"><span class="cmd mono">npm test -- --watch</span><span class="sub"><span style="color:var(--danger)">Failed · exit 1</span>· 3m ago</span></div></div></div></div>
+  <div class="home"></div></div>
+</div></div></div>
+
+<!-- ================= C ================= -->
+<div class="option" data-choice="c"><div class="letter">C</div><div class="content" style="width:100%">
+<p class="opt-h">Square widget tiles</p>
+<p class="opt-p">Like Home Screen widgets: the running time large, the command and URL small, Stop in the corner. Most glanceable, least text.</p>
+<div class="row2">
+ <div class="mac lla">
+  <div class="main"><div class="hdr">Fix the login redirect</div>
+   <div class="tx"><b>Start the dev server and fix the redirect</b><br>▸ Ran 4 steps · 38s<br>The redirect now goes to /home…</div>
+   <div class="cmp">Reply…</div></div>
+  <div class="insp"><div class="tabs"><span class="tab">◎</span><span class="tab">▯</span><span class="tab">▤</span><span class="tab mono">&gt;_</span><span class="tab on">▶︎</span></div>
+   <div class="title">Background · 2 running</div>
+   <div class="body"><div class="gc">
+    <div class="tc"><span class="wk"></span><span class="stopc"><i></i></span><span class="spacer"></span><span class="big mono">12:04</span><span class="cmd mono">npm run dev</span><span class="url">localhost:5173 <span class="copy">⧉</span></span></div>
+    <div class="tc"><span class="wk"></span><span class="stopc"><i></i></span><span class="spacer"></span><span class="big mono">11:40</span><span class="cmd mono">npx tsc --watch --noEmit</span><span class="url" style="color:var(--muted)">no URL</span></div>
+   </div></div></div>
+ </div>
+ <div class="phone lla dark"><div class="status"><span>9:41</span><span>●●● ▮</span></div>
+  <div class="nav"><span class="gbtn">‹</span><span class="gbtn">Stop all</span></div>
+  <h1>Background</h1><div class="sub">Fix the login redirect · 2 running</div>
+  <div class="pad"><div class="gc">
+   <div class="tc"><span class="wk"></span><span class="stopc"><i></i></span><span class="spacer"></span><span class="big mono">12:04</span><span class="cmd mono">npm run dev</span><span class="url">localhost:5173 <span class="copy">⧉</span></span></div>
+   <div class="tc"><span class="wk"></span><span class="stopc"><i></i></span><span class="spacer"></span><span class="big mono">11:40</span><span class="cmd mono">npx tsc --watch</span></div>
+   <div class="tc" style="opacity:.75"><span class="fail">✕</span><span class="spacer"></span><span class="big" style="font-size:17px;color:var(--danger)">Failed</span><span class="cmd mono">npm test -- --watch</span><span class="time">exit 1 · 3m ago</span></div>
+  </div></div>
+  <div class="home"></div></div>
+</div></div></div>
+
+</div>
+<p class="subtitle" style="margin-top:18px">Open questions I'm parking until you pick a style: how the iPhone gets to this page (I'll mock entry points next), whether "Stop all" belongs there, and how long ended tiles stay.</p>

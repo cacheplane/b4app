@@ -99,6 +99,75 @@ struct ClaudeOpenWorkLiveTests {
     await rig.adapter.dispose()
   }
 
+  /// A shell command run in the background, by Bash with `run_in_background` (D-295). `%@` is a token
+  /// that makes the sleep findable by `pgrep`.
+  private static let shellLaunch = """
+    Run exactly this shell command with the Bash tool, with run_in_background set to true: \
+    `sleep %d # %@`. Do not wait for it and do not check on it. Reply with just the word: started.
+    """
+
+  /// The background shell the turn opened, by item id.
+  private func shellOpened(in turnId: String, _ rig: Rig) async -> String? {
+    await rig.events.events.first {
+      $0.nativeIds["turnId"] == turnId && $0.payload["item"]?["background"]?.boolValue == true
+    }?.nativeIds["itemId"]
+  }
+
+  /// Whether a process whose arguments contain `token` is running.
+  private static func running(_ token: String) -> Bool {
+    let pgrep = Process()
+    pgrep.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+    pgrep.arguments = ["-f", token]
+    pgrep.standardOutput = FileHandle.nullDevice
+    try? pgrep.run()
+    pgrep.waitUntilExit()
+    return pgrep.terminationStatus == 0
+  }
+
+  @Test func aBackgroundShellOutlivesItsTurnAndWakesClaudeCode() async throws {
+    let rig = try await Rig.start()
+    let token = "b4app-live-\(UUID().uuidString.prefix(8))"
+    let first = try await rig.turn(String(format: Self.shellLaunch, 20, token))
+    let shell = try #require(await shellOpened(in: first, rig), "Claude Code ran no background shell")
+    #expect(!(await rig.events.events.contains { Self.isClose($0, shell) }))
+    let close = try await rig.events.waitFor(timeout: .seconds(240)) { Self.isClose($0, shell) }
+    #expect(close.payload["item"]?["status"]?.stringValue == "completed", "\(close.payload)")
+    #expect(close.nativeIds["turnId"] == first)
+    let all = await rig.events.events
+    let ack = try #require(
+      all.firstIndex { $0.kind == .turnAcknowledged && $0.payload["origin"]?.stringValue == "runtime" },
+      "no runtime turn")
+    let closeAt = try #require(all.firstIndex { Self.isClose($0, shell) })
+    #expect(ack < closeAt, "the wake-up's acknowledgement comes before the shell's close")
+    await rig.log("shell wake")
+    await rig.adapter.dispose()
+  }
+
+  /// Claude Code's `interrupt` spares a background shell, so the adapter's Stop sends `stop_task`: the
+  /// shell's process ends and its row closes `stopped` from Claude Code's own notification, before the
+  /// adapter's wait would close it.
+  @Test func stopEndsARunningBackgroundShell() async throws {
+    let rig = try await Rig.start()
+    await rig.adapter.setStopWait(.seconds(120))
+    let token = "b4app-live-\(UUID().uuidString.prefix(8))"
+    let first = try await rig.turn(String(format: Self.shellLaunch, 300, token))
+    let shell = try #require(await shellOpened(in: first, rig), "Claude Code ran no background shell")
+    #expect(Self.running(token), "the shell's sleep is running")
+    // An interrupt alone (the turn Stop) leaves it running.
+    _ = try await rig.adapter.interrupt(rig.ref, turn: ActiveTurnRef(nativeTurnId: first))
+    try await Task.sleep(for: .seconds(5))
+    #expect(Self.running(token), "interrupt ended the background shell")
+    #expect(!(await rig.events.events.contains { Self.isClose($0, shell) }))
+
+    try await rig.adapter.stopOpenWork(rig.ref)
+    let close = try await rig.events.waitFor(timeout: .seconds(60)) { Self.isClose($0, shell) }
+    #expect(close.payload["item"]?["status"]?.stringValue == "stopped", "\(close.payload)")
+    try await Task.sleep(for: .seconds(2))
+    #expect(!Self.running(token), "the shell's sleep still runs")
+    await rig.log("shell stop")
+    await rig.adapter.dispose()
+  }
+
   @Test func stopEndsARunningBackgroundAgent() async throws {
     let rig = try await Rig.start()
     let first = try await rig.turn(String(format: Self.launch, 300))

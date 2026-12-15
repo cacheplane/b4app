@@ -225,18 +225,16 @@ public enum ViewSettingsSet: WorkspaceCommand {
     public var arrangement: ViewSettings.Arrangement?
     public var quietThreads: ViewSettings.QuietThreads?
     public var showArchived: Bool?
-    public var density: ViewSettings.Density?
     public init(
       arrangement: ViewSettings.Arrangement? = nil, quietThreads: ViewSettings.QuietThreads? = nil,
-      showArchived: Bool? = nil, density: ViewSettings.Density? = nil
+      showArchived: Bool? = nil
     ) {
       self.arrangement = arrangement
       self.quietThreads = quietThreads
       self.showArchived = showArchived
-      self.density = density
     }
 
-    private enum CodingKeys: String, CodingKey { case arrangement, quietThreads, showArchived, density }
+    private enum CodingKeys: String, CodingKey { case arrangement, quietThreads, showArchived }
 
     public init(from decoder: any Decoder) throws {
       let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -248,8 +246,7 @@ public enum ViewSettingsSet: WorkspaceCommand {
         arrangement: text(.arrangement).flatMap(ViewSettings.Arrangement.init(rawValue:)),
         quietThreads: quiet == "small" || quiet == "tiny"
           ? .shown : quiet.flatMap(ViewSettings.QuietThreads.init(rawValue:)),
-        showArchived: (try? container.decodeIfPresent(Bool.self, forKey: .showArchived)) ?? nil,
-        density: text(.density).flatMap(ViewSettings.Density.init(rawValue:)))
+        showArchived: (try? container.decodeIfPresent(Bool.self, forKey: .showArchived)) ?? nil)
     }
   }
   public typealias Result = ViewSettings

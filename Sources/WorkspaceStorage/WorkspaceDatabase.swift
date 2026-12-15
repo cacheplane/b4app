@@ -622,7 +622,8 @@ public final class WorkspaceDatabase: Sendable {
         """
         SELECT COUNT(*) AS "n" FROM "displayItems"
         WHERE "threadId" = $1 AND "turnId" = $2
-          AND "payload"->>'agent' = 'true' AND "payload"->>'status' = 'inProgress'
+          AND ("payload"->>'agent' = 'true' OR "payload"->>'background' = 'true')
+          AND "payload"->>'status' = 'inProgress'
         """, [threadId, turnId]
       ).rows.first?.int("n") ?? 0
     }
@@ -636,7 +637,8 @@ public final class WorkspaceDatabase: Sendable {
         """
         SELECT i."id" AS "id", i."threadId" AS "threadId" FROM "displayItems" i
         JOIN "turns" t ON t."id" = i."turnId"
-        WHERE t."openWork" > 0 AND i."payload"->>'agent' = 'true' AND i."payload"->>'status' = 'inProgress'
+        WHERE t."openWork" > 0 AND i."payload"->>'status' = 'inProgress'
+          AND (i."payload"->>'agent' = 'true' OR i."payload"->>'background' = 'true')
           AND ($1::text IS NULL OR i."threadId" = $1)
         ORDER BY i."threadId", i."sequence"
         """, [threadId]

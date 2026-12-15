@@ -129,13 +129,13 @@ struct ComposerView: View {
         }
         .slashCompletions(slash, placement: .above) { chooseSlash() }
         .disabled(unreachable != nil)
-        // Where the thread runs, and the permission and model its next turn uses; at dense, on the Mac,
-        // one line naming the runtime and permission.
-        if model.denseComposer {
+        // Where the thread runs, and the permission and model its next turn uses: on the Mac one line
+        // naming the runtime and permission, on the iPad the picker row.
+        #if os(macOS)
           ComposerSummaryLine(summary: .thread(detail.thread, in: model))
-        } else {
+        #else
           ComposerPickerRow(model: model, .thread(detail.thread))
-        }
+        #endif
       }
     }
     .padding(.horizontal, LLA.Metrics.margin)

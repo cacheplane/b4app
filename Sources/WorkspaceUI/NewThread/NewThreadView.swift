@@ -2,16 +2,18 @@ import SwiftUI
 import UniformTypeIdentifiers
 import WorkspaceProtocol
 
-/// A new thread from a blank composer (the new-thread composer spec, "The Mac" and "The iPhone"): a
-/// headline, the field, the picker row under it (at dense, on the Mac, one line naming its choices), and
-/// the draft's start status. Nothing exists until Send, which creates the thread, starts its first turn,
-/// and opens it. The draft is the device's one `newThreadDraft`, so its text and choices outlive this
-/// screen.
+/// A new thread from a blank composer (the new-thread composer spec, "The Mac" and "The iPhone"):
+/// a headline, the field, the row of choices under it (on the Mac one line naming them, on the iPad
+/// the picker row), and the draft's start status. Nothing exists until Send, which creates the
+/// thread, starts its first turn, and opens it. The draft is the device's one `newThreadDraft`, so
+/// its text and choices outlive this screen.
 ///
 /// The Mac (and any regular width) centres the headline and the field in the reading column, the
-/// headline centred over the field (the thread list and environments design, "Starting a thread"); a
-/// compact width pins the glass cluster (`GlassComposer`, whose ＋ holds the row's menus, D-288) to the
-/// bottom, above the keyboard, under the "New thread" title. On the Mac the place picker opens the place palette over this view, which it veils.
+/// headline centred over the field (the thread list and environments design, "Starting a thread");
+/// a compact width pins the glass cluster (`GlassComposer`, whose ＋ holds the row's menus, D-288)
+/// to the bottom, above the keyboard, under the "New thread" title. The Mac no longer draws a place
+/// picker, so since D-298 the place palette stays compiled and opens only through
+/// `init(model:placesOpen:)` (the snapshot), over this view, which it veils.
 struct NewThreadView: View {
   @Bindable var model: WorkspaceModel
   @FocusState private var focused: Bool
@@ -217,7 +219,7 @@ struct NewThreadView: View {
     }
   }
 
-  /// The field and, under it, the picker row (at dense, on the Mac, one line) and the start status.
+  /// The field and, under it, the row of choices (the Mac's line, the iPad's pickers) and the start status.
   @ViewBuilder private func field(_ draft: NewThreadDraft) -> some View {
     ComposerField(
       text: Bindable(draft).text, placeholder: placeholder(draft), focused: $focused,
@@ -229,38 +231,35 @@ struct NewThreadView: View {
     // Below the field, over the picker row, so the headline above never moves.
     .slashCompletions(slash, placement: .below) { chooseSlash(draft) }
     .onChange(of: draft.text) { old, new in slash.textChanged(from: old, to: new) }
-    if model.denseComposer {
-      denseLines(draft)
-    } else {
-      ComposerPickerRow(model: model, .draft(draft), openPlaces: openPlaces)
-        .padding(.top, LLA.Space.s)
-      statusLine(draft)
-    }
-  }
-
-  /// Dense, on the Mac: one line where the picker row is. "Starting…" takes its row while it runs; a
-  /// failed start sits under the line, which stays so the place can be changed to fix it. Why Send is
-  /// off is about the place, so it goes under the line too, unless a failure is showing.
-  @ViewBuilder private func denseLines(_ draft: NewThreadDraft) -> some View {
-    let failure = draft.statusIsFailure
-    if draft.status != nil, !failure {
-      statusLine(draft)
-    } else {
-      ComposerSummaryLine(summary: .draft(draft, in: model))
-        .padding(.top, LLA.Space.s)
-      if failure {
-        statusLine(draft)
-      } else if let reason = draft.blockedReason, notice == nil {
-        reasonLine(reason)
-      }
-    }
-  }
-
-  private func openPlaces() {
     #if os(macOS)
-      placesOpen = true
+      summaryLines(draft)
+    #else
+      ComposerPickerRow(model: model, .draft(draft))
+        .padding(.top, LLA.Space.s)
+      statusLine(draft)
     #endif
   }
+
+  #if os(macOS)
+    /// On the Mac: one line where the iPad's picker row is. "Starting…" takes its row while it runs; a
+    /// failed start sits under the line, which stays so the place can be changed to fix it. Why Send is
+    /// off is about the place, so it goes under the line too, unless a failure is showing.
+    @ViewBuilder private func summaryLines(_ draft: NewThreadDraft) -> some View {
+      let failure = draft.statusIsFailure
+      if draft.status != nil, !failure {
+        statusLine(draft)
+      } else {
+        ComposerSummaryLine(summary: .draft(draft, in: model))
+          .padding(.top, LLA.Space.s)
+        if failure {
+          statusLine(draft)
+        } else if let reason = draft.blockedReason, notice == nil {
+          reasonLine(reason)
+        }
+      }
+    }
+
+  #endif
 
   /// "Message Claude Code": the chosen connection's label, or plain "Message".
   private func placeholder(_ draft: NewThreadDraft) -> String {

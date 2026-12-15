@@ -492,10 +492,10 @@ private final class BackgroundWindow: NSWindow {
     }
   }
 
-  /// "Needs you first" with each way of drawing the threads that do not need you: Shown (normal, then
-  /// dense), Collapsed (closed, then open), and Hidden (closed, then open: its row above the profile footer, the
-  /// working threads it opens last in the scrolling list); then Hidden with nothing but quiet threads,
-  /// which draws an empty list. Then the phone's list with Collapsed open and with Hidden.
+  /// "Needs you first" with each way of drawing the threads that do not need you: Shown, Collapsed (closed,
+  /// then open), and Hidden (closed, then open: its row above the profile footer, the working threads it
+  /// opens last in the scrolling list); then Hidden with nothing but quiet threads, which draws an empty
+  /// list. Then the phone's list with Collapsed open and with Hidden.
   @Test func quietThreadsInEachMode() async throws {
     let transport = ScriptedTransport()
     let model = try await ListFixture.model(transport, extra: [ListFixture.approving])
@@ -509,9 +509,6 @@ private final class BackgroundWindow: NSWindow {
       try await show(mode)
       try await render("macQuietThreads-\(mode.rawValue)", size: size) { SidebarView(model: model) }
     }
-    transport.emit(try .viewSettingsChanged(ViewSettings(density: .dense)))
-    try await waitUntil("dense") { model.viewSettings == ViewSettings(density: .dense) }
-    try await render("macQuietThreads-shown-dense", size: size) { SidebarView(model: model) }
     try await show(.collapsed)
     try await render("macQuietThreads-collapsed-open", size: size) {
       ScrollView {
@@ -571,10 +568,10 @@ private final class BackgroundWindow: NSWindow {
     try await render("macQuietThreads-hidden-onlyQuiet", size: size) { SidebarView(model: model) }
   }
 
-  /// Dense on the Mac, rendered at Shown, Collapsed opened with a quiet thread selected, Hidden opened,
+  /// The Mac's sidebar, rendered at Shown, Collapsed opened with a quiet thread selected, Hidden opened,
   /// and "By environment", with the rows each place holds and the size `ThreadListView.tiny` gives it.
   /// The drawn heights themselves are measured by `ThreadListHeightTests`.
-  @Test func denseSidebarDrawsQuietRowsTight() async throws {
+  @Test func sidebarDrawsQuietRowsTight() async throws {
     let transport = ScriptedTransport()
     var archived = ListFixture.thread(
       "old", "Old spike", environment: ListFixture.docs, turn: "t10", status: .terminal, outcome: .completed,
@@ -587,7 +584,7 @@ private final class BackgroundWindow: NSWindow {
       try await waitUntil("\(settings)") { model.viewSettings == settings }
     }
     func height(_ place: ThreadListView.RowPlace) -> CGFloat {
-      ThreadListView.tiny(place, tight: model.tightQuietRows)
+      ThreadListView.tiny(place)
         ? LLA.Metrics.threadRowTiny : LLA.Metrics.threadRow
     }
     func list(open: Bool) -> some View {
@@ -598,9 +595,8 @@ private final class BackgroundWindow: NSWindow {
     }
     let size = CGSize(width: LLA.Metrics.sidebarWidth, height: 640)
 
-    try await show(ViewSettings(showArchived: true, density: .dense))
-    #expect(model.tightQuietRows)
-    try await render("macSidebarDense-shown", size: size) { SidebarView(model: model) }
+    try await show(ViewSettings(showArchived: true))
+    try await render("macSidebar-shown", size: size) { SidebarView(model: model) }
     guard case .needsYouFirst(let top, .rows(let lower)) = model.listLayout.body else {
       Issue.record("Shown: \(model.listLayout.body)")
       return
@@ -613,9 +609,9 @@ private final class BackgroundWindow: NSWindow {
     #expect(height(.archived) == 28)
 
     // Collapsed opened, a quiet thread selected: kept out of the stow and tight, as are the opened rows.
-    try await show(ViewSettings(quietThreads: .collapsed, showArchived: true, density: .dense))
+    try await show(ViewSettings(quietThreads: .collapsed, showArchived: true))
     model.selectedThreadId = "quiet"
-    try await render("macSidebarDense-collapsed-open", size: size) { list(open: true) }
+    try await render("macSidebar-collapsed-open", size: size) { list(open: true) }
     guard case .needsYouFirst(_, .collapsed(_, _, let stowed, let selected)) = model.listLayout.body else {
       Issue.record("Collapsed: \(model.listLayout.body)")
       return
@@ -627,8 +623,8 @@ private final class BackgroundWindow: NSWindow {
     #expect(height(.top) == 28)
 
     // Hidden opened: the selected quiet row and the working rows it opens, tight.
-    try await show(ViewSettings(quietThreads: .hidden, showArchived: true, density: .dense))
-    try await render("macSidebarDense-hidden-open", size: size) { list(open: true) }
+    try await show(ViewSettings(quietThreads: .hidden, showArchived: true))
+    try await render("macSidebar-hidden-open", size: size) { list(open: true) }
     guard case .needsYouFirst(_, .hidden(let working, let kept)) = model.listLayout.body else {
       Issue.record("Hidden: \(model.listLayout.body)")
       return
@@ -640,21 +636,8 @@ private final class BackgroundWindow: NSWindow {
     model.selectedThreadId = nil
 
     // By environment, rendered only; `ThreadListHeightTests` measures that its rows keep their height.
-    try await show(ViewSettings(arrangement: .byEnvironment, density: .dense))
-    try await render("macSidebarDense-byEnvironment", size: size) { list(open: false) }
-
-    // Normal: nothing is tight.
-    try await show(ViewSettings(quietThreads: .collapsed))
-    #expect(!model.tightQuietRows)
-    #expect(ThreadListView.RowPlace.allCases.allSatisfy { height($0) == 28 })
-  }
-
-  /// Settings, Display: the Dense switch and its description.
-  @Test func displaySettingsPage() async throws {
-    let model = try await ListFixture.model()
-    try await render("displaySettings", size: CGSize(width: 560, height: 200)) {
-      DisplaySettingsView(model: model)
-    }
+    try await show(ViewSettings(arrangement: .byEnvironment))
+    try await render("macSidebar-byEnvironment", size: size) { list(open: false) }
   }
 
   /// The iPhone list (new-thread composer spec, "The iPhone"; mockup screen 1): the header's avatar,
@@ -1106,17 +1089,14 @@ private final class BackgroundWindow: NSWindow {
     try await capture("agent-output", height: 380, taller: 20, done, open: ["t1", "g1"])
   }
 
-  // MARK: a dense composer
+  // MARK: the composer's summary line
 
-  /// The composer at dense on the Mac: one line where the pickers were. A thread's, with the default and
-  /// a chosen permission; the new-thread screen as it opens, starting, failed, blocked, and 420 pt wide with a
-  /// long place; and the new-thread screen at normal density for comparison.
-  @Test func denseComposers() async throws {
-    func model(
-      _ density: ViewSettings.Density, _ transport: ScriptedTransport = ScriptedTransport()
-    ) async throws -> WorkspaceModel {
-      transport.script(.viewSettingsGet, [.result(try JSONValue(encoding: ViewSettings(density: density)))])
-      return try await ListFixture.model(transport)
+  /// The Mac's composer: one line where the pickers are on iPad. A thread's, with the default and a chosen
+  /// permission; the new-thread screen as it opens, starting, failed, blocked, and 420 pt wide with a long
+  /// place.
+  @Test func composerSummaryLines() async throws {
+    func model(_ transport: ScriptedTransport = ScriptedTransport()) async throws -> WorkspaceModel {
+      try await ListFixture.model(transport)
     }
     func composer(_ model: WorkspaceModel, _ thread: ConversationThread) -> some View {
       ComposerView(model: model, detail: ThreadDetail(thread: thread, turns: [], items: [], requests: []))
@@ -1124,59 +1104,52 @@ private final class BackgroundWindow: NSWindow {
         .background(LLA.Color.bg)
     }
 
-    let dense = try await model(.dense)
-    var thread = try #require(dense.threads.first { $0.id == "busy" })
+    let composerModel = try await model()
+    var thread = try #require(composerModel.threads.first { $0.id == "busy" })
     thread.model = "sonnet"
-    try await render("dense-composer-thread", size: CGSize(width: 720, height: 120)) {
-      composer(dense, thread)
+    try await render("composer-line-thread", size: CGSize(width: 720, height: 120)) {
+      composer(composerModel, thread)
     }
     thread.permission = "plan"
-    try await render("dense-composer-thread-permission", size: CGSize(width: 720, height: 120)) {
-      composer(dense, thread)
+    try await render("composer-line-thread-permission", size: CGSize(width: 720, height: 120)) {
+      composer(composerModel, thread)
     }
-    try await render("dense-composer-new-thread", size: CGSize(width: 720, height: 420)) {
-      NewThreadView(model: dense)
+    try await render("composer-line-new-thread", size: CGSize(width: 720, height: 420)) {
+      NewThreadView(model: composerModel)
     }
-    let normal = try await model(.normal)
-    try await render("dense-composer-new-thread-normal", size: CGSize(width: 720, height: 420)) {
-      NewThreadView(model: normal)
-    }
-    await normal.disconnect()
 
     // A long chosen folder, Claude Code with Plan mode, at 420 pt: the place is cut in the middle.
-    let draft = dense.newThreadDraft
+    let draft = composerModel.newThreadDraft
     draft.chooseFolder(
       "/Users/brian/repos/" + String(repeating: "a-very-long-folder-name-", count: 4) + "end")
     draft.selectRuntime(connectionId: "c2", model: nil)
     draft.selectPermission("plan")
-    try await render("dense-composer-new-thread-narrow", size: CGSize(width: 420, height: 420)) {
-      NewThreadView(model: dense)
+    try await render("composer-line-new-thread-narrow", size: CGSize(width: 420, height: 420)) {
+      NewThreadView(model: composerModel)
     }
 
     // Starting: "Starting…" takes the line's row.
     let transport = ScriptedTransport()
-    let starting = try await model(.dense, transport)
+    let starting = try await model(transport)
     starting.newThreadDraft.text = "Find the flaky test"
     transport.script(.threadStart, [.hold])
     let send = Task { await starting.newThreadDraft.send() }
     try await waitUntil("starting") { transport.heldCount(.threadStart) == 1 }
-    try await render("dense-composer-new-thread-starting", size: CGSize(width: 720, height: 420)) {
+    try await render("composer-line-new-thread-starting", size: CGSize(width: 720, height: 420)) {
       NewThreadView(model: starting)
     }
     transport.release(.threadStart, with: .failure(WorkspaceError(.endpointUnavailable, "Stopped.")))
     await send.value
     // The start failed: the line stays, the failure under it.
     #expect(starting.newThreadDraft.statusIsFailure)
-    try await render("dense-composer-new-thread-failed", size: CGSize(width: 720, height: 420)) {
+    try await render("composer-line-new-thread-failed", size: CGSize(width: 720, height: 420)) {
       NewThreadView(model: starting)
     }
     await starting.disconnect()
-    await dense.disconnect()
+    await composerModel.disconnect()
 
     // An environment with no folder yet: the reason goes under the line.
     let blockedTransport = ScriptedTransport()
-    blockedTransport.script(
-      .viewSettingsGet, [.result(try JSONValue(encoding: ViewSettings(density: .dense)))])
     let empty = WorkEnvironment(
       id: "p4", name: "Empty", createdAt: PhoneFixture.at(-700), updatedAt: PhoneFixture.at(-700),
       folders: [], ownerDeviceId: nil)
@@ -1184,7 +1157,7 @@ private final class BackgroundWindow: NSWindow {
       blockedTransport, environments: Phone.macEnvironments + [empty])
     blocked.newThreadDraft.selectEnvironment("p4")
     #expect(blocked.newThreadDraft.blockedReason == "This environment has no folder yet.")
-    try await render("dense-composer-new-thread-blocked", size: CGSize(width: 720, height: 420)) {
+    try await render("composer-line-new-thread-blocked", size: CGSize(width: 720, height: 420)) {
       NewThreadView(model: blocked)
     }
     await blocked.disconnect()

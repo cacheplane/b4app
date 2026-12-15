@@ -26,15 +26,14 @@ public enum ThreadRowState: String, Sendable, Equatable, CaseIterable {
 
 /// A page of the Settings window (the Mac) or sheet (the iPhone).
 public enum SettingsPage: String, CaseIterable, Identifiable, Sendable {
-  case account, display, connections, servers, remoteAccess, diagnostics
+  case account, connections, servers, remoteAccess, diagnostics
 
-  /// The pages this platform shows. "Account" comes first (sign-in plan, Task 12). "Display" is the
-  /// Mac's: Dense changes its sidebar rows and composer, and the phone has neither. "Remote access" is
+  /// The pages this platform shows. "Account" comes first (sign-in plan, Task 12). "Remote access" is
   /// the Mac's: it mints the pairing code and holds itself awake, neither of which the phone does. The
   /// phone's Account page reads its host's account (Task 14).
   nonisolated public static var allCases: [SettingsPage] {
     #if os(macOS)
-      [.account, .display, .connections, .servers, .remoteAccess, .diagnostics]
+      [.account, .connections, .servers, .remoteAccess, .diagnostics]
     #else
       [.account, .connections, .servers, .diagnostics]
     #endif
@@ -45,7 +44,6 @@ public enum SettingsPage: String, CaseIterable, Identifiable, Sendable {
   public var title: String {
     switch self {
     case .account: return "Account"
-    case .display: return "Display"
     case .connections: return "Connections"
     case .servers: return "B4 projects"
     case .remoteAccess: return "Remote access"
@@ -56,7 +54,6 @@ public enum SettingsPage: String, CaseIterable, Identifiable, Sendable {
   public var systemImage: String {
     switch self {
     case .account: return "person.crop.circle"
-    case .display: return "textformat.size"
     case .connections: return "link"
     case .servers: return "server.rack"
     case .remoteAccess: return "iphone"
@@ -1342,24 +1339,6 @@ public final class WorkspaceModel {
 
   public func setShowArchived(_ showArchived: Bool) async {
     await setViewSetting(\.showArchived, showArchived, ViewSettingsSet.Params(showArchived: showArchived))
-  }
-
-  public func setDensity(_ density: ViewSettings.Density) async {
-    await setViewSetting(\.density, density, ViewSettingsSet.Params(density: density))
-  }
-
-  /// Whether the Mac's sidebar draws the threads that do not need the owner as tight rows: Dense, on the
-  /// Mac. The phone (which relays through the hub) keeps its 44 pt rows at either density.
-  var tightQuietRows: Bool { viewSettings.density == .dense && !relaysThroughHub }
-
-  /// Dense draws the composer with one line in place of its row of pickers. The Mac only: the phone and
-  /// the iPad keep their pickers at either density.
-  var denseComposer: Bool {
-    #if os(macOS)
-      viewSettings.density == .dense
-    #else
-      false
-    #endif
   }
 
   /// One setting, written optimistically (decision 12): shown at once, then sent with only that field.

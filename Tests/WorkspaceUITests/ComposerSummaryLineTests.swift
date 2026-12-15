@@ -6,36 +6,31 @@
 
   @testable import WorkspaceUI
 
-  /// The dense composer on the Mac: one muted line where the picker row was, in a thread and on the
+  /// The Mac's composer: one muted line where the picker row is on iPad, in a thread and on the
   /// new-thread screen; "Starting…" taking the line's row while it runs, and a failed start under the line. Read from hosted
   /// views through their accessibility identifiers, in a real (offscreen) window.
-  @Suite(.serialized) @MainActor struct DenseComposerTests {
+  @Suite(.serialized) @MainActor struct ComposerSummaryLineTests {
     private static let pickers = ["picker-place", "picker-permission", "picker-runtime"]
 
-    private static func reply(_ settings: ViewSettings) throws -> ScriptedTransport.Reply {
-      .result(try JSONValue(encoding: settings))
-    }
-
-    /// The snapshot fixture's model at `density`.
+    /// The snapshot fixture's model.
     private func listModel(
-      _ density: ViewSettings.Density
-    ) async throws -> (WorkspaceModel, ScriptedTransport) {
+      _ script: ((ScriptedTransport) throws -> Void)? = nil
+    ) async throws -> (
+      WorkspaceModel, ScriptedTransport
+    ) {
       let transport = ScriptedTransport()
-      transport.script(.viewSettingsGet, [try Self.reply(ViewSettings(density: density))])
+      try script?(transport)
       let model = try await ListFixture.model(transport)
-      #expect(model.viewSettings.density == density)
       return (model, transport)
     }
 
-    /// The Mac's model of the new-thread tests (`Phone.macModel`) at `density`.
+    /// The Mac's model of the new-thread tests (`Phone.macModel`).
     private func macModel(
-      _ density: ViewSettings.Density, connections: [Connection] = Phone.macConnections,
+      connections: [Connection] = Phone.macConnections,
       environments: [WorkEnvironment] = Phone.macEnvironments
     ) async throws -> (WorkspaceModel, ScriptedTransport) {
       let transport = ScriptedTransport()
-      transport.script(.viewSettingsGet, [try Self.reply(ViewSettings(density: density))])
       let model = try await Phone.macModel(transport, connections: connections, environments: environments)
-      #expect(model.viewSettings.density == density)
       return (model, transport)
     }
 
@@ -50,21 +45,10 @@
       HostedScreen(NewThreadView(model: model), size: CGSize(width: 720, height: 480))
     }
 
-    // MARK: the setting
-
-    @Test func denseComposerFollowsTheDensityOnTheMac() async throws {
-      let (model, transport) = try await listModel(.normal)
-      #expect(!model.denseComposer)
-      transport.emit(try .viewSettingsChanged(ViewSettings(density: .dense)))
-      try await waitUntil("dense") { model.viewSettings.density == .dense }
-      #expect(model.denseComposer)
-      await model.disconnect()
-    }
-
     // MARK: in a thread
 
-    @Test func aDenseThreadComposerDrawsTheLineAndNoPickers() async throws {
-      let (model, _) = try await listModel(.dense)
+    @Test func aThreadComposerDrawsTheLineAndNoPickers() async throws {
+      let (model, _) = try await listModel()
       let screen = try threadComposer(model)
       defer { screen.close() }
       try await screen.until("the line") { screen.has("composer-summary") }
@@ -76,19 +60,30 @@
       await model.disconnect()
     }
 
-    @Test func aNormalThreadComposerIsUnchanged() async throws {
-      let (model, _) = try await listModel(.normal)
+    /// A stored row that still says normal density changes nothing: the Mac draws the line.
+    @Test func aStoredNormalDensityStillDrawsTheLine() async throws {
+      let (model, _) = try await listModel { transport in
+        transport.script(
+          .viewSettingsGet,
+          [
+            .result(
+              .object([
+                "arrangement": "needsYouFirst", "quietThreads": "shown", "showArchived": false,
+                "density": "normal",
+              ]))
+          ])
+      }
       let screen = try threadComposer(model)
       defer { screen.close() }
-      try await screen.until("the pickers") { Self.pickers.allSatisfy(screen.has) }
-      #expect(!screen.has("composer-summary"))
+      try await screen.until("the line") { screen.has("composer-summary") }
+      for picker in Self.pickers { #expect(!screen.has(picker), "\(picker)") }
       await model.disconnect()
     }
 
     // MARK: on the new-thread screen
 
-    @Test func aDenseNewThreadDrawsTheLineAndNoPickers() async throws {
-      let (model, _) = try await macModel(.dense)
+    @Test func aNewThreadDrawsTheLineAndNoPickers() async throws {
+      let (model, _) = try await macModel()
       let screen = newThread(model)
       defer { screen.close() }
       try await screen.until("the line") { screen.has("composer-summary") }
@@ -97,15 +92,6 @@
       #expect(screen.has("composer"))
       #expect(
         screen.label("composer-summary") == ComposerSummary.draft(model.newThreadDraft, in: model).spoken)
-      await model.disconnect()
-    }
-
-    @Test func aNormalNewThreadIsUnchanged() async throws {
-      let (model, _) = try await macModel(.normal)
-      let screen = newThread(model)
-      defer { screen.close() }
-      try await screen.until("the pickers") { Self.pickers.allSatisfy(screen.has) }
-      #expect(!screen.has("composer-summary"))
       await model.disconnect()
     }
 
@@ -126,7 +112,7 @@
     }
 
     @Test func theLineChangesWhenACommandChangesTheChoice() async throws {
-      let (model, transport) = try await macModel(.dense)
+      let (model, transport) = try await macModel()
       let draft = model.newThreadDraft
       draft.selectFolder("/work/atlas", in: "p1")
       draft.selectRuntime(connectionId: "codex-1", model: nil)
@@ -147,7 +133,7 @@
     // MARK: the status
 
     @Test func startingTakesTheRowAndTheLineReturns() async throws {
-      let (model, transport) = try await macModel(.dense)
+      let (model, transport) = try await macModel()
       let draft = model.newThreadDraft
       draft.selectFolder("/work/atlas", in: "p1")
       draft.text = "Find the flaky test"
@@ -178,7 +164,7 @@
     }
 
     @Test func aFailedStartSitsUnderTheLine() async throws {
-      let (model, transport) = try await macModel(.dense)
+      let (model, transport) = try await macModel()
       let draft = model.newThreadDraft
       draft.selectFolder("/work/atlas", in: "p1")
       draft.text = "Find the flaky test"
@@ -204,7 +190,7 @@
     }
 
     @Test func theLineFollowsAChangedChoiceWhileTheFailureShows() async throws {
-      let (model, transport) = try await macModel(.dense)
+      let (model, transport) = try await macModel()
       let draft = model.newThreadDraft
       draft.selectFolder("/work/atlas", in: "p1")
       draft.selectRuntime(connectionId: "codex-1", model: nil)
@@ -236,7 +222,7 @@
       let empty = WorkEnvironment(
         id: "p4", name: "Empty", createdAt: PhoneFixture.at(-700), updatedAt: PhoneFixture.at(-700),
         folders: [], ownerDeviceId: nil)
-      let (model, _) = try await macModel(.dense, environments: Phone.macEnvironments + [empty])
+      let (model, _) = try await macModel(environments: Phone.macEnvironments + [empty])
       let draft = model.newThreadDraft
       draft.selectEnvironment("p4")
       let reason = try #require(draft.blockedReason)

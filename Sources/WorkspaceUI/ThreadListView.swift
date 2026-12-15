@@ -97,7 +97,7 @@ struct SidebarErrorBanner: View {
 struct ThreadRow: View {
   @Bindable var model: WorkspaceModel
   let thread: ConversationThread
-  /// The Mac's quiet rows under Dense (`ThreadListView.tiny`): a 20 pt row, 11 pt title, and 8 pt mark.
+  /// The Mac's quiet rows, always tight (`ThreadListView.tiny`): a 20 pt row, 11 pt title, and 8 pt mark.
   var tiny = false
   @State private var renaming = false
   @State private var newTitle = ""
@@ -341,10 +341,10 @@ struct ThreadListView: View {
     }
 
     /// Whether a row in `place` is drawn tight: the threads that do not need the owner, wherever they
-    /// are drawn, while `tight` (`WorkspaceModel.tightQuietRows`); never the top list or the archived rows.
-    static func tiny(_ place: RowPlace, tight: Bool) -> Bool {
+    /// are drawn; never the top list or the archived rows.
+    static func tiny(_ place: RowPlace) -> Bool {
       switch place {
-      case .lower, .collapsedOpened, .hiddenOpened, .selected: tight
+      case .lower, .collapsedOpened, .hiddenOpened, .selected: true
       case .top, .archived: false
       }
     }
@@ -375,16 +375,13 @@ struct ThreadListView: View {
   }
 
   #if os(macOS)
-    /// Whether a row in `place` is drawn tight now.
-    private func tiny(_ place: RowPlace) -> Bool { Self.tiny(place, tight: model.tightQuietRows) }
-
     @ViewBuilder private func macList(_ layout: ListLayout) -> some View {
       if layout.saysNoThreadsYet(hasLiveThreads: !model.orderedThreads.isEmpty) {
         Text("No threads yet.").llaSmallMuted().padding(.horizontal, 10).padding(.vertical, 6)
       }
       switch layout.body {
       case .needsYouFirst(let top, let lower):
-        ThreadRows(model: model, threads: top, tiny: tiny(.top))
+        ThreadRows(model: model, threads: top, tiny: Self.tiny(.top))
         // Under Hidden only the selected row, if any, is drawn here: Hidden's row is the sidebar's, and
         // the rows it opens come last. Nothing drawn, no gap.
         if lower.drawsInList { macLower(lower).padding(.top, top.isEmpty ? 0 : Self.gap) }
@@ -396,7 +393,7 @@ struct ThreadListView: View {
             set: { collapsedRaw = CollapsedEnvironments.encode($0) }))
       }
       if !layout.archived.isEmpty {
-        ThreadRows(model: model, threads: layout.archived, tiny: tiny(.archived))
+        ThreadRows(model: model, threads: layout.archived, tiny: Self.tiny(.archived))
           .padding(.top, layout.body.drawsAboveArchive ? Self.gap : 0)
       }
       // The working threads Hidden's row opens: the scrolling list's last rows, so many of them scroll.
@@ -404,7 +401,7 @@ struct ThreadListView: View {
       if showsStowed, case .needsYouFirst(_, .hidden(let working, _)) = layout.body, !working.isEmpty {
         VStack(spacing: ThreadRows.spacing) {
           ForEach(working) {
-            ThreadRow(model: model, thread: $0, tiny: tiny(.hiddenOpened)).id(Self.hiddenOpenedId($0))
+            ThreadRow(model: model, thread: $0, tiny: Self.tiny(.hiddenOpened)).id(Self.hiddenOpenedId($0))
           }
         }
         .padding(.top, layout.body.drawsAboveArchive || !layout.archived.isEmpty ? Self.gap : 0)
@@ -414,24 +411,24 @@ struct ThreadListView: View {
     @ViewBuilder private func macLower(_ lower: ListLayout.Lower) -> some View {
       switch lower {
       case .rows(let threads):
-        ThreadRows(model: model, threads: threads, tiny: tiny(.lower))
+        ThreadRows(model: model, threads: threads, tiny: Self.tiny(.lower))
       case .collapsed(let count, let working, let threads, let selected):
         // The selected thread first, as an ordinary row; then the row standing for the rest (absent with
         // nothing else stowed) and, opened, the rest beneath it.
         VStack(spacing: ThreadRows.spacing) {
-          if let selected { ThreadRow(model: model, thread: selected, tiny: tiny(.selected)) }
+          if let selected { ThreadRow(model: model, thread: selected, tiny: Self.tiny(.selected)) }
           if count > 0 {
             StowedThreadsRow(
               text: ListLayout.collapsedLabel(count: count, working: working), working: working > 0,
               open: showsStowed
             ) { showsStowed.toggle() }
             .accessibilityIdentifier("collapsed-threads")
-            if showsStowed { ThreadRows(model: model, threads: threads, tiny: tiny(.collapsedOpened)) }
+            if showsStowed { ThreadRows(model: model, threads: threads, tiny: Self.tiny(.collapsedOpened)) }
           }
         }
       case .hidden(_, let selected):
         // Only the selected row: `macList` draws Hidden's opened rows last, and the sidebar draws its row.
-        if let selected { ThreadRow(model: model, thread: selected, tiny: tiny(.selected)) }
+        if let selected { ThreadRow(model: model, thread: selected, tiny: Self.tiny(.selected)) }
       }
     }
   #endif
@@ -502,7 +499,7 @@ struct FlatThreadRows: View {
         let afterSelected = selected.isEmpty ? lowerGap : LLA.Metrics.rowGap
         switch lower {
         case .rows(let threads):
-          // The phone keeps its 44 pt rows whatever the density.
+          // The phone has one row size: 44 pt.
           rows(threads, gap: lowerGap)
         case .collapsed(let count, let working, let threads, _) where count > 0:
           StowedThreadsRow(
