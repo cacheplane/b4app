@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::auth::bearer_token;
+use crate::auth_limits::EnrollAllowed;
 use crate::error::{ApiError, ApiJson};
 use crate::maintenance::WritesAllowed;
 use crate::relay::Close;
@@ -47,7 +48,10 @@ pub struct EnrollRequest {
     pub candidate_device_ids: Option<Vec<Uuid>>,
 }
 
+/// Counted against the per-client enrollment limit before anything else is read: a code is short,
+/// and nothing else stops one client from trying many.
 pub async fn enroll(
+    _allowed: EnrollAllowed,
     WritesAllowed: WritesAllowed,
     State(state): State<AppState>,
     headers: HeaderMap,
