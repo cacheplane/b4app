@@ -748,7 +748,7 @@ async fn owns_personal_org(
 /// reference. `users` and `orgs` follow. A table added later must be added here too; the test
 /// `delete_user_removes_every_tenant_row` lists the tables from the catalogue and fails until it
 /// is.
-const ORG_TABLES: [&str; 22] = [
+const ORG_TABLES: [&str; 23] = [
     "notifications_sent",
     "changes",
     "column_clocks",
@@ -759,6 +759,7 @@ const ORG_TABLES: [&str; 22] = [
     "turns",
     "displayItems",
     "runtimeRequests",
+    "backgroundTasks",
     "drafts",
     "viewSettings",
     "environmentFolders",

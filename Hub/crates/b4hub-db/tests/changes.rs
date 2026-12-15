@@ -597,8 +597,16 @@ async fn another_org_sees_nothing_of_the_feed_or_the_mirror(pool: PgPool) {
     for table in std::iter::once("changes").chain(SYNCED_TABLES) {
         assert_eq!(count(&app, &outsider, table).await, 0, "{table}");
         // The fixture has no environments or usage (`connection_usage_is_mirrored_and_pulled` covers
-        // that table); its draft is deleted, and kept.
-        if !["environments", "environmentFolders", "connectionUsage"].contains(&table) {
+        // that table, and `a_background_task_is_mirrored_under_its_thread` the tasks); its draft is
+        // deleted, and kept.
+        if ![
+            "environments",
+            "environmentFolders",
+            "connectionUsage",
+            "backgroundTasks",
+        ]
+        .contains(&table)
+        {
             assert!(count(&app, &device, table).await > 0, "{table}");
         }
     }
@@ -3371,4 +3379,322 @@ async fn a_settings_change_with_another_row_id_is_refused(pool: PgPool) {
         .unwrap();
     assert_eq!(outcome.rejected[0].code, changes::INVALID_ROW_ID);
     assert_eq!(count(&app, &mac, "changes").await, before);
+}
+
+// ---- Background tasks (plan 4, A1) ----
+
+/// A task row as the Mac uploads it.
+fn task_row(id: &str, thread: &str) -> Value {
+    json!({"id": id, "threadId": thread, "turnId": null, "displayItemId": null,
+           "parentTaskId": null, "runtime": "claude", "kind": "terminal",
+           "nativeId": format!("native-{id}"), "stopHandle": null, "status": "running",
+           "endReason": null, "title": "npm run dev",
+           "details": {"v": 1, "command": "npm run dev", "url": null, "exitCode": null},
+           "stopRequestedAt": null, "startedAt": "2026-12-14T10:00:00.000Z",
+           "endedAt": null, "updatedAt": "2026-12-14T10:00:00.000Z"})
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_background_task_is_mirrored_under_its_thread(pool: PgPool) {
+    let (admin, app) = common::migrated(&pool).await;
+    let device = common::enrolled(&admin, &app, "blove").await;
+    thread_fixture(&app, &device, 1).await;
+
+    push_through(
+        &app,
+        &device,
+        &[insert(
+            3,
+            "backgroundTasks",
+            "task-1",
+            task_row("task-1", "thread-1"),
+        )],
+    )
+    .await
+    .unwrap();
+    let task = row(&app, &device, "backgroundTasks", "id", "task-1")
+        .await
+        .expect("the task is mirrored");
+    assert_eq!(task["status"], "running");
+    assert_eq!(task["details"]["command"], "npm run dev");
+    assert!(task["details"].is_object(), "{task}");
+
+    push_through(
+        &app,
+        &device,
+        &[update(
+            4,
+            "backgroundTasks",
+            "task-1",
+            "status",
+            Some(json!("stopping")),
+        )],
+    )
+    .await
+    .unwrap();
+    let task = row(&app, &device, "backgroundTasks", "id", "task-1")
+        .await
+        .unwrap();
+    assert_eq!(task["status"], "stopping");
+
+    // A task whose thread is not there is recorded and skipped.
+    let before = count(&app, &device, "changes").await;
+    push_through(
+        &app,
+        &device,
+        &[insert(
+            5,
+            "backgroundTasks",
+            "task-orphan",
+            task_row("task-orphan", "no-such"),
+        )],
+    )
+    .await
+    .unwrap();
+    assert_eq!(count(&app, &device, "changes").await, before + 1);
+    assert!(row(&app, &device, "backgroundTasks", "id", "task-orphan")
+        .await
+        .is_none());
+
+    // A delete marks the row and keeps it.
+    push_through(&app, &device, &[delete(6, "backgroundTasks", "task-1")])
+        .await
+        .unwrap();
+    let task = row(&app, &device, "backgroundTasks", "id", "task-1")
+        .await
+        .expect("a deleted row is kept");
+    assert!(task["deleted_at"].is_string(), "{task}");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_phone_may_write_tasks_seen_at_and_nothing_of_a_task(pool: PgPool) {
+    let (admin, app) = common::migrated(&pool).await;
+    let (mac, phone) = mac_and_phone(&admin, &app).await;
+    push_through(
+        &app,
+        &mac,
+        &[at(
+            insert(
+                3,
+                "backgroundTasks",
+                "task-1",
+                task_row("task-1", "thread-1"),
+            ),
+            150,
+            MAC_CLOCK,
+        )],
+    )
+    .await
+    .unwrap();
+
+    let seen = "2026-12-14T10:05:00.000Z";
+    let outcome = changes::push(
+        &app,
+        &phone,
+        &[at(
+            update(1, "threads", "thread-1", "tasksSeenAt", Some(json!(seen))),
+            200,
+            PHONE_CLOCK,
+        )],
+    )
+    .await
+    .unwrap();
+    assert!(outcome.rejected.is_empty(), "{:?}", outcome.rejected);
+    let thread = row(&app, &mac, "threads", "id", "thread-1").await.unwrap();
+    assert_eq!(thread["tasksSeenAt"], seen);
+
+    let before = row(&app, &mac, "backgroundTasks", "id", "task-1").await;
+    let batch = [
+        at(
+            insert(
+                2,
+                "backgroundTasks",
+                "task-p",
+                task_row("task-p", "thread-1"),
+            ),
+            210,
+            PHONE_CLOCK,
+        ),
+        at(
+            update(
+                3,
+                "backgroundTasks",
+                "task-1",
+                "status",
+                Some(json!("stopping")),
+            ),
+            220,
+            PHONE_CLOCK,
+        ),
+        at(delete(4, "backgroundTasks", "task-1"), 230, PHONE_CLOCK),
+    ];
+    let outcome = changes::push(&app, &phone, &batch).await.unwrap();
+    assert_eq!(
+        outcome.rejected,
+        (2..=4)
+            .map(|device_seq| Rejected {
+                device_seq,
+                code: "column_not_writable"
+            })
+            .collect::<Vec<_>>()
+    );
+    assert!(row(&app, &mac, "backgroundTasks", "id", "task-p")
+        .await
+        .is_none());
+    assert_eq!(
+        row(&app, &mac, "backgroundTasks", "id", "task-1").await,
+        before
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn tasks_seen_at_merges_by_clock(pool: PgPool) {
+    let (admin, app) = common::migrated(&pool).await;
+    let (mac, phone) = mac_and_phone(&admin, &app).await;
+    let wall = now_ms();
+    let stamp = |change: Change, wall: i64, who: &str| Change {
+        wall,
+        hlc: Some(Hlc::new(wall as u64, 0, who).to_string()),
+        ..change
+    };
+    let seen = |s: &str| json!(format!("2026-12-14T{s}.000Z"));
+    changes::push(
+        &app,
+        &phone,
+        &[stamp(
+            update(
+                1,
+                "threads",
+                "thread-1",
+                "tasksSeenAt",
+                Some(seen("10:05:00")),
+            ),
+            wall,
+            PHONE_CLOCK,
+        )],
+    )
+    .await
+    .unwrap();
+    changes::push(
+        &app,
+        &mac,
+        &[stamp(
+            update(
+                3,
+                "threads",
+                "thread-1",
+                "tasksSeenAt",
+                Some(seen("10:01:00")),
+            ),
+            wall - 60_000,
+            MAC_CLOCK,
+        )],
+    )
+    .await
+    .unwrap();
+    let thread = row(&app, &mac, "threads", "id", "thread-1").await.unwrap();
+    assert_eq!(thread["tasksSeenAt"], seen("10:05:00"));
+    changes::push(
+        &app,
+        &mac,
+        &[stamp(
+            update(
+                4,
+                "threads",
+                "thread-1",
+                "tasksSeenAt",
+                Some(seen("10:09:00")),
+            ),
+            wall + 1,
+            MAC_CLOCK,
+        )],
+    )
+    .await
+    .unwrap();
+    let thread = row(&app, &mac, "threads", "id", "thread-1").await.unwrap();
+    assert_eq!(thread["tasksSeenAt"], seen("10:09:00"));
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_snapshot_carries_background_tasks_and_tasks_seen_at(pool: PgPool) {
+    let (admin, app) = common::migrated(&pool).await;
+    let (mac, phone) = mac_and_phone(&admin, &app).await;
+    let wall = now_ms();
+    push_through(
+        &app,
+        &mac,
+        &[
+            Change {
+                wall,
+                ..insert(
+                    3,
+                    "backgroundTasks",
+                    "task-1",
+                    task_row("task-1", "thread-1"),
+                )
+            },
+            Change {
+                wall,
+                ..insert(
+                    4,
+                    "backgroundTasks",
+                    "task-gone",
+                    task_row("task-gone", "thread-1"),
+                )
+            },
+            delete(5, "backgroundTasks", "task-gone"),
+        ],
+    )
+    .await
+    .unwrap();
+    changes::push(
+        &app,
+        &phone,
+        &[Change {
+            wall,
+            hlc: Some(Hlc::new(wall as u64, 0, PHONE_CLOCK).to_string()),
+            ..update(
+                1,
+                "threads",
+                "thread-1",
+                "tasksSeenAt",
+                Some(json!("2026-12-14T10:05:00.000Z")),
+            )
+        }],
+    )
+    .await
+    .unwrap();
+
+    let snapshot = b4hub_db::snapshot::take(&app, &mac).await.unwrap();
+    let tasks: Vec<_> = snapshot
+        .changes
+        .iter()
+        .filter(|c| c.table == "backgroundTasks")
+        .collect();
+    assert_eq!(tasks.len(), 1, "a deleted task is absent");
+    assert_eq!(tasks[0].row_id, "task-1");
+    assert_eq!(
+        tasks[0].value.as_ref().unwrap(),
+        &task_row("task-1", "thread-1")
+    );
+    let position = |table: &str| snapshot.changes.iter().rposition(|c| c.table == table);
+    let first_task = snapshot
+        .changes
+        .iter()
+        .position(|c| c.table == "backgroundTasks")
+        .unwrap();
+    assert!(position("displayItems").is_none_or(|last| last < first_task));
+    let thread = snapshot
+        .changes
+        .iter()
+        .find(|c| c.table == "threads")
+        .unwrap();
+    assert_eq!(
+        thread.value.as_ref().unwrap()["tasksSeenAt"],
+        "2026-12-14T10:05:00.000Z"
+    );
+    assert!(snapshot
+        .clocks
+        .iter()
+        .any(|c| c.table == "threads" && c.row_id == "thread-1" && c.column == "tasksSeenAt"));
 }

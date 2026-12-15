@@ -26,13 +26,14 @@ pub const MAX_PULL_LIMIT: usize = 1000;
 pub const MAX_PAGE_BYTES: usize = 8 * 1024 * 1024;
 
 /// The tables whose rows sync, in dependency order.
-pub const SYNCED_TABLES: [&str; 10] = [
+pub const SYNCED_TABLES: [&str; 11] = [
     "connections",
     "environments",
     "environmentFolders",
     "threads",
     "turns",
     "displayItems",
+    "backgroundTasks",
     "runtimeRequests",
     "drafts",
     "connectionUsage",
@@ -54,7 +55,7 @@ pub struct TableSpec {
     pub parent: Option<(&'static str, &'static str)>,
 }
 
-const TABLES: [TableSpec; 10] = [
+const TABLES: [TableSpec; 11] = [
     TableSpec {
         name: "connections",
         key: "id",
@@ -117,6 +118,7 @@ const TABLES: [TableSpec; 10] = [
             "userDeletedAt",
             "model",
             "permission",
+            "tasksSeenAt",
         ],
         parent: Some(("connectionId", "connections")),
     },
@@ -153,6 +155,32 @@ const TABLES: [TableSpec; 10] = [
             "sequence",
             "provenance",
             "createdAt",
+        ],
+        parent: Some(("threadId", "threads")),
+    },
+    // A background task (a terminal, an agent, a watch) the runtime started in a thread, written
+    // only by the Mac; `details` is a JSON document.
+    TableSpec {
+        name: "backgroundTasks",
+        key: "id",
+        columns: &[
+            "id",
+            "threadId",
+            "turnId",
+            "displayItemId",
+            "parentTaskId",
+            "runtime",
+            "kind",
+            "nativeId",
+            "stopHandle",
+            "status",
+            "endReason",
+            "title",
+            "details",
+            "stopRequestedAt",
+            "startedAt",
+            "endedAt",
+            "updatedAt",
         ],
         parent: Some(("threadId", "threads")),
     },
@@ -558,6 +586,41 @@ mod tests {
             spec.columns,
             &["connectionId", "reading", "tokens", "updatedAt"]
         );
+    }
+
+    #[test]
+    fn background_tasks_sync_under_their_thread() {
+        let spec = table_spec("backgroundTasks").unwrap();
+        assert_eq!(spec.key, "id");
+        assert_eq!(spec.parent, Some(("threadId", "threads")));
+        assert_eq!(
+            spec.columns,
+            &[
+                "id",
+                "threadId",
+                "turnId",
+                "displayItemId",
+                "parentTaskId",
+                "runtime",
+                "kind",
+                "nativeId",
+                "stopHandle",
+                "status",
+                "endReason",
+                "title",
+                "details",
+                "stopRequestedAt",
+                "startedAt",
+                "endedAt",
+                "updatedAt"
+            ]
+        );
+        assert_eq!(SYNCED_TABLES.len(), 11);
+        assert_eq!(SYNCED_TABLES[6], "backgroundTasks");
+        assert!(table_spec("threads")
+            .unwrap()
+            .columns
+            .contains(&"tasksSeenAt"));
     }
 
     #[test]
