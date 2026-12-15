@@ -71,10 +71,16 @@ import WorkspaceProtocol
     }
     await h.stop()
 
+    let recall = "What word did I ask you to remember? Reply with that word only. Do not use tools."
     let restarted = try await Harness.start(paths: paths)
+    let turn: Turn
     do {
-      let recall = "What word did I ask you to remember? Reply with that word only. Do not use tools."
-      let turn = try await restarted.send(thread, recall)
+      let reopened = try await restarted.read(thread)
+      #expect(reopened.thread.nativeThreadId == session)
+      #expect(reopened.thread.context == cwd)
+      #expect(reopened.turns.isEmpty)
+      #expect(messages(reopened) == [prompt, "ready"])
+      turn = try await restarted.send(reopened.thread, recall)
       _ = try await restarted.events.waitFor(timeout: .seconds(180)) {
         $0.turnId == turn.id && $0.kind == .turnFinished
       }
@@ -95,6 +101,27 @@ import WorkspaceProtocol
       throw error
     }
     await restarted.stop()
+
+    // Reconciliation keeps live rows even if native history omits them. Drop only this
+    // throwaway workspace's display cache and read again with a fresh runtime process.
+    let cold = try await Harness.start(paths: paths)
+    do {
+      let db = cold.coordinator.database
+      let removed = try db.deleteDisplayItems(threadId: thread.id)
+      try #require(removed >= 4)
+      try #require(db.displayItems(threadId: thread.id).isEmpty)
+      let restored = try await cold.read(thread)
+      #expect(restored.thread.nativeThreadId == session)
+      #expect(restored.thread.context == cwd)
+      #expect(restored.thread.continuity == .available)
+      #expect(restored.turns.map(\.id) == [turn.id])
+      #expect(restored.items.allSatisfy { $0.provenance == .snapshot })
+      #expect(messages(restored) == [prompt, "ready", recall, word])
+    } catch {
+      await cold.stop()
+      throw error
+    }
+    await cold.stop()
   }
 
   private func mutation() -> RequestOptions {

@@ -26,7 +26,7 @@ Xcode 27 (Swift 6.4) requires macOS 26.6; the package uses `swift-tools-version:
 
 ## Single-session import (D-300)
 
-The CLI and coordinator must both support `thread.import`. The command uses the existing connection and thread result. The import binding is stored in the Mac's local settings, covered by the current backup format. No hub or phone schema change. Older coordinators lack the import checks and recovery rules. Keep the importing Mac on a compatible build. Fixture baselines are Codex CLI 0.166.0 and Claude Code 2.1.282. The original D-296 live check covered Claude Code only.
+The CLI and coordinator must both support `thread.import`. The command uses the existing connection and thread result. The import binding is stored in the Mac's local settings, covered by the current backup format. No hub or phone schema change. Older coordinators lack the import checks and recovery rules. Keep the importing Mac on a compatible build. Codex CLI 0.166.0 and Claude Code 2.1.282 both passed [live import, restart, continuation and cache recovery](verification/2026-12-15-session-import-restart-live.md) on 2026-12-15.
 
 ## Pinned dependencies
 
