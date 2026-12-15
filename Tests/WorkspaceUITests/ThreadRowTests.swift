@@ -5,6 +5,10 @@ import WorkspaceProtocol
 
 @testable import WorkspaceUI
 
+#if os(macOS)
+  import AppKit
+#endif
+
 @Suite @MainActor struct ThreadRowTests {
   @Test func quietFadesInFiveSteps() {
     #expect(QuietFade.opacity(ageInDays: 0) == 1.0)
@@ -73,6 +77,8 @@ import WorkspaceProtocol
       #expect(ThreadRow.fillInset == 8)
       #expect(ThreadRow.fillInset + ThreadRow.contentInset == 16)
       #expect(LLA.Metrics.sidebarWidth - ThreadRow.fillInset - ThreadRow.contentInset == 224)
+      #expect(ThreadRowMetrics.mac.height.truncatingRemainder(dividingBy: 4) == 0)
+      #expect(LLA.Metrics.sidebarWidth - 2 * (ThreadRow.fillInset + ThreadRow.contentInset) == 208)
     #endif
   }
 
@@ -148,4 +154,63 @@ import WorkspaceProtocol
     #expect(model.rowSize(for: quiet) == .quiet)
     #expect(model.rowSize(for: unread) == .full)
   }
+
+  #if os(macOS)
+    /// The content's fitting height at the Mac's line width, x 16 to 224.
+    private static func height(_ content: ThreadRowContent) -> CGFloat {
+      let host = NSHostingView(rootView: content.frame(width: 208))
+      host.layoutSubtreeIfNeeded()
+      return host.fittingSize.height
+    }
+
+    @Test func aFullRowIsFortyFourPointsWhateverItHolds() {
+      let long = String(repeating: "Approve the hub migration and rerun the retention suite ", count: 4)
+      let marks = [
+        ThreadAccessory(
+          id: "a", priority: 2, symbol: "play.fill", text: "2", tint: .running, spokenLabel: "a"),
+        ThreadAccessory(
+          id: "b", priority: 1, symbol: "play.fill", text: "failed", tint: .danger, spokenLabel: "b"),
+      ]
+      for state in ThreadState.allCases {
+        #expect(
+          Self.height(ThreadRowContent(title: "Short", state: state, size: .full, status: "Read")) == 44)
+      }
+      #expect(
+        Self.height(
+          ThreadRowContent(title: long, state: .reply, size: .full, status: RelayCopy.offlineTurn + long))
+          == 44)
+      #expect(
+        Self.height(
+          ThreadRowContent(title: long, state: .working, size: .full, status: long, accessories: marks)) == 44
+      )
+      #expect(Self.height(ThreadRowContent(title: "Short", state: .finished, size: .full, status: "")) == 44)
+    }
+
+    @Test func aQuietRowIsOneLine() {
+      #expect(Self.height(ThreadRowContent(title: "Quiet", state: .quiet, size: .quiet, tiny: true)) == 20)
+      #expect(Self.height(ThreadRowContent(title: "Quiet", state: .quiet, size: .quiet)) == 28)
+    }
+
+    @Test func theRowSpeaksItsAccessoriesAfterTheReason() async throws {
+      let model = try await ListFixture.model()
+      let asks = try #require(model.threads.first { $0.id == "asks" })
+      let connection = try #require(model.connection(id: asks.connectionId)?.label)
+      let marks = [
+        ThreadAccessory(
+          id: "low", priority: 1, symbol: "play.fill", text: "1", tint: .muted,
+          spokenLabel: "1 queued message"),
+        ThreadAccessory(
+          id: "high", priority: 9, symbol: "play.fill", text: "2", tint: .running,
+          spokenLabel: "2 background tasks running"),
+      ]
+      #expect(
+        ThreadRow.accessibilityLabel(model: model, thread: asks, accessories: marks)
+          == "\(asks.title), Needs your reply, \(model.reasonLine(for: asks)), "
+          + "2 background tasks running, 1 queued message, \(connection)")
+      // None: the label is what it was.
+      #expect(
+        ThreadRow.accessibilityLabel(model: model, thread: asks, accessories: [])
+          == ThreadRow.accessibilityLabel(model: model, thread: asks))
+    }
+  #endif
 }
