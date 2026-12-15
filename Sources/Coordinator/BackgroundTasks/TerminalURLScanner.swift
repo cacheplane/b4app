@@ -10,11 +10,16 @@ struct TerminalURLScanner: Sendable {
   /// A match was returned, or the cap was reached.
   private(set) var isDone = false
 
-  private var carry = ""
+  /// The raw text after the last line end, scanned again with the next chunk.
+  private(set) var carry = ""
   private var fed = 0
 
-  private static let escapes = #"\x{1B}\[[0-9;?]*[ -/]*[@-~]|\x{1B}\][^\x{07}\x{1B}]*(?:\x{07}|\x{1B}\\)"#
-  private static let incompleteEscape = #"\x{1B}(?:\[[0-9;?]*[ -/]*|\][^\x{07}\x{1B}]*\x{1B}?)?$"#
+  private static let escapesPattern =
+    #"\x{1B}\[[0-9;?]*[ -/]*[@-~]|\x{1B}\][^\x{07}\x{1B}]*(?:\x{07}|\x{1B}\\)"#
+  private static let incompleteEscapePattern = #"\x{1B}(?:\[[0-9;?]*[ -/]*|\][^\x{07}\x{1B}]*\x{1B}?)?$"#
+  private static let escapesRegex = try! NSRegularExpression(pattern: escapesPattern)
+  private static let incompleteEscapeRegex = try! NSRegularExpression(
+    pattern: incompleteEscapePattern)
   private static let addressRegex = try! NSRegularExpression(pattern: address)
   private static let address =
     #"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?![\w-]|\.\w)(?::[0-9]{1,5})?(?:/[^\s"'<>)\]]*)?"#
@@ -69,17 +74,17 @@ struct TerminalURLScanner: Sendable {
 
   /// The text without complete escapes, and whether an incomplete escape was cut off its end.
   private static func clean(_ text: String) -> (String, Bool) {
-    var out = replacing(escapes, in: text)
+    let whole = NSRange(text.startIndex..., in: text)
+    var out = escapesRegex.stringByReplacingMatches(in: text, range: whole, withTemplate: "")
     var held = false
-    if let cut = out.range(of: incompleteEscape, options: .regularExpression) {
-      out.removeSubrange(cut)
+    let outRange = NSRange(out.startIndex..., in: out)
+    if let cut = incompleteEscapeRegex.firstMatch(in: out, range: outRange),
+      let range = Range(cut.range, in: out)
+    {
+      out.removeSubrange(range)
       held = true
     }
     return (out, held)
-  }
-
-  private static func replacing(_ pattern: String, in text: String) -> String {
-    text.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
   }
 
   private static func firstMatch(in text: String, atEndIsFinal: Bool, held: Bool) -> String? {
@@ -89,7 +94,12 @@ struct TerminalURLScanner: Sendable {
       let range = Range(match.range, in: text)
     else { return nil }
     // A candidate that runs to the end of the text might continue in the next chunk.
-    if range.upperBound == text.endIndex && !atEndIsFinal { return nil }
+    // That includes what could still extend it: a ":" or "." (or a partial port or host label) up
+    // to the end of the text, with nothing that ends a URL after it.
+    if !atEndIsFinal {
+      let rest = text[range.upperBound...]
+      if rest.allSatisfy({ $0.isLetter || $0.isNumber || ":.-_".contains($0) }) { return nil }
+    }
     if held && range.upperBound == text.endIndex { return nil }
     var url = String(text[range])
     while let last = url.last, ".,;:".contains(last) { url.removeLast() }

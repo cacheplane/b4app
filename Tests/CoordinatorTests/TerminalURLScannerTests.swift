@@ -91,6 +91,7 @@ import Testing
   @Test func crlfLinesKeepTheCarryShort() {
     var scanner = TerminalURLScanner()
     for _ in 0..<1000 { #expect(scanner.feed("no address here\r\n") == nil) }
+    #expect(scanner.carry.isEmpty)
     #expect(scanner.feed("http://localhost:3000") == nil)
     #expect(scanner.feed("/x\r\n") == "http://localhost:3000/x")
   }
@@ -102,5 +103,24 @@ import Testing
     #expect(scanner.feed("http://localhost:3000/\n") == "http://localhost:3000/")
     var bare = TerminalURLScanner()
     #expect(bare.feed("http://localhost/\n") == "http://localhost/")
+  }
+
+  @Test func aUrlCutAfterTheHostIsNotTakenShort() {
+    var scanner = TerminalURLScanner()
+    #expect(scanner.feed("http://localhost:") == nil)
+    #expect(scanner.feed("5173/\n") == "http://localhost:5173/")
+  }
+
+  @Test func aHostCutAtADotIsNotTakenShort() {
+    var scanner = TerminalURLScanner()
+    #expect(scanner.feed("http://localhost.") == nil)
+    #expect(scanner.feed("example.com/\n") == nil)
+    #expect(!scanner.isDone)
+  }
+
+  @Test func finishTakesAMatchHeldAfterTheHost() {
+    var scanner = TerminalURLScanner()
+    #expect(scanner.feed("http://localhost:") == nil)
+    #expect(scanner.finish() == "http://localhost")
   }
 }
