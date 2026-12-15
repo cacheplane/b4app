@@ -81,11 +81,22 @@ struct ThreadImportSyncTests {
       at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
     let cwd = SessionService.canonicalDirectory(work.path)
     try writeHistory(1202, to: file, session: session, cwd: cwd)
+    let db = coordinator.database
+    let before = try db.changes(after: 0).last?.seq ?? 0
+    let page = try await client.request(ThreadDiscover.self, .init(connectionId: connection.id))
+    let item = try #require(page.items.first)
+    try #require(page.items.count == 1 && item.nativeSessionId == session && item.state == .candidate)
+    #expect(try db.changes(after: before).isEmpty)
+    #expect(try db.listThreads().isEmpty)
     let thread = try await client.request(
       ThreadImport.self,
-      .init(connectionId: connection.id, nativeSessionId: session, workingDirectory: cwd), options: mutation()
+      .init(
+        connectionId: connection.id, nativeSessionId: item.nativeSessionId,
+        workingDirectory: try #require(item.workingDirectory),
+        expectedAccountId: coordinator.scope.account.id,
+        expectedProfileRevision: page.profileRevision,
+        expectedNativeScope: connection.nativeScope), options: mutation()
     ).thread
-    let db = coordinator.database
     let original = try db.displayItems(threadId: thread.id)
     try #require(original.count == 1202)
     #expect(original[1001].payload["text"]?.stringValue?.utf8.count == 1_048_577)

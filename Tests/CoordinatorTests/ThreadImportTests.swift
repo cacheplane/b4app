@@ -122,6 +122,62 @@ import WorkspaceProtocol
     return file
   }
 
+  @Test func reviewedSelectionRechecksTheSourceOnEveryAttempt() async throws {
+    let h = try await Harness.start()
+    do {
+      let connection = try await h.addClaude()
+      let db = h.coordinator.database
+      let id = UUID().uuidString.lowercased()
+      let file = try transcript(h, id: id)
+      let original = try Data(contentsOf: file)
+      let page = try await h.client.request(ThreadDiscover.self, .init(connectionId: connection.id))
+      let row = try #require(page.items.first)
+      try #require(row.state == .candidate && row.nativeSessionId == id)
+      let cwd = try #require(row.workingDirectory)
+      let params = ThreadImport.Params(
+        connectionId: connection.id, nativeSessionId: id,
+        workingDirectory: cwd, expectedAccountId: h.coordinator.scope.account.id,
+        expectedProfileRevision: page.profileRevision, expectedNativeScope: connection.nativeScope)
+      let options = RequestOptions(operationId: UUID().uuidString)
+      let before = try db.changes(after: 0).last?.seq ?? 0
+      func refused() async throws -> WorkspaceError? {
+        let failure = await #expect(throws: WorkspaceError.self) {
+          try await h.client.request(ThreadImport.self, params, options: options)
+        }
+        #expect(try db.listThreads().isEmpty)
+        #expect(try db.listEnvironments().isEmpty)
+        #expect(try db.changes(after: before).isEmpty)
+        return failure
+      }
+
+      let pid = ProcessInfo.processInfo.processIdentifier
+      let registrations = URL(fileURLWithPath: h.workDir).deletingLastPathComponent().appendingPathComponent(
+        "sessions")
+      try FileManager.default.createDirectory(at: registrations, withIntermediateDirectories: true)
+      let writer = registrations.appendingPathComponent(String(pid) + ".json")
+      try JSONSerialization.data(withJSONObject: ["pid": pid, "sessionId": id]).write(to: writer)
+      #expect(try await refused()?.details?["reason"] == "native_session_busy")
+      try FileManager.default.removeItem(at: writer)
+      try FileManager.default.removeItem(at: file)
+      #expect(try await refused()?.code == .nativeSessionMissing)
+      var other = try #require(
+        try JSONSerialization.jsonObject(with: original.prefix { $0 != 10 }) as? [String: Any])
+      other["cwd"] = "/"
+      try JSONSerialization.data(withJSONObject: other).write(to: file)
+      _ = try await refused()
+      try (original + Data([10, 123])).write(to: file)
+      _ = try await refused()
+      try original.write(to: file)
+      let imported = try await h.client.request(ThreadImport.self, params, options: options)
+      #expect(imported.thread.nativeThreadId == id)
+      #expect(try db.listThreads().count == 1)
+    } catch {
+      await h.stop()
+      throw error
+    }
+    await h.stop()
+  }
+
   @Test func rejectedSecondRowRollsBackTheWholeImportAndCanBeRetried() async throws {
     let h = try await Harness.start()
     let c = try await h.addClaude()
@@ -357,6 +413,59 @@ import WorkspaceProtocol
     await h.coordinator.sessions.sweepThreadDeletes()
     #expect(FileManager.default.fileExists(atPath: file.path))
     #expect(FileManager.default.fileExists(atPath: copy.path))
+    await h.stop()
+  }
+
+  @Test func reviewedImportsCheckAccountAndProfileEvenOnReplay() async throws {
+    let h = try await Harness.start()
+    do {
+      let c = try await h.addCodex()
+      let account = h.coordinator.scope.account.id
+      let db = h.coordinator.database
+      let scope = try #require(c.nativeScope)
+      try FileManager.default.createDirectory(atPath: h.workDir, withIntermediateDirectories: true)
+      let hello = try await h.client.ready()
+      #expect(try JSONValue(encoding: hello)["guardedSessionImportVersion"] == 1)
+      func send(
+        _ op: String, user: String? = nil, title: String = "Original", revision: Int? = nil,
+        omitScope: Bool = false
+      ) async throws -> ResponseEnvelope {
+        var fields: [String: JSONValue] = [
+          "connectionId": .string(c.id), "nativeSessionId": "external_1",
+          "workingDirectory": .string(h.workDir), "title": .string(title),
+          "expectedAccountId": .string(user ?? account),
+          "expectedProfileRevision": .number(Double(revision ?? c.profileRevision)),
+        ]
+        if !omitScope { fields["expectedNativeScope"] = .string(scope) }
+        let request = CommandEnvelope(
+          requestId: UUID().uuidString, method: Method.threadImport.rawValue, params: .object(fields),
+          operationId: op)
+        return try await h.coordinator.router.dispatch(line: JSONCoding.encoder.encode(request))
+      }
+      #expect(try await send("wrong-user", user: "unrelated").error?.code == .identityChanged)
+      #expect(
+        try await send("wrong-revision", revision: c.profileRevision + 1).error?.code == .identityChanged)
+      #expect(try await send("partial", omitScope: true).error?.code == .protocolInvalid)
+      #expect(try db.listThreads().isEmpty)
+      let op = UUID().uuidString
+      let accepted = try await send(op)
+      try #require(accepted.ok)
+      let id = try #require(db.listThreads().first?.id)
+      _ = try db.updateThread(id: id) { $0.archived = true }
+      let replay = try await send(op)
+      #expect(replay.result?["thread"]?["id"] == .string(id))
+      #expect(replay.result?["thread"]?["archived"] == true)
+      #expect(try await send(op, user: "other").error?.code == .identityChanged)
+      #expect(try await send(op, title: "Different").error?.code == .protocolInvalid)
+      #expect(try await send("different").error?.details?["reason"] == "already_imported")
+      _ = try db.markThreadDeleted(id: id, at: Timestamp.now())
+      #expect(try await send(op).error?.details?["reason"] == "previously_deleted")
+      _ = try db.updateConnection(id: c.id) { $0.profileRevision += 1 }
+      #expect(try await send(op).error?.code == .identityChanged)
+    } catch {
+      await h.stop()
+      throw error
+    }
     await h.stop()
   }
 

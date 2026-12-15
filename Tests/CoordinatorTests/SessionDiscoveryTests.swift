@@ -1,0 +1,126 @@
+import Foundation
+import NIOTransport
+import Testing
+import WorkspaceClient
+import WorkspaceProtocol
+
+@testable import Coordinator
+
+@Suite(.serialized) struct SessionDiscoveryTests {
+  @Test(arguments: [ConnectionKind.codex, .claude])
+  func browsingNeverAdoptsAndOwnershipTracksTheCurrentThread(_ kind: ConnectionKind) async throws {
+    let h = try await Harness.start()
+    do {
+      let c = try await (kind == .codex ? h.addCodex() : h.addClaude())
+      let db = h.coordinator.database
+      let id = "external_1"
+      try FileManager.default.createDirectory(atPath: h.workDir, withIntermediateDirectories: true)
+      let cwd = SessionService.canonicalDirectory(h.workDir)
+      if kind == .claude {
+        let dir = URL(fileURLWithPath: h.workDir).deletingLastPathComponent().appendingPathComponent(
+          "claude-environments/project")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let row: JSONValue = [
+          "type": "user", "uuid": "u1", "sessionId": .string(id), "cwd": .string(cwd),
+          "message": ["role": "user", "content": "SECRET_SENTINEL"],
+        ]
+        try (JSONCoding.encoder.encode(row) + Data([10])).write(to: dir.appendingPathComponent(id + ".jsonl"))
+      }
+      let op = UUID().uuidString
+      func browse() async throws -> SessionCandidate {
+        let page = try await h.client.request(
+          ThreadDiscover.self, .init(connectionId: c.id), options: .init(operationId: op))
+        #expect(page.connectionId == c.id)
+        #expect(page.profileRevision == c.profileRevision)
+        #expect(page.items.map(\.nativeSessionId) == [id])
+        #expect(
+          !String(decoding: try JSONCoding.encoder.encode(page), as: UTF8.self).contains("SECRET_SENTINEL"))
+        return try #require(page.items.first)
+      }
+      let before = try db.changes(after: 0).last?.seq ?? 0
+      let row = try await browse()
+      #expect(row.state == .candidate)
+      #expect(row.workingDirectory == cwd)
+      #expect(try db.listThreads().isEmpty)
+      #expect(try db.listEnvironments().isEmpty)
+      #expect(try db.changes(after: before).isEmpty)
+      let thread = try await h.client.request(
+        ThreadImport.self, .init(connectionId: c.id, nativeSessionId: id, workingDirectory: cwd),
+        options: .init(operationId: op)
+      ).thread
+      let owned = try await browse()
+      #expect(owned.state == .owned && owned.ownerThreadId == thread.id)
+      _ = try db.updateThread(id: thread.id) { $0.archived = true }
+      #expect(try await browse().state == .archivedOwner)
+      _ = try db.markThreadDeleted(id: thread.id, at: Timestamp.now())
+      let deleted = try await browse()
+      #expect(deleted.state == .deletedOwner && deleted.ownerThreadId == nil)
+    } catch {
+      await h.stop()
+      throw error
+    }
+    await h.stop()
+  }
+
+  @Test(arguments: ["logout", "profile", "cancel"])
+  func inFlightDiscoveryIsIsolated(_ action: String) async throws {
+    let marker = NSTemporaryDirectory() + UUID().uuidString
+    defer { try? FileManager.default.removeItem(atPath: marker) }
+    let h = try await Harness.start(extraEnvironment: [
+      "FAKE_CODEX_DISCOVERY": "pause", "FAKE_CODEX_SCAN_MARKER": marker,
+    ])
+    let c = try await h.addCodex()
+    let scope = h.coordinator.scope
+    let side = try await UnixSocketTransport.client(path: h.coordinator.paths.socketPath)
+    do {
+      let scan = Task { try await side.request(ThreadDiscover.self, .init(connectionId: c.id)) }
+      let deadline = ContinuousClock.now + .seconds(8)
+      while !FileManager.default.fileExists(atPath: marker) {
+        try #require(ContinuousClock.now < deadline)
+        try await Task.sleep(for: .milliseconds(25))
+      }
+      #expect(try await h.client.request(SystemPing.self, EmptyParams()).pong)
+      let busy = await #expect(throws: WorkspaceError.self) {
+        try await h.client.request(ThreadDiscover.self, .init(connectionId: c.id))
+      }
+      #expect(busy?.details?["reason"] == "discovery_busy")
+      switch action {
+      case "logout": scope.refuseNewWork()
+      case "profile": _ = try scope.database.updateConnection(id: c.id) { $0.profileRevision += 1 }
+      default: await scope.sessions.shutdown()
+      }
+      try FileManager.default.removeItem(atPath: marker)
+      let error = await #expect(throws: WorkspaceError.self) { try await scan.value }
+      #expect(error?.code == (action == "profile" ? .identityChanged : .signedOut))
+      #expect(await scope.sessions.scans.isEmpty)
+    } catch {
+      await side.close()
+      await h.stop()
+      throw error
+    }
+    await side.close()
+    await h.stop()
+  }
+
+  @Test func missingFolderAndDisabledConnection() async throws {
+    let h = try await Harness.start(extraEnvironment: [
+      "FAKE_CODEX_CWD": NSTemporaryDirectory() + UUID().uuidString
+    ])
+    let c = try await h.addCodex()
+    let page = try await h.client.request(ThreadDiscover.self, .init(connectionId: c.id))
+    #expect(page.items.first?.state == .missingFolder)
+    _ = try h.coordinator.database.updateConnection(id: c.id) { $0.status = .incompatible }
+    let incompatible = await #expect(throws: WorkspaceError.self) {
+      try await h.client.request(ThreadDiscover.self, .init(connectionId: c.id))
+    }
+    #expect(incompatible?.code == .incompatibleVersion)
+    _ = try h.coordinator.database.updateConnection(id: c.id) {
+      $0.enabled = false; $0.status = .ready
+    }
+    let failure = await #expect(throws: WorkspaceError.self) {
+      try await h.client.request(ThreadDiscover.self, .init(connectionId: c.id))
+    }
+    #expect(failure?.code == .authRequired)
+    await h.stop()
+  }
+}

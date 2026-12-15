@@ -57,13 +57,26 @@ import WorkspaceProtocol
         options: mutation()
       ).connection
       try await verifyContention(h, connection, session: session, cwd: cwd, environment: environment)
-      thread = try await h.client.request(
-        ThreadImport.self,
-        .init(connectionId: connection.id, nativeSessionId: session, workingDirectory: cwd),
-        options: mutation()
-      ).thread
+      var params = ThreadImport.Params(
+        connectionId: connection.id, nativeSessionId: session, workingDirectory: cwd)
+      if environment["B4APP_LIVE_DISCOVERY"] == "1" {
+        // Explicit additional opt-in for a real local index. Never log unrelated metadata.
+        let page = try await h.client.request(ThreadDiscover.self, .init(connectionId: connection.id))
+        let selection = page.items.first { $0.nativeSessionId == session }
+        guard let selection, selection.state == .candidate, let path = selection.workingDirectory,
+          path == SessionService.canonicalDirectory(cwd)
+        else {
+          throw WorkspaceError(
+            .notFound, "The disposable session was absent or unavailable in the local index.")
+        }
+        params = .init(
+          connectionId: connection.id, nativeSessionId: selection.nativeSessionId, workingDirectory: path,
+          expectedAccountId: h.coordinator.scope.account.id, expectedProfileRevision: page.profileRevision,
+          expectedNativeScope: connection.nativeScope)
+      }
+      thread = try await h.client.request(ThreadImport.self, params, options: mutation()).thread
       #expect(thread.nativeThreadId == session)
-      #expect(thread.context == cwd)
+      #expect(thread.context == params.workingDirectory)
       let read = try await h.read(thread)
       #expect(read.thread.continuity == .available)
       #expect(read.turns.isEmpty)
@@ -80,7 +93,7 @@ import WorkspaceProtocol
     do {
       let reopened = try await restarted.read(thread)
       #expect(reopened.thread.nativeThreadId == session)
-      #expect(reopened.thread.context == cwd)
+      #expect(reopened.thread.context == thread.context)
       #expect(reopened.turns.isEmpty)
       #expect(messages(reopened) == [prompt, "ready"])
       turn = try await restarted.send(reopened.thread, recall)
@@ -115,7 +128,7 @@ import WorkspaceProtocol
       try #require(db.displayItems(threadId: thread.id).isEmpty)
       let restored = try await cold.read(thread)
       #expect(restored.thread.nativeThreadId == session)
-      #expect(restored.thread.context == cwd)
+      #expect(restored.thread.context == thread.context)
       #expect(restored.thread.continuity == .available)
       #expect(restored.turns.map(\.id) == [turn.id])
       #expect(restored.items.allSatisfy { $0.provenance == .snapshot })
