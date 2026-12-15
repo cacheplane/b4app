@@ -261,9 +261,9 @@ pub(crate) async fn archive_refreshes(
 /// repeats) and the withdrawals for what those rows and the `threads` rows the push changed have
 /// ended. The read rule also runs for the thread of every touched turn that notifies: a turn's
 /// columns can land in a later batch than the `readTurnId` that already covers it, and that turn
-/// is over the moment it notifies. A notification whose subject also ended in this push is neither sent nor
-/// withdrawn (its ledger row is written and withdrawn at once). Every notification carries the
-/// badge as it stands after the whole batch.
+/// is over the moment it notifies. A notification whose subject also ended in this push is
+/// neither sent nor withdrawn (its ledger row is written and withdrawn at once). Every
+/// notification carries the badge as it stands after the whole batch.
 pub(crate) async fn decide(
     tx: &mut Transaction<'_, Postgres>,
     auth: &AuthedDevice,

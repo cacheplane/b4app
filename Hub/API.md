@@ -979,13 +979,23 @@ have a push token, and are not the one whose push caused the change:
   no outcome yet waits for the batch that sets it. `X` notifies only when its `updatedAt` is
   within 10 minutes of the hub's clock (judged on `X`, so open work ending long after `L`
   completed still notifies), so a Mac's first join does not flood the phone with history.
-- Once per request id or turn id: the decision is written to a ledger (`notifications_sent`) in the
+- A `backgroundTasks` row notifies when its `status` is `failed` ("Background task failed"), or is
+  `lost` with an `endReason` of `vanished` or `runtimeExited` ("Background task stopped
+  unexpectedly"). A stop, a completion, a coordinator restart, any other end reason, and any
+  status this hub does not know never notify. The task must also have ended recently: its `endedAt`
+  is a timestamp (ISO 8601 form) within 10 minutes of the hub's clock; a missing or malformed
+  `endedAt` is not recent. A task with no `threadId`, or whose thread is deleted, never notifies.
+  A failure its owner has already seen (the thread's `tasksSeenAt` at or after the task's `endedAt`)
+  is written to the ledger and withdrawn in the same push, so no alert reaches the phones. A task
+  changes no band and no badge: the bands below read turns and requests only.
+- Once per request id, turn id or task id: the decision is written to a ledger (`notifications_sent`) in the
   same transaction, whether or not a sender is configured or the phone has a token, so a retried
   batch or a later update to the same row notifies nobody twice, and delivery is at most once.
 
 The same transaction withdraws what is over: a notified request that is no longer `pending`
-(answered or expired), a notified turn that its thread's `readTurnId` now covers, and everything
-notified in a thread that was deleted. Each is withdrawn once (the ledger's `withdrawn_at`), to the
+(answered or expired), a notified turn that its thread's `readTurnId` now covers, a notified task
+whose thread's `tasksSeenAt` has reached the task's `endedAt` or whose row is deleted, and
+everything notified in a thread that was deleted. Each is withdrawn once (the ledger's `withdrawn_at`), to the
 same phones as the alert, the one whose push caused it included.
 
 A successfully applied update to `threads.archived` (archive or unarchive) also requests a silent
@@ -1016,10 +1026,13 @@ status, `reason`, and `apns-id`; never the token, the title, or the provider tok
 ```
 
 `title` is the thread's title (`Untitled thread` when it has none), cut to 100 characters.
-`body` is exactly one of `Waiting for your approval`, `Has a question for you`, `Replied`, or
-`Turn failed`; it never carries transcript, command text, or paths. `reason` is `approval`,
-`question`, `replied`, or `failed`. The payload carries no URL: the app builds
-`<its scheme>://thread/<threadId>` itself. `key` is `request:<id>` or `turn:<id>`, the name a
+`body` is exactly one of `Waiting for your approval`, `Has a question for you`, `Replied`,
+`Turn failed`, `Background task failed`, or `Background task stopped unexpectedly`; it never
+carries transcript, command text, or paths, and a task's body never carries the task's title,
+command, or exit code (D-121). `reason` is `approval`, `question`, `replied`, `failed`,
+`taskFailed` (body `Background task failed`), or `taskLost` (body `Background task stopped
+unexpectedly`). The payload carries no URL: the app builds
+`<its scheme>://thread/<threadId>` itself. `key` is `request:<id>`, `turn:<id>` or `task:<id>`, the name a
 withdrawal uses. `badge` is the number of the user's threads that need them (not archived or
 deleted, in the needs-input or unread band), computed after the whole push.
 
@@ -1033,7 +1046,7 @@ columns of the sync tables (migration 0023); a Mac that predates them sends neit
 A withdrawal is a background push naming the keys to remove, with no alert, sound, or badge:
 
 ```json
-{"aps": {"content-available": 1}, "withdraw": ["request:request-1", "turn:turn-7"]}
+{"aps": {"content-available": 1}, "withdraw": ["request:request-1", "turn:turn-7", "task:task-1"]}
 ```
 
 An archive refresh has no navigation or withdrawal keys and no alert, sound or badge:
@@ -1157,7 +1170,7 @@ device with a fast clock cannot win every later conflict; exactly 300 000 ms ahe
 clock the hub keeps is the one it serves back in the feed.
 
 These columns merge last-writer-wins: `threads.title`, `threads.pinned`, `threads.archived`,
-`threads.readTurnId`, `threads.environmentId`, `threads.userDeletedAt`, `threads.model`,
+`threads.readTurnId`, `threads.tasksSeenAt`, `threads.environmentId`, `threads.userDeletedAt`, `threads.model`,
 `threads.permission`, `environments.name`, `drafts.threadId`, `drafts.text`, `drafts.updatedAt`,
 `viewSettings.id`, `viewSettings.arrangement`, `viewSettings.quietThreads`,
 `viewSettings.showArchived`, `viewSettings.updatedAt`, `viewSettings.density`. The hub remembers, per row and column, the clock of the change that last set
@@ -1168,7 +1181,7 @@ whatever its clock, as in M8a.
 
 A `macos` device may write any column. An `ios` or `cli` device may only `update` these
 columns, and `insert` rows of `drafts` and `viewSettings`: `threads.title`, `threads.pinned`, `threads.archived`,
-`threads.readTurnId`, `threads.userDeletedAt`, `threads.model`, `threads.permission`, `environments.name`,
+`threads.readTurnId`, `threads.tasksSeenAt`, `threads.userDeletedAt`, `threads.model`, `threads.permission`, `environments.name`,
 `drafts.threadId`, `drafts.text`, `drafts.updatedAt`, `viewSettings.id`, `viewSettings.arrangement`,
 `viewSettings.quietThreads`, `viewSettings.showArchived`, `viewSettings.updatedAt`, `viewSettings.density`. Anything else (including every `delete`) is rejected with
 `column_not_writable`. A draft is cleared by setting `text` to `""`, never by deleting it. A thread is
@@ -1290,7 +1303,7 @@ that does not wait at all. The client simply reconnects, normally to the replace
 }
 ```
 
-That is the first of the fifteen changes in `Tests/Fixtures/sync/changes.json` (which also carries each change's `hlc`), the fixture the
+That is the first of the seventeen changes in `Tests/Fixtures/sync/changes.json` (which also carries each change's `hlc`), the fixture the
 Swift client and the hub both test against. The fixture is a bare array of `Change`; a push wraps
 it as `{"changes": [...]}`. It shows the client's pre-upload shape, not what goes on the wire: the
 coordinator blanks `connections.authReference`, `connections.localServerId`, and
@@ -1298,13 +1311,13 @@ coordinator blanks `connections.authReference`, `connections.localServerId`, and
 16 hex characters of its SHA-256, and replaces over-large payloads before it sends anything. The file
 deliberately holds one `displayItems` change (`deviceSeq` 7) whose `value` is just over the hub's
 2 MiB limit, so pushing the raw array answers `200` with that change in `rejected` (`payload_too_large`) and the
-other fourteen applied; do not paste it whole.
+other sixteen applied; do not paste it whole.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `deviceSeq` | integer | The change's sequence on the device that wrote it: unique per device, increasing. The idempotency key together with the authenticated device. |
 | `wall` | integer | Milliseconds since the epoch on the origin device. |
-| `table` | string | One of `connections`, `environments`, `environmentFolders`, `threads`, `turns`, `displayItems`, `runtimeRequests`, `drafts`, `connectionUsage`, `viewSettings`. Any other name (including `localServers`, which never syncs) is recorded and skipped. `connectionUsage` (migration 0010) holds a connection's latest plan reading and B4 token totals as JSON documents (`reading`, `tokens`); only a Mac writes it. `viewSettings` (migration 0019, `density` added by 0022) holds how the user's thread list is arranged, one row per user; see *View settings* below. |
+| `table` | string | One of `connections`, `environments`, `environmentFolders`, `threads`, `turns`, `displayItems`, `backgroundTasks`, `runtimeRequests`, `drafts`, `connectionUsage`, `viewSettings`. Any other name (including `localServers`, which never syncs) is recorded and skipped. `connectionUsage` (migration 0010) holds a connection's latest plan reading and B4 token totals as JSON documents (`reading`, `tokens`); only a Mac writes it. `viewSettings` (migration 0019, `density` added by 0022) holds how the user's thread list is arranged, one row per user; see *Background tasks* and *View settings* below. |
 | `rowId` | string | The row's key: its `id`, `threadId` for `drafts`, or `connectionId` for `connectionUsage`. Client-chosen text; unique per org within a table (`viewSettings`: always `view`, one row per user). |
 | `op` | `"insert"`, `"update"`, or `"delete"` | |
 | `column` | string or `null` | For `update`, the column being set; otherwise absent or `null`. |
@@ -1313,6 +1326,21 @@ other fourteen applied; do not paste it whole.
 
 Unknown fields are rejected (`400 invalid_request`). Column names are the Mac schema's quoted
 camelCase names; ownership columns (`org_id`, `user_id`, `device_id`) can only come from the token.
+
+### Background tasks
+
+`backgroundTasks` (migration 0025) holds the terminals, agents and watches a runtime started in a
+thread, as the Mac keeps them in its own table of the same name: one row per task, keyed by `id`,
+with `threadId` as its parent. Only a Mac writes it; no column of it is phone-writable. The columns are `id`, `threadId`,
+`turnId`, `displayItemId`, `parentTaskId`, `runtime`, `kind`, `nativeId`, `stopHandle`, `status`,
+`endReason`, `title`, `details` (a JSON document), `stopRequestedAt`, `startedAt`, `endedAt` and
+`updatedAt`; the hub never reads them except `threadId`, `status`, `endReason` and `endedAt`, for
+routing and for the notification rules. Like every synced table it is tenant-private and a `delete`
+change sets `deleted_at`. The hub never reads the table for a band or the badge.
+
+The one thing a phone writes about tasks is `threads.tasksSeenAt` (also migration 0025): the time
+up to which the owner has seen the tasks that failed in the thread. It merges by clock, and a
+notification for a task that ended at or before it is withdrawn (*When the hub notifies*).
 
 ### View settings
 
@@ -1533,6 +1561,7 @@ ids it routes by, nor `result` at all.
 | `turn.interrupt` | `params.threadId` | the thread |
 | `turn.lookup` | `params.threadId` | the thread |
 | `request.respond` | `params.requestId` | the runtime request's thread (`"runtimeRequests"."threadId"`) |
+| `backgroundTask.stop` | `params.taskId`, else `params.threadId` | the task's thread, read from the hub's own `"backgroundTasks"."threadId"` row when `taskId` is given |
 | `thread.start` | `params.environmentId`, or `params.deviceId` when there is none | the environment, or that device itself (a thread with no folder) |
 | `environment.update` | `params.environmentId` | the environment |
 | `environment.delete` | `params.environmentId` | the environment |
@@ -1543,10 +1572,10 @@ The owner is the row's `owner_device_id` on the hub (the device whose push inser
 device `params.deviceId` names. A `thread.start` with neither is `not_found`; the Mac ignores `deviceId`. The environment edits carry the coordinator's
 own params (`environment.create { deviceId, environmentId?, name, folders }`, `environment.update { environmentId,
 name?, addFolders?, removeFolders? }`, `environment.delete { environmentId }`); the Mac validates the
-folders, which are paths on that Mac. The phone renames an environment through the change log
+folders, which are paths on that Mac. A `backgroundTask.stop` carries `{ taskId?, threadId?, all? }`. When `params.taskId` is a string the hub routes by that task's own live row and forwards the params unchanged, including any `threadId` beside it: the Mac must act on `taskId` and must not trust `threadId` for that. A `taskId` the hub has no live row for is `not_found`, even with a valid `threadId`. `{ threadId, all: true }` with no `taskId` routes by the thread. The phone renames an environment through the change log
 (`environments.name` is phone-writable), never over the link. The hub checks, in this order:
 
-1. **Role and method.** A `command` from a host link, or with a method outside the eight, is
+1. **Role and method.** A `command` from a host link, or with a method outside the nine, is
    `not_found` (a host never sends commands; an unknown method answers by the frame's `id`).
 2. **Limits.** (A resend of a command still in flight is not counted; see *In flight*.) A client device may send 60 commands a minute (a sliding window), in bursts of at
    most 20 (after a burst, one a second). A user's `turn.send` and `thread.start` together are
@@ -1573,7 +1602,7 @@ folders, which are paths on that Mac. The phone renames an environment through t
      `device_offline` at once,
      with `details: { deviceId, deviceName, lastSeenAt }` (`lastSeenAt` omitted for a Mac never
      seen). These are never held.
-   - **Owner offline, `turn.interrupt` or `request.respond`:** if the Mac was last heard from less
+   - **Owner offline, `turn.interrupt`, `request.respond` or `backgroundTask.stop`:** if the Mac was last heard from less
      than 60 seconds ago, the command is held in memory until the Mac links again, and then
      forwarded (after its `hello`) with a fresh deadline; if `lastSeenAt + 60 s` passes first, the
      answer is `device_offline`. A Mac last seen longer ago gets `device_offline` at once. At most
@@ -1774,7 +1803,7 @@ their rate limit. Reads (`GET /v1/changes`, `GET /v1/snapshot`, `GET /v1/me`,
 outbox, retry after the header's delay.
 
 Over the link, a client's `turn.send`, `thread.start`, `request.respond`, `environment.create`,
-`environment.update`, and `environment.delete` are answered at once
+`environment.update`, `environment.delete`, and `backgroundTask.stop` are answered at once
 with a `reply` whose error is `maintenance` and the same message, and are not forwarded.
 `turn.lookup`, `turn.interrupt`, and `watch` continue.
 
