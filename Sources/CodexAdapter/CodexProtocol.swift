@@ -66,11 +66,39 @@ public enum CodexProtocol {
     ["threadId": .string(threadId), "includeTurns": false]
   }
 
-  public static func turnsListParams(threadId: String, limit: Int = 200) -> JSONValue {
-    [
+  public static func turnsListParams(threadId: String, limit: Int = 200, cursor: String? = nil) -> JSONValue {
+    var params: [String: JSONValue] = [
       "threadId": .string(threadId), "itemsView": "full", "sortDirection": "asc",
       "limit": .number(Double(limit)),
     ]
+    if let cursor { params["cursor"] = .string(cursor) }
+    return .object(params)
+  }
+
+  /// Missing full-view items must not look like removals during a refresh.
+  static func isFullTurn(_ turn: JSONValue) -> Bool {
+    guard turn["itemsView"] == nil || turn["itemsView"]?.stringValue == "full",
+      let status = turn["status"]?.stringValue,
+      ["completed", "interrupted", "failed", "inProgress"].contains(status),
+      let items = turn["items"]?.arrayValue
+    else { return false }
+    return items.allSatisfy { item in
+      guard let type = item["type"]?.stringValue, !type.isEmpty,
+        let id = item["id"]?.stringValue, !id.isEmpty
+      else { return false }
+      switch type {
+      case "agentMessage": return item["text"]?.stringValue != nil
+      case "userMessage":
+        guard let content = item["content"]?.arrayValue, !content.isEmpty else { return false }
+        return content.allSatisfy { block in
+          guard let kind = block["type"]?.stringValue, !kind.isEmpty else { return false }
+          return kind != "text" || block["text"]?.stringValue != nil
+        }
+      case "subAgentActivity":
+        return item["agentThreadId"]?.stringValue?.isEmpty == false && item["kind"]?.stringValue != nil
+      default: return true
+      }
+    }
   }
 
   /// A `permission` that is not a `CodexPermission` id adds no policy, the same as none: a value

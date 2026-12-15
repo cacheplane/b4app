@@ -311,14 +311,32 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
     return fetched
   }
 
-  /// `thread/resume` once per process generation; a missing native thread is `native_session_missing`.
+  /// `thread/resume` once per process generation for app-created threads.
+  /// A missing native thread is `native_session_missing`.
   private func ensureLoaded(
-    _ ref: NativeSessionRef, cwd: String?, server: CodexAppServer
+    _ ref: NativeSessionRef, cwd: String?, server: CodexAppServer, requireIdle: Bool = false
   ) async throws -> JSONValue? {
-    if loadedThreads.contains(ref.nativeSessionId) { return nil }
+    let imported = ref.importDirectory != nil
+    if imported {
+      let read = try await server.request("account/read", CodexProtocol.accountReadParams())
+      try ref.checkImportScope(CodexAccount(accountReadResult: read)?.nativeScope)
+      if let cwd { try ref.checkImportDirectory(cwd) }
+    } else if loadedThreads.contains(ref.nativeSessionId) {
+      return nil
+    }
     do {
+      // A cwd override on resume would hide the very mismatch we need to detect.
       let result = try await server.request(
-        "thread/resume", CodexProtocol.threadResumeParams(threadId: ref.nativeSessionId, cwd: cwd))
+        "thread/resume",
+        CodexProtocol.threadResumeParams(threadId: ref.nativeSessionId, cwd: imported ? nil : cwd))
+      if imported {
+        guard let thread = result["thread"], thread["id"]?.stringValue == ref.nativeSessionId else {
+          throw WorkspaceError(.protocolInvalid, "Codex did not resume the requested thread.")
+        }
+        try ref.checkImportDirectory(thread["cwd"]?.stringValue)
+        try ref.checkImportDirectory(result["cwd"]?.stringValue)
+        if requireIdle, thread["status"]?["type"]?.stringValue != "idle" { throw Self.notIdle }
+      }
       loadedThreads.insert(ref.nativeSessionId)
       return result
     } catch {
@@ -349,29 +367,65 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
     }
   }
 
+  private static let notIdle = WorkspaceError(
+    .protocolInvalid, "Codex has not reported this session idle. Wait until its work ends and try again.",
+    details: ["reason": "native_session_busy"])
+
+  /// A page boundary can fall between an agent's start and its end. Translate only after the
+  /// terminal cursor, never a prefix that would remove later cached rows on a refresh.
+  private func history(_ ref: NativeSessionRef, server: CodexAppServer) async throws -> [JSONValue] {
+    let invalid = WorkspaceError(.protocolInvalid, "Codex returned incomplete session history.")
+    var cursor: String?
+    var cursors: Set<String> = []
+    var ids: Set<String> = []
+    var turns: [JSONValue] = []
+    // A broken server might produce fresh cursors indefinitely. At most 100 pages of 200 turns.
+    for _ in 0..<100 {
+      let page = try await server.request(
+        "thread/turns/list", CodexProtocol.turnsListParams(threadId: ref.nativeSessionId, cursor: cursor))
+      guard let data = page["data"]?.arrayValue, data.count <= 200, let next = page["nextCursor"],
+        !data.isEmpty || (cursor == nil && next.isNull)
+      else { throw invalid }
+      for turn in data {
+        guard CodexProtocol.isFullTurn(turn), let id = turn["id"]?.stringValue, !id.isEmpty,
+          ids.insert(id).inserted
+        else { throw invalid }
+        if ref.importDirectory != nil, turn["status"]?.stringValue == "inProgress" { throw Self.notIdle }
+      }
+      turns += data
+      if next.isNull { return turns }
+      guard let token = next.stringValue, !token.isEmpty, cursors.insert(token).inserted else {
+        throw invalid
+      }
+      cursor = token
+    }
+    throw WorkspaceError(.protocolInvalid, "This Codex session exceeded the 100-page history limit.")
+  }
+
   public func loadSession(_ ref: NativeSessionRef) async throws -> SessionSnapshot {
     let server = try await ensureStarted()
     loadedThreads.remove(ref.nativeSessionId)
-    let resumed = try await ensureLoaded(ref, cwd: nil, server: server)
-    let page = try await server.request(
-      "thread/turns/list", CodexProtocol.turnsListParams(threadId: ref.nativeSessionId))
-    let items = CodexEventTranslator.snapshotItems(turnsListResult: page)
-    let status = resumed?["thread"]?["status"]?["type"]?.stringValue
+    let resumed = try await ensureLoaded(ref, cwd: nil, server: server, requireIdle: true)
+    let turns = try await history(ref, server: server)
+    let items = CodexEventTranslator.snapshotItems(turnsListResult: ["data": .array(turns)])
+    if ref.importDirectory != nil, items.isEmpty {
+      throw WorkspaceError(.protocolInvalid, "This Codex session has no readable history.")
+    }
     var activeTurn: ActiveTurnRef?
-    if status == "active",
-      let last = page["data"]?.arrayValue?.last, last["status"]?.stringValue == "inProgress",
+    if resumed?["thread"]?["status"]?["type"]?.stringValue == "active",
+      let last = turns.last, last["status"]?.stringValue == "inProgress",
       let id = last["id"]?.stringValue
     {
       activeTurn = ActiveTurnRef(nativeTurnId: id)
     }
     return SessionSnapshot(
       ref: ref, title: resumed?["thread"]?["name"]?.stringValue, items: items, activeTurn: activeTurn,
-      pendingRequests: [], truncated: !(page["nextCursor"]?.isNull ?? true))
+      pendingRequests: [], truncated: false)
   }
 
   public func sendTurn(_ ref: NativeSessionRef, input: TurnInput) async throws -> SubmissionReceipt {
     let server = try await ensureStarted()
-    _ = try await ensureLoaded(ref, cwd: input.workingDirectory, server: server)
+    _ = try await ensureLoaded(ref, cwd: input.workingDirectory, server: server, requireIdle: true)
     // A message that is one of the adapter's commands runs that command instead of a turn.
     let command = CodexProtocol.commandRequest(threadId: ref.nativeSessionId, text: input.text)
     let result: JSONValue
@@ -386,7 +440,8 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
         result = try await server.request(
           "turn/start",
           CodexProtocol.turnStartParams(
-            threadId: ref.nativeSessionId, text: input.text, cwd: input.workingDirectory,
+            threadId: ref.nativeSessionId, text: input.text,
+            cwd: ref.importDirectory ?? input.workingDirectory,
             model: input.model, permission: input.permission, writableRoots: input.additionalDirectories))
       }
     } catch {
@@ -499,6 +554,13 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
   public func deleteSession(_ ref: NativeSessionRef) async throws -> SessionDeletion {
     let server = try await ensureStarted()
     defer { loadedThreads.remove(ref.nativeSessionId) }
+    if ref.importDirectory != nil {
+      do {
+        _ = try await ensureLoaded(ref, cwd: nil, server: server, requireIdle: true)
+      } catch let error as WorkspaceError where error.code == .nativeSessionMissing {
+        return .alreadyGone
+      }
+    }
     do {
       _ = try await server.request("thread/delete", ["threadId": .string(ref.nativeSessionId)])
       return .deleted

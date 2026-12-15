@@ -80,6 +80,100 @@ private func paramsFile() -> URL {
 }
 
 @Suite(.serialized) struct CodexAppServerTests {
+  private func imported(_ id: String) -> NativeSessionRef {
+    NativeSessionRef(
+      nativeSessionId: id, nativeScope: "owner@example.com",
+      importDirectory: URL(fileURLWithPath: "/tmp").resolvingSymlinksInPath().path)
+  }
+
+  @Test(arguments: [1, 199, 200, 401])
+  func pageBoundariesPreserveEveryTurnInOrder(_ count: Int) async throws {
+    let adapter = makeAdapter()
+    let snapshot = try await adapter.loadSession(imported("thr_count_\(count)"))
+    await adapter.dispose()
+    #expect(snapshot.items.compactMap(\.nativeItemId) == (0..<count).map { "msg_\($0)" })
+  }
+
+  @Test func aRuntimeIssuingFreshCursorsCannotReadPastTheBudget() async throws {
+    let file = paramsFile()
+    defer { try? FileManager.default.removeItem(at: file) }
+    let adapter = makeAdapter(["FAKE_CODEX_PARAMS": file.path])
+    let failure = await #expect(throws: WorkspaceError.self) {
+      _ = try await adapter.loadSession(imported("thr_endless"))
+    }
+    await adapter.dispose()
+    #expect(failure?.code == .protocolInvalid)
+    #expect(try recordedParams("thread/turns/list", in: file).count == 100)
+  }
+
+  @Test func historyFoldsAnAgentOnlyOnceAcrossAllPages() async throws {
+    let file = paramsFile()
+    defer { try? FileManager.default.removeItem(at: file) }
+    let adapter = makeAdapter(["FAKE_CODEX_PARAMS": file.path])
+    let snapshot = try await adapter.loadSession(imported("thr_paged"))
+    await adapter.dispose()
+    #expect(!snapshot.truncated)
+    let messages = snapshot.items.filter { $0.type == "agentMessage" }
+    #expect(messages.count == 201)
+    #expect(messages.first?.nativeItemId == "msg_0")
+    #expect(messages.last?.nativeItemId == "msg_200")
+    let agents = snapshot.items.filter { $0.type == "subAgent" }
+    #expect(agents.count == 1)
+    #expect(agents.first?.payload["status"]?.stringValue == "completed")
+    let requests = try recordedParams("thread/turns/list", in: file)
+    #expect(requests.allSatisfy { $0["sortDirection"] == "asc" && $0["itemsView"] == "full" })
+    #expect(requests.compactMap { $0["cursor"]?.stringValue } == ["next"])
+  }
+
+  @Test(arguments: [
+    "thr_count_0", "thr_loop", "thr_no_data", "thr_bad_cursor", "thr_missing_cursor", "thr_empty_tail",
+    "thr_summary", "thr_not_loaded", "thr_bad_content",
+    "thr_bad_item", "thr_bad_turn", "thr_wrong_resume_id", "thr_conflict", "thr_active", "thr_unfinished",
+  ])
+  func refusesUntrustworthyHistory(_ id: String) async throws {
+    let adapter = makeAdapter()
+    let failure = await #expect(throws: WorkspaceError.self) {
+      _ = try await adapter.loadSession(imported(id))
+    }
+    #expect(failure?.code == .protocolInvalid)
+    await adapter.dispose()
+  }
+
+  @Test func anImportedThreadCannotBeRetargetedOrDeletedFromAnotherProject() async throws {
+    let file = paramsFile()
+    defer { try? FileManager.default.removeItem(at: file) }
+    let adapter = makeAdapter(["FAKE_CODEX_CWD": "/", "FAKE_CODEX_PARAMS": file.path])
+    let ref = imported("thr_history")
+    await #expect(throws: WorkspaceError.self) { _ = try await adapter.loadSession(ref) }
+    let input = TurnInput(operationId: "a", text: "hello", workingDirectory: ref.importDirectory)
+    await #expect(throws: WorkspaceError.self) { _ = try await adapter.sendTurn(ref, input: input) }
+    await #expect(throws: WorkspaceError.self) { _ = try await adapter.deleteSession(ref) }
+    await adapter.dispose()
+    #expect(try recordedParams("thread/resume", in: file).allSatisfy { $0["cwd"] == nil })
+    #expect(try recordedParams("turn/start", in: file).isEmpty)
+    #expect(try recordedParams("thread/delete", in: file).isEmpty)
+  }
+
+  @Test func importedWorkChecksTheRuntimeAccountEveryTime() async throws {
+    let file = paramsFile()
+    defer { try? FileManager.default.removeItem(at: file) }
+    let adapter = makeAdapter(["FAKE_CODEX_PARAMS": file.path])
+    var ref = imported("thr_history")
+    _ = try await adapter.loadSession(ref)
+    let input = TurnInput(operationId: "a", text: "hello", workingDirectory: "/")
+    await #expect(throws: WorkspaceError.self) { _ = try await adapter.sendTurn(ref, input: input) }
+    ref.nativeScope = "other@example.com"
+    let failure = await #expect(throws: WorkspaceError.self) { _ = try await adapter.loadSession(ref) }
+    #expect(failure?.code == .identityChanged)
+    await #expect(throws: WorkspaceError.self) { _ = try await adapter.deleteSession(ref) }
+    ref.nativeScope = ""
+    await #expect(throws: WorkspaceError.self) { _ = try await adapter.loadSession(ref) }
+    await adapter.dispose()
+    #expect(try recordedParams("account/read", in: file).count >= 3)
+    #expect(try recordedParams("thread/delete", in: file).isEmpty)
+    #expect(try recordedParams("turn/start", in: file).isEmpty)
+  }
+
   /// A dispose is final: the coordinator disposes adapters as an account signs out, and a call still
   /// on its way must not start an app server that nobody stops.
   @Test func aDisposedAdapterStartsNoAppServerAgain() async throws {

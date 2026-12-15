@@ -963,6 +963,54 @@ public struct ClaudeTurnTracker: Sendable {
     return splice(top)
   }
 
+  /// The ordinary history projection skips unreadable records. A refresh of an import must instead
+  /// fail before any cached rows disappear. Non-message records (e.g. file history) are metadata.
+  static func validateImport(_ lines: [String], session: NativeSessionRef?) throws {
+    let invalid = WorkspaceError(.protocolInvalid, "The Claude Code transcript is incomplete or malformed.")
+    var checkedDirectories: Set<String> = []
+    var seen: Set<String> = []
+    for line in lines {
+      guard let row = try? JSONCoding.decoder.decode(JSONValue.self, from: Data(line.utf8)),
+        let type = row["type"]?.stringValue, !type.isEmpty
+      else { throw invalid }
+      guard type == "user" || type == "assistant", row["isMeta"]?.boolValue != true else { continue }
+      if let session {
+        guard row["sessionId"]?.stringValue == session.nativeSessionId, let cwd = row["cwd"]?.stringValue
+        else { throw invalid }
+        if checkedDirectories.insert(cwd).inserted { try session.checkImportDirectory(cwd) }
+      }
+      guard let uuid = row["uuid"]?.stringValue, !uuid.isEmpty, seen.insert(uuid).inserted,
+        let message = row["message"], message["role"] == nil || message["role"]?.stringValue == type,
+        let content = message["content"]
+      else { throw invalid }
+      if type == "user", content.stringValue != nil { continue }
+      guard let blocks = content.arrayValue, !blocks.isEmpty else { throw invalid }
+      for block in blocks {
+        guard let kind = block["type"]?.stringValue, !kind.isEmpty else { throw invalid }
+        switch kind {
+        case "text", "thinking":
+          guard block[kind]?.stringValue != nil else { throw invalid }
+        case "tool_use":
+          guard block["id"]?.stringValue?.isEmpty == false, block["name"]?.stringValue?.isEmpty == false
+          else { throw invalid }
+        case "tool_result":
+          guard block["tool_use_id"]?.stringValue?.isEmpty == false,
+            let result = block["content"],
+            block["is_error"] == nil || block["is_error"]?.boolValue != nil
+          else { throw invalid }
+          if result.stringValue != nil { continue }
+          guard let parts = result.arrayValue else { throw invalid }
+          for part in parts {
+            guard let kind = part["type"]?.stringValue, !kind.isEmpty,
+              kind != "text" || part["text"]?.stringValue != nil
+            else { throw invalid }
+          }
+        default: continue
+        }
+      }
+    }
+  }
+
   /// One transcript's items. `parent`: the call of the sub-agent whose transcript this is; its prompt
   /// (a user line) makes no row, and every item names the call.
   private static func snapshotItems(

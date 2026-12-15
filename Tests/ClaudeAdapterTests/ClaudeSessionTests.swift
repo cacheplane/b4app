@@ -125,6 +125,124 @@ func values(of flag: String, in argv: [String]) -> [String] {
 }
 
 @Suite(.serialized) struct ClaudeSessionTests {
+  private func source(_ rig: Rig) throws -> (NativeSessionRef, URL, String) {
+    let cwd = URL(fileURLWithPath: rig.workDir).resolvingSymlinksInPath().path
+    let ref = NativeSessionRef(
+      nativeSessionId: "external", nativeScope: "owner@example.com", importDirectory: cwd)
+    let folder = URL(fileURLWithPath: rig.projects).appendingPathComponent(
+      cwd.replacingOccurrences(of: "/", with: "-"))
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let file = folder.appendingPathComponent("external.jsonl")
+    let history = #"""
+      {"type":"file-history-snapshot","messageId":"x"}
+      {"type":"user","uuid":"u","sessionId":"external","cwd":"\#(cwd)","message":{"role":"user","content":"hello"}}
+      {"type":"assistant","uuid":"a","sessionId":"external","cwd":"\#(cwd)","message":{"role":"assistant","content":[{"type":"text","text":"hi"}]}}
+      """# + "\n"
+    try history.write(to: file, atomically: true, encoding: .utf8)
+    return (ref, file, history)
+  }
+
+  @Test func aBoundSessionChecksItsAccountBeforeEveryOperation() async throws {
+    let email = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: email) }
+    try "owner@example.com".write(to: email, atomically: true, encoding: .utf8)
+    let rig = try Rig(environment: ["FAKE_CLAUDE_EMAIL_FILE": email.path])
+    let (ref, file, _) = try source(rig)
+    let snapshot = try await rig.adapter.loadSession(ref)
+    #expect(snapshot.items.map(\.nativeItemId) == ["u", "a#0"])
+    try "other@example.com".write(to: email, atomically: true, encoding: .utf8)
+    let changed = await #expect(throws: WorkspaceError.self) { _ = try await rig.adapter.loadSession(ref) }
+    #expect(changed?.code == .identityChanged)
+    await #expect(throws: WorkspaceError.self) { _ = try await rig.adapter.reconcile(ref, turn: nil) }
+    let steer = await #expect(throws: WorkspaceError.self) {
+      try await rig.adapter.steer(ref, turn: ActiveTurnRef(nativeTurnId: "t"), text: "hello", itemId: "i")
+    }
+    #expect(steer?.code == .identityChanged)
+    await #expect(throws: WorkspaceError.self) { _ = try await rig.turn(ref, "hello") }
+    await #expect(throws: WorkspaceError.self) { _ = try await rig.adapter.deleteSession(ref) }
+    #expect(try rig.launches().isEmpty)
+    #expect(FileManager.default.fileExists(atPath: file.path))
+    await rig.adapter.dispose()
+  }
+
+  @Test func aBoundSessionRefusesAnAmbiguousOrChangedSource() async throws {
+    let rig = try Rig()
+    let (ref, file, history) = try source(rig)
+    let fm = FileManager.default
+    let duplicate = URL(fileURLWithPath: rig.projects).appendingPathComponent("-other/external.jsonl")
+    try fm.createDirectory(at: duplicate.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try history.write(to: duplicate, atomically: true, encoding: .utf8)
+    await #expect(throws: WorkspaceError.self) { _ = try await rig.adapter.loadSession(ref) }
+    await #expect(throws: WorkspaceError.self) { _ = try await rig.turn(ref, "hello") }
+    await #expect(throws: WorkspaceError.self) { _ = try await rig.adapter.deleteSession(ref) }
+    try fm.removeItem(at: duplicate)
+    try history.replacingOccurrences(of: try #require(ref.importDirectory), with: "/").write(
+      to: file, atomically: true, encoding: .utf8)
+    await #expect(throws: WorkspaceError.self) { _ = try await rig.adapter.loadSession(ref) }
+    await #expect(throws: WorkspaceError.self) { _ = try await rig.turn(ref, "hello") }
+    await #expect(throws: WorkspaceError.self) { _ = try await rig.adapter.deleteSession(ref) }
+    #expect(fm.fileExists(atPath: file.path))
+    #expect(try rig.launches().isEmpty)
+    await rig.adapter.dispose()
+  }
+
+  @Test func aBoundSessionResumesOnlyInItsOwnDirectory() async throws {
+    let rig = try Rig()
+    let (ref, file, _) = try source(rig)
+    let wrong = TurnInput(operationId: "a", text: "hello", workingDirectory: rig.projects)
+    await #expect(throws: WorkspaceError.self) { _ = try await rig.adapter.sendTurn(ref, input: wrong) }
+    #expect(try rig.launches().isEmpty)
+    try await rig.completedTurn(ref, "hello")
+    let snapshot = try await rig.adapter.loadSession(ref)
+    #expect(snapshot.items.count == 4)
+    #expect(try await rig.adapter.deleteSession(ref) == .deleted)
+    #expect(!FileManager.default.fileExists(atPath: file.path))
+    #expect(try await rig.adapter.deleteSession(ref) == .alreadyGone)
+    await rig.adapter.dispose()
+  }
+
+  @Test func aMalformedTranscriptCannotReplaceGoodHistory() async throws {
+    let rig = try Rig()
+    var (ref, file, history) = try source(rig)
+    _ = try await rig.adapter.loadSession(ref)
+    for broken in [
+      "", #"{"type":"summary"}"#, history + "{partial", history + #"{"type":"assistant"}"#,
+      history.replacingOccurrences(of: "external", with: "wrong"),
+      history.replacingOccurrences(of: #""uuid":"u","#, with: ""),
+      history.replacingOccurrences(of: #""text":"hi""#, with: #""text":null"#),
+    ] {
+      try broken.write(to: file, atomically: true, encoding: .utf8)
+      let error = await #expect(throws: WorkspaceError.self) { _ = try await rig.adapter.loadSession(ref) }
+      #expect(error?.code == .protocolInvalid)
+    }
+    ref.nativeSessionId = "../outside"
+    let unsafe = await #expect(throws: WorkspaceError.self) { _ = try await rig.adapter.loadSession(ref) }
+    #expect(unsafe?.code == .protocolInvalid)
+    await rig.adapter.dispose()
+  }
+
+  @Test(arguments: ["project", "transcript", "agents"])
+  func anImportNeverFollowsSymbolicLinks(_ kind: String) async throws {
+    let rig = try Rig()
+    let (ref, file, _) = try source(rig)
+    let fm = FileManager.default
+    let link: URL
+    switch kind {
+    case "project": link = file.deletingLastPathComponent()
+    case "transcript": link = file
+    default:
+      link = file.deletingPathExtension()
+      try fm.createDirectory(at: link, withIntermediateDirectories: false)
+    }
+    let target = URL(fileURLWithPath: rig.workDir).appendingPathComponent("outside")
+    try fm.moveItem(at: link, to: target)
+    try fm.createSymbolicLink(at: link, withDestinationURL: target)
+    await #expect(throws: WorkspaceError.self) { _ = try await rig.adapter.loadSession(ref) }
+    await #expect(throws: WorkspaceError.self) { _ = try await rig.adapter.deleteSession(ref) }
+    #expect(fm.fileExists(atPath: file.path))
+    await rig.adapter.dispose()
+  }
+
   /// A dispose is final: no `claude` process starts after it.
   @Test func aDisposedAdapterStartsNoProcessAgain() async throws {
     let rig = try Rig()

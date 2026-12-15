@@ -106,6 +106,25 @@ import WorkspaceProtocol
     #expect(
       snapshot.items.map(\.nativeItemId)
         == ["u1", "toolu_agent", "msg_s1#0", "toolu_ls", "msg_s2#0", "msg_2#0"])
+    // The imported version validates the main transcript and every linked agent. Standalone
+    // files from older Claude versions remain unrelated, and so contribute no steps.
+    let cwd = URL(fileURLWithPath: rig.workDir).standardizedFileURL.resolvingSymlinksInPath().path
+    let ref = NativeSessionRef(
+      nativeSessionId: session, nativeScope: "owner@example.com", importDirectory: cwd)
+    let bound = main.map { #"{"cwd":"\#(cwd)","sessionId":"\#(session)","# + $0.dropFirst() }
+    let transcript = bound.joined(separator: "\n")
+    try transcript.write(
+      toFile: project + "/\(session).jsonl", atomically: true, encoding: .utf8)
+    let imported = try await rig.adapter.loadSession(ref)
+    #expect(imported.items == snapshot.items)
+    for malformed in ["42", #"[{"type":"text","text":42}]"#] {
+      let broken = transcript.replacingOccurrences(of: #""There are 3 files.""#, with: malformed)
+      try broken.write(toFile: project + "/\(session).jsonl", atomically: true, encoding: .utf8)
+      await #expect(throws: WorkspaceError.self) { _ = try await rig.adapter.loadSession(ref) }
+    }
+    try transcript.write(toFile: project + "/\(session).jsonl", atomically: true, encoding: .utf8)
+    try "{broken".write(toFile: subagents + "/agent-a1.jsonl", atomically: true, encoding: .utf8)
+    await #expect(throws: WorkspaceError.self) { _ = try await rig.adapter.loadSession(ref) }
     await rig.adapter.dispose()
   }
 }
