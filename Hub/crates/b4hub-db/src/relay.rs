@@ -394,6 +394,12 @@ impl Admission {
             state: found.state,
         }))
     }
+    /// The `threadId` of the caller's live background task `id`.
+    pub async fn background_task_thread(&mut self, id: &str) -> Result<Option<String>> {
+        let thread: Option<String> = sqlx::query_scalar("SELECT \"threadId\" FROM \"backgroundTasks\" WHERE org_id=$1 AND user_id=$2 AND id=$3 AND deleted_at IS NULL")
+            .bind(self.identity.org_id).bind(self.identity.user_id).bind(id).fetch_optional(&mut *self.tx).await?;
+        Ok(thread)
+    }
     pub async fn connection(&mut self, id: &str) -> Result<Option<RoutedTarget>> {
         let row:Option<ConnectionOwnerRow>=sqlx::query_as(&format!(
             "SELECT {OWNER_COLUMNS},c.kind,(c.\"peerProfile\" IS NOT NULL OR c.\"agentId\" IS NOT NULL OR c.\"protocolRetiredAt\" IS NOT NULL OR c.\"protocolRetiredReason\" IS NOT NULL) FROM connections c JOIN devices d ON d.id=c.owner_device_id AND d.org_id=c.org_id WHERE c.org_id=$1 AND c.user_id=$2 AND c.id=$3 AND c.deleted_at IS NULL"))

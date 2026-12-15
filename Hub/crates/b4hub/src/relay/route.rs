@@ -733,6 +733,23 @@ async fn find_target(
             required = required.max(found.required);
             found.owner
         }
+        RelayMethod::BackgroundTaskStop => {
+            // A task id wins: the hub reads the task's thread from its own row, so a phone cannot
+            // route a stop at a thread the task is not on. Without one the thread id routes.
+            let thread = match params.get("taskId").and_then(Value::as_str) {
+                Some(task) => checked
+                    .native()
+                    .map_err(|e| e.wire())?
+                    .background_task_thread(task)
+                    .await
+                    .map_err(lookup_failed)?
+                    .ok_or_else(not_found)?,
+                None => param(params, "threadId")?.to_owned(),
+            };
+            let found = thread_target(relay, checked, caller, &thread).await?;
+            required = required.max(found.required);
+            found.owner
+        }
         RelayMethod::RequestRespond => {
             let found = checked
                 .native()
@@ -1080,7 +1097,7 @@ fn starts_a_turn(method: RelayMethod) -> bool {
 fn holdable(method: RelayMethod) -> bool {
     matches!(
         method,
-        RelayMethod::TurnInterrupt | RelayMethod::RequestRespond
+        RelayMethod::TurnInterrupt | RelayMethod::RequestRespond | RelayMethod::BackgroundTaskStop
     )
 }
 
@@ -1148,4 +1165,15 @@ fn lookup_failed(error: b4hub_db::Error) -> WireError {
         "the hub could not route the command",
         None,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_task_stop_is_holdable_and_starts_no_turn() {
+        assert!(holdable(RelayMethod::BackgroundTaskStop));
+        assert!(!starts_a_turn(RelayMethod::BackgroundTaskStop));
+    }
 }

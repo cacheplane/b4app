@@ -72,6 +72,8 @@ pub enum RelayMethod {
     EnvironmentUpdate,
     #[serde(rename = "environment.delete")]
     EnvironmentDelete,
+    #[serde(rename = "backgroundTask.stop")]
+    BackgroundTaskStop,
 }
 
 impl RelayMethod {
@@ -86,6 +88,7 @@ impl RelayMethod {
             RelayMethod::EnvironmentCreate => "environment.create",
             RelayMethod::EnvironmentUpdate => "environment.update",
             RelayMethod::EnvironmentDelete => "environment.delete",
+            RelayMethod::BackgroundTaskStop => "backgroundTask.stop",
         }
     }
 }
@@ -208,7 +211,7 @@ mod tests {
     #[test]
     fn relay_fixture_round_trips() {
         let elements: Vec<serde_json::Value> = serde_json::from_str(FIXTURE).unwrap();
-        assert_eq!(elements.len(), 22);
+        assert_eq!(elements.len(), 23);
         for element in elements {
             let decoded: RelayMessage = serde_json::from_value(element.clone()).unwrap();
             assert_eq!(serde_json::to_value(decoded).unwrap(), element);
@@ -226,6 +229,7 @@ mod tests {
             (RelayMethod::EnvironmentCreate, "environment.create"),
             (RelayMethod::EnvironmentUpdate, "environment.update"),
             (RelayMethod::EnvironmentDelete, "environment.delete"),
+            (RelayMethod::BackgroundTaskStop, "backgroundTask.stop"),
         ] {
             assert_eq!(method.as_str(), wire);
             assert_eq!(serde_json::to_value(method).unwrap(), wire);
