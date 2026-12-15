@@ -101,8 +101,8 @@ async fn push_materialises_and_is_idempotent(pool: PgPool) {
     let batch = common::filtered_fixture();
 
     let accepted = push_through(&app, &device, &batch).await.unwrap();
-    assert_eq!(accepted, 15);
-    assert_eq!(count(&app, &device, "changes").await, 15);
+    assert_eq!(accepted, 17);
+    assert_eq!(count(&app, &device, "changes").await, 17);
     // Every fixture change carries its clock, and the hub stores it as sent.
     let stored = changes::pull(&app, &device, 0, 1000).await.unwrap();
     for (sent, kept) in batch.iter().zip(&stored.changes) {
@@ -171,8 +171,8 @@ async fn push_materialises_and_is_idempotent(pool: PgPool) {
         .unwrap();
     tx.commit().await.unwrap();
     let again = push_through(&app, &device, &batch).await.unwrap();
-    assert_eq!(again, 15);
-    assert_eq!(count(&app, &device, "changes").await, 15);
+    assert_eq!(again, 17);
+    assert_eq!(count(&app, &device, "changes").await, 17);
     assert!(row(&app, &device, "turns", "id", "turn-1").await.is_none());
     assert_eq!(count(&app, &device, "turns").await, 1);
 
@@ -181,7 +181,7 @@ async fn push_materialises_and_is_idempotent(pool: PgPool) {
     let mut shuffled = batch[..3].to_vec();
     shuffled.reverse();
     assert_eq!(push_through(&app, &device, &shuffled).await.unwrap(), 3);
-    assert_eq!(push_through(&app, &device, &[]).await.unwrap(), 15);
+    assert_eq!(push_through(&app, &device, &[]).await.unwrap(), 17);
 }
 
 #[sqlx::test(migrations = false)]
@@ -502,9 +502,9 @@ async fn pull_pages_and_is_scoped_to_the_user(pool: PgPool) {
     let rest = changes::pull(&app, &device, first.next, 1000)
         .await
         .unwrap();
-    assert_eq!(rest.changes.len(), 10);
+    assert_eq!(rest.changes.len(), 12);
     assert!(!rest.more);
-    assert_eq!(rest.next, 15);
+    assert_eq!(rest.next, 17);
     assert_eq!(rest.changes[4].op, ChangeOp::Update);
     assert_eq!(rest.changes[4].column.as_deref(), Some("title"));
     assert_eq!(rest.changes[6].op, ChangeOp::Delete);
@@ -524,15 +524,15 @@ async fn pull_pages_and_is_scoped_to_the_user(pool: PgPool) {
     assert_eq!(truncated["payload"]["truncated"], true);
 
     // A page that ends exactly at the last change is not "more".
-    let exact = changes::pull(&app, &device, 5, 10).await.unwrap();
+    let exact = changes::pull(&app, &device, 5, 12).await.unwrap();
     assert_eq!(
         (exact.changes.len(), exact.more, exact.next),
-        (10, false, 15)
+        (12, false, 17)
     );
     // Nothing after the end: an empty page keeps the cursor.
-    let empty = changes::pull(&app, &device, 15, 1000).await.unwrap();
+    let empty = changes::pull(&app, &device, 17, 1000).await.unwrap();
     assert!(empty.changes.is_empty());
-    assert_eq!((empty.next, empty.more), (15, false));
+    assert_eq!((empty.next, empty.more), (17, false));
     // A limit of zero is clamped, not an error.
     assert_eq!(
         changes::pull(&app, &device, 0, 0)
@@ -548,7 +548,7 @@ async fn pull_pages_and_is_scoped_to_the_user(pool: PgPool) {
     assert!(theirs.changes.is_empty());
     // Their feed is empty, but the cursor still moves to the org's newest change: nothing of
     // theirs lies before it.
-    assert_eq!(theirs.next, 15);
+    assert_eq!(theirs.next, 17);
 
     // The same device id's rows are the device's own: the feed is scoped by user, so a second
     // device of the same user would see this device's changes.
@@ -576,7 +576,7 @@ async fn pull_pages_and_is_scoped_to_the_user(pool: PgPool) {
         }
     };
     let phone = changes::pull(&app, &second, 0, 1000).await.unwrap();
-    assert_eq!(phone.changes.len(), 15);
+    assert_eq!(phone.changes.len(), 17);
     assert!(phone
         .changes
         .iter()
@@ -597,16 +597,8 @@ async fn another_org_sees_nothing_of_the_feed_or_the_mirror(pool: PgPool) {
     for table in std::iter::once("changes").chain(SYNCED_TABLES) {
         assert_eq!(count(&app, &outsider, table).await, 0, "{table}");
         // The fixture has no environments or usage (`connection_usage_is_mirrored_and_pulled` covers
-        // that table, and `a_background_task_is_mirrored_under_its_thread` the tasks); its draft is
-        // deleted, and kept.
-        if ![
-            "environments",
-            "environmentFolders",
-            "connectionUsage",
-            "backgroundTasks",
-        ]
-        .contains(&table)
-        {
+        // that table); its draft is deleted, and kept.
+        if !["environments", "environmentFolders", "connectionUsage"].contains(&table) {
             assert!(count(&app, &device, table).await > 0, "{table}");
         }
     }
@@ -625,9 +617,9 @@ async fn another_org_sees_nothing_of_the_feed_or_the_mirror(pool: PgPool) {
     let accepted = push_through(&app, &outsider, &common::filtered_fixture())
         .await
         .unwrap();
-    assert_eq!(accepted, 15);
+    assert_eq!(accepted, 17);
     assert_eq!(count(&app, &outsider, "threads").await, 1);
-    assert_eq!(count(&app, &device, "changes").await, 15);
+    assert_eq!(count(&app, &device, "changes").await, 17);
 }
 
 /// A connection's usage (plan windows, B4 token totals) is mirrored like any synced row, so a phone
@@ -1866,7 +1858,7 @@ fn fixture_with_environments(device: &AuthedDevice) -> Vec<Change> {
     let clock = |ms_hex: &str| Some(format!("{ms_hex}-0000-{}", device.device_id));
     let mut batch = common::filtered_fixture();
     let mut environment = insert(
-        16,
+        18,
         "environments",
         "proj-1",
         json!({"id": "proj-1", "name": "b4app", "manual": false,
@@ -1874,7 +1866,7 @@ fn fixture_with_environments(device: &AuthedDevice) -> Vec<Change> {
     );
     environment.hlc = clock("019a396cb180");
     let mut folder = insert(
-        17,
+        19,
         "environmentFolders",
         "folder-1",
         json!({"id": "folder-1", "environmentId": "proj-1", "path": "/Users/brian/repos/b4app",
@@ -1882,7 +1874,7 @@ fn fixture_with_environments(device: &AuthedDevice) -> Vec<Change> {
     );
     folder.hlc = clock("019a396cb568");
     let mut moved = update(
-        18,
+        20,
         "threads",
         "thread-1",
         "environmentId",
@@ -1890,7 +1882,7 @@ fn fixture_with_environments(device: &AuthedDevice) -> Vec<Change> {
     );
     moved.hlc = clock("019a396cb950");
     let mut renamed = update(
-        19,
+        21,
         "environments",
         "proj-1",
         "name",
@@ -1908,7 +1900,7 @@ async fn stale_cursor_gets_resync_and_snapshot_restores(pool: PgPool) {
     let batch = fixture_with_environments(&device);
     push_through(&app, &device, &batch).await.unwrap();
     let last = batch.len() as i64;
-    assert_eq!(last, 19);
+    assert_eq!(last, 21);
 
     // Nothing is older than a day, so nothing is pruned and the horizon stays put.
     let kept = b4hub_db::prune::prune(&app, device.org_id, Duration::from_secs(86_400))
@@ -1921,7 +1913,7 @@ async fn stale_cursor_gets_resync_and_snapshot_restores(pool: PgPool) {
             .unwrap()
             .changes
             .len(),
-        19
+        21
     );
 
     // Everything is older than "now".
@@ -1929,7 +1921,7 @@ async fn stale_cursor_gets_resync_and_snapshot_restores(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(horizon, last);
-    for after in [0, 3, 18] {
+    for after in [0, 3, 20] {
         let error = changes::pull(&app, &device, after, 1000).await.unwrap_err();
         assert!(
             matches!(error, b4hub_db::Error::ResyncRequired),
@@ -2095,7 +2087,7 @@ async fn prune_deletes_only_older_changes_and_never_lowers_the_horizon(pool: PgP
     );
     assert!(changes::pull(&app, &device, 4, 1000).await.is_err());
     let rest = changes::pull(&app, &device, 5, 1000).await.unwrap();
-    assert_eq!(rest.changes.len(), 10);
+    assert_eq!(rest.changes.len(), 12);
     assert_eq!(rest.changes[0].hub_seq, 6);
 
     // A longer retention afterwards changes nothing and does not lower the horizon.
@@ -2112,7 +2104,7 @@ async fn prune_deletes_only_older_changes_and_never_lowers_the_horizon(pool: PgP
             .unwrap()
             .changes
             .len(),
-        10
+        12
     );
     // Another org's horizon is its own.
     let other = common::enrolled_in(&admin, &app, "other", "alice").await;
@@ -2154,12 +2146,12 @@ async fn snapshot_is_user_scoped(pool: PgPool) {
     assert!(theirs.clocks.iter().all(|c| c.row_id == "bob-thread"));
     assert!(!theirs.clocks.is_empty());
     // `next` is the org's highest hubSeq, not the user's.
-    assert_eq!(theirs.next, 17);
+    assert_eq!(theirs.next, 19);
 
     let mine = b4hub_db::snapshot::take(&app, &alice).await.unwrap();
     assert!(mine.changes.iter().all(|c| !c.row_id.starts_with("bob-")));
     assert!(mine.clocks.iter().all(|c| !c.row_id.starts_with("bob-")));
-    assert_eq!(mine.next, 17);
+    assert_eq!(mine.next, 19);
 
     // Another org sees nothing at all.
     let outsider = common::enrolled_in(&admin, &app, "other", "carol").await;
@@ -2244,7 +2236,7 @@ async fn push_stores_each_values_size(pool: PgPool) {
     let device = common::enrolled(&admin, &app, "blove").await;
     let mut batch = common::filtered_fixture();
     batch.push(insert(
-        16,
+        18,
         "connections",
         "multibyte",
         json!({"id": "multibyte", "label": "é\u{1F600}"}),
@@ -2267,11 +2259,11 @@ async fn push_stores_each_values_size(pool: PgPool) {
     // The delete carries no value; the multibyte value counts bytes, not characters.
     assert_eq!(sizes[11], 0);
     assert_eq!(
-        sizes[15],
+        sizes[17],
         r#"{"id": "multibyte", "label": "é😀"}"#.len() as i32
     );
     assert!(sizes[..11].iter().all(|bytes| *bytes > 0));
-    assert!(sizes[12..15].iter().all(|bytes| *bytes > 0));
+    assert!(sizes[12..17].iter().all(|bytes| *bytes > 0));
 }
 
 /// Where a page ends is decided from the stored sizes, not from the values: with the stored size

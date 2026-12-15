@@ -994,38 +994,32 @@ async fn fill_org(admin: &Db, app: &Db, pool: &PgPool, created: &accounts::Creat
     let mut batch = common::filtered_fixture();
     batch.extend([
         insert(
-            16,
+            18,
             "environments",
             "proj-1",
             json!({"id": "proj-1", "name": "b4app", "manual": false}),
         ),
         insert(
-            17,
+            19,
             "environmentFolders",
             "folder-1",
             json!({"id": "folder-1", "environmentId": "proj-1", "path": "/tmp/b4app"}),
         ),
         insert(
-            18,
+            20,
             "drafts",
             "thread-1",
             json!({"threadId": "thread-1", "text": "hello"}),
         ),
         insert(
-            19,
+            21,
             "connectionUsage",
             "conn-1",
             json!({"connectionId": "conn-1", "reading": null, "tokens": {"today": 5}}),
         ),
-        insert(
-            20,
-            "backgroundTasks",
-            "task-1",
-            json!({"id": "task-1", "threadId": "thread-1", "status": "running"}),
-        ),
     ]);
     let outcome = changes::push(app, &who, &batch).await.unwrap();
-    assert_eq!(outcome.accepted_through, 20);
+    assert_eq!(outcome.accepted_through, 21);
     devices::create_enrollment_code(
         admin,
         created.org_id,

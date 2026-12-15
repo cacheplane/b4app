@@ -79,7 +79,6 @@ mod tests {
             ("threads", "archived"),
             ("threads", "readTurnId"),
             ("threads", "tasksSeenAt"),
-            ("threads", "tasksSeenAt"),
             ("threads", "userDeletedAt"),
             ("threads", "model"),
             ("threads", "permission"),

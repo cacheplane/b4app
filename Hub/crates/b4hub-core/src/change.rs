@@ -501,9 +501,9 @@ mod tests {
     #[test]
     fn fixture_decodes() {
         let changes: Vec<Change> = serde_json::from_str(FIXTURE).unwrap();
-        assert_eq!(changes.len(), 15);
+        assert_eq!(changes.len(), 17);
         let seqs: Vec<i64> = changes.iter().map(|c| c.device_seq).collect();
-        assert_eq!(seqs, (1..=15).collect::<Vec<_>>());
+        assert_eq!(seqs, (1..=17).collect::<Vec<_>>());
         // Every change names a synced table, and the one big payload is over the limit.
         assert!(changes.iter().all(|c| table_spec(&c.table).is_some()));
         let oversize: Vec<&str> = changes
@@ -530,6 +530,20 @@ mod tests {
             .columns
             .contains(&"environmentId"));
         assert!(!is_scrubbed("connections", "environmentId"));
+        // The Mac's background task: inserted, then asked to stop.
+        let tasks: Vec<(&str, ChangeOp, Option<&str>)> = changes
+            .iter()
+            .filter(|c| c.table == "backgroundTasks")
+            .map(|c| (c.row_id.as_str(), c.op, c.column.as_deref()))
+            .collect();
+        assert_eq!(
+            tasks,
+            vec![
+                ("task-1", ChangeOp::Insert, None),
+                ("task-1", ChangeOp::Update, Some("status"))
+            ]
+        );
+        assert_eq!(changes[15].value.as_ref().unwrap()["details"]["v"], 1);
         // The user's settings: the `view` row inserted, then one column changed.
         let view: Vec<(&str, ChangeOp, Option<&str>)> = changes
             .iter()
