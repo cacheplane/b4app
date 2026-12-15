@@ -109,7 +109,8 @@ private func kinds(_ messages: [RpcMessage]) -> [String] {
 
   @Test func acceptsCompatibleVersion() async throws {
     let result = await CodexInspector.inspect(
-      explicitPath: try fakeExecutable("codex", versionLine: "codex-cli 0.166.0"))
+      explicitPath: try fakeExecutable("codex", versionLine: "codex-cli 0.166.0"),
+      versionTimeout: .seconds(60))
     #expect(result.status == .ready)
     #expect(result.version == "0.166.0")
     #expect(result.authStatus == .unknown)
@@ -117,9 +118,22 @@ private func kinds(_ messages: [RpcMessage]) -> [String] {
 
   @Test func flagsOlderExecutableAsIncompatible() async throws {
     let result = await CodexInspector.inspect(
-      explicitPath: try fakeExecutable("codex", versionLine: "codex-cli 0.120.3"))
+      explicitPath: try fakeExecutable("codex", versionLine: "codex-cli 0.120.3"),
+      versionTimeout: .seconds(60))
     #expect(result.status == .incompatible)
     #expect(result.error?.code == .incompatibleVersion)
   }
 
+  /// A `--version` that does not answer in time says so: it is not an incompatible version.
+  @Test func aVersionThatDoesNotAnswerIsNotIncompatible() async throws {
+    let dir = NSTemporaryDirectory() + "b4app-codex-\(UUID().uuidString)"
+    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    let file = dir + "/codex"
+    try "#!/bin/sh\nsleep 5\n".write(toFile: file, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file)
+    let result = await CodexInspector.inspect(explicitPath: file, versionTimeout: .milliseconds(200))
+    #expect(result.status == .error)
+    #expect(result.error?.code == .endpointUnavailable)
+    #expect(result.message?.contains("did not answer") == true)
+  }
 }
