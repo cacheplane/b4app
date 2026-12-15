@@ -428,13 +428,25 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
       try refuseUnderOpenWork(id)
       session = try await restart(id: id, workingDirectory: directory, settings: wanted)
     } else if let live = sessions[id], await live.isRunning, let current = applied[id] {
-      if let model = wanted.model, model != current.model {
-        try await change("set_model") { try await live.setModel(model) }
-        applied[id]?.model = model
+      if wanted.model != current.model {
+        try await change("set_model") { try await live.setModel(wanted.model) }
+        applied[id]?.model = wanted.model
       }
-      if let mode = wanted.permission, mode != current.permission {
-        try await change("set_permission_mode") { try await live.setPermissionMode(mode) }
-        applied[id]?.permission = mode
+      if wanted.permission != current.permission {
+        if let mode = wanted.permission {
+          var echoed: String?
+          try await change("set_permission_mode") { echoed = try await live.setPermissionMode(mode) }
+          applied[id]?.permission = echoed ?? mode
+        } else {
+          // Cleared: back to the mode the settings name, else Claude Code's own "default".
+          var fallback = "default"
+          try await change("get_settings") {
+            let answer = try await live.getSettings()
+            fallback = answer["effective"]?["permissions"]?["defaultMode"]?.stringValue ?? "default"
+          }
+          try await change("set_permission_mode") { try await live.setPermissionMode(fallback) }
+          applied[id]?.permission = nil
+        }
       }
       session = live
     } else {
@@ -512,16 +524,11 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
   }
 
   /// Whether a send with `wanted` would stop the session's live process and start it again. `--add-dir` is
-  /// a launch flag, and no control request clears a model or permission back to Claude Code's own setting:
-  /// either takes a restart, so a live process runs as a fresh launch would. Nor does Claude Code switch a
-  /// live process into `bypassPermissions` unless it launched in it. No live process: no restart.
+  /// a launch flag. Nor does Claude Code switch a live process into `bypassPermissions` unless it launched in it. No live process: no restart.
   private func needsRestart(id: String, wanted: Settings) async -> Bool {
     guard let live = sessions[id], await live.isRunning, let current = applied[id] else { return false }
-    let cleared =
-      (wanted.model == nil && current.model != nil)
-      || (wanted.permission == nil && current.permission != nil)
     let bypassing = wanted.permission == "bypassPermissions" && current.permission != "bypassPermissions"
-    return cleared || bypassing || Set(wanted.directories) != Set(current.directories)
+    return bypassing || Set(wanted.directories) != Set(current.directories)
   }
 
   /// A restart would kill the session's background agents and shells: refused while any runs (reason

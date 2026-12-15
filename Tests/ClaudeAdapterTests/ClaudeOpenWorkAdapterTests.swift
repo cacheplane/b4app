@@ -317,12 +317,13 @@ import WorkspaceProtocol
   /// (`aRestartingSendIsRefusedWhileAgentsRun`); the closes a restart emits are the tracker's
   /// `closeOpenAgents` (`exitClosesOpenAgentsAsStopped`). Here: a restart with none open closes nothing.
   @Test func aRestartWithNothingOpenClosesNothing() async throws {
-    let rig = try Rig()
+    // A process that ignores the allow flag, as one launched before it was passed: a switch into bypass
+    // takes a restart.
+    let rig = try Rig(environment: ["FAKE_CLAUDE_IGNORE_ALLOW_FLAG": "1"])
     let ref = try await rig.adapter.createSession(
-      NewSessionInput(workingDirectory: rig.workDir, model: "opus"))
-    try await rig.completedTurn(ref, "hello", model: "opus")
-    // A cleared model takes a restart.
-    try await rig.completedTurn(ref, "hello again")
+      NewSessionInput(workingDirectory: rig.workDir, permission: "acceptEdits"))
+    try await rig.completedTurn(ref, "hello", permission: "acceptEdits")
+    try await rig.completedTurn(ref, "hello again", permission: "bypassPermissions")
     #expect(try rig.launches().count == 2)
     let closes = await rig.collector.events.filter {
       $0.kind == .toolCompleted && $0.payload["item"]?["agent"]?.boolValue == true

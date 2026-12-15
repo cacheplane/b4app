@@ -480,14 +480,41 @@ func values(of flag: String, in argv: [String]) -> [String] {
     try await rig.completedTurn(ref, "third", permission: "acceptEdits")
     #expect(try rig.controls("set_permission_mode").count == 1)
     #expect(try rig.launches().count == 1)
-    // Unset ("As configured") restarts on the same conversation without the flag, as a fresh launch would.
+    // Unset ("As configured") is a control request too: the settings' own mode, here Claude Code's default.
     try await rig.completedTurn(ref, "fourth")
-    #expect(try rig.controls("set_permission_mode").count == 1)
-    let launches = try rig.launches()
-    #expect(launches.count == 2)
-    let restarted = try #require(launches.last)
-    #expect(values(of: "--resume", in: restarted) == [ref.nativeSessionId])
-    #expect(!restarted.contains("--permission-mode"))
+    #expect(try rig.controls("get_settings").count == 1)
+    #expect(
+      try rig.controls("set_permission_mode").map { $0["request"]?["mode"]?.stringValue }
+        == ["acceptEdits", "default"])
+    #expect(try rig.launches().count == 1)
+    try await rig.completedTurn(ref, "fifth")  // a clear is recorded as cleared
+    #expect(try rig.controls("set_permission_mode").count == 2)
+    await rig.adapter.dispose()
+  }
+
+  @Test func aClearGoesToTheSettingsOwnDefaultMode() async throws {
+    let rig = try Rig(environment: ["FAKE_CLAUDE_DEFAULT_MODE": "plan"])
+    let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+    try await rig.completedTurn(ref, "hello")
+    try await rig.completedTurn(ref, "second", permission: "acceptEdits")
+    try await rig.completedTurn(ref, "third")
+    #expect(
+      try rig.controls("set_permission_mode").map { $0["request"]?["mode"]?.stringValue }
+        == ["acceptEdits", "plan"])
+    #expect(try rig.launches().count == 1)
+    await rig.adapter.dispose()
+  }
+
+  @Test func anUnknownPermissionIdClearsToTheSettingsDefault() async throws {
+    let rig = try Rig()
+    let ref = try await rig.adapter.createSession(
+      NewSessionInput(workingDirectory: rig.workDir, permission: "acceptEdits"))
+    try await rig.completedTurn(ref, "hello", permission: "acceptEdits")
+    #expect(try rig.controls("set_permission_mode").isEmpty)
+    try await rig.completedTurn(ref, "second", permission: "yolo")
+    #expect(
+      try rig.controls("set_permission_mode").map { $0["request"]?["mode"]?.stringValue } == ["default"])
+    #expect(try rig.launches().count == 1)
     await rig.adapter.dispose()
   }
 
@@ -521,14 +548,13 @@ func values(of flag: String, in argv: [String]) -> [String] {
     try await rig.completedTurn(ref, "hello again", model: "sonnet")
     #expect(try rig.controls("set_model").map { $0["request"]?["model"]?.stringValue } == ["sonnet"])
     #expect(try rig.launches().count == 1)
-    // Unset ("Default") restarts on the same conversation without `--model`.
+    // Unset ("Default") sends `"model": null`.
     try await rig.completedTurn(ref, "back to default")
-    #expect(try rig.controls("set_model").count == 1)
-    let launches = try rig.launches()
-    #expect(launches.count == 2)
-    let restarted = try #require(launches.last)
-    #expect(values(of: "--resume", in: restarted) == [ref.nativeSessionId])
-    #expect(!restarted.contains { $0.hasPrefix("--model") })
+    let models = try rig.controls("set_model").map { $0["request"]?["model"] }
+    #expect(models == [.string("sonnet"), .null])
+    #expect(try rig.launches().count == 1)
+    try await rig.completedTurn(ref, "still default")  // nothing more is sent
+    #expect(try rig.controls("set_model").count == 2)
     await rig.adapter.dispose()
   }
 

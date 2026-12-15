@@ -178,14 +178,19 @@ actor ClaudeSession {
         details: ["reason": "timeout", "subtype": .string(subtype)]))
   }
 
-  /// Switch the running session's model (`set_model`); throws when Claude Code refuses it.
-  func setModel(_ model: String) async throws {
-    _ = try await control("set_model", ["model": .string(model)])
+  /// `set_model`; nil sends `"model": null`, which resets to Claude Code's default model.
+  func setModel(_ model: String?) async throws {
+    _ = try await control("set_model", ["model": model.map { .string($0) } ?? .null])
   }
 
-  /// Switch the running session's permission mode (`set_permission_mode`); throws when refused.
-  func setPermissionMode(_ mode: String) async throws {
-    _ = try await control("set_permission_mode", ["mode": .string(mode)])
+  /// `set_permission_mode`; returns the mode the answer echoes (nil when it echoes none).
+  @discardableResult func setPermissionMode(_ mode: String) async throws -> String? {
+    try await control("set_permission_mode", ["mode": .string(mode)])["mode"]?.stringValue
+  }
+
+  /// `get_settings`: the whole answer (`effective`, `sources`, `applied`).
+  func getSettings() async throws -> JSONValue {
+    try await control("get_settings", [:])
   }
 
   /// Write a pre-encoded line (a `user` message or a `control_response`).
