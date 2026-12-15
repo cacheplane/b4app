@@ -12,6 +12,8 @@ public struct Remediation: Equatable, Sendable {
     case newThread
     case checkAgain
     case abandonTurn
+    /// Send the draft again, letting Claude Code restart (what a `restart_required` refusal asks for).
+    case restartAndSend
   }
 
   public var message: String
@@ -113,6 +115,9 @@ public struct Remediation: Equatable, Sendable {
         action: .checkAgain, actionTitle: "Check again")
     case .protocolInvalid where reason == "native_session_archived" || reason == "native_session_busy":
       return Remediation(message: error.message, action: .checkAgain, actionTitle: "Check again")
+    case .protocolInvalid where reason == "restart_required":
+      return Remediation(
+        message: error.message, action: .restartAndSend, actionTitle: "Restart and send")
     case .protocolInvalid where reason == "turn_active":
       let status = error.details?["status"]?.stringValue ?? "active"
       return Remediation(

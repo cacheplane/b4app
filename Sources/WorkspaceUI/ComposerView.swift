@@ -328,6 +328,12 @@ struct ComposerView: View {
       let reason = model.sendStatus(for: detail.thread.id)
     {
       relayLine(reason, danger: true, waiting: false).accessibilityIdentifier("send-refused")
+      if model.canRestartAndSend(threadId: detail.thread.id) {
+        Button("Restart and send") { Task { await model.send(allowRestart: true) } }
+          .buttonStyle(.llaLink)
+          .disabled(model.busy)
+          .accessibilityIdentifier("restart-and-send")
+      }
     }
   }
 
