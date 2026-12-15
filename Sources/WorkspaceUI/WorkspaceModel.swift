@@ -1348,10 +1348,6 @@ public final class WorkspaceModel {
     await setViewSetting(\.density, density, ViewSettingsSet.Params(density: density))
   }
 
-  /// Whether the Mac's sidebar draws the threads that do not need the owner as tight rows: Dense, on the
-  /// Mac. The phone (which relays through the hub) keeps its 44 pt rows at either density.
-  var tightQuietRows: Bool { viewSettings.density == .dense && !relaysThroughHub }
-
   /// Dense draws the composer with one line in place of its row of pickers. The Mac only: the phone and
   /// the iPad keep their pickers at either density.
   var denseComposer: Bool {

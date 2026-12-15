@@ -35,15 +35,14 @@ import WorkspaceProtocol
     #expect(ViewOptions.quietThreadsTitle == "Threads that don\u{2019}t need you")
   }
 
-  /// Where the Mac draws tight rows while `tightQuietRows`: the lower list, the rows Collapsed's and
+  /// Where the Mac draws tight rows: the lower list, the rows Collapsed's and
   /// Hidden's rows open, and the selected row kept out of the stow; never the top list or the archived
   /// rows ("By environment" draws its groups apart, at their own size).
   #if os(macOS)
     @Test func onlyTheQuietPlacesAreTight() {
       let tight: [ThreadListView.RowPlace] = [.lower, .collapsedOpened, .hiddenOpened, .selected]
       for place in ThreadListView.RowPlace.allCases {
-        #expect(ThreadListView.tiny(place, tight: true) == tight.contains(place), "\(place)")
-        #expect(!ThreadListView.tiny(place, tight: false), "\(place)")
+        #expect(ThreadListView.tiny(place) == tight.contains(place), "\(place)")
       }
     }
   #endif

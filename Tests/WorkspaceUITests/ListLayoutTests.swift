@@ -270,7 +270,7 @@ import WorkspaceProtocol
   }
 
   /// The layout does not know row size: Shown builds the same rows at either density, and Collapsed
-  /// and Hidden are unchanged by it. The Mac's views draw the quiet rows tight (`tightQuietRows`).
+  /// and Hidden are unchanged by it. The Mac's views always draw the quiet rows tight.
   @Test func densityDoesNotChangeTheLayout() throws {
     let built = try #require(parts(layout(mixed, ViewSettings(density: .dense))))
     #expect(built.top.count == 5)

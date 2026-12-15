@@ -298,30 +298,6 @@ import WorkspaceProtocol
     await model.disconnect()
   }
 
-  /// Tight quiet rows are the Mac's: dense on the Mac's model; never on the phone's, which relays
-  /// through the hub and keeps its 44 pt rows at either density.
-  @Test func tightQuietRowsAreTheMacsAtDense() async throws {
-    let transport = ScriptedTransport()
-    transport.script(.viewSettingsGet, [try Self.reply(ViewSettings(density: .dense))])
-    let mac = try await Self.connected(transport)
-    #expect(mac.tightQuietRows)
-    transport.emit(try .viewSettingsChanged(ViewSettings()))
-    try await waitUntil("normal") { mac.viewSettings.density == .normal }
-    #expect(!mac.tightQuietRows)
-    await mac.disconnect()
-
-    let phoneTransport = ScriptedTransport()
-    phoneTransport.set(threads: [Self.thread("t1")])
-    phoneTransport.script(
-      .viewSettingsGet, [try Self.reply(ViewSettings(quietThreads: .shown, density: .dense))])
-    let phone = try await Self.connected(phoneTransport, phone: true)
-    #expect(phone.viewSettings.density == .dense)
-    #expect(!phone.tightQuietRows)
-    // The layout carries no row size: the phone draws Shown's rows as it always does.
-    #expect(phone.listLayout.body == .needsYouFirst(top: [], lower: .rows(phone.threads)))
-    await phone.disconnect()
-  }
-
   /// A dense composer (one line for the pickers) is the Mac's: the phone and the iPad keep their
   /// pickers at either density.
   @Test func aDenseComposerIsTheMacsAlone() async throws {
