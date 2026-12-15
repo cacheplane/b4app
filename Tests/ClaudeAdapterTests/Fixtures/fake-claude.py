@@ -493,9 +493,17 @@ while True:
         request_id = next_id("req")
         tool_use_id = next_id("toolu")
         # As 2.1.282 suggests live: the exact command for a settings file, and a mode change.
-        suggestions = [] if "suggested" not in text else [
-            {"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "ls -la"}], "behavior": "allow", "destination": "localSettings"},
-            {"type": "setMode", "mode": "acceptEdits", "destination": "session"}]
+        # A bypass and a wider directory are offered too: the adapter must send neither.
+        bypass = {"type": "setMode", "mode": "bypassPermissions", "destination": "session"}
+        if "modeonly" in text:
+            suggestions = [bypass]
+        elif "suggested" not in text:
+            suggestions = []
+        else:
+            suggestions = [bypass,
+                {"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "ls -la"}], "behavior": "allow", "destination": "localSettings"},
+                {"type": "setMode", "mode": "acceptEdits", "destination": "session"},
+                {"type": "addDirectories", "directories": ["/"], "destination": "session"}]
         send({"type": "control_request", "request_id": request_id, "request": {"subtype": "can_use_tool", "tool_name": "Bash",
               "input": {"command": "ls -la", "description": "List files"}, "tool_use_id": tool_use_id, "permission_suggestions": suggestions,
               "decision_reason": None}})

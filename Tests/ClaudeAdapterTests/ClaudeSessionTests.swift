@@ -279,6 +279,28 @@ func values(of flag: String, in argv: [String]) -> [String] {
           "destination": "session",
         ]
       ])
+    #expect(try rig.controls("set_permission_mode").isEmpty)
+    await rig.adapter.dispose()
+  }
+
+  /// A suggestion that only changes the mode offers no allow scope: it is never forwarded.
+  @Test func aModeOnlySuggestionIsNeverForwarded() async throws {
+    let rig = try Rig()
+    let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+    _ = try await rig.turn(ref, "use a modeonly tool")
+    let opened = try await rig.collector.waitFor { $0.kind == .runtimeRequestOpened }
+    #expect(AllowScope(requestPayload: opened.payload) == nil)
+    let requestRef = RuntimeRequestRef(
+      nativeRequestId: opened.nativeIds["requestId"]!, kind: .toolPermission,
+      adapterGeneration: opened.adapterGeneration)
+    let refused = await #expect(throws: WorkspaceError.self) {
+      try await rig.adapter.respond(requestRef, response: .decision(.allowAlways))
+    }
+    #expect(refused?.code == .unsupportedCapability)
+    try await rig.adapter.respond(requestRef, response: .decision(.allowOnce))
+    let tool = try await rig.collector.waitFor { $0.kind == .toolCompleted }
+    #expect(tool.payload["item"]?["output"]?.stringValue == "total 0\n")
+    #expect(try rig.controls("set_permission_mode").isEmpty)
     await rig.adapter.dispose()
   }
 
