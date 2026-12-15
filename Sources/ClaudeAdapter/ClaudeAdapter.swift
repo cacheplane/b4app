@@ -537,7 +537,7 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
 
   /// The same `interrupt` control request as Stop: Claude Code kills its background agents, and their rows
   /// close through their notifications. The interrupt spares background shells, so each open shell is
-  /// ended with `stop_task` for its task (D-292). Nothing open (or no process): nothing is sent. The interrupt is
+  /// ended with `stop_task` for its task (D-295). Nothing open (or no process): nothing is sent. The interrupt is
   /// marked on the tracker only while a turn runs, so a later turn is never taken for a stopped one. A
   /// notification can be lost (or its `task_started` never seen): `stopWait` after the interrupt, every
   /// agent that was open at the Stop and still is is closed `stopped`, so the open work cannot outlive

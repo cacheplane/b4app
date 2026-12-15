@@ -177,7 +177,7 @@ import WorkspaceStorage
     #expect(turns.count == 2)
     #expect(turns.map(\.origin) == [nil, "task-notification"])
     #expect(turns.allSatisfy { $0.status == .terminal && $0.outcome == .completed })
-    // The shell is the first turn's open work from its call until its end (D-292), and both end at zero.
+    // The shell is the first turn's open work from its call until its end (D-295), and both end at zero.
     let first = turns[0].id
     let opens = await rig.turnEvents().filter { $0.payload["turn"]?["id"]?.stringValue == first }
       .compactMap { $0.payload["turn"]?["openWork"]?.numberValue }

@@ -262,7 +262,7 @@ func replay(_ fixture: String, sends: [Int: Int] = [0: 0]) -> [AdapterEvent] {
   private static let shell = "toolu_01JgSNVtZKkDfzPyKJSA6v6V"
   private static let shellTask = "bc5319n5a"
 
-  /// A shell command run in the background is open work, as an agent is (D-292): its row is marked
+  /// A shell command run in the background is open work, as an agent is (D-295): its row is marked
   /// `background`, stays in progress past its launch note and its turn, and closes at its notification,
   /// held (line 21) for the wake-up turn it begins (line 24), under the turn that started it.
   @Test func aBackgroundShellIsOpenWorkUntilItsNotification() throws {

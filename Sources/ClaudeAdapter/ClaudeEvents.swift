@@ -52,7 +52,7 @@ public struct ClaudeTurnTracker: Sendable {
   /// whichever turn is active when it arrives. Kept for the session (see `toolParents`).
   private var toolTurns: [String: String] = [:]
   /// Background work launched and not ended, by its call's tool use id: agents, and shell commands run
-  /// with `run_in_background` (D-292). Each keeps the turn that started it, its task, and the last text
+  /// with `run_in_background` (D-295). Each keeps the turn that started it, its task, and the last text
   /// it sent (an agent's report, should its end carry none; a shell sends none).
   private var openAgents: [String: (turn: String?, taskId: String?, lastText: String?)] = [:]
   /// The calls of `openAgents`, in launch order.
@@ -365,7 +365,7 @@ public struct ClaudeTurnTracker: Sendable {
   static let shellToolName = "Bash"
 
   /// A shell command the session itself runs in the background: open work until its task ends, as an
-  /// agent is (D-292). A shell an agent starts is not: Claude Code ends it with its agent, whose row is
+  /// agent is (D-295). A shell an agent starts is not: Claude Code ends it with its agent, whose row is
   /// the open work.
   private func isBackgroundShell(_ id: String, _ use: (name: String, input: JSONValue)) -> Bool {
     use.name == Self.shellToolName && use.input["run_in_background"]?.boolValue == true

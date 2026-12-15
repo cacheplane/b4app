@@ -211,7 +211,7 @@ import WorkspaceProtocol
   }
 
   /// Claude Code's `interrupt` spares background shells, so Stop ends an open shell with `stop_task` for
-  /// its task (D-292); with no notification, the stop's wait closes it `stopped`.
+  /// its task (D-295); with no notification, the stop's wait closes it `stopped`.
   @Test func stopEndsABackgroundShellWithStopTask() async throws {
     let rig = try Rig()
     await rig.adapter.setStopWait(.milliseconds(300))

@@ -1345,7 +1345,7 @@ import WorkspaceProtocol
     #expect(other.state == "Unfinished")
   }
 
-  /// A shell command run in the background (`background`, D-292) is open work as an agent is: it runs on
+  /// A shell command run in the background (`background`, D-295) is open work as an agent is: it runs on
   /// a terminal turn with open work, while a step that was simply left open reads "Unfinished".
   @Test func anOpenBackgroundShellRuns() throws {
     var shell = command("b1", status: "inProgress", command: "sleep 60")

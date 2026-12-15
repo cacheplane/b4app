@@ -99,7 +99,7 @@ struct ClaudeOpenWorkLiveTests {
     await rig.adapter.dispose()
   }
 
-  /// A shell command run in the background, by Bash with `run_in_background` (D-292). `%@` is a token
+  /// A shell command run in the background, by Bash with `run_in_background` (D-295). `%@` is a token
   /// that makes the sleep findable by `pgrep`.
   private static let shellLaunch = """
     Run exactly this shell command with the Bash tool, with run_in_background set to true: \
