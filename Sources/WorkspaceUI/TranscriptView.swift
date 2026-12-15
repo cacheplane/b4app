@@ -572,7 +572,7 @@ struct CodeFence: View, Equatable {
 
   /// The fence's colouring, kept across body evaluations so a streaming block tokenizes each line once,
   /// when it ends (`CodeColouring`), and colours each `chunkLines` ended lines once into text that is
-  /// not built again. Nil colouring for a language that is drawn plain.
+  /// not built again. A language `CodeHighlight` does not know is drawn plain, in chunks the same way.
   /// A fence streamed as "```" then "swift" is drawn with no language first, so the colouring follows
   /// the language each time it is asked rather than the first.
   final class Colours {
@@ -598,8 +598,8 @@ struct CodeFence: View, Equatable {
 
     func drawn(of code: String, language: String?, open: Bool) -> Drawn? {
       let wanted = CodeLanguage(fenceInfo: language)
-      if colouring?.language != wanted {
-        colouring = wanted.map { CodeColouring(language: $0) }
+      if colouring == nil || colouring?.language != wanted {
+        colouring = CodeColouring(language: wanted)
         forget()
       }
       guard let colouring, !code.isEmpty else { return nil }
