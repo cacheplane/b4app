@@ -425,15 +425,14 @@ public enum ThreadCreate: WorkspaceCommand {
   public static let method = Method.threadCreate
 }
 
-/// Make a thread of a session the runtime already has (one started outside the app), read from the
-/// runtime's history alone: nothing about it is cached before. Refused when the runtime does not have the
-/// session or a thread of this connection already holds it. B4 routes are not imported.
+/// Adopt one idle, verified session. History joins ordinary workspace sync and deleting this
+/// thread can delete the runtime copy. An existing or deleted owner is reported in details.threadId.
 public enum ThreadImport: WorkspaceCommand {
   public struct Params: Codable, Sendable, Equatable {
     public var connectionId: String
     /// The runtime's id for the session: a Codex thread id or a Claude Code session id.
     public var nativeSessionId: String
-    /// The existing folder the session works in, where its later turns run.
+    /// Absolute path to the original project. The CLI resolves relative paths before sending.
     public var workingDirectory: String
     /// Nil: the runtime's name for the session, else the folder's name.
     public var title: String?

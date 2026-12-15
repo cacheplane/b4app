@@ -22,6 +22,12 @@ import WorkspaceProtocol
         == FileManager.default.currentDirectoryPath)
   }
 
+  @Test func relativeDirectoryBelongsToTheCallingShell() throws {
+    let params = try ThreadCommand.Import.parse(["--session", "abc", "--cwd", "./work"]).importParams(
+      for: claude)
+    #expect(params.workingDirectory == FileManager.default.currentDirectoryPath + "/work")
+  }
+
   @Test func theSessionIsRequired() {
     #expect(throws: (any Error).self) { _ = try ThreadCommand.Import.parse([]) }
   }

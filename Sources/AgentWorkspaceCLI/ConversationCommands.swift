@@ -199,10 +199,20 @@ struct ThreadCommand: AsyncParsableCommand {
   }
 
   struct Import: AsyncParsableCommand {
+    static let adoptionNotice = """
+      Imported history syncs to your b4app account. Deleting the thread can delete the original session. \
+      Archive the thread to keep the original.
+      """
     static let configuration = CommandConfiguration(
       abstract: "Make a thread of a session the runtime already has, read from its history.",
       discussion:
-        "The session is a Codex thread id or a Claude Code session id, started outside the app. Its later turns run in --cwd, which should be the folder the session ran in."
+        """
+        Use the original project folder and a Codex thread id or Claude Code session id. \
+        Finish any running work and close the original writer first. \
+        Claude Code transcript files cannot prove that another process has stopped.
+
+        \(adoptionNotice)
+        """
     )
     @OptionGroup var global: GlobalOptions
     @Option(help: "Connection id, label, or kind.") var connection: String?
@@ -212,14 +222,17 @@ struct ThreadCommand: AsyncParsableCommand {
     var title: String?
     /// The `thread.import` this command sends to `target`.
     func importParams(for target: Connection) -> ThreadImport.Params {
-      ThreadImport.Params(
+      let path = ((cwd ?? FileManager.default.currentDirectoryPath) as NSString).expandingTildeInPath
+      let absolute = path.hasPrefix("/") ? path : URL(fileURLWithPath: path).standardizedFileURL.path
+      return ThreadImport.Params(
         connectionId: target.id, nativeSessionId: session,
-        workingDirectory: cwd ?? FileManager.default.currentDirectoryPath, title: title)
+        workingDirectory: absolute, title: title)
     }
     func run() async throws {
       do {
         let client = try await Link.open()
         let target = try await Link.connection(client, matching: connection)
+        FileHandle.standardError.write(Data((Self.adoptionNotice + "\n").utf8))
         let result = try await client.request(
           ThreadImport.self, importParams(for: target), options: Link.mutation())
         await client.close()

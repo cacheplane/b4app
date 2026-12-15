@@ -1,6 +1,6 @@
 # b4app: Personal Agent Workspace
 
-A native Swift app for running Codex, Claude Code, and B4 agent conversations side by side on one Mac, with an iOS companion built from the same code. The app opens on a sign-in screen: it needs an account on its hub, made with a passkey or an Apple ID (see "Signing in"). The agents run on the Mac; conversations created in the app sync to that hub so the iPhone can show them, nothing else leaves the Mac, and there is no telemetry.
+A native Swift app for running Codex, Claude Code, and B4 agent conversations side by side on one Mac, with an iOS companion built from the same code. The app opens on a sign-in screen: it needs an account on its hub, made with a passkey or an Apple ID (see "Signing in"). The agents run on the Mac; conversations created in the app or explicitly imported sync to that hub so the iPhone can show them. There is no telemetry.
 
 The interface follows the LiveLoveApp visual system (`docs/superpowers/specs/2026-10-31-lla-visual-system-design.md`): ink on white, one cobalt accent, Hanken Grotesk and JetBrains Mono, hairlines and pills, with a derived dark appearance.
 
@@ -184,9 +184,16 @@ A conversation from the terminal (Codex CLI 0.166.0 or newer signed in with `cod
 
 ```bash
 .build/debug/agent-workspace thread new --connection codex --cwd ~/project --title "Fix the tests"
-# A session started outside the app (a Codex thread id or a Claude Code session id), with its history:
-.build/debug/agent-workspace thread import --connection claude --session <session-id> --cwd ~/project
 ```
+
+To continue an existing terminal conversation, finish the current turn, close the terminal session and use its original project directory. **Imported history syncs to your signed-in b4app account. Deleting the thread on any device can delete the original session and its subagent files.** Use Archive to keep the original.
+
+```bash
+.build/debug/agent-workspace thread import --connection claude --session "$CLAUDE_SESSION_ID" --cwd ~/project
+.build/debug/agent-workspace thread import --connection codex --session "$CODEX_THREAD_ID" --cwd ~/project
+```
+
+Supply the native ID in the example variable or replace it with the ID. The folder defaults to the shell's current directory. The thread joins the folder's environment and subsequent turns can use its other folders. Claude Code's files cannot establish whether another process is still writing. A rejected history read leaves the last good cache intact. After a timeout retry the same ID. A committed import reports the existing owner on retry. A deleted thread retains its ID.
 
 ```bash
 .build/debug/agent-workspace turn send <thread-id> Run the test suite and summarize the failures.
@@ -262,7 +269,7 @@ B4APP_PROTOCOL_FULL_MATRIX=1 swift test --no-parallel --filter '^(WorkspaceStora
 
 ## Hub (optional)
 
-The hub (`Hub/`, a Rust service backed by PostgreSQL) mirrors conversations created in the app from a Mac to the iOS app (M8a, decisions D-043 to D-046) and, since M8b, carries the phone's own edits back (decisions D-048 to D-050). The phone shows threads and transcripts in the same attention order as the Mac, and can rename, pin, archive, and mark threads read or unread, rename environments, and edit a thread's shared draft; each edit applies on the phone at once, waits in an outbox while offline, and merges on the Mac and the hub column by column by hybrid logical clock. Only those columns are phone-writable, and the hub and the Mac both refuse anything else from a phone. Environments are created and their folders changed only on the Mac; the phone cannot yet create threads, send turns, or answer approvals (M8c). Only threads created in the app sync: nothing is read from `~/.codex`, `~/.claude`, or a B4 server's history, and connection credentials, executable paths, and local-server records never leave the Mac. The hub's wire reference is `Hub/API.md`.
+The hub (`Hub/`, a Rust service backed by PostgreSQL) mirrors conversations created in the app or explicitly imported from a Mac to the iOS app (M8a, decisions D-043 to D-046) and, since M8b, carries the phone's own edits back (decisions D-048 to D-050). The phone shows threads and transcripts in the same attention order as the Mac, and can rename, pin, archive, and mark threads read or unread, rename environments, and edit a thread's shared draft; each edit applies on the phone at once, waits in an outbox while offline, and merges on the Mac and the hub column by column by hybrid logical clock. Only those columns are phone-writable, and the hub and the Mac both refuse anything else from a phone. Environments are created and their folders changed only on the Mac; the phone cannot yet create threads, send turns, or answer approvals (M8c). Threads created in the app and sessions you explicitly import sync. The app does not automatically import terminal conversations. Connection credentials, executable paths and local-server records stay on the Mac. The hub's wire reference is `Hub/API.md`.
 
 The hub image is published to GHCR as `ghcr.io/cacheplane/b4hub` (linux/amd64 and linux/arm64) by `.github/workflows/hub-image.yml`: tagged `sha-<commit>` and `main` on every change to `Hub/`, plus a `nightly` rebuild that is skipped when nothing changed. Each image carries a signed build-provenance attestation; check one with `gh attestation verify oci://ghcr.io/cacheplane/b4hub@sha256:<digest> -R cacheplane/b4app`. The first push creates the package private: the owner makes it public once in the package settings (GitHub, Packages, `b4hub`, Package settings, Change visibility). `.github/workflows/hub-ghcr-cleanup.yml` prunes old tags weekly; it only logs (dry run) until the repository variable `HUB_GHCR_CLEANUP_LIVE` is set to `true`.
 
