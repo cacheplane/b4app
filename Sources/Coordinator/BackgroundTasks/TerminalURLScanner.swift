@@ -15,8 +15,9 @@ struct TerminalURLScanner: Sendable {
 
   private static let escapes = #"\x{1B}\[[0-9;?]*[ -/]*[@-~]|\x{1B}\][^\x{07}\x{1B}]*(?:\x{07}|\x{1B}\\)"#
   private static let incompleteEscape = #"\x{1B}(?:\[[0-9;?]*[ -/]*|\][^\x{07}\x{1B}]*\x{1B}?)?$"#
+  private static let addressRegex = try! NSRegularExpression(pattern: address)
   private static let address =
-    #"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::[0-9]{1,5})?(?:/[^\s"'<>)\]]*)?"#
+    #"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?![\w-]|\.\w)(?::[0-9]{1,5})?(?:/[^\s"'<>)\]]*)?"#
 
   mutating func feed(_ text: String) -> String? {
     if isDone { return nil }
@@ -42,8 +43,10 @@ struct TerminalURLScanner: Sendable {
       carry = ""
       return found
     }
-    if let newline = buffer.lastIndex(of: "\n") {
-      carry = String(buffer[buffer.index(after: newline)...])
+    // Scalars, not Characters: "\r\n" is one Character, which a search for "\n" would miss.
+    let scalars = buffer.unicodeScalars
+    if let end = scalars.lastIndex(where: { $0 == "\n" || $0 == "\r" }) {
+      carry = String(scalars[scalars.index(after: end)...])
     } else {
       carry = buffer
     }
@@ -80,7 +83,7 @@ struct TerminalURLScanner: Sendable {
   }
 
   private static func firstMatch(in text: String, atEndIsFinal: Bool, held: Bool) -> String? {
-    guard let regex = try? NSRegularExpression(pattern: address) else { return nil }
+    let regex = addressRegex
     let whole = NSRange(text.startIndex..., in: text)
     guard let match = regex.firstMatch(in: text, range: whole),
       let range = Range(match.range, in: text)

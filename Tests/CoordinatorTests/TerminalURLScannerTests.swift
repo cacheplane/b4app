@@ -82,4 +82,25 @@ import Testing
     #expect(scanner.feed("http://localhost:1/\n") == nil)
     #expect(scanner.isDone)
   }
+
+  @Test func aUrlOnACrlfLineIsFound() {
+    var scanner = TerminalURLScanner()
+    #expect(scanner.feed("Local: http://localhost:5173/\r\n") == "http://localhost:5173/")
+  }
+
+  @Test func crlfLinesKeepTheCarryShort() {
+    var scanner = TerminalURLScanner()
+    for _ in 0..<1000 { #expect(scanner.feed("no address here\r\n") == nil) }
+    #expect(scanner.feed("http://localhost:3000") == nil)
+    #expect(scanner.feed("/x\r\n") == "http://localhost:3000/x")
+  }
+
+  @Test func aHostMustEndAtTheAddress() {
+    var scanner = TerminalURLScanner()
+    #expect(scanner.feed("http://localhost.example.com/ http://127.0.0.100:3000\n") == nil)
+    #expect(!scanner.isDone)
+    #expect(scanner.feed("http://localhost:3000/\n") == "http://localhost:3000/")
+    var bare = TerminalURLScanner()
+    #expect(bare.feed("http://localhost/\n") == "http://localhost/")
+  }
 }
