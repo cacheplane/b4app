@@ -71,6 +71,9 @@ struct Rig {
     env["FAKE_CLAUDE_PROJECTS"] = projects
     env["ANTHROPIC_API_KEY"] = nil
     env["FAKE_CLAUDE_LOG"] = log
+    // Claude Code's own settings folder is the rig's, so the developer's ~/.claude/settings.json never
+    // decides a test; a caller can override it.
+    env["CLAUDE_CONFIG_DIR"] = base
     for (key, value) in extra { env[key] = value }
     adapter = ClaudeAdapter(
       connectionId: "c1", executablePath: fakeClaudePath(), environment: env, clientVersion: "test")
@@ -99,6 +102,14 @@ struct Rig {
       $0.kind == .turnFinished && $0.nativeIds["turnId"] == receipt.nativeTurnId
     }
     #expect(finished.payload["outcome"]?.stringValue == "completed")
+  }
+
+  /// A project settings file that disables bypass, as a managed setup would.
+  func disableBypass() throws {
+    try FileManager.default.createDirectory(
+      atPath: workDir + "/.claude", withIntermediateDirectories: true)
+    try #"{"permissions":{"disableBypassPermissionsMode":"disable"}}"#.write(
+      toFile: workDir + "/.claude/settings.json", atomically: true, encoding: .utf8)
   }
 
   func logLines() throws -> [JSONValue] {

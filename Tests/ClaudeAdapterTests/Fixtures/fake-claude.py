@@ -18,7 +18,23 @@ in every line sent, the uuid of the recording's k-th replayed owner message (a r
 no origin). Nothing else is sent for those messages and no transcript is written; afterwards the fake
 answers stdin as usual. FAKE_CLAUDE_LOG=<file> appends one JSON line for the argv at
 start, one per control request and one per user message (its text and uuid), in order; FAKE_CLAUDE_REJECT_CONTROL=<subtype>
-answers that control request with an error."""
+answers that control request with "Unsupported control request subtype: <subtype>" and no error code.
+State is per process, as in Claude Code. set_model sets the applied model (null, absent and "default" give
+claude-fake-default; "not-a-model" is refused, catalog_unknown; a non-string, invalid_request).
+set_permission_mode answers {"mode"} and a status frame for acceptEdits, auto, bypassPermissions, default,
+dontAsk and plan ("manual" is default); bypassPermissions needs --allow-dangerously-skip-permissions,
+--dangerously-skip-permissions or --permission-mode bypassPermissions (else bypass_not_launched), and is
+refused as bypass_disabled when <cwd>/.claude/settings.json or $CLAUDE_CONFIG_DIR/settings.json has
+permissions.disableBypassPermissionsMode "disable". apply_flag_settings shallow-merges into a flag layer (a
+top-level null clears the key); list_permission_rules lists each --add-dir (source cliArg) and the flag layer's
+permissions.additionalDirectories (source localSettings); get_settings answers the flag layer and the applied
+model. FAKE_CLAUDE_BYPASS=disabled|restricted refuses bypassPermissions whatever the argv;
+FAKE_CLAUDE_IGNORE_ALLOW_FLAG=1 behaves as a process launched before --allow-dangerously-skip-permissions
+was passed (the flag does not make bypass available); FAKE_CLAUDE_DEFAULT_MODE is the launch mode when
+--permission-mode is absent and effective.permissions.defaultMode in get_settings; FAKE_CLAUDE_DROP_DIRECTORY=<path>
+leaves that path out of list_permission_rules and FAKE_CLAUDE_RESOLVE_DIRECTORIES=1 lists the real paths;
+FAKE_CLAUDE_EXIT_ON_CONTROL=<subtype> exits with status 1 on that request, answering nothing. A paused replay
+answers the five settings requests and stays paused."""
 import json
 import os
 import sys
@@ -153,6 +169,13 @@ def wait_control_response(request_id):
 
 counter = 0
 
+DEFAULT_MODEL = "claude-fake-default"
+VALID_MODES = ["acceptEdits", "auto", "bypassPermissions", "default", "dontAsk", "plan"]
+SETTINGS_SUBTYPES = ("set_model", "set_permission_mode", "apply_flag_settings", "list_permission_rules", "get_settings")
+current_mode = arg("--permission-mode") or os.environ.get("FAKE_CLAUDE_DEFAULT_MODE") or "default"
+applied_model = arg("--model") or DEFAULT_MODEL
+flag_layer = {}
+
 
 def next_id(prefix):
     global counter
@@ -198,20 +221,120 @@ def result(user_uuid, is_error=False, text="", terminal_reason=None, subtype="su
           "permission_denials": [], "user_message_uuid": user_uuid, "errors": []})
 
 
+def respond(msg, payload=None):
+    send({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"],
+                                                   "response": {} if payload is None else payload}})
+
+
+def refuse(msg, text, code=None):
+    response = {"subtype": "error", "request_id": msg["request_id"], "error": text}
+    if code:
+        response["error_code"] = code
+    send({"type": "control_response", "response": response})
+
+
+def settings_disable_bypass():
+    paths = [os.path.join(os.getcwd(), ".claude", "settings.json")]
+    if os.environ.get("CLAUDE_CONFIG_DIR"):
+        paths.append(os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "settings.json"))
+    for path in paths:
+        try:
+            with open(path) as f:
+                if json.load(f).get("permissions", {}).get("disableBypassPermissionsMode") == "disable":
+                    return True
+        except (OSError, ValueError, AttributeError):
+            pass
+    return False
+
+
+def bypass_launched():
+    if "--dangerously-skip-permissions" in args or arg("--permission-mode") == "bypassPermissions":
+        return True
+    return "--allow-dangerously-skip-permissions" in args and not os.environ.get("FAKE_CLAUDE_IGNORE_ALLOW_FLAG")
+
+
+def answer_settings(msg):
+    global current_mode, applied_model
+    request = msg["request"]
+    subtype = request["subtype"]
+    if subtype == "set_model":
+        model = request.get("model")
+        if model is not None and not isinstance(model, str):
+            return refuse(msg, "set_model: model must be a string", "invalid_request")
+        if model == "not-a-model":
+            return refuse(msg, "Model 'not-a-model' not found", "catalog_unknown")
+        applied_model = DEFAULT_MODEL if model in (None, "default") else model
+        return respond(msg)
+    if subtype == "set_permission_mode":
+        mode = request.get("mode")
+        if mode == "manual":
+            mode = "default"
+        if mode not in VALID_MODES:
+            return refuse(msg, "Cannot set permission mode: must be one of " + ", ".join(VALID_MODES), "invalid_mode")
+        if mode == "bypassPermissions":
+            blocked = os.environ.get("FAKE_CLAUDE_BYPASS")
+            if blocked == "restricted":
+                return refuse(msg, "Cannot set permission mode to bypassPermissions in restricted mode", "bypass_restricted")
+            if blocked == "disabled" or settings_disable_bypass():
+                return refuse(msg, "Cannot set permission mode to bypassPermissions because it is disabled by settings or configuration", "bypass_disabled")
+            if not bypass_launched():
+                return refuse(msg, "Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions", "bypass_not_launched")
+        current_mode = mode
+        respond(msg, {"mode": mode})
+        send({"type": "system", "subtype": "status", "status": None, "permissionMode": mode, "uuid": next_id("uuid")})
+        return
+    if subtype == "apply_flag_settings":
+        for key, value in (request.get("settings") or {}).items():
+            if value is None:
+                flag_layer.pop(key, None)
+            else:
+                flag_layer[key] = value
+        return respond(msg)
+    if subtype == "list_permission_rules":
+        directories = [(value, "cliArg") for value in values_of("--add-dir")]
+        extra = (flag_layer.get("permissions") or {}).get("additionalDirectories") or []
+        directories += [(value, "localSettings") for value in extra]
+        drop = os.environ.get("FAKE_CLAUDE_DROP_DIRECTORY")
+        listed = []
+        for path, source in directories:
+            if path == drop:
+                continue
+            if os.environ.get("FAKE_CLAUDE_RESOLVE_DIRECTORIES"):
+                path = os.path.realpath(path)
+            listed.append({"path": path, "source": source})
+        return respond(msg, {"state": {"rules": [], "workspaceDirectories": listed, "originalCwd": os.getcwd(),
+                                       "managedOnly": False}})
+    permissions = {}
+    if os.environ.get("FAKE_CLAUDE_DEFAULT_MODE"):
+        permissions["defaultMode"] = os.environ["FAKE_CLAUDE_DEFAULT_MODE"]
+    respond(msg, {"effective": {"permissions": permissions},
+                  "sources": [{"source": "flagSettings", "settings": flag_layer}],
+                  "applied": {"model": applied_model, "effort": "medium"}})
+
+
+def values_of(name):
+    return [args[i + 1] for i, value in enumerate(args) if value == name and i + 1 < len(args)]
+
+
 def answer_control(msg):
     request = msg["request"]
+    if request.get("subtype") == os.environ.get("FAKE_CLAUDE_EXIT_ON_CONTROL"):
+        log("exiting on %s" % request.get("subtype"))
+        os._exit(1)
     if request.get("subtype") == "initialize":
         send({"type": "system", "subtype": "hook_started", "hook_name": "SessionStart:startup", "uuid": next_id("uuid")})
         send({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"], "response": {
             "commands": COMMANDS, "agents": [], "models": [], "account": {"email": "owner@example.com", "organization": "Owner",
                                                                     "subscriptionType": "max", "apiProvider": "firstParty"},
-            "current_permission_mode": "default", "session_state": "idle", "pid": os.getpid()}}})
+            "current_permission_mode": current_mode, "session_state": "idle", "pid": os.getpid()}}})
     elif request.get("subtype") == os.environ.get("FAKE_CLAUDE_REJECT_CONTROL"):
         send({"type": "control_response", "response": {"subtype": "error", "request_id": msg["request_id"],
-                                                       "error": "Unsupported control request: " + request["subtype"]}})
+                                                       "error": "Unsupported control request subtype: " + request["subtype"]}})
     elif request.get("subtype") == "interrupt":
         send({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"],
                                                        "response": {"still_queued": 0, "cancelled": False}}})
+    elif request.get("subtype") in SETTINGS_SUBTYPES:
+        answer_settings(msg)
     else:
         send({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"], "response": {}}})
 
@@ -266,6 +389,10 @@ def replay(msg, text):
             pending = read()
             if pending.get("type") == "control_request":
                 answer_control(pending)
+                # A settings request is answered and the replay stays paused; any other request,
+                # an interrupt or a stop_task among them, moves it on.
+                if pending["request"].get("subtype") in SETTINGS_SUBTYPES:
+                    continue
                 break
             if pending.get("type") == "user":
                 take(pending)
@@ -287,7 +414,7 @@ while True:
         continue
     record({"type": "user", "uuid": user_uuid, "message": {"role": "user", "content": text}})
     send({"type": "system", "subtype": "init", "cwd": os.getcwd(), "tools": ["Bash", "Read", "AskUserQuestion"],
-          "mcp_servers": [], "model": "claude-fake", "permissionMode": "default", "apiKeySource": "none",
+          "mcp_servers": [], "model": "claude-fake", "permissionMode": current_mode, "apiKeySource": "none",
           "claude_code_version": "2.1.282", "capabilities": ["interrupt_receipt_v1", "interrupt_cancel_queued_v1"], "uuid": next_id("uuid")})
     send({"type": "system", "subtype": "session_state_changed", "state": "running", "uuid": next_id("uuid")})
     if "--replay-user-messages" in args:
