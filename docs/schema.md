@@ -1,6 +1,6 @@
 # Schema
 
-Written on 2026-12-13 from the migrations up to: coordinator `0017` (registry `0002`), hub `0024`, mirror schema 12. Everything here is read from the migrations and the code that applies them; where they do not say, this file says so. When a migration lands after these, the migration is right and this file is stale.
+Written on 2026-12-13 from the migrations up to: coordinator `0018` (registry `0002`), hub `0024`, mirror schema 12. Everything here is read from the migrations and the code that applies them; where they do not say, this file says so. When a migration lands after these, the migration is right and this file is stale.
 
 There are three stores:
 
@@ -68,7 +68,7 @@ A configured runtime: Codex, Claude Code, B4, or an Agent Protocol peer. Created
 
 #### `threads` (synced)
 
-A conversation on one connection. Created by `0001`; changed by `0004`, `0008`, `0009`, `0011`, `0017`.
+A conversation on one connection. Created by `0001`; changed by `0004`, `0008`, `0009`, `0011`, `0017`, `0018`.
 
 | Column | Type | Null | Notes |
 | --- | --- | --- | --- |
@@ -85,6 +85,7 @@ A conversation on one connection. Created by `0001`; changed by `0004`, `0008`, 
 | `readTurnId` | text | yes | the read marker, the turn read through (`0004`, backfilled to the latest terminal turn); clocked |
 | `userDeletedAt` | text | yes | set when the owner deletes the thread; never cleared (`0008`); clocked |
 | `model`, `permission` | text | yes | the composer's choice (`0009`); clocked |
+| `tasksSeenAt` | text | yes | when the owner last looked at the thread's background tasks (`0018`); clocked and phone-writable |
 
 UNIQUE (`connectionId`, `nativeScope`, `nativeThreadId`); index `threadsByConnection` (`connectionId`, `updatedAt`); `threads_protocol_owner_key` UNIQUE (`id`, `connectionId`) (`0017`, for the protocol tables' foreign keys).
 
@@ -108,6 +109,27 @@ Index `turnsByThread` (`threadId`, `createdAt`); `turns_protocol_owner_key` UNIQ
 #### `displayItems` (synced)
 
 One transcript item. Created by `0001`. Columns: `id` text PK; `threadId` text not null, FK `threads` CASCADE; `turnId` text null, FK `turns` SET NULL; `nativeItemId` text null; `role`, `type` text not null; `payload` jsonb not null (over 1 MiB travels truncated, `SyncFilter`); `sequence` integer not null; `provenance` text not null, CHECK `live`, `snapshot`, `cache`; `createdAt` text not null. UNIQUE (`threadId`, `sequence`).
+
+#### `backgroundTasks` (synced)
+
+A long-running thing a turn left behind: a dev server, a watched command, a sub-agent's shell. Created by `0018`. Only the owning Mac writes it, so no column is clocked (a change logs whole on insert and per column on update, and a remote change to it is skipped); it goes to the hub whole (`SyncFilter` does not truncate it).
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | text | PK | |
+| `threadId` | text | no | FK `threads` ON DELETE CASCADE; index `backgroundTasksByThread` |
+| `turnId`, `displayItemId` | text | yes | no foreign key: a history reload rewrites a thread's items and the task outlives them |
+| `parentTaskId` | text | yes | the task that started this one |
+| `runtime`, `kind`, `nativeId` | text | no | UNIQUE (`threadId`, `nativeId`) |
+| `stopHandle` | text | yes | what the adapter needs to stop it |
+| `status` | text | no | `running`, `stopping`, `completed`, `failed`, `stopped`, `lost` |
+| `endReason` | text | yes | `exited`, `userStop`, `modelStop`, `threadDeleted`, `runtimeStopped`, `runtimeExited`, `coordinatorRestarted`, `vanished`, `evicted`, `unknown` |
+| `title` | text | no | default `''` |
+| `details` | jsonb | no | default `{}`; `{"v": 1, "command", "cwd", "url", "exitCode", "monitor", "backgroundedBy"}` |
+| `stopRequestedAt`, `endedAt` | text | yes | |
+| `startedAt`, `updatedAt` | text | no | |
+
+A finished row is kept 24 hours after `endedAt`, then removed.
 
 #### `runtimeRequests` (synced)
 

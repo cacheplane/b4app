@@ -25,6 +25,7 @@ private func thread(
         "0007_connection_usage", "0008_thread_delete", "0009_thread_runtime_choice", "0010_owned_rows",
         "0011_environments", "0012_app_folders", "0013_view_settings",
         "0014_connection_commands", "0015_density", "0016_turn_open_work", "0017_agent_protocol",
+        "0018_background_tasks",
       ])
     // Reopening the same database applies nothing further and keeps the data.
     _ = try db.insertConnection(connection("c1"))
@@ -36,6 +37,7 @@ private func thread(
         "0007_connection_usage", "0008_thread_delete", "0009_thread_runtime_choice", "0010_owned_rows",
         "0011_environments", "0012_app_folders", "0013_view_settings",
         "0014_connection_commands", "0015_density", "0016_turn_open_work", "0017_agent_protocol",
+        "0018_background_tasks",
       ])
     #expect(try again.connection(id: "c1")?.label == "c1")
     try again.close()
