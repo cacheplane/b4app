@@ -161,6 +161,7 @@ struct LayoutApp: App {
           table: "displayItems", rowId: "item-long-a", op: "insert", column: nil, value: .object(answer)),
       ])
     }
+    FixtureTrace.watchMainThread()
     let connection = FakeHubLinkConnection()
     self.connection = connection
     let relay = MirrorRelay(
@@ -214,6 +215,7 @@ struct LayoutApp: App {
         )
         .preferredColorScheme(ProcessInfo.processInfo.environment["LAYOUT_DARK"] == "1" ? .dark : .light)
         .overlay(alignment: .topLeading) { ReduceMotionProbe() }
+        .background { FixtureTouchTrace() }
         // Reduce Motion as the views read it, without changing the Simulator's own setting.
         .environment(
           \._accessibilityReduceMotion, ProcessInfo.processInfo.environment["LAYOUT_REDUCE_MOTION"] == "1"

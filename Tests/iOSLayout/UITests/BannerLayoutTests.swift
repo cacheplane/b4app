@@ -31,7 +31,7 @@ final class BannerLayoutTests: XCTestCase {
   }
 
   @MainActor
-  func launch(_ screen: String, notice: String = "sync") -> XCUIApplication {
+  func launch(_ screen: String, notice: String = "sync", holdThreadOpen: Bool = false) -> XCUIApplication {
     continueAfterFailure = false
     // Only from landscape, where the landscape journey can leave it. Asking for the orientation the
     // device has waits for a change that may never be confirmed (main acef750, run 43534874181, the
@@ -39,6 +39,7 @@ final class BannerLayoutTests: XCTestCase {
     if XCUIDevice.shared.orientation.isLandscape { XCUIDevice.shared.orientation = .portrait }
     let app = XCUIApplication()
     app.launchEnvironment = ["LAYOUT_SCREEN": screen, "LAYOUT_NOTICE": notice]
+    if holdThreadOpen { app.launchEnvironment["LAYOUT_HOLD_THREAD_OPEN"] = "1" }
     app.launch()
     launched = app
     return app
