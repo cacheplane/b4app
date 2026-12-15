@@ -1109,6 +1109,24 @@ import WorkspaceProtocol
     #expect(!ids(entries(items, turns: [turn()], open: ["t1"])).contains("output-k1"))
   }
 
+  /// Claude Code hands an agent's final message back as its call's output, sometimes inside a frame
+  /// that indents each line: the message already shows it, so the result is drawn once.
+  @Test func anOpenedAgentsOutputThatRepeatsItsLastMessageIsNotDrawnAgain() {
+    var items = oneAgent(running: false)
+    items[5] = native(message("m1", text: "Found it.\n- Store.swift, line 40."), parent: "k1")
+    items[1] = agent("k1", output: "Found it.\n- Store.swift, line 40.")
+    #expect(
+      ids(entries(items, turns: [turn()], open: ["t1", "k1"])) == [
+        "u1", "steps-t1", "k1", "c1", "c2", "m1", "c3",
+      ])
+    let framed = "[Subagent hand-back] The report follows:\n  Found it.\n  - Store.swift, line 40.\n"
+    items[1] = agent("k1", output: .string(framed))
+    #expect(!ids(entries(items, turns: [turn()], open: ["t1", "k1"])).contains("output-k1"))
+    // A last child that is a step, not a message: the output is the only place the result is drawn.
+    items[5] = native(command("c4"), parent: "k1")
+    #expect(ids(entries(items, turns: [turn()], open: ["t1", "k1"])).contains("output-k1"))
+  }
+
   @Test func oneChildIsOneStep() throws {
     let items = [user("u1"), agent("k1"), native(command("c1"), parent: "k1")]
     let call = try #require(row("k1", in: entries(items, turns: [turn()], open: ["t1"])))
