@@ -647,7 +647,7 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
   /// that from its replay (`noteSteer`): an item of the running turn, or a sent turn of its own. The
   /// pending send and its acknowledgement are left alone.
   public func steer(_ ref: NativeSessionRef, turn: ActiveTurnRef, text: String, itemId: String) async throws {
-    if ref.importDirectory != nil { try await ensureAccount(checking: ref) }
+    if ref.importDirectory != nil { _ = try await checkedProjects(ref) }
     let id = ref.nativeSessionId
     guard let session = sessions[id], await session.isRunning, trackers[id] != nil else {
       throw WorkspaceError(.endpointUnavailable, "No Claude process is running for this thread.")
@@ -895,7 +895,7 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
 
   /// A turn with no live process cannot still be running under this coordinator (D-016).
   public func reconcile(_ ref: NativeSessionRef, turn: ActiveTurnRef?) async throws -> ReconcileResult {
-    if ref.importDirectory != nil { try await ensureAccount(checking: ref) }
+    if ref.importDirectory != nil { _ = try await checkedProjects(ref) }
     if let session = sessions[ref.nativeSessionId], await session.isRunning {
       return ReconcileResult(snapshot: nil, activeTurnOutcome: .unknown)
     }
@@ -941,7 +941,35 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
     let tasks: ClaudeTaskFold
   }
 
-  private func importedSource(_ ref: NativeSessionRef) async throws -> ImportedSource {
+  /// Claude Code 2.1.282 publishes sessions/<pid>.json beside projects while a writer is
+  /// open, even between turns. A registration is positive evidence only. Older clients
+  /// may omit it and there is no atomic lease against a writer starting after this check.
+  private struct WriterRegistration: Decodable {
+    let pid: Int32
+    let sessionId: String
+  }
+
+  private func checkExternalWriter(_ id: String, projects: URL) async throws {
+    let ownPID = await sessions[id]?.processIdentifier
+    let directory = projects.deletingLastPathComponent().appendingPathComponent("sessions")
+    guard let type = try Self.entryType(directory) else { return }
+    guard type == .typeDirectory else { throw Self.unsafeSource }
+    let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+    for file in files where file.pathExtension == "json" {
+      guard let pid = Int32(file.deletingPathExtension().lastPathComponent),
+        pid > 0, pid != ownPID, ProcessInspector.isAlive(pid: pid),
+        try Self.entryType(file) == .typeRegular,
+        let data = try? Data(contentsOf: file),
+        let owner = try? JSONDecoder().decode(WriterRegistration.self, from: data),
+        owner.pid == pid, owner.sessionId == id
+      else { continue }
+      throw WorkspaceError(
+        .protocolInvalid, "This Claude Code session is open in another process. Close it and try again.",
+        details: ["reason": "native_session_busy"])
+    }
+  }
+
+  private func checkedProjects(_ ref: NativeSessionRef) async throws -> URL {
     let id = ref.nativeSessionId
     guard id.wholeMatch(of: /[A-Za-z0-9_-]+/) != nil else {
       throw WorkspaceError(.protocolInvalid, "Unsafe Claude Code session id.")
@@ -951,7 +979,21 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
       throw WorkspaceError(.endpointUnavailable, "Claude Code did not identify its projects folder.")
     }
     do {
-      let file = try Self.uniqueTranscript(id: id, root: URL(fileURLWithPath: root))
+      let projects = URL(fileURLWithPath: root)
+      try await checkExternalWriter(id, projects: projects)
+      return projects
+    } catch let error as WorkspaceError {
+      throw error
+    } catch {
+      throw WorkspaceError(.endpointUnavailable, "Could not check for another Claude Code session writer.")
+    }
+  }
+
+  private func importedSource(_ ref: NativeSessionRef) async throws -> ImportedSource {
+    let id = ref.nativeSessionId
+    let projects = try await checkedProjects(ref)
+    do {
+      let file = try Self.uniqueTranscript(id: id, root: projects)
       let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n").map(String.init)
       try ClaudeTurnTracker.validateImport(lines, session: ref)
       let agents = try Self.agentTranscripts(beside: file.path, sessionId: id, strict: true)

@@ -157,7 +157,9 @@ let package = Package(
     .testTarget(
       name: "B4AdapterTests", dependencies: ["B4Adapter"], exclude: ["Fixtures"], swiftSettings: concurrency),
     .testTarget(
-      name: "CoordinatorTests", dependencies: ["Coordinator", "NIOTransport"], swiftSettings: concurrency),
+      name: "CoordinatorTests",
+      dependencies: ["Coordinator", "NIOTransport", "CodexAdapter", "ClaudeAdapter"],
+      swiftSettings: concurrency),
     // Model-level tests of the shared UI against a real in-process coordinator (macOS only).
     .testTarget(
       name: "WorkspaceUITests",

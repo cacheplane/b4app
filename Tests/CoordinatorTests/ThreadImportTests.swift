@@ -191,6 +191,23 @@ import WorkspaceProtocol
     await next.stop()
   }
 
+  @Test func longHistorySurvivesPagingAndAnIdenticalRefreshWithoutNewChanges() async throws {
+    let h = try await Harness.start()
+    let c = try await h.addCodex()
+    let count = 1201
+    let thread = try await importing(h, c, session: "thr_count_\(count)")
+    let read = try await h.read(thread)
+    #expect(read.items.compactMap(\.nativeItemId) == (0..<count).map { "msg_\($0)" })
+    #expect(read.items.map(\.sequence) == Array(0..<count))
+    #expect(read.turns.isEmpty)
+    let db = h.coordinator.database
+    let seq = try db.changes(after: 0).last?.seq ?? 0
+    let checked = try await reconcile(h, thread)
+    #expect(checked.items.map(\.id) == read.items.map(\.id))
+    #expect(try !db.changes(after: seq).contains { $0.table == "displayItems" })
+    await h.stop()
+  }
+
   @Test func initialReadsReleaseTheirWriterOnFailureAndSuccess() async throws {
     let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: file) }

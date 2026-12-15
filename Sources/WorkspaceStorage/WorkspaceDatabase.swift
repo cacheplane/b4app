@@ -917,8 +917,27 @@ public final class WorkspaceDatabase: Sendable {
         summary.removed += 1
       }
     }
-    // Rechecking identical history must not republish the transcript to the hub.
-    if preservingImportedRows, ordered == cached { return SnapshotMerge(skipped: ordered.count) }
+    // Renumbering uses temporary negative positions. The hub sends changes in batches, so
+    // those positions can reach a phone before their replacements. When existing items keep
+    // their positions, update only changed payloads and insert the tail at its final positions.
+    if preservingImportedRows, ordered.count >= cached.count,
+      cached.indices.allSatisfy({ cached[$0].sequence == $0 && cached[$0].id == ordered[$0].id })
+    {
+      var result = SnapshotMerge()
+      for (index, var row) in ordered.enumerated() {
+        row.sequence = index
+        if index >= cached.count {
+          try insert(c, "displayItems", row)
+          result.inserted += 1
+        } else if row != cached[index] {
+          try update(c, "displayItems", row)
+          result.updated += 1
+        } else {
+          result.skipped += 1
+        }
+      }
+      return result
+    }
     // (threadId, sequence) is unique: park the existing rows below zero before renumbering so no
     // intermediate state collides.
     for (index, var row) in ordered.enumerated() where usedRows.contains(row.id) || row.provenance == .live {
