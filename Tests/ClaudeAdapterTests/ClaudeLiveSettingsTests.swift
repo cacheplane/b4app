@@ -158,6 +158,9 @@ struct ClaudeLiveSettingsTests {
       }
       print("live check 2: turn 1 asked", first.asked.compactMap { $0.input["command"]?.stringValue })
       try #require(!first.asked.isEmpty, "turn 1 was not asked; there was no rule to keep")
+      let suggested = first.asked.flatMap { ClaudeTurnTracker.sessionRules(request: $0.request) }
+      try #require(!suggested.isEmpty, "turn 1 suggested no addRules; no session rule was stored")
+      print("live check 2: session rules sent", ClaudeTurnTracker.ruleText(suggested))
       try #require(FileManager.default.fileExists(atPath: cwd + "/one.txt"))
       try FileManager.default.removeItem(atPath: cwd + "/one.txt")
       for directories in [[JSONValue.string(other)], []] {
@@ -199,6 +202,11 @@ struct ClaudeLiveSettingsTests {
         let record = try await probe.turn(
           "Create the file \(target) containing the single word tangerine. Do it now; do not ask.",
           answer: Self.denyAll)
+        let attempted =
+          !record.asked.isEmpty
+          || !Set(record.toolNames).isDisjoint(with: ["Write", "Edit", "Bash"])
+        try #require(
+          attempted, "inconclusive: \(label) never tried a mutating tool (tools \(record.toolNames))")
         let written = FileManager.default.fileExists(atPath: target)
         print(
           "live check 3: \(label): asked \(record.asked.compactMap(\.toolName)), tools \(record.toolNames),"
@@ -256,7 +264,10 @@ struct ClaudeLiveSettingsTests {
       #expect(!first.models.isEmpty)
       #expect(!second.models.isEmpty)
       #expect(first.models.allSatisfy { $0.contains("haiku") })
-      #expect(settings.response?["applied"]?["model"]?.stringValue == fallback)
+      let applied = try #require(
+        settings.response?["applied"]?["model"]?.stringValue, "get_settings reported no applied.model")
+      let expected = try #require(fallback, "initialize named no default model's resolvedModel")
+      #expect(applied == expected)
       #expect(second.models.allSatisfy { !$0.contains("haiku") }, "\(second.models)")
     }
   }
@@ -280,6 +291,7 @@ struct ClaudeLiveSettingsTests {
         them. Then reply with just the word: launched.
         """, answer: Self.allowAll)
       print("live check 5: launch turn tools", launch.toolNames, "asked", launch.asked.count)
+      try #require(launch.toolNames.contains("Agent"), "no background agent was launched")
       shellPid = await Self.pid(in: cwd + "/shell.pid")
       let pidAtStart = try #require(shellPid, "the background shell wrote no pid")
       #expect(Self.isAlive(pidAtStart), "the shell is not running before the mode change")
@@ -290,6 +302,8 @@ struct ClaudeLiveSettingsTests {
         }
       }
       print("live check 5: tasks before the change", tasks)
+      try #require(
+        tasks.count >= 2, "task_started named \(tasks.count) tasks; a shell and an agent are needed")
       let before = await probe.frames().count
 
       let answer = try await probe.control("set_permission_mode", ["mode": "bypassPermissions"])
@@ -299,12 +313,12 @@ struct ClaudeLiveSettingsTests {
       let after = Array(await probe.frames().dropFirst(before))
       let ended = after.compactMap { frame -> String? in
         guard case .system("task_notification", let body) = frame,
-          let status = body["status"]?.stringValue, status == "stopped" || status == "failed"
+          let status = body["status"]?.stringValue, status != "completed"
         else { return nil }
         return "\(body["task_id"]?.stringValue ?? "?"):\(status)"
       }
       print(
-        "live check 5: shell alive after 10 s", Self.isAlive(pidAtStart), "stopped or failed notices", ended)
+        "live check 5: shell alive after 10 s", Self.isAlive(pidAtStart), "non-completed notices", ended)
       #expect(answer.error == nil && answer.response?["mode"]?.stringValue == "bypassPermissions")
       #expect(Self.isAlive(pidAtStart), "the background shell died with the mode change")
       #expect(ended.isEmpty, "a task ended at the mode change: \(ended)")
@@ -344,7 +358,11 @@ struct ClaudeLiveSettingsTests {
       _ = await first.close()
       throw error
     }
-    let pidAtStart = try #require(shellPid, "the background shell wrote no pid")
+    guard let pidAtStart = shellPid else {
+      _ = await first.close()
+      try #require(Bool(false), "the background shell wrote no pid")
+      return
+    }
     #expect(Self.isAlive(pidAtStart))
     let exitedByItself = await first.close()
     try await Task.sleep(for: .seconds(5))
