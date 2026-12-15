@@ -75,4 +75,77 @@ import WorkspaceProtocol
       #expect(LLA.Metrics.sidebarWidth - ThreadRow.fillInset - ThreadRow.contentInset == 224)
     #endif
   }
+
+  @Test func theFullRowsLinesAddUpOnBothPlatforms() {
+    let mac = ThreadRowMetrics.mac
+    #expect([mac.verticalPadding, mac.titleLine, mac.lineGap, mac.statusLine] == [6, 16, 2, 14])
+    #expect(mac.verticalPadding * 2 + mac.titleLine + mac.lineGap + mac.statusLine == 44)
+    #expect(mac.height == 44 && mac.columnGap == 8 && mac.statusSize == 11)
+    let phone = ThreadRowMetrics.phone
+    #expect([phone.verticalPadding, phone.titleLine, phone.lineGap, phone.statusLine] == [9, 22, 2, 18])
+    #expect(phone.verticalPadding * 2 + phone.titleLine + phone.lineGap + phone.statusLine == 60)
+    #expect(phone.height == 60 && phone.columnGap == 10 && phone.statusSize == 13)
+    // The accessories: a 9 pt glyph and 10.5 pt mono on the Mac, 10 and 12 on the phone, 8 pt apart.
+    #expect(mac.accessoryGlyph == 9 && mac.accessoryText == 10.5 && mac.accessorySpacing == 8)
+    #expect(phone.accessoryGlyph == 10 && phone.accessoryText == 12 && phone.accessorySpacing == 8)
+    #expect(mac.accessoryInnerGap == 3 && phone.accessoryInnerGap == 3)
+    #expect(mac.lineGap == 2 && phone.lineGap == 2)
+    // Apple's 11 pt floor holds on the phone; the Mac's row is on the 2 pt grid.
+    #expect(phone.statusSize >= 11 && phone.accessoryText >= 11)
+    #expect(ThreadRowMetrics.current == .mac)  // this target runs on the Mac
+    // The quiet rows are unchanged.
+    #expect(LLA.Metrics.threadRowTiny == 20 && LLA.Metrics.threadRow == 28)
+  }
+
+  private static func thread(in state: ThreadState) -> ConversationThread {
+    let id = "row-\(state)"
+    switch state {
+    case .approve:
+      var thread = ListFixture.thread(
+        id, "Approve", environment: nil, turn: "t-\(id)", status: .waitingForUser, pending: 1, at: 50)
+      thread.activity?.pendingApprovals = 1
+      return thread
+    case .reply:
+      return ListFixture.thread(
+        id, "Reply", environment: nil, turn: "t-\(id)", status: .waitingForUser, pending: 1, at: 50)
+    case .failed:
+      return ListFixture.thread(
+        id, "Failed", environment: nil, turn: "t-\(id)", status: .terminal, outcome: .failed, at: 50)
+    case .finished:
+      return ListFixture.thread(
+        id, "Finished", environment: nil, turn: "t-\(id)", status: .terminal, outcome: .completed, at: 50)
+    case .working:
+      return ListFixture.thread(id, "Working", environment: nil, turn: "t-\(id)", status: .running, at: 50)
+    case .quiet:
+      return ListFixture.thread(
+        id, "Quiet", environment: nil, turn: "t-\(id)", status: .terminal, outcome: .completed,
+        read: "t-\(id)", at: 50)
+    }
+  }
+
+  @Test func everyStateButQuietIsFullSize() {
+    for state in ThreadState.allCases {
+      let thread = Self.thread(in: state)
+      #expect(Attention.state(of: thread) == state)
+      #expect(ThreadRowSize.of(thread, selection: nil) == (state == .quiet ? .quiet : .full), "\(state)")
+    }
+  }
+
+  @Test func aHeldSelectedThreadKeepsItsSize() {
+    let read = Self.thread(in: .quiet)
+    let held = ListLayout.Selection(threadId: read.id, held: .finished)
+    #expect(ThreadRowSize.of(read, selection: held) == .full)
+    // Selected with no hold, or another thread selected: quiet.
+    #expect(ThreadRowSize.of(read, selection: ListLayout.Selection(threadId: read.id, held: nil)) == .quiet)
+    #expect(
+      ThreadRowSize.of(read, selection: ListLayout.Selection(threadId: "other", held: .approve)) == .quiet)
+  }
+
+  @Test func theModelSizesARowByItsSelection() async throws {
+    let model = try await ListFixture.model()
+    let quiet = try #require(model.threads.first { $0.id == "quiet" })
+    let unread = try #require(model.threads.first { $0.id == "unread" })
+    #expect(model.rowSize(for: quiet) == .quiet)
+    #expect(model.rowSize(for: unread) == .full)
+  }
 }

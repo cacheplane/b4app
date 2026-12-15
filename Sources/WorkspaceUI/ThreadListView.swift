@@ -20,6 +20,11 @@ extension WorkspaceModel {
     return environments.first { $0.id == id }?.displayName
   }
 
+  /// Whether a thread's row is drawn full-size (two lines) or quiet, by the selection the list ranks by.
+  func rowSize(for thread: ConversationThread) -> ThreadRowSize {
+    ThreadRowSize.of(thread, selection: listSelection)
+  }
+
   /// A read reply exists to un-read only when the thread has a latest turn, it ended, and it was read:
   /// quiet, or failed and read (a failure stays failed once read, but un-reading it puts it back in
   /// the badge).
