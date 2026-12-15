@@ -94,7 +94,9 @@ import WorkspaceProtocol
     #expect(close.payload["item"]?["status"]?.stringValue == "completed")
     #expect(close.nativeIds["turnId"] == receipt.nativeTurnId)
     #expect(elapsed >= .milliseconds(1500), "released after \(elapsed)")
-    #expect(elapsed <= .seconds(5), "released after \(elapsed)")
+    // The hold is 2 s; a busy CI runner has released it 5.005 s after the finish (run 49428532503), so
+    // the bound only says the close was not held for good.
+    #expect(elapsed <= .seconds(8), "released after \(elapsed)")
     await rig.adapter.dispose()
   }
 
