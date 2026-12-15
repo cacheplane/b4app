@@ -230,7 +230,6 @@ import WorkspaceProtocol
     #expect(layout([quiet], ViewSettings(quietThreads: .hidden)).stowing == nil)
     // Rows, or another arrangement, stow nothing.
     #expect(layout(both).stowing == nil)
-    #expect(layout(both, ViewSettings(density: .dense)).stowing == nil)
     #expect(
       layout(both, ViewSettings(arrangement: .byEnvironment, quietThreads: .collapsed)).stowing == nil)
 
@@ -267,24 +266,6 @@ import WorkspaceProtocol
     #expect(layout(archivedOnly).saysNoThreadsYet(hasLiveThreads: false))
     #expect(layout([]).saysNoThreadsYet(hasLiveThreads: false))
     #expect(!layout([thread("q", .quiet, at: 1)]).saysNoThreadsYet(hasLiveThreads: true))
-  }
-
-  /// The layout does not know row size: Shown builds the same rows at either density, and Collapsed
-  /// and Hidden are unchanged by it. The Mac's views always draw the quiet rows tight.
-  @Test func densityDoesNotChangeTheLayout() throws {
-    let built = try #require(parts(layout(mixed, ViewSettings(density: .dense))))
-    #expect(built.top.count == 5)
-    guard case .rows(let lower) = built.lower else {
-      Issue.record("Dense draws rows: \(built.lower)")
-      return
-    }
-    #expect(lower.map(\.id) == ["working-new", "working-old", "quiet-new", "quiet-old"])
-    #expect(try #require(parts(layout(mixed))).lower == .rows(lower))
-    for mode in ViewSettings.QuietThreads.allCases {
-      #expect(
-        layout(mixed, ViewSettings(quietThreads: mode, density: .dense))
-          == layout(mixed, ViewSettings(quietThreads: mode)))
-    }
   }
 
   // MARK: By environment
@@ -421,12 +402,8 @@ import WorkspaceProtocol
       try #require(parts(layout(threads, ViewSettings(quietThreads: .collapsed), selection: onTop))).lower
         == .collapsed(count: 3, working: 1, threads: Array(threads[1...]), selected: nil))
 
-    // Shown draws every row already, at either density: a selection changes nothing.
-    for density in ViewSettings.Density.allCases {
-      #expect(
-        layout(threads, ViewSettings(density: density), selection: onQuiet)
-          == layout(threads, ViewSettings(density: density)))
-    }
+    // Shown draws every row already: a selection changes nothing.
+    #expect(layout(threads, ViewSettings(), selection: onQuiet) == layout(threads, ViewSettings()))
   }
 
   /// C6: the selected thread is ordered by the most urgent state it has had since it was selected

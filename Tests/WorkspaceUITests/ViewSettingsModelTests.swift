@@ -100,11 +100,11 @@ import WorkspaceProtocol
 
   @Test func aRefusedSetPutsTheOldValueBack() async throws {
     let transport = ScriptedTransport()
-    transport.script(.viewSettingsGet, [try Self.reply(ViewSettings(density: .dense))])
+    transport.script(.viewSettingsGet, [try Self.reply(ViewSettings(quietThreads: .collapsed))])
     let model = try await Self.connected(transport)
     transport.script(.viewSettingsSet, [.failure(WorkspaceError(.endpointUnavailable, "The Mac is away."))])
     await model.setArrangement(.byEnvironment)
-    #expect(model.viewSettings == ViewSettings(density: .dense))
+    #expect(model.viewSettings == ViewSettings(quietThreads: .collapsed))
     // The sidebar's error line says why.
     #expect(model.lastError?.contains("The Mac is away.") == true)
 
@@ -160,15 +160,16 @@ import WorkspaceProtocol
     let model = try await Self.connected(transport)
     // The overtaken read is made again, and that one sees what the store now holds: the two newer
     // values, and a field neither of them touched.
-    let current = ViewSettings(arrangement: .byEnvironment, density: .dense)
-    let reread = ViewSettings(arrangement: .byEnvironment, showArchived: true, density: .dense)
+    let current = ViewSettings(arrangement: .byEnvironment, quietThreads: .collapsed)
+    let reread = ViewSettings(
+      arrangement: .byEnvironment, quietThreads: .collapsed, showArchived: true)
     transport.script(.viewSettingsGet, [.hold, try Self.reply(reread)])
     let read = Task { await model.refreshViewSettings() }
     try await waitUntil("the read is out") { transport.heldCount(.viewSettingsGet) == 1 }
     transport.script(.viewSettingsSet, [try Self.reply(ViewSettings(arrangement: .byEnvironment))])
     await model.setArrangement(.byEnvironment)
     transport.emit(try .viewSettingsChanged(current))
-    try await waitUntil("the change") { model.viewSettings.density == .dense }
+    try await waitUntil("the change") { model.viewSettings.quietThreads == .collapsed }
     // The read's row is from before both.
     transport.release(.viewSettingsGet, with: try Self.reply(ViewSettings()))
     await read.value
@@ -235,14 +236,14 @@ import WorkspaceProtocol
   }
 
   @Test func thePhoneReadsTheStoredValuesAndSendsNothing() async throws {
-    let dense = ViewSettings(density: .dense)
+    let stored = ViewSettings(quietThreads: .collapsed)
     let transport = ScriptedTransport()
-    transport.script(.viewSettingsGet, [try Self.reply(dense)])
+    transport.script(.viewSettingsGet, [try Self.reply(stored)])
     let phone = try await Self.connected(transport, phone: true)
-    #expect(phone.viewSettings == dense)
-    transport.emit(try .viewSettingsChanged(ViewSettings(showArchived: true, density: .dense)))
+    #expect(phone.viewSettings == stored)
+    transport.emit(try .viewSettingsChanged(ViewSettings(quietThreads: .collapsed, showArchived: true)))
     try await waitUntil("the change") { phone.viewSettings.showArchived }
-    #expect(phone.viewSettings.density == .dense)
+    #expect(phone.viewSettings.quietThreads == .collapsed)
     // Reading alone never writes.
     #expect(transport.recorded(.viewSettingsSet).isEmpty)
     await phone.disconnect()
@@ -256,46 +257,6 @@ import WorkspaceProtocol
     #expect(transport.recorded(.viewSettingsSet).map(\.params) == [["quietThreads": "collapsed"]])
     #expect(phone.viewSettings.quietThreads == .collapsed)
     await phone.disconnect()
-  }
-
-  @Test func aDensitySetShowsAtOnceAndSendsOnlyDensity() async throws {
-    let transport = ScriptedTransport()
-    transport.script(.viewSettingsGet, [try Self.reply(ViewSettings(quietThreads: .collapsed))])
-    let model = try await Self.connected(transport)
-    transport.script(.viewSettingsSet, [.hold])
-    let write = Task { await model.setDensity(.dense) }
-    try await waitUntil("the set is out") { transport.heldCount(.viewSettingsSet) == 1 }
-    // Shown before the answer, the other fields untouched.
-    #expect(model.viewSettings == ViewSettings(quietThreads: .collapsed, density: .dense))
-    let call = try #require(transport.recorded(.viewSettingsSet).first)
-    #expect(call.params == ["density": "dense"])
-    #expect(call.operationId != nil)
-    #expect(
-      transport.release(
-        .viewSettingsSet, with: try Self.reply(ViewSettings(quietThreads: .collapsed, density: .dense))))
-    await write.value
-    #expect(model.viewSettings == ViewSettings(quietThreads: .collapsed, density: .dense))
-
-    // A refusal puts the old density back.
-    transport.script(.viewSettingsSet, [.failure(WorkspaceError(.endpointUnavailable, "The Mac is away."))])
-    await model.setDensity(.normal)
-    #expect(model.viewSettings == ViewSettings(quietThreads: .collapsed, density: .dense))
-    await model.disconnect()
-  }
-
-  @Test func aSlowReadDoesNotUndoADensitySet() async throws {
-    let transport = ScriptedTransport()
-    let model = try await Self.connected(transport)
-    transport.script(.viewSettingsGet, [.hold])
-    let read = Task { await model.refreshViewSettings() }
-    try await waitUntil("the read is out") { transport.heldCount(.viewSettingsGet) == 1 }
-    transport.script(.viewSettingsSet, [try Self.reply(ViewSettings(density: .dense))])
-    await model.setDensity(.dense)
-    // The read's row is from before the set.
-    transport.release(.viewSettingsGet, with: try Self.reply(ViewSettings()))
-    await read.value
-    #expect(model.viewSettings == ViewSettings(density: .dense))
-    await model.disconnect()
   }
 
   @Test func quietThreadsIsDisabledByEnvironment() {

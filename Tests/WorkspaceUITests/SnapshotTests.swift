@@ -640,14 +640,6 @@ private final class BackgroundWindow: NSWindow {
     try await render("macSidebar-byEnvironment", size: size) { list(open: false) }
   }
 
-  /// Settings, Display: the Dense switch and its description.
-  @Test func displaySettingsPage() async throws {
-    let model = try await ListFixture.model()
-    try await render("displaySettings", size: CGSize(width: 560, height: 200)) {
-      DisplaySettingsView(model: model)
-    }
-  }
-
   /// The iPhone list (new-thread composer spec, "The iPhone"; mockup screen 1): the header's avatar,
   /// filter, and search, the threads, and the "New thread" field at the bottom; then the same with a
   /// notice above the field. The header is the iOS navigation bar, which macOS cannot draw, so a row of

@@ -499,7 +499,7 @@ struct FlatThreadRows: View {
         let afterSelected = selected.isEmpty ? lowerGap : LLA.Metrics.rowGap
         switch lower {
         case .rows(let threads):
-          // The phone keeps its 44 pt rows at any density.
+          // The phone has one row size: 44 pt.
           rows(threads, gap: lowerGap)
         case .collapsed(let count, let working, let threads, _) where count > 0:
           StowedThreadsRow(
