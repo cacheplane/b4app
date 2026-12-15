@@ -35,7 +35,8 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
   private let clientVersion: String
   private let managedSettingsPath: String
   private var sessions: [String: ClaudeSession] = [:]
-  /// Per live session, what its process was launched with or last switched to.
+  /// Per live session, what its process was launched with, then each setting as Claude Code accepted a
+  /// change to it (`settle`). A refused change is not recorded, so the next send asks again.
   private var applied: [String: Settings] = [:]
   /// Set by `dispose()`, for good: no `claude` process is started after it.
   private var disposed = false
@@ -421,7 +422,7 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
       try await request()
     } catch {
       let failure = WorkspaceError.from(error)
-      guard failure.code == .internalError else { throw failure }
+      guard Self.isRefusal(failure) else { throw failure }
       logger.warning("\(control, privacy: .public) refused: \(failure.message, privacy: .private)")
       var details: [String: JSONValue] = ["control": .string(control)]
       if let code = failure.details?["errorCode"] { details["errorCode"] = code }
@@ -430,17 +431,98 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
     }
   }
 
-  /// Run a control request that changes a live session; Claude Code refusing it fails the turn.
-  private func change(_ control: String, _ request: () async throws -> Void) async throws {
+  /// Bring the live process to `wanted`: model, folders, permission, in that order, each only when it
+  /// differs from what was applied, each recorded as it succeeds. Returns a restart cause when Claude
+  /// Code refused one of them and a launch with `wanted` as flags would apply it; nil when the process
+  /// now runs as wanted or no process is live. Throws what a restart would not fix. `workingDirectory`
+  /// is the send's, for the folder confirmation (a folder inside it counts as listed).
+  private func settle(id: String, wanted: Settings, workingDirectory: String) async throws -> String? {
+    guard let live = sessions[id], await live.isRunning, let current = applied[id] else { return nil }
+    if wanted.model != current.model {
+      if let cause = try await ask("set_model", { try await live.setModel(wanted.model) }) { return cause }
+      applied[id]?.model = wanted.model
+    }
+    if Set(wanted.directories) != Set(current.directories) {
+      // A folder refusal is never a restart cause: nothing passes `--add-dir`.
+      try await applyDirectories(
+        wanted.directories, replacing: current.directories, workingDirectory: workingDirectory, on: live)
+      applied[id]?.directories = wanted.directories
+    }
+    if wanted.permission != current.permission {
+      if let mode = wanted.permission {
+        var echoed: String?
+        if let cause = try await ask(
+          "set_permission_mode", { echoed = try await live.setPermissionMode(mode) })
+        {
+          return cause
+        }
+        applied[id]?.permission = echoed ?? mode
+      } else {
+        // Cleared: back to the mode the settings name, else Claude Code's own "default".
+        var fallback = "default"
+        if let cause = try await ask(
+          "get_settings",
+          {
+            let answer = try await live.getSettings()
+            fallback = answer["effective"]?["permissions"]?["defaultMode"]?.stringValue ?? "default"
+          })
+        {
+          return cause
+        }
+        if let cause = try await ask("set_permission_mode", { try await live.setPermissionMode(fallback) }) {
+          return cause
+        }
+        applied[id]?.permission = nil
+      }
+    }
+    return nil
+  }
+
+  /// Run one of `settle`'s control requests. Nil when Claude Code took it; a restart cause when it refused
+  /// it and a launch would apply it. Any other refusal is thrown `unsupportedCapability` with the control
+  /// and Claude Code's error code; a timeout or an exit (`endpointUnavailable`) is rethrown unchanged.
+  private func ask(_ control: String, _ request: () async throws -> Void) async throws -> String? {
     do {
       try await request()
+      return nil
     } catch {
       let failure = WorkspaceError.from(error)
-      // A refusal (`control_response` error); a timeout or an exit keeps its own code.
-      guard failure.code == .internalError else { throw failure }
+      guard Self.isRefusal(failure) else { throw failure }
+      if let cause = Self.restartCause(control: control, refusal: failure) {
+        logger.info("\(control, privacy: .public) refused (\(cause, privacy: .public)): a restart applies it")
+        return cause
+      }
+      let code = failure.details?["errorCode"]?.stringValue
+      var details: [String: JSONValue] = ["control": .string(control)]
+      if let code { details["errorCode"] = .string(code) }
+      if code == "bypass_disabled" || code == "bypass_restricted" {
+        details["reason"] = "bypass_unavailable"
+        throw WorkspaceError(
+          .unsupportedCapability, "Claude Code's settings do not allow Bypass permissions here.",
+          details: .object(details))
+      }
       throw WorkspaceError(
         .unsupportedCapability, "Claude Code refused \(control): \(failure.message)",
-        details: ["control": .string(control)])
+        details: .object(details))
+    }
+  }
+
+  /// Whether `failure` is Claude Code's `control_response` error (`ClaudeSession.dispatch`), not a
+  /// timeout or an exit.
+  private static func isRefusal(_ failure: WorkspaceError) -> Bool {
+    failure.code == .internalError && failure.details?["refused"] == true
+  }
+
+  /// Why only a fresh launch can apply what a refused request asked for; nil when a launch would be
+  /// refused too. `bypass_not_launched` for that code; "<control>_refused" for a refusal of `set_model`,
+  /// `set_permission_mode` or `get_settings` that carries no `error_code` (the shape of a subtype a
+  /// Claude Code does not know); nil for every other code and every other control.
+  static func restartCause(control: String, refusal: WorkspaceError) -> String? {
+    switch refusal.details?["errorCode"]?.stringValue {
+    case "bypass_not_launched": "bypass_not_launched"
+    case nil where ["set_model", "set_permission_mode", "get_settings"].contains(control):
+      "\(control)_refused"
+    default: nil
     }
   }
 
@@ -488,36 +570,13 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
     let directory = input.workingDirectory ?? NSHomeDirectory()
     let wanted = Self.settings(input)
     let session: ClaudeSession
-    if await needsRestart(id: id, wanted: wanted) {
-      try refuseUnderOpenWork(id)
-      session = try await restart(id: id, workingDirectory: directory, settings: wanted)
-    } else if let live = sessions[id], await live.isRunning, let current = applied[id] {
-      if wanted.model != current.model {
-        try await change("set_model") { try await live.setModel(wanted.model) }
-        applied[id]?.model = wanted.model
+    if let live = sessions[id], await live.isRunning, applied[id] != nil {
+      if try await settle(id: id, wanted: wanted, workingDirectory: directory) != nil {
+        try refuseUnderOpenWork(id)
+        session = try await restart(id: id, workingDirectory: directory, settings: wanted)
+      } else {
+        session = live
       }
-      if Set(wanted.directories) != Set(current.directories) {
-        try await applyDirectories(
-          wanted.directories, replacing: current.directories, workingDirectory: directory, on: live)
-        applied[id]?.directories = wanted.directories
-      }
-      if wanted.permission != current.permission {
-        if let mode = wanted.permission {
-          var echoed: String?
-          try await change("set_permission_mode") { echoed = try await live.setPermissionMode(mode) }
-          applied[id]?.permission = echoed ?? mode
-        } else {
-          // Cleared: back to the mode the settings name, else Claude Code's own "default".
-          var fallback = "default"
-          try await change("get_settings") {
-            let answer = try await live.getSettings()
-            fallback = answer["effective"]?["permissions"]?["defaultMode"]?.stringValue ?? "default"
-          }
-          try await change("set_permission_mode") { try await live.setPermissionMode(fallback) }
-          applied[id]?.permission = nil
-        }
-      }
-      session = live
     } else {
       session = try await startSession(id: id, workingDirectory: directory, resume: true, settings: wanted)
     }
@@ -592,14 +651,6 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
       directories: input.additionalDirectories)
   }
 
-  /// Whether a send with `wanted` would stop the session's live process and start it again. Claude Code
-  /// does not switch a live process into `bypassPermissions` unless it launched in it. No live process: no restart.
-  private func needsRestart(id: String, wanted: Settings) async -> Bool {
-    guard let live = sessions[id], await live.isRunning, let current = applied[id] else { return false }
-    let bypassing = wanted.permission == "bypassPermissions" && current.permission != "bypassPermissions"
-    return bypassing
-  }
-
   /// A restart would kill the session's background agents and shells: refused while any runs (reason
   /// `open_work`).
   private func refuseUnderOpenWork(_ id: String) throws {
@@ -615,7 +666,11 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
 
   public func admitSend(_ ref: NativeSessionRef, input: TurnInput) async throws {
     let id = ref.nativeSessionId
-    if await needsRestart(id: id, wanted: Self.settings(input)) { try refuseUnderOpenWork(id) }
+    let wanted = Self.settings(input)
+    let directory = input.workingDirectory ?? NSHomeDirectory()
+    if try await settle(id: id, wanted: wanted, workingDirectory: directory) != nil {
+      try refuseUnderOpenWork(id)
+    }
   }
 
   /// The same `interrupt` control request as Stop: Claude Code kills its background agents, and their rows

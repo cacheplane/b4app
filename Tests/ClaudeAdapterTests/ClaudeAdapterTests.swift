@@ -51,6 +51,18 @@ private let clean = ["PATH": "/usr/bin"]
 }
 
 @Suite struct ClaudeStreamTests {
+  @Test func aControlErrorCarriesItsCode() {
+    let frame = ClaudeStream.decodeFrame(
+      #"{"type":"control_response","response":{"subtype":"error","request_id":"r2","error":"no","error_code":"bypass_not_launched"}}"#
+    )
+    guard case .controlResponse(let response) = frame else {
+      Issue.record("not a control response")
+      return
+    }
+    #expect(response.errorCode == "bypass_not_launched")
+    #expect(response.error == "no")
+  }
+
   @Test func theAllowFlagFollowsThePermissionMode() throws {
     var options = ClaudeStream.LaunchOptions()
     #expect(!options.arguments.contains("--allow-dangerously-skip-permissions"))

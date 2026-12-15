@@ -524,24 +524,84 @@ func values(of flag: String, in argv: [String]) -> [String] {
     await rig.adapter.dispose()
   }
 
-  /// Claude Code refuses to switch a live process into `bypassPermissions` unless it launched in it, so
-  /// a change to it restarts on the same conversation with the flag rather than sending a control request.
-  @Test func aChangeToBypassPermissionsRestartsWithTheFlag() async throws {
+  /// A process launched with the allow flag switches into `bypassPermissions` live: no restart either way.
+  @Test func aChangeToBypassPermissionsIsSentToTheLiveProcess() async throws {
     let rig = try Rig()
     let ref = try await rig.adapter.createSession(
       NewSessionInput(workingDirectory: rig.workDir, permission: "acceptEdits"))
     try await rig.completedTurn(ref, "hello", permission: "acceptEdits")
     try await rig.completedTurn(ref, "hello again", permission: "bypassPermissions")
-    #expect(try rig.controls("set_permission_mode").isEmpty)
+    try await rig.completedTurn(ref, "third", permission: "plan")
+    #expect(
+      try rig.controls("set_permission_mode").map { $0["request"]?["mode"]?.stringValue }
+        == ["bypassPermissions", "plan"])
+    #expect(try rig.launches().count == 1)
+    await rig.adapter.dispose()
+  }
+
+  /// A process that cannot enter bypass for want of the flag (`bypass_not_launched`) is restarted on the
+  /// same conversation in it; once there, nothing more is asked.
+  @Test func bypassRefusedForWantOfTheFlagRestartsWithIt() async throws {
+    let rig = try Rig(environment: ["FAKE_CLAUDE_IGNORE_ALLOW_FLAG": "1"])
+    let ref = try await rig.adapter.createSession(
+      NewSessionInput(workingDirectory: rig.workDir, permission: "acceptEdits"))
+    try await rig.completedTurn(ref, "hello", permission: "acceptEdits")
+    try await rig.completedTurn(ref, "hello again", permission: "bypassPermissions")
+    #expect(
+      try rig.controls("set_permission_mode").map { $0["request"]?["mode"]?.stringValue }
+        == ["bypassPermissions"])
     let launches = try rig.launches()
     #expect(launches.count == 2)
     let restarted = try #require(launches.last)
     #expect(values(of: "--resume", in: restarted) == [ref.nativeSessionId])
     #expect(values(of: "--permission-mode", in: restarted) == ["bypassPermissions"])
-    // Leaving it is an ordinary control request on the process that launched in it.
-    try await rig.completedTurn(ref, "third", permission: "plan")
-    #expect(try rig.controls("set_permission_mode").map { $0["request"]?["mode"]?.stringValue } == ["plan"])
+    try await rig.completedTurn(ref, "third", permission: "bypassPermissions")
+    #expect(try rig.controls("set_permission_mode").count == 1)
     #expect(try rig.launches().count == 2)
+    await rig.adapter.dispose()
+  }
+
+  /// Bypass that Claude Code's settings forbid is reported, never restarted for: a launch is refused too.
+  @Test(arguments: ["disabled", "restricted"]) func bypassThatSettingsForbidIsReported(
+    _ kind: String
+  )
+    async throws
+  {
+    let rig = try Rig(environment: ["FAKE_CLAUDE_BYPASS": kind])
+    let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+    try await rig.completedTurn(ref, "hello")
+    let refused = await #expect(throws: WorkspaceError.self) {
+      _ = try await rig.turn(ref, "hello again", permission: "bypassPermissions")
+    }
+    #expect(refused?.code == .unsupportedCapability)
+    #expect(refused?.message == "Claude Code's settings do not allow Bypass permissions here.")
+    #expect(refused?.details?["reason"]?.stringValue == "bypass_unavailable")
+    #expect(refused?.details?["errorCode"]?.stringValue == "bypass_\(kind)")
+    #expect(refused?.details?["control"]?.stringValue == "set_permission_mode")
+    #expect(try rig.launches().count == 1)
+    #expect(try rig.logLines().compactMap { $0["user"]?.stringValue } == ["hello"])
+    await rig.adapter.dispose()
+  }
+
+  /// A settings file that disables bypass: the switch is reported `bypass_disabled` and never restarted.
+  @Test func bypassASettingsFileDisablesIsReported() async throws {
+    let rig = try Rig()
+    try rig.disableBypass()
+    let ref = try await rig.adapter.createSession(
+      NewSessionInput(workingDirectory: rig.workDir, permission: "acceptEdits"))
+    try await rig.completedTurn(ref, "hello", permission: "acceptEdits")
+    let refused = await #expect(throws: WorkspaceError.self) {
+      _ = try await rig.turn(ref, "hello again", permission: "bypassPermissions")
+    }
+    #expect(refused?.code == .unsupportedCapability)
+    #expect(refused?.details?["reason"]?.stringValue == "bypass_unavailable")
+    #expect(refused?.details?["errorCode"]?.stringValue == "bypass_disabled")
+    #expect(try rig.launches().count == 1)
+    #expect(try rig.logLines().compactMap { $0["user"]?.stringValue } == ["hello"])
+    // Nothing is cached: the next send asks again.
+    _ = try? await rig.turn(ref, "once more", permission: "bypassPermissions")
+    #expect(try rig.controls("set_permission_mode").count == 2)
+    #expect(try rig.launches().count == 1)
     await rig.adapter.dispose()
   }
 
@@ -564,18 +624,98 @@ func values(of flag: String, in argv: [String]) -> [String] {
     await rig.adapter.dispose()
   }
 
-  @Test func aRefusedControlRequestFailsTheTurn() async throws {
-    let rig = try Rig(environment: ["FAKE_CLAUDE_REJECT_CONTROL": "set_model"])
+  @Test func anUnknownModelIsReportedNotRestarted() async throws {
+    let rig = try Rig()
     let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
     try await rig.completedTurn(ref, "hello")
     let refused = await #expect(throws: WorkspaceError.self) {
-      _ = try await rig.turn(ref, "hello again", model: "sonnet")
+      _ = try await rig.turn(ref, "hello again", model: "not-a-model")
     }
     #expect(refused?.code == .unsupportedCapability)
     #expect(refused?.message.contains("set_model") == true)
-    // The turn's message never reached Claude Code.
+    #expect(refused?.details?["errorCode"]?.stringValue == "catalog_unknown")
+    #expect(refused?.details?["control"]?.stringValue == "set_model")
+    #expect(try rig.launches().count == 1)
     #expect(try rig.logLines().compactMap { $0["user"]?.stringValue } == ["hello"])
     await rig.adapter.dispose()
+  }
+
+  /// A refusal with no `error_code` is the shape of a subtype this Claude Code does not know: the model is
+  /// applied by a launch with it instead.
+  @Test func aRequestClaudeCodeDoesNotKnowTakesARestart() async throws {
+    let rig = try Rig(environment: ["FAKE_CLAUDE_REJECT_CONTROL": "set_model"])
+    let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+    try await rig.completedTurn(ref, "hello")
+    try await rig.completedTurn(ref, "hello again", model: "sonnet")
+    let launches = try rig.launches()
+    #expect(launches.count == 2)
+    #expect(launches.last?.contains("--model=sonnet") == true)
+    await rig.adapter.dispose()
+  }
+
+  /// The process exiting on a settings request is the runtime's failure, not an offer to restart; the next
+  /// send starts it again.
+  @Test func anExitDuringSettleIsNotARestartOffer() async throws {
+    let rig = try Rig(environment: ["FAKE_CLAUDE_EXIT_ON_CONTROL": "set_permission_mode"])
+    let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+    try await rig.completedTurn(ref, "hello")
+    let failed = await #expect(throws: WorkspaceError.self) {
+      _ = try await rig.turn(ref, "hello again", permission: "acceptEdits")
+    }
+    #expect(failed?.code == .endpointUnavailable)
+    #expect(failed?.details?["reason"]?.stringValue != "restart_required")
+    #expect(failed?.details?["reason"]?.stringValue != "open_work")
+    #expect(try rig.launches().count == 1)
+    try await rig.completedTurn(ref, "third", permission: "acceptEdits")
+    #expect(try rig.launches().count == 2)
+    await rig.adapter.dispose()
+  }
+
+  /// `admitSend` brings the live process to the send's settings before any turn is made.
+  @Test func admitSendAppliesSettingsBeforeTheTurn() async throws {
+    let rig = try Rig()
+    let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+    try await rig.completedTurn(ref, "hello")
+    let input = TurnInput(
+      operationId: UUID().uuidString, text: "next", workingDirectory: rig.workDir,
+      permission: "acceptEdits", additionalDirectories: ["/x"])
+    try await rig.adapter.admitSend(ref, input: input)
+    let order = try rig.logLines().compactMap { $0["control"]?.stringValue ?? $0["user"]?.stringValue }
+    let hello = try #require(order.firstIndex(of: "hello"))
+    #expect(
+      Array(order[(hello + 1)...]) == ["apply_flag_settings", "list_permission_rules", "set_permission_mode"])
+    let receipt = try await rig.adapter.sendTurn(ref, input: input)
+    try await rig.collector.waitFor {
+      $0.kind == .turnFinished && $0.nativeIds["turnId"] == receipt.nativeTurnId
+    }
+    let after = try rig.logLines().compactMap { $0["control"]?.stringValue ?? $0["user"]?.stringValue }
+    #expect(
+      Array(after[(hello + 1)...]) == [
+        "apply_flag_settings", "list_permission_rules", "set_permission_mode", "next",
+      ])
+    #expect(try rig.launches().count == 1)
+    await rig.adapter.dispose()
+  }
+
+  @Test func aRefusalsCodeDecidesWhetherARestartWouldHelp() {
+    func refusal(_ code: String?) -> WorkspaceError {
+      var details: [String: JSONValue] = ["refused": true]
+      if let code { details["errorCode"] = .string(code) }
+      return WorkspaceError(.internalError, "no", details: .object(details))
+    }
+    #expect(
+      ClaudeAdapter.restartCause(control: "set_permission_mode", refusal: refusal("bypass_not_launched"))
+        == "bypass_not_launched")
+    #expect(ClaudeAdapter.restartCause(control: "set_model", refusal: refusal(nil)) == "set_model_refused")
+    #expect(
+      ClaudeAdapter.restartCause(control: "set_permission_mode", refusal: refusal(nil))
+        == "set_permission_mode_refused")
+    #expect(
+      ClaudeAdapter.restartCause(control: "get_settings", refusal: refusal(nil)) == "get_settings_refused")
+    #expect(ClaudeAdapter.restartCause(control: "set_model", refusal: refusal("catalog_unknown")) == nil)
+    #expect(ClaudeAdapter.restartCause(control: "apply_flag_settings", refusal: refusal(nil)) == nil)
+    #expect(
+      ClaudeAdapter.restartCause(control: "set_permission_mode", refusal: refusal("bypass_disabled")) == nil)
   }
 
   /// A changed folder list is `apply_flag_settings` on the live process: no restart, then the confirmation.

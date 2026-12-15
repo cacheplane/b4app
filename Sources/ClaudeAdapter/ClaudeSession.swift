@@ -126,10 +126,12 @@ actor ClaudeSession {
       let waiter = pending.removeValue(forKey: response.requestId)
     {
       if response.subtype == "error" {
+        // A refusal: `refused` tells it from a timeout or an exit, `errorCode` is Claude Code's own code.
+        var details: [String: JSONValue] = ["refused": true]
+        if let code = response.errorCode { details["errorCode"] = .string(code) }
         waiter.resume(
           throwing: WorkspaceError(
-            .internalError, response.error ?? "Claude Code rejected the request.",
-            details: response.errorCode.map { .object(["errorCode": .string($0)]) }))
+            .internalError, response.error ?? "Claude Code rejected the request.", details: .object(details)))
       } else {
         waiter.resume(returning: response.response ?? [:])
       }
