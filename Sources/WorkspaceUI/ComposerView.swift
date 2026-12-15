@@ -331,7 +331,9 @@ struct ComposerView: View {
       if model.canRestartAndSend(threadId: detail.thread.id) {
         Button("Restart and send") { Task { await model.send(allowRestart: true) } }
           .buttonStyle(.llaLink)
-          .disabled(model.busy)
+          .disabled(
+            model.busy || model.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          )
           .accessibilityIdentifier("restart-and-send")
       }
     }

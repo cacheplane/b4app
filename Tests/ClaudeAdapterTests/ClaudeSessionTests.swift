@@ -693,6 +693,21 @@ func values(of flag: String, in argv: [String]) -> [String] {
     await rig.adapter.dispose()
   }
 
+  /// A coded refusal of `get_settings` crosses the relay in fixed text; Claude Code's own text stays in the log.
+  @Test func aCodedGetSettingsRefusalIsFixedText() async throws {
+    let rig = try Rig(environment: ["FAKE_CLAUDE_REFUSE_CODE": "get_settings:internal_failure"])
+    let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+    try await rig.completedTurn(ref, "hello", permission: "acceptEdits")
+    let refused = await #expect(throws: WorkspaceError.self) {
+      _ = try await rig.turn(ref, "hello again")  // clearing the permission reads get_settings
+    }
+    #expect(refused?.code == .unsupportedCapability)
+    #expect(refused?.message == "Claude Code refused to report its settings.")
+    #expect(refused?.details?["control"]?.stringValue == "get_settings")
+    #expect(refused?.details?["errorCode"]?.stringValue == "internal_failure")
+    await rig.adapter.dispose()
+  }
+
   /// The process exiting on a settings request is the runtime's failure, not an offer to restart; the next
   /// send starts it again.
   @Test func anExitDuringSettleIsNotARestartOffer() async throws {
@@ -852,6 +867,12 @@ func values(of flag: String, in argv: [String]) -> [String] {
       }
       #expect(refused?.code == .unsupportedCapability)
       #expect(refused?.message.contains("/y") == false)
+      if environment.keys.contains("FAKE_CLAUDE_REJECT_CONTROL") {
+        // No error_code: an older Claude Code, so the text says what to do.
+        #expect(
+          refused?.message
+            == "Claude Code refused this thread's folders. Update Claude Code to 2.1.282 or later.")
+      }
       let detailText = String(describing: refused?.details as Any)
       #expect(!detailText.contains("/"))
       await rig.adapter.dispose()

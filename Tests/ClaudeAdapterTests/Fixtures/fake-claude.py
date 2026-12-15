@@ -18,7 +18,8 @@ in every line sent, the uuid of the recording's k-th replayed owner message (a r
 no origin). Nothing else is sent for those messages and no transcript is written; afterwards the fake
 answers stdin as usual. FAKE_CLAUDE_LOG=<file> appends one JSON line for the argv at
 start, one per control request and one per user message (its text and uuid), in order; FAKE_CLAUDE_REJECT_CONTROL=<subtype>
-answers that control request with "Unsupported control request subtype: <subtype>" and no error code.
+answers that control request with "Unsupported control request subtype: <subtype>" and no error code;
+FAKE_CLAUDE_REFUSE_CODE=<subtype>:<code> refuses that control request with the error_code <code> and a text naming a path.
 State is per process, as in Claude Code. set_model sets the applied model (null, absent and "default" give
 claude-fake-default; "not-a-model" is refused, catalog_unknown; a non-string, invalid_request).
 set_permission_mode answers {"mode"} and a status frame for acceptEdits, auto, bypassPermissions, default,
@@ -327,6 +328,8 @@ def answer_control(msg):
             "commands": COMMANDS, "agents": [], "models": [], "account": {"email": "owner@example.com", "organization": "Owner",
                                                                     "subscriptionType": "max", "apiProvider": "firstParty"},
             "current_permission_mode": current_mode, "session_state": "idle", "pid": os.getpid()}}})
+    elif request.get("subtype") == os.environ.get("FAKE_CLAUDE_REFUSE_CODE", ":").split(":", 1)[0]:
+        refuse(msg, "Refused with a code: /secret/path", os.environ["FAKE_CLAUDE_REFUSE_CODE"].split(":", 1)[1])
     elif request.get("subtype") == os.environ.get("FAKE_CLAUDE_REJECT_CONTROL"):
         send({"type": "control_response", "response": {"subtype": "error", "request_id": msg["request_id"],
                                                        "error": "Unsupported control request subtype: " + request["subtype"]}})

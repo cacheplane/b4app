@@ -426,8 +426,12 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
       logger.warning("\(control, privacy: .public) refused: \(failure.message, privacy: .private)")
       var details: [String: JSONValue] = ["control": .string(control)]
       if let code = failure.details?["errorCode"] { details["errorCode"] = code }
-      throw WorkspaceError(
-        .unsupportedCapability, "Claude Code refused this thread's folders.", details: .object(details))
+      // No code: an older Claude Code that does not know the request.
+      let text =
+        failure.details?["errorCode"] == nil
+        ? "Claude Code refused this thread's folders. Update Claude Code to 2.1.282 or later."
+        : "Claude Code refused this thread's folders."
+      throw WorkspaceError(.unsupportedCapability, text, details: .object(details))
     }
   }
 
@@ -500,6 +504,13 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
         throw WorkspaceError(
           .unsupportedCapability, "Claude Code's settings do not allow Bypass permissions here.",
           details: .object(details))
+      }
+      // Claude Code's own text crosses the relay only for the controls whose text is about the request
+      // itself; `get_settings` reads the settings files, so its text goes to the private log only.
+      if control == "get_settings" {
+        logger.warning("get_settings refused: \(failure.message, privacy: .private)")
+        throw WorkspaceError(
+          .unsupportedCapability, "Claude Code refused to report its settings.", details: .object(details))
       }
       throw WorkspaceError(
         .unsupportedCapability, "Claude Code refused \(control): \(failure.message)",

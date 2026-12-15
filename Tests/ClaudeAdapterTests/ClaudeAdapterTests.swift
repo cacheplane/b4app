@@ -63,7 +63,7 @@ private let clean = ["PATH": "/usr/bin"]
     #expect(response.error == "no")
   }
 
-  @Test func theAllowFlagFollowsThePermissionMode() throws {
+  @Test func theAllowFlagSitsBesideThePermissionMode() throws {
     var options = ClaudeStream.LaunchOptions()
     #expect(!options.arguments.contains("--allow-dangerously-skip-permissions"))
     options.allowBypass = true
