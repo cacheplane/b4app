@@ -184,6 +184,8 @@ A conversation from the terminal (Codex CLI 0.166.0 or newer signed in with `cod
 
 ```bash
 .build/debug/agent-workspace thread new --connection codex --cwd ~/project --title "Fix the tests"
+# A session started outside the app (a Codex thread id or a Claude Code session id), with its history:
+.build/debug/agent-workspace thread import --connection claude --session <session-id> --cwd ~/project
 ```
 
 ```bash

@@ -164,7 +164,7 @@ extension ConnectionCommand {
 struct ThreadCommand: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     commandName: "thread", abstract: "Create, list, read, and organize conversation threads.",
-    subcommands: [New.self, List.self, Show.self, Update.self])
+    subcommands: [New.self, Import.self, List.self, Show.self, Update.self])
 
   struct New: AsyncParsableCommand {
     static let configuration = CommandConfiguration(abstract: "Start a new native thread on a connection.")
@@ -190,6 +190,38 @@ struct ThreadCommand: AsyncParsableCommand {
         let target = try await Link.connection(client, matching: connection)
         let result = try await client.request(
           ThreadCreate.self, createParams(for: target), options: Link.mutation())
+        await client.close()
+        print(global.json ? try Format.jsonOk(result) : Format.thread(result.thread, connection: target))
+      } catch {
+        Output.fail(error, json: global.json)
+      }
+    }
+  }
+
+  struct Import: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "Make a thread of a session the runtime already has, read from its history.",
+      discussion:
+        "The session is a Codex thread id or a Claude Code session id, started outside the app. Its later turns run in --cwd, which should be the folder the session ran in."
+    )
+    @OptionGroup var global: GlobalOptions
+    @Option(help: "Connection id, label, or kind.") var connection: String?
+    @Option(help: "The runtime's id for the session.") var session: String
+    @Option(help: "The folder the session works in (default: current directory).") var cwd: String?
+    @Option(help: "Title (default: the runtime's name for the session, else the folder's name).")
+    var title: String?
+    /// The `thread.import` this command sends to `target`.
+    func importParams(for target: Connection) -> ThreadImport.Params {
+      ThreadImport.Params(
+        connectionId: target.id, nativeSessionId: session,
+        workingDirectory: cwd ?? FileManager.default.currentDirectoryPath, title: title)
+    }
+    func run() async throws {
+      do {
+        let client = try await Link.open()
+        let target = try await Link.connection(client, matching: connection)
+        let result = try await client.request(
+          ThreadImport.self, importParams(for: target), options: Link.mutation())
         await client.close()
         print(global.json ? try Format.jsonOk(result) : Format.thread(result.thread, connection: target))
       } catch {

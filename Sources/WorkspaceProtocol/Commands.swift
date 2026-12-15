@@ -16,6 +16,7 @@ public enum Method: String, Codable, Sendable, CaseIterable {
   case connectionInspect = "connection.inspect"
   case connectionLogin = "connection.login"
   case threadCreate = "thread.create"
+  case threadImport = "thread.import"
   case threadRead = "thread.read"
   case threadUpdate = "thread.update"
   case threadReconcile = "thread.reconcile"
@@ -85,7 +86,8 @@ public enum Method: String, Codable, Sendable, CaseIterable {
 
   public var isMutation: Bool {
     switch self {
-    case .draftSave, .connectionAdd, .connectionInspect, .connectionLogin, .threadCreate, .threadUpdate,
+    case .draftSave, .connectionAdd, .connectionInspect, .connectionLogin, .threadCreate, .threadImport,
+      .threadUpdate,
       .threadReconcile, .turnSend, .turnInterrupt, .turnAbandon, .requestRespond, .credentialAdd, .serverAdd,
       .serverStart,
       .serverRestart,
@@ -421,6 +423,30 @@ public enum ThreadCreate: WorkspaceCommand {
     public init(thread: ConversationThread) { self.thread = thread }
   }
   public static let method = Method.threadCreate
+}
+
+/// Make a thread of a session the runtime already has (one started outside the app), read from the
+/// runtime's history alone: nothing about it is cached before. Refused when the runtime does not have the
+/// session or a thread of this connection already holds it. B4 routes are not imported.
+public enum ThreadImport: WorkspaceCommand {
+  public struct Params: Codable, Sendable, Equatable {
+    public var connectionId: String
+    /// The runtime's id for the session: a Codex thread id or a Claude Code session id.
+    public var nativeSessionId: String
+    /// The existing folder the session works in, where its later turns run.
+    public var workingDirectory: String
+    /// Nil: the runtime's name for the session, else the folder's name.
+    public var title: String?
+    public init(connectionId: String, nativeSessionId: String, workingDirectory: String, title: String? = nil)
+    {
+      self.connectionId = connectionId
+      self.nativeSessionId = nativeSessionId
+      self.workingDirectory = workingDirectory
+      self.title = title
+    }
+  }
+  public typealias Result = ThreadCreate.Result
+  public static let method = Method.threadImport
 }
 
 /// Everything a viewer needs to render one thread from the local cache. No network.

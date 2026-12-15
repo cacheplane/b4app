@@ -404,6 +404,46 @@ public actor SessionService {
     return ThreadCreate.Result(thread: thread)
   }
 
+  /// Make a thread of a session the runtime already has, from its history alone (`thread.import`). The
+  /// session is read before anything is stored, so a session the runtime does not have makes no thread.
+  public func threadImport(_ params: ThreadImport.Params) async throws -> ThreadImport.Result {
+    let (connection, adapter) = try connectionAndAdapter(id: params.connectionId)
+    guard connection.kind != .b4 else {
+      throw WorkspaceError(.unsupportedCapability, "A B4 route's threads are not imported.")
+    }
+    if let outage = await managedServerOutage(connection) { throw outage }
+    let session = params.nativeSessionId.trimmingCharacters(in: .whitespaces)
+    guard !session.isEmpty else { throw WorkspaceError(.protocolInvalid, "Name the session to import.") }
+    if let existing = try db.thread(connectionId: connection.id, nativeThreadId: session),
+      existing.userDeletedAt == nil
+    {
+      throw WorkspaceError(
+        .protocolInvalid, "Session \(session) is already the thread \"\(existing.title)\".",
+        details: ["threadId": .string(existing.id)])
+    }
+    let directory = (params.workingDirectory as NSString).expandingTildeInPath
+    guard Self.isDirectory(directory) else {
+      throw WorkspaceError(
+        .protocolInvalid, "Working directory \(params.workingDirectory) does not exist.",
+        details: ["workingDirectory": .string(params.workingDirectory)])
+    }
+    let ref = NativeSessionRef(nativeSessionId: session, nativeScope: connection.nativeScope ?? "")
+    let snapshot = try await adapter.loadSession(ref)
+    let given = params.title?.trimmingCharacters(in: .whitespaces)
+    let title =
+      [given, snapshot.title].compactMap { $0 }.first { !$0.isEmpty }
+      ?? (directory as NSString).lastPathComponent
+    var thread = try await context.environments.insertThread(
+      ConversationThread(
+        id: UUID().uuidString.lowercased(), connectionId: connection.id, nativeThreadId: session,
+        nativeScope: ref.nativeScope, title: title, context: directory),
+      connection: connection)
+    _ = try db.mergeSnapshotItems(threadId: thread.id, items: snapshot.items)
+    thread = await setContinuity(thread, .available)
+    await publishVisibleEvent(try AdapterEvent.threadUpdated(thread))
+    return ThreadImport.Result(thread: thread)
+  }
+
   // MARK: - App folders
 
   /// The canonical path of the folder the app makes for a thread started with no folder: made (mode 0700,

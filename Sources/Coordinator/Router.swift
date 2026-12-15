@@ -92,7 +92,8 @@ public actor Router {
       return false
     case .connectionList, .connectionCatalog, .threadList, .draftRead, .draftSave, .eventsSnapshot,
       .connectionAdd,
-      .connectionInspect, .connectionLogin, .threadCreate, .threadRead, .threadUpdate, .threadReconcile,
+      .connectionInspect, .connectionLogin, .threadCreate, .threadImport, .threadRead, .threadUpdate,
+      .threadReconcile,
       .turnSend, .turnInterrupt, .turnAbandon, .requestRespond, .credentialAdd, .serverAdd, .serverList,
       .serverStart, .serverStatus, .serverLogs, .serverRestart, .serverStop, .serverInspect, .serverRemove,
       .workspaceActiveWork, .workspaceStopLocalWork, .workspaceReconcile, .databaseStatus, .databaseBackup,
@@ -266,6 +267,9 @@ public actor Router {
       var params = try command.params(for: ThreadCreate.self)
       params.threadId = nil
       return try JSONValue(encoding: try await sessions.threadCreate(params))
+    case .threadImport:
+      return try JSONValue(
+        encoding: try await sessions.threadImport(try command.params(for: ThreadImport.self)))
     case .threadRead:
       return try JSONValue(encoding: try await sessions.threadRead(try command.params(for: ThreadRead.self)))
     case .threadUpdate:
