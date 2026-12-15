@@ -553,9 +553,20 @@ class Subscription:
         self.channels = channels if [] in namespaces else []
         self.cursor = body.get("since", len(thread["events"]))
         require(unsigned(self.cursor) and self.cursor <= len(thread["events"]), "resync_required", 409)
+        # b4run hydrates a root `values` subscription with one derived snapshot of the state through
+        # the cursor: no `seq` and no `eventId`, so it never advances the cursor (subscriptions.ts).
+        self.snapshot = B4 and "values" in self.channels
 
     def frames(self):
         tid = self.thread["row"]["thread_id"]
+        if self.snapshot:
+            with CHANGED:
+                baseline = {"type": "event", "method": "values",
+                            "params": {"namespace": [], "timestamp": int(time.time() * 1000),
+                                       "data": self.thread["row"].get("values", {})},
+                            "b4": {"v": 1, "generation": self.thread["generation"],
+                                   "delivery": "snapshot", "throughSeq": self.cursor}}
+            yield ("event: message\ndata: " + json.dumps(baseline) + "\n\n").encode()
         while True:
             with CHANGED:
                 if STATE["threads"].get(tid) is not self.thread:
@@ -573,7 +584,8 @@ class Subscription:
                     channel == "custom" and "custom:" + event["params"]["data"]["name"] in self.channels
                 ):
                     continue
-                prefix = "id: %s\n" % event["eventId"] if B4 else ""
+                # b4run names every frame `event: message` (sse.ts).
+                prefix = "id: %s\nevent: message\n" % event["eventId"] if B4 else ""
                 yield (prefix + "data: " + json.dumps(event) + "\n\n").encode()
 
 

@@ -32,3 +32,21 @@ extension XCUIElement {
   let look = Date.now.timeIntervalSince(began)
   RunLoop.current.run(until: Date.now.addingTimeInterval(max(minimum, look)))
 }
+
+/// A swipe right that the system's Back takes from the content area: a slow drag from `fromX` to 95%
+/// of the screen's width at height `y`, in points.
+///
+/// Back finishes only when the page has been carried past the middle of the screen (or is still moving
+/// fast at release), and the page starts to follow about 30 pt after the finger does. A slow drag from
+/// 20% to 80% of the width carried it 213 pt of an iPhone 17 Pro's 402 pt, 53%, and XCTest's slow drag
+/// is nearly at rest when it lifts: a probe on the same phone went back from 46% and did not from 43%
+/// (`docs/verification/2026-12-14-tab-gesture-tests-on-hosted-runners.md`). On a hosted runner a few
+/// points more before the page followed left it short, and Back was undone (run 49353982767). XCTest's
+/// fast and default drags over that distance never finished it either (D-288). This drag carries the
+/// page about 290 pt, 72%.
+@MainActor func swipeBack(_ app: XCUIApplication, fromX: CGFloat, y: CGFloat) {
+  let origin = app.coordinate(withNormalizedOffset: .zero)
+  let start = origin.withOffset(CGVector(dx: fromX, dy: y))
+  let end = origin.withOffset(CGVector(dx: app.frame.width * 0.95, dy: y))
+  start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0)
+}
