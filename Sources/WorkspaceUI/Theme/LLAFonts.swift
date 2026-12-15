@@ -191,6 +191,18 @@ public enum LLAFont {
   /// A tiny thread row's title (the Mac's quiet rows), 11 pt on every platform.
   public static var rowTiny: Font { sans(11, relativeTo: .caption2) }
   public static var rowTinyMedium: Font { sans(11, weight: .medium, relativeTo: .caption2) }
+  /// A full-size row's status line.
+  static var rowStatus: Font {
+    let metrics = ThreadRowMetrics.current
+    return sans(metrics.statusSize, relativeTo: metrics.statusStyle)
+  }
+
+  /// A full-size row's accessories (the diff, the counts).
+  static var rowAccessory: Font {
+    let metrics = ThreadRowMetrics.current
+    return mono(metrics.accessoryText, relativeTo: metrics.accessoryStyle)
+  }
+
   /// The composer's draft text: body on the Mac, a step under body on the phone (16 pt, `.callout`),
   /// so a draft reads lighter than the replies above it (D-061).
   public static var composer: Font { sans(scale.composer, relativeTo: scale.composerStyle) }

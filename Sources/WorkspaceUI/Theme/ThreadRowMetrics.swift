@@ -48,17 +48,3 @@ enum ThreadRowSize: Equatable, Sendable {
     ListLayout.rank(thread, selection: selection) == .quiet ? .quiet : .full
   }
 }
-
-extension LLAFont {
-  /// A full-size row's status line.
-  static var rowStatus: Font {
-    let metrics = ThreadRowMetrics.current
-    return sans(metrics.statusSize, relativeTo: metrics.statusStyle)
-  }
-
-  /// A full-size row's accessories (the diff, the counts).
-  static var rowAccessory: Font {
-    let metrics = ThreadRowMetrics.current
-    return mono(metrics.accessoryText, relativeTo: metrics.accessoryStyle)
-  }
-}
