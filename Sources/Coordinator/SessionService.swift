@@ -414,12 +414,13 @@ public actor SessionService {
     if let outage = await managedServerOutage(connection) { throw outage }
     let session = params.nativeSessionId.trimmingCharacters(in: .whitespaces)
     guard !session.isEmpty else { throw WorkspaceError(.protocolInvalid, "Name the session to import.") }
-    if let existing = try db.thread(connectionId: connection.id, nativeThreadId: session),
-      existing.userDeletedAt == nil
-    {
-      throw WorkspaceError(
-        .protocolInvalid, "Session \(session) is already the thread \"\(existing.title)\".",
-        details: ["threadId": .string(existing.id)])
+    // A deleted thread keeps its row (and the session's native identity), so its session is refused too.
+    if let existing = try db.thread(connectionId: connection.id, nativeThreadId: session) {
+      let message =
+        existing.userDeletedAt == nil
+        ? "Session \(session) is already the thread \"\(existing.title)\"."
+        : "Session \(session) was the thread \"\(existing.title)\", which was deleted."
+      throw WorkspaceError(.protocolInvalid, message, details: ["threadId": .string(existing.id)])
     }
     let directory = (params.workingDirectory as NSString).expandingTildeInPath
     guard Self.isDirectory(directory) else {

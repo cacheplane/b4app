@@ -56,6 +56,24 @@ import WorkspaceProtocol
     await h.stop()
   }
 
+  /// A deleted thread keeps its row, so its session is refused plainly rather than by the database.
+  @Test func theSessionOfADeletedThreadIsRefused() async throws {
+    let h = try await Harness.start()
+    let codex = try await h.addCodex()
+    try FileManager.default.createDirectory(atPath: h.workDir, withIntermediateDirectories: true)
+    let first = try await importing(h, codex, session: "thr_deleted")
+    _ = try h.coordinator.database.updateThread(id: first.id) { $0.userDeletedAt = Timestamp.now() }
+    do {
+      _ = try await importing(h, codex, session: "thr_deleted")
+      Issue.record("the session of a deleted thread must be refused")
+    } catch let error as WorkspaceError {
+      #expect(error.code == .protocolInvalid)
+      #expect(error.details?["threadId"]?.stringValue == first.id)
+      #expect(error.message.contains("deleted"))
+    }
+    await h.stop()
+  }
+
   @Test func aSessionTheRuntimeDoesNotHaveMakesNoThread() async throws {
     let h = try await Harness.start()
     let codex = try await h.addCodex()
