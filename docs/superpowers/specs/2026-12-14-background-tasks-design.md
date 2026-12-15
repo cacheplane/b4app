@@ -511,7 +511,7 @@ list, tiny rows included.
 
 - Mac: 44 pt = 6 + 16 (title, Hanken 13) + 2 + 14 (status, Hanken 11) + 6. Content spans x 16 to 224
   of the 240 pt sidebar, as today; 8 pt between the columns.
-- iPhone: 60 pt at the default text size = 9 + 22 (title 16) + 2 + 18 (status 13) + 9, inside the
+- iPhone: 60 pt at the default text size = 9 + 22 (title at the phone's row size, 17 today) + 2 + 18 (status 13) + 9, inside the
   16 pt margins, 10 pt between the columns. Dynamic Type grows it; at accessibility sizes the
   accessories wrap under the status.
 - The fill, the hover, the arrival trace, the shimmer and the title's weight rules are unchanged.
