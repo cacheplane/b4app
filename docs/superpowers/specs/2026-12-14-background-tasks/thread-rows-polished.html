@@ -1,0 +1,112 @@
+<style>
+@font-face{font-family:Hanken;src:url(../../../../Sources/WorkspaceUI/Resources/Fonts/HankenGrotesk-Regular.ttf);font-weight:400}
+@font-face{font-family:Hanken;src:url(../../../../Sources/WorkspaceUI/Resources/Fonts/HankenGrotesk-Medium.ttf);font-weight:500}
+@font-face{font-family:Hanken;src:url(../../../../Sources/WorkspaceUI/Resources/Fonts/HankenGrotesk-SemiBold.ttf);font-weight:600}
+@font-face{font-family:JBM;src:url(../../../../Sources/WorkspaceUI/Resources/Fonts/JetBrainsMono-Variable.ttf);font-weight:100 800}
+.lla{font-family:Hanken,-apple-system,sans-serif;--working:#B4CE37}
+.lt{--bg:#fff;--sf:#F7F7F8;--rz:#ECECEE;--ink:#0D0D0D;--mu:#5D5D5D;--rl:#E8E8E8;--ac:#002FA7;--dg:#962E1F;--tk:#5f7a10;--gh:#B8B8BC}
+.dk{--bg:#0D0D0D;--sf:#161617;--rz:#202022;--ink:#ECECEC;--mu:#9C9C9C;--rl:#262628;--ac:#7F98E0;--dg:#E07A6A;--tk:#B4CE37;--gh:#5A5A5E}
+.wrap{display:flex;gap:28px;flex-wrap:wrap;align-items:flex-start;margin-top:12px}
+.lab{font-size:13px;font-weight:600;margin:0 0 8px}
+.note{font-size:12px;color:#777;max-width:300px;margin-top:8px;line-height:1.5}
+
+/* ---------- Mac sidebar: 240 wide, fill 8–232, content 16–224 ---------- */
+.side{width:240px;background:var(--sf);color:var(--ink);border-radius:12px;border:1px solid #0002;padding:10px 0;box-sizing:border-box;position:relative;overflow:hidden}
+.row{margin:0 8px 1px;padding:6px 8px;border-radius:8px;display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:8px;row-gap:2px;align-items:center;height:44px;box-sizing:border-box}
+.row.sel{background:var(--rz)}
+.t1{font-size:13px;line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.t1.act{font-weight:500}
+.mk{width:12px;height:12px;display:flex;align-items:center;justify-content:center;justify-self:end}
+.t2{font-size:11px;line-height:14px;color:var(--mu);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.acc{display:flex;gap:8px;justify-self:end;align-items:center;height:14px}
+.b{display:inline-flex;align-items:center;gap:3px;font:500 10.5px/14px JBM,ui-monospace,monospace;color:var(--mu);font-variant-numeric:tabular-nums}
+.b svg{width:9px;height:9px;flex:none}
+.b.run svg{fill:var(--tk)} .b.fail{color:var(--dg)} .b.fail svg{fill:var(--dg)}
+.b .add{color:var(--tk)} .b .del{color:var(--dg)}
+.tiny{margin:0 8px 1px;padding:0 8px;height:20px;display:grid;grid-template-columns:minmax(0,1fr) 12px;column-gap:8px;align-items:center;font-size:11px;color:var(--mu)}
+.tiny span:first-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sgap{height:12px}
+.ring{width:10px;height:10px;border-radius:50%;border:1.5px solid var(--ac);box-sizing:border-box}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--ac)}
+.fdot{width:6px;height:6px;border-radius:50%;background:var(--mu)}
+.wk{width:12px;height:12px;border-radius:50%;border:1.5px solid #9c9c9c55;position:relative;box-sizing:border-box}
+.wk::after{content:"";position:absolute;inset:-1.5px;border-radius:50%;border:1.5px solid transparent;border-top-color:var(--working);border-right-color:var(--working);animation:spin 1.6s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+/* grid overlay */
+.guides{display:none;position:absolute;inset:0;pointer-events:none}
+.guides i{position:absolute;top:0;bottom:0;width:0;border-left:1px dashed #e0457b99}
+#g:checked ~ .wrap .guides{display:block}
+#g:checked ~ .wrap .row,#g:checked ~ .wrap .prow{background-image:linear-gradient(#e0457b22,#e0457b22);background-size:100% 1px;background-repeat:no-repeat;background-position:0 50%}
+
+/* ---------- iPhone: margins 16, row 60 ---------- */
+.phone{width:300px;border-radius:42px;background:var(--bg);color:var(--ink);overflow:hidden;border:7px solid #111;box-shadow:0 10px 30px #0003;padding-bottom:16px;position:relative}
+.status{height:38px;display:flex;justify-content:space-between;align-items:center;padding:0 26px;font-size:12px;font-weight:600}
+.phone h1{font-size:30px;font-weight:600;letter-spacing:-.5px;margin:6px 16px 8px}
+.prow{padding:9px 16px;display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:10px;row-gap:2px;align-items:center;height:60px;box-sizing:border-box}
+.prow .t1{font-size:16px;line-height:22px}.prow .t2{font-size:13px;line-height:18px}
+.prow .acc{height:18px;gap:10px}.prow .b{font-size:12px;line-height:18px}.prow .b svg{width:10px;height:10px}
+.pq{padding:0 16px;height:44px;display:grid;grid-template-columns:minmax(0,1fr) 12px;column-gap:10px;align-items:center;font-size:16px;color:var(--mu)}
+.hair{height:1px;background:var(--rl);margin-left:16px}
+
+/* anatomy */
+.an{color:var(--ink);border:1px solid #0002;border-radius:12px;padding:18px 18px 12px;background:#fff;width:520px;box-sizing:border-box}
+.an .big{transform:scale(2);transform-origin:top left;width:224px;height:44px;margin-bottom:56px}
+.an table{font-size:12px;border-collapse:collapse;color:#333;width:100%}
+.an td{padding:3px 6px;border-top:1px solid #eee;vertical-align:top}.an td:first-child{color:#777;white-space:nowrap}
+.tog{font-size:13px;display:inline-flex;gap:6px;align-items:center;margin-top:4px}
+</style>
+
+<h2>The two-line thread row, polished</h2>
+<p class="subtitle">One 2×2 grid per row: <b>title | mark</b> over <b>status | accessories</b>. Both lines share the same leading and trailing edges, the mark keeps its column down the whole list (tiny rows included), and the accessories slot is the row's extension point. Left: what ships with background tasks. Right: the same row carrying things it could hold later.</p>
+
+<input type="checkbox" id="g"><label for="g" class="tog">Show the grid (leading 16, trailing 224, each row's centre line)</label>
+
+<div class="wrap">
+ <div><p class="lab">Mac · now</p>
+ <div class="side lla lt"><div class="guides"><i style="left:16px"></i><i style="left:224px"></i><i style="left:212px"></i></div>
+  <div class="row"><span class="t1 act">Run the hub migrations</span><span class="mk"><span class="ring"></span></span><span class="t2">Waiting for your approval</span><span class="acc"></span></div>
+  <div class="row sel"><span class="t1 act">Fix the login redirect</span><span class="mk"><span class="dot"></span></span><span class="t2">Replied 12 min. ago</span><span class="acc"><span class="b run"><svg viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z"/></svg>2</span></span></div>
+  <div class="row"><span class="t1">Upgrade the hub's sqlx</span><span class="mk"><span class="wk"></span></span><span class="t2">Working · 3 agents</span><span class="acc"></span></div>
+  <div class="row"><span class="t1">Storybook for the composer</span><span class="mk"></span><span class="t2">Read</span><span class="acc"><span class="b run"><svg viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z"/></svg>1</span></span></div>
+  <div class="row"><span class="t1">Flaky relay test</span><span class="mk"></span><span class="t2">Read</span><span class="acc"><span class="b fail"><svg viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z"/></svg>failed</span></span></div>
+  <div class="sgap"></div>
+  <div class="tiny"><span>Release notes for 0.6</span><span></span></div><div class="tiny"><span>Hub rate limits</span><span></span></div><div class="tiny"><span>Widget catch-up</span><span></span></div><div class="tiny"><span>Parser timing</span><span></span></div>
+ </div></div>
+
+ <div><p class="lab">Mac · later (same grid, more accessories)</p>
+ <div class="side lla lt"><div class="guides"><i style="left:16px"></i><i style="left:224px"></i><i style="left:212px"></i></div>
+  <div class="row"><span class="t1 act">Run the hub migrations</span><span class="mk"><span class="ring"></span></span><span class="t2">Waiting for your approval</span><span class="acc"><span class="b"><span class="add">+48</span><span class="del">−6</span></span></span></div>
+  <div class="row sel"><span class="t1 act">Fix the login redirect</span><span class="mk"><span class="dot"></span></span><span class="t2">Replied 12 min. ago</span><span class="acc"><span class="b"><span class="add">+12</span><span class="del">−3</span></span><span class="b run"><svg viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z"/></svg>2</span></span></div>
+  <div class="row"><span class="t1">Upgrade the hub's sqlx</span><span class="mk"><span class="wk"></span></span><span class="t2">Working · 3 agents</span><span class="acc"><span class="b"><svg viewBox="0 0 10 10" style="fill:var(--mu)"><rect x="1" y="2" width="8" height="1.6" rx=".8"/><rect x="1" y="6.4" width="8" height="1.6" rx=".8"/></svg>2</span></span></div>
+  <div class="row"><span class="t1">Storybook for the composer</span><span class="mk"></span><span class="t2">PR #312 · checks passing</span><span class="acc"><span class="b run"><svg viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z"/></svg>1</span></span></div>
+  <div class="row"><span class="t1">Flaky relay test</span><span class="mk"></span><span class="t2">Read</span><span class="acc"><span class="b fail"><svg viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z"/></svg>failed</span></span></div>
+  <div class="sgap"></div>
+  <div class="tiny"><span>Release notes for 0.6</span><span></span></div><div class="tiny"><span>Hub rate limits</span><span></span></div><div class="tiny"><span>Widget catch-up</span><span></span></div><div class="tiny"><span>Parser timing</span><span></span></div>
+ </div>
+ <p class="note">Illustrative only: changed lines, queued messages, a pull request's state. None of these is in this design; the slot is.</p></div>
+
+ <div><p class="lab">iPhone · now</p>
+ <div class="phone lla dk"><div class="guides"><i style="left:16px"></i><i style="left:270px"></i></div>
+  <div class="status"><span>9:41</span><span>●●● ▮</span></div><h1>Threads</h1>
+  <div class="prow"><span class="t1 act">Run the hub migrations</span><span class="mk"><span class="ring"></span></span><span class="t2">Waiting for your approval</span><span class="acc"></span></div><div class="hair"></div>
+  <div class="prow"><span class="t1 act">Fix the login redirect</span><span class="mk"><span class="dot"></span></span><span class="t2">Replied 12 min. ago</span><span class="acc"><span class="b run"><svg viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z"/></svg>2</span></span></div><div class="hair"></div>
+  <div class="prow"><span class="t1">Upgrade the hub's sqlx</span><span class="mk"><span class="wk"></span></span><span class="t2">Working · 3 agents</span><span class="acc"></span></div><div class="hair"></div>
+  <div class="prow"><span class="t1">Storybook for the composer</span><span class="mk"></span><span class="t2">Read</span><span class="acc"><span class="b run"><svg viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z"/></svg>1</span></span></div><div class="hair"></div>
+  <div class="prow"><span class="t1">Flaky relay test</span><span class="mk"></span><span class="t2">Read</span><span class="acc"><span class="b fail"><svg viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z"/></svg>failed</span></span></div><div class="hair"></div>
+  <div class="pq"><span>Release notes for 0.6</span><span></span></div><div class="hair"></div>
+  <div class="pq"><span>Hub rate limits</span><span></span></div>
+ </div></div>
+</div>
+
+<h3 style="margin-top:26px">The row's anatomy (Mac, drawn at 2×)</h3>
+<div class="an lla lt">
+ <div class="big"><div class="row sel" style="margin:0;width:224px"><span class="t1 act">Fix the login redirect</span><span class="mk"><span class="dot"></span></span><span class="t2">Replied 12 min. ago</span><span class="acc"><span class="b"><span class="add">+12</span><span class="del">−3</span></span><span class="b run"><svg viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z"/></svg>2</span></span></div></div>
+ <table>
+  <tr><td>Grid</td><td>4 pt. Mac row 44 = 6 + 16 (title) + 2 + 14 (status) + 6. iPhone row 60 = 9 + 22 + 2 + 18 + 9. Tiny row 20, quiet iPhone row 44, unchanged.</td></tr>
+  <tr><td>Columns</td><td>Content, then a trailing column that holds the 12 pt mark on line one and the accessories on line two. Both end on the same edge (x 224 on the Mac, the 16 pt margin on the iPhone).</td></tr>
+  <tr><td>Title</td><td>Hanken 13 (16 on iPhone); medium when the thread needs you; shimmers while working. As today.</td></tr>
+  <tr><td>Status</td><td>Hanken 11 muted (13 on iPhone). One phrase from the thread's state; truncates first when space is short.</td></tr>
+  <tr><td>Accessories</td><td>Zero or more small items: a 9 pt glyph and a JetBrains Mono tabular figure, 8 pt apart, right-aligned, never truncated. Each has a fixed priority; when they don't fit, the lowest-priority ones drop. Colour only on the glyph (lime running, red failed); the figure stays muted.</td></tr>
+  <tr><td>Extending</td><td>A new fact about a thread is either a status phrase (one at a time, by priority) or an accessory (a glyph and a figure). Neither changes the row's height or columns.</td></tr>
+ </table>
+</div>

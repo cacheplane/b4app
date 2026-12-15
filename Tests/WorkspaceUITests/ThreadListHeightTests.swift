@@ -7,11 +7,12 @@
 
   @testable import WorkspaceUI
 
-  /// Which rows the Mac's sidebar draws tight under Dense, pinned by measuring the real list: the same
-  /// model's `ThreadListView` at normal and at dense, its fitting height compared. Each tight row is
-  /// `threadRow - threadRowTiny` (8 pt) shorter; any other row keeps its height.
+  /// Which rows the Mac's sidebar draws tight, pinned by measuring the real list: each test adds one
+  /// row to a list and compares the fitting heights. A tight row adds `threadRowTiny` and the gap; any
+  /// other row adds `threadRow` and the gap.
   @Suite(.serialized) @MainActor struct ThreadListHeightTests {
-    private static let shrink = LLA.Metrics.threadRow - LLA.Metrics.threadRowTiny
+    private static let tight = LLA.Metrics.threadRowTiny + LLA.Metrics.rowGap
+    private static let regular = LLA.Metrics.threadRow + LLA.Metrics.rowGap
 
     private static func quiet(_ id: String, at minute: Int, environment: String? = nil) -> ConversationThread
     {
@@ -76,79 +77,83 @@
       return host.fittingSize.height
     }
 
-    /// The heights at normal and at dense, for the same model and the same other settings.
-    private static func heights(
+    /// The list's fitting height for `threads` under `settings`.
+    private static func height(
       _ threads: [ConversationThread], _ settings: ViewSettings, open: Bool = false,
       selected: String? = nil
-    ) async throws -> (normal: CGFloat, dense: CGFloat) {
-      var settings = settings
-      settings.density = .normal
-      let (model, transport) = try await model(threads, settings)
+    ) async throws -> CGFloat {
+      let (model, _) = try await model(threads, settings)
       model.selectedThreadId = selected
-      let normal = height(model, open: open)
-      settings.density = .dense
-      try await show(settings, model, transport)
-      #expect(model.tightQuietRows)
-      let dense = height(model, open: open)
+      let height = height(model, open: open)
       await model.disconnect()
-      return (normal, dense)
+      return height
     }
 
-    @Test func shownDrawsEveryQuietRowTight() async throws {
-      let threads = (0..<5).map { Self.quiet("q\($0)", at: 10 + $0) }
-      let (normal, dense) = try await Self.heights(threads, ViewSettings())
-      #expect(normal > 0)
-      #expect(normal - dense == 5 * Self.shrink)
+    @Test func aShownQuietRowIsTight() async throws {
+      let five = (0..<5).map { Self.quiet("q\($0)", at: 10 + $0) }
+      let six = five + [Self.quiet("q5", at: 20)]
+      let more = try await Self.height(six, ViewSettings())
+      let fewer = try await Self.height(five, ViewSettings())
+      #expect(fewer > 0)
+      #expect(more - fewer == Self.tight)
     }
 
-    @Test func collapsedOpenedDrawsTheStowedAndTheSelectedRowsTightButNotItsOwnRow() async throws {
-      let threads = (0..<4).map { Self.quiet("q\($0)", at: 10 + $0) } + [Self.working("w", at: 30)]
-      let (normal, dense) = try await Self.heights(
-        threads, ViewSettings(quietThreads: .collapsed), open: true, selected: "q0")
-      // Four stowed (three quiet, one working) and the selected row; "4 more, 1 working" keeps its height.
-      #expect(normal - dense == 5 * Self.shrink)
-      // Closed: only the selected row shrinks.
-      let (closedNormal, closedDense) = try await Self.heights(
-        threads, ViewSettings(quietThreads: .collapsed), open: false, selected: "q0")
-      #expect(closedNormal - closedDense == Self.shrink)
+    @Test func collapsedOpenedAndSelectedRowsAreTight() async throws {
+      let settings = ViewSettings(quietThreads: .collapsed)
+      let four = (0..<4).map { Self.quiet("q\($0)", at: 10 + $0) }
+      let five = four + [Self.quiet("q4", at: 14)]
+      let working = Self.working("w", at: 30)
+      let more = try await Self.height(five + [working], settings, open: true, selected: "q0")
+      let fewer = try await Self.height(four + [working], settings, open: true, selected: "q0")
+      #expect(more - fewer == Self.tight)
+      // Closed: the selected row is the one tight row.
+      let selected = try await Self.height(four + [working], settings, open: false, selected: "q0")
+      let none = try await Self.height(four + [working], settings, open: false)
+      #expect(selected - none == Self.tight)
     }
 
-    @Test func hiddenOpenedDrawsTheWorkingRowsTight() async throws {
-      let threads =
-        (0..<3).map { Self.working("w\($0)", at: 30 + $0) }
-        + (0..<4).map { Self.quiet("q\($0)", at: 10 + $0) }
-      let (normal, dense) = try await Self.heights(threads, ViewSettings(quietThreads: .hidden), open: true)
-      #expect(normal > 0)
-      #expect(normal - dense == 3 * Self.shrink)
+    @Test func aHiddenOpenedWorkingRowIsTight() async throws {
+      let settings = ViewSettings(quietThreads: .hidden)
+      let quiet = (0..<4).map { Self.quiet("q\($0)", at: 10 + $0) }
+      let three = (0..<3).map { Self.working("w\($0)", at: 30 + $0) } + quiet
+      let two = (0..<2).map { Self.working("w\($0)", at: 30 + $0) } + quiet
+      let more = try await Self.height(three, settings, open: true)
+      let fewer = try await Self.height(two, settings, open: true)
+      #expect(fewer > 0)
+      #expect(more - fewer == Self.tight)
     }
 
-    @Test func theTopListKeepsItsHeight() async throws {
+    @Test func aTopRowKeepsItsHeight() async throws {
+      let one = ListFixture.thread(
+        "extra", "Extra", environment: nil, turn: "t-x", status: .waitingForUser, pending: 1, at: 47)
       for mode in ViewSettings.QuietThreads.allCases {
-        let (normal, dense) = try await Self.heights(Self.topList, ViewSettings(quietThreads: mode))
-        #expect(normal > 0)
-        #expect(normal == dense, "\(mode)")
+        let settings = ViewSettings(quietThreads: mode)
+        let more = try await Self.height(Self.topList + [one], settings)
+        let fewer = try await Self.height(Self.topList, settings)
+        #expect(fewer > 0)
+        #expect(more - fewer == Self.regular, "\(mode)")
       }
     }
 
-    @Test func byEnvironmentKeepsItsHeight() async throws {
-      let threads =
-        (0..<3).map { Self.quiet("q\($0)", at: 10 + $0, environment: ListFixture.b4app) }
-        + [Self.quiet("loose", at: 5)]
-      let (normal, dense) = try await Self.heights(threads, ViewSettings(arrangement: .byEnvironment))
-      #expect(normal > 0)
-      #expect(normal == dense)
+    @Test func aByEnvironmentRowKeepsItsHeight() async throws {
+      let settings = ViewSettings(arrangement: .byEnvironment)
+      let three = (0..<3).map { Self.quiet("q\($0)", at: 10 + $0, environment: ListFixture.b4app) }
+      let four = three + [Self.quiet("q3", at: 13, environment: ListFixture.b4app)]
+      let loose = Self.quiet("loose", at: 5)
+      let more = try await Self.height(four + [loose], settings)
+      let fewer = try await Self.height(three + [loose], settings)
+      #expect(fewer > 0)
+      #expect(more - fewer == Self.regular)
     }
 
-    @Test func archivedRowsKeepTheirHeight() async throws {
-      let threads =
-        Self.topList + [Self.quiet("q0", at: 10), Self.quiet("q1", at: 11)]
-        + (0..<3).map { Self.archived("a\($0)", at: $0) }
-      let (normal, dense) = try await Self.heights(threads, ViewSettings(showArchived: true))
-      // Only the two quiet rows shrink; the top list and the three archived rows do not.
-      #expect(normal - dense == 2 * Self.shrink)
-      let (archivedOnlyNormal, archivedOnlyDense) = try await Self.heights(
-        Self.topList + (0..<3).map { Self.archived("a\($0)", at: $0) }, ViewSettings(showArchived: true))
-      #expect(archivedOnlyNormal == archivedOnlyDense)
+    @Test func anArchivedRowKeepsItsHeight() async throws {
+      let settings = ViewSettings(showArchived: true)
+      let base = Self.topList + [Self.quiet("q0", at: 10), Self.quiet("q1", at: 11)]
+      let four = base + (0..<4).map { Self.archived("a\($0)", at: $0) }
+      let three = base + (0..<3).map { Self.archived("a\($0)", at: $0) }
+      let more = try await Self.height(four, settings)
+      let fewer = try await Self.height(three, settings)
+      #expect(more - fewer == Self.regular)
     }
   }
 #endif

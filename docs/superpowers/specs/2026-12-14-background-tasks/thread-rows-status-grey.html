@@ -1,0 +1,101 @@
+<style>
+@font-face{font-family:Hanken;src:url(../../../../Sources/WorkspaceUI/Resources/Fonts/HankenGrotesk-Regular.ttf);font-weight:400}
+@font-face{font-family:Hanken;src:url(../../../../Sources/WorkspaceUI/Resources/Fonts/HankenGrotesk-Medium.ttf);font-weight:500}
+@font-face{font-family:Hanken;src:url(../../../../Sources/WorkspaceUI/Resources/Fonts/HankenGrotesk-SemiBold.ttf);font-weight:600}
+@font-face{font-family:JBM;src:url(../../../../Sources/WorkspaceUI/Resources/Fonts/JetBrainsMono-Variable.ttf);font-weight:100 800}
+.lla{font-family:Hanken,-apple-system,sans-serif;--working:#B4CE37}
+.lt{--bg:#fff;--sf:#F7F7F8;--rz:#ECECEE;--ink:#0D0D0D;--mu:#5D5D5D;--rl:#E8E8E8;--ac:#002FA7;--dg:#962E1F;--tk:#5f7a10;--gh:#B8B8BC}
+.dk{--bg:#0D0D0D;--sf:#161617;--rz:#202022;--ink:#ECECEC;--mu:#9C9C9C;--rl:#262628;--ac:#7F98E0;--dg:#E07A6A;--tk:#B4CE37;--gh:#5A5A5E}
+.wrap{display:flex;gap:28px;flex-wrap:wrap;align-items:flex-start;margin-top:12px}
+.lab{font-size:13px;font-weight:600;margin:0 0 8px}
+.note{font-size:12px;color:#777;max-width:300px;margin-top:8px;line-height:1.5}
+
+/* ---------- Mac sidebar: 240 wide, fill 8–232, content 16–224 ---------- */
+.side{width:240px;background:var(--sf);color:var(--ink);border-radius:12px;border:1px solid #0002;padding:10px 0;box-sizing:border-box;position:relative;overflow:hidden}
+.row{margin:0 8px 1px;padding:6px 8px;border-radius:8px;display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:8px;row-gap:2px;align-items:center;height:44px;box-sizing:border-box}
+.row.sel{background:var(--rz)}
+.t1{font-size:13px;line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.t1.act{font-weight:500}
+.mk{width:12px;height:12px;display:flex;align-items:center;justify-content:center;justify-self:end}
+.t2{font-size:11px;line-height:14px;color:var(--sub,var(--mu));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.acc{display:flex;gap:8px;justify-self:end;align-items:center;height:14px}
+.b{display:inline-flex;align-items:center;gap:3px;font:500 10.5px/14px JBM,ui-monospace,monospace;color:var(--mu);font-variant-numeric:tabular-nums}
+.b svg{width:9px;height:9px;flex:none}
+.b.run svg{fill:var(--tk)} .b.fail{color:var(--dg)} .b.fail svg{fill:var(--dg)}
+.b .add{color:var(--tk)} .b .del{color:var(--dg)}
+.tiny{margin:0 8px 1px;padding:0 8px;height:20px;display:grid;grid-template-columns:minmax(0,1fr) 12px;column-gap:8px;align-items:center;font-size:11px;color:var(--mu)}
+.tiny span:first-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sgap{height:12px}
+.ring{width:10px;height:10px;border-radius:50%;border:1.5px solid var(--ac);box-sizing:border-box}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--ac)}
+.fdot{width:6px;height:6px;border-radius:50%;background:var(--mu)}
+.wk{width:12px;height:12px;border-radius:50%;border:1.5px solid #9c9c9c55;position:relative;box-sizing:border-box}
+.wk::after{content:"";position:absolute;inset:-1.5px;border-radius:50%;border:1.5px solid transparent;border-top-color:var(--working);border-right-color:var(--working);animation:spin 1.6s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+/* grid overlay */
+.guides{display:none;position:absolute;inset:0;pointer-events:none}
+.guides i{position:absolute;top:0;bottom:0;width:0;border-left:1px dashed #e0457b99}
+#g:checked ~ .wrap .guides{display:block}
+#g:checked ~ .wrap .row,#g:checked ~ .wrap .prow{background-image:linear-gradient(#e0457b22,#e0457b22);background-size:100% 1px;background-repeat:no-repeat;background-position:0 50%}
+
+/* ---------- iPhone: margins 16, row 60 ---------- */
+.phone{width:300px;border-radius:42px;background:var(--bg);color:var(--ink);overflow:hidden;border:7px solid #111;box-shadow:0 10px 30px #0003;padding-bottom:16px;position:relative}
+.status{height:38px;display:flex;justify-content:space-between;align-items:center;padding:0 26px;font-size:12px;font-weight:600}
+.phone h1{font-size:30px;font-weight:600;letter-spacing:-.5px;margin:6px 16px 8px}
+.prow{padding:9px 16px;display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:10px;row-gap:2px;align-items:center;height:60px;box-sizing:border-box}
+.prow .t1{font-size:16px;line-height:22px}.prow .t2{font-size:13px;line-height:18px}
+.prow .acc{height:18px;gap:10px}.prow .b{font-size:12px;line-height:18px}.prow .b svg{width:10px;height:10px}
+.pq{padding:0 16px;height:44px;display:grid;grid-template-columns:minmax(0,1fr) 12px;column-gap:10px;align-items:center;font-size:16px;color:var(--mu)}
+.hair{height:1px;background:var(--rl);margin-left:16px}
+
+/* anatomy */
+.an{color:var(--ink);border:1px solid #0002;border-radius:12px;padding:18px 18px 12px;background:#fff;width:520px;box-sizing:border-box}
+.an .big{transform:scale(2);transform-origin:top left;width:224px;height:44px;margin-bottom:56px}
+.an table{font-size:12px;border-collapse:collapse;color:#333;width:100%}
+.an td{padding:3px 6px;border-top:1px solid #eee;vertical-align:top}.an td:first-child{color:#777;white-space:nowrap}
+.tog{font-size:13px;display:inline-flex;gap:6px;align-items:center;margin-top:4px}
+</style><h2>How light should the status line be?</h2>
+<p class="subtitle">Same row, three greys for line two (Mac light above, iPhone dark below). The accessories and the tiny rows keep today's muted grey in all three, so you can compare against it. Click one.</p>
+<div class="options" style="display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start"><div class="option" data-choice="a" style="flex:none"><div class="content"><p class="lab">A · today's muted</p>
+ <div class="side lla lt" style="--sub:#5D5D5D">
+  <div class="row"><span class="t1 act">Run the hub migrations</span><span class="mk"><span class="ring"></span></span><span class="t2">Waiting for your approval</span><span class="acc"></span></div>
+  <div class="row sel"><span class="t1 act">Fix the login redirect</span><span class="mk"><span class="dot"></span></span><span class="t2">Replied 12 min. ago</span><span class="acc"><span class="b run"><svg viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z"/></svg>2</span></span></div>
+  <div class="row"><span class="t1">Upgrade the hub's sqlx</span><span class="mk"><span class="wk"></span></span><span class="t2">Working · 3 agents</span><span class="acc"></span></div>
+  <div class="row"><span class="t1">Storybook for the composer</span><span class="mk"></span><span class="t2">Read</span><span class="acc"><span class="b run"><svg viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z"/></svg>1</span></span></div>
+  <div class="sgap"></div>
+  <div class="tiny"><span>Release notes for 0.6</span><span></span></div><div class="tiny"><span>Hub rate limits</span><span></span></div>
+ </div>
+ <div class="phone lla dk" style="--sub:#9C9C9C;width:240px;border-radius:30px;margin-top:12px;padding-bottom:10px">
+  <div class="prow"><span class="t1 act">Run the hub migrations</span><span class="mk"><span class="ring"></span></span><span class="t2">Waiting for your approval</span><span class="acc"></span></div><div class="hair"></div>
+  <div class="prow"><span class="t1 act">Fix the login redirect</span><span class="mk"><span class="dot"></span></span><span class="t2">Replied 12 min. ago</span><span class="acc"><span class="b run"><svg viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z"/></svg>2</span></span></div><div class="hair"></div>
+  <div class="prow"><span class="t1">Upgrade the hub's sqlx</span><span class="mk"><span class="wk"></span></span><span class="t2">Working · 3 agents</span><span class="acc"></span></div>
+ </div>
+ <p class="note" style="max-width:240px">#5D5D5D light, #9C9C9C dark. Contrast about 6:1.</p></div></div><div class="option" data-choice="b" style="flex:none"><div class="content"><p class="lab">B · a step lighter</p>
+ <div class="side lla lt" style="--sub:#6F6F73">
+  <div class="row"><span class="t1 act">Run the hub migrations</span><span class="mk"><span class="ring"></span></span><span class="t2">Waiting for your approval</span><span class="acc"></span></div>
+  <div class="row sel"><span class="t1 act">Fix the login redirect</span><span class="mk"><span class="dot"></span></span><span class="t2">Replied 12 min. ago</span><span class="acc"><span class="b run"><svg viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z"/></svg>2</span></span></div>
+  <div class="row"><span class="t1">Upgrade the hub's sqlx</span><span class="mk"><span class="wk"></span></span><span class="t2">Working · 3 agents</span><span class="acc"></span></div>
+  <div class="row"><span class="t1">Storybook for the composer</span><span class="mk"></span><span class="t2">Read</span><span class="acc"><span class="b run"><svg viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z"/></svg>1</span></span></div>
+  <div class="sgap"></div>
+  <div class="tiny"><span>Release notes for 0.6</span><span></span></div><div class="tiny"><span>Hub rate limits</span><span></span></div>
+ </div>
+ <div class="phone lla dk" style="--sub:#86868A;width:240px;border-radius:30px;margin-top:12px;padding-bottom:10px">
+  <div class="prow"><span class="t1 act">Run the hub migrations</span><span class="mk"><span class="ring"></span></span><span class="t2">Waiting for your approval</span><span class="acc"></span></div><div class="hair"></div>
+  <div class="prow"><span class="t1 act">Fix the login redirect</span><span class="mk"><span class="dot"></span></span><span class="t2">Replied 12 min. ago</span><span class="acc"><span class="b run"><svg viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z"/></svg>2</span></span></div><div class="hair"></div>
+  <div class="prow"><span class="t1">Upgrade the hub's sqlx</span><span class="mk"><span class="wk"></span></span><span class="t2">Working · 3 agents</span><span class="acc"></span></div>
+ </div>
+ <p class="note" style="max-width:240px">#6F6F73 light, #86868A dark. About 4.6:1 and 5:1: still passes the 4.5:1 text floor on the sidebar; a touch under it on the selected row's fill.</p></div></div><div class="option" data-choice="c" style="flex:none"><div class="content"><p class="lab">C · lightest</p>
+ <div class="side lla lt" style="--sub:#8A8A8E">
+  <div class="row"><span class="t1 act">Run the hub migrations</span><span class="mk"><span class="ring"></span></span><span class="t2">Waiting for your approval</span><span class="acc"></span></div>
+  <div class="row sel"><span class="t1 act">Fix the login redirect</span><span class="mk"><span class="dot"></span></span><span class="t2">Replied 12 min. ago</span><span class="acc"><span class="b run"><svg viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z"/></svg>2</span></span></div>
+  <div class="row"><span class="t1">Upgrade the hub's sqlx</span><span class="mk"><span class="wk"></span></span><span class="t2">Working · 3 agents</span><span class="acc"></span></div>
+  <div class="row"><span class="t1">Storybook for the composer</span><span class="mk"></span><span class="t2">Read</span><span class="acc"><span class="b run"><svg viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z"/></svg>1</span></span></div>
+  <div class="sgap"></div>
+  <div class="tiny"><span>Release notes for 0.6</span><span></span></div><div class="tiny"><span>Hub rate limits</span><span></span></div>
+ </div>
+ <div class="phone lla dk" style="--sub:#727276;width:240px;border-radius:30px;margin-top:12px;padding-bottom:10px">
+  <div class="prow"><span class="t1 act">Run the hub migrations</span><span class="mk"><span class="ring"></span></span><span class="t2">Waiting for your approval</span><span class="acc"></span></div><div class="hair"></div>
+  <div class="prow"><span class="t1 act">Fix the login redirect</span><span class="mk"><span class="dot"></span></span><span class="t2">Replied 12 min. ago</span><span class="acc"><span class="b run"><svg viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z"/></svg>2</span></span></div><div class="hair"></div>
+  <div class="prow"><span class="t1">Upgrade the hub's sqlx</span><span class="mk"><span class="wk"></span></span><span class="t2">Working · 3 agents</span><span class="acc"></span></div>
+ </div>
+ <p class="note" style="max-width:240px">#8A8A8E light, #727276 dark. About 3.2:1 and 3.8:1: below the text floor the theme tests pin, so it would need an exception for this line.</p></div></div></div>

@@ -39,7 +39,7 @@ struct ListLayout: Equatable {
   }
 
   /// The threads that do not need the owner, as `quietThreads` draws them. Row size is not the layout's:
-  /// the Mac's views draw these rows tight under Dense (`WorkspaceModel.tightQuietRows`).
+  /// the Mac's views always draw these rows tight (`ThreadListView.tiny`).
   enum Lower: Equatable {
     /// Shown: every row.
     case rows([ConversationThread])
