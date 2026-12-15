@@ -60,6 +60,17 @@ import Testing
     #expect(!two.isMonitor)
   }
 
+  @Test func anExitCodeThatIsNotAnIntReadsNil() {
+    func code(_ value: Double) -> Int? {
+      task(details: ["v": .number(1), "exitCode": .number(value)]).exitCode
+    }
+    #expect(code(3) == 3)
+    #expect(code(3.5) == nil)
+    #expect(code(1e30) == nil)
+    #expect(code(.infinity) == nil)
+    #expect(code(.nan) == nil)
+  }
+
   @Test func threadActivityCountsDefaultToZero() throws {
     let json = #"{"pendingRequests":0,"lastActivityAt":"2026-12-14T00:00:00Z"}"#
     let activity = try JSONCoding.decoder.decode(ThreadActivity.self, from: Data(json.utf8))

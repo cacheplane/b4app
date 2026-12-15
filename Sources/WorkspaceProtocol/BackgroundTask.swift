@@ -100,7 +100,7 @@ public struct BackgroundTask: Codable, Sendable, Equatable, Identifiable {
 
   public var url: String? { versionOne?["url"]?.stringValue }
   public var command: String? { versionOne?["command"]?.stringValue }
-  public var exitCode: Int? { versionOne?["exitCode"]?.numberValue.map { Int($0) } }
+  public var exitCode: Int? { versionOne?["exitCode"]?.numberValue.flatMap { Int(exactly: $0) } }
   public var isMonitor: Bool { versionOne?["monitor"]?.boolValue ?? false }
 }
 

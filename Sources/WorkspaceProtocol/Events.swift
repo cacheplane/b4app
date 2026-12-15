@@ -43,7 +43,7 @@ public enum EventKind: String, Codable, Sendable, CaseIterable {
   /// item's `aggregatedOutput` and tells clients with `tool.started`, so no client sees this kind.
   case toolOutputDelta = "tool.output_delta"
   /// An adapter's report of one background task; `payload` is a `BackgroundTaskReport`. The coordinator
-  /// folds it into the task's row and tells clients with `backgroundTask.changed`, so no client sees it.
+  /// folds it into the task's row and tells clients with `background_task.changed`, so no client sees it.
   case backgroundTaskReported = "background_task.reported"
   /// The tasks a runtime says are open now: `payload["nativeIds"]` and `payload["reported"]`. Adapter to
   /// coordinator only, so no client sees it.
