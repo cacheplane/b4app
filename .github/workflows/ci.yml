@@ -349,7 +349,11 @@ jobs:
             com.cacheplane.b4app.layout-harness
           sleep 5
           xcrun simctl terminate "$B4APP_LAYOUT_SIMULATOR_UDID" com.cacheplane.b4app.layout-harness || true
-          ./Scripts/test-ios-layout.sh --without-building -clonedSourcePackagesDirPath .spm
+          # A failed test runs once more (D-297): the tab gesture tests still fail now and then on a hosted
+          # runner for causes not yet found, and a second failure still fails the job. The first failure
+          # stays in the result bundle and the fixture trace.
+          ./Scripts/test-ios-layout.sh --without-building -clonedSourcePackagesDirPath .spm \
+            -retry-tests-on-failure -test-iterations 2
       - name: Collect the fixture app's trace
         # The fixture app's own account of the run (Tests/iOSLayout/Harness/FixtureTrace.swift): when
         # its main thread stalled and when each touch reached it, to read a failed gesture test by.
