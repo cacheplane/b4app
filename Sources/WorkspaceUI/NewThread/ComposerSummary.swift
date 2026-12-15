@@ -2,7 +2,7 @@ import Foundation
 import WorkspaceClient
 import WorkspaceProtocol
 
-/// The words of the dense composer's one muted line, in place of its row of pickers: where a thread
+/// The words of the Mac composer's one muted line, in place of its row of pickers: where a thread
 /// starts, the runtime and model, and the permission when it is not the default. The picker row builds
 /// its place and runtime text from the same statics, so the two never disagree.
 struct ComposerSummary: Equatable {

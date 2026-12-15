@@ -7,13 +7,12 @@ import WorkspaceProtocol
   import UIKit
 #endif
 
-/// The row under a composer (the new-thread composer spec, "The Mac" and "Inside a thread"): where
+/// The row under a composer on the iPad and the phone (the new-thread composer spec, "Inside a thread"): where
 /// the thread starts on the leading side; its permission, then its runtime · model, on the trailing
 /// side. Each is plain muted words with no chevron that take the raised fill and ink on hover (the
 /// thread list and environments design, "Starting a thread"), the runtime led by its ghosted mark;
-/// no chips, icons, or colour (LLA). The permission and runtime are system menus. The place opens the
-/// place palette on the Mac (`openPlaces`, which the new-thread view hosts over the main view) and a
-/// "Start in" sheet on the phone.
+/// no chips, icons, or colour (LLA). The permission and runtime are system menus. The place opens a
+/// "Start in" sheet, which the row opens itself.
 ///
 /// For a new thread every menu is live and acts on the draft. For a thread the place is shown but
 /// fixed (muted, no hover), and the permission and model change what its next turn uses

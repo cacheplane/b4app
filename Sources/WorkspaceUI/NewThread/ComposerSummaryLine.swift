@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The dense composer's one muted line, where the picker row is at normal density (the Mac only): the
+/// The Mac's composer line, one muted line where the iPad has its picker row: the
 /// place, then the runtime and model, then the permission when it is not the default. It is text, not a
 /// control; the palette and `/` in the field change the choices it names.
 ///
