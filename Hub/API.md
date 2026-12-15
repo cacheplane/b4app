@@ -1326,10 +1326,10 @@ table under any other row id is rejected with `invalid_row_id`. Its columns:
 | --- | --- | --- |
 | `id` | text | `view`. |
 | `arrangement` | text | `needsYouFirst` (the default) or `byEnvironment`. |
-| `quietThreads` | text | `shown` (the default), `collapsed`, or `hidden`. `small` and `tiny` are old values every current reader understands (`small` reads as `shown`; `tiny` reads as `shown`, and as dense when the row has no `density`). |
+| `quietThreads` | text | `shown` (the default), `collapsed`, or `hidden`. `small` and `tiny` are old values every current reader understands (`small` reads as `shown`; `tiny` reads as `shown`). |
 | `showArchived` | boolean | Default `false`. |
 | `updatedAt` | text | When a device last changed the row (ISO 8601). |
-| `density` | text | `normal` (the default) or `dense`. Added by migration 0022. |
+| `density` | text | `normal` (the default) or `dense`. Added by migration 0022. The hub keeps and merges it; no current client reads or sets it (D-NNN). |
 
 Any device writes it: a phone may `insert` the row and `update` any of its columns, and every
 column merges by clock, so two devices that each insert `view` before seeing the other's end
