@@ -988,14 +988,16 @@ have a push token, and are not the one whose push caused the change:
   A failure its owner has already seen (the thread's `tasksSeenAt` at or after the task's `endedAt`)
   is written to the ledger and withdrawn in the same push, so no alert reaches the phones. A task
   changes no band and no badge: the bands below read turns and requests only.
-- Once per request id, turn id or task id: the decision is written to a ledger (`notifications_sent`) in the
+- Once per request id, turn id or task id: the decision is written to a ledger
+  (`notifications_sent`) in the
   same transaction, whether or not a sender is configured or the phone has a token, so a retried
   batch or a later update to the same row notifies nobody twice, and delivery is at most once.
 
 The same transaction withdraws what is over: a notified request that is no longer `pending`
 (answered or expired), a notified turn that its thread's `readTurnId` now covers, a notified task
 whose thread's `tasksSeenAt` has reached the task's `endedAt` or whose row is deleted, and
-everything notified in a thread that was deleted. Each is withdrawn once (the ledger's `withdrawn_at`), to the
+everything notified in a thread that was deleted. Each is withdrawn once (the ledger's
+`withdrawn_at`), to the
 same phones as the alert, the one whose push caused it included.
 
 A successfully applied update to `threads.archived` (archive or unarchive) also requests a silent
@@ -1032,7 +1034,8 @@ carries transcript, command text, or paths, and a task's body never carries the 
 command, or exit code (D-121). `reason` is `approval`, `question`, `replied`, `failed`,
 `taskFailed` (body `Background task failed`), or `taskLost` (body `Background task stopped
 unexpectedly`). The payload carries no URL: the app builds
-`<its scheme>://thread/<threadId>` itself. `key` is `request:<id>`, `turn:<id>` or `task:<id>`, the name a
+`<its scheme>://thread/<threadId>` itself. `key` is `request:<id>`, `turn:<id>` or `task:<id>`, the
+name a
 withdrawal uses. `badge` is the number of the user's threads that need them (not archived or
 deleted, in the needs-input or unread band), computed after the whole push.
 
@@ -1170,7 +1173,8 @@ device with a fast clock cannot win every later conflict; exactly 300 000 ms ahe
 clock the hub keeps is the one it serves back in the feed.
 
 These columns merge last-writer-wins: `threads.title`, `threads.pinned`, `threads.archived`,
-`threads.readTurnId`, `threads.tasksSeenAt`, `threads.environmentId`, `threads.userDeletedAt`, `threads.model`,
+`threads.readTurnId`, `threads.tasksSeenAt`, `threads.environmentId`, `threads.userDeletedAt`,
+`threads.model`,
 `threads.permission`, `environments.name`, `drafts.threadId`, `drafts.text`, `drafts.updatedAt`,
 `viewSettings.id`, `viewSettings.arrangement`, `viewSettings.quietThreads`,
 `viewSettings.showArchived`, `viewSettings.updatedAt`, `viewSettings.density`. The hub remembers, per row and column, the clock of the change that last set
@@ -1181,7 +1185,8 @@ whatever its clock, as in M8a.
 
 A `macos` device may write any column. An `ios` or `cli` device may only `update` these
 columns, and `insert` rows of `drafts` and `viewSettings`: `threads.title`, `threads.pinned`, `threads.archived`,
-`threads.readTurnId`, `threads.tasksSeenAt`, `threads.userDeletedAt`, `threads.model`, `threads.permission`, `environments.name`,
+`threads.readTurnId`, `threads.tasksSeenAt`, `threads.userDeletedAt`, `threads.model`,
+`threads.permission`, `environments.name`,
 `drafts.threadId`, `drafts.text`, `drafts.updatedAt`, `viewSettings.id`, `viewSettings.arrangement`,
 `viewSettings.quietThreads`, `viewSettings.showArchived`, `viewSettings.updatedAt`, `viewSettings.density`. Anything else (including every `delete`) is rejected with
 `column_not_writable`. A draft is cleared by setting `text` to `""`, never by deleting it. A thread is
@@ -1303,7 +1308,8 @@ that does not wait at all. The client simply reconnects, normally to the replace
 }
 ```
 
-That is the first of the seventeen changes in `Tests/Fixtures/sync/changes.json` (which also carries each change's `hlc`), the fixture the
+That is the first of the seventeen changes in `Tests/Fixtures/sync/changes.json` (which also carries
+each change's `hlc`), the fixture the
 Swift client and the hub both test against. The fixture is a bare array of `Change`; a push wraps
 it as `{"changes": [...]}`. It shows the client's pre-upload shape, not what goes on the wire: the
 coordinator blanks `connections.authReference`, `connections.localServerId`, and
@@ -1331,7 +1337,8 @@ camelCase names; ownership columns (`org_id`, `user_id`, `device_id`) can only c
 
 `backgroundTasks` (migration 0025) holds the terminals, agents and watches a runtime started in a
 thread, as the Mac keeps them in its own table of the same name: one row per task, keyed by `id`,
-with `threadId` as its parent. Only a Mac writes it; no column of it is phone-writable. The columns are `id`, `threadId`,
+with `threadId` as its parent. Only a Mac writes it; no column of it is phone-writable. The columns
+are `id`, `threadId`,
 `turnId`, `displayItemId`, `parentTaskId`, `runtime`, `kind`, `nativeId`, `stopHandle`, `status`,
 `endReason`, `title`, `details` (a JSON document), `stopRequestedAt`, `startedAt`, `endedAt` and
 `updatedAt`; the hub never reads them except `threadId`, `status`, `endReason` and `endedAt`, for
@@ -1572,7 +1579,12 @@ The owner is the row's `owner_device_id` on the hub (the device whose push inser
 device `params.deviceId` names. A `thread.start` with neither is `not_found`; the Mac ignores `deviceId`. The environment edits carry the coordinator's
 own params (`environment.create { deviceId, environmentId?, name, folders }`, `environment.update { environmentId,
 name?, addFolders?, removeFolders? }`, `environment.delete { environmentId }`); the Mac validates the
-folders, which are paths on that Mac. A `backgroundTask.stop` carries `{ taskId?, threadId?, all? }`. When `params.taskId` is a string the hub routes by that task's own live row and forwards the params unchanged, including any `threadId` beside it: the Mac must act on `taskId` and must not trust `threadId` for that. A `taskId` the hub has no live row for is `not_found`, even with a valid `threadId`. `{ threadId, all: true }` with no `taskId` routes by the thread. The phone renames an environment through the change log
+folders, which are paths on that Mac. A `backgroundTask.stop` carries `{ taskId?, threadId?, all?
+}`. When `params.taskId` is a string the hub routes by that task's own live row and forwards the
+params unchanged, including any `threadId` beside it: the Mac must act on `taskId` and must not
+trust `threadId` for that. A `taskId` the hub has no live row for is `not_found`, even with a valid
+`threadId`. `{ threadId, all: true }` with no `taskId` routes by the thread. The phone renames an
+environment through the change log
 (`environments.name` is phone-writable), never over the link. The hub checks, in this order:
 
 1. **Role and method.** A `command` from a host link, or with a method outside the nine, is
@@ -1602,7 +1614,8 @@ folders, which are paths on that Mac. A `backgroundTask.stop` carries `{ taskId?
      `device_offline` at once,
      with `details: { deviceId, deviceName, lastSeenAt }` (`lastSeenAt` omitted for a Mac never
      seen). These are never held.
-   - **Owner offline, `turn.interrupt`, `request.respond` or `backgroundTask.stop`:** if the Mac was last heard from less
+   - **Owner offline, `turn.interrupt`, `request.respond` or `backgroundTask.stop`:** if the Mac was
+     last heard from less
      than 60 seconds ago, the command is held in memory until the Mac links again, and then
      forwarded (after its `hello`) with a fresh deadline; if `lastSeenAt + 60 s` passes first, the
      answer is `device_offline`. A Mac last seen longer ago gets `device_offline` at once. At most

@@ -1438,6 +1438,12 @@ async fn a_task_stop_the_hub_cannot_place_is_not_found(pool: PgPool) {
         .execute(&hub.admin.pool)
         .await
         .unwrap();
+    hub.seed_background_task(&world.blove, world.mac_id, "orphan-task", "thread-1")
+        .await;
+    sqlx::query("UPDATE \"backgroundTasks\" SET \"threadId\" = NULL WHERE \"id\" = 'orphan-task'")
+        .execute(&hub.admin.pool)
+        .await
+        .unwrap();
     let mut mac = world.mac().await;
     let mut phone = world.phone().await;
 
@@ -1448,6 +1454,7 @@ async fn a_task_stop_the_hub_cannot_place_is_not_found(pool: PgPool) {
         json!({"taskId": 7}),
         json!({"taskId": "gone-task"}),
         json!({"taskId": "their-task"}),
+        json!({"taskId": "orphan-task"}),
     ]
     .into_iter()
     .enumerate()

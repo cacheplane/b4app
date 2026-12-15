@@ -9,8 +9,8 @@ use serde_json::{json, Value};
 /// of old history does not flood the phone.
 pub const TURN_RECENCY_SECS: i64 = 600;
 
-/// A background task notifies only when it changed within this many seconds of the hub's clock,
-/// for the same reason.
+/// A background task notifies only when it ended within this many seconds of the hub's clock (judged
+/// by its `endedAt`), for the same reason.
 pub const TASK_RECENCY_SECS: i64 = 600;
 
 /// The longest notification title, in characters.

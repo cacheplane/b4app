@@ -396,7 +396,7 @@ impl Admission {
     }
     /// The `threadId` of the caller's live background task `id`.
     pub async fn background_task_thread(&mut self, id: &str) -> Result<Option<String>> {
-        let thread: Option<String> = sqlx::query_scalar("SELECT \"threadId\" FROM \"backgroundTasks\" WHERE org_id=$1 AND user_id=$2 AND id=$3 AND deleted_at IS NULL")
+        let thread: Option<String> = sqlx::query_scalar("SELECT \"threadId\" FROM \"backgroundTasks\" WHERE org_id=$1 AND user_id=$2 AND id=$3 AND deleted_at IS NULL AND \"threadId\" IS NOT NULL")
             .bind(self.identity.org_id).bind(self.identity.user_id).bind(id).fetch_optional(&mut *self.tx).await?;
         Ok(thread)
     }
