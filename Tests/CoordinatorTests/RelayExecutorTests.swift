@@ -13,6 +13,10 @@ private let fakeCodex =
   URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
   .appendingPathComponent("CodexAdapterTests/Fixtures/fake-codex.py").path
 
+private let fakeClaude =
+  URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+  .appendingPathComponent("ClaudeAdapterTests/Fixtures/fake-claude.py").path
+
 /// A coordinator over a scratch store with the fake Codex runtime, its `RelayExecutor`, and scratch
 /// folders to work in. Commands go straight to the executor, as `HubLink` will hand them over.
 private struct RelayHarness {
@@ -60,6 +64,12 @@ private struct RelayHarness {
   func addCodex() async throws -> Connection {
     try await coordinator.sessions.connectionAdd(
       ConnectionAdd.Params(kind: .codex, label: "Fake Codex", executablePath: fakeCodex)
+    ).connection
+  }
+
+  func addClaude() async throws -> Connection {
+    try await coordinator.sessions.connectionAdd(
+      ConnectionAdd.Params(kind: .claude, label: "Fake Claude", executablePath: fakeClaude)
     ).connection
   }
 
@@ -341,6 +351,43 @@ private func failure(
     let stored = try #require(try h.db.turn(id: turnId))
     #expect(stored.operationId == id)
     #expect(stored.status == .reconciling)
+  }
+
+  /// A send only a restart can serve crosses the relay as the refusal, with its reason and what the
+  /// restart would end; the same send with the owner's consent runs.
+  @Test func aRelayedSendCarriesTheRefusalAndTheConsent() async throws {
+    // A process that ignores the allow flag cannot switch into bypass live: a send in it restarts it.
+    let h = try await RelayHarness.start(extraEnvironment: ["FAKE_CLAUDE_IGNORE_ALLOW_FLAG": "1"])
+    defer { Task { await h.close() } }
+    let connection = try await h.addClaude()
+    let thread = try await h.newThread(connection, in: try h.folder("work"))
+    let first = try result(
+      try await run(
+        h.executor, .turnSend,
+        TurnSend.Params(threadId: thread.id, text: "replay subagent-background-parallel.jsonl pause 30")),
+      as: TurnSend.Result.self
+    ).turn
+    try await h.waitForFinish(first)
+    _ = await h.events.until { events in
+      events.contains { $0.turnId == first.id && $0.payload["turn"]?["openWork"]?.numberValue == 2 }
+    }
+    _ = try await h.coordinator.sessions.threadUpdate(
+      ThreadUpdate.Params(threadId: thread.id, permission: "bypassPermissions"))
+    let refusal = try #require(
+      failure(try await run(h.executor, .turnSend, TurnSend.Params(threadId: thread.id, text: "hi"))))
+    #expect(refusal.code == ErrorCode.protocolInvalid.rawValue)
+    #expect(refusal.message != RelayExecutor.couldNotRun)
+    #expect(refusal.details?["reason"]?.stringValue == "restart_required")
+    #expect(refusal.details?["openWork"]?.numberValue == 2)
+    #expect(refusal.details?["turnId"] == nil)
+    #expect(refusal.details?["blockingTurnId"] == nil)
+    let consented = try result(
+      try await run(
+        h.executor, .turnSend, TurnSend.Params(threadId: thread.id, text: "hi", allowRestart: true)),
+      as: TurnSend.Result.self
+    ).turn
+    #expect(consented.id != first.id)
+    #expect(consented.status != .terminal)
   }
 
   // MARK: - thread.start

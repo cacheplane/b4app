@@ -571,8 +571,9 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
     let wanted = Self.settings(input)
     let session: ClaudeSession
     if let live = sessions[id], await live.isRunning, applied[id] != nil {
-      if try await settle(id: id, wanted: wanted, workingDirectory: directory) != nil {
-        try refuseUnderOpenWork(id)
+      if let cause = try await settle(id: id, wanted: wanted, workingDirectory: directory) {
+        // Reached without consent only when the process changed since `admitSend`.
+        guard input.allowRestart else { throw restartRequired(id, cause: cause) }
         session = try await restart(id: id, workingDirectory: directory, settings: wanted)
       } else {
         session = live
@@ -651,25 +652,45 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
       directories: input.additionalDirectories)
   }
 
-  /// A restart would kill the session's background agents and shells: refused while any runs (reason
-  /// `open_work`).
-  private func refuseUnderOpenWork(_ id: String) throws {
-    let open = trackers[id]?.openAgentIds.count ?? 0
-    guard open > 0 else { return }
-    let shells = trackers[id]?.openShellTasks.count ?? 0
-    let noun = shells == open ? "command" : shells == 0 ? "agent" : "task"
-    throw WorkspaceError(
-      .protocolInvalid,
-      "This send would restart Claude Code and end the \(open == 1 ? noun : "\(open) \(noun)s") still working. Wait for \(open == 1 ? "it" : "them") to finish, or stop \(open == 1 ? "it" : "them"), then send again.",
-      details: ["reason": "open_work", "openWork": .number(Double(open))])
+  /// The refusal of a send that only a restart can serve, and what that restart would end: the open
+  /// agents and background commands (`reason` `restart_required`, the restart's cause, the counts). The
+  /// owner's consent (`allowRestart`) takes the restart.
+  private func restartRequired(_ id: String, cause: String) -> WorkspaceError {
+    let (agents, commands) = trackers[id]?.openWorkCounts ?? (0, 0)
+    return WorkspaceError(
+      .protocolInvalid, Self.restartMessage(agents: agents, commands: commands),
+      details: [
+        "reason": "restart_required", "restartCause": .string(cause),
+        "openWork": .number(Double(agents + commands)), "agents": .number(Double(agents)),
+        "commands": .number(Double(commands)),
+      ])
   }
 
+  /// What a restart's refusal says: that Claude Code has to restart, and what the restart ends.
+  static func restartMessage(agents: Int, commands: Int) -> String {
+    let lead = "Claude Code has to restart to apply this thread's settings."
+    let what: String
+    switch (agents, commands) {
+    case (0, 0):
+      return "\(lead) The conversation carries on; anything allowed for the session is asked again."
+    case (1, 0): what = "agent"
+    case (_, 0): what = "\(agents) agents"
+    case (0, 1): what = "background command"
+    case (0, _): what = "\(commands) background commands"
+    default: what = "\(agents + commands) background tasks"
+    }
+    return "\(lead) That ends the \(what) still running."
+  }
+
+  /// A send that needs a restart is refused without the owner's consent; with it, the send is admitted
+  /// and `sendTurn` restarts (nothing restarts here: the turn row does not exist yet).
   public func admitSend(_ ref: NativeSessionRef, input: TurnInput) async throws {
     let id = ref.nativeSessionId
     let wanted = Self.settings(input)
     let directory = input.workingDirectory ?? NSHomeDirectory()
-    if try await settle(id: id, wanted: wanted, workingDirectory: directory) != nil {
-      try refuseUnderOpenWork(id)
+    if let cause = try await settle(id: id, wanted: wanted, workingDirectory: directory), !input.allowRestart
+    {
+      throw restartRequired(id, cause: cause)
     }
   }
 

@@ -83,22 +83,23 @@ struct Rig {
 
   func turn(
     _ ref: NativeSessionRef, _ text: String, model: String? = nil, permission: String? = nil,
-    additionalDirectories: [String] = []
+    additionalDirectories: [String] = [], allowRestart: Bool = false
   ) async throws -> SubmissionReceipt {
     try await adapter.sendTurn(
       ref,
       input: TurnInput(
         operationId: UUID().uuidString, text: text, workingDirectory: workDir, model: model,
-        permission: permission, additionalDirectories: additionalDirectories))
+        permission: permission, additionalDirectories: additionalDirectories, allowRestart: allowRestart))
   }
 
   /// A turn that runs to its end.
   func completedTurn(
     _ ref: NativeSessionRef, _ text: String, model: String? = nil, permission: String? = nil,
-    additionalDirectories: [String] = []
+    additionalDirectories: [String] = [], allowRestart: Bool = false
   ) async throws {
     let receipt = try await turn(
-      ref, text, model: model, permission: permission, additionalDirectories: additionalDirectories)
+      ref, text, model: model, permission: permission, additionalDirectories: additionalDirectories,
+      allowRestart: allowRestart)
     let finished = try await collector.waitFor {
       $0.kind == .turnFinished && $0.nativeIds["turnId"] == receipt.nativeTurnId
     }
@@ -546,17 +547,27 @@ func values(of flag: String, in argv: [String]) -> [String] {
     let ref = try await rig.adapter.createSession(
       NewSessionInput(workingDirectory: rig.workDir, permission: "acceptEdits"))
     try await rig.completedTurn(ref, "hello", permission: "acceptEdits")
-    try await rig.completedTurn(ref, "hello again", permission: "bypassPermissions")
+    // Without the owner's consent the restart is refused, and nothing reaches Claude Code but the refused
+    // switch.
+    let refused = await #expect(throws: WorkspaceError.self) {
+      _ = try await rig.turn(ref, "hello again", permission: "bypassPermissions")
+    }
+    #expect(refused?.details?["reason"]?.stringValue == "restart_required")
+    #expect(refused?.details?["restartCause"]?.stringValue == "bypass_not_launched")
+    #expect(try rig.launches().count == 1)
+    #expect(try rig.logLines().compactMap { $0["user"]?.stringValue } == ["hello"])
+    try await rig.completedTurn(ref, "hello again", permission: "bypassPermissions", allowRestart: true)
+    // The refused send's switch, then the consented one's: both refused live.
     #expect(
       try rig.controls("set_permission_mode").map { $0["request"]?["mode"]?.stringValue }
-        == ["bypassPermissions"])
+        == ["bypassPermissions", "bypassPermissions"])
     let launches = try rig.launches()
     #expect(launches.count == 2)
     let restarted = try #require(launches.last)
     #expect(values(of: "--resume", in: restarted) == [ref.nativeSessionId])
     #expect(values(of: "--permission-mode", in: restarted) == ["bypassPermissions"])
     try await rig.completedTurn(ref, "third", permission: "bypassPermissions")
-    #expect(try rig.controls("set_permission_mode").count == 1)
+    #expect(try rig.controls("set_permission_mode").count == 2)
     #expect(try rig.launches().count == 2)
     await rig.adapter.dispose()
   }
@@ -646,7 +657,14 @@ func values(of flag: String, in argv: [String]) -> [String] {
     let rig = try Rig(environment: ["FAKE_CLAUDE_REJECT_CONTROL": "set_model"])
     let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
     try await rig.completedTurn(ref, "hello")
-    try await rig.completedTurn(ref, "hello again", model: "sonnet")
+    let refused = await #expect(throws: WorkspaceError.self) {
+      _ = try await rig.turn(ref, "hello again", model: "sonnet")
+    }
+    #expect(refused?.details?["reason"]?.stringValue == "restart_required")
+    #expect(refused?.details?["restartCause"]?.stringValue == "set_model_refused")
+    #expect(try rig.launches().count == 1)
+    #expect(try rig.logLines().compactMap { $0["user"]?.stringValue } == ["hello"])
+    try await rig.completedTurn(ref, "hello again", model: "sonnet", allowRestart: true)
     let launches = try rig.launches()
     #expect(launches.count == 2)
     #expect(launches.last?.contains("--model=sonnet") == true)
@@ -664,7 +682,6 @@ func values(of flag: String, in argv: [String]) -> [String] {
     }
     #expect(failed?.code == .endpointUnavailable)
     #expect(failed?.details?["reason"]?.stringValue != "restart_required")
-    #expect(failed?.details?["reason"]?.stringValue != "open_work")
     #expect(try rig.launches().count == 1)
     try await rig.completedTurn(ref, "third", permission: "acceptEdits")
     #expect(try rig.launches().count == 2)

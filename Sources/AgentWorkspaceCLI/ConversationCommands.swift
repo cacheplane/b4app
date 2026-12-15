@@ -305,9 +305,18 @@ struct TurnCommand: AsyncParsableCommand {
     @Flag(name: .customLong("no-wait"), help: "Return as soon as the turn is acknowledged.") var noWait =
       false
     @Option(help: "Seconds to wait for the turn to finish (default 600).") var timeout: Int = 600
+    @Flag(
+      name: .customLong("allow-restart"),
+      help: "Let Claude Code restart to apply the thread's settings; this ends its background work.")
+    var allowRestart = false
+
+    /// What `turn.send` is asked; `allowRestart` only when the flag is given.
+    var sendParams: TurnSend.Params {
+      TurnSend.Params(
+        threadId: threadId, text: text.joined(separator: " "), allowRestart: allowRestart ? true : nil)
+    }
 
     func run() async throws {
-      let message = text.joined(separator: " ")
       do {
         let client = try await Link.open()
         let snapshot = try await client.request(EventsSnapshot.self, EmptyParams())
@@ -315,7 +324,7 @@ struct TurnCommand: AsyncParsableCommand {
         let events = await client.events()
         let operationId = UUID().uuidString.lowercased()
         let sent = try await client.request(
-          TurnSend.self, TurnSend.Params(threadId: threadId, text: message),
+          TurnSend.self, sendParams,
           options: RequestOptions(operationId: operationId, timeout: .seconds(60)))
         if noWait {
           await client.close()

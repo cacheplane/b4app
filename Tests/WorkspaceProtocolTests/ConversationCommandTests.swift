@@ -25,6 +25,17 @@ private func parse(_ json: String) throws -> ParsedCommand { try parseCommand(Da
     #expect(try send.params(for: TurnSend.self) == TurnSend.Params(threadId: "t", text: "hi"))
   }
 
+  @Test func turnSendParamsWithoutAllowRestartStillDecode() throws {
+    let old = try JSONCoding.decoder.decode(
+      TurnSend.Params.self, from: Data(#"{"threadId":"t","text":"hi"}"#.utf8))
+    #expect(old == TurnSend.Params(threadId: "t", text: "hi"))
+    let encoded = try JSONValue(encoding: TurnSend.Params(threadId: "t", text: "hi"))
+    #expect(encoded["allowRestart"] == nil)
+    #expect(
+      try JSONValue(encoding: TurnSend.Params(threadId: "t", text: "hi", allowRestart: true))["allowRestart"]
+        == true)
+  }
+
   @Test func aPeekIsOnTheWireOnlyWhenItIsTrue() throws {
     let plain = try JSONValue(encoding: ThreadRead.Params(threadId: "t"))
     #expect(plain == ["threadId": "t"])

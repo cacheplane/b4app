@@ -79,10 +79,11 @@ struct Harness {
   }
 
   func send(
-    _ thread: ConversationThread, _ text: String, operationId: String = UUID().uuidString
+    _ thread: ConversationThread, _ text: String, operationId: String = UUID().uuidString,
+    allowRestart: Bool? = nil
   ) async throws -> Turn {
     try await client.request(
-      TurnSend.self, TurnSend.Params(threadId: thread.id, text: text),
+      TurnSend.self, TurnSend.Params(threadId: thread.id, text: text, allowRestart: allowRestart),
       options: RequestOptions(operationId: operationId, timeout: .seconds(30))
     ).turn
   }
@@ -2421,12 +2422,12 @@ actor EventCollector {
         TaskList(steps: [.init(text: "Read", status: .inProgress), .init(text: "Write", status: .pending)])
       ])
 
-    // A send in bypass permissions starts the session's process again; the list is read back from the
-    // transcript, so the update finds the task.
+    // A send in bypass permissions starts the session's process again, with the owner's consent; the
+    // list is read back from the transcript, so the update finds the task.
     _ = try await h.client.request(
       ThreadUpdate.self, ThreadUpdate.Params(threadId: thread.id, permission: "bypassPermissions"),
       options: mutation())
-    let second = try await h.send(thread, "advance it")
+    let second = try await h.send(thread, "advance it", allowRestart: true)
     try await h.events.waitFor { $0.kind == .turnFinished && $0.turnId == second.id }
     items = try await h.read(thread).items
     #expect(items.filter { $0.type == "taskList" }.map(\.turnId) == [first.id, second.id])

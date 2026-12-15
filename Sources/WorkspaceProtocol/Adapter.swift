@@ -126,9 +126,11 @@ public struct TurnInput: Sendable, Equatable {
   public var model: String?
   public var permission: String?
   public var additionalDirectories: [String]
+  /// The owner's consent to a restart, when only a restart can apply the send's settings.
+  public var allowRestart: Bool
   public init(
     operationId: String, text: String, workingDirectory: String? = nil, model: String? = nil,
-    permission: String? = nil, additionalDirectories: [String] = []
+    permission: String? = nil, additionalDirectories: [String] = [], allowRestart: Bool = false
   ) {
     self.operationId = operationId
     self.text = text
@@ -136,6 +138,7 @@ public struct TurnInput: Sendable, Equatable {
     self.model = model
     self.permission = permission
     self.additionalDirectories = additionalDirectories
+    self.allowRestart = allowRestart
   }
 }
 
@@ -206,8 +209,9 @@ public protocol AgentAdapter: Sendable {
   /// An implementation must be safe to call when nothing is open, and right after `interrupt` (the
   /// coordinator asks again after an interrupt, from its own count, which may lag the runtime's).
   func stopOpenWork(_ ref: NativeSessionRef) async throws
-  /// Throws a refusal when this send cannot be taken now. Called before the turn row is made; a refusal
-  /// leaves no trace.
+  /// Throws a refusal when this send cannot be taken now. Called before the turn row is made. An adapter
+  /// may apply the send's settings here (what it applied stays applied); a refusal still leaves no trace
+  /// in the thread: no turn, no item.
   func admitSend(_ ref: NativeSessionRef, input: TurnInput) async throws
   /// Whether a send during a running turn can be handed to `steer` instead of refused.
   var canSteer: Bool { get }
