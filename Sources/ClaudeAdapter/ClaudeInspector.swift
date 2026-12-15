@@ -12,7 +12,8 @@ public enum ClaudeInspector {
   /// Inspect the Claude Code executable and its auth status through the same executable and
   /// environment a session will use. Never reads credential files.
   public static func inspect(
-    explicitPath: String? = nil, environment env: [String: String] = ProcessInfo.processInfo.environment
+    explicitPath: String? = nil, environment env: [String: String] = ProcessInfo.processInfo.environment,
+    versionTimeout: Duration = .seconds(15)
   ) async -> ConnectionInspection {
     guard let found = ExecutableLocator.find("claude", explicitPath: explicitPath, environment: env) else {
       let message =
@@ -25,12 +26,21 @@ public enum ClaudeInspector {
     let versionResult: CommandResult
     do {
       versionResult = try await CommandRunner.run(
-        found.path, ["--version"], options: CommandOptions(timeout: .seconds(15), environment: env))
+        found.path, ["--version"], options: CommandOptions(timeout: versionTimeout, environment: env))
     } catch {
       return ConnectionInspection(
         status: .error, executablePath: found.path,
         message: "Could not run \(found.path): \(WorkspaceError.from(error).message)",
         error: WorkspaceError(.missingExecutable, "Claude Code executable failed to launch."))
+    }
+    // A run that did not answer in time says nothing about the version: a busy machine is not an
+    // incompatible CLI.
+    if versionResult.timedOut {
+      return ConnectionInspection(
+        status: .error, executablePath: found.path,
+        message:
+          "`claude --version` did not answer within \(versionTimeout.components.seconds) s. Try again.",
+        error: WorkspaceError(.endpointUnavailable, "Claude Code did not answer `--version` in time."))
     }
     guard versionResult.succeeded,
       let version = Versions.parse(versionResult.stdout) ?? Versions.parse(versionResult.stderr)
