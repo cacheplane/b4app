@@ -97,6 +97,32 @@
       #expect(String(whole.characters) == code)
     }
 
+    /// A fence in a language that is drawn plain streams in chunks too, so a tick lays out only its tail,
+    /// and is one plain text once closed.
+    @Test func aPlainFenceStreamsInChunks() throws {
+      let colours = CodeFence.Colours(chunkLines: 8)
+      var code = ""
+      for number in 0..<40 {
+        code += "line \(number) of the log\n"
+        _ = colours.drawn(of: code, language: "text", open: true)
+      }
+      guard case .streaming(let chunks, _, let tail)? = colours.drawn(of: code, language: "text", open: true)
+      else {
+        Issue.record("an open plain fence is drawn streaming")
+        return
+      }
+      #expect(chunks.count == 4)
+      #expect(colours.madeChunks == 4)
+      #expect((chunks + [tail]).map { String($0.characters) }.joined(separator: "\n") == code)
+      let runs = (chunks + [tail]).flatMap { $0.runs.map(\.foregroundColor) }
+      #expect(runs.allSatisfy { $0 == LLA.Color.codeFg })
+      guard case .whole(let whole)? = colours.drawn(of: code, language: nil, open: false) else {
+        Issue.record("a closed plain fence is one text")
+        return
+      }
+      #expect(String(whole.characters) == code)
+    }
+
     /// Colour changes no glyph: a coloured fence measures the same as the same fence drawn plain.
     @Test func colourDoesNotChangeTheBlocksSize() {
       let code = "let package = Package(\n  name: \"b4app\" // the name\n)"

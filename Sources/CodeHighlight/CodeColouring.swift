@@ -10,7 +10,8 @@ public final class CodeColouring {
   /// state before it (VS Code's `editor.maxTokenizationLineLength` default).
   public static let lineLimit = 20_000
 
-  public let language: CodeLanguage
+  /// Nil for a block drawn plain: its lines are kept and split the same way, with no spans.
+  public let language: CodeLanguage?
   /// This colouring's cut-off: `lineLimit` unless a test asks for another.
   public let limit: Int
   /// How many lines have been tokenized, for tests.
@@ -27,7 +28,7 @@ public final class CodeColouring {
   /// next newline is looked for from here, not from its start.
   private var searched = 0
 
-  public init(language: CodeLanguage, lineLimit: Int = CodeColouring.lineLimit) {
+  public init(language: CodeLanguage?, lineLimit: Int = CodeColouring.lineLimit) {
     self.language = language
     limit = lineLimit
   }
@@ -68,9 +69,9 @@ public final class CodeColouring {
     return output
   }
 
-  /// One line's result, or none past `limit`: plain, and the state carried through.
+  /// One line's result, or none past `limit` or with no language: plain, and the state carried through.
   private func colour(_ text: Substring, bytes: Int, from state: LineState) -> LineResult {
-    guard bytes <= limit else { return LineResult(spans: [], end: state) }
+    guard let language, bytes <= limit else { return LineResult(spans: [], end: state) }
     tokenizedLines += 1
     return CodeHighlighter.line(text, language: language, from: state)
   }
