@@ -28,6 +28,8 @@ Xcode 27 (Swift 6.4) requires macOS 26.6; the package uses `swift-tools-version:
 
 The CLI and coordinator must both support `thread.import`. The command uses the existing connection and thread result. The import binding is stored in the Mac's local settings, covered by the current backup format. No hub or phone schema change. Older coordinators lack the import checks and recovery rules. Keep the importing Mac on a compatible build. Codex CLI 0.166.0 and Claude Code 2.1.282 both passed [live import, restart, continuation and cache recovery](verification/2026-12-15-session-import-restart-live.md) on 2026-12-15.
 
+Both versions also passed [external writer contention and retry](verification/2026-12-15-import-contention-and-sync.md) on 2026-12-15. Codex enforces a writer lock. Claude Code 2.1.282 publishes a process registration beside its projects folder. Older versions or other clients may omit this signal. Close the other writer first. The paired sync check used the iOS 26.5 Simulator and local Rust hub ([D-302](decisions/D-302-import-writers-and-sync.md)).
+
 ## Pinned dependencies
 
 | Package | Version | Used for |

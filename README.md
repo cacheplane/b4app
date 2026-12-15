@@ -193,7 +193,7 @@ To continue an existing terminal conversation, finish the current turn, close th
 .build/debug/agent-workspace thread import --connection codex --session "$CODEX_THREAD_ID" --cwd ~/project
 ```
 
-Supply the native ID in the example variable or replace it with the ID. The folder defaults to the shell's current directory. The thread joins the folder's environment and subsequent turns can use its other folders. Claude Code's files cannot establish whether another process is still writing. A rejected history read leaves the last good cache intact. After a timeout retry the same ID. A committed import reports the existing owner on retry. A deleted thread retains its ID.
+Supply the native ID in the example variable or replace it with the ID. The folder defaults to the shell's current directory. The thread joins the folder's environment and subsequent turns can use its other folders. If the session is busy, close it in the other app and retry. Claude Code's process registrations can reveal an open session, but they cannot guarantee exclusive access. Keep other writers closed while using the imported thread. A rejected history read leaves the last good cache intact. After a timeout retry the same ID. A committed import reports the existing owner on retry. A deleted thread retains its ID.
 
 ```bash
 .build/debug/agent-workspace turn send <thread-id> Run the test suite and summarize the failures.
@@ -246,6 +246,10 @@ B4APP_LIVE_CODEX=1 swift test --filter CodexLive
 ```bash
 B4APP_LIVE_CLAUDE=1 swift test --filter ClaudeLive
 ```
+
+To test import with another writer holding the session, release, restart and continuation, run `B4APP_LIVE_CODEX=1 B4APP_LIVE_CLAUDE=1 swift test --filter ThreadImportLiveTests`. This makes two inference calls per provider.
+
+Run `Scripts/test-import-sync.py` for a separate [paired-device check](docs/verification/2026-12-15-import-contention-and-sync.md). It uses synthetic history, a temporary local hub and a disposable iPhone 17 Simulator. It needs Apple silicon, Xcode with an iOS 26 Simulator runtime, Rust and `./Scripts/fetch-postgres.sh`.
 
 ### Agent Protocol live check
 
