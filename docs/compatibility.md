@@ -374,4 +374,4 @@ The coordinator and phones with Mirror12 advertise Hub protocol 2 on HTTP and re
 
 ### Agent Protocol candidate qualification (D-285)
 
-The checked-in SDK schema and corpus match the unpublished staging pack record. B4 main at `521c8bae` still lacks the required server bindings. The published 0.15.8 integration job covers an earlier server with a simulated provider. Runtime execution remains gated until the matching packed runtime, authenticated remote, packaged Mac and physical phone qualify. The [A10 gate record](verification/2026-12-12-agent-protocol-candidate-qualification.md) lists hashes, versions and outstanding checks.
+The [0.15.9 candidate import](verification/2026-12-15-agent-protocol-0159-candidate.md) pins the SDK schema and corpus from B4.run version proposal `347cf293d`. The published 0.15.8 integration job covers the earlier server with a simulated provider. Execution remains gated pending matching runtime, authenticated remote, packaged Mac and physical phone evidence.

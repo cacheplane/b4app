@@ -473,6 +473,37 @@ func protocolFixture(_ name: String) throws -> AgentProtocol.Value {
     }
   }
 
+  @Test func candidateStoreAndWebhookFieldsRemainOptionalAndValidateWhenPresent() throws {
+    var store = try fixture("capability store")
+    store["filter"] = .string("top-level-equality")
+    store["managedPrefix"] = .array([.string("b4"), .string("memory")])
+    store["approvalVersion"] = .integer(1)
+    store["receiptRetentionMs"] = .integer(1)
+    store["future"] = .bool(true)
+    let key = "run.b4.store"
+    var agent = try agentWithCapabilities([key: store])
+    agent["metadata"]?["b4"]?["limits"]?["pendingWebhooks"] = .integer(0)
+    let decoded = try JSONDecoder().decode(AgentProtocol.B4Agent.self, from: JSONEncoder().encode(agent))
+    try roundTrip(decoded, equals: agent)
+
+    let invalid: [(String, AgentProtocol.Value)] = [
+      ("filter", .string("contains")),
+      ("managedPrefix", .array([.string("b4")])),
+      ("approvalVersion", .integer(2)),
+      ("receiptRetentionMs", .integer(0)),
+      ("receiptRetentionMs", .null),
+    ]
+    for (field, value) in invalid {
+      var malformed = agent
+      malformed["capabilities"]?[key]?[field] = value
+      try expectFailure(AgentProtocol.B4Agent.self, value: malformed, path: ["capabilities", key, field])
+    }
+    var metadata = try fixture("agent metadata")
+    metadata["limits"] = try fixture("all named agent limits")
+    metadata["limits"]?["pendingWebhooks"] = .integer(9_007_199_254_740_992)
+    try expectFailure(AgentProtocol.AgentMetadata.self, value: metadata, path: ["limits", "pendingWebhooks"])
+  }
+
   @Test func knownAgentSchemasAndLimitsEnforceAllImportedShapes() throws {
     let cases = try Corpus.loaded.get().b4.filter {
       $0.schema == "AgentSchemasV1" || $0.schema == "AgentLimitsV1"

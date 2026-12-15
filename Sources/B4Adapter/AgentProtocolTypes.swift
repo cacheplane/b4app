@@ -1394,6 +1394,20 @@ private enum APB4AgentContract {
       case "store":
         try fields(Bool.self, capability, required: ["generic", "managedMemory", "approval"])
         try trueFlag(capability, "conditionalWrites")
+        if capability.raw["filter"] != nil {
+          try capability.constant("filter", "top-level-equality")
+        }
+        if let prefix = capability.raw["managedPrefix"] {
+          guard prefix == .array([.string("b4"), .string("memory")]) else {
+            throw capability.invalid("managedPrefix", "Expected the B4 memory namespace")
+          }
+        }
+        if let version = capability.raw["approvalVersion"], version != .integer(1) {
+          throw capability.invalid("approvalVersion", "Expected approval version 1")
+        }
+        if let retention = try capability.optional(UInt64.self, "receiptRetentionMs"), retention == 0 {
+          throw capability.invalid("receiptRetentionMs", "Expected positive receipt retention")
+        }
       default: break
       }
     }
@@ -1443,7 +1457,7 @@ private enum APB4AgentContract {
   static func limits(_ object: APObject) throws {
     try fields(
       AgentProtocol.JSUInt.self, object, required: ["requestBytes", "pendingPrompts"],
-      optional: ["snapshotBytes", "eventBytes"])
+      optional: ["snapshotBytes", "eventBytes", "pendingWebhooks"])
     for (key, keys) in [
       ("inbox", ["entries", "bytes", "textBytes"]),
       ("viewer", ["events", "bytes"]),

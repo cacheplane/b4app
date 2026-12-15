@@ -1,0 +1,38 @@
+## 2026-12-15 — Agent Protocol 0.15.9 candidate import
+
+**Staged, live acceptance blocked.** This refresh follows [D-240](../decisions/D-240-agent-protocol-client-foundation.md)
+and [D-285](../decisions/D-285-agent-protocol-candidate-qualification.md). It supersedes the
+SDK input in the [earlier A10 record](2026-12-12-agent-protocol-candidate-qualification.md).
+Production minimum 1 and the execution gate are unchanged.
+
+### Inputs and checks
+
+- App baseline `7ae102d1320ad086a97ac9f4b1ee23b9ffc18229`.
+  [L2](https://github.com/cacheplane/b4run/pull/1166) merged at `1f8d1c489c44baa592f17d73be9eb646ab850dc8`.
+  The [version proposal](https://github.com/cacheplane/b4run/pull/1131) at
+  [347cf293d](https://github.com/cacheplane/b4run/commit/347cf293d27c19c7b3657ba2b046f43bab8c3920)
+  is unpublished. All 21 B4 packages are stamped 0.15.9.
+- The isolated B4.run rehearsal passed the build, pack checks, TypeScript tooling,
+  both generated starter checks, native framing and SQLite Store round trip.
+  The Inspector build raised a Next.js warning before passing on retry.
+  Cross-repository qualification exited nonzero against the previous SDK and runtime lock.
+- The [SDK archive record](../../Tests/B4AdapterTests/Fixtures/agent-protocol/sdk-agent-protocol-artifact-manifest.json)
+  identifies the original tarball. The [import manifest](../../Tests/B4AdapterTests/Fixtures/agent-protocol/manifest.json)
+  records both member hashes and the refresh command. The corpus is unchanged.
+  The schema now specifies optional pending webhook limits, Store filter, managed
+  namespace, approval version and receipt retention. The decoder checks these
+  when present, preserves unknown fields and continues to accept omitted fields.
+- The private candidate runtime lock has SHA-256
+  `fba0b96eeb1f89ba29ecab0f31908652cff6098c81699ba4e26623c4fafec55d`.
+  All ten B4 dependencies match the candidate archive identities. This covers
+  dependency resolution only. The managed integration lane still runs the
+  published 0.15.8 lock with a simulated provider.
+
+### Remaining evidence
+
+Run the client against the exact packed server in the managed test environment.
+The existing integration fixture uses the earlier streaming dialect. Qualify the
+standard client path and retain the old baseline until the coordinated cutover.
+Repeat affected checks on any change to the proposal, client or archives.
+Real model-backed local and authenticated remote checks, packaged Mac and
+physical phone flows with the staged hub, and published integrity remain open.

@@ -6400,6 +6400,11 @@
           "minimum": 0,
           "maximum": 9007199254740991
         },
+        "pendingWebhooks": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
         "snapshotBytes": {
           "type": "integer",
           "minimum": 0,
@@ -8385,6 +8390,22 @@
         },
         "conditionalWrites": {
           "const": true
+        },
+        "filter": {
+          "const": "top-level-equality"
+        },
+        "managedPrefix": {
+          "const": [
+            "b4",
+            "memory"
+          ]
+        },
+        "approvalVersion": {
+          "const": 1
+        },
+        "receiptRetentionMs": {
+          "type": "integer",
+          "minimum": 1
         },
         "approval": {
           "type": "boolean"
