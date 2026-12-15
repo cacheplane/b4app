@@ -1,9 +1,11 @@
+import CodexAdapter
 import Foundation
 import Testing
 import WorkspaceClient
 import WorkspacePlatform
 import WorkspaceProtocol
 
+@testable import ClaudeAdapter
 @testable import Coordinator
 
 /// Each test uses two real inference calls. The prompt after restart contains no copy of the
@@ -54,6 +56,7 @@ import WorkspaceProtocol
         ConnectionAdd.self, ConnectionAdd.Params(kind: kind, label: "Live import"),
         options: mutation()
       ).connection
+      try await verifyContention(h, connection, session: session, cwd: cwd, environment: environment)
       thread = try await h.client.request(
         ThreadImport.self,
         .init(connectionId: connection.id, nativeSessionId: session, workingDirectory: cwd),
@@ -122,6 +125,51 @@ import WorkspaceProtocol
       throw error
     }
     await cold.stop()
+  }
+
+  /// A second native process owns this exact session. Release it before the real import
+  /// in exercise(), so the same ID must be retryable with no failed adoption left behind.
+  private func verifyContention(
+    _ h: Harness, _ connection: Connection, session: String, cwd: String, environment: [String: String]
+  ) async throws {
+    func checkBusy() async throws {
+      let failure = await #expect(throws: WorkspaceError.self) {
+        _ = try await h.client.request(
+          ThreadImport.self,
+          .init(connectionId: connection.id, nativeSessionId: session, workingDirectory: cwd),
+          options: mutation())
+      }
+      #expect(failure?.details?["reason"]?.stringValue == "native_session_busy")
+      try #require(h.coordinator.database.listThreads().isEmpty)
+    }
+    if connection.kind == .codex {
+      let server = CodexAppServer(
+        options: .init(
+          executablePath: connection.target, environment: environment, clientVersion: "test"))
+      do {
+        try await server.ensureStarted()
+        _ = try await server.request(
+          "thread/resume", CodexProtocol.threadResumeParams(threadId: session, cwd: nil))
+        try await checkBusy()
+      } catch {
+        await server.close()
+        throw error
+      }
+      await server.close()
+    } else {
+      let writer = ClaudeSession(
+        options: .init(
+          executablePath: connection.target, environment: environment, workingDirectory: cwd,
+          sessionId: session, resume: true, clientVersion: "test"))
+      do {
+        try await writer.start()
+        try await checkBusy()
+      } catch {
+        await writer.close()
+        throw error
+      }
+      await writer.close()
+    }
   }
 
   private func mutation() -> RequestOptions {

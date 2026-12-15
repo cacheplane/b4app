@@ -142,6 +142,38 @@ func values(of flag: String, in argv: [String]) -> [String] {
     return (ref, file, history)
   }
 
+  @Test func importedSessionRefusesARegisteredWriterAndRecoversAfterRelease() async throws {
+    let rig = try Rig()
+    let (ref, file, _) = try source(rig)
+    let registrations = URL(fileURLWithPath: rig.projects).deletingLastPathComponent().appendingPathComponent(
+      "sessions")
+    try FileManager.default.createDirectory(at: registrations, withIntermediateDirectories: true)
+    func register(_ pid: Int32, _ session: String) throws {
+      let record = try JSONSerialization.data(withJSONObject: ["pid": pid, "sessionId": session])
+      try record.write(to: registrations.appendingPathComponent("\(pid).json"), options: .atomic)
+    }
+    let pid = ProcessInfo.processInfo.processIdentifier
+    try register(pid, ref.nativeSessionId)
+    let failure = await #expect(throws: WorkspaceError.self) { _ = try await rig.adapter.loadSession(ref) }
+    #expect(failure?.details?["reason"]?.stringValue == "native_session_busy")
+    let outcome = await #expect(throws: WorkspaceError.self) {
+      _ = try await rig.adapter.reconcile(ref, turn: .init(nativeTurnId: "pending"))
+    }
+    #expect(outcome?.details?["reason"]?.stringValue == "native_session_busy")
+    let steer = await #expect(throws: WorkspaceError.self) {
+      try await rig.adapter.steer(ref, turn: .init(nativeTurnId: "pending"), text: "blocked", itemId: "item")
+    }
+    #expect(steer?.details?["reason"]?.stringValue == "native_session_busy")
+    await #expect(throws: WorkspaceError.self) { _ = try await rig.turn(ref, "do not send") }
+    await #expect(throws: WorkspaceError.self) { _ = try await rig.adapter.deleteSession(ref) }
+    #expect(FileManager.default.fileExists(atPath: file.path))
+    #expect(try rig.launches().isEmpty)
+    try register(pid, "unrelated")
+    try register(Int32.max, ref.nativeSessionId)
+    _ = try await rig.adapter.loadSession(ref)
+    await rig.adapter.dispose()
+  }
+
   @Test func aBoundSessionChecksItsAccountBeforeEveryOperation() async throws {
     let email = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: email) }
