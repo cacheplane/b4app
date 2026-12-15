@@ -130,8 +130,8 @@ impl Kind {
     }
 }
 
-/// The notification key, `request:<id>`, `turn:<id>` or `task:<id>`. It rides in the payload and is the APNs
-/// collapse id, so the app and the hub name one notification the same way.
+/// The notification key, `request:<id>`, `turn:<id>` or `task:<id>`. It rides in the payload and
+/// is the APNs collapse id, so the app and the hub name one notification the same way.
 pub fn key(kind: Kind, row_id: &str) -> String {
     format!("{}:{row_id}", kind.as_str())
 }

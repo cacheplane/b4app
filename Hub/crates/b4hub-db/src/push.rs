@@ -6,7 +6,8 @@
 //! nobody twice. Sending happens after the commit, elsewhere.
 //!
 //! The same transaction withdraws what is over: a notified request that is no longer pending, a
-//! notified turn its thread's `readTurnId` now covers, and everything notified in a thread that
+//! notified turn its thread's `readTurnId` now covers, a notified background task that is deleted
+//! or that ended at or before its thread's `tasksSeenAt`, and everything notified in a thread that
 //! was deleted. Each ledger row is withdrawn once (`withdrawn_at`). Every alert carries the
 //! badge, the number of threads that need the user, from the attention rules in SQL
 //! ([`bands`]), a coarser reading of `Attention.state(of:)` checked by the shared fixture.
@@ -15,7 +16,8 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use b4hub_core::push::{
-    alert_title, key, request_reason, turn_reason, Kind, Reason, TURN_RECENCY_SECS,
+    alert_title, key, request_reason, task_reason, turn_reason, Kind, Reason, TASK_RECENCY_SECS,
+    TURN_RECENCY_SECS,
 };
 use sqlx::postgres::PgConnection;
 use sqlx::types::Uuid;
@@ -35,7 +37,7 @@ pub struct Notification {
     pub thread_id: String,
     pub title: String,
     pub reason: Reason,
-    /// `request:<id>` or `turn:<id>`, the key a withdrawal names.
+    /// `request:<id>`, `turn:<id>` or `task:<id>`, the key a withdrawal names.
     pub key: String,
     /// The user's needs-you count after the whole push, the app icon badge.
     pub badge: i64,
@@ -136,6 +138,7 @@ pub(crate) fn kind_of_table(table: &str) -> Option<Kind> {
     match table {
         "runtimeRequests" => Some(Kind::Request),
         "turns" => Some(Kind::Turn),
+        "backgroundTasks" => Some(Kind::Task),
         _ => None,
     }
 }
@@ -254,11 +257,11 @@ pub(crate) async fn archive_refreshes(
 }
 
 /// Everything a push's applied changes decide, in its transaction: the notifications for the
-/// rows in `touched` (turns and runtime requests, in batch order and without repeats) and the
-/// withdrawals for what those rows and the `threads` rows the push changed have ended. The read
-/// rule also runs for the thread of every touched turn that notifies: a turn's columns can land
-/// in a later batch than the `readTurnId` that already covers it, and that turn is over the
-/// moment it notifies. A notification whose subject also ended in this push is neither sent nor
+/// rows in `touched` (turns, runtime requests and background tasks, in batch order and without
+/// repeats) and the withdrawals for what those rows and the `threads` rows the push changed have
+/// ended. The read rule also runs for the thread of every touched turn that notifies: a turn's
+/// columns can land in a later batch than the `readTurnId` that already covers it, and that turn
+/// is over the moment it notifies. A notification whose subject also ended in this push is neither sent nor
 /// withdrawn (its ledger row is written and withdrawn at once). Every notification carries the
 /// badge as it stands after the whole batch.
 pub(crate) async fn decide(
@@ -306,7 +309,10 @@ pub(crate) async fn decide(
 /// sorted: a touched request that is no longer pending (or is deleted or gone); in a touched
 /// thread that is deleted (D-089's `deleted_at` or the owner's `userDeletedAt`), every row; in a
 /// thread of `read_threads` (the touched threads and those of the notifying turns) whose
-/// `readTurnId` names one of its turns, every turn created at or before that turn (ties by id).
+/// `readTurnId` names one of its turns, every turn created at or before that turn (ties by id); a
+/// touched task that is deleted or gone; in a touched thread or the thread of a touched task, every
+/// task whose `endedAt` is at or before the thread's `tasksSeenAt` (compared bytewise, so no
+/// malformed time can fail the statement).
 async fn withdraw(
     tx: &mut Transaction<'_, Postgres>,
     auth: &AuthedDevice,
@@ -317,6 +323,11 @@ async fn withdraw(
     let requests: Vec<&str> = touched
         .iter()
         .filter(|(kind, _)| *kind == Kind::Request)
+        .map(|(_, id)| id.as_str())
+        .collect();
+    let tasks: Vec<&str> = touched
+        .iter()
+        .filter(|(kind, _)| *kind == Kind::Task)
         .map(|(_, id)| id.as_str())
         .collect();
     let mut ended: Vec<(String, String)> = Vec::new();
@@ -384,12 +395,57 @@ async fn withdraw(
             .await?,
         );
     }
+    if !tasks.is_empty() {
+        ended.extend(
+            sqlx::query_as::<_, (String, String)>(
+                "UPDATE notifications_sent n SET withdrawn_at = now() \
+                 WHERE n.org_id = $1 AND n.user_id = $2 AND n.kind = 'task' \
+                   AND n.row_id = ANY($3) AND n.withdrawn_at IS NULL \
+                   AND NOT EXISTS (SELECT 1 FROM \"backgroundTasks\" b \
+                                   WHERE b.org_id = n.org_id AND b.user_id = n.user_id \
+                                     AND b.\"id\" = n.row_id AND b.deleted_at IS NULL) \
+                 RETURNING n.kind, n.row_id",
+            )
+            .bind(auth.org_id)
+            .bind(auth.user_id)
+            .bind(&tasks)
+            .fetch_all(&mut **tx)
+            .await?,
+        );
+    }
+    if !threads.is_empty() || !tasks.is_empty() {
+        ended.extend(
+            sqlx::query_as::<_, (String, String)>(
+                "UPDATE notifications_sent n SET withdrawn_at = now() \
+                 FROM \"backgroundTasks\" b \
+                 JOIN \"threads\" t ON t.org_id = b.org_id AND t.user_id = b.user_id \
+                                  AND t.\"id\" = b.\"threadId\" \
+                 WHERE n.org_id = $1 AND n.user_id = $2 AND n.kind = 'task' \
+                   AND n.withdrawn_at IS NULL \
+                   AND b.org_id = n.org_id AND b.user_id = n.user_id AND b.\"id\" = n.row_id \
+                   AND (t.\"id\" = ANY($3) \
+                        OR t.\"id\" IN (SELECT x.\"threadId\" FROM \"backgroundTasks\" x \
+                                        WHERE x.org_id = $1 AND x.user_id = $2 \
+                                          AND x.\"id\" = ANY($4))) \
+                   AND b.\"endedAt\" IS NOT NULL \
+                   AND t.\"tasksSeenAt\" COLLATE \"C\" >= b.\"endedAt\" COLLATE \"C\" \
+                 RETURNING n.kind, n.row_id",
+            )
+            .bind(auth.org_id)
+            .bind(auth.user_id)
+            .bind(threads)
+            .bind(&tasks)
+            .fetch_all(&mut **tx)
+            .await?,
+        );
+    }
     let mut keys: Vec<String> = ended
         .into_iter()
         .filter_map(|(kind, row_id)| {
             let kind = match kind.as_str() {
                 "request" => Kind::Request,
                 "turn" => Kind::Turn,
+                "task" => Kind::Task,
                 _ => return None,
             };
             Some(key(kind, &row_id))
@@ -559,7 +615,11 @@ async fn detect(
 /// keyed by the thread's latest live turn when that is a different row or the touched row did not
 /// fail: it needs that turn terminal and completed and the thread's summed open work to be zero,
 /// and the touched row supplies `recent`. So an earlier failed turn whose open work ends still
-/// announces the later reply it was holding back.
+/// announces the later reply it was holding back. A background task is keyed by the touched row
+/// and notifies by [`task_reason`], recent by its `endedAt` (a missing or malformed one is not
+/// recent). A task its owner has already seen (the thread's `tasksSeenAt` at or after its
+/// `endedAt`) is still a subject: [`withdraw`] ends it in the same push, as it does an already
+/// read reply, so it is neither sent nor withdrawn.
 async fn subjects(
     conn: &mut sqlx::postgres::PgConnection,
     auth: &AuthedDevice,
@@ -567,8 +627,52 @@ async fn subjects(
     row_id: &str,
 ) -> Result<Vec<Subject>> {
     match kind {
-        // Task A5 detects task notifications; until then a touched task has no subject.
-        Kind::Task => Ok(Vec::new()),
+        Kind::Task => {
+            let row: Option<TaskRow> = sqlx::query_as(
+                "SELECT b.\"status\" AS status, b.\"endReason\" AS end_reason, \
+                        b.\"threadId\" AS thread_id, t.\"title\" AS title, \
+                        COALESCE(t.deleted_at IS NOT NULL OR t.\"userDeletedAt\" IS NOT NULL, false) \
+                            AS thread_deleted, \
+                        CASE WHEN b.\"endedAt\" ~ '^\\d{4}-\\d{2}-\\d{2}T' \
+                             THEN b.\"endedAt\"::timestamptz > now() - make_interval(secs => $4) \
+                             ELSE false END AS recent \
+                 FROM \"backgroundTasks\" b \
+                 LEFT JOIN \"threads\" t ON t.org_id = b.org_id AND t.user_id = b.user_id \
+                                        AND t.\"id\" = b.\"threadId\" \
+                 WHERE b.org_id = $1 AND b.user_id = $2 AND b.\"id\" = $3 \
+                   AND b.deleted_at IS NULL",
+            )
+            .bind(auth.org_id)
+            .bind(auth.user_id)
+            .bind(row_id)
+            .bind(TASK_RECENCY_SECS as f64)
+            .fetch_optional(conn)
+            .await?;
+            let Some(TaskRow {
+                status,
+                end_reason,
+                thread_id: Some(thread_id),
+                title,
+                thread_deleted: false,
+                recent,
+            }) = row
+            else {
+                return Ok(Vec::new());
+            };
+            Ok(task_reason(
+                status.as_deref().unwrap_or(""),
+                end_reason.as_deref(),
+                recent,
+            )
+            .map(|reason| Subject {
+                reason,
+                row_id: row_id.to_string(),
+                thread_id,
+                title: alert_title(title.as_deref()),
+            })
+            .into_iter()
+            .collect())
+        }
         Kind::Request => {
             let row: Option<RequestRow> = sqlx::query_as(
                 "SELECT r.\"kind\" AS request_kind, r.\"state\" AS state, \
@@ -708,6 +812,16 @@ struct RequestRow {
     thread_id: Option<String>,
     title: Option<String>,
     thread_deleted: bool,
+}
+
+#[derive(FromRow)]
+struct TaskRow {
+    status: Option<String>,
+    end_reason: Option<String>,
+    thread_id: Option<String>,
+    title: Option<String>,
+    thread_deleted: bool,
+    recent: bool,
 }
 
 #[derive(FromRow)]

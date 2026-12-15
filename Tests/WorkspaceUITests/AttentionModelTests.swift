@@ -380,7 +380,7 @@ private struct AttentionDocument: Decodable {
       "t-ask-request-late", "t-ask-turn-late", "t-open-work-failed", "t-failed-unread", "t-unread-b",
       "t-unread-a", "t-pinned-working", "t-equal-created", "t-open-work-unread", "t-latest-created",
       "t-open-work-earlier", "t-open-work-read", "t-working", "t-pinned-quiet", "t-completed-read",
-      "t-no-turns", "t-tie-a", "t-tie-b", "t-stale-updated",
+      "t-no-turns", "t-tie-a", "t-tie-b", "t-stale-updated", "t-task-running",
     ]
     #expect(model.orderedThreads.map(\.id) == expected)
     #expect(
