@@ -8,6 +8,60 @@ import WorkspaceProtocol
 
 /// A single linked account exercises both the A5 event writer and A6 receipt writer.
 enum ProtocolOperationTests {
+  static func verifyBusyStarts(in scope: AccountScope) async throws {
+    let peer = OperationPeer()
+    let db = scope.database
+    let profile = ProtocolPermissionTests.profile
+    let thread = try db.insertThread(
+      ConversationThread(
+        id: "busy", connectionId: profile.id, nativeThreadId: UUID().uuidString.lowercased(),
+        nativeScope: try #require(profile.nativeScope)))
+    let prepared = try await scope.sessions.prepareStagedProtocolProjection(
+      connectionId: profile.id, threadId: thread.id, epoch: .b4(peer.generation),
+      coverage: ProtocolPermissionTests.coverage())
+    _ = try db.saveDraft(threadId: thread.id, text: "keep this")
+    func send(_ id: UUID, _ attempt: ProtocolAttempt) async throws -> ProtocolOperationState {
+      try await scope.sessions.stagedProtocolOperation(
+        prepared, id: id, action: .start(message: id, text: "keep this"), attempt: attempt, via: peer.link)
+    }
+
+    // Another client owns the current turn. Even an idle top-level status cannot override recovery.
+    for head in [OperationPeer.Head.busy, .interrupted, .running, .waiting] {
+      await peer.setHead(head)
+      let error = await #expect(throws: WorkspaceError.self) { try await send(UUID(), .submit) }
+      #expect(error?.details?["reason"] == "turn_active")
+    }
+    for head in [OperationPeer.Head.unreadable, .stale] {
+      await peer.setHead(head)
+      await #expect(throws: WorkspaceError.self) { try await send(UUID(), .submit) }
+    }
+    let noOperations = try db.read {
+      try $0.execute(#"SELECT 1 FROM "protocolOperations" WHERE "threadId"=$1"#, [thread.id]).rows.isEmpty
+    }
+    #expect(noOperations)
+    #expect(try db.turns(threadId: thread.id).isEmpty)
+    #expect(try db.displayItems(threadId: thread.id).isEmpty)
+    #expect(await peer.commands.isEmpty)
+    #expect(try db.draft(threadId: thread.id)?.text == "keep this")
+
+    // A concurrent start can still win after the GET. A definitive refusal must not leave a
+    // reconciling turn, nor allow this ID to be dispatched again when the thread becomes idle.
+    for code in [AgentProtocolDiagnostic.invalidArgument, .threadBusy] {
+      let id = UUID()
+      await peer.setHead(.empty)
+      await peer.refuse(with: code)
+      let result = try await send(id, .submit)
+      #expect(result.status == .notApplied && result.run == nil)
+      let turn = try #require(try db.turn(operationId: id.uuidString.lowercased()))
+      #expect(turn.status == .terminal && turn.outcome == .failed && turn.submission == .prepared)
+      #expect(try db.draft(threadId: thread.id)?.text == "keep this")
+      await peer.setHead(.unreadable)
+      #expect(try await send(id, .submit).status == .notApplied)
+      #expect(try await send(id, .retry).status == .notApplied)
+    }
+    #expect(await peer.commands.count == 2)
+  }
+
   static func verify(in scope: AccountScope, coverage: ProtocolProjectionCoverage) async throws {
     let db = scope.database
     let sessions = scope.sessions
@@ -47,8 +101,14 @@ enum ProtocolOperationTests {
     #expect(await peer.commands.isEmpty)
     _ = try db.write { try $0.execute(#"DROP TRIGGER refuse_intent ON public."protocolOperations""#) }
     #expect(try await send(.submit).status == .unknown)
+    // Our own start may now be the busy turn. A duplicate, lookup and exact replay still work.
+    let reads = await peer.threadReads
+    #expect(try await send(.submit).status == .unknown)
     #expect(try await send(.check).status == .noMatch)
+    await peer.refuse(with: .invalidArgument)
     #expect(try await send(.retry).status == .unknown)
+    await peer.refuse(with: nil)
+    #expect(await peer.threadReads == reads)
     let commands = await peer.commands
     #expect(commands.count == 2 && commands.first == commands.last)
     #expect(commands.first?["metadata"]?["b4"]?["submissionId"] == .string(id.uuidString.lowercased()))
@@ -236,17 +296,25 @@ enum ProtocolOperationTests {
       connectionId: generic.id, threadId: thread.id, epoch: .local("local"), coverage: coverage)
     let token = UUID()
     let action = AgentProtocol.Action.start(message: UUID(), text: "generic")
+    let reads = await peer.threadReads
     let first = try await sessions.stagedProtocolOperation(
       local, id: token, action: action, attempt: .submit, via: link)
     let count = await peer.commands.count
     let retry = try await sessions.stagedProtocolOperation(
       local, id: token, action: action, attempt: .retry, via: link)
     #expect(first.status == .unknown && retry.status == .unknown)
+    #expect(await peer.threadReads == reads)
     #expect(await peer.commands.count == count)
   }
 }
 
 private actor OperationPeer: ProtocolOperationTransport {
+  enum Head { case empty, busy, interrupted, running, waiting, unreadable, stale }
+  var head = Head.empty
+  var threadReads = 0
+
+  func setHead(_ head: Head) { self.head = head }
+
   let generation = UUID().uuidString.lowercased()
   let token = UUID()
   let runID = UUID().uuidString.lowercased()
@@ -310,6 +378,16 @@ private actor OperationPeer: ProtocolOperationTransport {
 
   func command(threadID: String, command: AgentProtocol.Command) async throws -> AgentProtocolFrame {
     commands.append(command.params)
+    if command.method == .runStart {
+      head = .running
+      if let refusal {
+        let body = """
+          {"type":"error","id":1,"error":"invalid_argument","message":"refused",
+           "meta":{"b4":{"v":1,"code":"\(refusal.rawValue)"}}}
+          """
+        return try AgentProtocolDecoder.decode(Data(body.utf8), policy: .negotiatedB4V1)
+      }
+    }
     if let refusal { throw refusal }
     throw AgentProtocolTransportError.invalidResponse
   }
@@ -356,21 +434,36 @@ private actor OperationPeer: ProtocolOperationTransport {
   }
 
   func thread(id: UUID) async throws -> AgentProtocol.Thread {
-    let status = cancelled.isEmpty ? "pending" : "success"
-    let phase = cancelled.isEmpty ? "running" : "settled"
-    let state = cancelled.isEmpty ? "running" : "completed"
-    let reason = cancelled.isEmpty ? "" : #","reason":"completed""#
+    threadReads += 1
+    guard head != .unreadable else { throw AgentProtocolTransportError.invalidResponse }
+    let generation = head == .stale ? UUID().uuidString.lowercased() : self.generation
+    let summary: String
+    if head == .running || head == .waiting {
+      let waiting = head == .waiting
+      let running = !waiting && cancelled.isEmpty
+      let status = waiting ? "interrupted" : (running ? "pending" : "success")
+      let phase = running ? "running" : "settled"
+      let state = waiting ? "waiting" : (running ? "running" : "completed")
+      let continuation = waiting ? "waiting" : "none"
+      let reason = running ? "" : #","reason":"\#(waiting ? "permission" : "completed")""#
+      summary = """
+        "turn":{"turnId":"\(runID)","currentRunId":"\(current)","state":"\(state)",
+        "continuation":"\(continuation)"},
+        "run":{"runId":"\(current)","turnId":"\(runID)","agentId":"fixture","status":"\(status)",
+        "phase":"\(phase)","continuation":"\(continuation)","effectsUncertain":false\(reason)}
+        """
+    } else {
+      summary = #""turn":null,"run":null"#
+    }
+    let status = head == .interrupted ? "interrupted" : (head == .busy ? "busy" : "idle")
     let body = """
-      {"thread_id":"\(id.uuidString.lowercased())","status":"idle",
+      {"thread_id":"\(id.uuidString.lowercased())","status":"\(status)",
        "created_at":"2026-11-05T12:00:00Z","updated_at":"2026-11-05T12:00:00Z",
        "metadata":{"b4":{"v":1,"generation":"\(generation)","throughSeq":1,
        "eventId":"b4e1.\(generation).1","revision":"r","maintenance":null,"pending":[],"activity":[],
        "history":{"anchor":"a","complete":true,"nextBefore":null},
        "retention":{"replaySeconds":1,"replayBytes":1,"oldestSeq":1,"latestSeq":1,
-       "receiptSecondsAfterSettlement":604800},
-       "turn":{"turnId":"\(runID)","currentRunId":"\(current)","state":"\(state)","continuation":"none"},
-       "run":{"runId":"\(current)","turnId":"\(runID)","agentId":"fixture","status":"\(status)",
-       "phase":"\(phase)","continuation":"none","effectsUncertain":false\(reason)}}}}
+       "receiptSecondsAfterSettlement":604800},\(summary)}}}
       """
     return try JSONDecoder().decode(AgentProtocol.Thread.self, from: Data(body.utf8))
   }

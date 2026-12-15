@@ -126,6 +126,29 @@ extension SessionService {
     return try encoder.encode(body)
   }
 
+  /// A B4 host may interpret a start during a turn as an injection. Only an explicit steer
+  /// may target that turn. A permission wait can outlive its interrupted Run.
+  private func requireIdleThread(
+    _ thread: UUID, generation: UUID, state: ProtocolProjectionPrecondition,
+    staged: StagedProtocolProfile, link: StagedProtocolLink
+  ) async throws {
+    let peer = try operationTransport(staged, link)
+    guard let snapshot = try? await peer.thread(id: thread), snapshot.threadID == thread,
+      let recovery = try? Self.recovery(snapshot, generation: generation),
+      !closing, !Task.isCancelled, link.online(),
+      link.observing(state.owner.connectionId, thread, state.epoch)
+    else { throw Self.operationRefusal }
+    guard snapshot.status != .busy, snapshot.status != .interrupted, recovery.pending.isEmpty,
+      recovery.turn?.state != .running, recovery.turn?.state != .waiting,
+      recovery.turn?.continuation != .waiting,
+      recovery.run?.status != .pending, recovery.run?.continuation != .waiting
+    else {
+      throw WorkspaceError(
+        .protocolInvalid, "A turn is still active on this thread. Wait for it to finish or stop it first.",
+        details: ["reason": "turn_active"])
+    }
+  }
+
   private static func intent(_ outgoing: AgentProtocol.Outgoing) throws -> ProtocolIntent {
     let kind: ProtocolIntent.Kind
     var optimistic: (UUID, String)?
@@ -197,6 +220,12 @@ extension SessionService {
       throw Self.operationRefusal
     }
     let intent = try Self.intent(outgoing)
+    if attempt == .submit, case .start = action, let generation {
+      if let saved = try db.storedProtocolOperation(state, intent: intent, admission: prepared.admission) {
+        return saved
+      }
+      try await requireIdleThread(thread, generation: generation, state: state, staged: staged, link: link)
+    }
     let current = try db.protocolOperation(
       state, intent: intent, admission: prepared.admission, insertIfMissing: attempt == .submit)
     if !current.inserted && attempt == .submit { return current }
@@ -320,7 +349,16 @@ extension SessionService {
     let resolution: ProtocolResolution
     do {
       let frame = try await sender.command(threadID: owner.nativeThreadId, command: command)
-      resolution = try Self.resolution(outgoing.acknowledge(frame))
+      // Another client can start between the GET and this command. A refusal of an exact replay
+      // cannot disprove an earlier acceptance. A receipt always goes through reconciliation.
+      if current.inserted, generation != nil, case .start = action, case .failure(let error) = frame,
+        error.id == command.id, error.receipt == nil, error.code == .invalidArgument,
+        error.diagnostic == .invalidArgument || error.diagnostic == .threadBusy
+      {
+        resolution = ProtocolResolution(.notApplied)
+      } else {
+        resolution = try Self.resolution(outgoing.acknowledge(frame))
+      }
     } catch {
       resolution = Self.unresolved(error)
     }

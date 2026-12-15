@@ -84,8 +84,11 @@ extension WorkspaceDatabase {
           ProjectionStore.equal($0.0, $0.1)
         })
       else { throw ProjectionStore.failure() }
-      return try operation(
-        c, owner, nil, intent, insertIfMissing: existing == nil, resolution: resolution)
+      guard
+        let result = try operation(
+          c, owner, nil, intent, insertIfMissing: existing == nil, resolution: resolution)
+      else { throw ProjectionStore.failure() }
+      return result
     }
   }
 
@@ -112,12 +115,31 @@ extension WorkspaceDatabase {
     }
   }
 
-  /// Same account fence and subscription as projection. Receipt lookup can race stream progress,
-  /// so validate the epoch/coverage here without requiring the cursor to stand still.
+  /// An exact duplicate is a local read, even if the original command made the thread busy.
+  /// Only a missing operation may proceed to the new-start check.
+  package func storedProtocolOperation(
+    _ state: ProtocolProjectionPrecondition, intent: ProtocolIntent, admission: ProtocolProjectionAdmission
+  ) throws -> ProtocolOperationState? {
+    try checkedOperation(state, intent: intent, admission: admission, insertIfMissing: false, resolution: nil)
+  }
+
   package func protocolOperation(
     _ state: ProtocolProjectionPrecondition, intent: ProtocolIntent, admission: ProtocolProjectionAdmission,
     insertIfMissing: Bool = false, resolution: ProtocolResolution? = nil
   ) throws -> ProtocolOperationState {
+    guard
+      let result = try checkedOperation(
+        state, intent: intent, admission: admission, insertIfMissing: insertIfMissing, resolution: resolution)
+    else { throw ProjectionStore.failure() }
+    return result
+  }
+
+  /// Same account fence and subscription as projection. Receipt lookup can race stream progress,
+  /// so validate the epoch/coverage here without requiring the cursor to stand still.
+  private func checkedOperation(
+    _ state: ProtocolProjectionPrecondition, intent: ProtocolIntent, admission: ProtocolProjectionAdmission,
+    insertIfMissing: Bool, resolution: ProtocolResolution?
+  ) throws -> ProtocolOperationState? {
     try ProjectionStore.transaction(self, admission: admission) { c in
       let owner = state.owner
       try ProjectionStore.checkOwner(self, c, owner)
@@ -141,7 +163,7 @@ extension WorkspaceDatabase {
   private func operation(
     _ c: PostgresConnection, _ owner: ProtocolProjectionOwner, _ epoch: ProtocolProjectionEpoch?,
     _ intent: ProtocolIntent, insertIfMissing: Bool, resolution: ProtocolResolution?
-  ) throws -> ProtocolOperationState {
+  ) throws -> ProtocolOperationState? {
     let expectations = try ProjectionStore.json([
       "epochKind": epoch?.kind, "epoch": epoch?.id, "created": owner.profileCreatedAt,
       "owner": try ProjectionStore.json(owner.binding),
@@ -172,7 +194,8 @@ extension WorkspaceDatabase {
       """, fields
     ).rows.first
     guard let row else {
-      guard insertIfMissing, resolution == nil else { throw ProjectionStore.failure() }
+      guard resolution == nil else { throw ProjectionStore.failure() }
+      guard insertIfMissing else { return nil }
       let stamp = try ProjectionStore.nextStamp(c, after: nil)
       // A crash anywhere after this commit is indistinguishable from a lost response.
       // Only the inserting call gets an initial dispatch. Nothing drains these rows on startup.
@@ -217,6 +240,17 @@ extension WorkspaceDatabase {
     default: return current
     }
     let stamp = try ProjectionStore.nextStamp(c, after: row.text("updatedAt"))
+    if intent.kind == .start, resolution.status == .notApplied {
+      // A refused first dispatch is a failed, unsent message. Preserve its text and any newer draft.
+      guard status == .unknown, prior == nil, resolution.run == nil else { throw ProjectionStore.failure() }
+      let refused = try c.execute(
+        """
+        UPDATE public.turns SET status='terminal',outcome='failed',submission='prepared',"updatedAt"=$3
+        WHERE "threadId"=$1 AND "operationId"=$2 AND status='reconciling'
+          AND submission='unknown' AND "nativeTurnId" IS NULL
+        """, [owner.threadId, intent.id, stamp])
+      guard refused.affected == 1 else { throw ProjectionStore.failure() }
+    }
     if intent.kind == .start, prior == nil, let epoch, let run = resolution.run {
       try linkSubmission(c, owner, epoch, intent, run, resolution.root, stamp)
     }
@@ -232,7 +266,7 @@ extension WorkspaceDatabase {
       """, [intent.id, resolution.status.rawValue, resolution.run, resolution.receipt, stamp])
     return ProtocolOperationState(
       status: resolution.status, run: resolution.run,
-      replayPermitted: current.replayPermitted, inserted: false)
+      replayPermitted: current.replayPermitted && resolution.status != .notApplied, inserted: false)
   }
 
   private func linkSubmission(

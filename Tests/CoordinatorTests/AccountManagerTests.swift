@@ -509,6 +509,12 @@ private let acme = AuthSession(
     try await ProtocolPermissionTests.verify(reopened, peer)
   }
 
+  @Test func stagedProtocolStartsRespectBusyThreadsAndPreserveRefusedDrafts() async throws {
+    let rig = try await Self.protocolRig()
+    defer { Task { await rig.close() } }
+    try await ProtocolOperationTests.verifyBusyStarts(in: rig.accounts.scope())
+  }
+
   /// b4run refuses a subscribe with `resync_required` when the thread moved after the GET; the
   /// observer reads the thread again and retries, three subscribes in all.
   @Test func stagedProtocolObservationRetriesAResyncTwice() async throws {
