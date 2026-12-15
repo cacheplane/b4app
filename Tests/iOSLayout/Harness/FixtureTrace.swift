@@ -8,14 +8,16 @@ import UIKit
 /// recording alone could not say so. CI saves the lines beside the results
 /// (`layout-trace.log`); every line starts `LAYOUT-TRACE`.
 enum FixtureTrace {
-  /// Logs each time the main thread takes more than a second to run a block, and for how long.
+  /// Logs each time the main thread takes more than a quarter of a second to run a block, and for how
+  /// long. A second was too coarse: a left-edge swipe that failed on a hosted runner (run 49446852134)
+  /// was drawn three times in its 1.4 s, 0.8 s and 0.5 s apart, and no stall was logged.
   nonisolated static func watchMainThread() {
     Thread.detachNewThread {
       while true {
         let answered = DispatchSemaphore(value: 0)
         let asked = Date.now
         DispatchQueue.main.async { answered.signal() }
-        if answered.wait(timeout: .now() + 1) == .timedOut {
+        if answered.wait(timeout: .now() + 0.25) == .timedOut {
           NSLog("LAYOUT-TRACE main thread stalled")
           answered.wait()
           NSLog("LAYOUT-TRACE main thread answered after %.1f s", Date.now.timeIntervalSince(asked))
@@ -34,7 +36,51 @@ private final class TouchLog: UIGestureRecognizer {
     NSLog("LAYOUT-TRACE touch %@ x=%.0f y=%.0f", what, point.x, point.y)
   }
 
-  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) { note("down", touches) }
+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+    note("down", touches)
+    watchRecognisers(above: touches.first?.view)
+  }
+
+  /// The recognisers a swipe is decided by, logged as they begin and end: the pager's pan (the paging
+  /// scroll view above the touch) and the navigation controllers' two Back recognisers. Where each
+  /// began is what the touches alone do not say: a pan counts its travel from there.
+  private func watchRecognisers(above view: UIView?) {
+    var next: UIResponder? = view
+    while let responder = next {
+      if let scroll = responder as? UIScrollView, scroll.isPagingEnabled {
+        watch(scroll.panGestureRecognizer)
+      }
+      if let navigation = responder as? UINavigationController {
+        if let back = navigation.interactivePopGestureRecognizer { watch(back) }
+        if let back = navigation.interactiveContentPopGestureRecognizer { watch(back) }
+      }
+      next = responder.next
+    }
+  }
+
+  private var watched = NSHashTable<UIGestureRecognizer>.weakObjects()
+
+  private func watch(_ recogniser: UIGestureRecognizer) {
+    guard !watched.contains(recogniser) else { return }
+    watched.add(recogniser)
+    recogniser.addTarget(self, action: #selector(changed(_:)))
+  }
+
+  @objc private func changed(_ recogniser: UIGestureRecognizer) {
+    let what: String
+    switch recogniser.state {
+    case .began: what = "began"
+    case .ended: what = "ended"
+    case .cancelled: what = "cancelled"
+    default: return
+    }
+    let kind = recogniser.view is UIScrollView ? "pager pan" : "back"
+    var line = String(format: "%@ %@ x=%.0f", kind, what, recogniser.location(in: nil).x)
+    if let scroll = recogniser.view as? UIScrollView {
+      line += String(format: " offset=%.0f of %.0f", scroll.contentOffset.x, scroll.bounds.width)
+    }
+    NSLog("LAYOUT-TRACE %@", line)
+  }
 
   override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
     note("up", touches)
