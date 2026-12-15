@@ -392,20 +392,10 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
   private func applyDirectories(
     _ wanted: [String], replacing previous: [String], workingDirectory: String, on session: ClaudeSession
   ) async throws {
-    let control = "apply_flag_settings"
-    do {
-      try await session.applyDirectories(wanted)
-    } catch {
-      let failure = WorkspaceError.from(error)
-      // A refusal (`control_response` error); a timeout or an exit keeps its own code.
-      guard failure.code == .internalError else { throw failure }
-      logger.warning("apply_flag_settings refused: \(failure.message, privacy: .private)")
-      var details: [String: JSONValue] = ["control": .string(control)]
-      if let code = failure.details?["errorCode"] { details["errorCode"] = code }
-      throw WorkspaceError(
-        .unsupportedCapability, "Claude Code refused this thread's folders.", details: .object(details))
-    }
-    let listed = try await session.workspaceDirectories().map(Self.normalised)
+    try await refusal("apply_flag_settings") { try await session.applyDirectories(wanted) }
+    var listedPaths: [String] = []
+    try await refusal("list_permission_rules") { listedPaths = try await session.workspaceDirectories() }
+    let listed = listedPaths.map(Self.normalised)
     let cwd = Self.normalised(workingDirectory)
     let missing = wanted.map(Self.normalised).filter { folder in
       !Self.isInside(folder, cwd) && !listed.contains { Self.isInside(folder, $0) }
@@ -419,7 +409,24 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
     guard missing.isEmpty else {
       throw WorkspaceError(
         .unsupportedCapability, "Claude Code did not take this thread's folders.",
-        details: ["control": .string(control), "missing": .number(Double(missing.count))])
+        details: ["control": "apply_flag_settings", "missing": .number(Double(missing.count))])
+    }
+  }
+
+  /// Run a folder control request. A refusal (`control_response` error) becomes fixed text with the control
+  /// and Claude Code's error code only (the error crosses the relay); its own text goes to the log. A
+  /// timeout or an exit keeps its own error.
+  private func refusal(_ control: String, _ request: () async throws -> Void) async throws {
+    do {
+      try await request()
+    } catch {
+      let failure = WorkspaceError.from(error)
+      guard failure.code == .internalError else { throw failure }
+      logger.warning("\(control, privacy: .public) refused: \(failure.message, privacy: .private)")
+      var details: [String: JSONValue] = ["control": .string(control)]
+      if let code = failure.details?["errorCode"] { details["errorCode"] = code }
+      throw WorkspaceError(
+        .unsupportedCapability, "Claude Code refused this thread's folders.", details: .object(details))
     }
   }
 

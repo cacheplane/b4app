@@ -633,9 +633,12 @@ func values(of flag: String, in argv: [String]) -> [String] {
   /// The confirmation compares resolved paths: a symlinked, slash-trailed folder is the folder Claude Code lists.
   @Test func confirmationComparesResolvedPaths() async throws {
     let rig = try Rig(environment: ["FAKE_CLAUDE_RESOLVE_DIRECTORIES": "1"])
-    let real = rig.workDir + "/real"
+    // Outside the session's working folder, so only the normalised comparison can match it.
+    let outside = NSTemporaryDirectory() + "b4res-\(UUID().uuidString.prefix(8))"
+    defer { try? FileManager.default.removeItem(atPath: outside) }
+    let real = outside + "/real"
     try FileManager.default.createDirectory(atPath: real, withIntermediateDirectories: true)
-    let link = rig.workDir + "/link"
+    let link = outside + "/link"
     try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: real)
     let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
     try await rig.completedTurn(ref, "hello", additionalDirectories: [link + "/"])
@@ -676,6 +679,27 @@ func values(of flag: String, in argv: [String]) -> [String] {
     }
     try await check(["FAKE_CLAUDE_DROP_DIRECTORY": "/y"])
     try await check(["FAKE_CLAUDE_REJECT_CONTROL": "apply_flag_settings"])
+    try await check(["FAKE_CLAUDE_REJECT_CONTROL": "list_permission_rules"])
+  }
+
+  /// A folder inside the session's working folder is present though Claude Code does not list it.
+  @Test func aFolderInsideTheWorkingFolderCountsAsListed() async throws {
+    let parent = NSTemporaryDirectory() + "b4cwd-\(UUID().uuidString.prefix(8))"
+    let sub = parent + "/sub"
+    try FileManager.default.createDirectory(atPath: sub, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(atPath: parent) }
+    let rig = try Rig(environment: ["FAKE_CLAUDE_DROP_DIRECTORY": sub])
+    let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: parent))
+    let receipt = try await rig.adapter.sendTurn(
+      ref,
+      input: TurnInput(
+        operationId: UUID().uuidString, text: "hello", workingDirectory: parent,
+        additionalDirectories: [sub]))
+    let finished = try await rig.collector.waitFor {
+      $0.kind == .turnFinished && $0.nativeIds["turnId"] == receipt.nativeTurnId
+    }
+    #expect(finished.payload["outcome"]?.stringValue == "completed")
+    await rig.adapter.dispose()
   }
 
   /// A folder Claude Code lists through an ancestor is present.
