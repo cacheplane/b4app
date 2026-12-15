@@ -93,6 +93,25 @@ public actor EnvironmentService {
     return inserted
   }
 
+  /// No environment event or sync change may escape a failed import. Resolve membership and
+  /// write history in the same storage transaction, while folder edits are serialized here.
+  func importThread(
+    _ thread: ConversationThread, connection: Connection, directory: String, items: [SnapshotItem]
+  ) async throws -> ConversationThread {
+    guard let path = thread.context, SessionService.isDirectory(path),
+      SessionService.canonicalDirectory(path) == directory
+    else {
+      throw WorkspaceError(.protocolInvalid, "The session folder changed during import.")
+    }
+    let result = try db.commitImport(
+      thread, connection: connection, directory: directory, groupByFolder: !isAppFolder(directory),
+      items: items)
+    if let id = result.createdEnvironmentId {
+      await eventLog.publish(.environmentChanged(environmentId: id))
+    }
+    return result.thread
+  }
+
   /// Synchronous on purpose: see `insertThread`.
   private func insertResolving(
     _ thread: ConversationThread, connection: Connection

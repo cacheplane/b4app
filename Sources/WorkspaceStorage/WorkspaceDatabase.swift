@@ -788,114 +788,146 @@ public final class WorkspaceDatabase: Sendable {
   /// acknowledged native turn, matching role, type and exact text. Reserve all exact native ids
   /// before that fallback; never apply the legacy global text match to a tagged item.
   @discardableResult
-  public func mergeSnapshotItems(threadId: String, items: [SnapshotItem]) throws -> SnapshotMerge {
-    try write { c in
-      let cached = try all(
-        c, DisplayItem.self, "SELECT * FROM \"displayItems\" WHERE \"threadId\" = $1 ORDER BY \"sequence\"",
-        [threadId])
-      var summary = SnapshotMerge()
-      var ordered: [DisplayItem] = []
-      var usedRows = Set<String>()
-      let turns = try all(c, Turn.self, "SELECT * FROM turns WHERE \"threadId\" = $1", [threadId])
-      let reservedIds = Set(items.compactMap(\.nativeItemId))
-      for item in items {
-        let role = DisplayItemRole(rawValue: item.role) ?? .tool
-        var match: DisplayItem?
-        if let nativeId = item.nativeItemId {
-          match = cached.first { $0.nativeItemId == nativeId && !usedRows.contains($0.id) }
-        }
-        if match == nil, let nativeTurnId = item.nativeTurnId,
-          role == .user || role == .assistant,
-          let text = Self.matchText(item.payload), !text.isEmpty
-        {
-          let candidates = turns.filter { $0.nativeTurnId == nativeTurnId }
-          if candidates.count == 1, let turn = candidates.first,
-            turn.status == .terminal, turn.submission == .acknowledged
-          {
-            match = cached.first {
-              $0.turnId == turn.id && $0.provenance == .live && $0.role == role && $0.type == item.type
-                && !usedRows.contains($0.id) && Self.matchText($0.payload) == text
-                && ($0.nativeItemId.map { !reservedIds.contains($0) } ?? true)
-            }
-          }
-        }
-        if match == nil, item.nativeTurnId == nil, item.nativeItemId == nil,
-          let text = Self.matchText(item.payload), !text.isEmpty
-        {
-          match = cached.first {
-            $0.role == role && !usedRows.contains($0.id) && Self.matchText($0.payload) == text
-          }
-        }
-        // The app's own message, sent with no native id, under the id the runtime's history gives it
-        // (Claude Code's transcript `uuid`): the same role and text, on a live row that has no id yet.
-        if match == nil, item.nativeTurnId == nil, item.nativeItemId != nil, role == .user,
-          let text = Self.matchText(item.payload), !text.isEmpty
-        {
-          match = cached.first {
-            $0.role == .user && $0.provenance == .live && $0.nativeItemId == nil
-              && !usedRows.contains($0.id) && Self.matchText($0.payload) == text
-          }
-        }
-        if var row = match {
-          usedRows.insert(row.id)
-          if row.provenance == .live {
-            if let nativeId = item.nativeItemId, row.nativeItemId != nativeId {
-              row.nativeItemId = nativeId
-              summary.updated += 1
-            } else {
-              summary.skipped += 1
-            }
-          } else {
-            row.payload = item.payload
-            row.type = item.type
-            row.role = role
-            row.provenance = .snapshot
-            summary.updated += 1
-          }
-          ordered.append(row)
-        } else {
-          ordered.append(
-            DisplayItem(
-              id: UUID().uuidString.lowercased(), threadId: threadId, turnId: nil,
-              nativeItemId: item.nativeItemId,
-              role: role, type: item.type, payload: item.payload, sequence: 0, provenance: .snapshot))
-          summary.inserted += 1
-        }
+  public func mergeSnapshotItems(
+    threadId: String, items: [SnapshotItem], preservingImportedRows: Bool = false
+  ) throws -> SnapshotMerge {
+    if preservingImportedRows {
+      return try writeImportedHistory {
+        try mergeSnapshotItems($0, threadId: threadId, items: items, preservingImportedRows: true)
       }
-      // A live row history does not name (a task list, a row of a turn history has not caught up
-      // with) stays directly after the row of its own turn that stood before it. With no such row it
-      // goes after everything history brought, as a turn history does not hold yet must.
-      var lastOfTurn: [String: String] = [:]
-      for row in cached {
-        if usedRows.contains(row.id) {
-          if let turnId = row.turnId { lastOfTurn[turnId] = row.id }
-        } else if row.provenance == .live {
-          if let turnId = row.turnId, let anchor = lastOfTurn[turnId],
-            let index = ordered.firstIndex(where: { $0.id == anchor })
-          {
-            ordered.insert(row, at: index + 1)
-          } else {
-            ordered.append(row)
-          }
-          if let turnId = row.turnId { lastOfTurn[turnId] = row.id }
-        } else {
-          try c.execute("DELETE FROM \"displayItems\" WHERE \"id\" = $1", [row.id])
-          summary.removed += 1
-        }
-      }
-      // (threadId, sequence) is unique: park the existing rows below zero before renumbering so no
-      // intermediate state collides.
-      for (index, var row) in ordered.enumerated() where usedRows.contains(row.id) || row.provenance == .live
-      {
-        row.sequence = -(index + 1)
-        try update(c, "displayItems", row)
-      }
-      for (index, var row) in ordered.enumerated() {
-        row.sequence = index
-        try save(c, "displayItems", row)
-      }
-      return summary
     }
+    return try write { try mergeSnapshotItems($0, threadId: threadId, items: items) }
+  }
+
+  /// Imports share the caller's transaction so a failed item rolls back the native binding as well.
+  func mergeSnapshotItems(
+    _ c: PostgresConnection, threadId: String, items: [SnapshotItem], preservingImportedRows: Bool = false
+  ) throws -> SnapshotMerge {
+    let incomplete = WorkspaceError(
+      .protocolInvalid, "The new history omits previously imported content. The cache was preserved.",
+      details: ["reason": "incomplete_history"])
+
+    let cached = try all(
+      c, DisplayItem.self, "SELECT * FROM \"displayItems\" WHERE \"threadId\" = $1 ORDER BY \"sequence\"",
+      [threadId])
+    var summary = SnapshotMerge()
+    var ordered: [DisplayItem] = []
+    var usedRows = Set<String>()
+    let turns = try all(c, Turn.self, "SELECT * FROM turns WHERE \"threadId\" = $1", [threadId])
+    // A long refresh should not scan the entire cache for each native id.
+    let byId = Dictionary(grouping: cached, by: \.nativeItemId)
+    let reservedIds = Set(items.compactMap(\.nativeItemId))
+    for item in items {
+      let role = DisplayItemRole(rawValue: item.role) ?? .tool
+      var match: DisplayItem?
+      if let nativeId = item.nativeItemId {
+        match = byId[nativeId]?.first { !usedRows.contains($0.id) }
+      }
+      if match == nil, let nativeTurnId = item.nativeTurnId,
+        role == .user || role == .assistant,
+        let text = Self.matchText(item.payload), !text.isEmpty
+      {
+        let candidates = turns.filter { $0.nativeTurnId == nativeTurnId }
+        if candidates.count == 1, let turn = candidates.first,
+          turn.status == .terminal, turn.submission == .acknowledged
+        {
+          match = cached.first {
+            $0.turnId == turn.id && $0.provenance == .live && $0.role == role && $0.type == item.type
+              && !usedRows.contains($0.id) && Self.matchText($0.payload) == text
+              && ($0.nativeItemId.map { !reservedIds.contains($0) } ?? true)
+          }
+        }
+      }
+      if match == nil, item.nativeTurnId == nil, item.nativeItemId == nil,
+        let text = Self.matchText(item.payload), !text.isEmpty
+      {
+        match = cached.first {
+          $0.role == role && !usedRows.contains($0.id) && Self.matchText($0.payload) == text
+        }
+      }
+      // The app's own message, sent with no native id, under the id the runtime's history gives it
+      // (Claude Code's transcript `uuid`): the same role and text, on a live row that has no id yet.
+      if match == nil, item.nativeTurnId == nil, item.nativeItemId != nil, role == .user,
+        let text = Self.matchText(item.payload), !text.isEmpty
+      {
+        match = cached.first {
+          $0.role == .user && $0.provenance == .live && $0.nativeItemId == nil
+            && !usedRows.contains($0.id) && Self.matchText($0.payload) == text
+        }
+      }
+      if var row = match {
+        usedRows.insert(row.id)
+        if row.provenance == .live {
+          if let nativeId = item.nativeItemId, row.nativeItemId != nativeId {
+            row.nativeItemId = nativeId
+            summary.updated += 1
+          } else {
+            summary.skipped += 1
+          }
+        } else {
+          if preservingImportedRows {
+            // A trailing tool result folds into its call. Dropping just that line loses output
+            // without losing an item, so counting missing rows alone is insufficient.
+            guard row.type == item.type, row.role == role else { throw incomplete }
+            if role == .tool, let status = row.payload["status"]?.stringValue,
+              ["completed", "failed", "cancelled", "stopped"].contains(status),
+              item.payload["status"]?.stringValue != status
+            {
+              throw incomplete
+            }
+          }
+          row.payload = item.payload
+          row.type = item.type
+          row.role = role
+          row.provenance = .snapshot
+          summary.updated += 1
+        }
+        ordered.append(row)
+      } else {
+        ordered.append(
+          DisplayItem(
+            id: UUID().uuidString.lowercased(), threadId: threadId, turnId: nil,
+            nativeItemId: item.nativeItemId,
+            role: role, type: item.type, payload: item.payload, sequence: 0, provenance: .snapshot))
+        summary.inserted += 1
+      }
+    }
+    // A live row history does not name (a task list, a row of a turn history has not caught up
+    // with) stays directly after the row of its own turn that stood before it. With no such row it
+    // goes after everything history brought, as a turn history does not hold yet must.
+    var lastOfTurn: [String: String] = [:]
+    for row in cached {
+      if usedRows.contains(row.id) {
+        if let turnId = row.turnId { lastOfTurn[turnId] = row.id }
+      } else if row.provenance == .live {
+        if let turnId = row.turnId, let anchor = lastOfTurn[turnId],
+          let index = ordered.firstIndex(where: { $0.id == anchor })
+        {
+          ordered.insert(row, at: index + 1)
+        } else {
+          ordered.append(row)
+        }
+        if let turnId = row.turnId { lastOfTurn[turnId] = row.id }
+      } else {
+        // A file cut at a valid record boundary may parse cleanly.
+        if preservingImportedRows { throw incomplete }
+        try c.execute("DELETE FROM \"displayItems\" WHERE \"id\" = $1", [row.id])
+        summary.removed += 1
+      }
+    }
+    // Rechecking identical history must not republish the transcript to the hub.
+    if preservingImportedRows, ordered == cached { return SnapshotMerge(skipped: ordered.count) }
+    // (threadId, sequence) is unique: park the existing rows below zero before renumbering so no
+    // intermediate state collides.
+    for (index, var row) in ordered.enumerated() where usedRows.contains(row.id) || row.provenance == .live {
+      row.sequence = -(index + 1)
+      try update(c, "displayItems", row)
+    }
+    for (index, var row) in ordered.enumerated() {
+      row.sequence = index
+      try save(c, "displayItems", row)
+    }
+    return summary
   }
 
   /// The user-visible text of an item for id-less matching: `text`, or joined `content` text parts.
