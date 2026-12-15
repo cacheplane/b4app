@@ -7,12 +7,12 @@ import WorkspaceProtocol
   import UIKit
 #endif
 
-/// The row under a composer on the iPad and the phone (the new-thread composer spec, "Inside a thread"): where
-/// the thread starts on the leading side; its permission, then its runtime · model, on the trailing
-/// side. Each is plain muted words with no chevron that take the raised fill and ink on hover (the
-/// thread list and environments design, "Starting a thread"), the runtime led by its ghosted mark;
-/// no chips, icons, or colour (LLA). The permission and runtime are system menus. The place opens a
-/// "Start in" sheet, which the row opens itself.
+/// The row under a composer on the iPad and the phone (the new-thread composer spec, "Inside a
+/// thread"): where the thread starts on the leading side; its permission, then its runtime · model,
+/// on the trailing side. Each is plain muted words with no chevron that take the raised fill and ink
+/// on hover (the thread list and environments design, "Starting a thread"), the runtime led by its
+/// ghosted mark; no chips, icons, or colour (LLA). The permission and runtime are system menus. The
+/// place opens a "Start in" sheet, which the row opens itself.
 ///
 /// For a new thread every menu is live and acts on the draft. For a thread the place is shown but
 /// fixed (muted, no hover), and the permission and model change what its next turn uses
@@ -26,7 +26,8 @@ struct ComposerPickerRow: View {
 
   @Bindable var model: WorkspaceModel
   let source: Source
-  /// Opens the place palette (the Mac). The phone shows its own sheet.
+  /// Opens the place palette. No Mac view passes it since D-298 (the Mac draws
+  /// `ComposerSummaryLine`); the phone shows its own sheet.
   var openPlaces: () -> Void = {}
   @Environment(\.dynamicTypeSize) private var typeSize
   #if os(iOS)

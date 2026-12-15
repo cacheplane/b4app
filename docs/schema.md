@@ -131,7 +131,7 @@ Each connection's latest plan reading and B4 token totals, for the phone, kept i
 
 #### `viewSettings` (synced)
 
-The account's thread-list settings, one row whose id is the literal `view` (D-208). Created by `0013`; `density` added by `0015` (which also converted `quietThreads` `small`/`tiny` to `shown` plus a density, with replaying on so nothing was logged). Columns: `id` text PK; `arrangement`, `quietThreads`, `density` text null; `showArchived` boolean null; `updatedAt` text null. Values are not checked: unknown text is kept and read as the default. Every column is clocked; any device may insert the row; nobody deletes it. Since D-NNN no build reads or sets `density`; the column, its clock and the trigger's list stay.
+The account's thread-list settings, one row whose id is the literal `view` (D-208). Created by `0013`; `density` added by `0015` (which also converted `quietThreads` `small`/`tiny` to `shown` plus a density, with replaying on so nothing was logged). Columns: `id` text PK; `arrangement`, `quietThreads`, `density` text null; `showArchived` boolean null; `updatedAt` text null. Values are not checked: unknown text is kept and read as the default. Every column is clocked; any device may insert the row; nobody deletes it. Since D-298 no build reads or sets `density`; the column, its clock and the trigger's list stay.
 
 #### `changes` (local; the outbound log)
 
@@ -296,7 +296,7 @@ All tables are `STRICT`. Booleans are `INTEGER` 0 or 1 with a CHECK; JSON is `TE
 | `environments` | 2 (as `projects`), 7 | `id`, `name`, `manual`, `createdAt`, `updatedAt`, `ownerDeviceId` | |
 | `environmentFolders` | 2 (as `projectFolders`), 7 | `id`, `environmentId` FK CASCADE, `path`, `createdAt`; index `environmentFoldersByEnvironment` | `path` is not UNIQUE |
 | `connectionUsage` | 4 | `connectionId` PK FK `connections` CASCADE, `reading`, `tokens` (JSON), `updatedAt` (nullable) | `updatedAt` nullable |
-| `viewSettings` | 8, 10 | `id` PK (`view`), `arrangement`, `quietThreads`, `showArchived`, `updatedAt`, `density`, all nullable | Since D-NNN no build reads or sets `density`; the column, its clock and the trigger's list stay. |
+| `viewSettings` | 8, 10 | `id` PK (`view`), `arrangement`, `quietThreads`, `showArchived`, `updatedAt`, `density`, all nullable | Since D-298 no build reads or sets `density`; the column, its clock and the trigger's list stay. |
 | `devices` | 2 | `id` PK, `name`, `platform`, `lastSeenAt`, `revokedAt` | the hub's device list, not the Mac's `devices` |
 | `columnClocks` | 2, 7 | `table`, `rowId`, `column`, `hlc`; PK (`table`, `rowId`, `column`) | same shape as the Mac's |
 | `outbox` | 2, 7 | `deviceSeq` INTEGER PK; `hlc`; `table`; `rowId`; `op` CHECK `insert`/`update` (the phone never deletes); `column` null; `value` null (JSON) | the phone's equivalent of the Mac's `changes`, holding only its own unsent edits |
