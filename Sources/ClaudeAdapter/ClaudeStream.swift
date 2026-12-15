@@ -8,6 +8,8 @@ public enum ClaudeStream {
   public struct LaunchOptions: Sendable, Equatable {
     /// Nil omits `--permission-mode`, so Claude Code's own settings choose the mode ("As configured").
     public var permissionMode: String?
+    /// Appends `--allow-dangerously-skip-permissions`, so a later switch into bypass needs no restart.
+    public var allowBypass = false
     public var settingSources: [String] = ["user", "project", "local"]
     public var includePartialMessages = true
     public var answerPermissions = true
@@ -16,7 +18,6 @@ public enum ClaudeStream {
     public var sessionId: String?
     public var model: String?
     public var maxTurns: Int?
-    public var addDirectories: [String] = []
     public var replayUserMessages = true
 
     public init() {}
@@ -30,9 +31,9 @@ public enum ClaudeStream {
       if let resumeSessionId { args += ["--resume", resumeSessionId] }
       if !settingSources.isEmpty { args += ["--setting-sources", settingSources.joined(separator: ",")] }
       if let permissionMode { args += ["--permission-mode", permissionMode] }
+      if allowBypass { args.append("--allow-dangerously-skip-permissions") }
       if includePartialMessages { args.append("--include-partial-messages") }
       if replayUserMessages { args.append("--replay-user-messages") }
-      for dir in addDirectories { args += ["--add-dir", dir] }
       if forkSession { args.append("--fork-session") }
       if let sessionId { args += ["--session-id", sessionId] }
       return args
@@ -217,6 +218,8 @@ public enum ClaudeStream {
     public var subtype: String
     public var response: JSONValue?
     public var error: String?
+    /// The error's `error_code`, when Claude Code names one.
+    public var errorCode: String? = nil
   }
 
   public enum Frame: Sendable, Equatable {
@@ -294,7 +297,7 @@ public enum ClaudeStream {
         ControlResponseFrame(
           requestId: requestId, subtype: response["subtype"]?.stringValue ?? "",
           response: response["response"],
-          error: response["error"]?.stringValue))
+          error: response["error"]?.stringValue, errorCode: response["error_code"]?.stringValue))
     case "control_cancel_request":
       return .controlCancel(requestId: value["request_id"]?.stringValue ?? "")
     case "keep_alive": return .keepAlive

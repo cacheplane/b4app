@@ -253,6 +253,40 @@ enum PhoneFixture {
     await model.disconnect()
   }
 
+  @Test func aRestartRequiredRefusalIsSentAgainWithConsent() async throws {
+    let clock = TestClock()
+    let transport = PhoneFixture.transport()
+    let refusal = WorkspaceError(
+      .protocolInvalid, "Claude Code has to restart.", details: ["reason": "restart_required"])
+    transport.script(
+      .turnSend, [.failure(refusal), PhoneFixture.sent(PhoneFixture.turn("turn-9", operationId: "x"))])
+    let model = try await PhoneFixture.model(transport, clock: clock)
+    await send(model).value
+    #expect(model.canRestartAndSend(threadId: "t1"))
+    #expect(model.sendStatus(for: "t1") == refusal.message)
+    #expect(model.composerText == "hello")
+    await model.send(allowRestart: true)
+    let sent = transport.recorded(.turnSend)
+    #expect(sent.count == 2)
+    #expect(sent[0].operationId != sent[1].operationId)
+    #expect(sent[0].params["allowRestart"] == nil)
+    #expect(sent[1].params["allowRestart"] == true)
+    #expect(model.pendingSends["t1"]?.state == .accepted(turnId: "turn-9"))
+    #expect(model.composerText.isEmpty)
+    #expect(!model.canRestartAndSend(threadId: "t1"))
+    await model.disconnect()
+  }
+
+  @Test func anotherRefusalOffersNoRestart() async throws {
+    let clock = TestClock()
+    let transport = PhoneFixture.transport()
+    transport.script(.turnSend, [.failure(WorkspaceError(.deviceOffline, "Offline."))])
+    let model = try await PhoneFixture.model(transport, clock: clock)
+    await send(model).value
+    #expect(!model.canRestartAndSend(threadId: "t1"))
+    await model.disconnect()
+  }
+
   @Test func refusedKeepsTheDraftAndRemovesTheMessage() async throws {
     let clock = TestClock()
     let transport = PhoneFixture.transport()

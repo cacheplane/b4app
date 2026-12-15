@@ -18,6 +18,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use axum::body::{to_bytes, Body};
+use axum::extract::ConnectInfo;
 use axum::http::{header, Request, StatusCode};
 use b4hub::config::{Config, Signup};
 use b4hub::instances::InstancesState;
@@ -402,8 +403,13 @@ impl Hub {
             }
             None => Body::empty(),
         };
+        let mut request = request.body(body).unwrap();
+        // The peer address `serve` gives every request; the rate-limited routes count by it.
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([192, 0, 2, 7], 50_000))));
         let response = serve::router(self.state.clone())
-            .oneshot(request.body(body).unwrap())
+            .oneshot(request)
             .await
             .unwrap();
         let status = response.status();

@@ -76,9 +76,9 @@ struct ClaudeLiveTests {
   }
 
   /// The new-thread composer's runtime choice against the real CLI (D-183): a session launched on
-  /// Haiku with a second folder attached reads a file there; a mode and a model change reach the
-  /// running process as control requests; Bypass restarts it with `--resume`, and the conversation
-  /// carries on.
+  /// Haiku with a second folder attached reads a file there; a mode and a model change, Bypass
+  /// included, reach the running process as control requests; removing the folder takes it away
+  /// again; and the process is never restarted (one adapter generation throughout, D-301).
   @Test func runtimeChoiceAppliesLive() async throws {
     let adapter = ClaudeAdapter(connectionId: "live", executablePath: nil, clientVersion: "live-test")
     let collector = EventCollector(adapter.events())
@@ -95,34 +95,90 @@ struct ClaudeLiveTests {
     let ref = try await adapter.createSession(
       NewSessionInput(workingDirectory: cwd, model: "haiku", additionalDirectories: [extra]))
 
-    func turn(_ id: String, _ text: String, model: String?, permission: String?) async throws -> String {
+    // Every request a turn opens is denied (a question or an elicitation is interrupted), so no turn
+    // waits on an answer nobody gives, as a plan turn's ExitPlanMode would. Requests already seen
+    // belong to an earlier turn and are never answered or counted again.
+    var answered: Set<String> = []
+
+    /// Sends one turn and answers its requests until it finishes; returns the reply and whether a
+    /// request named `marker.txt`.
+    func turn(
+      _ id: String, _ text: String, model: String?, permission: String?, directories: [String]? = nil,
+      requiresCompleted: Bool = true
+    ) async throws -> (said: String, askedForMarker: Bool) {
+      answered.formUnion(
+        await collector.events.compactMap {
+          $0.kind == .runtimeRequestOpened ? $0.nativeIds["requestId"] : nil
+        })
       let receipt = try await adapter.sendTurn(
         ref,
         input: TurnInput(
           operationId: id, text: text, workingDirectory: cwd, model: model, permission: permission,
-          additionalDirectories: [extra]))
-      let done = try await collector.waitFor(timeout: .seconds(240)) {
-        $0.kind == .turnFinished && $0.nativeIds["turnId"] == receipt.nativeTurnId
+          additionalDirectories: directories ?? [extra]))
+      let turnId = try #require(receipt.nativeTurnId)
+      var askedForMarker = false
+      var done: AdapterEvent?
+      while done == nil {
+        let seen = answered
+        let event = try await collector.waitFor(timeout: .seconds(240)) {
+          ($0.kind == .turnFinished && $0.nativeIds["turnId"] == turnId)
+            || ($0.kind == .runtimeRequestOpened && !seen.contains($0.nativeIds["requestId"] ?? ""))
+        }
+        if event.kind == .turnFinished {
+          done = event
+          break
+        }
+        let requestId = try #require(event.nativeIds["requestId"])
+        answered.insert(requestId)
+        if "\(event.payload)".contains("marker.txt") { askedForMarker = true }
+        let kind = event.payload["kind"]?.stringValue.flatMap(RuntimeRequestKind.init(rawValue:)) ?? .unknown
+        if kind == .userQuestion || kind == .elicitation {
+          _ = try await adapter.interrupt(ref, turn: ActiveTurnRef(nativeTurnId: turnId))
+        } else {
+          try await adapter.respond(
+            RuntimeRequestRef(
+              nativeRequestId: requestId, kind: kind, adapterGeneration: event.adapterGeneration),
+            response: .decision(.deny))
+        }
       }
-      #expect(done.payload["outcome"]?.stringValue == "completed", "\(id): \(done.payload)")
+      let outcome = done?.payload["outcome"]?.stringValue
+      if requiresCompleted {
+        #expect(outcome == "completed", "\(id): \(done?.payload ?? [:])")
+      } else {
+        print("live \(id) outcome:", outcome ?? "none")
+      }
       let reply = await collector.events.last {
-        $0.kind == .messageCompleted && $0.nativeIds["turnId"] == receipt.nativeTurnId
+        $0.kind == .messageCompleted && $0.nativeIds["turnId"] == turnId
       }
       let said = reply?.payload["item"]?["text"]?.stringValue ?? ""
       print("live \(id):", said)
-      return said
+      return (said, askedForMarker)
     }
 
     let read = try await turn(
       "choice-1", "Read the file \(extra)/marker.txt and reply with only the word it contains.",
       model: "haiku", permission: nil)
-    #expect(read.lowercased().contains("periwinkle"))
+    #expect(read.said.lowercased().contains("periwinkle"))
     _ = try await turn("choice-2", "Reply with exactly: two", model: "haiku", permission: "acceptEdits")
-    _ = try await turn("choice-3", "Reply with exactly: three", model: "sonnet", permission: "plan")
+    // Plan mode: Sonnet may write a plan and ask to leave it; the denial can end the turn otherwise.
+    _ = try await turn(
+      "choice-3", "Reply with exactly: three", model: "sonnet", permission: "plan",
+      requiresCompleted: false)
     let resumed = try await turn(
       "choice-4", "What word was in marker.txt? Reply with just that word.", model: "sonnet",
       permission: "bypassPermissions")
-    #expect(resumed.lowercased().contains("periwinkle"))
+    #expect(resumed.said.lowercased().contains("periwinkle"))
+
+    // Turn 5: the folder is removed and the mode is `default`, so reading its file must ask.
+    let last = try await turn(
+      "choice-5", "Read the file \(extra)/marker.txt and reply with only the word it contains.",
+      model: "sonnet", permission: "default", directories: [])
+    let askedForTheRemovedFolder = last.askedForMarker
+    let generations = Set(
+      await collector.events.filter { $0.nativeIds["threadId"] == ref.nativeSessionId }.map(
+        \.adapterGeneration))
+    #expect(generations.count == 1, "the process was restarted: \(generations)")
+    #expect(askedForTheRemovedFolder, "the folder was still readable after it was removed")
     await adapter.dispose()
   }
 

@@ -16,7 +16,8 @@ actor ClaudeSession {
     var model: String?
     /// Nil leaves the mode to Claude Code's own settings.
     var permissionMode: String?
-    var addDirectories: [String] = []
+    /// Whether the launch passes `--allow-dangerously-skip-permissions` (`ClaudeBypassPolicy`).
+    var allowBypass: Bool = false
     var handshakeTimeout: Duration = .seconds(30)
   }
 
@@ -59,7 +60,7 @@ actor ClaudeSession {
     }
     launch.model = options.model
     launch.permissionMode = options.permissionMode
-    launch.addDirectories = options.addDirectories
+    launch.allowBypass = options.allowBypass
     let child = try StreamingProcess.start(
       executable: options.executablePath, arguments: launch.arguments,
       environment: ClaudeStream.childEnvironment(
@@ -125,8 +126,12 @@ actor ClaudeSession {
       let waiter = pending.removeValue(forKey: response.requestId)
     {
       if response.subtype == "error" {
+        // A refusal: `refused` tells it from a timeout or an exit, `errorCode` is Claude Code's own code.
+        var details: [String: JSONValue] = ["refused": true]
+        if let code = response.errorCode { details["errorCode"] = .string(code) }
         waiter.resume(
-          throwing: WorkspaceError(.internalError, response.error ?? "Claude Code rejected the request."))
+          throwing: WorkspaceError(
+            .internalError, response.error ?? "Claude Code rejected the request.", details: .object(details)))
       } else {
         waiter.resume(returning: response.response ?? [:])
       }
@@ -175,14 +180,32 @@ actor ClaudeSession {
         details: ["reason": "timeout", "subtype": .string(subtype)]))
   }
 
-  /// Switch the running session's model (`set_model`); throws when Claude Code refuses it.
-  func setModel(_ model: String) async throws {
-    _ = try await control("set_model", ["model": .string(model)])
+  /// `set_model`; nil sends `"model": null`, which resets to Claude Code's default model.
+  func setModel(_ model: String?) async throws {
+    _ = try await control("set_model", ["model": model.map { .string($0) } ?? .null])
   }
 
-  /// Switch the running session's permission mode (`set_permission_mode`); throws when refused.
-  func setPermissionMode(_ mode: String) async throws {
-    _ = try await control("set_permission_mode", ["mode": .string(mode)])
+  /// `set_permission_mode`; returns the mode the answer echoes (nil when it echoes none).
+  @discardableResult func setPermissionMode(_ mode: String) async throws -> String? {
+    try await control("set_permission_mode", ["mode": .string(mode)])["mode"]?.stringValue
+  }
+
+  /// `get_settings`: the whole answer (`effective`, `sources`, `applied`).
+  func getSettings() async throws -> JSONValue {
+    try await control("get_settings", [:])
+  }
+
+  /// `apply_flag_settings` with the whole folder list: the flag layer's `permissions.additionalDirectories`.
+  func applyDirectories(_ directories: [String]) async throws {
+    _ = try await control(
+      "apply_flag_settings",
+      ["settings": ["permissions": ["additionalDirectories": .array(directories.map { .string($0) })]]])
+  }
+
+  /// `list_permission_rules`: the paths of `state.workspaceDirectories`.
+  func workspaceDirectories() async throws -> [String] {
+    let answer = try await control("list_permission_rules", [:])
+    return answer["state"]?["workspaceDirectories"]?.arrayValue?.compactMap { $0["path"]?.stringValue } ?? []
   }
 
   /// Write a pre-encoded line (a `user` message or a `control_response`).

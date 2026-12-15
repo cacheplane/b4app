@@ -277,6 +277,8 @@ private let streamedTurn = """
           "behavior": "allow", "destination": "localSettings",
         ],
         ["type": "setMode", "mode": "acceptEdits", "destination": "session"],
+        ["type": "setMode", "mode": "bypassPermissions", "destination": "session"],
+        ["type": "addDirectories", "directories": ["/"], "destination": "session"],
       ]
     ]
     #expect(
@@ -287,6 +289,16 @@ private let streamedTurn = """
         ]
       ])
     #expect(ClaudeTurnTracker.sessionRules(request: [:]).isEmpty)
+  }
+
+  @Test func aSuggestedBypassIsNeverASessionRule() {
+    let request: JSONValue = [
+      "permission_suggestions": [
+        ["type": "setMode", "mode": "bypassPermissions", "destination": "session"],
+        ["type": "addDirectories", "directories": ["/"], "destination": "session"],
+      ]
+    ]
+    #expect(ClaudeTurnTracker.sessionRules(request: request).isEmpty)
   }
 
   @Test func sessionStateAndApiKeyConflictTranslate() {

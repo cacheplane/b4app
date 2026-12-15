@@ -262,6 +262,22 @@ func replay(_ fixture: String, sends: [Int: Int] = [0: 0]) -> [AdapterEvent] {
   private static let shell = "toolu_01JgSNVtZKkDfzPyKJSA6v6V"
   private static let shellTask = "bc5319n5a"
 
+  /// Open work counted by kind, by the call's tool: a background shell is a command from its launch note
+  /// (line 10) to its notification; background agents are agents.
+  @Test func openWorkCountsShellsAsCommandsAndTheRestAsAgents() throws {
+    let launched = replayed("background-shell-wake", through: 10).tracker
+    #expect(launched.openWorkCounts.agents == 0)
+    #expect(launched.openWorkCounts.commands == 1)
+    let ended = replayed("background-shell-wake", through: 18).tracker
+    #expect(ended.openWorkCounts.agents == 0)
+    #expect(ended.openWorkCounts.commands == 1)
+    #expect(replayed("background-shell-wake").tracker.openWorkCounts.commands == 0)
+    // Two background agents (line 30).
+    let parallel = replayed("subagent-background-parallel", through: 30).tracker
+    #expect(parallel.openWorkCounts.agents == 2)
+    #expect(parallel.openWorkCounts.commands == 0)
+  }
+
   /// A shell command run in the background is open work, as an agent is (D-295): its row is marked
   /// `background`, stays in progress past its launch note and its turn, and closes at its notification,
   /// held (line 21) for the wake-up turn it begins (line 24), under the turn that started it.

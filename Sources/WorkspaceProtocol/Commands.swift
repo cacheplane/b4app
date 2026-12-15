@@ -529,9 +529,14 @@ public enum TurnSend: WorkspaceCommand {
   public struct Params: Codable, Sendable, Equatable {
     public var threadId: String
     public var text: String
-    public init(threadId: String, text: String) {
+    /// The owner's consent to restart the runtime when only a restart can apply the thread's settings
+    /// (Claude Code; the restart ends its background work). Absent on the wire reads as nil; nil is not
+    /// encoded.
+    public var allowRestart: Bool?
+    public init(threadId: String, text: String, allowRestart: Bool? = nil) {
       self.threadId = threadId
       self.text = text
+      self.allowRestart = allowRestart
     }
   }
   public struct Result: Codable, Sendable, Equatable {

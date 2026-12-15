@@ -92,4 +92,62 @@ import WorkspaceProtocol
     #expect(model.composerText == "and this")
     await model.disconnect()
   }
+
+  private static func restartModel(
+    _ replies: [ScriptedTransport.Reply]
+  ) async throws
+    -> (WorkspaceModel, ScriptedTransport)
+  {
+    let transport = ScriptedTransport()
+    let connection = Connection(
+      id: "claude", kind: .claude, label: "Claude", enabled: true, target: "/fixture/claude",
+      status: .ready, authStatus: .authenticated)
+    let thread = ConversationThread(id: "th", connectionId: connection.id, nativeThreadId: "native")
+    transport.set(connections: [connection], threads: [thread])
+    transport.setRead(ThreadRead.Result(thread: thread, turns: [], items: [], requests: []))
+    transport.script(.turnSend, replies)
+    let model = WorkspaceModel(transportProvider: { transport })
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    await model.openThread(id: thread.id)
+    return (model, transport)
+  }
+
+  private static let restartRefusal = ScriptedTransport.Reply.failure(
+    WorkspaceError(
+      .protocolInvalid, "Claude Code has to restart.", details: ["reason": "restart_required"]))
+
+  @Test func restartAndSendSendsTheCurrentDraftOnce() async throws {
+    let turn = Turn(
+      id: "turn-2", threadId: "th", operationId: "op", status: .running, submission: .acknowledged)
+    let (model, transport) = try await Self.restartModel([
+      Self.restartRefusal, .result(try JSONValue(encoding: TurnSend.Result(turn: turn))),
+    ])
+    model.composerText = "first"
+    await model.send()
+    #expect(model.remediation?.action == .restartAndSend)
+    #expect(model.composerText == "first")
+    model.composerText = "first, edited"
+    await model.perform(.restartAndSend)
+    let calls = transport.calls(.turnSend)
+    #expect(calls.count == 2)
+    #expect(calls[0]["allowRestart"] == nil)
+    #expect(calls[1]["allowRestart"] == true)
+    #expect(calls[1]["text"] == "first, edited")
+    #expect(model.composerText.isEmpty)
+    #expect(model.lastError == nil)
+    await model.disconnect()
+  }
+
+  @Test func aFailedRestartAndSendKeepsItsOwnError() async throws {
+    let (model, _) = try await Self.restartModel([
+      Self.restartRefusal, .failure(WorkspaceError(.endpointUnavailable, "claude exited")),
+    ])
+    model.composerText = "first"
+    await model.send()
+    await model.perform(.restartAndSend)
+    #expect(model.lastFailure?.code == .endpointUnavailable)
+    #expect(model.composerText == "first")
+    await model.disconnect()
+  }
 }

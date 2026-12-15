@@ -1,4 +1,4 @@
-//! Per-IP rate limits for the sign-in routes: a fixed one-minute window per client address, in
+//! Per-IP rate limits for the sign-in routes and enrollment (`POST /v1/enroll`): a fixed one-minute window per client address, in
 //! memory per process (a hub with several replicas lets a client through once per replica).
 //!
 //! The client is the TCP peer, or, with `B4HUB_TRUST_X_FORWARDED_FOR=1`, the right-most
@@ -26,6 +26,10 @@ pub const BEGIN_PER_MINUTE: u32 = 20;
 
 /// Requests per client per window to a `finish` route.
 pub const FINISH_PER_MINUTE: u32 = 10;
+
+/// Requests per client per window to `POST /v1/enroll`, counted on their own so enrolling never
+/// spends a client's sign-in finishes.
+pub const ENROLL_PER_MINUTE: u32 = 10;
 
 /// The most clients one limit tracks. Past it, a client it is not already tracking is refused
 /// (`rate_limited`) until the next sweep frees room, so a flood of fresh addresses costs a
@@ -117,11 +121,12 @@ pub fn client_key(ip: IpAddr) -> IpAddr {
     }
 }
 
-/// The sign-in routes' limits. Cheap to clone.
+/// The sign-in routes' and enrollment's limits. Cheap to clone.
 #[derive(Clone, Debug)]
 pub struct AuthLimits {
     pub begin: Arc<RateLimiter>,
     pub finish: Arc<RateLimiter>,
+    pub enroll: Arc<RateLimiter>,
 }
 
 impl Default for AuthLimits {
@@ -129,6 +134,7 @@ impl Default for AuthLimits {
         AuthLimits {
             begin: Arc::new(RateLimiter::new(BEGIN_PER_MINUTE, WINDOW)),
             finish: Arc::new(RateLimiter::new(FINISH_PER_MINUTE, WINDOW)),
+            enroll: Arc::new(RateLimiter::new(ENROLL_PER_MINUTE, WINDOW)),
         }
     }
 }
@@ -195,6 +201,23 @@ impl FromRequestParts<AppState> for FinishAllowed {
         let client = ClientIp::from_request_parts(parts, state).await?;
         AuthLimits::admit(&state.limits.finish, client)?;
         Ok(FinishAllowed)
+    }
+}
+
+/// Extracting this counts the request against the enrollment limit, before its body is read.
+#[derive(Debug, Clone, Copy)]
+pub struct EnrollAllowed;
+
+impl FromRequestParts<AppState> for EnrollAllowed {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<EnrollAllowed, ApiError> {
+        let client = ClientIp::from_request_parts(parts, state).await?;
+        AuthLimits::admit(&state.limits.enroll, client)?;
+        Ok(EnrollAllowed)
     }
 }
 
