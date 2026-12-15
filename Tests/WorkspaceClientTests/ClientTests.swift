@@ -95,6 +95,28 @@ private let hello = HelloEnvelope(
 }
 
 @Suite struct WorkspaceClientTests {
+  @Test(arguments: [nil, 2] as [Int?])
+  func reviewedImportRequiresThisSocketsCapability(_ version: Int?) async throws {
+    let transport = FakeTransport()
+    let client = WorkspaceClient(transport: transport)
+    var peer = hello
+    peer.guardedSessionImportVersion = version
+    try transport.receive(.hello(peer))
+    _ = try await client.ready()
+    let error = await #expect(throws: WorkspaceError.self) {
+      try await client.request(
+        ThreadImport.self,
+        .init(
+          connectionId: "c", nativeSessionId: "s",
+          workingDirectory: "/tmp", expectedAccountId: "a", expectedProfileRevision: 1,
+          expectedNativeScope: "n"),
+        options: .init(operationId: "op", timeout: .milliseconds(100)))
+    }
+    #expect(error?.code == .incompatibleVersion)
+    #expect(transport.sent.isEmpty)
+    await client.close()
+  }
+
   private func waitForSent(_ transport: FakeTransport, count: Int) async throws -> [Data] {
     await transport.sent(atLeast: count)
   }
@@ -113,6 +135,23 @@ private let hello = HelloEnvelope(
     let pong = try await pending
     #expect(pong.pong == true)
     #expect(pong.epoch == "e1")
+  }
+
+  @Test func legacyCoordinatorRejectsDiscoveryWithoutStartingAnImport() async throws {
+    let transport = FakeTransport()
+    let client = WorkspaceClient(transport: transport)
+    try transport.receive(.hello(hello))
+    _ = try await client.ready()
+    let pending = Task { try await client.request(ThreadDiscover.self, .init(connectionId: "c")) }
+    let sent = try await waitForSent(transport, count: 1)
+    let request = try JSONCoding.decoder.decode(CommandEnvelope.self, from: sent[0])
+    #expect(request.method == "thread.discover")
+    try transport.receive(
+      .response(.failure(request.requestId, error: WorkspaceError(.methodUnknown, "unknown"))))
+    let error = await #expect(throws: WorkspaceError.self) { try await pending.value }
+    #expect(error?.code == .methodUnknown)
+    #expect(transport.sent.count == 1)
+    await client.close()
   }
 
   @Test func surfacesCoordinatorErrorCodes() async throws {

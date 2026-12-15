@@ -169,6 +169,10 @@ public actor SessionService {
   /// before the first suspension, so a second call does nothing.
   public func shutdown() async {
     closing = true
+    adopted.removeAll()
+    adoptionOrder.removeAll()
+    let pendingScans = Array(scans.values)
+    scans.removeAll()
     stagedProtocolProfiles.removeAll()
     protocolObservers.removeAll()
     for cancel in protocolObserverCancellations.values { cancel() }
@@ -183,6 +187,7 @@ public actor SessionService {
       _ = try? await credentialRemove(.init(reference: ref.rawValue))
     }
     await withTaskGroup(of: Void.self) { group in
+      for scan in pendingScans { group.addTask { await scan.stop() } }
       for adapter in disposing { group.addTask { await adapter.dispose() } }
     }
   }
@@ -410,43 +415,116 @@ public actor SessionService {
     let session: String
   }
 
-  private var imports: [ImportKey: Task<ConversationThread, Error>] = [:]
+  private struct PendingImport {
+    let operationId: String?
+    let params: ThreadImport.Params
+    let task: Task<ConversationThread, Error>
+  }
+  private var imports: [ImportKey: PendingImport] = [:]
+  private var adopted: [String: (params: ThreadImport.Params, id: String)] = [:]
+  private var adoptionOrder: [String] = []
+  var scans: [String: SessionScan] = [:]
   private var importReaders: [ImportKey: any AgentAdapter] = [:]
 
   /// Serialize concurrent imports of the same native session across the runtime read. Only the
   /// first request can choose the folder and title. A second client learns the committed owner's id.
-  public func threadImport(_ params: ThreadImport.Params) async throws -> ThreadImport.Result {
+  public func threadImport(
+    _ params: ThreadImport.Params, operationId: String? = nil, accountId: String? = nil
+  ) async throws -> ThreadImport.Result {
     let session = params.nativeSessionId.trimmingCharacters(in: .whitespacesAndNewlines)
     guard session.wholeMatch(of: /[A-Za-z0-9_-]+/) != nil else {
       throw WorkspaceError(.protocolInvalid, "Supply a valid native session id.")
     }
     let key = ImportKey(connectionId: params.connectionId, session: session)
-    if let pending = imports[key] {
-      let owner = try await pending.value
-      throw WorkspaceDatabase.alreadyImported(owner)
+    _ = try reviewedConnection(params, accountId: accountId)
+    let mismatch = WorkspaceError(.protocolInvalid, "This operation was used for a different import.")
+    if let operationId {
+      if let replay = adopted[operationId] {
+        guard replay.params == params else { throw mismatch }
+        return try currentImport(key, id: replay.id)
+      }
+      if let pending = imports.values.first(where: { $0.operationId == operationId }),
+        pending.params != params
+      {
+        throw mismatch
+      }
     }
-    let pending = Task { try await importSession(params, session: session) }
-    imports[key] = pending
+    if let pending = imports[key] {
+      let owner = try await pending.task.value
+      _ = try reviewedConnection(params, accountId: accountId)
+      let result = try currentImport(key, id: owner.id)
+      if let operationId, operationId == pending.operationId { return result }
+      throw WorkspaceDatabase.alreadyImported(result.thread)
+    }
+    let task = Task { try await importSession(params, session: session, accountId: accountId) }
+    imports[key] = PendingImport(operationId: operationId, params: params, task: task)
     defer { imports.removeValue(forKey: key) }
-    return ThreadImport.Result(thread: try await pending.value)
+    let thread = try await task.value
+    // The commit already succeeded even if a profile edit during publication invalidates the reply.
+    if let operationId, !closing {
+      adopted[operationId] = (params, thread.id)
+      adoptionOrder.append(operationId)
+      if adoptionOrder.count > 500 { adopted.removeValue(forKey: adoptionOrder.removeFirst()) }
+    }
+    _ = try reviewedConnection(params, accountId: accountId)
+    return ThreadImport.Result(thread: thread)
   }
 
-  private func importSession(
-    _ params: ThreadImport.Params, session: String
-  ) async throws -> ConversationThread {
+  private func currentImport(_ key: ImportKey, id: String) throws -> ThreadImport.Result {
+    guard let owner = try db.thread(connectionId: key.connectionId, nativeThreadId: key.session),
+      owner.id == id
+    else {
+      throw WorkspaceError(.notFound, "The imported thread is no longer available.")
+    }
+    guard owner.userDeletedAt == nil else { throw WorkspaceDatabase.alreadyImported(owner) }
+    return .init(thread: owner)
+  }
+
+  private func reviewedConnection(_ params: ThreadImport.Params, accountId: String?) throws -> Connection {
+    let connection = try importConnection(id: params.connectionId)
+    switch (params.expectedAccountId, params.expectedProfileRevision, params.expectedNativeScope) {
+    case (nil, nil, nil): break
+    case (let user?, let revision?, let scope?):
+      guard user == accountId, !user.isEmpty, revision == connection.profileRevision,
+        connection.enabled, !scope.isEmpty, scope == connection.nativeScope
+      else {
+        throw WorkspaceError(
+          .identityChanged, "The reviewed account or connection changed. Review the session again.")
+      }
+    default:
+      throw WorkspaceError(.protocolInvalid, "Supply all three reviewed import fields together.")
+    }
+    return connection
+  }
+
+  func importConnection(id: String) throws -> Connection {
     guard !closing else { throw WorkspaceError(.signedOut, AccountManager.signedOutMessage) }
-    guard let connection = try db.connection(id: params.connectionId) else {
+    guard let connection = try db.connection(id: id) else {
       throw WorkspaceError(.notFound, "The connection does not exist.")
     }
     guard !connection.isProtocolReadOnly, connection.kind == .codex || connection.kind == .claude else {
       throw WorkspaceError(.unsupportedCapability, "This connection cannot import sessions.")
     }
+    return connection
+  }
+
+  func importScope(_ connection: Connection) throws -> String {
+    guard connection.enabled, let scope = connection.nativeScope,
+      !scope.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else {
+      throw WorkspaceError(.authRequired, "Check the connection and sign in before importing.")
+    }
+    return scope
+  }
+
+  private func importSession(
+    _ params: ThreadImport.Params, session: String, accountId: String?
+  ) async throws -> ConversationThread {
+    let connection = try reviewedConnection(params, accountId: accountId)
     if let existing = try db.thread(connectionId: connection.id, nativeThreadId: session) {
       throw WorkspaceDatabase.alreadyImported(existing)
     }
-    guard connection.enabled, let scope = connection.nativeScope, !scope.isEmpty else {
-      throw WorkspaceError(.authRequired, "Check the connection and sign in before importing.")
-    }
+    let scope = try importScope(connection)
     let directory = (params.workingDirectory as NSString).expandingTildeInPath
     guard directory.hasPrefix("/"), !directory.utf8.contains(0), Self.isDirectory(directory) else {
       throw WorkspaceError(

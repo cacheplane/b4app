@@ -52,6 +52,16 @@ private final class WriteCounter: Sendable {
     #expect(refused?.code == .unsupportedCapability)
     #expect(
       refused?.message == "Until this iPhone is paired with your Mac's hub, chatting is done on the Mac.")
+    let discovery = await #expect(throws: WorkspaceError.self) {
+      try await client.request(ThreadDiscover.self, .init(connectionId: "conn-1"))
+    }
+    #expect(discovery?.code == .unsupportedCapability)
+    let adoption = await #expect(throws: WorkspaceError.self) {
+      try await client.request(
+        ThreadImport.self, .init(connectionId: "conn-1", nativeSessionId: "s", workingDirectory: "/tmp"),
+        options: .init(operationId: "adopt"))
+    }
+    #expect(adoption?.code == .unsupportedCapability)
     let refusedWithOperation = await #expect(throws: WorkspaceError.self) {
       try await client.request(
         ThreadCreate.self, .init(connectionId: "conn-1", workingDirectory: "/tmp"),
@@ -490,6 +500,16 @@ private final class WriteCounter: Sendable {
     _ = try await client.ready()
     let options = RequestOptions(operationId: "op-1")
     var refusals: [WorkspaceError?] = []
+    refusals.append(
+      await #expect(throws: WorkspaceError.self) {
+        try await client.request(ThreadDiscover.self, .init(connectionId: "conn-1"))
+      })
+    refusals.append(
+      await #expect(throws: WorkspaceError.self) {
+        try await client.request(
+          ThreadImport.self, .init(connectionId: "conn-1", nativeSessionId: "s", workingDirectory: "/tmp"),
+          options: options)
+      })
     refusals.append(
       await #expect(throws: WorkspaceError.self) {
         try await client.request(

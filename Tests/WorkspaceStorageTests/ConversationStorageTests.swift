@@ -14,6 +14,22 @@ private func seeded() throws -> WorkspaceDatabase {
 }
 
 @Suite struct ConversationStorageTests {
+  @Test func sessionOwnersIncludeHiddenThreadsOnlyOnTheSelectedConnection() throws {
+    let db = try seeded()
+    defer { try? db.close() }
+    _ = try db.insertConnection(Connection(id: "c2", kind: .codex, label: "Other", target: "/opt/codex"))
+    _ = try db.insertThread(
+      ConversationThread(id: "t2", connectionId: "c2", nativeThreadId: "thr_1", title: "Other"))
+    _ = try db.updateThread(id: "t1") { $0.archived = true }
+    let owners = try db.sessionOwners(connectionId: "c1", ids: ["thr_1", "unknown"])
+    #expect(owners.count == 1)
+    #expect(owners["thr_1"]?.id == "t1")
+    #expect(owners["thr_1"]?.archived == true)
+    _ = try db.markThreadDeleted(id: "t1", at: Timestamp.now())
+    #expect(try db.sessionOwners(connectionId: "c1", ids: ["thr_1"])["thr_1"]?.deleted == true)
+    #expect(try db.sessionOwners(connectionId: "c1", ids: []).isEmpty)
+  }
+
   @Test func upsertReplacesByNativeIdAndKeepsSequence() throws {
     let db = try seeded()
     _ = try db.insertTurn(Turn(id: "turn_a", threadId: "t1", operationId: "op-a"))

@@ -141,7 +141,8 @@ jobs:
   # that had not been recompiled read the org name's bytes as a pointer and crashed the test process.
   # `v4`: `ThreadRead.Params`'s initialiser gained `peek` (D-288), and test objects from main's build
   # named the old symbol, as with `Turn`. `v5`: `TurnSend.Params` and `TurnInput` gained
-  # `allowRestart` (D-301), with the same result.
+  # `allowRestart` (D-301), with the same result. `v6`: guarded import changed the initializers
+  # of `ThreadImport.Params` and `HelloEnvelope`, leaving test objects that named the old symbols.
   package:
     name: Package build and tests
     runs-on: macos-26
@@ -161,8 +162,8 @@ jobs:
           path: |
             .build
             ~/Library/Caches/org.swift.swiftpm
-          key: spm-v5-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
-          restore-keys: spm-v5-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-
+          key: spm-v6-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
+          restore-keys: spm-v6-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-
       - name: Format lint
         run: swift format lint --strict --recursive Sources Tests Apps Package.swift
       - name: Cache the pinned PostgreSQL archive
@@ -207,7 +208,7 @@ jobs:
           path: |
             .build
             ~/Library/Caches/org.swift.swiftpm
-          key: spm-v5-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
+          key: spm-v6-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
 
   # The debug iOS and macOS app builds, in one DerivedData, beside the test jobs. The beta builds
   # differ only in Config/Flavor-beta.xcconfig and are built at release, not here (D-244).

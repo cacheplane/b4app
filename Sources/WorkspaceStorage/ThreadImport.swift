@@ -2,6 +2,32 @@ import Foundation
 import WorkspaceProtocol
 
 extension WorkspaceDatabase {
+  public struct SessionOwner: Decodable, Sendable {
+    public let id: String
+    let nativeThreadId: String
+    public let archived: Bool
+    public let deleted: Bool
+  }
+
+  /// Ownership outlives the visible thread. Mirror the per-connection rule in commitImport.
+  public func sessionOwners(connectionId: String, ids: [String]) throws -> [String: SessionOwner] {
+    guard !ids.isEmpty else { return [:] }
+    guard ids.count <= SessionDiscoveryBudget.maxItems else {
+      throw WorkspaceError(.protocolInvalid, "Too many sessions for one lookup.")
+    }
+    let placeholders = ids.indices.map { "$\($0 + 2)" }.joined(separator: ",")
+    return try read { c in
+      let rows = try all(
+        c, SessionOwner.self,
+        """
+        SELECT DISTINCT ON ("nativeThreadId") id, "nativeThreadId", archived, "userDeletedAt" IS NOT NULL AS deleted
+        FROM threads WHERE "connectionId" = $1 AND "nativeThreadId" IN (\(placeholders))
+        ORDER BY "nativeThreadId", "createdAt" DESC, id
+        """, [connectionId] + ids)
+      return Dictionary(uniqueKeysWithValues: rows.map { ($0.nativeThreadId, $0) })
+    }
+  }
+
   // This Mac's settings are included in backups but never enter the change log. A binding survives
   // an empty display cache and predates any turn sent by this app.
   private static func importKey(_ threadId: String) -> String { "thread.import.\(threadId)" }
@@ -89,6 +115,11 @@ extension WorkspaceDatabase {
       existing.userDeletedAt == nil
       ? "Session \(existing.nativeThreadId) is already the thread \"\(existing.title)\"."
       : "Session \(existing.nativeThreadId) was the thread \"\(existing.title)\", which was deleted."
-    return WorkspaceError(.protocolInvalid, message, details: ["threadId": .string(existing.id)])
+    return WorkspaceError(
+      .protocolInvalid, message,
+      details: [
+        "threadId": .string(existing.id),
+        "reason": existing.userDeletedAt == nil ? "already_imported" : "previously_deleted",
+      ])
   }
 }
