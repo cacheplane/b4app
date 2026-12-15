@@ -75,7 +75,7 @@ Every item that is open, blocked or partial, and the parts of finished items tha
 | --- | --- | --- | --- |
 | B4 deployment recipe | `open`, not started | Register, start, stop, inspect and remove local B4 projects; no deploy target or command | `Sources/AgentWorkspaceCLI/ServerCommands.swift`; no `deploy` method in `Sources/WorkspaceProtocol/Commands.swift` |
 | Lightweight boards | `open`, not started | No columns; grouping by environment and the two arrangements (D-202, D-208), pin and archive | `Sources/WorkspaceUI/ListLayout.swift`; no board type in `Sources` |
-| Execution conveniences | `open`, not started | No automatic worktrees, no import of an existing native session; opened steps show input, output and diffs with Copy | `Sources/WorkspaceProtocol/Commands.swift` (`ThreadCreate.Params` has no native id) |
+| Execution conveniences | `partial` | No automatic worktrees; a known Codex or Claude Code session is imported from the CLI (`agent-workspace thread import`, D-296, D-300; no discovery or UI); opened steps show input, output and diffs with Copy | `Sources/WorkspaceProtocol/Commands.swift` (`ThreadImport`), `Tests/CoordinatorTests/ThreadImportTests.swift`, `docs/verification/2026-12-15-thread-import-live.md` |
 | iOS companion | `live-tested` (built in M8a to M8f) | Mirror, relay with send, Stop, approvals and streaming, accounts and pairing, notifications, widget and badge, steering from the phone | `docs/verification/2026-11-03-m8c-pairing-and-relay-on-a-physical.md`, `docs/verification/2026-11-03-m8f-apns-on-prod.md`, `docs/verification/2026-12-11-send-during-turn-live.md` |
 | Personal automation | `open`, not started | No process rules or agent handoffs | no automation code in `Sources` |
 
