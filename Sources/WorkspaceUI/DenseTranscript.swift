@@ -715,8 +715,23 @@ extension DenseTranscript {
       // Its result; with none, what else the call recorded, only when it has no children to show: a
       // sub-agent's prompt is never drawn under its steps.
       let detail = ToolEvidence.detail(of: row.item)
+      if repeatsLastMessage(detail.output, children: children) { return result }
       if detail.output != .none || (children.isEmpty && shows(detail)) { result.append(.output(row)) }
       return result
+    }
+
+    /// The output is the agent's last message handed back (Claude Code's result, sometimes in a frame
+    /// that indents each line): that message is already drawn above it. Compared with whitespace runs
+    /// made one space.
+    private func repeatsLastMessage(_ output: ToolEvidence.Output, children: [DisplayItem]) -> Bool {
+      guard case .text(let text) = output, let last = children.last, last.role == .assistant,
+        last.type == "agentMessage", let said = last.payload["text"]?.stringValue
+      else { return false }
+      func flat(_ text: String) -> String {
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+      }
+      let message = flat(said)
+      return !message.isEmpty && flat(text).contains(message)
     }
   }
 
