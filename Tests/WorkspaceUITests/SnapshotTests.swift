@@ -492,9 +492,10 @@ private final class BackgroundWindow: NSWindow {
     }
   }
 
-  /// "Needs you first" with each way of drawing the threads that do not need you: Shown, Collapsed (closed, then open), and Hidden (closed, then open: its row above the profile footer, the
-  /// working threads it opens last in the scrolling list); then Hidden with nothing but quiet threads,
-  /// which draws an empty list. Then the phone's list with Collapsed open and with Hidden.
+  /// "Needs you first" with each way of drawing the threads that do not need you: Shown, Collapsed (closed,
+  /// then open), and Hidden (closed, then open: its row above the profile footer, the working threads it
+  /// opens last in the scrolling list); then Hidden with nothing but quiet threads, which draws an empty
+  /// list. Then the phone's list with Collapsed open and with Hidden.
   @Test func quietThreadsInEachMode() async throws {
     let transport = ScriptedTransport()
     let model = try await ListFixture.model(transport, extra: [ListFixture.approving])

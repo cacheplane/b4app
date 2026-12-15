@@ -375,8 +375,6 @@ struct ThreadListView: View {
   }
 
   #if os(macOS)
-    /// Whether a row in `place` is drawn tight now.
-
     @ViewBuilder private func macList(_ layout: ListLayout) -> some View {
       if layout.saysNoThreadsYet(hasLiveThreads: !model.orderedThreads.isEmpty) {
         Text("No threads yet.").llaSmallMuted().padding(.horizontal, 10).padding(.vertical, 6)

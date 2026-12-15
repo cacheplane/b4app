@@ -35,9 +35,9 @@ import WorkspaceProtocol
     #expect(ViewOptions.quietThreadsTitle == "Threads that don\u{2019}t need you")
   }
 
-  /// Where the Mac draws tight rows: the lower list, the rows Collapsed's and
-  /// Hidden's rows open, and the selected row kept out of the stow; never the top list or the archived
-  /// rows ("By environment" draws its groups apart, at their own size).
+  /// Where the Mac draws tight rows: the lower list, the rows Collapsed's and Hidden's
+  /// rows open, and the selected row kept out of the stow; never the top list or the archived rows ("By
+  /// environment" draws its groups apart, at their own size).
   #if os(macOS)
     @Test func onlyTheQuietPlacesAreTight() {
       let tight: [ThreadListView.RowPlace] = [.lower, .collapsedOpened, .hiddenOpened, .selected]
