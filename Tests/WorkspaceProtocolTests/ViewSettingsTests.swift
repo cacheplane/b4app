@@ -11,7 +11,6 @@ import WorkspaceProtocol
     let defaults = ViewSettings()
     #expect(defaults.arrangement == .needsYouFirst)
     #expect(defaults.quietThreads == .shown)
-    #expect(defaults.density == .normal)
     #expect(defaults.showArchived == false)
     #expect(try decode("{}") == defaults)
     #expect(
@@ -29,38 +28,29 @@ import WorkspaceProtocol
     #expect(try decode(String(decoding: try JSONCoding.encoder.encode(set), as: UTF8.self)) == set)
   }
 
-  @Test func oldValuesReadAsDensityAndTheSidebarSetting() {
-    func read(_ quiet: String?, _ density: String? = nil) -> ViewSettings {
-      ViewSettings(arrangement: nil, quietThreads: quiet, showArchived: nil, density: density)
+  @Test func oldSidebarValuesReadAsShown() {
+    func read(_ quiet: String?) -> ViewSettings {
+      ViewSettings(arrangement: nil, quietThreads: quiet, showArchived: nil)
     }
     #expect(read("small") == ViewSettings())
-    #expect(read("tiny") == ViewSettings(density: .dense))
+    #expect(read("tiny") == ViewSettings())
+    #expect(read(nil) == ViewSettings())
+    #expect(read("nonsense") == ViewSettings())
     #expect(read("collapsed") == ViewSettings(quietThreads: .collapsed))
     #expect(read("hidden") == ViewSettings(quietThreads: .hidden))
-    #expect(read("shown", "dense") == ViewSettings(density: .dense))
-    // A stored density wins over what an old value implies.
-    #expect(read("tiny", "normal") == ViewSettings())
-    #expect(read(nil) == ViewSettings())
-    #expect(read("nonsense", "nonsense") == ViewSettings())
-    // A density this build does not know is a newer build's value: nothing is implied over it.
-    #expect(read("tiny", "huge") == ViewSettings())
   }
 
-  @Test func onlyAnUnconvertedTinyImpliesDense() {
-    #expect(ViewSettings.impliedDensity(storedQuietThreads: "tiny", storedDensity: nil) == .dense)
-    #expect(ViewSettings.impliedDensity(storedQuietThreads: "tiny", storedDensity: "normal") == nil)
-    #expect(ViewSettings.impliedDensity(storedQuietThreads: "tiny", storedDensity: "huge") == nil)
-    #expect(ViewSettings.impliedDensity(storedQuietThreads: "small", storedDensity: nil) == nil)
-    #expect(ViewSettings.impliedDensity(storedQuietThreads: "collapsed", storedDensity: nil) == nil)
-    #expect(ViewSettings.impliedDensity(storedQuietThreads: nil, storedDensity: nil) == nil)
-  }
-
-  @Test func densityRoundTripsThroughJSON() throws {
-    let settings = ViewSettings(quietThreads: .hidden, density: .dense)
-    let data = try JSONEncoder().encode(settings)
-    #expect(try JSONDecoder().decode(ViewSettings.self, from: data) == settings)
-    let old = Data(#"{"arrangement":"needsYouFirst","quietThreads":"tiny","showArchived":false}"#.utf8)
-    #expect(try JSONDecoder().decode(ViewSettings.self, from: old) == ViewSettings(density: .dense))
+  @Test func aStoredDensityIsIgnoredAndNeverWritten() throws {
+    #expect(
+      try decode(#"{"quietThreads":"hidden","density":"dense"}"#) == ViewSettings(quietThreads: .hidden))
+    #expect(try decode(#"{"density":"huge"}"#) == ViewSettings())
+    #expect(try decode(#"{"density":7}"#) == ViewSettings())
+    #expect(
+      try decode(#"{"arrangement":"needsYouFirst","quietThreads":"tiny","showArchived":false}"#)
+        == ViewSettings())
+    let data = try JSONCoding.encoder.encode(ViewSettings(quietThreads: .hidden))
+    let object = try JSONCoding.decoder.decode([String: JSONValue].self, from: data)
+    #expect(Set(object.keys) == ["arrangement", "quietThreads", "showArchived"])
   }
 
   @Test func aSetDecodesLeniently() throws {
@@ -76,9 +66,13 @@ import WorkspaceProtocol
     // The old values read as the readers read them: `small` and `tiny` are `.shown`.
     #expect(try params(#"{"quietThreads":"small"}"#) == ViewSettingsSet.Params(quietThreads: .shown))
     #expect(try params(#"{"quietThreads":"tiny"}"#) == ViewSettingsSet.Params(quietThreads: .shown))
+    #expect(try params(#"{"density":"dense"}"#) == ViewSettingsSet.Params())
+    #expect(
+      try params(#"{"density":"dense","showArchived":true}"#) == ViewSettingsSet.Params(showArchived: true))
     // A known set round-trips.
-    let all = ViewSettingsSet.Params(
-      arrangement: .byEnvironment, quietThreads: .hidden, showArchived: false, density: .dense)
-    #expect(try params(String(decoding: try JSONCoding.encoder.encode(all), as: UTF8.self)) == all)
+    let all = ViewSettingsSet.Params(arrangement: .byEnvironment, quietThreads: .hidden, showArchived: false)
+    let encoded = try JSONCoding.encoder.encode(all)
+    #expect(try params(String(decoding: encoded, as: UTF8.self)) == all)
+    #expect(try JSONCoding.decoder.decode([String: JSONValue].self, from: encoded)["density"] == nil)
   }
 }

@@ -150,12 +150,11 @@ private func connect(_ coordinator: RunningCoordinator) async throws -> Workspac
       options: RequestOptions(operationId: "view-3"))
     #expect(same == both)
     let last = try await client.request(
-      ViewSettingsSet.self, ViewSettingsSet.Params(quietThreads: .shown, density: .dense),
+      ViewSettingsSet.self, ViewSettingsSet.Params(quietThreads: .shown),
       options: RequestOptions(operationId: "view-4"))
     #expect(
       last
-        == ViewSettings(
-          arrangement: .byEnvironment, quietThreads: .shown, showArchived: true, density: .dense))
+        == ViewSettings(arrangement: .byEnvironment, quietThreads: .shown, showArchived: true))
     #expect(try await client.request(ViewSettingsGet.self, EmptyParams()) == last)
 
     var iterator = events.makeAsyncIterator()

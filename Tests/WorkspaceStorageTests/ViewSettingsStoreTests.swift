@@ -138,45 +138,20 @@ private func viewChanges(_ db: WorkspaceDatabase) throws -> [ChangeRecord] {
       ])
   }
 
-  @Test func densityIsStoredAndReadBack() throws {
-    let db = try WorkspaceDatabase.temporary()
-    #expect(try db.setViewSettings(density: .dense) == ViewSettings(density: .dense))
-    #expect(try db.viewSettings() == ViewSettings(density: .dense))
-    #expect(try storedRow(db)?["density"] == .some("dense"))
-    let inserted = try viewChanges(db)
-    #expect(inserted.count == 1)
-    let insert = try #require(inserted.first)
-    #expect(insert.op == "insert" && insert.value?["density"] == "dense")
-    #expect(insert.value?["quietThreads"] == nil)
-    #expect(try db.columnClock(table: "viewSettings", rowId: "view", column: "density") == insert.hlc)
-    #expect(try db.columnClock(table: "viewSettings", rowId: "view", column: "quietThreads") == nil)
-  }
-
   /// A row an older build wrote (`tiny`, no density) that the migration has not seen, such as one a
-  /// remote change brought in: setting the sidebar alone keeps the dense rows `tiny` implied.
-  @Test func aSidebarChangeOnAnUnconvertedRowKeepsDense() throws {
+  /// remote change brought in: setting the sidebar alone writes no density, and keeps one that is there.
+  @Test func aSidebarChangeWritesNoDensity() throws {
     let db = try WorkspaceDatabase.temporary()
     try db.write { c in
       try c.execute("SET LOCAL b4app.replaying = 'on'")
       try c.execute("INSERT INTO \"viewSettings\" (\"id\", \"quietThreads\") VALUES ('view', 'tiny')")
     }
-    #expect(try db.viewSettings() == ViewSettings(quietThreads: .shown, density: .dense))
-    let after = try db.setViewSettings(quietThreads: .collapsed)
-    #expect(after == ViewSettings(quietThreads: .collapsed, density: .dense))
-    #expect(try storedRow(db)?["density"] == .some("dense"))
+    #expect(try db.viewSettings() == ViewSettings())
+    #expect(try db.setViewSettings(quietThreads: .collapsed) == ViewSettings(quietThreads: .collapsed))
+    #expect(try storedRow(db)?["density"] == .some(nil))
     #expect(try storedRow(db)?["quietThreads"] == .some("collapsed"))
-    #expect(try db.viewSettings() == after)
-    // A density given with it wins over the implied one.
-    let fresh = try WorkspaceDatabase.temporary()
-    try fresh.write { c in
-      try c.execute("SET LOCAL b4app.replaying = 'on'")
-      try c.execute("INSERT INTO \"viewSettings\" (\"id\", \"quietThreads\") VALUES ('view', 'tiny')")
-    }
-    #expect(
-      try fresh.setViewSettings(quietThreads: .hidden, density: .normal)
-        == ViewSettings(quietThreads: .hidden, density: .normal))
-    #expect(try storedRow(fresh)?["density"] == .some("normal"))
-    // A stored density this build does not know is a newer build's value: it is kept.
+    #expect(try viewChanges(db).filter { $0.column == "density" }.isEmpty)
+    // A density that is stored is kept.
     let newer = try WorkspaceDatabase.temporary()
     try newer.write { c in
       try c.execute("SET LOCAL b4app.replaying = 'on'")
@@ -184,7 +159,7 @@ private func viewChanges(_ db: WorkspaceDatabase) throws -> [ChangeRecord] {
         "INSERT INTO \"viewSettings\" (\"id\", \"quietThreads\", \"density\") VALUES ('view', 'tiny', 'huge')"
       )
     }
-    try newer.setViewSettings(quietThreads: .collapsed)
+    #expect(try newer.setViewSettings(quietThreads: .collapsed) == ViewSettings(quietThreads: .collapsed))
     #expect(try storedRow(newer)?["density"] == .some("huge"))
     #expect(try storedRow(newer)?["quietThreads"] == .some("collapsed"))
   }
@@ -264,6 +239,7 @@ private func viewChanges(_ db: WorkspaceDatabase) throws -> [ChangeRecord] {
       try AgentProtocolResourceFixture.physicalTemporaryDirectory()
       + "b4export-\(UUID().uuidString.prefix(6)).jsonl"
     defer { try? FileManager.default.removeItem(atPath: path) }
+    try source.write { c in try c.execute("UPDATE \"viewSettings\" SET \"density\" = 'dense'") }
     let summary = try source.export(to: path)
     #expect(try source.tableCounts()["viewSettings"] == 1)
 
@@ -271,6 +247,7 @@ private func viewChanges(_ db: WorkspaceDatabase) throws -> [ChangeRecord] {
     #expect(try target.restore(from: path).rows == summary.rows)
     #expect(try target.viewSettings() == set)
     #expect(try storedRow(target) == storedRow(source))
+    #expect(try storedRow(target)?["density"] == .some("dense"))
     #expect(try target.changes(after: 0) == source.changes(after: 0))
     for column in ["arrangement", "quietThreads", "showArchived", "updatedAt"] {
       #expect(
