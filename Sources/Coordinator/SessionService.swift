@@ -174,7 +174,8 @@ public actor SessionService {
     for cancel in protocolObserverCancellations.values { cancel() }
     protocolObserverCancellations.removeAll()
     for (id, pump) in pumps { pump.cancel(); pumps[id] = nil }
-    let disposing = Array(adapters.values)
+    let disposing = Array(adapters.values) + Array(importReaders.values)
+    importReaders.removeAll()
     adapters = [:]
     // Release unfinished picker credentials in their original scope before its database closes.
     // Consult the stored rows too, in case a save committed but its reply was lost.
@@ -404,6 +405,120 @@ public actor SessionService {
     return ThreadCreate.Result(thread: thread)
   }
 
+  private struct ImportKey: Hashable {
+    let connectionId: String
+    let session: String
+  }
+
+  private var imports: [ImportKey: Task<ConversationThread, Error>] = [:]
+  private var importReaders: [ImportKey: any AgentAdapter] = [:]
+
+  /// Serialize concurrent imports of the same native session across the runtime read. Only the
+  /// first request can choose the folder and title. A second client learns the committed owner's id.
+  public func threadImport(_ params: ThreadImport.Params) async throws -> ThreadImport.Result {
+    let session = params.nativeSessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard session.wholeMatch(of: /[A-Za-z0-9_-]+/) != nil else {
+      throw WorkspaceError(.protocolInvalid, "Supply a valid native session id.")
+    }
+    let key = ImportKey(connectionId: params.connectionId, session: session)
+    if let pending = imports[key] {
+      let owner = try await pending.value
+      throw WorkspaceDatabase.alreadyImported(owner)
+    }
+    let pending = Task { try await importSession(params, session: session) }
+    imports[key] = pending
+    defer { imports.removeValue(forKey: key) }
+    return ThreadImport.Result(thread: try await pending.value)
+  }
+
+  private func importSession(
+    _ params: ThreadImport.Params, session: String
+  ) async throws -> ConversationThread {
+    guard !closing else { throw WorkspaceError(.signedOut, AccountManager.signedOutMessage) }
+    guard let connection = try db.connection(id: params.connectionId) else {
+      throw WorkspaceError(.notFound, "The connection does not exist.")
+    }
+    guard !connection.isProtocolReadOnly, connection.kind == .codex || connection.kind == .claude else {
+      throw WorkspaceError(.unsupportedCapability, "This connection cannot import sessions.")
+    }
+    if let existing = try db.thread(connectionId: connection.id, nativeThreadId: session) {
+      throw WorkspaceDatabase.alreadyImported(existing)
+    }
+    guard connection.enabled, let scope = connection.nativeScope, !scope.isEmpty else {
+      throw WorkspaceError(.authRequired, "Check the connection and sign in before importing.")
+    }
+    let directory = (params.workingDirectory as NSString).expandingTildeInPath
+    guard directory.hasPrefix("/"), !directory.utf8.contains(0), Self.isDirectory(directory) else {
+      throw WorkspaceError(
+        .protocolInvalid, "Supply an existing absolute working directory.",
+        details: ["workingDirectory": .string(params.workingDirectory)])
+    }
+    let canonical = Self.canonicalDirectory(directory)
+    let ref = NativeSessionRef(nativeSessionId: session, nativeScope: scope, importDirectory: canonical)
+    // Resume can acquire a native writer lock. An isolated adapter releases it on every
+    // outcome and keeps pre-adoption notifications out of the connection's event stream.
+    let key = ImportKey(connectionId: connection.id, session: session)
+    let reader = try context.adapterFactory(
+      connection, context.environment, context.clientVersion, context.secretStore)
+    importReaders[key] = reader
+    defer { importReaders.removeValue(forKey: key) }
+    let snapshot: SessionSnapshot
+    do {
+      snapshot = try await reader.loadSession(ref)
+      try Self.validateHistory(snapshot, for: ref)
+    } catch {
+      await reader.dispose()
+      throw error
+    }
+    await reader.dispose()
+    guard !closing else { throw WorkspaceError(.signedOut, AccountManager.signedOutMessage) }
+    let title =
+      [params.title, snapshot.title].compactMap {
+        $0?.trimmingCharacters(in: .whitespacesAndNewlines)
+      }.first { !$0.isEmpty } ?? (directory as NSString).lastPathComponent
+    let thread = try await context.environments.importThread(
+      ConversationThread(
+        id: UUID().uuidString.lowercased(), connectionId: connection.id, nativeThreadId: session,
+        nativeScope: scope, title: title, context: directory),
+      connection: connection, directory: canonical, items: snapshot.items)
+    await publishVisibleEvent(try AdapterEvent.threadUpdated(thread))
+    return thread
+  }
+
+  /// Merge treats absent snapshot items as removed. An incomplete read must never reach it.
+  private static func validateHistory(_ snapshot: SessionSnapshot, for ref: NativeSessionRef) throws {
+    guard snapshot.ref.nativeSessionId == ref.nativeSessionId, snapshot.ref.nativeScope == ref.nativeScope
+    else {
+      throw WorkspaceError(.identityChanged, "The runtime returned a different session or account.")
+    }
+    guard !snapshot.truncated else {
+      throw WorkspaceError(
+        .protocolInvalid, "The runtime supplied incomplete history. Retry the history read.",
+        details: ["reason": "incomplete_history"])
+    }
+    guard ref.importDirectory != nil else { return }
+    guard snapshot.activeTurn == nil, snapshot.pendingRequests.isEmpty else {
+      throw WorkspaceError(
+        .protocolInvalid, "Finish the active turn or approval in the original session first.",
+        details: ["reason": "native_session_busy"])
+    }
+    guard !snapshot.items.isEmpty else {
+      throw WorkspaceError(
+        .protocolInvalid, "The session has no readable history.",
+        details: ["reason": "empty_history"])
+    }
+  }
+
+  func sessionRef(for thread: ConversationThread) throws -> NativeSessionRef {
+    let directory = try db.importDirectory(threadId: thread.id)
+    if let directory, thread.context.map(Self.canonicalDirectory) != directory {
+      throw WorkspaceError(.protocolInvalid, "The imported thread's folder has changed.")
+    }
+    return NativeSessionRef(
+      nativeSessionId: thread.nativeThreadId, nativeScope: thread.nativeScope,
+      importDirectory: directory)
+  }
+
   // MARK: - App folders
 
   /// The canonical path of the folder the app makes for a thread started with no folder: made (mode 0700,
@@ -486,7 +601,7 @@ public actor SessionService {
   }
 
   /// A plain read is cheap and offline-safe: it reconciles an unresolved turn and, when the cache
-  /// is empty although turns were recorded (the cache was lost), loads native history once.
+  /// is empty after import or a local turn, loads native history once.
   public func threadRead(_ params: ThreadRead.Params) async throws -> ThreadRead.Result {
     guard var thread = try db.thread(id: params.threadId), thread.userDeletedAt == nil else {
       throw WorkspaceError(.notFound, "Thread \(params.threadId) does not exist.")
@@ -497,7 +612,9 @@ public actor SessionService {
     if let reconciling = try db.activeTurn(threadId: thread.id), reconciling.status == .reconciling {
       await reconcile(reconciling, thread: thread)
     }
-    if try db.displayItems(threadId: thread.id).isEmpty, !(try db.turns(threadId: thread.id)).isEmpty {
+    if try db.displayItems(threadId: thread.id).isEmpty,
+      try db.importDirectory(threadId: thread.id) != nil || !db.turns(threadId: thread.id).isEmpty
+    {
       thread = (try? await loadHistory(thread)) ?? thread
     }
     return try readResult(thread)
@@ -541,15 +658,16 @@ public actor SessionService {
   private func setContinuity(
     _ thread: ConversationThread, _ state: ThreadContinuity
   ) async -> ConversationThread {
-    guard thread.continuity != state,
+    guard let current = try? db.thread(id: thread.id) else { return thread }
+    guard current.continuity != state,
       let updated = try? db.updateThread(id: thread.id, { $0.continuity = state })
-    else { return thread }
+    else { return current }
     if let event = try? AdapterEvent.threadUpdated(updated) { await publishVisibleEvent(event) }
     return updated
   }
 
   /// Load native history through `loadSession` and merge it into the cache. A missing native
-  /// session marks the thread `missing` only once a turn was recorded; a fresh thread has nothing to
+  /// session marks an imported thread missing even before its first local turn. A fresh thread has nothing to
   /// resume yet. Transport failures leave the cache and the continuity as they were.
   private func loadHistory(
     _ thread: ConversationThread, surfaceRecovery: Bool = false
@@ -561,10 +679,13 @@ public actor SessionService {
     if Self.identityChanged(thread: thread, connection: connection) {
       return await setContinuity(thread, .identityChanged)
     }
-    let ref = NativeSessionRef(nativeSessionId: thread.nativeThreadId, nativeScope: thread.nativeScope)
+    let ref = try sessionRef(for: thread)
     do {
       let snapshot = try await adapter.loadSession(ref)
-      let merge = try db.mergeSnapshotItems(threadId: thread.id, items: snapshot.items)
+      try Self.validateHistory(snapshot, for: ref)
+      let merge = try db.mergeSnapshotItems(
+        threadId: thread.id, items: snapshot.items,
+        preservingImportedRows: ref.importDirectory != nil)
       if merge.inserted + merge.updated + merge.removed > 0 {
         await publishVisibleEvent(
           AdapterEvent(
@@ -587,7 +708,10 @@ public actor SessionService {
         if surfaceRecovery { throw failure }
         return restored
       }
-      if failure.code == .nativeSessionMissing, !((try? db.turns(threadId: thread.id)) ?? []).isEmpty {
+      if failure.code == .identityChanged { return await setContinuity(thread, .identityChanged) }
+      if failure.code == .nativeSessionMissing,
+        ref.importDirectory != nil || !((try? db.turns(threadId: thread.id)) ?? []).isEmpty
+      {
         return await setContinuity(thread, .missing)
       }
       if surfaceRecovery { throw failure }
@@ -602,12 +726,18 @@ public actor SessionService {
     guard let (_, connection, adapter) = try? threadContext(id: thread.id) else { return }
     // A stopped managed server cannot answer; the turn stays reconciling until it is back.
     if await managedServerOutage(connection) != nil { return }
-    let ref = NativeSessionRef(nativeSessionId: thread.nativeThreadId, nativeScope: thread.nativeScope)
+    if Self.identityChanged(thread: thread, connection: connection) {
+      await setContinuity(thread, .identityChanged)
+      return
+    }
     let result: ReconcileResult
     do {
+      let ref = try sessionRef(for: thread)
       result = try await adapter.reconcile(ref, turn: turn.nativeTurnId.map(ActiveTurnRef.init))
     } catch {
-      if WorkspaceError.from(error).code == .nativeSessionMissing { await setContinuity(thread, .missing) }
+      let code = WorkspaceError.from(error).code
+      if code == .nativeSessionMissing { await setContinuity(thread, .missing) }
+      if code == .identityChanged { await setContinuity(thread, .identityChanged) }
       return
     }
     if case .parked? = result.activeTurnOutcome {
@@ -825,7 +955,7 @@ public actor SessionService {
     }
     if let outage = await managedServerOutage(connection) { throw outage }
     try await assertContinuable(thread, connection: connection)
-    let ref = NativeSessionRef(nativeSessionId: thread.nativeThreadId, nativeScope: thread.nativeScope)
+    let ref = try sessionRef(for: thread)
     // A send during a running turn joins it, when the runtime can take it there.
     if adapter.canSteer, let active = try db.activeTurn(threadId: thread.id),
       active.status == .running || active.status == .waitingForUser, let nativeTurnId = active.nativeTurnId
@@ -874,6 +1004,7 @@ public actor SessionService {
       failure.message = LogRedactor.redact(failure.message)
       let unknown = failure.code == .submissionUnknown
       if failure.code == .nativeSessionMissing { await setContinuity(thread, .missing) }
+      if failure.code == .identityChanged { await setContinuity(thread, .identityChanged) }
       // The runtime's own notifications may already have acknowledged or finished the turn while the
       // request's response was lost (a late ack). State the events established wins over the error.
       if let current = try db.turn(id: turn.id), current.status != .submitting {
@@ -952,6 +1083,7 @@ public actor SessionService {
       var failure = WorkspaceError.from(error)
       failure.message = LogRedactor.redact(failure.message)
       if failure.code == .nativeSessionMissing { await setContinuity(thread, .missing) }
+      if failure.code == .identityChanged { await setContinuity(thread, .identityChanged) }
       // The runtime's own events may already have taken the message while the request's answer was lost
       // (its echo linked the item, or a turn of its own moved it). State the events established wins
       // over the error, as for an ordinary send.
@@ -1064,8 +1196,19 @@ public actor SessionService {
     switch thread.continuity {
     case .available: return
     case .identityChanged:
-      // The connection presents the thread's identity again: continuity is back.
-      await setContinuity(thread, .available)
+      // A cached connection can still describe the former account. Verify a bound session
+      // against the runtime before clearing the warning or creating a local turn.
+      if try db.importDirectory(threadId: thread.id) != nil {
+        let checked = try await loadHistory(thread, surfaceRecovery: true)
+        guard checked.continuity != .missing else {
+          throw WorkspaceError(.nativeSessionMissing, "The original session is missing.")
+        }
+        guard checked.continuity == .available else {
+          throw WorkspaceError(.identityChanged, "Check the original account before continuing.")
+        }
+      } else {
+        await setContinuity(thread, .available)
+      }
     case .missing:
       throw WorkspaceError(
         .nativeSessionMissing,

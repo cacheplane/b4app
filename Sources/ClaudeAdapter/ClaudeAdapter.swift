@@ -102,9 +102,9 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
   /// Read `claude auth status --json` through the session executable and environment. Throws when
   /// the Mac is signed out or an inherited API key would switch billing mode.
   @discardableResult
-  private func ensureAccount() async throws -> String {
+  private func ensureAccount(checking ref: NativeSessionRef? = nil) async throws -> String {
     // An inspection sets the scope and not the projects folder; history needs both.
-    if let scope, projectsDirectory != nil { return scope }
+    if ref == nil, let scope, projectsDirectory != nil { return scope }
     let path = try locate()
     let read = await ClaudeAuth.readStatus(executable: path, environment: environment)
     guard let status = read.status else {
@@ -115,6 +115,7 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
     if let error = assessment.error {
       throw WorkspaceError(error.code, assessment.message, details: error.details)
     }
+    try ref?.checkImportScope(assessment.nativeScope)
     projectsDirectory = status.projectsDirectory
     scope = assessment.nativeScope ?? status.email ?? "claude"
     return scope!
@@ -174,7 +175,8 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
   }
 
   private func startSession(
-    id: String, workingDirectory: String, resume: Bool, settings: Settings
+    id: String, workingDirectory: String, resume: Bool, settings: Settings,
+    importedTasks: ClaudeTaskFold? = nil
   ) async throws -> ClaudeSession {
     let path = try locate()
     generation += 1
@@ -215,7 +217,9 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
     // coordinator started again sends a turn before either: then it is where Claude Code keeps it
     // by default (D-247).
     let transcripts = projectsDirectory ?? Self.projectsRoot(environment: environment)
-    let seeded = resume ? await Self.seededTasks(sessionId: id, under: transcripts) : nil
+    // A bound resume already folded its verified transcript. Never search for its id a second time.
+    var seeded = importedTasks
+    if resume, seeded == nil { seeded = await Self.seededTasks(sessionId: id, under: transcripts) }
     // A dispose while this session was starting owns the adapter now: the process does not outlive it.
     if disposed {
       await session.close()
@@ -353,8 +357,9 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
 
   /// Stop the session's process and start it again on the same conversation (`--resume`) with new
   /// launch flags. A deliberate stop between turns: its exit is not reported as the runtime exiting.
-  private func restart(id: String, workingDirectory: String, settings: Settings) async throws -> ClaudeSession
-  {
+  private func restart(
+    id: String, workingDirectory: String, settings: Settings, importedTasks: ClaudeTaskFold?
+  ) async throws -> ClaudeSession {
     let old = sessions.removeValue(forKey: id)
     let pump = pumps.removeValue(forKey: id)
     // The process's agents die with it, and no exit is reported for a restart: their rows close here.
@@ -372,7 +377,8 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
     // The old process's last frames and its exit are handled (and dropped) before the new one registers.
     await pump?.value
     return try await startSession(
-      id: id, workingDirectory: workingDirectory, resume: true, settings: settings)
+      id: id, workingDirectory: workingDirectory, resume: true, settings: settings,
+      importedTasks: importedTasks)
   }
 
   /// A path as both sides of the folder confirmation spell it: standardised, symlinks resolved.
@@ -578,19 +584,23 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
 
   public func sendTurn(_ ref: NativeSessionRef, input: TurnInput) async throws -> SubmissionReceipt {
     let id = ref.nativeSessionId
-    let directory = input.workingDirectory ?? NSHomeDirectory()
+    let directory = input.workingDirectory ?? ref.importDirectory ?? NSHomeDirectory()
+    try ref.checkImportDirectory(directory)
+    let imported = ref.importDirectory == nil ? nil : try await importedSource(ref)
     let wanted = Self.settings(input)
     let session: ClaudeSession
     if let live = sessions[id], await live.isRunning, applied[id] != nil {
       if let cause = try await settle(id: id, wanted: wanted, workingDirectory: directory) {
         // Reached without consent only when the process changed since `admitSend`.
         guard input.allowRestart else { throw restartRequired(id, cause: cause) }
-        session = try await restart(id: id, workingDirectory: directory, settings: wanted)
+        session = try await restart(
+          id: id, workingDirectory: directory, settings: wanted, importedTasks: imported?.tasks)
       } else {
         session = live
       }
     } else {
-      session = try await startSession(id: id, workingDirectory: directory, resume: true, settings: wanted)
+      session = try await startSession(
+        id: id, workingDirectory: directory, resume: true, settings: wanted, importedTasks: imported?.tasks)
     }
     let turnUuid = UUID().uuidString.lowercased()
     trackers[id]?.beginTurn(uuid: turnUuid)
@@ -637,6 +647,7 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
   /// that from its replay (`noteSteer`): an item of the running turn, or a sent turn of its own. The
   /// pending send and its acknowledgement are left alone.
   public func steer(_ ref: NativeSessionRef, turn: ActiveTurnRef, text: String, itemId: String) async throws {
+    if ref.importDirectory != nil { try await ensureAccount(checking: ref) }
     let id = ref.nativeSessionId
     guard let session = sessions[id], await session.isRunning, trackers[id] != nil else {
       throw WorkspaceError(.endpointUnavailable, "No Claude process is running for this thread.")
@@ -884,6 +895,7 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
 
   /// A turn with no live process cannot still be running under this coordinator (D-016).
   public func reconcile(_ ref: NativeSessionRef, turn: ActiveTurnRef?) async throws -> ReconcileResult {
+    if ref.importDirectory != nil { try await ensureAccount(checking: ref) }
     if let session = sessions[ref.nativeSessionId], await session.isRunning {
       return ReconcileResult(snapshot: nil, activeTurnOutcome: .unknown)
     }
@@ -892,6 +904,11 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
 
   /// History from the transcript Claude Code writes under `projectsDirectory` (D-017).
   public func loadSession(_ ref: NativeSessionRef) async throws -> SessionSnapshot {
+    if ref.importDirectory != nil {
+      let source = try await importedSource(ref)
+      return SessionSnapshot(
+        ref: ref, title: nil, items: source.items, activeTurn: nil, pendingRequests: [], truncated: false)
+    }
     try await ensureAccount()
     guard let root = projectsDirectory,
       let file = Self.transcript(sessionId: ref.nativeSessionId, under: root)
@@ -902,7 +919,7 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
     let text = try String(contentsOfFile: file, encoding: .utf8)
     let items = ClaudeTurnTracker.snapshotItems(
       transcriptLines: text.split(separator: "\n").map(String.init),
-      agents: Self.agentTranscripts(beside: file, sessionId: ref.nativeSessionId))
+      agents: try Self.agentTranscripts(beside: file, sessionId: ref.nativeSessionId))
     return SessionSnapshot(
       ref: ref, title: nil, items: items, activeTurn: nil, pendingRequests: [], truncated: false)
   }
@@ -918,23 +935,113 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
     }.value
   }
 
-  /// The sub-agents' transcripts Claude Code keeps beside a session's (`<sessionId>/subagents/`):
-  /// each `agent-<id>.jsonl` whose `agent-<id>.meta.json` names the call that started it. A file
-  /// with no meta (Claude Code before the meta file) or no `toolUseId` names no call and is left out.
-  static func agentTranscripts(beside transcript: String, sessionId: String) -> [ClaudeAgentTranscript] {
-    let folder = ((transcript as NSString).deletingLastPathComponent as NSString)
-      .appendingPathComponent("\(sessionId)/subagents")
-    guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder) else { return [] }
-    return names.filter { $0.hasSuffix(".meta.json") }.sorted().compactMap { metaName in
+  private struct ImportedSource {
+    let file: URL
+    let items: [SnapshotItem]
+    let tasks: ClaudeTaskFold
+  }
+
+  private func importedSource(_ ref: NativeSessionRef) async throws -> ImportedSource {
+    let id = ref.nativeSessionId
+    guard id.wholeMatch(of: /[A-Za-z0-9_-]+/) != nil else {
+      throw WorkspaceError(.protocolInvalid, "Unsafe Claude Code session id.")
+    }
+    try await ensureAccount(checking: ref)
+    guard let root = projectsDirectory, root.hasPrefix("/") else {
+      throw WorkspaceError(.endpointUnavailable, "Claude Code did not identify its projects folder.")
+    }
+    do {
+      let file = try Self.uniqueTranscript(id: id, root: URL(fileURLWithPath: root))
+      let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n").map(String.init)
+      try ClaudeTurnTracker.validateImport(lines, session: ref)
+      let agents = try Self.agentTranscripts(beside: file.path, sessionId: id, strict: true)
+      var tasks = ClaudeTaskFold()
+      let items = ClaudeTurnTracker.snapshotItems(transcriptLines: lines, agents: agents, tasks: &tasks)
+      guard !items.isEmpty else {
+        throw WorkspaceError(.protocolInvalid, "This Claude Code session has no readable history.")
+      }
+      return ImportedSource(file: file, items: items, tasks: tasks)
+    } catch let error as WorkspaceError {
+      throw error
+    } catch {
+      throw WorkspaceError(.endpointUnavailable, "Could not read the full Claude Code history.")
+    }
+  }
+
+  /// Check each component before descending. fileExists follows links and conflates a permissions
+  /// failure with a missing file, neither of which is evidence that a session is gone.
+  private static func entryType(_ url: URL) throws -> FileAttributeType? {
+    do {
+      let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+      guard let type = attributes[.type] as? FileAttributeType, type != .typeSymbolicLink else {
+        throw unsafeSource
+      }
+      return type
+    } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
+      return nil
+    }
+  }
+
+  private static let unsafeSource = WorkspaceError(
+    .protocolInvalid, "The Claude Code transcript is ambiguous or is not a regular file in its project.")
+
+  private static func uniqueTranscript(id: String, root: URL) throws -> URL {
+    guard try entryType(root) == .typeDirectory else {
+      throw WorkspaceError(.endpointUnavailable, "Could not read Claude Code's projects folder.")
+    }
+    var match: URL?
+    for folder in try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
+      guard try entryType(folder) == .typeDirectory else { continue }
+      let file = folder.appendingPathComponent("\(id).jsonl")
+      guard let type = try entryType(file) else { continue }
+      guard type == .typeRegular, match == nil else { throw unsafeSource }
+      match = file
+    }
+    guard let match else {
+      throw WorkspaceError(.nativeSessionMissing, "No Claude Code transcript found for this session.")
+    }
+    return match
+  }
+
+  /// A file with no meta (older Claude Code) or no toolUseId names no call and is left out.
+  /// A malformed or missing transcript with a known call cannot safely replace cached steps.
+  static func agentTranscripts(
+    beside transcript: String, sessionId: String, strict: Bool = false
+  ) throws -> [ClaudeAgentTranscript] {
+    let session = URL(fileURLWithPath: transcript).deletingLastPathComponent().appendingPathComponent(
+      sessionId)
+    let folder = session.appendingPathComponent("subagents")
+    let fm = FileManager.default
+    if strict {
+      for directory in [session, folder] {
+        guard let type = try entryType(directory) else { return [] }
+        guard type == .typeDirectory else { throw unsafeSource }
+      }
+    }
+    let names =
+      strict
+      ? try fm.contentsOfDirectory(atPath: folder.path)
+      : (try? fm.contentsOfDirectory(atPath: folder.path)) ?? []
+    return try names.filter { $0.hasSuffix(".meta.json") }.sorted().compactMap { metaName in
       let base = String(metaName.dropLast(".meta.json".count))
-      let meta = (folder as NSString).appendingPathComponent(metaName)
-      let lines = (folder as NSString).appendingPathComponent("\(base).jsonl")
-      guard let data = FileManager.default.contents(atPath: meta),
-        let value = try? JSONCoding.decoder.decode(JSONValue.self, from: data),
-        let call = value["toolUseId"]?.stringValue,
-        let text = try? String(contentsOfFile: lines, encoding: .utf8)
-      else { return nil }
-      return ClaudeAgentTranscript(toolUseId: call, lines: text.split(separator: "\n").map(String.init))
+      let meta = folder.appendingPathComponent(metaName)
+      let file = folder.appendingPathComponent("\(base).jsonl")
+      if strict, try entryType(meta) != .typeRegular { throw unsafeSource }
+      guard let data = fm.contents(atPath: meta.path),
+        let value = try? JSONCoding.decoder.decode(JSONValue.self, from: data), value.objectValue != nil
+      else {
+        if strict { throw unsafeSource }
+        return nil
+      }
+      guard let call = value["toolUseId"]?.stringValue else { return nil }
+      if strict, try entryType(file) != .typeRegular { throw unsafeSource }
+      guard let text = try? String(contentsOf: file, encoding: .utf8) else {
+        if strict { throw unsafeSource }
+        return nil
+      }
+      let lines = text.split(separator: "\n").map(String.init)
+      if strict { try ClaudeTurnTracker.validateImport(lines, session: nil) }
+      return ClaudeAgentTranscript(toolUseId: call, lines: lines)
     }
   }
 
@@ -956,6 +1063,24 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
     let id = ref.nativeSessionId
     guard id.wholeMatch(of: /[A-Za-z0-9_-]+/) != nil else {
       throw WorkspaceError(.protocolInvalid, "Refusing to delete a Claude Code session with an unsafe id.")
+    }
+    if ref.importDirectory != nil {
+      do {
+        if let session = sessions[id] {
+          _ = try await importedSource(ref)
+          await session.close()
+        }
+        // Recheck after closing, before touching either path. No suspension between the two.
+        let source = try await importedSource(ref)
+        let directory = source.file.deletingPathExtension()
+        if try Self.entryType(directory) == .typeDirectory {
+          try FileManager.default.removeItem(at: directory)
+        }
+        try FileManager.default.removeItem(at: source.file)
+        return .deleted
+      } catch let error as WorkspaceError where error.code == .nativeSessionMissing {
+        return .alreadyGone
+      }
     }
     if let session = sessions[id] { await session.close() }
     if projectsDirectory == nil { _ = try? await ensureAccount() }

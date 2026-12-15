@@ -46,8 +46,12 @@ if args[:1] == ["--version"]:
     print("2.1.282 (Claude Code)")
     sys.exit(0)
 if args[:3] == ["auth", "status", "--json"]:
+    email = "owner@example.com"
+    if os.environ.get("FAKE_CLAUDE_EMAIL_FILE"):
+        with open(os.environ["FAKE_CLAUDE_EMAIL_FILE"]) as f:
+            email = f.read().strip()
     print(json.dumps({"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty",
-                      "email": "owner@example.com", "orgName": "Owner", "subscriptionType": "max",
+                      "email": email, "orgName": "Owner", "subscriptionType": "max",
                       "projectsDirectory": os.environ.get("FAKE_CLAUDE_PROJECTS", "/tmp/fake-claude-projects"),
                       "configDirectory": "/tmp/fake-claude"}))
     sys.exit(0)
@@ -131,14 +135,18 @@ if resumed and session_id == "missing":
 projects = os.environ.get("FAKE_CLAUDE_PROJECTS")
 transcript = None
 if projects:
-    folder = os.path.join(projects, "-" + os.getcwd().strip("/").replace("/", "-"))
+    # Match Foundation's canonical spelling for the Mac's /var and /tmp aliases.
+    cwd = os.getcwd()
+    if cwd.startswith(("/private/var/", "/private/tmp/")):
+        cwd = cwd[len("/private"):]
+    folder = os.path.join(projects, "-" + cwd.strip("/").replace("/", "-"))
     os.makedirs(folder, exist_ok=True)
     transcript = open(os.path.join(folder, session_id + ".jsonl"), "a")
 
 
 def record(obj):
     if transcript:
-        transcript.write(json.dumps(obj) + "\n")
+        transcript.write(json.dumps(dict(obj, cwd=os.getcwd(), sessionId=session_id)) + "\n")
         transcript.flush()
 
 

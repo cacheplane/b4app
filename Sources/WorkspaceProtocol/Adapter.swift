@@ -58,9 +58,35 @@ public struct NewSessionInput: Sendable, Equatable {
 public struct NativeSessionRef: Codable, Sendable, Equatable {
   public var nativeSessionId: String
   public var nativeScope: String
-  public init(nativeSessionId: String, nativeScope: String) {
+  /// The canonical project an imported session must still belong to. Nil for app-created sessions.
+  public var importDirectory: String?
+  public init(nativeSessionId: String, nativeScope: String, importDirectory: String? = nil) {
     self.nativeSessionId = nativeSessionId
     self.nativeScope = nativeScope
+    self.importDirectory = importDirectory
+  }
+
+  /// Even a warm adapter must compare against fresh runtime evidence.
+  package func checkImportScope(_ current: String?) throws {
+    guard let current, !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      !nativeScope.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else { throw WorkspaceError(.authRequired, "Sign in to verify the account for this session.") }
+    guard nativeScope == current else {
+      throw WorkspaceError(
+        .identityChanged, "The signed-in account has changed since this connection was checked.")
+    }
+  }
+
+  /// The binding is already canonical. Resolving it again could silently follow a replaced symlink.
+  package func checkImportDirectory(_ path: String?) throws {
+    guard let importDirectory else { return }
+    guard let path, path.hasPrefix("/"), !path.utf8.contains(0),
+      URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path == importDirectory
+    else {
+      throw WorkspaceError(
+        .protocolInvalid, "The session's original project does not match this folder.",
+        details: ["reason": "native_project_mismatch"])
+    }
   }
 }
 
