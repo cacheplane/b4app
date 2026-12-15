@@ -76,9 +76,9 @@ struct ClaudeLiveTests {
   }
 
   /// The new-thread composer's runtime choice against the real CLI (D-183): a session launched on
-  /// Haiku with a second folder attached reads a file there; a mode and a model change reach the
-  /// running process as control requests; Bypass restarts it with `--resume`, and the conversation
-  /// carries on.
+  /// Haiku with a second folder attached reads a file there; a mode and a model change, Bypass
+  /// included, reach the running process as control requests; removing the folder takes it away
+  /// again; and the process is never restarted (one adapter generation throughout, D-301).
   @Test func runtimeChoiceAppliesLive() async throws {
     let adapter = ClaudeAdapter(connectionId: "live", executablePath: nil, clientVersion: "live-test")
     let collector = EventCollector(adapter.events())
@@ -123,6 +123,42 @@ struct ClaudeLiveTests {
       "choice-4", "What word was in marker.txt? Reply with just that word.", model: "sonnet",
       permission: "bypassPermissions")
     #expect(resumed.lowercased().contains("periwinkle"))
+
+    // Turn 5: the folder is removed and the mode is `default`, so reading its file must ask; every
+    // request is denied.
+    let receipt = try await adapter.sendTurn(
+      ref,
+      input: TurnInput(
+        operationId: "choice-5",
+        text: "Read the file \(extra)/marker.txt and reply with only the word it contains.",
+        workingDirectory: cwd, model: "sonnet", permission: "default", additionalDirectories: []))
+    let lastTurnId = try #require(receipt.nativeTurnId)
+    var answered: Set<String> = []
+    var askedForTheRemovedFolder = false
+    while true {
+      let seen = answered
+      let event = try await collector.waitFor(timeout: .seconds(240)) {
+        ($0.kind == .turnFinished && $0.nativeIds["turnId"] == lastTurnId)
+          || ($0.kind == .runtimeRequestOpened && !seen.contains($0.nativeIds["requestId"] ?? ""))
+      }
+      if event.kind == .turnFinished { break }
+      let id = try #require(event.nativeIds["requestId"])
+      answered.insert(id)
+      if "\(event.payload)".contains("marker.txt") { askedForTheRemovedFolder = true }
+      let kind = event.payload["kind"]?.stringValue.flatMap(RuntimeRequestKind.init(rawValue:)) ?? .unknown
+      if kind == .userQuestion || kind == .elicitation {
+        _ = try await adapter.interrupt(ref, turn: ActiveTurnRef(nativeTurnId: lastTurnId))
+      } else {
+        try await adapter.respond(
+          RuntimeRequestRef(nativeRequestId: id, kind: kind, adapterGeneration: event.adapterGeneration),
+          response: .decision(.deny))
+      }
+    }
+    let generations = Set(
+      await collector.events.filter { $0.nativeIds["threadId"] == ref.nativeSessionId }.map(
+        \.adapterGeneration))
+    #expect(generations.count == 1, "the process was restarted: \(generations)")
+    #expect(askedForTheRemovedFolder, "the folder was still readable after it was removed")
     await adapter.dispose()
   }
 
