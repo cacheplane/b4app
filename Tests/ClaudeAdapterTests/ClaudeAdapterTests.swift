@@ -197,7 +197,8 @@ private let clean = ["PATH": "/usr/bin"]
 
   @Test func combinesVersionAndAuthThroughTheSameExecutable() async throws {
     let result = await ClaudeInspector.inspect(
-      explicitPath: try fake(version: "2.1.282", authJson: loggedIn), environment: clean)
+      explicitPath: try fake(version: "2.1.282", authJson: loggedIn), environment: clean,
+      versionTimeout: .seconds(60))
     #expect(result.status == .ready)
     #expect(result.version == "2.1.282")
     #expect(result.authStatus == .authenticated)
@@ -212,16 +213,31 @@ private let clean = ["PATH": "/usr/bin"]
 
   @Test func flagsOldVersionBeforeCheckingAuth() async throws {
     let result = await ClaudeInspector.inspect(
-      explicitPath: try fake(version: "1.0.99", authJson: loggedIn), environment: clean)
+      explicitPath: try fake(version: "1.0.99", authJson: loggedIn), environment: clean,
+      versionTimeout: .seconds(60))
     #expect(result.status == .incompatible)
   }
 
   @Test func surfacesConflictFromEnvironmentDuringInspection() async throws {
     let result = await ClaudeInspector.inspect(
       explicitPath: try fake(version: "2.1.282", authJson: loggedIn),
-      environment: ["PATH": "/usr/bin", "ANTHROPIC_API_KEY": "sk"])
+      environment: ["PATH": "/usr/bin", "ANTHROPIC_API_KEY": "sk"], versionTimeout: .seconds(60))
     #expect(result.status == .ready)
     #expect(result.authStatus == .error)
     #expect(result.error?.code == .authModeConflict)
+  }
+
+  /// A `--version` that does not answer in time says so: it is not an incompatible version.
+  @Test func aVersionThatDoesNotAnswerIsNotIncompatible() async throws {
+    let dir = NSTemporaryDirectory() + "b4app-claude-\(UUID().uuidString)"
+    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    let file = dir + "/claude"
+    try "#!/bin/sh\nsleep 5\n".write(toFile: file, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file)
+    let result = await ClaudeInspector.inspect(
+      explicitPath: file, environment: clean, versionTimeout: .milliseconds(200))
+    #expect(result.status == .error)
+    #expect(result.error?.code == .endpointUnavailable)
+    #expect(result.message?.contains("did not answer") == true)
   }
 }
