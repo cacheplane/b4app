@@ -5,8 +5,8 @@ import WorkspaceProtocol
 @testable import ClaudeAdapter
 
 /// The adapter's side of open work, through the fake's replay mode (`replay <fixture> [pause …]`): a send
-/// acknowledged by the tracker, a completed agent's held close released by a timer, Stop, the refusal of a
-/// send that would restart Claude Code, and an ended agent's requests (the spec's "An agent's life" and
+/// acknowledged by the tracker, a completed agent's held close released by a timer, Stop, the consent a
+/// send that would restart Claude Code needs, and an ended agent's requests (the spec's "An agent's life" and
 /// "Claude Code").
 @Suite(.serialized) struct ClaudeOpenWorkAdapterTests {
   private static let parallelFirst = "toolu_015sKCn4PL39cMsFcm6hHKj7"
@@ -34,11 +34,14 @@ import WorkspaceProtocol
     return path
   }
 
-  private func input(_ text: String, model: String? = nil, directories: [String] = [], rig: Rig) -> TurnInput
+  private func input(
+    _ text: String, model: String? = nil, permission: String? = nil, rig: Rig
+  )
+    -> TurnInput
   {
     TurnInput(
       operationId: UUID().uuidString, text: text, workingDirectory: rig.workDir, model: model,
-      additionalDirectories: directories)
+      permission: permission)
   }
 
   /// The first turn has ended with two agents open (paused at line 30); a send then meets the wake-up the
@@ -252,34 +255,81 @@ import WorkspaceProtocol
     await rig.adapter.dispose()
   }
 
-  @Test func aRestartingSendIsRefusedWhileAgentsRun() async throws {
-    let rig = try Rig()
+  /// A send only a restart can serve is refused until the owner consents, with what the restart would end;
+  /// with consent the restart closes the open agent `stopped` before the new turn begins.
+  @Test func aRestartIsRefusedWithoutConsentAndTakenWithIt() async throws {
+    // A process that ignores the allow flag cannot switch into bypass live, so that send restarts it.
+    let rig = try Rig(environment: ["FAKE_CLAUDE_IGNORE_ALLOW_FLAG": "1"])
     let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
     let receipt = try await rig.turn(ref, "replay subagent-background-stopped pause 43")
     try await rig.collector.waitFor {
       $0.kind == .turnFinished && $0.nativeIds["turnId"] == receipt.nativeTurnId
     }
-    let changed = input("look elsewhere", directories: ["/elsewhere"], rig: rig)
+    let changed = input("look elsewhere", permission: "bypassPermissions", rig: rig)
     let refused = await #expect(throws: WorkspaceError.self) {
       try await rig.adapter.admitSend(ref, input: changed)
     }
     #expect(refused?.code == .protocolInvalid)
-    #expect(refused?.details?["reason"]?.stringValue == "open_work")
+    #expect(refused?.message == ClaudeAdapter.restartMessage(agents: 1, commands: 0))
+    #expect(refused?.details?["reason"]?.stringValue == "restart_required")
+    #expect(refused?.details?["restartCause"]?.stringValue == "bypass_not_launched")
     #expect(refused?.details?["openWork"]?.numberValue == 1)
-    // The same settings take no restart: admitted.
-    try await rig.adapter.admitSend(ref, input: input("same place", rig: rig))
+    #expect(refused?.details?["agents"]?.numberValue == 1)
+    #expect(refused?.details?["commands"]?.numberValue == 0)
     let launches = try rig.launches().count
     let users = try rig.logLines().compactMap { $0["user"]?.stringValue }
     let sent = await #expect(throws: WorkspaceError.self) {
       _ = try await rig.adapter.sendTurn(ref, input: changed)
     }
     #expect(sent?.code == .protocolInvalid)
-    #expect(sent?.details?["reason"]?.stringValue == "open_work")
-    #expect(sent?.details?["openWork"]?.numberValue == 1)
+    #expect(sent?.details?["reason"]?.stringValue == "restart_required")
     // Nothing reached the fake and the process was not started again.
     #expect(try rig.launches().count == launches)
     #expect(try rig.logLines().compactMap { $0["user"]?.stringValue } == users)
+    // Consent admits the send; nothing restarts before the turn is made.
+    var consented = changed
+    consented.allowRestart = true
+    try await rig.adapter.admitSend(ref, input: consented)
+    #expect(try rig.launches().count == launches)
+    let before = await rig.collector.events.count
+    let next = try await rig.adapter.sendTurn(ref, input: consented)
+    let nextId = try #require(next.nativeTurnId)
+    let finished = try await rig.collector.waitFor {
+      $0.kind == .turnFinished && $0.nativeIds["turnId"] == nextId
+    }
+    #expect(finished.payload["outcome"]?.stringValue == "completed")
+    #expect(try rig.launches().count == launches + 1)
+    let events = Array(await rig.collector.events.dropFirst(before))
+    let close = try #require(events.firstIndex { Self.isAgentClose($0, Self.stoppedAgent) })
+    #expect(events[close].payload["item"]?["status"]?.stringValue == "stopped")
+    let ack = try #require(
+      events.firstIndex { $0.kind == .turnAcknowledged && $0.nativeIds["turnId"] == nextId })
+    #expect(close < ack)
+    // The restarted process runs in bypass: the same settings again take no restart and need no consent.
+    try await rig.completedTurn(ref, "and again", permission: "bypassPermissions")
+    #expect(try rig.launches().count == launches + 1)
     await rig.adapter.dispose()
+  }
+
+  @Test func theRestartMessageCountsWhatEnds() {
+    #expect(
+      ClaudeAdapter.restartMessage(agents: 0, commands: 0)
+        == "Claude Code has to restart to apply this thread's settings. The conversation carries on; anything allowed for the session is asked again."
+    )
+    #expect(
+      ClaudeAdapter.restartMessage(agents: 1, commands: 0)
+        == "Claude Code has to restart to apply this thread's settings. That ends the agent still running.")
+    #expect(
+      ClaudeAdapter.restartMessage(agents: 3, commands: 0).hasSuffix("That ends the 3 agents still running."))
+    #expect(
+      ClaudeAdapter.restartMessage(agents: 0, commands: 1).hasSuffix(
+        "That ends the background command still running."))
+    #expect(
+      ClaudeAdapter.restartMessage(agents: 0, commands: 2).hasSuffix(
+        "That ends the 2 background commands still running."))
+    #expect(
+      ClaudeAdapter.restartMessage(agents: 2, commands: 1).hasSuffix(
+        "That ends the 3 background tasks still running."))
   }
 
   /// A request a background agent's step opened is resolved by the adapter when the agent ends.
@@ -313,16 +363,16 @@ import WorkspaceProtocol
     await rig.adapter.dispose()
   }
 
-  /// A restart under open agents cannot be reached through `sendTurn`, which refuses it
-  /// (`aRestartingSendIsRefusedWhileAgentsRun`); the closes a restart emits are the tracker's
-  /// `closeOpenAgents` (`exitClosesOpenAgentsAsStopped`). Here: a restart with none open closes nothing.
-  @Test func aRestartWithNothingOpenClosesNothing() async throws {
-    let rig = try Rig()
+  /// A consented restart under open agents closes them (`aRestartIsRefusedWithoutConsentAndTakenWithIt`).
+  /// Here: a consented restart with none open closes nothing.
+  @Test func aConsentedRestartWithNothingOpenClosesNothing() async throws {
+    // A process that ignores the allow flag, as one launched before it was passed: a switch into bypass
+    // takes a restart.
+    let rig = try Rig(environment: ["FAKE_CLAUDE_IGNORE_ALLOW_FLAG": "1"])
     let ref = try await rig.adapter.createSession(
-      NewSessionInput(workingDirectory: rig.workDir, model: "opus"))
-    try await rig.completedTurn(ref, "hello", model: "opus")
-    // A cleared model takes a restart.
-    try await rig.completedTurn(ref, "hello again")
+      NewSessionInput(workingDirectory: rig.workDir, permission: "acceptEdits"))
+    try await rig.completedTurn(ref, "hello", permission: "acceptEdits")
+    try await rig.completedTurn(ref, "hello again", permission: "bypassPermissions", allowRestart: true)
     #expect(try rig.launches().count == 2)
     let closes = await rig.collector.events.filter {
       $0.kind == .toolCompleted && $0.payload["item"]?["agent"]?.boolValue == true

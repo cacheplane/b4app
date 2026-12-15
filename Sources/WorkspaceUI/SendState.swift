@@ -48,6 +48,8 @@ public struct PendingSend: Sendable, Equatable, Identifiable {
   public let tappedAt: Date
   public internal(set) var state: SendState
   public let start: ThreadStart.Params?
+  /// The owner agreed to restart Claude Code for this send; every retry of it carries that.
+  public let allowRestart: Bool
   /// Commands sent for it so far; any after the first is a retry.
   public internal(set) var attempts = 0
   /// A send or retry is waiting for its reply.
@@ -70,13 +72,17 @@ public struct PendingSend: Sendable, Equatable, Identifiable {
   /// back before that attempt's reply still gets its retry.
   var linkGeneration = 0
 
-  init(id: String, threadId: String, text: String, tappedAt: Date, start: ThreadStart.Params? = nil) {
+  init(
+    id: String, threadId: String, text: String, tappedAt: Date, start: ThreadStart.Params? = nil,
+    allowRestart: Bool = false
+  ) {
     self.id = id
     self.threadId = threadId
     self.text = text
     self.tappedAt = tappedAt
     self.state = .sending
     self.start = start
+    self.allowRestart = allowRestart
     self.nextLookupAt = tappedAt.addingTimeInterval(SendRules.lookupAfter)
   }
 }
@@ -257,6 +263,13 @@ extension WorkspaceModel {
     }
   }
 
+  /// The phone: the open thread's last send was refused because Claude Code must restart, so a second
+  /// send, with consent, is offered.
+  public func canRestartAndSend(threadId: String) -> Bool {
+    guard case .refused(let error)? = pendingSends[threadId]?.state else { return false }
+    return error.code == .protocolInvalid && error.details?["reason"]?.stringValue == "restart_required"
+  }
+
   /// Runtime availability is separate from the phone's network presence. Disabled current
   /// connections can still stop or answer work that already exists.
   public func runtimeUnavailableReason(for thread: ConversationThread) -> String? {
@@ -334,14 +347,15 @@ extension WorkspaceModel {
   // MARK: Sending
 
   /// The phone's Send: the message shows as sending, the draft stays until the Mac accepts.
-  func relaySend(threadId: String) async {
+  func relaySend(threadId: String, allowRestart: Bool = false) async {
     guard let thread = detail?.thread, thread.id == threadId,
       sendBlockedReason(for: thread) == nil
     else { return }
     let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else { return }
     let send = PendingSend(
-      id: UUID().uuidString.lowercased(), threadId: threadId, text: text, tappedAt: now())
+      id: UUID().uuidString.lowercased(), threadId: threadId, text: text, tappedAt: now(),
+      allowRestart: allowRestart)
     pendingSends[threadId] = send
     countOwnSend(in: threadId)
     await attempt(threadId: threadId, id: send.id)
@@ -442,7 +456,9 @@ extension WorkspaceModel {
         result = .success(started.turn.id)
       } else {
         let sent = try await client.request(
-          TurnSend.self, TurnSend.Params(threadId: threadId, text: send.text),
+          TurnSend.self,
+          TurnSend.Params(
+            threadId: threadId, text: send.text, allowRestart: send.allowRestart ? true : nil),
           options: RequestOptions(operationId: id, timeout: Self.relayTimeout(for: .turnSend)))
         if let itemId = sent.itemId, pendingSends[threadId]?.id == id {
           pendingSends[threadId]?.itemId = itemId

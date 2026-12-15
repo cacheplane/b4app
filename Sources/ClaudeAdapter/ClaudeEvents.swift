@@ -186,6 +186,13 @@ public struct ClaudeTurnTracker: Sendable {
     }
   }
 
+  /// The open background work by kind: a call of the shell tool is a command, whether or not its task is
+  /// known yet; every other open call is an agent.
+  public var openWorkCounts: (agents: Int, commands: Int) {
+    let commands = openAgentIds.filter { toolUses[$0]?.name == Self.shellToolName }.count
+    return (openAgentIds.count - commands, commands)
+  }
+
   /// The outermost Agent or Task call `toolUseId` runs under; nil for a use at the session's own level.
   public func agent(of toolUseId: String) -> String? {
     var outermost: String?

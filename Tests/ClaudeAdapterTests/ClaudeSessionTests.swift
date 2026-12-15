@@ -71,34 +71,47 @@ struct Rig {
     env["FAKE_CLAUDE_PROJECTS"] = projects
     env["ANTHROPIC_API_KEY"] = nil
     env["FAKE_CLAUDE_LOG"] = log
+    // Claude Code's own settings folder is the rig's, so the developer's ~/.claude/settings.json never
+    // decides a test; a caller can override it.
+    env["CLAUDE_CONFIG_DIR"] = base
     for (key, value) in extra { env[key] = value }
     adapter = ClaudeAdapter(
-      connectionId: "c1", executablePath: fakeClaudePath(), environment: env, clientVersion: "test")
+      connectionId: "c1", executablePath: fakeClaudePath(), environment: env, clientVersion: "test",
+      managedSettingsPath: base + "/no-managed-settings.json")
     collector = EventCollector(adapter.events())
   }
 
   func turn(
     _ ref: NativeSessionRef, _ text: String, model: String? = nil, permission: String? = nil,
-    additionalDirectories: [String] = []
+    additionalDirectories: [String] = [], allowRestart: Bool = false
   ) async throws -> SubmissionReceipt {
     try await adapter.sendTurn(
       ref,
       input: TurnInput(
         operationId: UUID().uuidString, text: text, workingDirectory: workDir, model: model,
-        permission: permission, additionalDirectories: additionalDirectories))
+        permission: permission, additionalDirectories: additionalDirectories, allowRestart: allowRestart))
   }
 
   /// A turn that runs to its end.
   func completedTurn(
     _ ref: NativeSessionRef, _ text: String, model: String? = nil, permission: String? = nil,
-    additionalDirectories: [String] = []
+    additionalDirectories: [String] = [], allowRestart: Bool = false
   ) async throws {
     let receipt = try await turn(
-      ref, text, model: model, permission: permission, additionalDirectories: additionalDirectories)
+      ref, text, model: model, permission: permission, additionalDirectories: additionalDirectories,
+      allowRestart: allowRestart)
     let finished = try await collector.waitFor {
       $0.kind == .turnFinished && $0.nativeIds["turnId"] == receipt.nativeTurnId
     }
     #expect(finished.payload["outcome"]?.stringValue == "completed")
+  }
+
+  /// A project settings file that disables bypass, as a managed setup would.
+  func disableBypass() throws {
+    try FileManager.default.createDirectory(
+      atPath: workDir + "/.claude", withIntermediateDirectories: true)
+    try #"{"permissions":{"disableBypassPermissionsMode":"disable"}}"#.write(
+      toFile: workDir + "/.claude/settings.json", atomically: true, encoding: .utf8)
   }
 
   func logLines() throws -> [JSONValue] {
@@ -125,6 +138,48 @@ func values(of flag: String, in argv: [String]) -> [String] {
 }
 
 @Suite(.serialized) struct ClaudeSessionTests {
+  @Test func everyLaunchPassesTheAllowFlagNotBypass() async throws {
+    let rig = try Rig()
+    _ = try await rig.adapter.createSession(
+      NewSessionInput(workingDirectory: rig.workDir, permission: "plan"))
+    let argv = try #require(try rig.launches().first)
+    #expect(argv.contains("--allow-dangerously-skip-permissions"))
+    #expect(values(of: "--permission-mode", in: argv) == ["plan"])
+    #expect(!argv.contains("--dangerously-skip-permissions"))
+    await rig.adapter.dispose()
+  }
+
+  @Test func aSettingsFileThatDisablesBypassOmitsTheFlag() async throws {
+    let rig = try Rig()
+    try rig.disableBypass()
+    _ = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+    let argv = try #require(try rig.launches().first)
+    #expect(!argv.contains("--allow-dangerously-skip-permissions"))
+    await rig.adapter.dispose()
+  }
+
+  /// The rig's environment reaches the policy: its CLAUDE_CONFIG_DIR is the folder read.
+  @Test func theRigsConfigDirSettingsReachThePolicy() async throws {
+    let rig = try Rig()
+    let config = try #require(rig.projects.split(separator: "/").dropLast().joined(separator: "/"))
+    try #"{"permissions":{"disableBypassPermissionsMode":"disable"}}"#.write(
+      toFile: "/" + config + "/settings.json", atomically: true, encoding: .utf8)
+    _ = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+    let argv = try #require(try rig.launches().first)
+    #expect(!argv.contains("--allow-dangerously-skip-permissions"))
+    await rig.adapter.dispose()
+  }
+
+  @Test func readingCommandsDoesNotPassTheFlag() async throws {
+    let rig = try Rig()
+    _ = try await rig.adapter.readCommands()
+    let read = try #require(try rig.logLines().first { $0["commandRead"] != nil })
+    let argv = read["commandRead"]?.arrayValue?.compactMap(\.stringValue) ?? []
+    #expect(!argv.isEmpty)
+    #expect(!argv.contains("--allow-dangerously-skip-permissions"))
+    await rig.adapter.dispose()
+  }
+
   private func source(_ rig: Rig) throws -> (NativeSessionRef, URL, String) {
     let cwd = URL(fileURLWithPath: rig.workDir).resolvingSymlinksInPath().path
     let ref = NativeSessionRef(
@@ -342,6 +397,28 @@ func values(of flag: String, in argv: [String]) -> [String] {
           "destination": "session",
         ]
       ])
+    #expect(try rig.controls("set_permission_mode").isEmpty)
+    await rig.adapter.dispose()
+  }
+
+  /// A suggestion that only changes the mode offers no allow scope: it is never forwarded.
+  @Test func aModeOnlySuggestionIsNeverForwarded() async throws {
+    let rig = try Rig()
+    let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+    _ = try await rig.turn(ref, "use a modeonly tool")
+    let opened = try await rig.collector.waitFor { $0.kind == .runtimeRequestOpened }
+    #expect(AllowScope(requestPayload: opened.payload) == nil)
+    let requestRef = RuntimeRequestRef(
+      nativeRequestId: opened.nativeIds["requestId"]!, kind: .toolPermission,
+      adapterGeneration: opened.adapterGeneration)
+    let refused = await #expect(throws: WorkspaceError.self) {
+      try await rig.adapter.respond(requestRef, response: .decision(.allowAlways))
+    }
+    #expect(refused?.code == .unsupportedCapability)
+    try await rig.adapter.respond(requestRef, response: .decision(.allowOnce))
+    let tool = try await rig.collector.waitFor { $0.kind == .toolCompleted }
+    #expect(tool.payload["item"]?["output"]?.stringValue == "total 0\n")
+    #expect(try rig.controls("set_permission_mode").isEmpty)
     await rig.adapter.dispose()
   }
 
@@ -509,7 +586,13 @@ func values(of flag: String, in argv: [String]) -> [String] {
     let argv = try #require(try rig.launches().first)
     #expect(argv.filter { $0.hasPrefix("--model") } == ["--model=opus"])
     #expect(values(of: "--permission-mode", in: argv) == ["plan"])
-    #expect(values(of: "--add-dir", in: argv) == ["/x", "/z"])
+    #expect(!argv.contains("--add-dir"))
+    let applied = try rig.controls("apply_flag_settings")
+    #expect(
+      applied.map { $0["request"]?["settings"] } == [
+        ["permissions": ["additionalDirectories": ["/x", "/z"]]]
+      ])
+    #expect(try rig.controls("list_permission_rules").count == 1)
     await rig.adapter.dispose()
   }
 
@@ -544,35 +627,132 @@ func values(of flag: String, in argv: [String]) -> [String] {
     try await rig.completedTurn(ref, "third", permission: "acceptEdits")
     #expect(try rig.controls("set_permission_mode").count == 1)
     #expect(try rig.launches().count == 1)
-    // Unset ("As configured") restarts on the same conversation without the flag, as a fresh launch would.
+    // Unset ("As configured") is a control request too: the settings' own mode, here Claude Code's default.
     try await rig.completedTurn(ref, "fourth")
-    #expect(try rig.controls("set_permission_mode").count == 1)
-    let launches = try rig.launches()
-    #expect(launches.count == 2)
-    let restarted = try #require(launches.last)
-    #expect(values(of: "--resume", in: restarted) == [ref.nativeSessionId])
-    #expect(!restarted.contains("--permission-mode"))
+    #expect(try rig.controls("get_settings").count == 1)
+    #expect(
+      try rig.controls("set_permission_mode").map { $0["request"]?["mode"]?.stringValue }
+        == ["acceptEdits", "default"])
+    #expect(try rig.launches().count == 1)
+    try await rig.completedTurn(ref, "fifth")  // a clear is recorded as cleared
+    #expect(try rig.controls("set_permission_mode").count == 2)
     await rig.adapter.dispose()
   }
 
-  /// Claude Code refuses to switch a live process into `bypassPermissions` unless it launched in it, so
-  /// a change to it restarts on the same conversation with the flag rather than sending a control request.
-  @Test func aChangeToBypassPermissionsRestartsWithTheFlag() async throws {
+  @Test func aClearGoesToTheSettingsOwnDefaultMode() async throws {
+    let rig = try Rig(environment: ["FAKE_CLAUDE_DEFAULT_MODE": "plan"])
+    let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+    try await rig.completedTurn(ref, "hello")
+    try await rig.completedTurn(ref, "second", permission: "acceptEdits")
+    try await rig.completedTurn(ref, "third")
+    #expect(
+      try rig.controls("set_permission_mode").map { $0["request"]?["mode"]?.stringValue }
+        == ["acceptEdits", "plan"])
+    #expect(try rig.launches().count == 1)
+    await rig.adapter.dispose()
+  }
+
+  @Test func anUnknownPermissionIdClearsToTheSettingsDefault() async throws {
+    let rig = try Rig()
+    let ref = try await rig.adapter.createSession(
+      NewSessionInput(workingDirectory: rig.workDir, permission: "acceptEdits"))
+    try await rig.completedTurn(ref, "hello", permission: "acceptEdits")
+    #expect(try rig.controls("set_permission_mode").isEmpty)
+    try await rig.completedTurn(ref, "second", permission: "yolo")
+    #expect(
+      try rig.controls("set_permission_mode").map { $0["request"]?["mode"]?.stringValue } == ["default"])
+    #expect(try rig.launches().count == 1)
+    await rig.adapter.dispose()
+  }
+
+  /// A process launched with the allow flag switches into `bypassPermissions` live: no restart either way.
+  @Test func aChangeToBypassPermissionsIsSentToTheLiveProcess() async throws {
     let rig = try Rig()
     let ref = try await rig.adapter.createSession(
       NewSessionInput(workingDirectory: rig.workDir, permission: "acceptEdits"))
     try await rig.completedTurn(ref, "hello", permission: "acceptEdits")
     try await rig.completedTurn(ref, "hello again", permission: "bypassPermissions")
-    #expect(try rig.controls("set_permission_mode").isEmpty)
+    try await rig.completedTurn(ref, "third", permission: "plan")
+    #expect(
+      try rig.controls("set_permission_mode").map { $0["request"]?["mode"]?.stringValue }
+        == ["bypassPermissions", "plan"])
+    #expect(try rig.launches().count == 1)
+    await rig.adapter.dispose()
+  }
+
+  /// A process that cannot enter bypass for want of the flag (`bypass_not_launched`) is restarted on the
+  /// same conversation in it; once there, nothing more is asked.
+  @Test func bypassRefusedForWantOfTheFlagRestartsWithIt() async throws {
+    let rig = try Rig(environment: ["FAKE_CLAUDE_IGNORE_ALLOW_FLAG": "1"])
+    let ref = try await rig.adapter.createSession(
+      NewSessionInput(workingDirectory: rig.workDir, permission: "acceptEdits"))
+    try await rig.completedTurn(ref, "hello", permission: "acceptEdits")
+    // Without the owner's consent the restart is refused, and nothing reaches Claude Code but the refused
+    // switch.
+    let refused = await #expect(throws: WorkspaceError.self) {
+      _ = try await rig.turn(ref, "hello again", permission: "bypassPermissions")
+    }
+    #expect(refused?.details?["reason"]?.stringValue == "restart_required")
+    #expect(refused?.details?["restartCause"]?.stringValue == "bypass_not_launched")
+    #expect(try rig.launches().count == 1)
+    #expect(try rig.logLines().compactMap { $0["user"]?.stringValue } == ["hello"])
+    try await rig.completedTurn(ref, "hello again", permission: "bypassPermissions", allowRestart: true)
+    // The refused send's switch, then the consented one's: both refused live.
+    #expect(
+      try rig.controls("set_permission_mode").map { $0["request"]?["mode"]?.stringValue }
+        == ["bypassPermissions", "bypassPermissions"])
     let launches = try rig.launches()
     #expect(launches.count == 2)
     let restarted = try #require(launches.last)
     #expect(values(of: "--resume", in: restarted) == [ref.nativeSessionId])
     #expect(values(of: "--permission-mode", in: restarted) == ["bypassPermissions"])
-    // Leaving it is an ordinary control request on the process that launched in it.
-    try await rig.completedTurn(ref, "third", permission: "plan")
-    #expect(try rig.controls("set_permission_mode").map { $0["request"]?["mode"]?.stringValue } == ["plan"])
+    try await rig.completedTurn(ref, "third", permission: "bypassPermissions")
+    #expect(try rig.controls("set_permission_mode").count == 2)
     #expect(try rig.launches().count == 2)
+    await rig.adapter.dispose()
+  }
+
+  /// Bypass that Claude Code's settings forbid is reported, never restarted for: a launch is refused too.
+  @Test(arguments: ["disabled", "restricted"]) func bypassThatSettingsForbidIsReported(
+    _ kind: String
+  )
+    async throws
+  {
+    let rig = try Rig(environment: ["FAKE_CLAUDE_BYPASS": kind])
+    let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+    try await rig.completedTurn(ref, "hello")
+    let refused = await #expect(throws: WorkspaceError.self) {
+      _ = try await rig.turn(ref, "hello again", permission: "bypassPermissions")
+    }
+    #expect(refused?.code == .unsupportedCapability)
+    #expect(refused?.message == "Claude Code's settings do not allow Bypass permissions here.")
+    #expect(refused?.details?["reason"]?.stringValue == "bypass_unavailable")
+    #expect(refused?.details?["errorCode"]?.stringValue == "bypass_\(kind)")
+    #expect(refused?.details?["control"]?.stringValue == "set_permission_mode")
+    #expect(try rig.launches().count == 1)
+    #expect(try rig.logLines().compactMap { $0["user"]?.stringValue } == ["hello"])
+    await rig.adapter.dispose()
+  }
+
+  /// A settings file that disables bypass: the switch is reported `bypass_disabled` and never restarted.
+  @Test func bypassASettingsFileDisablesIsReported() async throws {
+    let rig = try Rig()
+    try rig.disableBypass()
+    let ref = try await rig.adapter.createSession(
+      NewSessionInput(workingDirectory: rig.workDir, permission: "acceptEdits"))
+    try await rig.completedTurn(ref, "hello", permission: "acceptEdits")
+    let refused = await #expect(throws: WorkspaceError.self) {
+      _ = try await rig.turn(ref, "hello again", permission: "bypassPermissions")
+    }
+    #expect(refused?.code == .unsupportedCapability)
+    #expect(refused?.details?["reason"]?.stringValue == "bypass_unavailable")
+    #expect(refused?.details?["errorCode"]?.stringValue == "bypass_disabled")
+    #expect(try rig.launches().count == 1)
+    #expect(try rig.logLines().compactMap { $0["user"]?.stringValue } == ["hello"])
+    // Nothing is cached: the next send asks again.
+    _ = try? await rig.turn(ref, "once more", permission: "bypassPermissions")
+    #expect(try rig.controls("set_permission_mode").count == 2)
+    #expect(try rig.launches().count == 1)
     await rig.adapter.dispose()
   }
 
@@ -585,50 +765,267 @@ func values(of flag: String, in argv: [String]) -> [String] {
     try await rig.completedTurn(ref, "hello again", model: "sonnet")
     #expect(try rig.controls("set_model").map { $0["request"]?["model"]?.stringValue } == ["sonnet"])
     #expect(try rig.launches().count == 1)
-    // Unset ("Default") restarts on the same conversation without `--model`.
+    // Unset ("Default") sends `"model": null`.
     try await rig.completedTurn(ref, "back to default")
-    #expect(try rig.controls("set_model").count == 1)
-    let launches = try rig.launches()
-    #expect(launches.count == 2)
-    let restarted = try #require(launches.last)
-    #expect(values(of: "--resume", in: restarted) == [ref.nativeSessionId])
-    #expect(!restarted.contains { $0.hasPrefix("--model") })
+    let models = try rig.controls("set_model").map { $0["request"]?["model"] }
+    #expect(models == [.string("sonnet"), .null])
+    #expect(try rig.launches().count == 1)
+    try await rig.completedTurn(ref, "still default")  // nothing more is sent
+    #expect(try rig.controls("set_model").count == 2)
     await rig.adapter.dispose()
   }
 
-  @Test func aRefusedControlRequestFailsTheTurn() async throws {
+  @Test func anUnknownModelIsReportedNotRestarted() async throws {
+    let rig = try Rig()
+    let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+    try await rig.completedTurn(ref, "hello")
+    let refused = await #expect(throws: WorkspaceError.self) {
+      _ = try await rig.turn(ref, "hello again", model: "not-a-model")
+    }
+    #expect(refused?.code == .unsupportedCapability)
+    #expect(refused?.message.contains("set_model") == true)
+    #expect(refused?.details?["errorCode"]?.stringValue == "catalog_unknown")
+    #expect(refused?.details?["control"]?.stringValue == "set_model")
+    #expect(try rig.launches().count == 1)
+    #expect(try rig.logLines().compactMap { $0["user"]?.stringValue } == ["hello"])
+    await rig.adapter.dispose()
+  }
+
+  /// A refusal with no `error_code` is the shape of a subtype this Claude Code does not know: the model is
+  /// applied by a launch with it instead.
+  @Test func aRequestClaudeCodeDoesNotKnowTakesARestart() async throws {
     let rig = try Rig(environment: ["FAKE_CLAUDE_REJECT_CONTROL": "set_model"])
     let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
     try await rig.completedTurn(ref, "hello")
     let refused = await #expect(throws: WorkspaceError.self) {
       _ = try await rig.turn(ref, "hello again", model: "sonnet")
     }
+    #expect(refused?.details?["reason"]?.stringValue == "restart_required")
+    #expect(refused?.details?["restartCause"]?.stringValue == "set_model_refused")
+    #expect(try rig.launches().count == 1)
+    #expect(try rig.logLines().compactMap { $0["user"]?.stringValue } == ["hello"])
+    try await rig.completedTurn(ref, "hello again", model: "sonnet", allowRestart: true)
+    let launches = try rig.launches()
+    #expect(launches.count == 2)
+    #expect(launches.last?.contains("--model=sonnet") == true)
+    await rig.adapter.dispose()
+  }
+
+  /// A coded refusal of `get_settings` crosses the relay in fixed text; Claude Code's own text stays in the log.
+  @Test func aCodedGetSettingsRefusalIsFixedText() async throws {
+    let rig = try Rig(environment: ["FAKE_CLAUDE_REFUSE_CODE": "get_settings:internal_failure"])
+    let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+    try await rig.completedTurn(ref, "hello", permission: "acceptEdits")
+    let refused = await #expect(throws: WorkspaceError.self) {
+      _ = try await rig.turn(ref, "hello again")  // clearing the permission reads get_settings
+    }
     #expect(refused?.code == .unsupportedCapability)
-    #expect(refused?.message.contains("set_model") == true)
-    // The turn's message never reached Claude Code.
+    #expect(refused?.message == "Claude Code refused to report its settings.")
+    #expect(refused?.details?["control"]?.stringValue == "get_settings")
+    #expect(refused?.details?["errorCode"]?.stringValue == "internal_failure")
+    await rig.adapter.dispose()
+  }
+
+  /// The process exiting on a settings request is the runtime's failure, not an offer to restart; the next
+  /// send starts it again.
+  @Test func anExitDuringSettleIsNotARestartOffer() async throws {
+    let rig = try Rig(environment: ["FAKE_CLAUDE_EXIT_ON_CONTROL": "set_permission_mode"])
+    let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+    try await rig.completedTurn(ref, "hello")
+    let failed = await #expect(throws: WorkspaceError.self) {
+      _ = try await rig.turn(ref, "hello again", permission: "acceptEdits")
+    }
+    #expect(failed?.code == .endpointUnavailable)
+    #expect(failed?.details?["reason"]?.stringValue != "restart_required")
+    #expect(try rig.launches().count == 1)
+    try await rig.completedTurn(ref, "third", permission: "acceptEdits")
+    #expect(try rig.launches().count == 2)
+    await rig.adapter.dispose()
+  }
+
+  /// `admitSend` brings the live process to the send's settings before any turn is made.
+  @Test func admitSendAppliesSettingsBeforeTheTurn() async throws {
+    let rig = try Rig()
+    let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+    try await rig.completedTurn(ref, "hello")
+    let input = TurnInput(
+      operationId: UUID().uuidString, text: "next", workingDirectory: rig.workDir,
+      permission: "acceptEdits", additionalDirectories: ["/x"])
+    try await rig.adapter.admitSend(ref, input: input)
+    let order = try rig.logLines().compactMap { $0["control"]?.stringValue ?? $0["user"]?.stringValue }
+    let hello = try #require(order.firstIndex(of: "hello"))
+    #expect(
+      Array(order[(hello + 1)...]) == ["apply_flag_settings", "list_permission_rules", "set_permission_mode"])
+    let receipt = try await rig.adapter.sendTurn(ref, input: input)
+    try await rig.collector.waitFor {
+      $0.kind == .turnFinished && $0.nativeIds["turnId"] == receipt.nativeTurnId
+    }
+    let after = try rig.logLines().compactMap { $0["control"]?.stringValue ?? $0["user"]?.stringValue }
+    #expect(
+      Array(after[(hello + 1)...]) == [
+        "apply_flag_settings", "list_permission_rules", "set_permission_mode", "next",
+      ])
+    #expect(try rig.launches().count == 1)
+    await rig.adapter.dispose()
+  }
+
+  @Test func aRefusalsCodeDecidesWhetherARestartWouldHelp() {
+    func refusal(_ code: String?) -> WorkspaceError {
+      var details: [String: JSONValue] = ["refused": true]
+      if let code { details["errorCode"] = .string(code) }
+      return WorkspaceError(.internalError, "no", details: .object(details))
+    }
+    #expect(
+      ClaudeAdapter.restartCause(control: "set_permission_mode", refusal: refusal("bypass_not_launched"))
+        == "bypass_not_launched")
+    #expect(ClaudeAdapter.restartCause(control: "set_model", refusal: refusal(nil)) == "set_model_refused")
+    #expect(
+      ClaudeAdapter.restartCause(control: "set_permission_mode", refusal: refusal(nil))
+        == "set_permission_mode_refused")
+    #expect(
+      ClaudeAdapter.restartCause(control: "get_settings", refusal: refusal(nil)) == "get_settings_refused")
+    #expect(ClaudeAdapter.restartCause(control: "set_model", refusal: refusal("catalog_unknown")) == nil)
+    #expect(ClaudeAdapter.restartCause(control: "apply_flag_settings", refusal: refusal(nil)) == nil)
+    #expect(
+      ClaudeAdapter.restartCause(control: "set_permission_mode", refusal: refusal("bypass_disabled")) == nil)
+  }
+
+  /// A changed folder list is `apply_flag_settings` on the live process: no restart, then the confirmation.
+  @Test func changedDirectoriesAreSentToTheLiveProcess() async throws {
+    let rig = try Rig()
+    let ref = try await rig.adapter.createSession(
+      NewSessionInput(workingDirectory: rig.workDir, additionalDirectories: ["/x"]))
+    try await rig.completedTurn(ref, "hello", additionalDirectories: ["/x"])
+    try await rig.completedTurn(ref, "hello again", additionalDirectories: ["/y"])
+    try await rig.completedTurn(ref, "third", additionalDirectories: ["/y"])
+    try await rig.completedTurn(ref, "fourth", additionalDirectories: [])
+    let lists = try rig.controls("apply_flag_settings").map {
+      $0["request"]?["settings"]?["permissions"]?["additionalDirectories"]?.arrayValue?.compactMap(
+        \.stringValue)
+    }
+    #expect(lists == [["/x"], ["/y"], []])
+    #expect(try rig.launches().count == 1)
+    // The second turn: the list, its confirmation, then the message.
+    let order = try rig.logLines().compactMap { $0["control"]?.stringValue ?? $0["user"]?.stringValue }
+    let second = try #require(order.firstIndex(of: "hello again"))
+    #expect(
+      Array(order[(second - 2)...second]) == ["apply_flag_settings", "list_permission_rules", "hello again"])
+    await rig.adapter.dispose()
+  }
+
+  @Test func theFolderListIsSentAgainAfterARelaunch() async throws {
+    let rig = try Rig()
+    let ref = try await rig.adapter.createSession(
+      NewSessionInput(workingDirectory: rig.workDir, additionalDirectories: ["/x"]))
+    let crashing = try await rig.turn(ref, "please crash", additionalDirectories: ["/x"])
+    let finished = try await rig.collector.waitFor {
+      $0.kind == .turnFinished && $0.nativeIds["turnId"] == crashing.nativeTurnId
+    }
+    #expect(finished.payload["outcome"]?.stringValue == "failed")
+    try await rig.completedTurn(ref, "after", additionalDirectories: ["/x"])
+    #expect(try rig.launches().count == 2)
+    let lists = try rig.controls("apply_flag_settings").map {
+      $0["request"]?["settings"]?["permissions"]?["additionalDirectories"]?.arrayValue?.compactMap(
+        \.stringValue)
+    }
+    #expect(lists == [["/x"], ["/x"]])
+    await rig.adapter.dispose()
+  }
+
+  @Test func aSessionWithNoFoldersSendsNothing() async throws {
+    let rig = try Rig()
+    let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+    try await rig.completedTurn(ref, "hello")
+    try await rig.completedTurn(ref, "hello again")
+    #expect(try rig.controls("apply_flag_settings").isEmpty)
+    #expect(try rig.controls("list_permission_rules").isEmpty)
+    await rig.adapter.dispose()
+  }
+
+  /// The confirmation compares resolved paths: a symlinked, slash-trailed folder is the folder Claude Code lists.
+  @Test func confirmationComparesResolvedPaths() async throws {
+    let rig = try Rig(environment: ["FAKE_CLAUDE_RESOLVE_DIRECTORIES": "1"])
+    // Outside the session's working folder, so only the normalised comparison can match it.
+    let outside = NSTemporaryDirectory() + "b4res-\(UUID().uuidString.prefix(8))"
+    defer { try? FileManager.default.removeItem(atPath: outside) }
+    let real = outside + "/real"
+    try FileManager.default.createDirectory(atPath: real, withIntermediateDirectories: true)
+    let link = outside + "/link"
+    try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: real)
+    let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+    try await rig.completedTurn(ref, "hello", additionalDirectories: [link + "/"])
+    #expect(try rig.controls("apply_flag_settings").count == 1)
+    await rig.adapter.dispose()
+  }
+
+  /// A folder Claude Code's own list does not hold refuses the send: counts only, no path, no message sent.
+  @Test func aFolderClaudeCodeDoesNotListRefusesTheSend() async throws {
+    let rig = try Rig(environment: ["FAKE_CLAUDE_DROP_DIRECTORY": "/y"])
+    let ref = try await rig.adapter.createSession(
+      NewSessionInput(workingDirectory: rig.workDir, additionalDirectories: ["/x"]))
+    try await rig.completedTurn(ref, "hello", additionalDirectories: ["/x"])
+    let refused = await #expect(throws: WorkspaceError.self) {
+      _ = try await rig.turn(ref, "hello again", additionalDirectories: ["/y"])
+    }
+    #expect(refused?.code == .unsupportedCapability)
+    #expect(refused?.details?["control"]?.stringValue == "apply_flag_settings")
+    #expect(refused?.details?["missing"]?.numberValue == 1)
     #expect(try rig.logLines().compactMap { $0["user"]?.stringValue } == ["hello"])
     await rig.adapter.dispose()
   }
 
-  /// `--add-dir` is a launch flag: a new directory set restarts the process on the same conversation.
-  @Test func changedDirectoriesRestartWithResume() async throws {
-    let rig = try Rig()
-    let ref = try await rig.adapter.createSession(
-      NewSessionInput(workingDirectory: rig.workDir, permission: "plan", additionalDirectories: ["/x"]))
-    try await rig.completedTurn(ref, "hello", permission: "plan", additionalDirectories: ["/x"])
-    try await rig.completedTurn(ref, "hello again", permission: "plan", additionalDirectories: ["/y"])
-    let launches = try rig.launches()
-    #expect(launches.count == 2)
-    let restarted = try #require(launches.last)
-    #expect(values(of: "--resume", in: restarted) == [ref.nativeSessionId])
-    #expect(values(of: "--add-dir", in: restarted) == ["/y"])
-    // The thread's permission is a launch flag again.
-    #expect(values(of: "--permission-mode", in: restarted) == ["plan"])
-    // A deliberate restart is not reported as the runtime exiting.
-    let exits = await rig.collector.events.filter {
-      $0.kind == .connectionChanged && $0.payload["transport"]?.stringValue == "disconnected"
+  /// Neither a missing folder nor a refused request carries a path (the error crosses the relay).
+  @Test func aFolderRefusalNamesNoPath() async throws {
+    func check(_ environment: [String: String]) async throws {
+      let rig = try Rig(environment: environment)
+      let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+      try await rig.completedTurn(ref, "hello")
+      let refused = await #expect(throws: WorkspaceError.self) {
+        _ = try await rig.turn(ref, "hello again", additionalDirectories: ["/y"])
+      }
+      #expect(refused?.code == .unsupportedCapability)
+      #expect(refused?.message.contains("/y") == false)
+      if environment.keys.contains("FAKE_CLAUDE_REJECT_CONTROL") {
+        // No error_code: an older Claude Code, so the text says what to do.
+        #expect(
+          refused?.message
+            == "Claude Code refused this thread's folders. Update Claude Code to 2.1.282 or later.")
+      }
+      let detailText = String(describing: refused?.details as Any)
+      #expect(!detailText.contains("/"))
+      await rig.adapter.dispose()
     }
-    #expect(exits.isEmpty)
+    try await check(["FAKE_CLAUDE_DROP_DIRECTORY": "/y"])
+    try await check(["FAKE_CLAUDE_REJECT_CONTROL": "apply_flag_settings"])
+    try await check(["FAKE_CLAUDE_REJECT_CONTROL": "list_permission_rules"])
+  }
+
+  /// A folder inside the session's working folder is present though Claude Code does not list it.
+  @Test func aFolderInsideTheWorkingFolderCountsAsListed() async throws {
+    let parent = NSTemporaryDirectory() + "b4cwd-\(UUID().uuidString.prefix(8))"
+    let sub = parent + "/sub"
+    try FileManager.default.createDirectory(atPath: sub, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(atPath: parent) }
+    let rig = try Rig(environment: ["FAKE_CLAUDE_DROP_DIRECTORY": sub])
+    let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: parent))
+    let receipt = try await rig.adapter.sendTurn(
+      ref,
+      input: TurnInput(
+        operationId: UUID().uuidString, text: "hello", workingDirectory: parent,
+        additionalDirectories: [sub]))
+    let finished = try await rig.collector.waitFor {
+      $0.kind == .turnFinished && $0.nativeIds["turnId"] == receipt.nativeTurnId
+    }
+    #expect(finished.payload["outcome"]?.stringValue == "completed")
+    await rig.adapter.dispose()
+  }
+
+  /// A folder Claude Code lists through an ancestor is present.
+  @Test func anAncestorCountsAsListed() async throws {
+    let rig = try Rig(environment: ["FAKE_CLAUDE_DROP_DIRECTORY": "/anc/child"])
+    let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+    // The fake lists `/anc` too, so the dropped child is covered by its ancestor.
+    try await rig.completedTurn(ref, "hello", additionalDirectories: ["/anc", "/anc/child"])
     await rig.adapter.dispose()
   }
 

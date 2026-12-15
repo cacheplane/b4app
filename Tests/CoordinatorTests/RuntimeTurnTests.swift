@@ -274,7 +274,7 @@ struct RefusingAdapter: AgentAdapter {
   func admitSend(_ ref: NativeSessionRef, input: TurnInput) async throws {
     await log.admit(input)
     if await log.refuse {
-      throw WorkspaceError(.protocolInvalid, "no", details: ["reason": "open_work", "openWork": 1])
+      throw WorkspaceError(.protocolInvalid, "no", details: ["reason": "restart_required", "openWork": 1])
     }
   }
   func sendTurn(_ ref: NativeSessionRef, input: TurnInput) async throws -> SubmissionReceipt {
@@ -460,7 +460,7 @@ private func raceTestPaths() throws -> PlatformPaths {
       _ = try await h.send(thread, "x")
       Issue.record("expected the refusal")
     } catch let error as WorkspaceError {
-      #expect(error.details?["reason"]?.stringValue == "open_work")
+      #expect(error.details?["reason"]?.stringValue == "restart_required")
     }
     #expect(try db.turns(threadId: thread.id) == turnsBefore)
     #expect(try db.displayItems(threadId: thread.id) == itemsBefore)

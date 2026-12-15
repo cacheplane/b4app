@@ -126,4 +126,18 @@ import WorkspaceProtocol
         "person.crop.circle", "link", "server.rack", "iphone", "waveform.path.ecg",
       ])
   }
+
+  @Test func aRestartRequiredRefusalOffersRestartAndSend() {
+    let refusal = WorkspaceError(
+      .protocolInvalid, "Claude Code has to restart.", details: ["reason": "restart_required"])
+    let remedy = Remediation.for(refusal, connection: nil)
+    #expect(remedy.action == .restartAndSend)
+    #expect(remedy.actionTitle == "Restart and send")
+    #expect(remedy.message == "Claude Code has to restart.")
+    let afterRow = WorkspaceError(
+      .protocolInvalid, "x", details: ["turnId": "t1", "cause": ["reason": "restart_required"]])
+    #expect(Remediation.for(afterRow, connection: nil).action == .restartAndSend)
+    let retired = WorkspaceError(.protocolInvalid, "x", details: ["reason": "open_work"])
+    #expect(Remediation.for(retired, connection: nil).action == .none)
+  }
 }

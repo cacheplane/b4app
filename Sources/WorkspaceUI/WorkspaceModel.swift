@@ -1712,11 +1712,13 @@ public final class WorkspaceModel {
 
   // MARK: - Turns and requests
 
-  public func send() async {
+  /// `allowRestart` is the owner's consent to restart Claude Code for this send, after a refusal that
+  /// asked for it (`restart_required`).
+  public func send(allowRestart: Bool = false) async {
     guard let detail, runtimeUnavailableReason(for: detail.thread) == nil else { return }
     // The phone: through the hub, with the send's state kept until the Mac's answer (SendState.swift).
     if relaysThroughHub {
-      await relaySend(threadId: detail.thread.id)
+      await relaySend(threadId: detail.thread.id, allowRestart: allowRestart)
       return
     }
     let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1726,7 +1728,9 @@ public final class WorkspaceModel {
     countOwnSend(in: detail.thread.id)
     let sent: Turn? = await perform {
       try await $0.request(
-        TurnSend.self, TurnSend.Params(threadId: detail.thread.id, text: text),
+        TurnSend.self,
+        TurnSend.Params(
+          threadId: detail.thread.id, text: text, allowRestart: allowRestart ? true : nil),
         options: Self.mutation(timeout: .seconds(90))
       ).turn
     }
@@ -1800,6 +1804,10 @@ public final class WorkspaceModel {
     case .checkAgain:
       if let id = detail?.thread.id { await reconcileThread(id: id) }
       // Reconciliation clears the notice on success and supplies the current failure otherwise.
+      return
+    case .restartAndSend:
+      // The second send reports its own failure; clearing `lastError` after it would erase that.
+      await send(allowRestart: true)
       return
     case .abandonTurn: if let id = detail?.thread.id { await abandonTurn(threadId: id) }
     }

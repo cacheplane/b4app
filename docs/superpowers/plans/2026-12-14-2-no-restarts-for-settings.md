@@ -253,7 +253,7 @@ var allowBypass: Bool = false
 
 ```swift
 // ClaudeStreamTests
-@Test func theAllowFlagFollowsThePermissionMode() {
+@Test func theAllowFlagSitsBesideThePermissionMode() {
   var options = ClaudeStream.LaunchOptions()
   #expect(!options.arguments.contains("--allow-dangerously-skip-permissions"))
   options.allowBypass = true

@@ -28,11 +28,12 @@ import WorkspaceStorage
     let thread: ConversationThread
     let log: String
 
-    static func start() async throws -> Rig {
+    static func start(environment: [String: String] = [:]) async throws -> Rig {
       let base = NSTemporaryDirectory() + "b4r-\(UUID().uuidString.prefix(8))"
       try FileManager.default.createDirectory(atPath: base, withIntermediateDirectories: true)
       let log = base + "/fake-claude.log"
-      let h = try await Harness.start(extraEnvironment: ["FAKE_CLAUDE_LOG": log])
+      let h = try await Harness.start(
+        extraEnvironment: ["FAKE_CLAUDE_LOG": log].merging(environment) { $1 })
       let claude = try await h.client.request(
         ConnectionAdd.self,
         ConnectionAdd.Params(kind: .claude, label: "Fake Claude", executablePath: fakeClaude),
@@ -41,7 +42,9 @@ import WorkspaceStorage
       return Rig(h: h, thread: try await h.newThread(claude), log: log)
     }
 
-    func send(_ text: String) async throws -> Turn { try await h.send(thread, text) }
+    func send(_ text: String, allowRestart: Bool? = nil) async throws -> Turn {
+      try await h.send(thread, text, allowRestart: allowRestart)
+    }
 
     /// A send through `turnSend`, with the whole result (a steered send names its item).
     func sendDuringTurn(_ text: String) async throws -> TurnSend.Result {
@@ -79,12 +82,10 @@ import WorkspaceStorage
       }.count
     }
 
-    func addFolder() async throws {
-      let folder = NSTemporaryDirectory() + "b4r-\(UUID().uuidString.prefix(8))"
-      try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+    /// The thread's permission, as the next send reads it.
+    func setPermission(_ id: String) async throws {
       _ = try await h.client.request(
-        EnvironmentUpdate.self,
-        EnvironmentUpdate.Params(environmentId: try #require(thread.environmentId), addFolders: [folder]),
+        ThreadUpdate.self, ThreadUpdate.Params(threadId: thread.id, permission: id),
         options: RequestOptions(operationId: UUID().uuidString, timeout: .seconds(30)))
     }
   }
@@ -264,8 +265,11 @@ import WorkspaceStorage
     await rig.h.stop()
   }
 
-  @Test func aRestartingSendDuringOpenWorkIsRefused() async throws {
-    let rig = try await Rig.start()
+  /// A send only a restart can serve is refused, with what it would end, until it carries the owner's
+  /// consent; the consented restart closes the open agents `stopped` and the first turn's open work ends.
+  @Test func aRestartingSendNeedsConsent() async throws {
+    // A process that ignores the allow flag cannot switch into bypass live: a send in it restarts it.
+    let rig = try await Rig.start(environment: ["FAKE_CLAUDE_IGNORE_ALLOW_FLAG": "1"])
     let first = try await rig.send("replay subagent-background-parallel.jsonl pause 30")
     try await rig.finished(first)
     let firstId = first.id
@@ -276,16 +280,30 @@ import WorkspaceStorage
     #expect(launches == 1)
     let turnsBefore = try await rig.turns().count
     let usersBefore = try await rig.items().filter { $0.role == .user }.count
-    // A folder added to the environment is a new `--add-dir`: the send would restart Claude Code.
-    try await rig.addFolder()
+    // A send in bypass permissions would restart Claude Code.
+    try await rig.setPermission("bypassPermissions")
     let refused = await #expect(throws: WorkspaceError.self) {
       _ = try await rig.send("look elsewhere")
     }
-    #expect(refused?.details?["reason"]?.stringValue == "open_work")
+    #expect(refused?.code == .protocolInvalid)
+    #expect(refused?.details?["reason"]?.stringValue == "restart_required")
     #expect(refused?.details?["openWork"]?.numberValue == 2)
     #expect(try await rig.turns().count == turnsBefore)
     #expect(try await rig.items().filter { $0.role == .user }.count == usersBefore)
     #expect(try rig.launches() == launches)
+    let second = try await rig.send("look elsewhere", allowRestart: true)
+    #expect(second.id != firstId)
+    #expect(try await rig.turns().count == turnsBefore + 1)
+    #expect(try rig.launches() == 2)
+    _ = await rig.h.events.until { events in
+      events.contains { $0.turnId == firstId && $0.payload["turn"]?["openWork"]?.numberValue == 0 }
+    }
+    #expect(await rig.openWorkSeries(firstId).last == 0)
+    let agents = try await rig.items().filter {
+      $0.nativeItemId == Self.parallelFirst || $0.nativeItemId == Self.parallelSecond
+    }
+    #expect(agents.count == 2)
+    #expect(agents.allSatisfy { $0.payload["status"]?.stringValue == "stopped" })
     await rig.h.stop()
   }
 

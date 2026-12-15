@@ -967,7 +967,8 @@ public actor SessionService {
     try assertNoActiveTurn(thread)
     let input = TurnInput(
       operationId: operationId, text: text, workingDirectory: thread.context, model: thread.model,
-      permission: thread.permission, additionalDirectories: try additionalDirectories(for: thread))
+      permission: thread.permission, additionalDirectories: try additionalDirectories(for: thread),
+      allowRestart: params.allowRestart ?? false)
     // The adapter may refuse before anything is written: a refusal leaves no turn and no message.
     try await adapter.admitSend(ref, input: input)
     // The adapter was awaited: another send of this thread, or a retry of this one, may have made its
