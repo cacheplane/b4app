@@ -18,7 +18,6 @@ actor ClaudeSession {
     var permissionMode: String?
     /// Whether the launch passes `--allow-dangerously-skip-permissions` (`ClaudeBypassPolicy`).
     var allowBypass: Bool = false
-    var addDirectories: [String] = []
     var handshakeTimeout: Duration = .seconds(30)
   }
 
@@ -62,7 +61,6 @@ actor ClaudeSession {
     launch.model = options.model
     launch.permissionMode = options.permissionMode
     launch.allowBypass = options.allowBypass
-    launch.addDirectories = options.addDirectories
     let child = try StreamingProcess.start(
       executable: options.executablePath, arguments: launch.arguments,
       environment: ClaudeStream.childEnvironment(
@@ -129,7 +127,9 @@ actor ClaudeSession {
     {
       if response.subtype == "error" {
         waiter.resume(
-          throwing: WorkspaceError(.internalError, response.error ?? "Claude Code rejected the request."))
+          throwing: WorkspaceError(
+            .internalError, response.error ?? "Claude Code rejected the request.",
+            details: response.errorCode.map { .object(["errorCode": .string($0)]) }))
       } else {
         waiter.resume(returning: response.response ?? [:])
       }
@@ -191,6 +191,19 @@ actor ClaudeSession {
   /// `get_settings`: the whole answer (`effective`, `sources`, `applied`).
   func getSettings() async throws -> JSONValue {
     try await control("get_settings", [:])
+  }
+
+  /// `apply_flag_settings` with the whole folder list: the flag layer's `permissions.additionalDirectories`.
+  func applyDirectories(_ directories: [String]) async throws {
+    _ = try await control(
+      "apply_flag_settings",
+      ["settings": ["permissions": ["additionalDirectories": .array(directories.map { .string($0) })]]])
+  }
+
+  /// `list_permission_rules`: the paths of `state.workspaceDirectories`.
+  func workspaceDirectories() async throws -> [String] {
+    let answer = try await control("list_permission_rules", [:])
+    return answer["state"]?["workspaceDirectories"]?.arrayValue?.compactMap { $0["path"]?.stringValue } ?? []
   }
 
   /// Write a pre-encoded line (a `user` message or a `control_response`).

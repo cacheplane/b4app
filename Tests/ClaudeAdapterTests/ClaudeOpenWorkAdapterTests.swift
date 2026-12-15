@@ -34,11 +34,14 @@ import WorkspaceProtocol
     return path
   }
 
-  private func input(_ text: String, model: String? = nil, directories: [String] = [], rig: Rig) -> TurnInput
+  private func input(
+    _ text: String, model: String? = nil, permission: String? = nil, rig: Rig
+  )
+    -> TurnInput
   {
     TurnInput(
       operationId: UUID().uuidString, text: text, workingDirectory: rig.workDir, model: model,
-      additionalDirectories: directories)
+      permission: permission)
   }
 
   /// The first turn has ended with two agents open (paused at line 30); a send then meets the wake-up the
@@ -253,13 +256,14 @@ import WorkspaceProtocol
   }
 
   @Test func aRestartingSendIsRefusedWhileAgentsRun() async throws {
-    let rig = try Rig()
+    // A process that ignores the allow flag cannot switch into bypass live, so that send restarts it.
+    let rig = try Rig(environment: ["FAKE_CLAUDE_IGNORE_ALLOW_FLAG": "1"])
     let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
     let receipt = try await rig.turn(ref, "replay subagent-background-stopped pause 43")
     try await rig.collector.waitFor {
       $0.kind == .turnFinished && $0.nativeIds["turnId"] == receipt.nativeTurnId
     }
-    let changed = input("look elsewhere", directories: ["/elsewhere"], rig: rig)
+    let changed = input("look elsewhere", permission: "bypassPermissions", rig: rig)
     let refused = await #expect(throws: WorkspaceError.self) {
       try await rig.adapter.admitSend(ref, input: changed)
     }

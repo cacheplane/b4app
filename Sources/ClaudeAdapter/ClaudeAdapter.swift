@@ -184,10 +184,18 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
         permissionMode: settings.permission,
         allowBypass: ClaudeBypassPolicy.allowsBypass(
           workingDirectory: workingDirectory, environment: environment,
-          managedSettingsPath: managedSettingsPath),
-        addDirectories: settings.directories))
+          managedSettingsPath: managedSettingsPath)))
     do {
       try await session.start()
+      if !settings.directories.isEmpty {
+        do {
+          try await applyDirectories(
+            settings.directories, replacing: [], workingDirectory: workingDirectory, on: session)
+        } catch {
+          await session.close()
+          throw error
+        }
+      }
     } catch {
       let failure = WorkspaceError.from(error)
       let stderr = failure.details?["stderr"]?.stringValue ?? ""
@@ -366,6 +374,55 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
       id: id, workingDirectory: workingDirectory, resume: true, settings: settings)
   }
 
+  /// A path as both sides of the folder confirmation spell it: standardised, symlinks resolved.
+  private static func normalised(_ path: String) -> String {
+    URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
+  }
+
+  /// Whether `path` is `root` or inside it.
+  private static func isInside(_ path: String, _ root: String) -> Bool {
+    root == "/" || path == root || path.hasPrefix(root + "/")
+  }
+
+  /// Send the whole folder list (`apply_flag_settings`) and confirm it with `list_permission_rules`. A
+  /// restart would not help (nothing passes `--add-dir`), so a failure is never a restart cause, and it
+  /// names no path: the error crosses the relay, and Claude Code's own text goes to the log only. A wanted
+  /// folder is present when it, or an ancestor of it, is listed, or it is the session's working folder or
+  /// inside it. Folders of `previous` that stay listed are logged, never thrown.
+  private func applyDirectories(
+    _ wanted: [String], replacing previous: [String], workingDirectory: String, on session: ClaudeSession
+  ) async throws {
+    let control = "apply_flag_settings"
+    do {
+      try await session.applyDirectories(wanted)
+    } catch {
+      let failure = WorkspaceError.from(error)
+      // A refusal (`control_response` error); a timeout or an exit keeps its own code.
+      guard failure.code == .internalError else { throw failure }
+      logger.warning("apply_flag_settings refused: \(failure.message, privacy: .private)")
+      var details: [String: JSONValue] = ["control": .string(control)]
+      if let code = failure.details?["errorCode"] { details["errorCode"] = code }
+      throw WorkspaceError(
+        .unsupportedCapability, "Claude Code refused this thread's folders.", details: .object(details))
+    }
+    let listed = try await session.workspaceDirectories().map(Self.normalised)
+    let cwd = Self.normalised(workingDirectory)
+    let missing = wanted.map(Self.normalised).filter { folder in
+      !Self.isInside(folder, cwd) && !listed.contains { Self.isInside(folder, $0) }
+    }
+    let kept = Set(previous.map(Self.normalised)).subtracting(wanted.map(Self.normalised)).filter {
+      listed.contains($0)
+    }
+    if !kept.isEmpty {
+      logger.warning("\(kept.count, privacy: .public) removed folder(s) are still listed by Claude Code")
+    }
+    guard missing.isEmpty else {
+      throw WorkspaceError(
+        .unsupportedCapability, "Claude Code did not take this thread's folders.",
+        details: ["control": .string(control), "missing": .number(Double(missing.count))])
+    }
+  }
+
   /// Run a control request that changes a live session; Claude Code refusing it fails the turn.
   private func change(_ control: String, _ request: () async throws -> Void) async throws {
     do {
@@ -431,6 +488,11 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
       if wanted.model != current.model {
         try await change("set_model") { try await live.setModel(wanted.model) }
         applied[id]?.model = wanted.model
+      }
+      if Set(wanted.directories) != Set(current.directories) {
+        try await applyDirectories(
+          wanted.directories, replacing: current.directories, workingDirectory: directory, on: live)
+        applied[id]?.directories = wanted.directories
       }
       if wanted.permission != current.permission {
         if let mode = wanted.permission {
@@ -523,12 +585,12 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
       directories: input.additionalDirectories)
   }
 
-  /// Whether a send with `wanted` would stop the session's live process and start it again. `--add-dir` is
-  /// a launch flag. Nor does Claude Code switch a live process into `bypassPermissions` unless it launched in it. No live process: no restart.
+  /// Whether a send with `wanted` would stop the session's live process and start it again. Claude Code
+  /// does not switch a live process into `bypassPermissions` unless it launched in it. No live process: no restart.
   private func needsRestart(id: String, wanted: Settings) async -> Bool {
     guard let live = sessions[id], await live.isRunning, let current = applied[id] else { return false }
     let bypassing = wanted.permission == "bypassPermissions" && current.permission != "bypassPermissions"
-    return bypassing || Set(wanted.directories) != Set(current.directories)
+    return bypassing
   }
 
   /// A restart would kill the session's background agents and shells: refused while any runs (reason

@@ -967,18 +967,23 @@ actor EventCollector {
       try lines().compactMap { $0["argv"]?.arrayValue?.compactMap(\.stringValue) }
     }
 
-    func addDirs(_ argv: [String]) -> [String] {
-      argv.indices.dropLast().filter { argv[$0] == "--add-dir" }.map { argv[$0 + 1] }
+    /// Each folder list the fake was sent (`apply_flag_settings`), in order.
+    func folderLists() throws -> [[String]] {
+      try lines().compactMap { line in
+        guard line["control"]?.stringValue == "apply_flag_settings" else { return nil }
+        return line["request"]?["settings"]?["permissions"]?["additionalDirectories"]?.arrayValue?
+          .compactMap(\.stringValue)
+      }
     }
   }
 
   @Test func turnsAttachTheEnvironmentsOtherFolders() async throws {
     let rig = try await Rig.start()
     try await rig.finishedTurn("hello")
-    let launches = try rig.launches()
-    let argv = try #require(launches.last)
-    #expect(rig.addDirs(argv) == [SessionService.canonicalDirectory(rig.folderB)])
-    #expect(!rig.addDirs(argv).contains(SessionService.canonicalDirectory(rig.h.workDir)))
+    #expect(try rig.folderLists().last == [SessionService.canonicalDirectory(rig.folderB)])
+    #expect(
+      !(try rig.folderLists().flatMap { $0 }).contains(SessionService.canonicalDirectory(rig.h.workDir)))
+    #expect(try rig.launches().allSatisfy { !$0.contains("--add-dir") })
     await rig.h.stop()
   }
 
@@ -988,14 +993,11 @@ actor EventCollector {
     let folderC = try Rig.folder((rig.folderB as NSString).deletingLastPathComponent, "c")
     try await rig.addFolder(folderC)
     try await rig.finishedTurn("hello again")
-    let launches = try rig.launches()
-    // The session's own launch, then a restart for each change of the directory set.
-    #expect(launches.count == 3)
-    #expect(rig.addDirs(launches[0]).isEmpty)
-    #expect(rig.addDirs(launches[1]) == [SessionService.canonicalDirectory(rig.folderB)])
-    #expect(
-      rig.addDirs(try #require(launches.last))
-        == [rig.folderB, folderC].map(SessionService.canonicalDirectory))
+    // One launch: a changed folder list goes to the live process, not by a restart.
+    #expect(try rig.launches().count == 1)
+    let b = SessionService.canonicalDirectory(rig.folderB)
+    let c = SessionService.canonicalDirectory(folderC)
+    #expect(try rig.folderLists() == [[b], [b, c]])
     await rig.h.stop()
   }
 
@@ -1006,8 +1008,7 @@ actor EventCollector {
     try await rig.addFolder(folderC)
     try FileManager.default.removeItem(atPath: folderC)
     try await rig.finishedTurn("hello")
-    let argv = try #require(try rig.launches().last)
-    #expect(rig.addDirs(argv) == [SessionService.canonicalDirectory(rig.folderB)])
+    #expect(try rig.folderLists().last == [SessionService.canonicalDirectory(rig.folderB)])
     await rig.h.stop()
   }
 
@@ -2408,7 +2409,8 @@ actor EventCollector {
   }
 
   @Test func aClaudeTaskListIsOneRowPerTurnAndSurvivesARestartAndAReconcile() async throws {
-    let h = try await Harness.start()
+    // A process that ignores the allow flag cannot switch into bypass live: a send in it restarts it.
+    let h = try await Harness.start(extraEnvironment: ["FAKE_CLAUDE_IGNORE_ALLOW_FLAG": "1"])
     let thread = try await h.newThread(try await h.addClaude())
     let first = try await h.send(thread, "make a tasklist")
     try await h.events.waitFor { $0.kind == .turnFinished && $0.turnId == first.id }
@@ -2419,13 +2421,10 @@ actor EventCollector {
         TaskList(steps: [.init(text: "Read", status: .inProgress), .init(text: "Write", status: .pending)])
       ])
 
-    // A folder added to the environment starts the session's process again (`--add-dir` is a launch
-    // flag); the list is read back from the transcript, so the update finds the task.
-    let folder = NSTemporaryDirectory() + "b4t-\(UUID().uuidString.prefix(8))"
-    try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+    // A send in bypass permissions starts the session's process again; the list is read back from the
+    // transcript, so the update finds the task.
     _ = try await h.client.request(
-      EnvironmentUpdate.self,
-      EnvironmentUpdate.Params(environmentId: try #require(thread.environmentId), addFolders: [folder]),
+      ThreadUpdate.self, ThreadUpdate.Params(threadId: thread.id, permission: "bypassPermissions"),
       options: mutation())
     let second = try await h.send(thread, "advance it")
     try await h.events.waitFor { $0.kind == .turnFinished && $0.turnId == second.id }

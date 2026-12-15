@@ -445,7 +445,13 @@ func values(of flag: String, in argv: [String]) -> [String] {
     let argv = try #require(try rig.launches().first)
     #expect(argv.filter { $0.hasPrefix("--model") } == ["--model=opus"])
     #expect(values(of: "--permission-mode", in: argv) == ["plan"])
-    #expect(values(of: "--add-dir", in: argv) == ["/x", "/z"])
+    #expect(!argv.contains("--add-dir"))
+    let applied = try rig.controls("apply_flag_settings")
+    #expect(
+      applied.map { $0["request"]?["settings"] } == [
+        ["permissions": ["additionalDirectories": ["/x", "/z"]]]
+      ])
+    #expect(try rig.controls("list_permission_rules").count == 1)
     await rig.adapter.dispose()
   }
 
@@ -572,25 +578,112 @@ func values(of flag: String, in argv: [String]) -> [String] {
     await rig.adapter.dispose()
   }
 
-  /// `--add-dir` is a launch flag: a new directory set restarts the process on the same conversation.
-  @Test func changedDirectoriesRestartWithResume() async throws {
+  /// A changed folder list is `apply_flag_settings` on the live process: no restart, then the confirmation.
+  @Test func changedDirectoriesAreSentToTheLiveProcess() async throws {
     let rig = try Rig()
     let ref = try await rig.adapter.createSession(
-      NewSessionInput(workingDirectory: rig.workDir, permission: "plan", additionalDirectories: ["/x"]))
-    try await rig.completedTurn(ref, "hello", permission: "plan", additionalDirectories: ["/x"])
-    try await rig.completedTurn(ref, "hello again", permission: "plan", additionalDirectories: ["/y"])
-    let launches = try rig.launches()
-    #expect(launches.count == 2)
-    let restarted = try #require(launches.last)
-    #expect(values(of: "--resume", in: restarted) == [ref.nativeSessionId])
-    #expect(values(of: "--add-dir", in: restarted) == ["/y"])
-    // The thread's permission is a launch flag again.
-    #expect(values(of: "--permission-mode", in: restarted) == ["plan"])
-    // A deliberate restart is not reported as the runtime exiting.
-    let exits = await rig.collector.events.filter {
-      $0.kind == .connectionChanged && $0.payload["transport"]?.stringValue == "disconnected"
+      NewSessionInput(workingDirectory: rig.workDir, additionalDirectories: ["/x"]))
+    try await rig.completedTurn(ref, "hello", additionalDirectories: ["/x"])
+    try await rig.completedTurn(ref, "hello again", additionalDirectories: ["/y"])
+    try await rig.completedTurn(ref, "third", additionalDirectories: ["/y"])
+    try await rig.completedTurn(ref, "fourth", additionalDirectories: [])
+    let lists = try rig.controls("apply_flag_settings").map {
+      $0["request"]?["settings"]?["permissions"]?["additionalDirectories"]?.arrayValue?.compactMap(
+        \.stringValue)
     }
-    #expect(exits.isEmpty)
+    #expect(lists == [["/x"], ["/y"], []])
+    #expect(try rig.launches().count == 1)
+    // The second turn: the list, its confirmation, then the message.
+    let order = try rig.logLines().compactMap { $0["control"]?.stringValue ?? $0["user"]?.stringValue }
+    let second = try #require(order.firstIndex(of: "hello again"))
+    #expect(
+      Array(order[(second - 2)...second]) == ["apply_flag_settings", "list_permission_rules", "hello again"])
+    await rig.adapter.dispose()
+  }
+
+  @Test func theFolderListIsSentAgainAfterARelaunch() async throws {
+    let rig = try Rig()
+    let ref = try await rig.adapter.createSession(
+      NewSessionInput(workingDirectory: rig.workDir, additionalDirectories: ["/x"]))
+    let crashing = try await rig.turn(ref, "please crash", additionalDirectories: ["/x"])
+    let finished = try await rig.collector.waitFor {
+      $0.kind == .turnFinished && $0.nativeIds["turnId"] == crashing.nativeTurnId
+    }
+    #expect(finished.payload["outcome"]?.stringValue == "failed")
+    try await rig.completedTurn(ref, "after", additionalDirectories: ["/x"])
+    #expect(try rig.launches().count == 2)
+    let lists = try rig.controls("apply_flag_settings").map {
+      $0["request"]?["settings"]?["permissions"]?["additionalDirectories"]?.arrayValue?.compactMap(
+        \.stringValue)
+    }
+    #expect(lists == [["/x"], ["/x"]])
+    await rig.adapter.dispose()
+  }
+
+  @Test func aSessionWithNoFoldersSendsNothing() async throws {
+    let rig = try Rig()
+    let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+    try await rig.completedTurn(ref, "hello")
+    try await rig.completedTurn(ref, "hello again")
+    #expect(try rig.controls("apply_flag_settings").isEmpty)
+    #expect(try rig.controls("list_permission_rules").isEmpty)
+    await rig.adapter.dispose()
+  }
+
+  /// The confirmation compares resolved paths: a symlinked, slash-trailed folder is the folder Claude Code lists.
+  @Test func confirmationComparesResolvedPaths() async throws {
+    let rig = try Rig(environment: ["FAKE_CLAUDE_RESOLVE_DIRECTORIES": "1"])
+    let real = rig.workDir + "/real"
+    try FileManager.default.createDirectory(atPath: real, withIntermediateDirectories: true)
+    let link = rig.workDir + "/link"
+    try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: real)
+    let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+    try await rig.completedTurn(ref, "hello", additionalDirectories: [link + "/"])
+    #expect(try rig.controls("apply_flag_settings").count == 1)
+    await rig.adapter.dispose()
+  }
+
+  /// A folder Claude Code's own list does not hold refuses the send: counts only, no path, no message sent.
+  @Test func aFolderClaudeCodeDoesNotListRefusesTheSend() async throws {
+    let rig = try Rig(environment: ["FAKE_CLAUDE_DROP_DIRECTORY": "/y"])
+    let ref = try await rig.adapter.createSession(
+      NewSessionInput(workingDirectory: rig.workDir, additionalDirectories: ["/x"]))
+    try await rig.completedTurn(ref, "hello", additionalDirectories: ["/x"])
+    let refused = await #expect(throws: WorkspaceError.self) {
+      _ = try await rig.turn(ref, "hello again", additionalDirectories: ["/y"])
+    }
+    #expect(refused?.code == .unsupportedCapability)
+    #expect(refused?.details?["control"]?.stringValue == "apply_flag_settings")
+    #expect(refused?.details?["missing"]?.numberValue == 1)
+    #expect(try rig.logLines().compactMap { $0["user"]?.stringValue } == ["hello"])
+    await rig.adapter.dispose()
+  }
+
+  /// Neither a missing folder nor a refused request carries a path (the error crosses the relay).
+  @Test func aFolderRefusalNamesNoPath() async throws {
+    func check(_ environment: [String: String]) async throws {
+      let rig = try Rig(environment: environment)
+      let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+      try await rig.completedTurn(ref, "hello")
+      let refused = await #expect(throws: WorkspaceError.self) {
+        _ = try await rig.turn(ref, "hello again", additionalDirectories: ["/y"])
+      }
+      #expect(refused?.code == .unsupportedCapability)
+      #expect(refused?.message.contains("/y") == false)
+      let detailText = String(describing: refused?.details as Any)
+      #expect(!detailText.contains("/"))
+      await rig.adapter.dispose()
+    }
+    try await check(["FAKE_CLAUDE_DROP_DIRECTORY": "/y"])
+    try await check(["FAKE_CLAUDE_REJECT_CONTROL": "apply_flag_settings"])
+  }
+
+  /// A folder Claude Code lists through an ancestor is present.
+  @Test func anAncestorCountsAsListed() async throws {
+    let rig = try Rig(environment: ["FAKE_CLAUDE_DROP_DIRECTORY": "/anc/child"])
+    let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+    // The fake lists `/anc` too, so the dropped child is covered by its ancestor.
+    try await rig.completedTurn(ref, "hello", additionalDirectories: ["/anc", "/anc/child"])
     await rig.adapter.dispose()
   }
 

@@ -18,7 +18,6 @@ public enum ClaudeStream {
     public var sessionId: String?
     public var model: String?
     public var maxTurns: Int?
-    public var addDirectories: [String] = []
     public var replayUserMessages = true
 
     public init() {}
@@ -35,7 +34,6 @@ public enum ClaudeStream {
       if allowBypass { args.append("--allow-dangerously-skip-permissions") }
       if includePartialMessages { args.append("--include-partial-messages") }
       if replayUserMessages { args.append("--replay-user-messages") }
-      for dir in addDirectories { args += ["--add-dir", dir] }
       if forkSession { args.append("--fork-session") }
       if let sessionId { args += ["--session-id", sessionId] }
       return args
@@ -220,6 +218,8 @@ public enum ClaudeStream {
     public var subtype: String
     public var response: JSONValue?
     public var error: String?
+    /// The error's `error_code`, when Claude Code names one.
+    public var errorCode: String? = nil
   }
 
   public enum Frame: Sendable, Equatable {
@@ -297,7 +297,7 @@ public enum ClaudeStream {
         ControlResponseFrame(
           requestId: requestId, subtype: response["subtype"]?.stringValue ?? "",
           response: response["response"],
-          error: response["error"]?.stringValue))
+          error: response["error"]?.stringValue, errorCode: response["error_code"]?.stringValue))
     case "control_cancel_request":
       return .controlCancel(requestId: value["request_id"]?.stringValue ?? "")
     case "keep_alive": return .keepAlive

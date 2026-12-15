@@ -28,11 +28,12 @@ import WorkspaceStorage
     let thread: ConversationThread
     let log: String
 
-    static func start() async throws -> Rig {
+    static func start(environment: [String: String] = [:]) async throws -> Rig {
       let base = NSTemporaryDirectory() + "b4r-\(UUID().uuidString.prefix(8))"
       try FileManager.default.createDirectory(atPath: base, withIntermediateDirectories: true)
       let log = base + "/fake-claude.log"
-      let h = try await Harness.start(extraEnvironment: ["FAKE_CLAUDE_LOG": log])
+      let h = try await Harness.start(
+        extraEnvironment: ["FAKE_CLAUDE_LOG": log].merging(environment) { $1 })
       let claude = try await h.client.request(
         ConnectionAdd.self,
         ConnectionAdd.Params(kind: .claude, label: "Fake Claude", executablePath: fakeClaude),
@@ -79,12 +80,10 @@ import WorkspaceStorage
       }.count
     }
 
-    func addFolder() async throws {
-      let folder = NSTemporaryDirectory() + "b4r-\(UUID().uuidString.prefix(8))"
-      try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+    /// The thread's permission, as the next send reads it.
+    func setPermission(_ id: String) async throws {
       _ = try await h.client.request(
-        EnvironmentUpdate.self,
-        EnvironmentUpdate.Params(environmentId: try #require(thread.environmentId), addFolders: [folder]),
+        ThreadUpdate.self, ThreadUpdate.Params(threadId: thread.id, permission: id),
         options: RequestOptions(operationId: UUID().uuidString, timeout: .seconds(30)))
     }
   }
@@ -265,7 +264,8 @@ import WorkspaceStorage
   }
 
   @Test func aRestartingSendDuringOpenWorkIsRefused() async throws {
-    let rig = try await Rig.start()
+    // A process that ignores the allow flag cannot switch into bypass live: a send in it restarts it.
+    let rig = try await Rig.start(environment: ["FAKE_CLAUDE_IGNORE_ALLOW_FLAG": "1"])
     let first = try await rig.send("replay subagent-background-parallel.jsonl pause 30")
     try await rig.finished(first)
     let firstId = first.id
@@ -276,8 +276,8 @@ import WorkspaceStorage
     #expect(launches == 1)
     let turnsBefore = try await rig.turns().count
     let usersBefore = try await rig.items().filter { $0.role == .user }.count
-    // A folder added to the environment is a new `--add-dir`: the send would restart Claude Code.
-    try await rig.addFolder()
+    // A send in bypass permissions would restart Claude Code.
+    try await rig.setPermission("bypassPermissions")
     let refused = await #expect(throws: WorkspaceError.self) {
       _ = try await rig.send("look elsewhere")
     }
