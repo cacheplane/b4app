@@ -30,21 +30,18 @@ final class ThreadRowLayoutTests: XCTestCase {
     add(attachment)
   }
 
-  @MainActor func testFullRowIsSixtyPointsAndQuietRowFortyFour() {
+  /// The gap `LLA.Metrics.rowGap` opens above every row after the first of a list: a row's accessibility
+  /// frame includes it. The last row has no larger gap above it, so its own height is the frame less this.
+  private let rowGap: CGFloat = 1
+
+  @MainActor func testFullRowIsSixtyPointsAndTheLastQuietRowFortyFourBesideIt() {
     let app = launch()
     let full = row(app, "Fix the login bug")
-    // The last row: a row's accessibility frame includes the gap above it (24 pt above the first quiet
-    // row, which opens the lower list, and the 1 pt hairline above the others), so the last quiet row
-    // is the one that reads 44 pt plus the hairline.
     let quiet = row(app, "Layout thread 03")
     XCTAssertTrue(full.appears(within: 60))
     XCTAssertTrue(quiet.appears(within: 10))
     XCTAssertEqual(full.frame.height, 60, accuracy: 0.5)
-    XCTAssertEqual(full.frame.height, 60, accuracy: 0.5)
-    let seen = app.buttons.matching(identifier: "thread-row").allElementsBoundByIndex.map {
-      "\($0.label) \($0.frame)"
-    }
-    XCTAssertEqual(quiet.frame.height, 44.5, accuracy: 0.6, "44 pt and the 1 pt hairline above")
+    XCTAssertEqual(quiet.frame.height - rowGap, 44, accuracy: 0.5)
     // One leading and one trailing edge for both kinds of row.
     XCTAssertEqual(full.frame.minX, quiet.frame.minX, accuracy: 0.5)
     XCTAssertEqual(full.frame.maxX, quiet.frame.maxX, accuracy: 0.5)
@@ -60,7 +57,10 @@ final class ThreadRowLayoutTests: XCTestCase {
     XCTAssertGreaterThan(full.frame.height, 60)
     XCTAssertLessThan(full.frame.height, app.frame.height / 2, "one row does not take the screen")
     XCTAssertTrue(full.isHittable)
-    XCTAssertGreaterThanOrEqual(row(app, "Layout thread 02").frame.height, 44)
+    let quiet = row(app, "Layout thread 03")
+    XCTAssertTrue(quiet.appears(within: 10))
+    XCTAssertGreaterThanOrEqual(quiet.frame.height - rowGap, 44)
+    XCTAssertGreaterThan(quiet.frame.height - rowGap, 44, "a quiet row grows too, its title wrapping")
     shot(app, "rows-largest-text")
   }
 }
