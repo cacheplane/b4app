@@ -260,6 +260,24 @@ private func seeded() throws -> WorkspaceDatabase {
       payload: ["text": .string(text)])
   }
 
+  @Test func extendingImportedHistoryOnlySyncsTheNewRows() throws {
+    let db = try seeded()
+    defer { try? db.close() }
+    var rows = [snapshot("u1", "user", "one"), snapshot("a1", "assistant", "two")]
+    _ = try db.mergeSnapshotItems(threadId: "t1", items: rows)
+    let before = try db.changes(after: 0).last?.seq ?? 0
+    rows.append(snapshot("u2", "user", "three"))
+    _ = try db.mergeSnapshotItems(threadId: "t1", items: rows, preservingImportedRows: true)
+    let changes = try db.changes(after: before).filter { $0.table == "displayItems" }
+    #expect(changes.map(\.op) == ["insert"])
+    #expect(try order(db) == ["u1", "a1", "u2"])
+    rows[1] = snapshot("a1", "assistant", "edited")
+    let result = try db.mergeSnapshotItems(threadId: "t1", items: rows, preservingImportedRows: true)
+    #expect(result == .init(updated: 1, skipped: 2))
+    let edits = try db.changes(after: changes.last?.seq ?? 0).filter { $0.table == "displayItems" }
+    #expect(edits.compactMap(\.column) == ["payload"])
+  }
+
   @Test func emptyCacheTakesTheSnapshotInOrderAndASecondMergeChangesNothing() throws {
     let db = try seeded()
     let first = try db.mergeSnapshotItems(
