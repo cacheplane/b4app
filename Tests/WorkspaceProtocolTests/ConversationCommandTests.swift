@@ -36,7 +36,8 @@ private func parse(_ json: String) throws -> ParsedCommand { try parseCommand(Da
 
   @Test func everyNewMethodDeclaresItsMutationFlag() {
     let mutations: Set<WorkspaceProtocol.Method> = [
-      .connectionAdd, .connectionInspect, .connectionLogin, .threadCreate, .threadUpdate, .threadReconcile,
+      .connectionAdd, .connectionInspect, .connectionLogin, .threadCreate, .threadImport, .threadUpdate,
+      .threadReconcile,
       .turnSend,
       .turnInterrupt, .turnAbandon, .requestRespond, .draftSave, .credentialAdd, .serverAdd, .serverStart,
       .serverRestart,

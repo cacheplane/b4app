@@ -131,9 +131,9 @@ extension SessionService {
         return try db.recordThreadDelete(
           threadId: thread.id, outcome: .unsupported, error: nil, nextAttemptAt: nil)
       }
-      let ref = NativeSessionRef(nativeSessionId: thread.nativeThreadId, nativeScope: thread.nativeScope)
       let outcome: ThreadDeleteState
       do {
+        let ref = try sessionRef(for: thread)
         switch try await adapter(for: connection).deleteSession(ref) {
         case .deleted, .alreadyGone: outcome = .done
         case .unsupported: outcome = .unsupported

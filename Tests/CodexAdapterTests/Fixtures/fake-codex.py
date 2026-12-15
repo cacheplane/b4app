@@ -327,9 +327,18 @@ while True:
         elif thread_id == "thr_resume_fault":
             send({"id": req_id, "error": {"code": -32603, "message": "failed to read session: permission denied"}})
         else:
-            cwd = params.get("cwd") or loaded.get(thread_id) or "/tmp"
+            if thread_id == "thr_race":
+                time.sleep(0.3)
+            cwd = params.get("cwd") or loaded.get(thread_id) or os.environ.get("FAKE_CODEX_CWD", "/tmp")
             loaded[thread_id] = cwd
-            send({"id": req_id, "result": {"thread": thread_record(thread_id, cwd, name="Resumed thread"),
+            record = thread_record(thread_id, cwd, name="Resumed thread")
+            if thread_id == "thr_active":
+                record["status"] = {"type": "active", "activeFlags": ["waitingOnApproval"]}
+            if thread_id == "thr_wrong_resume_id":
+                record["id"] = "another"
+            if thread_id == "thr_conflict":
+                cwd = "/"
+            send({"id": req_id, "result": {"thread": record,
                                            "model": "gpt-fake", "modelProvider": "openai", "cwd": cwd,
                                            "approvalPolicy": "on-request", "approvalsReviewer": "user",
                                            "sandbox": {"type": "workspaceWrite"}}})
@@ -365,7 +374,52 @@ while True:
         turns += [{"id": t, "status": s, "error": None, "items": []} for (t, s) in finished.get(thread_id, [])]
         if params.get("sortDirection") == "desc":
             turns = list(reversed(turns))[: params.get("limit") or 50]
-        send({"id": req_id, "result": {"data": turns, "nextCursor": None}})
+        page = {"data": turns, "nextCursor": None}
+        if thread_id.startswith("thr_count_"):
+            count = int(thread_id.split("_")[-1])
+            offset = int(params.get("cursor", "0"))
+            end = min(offset + 200, count)
+            page["data"] = [{"id": "t%d" % i, "status": "completed", "items": [
+                {"type": "agentMessage", "text": str(i), "id": "msg_%d" % i}
+            ]} for i in range(offset, end)]
+            page["nextCursor"] = str(end) if end < count else None
+        elif thread_id == "thr_endless":
+            offset = int(params.get("cursor", "0"))
+            turns[0]["id"] = "t%d" % offset
+            page["nextCursor"] = str(offset + 1)
+        elif thread_id == "thr_paged":
+            offset = 200 if params.get("cursor") == "next" else 0
+            page["data"] = [{"id": "t%d" % i, "status": "completed", "items": [
+                {"type": "agentMessage", "text": str(i), "id": "msg_%d" % i}
+            ]} for i in range(offset, min(offset + 200, 201))]
+            page["data"][-1]["items"].append({"id": "event%d" % offset, "type": "subAgentActivity",
+                                              "kind": "completed" if offset else "started", "agentThreadId": "child"})
+            page["nextCursor"] = None if offset else "next"
+        elif thread_id == "thr_unfinished":
+            turns[0]["status"] = "inProgress"
+        elif thread_id == "thr_missing_cursor":
+            del page["nextCursor"]
+        elif thread_id == "thr_bad_cursor":
+            page["nextCursor"] = 3
+        elif thread_id in ("thr_summary", "thr_not_loaded"):
+            turns[0]["itemsView"] = "summary" if thread_id == "thr_summary" else "notLoaded"
+        elif thread_id == "thr_bad_content":
+            turns[0]["items"][0]["content"] = [None]
+        elif thread_id == "thr_bad_item":
+            turns[0]["items"].append({})
+        elif thread_id == "thr_bad_turn":
+            turns.append({"id": "bad", "status": "completed"})
+        elif thread_id in ("thr_loop", "thr_empty_tail", "thr_no_data"):
+            if not params.get("cursor"):
+                page["nextCursor"] = "next"
+            elif thread_id == "thr_loop":
+                turns[0]["id"] = "another"
+                page["nextCursor"] = "next"
+            elif thread_id == "thr_empty_tail":
+                page["data"] = []
+            else:
+                del page["data"]
+        send({"id": req_id, "result": page})
     elif method == "turn/start":
         thread_id = params["threadId"]
         if thread_id not in loaded:

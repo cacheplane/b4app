@@ -36,6 +36,7 @@ struct Harness {
     // The fixture is a Python script, so the child needs the real PATH; Node lookups stay isolated.
     var env = ProcessInfo.processInfo.environment
     env["B4APP_NODE_PATH"] = "/nonexistent/node"
+    env["FAKE_CODEX_CWD"] = (paths.runtimeDir as NSString).deletingLastPathComponent + "/work"
     env["FAKE_CLAUDE_PROJECTS"] =
       (paths.dataDir as NSString).deletingLastPathComponent + "/claude-environments"
     env["ANTHROPIC_API_KEY"] = nil
