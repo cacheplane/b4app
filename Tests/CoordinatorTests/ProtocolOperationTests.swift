@@ -128,6 +128,52 @@ enum ProtocolOperationTests {
     try await verifyUncertainOperations(scope, peer, prepared, coverage)
   }
 
+  /// A new steer or fork goes only to a host that offers it now (D-293): the descriptor is read before
+  /// the submission, and a refused one is neither stored nor sent.
+  private static func verifyControls(
+    _ scope: AccountScope, _ peer: OperationPeer, _ prepared: StagedProtocolProjection, run: UUID
+  ) async throws {
+    let sessions = scope.sessions
+    let link = peer.link
+    let before = await peer.commands.count
+    let reads = await peer.descriptorReads
+    func refused(_ action: AgentProtocol.Action, control: String) async throws {
+      let id = UUID()
+      let error = await #expect(throws: WorkspaceError.self) {
+        try await sessions.stagedProtocolOperation(
+          prepared, id: id, action: action, attempt: .submit, via: link)
+      }
+      #expect(error?.code == .unsupportedCapability)
+      #expect(error?.details?["control"] == .string(control))
+      let stored = try scope.database.read {
+        try $0.execute(
+          #"SELECT COUNT(*) AS "n" FROM "protocolOperations" WHERE "operationId" = $1"#,
+          [id.uuidString.lowercased()]
+        ).rows.first?.int("n")
+      }
+      #expect(stored == 0)
+    }
+    // The corpus host forks nothing.
+    try await refused(.fork(checkpoint: UUID()), control: "fork")
+    // A host that stopped offering injection refuses a steer.
+    await peer.advertise(.object(["injection": .bool(false)]))
+    try await refused(.inject(run: run, text: "more"), control: "injection")
+    // An unreadable descriptor refuses too.
+    await peer.advertise(nil)
+    await #expect(throws: WorkspaceError.self) {
+      try await sessions.stagedProtocolOperation(
+        prepared, id: UUID(), action: .inject(run: run, text: "more"), attempt: .submit, via: link)
+    }
+    #expect(await peer.commands.count == before)
+    #expect(await peer.descriptorReads == reads + 3)
+    // Offered again: the steer is sent.
+    await peer.advertise(.object(["injection": .bool(true)]))
+    _ = try await sessions.stagedProtocolOperation(
+      prepared, id: UUID(), action: .inject(run: run, text: "more"), attempt: .submit, via: link)
+    #expect(await peer.commands.count == before + 1)
+    #expect(await peer.descriptorReads == reads + 4)
+  }
+
   static func verifyRevocation(in scope: AccountScope) async throws {
     let peer = OperationPeer()
     await #expect(throws: WorkspaceError.self) {
@@ -160,6 +206,7 @@ enum ProtocolOperationTests {
       #expect(await peer.commands.count == count)
     }
     await peer.refuse(with: nil)
+    try await verifyControls(scope, peer, prepared, run: run)
     let delayed = UUID()
     _ = try await sessions.stagedProtocolOperation(
       prepared, id: delayed, action: injection, attempt: .submit, via: link)
@@ -215,6 +262,32 @@ private actor OperationPeer: ProtocolOperationTransport {
   var pendingSearch: (@Sendable () throws -> Void)?
 
   func onSearch(_ action: @escaping @Sendable () throws -> Void) { pendingSearch = action }
+
+  /// The `run.b4.controls` the agent's descriptor advertises (D-293); nil: the descriptor cannot be read.
+  var controls: AgentProtocol.Value? = .object(["injection": .bool(true), "fork": .bool(false)])
+  var descriptorReads = 0
+
+  func advertise(_ controls: AgentProtocol.Value?) { self.controls = controls }
+
+  private struct Corpus: Decodable {
+    struct Entry: Decodable { let name: String; let value: AgentProtocol.Value }
+    let b4: [Entry]
+  }
+
+  func agent(id: String) async throws -> AgentProtocol.Agent {
+    descriptorReads += 1
+    guard let controls else { throw AgentProtocolTransportError.unavailable(code: nil) }
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+      .appendingPathComponent("B4AdapterTests/Fixtures/agent-protocol/agent-protocol.fixtures.json")
+    let corpus = try JSONDecoder().decode(Corpus.self, from: Data(contentsOf: url))
+    var row = try #require(corpus.b4.first { $0.name == "supported injection advertises schema and limits" })
+      .value
+    row["agent_id"] = .string(id)
+    if case .object(let flags) = controls {
+      for (key, value) in flags { row["capabilities"]?["run.b4.controls"]?[key] = value }
+    }
+    return try JSONDecoder().decode(AgentProtocol.Agent.self, from: JSONEncoder().encode(row))
+  }
 
   func refuse(with diagnostic: AgentProtocolDiagnostic?) { refusal = diagnostic }
 

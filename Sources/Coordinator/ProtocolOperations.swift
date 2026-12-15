@@ -14,6 +14,7 @@ struct StagedProtocolLink: Sendable {
 }
 
 protocol ProtocolOperationTransport: Sendable {
+  func agent(id: String) async throws -> AgentProtocol.Agent
   func createThread(_ request: AgentProtocol.ThreadCreateRequest) async throws -> AgentProtocol.Thread
   func thread(id: UUID) async throws -> AgentProtocol.Thread
   func run(id: UUID) async throws -> AgentProtocol.Run
@@ -88,6 +89,37 @@ extension SessionService {
     return saved
   }
 
+  /// The `run.b4.controls` flag a B4 action needs: a steer is an injection, a fork a fork (D-293).
+  /// A start and a stop need none.
+  private static func control(of action: AgentProtocol.Action) -> String? {
+    switch action {
+    case .inject: "injection"
+    case .fork: "fork"
+    case .start, .stop: nil
+    }
+  }
+
+  /// A new steer or fork goes only to an agent whose host offers it now: the agent's descriptor is read
+  /// just before the submission, since a host's controls can change when it restarts (a reduced host
+  /// offers fewer). Nothing is stored or sent when it does not; an unreadable descriptor refuses too.
+  private func requireControl(
+    _ control: String, agent: String, staged: StagedProtocolProfile, link: StagedProtocolLink
+  ) async throws {
+    let peer = try operationTransport(staged, link)
+    guard let descriptor = try? await peer.agent(id: agent),
+      descriptor.agentID.utf8.elementsEqual(agent.utf8),
+      !closing, !Task.isCancelled, link.online()
+    else { throw Self.operationRefusal }
+    guard descriptor.capabilities["run.b4.controls"]?[control] == .bool(true) else {
+      throw WorkspaceError(
+        .unsupportedCapability,
+        control == "injection"
+          ? "This agent's host does not take a message into a running turn. Wait for the turn to end."
+          : "This agent's host does not fork threads.",
+        details: ["reason": "control_unavailable", "control": .string(control)])
+    }
+  }
+
   private static func operationBody(_ body: AgentProtocol.Value) throws -> Data {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -158,6 +190,9 @@ extension SessionService {
     }
     let outgoing = try AgentProtocol.Outgoing(
       id: id, thread: thread, generation: generation, agent: agent, action: action)
+    if attempt == .submit, generation != nil, let control = Self.control(of: action) {
+      try await requireControl(control, agent: agent, staged: staged, link: link)
+    }
     if attempt == .submit, generation != nil, outgoing.command != nil, (link.receiptSeconds ?? 0) < 604_800 {
       throw Self.operationRefusal
     }
