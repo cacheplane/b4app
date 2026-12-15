@@ -567,6 +567,8 @@ async fn subjects(
     row_id: &str,
 ) -> Result<Vec<Subject>> {
     match kind {
+        // Task A5 detects task notifications; until then a touched task has no subject.
+        Kind::Task => Ok(Vec::new()),
         Kind::Request => {
             let row: Option<RequestRow> = sqlx::query_as(
                 "SELECT r.\"kind\" AS request_kind, r.\"state\" AS state, \
