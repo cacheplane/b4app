@@ -149,11 +149,15 @@ struct ThreadRow: View {
       showDetail()
       Task { await model.openThread(id: thread.id) }
     } label: {
-      ThreadRowContent(
-        title: thread.title.isEmpty ? "Untitled" : thread.title, state: state, size: size,
-        tiny: size == .quiet && quietIsTiny, status: model.reasonLine(for: thread), accessories: accessories,
-        acknowledged: model.isAcknowledged(thread), quietOpacity: quietOpacity
-      )
+      // The status line holds a relative time ("Replied 3 min. ago"), which `model.now()` does not
+      // announce, so the line is read again every minute.
+      TimelineView(.periodic(from: .now, by: 60)) { _ in
+        ThreadRowContent(
+          title: thread.title.isEmpty ? "Untitled" : thread.title, state: state, size: size,
+          tiny: size == .quiet && quietIsTiny, status: model.reasonLine(for: thread),
+          accessories: accessories, acknowledged: model.isAcknowledged(thread), quietOpacity: quietOpacity
+        )
+      }
       .padding(.horizontal, Self.contentInset)
       .background(
         RoundedRectangle(cornerRadius: LLA.Radius.input, style: .continuous)

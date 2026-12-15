@@ -555,7 +555,8 @@ public final class WorkspaceModel {
       switch pending?.kind {
       case .commandApproval?, .fileChangeApproval?, .toolPermission?: return "Waiting for your approval"
       case .userQuestion?, .elicitation?: return "Has a question for you"
-      case .unknown?, nil: return "Waiting for your input"
+      // The kind is known only for the open thread; another approve thread still says approval.
+      case .unknown?, nil: return state == .approve ? "Waiting for your approval" : "Waiting for your input"
       }
     case .failed, .finished:
       let when = relative(thread.activity?.lastActivityAt)
