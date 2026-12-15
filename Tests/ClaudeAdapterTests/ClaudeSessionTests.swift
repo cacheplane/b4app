@@ -76,7 +76,8 @@ struct Rig {
     env["CLAUDE_CONFIG_DIR"] = base
     for (key, value) in extra { env[key] = value }
     adapter = ClaudeAdapter(
-      connectionId: "c1", executablePath: fakeClaudePath(), environment: env, clientVersion: "test")
+      connectionId: "c1", executablePath: fakeClaudePath(), environment: env, clientVersion: "test",
+      managedSettingsPath: base + "/no-managed-settings.json")
     collector = EventCollector(adapter.events())
   }
 
@@ -136,6 +137,48 @@ func values(of flag: String, in argv: [String]) -> [String] {
 }
 
 @Suite(.serialized) struct ClaudeSessionTests {
+  @Test func everyLaunchPassesTheAllowFlagNotBypass() async throws {
+    let rig = try Rig()
+    _ = try await rig.adapter.createSession(
+      NewSessionInput(workingDirectory: rig.workDir, permission: "plan"))
+    let argv = try #require(try rig.launches().first)
+    #expect(argv.contains("--allow-dangerously-skip-permissions"))
+    #expect(values(of: "--permission-mode", in: argv) == ["plan"])
+    #expect(!argv.contains("--dangerously-skip-permissions"))
+    await rig.adapter.dispose()
+  }
+
+  @Test func aSettingsFileThatDisablesBypassOmitsTheFlag() async throws {
+    let rig = try Rig()
+    try rig.disableBypass()
+    _ = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+    let argv = try #require(try rig.launches().first)
+    #expect(!argv.contains("--allow-dangerously-skip-permissions"))
+    await rig.adapter.dispose()
+  }
+
+  /// The rig's environment reaches the policy: its CLAUDE_CONFIG_DIR is the folder read.
+  @Test func theRigsConfigDirSettingsReachThePolicy() async throws {
+    let rig = try Rig()
+    let config = try #require(rig.projects.split(separator: "/").dropLast().joined(separator: "/"))
+    try #"{"permissions":{"disableBypassPermissionsMode":"disable"}}"#.write(
+      toFile: "/" + config + "/settings.json", atomically: true, encoding: .utf8)
+    _ = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+    let argv = try #require(try rig.launches().first)
+    #expect(!argv.contains("--allow-dangerously-skip-permissions"))
+    await rig.adapter.dispose()
+  }
+
+  @Test func readingCommandsDoesNotPassTheFlag() async throws {
+    let rig = try Rig()
+    _ = try await rig.adapter.readCommands()
+    let read = try #require(try rig.logLines().first { $0["commandRead"] != nil })
+    let argv = read["commandRead"]?.arrayValue?.compactMap(\.stringValue) ?? []
+    #expect(!argv.isEmpty)
+    #expect(!argv.contains("--allow-dangerously-skip-permissions"))
+    await rig.adapter.dispose()
+  }
+
   /// A dispose is final: no `claude` process starts after it.
   @Test func aDisposedAdapterStartsNoProcessAgain() async throws {
     let rig = try Rig()

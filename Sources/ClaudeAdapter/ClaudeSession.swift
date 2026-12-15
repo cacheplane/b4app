@@ -16,6 +16,8 @@ actor ClaudeSession {
     var model: String?
     /// Nil leaves the mode to Claude Code's own settings.
     var permissionMode: String?
+    /// Whether the launch passes `--allow-dangerously-skip-permissions` (`ClaudeBypassPolicy`).
+    var allowBypass: Bool = false
     var addDirectories: [String] = []
     var handshakeTimeout: Duration = .seconds(30)
   }
@@ -59,6 +61,7 @@ actor ClaudeSession {
     }
     launch.model = options.model
     launch.permissionMode = options.permissionMode
+    launch.allowBypass = options.allowBypass
     launch.addDirectories = options.addDirectories
     let child = try StreamingProcess.start(
       executable: options.executablePath, arguments: launch.arguments,

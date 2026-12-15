@@ -51,6 +51,22 @@ private let clean = ["PATH": "/usr/bin"]
 }
 
 @Suite struct ClaudeStreamTests {
+  @Test func theAllowFlagFollowsThePermissionMode() throws {
+    var options = ClaudeStream.LaunchOptions()
+    #expect(!options.arguments.contains("--allow-dangerously-skip-permissions"))
+    options.allowBypass = true
+    options.permissionMode = "plan"
+    let args = options.arguments
+    let mode = try #require(args.firstIndex(of: "--permission-mode"))
+    #expect(
+      Array(args[mode...(mode + 2)]) == [
+        "--permission-mode", "plan", "--allow-dangerously-skip-permissions",
+      ])
+    options.permissionMode = nil
+    #expect(options.arguments.contains("--allow-dangerously-skip-permissions"))
+    #expect(!options.arguments.contains("--dangerously-skip-permissions"))
+  }
+
   @Test func buildsLaunchArgumentsInSdkOrder() {
     var options = ClaudeStream.LaunchOptions()
     options.resumeSessionId = "sess_1"

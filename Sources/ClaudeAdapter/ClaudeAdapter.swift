@@ -33,6 +33,7 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
   private let executablePath: String?
   private let environment: [String: String]
   private let clientVersion: String
+  private let managedSettingsPath: String
   private var sessions: [String: ClaudeSession] = [:]
   /// Per live session, what its process was launched with or last switched to.
   private var applied: [String: Settings] = [:]
@@ -69,8 +70,10 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
 
   public init(
     connectionId: String, executablePath: String?,
-    environment: [String: String] = ProcessInfo.processInfo.environment, clientVersion: String = "0.0.0"
+    environment: [String: String] = ProcessInfo.processInfo.environment, clientVersion: String = "0.0.0",
+    managedSettingsPath: String? = nil
   ) {
+    self.managedSettingsPath = managedSettingsPath ?? ClaudeBypassPolicy.managedSettingsPath
     self.connectionId = connectionId
     self.executablePath = executablePath
     self.environment = environment
@@ -178,7 +181,11 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
       options: ClaudeSession.Options(
         executablePath: path, environment: environment, workingDirectory: workingDirectory, sessionId: id,
         resume: resume, clientVersion: clientVersion, model: settings.model,
-        permissionMode: settings.permission, addDirectories: settings.directories))
+        permissionMode: settings.permission,
+        allowBypass: ClaudeBypassPolicy.allowsBypass(
+          workingDirectory: workingDirectory, environment: environment,
+          managedSettingsPath: managedSettingsPath),
+        addDirectories: settings.directories))
     do {
       try await session.start()
     } catch {

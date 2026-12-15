@@ -8,6 +8,8 @@ public enum ClaudeStream {
   public struct LaunchOptions: Sendable, Equatable {
     /// Nil omits `--permission-mode`, so Claude Code's own settings choose the mode ("As configured").
     public var permissionMode: String?
+    /// Appends `--allow-dangerously-skip-permissions`, so a later switch into bypass needs no restart.
+    public var allowBypass = false
     public var settingSources: [String] = ["user", "project", "local"]
     public var includePartialMessages = true
     public var answerPermissions = true
@@ -30,6 +32,7 @@ public enum ClaudeStream {
       if let resumeSessionId { args += ["--resume", resumeSessionId] }
       if !settingSources.isEmpty { args += ["--setting-sources", settingSources.joined(separator: ",")] }
       if let permissionMode { args += ["--permission-mode", permissionMode] }
+      if allowBypass { args.append("--allow-dangerously-skip-permissions") }
       if includePartialMessages { args.append("--include-partial-messages") }
       if replayUserMessages { args.append("--replay-user-messages") }
       for dir in addDirectories { args += ["--add-dir", dir] }
