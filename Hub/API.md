@@ -73,7 +73,7 @@ in whole seconds.
 | 409 | `relocated` | request | `GET /v1/devices/self/link` reached an instance other than the one serving this user's links; `details.instanceId` names that instance. No socket is opened. Retry at once, at most 3 times, then with the normal backoff (see *Link*, *More than one instance*). |
 | 410 | `resync_required` | request | The pull cursor is older than the retention horizon: the hub has pruned the changes after it. Restore from `GET /v1/snapshot` (see *Horizon*). |
 | 413 | `payload_too_large` | request | A push body over 32 MiB. (A change whose `value` is over 2 MiB is rejected per change instead; see `POST /v1/changes`.) |
-| 429 | `rate_limited` | request | Too many sign-in requests from this client this minute (see *Sign-in*, *Rate limits*); a device opened too many relay links in a minute (the upgrade is refused before it happens); or a user minted an eleventh pairing code in an hour. Always with `details.retryAfterMs`; on the link it is also a `reply` error for a command over its limits (see *Link*, *Commands*). |
+| 429 | `rate_limited` | request | Too many sign-in or enrollment requests from this client this minute (see *Sign-in*, *Rate limits*); a device opened too many relay links in a minute (the upgrade is refused before it happens); or a user minted an eleventh pairing code in an hour. Always with `details.retryAfterMs`; on the link it is also a `reply` error for a command over its limits (see *Link*, *Commands*). |
 | 500 | `internal_error` | execution | Any unexpected failure; the cause is logged on the hub, never sent. |
 | 503 | `not_ready` | execution | `/readyz`: the database is unreachable, migrations are pending, the relay probe failed (`details.relay: "failed"`), or this instance's heartbeat is stale (`details.instances: "stale"`). |
 | 503 | `shutting_down` | execution | `/readyz` after SIGTERM. |
@@ -104,6 +104,7 @@ frame (a problem with the link or a frame) or in a `reply`'s `error` (a problem 
 | Other request bodies | 2 MiB (axum's default) | `POST /v1/enroll`, `POST /v1/auth/passkey/finish`, `PUT /v1/me/profile`, `POST /v1/me/passkeys/finish`, and the Apple routes |
 | Sign-in begins | 20 per client IP per minute | `POST /v1/auth/passkey/begin`, `POST /v1/me/passkeys/begin`, `POST /v1/auth/apple/begin`, `GET /v1/auth/apple/start`, and `POST /v1/me/apple`, together; over it, `429 rate_limited` |
 | Sign-in finishes | 10 per client IP per minute | `POST /v1/auth/passkey/finish`, `POST /v1/me/passkeys/finish`, `POST /v1/auth/apple/native`, `POST /v1/auth/apple/callback`, `POST /v1/auth/handoff`, `POST /v1/me/apple/native`, `POST /v1/me/apple/handoff`, `POST /v1/me/step-up/passkey/finish`, `POST /v1/me/step-up/apple/native`, `POST /v1/me/step-up/apple/handoff`, `POST /v1/me/step-up/code`, and `POST /v1/pairing-codes/check`, together, counted before the token is checked or the body read; over it, `429 rate_limited` |
+| Enrollments | 10 per client IP per minute | `POST /v1/enroll`, counted on its own (an enrollment never spends a sign-in finish), before the token is checked or the body read; over it, `429 rate_limited` |
 | Full name | 1 to 200 characters after trimming | `PUT /v1/me/profile` |
 | Ceremony lifetime | 5 minutes, single use | a `ceremonyId` from a begin |
 | Handoff lifetime | 2 minutes, single use | the code in the web flow's redirect |
@@ -215,6 +216,7 @@ up.
 `token` appears in this response and nowhere else; keep it in the Keychain. `deviceId` is the
 reused device's id when one was reused, a new one otherwise. Errors:
 `400 invalid_request`, `401 invalid_code`, `401 unauthorized` and `409 merge_refused` (below),
+`429 rate_limited` (an enrollment, counted before the token is checked or the body read),
 `503 maintenance`.
 
 **Merging a phone-only account.** A phone already signed in to an account of its own (one it

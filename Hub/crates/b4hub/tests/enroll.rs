@@ -429,14 +429,13 @@ async fn invalid_requests_and_credentials_are_all_the_json_envelope(pool: PgPool
         assert_eq!(error_code(&response), "invalid_request", "{body}");
     }
     // A body that is not declared as JSON is refused as an invalid request, not a plain-text 415.
-    let response = serve::router(state.clone())
-        .oneshot(
-            Request::post("/v1/enroll")
-                .body(Body::from(enroll_body(&code)))
-                .unwrap(),
-        )
-        .await
+    let mut request = Request::post("/v1/enroll")
+        .body(Body::from(enroll_body(&code)))
         .unwrap();
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([192, 0, 2, 7], 50_000))));
+    let response = serve::router(state.clone()).oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
     let envelope: Value = serde_json::from_slice(&bytes).unwrap();
@@ -1111,6 +1110,49 @@ async fn checks_are_limited_per_client(pool: PgPool) {
     assert_eq!(error_code(&body), "rate_limited");
     let (status, _) = check(&state, None, "BCDFGHJK").await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// Enrolling has its own per-client limit: past it, a request is refused before its code is
+/// looked at, and a good code sent then is not used up.
+#[sqlx::test(migrations = false)]
+async fn enrollments_are_limited_per_client(pool: PgPool) {
+    let (admin, state) = migrated(&pool).await;
+    let seeded = seed_blove(&admin).await;
+    for attempt in 0..b4hub::auth_limits::ENROLL_PER_MINUTE {
+        let (status, body) = send(
+            &state,
+            "POST",
+            "/v1/enroll",
+            None,
+            Some(&enroll_body("BCDFGHJK")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{attempt}: {body}");
+        assert_eq!(error_code(&body), "invalid_code", "{attempt}");
+    }
+    let code = fresh_code(&admin, &seeded).await;
+    let (status, body) = send(
+        &state,
+        "POST",
+        "/v1/enroll",
+        None,
+        Some(&enroll_body(&code)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(error_code(&body), "rate_limited");
+    // Another client is counted on its own, and the refused code still enrolls.
+    let mut request = Request::builder()
+        .method("POST")
+        .uri("/v1/enroll")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(enroll_body(&code)))
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([198, 51, 100, 9], 50_000))));
+    let response = serve::router(state.clone()).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
 }
 
 // ---- Reusing this device (D-096, X3) ----
