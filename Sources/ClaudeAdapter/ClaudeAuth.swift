@@ -67,12 +67,12 @@ public enum ClaudeAuth {
   }
 
   public static func readStatus(
-    executable: String, environment env: [String: String]
+    executable: String, environment env: [String: String], timeout: Duration = .seconds(15)
   ) async -> (status: ClaudeAuthStatus?, raw: String) {
     guard
       let result = try? await CommandRunner.run(
         executable, ["auth", "status", "--json"],
-        options: CommandOptions(timeout: .seconds(15), environment: env))
+        options: CommandOptions(timeout: timeout, environment: env))
     else { return (nil, "") }
     return (ClaudeAuthStatus.parse(result.stdout), result.stdout)
   }
