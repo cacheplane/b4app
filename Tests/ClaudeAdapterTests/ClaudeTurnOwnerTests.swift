@@ -72,9 +72,16 @@ import WorkspaceProtocol
     #expect(!run.events.contains(where: isRuntimeAck))
     let finished = finishes(run.events)
     #expect(finished.map { $0.nativeIds["turnId"] } == [uuids[0], uuids[1]])
+    // The first turn's background shell (D-295) closes in the wake-up, under the turn that started it.
+    let shell = "toolu_014GafwXnuqVCe3qHxDPqbQr"
+    let isShell: (AdapterEvent) -> Bool = { $0.nativeIds["itemId"] == shell }
     for line in 22...46 {
-      #expect(run.byLine[line].allSatisfy { $0.nativeIds["turnId"] == uuids[1] }, "line \(line)")
+      #expect(
+        run.byLine[line].allSatisfy { isShell($0) || $0.nativeIds["turnId"] == uuids[1] }, "line \(line)")
     }
+    let close = try #require(run.byLine[22...46].joined().first { isShell($0) && $0.kind == .toolCompleted })
+    #expect(close.nativeIds["turnId"] == uuids[0])
+    #expect(close.payload["item"]?["status"]?.stringValue == "completed")
     #expect(!run.byLine[22...46].joined().isEmpty)
     #expect(finishes(run.byLine[36]).isEmpty)
     #expect(finishes(run.byLine[46]).count == 1)

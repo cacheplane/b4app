@@ -1581,7 +1581,7 @@ public actor SessionService {
           // whose count is above zero.
           if raw.kind == .toolStarted || raw.kind == .toolCompleted, let turnId = item.turnId {
             let counted = try db.turn(id: turnId)?.openWork ?? 0
-            if item.payload["agent"]?.boolValue == true || counted > 0 { recount = turnId }
+            if DisplayItem.isBackgroundWork(item.payload) || counted > 0 { recount = turnId }
           }
         } else {
           return
@@ -1763,7 +1763,7 @@ public actor SessionService {
     let ids = try items ?? openAgentItems(threadId: threadId, turns: db.turnsWithOpenWork(threadId: threadId))
     for id in ids {
       guard let current = try db.displayItem(id: id), current.threadId == threadId,
-        current.payload["agent"]?.boolValue == true,
+        DisplayItem.isBackgroundWork(current.payload),
         current.payload["status"]?.stringValue == "inProgress",
         let stored = try db.updateDisplayItem(
           id: id,

@@ -201,6 +201,55 @@ import WorkspaceProtocol
     await rig.adapter.dispose()
   }
 
+  /// The background shell's call in `background-shell-wake` and its task.
+  private static let shell = "toolu_01JgSNVtZKkDfzPyKJSA6v6V"
+  private static let shellTask = "bc5319n5a"
+
+  private static func isShellClose(_ event: AdapterEvent) -> Bool {
+    event.kind == .toolCompleted && event.nativeIds["itemId"] == shell
+      && event.payload["item"]?["status"]?.stringValue != "inProgress"
+  }
+
+  /// Claude Code's `interrupt` spares background shells, so Stop ends an open shell with `stop_task` for
+  /// its task (D-295); with no notification, the stop's wait closes it `stopped`.
+  @Test func stopEndsABackgroundShellWithStopTask() async throws {
+    let rig = try Rig()
+    await rig.adapter.setStopWait(.milliseconds(300))
+    let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+    // Through line 18: the turn has ended and the shell runs; its notification (line 21) never comes.
+    let path = try cut(rig, Array(fixtureLines("background-shell-wake")[0...18]))
+    let receipt = try await rig.turn(ref, "replay \(path)")
+    try await rig.collector.waitFor {
+      $0.kind == .turnFinished && $0.nativeIds["turnId"] == receipt.nativeTurnId
+    }
+    try await rig.adapter.stopOpenWork(ref)
+    let stops = try rig.controls("stop_task")
+    #expect(stops.count == 1)
+    #expect(stops.first?["request"]?["task_id"]?.stringValue == Self.shellTask)
+    let close = try await rig.collector.waitFor(Self.isShellClose)
+    #expect(close.payload["item"]?["status"]?.stringValue == "stopped")
+    #expect(close.nativeIds["turnId"] == receipt.nativeTurnId)
+    await rig.adapter.dispose()
+  }
+
+  /// A shell whose `stop_task` Claude Code refuses is not taken for stopped: Stop says it was not
+  /// confirmed, and the shell stays open past the wait.
+  @Test func aRefusedShellStopLeavesTheShellOpen() async throws {
+    let rig = try Rig(environment: ["FAKE_CLAUDE_REJECT_CONTROL": "stop_task"])
+    await rig.adapter.setStopWait(.milliseconds(200))
+    let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))
+    let path = try cut(rig, Array(fixtureLines("background-shell-wake")[0...18]))
+    let receipt = try await rig.turn(ref, "replay \(path)")
+    try await rig.collector.waitFor {
+      $0.kind == .turnFinished && $0.nativeIds["turnId"] == receipt.nativeTurnId
+    }
+    let refused = await #expect(throws: WorkspaceError.self) { try await rig.adapter.stopOpenWork(ref) }
+    #expect(refused?.code == .cancellationUnconfirmed)
+    try await Task.sleep(for: .milliseconds(600))
+    #expect(!(await rig.collector.events.contains(where: Self.isShellClose)))
+    await rig.adapter.dispose()
+  }
+
   @Test func aRestartingSendIsRefusedWhileAgentsRun() async throws {
     let rig = try Rig()
     let ref = try await rig.adapter.createSession(NewSessionInput(workingDirectory: rig.workDir))

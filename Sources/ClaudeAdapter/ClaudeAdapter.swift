@@ -517,13 +517,16 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
     return cleared || bypassing || Set(wanted.directories) != Set(current.directories)
   }
 
-  /// A restart would kill the session's background agents: refused while any runs (reason `open_work`).
+  /// A restart would kill the session's background agents and shells: refused while any runs (reason
+  /// `open_work`).
   private func refuseUnderOpenWork(_ id: String) throws {
     let open = trackers[id]?.openAgentIds.count ?? 0
     guard open > 0 else { return }
+    let shells = trackers[id]?.openShellTasks.count ?? 0
+    let noun = shells == open ? "command" : shells == 0 ? "agent" : "task"
     throw WorkspaceError(
       .protocolInvalid,
-      "This send would restart Claude Code and end the \(open == 1 ? "agent" : "\(open) agents") still working. Wait for \(open == 1 ? "it" : "them") to finish, or stop \(open == 1 ? "it" : "them"), then send again.",
+      "This send would restart Claude Code and end the \(open == 1 ? noun : "\(open) \(noun)s") still working. Wait for \(open == 1 ? "it" : "them") to finish, or stop \(open == 1 ? "it" : "them"), then send again.",
       details: ["reason": "open_work", "openWork": .number(Double(open))])
   }
 
@@ -533,7 +536,8 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
   }
 
   /// The same `interrupt` control request as Stop: Claude Code kills its background agents, and their rows
-  /// close through their notifications. Nothing open (or no process): nothing is sent. The interrupt is
+  /// close through their notifications. The interrupt spares background shells, so each open shell is
+  /// ended with `stop_task` for its task (D-295). Nothing open (or no process): nothing is sent. The interrupt is
   /// marked on the tracker only while a turn runs, so a later turn is never taken for a stopped one. A
   /// notification can be lost (or its `task_started` never seen): `stopWait` after the interrupt, every
   /// agent that was open at the Stop and still is is closed `stopped`, so the open work cannot outlive
@@ -546,6 +550,7 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
     // The agents open at the Stop, taken before the interrupt goes out: while it is awaited the actor
     // handles the process's frames, and an agent launched meanwhile is not the Stop's to close.
     let agents = tracker.openAgentIds
+    let shells = tracker.openShellTasks
     let generation = tracker.generation
     if tracker.activeTurnUuid != nil { trackers[id]?.markInterruptRequested() }
     // `cancel_queued` cancels a steered message Claude Code has not taken.
@@ -557,7 +562,28 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
         .cancellationUnconfirmed,
         "Claude Code did not confirm the stop of its agents: \(WorkspaceError.from(error).message)")
     }
-    scheduleStopWait(sessionId: id, agents: agents, generation: generation)
+    // Each shell on its own: one that ended meanwhile is refused (its notification closes it), and the
+    // others are still stopped. A shell whose stop was not confirmed is left out of the wait, so it is
+    // never closed `stopped` while it may still run.
+    var unconfirmed: [String] = []
+    for task in shells {
+      do {
+        _ = try await session.control("stop_task", ["task_id": .string(task)], timeout: .seconds(15))
+      } catch {
+        unconfirmed.append(task)
+      }
+    }
+    let waiting = agents.filter { agent in
+      guard let task = trackers[id]?.task(ofCall: agent) else { return true }
+      return !unconfirmed.contains(task)
+    }
+    scheduleStopWait(sessionId: id, agents: waiting, generation: generation)
+    guard unconfirmed.isEmpty else {
+      throw WorkspaceError(
+        .cancellationUnconfirmed,
+        "Claude Code did not confirm the stop of \(unconfirmed.count == 1 ? "a background command" : "\(unconfirmed.count) background commands")."
+      )
+    }
   }
 
   /// Arm Stop's wait for `agents` (those open at the Stop), keyed like the hold's timer: a restart or an
