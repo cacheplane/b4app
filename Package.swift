@@ -120,6 +120,9 @@ let package = Package(
       swiftSettings: mainActorDefault),
 
     // Tests.
+    .target(
+      name: "CodexTestSupport", dependencies: ["CodexAdapter", "WorkspacePlatform", "WorkspaceProtocol"],
+      path: "Tests/CodexTestSupport", swiftSettings: concurrency),
     .testTarget(
       name: "WorkspaceProtocolTests", dependencies: ["WorkspaceProtocol"], swiftSettings: concurrency),
     .testTarget(name: "WorkspaceClientTests", dependencies: ["WorkspaceClient"], swiftSettings: concurrency),
@@ -149,7 +152,7 @@ let package = Package(
     .testTarget(
       name: "WorkspaceStorageTests", dependencies: ["WorkspaceStorage"], swiftSettings: concurrency),
     .testTarget(
-      name: "CodexAdapterTests", dependencies: ["CodexAdapter"], exclude: ["Fixtures"],
+      name: "CodexAdapterTests", dependencies: ["CodexAdapter", "CodexTestSupport"], exclude: ["Fixtures"],
       swiftSettings: concurrency),
     .testTarget(
       name: "ClaudeAdapterTests", dependencies: ["ClaudeAdapter"], exclude: ["Fixtures"],
@@ -158,7 +161,7 @@ let package = Package(
       name: "B4AdapterTests", dependencies: ["B4Adapter"], exclude: ["Fixtures"], swiftSettings: concurrency),
     .testTarget(
       name: "CoordinatorTests",
-      dependencies: ["Coordinator", "NIOTransport", "CodexAdapter", "ClaudeAdapter"],
+      dependencies: ["Coordinator", "NIOTransport", "CodexAdapter", "ClaudeAdapter", "CodexTestSupport"],
       swiftSettings: concurrency),
     // Model-level tests of the shared UI against a real in-process coordinator (macOS only).
     .testTarget(

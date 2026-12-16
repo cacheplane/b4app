@@ -1,3 +1,4 @@
+import CodexTestSupport
 import Foundation
 import Testing
 import WorkspaceProtocol
@@ -21,7 +22,9 @@ struct CodexRequestsLiveTests {
     let cwd: String
 
     /// `executablePath` nil is the installed `codex`; `config` adds `-c` overrides through a shim.
-    static func start(_ label: String, config: [String] = []) async throws -> Rig {
+    static func withThread(
+      _ label: String, config: [String] = [], _ body: (Rig) async throws -> Void
+    ) async throws {
       var executable: String?
       if !config.isEmpty {
         let shim = NSTemporaryDirectory() + "b4app-codex-shim-\(UUID().uuidString.prefix(8))"
@@ -39,7 +42,9 @@ struct CodexRequestsLiveTests {
       let cwd = NSTemporaryDirectory() + "b4app-codex-\(label)-\(UUID().uuidString.prefix(8))"
       try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
       let ref = try await adapter.createSession(NewSessionInput(workingDirectory: cwd, model: model))
-      return Rig(adapter: adapter, events: events, ref: ref, cwd: cwd)
+      try await withCodexTestThread(ref.nativeSessionId, tearDown: { await adapter.dispose() }) {
+        try await body(Rig(adapter: adapter, events: events, ref: ref, cwd: cwd))
+      }
     }
 
     func send(_ id: String, _ text: String) async throws -> String {
@@ -122,17 +127,18 @@ struct CodexRequestsLiveTests {
   }
 
   @Test func aFileChangeApprovalIsApprovedThenDeclined() async throws {
-    let rig = try await Rig.start("patch")
-    let approvedKinds = try await editTurn(rig, "patch-approve", name: "approved.txt", decision: .allowOnce)
-    #expect(approvedKinds.contains(RuntimeRequestKind.fileChangeApproval.rawValue), "\(approvedKinds)")
-    let approved = try? String(contentsOfFile: rig.cwd + "/approved.txt", encoding: .utf8)
-    #expect(
-      approved?.trimmingCharacters(in: .whitespacesAndNewlines) == "ok", "approved.txt: \(approved ?? "nil")")
+    try await Rig.withThread("patch") { rig in
+      let approvedKinds = try await editTurn(rig, "patch-approve", name: "approved.txt", decision: .allowOnce)
+      #expect(approvedKinds.contains(RuntimeRequestKind.fileChangeApproval.rawValue), "\(approvedKinds)")
+      let approved = try? String(contentsOfFile: rig.cwd + "/approved.txt", encoding: .utf8)
+      #expect(
+        approved?.trimmingCharacters(in: .whitespacesAndNewlines) == "ok",
+        "approved.txt: \(approved ?? "nil")")
 
-    let declinedKinds = try await editTurn(rig, "patch-decline", name: "declined.txt", decision: .deny)
-    #expect(declinedKinds.contains(RuntimeRequestKind.fileChangeApproval.rawValue), "\(declinedKinds)")
-    #expect(!FileManager.default.fileExists(atPath: rig.cwd + "/declined.txt"), "a declined edit landed")
-    await rig.adapter.dispose()
+      let declinedKinds = try await editTurn(rig, "patch-decline", name: "declined.txt", decision: .deny)
+      #expect(declinedKinds.contains(RuntimeRequestKind.fileChangeApproval.rawValue), "\(declinedKinds)")
+      #expect(!FileManager.default.fileExists(atPath: rig.cwd + "/declined.txt"), "a declined edit landed")
+    }
   }
 
   /// Codex 0.166.0 offers `request_user_input` only in Plan mode, which the app never sets, unless the
@@ -140,46 +146,46 @@ struct CodexRequestsLiveTests {
   /// app-server alone (a `-c` override through a shim; the owner's configuration is not touched), so the
   /// adapter's question path runs against the real runtime.
   @Test func aQuestionToTheOwnerIsAnswered() async throws {
-    let rig = try await Rig.start("question", config: ["features.default_mode_request_user_input=true"])
-    let turnId = try await rig.send(
-      "question",
-      "Use your request_user_input tool to ask me one multiple-choice question: which colour I prefer, "
-        + "with the options Red and Blue. Do not answer it yourself and do not guess. After I answer, reply "
-        + "with exactly the colour I chose and nothing else.")
-    var seen = Set<String>()
-    var answered = false
-    while let request = try await rig.nextRequest(turnId, seen: seen) {
-      seen.insert(request.nativeIds["requestId"]!)
-      let kind = request.payload["kind"]?.stringValue ?? "-"
-      print("live question request:", kind, request.payload["method"]?.stringValue ?? "-")
-      print("live question payload:", request.payload["request"] ?? .null)
-      guard kind == RuntimeRequestKind.userQuestion.rawValue, !answered else {
-        try await rig.respond(request, .decision(.deny))
-        continue
+    try await Rig.withThread("question", config: ["features.default_mode_request_user_input=true"]) { rig in
+      let turnId = try await rig.send(
+        "question",
+        "Use your request_user_input tool to ask me one multiple-choice question: which colour I prefer, "
+          + "with the options Red and Blue. Do not answer it yourself and do not guess. After I answer, reply "
+          + "with exactly the colour I chose and nothing else.")
+      var seen = Set<String>()
+      var answered = false
+      while let request = try await rig.nextRequest(turnId, seen: seen) {
+        seen.insert(request.nativeIds["requestId"]!)
+        let kind = request.payload["kind"]?.stringValue ?? "-"
+        print("live question request:", kind, request.payload["method"]?.stringValue ?? "-")
+        print("live question payload:", request.payload["request"] ?? .null)
+        guard kind == RuntimeRequestKind.userQuestion.rawValue, !answered else {
+          try await rig.respond(request, .decision(.deny))
+          continue
+        }
+        #expect(request.payload["answerable"]?.boolValue == true)
+        let questions = request.payload["request"]?["questions"]?.arrayValue ?? []
+        try #require(!questions.isEmpty, "a question with no questions")
+        var answers: [String: [String]] = [:]
+        for question in questions {
+          let id = try #require(question["id"]?.stringValue, "a question with no id: \(question)")
+          let labels = (question["options"]?.arrayValue ?? []).compactMap { $0["label"]?.stringValue }
+          answers[id] = [labels.first { $0.lowercased().contains("blue") } ?? "Blue"]
+        }
+        try await rig.respond(request, .answers(answers))
+        answered = true
       }
-      #expect(request.payload["answerable"]?.boolValue == true)
-      let questions = request.payload["request"]?["questions"]?.arrayValue ?? []
-      try #require(!questions.isEmpty, "a question with no questions")
-      var answers: [String: [String]] = [:]
-      for question in questions {
-        let id = try #require(question["id"]?.stringValue, "a question with no id: \(question)")
-        let labels = (question["options"]?.arrayValue ?? []).compactMap { $0["label"]?.stringValue }
-        answers[id] = [labels.first { $0.lowercased().contains("blue") } ?? "Blue"]
+      let finished = try await rig.finished(turnId)
+      let said = await rig.answer(turnId)
+      print("live question outcome:", finished.payload["outcome"]?.stringValue ?? "-", "answer:", said)
+      if !answered {
+        for event in await rig.events.events where event.nativeIds["turnId"] == turnId {
+          print("live question event:", event.kind.rawValue, "\(event.payload)".prefix(400))
+        }
       }
-      try await rig.respond(request, .answers(answers))
-      answered = true
+      #expect(answered, "Codex did not ask a question")
+      #expect(finished.payload["outcome"]?.stringValue == "completed", "\(finished.payload)")
+      #expect(said.lowercased().contains("blue"), "the answer did not follow the owner's choice")
     }
-    let finished = try await rig.finished(turnId)
-    let said = await rig.answer(turnId)
-    print("live question outcome:", finished.payload["outcome"]?.stringValue ?? "-", "answer:", said)
-    if !answered {
-      for event in await rig.events.events where event.nativeIds["turnId"] == turnId {
-        print("live question event:", event.kind.rawValue, "\(event.payload)".prefix(400))
-      }
-    }
-    #expect(answered, "Codex did not ask a question")
-    #expect(finished.payload["outcome"]?.stringValue == "completed", "\(finished.payload)")
-    #expect(said.lowercased().contains("blue"), "the answer did not follow the owner's choice")
-    await rig.adapter.dispose()
   }
 }

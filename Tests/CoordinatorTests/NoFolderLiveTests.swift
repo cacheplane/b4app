@@ -1,3 +1,4 @@
+import CodexTestSupport
 import Foundation
 import Testing
 import WorkspaceClient
@@ -17,13 +18,15 @@ struct NoFolderLiveTests {
 
   @Test func aCodexThreadWithNoFolderRunsInTheFolderTheAppMade() async throws {
     let h = try await Harness.start()
+    let connection: Connection
+    let started: ThreadStart.Result
     do {
-      let connection = try await h.client.request(
+      connection = try await h.client.request(
         ConnectionAdd.self, ConnectionAdd.Params(kind: .codex, label: "Live Codex"),
         options: RequestOptions(operationId: UUID().uuidString, timeout: .seconds(60))
       ).connection
       print("live connection:", connection.target)
-      let started = try await h.client.request(
+      started = try await h.client.request(
         ThreadStart.self,
         ThreadStart.Params(
           threadId: UUID().uuidString.lowercased(), connectionId: connection.id,
@@ -31,6 +34,13 @@ struct NoFolderLiveTests {
             "Run the shell command `pwd` and reply with only its output, the absolute path, and nothing else.",
           model: Self.model),
         options: RequestOptions(operationId: UUID().uuidString, timeout: .seconds(120)))
+    } catch {
+      await h.stop()
+      throw error
+    }
+    try await withCodexTestThread(
+      started.thread.nativeThreadId, executablePath: connection.target, tearDown: { await h.stop() }
+    ) {
       let thread = started.thread
       let folder = try #require(thread.context)
       print("live no-folder thread:", thread.id, "native:", thread.nativeThreadId, "folder:", folder)
@@ -54,10 +64,6 @@ struct NoFolderLiveTests {
       #expect(
         answer.contains((folder as NSString).lastPathComponent), "Codex did not run in the app's folder")
       #expect(try h.coordinator.database.listEnvironments().isEmpty)
-    } catch {
-      await h.stop()
-      throw error
     }
-    await h.stop()
   }
 }
