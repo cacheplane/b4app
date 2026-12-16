@@ -331,7 +331,7 @@ The Mac-only tables (`localServers`, `settings`, `usageReadings`, `tokenUsage`, 
 
 ## 4. How the three relate
 
-**What syncs.** The coordinator syncs eleven tables (`WorkspaceDatabase.syncedTables`): `connections`, `environments`, `environmentFolders`, `threads`, `turns`, `displayItems`, `backgroundTasks`, `runtimeRequests`, `drafts`, `connectionUsage`, `viewSettings`. The hub's `TableSpec` list holds the same eleven (D-304); `MirrorSchema.syncedTables` still names ten, without `backgroundTasks`, until the mirror plan adds it. Everything else is local to its store.
+**What syncs.** The coordinator syncs eleven tables (`WorkspaceDatabase.syncedTables`): `connections`, `environments`, `environmentFolders`, `threads`, `turns`, `displayItems`, `backgroundTasks`, `runtimeRequests`, `drafts`, `connectionUsage`, `viewSettings`. The hub's `TableSpec` list holds the same eleven (D-304); `MirrorSchema.syncedTables` names the same eleven, `backgroundTasks` included (mirror schema 13, D-308). Everything else is local to its store.
 
 **Mac to hub.** The trigger writes every change to the Mac's `changes`. `HubSync` sends unsynced rows in `seq` order through `SyncFilter` (`Sources/Coordinator/HubSync/SyncFilter.swift`), which drops non-synced tables, blanks `authReference`, `localServerId` and `target` on a `connections` insert and never sends updates of them or of `authMode`/`authHeaderName`, hashes a `nativeScope` containing `/` to `scope:<16 hex>`, and truncates payloads over 1 MiB. The hub appends to its `changes` (idempotent on `device_id`, `device_seq`), applies each change to its mirrored table if the parent exists and, for clocked columns, if the clock is greater, and answers `acceptedThrough`; the Mac then marks those rows `synced`.
 

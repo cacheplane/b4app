@@ -1104,6 +1104,84 @@ private final class WriteCounter: Sendable {
     if let failure { throw failure }
   }
 
+  @Test func aLateStopReplyNeverUndoesANewerSyncedRow() async throws {
+    let (store, h, socket) = try await runningTaskMirror()
+    let transport = MirrorTransport(store: store, version: "0.2.0", relay: h.relay)
+    let client = WorkspaceClient(transport: transport)
+    var failure: (any Error)?
+    do {
+      _ = try await client.ready()
+      var events = (await client.events()).makeAsyncIterator()
+      _ = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      let stopping = Task {
+        try await client.request(
+          BackgroundTaskStop.self, .init(taskId: "task-1"), options: RequestOptions(operationId: "op-stop"))
+      }
+      guard case .command(let id, .backgroundTaskStop, _, _, _) = try await RelayHarness.nextCommand(socket)
+      else {
+        Issue.record("expected backgroundTask.stop")
+        return
+      }
+      // Sync brings the stopped row before the Mac's reply arrives.
+      transport.publish(
+        try store.apply([
+          change("backgroundTasks", "task-1", "update", column: "status", value: "stopped"),
+          change(
+            "backgroundTasks", "task-1", "update", column: "updatedAt", value: "2026-10-31T10:05:02.000Z"),
+        ]))
+      let synced = try await collect(&events, until: .backgroundTaskChanged)
+      #expect(synced.last?.payload["backgroundTask"]?["status"] == "stopped")
+      socket.deliver(
+        .reply(id: id, result: try JSONValue(encoding: BackgroundTaskStop.Result(tasks: [stoppingTask1()]))))
+      // The caller still gets the Mac's reply as it is.
+      #expect(try await stopping.value.tasks == [stoppingTask1()])
+      // No task event for the reply: the next one is the marker the Mac relays after it.
+      socket.deliver(.event(marker()))
+      let seen = try await collect(&events, until: .turnStateChanged)
+      #expect(seen.map(\.kind) == [.turnStateChanged])
+      let read = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      #expect(read.backgroundTasks.map(\.status) == ["stopped"])
+    } catch { failure = error }
+    await client.close()
+    await h.relay.stop()
+    if let failure { throw failure }
+  }
+
+  @Test func aRemovedTaskDropsItsHeldReply() async throws {
+    let (store, h, socket) = try await runningTaskMirror()
+    let transport = MirrorTransport(store: store, version: "0.2.0", relay: h.relay)
+    let client = WorkspaceClient(transport: transport)
+    var failure: (any Error)?
+    do {
+      _ = try await client.ready()
+      _ = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      _ = try await stop(client, socket, .init(taskId: "task-1"), reply: [stoppingTask1()])
+      transport.publish(try store.apply([change("backgroundTasks", "task-1", "delete")]))
+      let read = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      #expect(read.backgroundTasks.isEmpty)
+    } catch { failure = error }
+    await client.close()
+    await h.relay.stop()
+    if let failure { throw failure }
+  }
+
+  @Test func leavingTheThreadDiscardsItsHeldReply() async throws {
+    let (store, h, socket) = try await runningTaskMirror()
+    let client = WorkspaceClient(transport: MirrorTransport(store: store, version: "0.2.0", relay: h.relay))
+    var failure: (any Error)?
+    do {
+      _ = try await client.ready()
+      _ = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      _ = try await stop(client, socket, .init(taskId: "task-1"), reply: [stoppingTask1()])
+      _ = try await client.request(ThreadRead.self, .init(threadId: "thread-2"))
+      let read = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      #expect(read.backgroundTasks.map(\.status) == ["running"])
+    } catch { failure = error }
+    await client.close()
+    await h.relay.stop()
+    if let failure { throw failure }
+  }
+
   @Test func stopAllSendsTheThreadAndOverlaysEveryRow() async throws {
     let (store, h, socket) = try await runningTaskMirror()
     let client = WorkspaceClient(transport: MirrorTransport(store: store, version: "0.2.0", relay: h.relay))

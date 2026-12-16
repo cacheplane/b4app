@@ -688,18 +688,24 @@ public final class MirrorTransport: WorkspaceTransport {
   }
 
   /// Answers `backgroundTask.stop` with the Mac's reply. Under one hold of the lock, so the events go out
-  /// ahead of the answer: each returned row is held in its thread's overlay (the open thread has one) and
-  /// announced with `background_task.changed`.
+  /// ahead of the answer: each returned row newer than the mirror's is held in its thread's overlay (the
+  /// open thread has one) and announced with `background_task.changed`. The answer is the reply unchanged.
   private func answerStop(_ requestId: String, _ value: JSONValue) throws {
+    // An undecodable reply goes to the caller as it is, with nothing held or announced, on purpose.
     let returned = (try? value.decode(BackgroundTaskStop.Result.self))?.tasks ?? []
-    var owners: [String: String] = [:]
-    for task in returned where owners[task.threadId] == nil {
-      owners[task.threadId] = (try? store.thread(id: task.threadId))?.connectionId ?? ""
-    }
     try state.withLock { state in
       guard !state.closed else { throw Self.closedError }
       var events: [AdapterEvent] = []
+      var owners: [String: String] = [:]
       for task in returned {
+        // Read under the lock, as `publish` and `thread.read` read: a row sync already applied (and
+        // announced) at or after the reply's is never undone by it.
+        if let stored = try? store.backgroundTask(id: task.id), stored.updatedAt >= task.updatedAt {
+          continue
+        }
+        if owners[task.threadId] == nil {
+          owners[task.threadId] = (try? store.thread(id: task.threadId))?.connectionId ?? ""
+        }
         state.overlays[task.threadId]?.tasks[task.id] = task
         if let event = try? AdapterEvent.backgroundTaskChanged(
           task, connectionId: owners[task.threadId] ?? "")
