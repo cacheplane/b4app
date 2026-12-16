@@ -19,30 +19,32 @@ enum BackgroundPageLayout {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
     /// The app's sync or account notice: the detail column's own inset is on the stack's root, which
-    /// this page covers, so the page draws it again under its own bar.
+    /// this page covers, so the page draws it again, first in its scrolling content (a top inset kept
+    /// the bar from drawing its title and subtitle, as the list found).
     @Environment(\.workspaceStatusBanner) private var statusBanner
 
+    /// The open rows the tiles draw (running and stopping), so the subtitle counts what the page shows.
     private var running: Int {
-      (model.detail?.thread.id == thread.id ? model.detail?.thread : nil).map {
-        $0.activity?.runningTasks ?? 0
-      } ?? thread.activity?.runningTasks ?? 0
+      guard let detail = model.detail, detail.thread.id == thread.id else { return 0 }
+      return detail.backgroundTasks.filter(\.isOpen).count
     }
 
     var body: some View {
       BackgroundTasksView(
         model: model, thread: thread, isOnScreen: scenePhase == .active,
         columns: BackgroundPageLayout.columns(for: typeSize), margin: LLA.Metrics.margin,
-        scrollIdentifier: "background-page"
+        scrollIdentifier: "background-page",
+        header: AnyView(
+          VStack(spacing: 0) {
+            statusBanner?()
+            if let notice = model.threadNotice(for: thread) { HostNotice(message: notice) }
+          })
       )
-      .safeAreaInset(edge: .top, spacing: 0) {
-        VStack(spacing: 0) {
-          statusBanner?()
-          if let notice = model.threadNotice(for: thread) { HostNotice(message: notice) }
-        }
-      }
       .background(LLA.Color.bg)
       .navigationTitle("Background")
-      .navigationBarTitleDisplayMode(.large)
+      // Inline, a departure from the spec's collapsing large title (D-308): pushed in the detail
+      // column's own stack, whose root is inline, `.large` drew inline at rest on the Simulator anyway.
+      .navigationBarTitleDisplayMode(.inline)
       .navigationSubtitle(BackgroundTasksContent.subtitle(threadTitle: thread.title, running: running))
       .toolbar {
         ToolbarItem(placement: .primaryAction) { StopAllButton(model: model, thread: thread) }

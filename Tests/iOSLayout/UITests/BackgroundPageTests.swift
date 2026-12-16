@@ -109,6 +109,23 @@ final class BackgroundPageTests: XCTestCase {
       .tap()
   }
 
+  /// The page's title is drawn (its own pixels, not only an accessibility frame: an obscured title is
+  /// still exposed), and its subtitle names the thread in the page's bar. The title is inline (D-308),
+  /// so there is no large row to check.
+  @MainActor private func assertPageTitle(_ app: XCUIApplication, _ name: String) {
+    let heading = pageTitle(app)
+    XCTAssertTrue(heading.appears(within: 10))
+    let image = heading.screenshot()
+    let attachment = XCTAttachment(screenshot: image)
+    attachment.name = "\(name)-title"
+    attachment.lifetime = .keepAlways
+    add(attachment)
+    XCTAssertGreaterThan(foregroundFraction(image.image), 0.01, "The title is drawn")
+    let bar = app.navigationBars["Background"]
+    let subtitle = bar.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", first.1)).firstMatch
+    XCTAssertTrue(subtitle.exists, "The subtitle names the thread in the page's bar")
+  }
+
   @MainActor func testCapsuleLeadsTheMenuAndPushesThePage() {
     let app = launch()
     waitForThread(app)
@@ -125,6 +142,7 @@ final class BackgroundPageTests: XCTestCase {
     XCTAssertTrue(element(app, "background-page").appears(within: 10))
     XCTAssertFalse(app.buttons["composer-plus"].exists, "The page has no composer")
     shot(app, "background-page")
+    assertPageTitle(app, "background-page")
     app.terminate()
   }
 
@@ -261,6 +279,7 @@ final class BackgroundPageTests: XCTestCase {
     XCTAssertFalse(stopAll.isEnabled, "Stop all waits for the Mac")
     XCTAssertEqual(tiles(app).count, 3, "The tiles still show")
     shot(app, "background-offline")
+    assertPageTitle(app, "background-offline")
     app.terminate()
   }
 
@@ -284,6 +303,7 @@ final class BackgroundPageTests: XCTestCase {
     }
     XCTAssertLessThanOrEqual(pageTitle(app).frame.maxY, notice.minY, "The notice is under the title")
     shot(app, "background-sync-banner")
+    assertPageTitle(app, "background-sync-banner")
     app.terminate()
   }
 
@@ -313,6 +333,42 @@ final class BackgroundPageTests: XCTestCase {
     XCTAssertTrue(pageTitle(app).disappears(within: 10))
     tapBack(app)
     XCTAssertTrue(app.buttons["new-thread-dock"].appears(within: 30), "Back again returns to the list")
+    app.terminate()
+  }
+
+  /// A reply's notification for the thread under its page shows the transcript: a plain open drops the
+  /// page.
+  @MainActor func testAPlainNotificationOverThePageShowsTheTranscript() {
+    let app = launch(screen: "background-notification")
+    XCTAssertTrue(app.buttons["new-thread-dock"].appears(within: 60), "The app is at the list")
+    let task = app.buttons["fixture.open-task-notification"]
+    XCTAssertTrue(task.appears(within: 30))
+    task.tap()
+    XCTAssertTrue(pageTitle(app).appears(within: 30), "The task notification opens the page")
+    let plain = app.buttons["fixture.open-notification"]
+    XCTAssertTrue(plain.appears(within: 10), "The reply's notification can still be opened")
+    plain.tap()
+    XCTAssertTrue(pageTitle(app).disappears(within: 10), "A plain open drops the page")
+    XCTAssertTrue(title(app, first).appears(within: 10), "Thread-1's transcript shows")
+    XCTAssertTrue(app.buttons["composer-plus"].appears(within: 10), "The transcript's composer shows")
+    shot(app, "background-plain-notification")
+    app.terminate()
+  }
+
+  /// From the second tab, a swipe right from mid-screen pops the page, not the column or a tab.
+  @MainActor func testASwipeFromMidScreenReturnsToTheThreadFromTheSecondTab() {
+    let app = launch(tabs: "thread-2,thread-1,thread-3")
+    XCTAssertTrue(element(app, "fixture.tabs-open").appears(within: 60), "The fixture's tabs are open")
+    XCTAssertTrue(title(app, third).appears(within: 30), "Thread-3 is open")
+    let tab = element(app, "tab-\(first.0)")
+    XCTAssertTrue(tab.appears(within: 10))
+    tab.tap()
+    waitForThread(app)
+    push(app)
+    swipeBack(app, fromX: app.frame.width * 0.3, y: app.frame.height * 0.5)
+    onThread(app, "A swipe from mid-screen returns to thread-1")
+    XCTAssertFalse(title(app, third).exists, "Not the other neighbour")
+    shot(app, "background-back-second-mid")
     app.terminate()
   }
 
