@@ -73,7 +73,9 @@ final class BackgroundPageTests: XCTestCase {
   }
 
   @MainActor private func tapBack(_ app: XCUIApplication) {
-    app.navigationBars.buttons.element(boundBy: 0).tap()
+    // The bar on screen: the page's, or the thread's under it; never a hidden outer bar.
+    let bar = pageTitle(app).exists ? app.navigationBars["Background"] : app.navigationBars[first.1]
+    bar.buttons["BackButton"].firstMatch.tap()
   }
 
   /// Back from the page lands on thread-1, not the list or another tab.
@@ -98,7 +100,9 @@ final class BackgroundPageTests: XCTestCase {
   }
 
   /// Taps a running tile's Stop: the tile is one accessibility element (Stop is its action), so the
-  /// tap lands on the 44 pt target in its top trailing corner, 5 pt inside the card's edges.
+  /// tap lands on the middle of Stop's 44 pt iOS target in its top trailing corner. The card's
+  /// `LLA.Metrics.tilePadding` (12) less the target's `padding(-7)` puts the target 5 pt inside the
+  /// card's edges (`BackgroundTaskTile.stopControl`), so its middle is 5 + 22 = 27 pt in.
   @MainActor private func tapStop(on tile: XCUIElement) {
     tile.coordinate(withNormalizedOffset: .zero)
       .withOffset(CGVector(dx: tile.frame.width - 27, dy: 27))
@@ -257,6 +261,29 @@ final class BackgroundPageTests: XCTestCase {
     XCTAssertFalse(stopAll.isEnabled, "Stop all waits for the Mac")
     XCTAssertEqual(tiles(app).count, 3, "The tiles still show")
     shot(app, "background-offline")
+    app.terminate()
+  }
+
+  /// The app's sync notice is drawn on the pushed page too, under its bar.
+  @MainActor func testSyncBannerShowsOnThePage() {
+    let app = launch(notice: "sync")
+    waitForThread(app)
+    push(app)
+    let banner = element(app, "sync.banner")
+    XCTAssertTrue(banner.appears(within: 10), "The sync notice shows on the page")
+    // The banner's own text and buttons: its frame can reach the top of the screen (BannerLayoutTests).
+    let contents =
+      banner.descendants(matching: .staticText).allElementsBoundByIndex
+      + banner.descendants(matching: .button).allElementsBoundByIndex
+    let frames = contents.filter { $0.isHittable && $0.frame.height > 0 }.map(\.frame)
+    XCTAssertFalse(frames.isEmpty, "The notice's text is drawn")
+    let notice = frames.reduce(CGRect.null) { $0.union($1) }
+    for button in app.navigationBars["Background"].buttons.allElementsBoundByIndex
+    where button.frame.height > 0 {
+      XCTAssertFalse(button.frame.intersects(notice), "The notice covers \(button.identifier)")
+    }
+    XCTAssertLessThanOrEqual(pageTitle(app).frame.maxY, notice.minY, "The notice is under the title")
+    shot(app, "background-sync-banner")
     app.terminate()
   }
 

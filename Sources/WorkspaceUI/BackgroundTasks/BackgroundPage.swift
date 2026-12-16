@@ -18,6 +18,9 @@ enum BackgroundPageLayout {
     let thread: ConversationThread
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
+    /// The app's sync or account notice: the detail column's own inset is on the stack's root, which
+    /// this page covers, so the page draws it again under its own bar.
+    @Environment(\.workspaceStatusBanner) private var statusBanner
 
     private var running: Int {
       (model.detail?.thread.id == thread.id ? model.detail?.thread : nil).map {
@@ -32,7 +35,10 @@ enum BackgroundPageLayout {
         scrollIdentifier: "background-page"
       )
       .safeAreaInset(edge: .top, spacing: 0) {
-        if let notice = model.threadNotice(for: thread) { HostNotice(message: notice) }
+        VStack(spacing: 0) {
+          statusBanner?()
+          if let notice = model.threadNotice(for: thread) { HostNotice(message: notice) }
+        }
       }
       .background(LLA.Color.bg)
       .navigationTitle("Background")
