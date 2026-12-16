@@ -454,7 +454,7 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
   private func settle(id: String, wanted: Settings, workingDirectory: String) async throws -> String? {
     guard let live = sessions[id], await live.isRunning, var current = applied[id] else { return nil }
     // Claude Code changes its own mode (an approved ExitPlanMode leaves plan): what was applied follows
-    // what it reports, so a send still in the old mode asks for it again (D-312). A permission left to
+    // what it reports, so a send still in the old mode asks for it again (D-313). A permission left to
     // Claude Code's settings (nil) has nothing to drift from.
     if current.permission != nil, let reported = await live.reportedPermissionMode,
       reported != current.permission
