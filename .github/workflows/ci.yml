@@ -161,8 +161,8 @@ jobs:
           path: |
             .build
             ~/Library/Caches/org.swift.swiftpm
-          key: spm-v5-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
-          restore-keys: spm-v5-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-
+          key: spm-v6-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
+          restore-keys: spm-v6-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-
       - name: Format lint
         run: swift format lint --strict --recursive Sources Tests Apps Package.swift
       - name: Cache the pinned PostgreSQL archive
@@ -207,7 +207,7 @@ jobs:
           path: |
             .build
             ~/Library/Caches/org.swift.swiftpm
-          key: spm-v5-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
+          key: spm-v6-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
 
   # The debug iOS and macOS app builds, in one DerivedData, beside the test jobs. The beta builds
   # differ only in Config/Flavor-beta.xcconfig and are built at release, not here (D-244).

@@ -174,9 +174,6 @@ public struct ClaudeTurnTracker: Sendable {
   /// The background agents launched and not ended, by call id, in launch order.
   public var openAgentIds: [String] { agentLaunches.filter { openAgents[$0] != nil } }
 
-  /// The task of background agent call `id`, while it is known.
-  public func task(ofCall id: String) -> String? { openAgents[id]?.taskId ?? agentTasks[id] }
-
   /// The session's own background shells reported and not ended, by task id, in report order.
   public var openShellTaskIds: [String] { shellTasks.openIds }
 

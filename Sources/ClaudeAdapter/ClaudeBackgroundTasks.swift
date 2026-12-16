@@ -129,7 +129,8 @@ struct ClaudeShellTasks: Sendable {
   private static func record(_ callId: String, call: Call?, description: String?, ignored: Bool) -> ShellTask
   {
     ShellTask(
-      call: callId, turn: call?.turn, description: description, command: call?.input["command"]?.stringValue,
+      call: callId, turn: call?.turn, description: description ?? call?.input["description"]?.stringValue,
+      command: call?.input["command"]?.stringValue,
       monitor: call?.name == monitorToolName, ignored: ignored)
   }
 
@@ -161,7 +162,23 @@ struct ClaudeShellTasks: Sendable {
     ]
   }
 
-  private static func title(_ task: ShellTask) -> String? { task.command ?? task.description }
+  /// One line for the tile: the command's first non-empty line, trimmed. A command of several lines
+  /// (a heredoc, a script) gives the task's description instead, or its first line and " …" when
+  /// there is none. `details.command` keeps the whole text.
+  static func title(command: String?, description: String?) -> String? {
+    let description = description?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let described = description?.isEmpty == false ? description : nil
+    guard let command else { return described }
+    let lines = command.split(whereSeparator: \.isNewline)
+      .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    guard let first = lines.first else { return described }
+    if lines.count == 1 { return first }
+    return described ?? first + " …"
+  }
+
+  private static func title(_ task: ShellTask) -> String? {
+    title(command: task.command, description: task.description)
+  }
 
   private static func details(_ task: ShellTask) -> JSONValue {
     [
