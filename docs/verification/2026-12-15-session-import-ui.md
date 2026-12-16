@@ -1,6 +1,6 @@
 ## 2026-12-15: Mac session review and private previews
 
-[D-312](../decisions/D-312-mac-session-review.md) builds on [D-305](../decisions/D-305-session-discovery.md). This record distinguishes live provider traffic from real application components driven with synthetic data.
+[D-314](../decisions/D-314-mac-session-review.md) builds on [D-305](../decisions/D-305-session-discovery.md). This record distinguishes live provider traffic from real application components driven with synthetic data.
 
 ### Live native continuity
 
