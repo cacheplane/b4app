@@ -25,6 +25,20 @@ import WorkspaceProtocol
     holds = true
   }
 
+  /// Opens what `reveal` names and grows `shown` by whole pages until its row is inside the window, then
+  /// holds the view so the stream does not take it away. `entries` are the thread's entries drawn with
+  /// `reveal.groups` open.
+  func reveal(_ reveal: DenseTranscript.Reveal, in entries: [DenseTranscript.Entry]) {
+    open.formUnion(reveal.groups)
+    while shown < entries.count,
+      !DenseTranscript.window(entries, shown: shown).entries.contains(where: { $0.id == reveal.rowId })
+    {
+      shown += DenseTranscript.page
+    }
+    kept = nil
+    holds = true
+  }
+
   func toggle(_ group: String) {
     if open.contains(group) { open.remove(group) } else { open.insert(group) }
     holds = true
@@ -101,6 +115,8 @@ struct TranscriptView: View {
   var pendingStatus: String? = nil
   /// How many messages the reader has sent in this thread from this app (`WorkspaceModel.ownSends`).
   var sent = 0
+  /// A background task's "Show in Transcript": the step to scroll to, once, per `serial`.
+  var reveal: TranscriptReveal? = nil
   @State private var folds: TranscriptFolds
   /// The viewport just got shorter under a reader at the end, and the view is on its way back there.
   @State private var repinning = false
@@ -108,8 +124,10 @@ struct TranscriptView: View {
 
   init(
     detail: ThreadDetail, streams: MessageStreamStore, pending: PendingSend? = nil,
-    pendingStatus: String? = nil, sent: Int = 0, folds: TranscriptFolds = TranscriptFolds()
+    pendingStatus: String? = nil, sent: Int = 0, reveal: TranscriptReveal? = nil,
+    folds: TranscriptFolds = TranscriptFolds()
   ) {
+    self.reveal = reveal
     self.detail = detail
     self.streams = streams
     self.pending = pending
@@ -196,6 +214,11 @@ struct TranscriptView: View {
         folds.release()
         proxy.scrollTo("bottom", anchor: .bottom)
       }
+      // A background task's "Show in Transcript": open what holds its step, draw it, scroll to it.
+      .onChange(of: reveal) { _, request in
+        guard let request, request.threadId == detail.thread.id else { return }
+        reveal(request, proxy: proxy)
+      }
       // The same view shows the next thread. If a turn held this one, a `follow` that ran first in this
       // update saw the hold and did nothing, so the next thread is taken to its end here.
       .onChange(of: detail.thread.id) { _, _ in
@@ -203,6 +226,21 @@ struct TranscriptView: View {
         folds.reset()
         if held { proxy.scrollTo("bottom", anchor: .bottom) }
       }
+    }
+  }
+
+  private func reveal(_ request: TranscriptReveal, proxy: ScrollViewProxy) {
+    guard
+      let target = DenseTranscript.reveal(
+        itemId: request.itemId, items: detail.items, turns: detail.turns)
+    else { return }
+    let entries = DenseTranscript.entries(
+      items: detail.items, turns: detail.turns, open: folds.open.union(target.groups))
+    folds.reveal(target, in: entries)
+    // The row exists once the opened rows have been laid out.
+    Task { @MainActor in
+      await Task.yield()
+      proxy.scrollTo(target.rowId, anchor: .center)
     }
   }
 

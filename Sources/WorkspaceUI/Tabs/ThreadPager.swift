@@ -139,7 +139,8 @@ extension ThreadTabs.Side {
       if let live, live.thread.id == id {
         TranscriptView(
           detail: live, streams: model.streams, pending: model.pendingMessage(for: id),
-          pendingStatus: model.sendStatus(for: id), sent: model.ownSends(in: id))
+          pendingStatus: model.sendStatus(for: id), sent: model.ownSends(in: id),
+          reveal: model.transcriptReveal)
       } else if nearIds.contains(id), let detail = model.neighbourDetails[id] ?? held[id] {
         TranscriptView(detail: detail, streams: still)
           .allowsHitTesting(false)

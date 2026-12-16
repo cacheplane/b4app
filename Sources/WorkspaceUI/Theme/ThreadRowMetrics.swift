@@ -44,7 +44,8 @@ enum ThreadRowSize: Equatable, Sendable {
   /// The one place that decides which rows are full-size. `rank` is the state the list ranks the
   /// thread by (`ListLayout.rank`), so a held selected thread keeps its size.
   static func of(_ thread: ConversationThread, selection: ListLayout.Selection?) -> ThreadRowSize {
-    // Background tasks (a later plan) add: || runningTasks > 0 || failedTasks > 0
-    ListLayout.rank(thread, selection: selection) == .quiet ? .quiet : .full
+    // A thread with a background task is always full-size, whatever its state.
+    if ListLayout.hasTasks(thread) { return .full }
+    return ListLayout.rank(thread, selection: selection) == .quiet ? .quiet : .full
   }
 }
