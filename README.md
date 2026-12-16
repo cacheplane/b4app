@@ -249,7 +249,7 @@ B4APP_LIVE_CODEX=1 swift test --filter CodexLive
 B4APP_LIVE_CLAUDE=1 swift test --filter ClaudeLive
 ```
 
-To test import with another writer holding the session, release, restart and continuation, run `B4APP_LIVE_CODEX=1 B4APP_LIVE_CLAUDE=1 swift test --filter ThreadImportLiveTests`. This makes two inference calls per provider. To find the disposable session through discovery before importing it, add `B4APP_LIVE_DISCOVERY=1` to the same command. This also reads recent session metadata for the selected provider homes. Use dedicated test profiles.
+To test import with another writer holding the session, release, restart and continuation, run `B4APP_LIVE_CODEX=1 B4APP_LIVE_CLAUDE=1 swift test --filter ThreadImportLiveTests`. This makes two inference calls per provider. To [discover the disposable session before the first resume and verify its owner after restart](docs/verification/2026-12-15-live-session-discovery.md), add `B4APP_LIVE_DISCOVERY=1` to the same command. This also reads recent session metadata for the selected provider homes. Use dedicated test profiles.
 
 Run `Scripts/test-import-sync.py` for a separate [paired-device check](docs/verification/2026-12-15-import-contention-and-sync.md). It uses synthetic history, a temporary local hub and a disposable iPhone 17 Simulator. It needs Apple silicon, Xcode with an iOS 26 Simulator runtime, Rust and `./Scripts/fetch-postgres.sh`.
 

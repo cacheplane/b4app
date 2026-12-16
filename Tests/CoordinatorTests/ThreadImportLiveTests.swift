@@ -56,25 +56,26 @@ import WorkspaceProtocol
         ConnectionAdd.self, ConnectionAdd.Params(kind: kind, label: "Live import"),
         options: mutation()
       ).connection
-      try await verifyContention(h, connection, session: session, cwd: cwd, environment: environment)
       var params = ThreadImport.Params(
         connectionId: connection.id, nativeSessionId: session, workingDirectory: cwd)
       if environment["B4APP_LIVE_DISCOVERY"] == "1" {
-        // Explicit additional opt-in for a real local index. Never log unrelated metadata.
-        let page = try await h.client.request(ThreadDiscover.self, .init(connectionId: connection.id))
-        let selection = page.items.first { $0.nativeSessionId == session }
-        guard let selection, selection.state == .candidate, let path = selection.workingDirectory,
-          path == SessionService.canonicalDirectory(cwd)
+        // Discover before any resume, even the writer probe. Opening a session might index it.
+        let (selection, revision) = try await discover(h, connection.id, session: session)
+        guard selection.state == .candidate, let path = selection.workingDirectory,
+          path == SessionService.canonicalDirectory(cwd), let scope = connection.nativeScope
         else {
           throw WorkspaceError(
             .notFound, "The disposable session was absent or unavailable in the local index.")
         }
         params = .init(
           connectionId: connection.id, nativeSessionId: selection.nativeSessionId, workingDirectory: path,
-          expectedAccountId: h.coordinator.scope.account.id, expectedProfileRevision: page.profileRevision,
-          expectedNativeScope: connection.nativeScope)
+          expectedAccountId: h.coordinator.scope.account.id, expectedProfileRevision: revision,
+          expectedNativeScope: scope)
       }
-      thread = try await h.client.request(ThreadImport.self, params, options: mutation()).thread
+      let options = mutation()
+      try await verifyContention(
+        h, connection, params: params, options: options, cwd: cwd, environment: environment)
+      thread = try await h.client.request(ThreadImport.self, params, options: options).thread
       #expect(thread.nativeThreadId == session)
       #expect(thread.context == params.workingDirectory)
       let read = try await h.read(thread)
@@ -91,7 +92,13 @@ import WorkspaceProtocol
     let restarted = try await Harness.start(paths: paths)
     let turn: Turn
     do {
+      if environment["B4APP_LIVE_DISCOVERY"] == "1" {
+        let (owner, _) = try await discover(restarted, thread.connectionId, session: session)
+        #expect(owner.state == .owned)
+        #expect(owner.ownerThreadId == thread.id)
+      }
       let reopened = try await restarted.read(thread)
+      #expect(reopened.thread.id == thread.id)
       #expect(reopened.thread.nativeThreadId == session)
       #expect(reopened.thread.context == thread.context)
       #expect(reopened.turns.isEmpty)
@@ -127,6 +134,7 @@ import WorkspaceProtocol
       try #require(removed >= 4)
       try #require(db.displayItems(threadId: thread.id).isEmpty)
       let restored = try await cold.read(thread)
+      #expect(restored.thread.id == thread.id)
       #expect(restored.thread.nativeThreadId == session)
       #expect(restored.thread.context == thread.context)
       #expect(restored.thread.continuity == .available)
@@ -140,17 +148,41 @@ import WorkspaceProtocol
     await cold.stop()
   }
 
+  /// Keep unrelated metadata out of test diagnostics. Never fall back to the known ID.
+  private func discover(
+    _ h: Harness, _ connectionId: String, session: String
+  ) async throws -> (SessionCandidate, Int) {
+    let db = h.coordinator.database
+    let before = try db.changes(after: 0).last?.seq ?? 0
+    let page = try await h.client.request(ThreadDiscover.self, .init(connectionId: connectionId))
+    #expect(try db.changes(after: before).isEmpty)
+    guard let row = page.items.first(where: { $0.nativeSessionId == session }) else {
+      throw WorkspaceError(
+        .notFound,
+        "Disposable session missing from discovery (limited: \(page.limited), skipped: \(page.skipped)).")
+    }
+    return (row, page.profileRevision)
+  }
+
   /// A second native process owns this exact session. Release it before the real import
   /// in exercise(), so the same ID must be retryable with no failed adoption left behind.
   private func verifyContention(
-    _ h: Harness, _ connection: Connection, session: String, cwd: String, environment: [String: String]
+    _ h: Harness, _ connection: Connection, params: ThreadImport.Params, options: RequestOptions,
+    cwd: String, environment: [String: String]
   ) async throws {
+    let session = params.nativeSessionId
     func checkBusy() async throws {
+      if params.expectedAccountId != nil {
+        let (held, _) = try await discover(h, connection.id, session: session)
+        // An isolated app server may not see another server's lock until resume.
+        if connection.kind == .claude {
+          #expect(held.state == .busy)
+        } else {
+          #expect(held.state == .candidate || held.state == .busy)
+        }
+      }
       let failure = await #expect(throws: WorkspaceError.self) {
-        _ = try await h.client.request(
-          ThreadImport.self,
-          .init(connectionId: connection.id, nativeSessionId: session, workingDirectory: cwd),
-          options: mutation())
+        _ = try await h.client.request(ThreadImport.self, params, options: options)
       }
       #expect(failure?.details?["reason"]?.stringValue == "native_session_busy")
       try #require(h.coordinator.database.listThreads().isEmpty)

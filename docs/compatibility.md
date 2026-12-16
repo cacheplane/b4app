@@ -34,7 +34,7 @@ Both versions also passed [external writer contention and retry](verification/20
 
 `thread.discover` is a Mac socket read. Older coordinators return `method_unknown`. Await the socket hello before a reviewed `thread.import` and require `guardedSessionImportVersion` 1. Missing or unknown versions block submission. Unguarded known-ID import keeps its existing shape. No protocol version bump, migrations or phone relay changes.
 
-Codex CLI 0.166.0 accepted the index-only request in an isolated home with a synthetic saved session. A state-only index can be incomplete. The Claude Code 2.1.282 projects and registration layouts are covered by fixtures. Neither a successful listing nor a missing writer registration guarantees that import will succeed. See [discovery verification](verification/2026-12-15-session-discovery.md).
+Codex CLI 0.166.0 and Claude Code 2.1.282 passed [live discovery, guarded import and continuation after restart](verification/2026-12-15-live-session-discovery.md). A state-only index can be incomplete. Neither a successful listing nor a missing writer registration guarantees that import will succeed. See [fixture and device verification](verification/2026-12-15-session-discovery.md).
 
 ## Pinned dependencies
 
