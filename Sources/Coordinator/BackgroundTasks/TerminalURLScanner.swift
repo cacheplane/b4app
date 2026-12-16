@@ -2,7 +2,8 @@ import Foundation
 
 /// Finds a background terminal's first local URL in streamed output (the first 64 KiB, the first
 /// match). Terminal escapes are removed first; a URL, or an escape, cut by a chunk is held until
-/// the next chunk (or `finish()`) so a match is never taken short. `0.0.0.0` reads as `localhost`.
+/// the next chunk (or `finish()`) so a match is never taken short. `0.0.0.0` and `[::]` (every
+/// address, as Python's `http.server` prints it) read as `localhost`.
 struct TerminalURLScanner: Sendable {
   /// UTF-8 bytes fed, counting everything passed to `feed`, before the scanner gives up.
   static let limit = 64 * 1024
@@ -22,7 +23,7 @@ struct TerminalURLScanner: Sendable {
     pattern: incompleteEscapePattern)
   private static let addressRegex = try! NSRegularExpression(pattern: address)
   private static let address =
-    #"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?![\w-]|\.\w)(?::[0-9]{1,5})?(?:/[^\s"'<>)\]]*)?"#
+    #"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?![\w-]|\.\w)(?::[0-9]{1,5})?(?:/[^\s"'<>)\]]*)?"#
 
   mutating func feed(_ text: String) -> String? {
     if isDone { return nil }
@@ -103,8 +104,9 @@ struct TerminalURLScanner: Sendable {
     if held && range.upperBound == text.endIndex { return nil }
     var url = String(text[range])
     while let last = url.last, ".,;:".contains(last) { url.removeLast() }
-    if url.hasPrefix("http://0.0.0.0") || url.hasPrefix("https://0.0.0.0") {
-      url = url.replacingOccurrences(of: "://0.0.0.0", with: "://localhost")
+    // The regex puts the host right after the scheme, so the first "://" is the host's.
+    for any in ["://0.0.0.0", "://[::]"] {
+      if let range = url.range(of: any) { url.replaceSubrange(range, with: "://localhost") }
     }
     return url
   }
