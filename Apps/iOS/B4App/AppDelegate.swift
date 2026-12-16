@@ -67,14 +67,18 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
   // MARK: - UNUserNotificationCenterDelegate
 
-  /// In the foreground a notification shows unless its thread is open and on screen.
+  /// In the foreground a notification shows unless its thread is open and on screen (a task's, unless
+  /// its Background page is).
   nonisolated func userNotificationCenter(
     _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
     withCompletionHandler completionHandler: @escaping @Sendable (UNNotificationPresentationOptions) -> Void
   ) {
-    let threadId = ThreadLink.threadId(fromNotification: notification.request.content.userInfo)
+    let userInfo = notification.request.content.userInfo
+    let threadId = ThreadLink.threadId(fromNotification: userInfo)
+    let background = ThreadLink.opensBackground(fromNotification: userInfo)
     Task { @MainActor in
-      let onScreen = threadId.map { MirrorHost.shared.isOnScreen(threadId: $0) } ?? false
+      let onScreen =
+        threadId.map { MirrorHost.shared.isOnScreen(threadId: $0, background: background) } ?? false
       completionHandler(onScreen ? [] : [.banner, .list, .sound])
     }
   }
@@ -84,9 +88,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
     withCompletionHandler completionHandler: @escaping @Sendable () -> Void
   ) {
-    let threadId = ThreadLink.threadId(fromNotification: response.notification.request.content.userInfo)
+    let userInfo = response.notification.request.content.userInfo
+    let threadId = ThreadLink.threadId(fromNotification: userInfo)
+    let background = ThreadLink.opensBackground(fromNotification: userInfo)
     Task { @MainActor in
-      if let threadId {
+      if let threadId, background {
+        if MirrorHost.shared.isSignedIn { MirrorHost.shared.open(threadId: threadId, background: true) }
+      } else if let threadId {
         _ = MirrorHost.shared.handle(url: ThreadLink.url(threadId: threadId, scheme: AppInfo.urlScheme))
       }
       completionHandler()
