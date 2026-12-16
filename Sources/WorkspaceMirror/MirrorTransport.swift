@@ -57,6 +57,7 @@ public final class MirrorTransport: WorkspaceTransport {
   private let unavailable: String?
   private let relay: MirrorRelay?
   private let now: @Sendable () -> ContinuousClock.Instant
+  private let wallNow: @Sendable () -> Date
   /// The thread to watch, in the order threads are read; one task sends them to the relay.
   private let watchTargets: AsyncStream<String>.Continuation?
   private let tasks = Mutex<[Task<Void, Never>]>([])
@@ -170,7 +171,8 @@ public final class MirrorTransport: WorkspaceTransport {
   public init(
     store: MirrorStore, version: String, onLocalWrite: (@Sendable () -> Void)? = nil,
     unavailable: String? = nil, relay: MirrorRelay? = nil,
-    now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
+    now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
+    wallNow: @escaping @Sendable () -> Date = { Date() }
   ) {
     (incoming, continuation) = AsyncStream.makeStream(of: Data.self)
     self.store = store
@@ -179,6 +181,7 @@ public final class MirrorTransport: WorkspaceTransport {
     self.unavailable = unavailable
     self.relay = relay
     self.now = now
+    self.wallNow = wallNow
     let targets: AsyncStream<String>?
     if relay != nil {
       let (stream, targetContinuation) = AsyncStream.makeStream(of: String.self)
@@ -259,6 +262,7 @@ public final class MirrorTransport: WorkspaceTransport {
   /// Emits `connection.changed` per touched connection (its status and sign-in, and the whole row, so
   /// a new owner, label, or model list reaches the model as it does from the coordinator),
   /// `environment.changed` per touched environment, `thread.updated` per touched thread (with the row),
+  /// `background_task.changed` per touched task still held and `background_task.removed` per removed one,
   /// `viewSettings.changed` (with the stored settings) when the view settings row was written, and
   /// `message.completed` carrying the `displayItem` for each touched item of the thread last read. Does
   /// nothing once closed.
@@ -291,6 +295,18 @@ public final class MirrorTransport: WorkspaceTransport {
       let event = try? AdapterEvent.viewSettingsChanged(settings)
     {
       events.append(event)
+    }
+    for id in batch.touchedTaskIds.sorted() {
+      guard let task = try? store.backgroundTask(id: id),
+        let thread = try? store.thread(id: task.threadId),
+        let event = try? AdapterEvent.backgroundTaskChanged(task, connectionId: thread.connectionId)
+      else { continue }
+      events.append(event)
+    }
+    for removed in batch.removedTasks {
+      let owner = (try? store.thread(id: removed.threadId))?.connectionId ?? ""
+      events.append(
+        .backgroundTaskRemoved(id: removed.id, threadId: removed.threadId, connectionId: owner))
     }
     var owners: [String: String] = [:]
     for item in batch.touchedItems where owners[item.threadId] == nil {
@@ -533,9 +549,14 @@ public final class MirrorTransport: WorkspaceTransport {
     var turns = try store.turns(threadId: thread.id)
     var items = try store.items(threadId: thread.id)
     var requests = try store.requests(threadId: thread.id)
+    // A day of ended tasks, as the Mac's `thread.read` answers.
+    let endedSince = Timestamp.string(from: wallNow().addingTimeInterval(-24 * 60 * 60))
+    let tasks = try store.backgroundTasks(threadId: thread.id, endedSince: endedSince)
     guard let overlay else {
-      return ThreadRead.Result(
+      var result = ThreadRead.Result(
         thread: thread, turns: turns, items: items, requests: requests.filter { $0.state == .pending })
+      result.backgroundTasks = tasks
+      return result
     }
     let finished = Set(turns.filter { $0.status == .terminal }.map(\.id))
     for turn in overlay.turns.values {
@@ -559,9 +580,11 @@ public final class MirrorTransport: WorkspaceTransport {
     turns.sort { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
     items.sort { ($0.sequence, $0.id) < ($1.sequence, $1.id) }
     requests.sort { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
-    return ThreadRead.Result(
+    var result = ThreadRead.Result(
       thread: thread, turns: turns, items: items,
       requests: requests.filter { $0.state == .pending && !overlay.resolved.contains($0.id) })
+    result.backgroundTasks = tasks
+    return result
   }
 
   /// Makes `threadId` the open thread: the one whose items are published and the one watched. The

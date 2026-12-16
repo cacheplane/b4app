@@ -276,6 +276,70 @@ private final class WriteCounter: Sendable {
     if let failure { throw failure }
   }
 
+  @Test func threadReadCarriesOpenAndRecentlyEndedTasks() async throws {
+    let store = try MirrorStore.inMemory()
+    let fixture = try fixtureAsStored()
+    _ = try store.apply(Array(fixture.prefix(16)))
+    func row(_ id: String, endedAt: String) throws -> StoredChange {
+      change(
+        "backgroundTasks", id, "insert",
+        value: try JSONValue(
+          encoding: BackgroundTask(
+            id: id, threadId: "thread-1", runtime: "claude", nativeId: "native-\(id)",
+            status: "completed", endReason: "exited", startedAt: "2026-12-13T10:00:00.000Z",
+            endedAt: endedAt, updatedAt: endedAt)))
+    }
+    _ = try store.apply([
+      try row("task-a", endedAt: "2026-12-14T11:00:00.000Z"),
+      try row("task-b", endedAt: "2026-12-13T11:00:00.000Z"),
+    ])
+    let noon = try #require(Timestamp.date(from: "2026-12-14T12:00:00.000Z"))
+    let transport = MirrorTransport(store: store, version: "0.2.0", wallNow: { noon })
+    let client = WorkspaceClient(transport: transport)
+    var failure: (any Error)?
+    do {
+      _ = try await client.ready()
+      let read = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      #expect(read.backgroundTasks.map(\.id) == ["task-1", "task-a"])
+      let peek = try await client.request(ThreadRead.self, .init(threadId: "thread-1", peek: true))
+      #expect(peek.backgroundTasks.map(\.id) == ["task-1", "task-a"])
+    } catch { failure = error }
+    await client.close()
+    if let failure { throw failure }
+  }
+
+  @Test func aSyncedTaskIsAnnouncedAndARemovedOneIsToo() async throws {
+    let store = try MirrorStore.inMemory()
+    let fixture = try fixtureAsStored()
+    _ = try store.apply(Array(fixture.prefix(15)))
+    let transport = MirrorTransport(store: store, version: "0.2.0")
+    let client = WorkspaceClient(transport: transport)
+    var failure: (any Error)?
+    do {
+      _ = try await client.ready()
+      let events = await client.events()
+      transport.publish(try store.apply([fixture[15]]))
+      transport.publish(try store.apply([change("backgroundTasks", "task-1", "delete")]))
+      var received: [AdapterEvent] = []
+      for await envelope in events {
+        received.append(envelope.event)
+        if received.count == 4 { break }
+      }
+      #expect(
+        received.map(\.kind) == [
+          .threadUpdated, .backgroundTaskChanged, .threadUpdated, .backgroundTaskRemoved,
+        ])
+      let changed = received[1]
+      #expect(changed.payload["backgroundTask"]?["id"] == "task-1")
+      #expect(changed.threadId == "thread-1" && changed.connectionId == "conn-1")
+      let removed = received[3]
+      #expect(removed.payload["id"] == "task-1" && removed.payload["threadId"] == "thread-1")
+      #expect(removed.threadId == "thread-1" && removed.connectionId == "conn-1")
+    } catch { failure = error }
+    await client.close()
+    if let failure { throw failure }
+  }
+
   /// A connection's change carries the whole row, so a client sees its new owner (a Mac that
   /// re-announced its rows, D-184), label, or models, not only its status. Without the row the phone
   /// kept the old owner until relaunched and offered no connection for the Mac's environments.
