@@ -332,7 +332,7 @@ struct ThreadListView: View {
   /// The scroll id of the first working row Hidden's row opens, which the sidebar brings into view as
   /// they open; nil unless Hidden stows something.
   static func hiddenOpenedScrollTarget(_ layout: ListLayout) -> String? {
-    guard case .needsYouFirst(_, .hidden(let working, _)) = layout.body else { return nil }
+    guard case .needsYouFirst(_, .hidden(let working, _, _)) = layout.body else { return nil }
     return working.first.map(hiddenOpenedId)
   }
 
@@ -374,7 +374,7 @@ struct ThreadListView: View {
       }
       // The working threads Hidden's row opens: the scrolling list's last rows, so many of them scroll.
       // The first carries a scroll id, so the sidebar brings it into view as they open.
-      if showsStowed, case .needsYouFirst(_, .hidden(let working, _)) = layout.body, !working.isEmpty {
+      if showsStowed, case .needsYouFirst(_, .hidden(let working, _, _)) = layout.body, !working.isEmpty {
         VStack(spacing: ThreadRows.spacing) {
           ForEach(working) {
             ThreadRow(model: model, thread: $0, quietIsTiny: true).id(Self.hiddenOpenedId($0))
@@ -388,11 +388,12 @@ struct ThreadListView: View {
       switch lower {
       case .rows(let threads):
         ThreadRows(model: model, threads: threads)
-      case .collapsed(let count, let working, let threads, let selected):
+      case .collapsed(let count, let working, let threads, let selected, let kept):
         // The selected thread first, as an ordinary row; then the row standing for the rest (absent with
         // nothing else stowed) and, opened, the rest beneath it.
         VStack(spacing: ThreadRows.spacing) {
           if let selected { ThreadRow(model: model, thread: selected, quietIsTiny: true) }
+          ForEach(kept) { ThreadRow(model: model, thread: $0, quietIsTiny: true) }
           if count > 0 {
             StowedThreadsRow(
               text: ListLayout.collapsedLabel(count: count, working: working), working: working > 0,
@@ -402,9 +403,13 @@ struct ThreadListView: View {
             if showsStowed { ThreadRows(model: model, threads: threads) }
           }
         }
-      case .hidden(_, let selected):
-        // Only the selected row: `macList` draws Hidden's opened rows last, and the sidebar draws its row.
-        if let selected { ThreadRow(model: model, thread: selected, quietIsTiny: true) }
+      case .hidden(_, let selected, let kept):
+        // Only the selected row and the kept ones: `macList` draws Hidden's opened rows last, and the
+        // sidebar draws its row.
+        VStack(spacing: ThreadRows.spacing) {
+          if let selected { ThreadRow(model: model, thread: selected, quietIsTiny: true) }
+          ForEach(kept) { ThreadRow(model: model, thread: $0, quietIsTiny: true) }
+        }
       }
     }
   #endif
@@ -462,7 +467,7 @@ struct FlatThreadRows: View {
         .listRowBackground(Color.clear)
     }
     let hidden: [ConversationThread] = {
-      if case .needsYouFirst(_, .hidden(let working, _)) = layout.body { return working }
+      if case .needsYouFirst(_, .hidden(let working, _, _)) = layout.body { return working }
       return []
     }()
     let drawn = layout.body.drawsAboveArchive
@@ -474,12 +479,15 @@ struct FlatThreadRows: View {
         // The selected thread that would be stowed, as an ordinary row where the lower list starts.
         let selected = lower.selected.map { [$0] } ?? []
         rows(selected, gap: lowerGap)
-        let afterSelected = selected.isEmpty ? lowerGap : LLA.Metrics.rowGap
+        // The threads with a background task that would be stowed: full-size rows after the selected one.
+        let kept = lower.kept
+        rows(kept, gap: selected.isEmpty ? lowerGap : LLA.Metrics.rowGap)
+        let afterSelected = selected.isEmpty && kept.isEmpty ? lowerGap : LLA.Metrics.rowGap
         switch lower {
         case .rows(let threads):
           // The phone's quiet rows are 44 pt, its full-size rows 60 (`ThreadRowMetrics.phone`).
           rows(threads, gap: lowerGap)
-        case .collapsed(let count, let working, let threads, _) where count > 0:
+        case .collapsed(let count, let working, let threads, _, _) where count > 0:
           StowedThreadsRow(
             text: ListLayout.collapsedLabel(count: count, working: working), working: working > 0,
             open: showsStowed

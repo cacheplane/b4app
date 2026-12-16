@@ -433,6 +433,14 @@ private final class BackgroundWindow: NSWindow {
     }
     #expect(groups.map(\.title) == ["b4app", "Marketing site", "No folder"])
     #expect(groups.first?.mostUrgent == .approve)
+    // Each group's rows in state order (approve, reply, failed, finished, working, quiet); the archived
+    // thread and Docs, which has no live thread, are in none.
+    #expect(
+      groups.map { $0.threads.map(\.id) } == [
+        ["approving", "asks", "failed", "unread", "pinned", "quiet"], ["busy", "copy"], ["loose"],
+      ])
+    #expect(groups.map(\.environmentId) == [ListFixture.b4app, ListFixture.marketing, nil])
+    #expect(model.listLayout.archived.isEmpty)
     try await render("macSidebarGroupsByEnvironment-collapsed", size: size) {
       ScrollView {
         EnvironmentGroupsView(model: model, groups: groups, collapsed: .constant([ListFixture.b4app]))
@@ -441,6 +449,13 @@ private final class BackgroundWindow: NSWindow {
     }
     transport.emit(try .viewSettingsChanged(ViewSettings(arrangement: .byEnvironment, showArchived: true)))
     try await waitUntil("archived shown") { model.viewSettings.showArchived }
+    // Show archived adds the block after the last group and leaves the groups as they were.
+    #expect(model.listLayout.archived.map(\.id) == ["old"])
+    guard case .byEnvironment(let shown) = model.listLayout.body else {
+      Issue.record("By environment, archived shown: \(model.listLayout.body)")
+      return
+    }
+    #expect(shown == groups)
     try await render(
       "macSidebarGroupsByEnvironment-archived", size: CGSize(width: LLA.Metrics.sidebarWidth, height: 640)
     ) {
@@ -534,7 +549,7 @@ private final class BackgroundWindow: NSWindow {
     }
     model.selectedThreadId = nil
     try await show(.hidden)
-    guard case .needsYouFirst(_, .hidden(let working, _)) = model.listLayout.body else {
+    guard case .needsYouFirst(_, .hidden(let working, _, _)) = model.listLayout.body else {
       Issue.record("Hidden: \(model.listLayout.body)")
       return
     }
@@ -615,7 +630,7 @@ private final class BackgroundWindow: NSWindow {
     try await show(ViewSettings(quietThreads: .collapsed, showArchived: true))
     model.selectedThreadId = "quiet"
     try await render("macSidebar-collapsed-open", size: size) { list(open: true) }
-    guard case .needsYouFirst(_, .collapsed(_, _, let stowed, let selected)) = model.listLayout.body else {
+    guard case .needsYouFirst(_, .collapsed(_, _, let stowed, let selected, _)) = model.listLayout.body else {
       Issue.record("Collapsed: \(model.listLayout.body)")
       return
     }
@@ -627,11 +642,11 @@ private final class BackgroundWindow: NSWindow {
     // Hidden opened: the selected quiet row, tiny, and the working rows it opens, full-size.
     try await show(ViewSettings(quietThreads: .hidden, showArchived: true))
     try await render("macSidebar-hidden-open", size: size) { list(open: true) }
-    guard case .needsYouFirst(_, .hidden(let working, let kept)) = model.listLayout.body else {
+    guard case .needsYouFirst(_, .hidden(let working, let hiddenSelected, _)) = model.listLayout.body else {
       Issue.record("Hidden: \(model.listLayout.body)")
       return
     }
-    #expect(kept?.id == "quiet")
+    #expect(hiddenSelected?.id == "quiet")
     #expect(working.map(\.id) == ["pinned", "busy"])
     #expect(working.map { rowSize($0.id) } == [.full, .full])
     #expect(rowSize("quiet") == .quiet)
@@ -1213,6 +1228,167 @@ private final class BackgroundWindow: NSWindow {
     }
     await blocked.disconnect()
   }
+  // MARK: background tasks (the Mac's right panel)
+
+  /// A thread with a task in every state: running with a URL, a running monitor, stopping, then failed
+  /// with an exit code, completed, stopped and lost. Times are from the real clock, as the tiles read it.
+  private func taskRows() -> [WorkspaceProtocol.BackgroundTask] {
+    let now = Date()
+    func at(_ seconds: TimeInterval) -> String { Timestamp.string(from: now.addingTimeInterval(-seconds)) }
+    func row(
+      _ id: String, _ status: String, title: String, details: JSONValue, started: TimeInterval,
+      ended: TimeInterval? = nil, endReason: String? = nil
+    ) -> WorkspaceProtocol.BackgroundTask {
+      BackgroundTaskFixture.task(
+        id, thread: "tasks", status: status, endReason: endReason, title: title, details: details,
+        startedAt: at(started), endedAt: ended.map(at), updatedAt: at(ended ?? 1))
+    }
+    let rows: [WorkspaceProtocol.BackgroundTask] = [
+      row(
+        "dev", "running", title: "npm run dev",
+        details: ["v": 1, "command": "npm run dev -- --port 5173", "url": "http://localhost:5173/"],
+        started: 125),
+      row(
+        "watch", "running", title: "Watch CI",
+        details: ["v": 1, "command": "gh run watch 1234567 --exit-status", "monitor": true], started: 3_725),
+      row(
+        "tail", "stopping", title: "tail -f",
+        details: ["v": 1, "command": "tail -f /var/log/system.log"], started: 40),
+      row(
+        "test", "failed", title: "swift test",
+        details: ["v": 1, "command": "swift test --filter BackgroundTaskStopTests", "exitCode": 1],
+        started: 600, ended: 180, endReason: "exited"),
+      row(
+        "build", "completed", title: "swift build",
+        details: ["v": 1, "command": "swift build -c release", "exitCode": 0], started: 900, ended: 700,
+        endReason: "exited"),
+      row(
+        "serve", "stopped", title: "python -m http.server",
+        details: ["v": 1, "command": "python3 -m http.server 8000"], started: 1_500, ended: 1_200,
+        endReason: "stopRequested"),
+      row(
+        "sync", "lost", title: "rsync",
+        details: ["v": 1, "command": "rsync -av ./build/ host:/srv/www/"], started: 2_000, ended: 1_900,
+        endReason: "vanished"),
+    ]
+    return rows
+  }
+
+  private func taskThread(running: Int, failed: Int) -> ConversationThread {
+    var thread = ListFixture.thread(
+      "tasks", "Start the dev server", environment: ListFixture.b4app, turn: "t20", status: .terminal,
+      outcome: .completed, read: "t20", at: 59)
+    thread.activity?.runningTasks = running
+    thread.activity?.failedTasks = failed
+    return thread
+  }
+
+  /// The right panel at its default 300 pt over a thread with tiles in every state (two 134 pt
+  /// columns), and the panel with no tasks.
+  @Test func inspectorPanelTiles() async throws {
+    #if os(macOS)
+      let transport = ScriptedTransport()
+      let thread = taskThread(running: 3, failed: 1)
+      let model = try await ListFixture.model(transport, extra: [thread])
+      transport.setRead(
+        ThreadRead.Result(thread: thread, turns: [], items: [], requests: [], backgroundTasks: taskRows()))
+      await model.openThread(id: "tasks")
+      try #require(model.detail?.backgroundTasks.count == 7)
+      let state = InspectorState(isOpen: true)
+      try await render("inspectorPanel-tiles", size: CGSize(width: state.width, height: 720)) {
+        InspectorPanel(model: model, state: .constant(state), isOnScreen: false)
+      }
+
+      let emptyTransport = ScriptedTransport()
+      let quiet = taskThread(running: 0, failed: 0)
+      let empty = try await ListFixture.model(emptyTransport, extra: [quiet])
+      emptyTransport.setRead(ThreadRead.Result(thread: quiet, turns: [], items: [], requests: []))
+      await empty.openThread(id: "tasks")
+      try await render("inspectorPanel-empty", size: CGSize(width: state.width, height: 320)) {
+        InspectorPanel(model: empty, state: .constant(state), isOnScreen: false)
+      }
+      await model.disconnect()
+      await empty.disconnect()
+    #endif
+  }
+
+  /// The toolbar button's three faces: the working ring and a count, the glyph with a red dot (a
+  /// failure first, beside a running task), and the glyph alone; closed, then open.
+  @Test func inspectorButtonFaces() async throws {
+    #if os(macOS)
+      var plain = taskThread(running: 0, failed: 0)
+      plain.id = "plain"
+      var both = taskThread(running: 2, failed: 1)
+      both.id = "both"
+      let running = taskThread(running: 2, failed: 0)
+      let model = try await ListFixture.model(extra: [running, both, plain])
+      #expect(TaskBadge.of(runningTasks: 2, failedTasks: 1) == .failed)
+      for (id, face) in [("tasks", "running"), ("both", "failed"), ("plain", "plain")] {
+        model.selectedThreadId = id
+        for open in [false, true] {
+          let name = "inspectorButton-\(face)\(open ? "-open" : "")"
+          try await render(name, size: CGSize(width: 64, height: 40)) {
+            InspectorButton(model: model, state: .constant(InspectorState(isOpen: open)))
+              .frame(maxWidth: .infinity, maxHeight: .infinity)
+          }
+        }
+      }
+      await model.disconnect()
+    #endif
+  }
+
+  /// The Mac's sidebar with a quiet thread carrying two running tasks and another with a failed one: both
+  /// full-size, "2" in lime and "failed" in danger; then Collapsed, where both are kept out of the stow.
+  @Test func rowsWithTaskAccessories() async throws {
+    let transport = ScriptedTransport()
+    var failedOne = taskThread(running: 1, failed: 1)
+    failedOne.id = "tasks-failed"
+    failedOne.title = "Run the test suite"
+    let model = try await ListFixture.model(transport, extra: [taskThread(running: 2, failed: 0), failedOne])
+    model.account = WorkspaceAccount(username: "blove", displayName: "Brian Love")
+    for id in ["tasks", "tasks-failed"] {
+      let thread = try #require(model.threads.first { $0.id == id })
+      #expect(model.rowSize(for: thread) == .full)
+    }
+    let size = CGSize(width: LLA.Metrics.sidebarWidth, height: 720)
+    try await render("taskRows-shown", size: size) { SidebarView(model: model) }
+    let collapsed = ViewSettings(quietThreads: .collapsed)
+    transport.emit(try .viewSettingsChanged(collapsed))
+    try await waitUntil("collapsed") { model.viewSettings == collapsed }
+    guard case .needsYouFirst(_, let lower) = model.listLayout.body else {
+      Issue.record("Collapsed: \(model.listLayout.body)")
+      return
+    }
+    #expect(Set(lower.kept.map(\.id)) == ["tasks", "tasks-failed"])
+    try await render("taskRows-collapsed", size: size) {
+      ScrollView {
+        ThreadListView(model: model, showsStowed: .constant(false))
+          .padding(.horizontal, 10).padding(.top, LLA.Space.s)
+      }
+    }
+    await model.disconnect()
+  }
+
+  /// A step that launched a task still running: "Running in the background" after its command.
+  @Test func stepRunningInTheBackground() async throws {
+    var launched = step("c2", "npm run dev", status: "completed")
+    if var members = launched.payload.objectValue {
+      members["backgroundTaskId"] = "dev"
+      launched.payload = .object(members)
+    }
+    var scripted = detail([
+      ask("u1", "Start the dev server and tell me the URL."),
+      step("c1", "npm install"), launched,
+      message("a1", "The dev server is running at http://localhost:5173/."),
+    ])
+    scripted.detail.backgroundTasks = [
+      BackgroundTaskFixture.task("dev", thread: "th", details: ["v": 1, "command": "npm run dev"])
+    ]
+    try await render("transcript-step-background", size: CGSize(width: 720, height: 300)) {
+      transcript(scripted, open: ["t1"])
+    }
+  }
+
 }
 
 /// A fixed set of threads in every state but approve (`approving`, added with `extra`), across two environments, "Other", and one empty manual environment.

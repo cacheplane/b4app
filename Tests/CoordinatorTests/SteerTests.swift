@@ -233,6 +233,47 @@ func steerFactory(
     await rig.h.stop()
   }
 
+  /// A steered message stored before the coordinator stopped, with no echo since, may never have been
+  /// written to the runtime: after a restart it reads "Not sent." and a retry of it is refused, as for a
+  /// refused steer. A steered item the runtime echoed, and the turn's own first message, are untouched.
+  @Test func aSteerLeftUnlinkedByAStopIsNotSentAfterARestart() async throws {
+    let (rig, first) = try await Rig.make()
+    let orphan = try rig.db.upsertDisplayItem(
+      threadId: rig.thread.id, turnId: first.id, nativeItemId: nil, role: .user, type: "userMessage",
+      payload: ["text": "lost in the stop", "operationId": "op-lost"], provenance: .live)
+    let echoed = try rig.db.upsertDisplayItem(
+      threadId: rig.thread.id, turnId: first.id, nativeItemId: "native-echo", role: .user,
+      type: "userMessage", payload: ["text": "taken", "operationId": "op-taken"], provenance: .live)
+    // Moved by an acknowledgement to a turn of its own (whose operationId is the item's) before any echo:
+    // the runtime took it.
+    let acknowledged = try rig.db.upsertDisplayItem(
+      threadId: rig.thread.id, turnId: first.id, nativeItemId: nil, role: .user, type: "userMessage",
+      payload: ["text": "its own turn", "operationId": .string(first.operationId)], provenance: .live)
+    let paths = rig.h.coordinator.paths
+    await rig.h.stop()
+
+    let (injected, _) = AsyncStream<AdapterEvent>.makeStream()
+    let back = try await Harness.start(
+      paths: paths, adapterFactory: steerFactory(log: rig.log, canSteer: true, injected: injected))
+    let db = back.coordinator.database
+    #expect(try db.turn(id: first.id)?.status == .reconciling)
+    #expect(try db.displayItem(id: orphan.id)?.payload["notSent"]?.boolValue == true)
+    #expect(try db.displayItem(id: echoed.id)?.payload["notSent"] == nil)
+    #expect(try db.displayItem(id: acknowledged.id)?.payload["notSent"] == nil)
+    let opening = try #require(
+      try db.displayItems(threadId: rig.thread.id).first {
+        $0.role == .user && $0.payload["operationId"] == nil
+      })
+    #expect(opening.payload["notSent"] == nil)
+    let retry = await #expect(throws: WorkspaceError.self) {
+      _ = try await back.client.request(
+        TurnSend.self, TurnSend.Params(threadId: rig.thread.id, text: "lost in the stop"),
+        options: RequestOptions(operationId: "op-lost", timeout: .seconds(30)))
+    }
+    #expect(retry?.details?["reason"]?.stringValue == "not_sent")
+    await back.stop()
+  }
+
   @Test func anEchoWithTheClientIdLinksTheItem() async throws {
     let (rig, first) = try await Rig.make()
     let itemId = try #require(try await rig.send("also this", operationId: "op-2").itemId)

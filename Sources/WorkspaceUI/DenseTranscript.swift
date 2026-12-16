@@ -607,15 +607,6 @@ extension DenseTranscript {
     }
   }
 
-  /// "Running in the background" while the item's task is open: the task its `backgroundTaskId` names,
-  /// or one whose `displayItemId` is the item (a step stored before the key was written has only that).
-  static func backgroundNote(for item: DisplayItem, tasks: [BackgroundTask]) -> String? {
-    let named = item.payload["backgroundTaskId"]?.stringValue
-    guard tasks.contains(where: { ($0.id == named || $0.displayItemId == item.id) && $0.isOpen })
-    else { return nil }
-    return "Running in the background"
-  }
-
   /// A tool or a reasoning item: drawn as a step row, never by `TranscriptRow`.
   static func isWork(_ item: DisplayItem) -> Bool {
     item.role == .tool || (item.role == .assistant && item.type != "agentMessage")
@@ -851,5 +842,62 @@ extension DenseTranscript {
       runs.append([entry])
     }
     return runs
+  }
+}
+
+// MARK: - Background tasks
+
+extension DenseTranscript {
+  /// "Running in the background" while the task the step launched is among `tasks` and open: the task
+  /// its `payload.backgroundTaskId` names, or one whose `displayItemId` is the step (a history merge can
+  /// drop the payload key). Nil once it ends, or when the step launched none.
+  static func backgroundNote(for item: DisplayItem, tasks: [BackgroundTask]) -> String? {
+    let named = item.payload["backgroundTaskId"]?.stringValue
+    guard tasks.contains(where: { ($0.id == named || $0.displayItemId == item.id) && $0.isOpen })
+    else { return nil }
+    return "Running in the background"
+  }
+
+  /// What must be open for one item to be drawn, and the id of its row.
+  struct Reveal: Equatable, Sendable {
+    /// The activity-line groups, and the agent rows, that must be open.
+    var groups: Set<String>
+    var rowId: String
+  }
+
+  /// What to open to draw the item `itemId`: its turn's line and the agents it stands under. Nothing
+  /// when it is drawn already (an answer, a message of a running turn). Nil when no item has that id.
+  static func reveal(itemId: String, items: [DisplayItem], turns: [Turn]) -> Reveal? {
+    guard items.contains(where: { $0.id == itemId }) else { return nil }
+    let ordered = drawn(items).enumerated().sorted {
+      ($0.element.sequence, $0.offset) < ($1.element.sequence, $1.offset)
+    }.map(\.element)
+    let tree = Tree(ordered)
+    // The item's ancestors, nearest first: the agents it stands under.
+    var byNative: [String: DisplayItem] = [:]
+    for item in ordered {
+      if let native = item.nativeItemId, byNative[native] == nil { byNative[native] = item }
+    }
+    var ancestors: [DisplayItem] = []
+    var current = ordered.first { $0.id == itemId }
+    while let item = current, tree.isChild(item),
+      let parent = item.payload["parentNativeItemId"]?.stringValue.flatMap({ byNative[$0] }),
+      !ancestors.contains(where: { $0.id == parent.id })
+    {
+      ancestors.append(parent)
+      current = parent
+    }
+    var groups = Set(ancestors.map(\.id))
+    let root = ancestors.last?.id ?? itemId
+    let topLevel = ordered.filter { !tree.isChild($0) }
+    if let index = topLevel.firstIndex(where: { $0.id == root }), let key = groupKeys(topLevel)[index] {
+      groups.insert(key)
+    }
+    let reveal = Reveal(groups: groups, rowId: itemId)
+    // Drawn with nothing open: nothing to open.
+    if entries(items: items, turns: turns, open: []).contains(where: { $0.id == itemId }) {
+      return Reveal(groups: [], rowId: itemId)
+    }
+    return reveal
   }
 }
