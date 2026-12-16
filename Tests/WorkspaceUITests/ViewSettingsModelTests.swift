@@ -52,22 +52,22 @@ import WorkspaceProtocol
     await other.disconnect()
   }
 
-  /// The list never draws once with the defaults on connect: the threads and the stored settings arrive
-  /// together, so a slow settings read holds the snapshot's threads back until it answers.
+  /// The list never draws once with the defaults on connect: the stored settings are shown before the
+  /// snapshot's threads. Pinned without timing: the server list is read right after the threads are
+  /// shown (and, before the fix, before the settings were read), so holding it freezes the moment just
+  /// after the threads land, and the settings must already be there.
   @Test func theThreadsWaitForTheSettingsOnConnect() async throws {
     let transport = ScriptedTransport()
     transport.set(threads: [Self.thread("t1")])
-    transport.script(.viewSettingsGet, [.hold])
+    transport.script(.viewSettingsGet, [try Self.reply(Self.stored)])
+    transport.script(.serverList, [.hold])
     let model = WorkspaceModel(transportProvider: { transport }, accountSource: .coordinator)
     model.connect()
-    try await waitUntil("the settings read is out") { transport.heldCount(.viewSettingsGet) == 1 }
-    // Give the snapshot every chance to land first.
-    for _ in 0..<20 { await Task.yield() }
-    #expect(model.threads.isEmpty)
-    #expect(transport.release(.viewSettingsGet, with: try Self.reply(Self.stored)))
-    try await waitUntil("the threads") { !model.threads.isEmpty }
+    try await waitUntil("the server list is out") { transport.heldCount(.serverList) == 1 }
+    #expect(model.threads.map(\.id) == ["t1"])
     #expect(model.viewSettings == Self.stored)
     #expect(transport.recorded(.viewSettingsGet).count == 1)
+    #expect(transport.release(.serverList, with: .failure(WorkspaceError(.internalError, "no servers"))))
     await model.disconnect()
   }
 
