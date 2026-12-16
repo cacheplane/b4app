@@ -5,7 +5,22 @@ and [D-285](../decisions/D-285-agent-protocol-candidate-qualification.md). It su
 SDK input in the [earlier A10 record](2026-12-12-agent-protocol-candidate-qualification.md).
 Production minimum 1 and the execution gate are unchanged.
 
-### 2026-12-16 npm follow-up
+### 2026-12-16 published 0.15.10
+
+The [fixed release](https://github.com/cacheplane/b4run/pull/1170) at
+`d665fb556d15e30a0ff46cdd61e61514cbf07c77` supersedes the 0.15.9 inputs below.
+All 21 public npm archives matched the [sealed packages](https://github.com/cacheplane/b4run/actions/runs/49926138634/artifacts/17060322273)
+in size, SHA-256, SHA-512 and npm integrity. The publishing job timed out reading
+the AG-UI archive. A separate download verified it along with the other 20.
+See the [release checks](https://github.com/cacheplane/b4run/actions/runs/49935321256).
+
+The runtime lock changes only the ten B4 packages. The SDK schema and corpus
+are unchanged. The managed runtime test requests Stop during a tool call and
+checks the interrupted run after restart. The Swift probe also rejects a
+successful completion after a cancellation acknowledgement as evidence of
+interruption. Live provider, authenticated remote and device checks remain open.
+
+### 2026-12-16 npm follow-up for 0.15.9
 
 The [version PR](https://github.com/cacheplane/b4run/pull/1131) merged at
 `1b81701bdd858cd17e4bffb43f694e0a73fe7c4a`. The npm packages supersede the
