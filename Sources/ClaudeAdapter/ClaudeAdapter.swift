@@ -446,6 +446,13 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
     }
   }
 
+  /// For a live session, the mode Claude Code last reported and the mode the adapter holds as applied;
+  /// nil when no process is live. Internal: the live checks read it (D-313).
+  func permissionModes(sessionId id: String) async -> (reported: String?, applied: String?)? {
+    guard let live = sessions[id], await live.isRunning, let current = applied[id] else { return nil }
+    return (await live.reportedPermissionMode, current.permission)
+  }
+
   /// Bring the live process to `wanted`: model, folders, permission, in that order, each only when it
   /// differs from what was applied, each recorded as it succeeds. Returns a restart cause when Claude
   /// Code refused one of them and a launch with `wanted` as flags would apply it; nil when the process
