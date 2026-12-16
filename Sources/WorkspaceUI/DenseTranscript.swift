@@ -314,8 +314,8 @@ enum DenseTranscript {
 
   private static let runningStatuses: Set<TurnStatus> = [.submitting, .running, .waitingForUser, .stopping]
 
-  /// Work that is still running past its turn: an agent (`payload.agent`, whatever its type) or a shell
-  /// command run in the background (`payload.background`, D-295), whose status is `inProgress`.
+  /// Work that is still running past its turn: an agent (`payload.agent`, whatever its type) whose status
+  /// is `inProgress`; a background shell is a task row, not open work.
   static func isOpenWork(_ item: DisplayItem) -> Bool {
     DisplayItem.isBackgroundWork(item.payload) && item.payload["status"]?.stringValue == "inProgress"
   }
