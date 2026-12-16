@@ -13,7 +13,7 @@ private struct Rig {
   let thread: ConversationThread
   let other: ConversationThread
 
-  init() throws {
+  init(stopFallback: Duration = .seconds(30)) throws {
     db = try WorkspaceDatabase.temporary()
     log = EventLog()
     _ = try db.insertConnection(
@@ -26,6 +26,8 @@ private struct Rig {
         id: "t2", connectionId: "c1", nativeThreadId: "n2", title: "Second", context: "/tmp/p"))
     var timing = BackgroundTaskService.Timing()
     timing.snapshotGrace = .milliseconds(150)
+    timing.stopFallback = stopFallback
+    timing.tailEvery = .milliseconds(30)
     service = BackgroundTaskService(database: db, eventLog: log, timing: timing)
   }
 
@@ -361,6 +363,322 @@ private func eventually(_ seconds: Double = 5, _ condition: () throws -> Bool) a
     #expect(await rig.ended("b1") == nil)
     #expect(try rig.row("b1")?.status == "running")
   }
+}
+
+/// The adapter's side of a stop: records the calls, and can fail the first or run a hook.
+private actor StopProbe {
+  private(set) var calls: [String] = []
+  var failFirst = false
+  var hook: (@Sendable () async -> Void)?
+
+  func setFailFirst() { failFirst = true }
+  func setHook(_ hook: @escaping @Sendable () async -> Void) { self.hook = hook }
+
+  func stop(_ task: BackgroundTask) async throws {
+    calls.append(task.nativeId)
+    if let hook { await hook() }
+    if failFirst, calls.count == 1 {
+      throw WorkspaceError(.cancellationUnconfirmed, "Stop was not confirmed.")
+    }
+  }
+}
+
+/// A scratch file the tail reads.
+private func outputFile(_ text: String = "") throws -> String {
+  let path = NSTemporaryDirectory() + "bgtask-\(UUID().uuidString).log"
+  try Data(text.utf8).write(to: URL(fileURLWithPath: path))
+  return path
+}
+
+private func append(_ text: String, to path: String) throws {
+  let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
+  defer { try? handle.close() }
+  try handle.seekToEnd()
+  try handle.write(contentsOf: Data(text.utf8))
+}
+
+extension Rig {
+  fileprivate func install(_ probe: StopProbe) async {
+    await service.setStopper { task, _ in try await probe.stop(task) }
+  }
+
+  fileprivate func update(
+    _ nativeId: String, outputPath: String? = nil, delta: String? = nil
+  ) async {
+    await service.handle(
+      report(
+        BackgroundTaskReport(
+          nativeId: nativeId, phase: .updated, outputPath: outputPath, outputDelta: delta)),
+      thread: thread, turnId: nil, displayItemId: nil)
+  }
+
+  fileprivate func adapterErrors() async -> [AdapterEvent] {
+    await events(.adapterError).filter { $0.threadId == thread.id }
+  }
+}
+
+@Suite struct BackgroundTaskStopTests {
+  // Rule 4
+  @Test func stopMarksTheRowStoppingAndCallsTheAdapter() async throws {
+    let rig = try Rig()
+    let probe = StopProbe()
+    await rig.install(probe)
+    let task = try #require(await rig.started("b1"))
+    let rows = try await rig.service.stop(taskId: task.id)
+    #expect(rows.count == 1)
+    #expect(rows[0].status == "stopping")
+    #expect(rows[0].stopRequestedAt != nil)
+    #expect(await probe.calls == ["b1"])
+    #expect(try rig.row("b1")?.status == "stopping")
+    #expect(await rig.changes().last?.status == "stopping")
+  }
+
+  @Test func theRuntimesEndAfterAStopIsAUserStop() async throws {
+    let rig = try Rig()
+    await rig.install(StopProbe())
+    let task = try #require(await rig.started("b1"))
+    _ = try await rig.service.stop(taskId: task.id)
+    await rig.service.handle(
+      rig.report(
+        BackgroundTaskReport(
+          nativeId: "b1", phase: .ended, details: .object(["exitCode": .number(-1)]),
+          outcome: "failed", endReason: "exited")),
+      thread: rig.thread, turnId: nil, displayItemId: nil)
+    let row = try #require(try rig.row("b1"))
+    #expect(row.status == "stopped")
+    #expect(row.endReason == "userStop")
+  }
+
+  @Test func stoppingATerminalRowChangesNothing() async throws {
+    let rig = try Rig()
+    let probe = StopProbe()
+    await rig.install(probe)
+    let task = try #require(await rig.started("b1"))
+    let ended = try #require(await rig.ended("b1"))
+    let before = await rig.changes().count
+    let rows = try await rig.service.stop(taskId: task.id)
+    #expect(rows == [ended])
+    #expect(await probe.calls.isEmpty)
+    #expect(await rig.changes().count == before)
+  }
+
+  @Test func stoppingAnUnknownTaskIsNotFound() async throws {
+    let rig = try Rig()
+    await rig.install(StopProbe())
+    await #expect {
+      try await rig.service.stop(taskId: "nope")
+    } throws: { ($0 as? WorkspaceError)?.code == .notFound }
+  }
+
+  @Test func stoppingATaskOfADeletedThreadIsNotFound() async throws {
+    let rig = try Rig()
+    let probe = StopProbe()
+    await rig.install(probe)
+    let task = try #require(await rig.started("b1"))
+    _ = try rig.db.markThreadDeleted(id: "t1", at: Timestamp.now())
+    await #expect {
+      try await rig.service.stop(taskId: task.id)
+    } throws: { ($0 as? WorkspaceError)?.code == .notFound }
+    #expect(await probe.calls.isEmpty)
+  }
+
+  @Test func aSecondStopWhileStoppingCallsNothing() async throws {
+    let rig = try Rig()
+    let probe = StopProbe()
+    await rig.install(probe)
+    let task = try #require(await rig.started("b1"))
+    let service = rig.service
+    let id = task.id
+    let inner = Inner()
+    await probe.setHook { await inner.set(try? await service.stop(taskId: id)) }
+    let rows = try await rig.service.stop(taskId: id)
+    #expect(await probe.calls == ["b1"])
+    #expect(rows.first?.status == "stopping")
+    #expect(await inner.rows?.first?.status == "stopping")
+  }
+
+  @Test func aStopTheAdapterRefusesGoesBackToRunningAtOnce() async throws {
+    let rig = try Rig()
+    let probe = StopProbe()
+    await probe.setFailFirst()
+    await rig.install(probe)
+    let task = try #require(await rig.started("b1"))
+    await #expect {
+      try await rig.service.stop(taskId: task.id)
+    } throws: { ($0 as? WorkspaceError)?.code == .cancellationUnconfirmed }
+    let row = try #require(try rig.row("b1"))
+    #expect(row.status == "running")
+    #expect(row.stopRequestedAt == nil)
+    #expect(await rig.changes().last?.status == "running")
+  }
+
+  @Test func aStopStillListedAfterTheFallbackGoesBackToRunning() async throws {
+    let rig = try Rig(stopFallback: .milliseconds(200))
+    await rig.install(StopProbe())
+    let task = try #require(await rig.started("b1"))
+    _ = try await rig.service.stop(taskId: task.id)
+    #expect(try await eventually { try rig.row("b1")?.status == "running" })
+    #expect(try rig.row("b1")?.stopRequestedAt == nil)
+    let errors = await rig.adapterErrors()
+    #expect(errors.count == 1)
+    #expect(errors.first?.payload["errorCode"]?.stringValue == "cancellation_unconfirmed")
+    #expect(errors.first?.payload["backgroundTaskId"]?.stringValue == task.id)
+    #expect(errors.first?.payload["message"]?.stringValue == "npm run dev did not stop.")
+    #expect(errors.first?.payload["willRetry"]?.boolValue == false)
+  }
+
+  @Test func theFallbackDoesNothingOnceTheRowEnded() async throws {
+    let rig = try Rig(stopFallback: .milliseconds(150))
+    await rig.install(StopProbe())
+    let task = try #require(await rig.started("b1"))
+    _ = try await rig.service.stop(taskId: task.id)
+    await rig.ended("b1", outcome: "failed")
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(try rig.row("b1")?.status == "stopped")
+    #expect(await rig.adapterErrors().isEmpty)
+  }
+
+  @Test func stopAllStopsEachOpenRowWithItsReason() async throws {
+    let rig = try Rig()
+    let probe = StopProbe()
+    await rig.install(probe)
+    await rig.started("b1")
+    await rig.started("b2")
+    await rig.started("b3")
+    await rig.ended("b3")
+    let rows = await rig.service.stopAll(threadId: "t1", reason: "threadDeleted")
+    #expect(Set(await probe.calls) == ["b1", "b2"])
+    #expect(rows.filter { $0.status == "stopping" }.count == 2)
+    for id in ["b1", "b2"] { await rig.ended(id, outcome: "failed") }
+    for id in ["b1", "b2"] {
+      #expect(try rig.row(id)?.status == "stopped")
+      #expect(try rig.row(id)?.endReason == "threadDeleted")
+    }
+  }
+
+  @Test func stopAllKeepsGoingWhenOneStopFails() async throws {
+    let rig = try Rig()
+    let probe = StopProbe()
+    await probe.setFailFirst()
+    await rig.install(probe)
+    await rig.started("b1")
+    await rig.started("b2")
+    let rows = await rig.service.stopAll(threadId: "t1", reason: "userStop")
+    #expect(await probe.calls.count == 2)
+    #expect(rows.count == 2)
+    #expect(Set(rows.map(\.status)) == ["running", "stopping"])
+    #expect(await rig.adapterErrors().count == 1)
+  }
+
+  @Test func shutdownCancelsEveryTimer() async throws {
+    let rig = try Rig(stopFallback: .milliseconds(200))
+    await rig.install(StopProbe())
+    let task = try #require(await rig.started("b1"))
+    let path = try outputFile()
+    await rig.update("b1", outputPath: path)
+    _ = try await rig.service.stop(taskId: task.id)
+    await rig.snapshot([])
+    let before = try #require(try rig.row("b1"))
+    let changes = await rig.changes().count
+    await rig.service.shutdown()
+    try append("Local: http://localhost:5173/\n", to: path)
+    try await Task.sleep(for: .milliseconds(450))
+    #expect(try rig.row("b1") == before)
+    #expect(await rig.changes().count == changes)
+    #expect(await rig.adapterErrors().isEmpty)
+    await #expect {
+      try await rig.service.stop(taskId: task.id)
+    } throws: { ($0 as? WorkspaceError)?.code == .notFound }
+  }
+
+  // URL detection
+  @Test func anOutputDeltaWithAnAddressSetsTheUrlOnce() async throws {
+    let rig = try Rig()
+    await rig.started("b1")
+    await rig.update("b1", delta: "Local: http://0.0.0.0:5173/\n")
+    #expect(try rig.row("b1")?.url == "http://localhost:5173/")
+    let changes = await rig.changes().count
+    await rig.update("b1", delta: "Other: http://localhost:3000/\n")
+    #expect(try rig.row("b1")?.url == "http://localhost:5173/")
+    #expect(await rig.changes().count == changes)
+  }
+
+  @Test func aTailStartsAtTheBeginningOfTheFile() async throws {
+    let rig = try Rig()
+    await rig.started("b1")
+    let path = try outputFile("VITE ready\nLocal: http://localhost:5173/\n")
+    await rig.update("b1", outputPath: path)
+    #expect(try await eventually { try rig.row("b1")?.url == "http://localhost:5173/" })
+  }
+
+  @Test func aTailFollowsAFileThatGrows() async throws {
+    let rig = try Rig()
+    await rig.started("b1")
+    let path = try outputFile("starting\n")
+    await rig.update("b1", outputPath: path)
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(try rig.row("b1")?.url == nil)
+    try append("Local: http://localhost:4000/\n", to: path)
+    #expect(try await eventually { try rig.row("b1")?.url == "http://localhost:4000/" })
+  }
+
+  @Test func aTailReadsAMultiByteCharacterCutAtAReadBoundary() async throws {
+    let rig = try Rig()
+    await rig.started("b1")
+    let path = try outputFile()
+    await rig.update("b1", outputPath: path)
+    let bytes = Array("é".utf8)
+    let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
+    defer { try? handle.close() }
+    try handle.write(contentsOf: Data(bytes.prefix(1)))
+    try await Task.sleep(for: .milliseconds(150))
+    try handle.write(contentsOf: Data(bytes.dropFirst() + Array(" http://localhost:6000/\n".utf8)))
+    #expect(try await eventually { try rig.row("b1")?.url == "http://localhost:6000/" })
+  }
+
+  @Test func aMissingOutputFileChangesNothing() async throws {
+    let rig = try Rig()
+    let task = try #require(await rig.started("b1"))
+    await rig.update("b1", outputPath: NSTemporaryDirectory() + "nope-\(UUID().uuidString)")
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(try rig.row("b1") == task)
+    #expect(await rig.adapterErrors().isEmpty)
+    await rig.ended("b1")
+    #expect(try rig.row("b1")?.status == "completed")
+  }
+
+  @Test func aTailStopsAtTheCap() async throws {
+    let rig = try Rig()
+    await rig.started("b1")
+    let path = try outputFile(String(repeating: "x", count: 70 * 1024) + "\n")
+    await rig.update("b1", outputPath: path)
+    try await Task.sleep(for: .milliseconds(200))
+    try append("Local: http://localhost:5173/\n", to: path)
+    try await Task.sleep(for: .milliseconds(250))
+    #expect(try rig.row("b1")?.url == nil)
+  }
+
+  @Test func outputAfterTheEndIsIgnored() async throws {
+    let rig = try Rig()
+    await rig.started("b1")
+    await rig.ended("b1")
+    let ended = try #require(try rig.row("b1"))
+    await rig.update("b1", delta: "Local: http://localhost:5173/\n")
+    await rig.service.feedOutput(taskId: ended.id, text: "Local: http://localhost:5173/\n")
+    #expect(try rig.row("b1") == ended)
+  }
+
+  @Test func feedOutputScansWhatTheTranscriptHolds() async throws {
+    let rig = try Rig()
+    let task = try #require(await rig.started("b1"))
+    await rig.service.feedOutput(taskId: task.id, text: "ready on http://127.0.0.1:8080/app\n")
+    #expect(try rig.row("b1")?.url == "http://127.0.0.1:8080/app")
+  }
+}
+
+private actor Inner {
+  var rows: [BackgroundTask]?
+  func set(_ rows: [BackgroundTask]?) { self.rows = rows }
 }
 
 extension Rig {

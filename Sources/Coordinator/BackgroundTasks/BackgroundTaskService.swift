@@ -21,20 +21,28 @@ public actor BackgroundTaskService {
   public typealias Stopper =
     @Sendable (_ task: BackgroundTask, _ thread: ConversationThread) async throws -> Void
 
-  private let database: WorkspaceDatabase
-  private let eventLog: EventLog
-  private let timing: Timing
+  let database: WorkspaceDatabase
+  let eventLog: EventLog
+  let timing: Timing
   private let logger = Log.logger("background-tasks")
-  private var stopper: Stopper?
-  private var closed = false
+  var stopper: Stopper?
+  /// Checked before every write: after `shutdown()` nothing is written.
+  var closed = false
   private var sweepLoop: Task<Void, Never>?
   /// The end reason a row ends with when its stop was requested, by row id; `userStop` when absent.
-  private var pendingStopReasons: [String: String] = [:]
+  var pendingStopReasons: [String: String] = [:]
   /// The grace timers of rows a reported snapshot did not list, by row id.
   private var graceTimers: [String: (token: Int, task: Task<Void, Never>)] = [:]
-  private var graceGeneration = 0
+  /// Hands out the token every timer and tail carries.
+  var generation = 0
+  /// The stop fallback timers of rows with a stop requested, by row id.
+  var stopTimers: [String: (token: Int, task: Task<Void, Never>)] = [:]
+  /// One scanner per open row without a URL, by row id.
+  var scanners: [String: TerminalURLScanner] = [:]
+  /// One tail task per row whose output path is known, by row id.
+  var tails: [String: (token: Int, task: Task<Void, Never>)] = [:]
   /// Where a row's output is written, by row id, as the adapter reported it.
-  private var outputPaths: [String: String] = [:]
+  var outputPaths: [String: String] = [:]
 
   public init(database: WorkspaceDatabase, eventLog: EventLog, timing: Timing = Timing()) {
     self.database = database
@@ -68,6 +76,11 @@ public actor BackgroundTaskService {
     sweepLoop = nil
     for timer in graceTimers.values { timer.task.cancel() }
     graceTimers = [:]
+    for timer in stopTimers.values { timer.task.cancel() }
+    stopTimers = [:]
+    for tail in tails.values { tail.task.cancel() }
+    tails = [:]
+    scanners = [:]
     pendingStopReasons = [:]
     outputPaths = [:]
     stopper = nil
@@ -85,7 +98,7 @@ public actor BackgroundTaskService {
       guard let report = event.backgroundTaskReport else { return nil }
       switch report.phase {
       case .started: return await started(report, thread: thread, turnId: turnId, itemId: displayItemId)
-      case .updated: return updated(report, thread: thread)
+      case .updated: return await updated(report, thread: thread)
       case .ended: return await ended(report, thread: thread)
       }
     case .backgroundTaskSnapshot:
@@ -112,7 +125,8 @@ public actor BackgroundTaskService {
       let stored = try database.upsertBackgroundTask(row)
       if let path = report.outputPath { outputPaths[stored.id] = path }
       if stored != existing { await publishChanged(stored, thread: thread) }
-      return stored
+      await receiveOutput(of: stored, report: report, thread: thread)
+      return (try? database.backgroundTask(id: stored.id)) ?? stored
     } catch {
       logFailure("start", error)
       return nil
@@ -120,12 +134,15 @@ public actor BackgroundTaskService {
   }
 
   /// An update names the row's output path; it makes no row and writes none.
-  private func updated(_ report: BackgroundTaskReport, thread: ConversationThread) -> BackgroundTask? {
+  private func updated(
+    _ report: BackgroundTaskReport, thread: ConversationThread
+  ) async -> BackgroundTask? {
     guard
       let row = try? database.backgroundTask(threadId: thread.id, nativeId: report.nativeId)
     else { return nil }
     if row.isOpen, let path = report.outputPath { outputPaths[row.id] = path }
-    return row
+    await receiveOutput(of: row, report: report, thread: thread)
+    return (try? database.backgroundTask(id: row.id)) ?? row
   }
 
   private func ended(_ report: BackgroundTaskReport, thread: ConversationThread) async -> BackgroundTask? {
@@ -157,8 +174,8 @@ public actor BackgroundTaskService {
 
   private func armGrace(_ id: String) {
     let grace = timing.snapshotGrace
-    graceGeneration += 1
-    let token = graceGeneration
+    generation += 1
+    let token = generation
     graceTimers[id] = (
       token,
       Task { [weak self] in
@@ -247,13 +264,16 @@ public actor BackgroundTaskService {
   }
 
   /// Drop everything held in memory for a row that ended or went.
-  private func forget(_ id: String) {
+  func forget(_ id: String) {
     cancelGrace(id)
+    cancelStopTimer(id)
+    cancelTail(id)
+    scanners[id] = nil
     pendingStopReasons[id] = nil
     outputPaths[id] = nil
   }
 
-  private func publishChanged(_ row: BackgroundTask, thread knownThread: ConversationThread? = nil) async {
+  func publishChanged(_ row: BackgroundTask, thread knownThread: ConversationThread? = nil) async {
     guard let connectionId = connectionId(of: row.threadId, known: knownThread) else { return }
     do {
       await publish(try .backgroundTaskChanged(row, connectionId: connectionId))
@@ -263,7 +283,7 @@ public actor BackgroundTaskService {
   }
 
   /// A deleted thread publishes nothing: `publishVisibleEnvelope` holds the thread's row lease.
-  private func publish(_ event: AdapterEvent) async {
+  func publish(_ event: AdapterEvent) async {
     do {
       try await publishVisibleEnvelope(event, database: database, eventLog: eventLog)
     } catch {
@@ -276,7 +296,7 @@ public actor BackgroundTaskService {
     return (try? database.thread(id: threadId))?.connectionId
   }
 
-  private func logFailure(_ what: String, _ error: any Error) {
+  func logFailure(_ what: String, _ error: any Error) {
     logger.error(
       "background task \(what, privacy: .public) failed: \(String(describing: error), privacy: .public)")
   }
