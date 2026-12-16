@@ -11,20 +11,7 @@ import WorkspaceProtocol
 
     static let glyph = "play.circle"
 
-    private var badge: TaskBadge {
-      let activity = model.threads.first { $0.id == thread.id }?.activity
-      return TaskBadge.of(
-        runningTasks: activity?.runningTasks ?? 0, failedTasks: activity?.failedTasks ?? 0)
-    }
-
-    /// What VoiceOver says after "Background tasks".
-    static func accessibilityValue(_ badge: TaskBadge) -> String? {
-      switch badge {
-      case .running(let count): "\(count) running"
-      case .failed: "A task failed"
-      case .plain: nil
-      }
-    }
+    private var badge: TaskBadge { model.taskBadge(forThread: thread.id) }
 
     var body: some View {
       let badge = badge
@@ -34,7 +21,7 @@ import WorkspaceProtocol
         TaskBadgeLabel(badge: badge, glyph: Self.glyph)
       }
       .accessibilityLabel("Background tasks")
-      .accessibilityValue(Self.accessibilityValue(badge) ?? "")
+      .accessibilityValue(badge.accessibilityValue ?? "")
       .accessibilityIdentifier("background-capsule")
     }
   }
