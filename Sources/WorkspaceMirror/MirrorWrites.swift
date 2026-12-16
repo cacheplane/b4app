@@ -21,13 +21,22 @@ extension MirrorStore {
     var value: JSONValue
   }
 
-  /// Rename, pin, archive, or set the model or permission of a thread; nil arguments are left as they
+  /// Rename, pin, archive, set the model or permission of a thread, or record when its tasks were seen; nil arguments are left as they
   /// are. Nil when the thread does not exist (or this build cannot read it).
   public func updateThread(
     id: String, title: String?, pinned: Bool?, archived: Bool?, model: String? = nil,
-    permission: String? = nil
+    permission: String? = nil, tasksSeenAt: String? = nil
   ) throws -> ConversationThread? {
-    try locked {
+    // Stored timestamps compare bytewise (here, on the Mac and at the hub), so a seen time is stored only
+    // in the shape `Timestamp.now()` writes. Checked before any write, as the coordinator checks it.
+    let seen = try tasksSeenAt.map { raw in
+      guard let stored = Timestamp.normalized(raw) else {
+        throw WorkspaceError(
+          .protocolInvalid, "tasksSeenAt is not an ISO 8601 time.", details: ["reason": "invalid_timestamp"])
+      }
+      return stored
+    }
+    return try locked {
       try transaction {
         guard
           let current = try one(
@@ -55,6 +64,12 @@ extension MirrorStore {
           changes.append(
             LocalChange(
               table: "threads", rowId: id, op: "update", column: "permission", value: .string(permission)))
+        }
+        // When the phone last looked never moves back; an earlier value that does not parse is replaced.
+        if let seen, current.tasksSeenAt.flatMap(Timestamp.normalized).map({ $0 < seen }) ?? true {
+          changes.append(
+            LocalChange(
+              table: "threads", rowId: id, op: "update", column: "tasksSeenAt", value: .string(seen)))
         }
         try writeColumns(changes, key: "id")
         try record(changes)
