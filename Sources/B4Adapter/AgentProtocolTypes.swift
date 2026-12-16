@@ -1169,7 +1169,7 @@ public enum AgentProtocol {
       let params = try object.nested("params")
       try params.closed(["namespace", "timestamp", "data"])
       let _: [String] = try params.decode("namespace")
-      try params.nonnegativeInteger("timestamp")
+      try params.integer("timestamp", minimum: 0)
       let _: Value = try params.decode("data")
       raw = object.raw
       event = try Event(from: decoder)
@@ -1262,22 +1262,22 @@ private struct APObject {
     return try utc(key)
   }
 
-  /// AspTimestamp has no JS-safe or UInt64 ceiling; validate the represented number itself.
-  func nonnegativeInteger(_ key: String) throws {
+  /// Timestamps and receipt retention have no JS-safe or UInt64 ceiling.
+  func integer(_ key: String, minimum: UInt8) throws {
     let number: AgentProtocol.Value = try decode(key)
     let valid: Bool
     switch number {
-    case .integer(let value): valid = value >= 0
-    case .unsignedInteger: valid = true
+    case .integer(let value): valid = value >= Int64(minimum)
+    case .unsignedInteger(let value): valid = value >= UInt64(minimum)
     case .decimal(var value):
       var rounded = Decimal()
       NSDecimalRound(&rounded, &value, 0, .down)
-      valid = value >= 0 && rounded == value
+      valid = value >= Decimal(Int(minimum)) && rounded == value
     case .real(let value):
-      valid = value.isFinite && value >= 0 && value.rounded(.towardZero) == value
+      valid = value.isFinite && value >= Double(minimum) && value.rounded(.towardZero) == value
     default: valid = false
     }
-    guard valid else { throw invalid(key, "Expected a nonnegative integer") }
+    guard valid else { throw invalid(key, "Expected an integer of at least \(minimum)") }
   }
 
   func submission(required: Bool) throws -> AgentProtocol.Submission? {
@@ -1405,8 +1405,8 @@ private enum APB4AgentContract {
         if let version = capability.raw["approvalVersion"], version != .integer(1) {
           throw capability.invalid("approvalVersion", "Expected approval version 1")
         }
-        if let retention = try capability.optional(UInt64.self, "receiptRetentionMs"), retention == 0 {
-          throw capability.invalid("receiptRetentionMs", "Expected positive receipt retention")
+        if capability.raw["receiptRetentionMs"] != nil {
+          try capability.integer("receiptRetentionMs", minimum: 1)
         }
       default: break
       }
@@ -1457,7 +1457,10 @@ private enum APB4AgentContract {
   static func limits(_ object: APObject) throws {
     try fields(
       AgentProtocol.JSUInt.self, object, required: ["requestBytes", "pendingPrompts"],
-      optional: ["snapshotBytes", "eventBytes", "pendingWebhooks"])
+      optional: ["snapshotBytes", "eventBytes"])
+    if object.raw["pendingWebhooks"] != nil {
+      let _: AgentProtocol.JSUInt = try object.decode("pendingWebhooks")
+    }
     for (key, keys) in [
       ("inbox", ["entries", "bytes", "textBytes"]),
       ("viewer", ["events", "bytes"]),

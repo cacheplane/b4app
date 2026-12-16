@@ -491,6 +491,7 @@ func protocolFixture(_ name: String) throws -> AgentProtocol.Value {
       ("managedPrefix", .array([.string("b4")])),
       ("approvalVersion", .integer(2)),
       ("receiptRetentionMs", .integer(0)),
+      ("receiptRetentionMs", .real(1.5)),
       ("receiptRetentionMs", .null),
     ]
     for (field, value) in invalid {
@@ -500,8 +501,10 @@ func protocolFixture(_ name: String) throws -> AgentProtocol.Value {
     }
     var metadata = try fixture("agent metadata")
     metadata["limits"] = try fixture("all named agent limits")
-    metadata["limits"]?["pendingWebhooks"] = .integer(9_007_199_254_740_992)
-    try expectFailure(AgentProtocol.AgentMetadata.self, value: metadata, path: ["limits", "pendingWebhooks"])
+    for value in [AgentProtocol.Value.integer(9_007_199_254_740_992), .null] {
+      metadata["limits"]?["pendingWebhooks"] = value
+      try expectFailure(AgentProtocol.AgentMetadata.self, value: metadata, path: ["limits", "pendingWebhooks"])
+    }
   }
 
   @Test func knownAgentSchemasAndLimitsEnforceAllImportedShapes() throws {
