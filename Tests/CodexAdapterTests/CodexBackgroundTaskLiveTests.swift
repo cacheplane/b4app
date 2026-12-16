@@ -288,9 +288,10 @@ struct CodexBackgroundTaskLiveTests {
       let item = try await rig.tokenItem()
       print("live check 7: parent \(parent) child \(child) item \(item.itemId) on thread \(item.threadId)")
       // The child returns without waiting: its turn completes while the command runs.
-      _ = try await rig.waitFor(timeout: .seconds(240)) { seen in
+      let childDone = try await rig.waitFor(timeout: .seconds(240)) { seen in
         seen.first { $0.method == "turn/completed" && $0.threadId == child }
       }
+      let childTurn = childDone.params["turn"]?["id"]?.stringValue
       let parentBefore = await rig.list(parent)
       let childBefore = await rig.list(child)
       print("live check 7: before completed activity, parent lists \(rig.describe(parentBefore))")
@@ -299,15 +300,16 @@ struct CodexBackgroundTaskLiveTests {
       let underChild = rig.names(childBefore, item.itemId)
       #expect(underParent != underChild, "exactly one thread lists the terminal")
 
-      let activity = try? await rig.waitFor(timeout: .seconds(120)) { seen in
+      let activity = try await rig.waitFor(timeout: .seconds(120)) { seen in
         seen.first {
           $0.item?["type"]?.stringValue == "subAgentActivity" && $0.item?["kind"]?.stringValue == "completed"
             && $0.method == "item/completed"
         }
       }
       print(
-        "live check 7: completed activity \(activity == nil ? "not seen" : "seen") on",
-        activity?.threadId ?? "-", "turn", activity?.params["turnId"]?.stringValue ?? "-")
+        "live check 7: completed activity on", activity.threadId ?? "-", "turn",
+        activity.params["turnId"]?.stringValue ?? "-")
+      #expect(activity.threadId == parent, "the completed activity is on the parent's thread")
       try await Task.sleep(for: .seconds(5))
       let parentAfter = await rig.list(parent)
       let childAfter = await rig.list(child)
@@ -326,6 +328,13 @@ struct CodexBackgroundTaskLiveTests {
         "itemTurn", owner?.params["turnId"]?.stringValue ?? "-",
         "survivesCompletedActivity", rig.names(underChild ? childAfter : parentAfter, item.itemId))
       #expect(!underParent, "a sub-agent's terminal is listed under the parent: Task B2 must filter by item")
+      #expect(item.threadId == child, "the command came on the child's thread")
+      #expect(
+        owner?.params["turnId"]?.stringValue == childTurn, "the command is on the child's own turn")
+      #expect(rig.names(childAfter, item.itemId), "survivesCompletedActivity: the child still lists it")
+      #expect(!rig.names(parentAfter, item.itemId), "the parent does not list it after the activity")
+      #expect(itemDone == nil, "the command did not end")
+      #expect(rig.running(), "the process still runs")
     }
   }
 
@@ -431,10 +440,12 @@ struct CodexBackgroundTaskLiveTests {
       note = "answer \(try await rig.clean(thread))"
     case .stdinClose:
       await rig.server.close()
-      let exit = await rig.recorder.exit
+      // The exit marker is yielded after `close()` returns.
+      for _ in 0..<20 where await rig.recorder.exit == nil { try await Task.sleep(for: .milliseconds(250)) }
+      let exitAt = await rig.recorder.exit
       note =
-        "app-server exit \(exit.map { String(describing: $0.status) } ?? "not seen") after "
-        + String(format: "%.1f s", exit.map { $0.at.timeIntervalSince(endedAt) } ?? -1)
+        "app-server exit \(exitAt.map { String(describing: $0.status) } ?? "not seen") after "
+        + String(format: "%.1f s", exitAt.map { $0.at.timeIntervalSince(endedAt) } ?? -1)
     case .signal:
       let pids = Rig.pids(matching: "^sleep 600\\.\(rig.token)", token: rig.token)
       try #require(pids.count == 1, "pgrep found \(pids) for the sleep")
@@ -451,9 +462,30 @@ struct CodexBackgroundTaskLiveTests {
       "\(ending.rawValue): reachedWire=\(done != nil) status=\(status) exitCode=\(exitCode) after \(delay);"
       + " processRunning=\(rig.running()); \(note)"
     print("live check 9:", row)
-    if ending == .signal, done != nil {
-      #expect(exitCode != "-1", "a signal kill read -1: Task B3's -1 mapping must change")
+    // What the record says (docs/verification/2026-12-15-codex-background-terminal-live-checks.md).
+    // Over four runs `terminate` read -1 three times and 137 once, and the model's Ctrl-C read 130
+    // twice and 1 twice; each set below is what was seen.
+    let expected: Set<String>? =
+      switch ending {
+      case .terminate: ["-1", "137"]
+      case .model: ["1", "130"]
+      case .clean: ["-1"]
+      case .signal: ["143"]
+      case .stdinClose: nil
+      }
+    if let expected {
+      #expect(done != nil, "\(ending.rawValue): the late item/completed reached the wire")
+      #expect(status == "failed", "\(ending.rawValue): status")
+      #expect(expected.contains(exitCode), "\(ending.rawValue): exitCode \(exitCode) not in \(expected)")
+    } else {
+      #expect(done == nil, "a clean app-server exit sends no item/completed")
+      if case .exited(0)? = await rig.recorder.exit?.status {
+      } else {
+        Issue.record(
+          "app-server did not exit 0 on stdin close: \(String(describing: await rig.recorder.exit?.status))")
+      }
     }
+    #expect(!rig.running(), "\(ending.rawValue): the process is gone")
     return row
   }
 }
