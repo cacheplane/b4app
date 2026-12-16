@@ -247,7 +247,9 @@ private func delete(_ transport: ScriptedTransport, _ model: WorkspaceModel, _ i
     await model.openThread(id: "t2")
     await model.openThread(id: "t3")
     await model.openThread(id: "t2", from: .tab)
-    let reads = transport.recorded(.threadRead).count
+    // A late neighbour peek is valid. Only opening the new landing is forbidden.
+    func opens() -> Int { transport.recorded(.threadRead).filter { $0.params["peek"] != true }.count }
+    let reads = opens()
     // t2 goes and t3 takes the screen, but the owner moves to the new-thread composer before the
     // landing opens: it must not open over the owner's choice.
     model.forget(threadId: "t2")
@@ -255,7 +257,7 @@ private func delete(_ transport: ScriptedTransport, _ model: WorkspaceModel, _ i
     model.selectedThreadId = nil
     try await Task.sleep(for: .milliseconds(100))
     #expect(model.selectedThreadId == nil)
-    #expect(transport.recorded(.threadRead).count == reads)
+    #expect(opens() == reads)
   }
 
   @Test func landingOpenSkippedAfterAccountEnded() async throws {
@@ -265,11 +267,13 @@ private func delete(_ transport: ScriptedTransport, _ model: WorkspaceModel, _ i
     await model.openThread(id: "t2")
     await model.openThread(id: "t3")
     await model.openThread(id: "t2", from: .tab)
-    let reads = transport.recorded(.threadRead).count
+    // A late neighbour peek is valid. Only opening the new landing is forbidden.
+    func opens() -> Int { transport.recorded(.threadRead).filter { $0.params["peek"] != true }.count }
+    let reads = opens()
     model.forget(threadId: "t2")
     model.forgetWorkspace()
     try await Task.sleep(for: .milliseconds(100))
-    #expect(transport.recorded(.threadRead).count == reads)
+    #expect(opens() == reads)
     #expect(model.tabs.ids.isEmpty)
   }
 

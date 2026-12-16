@@ -18,6 +18,9 @@ public struct WorkspaceRootView: View {
   public var body: some View {
     RootScreenView(model: model)
       .task { model.connect() }
+      #if os(macOS)
+        .modifier(ImportPresenter(model: model))
+      #endif
   }
 }
 

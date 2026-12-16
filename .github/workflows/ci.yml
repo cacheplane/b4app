@@ -198,9 +198,9 @@ jobs:
           status=0
           SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=8 \
             swift test --skip-build --filter '^(WorkspaceStorageTests|CoordinatorTests)\.' || status=1
-          # These fixtures launch subprocesses under the real ten-second discovery deadline.
+          # These fixtures launch subprocesses under the real discovery and preview deadlines.
           # Starting them alongside hundreds of tests delayed even the first response by 15s.
-          discovery='^(CodexAdapterTests|ClaudeAdapterTests)\..*SessionDiscoveryTests'
+          discovery='^(CodexAdapterTests|ClaudeAdapterTests)\..*Session(Discovery|Preview)Tests|^WorkspaceUITests\.ImportJourneyTests'
           SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=4 \
             swift test --skip-build --filter "$discovery" || status=1
           swift test --skip-build --skip "^(WorkspaceStorageTests|CoordinatorTests)\.|$discovery" || status=1

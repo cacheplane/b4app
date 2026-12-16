@@ -1,0 +1,121 @@
+#if os(macOS)
+  import AppKit
+  import NIOTransport
+  import SwiftUI
+  import Testing
+  import WorkspaceProtocol
+  @testable import Coordinator
+  @testable import WorkspaceUI
+
+  /// Drive the NSHostingView's actual accessibility controls through the command catalog,
+  /// side sockets, and coordinator. A private home keeps the real provider homes out of tests.
+  @MainActor struct ImportJourneyTests {
+    @Test func recentsAndProjects() async throws {
+      let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: home) }
+      let projects = home.appendingPathComponent("projects")
+      let cwd = home.appendingPathComponent("work")
+      let dir = projects.appendingPathComponent("fixture")
+      for url in [dir, cwd] {
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+      }
+      let id = UUID().uuidString.lowercased()
+      var lines = Data()
+      for (role, text) in [("user", "Check layouts"), ("assistant", "The layout is ready")] {
+        let user = role == "user"
+        let content: JSONValue = user ? .string(text) : [["type": "text", "text": .string(text)]]
+        let row: JSONValue = [
+          "sessionId": .string(id), "cwd": .string(cwd.path), "type": .string(role), "uuid": .string(role),
+          "parentUuid": user ? .null : "user", "message": ["role": .string(role), "content": content],
+        ]
+        lines.append(try JSONCoding.encoder.encode(row))
+        lines.append(10)
+      }
+      try lines.write(to: dir.appendingPathComponent(id + ".jsonl"))
+      let h = try await ModelHarness.start(extraEnvironment: [
+        "FAKE_CODEX_CWD": cwd.path, "FAKE_CLAUDE_PROJECTS": projects.path,
+      ])
+      do {
+        let socket = h.coordinator.paths.socketPath
+        let model = h.model
+        model.sideTransportProvider = { try await UnixSocketTransport.connect(path: socket) }
+        let second = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+          .appendingPathComponent("ClaudeAdapterTests/Fixtures/fake-claude.py").path
+        _ = try #require(await model.addConnection(kind: .codex, label: "First", executablePath: fakeCodex))
+        _ = try #require(await model.addConnection(kind: .claude, label: "Second", executablePath: second))
+        model.importPresenter = UUID()
+        try await journey(model, projects: false, expected: "external_1")
+        try await journey(model, projects: true, expected: id)
+        #expect(model.threads.count == 2)
+      } catch {
+        await h.stop()
+        throw error
+      }
+      await h.stop()
+    }
+
+    private func journey(_ model: WorkspaceModel, projects: Bool, expected: String) async throws {
+      _ = await model.run(.importSession, target: .workspace)
+      let browser = try #require(model.importBrowser)
+      let screen = HostedScreen(
+        ImportSheet(browser: browser).preferredColorScheme(projects ? .dark : .light),
+        size: projects ? CGSize(width: 620, height: 520) : CGSize(width: 1040, height: 680))
+      defer { screen.close() }
+      func press(_ suffix: String) async throws {
+        let id = "sessionImport." + suffix
+        try await screen.until(id) { screen.has(id) }
+        let control = try #require(screen.element(id))
+        try #require(control.object.accessibilityPerformPress?() == true)
+      }
+      let before = model.threads.count
+      let start = ContinuousClock.now
+      try await press("show")
+      try await waitUntil("first result", timeout: .seconds(20)) { !browser.rows.isEmpty }
+      print("Time to first session", start.duration(to: .now))
+      try await waitUntil("both providers", timeout: .seconds(20)) {
+        browser.scans.count == 2 && !browser.scans.values.contains(.loading)
+      }
+      try #require(browser.catalog.all.count == 2)
+      #expect(!browser.projects && browser.provider == nil)
+      let selection = ContinuousClock.now
+      try await press(projects ? "claude" : "codex")
+      if projects { try await press("projects") }
+      let question = projects ? "Check layouts" : "earlier question"
+      let answer = projects ? "The layout is ready" : "earlier answer"
+      try await waitUntil("selection preview", timeout: .seconds(15)) {
+        browser.preview == PreviewText.pair(question, answer)
+      }
+      print("Time to selected preview", selection.duration(to: .now))
+      try await screen.until("selected message text") { screen.elements.contains { $0.label == answer } }
+      #expect(browser.selected?.id.nativeID == expected)
+      #expect(model.threads.count == before)
+      #expect(!screen.has("sessionImport.confirm"))
+      try await press("review")
+      try await press("edit")
+      let name = projects ? "Layout work" : "Recent work"
+      browser.edit(name)
+      try await press("back")
+      #expect(!browser.canConfirm)
+      try await press("review")
+      try await screen.until("review controls") { screen.has("sessionImport.confirm") }
+      if screen.has("sessionImport.consequences") { try await press("consequences") }
+      try await waitUntil(
+        projects ? "project review warnings" : "recent review warnings", timeout: .seconds(6)
+      ) { browser.consequencesSeen }
+      try #require(browser.canConfirm)
+      try await press("confirm")
+      try await waitUntil("confirm action", timeout: .seconds(6)) {
+        browser.phase != .browsing || model.importBrowser == nil
+      }
+      try await waitUntil("import outcome", timeout: .seconds(45)) {
+        model.importBrowser == nil || browser.phase != .submitting && browser.phase != .opening
+      }
+      try #require(model.importBrowser == nil)
+      #expect(model.threads.count == before + 1)
+      #expect(model.detail?.thread.nativeThreadId == expected)
+      #expect(model.detail?.thread.title == name)
+      #expect(model.detail?.turns.isEmpty == true)
+      #expect(model.composerText.isEmpty)
+    }
+  }
+#endif
