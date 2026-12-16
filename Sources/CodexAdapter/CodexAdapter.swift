@@ -5,7 +5,7 @@ import WorkspaceProtocol
 /// Codex adapter over `codex app-server` (spec section 7). Owns one app-server process, keeps the
 /// set of threads resumed in the current process generation, and tracks pending server requests so
 /// every one of them gets an explicit answer.
-public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDiscovering {
+public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDiscovering, SessionPreviewing {
   public nonisolated let kind = ConnectionKind.codex
   public nonisolated let connectionId: String
   /// Answer requests the app cannot present (permissions, elicitation, dynamic tools) with an explicit
@@ -210,12 +210,32 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
   }
 
   public func discoverSessions(expectedScope: String) async throws -> NativeSessionPage {
+    try await withIsolatedServer(budget: SessionDiscoveryBudget.timeout, privateRead: false) {
+      server, deadline in
+      try await CodexSessionDiscovery(server: server, expectedScope: expectedScope, deadline: deadline).read()
+    }
+  }
+
+  public func previewSession(_ ref: NativeSessionRef) async throws -> ThreadPreview.Result {
+    guard ref.importDirectory != nil, SessionPreviewBudget.validID(ref.nativeSessionId) else {
+      throw SessionPreviewBudget.changed
+    }
+    return try await withIsolatedServer(budget: SessionPreviewBudget.timeout, privateRead: true) {
+      server, deadline in
+      try await CodexSessionPreview(server: server, deadline: deadline).read(ref)
+    }
+  }
+
+  private func withIsolatedServer<T: Sendable>(
+    budget: Duration, privateRead: Bool,
+    read: @Sendable (CodexAppServer, ContinuousClock.Instant) async throws -> T
+  ) async throws -> T {
     try Task.checkCancellation()
     guard !disposed else { throw Self.disposedError }
     // A cached inspection can outlive a downgrade to a server that ignores useStateDbOnly.
-    let deadline = ContinuousClock.now + SessionDiscoveryBudget.timeout
+    let deadline = ContinuousClock.now + budget
     let inspection = await CodexInspector.inspect(
-      explicitPath: executablePath, environment: environment, versionTimeout: SessionDiscoveryBudget.timeout)
+      explicitPath: executablePath, environment: environment, versionTimeout: budget)
     try Task.checkCancellation()
     guard !disposed else { throw Self.disposedError }
     guard inspection.status == .ready, let path = inspection.executablePath else {
@@ -227,24 +247,32 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
       throw WorkspaceError(.endpointUnavailable, "Session discovery timed out.")
     }
     // An independent connection keeps discovery cancellation away from live turns.
-    let server = CodexAppServer(
-      options: .init(
-        executablePath: path, environment: environment,
-        clientVersion: clientVersion, handshakeTimeout: remaining))
-    let listing = CodexSessionDiscovery(
-      server: server, expectedScope: expectedScope,
-      deadline: deadline)
+    var options = CodexAppServer.Options(
+      executablePath: path, environment: environment, clientVersion: clientVersion,
+      handshakeTimeout: remaining)
+    if privateRead { options.privateOutputLimit = 2 * 1024 * 1024 }
+    let server = CodexAppServer(options: options)
     return try await withTaskCancellationHandler {
       do {
         do { try await server.ensureStarted() } catch {
           throw WorkspaceError(.incompatibleVersion, "Could not start the session index reader.")
         }
-        let page = try await listing.read()
+        let page = try await read(server, deadline)
         await server.close()
+        if privateRead { try await server.validatePrivateOutput() }
         try Task.checkCancellation()
         return page
       } catch {
         await server.close()
+        if privateRead {
+          try? await server.validatePrivateOutput()
+          // Preserve authoritative refusals even if cleanup exceeds the read budget.
+          if let failure = error as? WorkspaceError,
+            [.identityChanged, .protocolInvalid, .authRequired, .nativeSessionMissing].contains(failure.code)
+          {
+            throw failure
+          }
+        }
         try Task.checkCancellation()
         throw error
       }

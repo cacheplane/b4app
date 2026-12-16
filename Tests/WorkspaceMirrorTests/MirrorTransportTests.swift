@@ -56,6 +56,14 @@ private final class WriteCounter: Sendable {
       try await client.request(ThreadDiscover.self, .init(connectionId: "conn-1"))
     }
     #expect(discovery?.code == .unsupportedCapability)
+    let preview = await #expect(throws: WorkspaceError.self) {
+      try await client.request(
+        ThreadPreview.self,
+        .init(
+          connectionId: "c", nativeSessionId: "s", workingDirectory: "/tmp", expectedAccountId: "a",
+          expectedProfileRevision: 1, expectedNativeScope: "n"))
+    }
+    #expect(preview?.code == .unsupportedCapability)
     let adoption = await #expect(throws: WorkspaceError.self) {
       try await client.request(
         ThreadImport.self, .init(connectionId: "conn-1", nativeSessionId: "s", workingDirectory: "/tmp"),

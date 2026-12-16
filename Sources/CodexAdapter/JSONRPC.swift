@@ -17,7 +17,9 @@ public enum RpcId: Sendable, Equatable, Hashable {
 
   init?(_ value: JSONValue?) {
     switch value {
-    case .some(.number(let n)): self = .number(Int(n))
+    case .some(.number(let n)):
+      guard let number = Int(exactly: n) else { return nil }
+      self = .number(number)
     case .some(.string(let s)): self = .string(s)
     default: return nil
     }
@@ -42,6 +44,7 @@ public enum JSONRPC {
     guard case .object(let record) = value else { return nil }
     let method = record["method"]?.stringValue
     let id = RpcId(record["id"])
+    if let supplied = record["id"], !supplied.isNull, id == nil { return nil }
     if let method, let id {
       return .request(id: id, method: method, params: record["params"] ?? .null)
     }
@@ -49,10 +52,11 @@ public enum JSONRPC {
       return .notification(method: method, params: record["params"] ?? .null)
     }
     if let id, case .some(.object(let errorRecord)) = record["error"] {
+      guard let code = Int(exactly: errorRecord["code"]?.numberValue ?? -1) else { return nil }
       return .error(
         id: id,
         error: RpcError(
-          code: Int(errorRecord["code"]?.numberValue ?? -1),
+          code: code,
           message: errorRecord["message"]?.stringValue ?? "Unknown error",
           data: errorRecord["data"]))
     }

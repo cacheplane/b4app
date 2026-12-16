@@ -49,7 +49,8 @@ public actor Router {
     // Import replay belongs to the account gate and must re-read the current owner.
     // A read of another profile must never see a previously cached discovery result.
     let cacheable =
-      command.method != .hubPair && command.method != .threadDiscover && command.method != .threadImport
+      command.method != .hubPair && command.method != .threadPreview && command.method != .threadDiscover
+      && command.method != .threadImport
     if cacheable, let operationId = command.envelope.operationId,
       var previous = completedOperations[operationId]
     {
@@ -96,7 +97,8 @@ public actor Router {
       return false
     case .connectionList, .connectionCatalog, .threadList, .draftRead, .draftSave, .eventsSnapshot,
       .connectionAdd,
-      .connectionInspect, .connectionLogin, .threadCreate, .threadDiscover, .threadImport, .threadRead,
+      .connectionInspect, .connectionLogin, .threadCreate, .threadPreview, .threadDiscover, .threadImport,
+      .threadRead,
       .threadUpdate,
       .threadReconcile,
       .turnSend, .turnInterrupt, .turnAbandon, .requestRespond, .credentialAdd, .serverAdd, .serverList,
@@ -271,6 +273,15 @@ public actor Router {
       var params = try command.params(for: ThreadCreate.self)
       params.threadId = nil
       return try JSONValue(encoding: try await sessions.threadCreate(params))
+    case .threadPreview:
+      let params = try command.params(for: ThreadPreview.self)
+      guard command.envelope.operationId == nil else {
+        throw WorkspaceError(.protocolInvalid, "A preview is a read.")
+      }
+      guard params.expectedAccountId == scope.account.id else { throw SessionPreviewBudget.changed }
+      let pair = try await sessions.threadPreview(params)
+      guard !scope.isClosing else { throw WorkspaceError(.signedOut, AccountManager.signedOutMessage) }
+      return try JSONValue(encoding: pair)
     case .threadDiscover:
       let page = try await sessions.threadDiscover(try command.params(for: ThreadDiscover.self))
       guard !scope.isClosing else { throw WorkspaceError(.signedOut, AccountManager.signedOutMessage) }

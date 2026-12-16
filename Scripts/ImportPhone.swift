@@ -34,6 +34,11 @@ struct ImportPhone {
     else { throw Failure.pairing }
     guard await account.sync?.refresh(waitingAtMost: .seconds(30)) == true else { throw Failure.initialSync }
     try Data().write(to: root.appendingPathComponent("ready"), options: .atomic)
+    try await wait { FileManager.default.fileExists(atPath: root.path + "/preview-checked") }
+    guard await account.sync?.refresh(waitingAtMost: .seconds(30)) == true,
+      try store.threads(includeArchived: true, connectionId: nil, query: nil).isEmpty
+    else { throw Failure.initialSync }
+    try Data().write(to: root.appendingPathComponent("before-import"), options: .atomic)
     try await wait { try !store.threads(includeArchived: true, connectionId: nil, query: nil).isEmpty }
     let threads = try store.threads(includeArchived: true, connectionId: nil, query: nil)
     guard threads.count == 1, let thread = threads.first else { throw Failure.order }

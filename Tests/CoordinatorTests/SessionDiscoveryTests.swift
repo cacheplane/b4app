@@ -41,6 +41,24 @@ import WorkspaceProtocol
       let row = try await browse()
       #expect(row.state == .candidate)
       #expect(row.workingDirectory == cwd)
+      let preview = ThreadPreview.Params(
+        connectionId: c.id, nativeSessionId: id, workingDirectory: cwd,
+        expectedAccountId: h.coordinator.scope.account.id, expectedProfileRevision: c.profileRevision,
+        expectedNativeScope: try #require(c.nativeScope))
+      let result = try await h.client.request(ThreadPreview.self, preview)
+      #expect(
+        result
+          == (kind == .codex
+            ? PreviewText.pair("earlier question", "earlier answer")
+            : PreviewText.pair("SECRET_SENTINEL", nil)))
+      await #expect(throws: WorkspaceError.self) {
+        try await h.client.request(ThreadPreview.self, preview, options: .init(operationId: op))
+      }
+      let wrong = ThreadPreview.Params(
+        connectionId: c.id, nativeSessionId: id, workingDirectory: cwd, expectedAccountId: "wrong",
+        expectedProfileRevision: c.profileRevision, expectedNativeScope: try #require(c.nativeScope))
+      await #expect(throws: WorkspaceError.self) { try await h.client.request(ThreadPreview.self, wrong) }
+
       #expect(try db.listThreads().isEmpty)
       #expect(try db.listEnvironments().isEmpty)
       #expect(try db.changes(after: before).isEmpty)
@@ -48,6 +66,7 @@ import WorkspaceProtocol
         ThreadImport.self, .init(connectionId: c.id, nativeSessionId: id, workingDirectory: cwd),
         options: .init(operationId: op)
       ).thread
+      await #expect(throws: WorkspaceError.self) { try await h.client.request(ThreadPreview.self, preview) }
       let owned = try await browse()
       #expect(owned.state == .owned && owned.ownerThreadId == thread.id)
       _ = try db.updateThread(id: thread.id) { $0.archived = true }
@@ -55,6 +74,27 @@ import WorkspaceProtocol
       _ = try db.markThreadDeleted(id: thread.id, at: Timestamp.now())
       let deleted = try await browse()
       #expect(deleted.state == .deletedOwner && deleted.ownerThreadId == nil)
+    } catch {
+      await h.stop()
+      throw error
+    }
+    await h.stop()
+  }
+
+  @Test func knownWriterSurvivesPreviewShutdownTimeout() async throws {
+    let h = try await Harness.start(extraEnvironment: ["FAKE_CODEX_SLOW_BUSY": "1"])
+    do {
+      let c = try await h.addCodex()
+      try FileManager.default.createDirectory(atPath: h.workDir, withIntermediateDirectories: true)
+      let params = ThreadPreview.Params(
+        connectionId: c.id, nativeSessionId: "external_1",
+        workingDirectory: SessionService.canonicalDirectory(h.workDir),
+        expectedAccountId: h.coordinator.scope.account.id, expectedProfileRevision: c.profileRevision,
+        expectedNativeScope: try #require(c.nativeScope))
+      let error = await #expect(throws: WorkspaceError.self) {
+        try await h.client.request(ThreadPreview.self, params, options: .init(timeout: .seconds(10)))
+      }
+      #expect(error?.details?["reason"] == "native_session_busy")
     } catch {
       await h.stop()
       throw error

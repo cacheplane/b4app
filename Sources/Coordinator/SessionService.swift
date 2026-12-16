@@ -171,6 +171,8 @@ public actor SessionService {
     closing = true
     adopted.removeAll()
     adoptionOrder.removeAll()
+    let pendingPreview = preview?.worker
+    preview = nil
     let pendingScans = Array(scans.values)
     scans.removeAll()
     stagedProtocolProfiles.removeAll()
@@ -187,6 +189,7 @@ public actor SessionService {
       _ = try? await credentialRemove(.init(reference: ref.rawValue))
     }
     await withTaskGroup(of: Void.self) { group in
+      if let pendingPreview { group.addTask { await pendingPreview.stop() } }
       for scan in pendingScans { group.addTask { await scan.stop() } }
       for adapter in disposing { group.addTask { await adapter.dispose() } }
     }
@@ -423,7 +426,8 @@ public actor SessionService {
   private var imports: [ImportKey: PendingImport] = [:]
   private var adopted: [String: (params: ThreadImport.Params, id: String)] = [:]
   private var adoptionOrder: [String] = []
-  var scans: [String: SessionScan] = [:]
+  var scans: [String: SessionScan<NativeSessionPage>] = [:]
+  var preview: (id: String, worker: SessionScan<ThreadPreview.Result>)?
   private var importReaders: [ImportKey: any AgentAdapter] = [:]
 
   /// Serialize concurrent imports of the same native session across the runtime read. Only the
@@ -532,6 +536,13 @@ public actor SessionService {
         details: ["workingDirectory": .string(params.workingDirectory)])
     }
     let canonical = Self.canonicalDirectory(directory)
+    // A reviewed path was canonical at discovery. Never follow a replacement
+    // symlink into an unreviewed environment. Legacy CLI callers may supply aliases.
+    if params.expectedAccountId != nil, !params.workingDirectory.utf8.elementsEqual(canonical.utf8) {
+      throw WorkspaceError(
+        .protocolInvalid, "The reviewed folder changed. Refresh and review the session again.",
+        details: ["reason": "native_project_mismatch"])
+    }
     let ref = NativeSessionRef(nativeSessionId: session, nativeScope: scope, importDirectory: canonical)
     // Resume can acquire a native writer lock. An isolated adapter releases it on every
     // outcome and keeps pre-adoption notifications out of the connection's event stream.

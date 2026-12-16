@@ -3,23 +3,22 @@ import WorkspaceProtocol
 import WorkspaceStorage
 
 /// One owner for the worker and its cleanup, even if cancellation and shutdown overlap.
-actor SessionScan {
+actor SessionScan<Value: Sendable> {
   private let adapter: any AgentAdapter
-  private let task: Task<NativeSessionPage, Error>
+  private let task: Task<Value, Error>
+  private let budget: Duration
   private var cleanup: Task<Void, Never>?
 
-  init(adapter: any AgentAdapter, reader: any SessionDiscovering, scope: String) {
+  init(adapter: any AgentAdapter, budget: Duration, operation: @escaping @Sendable () async throws -> Value) {
     self.adapter = adapter
-    task = Task {
-      let page = try await reader.discoverSessions(expectedScope: scope)
-      return try await Self.resolveFolders(page)
-    }
+    self.budget = budget
+    task = Task { try await operation() }
   }
 
   // A filesystem lookup can block on a mounted volume. Keep it off the session actor
   // and inside the scan's cancellation budget, before the final profile and ownership checks.
   @concurrent
-  private static func resolveFolders(_ source: NativeSessionPage) async throws -> NativeSessionPage {
+  static func resolveFolders(_ source: NativeSessionPage) async throws -> NativeSessionPage {
     var page = source
     for index in page.items.indices.prefix(SessionDiscoveryBudget.maxItems) {
       try Task.checkCancellation()
@@ -49,9 +48,9 @@ actor SessionScan {
     await cleanup.value
   }
 
-  func read() async throws -> NativeSessionPage {
+  func read() async throws -> Value {
     let timer = Task {
-      try await Task.sleep(for: SessionDiscoveryBudget.timeout)
+      try await Task.sleep(for: budget)
       await stop()
     }
     defer { timer.cancel() }
@@ -63,6 +62,11 @@ actor SessionScan {
     let interrupted = task.isCancelled
     await stop()
     try Task.checkCancellation()
+    if interrupted, case .failure(let error) = outcome, let failure = error as? WorkspaceError,
+      [.identityChanged, .protocolInvalid, .authRequired, .nativeSessionMissing].contains(failure.code)
+    {
+      throw failure
+    }
     guard !interrupted else {
       throw WorkspaceError(.endpointUnavailable, "Session discovery was interrupted.")
     }
@@ -80,7 +84,7 @@ extension SessionService {
     }
     let scope = try importScope(connection)
     let id = connection.id
-    guard scans[id] == nil, scans.count < 2 else {
+    guard scans[id] == nil, preview?.id != id, scans.count + (preview == nil ? 0 : 1) < 2 else {
       throw WorkspaceError(
         .endpointUnavailable, "Session discovery is already running. Try again shortly.",
         details: ["reason": "discovery_busy"])
@@ -91,7 +95,10 @@ extension SessionService {
       await adapter.dispose()
       throw WorkspaceError(.unsupportedCapability, "This connection cannot list local sessions.")
     }
-    let scan = SessionScan(adapter: adapter, reader: reader, scope: scope)
+    let scan = SessionScan<NativeSessionPage>(adapter: adapter, budget: SessionDiscoveryBudget.timeout) {
+      let page = try await reader.discoverSessions(expectedScope: scope)
+      return try await SessionScan<NativeSessionPage>.resolveFolders(page)
+    }
     scans[id] = scan
     defer { scans.removeValue(forKey: id) }
     let page: NativeSessionPage

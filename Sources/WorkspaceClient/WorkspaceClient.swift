@@ -78,6 +78,9 @@ public actor WorkspaceClient {
     _ command: C.Type, _ params: C.Params, options: RequestOptions = RequestOptions()
   ) async throws -> C.Result {
     if let closeError { throw closeError }
+    if C.method == .threadPreview, hello?.sessionPreviewVersion != 1 {
+      throw WorkspaceError(.unsupportedCapability, "Local previews are unavailable.")
+    }
     // Wait for ready() before issuing a reviewed import. Legacy coordinators silently
     // discard unknown Codable fields, so reject them locally, including manual retries.
     if let selection = params as? ThreadImport.Params,
@@ -115,12 +118,20 @@ public actor WorkspaceClient {
       }
     }
     if response.ok {
+      // A success envelope is evidence of a possible commit, even when its body
+      // cannot be decoded. Preserve the reviewed operation for ownership recovery.
+      func invalidImportResponse() -> WorkspaceError {
+        WorkspaceError(.submissionUnknown, "Check the session’s import status before trying again.")
+      }
       guard let result = response.result else {
+        if C.method == .threadImport { throw invalidImportResponse() }
         throw WorkspaceError(.protocolInvalid, "Response for \"\(C.method.rawValue)\" carried no result.")
       }
       do {
         return try result.decode(C.Result.self)
       } catch {
+        if C.method == .threadImport { throw invalidImportResponse() }
+        if C.method == .threadPreview { throw WorkspaceError(.protocolInvalid, "Invalid local preview.") }
         throw WorkspaceError(
           .protocolInvalid, "Invalid result for \"\(C.method.rawValue)\".",
           details: ["reason": .string(String(describing: error))])
