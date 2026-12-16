@@ -154,10 +154,14 @@ private typealias F = BackgroundTaskFixture
       window.host.layoutSubtreeIfNeeded()
       let scroll = try #require(Self.scrollView(in: window.host))
       let height = scroll.documentView?.frame.height ?? 0
-      // The host (300) is shorter than the content (402), so the document is its content: two rows of two square
-      // tiles 8 pt apart, (402 - 32 - 8) / 2 = 181 a side, between 16 pt margins. (A scroll view's own
-      // `sizeThatFits` is its least height, so the document's height is the measure.)
-      let side = (402.0 - 32 - 8) / 2
+      // The host (300) is shorter than the content, so the document is its content: two rows of two square
+      // tiles 8 pt apart between 16 pt margins, (402 - 32 - 8) / 2 = 181 a side with overlay scroll bars. A Mac
+      // set to always show scroll bars (CI's runner) gives the bar some of the 402, so the side is measured
+      // from the width the content gets. (A scroll view's own `sizeThatFits` is its least height, so the
+      // document's height is the measure.)
+      let width = scroll.contentView.bounds.width
+      #expect(width > 402 - 20 && width <= 402)
+      let side = (width - 32 - 8) / 2
       #expect(abs(height - (2 * side + 8 + 32)) <= 1)
       await model.disconnect()
     }
