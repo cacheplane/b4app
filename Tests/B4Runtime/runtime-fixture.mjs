@@ -83,8 +83,12 @@ export class RuntimeClient {
         assert.equal(run.thread_id, threadId);
         assert.equal(run.agent_id, assistantId);
         assert.equal(run.metadata.b4.phase, 'settled');
-        assert.equal(run.status, expected === 'completed' ? 'success' : 'error');
-        assert.equal(run.metadata.b4.reason, expected === 'completed' ? 'completed' : 'execution_error');
+        const outcome = {
+          completed: ['success', 'completed'],
+          failed: ['error', 'execution_error'],
+          interrupted: ['interrupted', 'user_stop'],
+        };
+        assert.deepEqual([run.status, run.metadata.b4.reason], outcome[expected]);
         return;
       }
       assert.fail(`B4 stream ended before run ${runId} settled`);

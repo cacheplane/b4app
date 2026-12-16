@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import test from 'node:test';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { RuntimeClient, startRuntimeFixture } from './runtime-fixture.mjs';
 
 async function setup(t) {
@@ -88,6 +92,47 @@ test('real B4 settles a tool its permissions refuse as denied, on the stream and
     assert.equal(message.status, 'success');
   }
   fixture.assertProviderRequests();
+});
+
+test('Stop drains an active tool and survives restart without another model step', { timeout: 90_000 }, async (t) => {
+  const { fixture, client, thread } = await setup(t);
+  const path = `/threads/${thread.thread_id}`;
+  const ledger = join(fixture.root, 'tool-calls.jsonl');
+  const events = Array.fromAsync(client.send(thread.thread_id, 'smoke-stop', 'interrupted'));
+  // Wait for the tool itself, independent of when its journal events reach the client.
+  async function stopDuringLookup() {
+    const deadline = Date.now() + 15_000;
+    while (!existsSync(ledger)) {
+      assert.ok(Date.now() < deadline, 'the lookup tool never entered');
+      await delay(25);
+    }
+    const active = await client.request(path);
+    assert.equal(active.status, 'busy');
+    const runId = active.metadata.b4.run.runId;
+    const accepted = await fetch(`${client.url}/runs/${runId}/cancel?action=interrupt&wait=false`, {
+      method: 'POST', signal: AbortSignal.timeout(10_000),
+    });
+    assert.equal(accepted.status, 204);
+    assert.equal((await client.request(path)).status, 'busy');
+    return runId;
+  }
+  const [journal, runId] = await Promise.all([
+    events,
+    stopDuringLookup().finally(() => writeFile(ledger + '.release', '')),
+  ]);
+  assert.equal(journal.at(-1).b4.runId, runId);
+  await fixture.stop();
+  await fixture.start();
+  const reopened = (await client.request(path)).metadata.b4;
+  assert.equal(reopened.generation, thread.metadata.b4.generation);
+  assert.equal(reopened.turn.state, 'stopped');
+  assert.equal(reopened.run.runId, runId);
+  assert.equal(reopened.run.phase, 'settled');
+  assert.equal(reopened.run.reason, 'user_stop');
+  assert.equal(reopened.run.effectsUncertain, false);
+  assert.equal((await client.request(`/runs/${runId}`)).status, 'interrupted');
+  assert.deepEqual(await fixture.toolCalls(), [{ query: 'hold-for-stop' }]);
+  assert.equal(fixture.assertProviderRequests().length, 1);
 });
 
 test('real B4 restart retains the same thread and continues without replaying a turn', { timeout: 90_000 }, async (t) => {

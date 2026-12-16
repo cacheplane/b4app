@@ -146,6 +146,19 @@ private enum CandidateProbe {
     }
   }
 
+  @Test func cancellationAcknowledgementCannotProveInterruption() async throws {
+    try await ProtocolFixture.withFixture(.negotiatedB4V1) { fixture in
+      try await fixture.run(["FAKE_B4_FINISH_ON_CANCEL": "1"]) { peer in
+        let client = try CandidateProbe.client(url: peer.normalizedBaseURL, agent: "/chat#agent", secret: nil)
+        await #expect(throws: CandidateProbe.Failure.settlement) {
+          try await CandidateProbe.exercise(
+            client, selected: "/chat#agent", expected: "Hello from fake B4.", longPrompt: "hang")
+        }
+        #expect(try fixture.ledger().effects["cancel"] == 1)
+      }
+    }
+  }
+
   @Test func authenticatedFixtureExercisesCandidateProbe() async throws {
     try await ProtocolFixture.withFixture(.negotiatedB4V1) { fixture in
       try await fixture.run(["FAKE_B4_TOKEN": "fixture"]) { peer in
