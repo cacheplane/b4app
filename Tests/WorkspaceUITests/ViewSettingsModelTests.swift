@@ -52,6 +52,40 @@ import WorkspaceProtocol
     await other.disconnect()
   }
 
+  /// The list never draws once with the defaults on connect: the stored settings are shown before the
+  /// snapshot's threads. Pinned without timing: the server list is read right after the threads are
+  /// shown (and, before the fix, before the settings were read), so holding it freezes the moment just
+  /// after the threads land, and the settings must already be there.
+  @Test func theThreadsWaitForTheSettingsOnConnect() async throws {
+    let transport = ScriptedTransport()
+    transport.set(threads: [Self.thread("t1")])
+    transport.script(.viewSettingsGet, [try Self.reply(Self.stored)])
+    transport.script(.serverList, [.hold])
+    let model = WorkspaceModel(transportProvider: { transport }, accountSource: .coordinator)
+    model.connect()
+    try await waitUntil("the server list is out") { transport.heldCount(.serverList) == 1 }
+    #expect(model.threads.map(\.id) == ["t1"])
+    #expect(model.viewSettings == Self.stored)
+    #expect(transport.recorded(.viewSettingsGet).count == 1)
+    #expect(transport.release(.serverList, with: .failure(WorkspaceError(.internalError, "no servers"))))
+    await model.disconnect()
+  }
+
+  /// The settings are read after the snapshot answers, never before: a change from another device made
+  /// before the snapshot's sequence is not replayed as an event, so a read sent earlier could show the
+  /// settings from before it for good.
+  @Test func theSettingsAreReadAfterTheSnapshotBoundary() async throws {
+    let transport = ScriptedTransport()
+    transport.script(.eventsSnapshot, [.hold])
+    let model = WorkspaceModel(transportProvider: { transport }, accountSource: .coordinator)
+    model.connect()
+    try await waitUntil("the snapshot is out") { transport.heldCount(.eventsSnapshot) == 1 }
+    for _ in 0..<20 { await Task.yield() }
+    #expect(transport.recorded(.viewSettingsGet).isEmpty)
+    #expect(transport.release(.eventsSnapshot, with: .failure(WorkspaceError(.internalError, "stop here"))))
+    await model.disconnect()
+  }
+
   @Test func aChangeFromAnotherDeviceUpdatesTheModel() async throws {
     let transport = ScriptedTransport()
     let model = try await Self.connected(transport)

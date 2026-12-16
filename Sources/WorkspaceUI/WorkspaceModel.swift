@@ -666,7 +666,7 @@ public final class WorkspaceModel {
         // Who is signed in comes first: nothing of a store is read, or shown, before it is known.
         try await readAccountState(client)
         if showsStore {
-          try await refreshSnapshot()
+          try await refreshSnapshot(settingsFirst: true)
           await refreshAccount()
         }
         let covered = snapshotPosition ?? (hello.epoch, hello.sequence)
@@ -904,11 +904,29 @@ public final class WorkspaceModel {
     (accountSource == .host && accountHost == nil) || accountState == .signedIn
   }
 
-  public func refreshSnapshot() async throws {
+  /// `settingsFirst` (the connect path only) reads the view settings after the snapshot answers and shows
+  /// them before its threads, so the list never draws once with the defaults (D-208's follow-up). Not
+  /// before the snapshot: a change another device made before the snapshot's sequence is never replayed
+  /// as an event, so an earlier read could keep the settings from before it. Only while connecting:
+  /// there nothing else touches the model during the read (`observe` has not started and the link is
+  /// not ready), while any other refresh (an event's, a removed server's) must apply its snapshot without
+  /// waiting, or a thread made meanwhile would be overwritten by the older list.
+  public func refreshSnapshot(settingsFirst: Bool = false) async throws {
     guard let client else { return }
     let generation = accountGeneration
     let snapshot = try await client.request(EventsSnapshot.self, EmptyParams())
     guard generation == accountGeneration else { return }
+    // A read that fails, or that a set overtook, is left to `refreshViewSettings` below, as before.
+    var settingsShown = false
+    if settingsFirst {
+      let settingsChanges = viewSettingsChanges
+      let earlySettings = try? await client.request(ViewSettingsGet.self, EmptyParams())
+      guard generation == accountGeneration else { return }
+      if let earlySettings, viewSettingsSetsOut == 0, settingsChanges == viewSettingsChanges {
+        showViewSettings(earlySettings)
+        settingsShown = true
+      }
+    }
     tabsHaveThreads = true
     connections = snapshot.connections
     // Progress from before the snapshot may never see its closing event.
@@ -938,8 +956,10 @@ public final class WorkspaceModel {
     let listed = (try? await client.request(ServerList.self, EmptyParams()).servers) ?? []
     guard generation == accountGeneration else { return }
     servers = listed
-    await refreshViewSettings()
-    guard generation == accountGeneration else { return }
+    if !settingsShown {
+      await refreshViewSettings()
+      guard generation == accountGeneration else { return }
+    }
     await refreshEnvironments()
     guard generation == accountGeneration else { return }
     await client.resetCursor(epoch: snapshot.epoch, sequence: snapshot.sequence)
