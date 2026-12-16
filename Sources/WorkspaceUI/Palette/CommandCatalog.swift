@@ -255,7 +255,10 @@ extension WorkspaceModel {
         list += [.threadModel, .threadPermission]
       }
       list.append(.threadNewWithRuntime)
-      list.append(.threadBackground)
+      // Only the Mac's shell has the right panel that shows a thread's background tasks so far.
+      #if os(macOS)
+        list.append(.threadBackground)
+      #endif
       let turn = openTurn(of: id)
       if let turn, turn.status != .reconciling {
         list.append(.threadStop)
