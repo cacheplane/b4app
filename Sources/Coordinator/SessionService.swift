@@ -647,13 +647,18 @@ public actor SessionService {
     return try readResult(thread)
   }
 
+  /// How long an ended task stays: the task service's retention, so a read lists what a prune keeps.
+  private var taskRetention: TimeInterval {
+    (context.backgroundTasks?.timing ?? BackgroundTaskService.Timing()).retention
+  }
+
   private func readResult(_ thread: ConversationThread) throws -> ThreadRead.Result {
     ThreadRead.Result(
       thread: try db.thread(id: thread.id) ?? thread, turns: try db.turns(threadId: thread.id),
       items: try db.displayItems(threadId: thread.id),
       requests: try db.pendingRuntimeRequests(threadId: thread.id),
       backgroundTasks: try db.backgroundTasks(
-        threadId: thread.id, endedSince: Timestamp.string(from: Date().addingTimeInterval(-86_400))))
+        threadId: thread.id, endedSince: Timestamp.string(from: Date().addingTimeInterval(-taskRetention))))
   }
 
   /// A thread created under one native identity never continues under another (spec 5.1).
@@ -779,6 +784,15 @@ public actor SessionService {
       }
       try Self.validateRuntimeChoice(model: params.model, permission: params.permission, kind: kind)
     }
+    // Stored timestamps compare bytewise (here, in the activity query and at the hub), so a seen time
+    // is stored only in the shape `Timestamp.now()` writes: milliseconds and `Z`.
+    let seen = try params.tasksSeenAt.map { raw in
+      guard let date = Timestamp.date(from: raw) else {
+        throw WorkspaceError(
+          .protocolInvalid, "tasksSeenAt is not an ISO 8601 time.", details: ["reason": "invalid_timestamp"])
+      }
+      return (date: date, stored: Timestamp.string(from: date))
+    }
     guard
       let thread = try db.updateThread(
         id: params.threadId,
@@ -788,11 +802,9 @@ public actor SessionService {
           if let archived = params.archived { $0.archived = archived }
           if let model = params.model { $0.model = model }
           if let permission = params.permission { $0.permission = permission }
-          // When the owner last looked never moves back (timestamps compare bytewise).
-          if let seen = params.tasksSeenAt,
-            Array(($0.tasksSeenAt ?? "").utf8).lexicographicallyPrecedes(Array(seen.utf8))
-          {
-            $0.tasksSeenAt = seen
+          // When the owner last looked never moves back; an earlier value that does not parse is replaced.
+          if let seen, $0.tasksSeenAt.flatMap(Timestamp.date(from:)).map({ $0 < seen.date }) ?? true {
+            $0.tasksSeenAt = seen.stored
           }
         })
     else { throw WorkspaceError(.notFound, "Thread \(params.threadId) does not exist.") }

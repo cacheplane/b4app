@@ -170,10 +170,12 @@ private func turn(
     #expect(Attention.state(of: thread) == .reply)
   }
 
+  /// Task times and seen times in the shape the coordinator stores (milliseconds, `Z`): they compare
+  /// bytewise.
   private func bgTask(_ id: String, status: String, reason: String?, ended: String?) -> BackgroundTask {
     BackgroundTask(
       id: id, threadId: "t1", runtime: "claude", nativeId: "n-\(id)", status: status, endReason: reason,
-      startedAt: "2026-10-31T09:00:00Z", endedAt: ended, updatedAt: "2026-10-31T09:00:00Z")
+      startedAt: "2026-10-31T09:00:00.000Z", endedAt: ended, updatedAt: "2026-10-31T09:00:00.000Z")
   }
 
   @Test func runningTasksCountsRunningAndStopping() throws {
@@ -182,7 +184,7 @@ private func turn(
     try db.upsertBackgroundTask(bgTask("a", status: "running", reason: nil, ended: nil))
     try db.upsertBackgroundTask(bgTask("b", status: "stopping", reason: nil, ended: nil))
     try db.upsertBackgroundTask(
-      bgTask("c", status: "completed", reason: "exited", ended: "2026-10-31T10:00:00Z"))
+      bgTask("c", status: "completed", reason: "exited", ended: "2026-10-31T10:00:00.000Z"))
     #expect(try db.thread(id: "t1")?.activity?.runningTasks == 2)
     #expect(try db.listThreads().first?.activity?.runningTasks == 2)
   }
@@ -191,17 +193,17 @@ private func turn(
     let db = try WorkspaceDatabase.temporary()
     try seed(db)
     try db.upsertBackgroundTask(
-      bgTask("f", status: "failed", reason: "exited", ended: "2026-10-31T10:00:00Z"))
+      bgTask("f", status: "failed", reason: "exited", ended: "2026-10-31T10:00:00.000Z"))
     try db.upsertBackgroundTask(
-      bgTask("l1", status: "lost", reason: "vanished", ended: "2026-10-31T11:00:00Z"))
+      bgTask("l1", status: "lost", reason: "vanished", ended: "2026-10-31T11:00:00.000Z"))
     try db.upsertBackgroundTask(
-      bgTask("l2", status: "lost", reason: "coordinatorRestarted", ended: "2026-10-31T11:00:00Z"))
+      bgTask("l2", status: "lost", reason: "coordinatorRestarted", ended: "2026-10-31T11:00:00.000Z"))
     try db.upsertBackgroundTask(
-      bgTask("s", status: "stopped", reason: "userStop", ended: "2026-10-31T11:00:00Z"))
+      bgTask("s", status: "stopped", reason: "userStop", ended: "2026-10-31T11:00:00.000Z"))
     #expect(try db.thread(id: "t1")?.activity?.failedTasks == 2)
-    _ = try db.updateThread(id: "t1") { $0.tasksSeenAt = "2026-10-31T10:30:00Z" }
+    _ = try db.updateThread(id: "t1") { $0.tasksSeenAt = "2026-10-31T10:30:00.000Z" }
     #expect(try db.thread(id: "t1")?.activity?.failedTasks == 1)
-    _ = try db.updateThread(id: "t1") { $0.tasksSeenAt = "2026-10-31T11:00:00Z" }
+    _ = try db.updateThread(id: "t1") { $0.tasksSeenAt = "2026-10-31T11:00:00.000Z" }
     #expect(try db.thread(id: "t1")?.activity?.failedTasks == 0)
   }
 
