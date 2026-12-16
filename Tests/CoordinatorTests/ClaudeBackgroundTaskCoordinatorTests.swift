@@ -26,14 +26,19 @@ import WorkspaceProtocol
 
   @Test func aBackgroundShellNeverCountsAsOpenWork() async throws {
     let rig = try await Rig.start()
-    let first = try await rig.send("replay background-shell-wake.jsonl")
+    let first = try await rig.send("replay background-shell-wake.jsonl pause 19")
     try await rig.finished(first)
-    try await eventually("the task row") { try await tasks(rig).count == 1 }
+    try await eventually("the task row") { try await tasks(rig).first?.status == "running" }
     let opens = await rig.turnEvents().filter { $0.payload["turn"]?["id"]?.stringValue == first.id }
       .compactMap { $0.payload["turn"]?["openWork"]?.numberValue }
     #expect(!opens.isEmpty)
     #expect(opens.allSatisfy { $0 == 0 })
     #expect(await rig.openWorkSeries(first.id).isEmpty)
+    // The row is still running, and the thread reads finished, not working.
+    let thread = try #require(try await rig.h.read(rig.thread).thread)
+    #expect(thread.activity?.openWork == 0)
+    #expect(thread.activity?.runningTasks == 1)
+    #expect(Attention.state(of: thread) == .finished)
     await rig.h.stop()
   }
 
