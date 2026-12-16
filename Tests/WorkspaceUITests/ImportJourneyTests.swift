@@ -93,7 +93,20 @@
       try await press("review")
       try await press("edit")
       let name = projects ? "Layout work" : "Recent work"
-      browser.edit(name)
+      try await screen.until("editable name") { screen.has("sessionImport.name") }
+      let field = try #require(screen.element("sessionImport.name"))
+      #expect(field.role == .textField)
+      // AppKit may expose the field's cell as its accessibility element.
+      let control = (field.object as? NSCell)?.controlView ?? (field.object as? NSView)
+      let input = try #require(control as? NSTextField)
+      try #require(input.window?.makeFirstResponder(input) == true)
+      let editor = try #require(input.currentEditor() as? NSTextView)
+      editor.selectAll(nil)
+      editor.insertText(name, replacementRange: editor.selectedRange())
+      try await waitUntil("edited title", timeout: .seconds(3)) { browser.name == name }
+      try await press("finishEditing")
+      try await screen.until("returned to title") { screen.has("sessionImport.edit") }
+      #expect(!screen.has("sessionImport.name"))
       try await press("back")
       #expect(!browser.canConfirm)
       try await press("review")

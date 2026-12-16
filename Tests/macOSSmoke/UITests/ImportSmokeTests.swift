@@ -15,7 +15,7 @@ final class ImportSmokeTests: XCTestCase {
       if app.state == .runningForeground || app.state == .runningBackground { app.terminate() }
     }
     app.launchEnvironment = [
-      "SMOKE_SOCKET": fixture.socket, "SMOKE_WIDTH": "1100", "SMOKE_HEIGHT": "800",
+      "SMOKE_SOCKET": fixture.socket, "SMOKE_WIDTH": "1000", "SMOKE_HEIGHT": "640",
       "SMOKE_DARK": projects ? "1" : "0", "SWIFTNIO_STRICT": "1",
     ]
     try launchWithWindow(app)
@@ -47,6 +47,9 @@ final class ImportSmokeTests: XCTestCase {
     title.click()
     app.typeKey("a", modifierFlags: .command)
     app.typeText("Imported session")
+    XCTAssertEqual(title.value as? String, "Imported session")
+    try click("finishEditing")
+    XCTAssertTrue(title.disappears(within: 5))
     try click("back")
     try click("review")
     let details = app.buttons["sessionImport.consequences"]

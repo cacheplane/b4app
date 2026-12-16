@@ -10,7 +10,7 @@
       let size: CGSize
       let atEnd: Bool
     }
-    @State private var editing = false
+    @Binding var editing: Bool
     @State private var position = ScrollPosition()
 
     var body: some View {
@@ -48,8 +48,6 @@
         }
         .scrollPosition($position)
         .onChange(of: reveal) { position.scrollTo(edge: .bottom) }
-        .onChange(of: browser.review) { editing = false }
-        .onChange(of: focus.wrappedValue) { if focus.wrappedValue != .name { editing = false } }
         .onScrollGeometryChange(for: Viewport.self) { geometry in
           Viewport(
             size: geometry.containerSize,
@@ -64,18 +62,29 @@
       }
     }
 
+    private func finishEditing() {
+      editing = false
+      focus.wrappedValue = .search
+    }
+
     @ViewBuilder private func heading(_ row: ImportRow) -> some View {
       if editing, browser.review != nil {
         Text("Thread name").font(LLAFont.smallStrong)
-        TextField(
-          "Thread name", text: Binding(get: { browser.edits[row.id] ?? row.title }, set: { browser.edit($0) })
-        )
-        .focused(focus, equals: .name)
-        .onAppear { focus.wrappedValue = .name }
-        .onSubmit {
-          editing = false; focus.wrappedValue = .search
+        HStack {
+          TextField(
+            "Thread name",
+            text: Binding(get: { browser.edits[row.id] ?? row.title }, set: { browser.edit($0) })
+          )
+          .focused(focus, equals: .name)
+          .task {
+            await Task.yield()
+            if !Task.isCancelled && editing { focus.wrappedValue = .name }
+          }
+          .onSubmit { finishEditing() }
+          .accessibilityIdentifier("sessionImport.name")
+          Button("Done") { finishEditing() }
+            .accessibilityIdentifier("sessionImport.finishEditing")
         }
-        .accessibilityIdentifier("sessionImport.name")
       } else {
         HStack(alignment: .firstTextBaseline) {
           Text(verbatim: browser.name).font(LLAFont.title)

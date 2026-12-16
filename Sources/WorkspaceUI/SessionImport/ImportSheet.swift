@@ -44,6 +44,9 @@
     let browser: ImportBrowser
     @FocusState private var focus: ImportField?
     @State private var reveal = 0
+    // The editor belongs to a review. AppKit can move focus through nil or
+    // restore search while mounting the text field after a mouse click.
+    @State private var editingName = false
 
     private var browsing: Bool {
       browser.phase == .browsing || browser.phase == .submitting
@@ -83,7 +86,10 @@
         .onChange(of: browser.phase) { _, phase in
           if phase == .browsing { focus = .search }
         }
-        .onChange(of: browser.selection) { if focus == .name { focus = .search } }
+        .onChange(of: browser.review?.id) {
+          editingName = false
+          if focus == .name { focus = .search }
+        }
         .onChange(of: browser.message) {
           if let text = browser.message { AccessibilityNotification.Announcement(text).post() }
         }
@@ -128,7 +134,8 @@
 
     private func escape() {
       guard !browser.locked, !composing else { return }
-      if focus == .name {
+      if editingName {
+        editingName = false
         focus = .search
       } else if browser.review != nil {
         browser.back(); focus = .search
@@ -217,7 +224,8 @@
           ImportFolders(browser: browser, horizontal: true); Divider()
         }
         let results = ImportResults(browser: browser)
-        let inspector = ImportInspector(browser: browser, focus: $focus, reveal: reveal)
+        let inspector = ImportInspector(
+          browser: browser, focus: $focus, reveal: reveal, editing: $editingName)
         if size.width < 620 {
           results.frame(height: min(135, size.height * 0.22))
           Divider()
