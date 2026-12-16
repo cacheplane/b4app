@@ -49,7 +49,9 @@ extension MirrorStore {
             op: $0.op, column: $0.column, value: $0.value, hlc: $0.hlc)
         }
         try applyChanges(pending, into: &state)
-        try run(#"UPDATE "syncState" SET "cursor" = ? WHERE "id" = 1"#, [.integer(Int64(snapshot.next))])
+        try run(
+          #"UPDATE "syncState" SET "cursor" = ?, "snapshotOwed" = 0 WHERE "id" = 1"#,
+          [.integer(Int64(snapshot.next))])
         return try finish(state)
       }
     }
@@ -74,7 +76,8 @@ extension MirrorStore {
 
   /// The column that names a row's parent thread or environment, for the touched sets.
   private static let parentColumns: [String: String] = [
-    "turns": "threadId", "runtimeRequests": "threadId", "environmentFolders": "environmentId",
+    "turns": "threadId", "runtimeRequests": "threadId", "backgroundTasks": "threadId",
+    "environmentFolders": "environmentId",
   ]
 
   /// Applies changes inside the open transaction, in order.
@@ -122,6 +125,15 @@ extension MirrorStore {
       case "viewSettings": state.batch.touchedViewSettings = true
       case "turns", "runtimeRequests": state.batch.touchedThreadIds.formUnion(parents)
       case "environmentFolders": state.batch.touchedEnvironmentIds.formUnion(parents)
+      case "backgroundTasks":
+        state.batch.touchedThreadIds.formUnion(parents)
+        if change.op == "delete" {
+          if let thread = parents.first {
+            state.batch.removedTasks.append(RemovedTask(id: change.rowId, threadId: thread))
+          }
+        } else {
+          state.batch.touchedTaskIds.insert(change.rowId)
+        }
       case "displayItems" where change.op != "delete":
         if !state.itemIds.contains(change.rowId) { state.itemIds.append(change.rowId) }
       default: break
