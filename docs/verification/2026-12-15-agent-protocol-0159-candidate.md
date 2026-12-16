@@ -1,4 +1,4 @@
-## 2026-12-15 — Agent Protocol 0.15.9 candidate import
+## 2026-12-15: Agent Protocol 0.15.9 candidate import
 
 **Staged, live acceptance blocked.** This refresh follows [D-240](../decisions/D-240-agent-protocol-client-foundation.md)
 and [D-285](../decisions/D-285-agent-protocol-candidate-qualification.md). It supersedes the
