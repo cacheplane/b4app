@@ -247,6 +247,10 @@ B4APP_LIVE_CODEX=1 swift test --filter CodexLive
 B4APP_LIVE_CLAUDE=1 swift test --filter ClaudeLive
 ```
 
+Live Codex tests archive their own threads during teardown, including when a test throws.
+Wrap new live checks in `withCodexTestThread` as soon as Codex returns the new thread ID.
+Keep any restart and history checks inside that scope. Never pass an existing user's thread.
+
 To test import with another writer holding the session, release, restart and continuation, run `B4APP_LIVE_CODEX=1 B4APP_LIVE_CLAUDE=1 swift test --filter ThreadImportLiveTests`. This makes two inference calls per provider.
 
 Run `Scripts/test-import-sync.py` for a separate [paired-device check](docs/verification/2026-12-15-import-contention-and-sync.md). It uses synthetic history, a temporary local hub and a disposable iPhone 17 Simulator. It needs Apple silicon, Xcode with an iOS 26 Simulator runtime, Rust and `./Scripts/fetch-postgres.sh`.
@@ -276,6 +280,14 @@ B4APP_PROTOCOL_FULL_MATRIX=1 swift test --no-parallel --filter '^(WorkspaceStora
 The hub (`Hub/`, a Rust service backed by PostgreSQL) mirrors conversations created in the app or explicitly imported from a Mac to the iOS app (M8a, decisions D-043 to D-046) and, since M8b, carries the phone's own edits back (decisions D-048 to D-050). The phone shows threads and transcripts in the same attention order as the Mac, and can rename, pin, archive, and mark threads read or unread, rename environments, and edit a thread's shared draft; each edit applies on the phone at once, waits in an outbox while offline, and merges on the Mac and the hub column by column by hybrid logical clock. Only those columns are phone-writable, and the hub and the Mac both refuse anything else from a phone. Environments are created and their folders changed only on the Mac; the phone cannot yet create threads, send turns, or answer approvals (M8c). Threads created in the app and sessions you explicitly import sync. The app does not automatically import terminal conversations. Connection credentials, executable paths and local-server records stay on the Mac. The hub's wire reference is `Hub/API.md`.
 
 The hub image is published to GHCR as `ghcr.io/cacheplane/b4hub` (linux/amd64 and linux/arm64) by `.github/workflows/hub-image.yml`: tagged `sha-<commit>` and `main` on every change to `Hub/`, plus a `nightly` rebuild that is skipped when nothing changed. Each image carries a signed build-provenance attestation; check one with `gh attestation verify oci://ghcr.io/cacheplane/b4hub@sha256:<digest> -R cacheplane/b4app`. The first push creates the package private: the owner makes it public once in the package settings (GitHub, Packages, `b4hub`, Package settings, Change visibility). `.github/workflows/hub-ghcr-cleanup.yml` prunes old tags weekly; it only logs (dry run) until the repository variable `HUB_GHCR_CLEANUP_LIVE` is set to `true`.
+
+To build the image the hosted hubs run (`linux/amd64`) on an Apple-silicon Mac, or either architecture on any machine, without pushing it anywhere:
+
+```bash
+Hub/scripts/build-image.sh --check
+```
+
+It tags `b4hub:local-amd64` (`--platform linux/arm64` builds the other), and `--check` runs the image contract and the production Compose smoke test against it, which starts the hub under Docker's emulation and asks `/readyz`. The Dockerfile cross-compiles the hub rather than running the Rust compiler emulated (D-312); `docker buildx build --platform linux/amd64 Hub` does the same.
 
 To self-host a hub for real use (PostgreSQL, migrations, file secrets, optional Caddy TLS), see `Hub/deploy/compose/README.md`.
 
