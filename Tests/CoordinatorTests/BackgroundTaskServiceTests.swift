@@ -83,8 +83,11 @@ private struct Rig {
   }
 }
 
-/// Poll until `condition` holds, for at most `seconds`.
-private func eventually(_ seconds: Double = 5, _ condition: () throws -> Bool) async rethrows -> Bool {
+/// Poll until `condition` holds, for at most `seconds`. It returns as soon as the condition holds, so the
+/// long budget costs nothing when the run is quiet; the timers under test are 150 to 200 ms, but in an
+/// uncapped run the other suites' synchronous database calls hold every cooperative thread, and a
+/// timer's wake-up can wait well past 5 s for one.
+private func eventually(_ seconds: Double = 30, _ condition: () throws -> Bool) async rethrows -> Bool {
   let deadline = Date().addingTimeInterval(seconds)
   while Date() < deadline {
     if try condition() { return true }
@@ -200,7 +203,13 @@ private func eventually(_ seconds: Double = 5, _ condition: () throws -> Bool) a
     let row = try #require(try rig.row("b1"))
     #expect(row.endReason == "vanished")
     #expect(row.endedAt != nil)
-    #expect(await rig.changes().last == row)
+    // The row is written before its change is published: wait for the event too.
+    var last = await rig.changes().last
+    for _ in 0..<1500 where last != row {
+      try await Task.sleep(for: .milliseconds(20))
+      last = await rig.changes().last
+    }
+    #expect(last == row)
   }
 
   @Test func anEndCancelsTheGrace() async throws {
