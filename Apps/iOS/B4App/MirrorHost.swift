@@ -87,7 +87,8 @@ extension MirrorAccount: @retroactive AccountHost {}
   /// This phone's APNs token, hex-encoded. Kept in memory only and never logged (D-122).
   @ObservationIgnored private(set) var pushToken: String?
   /// A thread a link asked for before `makeModel` made the model (a cold launch from a tap).
-  @ObservationIgnored private var pendingOpen: String?
+  /// `background` is set when a failed task's notification asked for the thread's Background page.
+  @ObservationIgnored private var pendingOpen: (threadId: String, background: Bool)?
   /// Overlapping wakes share work, but a late arrival still requires a fresh catch-up cycle.
   @ObservationIgnored private let backgroundRefreshes = MirrorRefreshCoordinator()
 
@@ -223,9 +224,9 @@ extension MirrorAccount: @retroactive AccountHost {}
     model.accountHost = account
     self.model = model
     refreshHostState()
-    if let id = pendingOpen {
+    if let pending = pendingOpen {
       pendingOpen = nil
-      model.requestOpenThread(id)
+      model.requestOpenThread(pending.threadId, background: pending.background)
     }
     if isSignedIn { requestNotifications() }
     return model
@@ -434,19 +435,27 @@ extension MirrorAccount: @retroactive AccountHost {}
     return true
   }
 
-  /// Opens a thread now, or once `makeModel` has made the model.
-  func open(threadId: String) {
+  /// Opens a thread now, or once `makeModel` has made the model; with `background` its Background
+  /// page opens on top.
+  func open(threadId: String, background: Bool = false) {
     if let model {
-      model.requestOpenThread(threadId)
+      model.requestOpenThread(threadId, background: background)
     } else {
-      pendingOpen = threadId
+      pendingOpen = (threadId, background)
     }
   }
 
-  /// Whether the thread is open and in front of the owner, so a foreground notification for it is
-  /// not shown.
-  func isOnScreen(threadId: String) -> Bool {
+  /// Whether a foreground notification for the thread is not shown. A turn or request notification
+  /// waits on the open thread being in front of the owner (`isDetailOnScreen`, false under the
+  /// Background page); a task's only on that thread's Background page being in front, with the scene
+  /// active and the detail column shown (the page is pushed from the detail column; going back, or
+  /// back to the list, clears `backgroundPage`).
+  func isOnScreen(threadId: String, background: Bool = false) -> Bool {
     guard let model else { return false }
+    if background {
+      return UIApplication.shared.applicationState == .active && model.isDetailColumnShown
+        && model.backgroundPage == threadId
+    }
     return model.isDetailOnScreen && model.selectedThreadId == threadId
   }
 

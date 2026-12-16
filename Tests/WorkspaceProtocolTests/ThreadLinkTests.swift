@@ -8,6 +8,14 @@ import Testing
 struct ThreadLinkTests {
   private func link(_ text: String) throws -> URL { try #require(URL(string: text)) }
 
+  @Test func aTaskKeyOpensTheBackgroundPage() {
+    #expect(ThreadLink.opensBackground(fromNotification: ["key": "task:abc"]))
+    for key: Any in ["turn:abc", "request:abc", "task:", 7] {
+      #expect(!ThreadLink.opensBackground(fromNotification: ["key": key]), "\(key)")
+    }
+    #expect(!ThreadLink.opensBackground(fromNotification: [:]))
+  }
+
   @Test func buildsAThreadLinkWithTheIdAsOneEncodedSegment() {
     #expect(ThreadLink.url(threadId: "thread-1", scheme: "b4app").absoluteString == "b4app://thread/thread-1")
     #expect(

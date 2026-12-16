@@ -121,9 +121,9 @@ import WorkspaceProtocol
   @Suite @MainActor struct InspectorButtonTests {
     @Test func theButtonSpeaksTheBadgeAndItsHelpFollowsThePanel() {
       #expect(InspectorButton.glyph == "sidebar.trailing")
-      #expect(InspectorButton.accessibilityValue(.running(2)) == "2 running")
-      #expect(InspectorButton.accessibilityValue(.failed) == "A task failed")
-      #expect(InspectorButton.accessibilityValue(.plain) == nil)
+      #expect(TaskBadge.running(2).accessibilityValue == "2 running")
+      #expect(TaskBadge.failed.accessibilityValue == "A task failed")
+      #expect(TaskBadge.plain.accessibilityValue == nil)
       #expect(InspectorButton.help(isOpen: false) == "Show Background")
       #expect(InspectorButton.help(isOpen: true) == "Hide Background")
     }

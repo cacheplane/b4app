@@ -255,10 +255,7 @@ extension WorkspaceModel {
         list += [.threadModel, .threadPermission]
       }
       list.append(.threadNewWithRuntime)
-      // Only the Mac's shell has the right panel that shows a thread's background tasks so far.
-      #if os(macOS)
-        list.append(.threadBackground)
-      #endif
+      list.append(.threadBackground)
       let turn = openTurn(of: id)
       if let turn, turn.status != .reconciling {
         list.append(.threadStop)
@@ -720,7 +717,7 @@ extension WorkspaceModel {
       return relaysThroughHub ? .completed("Stop sent to your Mac") : settled("Stop requested")
     case .threadBackground:
       // The panel follows the selection, so a thread found in the palette is opened first, as "Open
-      // thread" opens it; then the Mac's shell opens its right panel on "tasks".
+      // thread" opens it; then the Mac's shell opens its right panel on "tasks" and the phone pushes its page.
       if selectedThreadId != threadId {
         selectedThreadId = threadId
         showDetailColumn()

@@ -4,7 +4,7 @@ Run `./Scripts/test-ios-layout.sh` from the repository root. It requires Xcode, 
 
 The fixture app renders the shipped `WorkspaceRootView` and `SyncBanner` over an in-memory mirror and fake relay. It never accesses the owner's account, Keychain, hub, mirror, or installed app. These are fixture UI checks, not physical-device or live-hub checks.
 
-Three journeys, five app launches (D-244), the glass composer's checks, the tab strip's, the tab swipes' (D-288) and the thread rows':
+Three journeys, five app launches (D-244), the glass composer's checks, the tab strip's, the tab swipes' (D-288), the thread rows' and the Background page's:
 
 | Journey | What it drives |
 | --- | --- |
@@ -14,9 +14,12 @@ Three journeys, five app launches (D-244), the glass composer's checks, the tab 
 | `TabStripTests` | The tab strip under the thread's composer: the other open threads only, a tap switches, a long press closes a tab or the others (then the one tab left neither pages nor has a tab to its left), hidden while the keyboard is up |
 | `TabSwipeTests` | Swiping between tabs on the thread and on the capsule, Back by a swipe only from the first tab, a wide code block keeping its own swipe, no paging while writing; the same swipes under Reduce Motion (`LAYOUT_REDUCE_MOTION=1`) |
 | `ThreadRowLayoutTests` | A thread that is not quiet at 60 pt on two lines and a quiet one at 44 pt, on the same margins; the row growing, still hittable, at the largest text size |
+| `BackgroundPageTests` | The thread's Background capsule before its ⋯ menu ("A task failed" first, none on a thread without tasks) pushing the Background page; two square tiles a column inside 16 pt margins with an 8 pt gap, Ended below, one column at the largest text size; Stop all's confirmation and a tile's Stop showing `stopping`, Stop all disabled while the Mac is offline (the tiles still drawn), the app's sync notice on the page under its bar; Back and the edge swipe returning to the thread from the first and the second tab, a swipe on the page not paging tabs; the page clearing the failure marker; a task notification opening the page; the same under Reduce Motion |
 | `testNotificationOpenJourneys` | Opening a notified thread cold and warm, waiting for its sync |
 
 Every layout check confirms the screen's title is drawn (from its own screenshot), that a notice does not cover the title or the navigation buttons, and that the list's controls can be hit. The banner's copy, precedence and timestamps are checked by `SyncBannerContentTests` in the Swift package.
+
+The Background screens (`LAYOUT_SCREEN=background`, thread-1 open among three tabs, or `LAYOUT_TABS` naming the tabs to open in order; `background-notification`, at the list with a "fixture.open-task-notification" button) give thread-1 three task rows: "npm run dev" running with its URL, "npx tsc --watch --noEmit" running, and "npm test -- --watch" failed. The rows reach the page through the mirror, as synced rows do: `Harness/LayoutApp.swift` applies them to the in-memory `MirrorStore` as `backgroundTasks` `StoredChange`s, so the thread's read, its running and unseen failed counts, and the seen stamp the page writes (`threads.tasksSeenAt`, written locally and forward only) are the mirror's own. Stop goes through the mirror's relay: the fake hub link answers a relayed `backgroundTask.stop` command as the Mac would, with a reply naming the open rows it stopped as `stopping`, which the mirror shows until a synced row is as new.
 
 The fixture app logs when its main thread stalls for more than a second and when each touch reaches it (`Harness/FixtureTrace.swift`, lines starting `LAYOUT-TRACE` in the Simulator's log); CI saves them as `layout-trace.log` beside the results, to read a failed gesture test by. A swipe that must end in the system's Back is `swipeBack` (`UITests/Waits.swift`): Back finishes only once the page is past the middle of the screen.
 
