@@ -110,7 +110,7 @@ final class BackgroundPageTests: XCTestCase {
   }
 
   /// The page's title is drawn (its own pixels, not only an accessibility frame: an obscured title is
-  /// still exposed), and its subtitle names the thread in the page's bar. The title is inline (D-308),
+  /// still exposed), and its subtitle names the thread in the page's bar. The title is inline (D-310),
   /// so there is no large row to check.
   @MainActor private func assertPageTitle(_ app: XCUIApplication, _ name: String) {
     let heading = pageTitle(app)

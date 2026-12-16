@@ -42,7 +42,7 @@ enum BackgroundPageLayout {
       )
       .background(LLA.Color.bg)
       .navigationTitle("Background")
-      // Inline, a departure from the spec's collapsing large title (D-308): pushed in the detail
+      // Inline, a departure from the spec's collapsing large title (D-310): pushed in the detail
       // column's own stack, whose root is inline, `.large` drew inline at rest on the Simulator anyway.
       .navigationBarTitleDisplayMode(.inline)
       .navigationSubtitle(BackgroundTasksContent.subtitle(threadTitle: thread.title, running: running))
