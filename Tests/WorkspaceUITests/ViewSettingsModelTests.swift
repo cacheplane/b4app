@@ -71,6 +71,21 @@ import WorkspaceProtocol
     await model.disconnect()
   }
 
+  /// The settings are read after the snapshot answers, never before: a change from another device made
+  /// before the snapshot's sequence is not replayed as an event, so a read sent earlier could show the
+  /// settings from before it for good.
+  @Test func theSettingsAreReadAfterTheSnapshotBoundary() async throws {
+    let transport = ScriptedTransport()
+    transport.script(.eventsSnapshot, [.hold])
+    let model = WorkspaceModel(transportProvider: { transport }, accountSource: .coordinator)
+    model.connect()
+    try await waitUntil("the snapshot is out") { transport.heldCount(.eventsSnapshot) == 1 }
+    for _ in 0..<20 { await Task.yield() }
+    #expect(transport.recorded(.viewSettingsGet).isEmpty)
+    #expect(transport.release(.eventsSnapshot, with: .failure(WorkspaceError(.internalError, "stop here"))))
+    await model.disconnect()
+  }
+
   @Test func aChangeFromAnotherDeviceUpdatesTheModel() async throws {
     let transport = ScriptedTransport()
     let model = try await Self.connected(transport)

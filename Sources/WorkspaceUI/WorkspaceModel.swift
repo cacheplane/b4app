@@ -643,7 +643,7 @@ public final class WorkspaceModel {
         // Who is signed in comes first: nothing of a store is read, or shown, before it is known.
         try await readAccountState(client)
         if showsStore {
-          try await refreshSnapshot()
+          try await refreshSnapshot(settingsFirst: true)
           await refreshAccount()
         }
         let covered = snapshotPosition ?? (hello.epoch, hello.sequence)
@@ -864,27 +864,28 @@ public final class WorkspaceModel {
     (accountSource == .host && accountHost == nil) || accountState == .signedIn
   }
 
-  public func refreshSnapshot() async throws {
+  /// `settingsFirst` (the connect path only) reads the view settings after the snapshot answers and shows
+  /// them before its threads, so the list never draws once with the defaults (D-208's follow-up). Not
+  /// before the snapshot: a change another device made before the snapshot's sequence is never replayed
+  /// as an event, so an earlier read could keep the settings from before it. Only while connecting:
+  /// there nothing else touches the model during the read (`observe` has not started and the link is
+  /// not ready), while any other refresh (an event's, a removed server's) must apply its snapshot without
+  /// waiting, or a thread made meanwhile would be overwritten by the older list.
+  public func refreshSnapshot(settingsFirst: Bool = false) async throws {
     guard let client else { return }
     let generation = accountGeneration
-    // The view settings are read beside the snapshot and shown before its threads, so the list never
-    // draws once with the defaults (D-208's follow-up). A read that fails, or that a set or an event
-    // overtook, is left to `refreshViewSettings` below, as before.
-    let settingsChanges = viewSettingsChanges
-    async let settingsRead = try? client.request(ViewSettingsGet.self, EmptyParams())
-    let snapshot: EventsSnapshot.Result
-    do {
-      snapshot = try await client.request(EventsSnapshot.self, EmptyParams())
-    } catch {
-      _ = await settingsRead
-      throw error
-    }
-    let earlySettings = await settingsRead
+    let snapshot = try await client.request(EventsSnapshot.self, EmptyParams())
     guard generation == accountGeneration else { return }
+    // A read that fails, or that a set overtook, is left to `refreshViewSettings` below, as before.
     var settingsShown = false
-    if let earlySettings, viewSettingsSetsOut == 0, settingsChanges == viewSettingsChanges {
-      showViewSettings(earlySettings)
-      settingsShown = true
+    if settingsFirst {
+      let settingsChanges = viewSettingsChanges
+      let earlySettings = try? await client.request(ViewSettingsGet.self, EmptyParams())
+      guard generation == accountGeneration else { return }
+      if let earlySettings, viewSettingsSetsOut == 0, settingsChanges == viewSettingsChanges {
+        showViewSettings(earlySettings)
+        settingsShown = true
+      }
     }
     tabsHaveThreads = true
     connections = snapshot.connections
