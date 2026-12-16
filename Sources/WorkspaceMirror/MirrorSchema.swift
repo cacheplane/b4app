@@ -28,6 +28,12 @@ import Foundation
 ///
 /// Version 10 adds `viewSettings.density` and converts the stored row's old sidebar values, as the Mac's
 /// `0015_density.sql`.
+///
+/// Version 13 adds `backgroundTasks` (the Mac's table of background tasks a turn started) and
+/// `threads.tasksSeenAt`. Both reach the hub only as changes the Mac pushes, so a mirror that already
+/// pulled past them never saw the rows: `syncState.snapshotOwed` is set for such a file and the next
+/// sync starts from a snapshot, which `applySnapshot` clears. `backgroundTasks.turnId` and
+/// `displayItemId` carry no foreign key, so a task is never refused because its step has not arrived.
 enum MirrorSchema {
   /// `PRAGMA user_version` once every migration has run.
   static var version: Int { migrations.last?.version ?? 0 }
@@ -44,7 +50,7 @@ enum MirrorSchema {
   static let syncedTables: [(table: String, key: String)] = [
     ("connections", "id"), ("environments", "id"), ("environmentFolders", "id"), ("threads", "id"),
     ("turns", "id"),
-    ("displayItems", "id"), ("runtimeRequests", "id"), ("drafts", "threadId"),
+    ("displayItems", "id"), ("backgroundTasks", "id"), ("runtimeRequests", "id"), ("drafts", "threadId"),
     ("connectionUsage", "connectionId"), ("viewSettings", "id"),
   ]
 
@@ -68,7 +74,7 @@ enum MirrorSchema {
   /// Columns whose `TEXT` holds a JSON document; they read back inline.
   static let jsonColumns: [String: Set<String>] = [
     "connections": ["capabilities", "models", "commands"], "displayItems": ["payload"],
-    "runtimeRequests": ["payload"],
+    "backgroundTasks": ["details"], "runtimeRequests": ["payload"],
     "connectionUsage": ["reading", "tokens"],
   ]
 
@@ -80,7 +86,7 @@ enum MirrorSchema {
   static let migrations: [(version: Int, statements: [String])] = [
     (1, version1), (2, version2), (3, version3), (4, version4), (5, version5), (6, version6),
     (7, version7), (8, version8), (9, version9), (10, version10),
-    (11, version11), (12, version12),
+    (11, version11), (12, version12), (13, version13),
   ]
 
   /// M8a's schema.
@@ -362,6 +368,24 @@ enum MirrorSchema {
   static let version11 = [
     #"ALTER TABLE "turns" ADD COLUMN "openWork" INTEGER"#,
     #"ALTER TABLE "turns" ADD COLUMN "origin" TEXT"#,
+  ]
+
+  /// Background tasks, `threads.tasksSeenAt`, and the snapshot a file that already pulled is owed.
+  static let version13 = [
+    """
+    CREATE TABLE "backgroundTasks" (
+      "id" TEXT PRIMARY KEY,
+      "threadId" TEXT NOT NULL REFERENCES "threads" ("id") ON DELETE CASCADE,
+      "turnId" TEXT, "displayItemId" TEXT, "parentTaskId" TEXT,
+      "runtime" TEXT, "kind" TEXT, "nativeId" TEXT, "stopHandle" TEXT,
+      "status" TEXT, "endReason" TEXT, "title" TEXT, "details" TEXT,
+      "stopRequestedAt" TEXT, "startedAt" TEXT, "endedAt" TEXT, "updatedAt" TEXT
+    ) STRICT
+    """,
+    #"CREATE INDEX "backgroundTasksByThread" ON "backgroundTasks" ("threadId", "startedAt")"#,
+    #"ALTER TABLE "threads" ADD COLUMN "tasksSeenAt" TEXT"#,
+    #"ALTER TABLE "syncState" ADD COLUMN "snapshotOwed" INTEGER NOT NULL DEFAULT 0"#,
+    #"UPDATE "syncState" SET "snapshotOwed" = 1 WHERE "cursor" > 0"#,
   ]
 
   /// Protocol 2's public profile and retirement metadata. Credentials, grants, operation intents

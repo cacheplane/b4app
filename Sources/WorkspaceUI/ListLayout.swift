@@ -47,18 +47,30 @@ struct ListLayout: Equatable {
     /// `selected` is the selected thread when it would otherwise be stowed: an ordinary row where the
     /// lower list starts, above the stowed row, and in neither `count`, `working`, nor `threads`.
     case collapsed(
-      count: Int, working: Int, threads: [ConversationThread], selected: ConversationThread? = nil)
+      count: Int, working: Int, threads: [ConversationThread], selected: ConversationThread? = nil,
+      kept: [ConversationThread] = [])
     /// Nothing but the working threads behind one row, while there are any; quiet threads are not shown.
     /// `selected` is the selected thread when it would otherwise be hidden or stowed, drawn as for
     /// Collapsed and not in `working`.
-    case hidden(working: [ConversationThread], selected: ConversationThread? = nil)
+    case hidden(
+      working: [ConversationThread], selected: ConversationThread? = nil, kept: [ConversationThread] = [])
+
+    /// A thread with a background task is never stowed: `kept` holds those below the top list, in the
+    /// list's order and without the selected one, each drawn full-size (`ThreadRowSize.of`) after the
+    /// selected row and above the stowed row. They are not in `count`, `working` or `threads`.
+    var kept: [ConversationThread] {
+      switch self {
+      case .rows: []
+      case .collapsed(_, _, _, _, let kept), .hidden(_, _, let kept): kept
+      }
+    }
 
     /// Nothing at all is drawn: no rows, nothing stowed, nothing working, no selected row.
     var drawsNothing: Bool {
       switch self {
       case .rows(let threads): threads.isEmpty
-      case .collapsed(let count, _, _, let selected): count == 0 && selected == nil
-      case .hidden(let working, let selected): working.isEmpty && selected == nil
+      case .collapsed(let count, _, _, let selected, let kept): count == 0 && selected == nil && kept.isEmpty
+      case .hidden(let working, let selected, let kept): working.isEmpty && selected == nil && kept.isEmpty
       }
     }
 
@@ -66,7 +78,7 @@ struct ListLayout: Equatable {
     /// row sits apart from the list (above the Mac's profile footer, at the foot of the phone's list).
     var drawsInList: Bool {
       switch self {
-      case .hidden(_, let selected): selected != nil
+      case .hidden(_, let selected, let kept): selected != nil || !kept.isEmpty
       case .rows, .collapsed: !drawsNothing
       }
     }
@@ -75,7 +87,7 @@ struct ListLayout: Equatable {
     var selected: ConversationThread? {
       switch self {
       case .rows: nil
-      case .collapsed(_, _, _, let selected), .hidden(_, let selected): selected
+      case .collapsed(_, _, _, let selected, _), .hidden(_, let selected, _): selected
       }
     }
   }
@@ -124,20 +136,30 @@ struct ListLayout: Equatable {
       let rest = live.filter { !rank($0).isTopList }
       // The selected thread is drawn, not stowed: it leaves the stowed set and its counts.
       let selected = rest.first { $0.id == selection?.threadId }
-      let stowed = rest.filter { $0.id != selection?.threadId }
+      let others = rest.filter { $0.id != selection?.threadId }
+      // A thread with a background task is never stowed; it is drawn, full-size, where `kept` says.
+      let kept = others.filter(Self.hasTasks)
+      let stowed = others.filter { !Self.hasTasks($0) }
       let working = stowed.filter { Attention.state(of: $0) == .working }
       let lower: Lower =
         switch settings.quietThreads {
         case .shown: .rows(rest)
         case .collapsed:
-          .collapsed(count: stowed.count, working: working.count, threads: stowed, selected: selected)
-        case .hidden: .hidden(working: working, selected: selected)
+          .collapsed(
+            count: stowed.count, working: working.count, threads: stowed, selected: selected, kept: kept)
+        case .hidden: .hidden(working: working, selected: selected, kept: kept)
         }
       return ListLayout(body: .needsYouFirst(top: top, lower: lower), archived: archived)
     case .byEnvironment:
       let groups = groups(live, environments: environments)
       return ListLayout(body: .byEnvironment(groups), archived: archived)
     }
+  }
+
+  /// Whether a thread has a running or an unseen failed background task, which makes its row full-size
+  /// and keeps it out of the stowed rows.
+  static func hasTasks(_ thread: ConversationThread) -> Bool {
+    (thread.activity?.runningTasks ?? 0) > 0 || (thread.activity?.failedTasks ?? 0) > 0
   }
 
   /// The state the list ranks a thread by: its real state, or for the selected thread the more urgent of
@@ -184,8 +206,8 @@ struct ListLayout: Equatable {
   /// something works; nil under Shown, under "By environment", and when nothing is stowed.
   var stowing: ViewSettings.QuietThreads? {
     switch body {
-    case .needsYouFirst(_, .collapsed(let count, _, _, _)) where count > 0: .collapsed
-    case .needsYouFirst(_, .hidden(let working, _)) where !working.isEmpty: .hidden
+    case .needsYouFirst(_, .collapsed(let count, _, _, _, _)) where count > 0: .collapsed
+    case .needsYouFirst(_, .hidden(let working, _, _)) where !working.isEmpty: .hidden
     default: nil
     }
   }

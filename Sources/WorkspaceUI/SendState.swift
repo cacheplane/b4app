@@ -216,7 +216,7 @@ extension WorkspaceModel {
   /// answers, 30 s for the rest), so the phone's "not confirmed" is what shows, never a client timeout.
   public static func relayTimeout(for method: WorkspaceProtocol.Method) -> Duration {
     switch method {
-    case .turnInterrupt, .requestRespond: return .seconds(100)
+    case .turnInterrupt, .requestRespond, .backgroundTaskStop: return .seconds(100)
     default: return .seconds(40)
     }
   }

@@ -76,17 +76,9 @@ public struct ThreadDetail: Sendable, Equatable {
   /// Agents the thread's turns started that are still running, summed over its turns.
   public var openWork: Int { turns.reduce(0) { $0 + $1.openWork } }
 
+  /// Rows in the detail's order, `(startedAt, id)`: the one sort every path uses.
   static func ordered(_ tasks: [BackgroundTask]) -> [BackgroundTask] {
     tasks.sorted { ($0.startedAt, $0.id) < ($1.startedAt, $1.id) }
-  }
-
-  mutating func upsert(_ task: BackgroundTask) {
-    if let index = backgroundTasks.firstIndex(where: { $0.id == task.id }) {
-      backgroundTasks[index] = task
-    } else {
-      backgroundTasks.append(task)
-    }
-    backgroundTasks = Self.ordered(backgroundTasks)
   }
 
   mutating func upsert(_ item: DisplayItem) {
@@ -123,6 +115,7 @@ public final class WorkspaceModel {
     didSet {
       holdSelectedState()
       syncTabs()
+      forgetSeenFailuresThatEnded()
     }
   }
   public private(set) var diagnostics: DiagnosticsReport?
@@ -461,6 +454,21 @@ public final class WorkspaceModel {
   /// The phone's Stop by thread id, and its answers by request id, while they wait or after they failed.
   public internal(set) var stopStates: [String: ControlState] = [:]
   public internal(set) var answerStates: [String: ControlState] = [:]
+  /// One line under the background view's header after a refused Stop, by thread; the next Stop there
+  /// clears it.
+  public internal(set) var backgroundTaskNotes: [String: String] = [:]
+  /// The rows a Stop's reply returned, by task id: they win over a read that is older than they are.
+  @ObservationIgnored var taskOverlay: [String: BackgroundTask] = [:]
+  /// Task id to thread id for each Stop sent and not yet answered: a read shows those rows as stopping.
+  @ObservationIgnored var pendingStops: [String: String] = [:]
+  /// Thread id to the `tasksSeenAt` last sent for it, kept until its failures are seen to be 0 again.
+  @ObservationIgnored var tasksSeenSent: [String: String] = [:]
+  /// The last ask to show a thread's background tasks (`showBackground(threadId:)`); the Mac's shell
+  /// opens its right panel on a change. Only the palette's command asks.
+  public private(set) var backgroundRequest: BackgroundRequest?
+  /// The last ask to scroll the open transcript to a background task's launching step
+  /// (`revealInTranscript(_:)`); `TranscriptView` reacts to a change.
+  public internal(set) var transcriptReveal: TranscriptReveal?
   /// Each Mac's presence by device id, from `host.presence`; only `MirrorTransport` emits it.
   public internal(set) var hostPresence: [String: HostPresence] = [:]
   /// The phone's own hub link, from `host.presence`; nil until reported (always, on the Mac).
@@ -497,7 +505,8 @@ public final class WorkspaceModel {
   @ObservationIgnored private var linkWaiters: [CheckedContinuation<LinkState, Never>] = []
   @ObservationIgnored private var lastComposerChange = Date.distantPast
   /// Threads with a `thread.read` already scheduled; further events inside the window join it.
-  @ObservationIgnored private var refetchTasks: [String: Task<Void, Never>] = [:]
+  // internal for tests
+  @ObservationIgnored var refetchTasks: [String: Task<Void, Never>] = [:]
   /// `"<threadId>/<turnId>"` for every `thread.markRead` sent, so a turn is marked at most once.
   @ObservationIgnored private var markedRead: Set<String> = []
   /// Threads the owner marked unread while open; they stay unread until the thread is opened again
@@ -587,19 +596,8 @@ public final class WorkspaceModel {
     }
   }
 
-  /// "3 min. ago", or "just now" inside the last minute. The reply's time comes from the Mac's clock,
-  /// which can run a little ahead of the phone's, and the formatter then said "in 0 sec.".
   private func relative(_ timestamp: String?) -> String {
-    guard let timestamp, let date = Self.date(from: timestamp) else { return "" }
-    if now().timeIntervalSince(date) < 60 { return "just now" }
-    let formatter = RelativeDateTimeFormatter()
-    formatter.unitsStyle = .short
-    return formatter.localizedString(for: date, relativeTo: now())
-  }
-
-  private static func date(from timestamp: String) -> Date? {
-    if let date = Timestamp.date(from: timestamp) { return date }
-    return ISO8601DateFormatter().date(from: timestamp)
+    BackgroundTaskTileModel.relative(timestamp, now: now())
   }
 
   /// Sidebar state for one thread: the connection's availability wins over an idle thread, and a
@@ -783,6 +781,12 @@ public final class WorkspaceModel {
         do { try await clock.sleep(until: retryAt, tolerance: nil) } catch { return }
       }
     }
+  }
+
+  /// Asks for the thread's background tasks: the Mac's shell opens its right panel on "tasks". Counted,
+  /// so asking twice asks twice.
+  public func showBackground(threadId: String) {
+    backgroundRequest = BackgroundRequest(threadId: threadId, serial: (backgroundRequest?.serial ?? 0) + 1)
   }
 
   /// Moves the iPhone to the thread column (the root view watches `detailRequest`).
@@ -1244,7 +1248,7 @@ public final class WorkspaceModel {
       let requests = projectRequests(read, revision: requestRevision)
       let next = ThreadDetail(
         thread: read.thread, turns: read.turns, items: read.items, requests: requests,
-        backgroundTasks: ThreadDetail.ordered(read.backgroundTasks))
+        backgroundTasks: readBackgroundTasks(read.backgroundTasks, threadId: id))
       // A reload of the open thread mid-reply keeps the text streamed so far: the next delta appends
       // to it, and only a completion or the turn's end ends it, as without the reload.
       keepStreams(from: detail, to: next)
@@ -1331,7 +1335,7 @@ public final class WorkspaceModel {
     if detail?.thread.id == id {
       let next = ThreadDetail(
         thread: read.thread, turns: read.turns, items: read.items, requests: requests,
-        backgroundTasks: ThreadDetail.ordered(read.backgroundTasks))
+        backgroundTasks: readBackgroundTasks(read.backgroundTasks, threadId: id))
       keepStreams(from: detail, to: next)
       detail = next
     }
@@ -1628,6 +1632,10 @@ public final class WorkspaceModel {
     pendingRequestTargets = pendingRequestTargets.filter { $0.value.threadId != threadId }
     requestTargetRevisions[threadId, default: 0] += 1
     stopStates[threadId] = nil
+    backgroundTaskNotes[threadId] = nil
+    tasksSeenSent[threadId] = nil
+    taskOverlay = taskOverlay.filter { $0.value.threadId != threadId }
+    pendingStops = pendingStops.filter { $0.value != threadId }
     refetchTasks.removeValue(forKey: threadId)?.cancel()
     unreadHold.remove(threadId)
     neighbourDetails[threadId] = nil
@@ -1662,9 +1670,16 @@ public final class WorkspaceModel {
 
   // MARK: - Keeping rows current
 
+  /// Changes the open thread's task rows when `threadId` is the open thread.
+  func patchBackgroundTasks(of threadId: String, _ change: ([BackgroundTask]) -> [BackgroundTask]) {
+    guard var current = detail, current.thread.id == threadId else { return }
+    current.backgroundTasks = change(current.backgroundTasks)
+    detail = current
+  }
+
   /// Re-read one thread shortly after an event about it, so its `activity` (and the open thread's
   /// turns and requests) are current. The first event opens a window; the rest join its one read.
-  private func scheduleRefetch(threadId: String) {
+  func scheduleRefetch(threadId: String) {
     guard refetchTasks[threadId] == nil else { return }
     let delay = refetchDelay
     refetchTasks[threadId] = Task { [weak self] in
@@ -1704,7 +1719,7 @@ public final class WorkspaceModel {
       current.turns = read.turns
       current.items = read.items
       current.requests = requests
-      current.backgroundTasks = ThreadDetail.ordered(read.backgroundTasks)
+      current.backgroundTasks = readBackgroundTasks(read.backgroundTasks, threadId: threadId)
       // No turn runs any more: a stream whose `turn.finished` never arrived does not stay live. A
       // read issued before the running turn was known lacks it, and says nothing about it.
       if current.activeTurn == nil, !predatesRunningTurn(threadId, turns: read.turns) {
@@ -2024,16 +2039,8 @@ public final class WorkspaceModel {
         if detail?.thread.id == thread.id { reloadRemoteDraftIfIdle(threadId: thread.id) }
         scheduleRefetch(threadId: thread.id)
       }
-    case .backgroundTaskChanged:
-      if let task = try? event.payload["backgroundTask"]?.decode(BackgroundTask.self),
-        detail?.thread.id == task.threadId
-      {
-        detail?.upsert(task)
-      }
-    case .backgroundTaskRemoved:
-      if let id = event.payload["id"]?.stringValue, detail?.thread.id == event.threadId {
-        detail?.backgroundTasks.removeAll { $0.id == id }
-      }
+    case .backgroundTaskChanged, .backgroundTaskRemoved:
+      applyBackgroundTask(event)
     case .environmentChanged:
       Task { await refreshEnvironments() }
     case .viewSettingsChanged:
@@ -2270,6 +2277,10 @@ public final class WorkspaceModel {
     viewSettingsSetsOut = 0
     viewSettingsReadOwed = false
     pendingForceStop = nil
+    backgroundTaskNotes = [:]
+    taskOverlay = [:]
+    pendingStops = [:]
+    tasksSeenSent = [:]
     diagnosticsError = nil
     connections = []
     // Before the rows go, so emptying them prunes nothing into the store first.
