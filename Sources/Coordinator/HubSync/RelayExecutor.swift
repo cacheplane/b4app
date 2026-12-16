@@ -33,6 +33,7 @@ public actor RelayExecutor {
 
   private let sessions: SessionService
   private let environments: EnvironmentService
+  private let backgroundTasks: BackgroundTaskService?
   private let db: WorkspaceDatabase
   private let diagnostics: DiagnosticsService
   private let gate: ScopeGate?
@@ -45,9 +46,11 @@ public actor RelayExecutor {
   /// `gate` is the account scope's: a command runs only while the scope is open, and the scope's
   /// close waits (bounded) for the ones running.
   public init(
-    sessions: SessionService, environments: EnvironmentService, database: WorkspaceDatabase,
+    sessions: SessionService, environments: EnvironmentService,
+    backgroundTasks: BackgroundTaskService? = nil, database: WorkspaceDatabase,
     diagnostics: DiagnosticsService, gate: ScopeGate? = nil
   ) {
+    self.backgroundTasks = backgroundTasks
     self.sessions = sessions
     self.environments = environments
     self.db = database
@@ -197,9 +200,12 @@ public actor RelayExecutor {
       return try JSONValue(
         encoding: try await environments.delete(try decode(EnvironmentDelete.self, params)))
     case .backgroundTaskStop:
-      throw WorkspaceError(
-        .unsupportedCapability,
-        "Stopping a background task from another device arrives with background tasks on the Mac.")
+      guard let backgroundTasks else {
+        throw WorkspaceError(
+          .unsupportedCapability, "This executor has no background task service to stop a task with.")
+      }
+      return try JSONValue(
+        encoding: try await backgroundTasks.stop(try decode(BackgroundTaskStop.self, params)))
     }
   }
 

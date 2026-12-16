@@ -779,6 +779,15 @@ private let acme = AuthSession(
     return id
   }
 
+  @Test func stopWhileSignedOutIsSignedOut() async throws {
+    let rig = try await AccountRig.start()
+    defer { Task { await rig.close() } }
+    let line =
+      #"{"protocolVersion":1,"kind":"command","requestId":"r","operationId":"\#(UUID().uuidString)","method":"backgroundTask.stop","params":{"taskId":"x"}}"#
+    let response = await rig.coordinator.router.dispatch(line: Data(line.utf8))
+    #expect(response.error?.code == .signedOut)
+  }
+
   @Test func storeCommandsSignedOut() async throws {
     let rig = try await AccountRig.start()
     defer { Task { await rig.close() } }

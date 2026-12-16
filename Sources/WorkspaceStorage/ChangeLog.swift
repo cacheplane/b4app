@@ -21,7 +21,7 @@ extension WorkspaceDatabase {
   public static let syncedTables: [(table: String, key: String)] = [
     ("connections", "id"), ("environments", "id"), ("environmentFolders", "id"), ("threads", "id"),
     ("turns", "id"),
-    ("displayItems", "id"), ("runtimeRequests", "id"), ("drafts", "threadId"),
+    ("displayItems", "id"), ("backgroundTasks", "id"), ("runtimeRequests", "id"), ("drafts", "threadId"),
     ("connectionUsage", "connectionId"), ("viewSettings", "id"),
   ]
 
