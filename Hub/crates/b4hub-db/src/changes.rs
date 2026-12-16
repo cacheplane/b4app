@@ -301,18 +301,20 @@ async fn affects_protocol_connection(
     }
     let thread = match change.table.as_str() {
         "threads" => Some(change.row_id.as_str()),
-        "turns" | "displayItems" | "runtimeRequests" | "drafts" => match change.op {
-            ChangeOp::Insert => change
-                .value
-                .as_ref()
-                .and_then(|value| value.get("threadId"))
-                .and_then(Value::as_str),
-            ChangeOp::Update if change.column.as_deref() == Some("threadId") => {
-                change.value.as_ref().and_then(Value::as_str)
+        "turns" | "displayItems" | "backgroundTasks" | "runtimeRequests" | "drafts" => {
+            match change.op {
+                ChangeOp::Insert => change
+                    .value
+                    .as_ref()
+                    .and_then(|value| value.get("threadId"))
+                    .and_then(Value::as_str),
+                ChangeOp::Update if change.column.as_deref() == Some("threadId") => {
+                    change.value.as_ref().and_then(Value::as_str)
+                }
+                _ if change.table == "drafts" => Some(change.row_id.as_str()),
+                _ => None,
             }
-            _ if change.table == "drafts" => Some(change.row_id.as_str()),
-            _ => None,
-        },
+        }
         _ => None,
     };
     if let Some(thread) = thread {
@@ -327,6 +329,7 @@ async fn affects_protocol_connection(
     let row_table = match change.table.as_str() {
         "turns" => Some("turns"),
         "displayItems" => Some("displayItems"),
+        "backgroundTasks" => Some("backgroundTasks"),
         "runtimeRequests" => Some("runtimeRequests"),
         "connectionUsage" => Some("connectionUsage"),
         _ => None,

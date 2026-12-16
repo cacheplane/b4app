@@ -167,13 +167,16 @@ private let link = MirrorLink(
     try await signal.until("first page") { store.cursor == 8 }
     #expect(try store.items(threadId: "thread-1").count == 4)
     await hub.append(Array(try fixtureAsStored()[8...]))
-    try await signal.until("second page") { store.cursor == 15 }
+    try await signal.until("second page") { store.cursor == 17 }
     #expect(try store.thread(id: "thread-1")?.title == "Renamed")
     try await signal.until("batches") { await recorder.batches.count >= 2 }
     let batches = await recorder.batches
     #expect(batches.first?.touchedThreadIds == ["thread-1"])
     #expect(batches.first?.touchedItems.count == 4)
-    #expect(batches.allSatisfy { $0.skipped == 0 && $0.undecodableRows == 0 })
+    // backgroundTasks arrives with mirror schema 13 (sync-path plan, Task B1)
+    #expect(batches.first?.skipped == 0)
+    #expect(batches.last?.skipped == 2)
+    #expect(batches.allSatisfy { $0.undecodableRows == 0 })
     #expect(try store.link()?.lastSyncAt != nil)
     #expect(try store.link()?.lastError == nil)
 
@@ -215,7 +218,7 @@ private let link = MirrorLink(
     let store = try MirrorStore.inMemory()
     try store.saveLink(link)
     _ = try store.apply(try fixtureAsStored())
-    try store.setCursor(15)
+    try store.setCursor(17)
     let cachedThread = try #require(try store.thread(id: "thread-1"))
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [MirrorFloorProtocol.self]
@@ -236,7 +239,7 @@ private let link = MirrorLink(
     let running = Task { await sync.run() }
     do {
       try await signal.until("phone sync result") {
-        if modern { return store.cursor == 16 }
+        if modern { return store.cursor == 18 }
         return try store.link()?.lastError != nil
       }
     } catch {
@@ -252,12 +255,12 @@ private let link = MirrorLink(
       #expect(connection.peerProfile == .agentProtocol)
       #expect(connection.agentId == "fixture-agent")
       #expect(connection.authMode == nil)
-      #expect(store.cursor == 16)
+      #expect(store.cursor == 18)
       #expect(!(await batches.batches.isEmpty))
     } else {
       let endpoint = startFromSnapshot ? "snapshot" : "changes"
       #expect(try store.link()?.lastError == "Hub error 409 client_too_old: refused \(endpoint)")
-      #expect(store.cursor == 15)
+      #expect(store.cursor == 17)
       #expect(try store.thread(id: "thread-1") == cachedThread)
       #expect(await batches.batches.isEmpty)
     }
@@ -320,7 +323,7 @@ private let link = MirrorLink(
     let store = try MirrorStore.inMemory()
     try store.saveLink(link)
     _ = try store.apply(try fixtureAsStored())
-    try store.setCursor(15)
+    try store.setCursor(17)
     _ = try store.updateThread(id: "thread-1", title: "From phone", pinned: true, archived: nil)
     #expect(store.outboxCount == 2)
     let hub = FakeHubAPI(stored: try fixtureAsStored())
@@ -331,7 +334,7 @@ private let link = MirrorLink(
 
     try await signal.until("outbox drained") { store.outboxCount == 0 }
     // The hub echoes the phone's own changes back; they apply as no-ops and the cursor moves past them.
-    try await signal.until("pulled back") { store.cursor == 17 }
+    try await signal.until("pulled back") { store.cursor == 19 }
     let sent = await hub.pushed.flatMap { $0 }
     #expect(sent.map(\.deviceSeq) == [1, 2])
     #expect(sent.map(\.column) == ["title", "pinned"])
@@ -920,7 +923,7 @@ private final class MirrorFloorProtocol: URLProtocol, @unchecked Sendable {
     case ("2", "GET", "/v1/changes"), ("2", "GET", "/v1/snapshot"):
       status = 200
       let changes = """
-        [{"hubSeq":16,"deviceId":"mac","deviceSeq":7,"wall":0,"table":"connections",
+        [{"hubSeq":18,"deviceId":"mac","deviceSeq":7,"wall":0,"table":"connections",
           "rowId":"protocol-connection","op":"insert","hlc":"0000000000a1-0000-mac",
           "value":{"id":"protocol-connection","kind":"agentProtocol","label":"Protocol",
             "enabled":true,"profileRevision":1,"target":"","nativeScope":"opaque",
@@ -929,7 +932,7 @@ private final class MirrorFloorProtocol: URLProtocol, @unchecked Sendable {
             "peerProfile":"agentProtocol","agentId":"fixture-agent"}}]
         """
       let metadata = url.lastPathComponent == "snapshot" ? #""clocks":[]"# : #""more":false"#
-      body = #"{\#(metadata),"next":16,"changes":\#(changes)}"#
+      body = #"{\#(metadata),"next":18,"changes":\#(changes)}"#
     default:
       status = 400
       body = "{}"

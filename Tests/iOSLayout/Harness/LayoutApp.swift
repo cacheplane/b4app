@@ -56,7 +56,7 @@ struct LayoutApp: App {
     let changes = try! JSONCoding.decoder.decode([SyncChange].self, from: Data(contentsOf: url))
     let count =
       screen == "no-ready-detail" || screen.hasPrefix("notification")
-      ? 0 : screen == "empty" || screen == "connect-mac" ? 1 : 2
+      ? 0 : screen == "empty" || screen == "connect-mac" ? 1 : screen == "rows" ? 9 : 2
     let rows =
       changes
       .enumerated().map { index, change in
@@ -84,9 +84,11 @@ struct LayoutApp: App {
           value: try! JSONValue(encoding: folder)),
       ])
     }
-    // "tabs": three threads to open as the iPhone's tabs.
-    if screen == "scrolling" || screen == "tabs", let template = changes[1].value?.objectValue {
-      for index in 2...(screen == "tabs" ? 3 : 35) {
+    // "tabs": three threads to open as the iPhone's tabs; "rows": the same three, the first not quiet.
+    if screen == "scrolling" || screen == "tabs" || screen == "rows",
+      let template = changes[1].value?.objectValue
+    {
+      for index in 2...(screen == "scrolling" ? 35 : 3) {
         let id = "thread-\(index)"
         var value = template
         value["id"] = .string(id)

@@ -13,6 +13,11 @@ private func turnRow(_ id: String, thread: String, created: String) throws -> JS
 }
 
 @Suite struct MirrorNotificationsTests {
+  @Test func aTaskKeyIsLeftUpUntilTheMirrorCanJudgeIt() throws {
+    let store = try MirrorStore.inMemory()
+    #expect(try store.stillOutstanding(keys: ["task:task-1", "task:", "other:x"]) == ["task:task-1"])
+  }
+
   @Test func outstandingFollowsRequestsAndReads() throws {
     let store = try AttentionFixture.load().store()
     let keys = [

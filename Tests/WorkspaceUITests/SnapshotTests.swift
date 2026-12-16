@@ -569,8 +569,9 @@ private final class BackgroundWindow: NSWindow {
   }
 
   /// The Mac's sidebar, rendered at Shown, Collapsed opened with a quiet thread selected, Hidden opened,
-  /// and "By environment", with the rows each place holds and the size `ThreadListView.tiny` gives it.
-  /// The drawn heights themselves are measured by `ThreadListHeightTests`.
+  /// and "By environment", with the rows each place holds and the size each thread's state gives it
+  /// (`model.rowSize(for:)`: full-size two lines, or a tiny quiet row). The drawn heights themselves
+  /// are measured by `ThreadListHeightTests`.
   @Test func sidebarDrawsQuietRowsTight() async throws {
     let transport = ScriptedTransport()
     var archived = ListFixture.thread(
@@ -583,9 +584,8 @@ private final class BackgroundWindow: NSWindow {
       transport.emit(try .viewSettingsChanged(settings))
       try await waitUntil("\(settings)") { model.viewSettings == settings }
     }
-    func height(_ place: ThreadListView.RowPlace) -> CGFloat {
-      ThreadListView.tiny(place)
-        ? LLA.Metrics.threadRowTiny : LLA.Metrics.threadRow
+    func rowSize(_ id: String) -> ThreadRowSize? {
+      model.threads.first { $0.id == id }.map(model.rowSize(for:))
     }
     func list(open: Bool) -> some View {
       ScrollView {
@@ -604,11 +604,14 @@ private final class BackgroundWindow: NSWindow {
     #expect(top.map(\.id) == ["approving", "asks", "failed", "unread"])
     #expect(lower.map(\.id) == ["pinned", "busy", "quiet", "copy", "loose"])
     #expect(model.listLayout.archived.map(\.id) == ["old"])
-    #expect(height(.top) == 28)
-    #expect(height(.lower) == 20)
-    #expect(height(.archived) == 28)
+    // Full-size by state wherever drawn (`pinned` is working); quiet rows tiny, the archived one too.
+    for id in ["approving", "asks", "failed", "unread", "busy", "pinned"] {
+      #expect(rowSize(id) == .full, "\(id)")
+    }
+    for id in ["quiet", "copy", "loose", "old"] { #expect(rowSize(id) == .quiet, "\(id)") }
 
-    // Collapsed opened, a quiet thread selected: kept out of the stow and tight, as are the opened rows.
+    // Collapsed opened, a quiet thread selected: kept out of the stow and still quiet; the opened rows
+    // keep their sizes.
     try await show(ViewSettings(quietThreads: .collapsed, showArchived: true))
     model.selectedThreadId = "quiet"
     try await render("macSidebar-collapsed-open", size: size) { list(open: true) }
@@ -618,11 +621,10 @@ private final class BackgroundWindow: NSWindow {
     }
     #expect(selected?.id == "quiet")
     #expect(stowed.map(\.id) == ["pinned", "busy", "copy", "loose"])
-    #expect(height(.selected) == 20)
-    #expect(height(.collapsedOpened) == 20)
-    #expect(height(.top) == 28)
+    #expect(rowSize("quiet") == .quiet)
+    #expect(stowed.map { rowSize($0.id) } == [.full, .full, .quiet, .quiet])
 
-    // Hidden opened: the selected quiet row and the working rows it opens, tight.
+    // Hidden opened: the selected quiet row, tiny, and the working rows it opens, full-size.
     try await show(ViewSettings(quietThreads: .hidden, showArchived: true))
     try await render("macSidebar-hidden-open", size: size) { list(open: true) }
     guard case .needsYouFirst(_, .hidden(let working, let kept)) = model.listLayout.body else {
@@ -631,11 +633,11 @@ private final class BackgroundWindow: NSWindow {
     }
     #expect(kept?.id == "quiet")
     #expect(working.map(\.id) == ["pinned", "busy"])
-    #expect(height(.hiddenOpened) == 20)
-    #expect(height(.selected) == 20)
+    #expect(working.map { rowSize($0.id) } == [.full, .full])
+    #expect(rowSize("quiet") == .quiet)
     model.selectedThreadId = nil
 
-    // By environment, rendered only; `ThreadListHeightTests` measures that its rows keep their height.
+    // By environment, rendered only; `ThreadListHeightTests` measures that its rows are sized by state.
     try await show(ViewSettings(arrangement: .byEnvironment))
     try await render("macSidebar-byEnvironment", size: size) { list(open: false) }
   }
@@ -697,7 +699,7 @@ private final class BackgroundWindow: NSWindow {
     }
     #expect(rows.prefix(6).map { model.state(of: $0) } == ThreadState.allCases)
     model.selectedThreadId = "unread"
-    try await render("rowShowsEachStateMark", size: CGSize(width: LLA.Metrics.sidebarWidth, height: 420)) {
+    try await render("rowShowsEachStateMark", size: CGSize(width: LLA.Metrics.sidebarWidth, height: 520)) {
       VStack(alignment: .leading, spacing: 0) {
         ForEach(rows) { ThreadRow(model: model, thread: $0) }
         Hairline().padding(.vertical, LLA.Space.m)
@@ -711,6 +713,55 @@ private final class BackgroundWindow: NSWindow {
         .environment(\.dynamicTypeSize, .accessibility2)
       }
       .padding(10)
+    }
+  }
+
+  /// Full-size rows in each of the six states with that state's status, a title and a status that both
+  /// truncate, a running and a failed accessory, then three tiny quiet rows, on the Mac's 240 pt
+  /// sidebar; and the same rows at an accessibility text size on the phone's 390 pt width, where the
+  /// lines wrap, the status takes two lines and the accessories a third.
+  @Test func twoLineRows() async throws {
+    let statuses: [(ThreadState, String)] = [
+      (.approve, "Approve: rm -rf build"), (.reply, "Waiting for your input"), (.failed, "Failed 3 min. ago"),
+      (.finished, "Finished 2 min. ago"), (.working, "Working"), (.quiet, "Read"),
+    ]
+    let long = "Approve the hub migration and then rerun the whole retention suite"
+    let running = ThreadAccessory(
+      id: "running", priority: 2, symbol: "play.fill", text: "2", tint: .running,
+      spokenLabel: "2 background tasks running")
+    let failed = ThreadAccessory(
+      id: "failed", priority: 1, symbol: "xmark.octagon.fill", text: "failed", tint: .danger,
+      spokenLabel: "1 background task failed")
+    func rows(_ metrics: ThreadRowMetrics) -> some View {
+      VStack(spacing: LLA.Metrics.rowGap) {
+        ForEach(statuses, id: \.0) { state, status in
+          ThreadRowContent(
+            title: "\(String(describing: state).capitalized) thread", state: state, size: .full,
+            status: status,
+            metrics: metrics)
+        }
+        ThreadRowContent(
+          title: long, state: .reply, size: .full, status: RelayCopy.offlineTurn + " " + long,
+          metrics: metrics)
+        ThreadRowContent(
+          title: "Build the release", state: .working, size: .full, status: "Working", accessories: [running],
+          metrics: metrics)
+        ThreadRowContent(
+          title: "Background checks", state: .finished, size: .full, status: "Finished 5 min. ago",
+          accessories: [failed, running], metrics: metrics)
+        ForEach(0..<3) { index in
+          ThreadRowContent(
+            title: "Quiet thread \(index + 1)", state: .quiet, size: .quiet, tiny: true, metrics: metrics)
+        }
+      }
+      .padding(.horizontal, ThreadRow.fillInset + ThreadRow.contentInset)
+      .frame(maxHeight: .infinity, alignment: .top)
+    }
+    try await render("twoLineRows", size: CGSize(width: LLA.Metrics.sidebarWidth, height: 480)) {
+      rows(.mac)
+    }
+    try await render("twoLineRows-accessibility", size: CGSize(width: 390, height: 1400)) {
+      rows(.phone).environment(\.dynamicTypeSize, .accessibility2)
     }
   }
 

@@ -1145,7 +1145,13 @@ async fn bands_match_the_shared_fixture(pool: PgPool) {
     ))
     .unwrap();
     let mut batch = Vec::new();
-    for table in ["connections", "threads", "turns", "runtimeRequests"] {
+    for table in [
+        "connections",
+        "threads",
+        "turns",
+        "runtimeRequests",
+        "backgroundTasks",
+    ] {
         for row in fixture[table].as_array().unwrap() {
             let id = row["id"].as_str().unwrap();
             batch.push(insert(batch.len() as i64 + 1, table, id, row.clone()));
@@ -1865,4 +1871,414 @@ async fn a_failed_turn_and_the_reply_after_it_both_notify_in_one_push(pool: PgPo
             ("turn".into(), "T".into(), "failed".into()),
         ]
     );
+}
+
+/// An insert of task `id` on `thread-1`, titled `npm run dev`, exit code 1.
+fn task(
+    seq: i64,
+    id: &str,
+    status: &str,
+    end_reason: Option<&str>,
+    ended_at: Option<&str>,
+) -> Change {
+    insert(
+        seq,
+        "backgroundTasks",
+        id,
+        json!({"id": id, "threadId": "thread-1", "runtime": "claude", "kind": "terminal",
+               "nativeId": format!("native-{id}"), "status": status, "endReason": end_reason,
+               "title": "npm run dev",
+               "details": {"v": 1, "command": "npm run dev", "url": null, "exitCode": 1,
+                           "monitor": false},
+               "startedAt": "2026-11-02T10:00:00Z", "endedAt": ended_at,
+               "updatedAt": ended_at.unwrap_or("2026-11-02T10:00:00Z")}),
+    )
+}
+
+/// One update of a task's column.
+fn task_set(seq: i64, id: &str, column: &str, value: Value) -> Change {
+    update(seq, "backgroundTasks", id, column, value)
+}
+
+/// The first phone's push of `threads.tasksSeenAt` on `thread-1`.
+async fn see_tasks(w: &World, seq: i64, seen_at: &str) -> PushOutcome {
+    let outcome = changes::push(
+        &w.app,
+        &w.phones[0],
+        &[update(
+            seq,
+            "threads",
+            "thread-1",
+            "tasksSeenAt",
+            json!(seen_at),
+        )],
+    )
+    .await
+    .unwrap();
+    assert!(outcome.rejected.is_empty(), "{:?}", outcome.rejected);
+    outcome
+}
+
+/// The ledger rows of task `id`.
+async fn task_ledger(w: &World, id: &str) -> Vec<(String, String, String)> {
+    ledger(w)
+        .await
+        .into_iter()
+        .filter(|(kind, row, _)| kind == "task" && row == id)
+        .collect()
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_failed_task_notifies_each_other_phone(pool: PgPool) {
+    let w = world(&pool).await;
+    with_thread(&w, "Fix the build").await;
+    assert_eq!(needs_you(&w).await, 0);
+    let now = stamp(&w.app, &w.mac, "0 seconds").await;
+    let outcome = push_batch(
+        &w,
+        &[task(3, "task-1", "failed", Some("exited"), Some(&now))],
+    )
+    .await;
+    assert_eq!(
+        summary(&outcome.notifications),
+        expect(&w, "Fix the build", Reason::TaskFailed)
+    );
+    for n in &outcome.notifications {
+        assert_eq!(n.key, "task:task-1");
+        assert_eq!(n.badge, 0);
+        let payload = b4hub_core::push::payload(&n.thread_id, &n.title, n.reason, &n.key, n.badge);
+        assert_eq!(payload["aps"]["alert"]["body"], "Background task failed");
+        assert_eq!(payload["reason"], "taskFailed");
+    }
+    assert!(outcome.withdrawals.is_empty());
+    assert_eq!(
+        ledger(&w).await,
+        vec![("task".into(), "task-1".into(), "taskFailed".into())]
+    );
+    assert_eq!(needs_you(&w).await, 0);
+}
+
+#[sqlx::test(migrations = false)]
+async fn only_an_unasked_failure_notifies(pool: PgPool) {
+    let w = world(&pool).await;
+    with_thread(&w, "Tasks").await;
+    let now = stamp(&w.app, &w.mac, "0 seconds").await;
+    let mut seq = 3;
+    for (n, (status, end_reason)) in [
+        ("lost", Some("coordinatorRestarted")),
+        ("lost", Some("runtimeStopped")),
+        ("completed", Some("exited")),
+        ("stopped", Some("userStop")),
+        ("running", None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("quiet-{n}");
+        let ended = (status != "running").then_some(now.as_str());
+        let outcome = push_batch(&w, &[task(seq, &id, status, end_reason, ended)]).await;
+        seq += 1;
+        assert!(
+            outcome.notifications.is_empty(),
+            "{status} {end_reason:?} notified"
+        );
+    }
+    assert!(ledger(&w).await.is_empty());
+
+    for (n, end_reason) in ["vanished", "runtimeExited"].into_iter().enumerate() {
+        let id = format!("lost-{n}");
+        let outcome = push_batch(&w, &[task(seq, &id, "lost", Some(end_reason), Some(&now))]).await;
+        seq += 1;
+        assert_eq!(
+            summary(&outcome.notifications),
+            expect(&w, "Tasks", Reason::TaskLost),
+            "{end_reason}"
+        );
+        for n in &outcome.notifications {
+            assert_eq!(n.key, format!("task:{id}"));
+            let payload =
+                b4hub_core::push::payload(&n.thread_id, &n.title, n.reason, &n.key, n.badge);
+            assert_eq!(
+                payload["aps"]["alert"]["body"],
+                "Background task stopped unexpectedly"
+            );
+        }
+        assert_eq!(
+            task_ledger(&w, &id).await,
+            vec![("task".into(), id.clone(), "taskLost".into())]
+        );
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_task_that_fails_in_a_later_batch_notifies_once(pool: PgPool) {
+    let w = world(&pool).await;
+    with_thread(&w, "Later").await;
+    let started = push_batch(&w, &[task(3, "task-1", "running", None, None)]).await;
+    assert!(started.notifications.is_empty());
+
+    let now = stamp(&w.app, &w.mac, "0 seconds").await;
+    let batch = [
+        task_set(4, "task-1", "status", json!("failed")),
+        task_set(5, "task-1", "endReason", json!("exited")),
+        task_set(6, "task-1", "endedAt", json!(now)),
+    ];
+    let failed = push_batch(&w, &batch).await;
+    assert_eq!(
+        summary(&failed.notifications),
+        expect(&w, "Later", Reason::TaskFailed)
+    );
+
+    // The same batch again, and a later change to the row, notify nobody.
+    assert!(push_batch(&w, &batch).await.notifications.is_empty());
+    let later = stamp(&w.app, &w.mac, "1 second").await;
+    assert!(
+        push_batch(&w, &[task_set(7, "task-1", "updatedAt", json!(later))])
+            .await
+            .notifications
+            .is_empty()
+    );
+    assert_eq!(task_ledger(&w, "task-1").await.len(), 1);
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_old_or_undated_failed_task_does_not_notify(pool: PgPool) {
+    let w = world(&pool).await;
+    with_thread(&w, "Old").await;
+    let hour_ago = stamp(&w.app, &w.mac, "-1 hour").await;
+    for (seq, id, ended) in [(3, "old", Some(hour_ago.as_str())), (4, "undated", None)] {
+        let outcome = push_batch(&w, &[task(seq, id, "failed", Some("exited"), ended)]).await;
+        assert!(outcome.notifications.is_empty(), "{id}");
+    }
+    assert!(ledger(&w).await.is_empty());
+
+    // A malformed `endedAt` is not recent and does not cost the rest of the batch: a request in
+    // the same batch still notifies.
+    let outcome = push_batch(
+        &w,
+        &[
+            task(5, "yesterday", "failed", Some("exited"), Some("yesterday")),
+            task(
+                6,
+                "bad-date",
+                "failed",
+                Some("exited"),
+                Some("2026-13-45T99:99:99Z"),
+            ),
+            request(7, "request-1", "command_approval", "pending"),
+        ],
+    )
+    .await;
+    assert_eq!(outcome.accepted_through, 7);
+    assert_eq!(
+        alerts(&outcome),
+        [("request:request-1".to_string(), Reason::Approval)]
+    );
+    assert_eq!(
+        ledger(&w).await,
+        vec![("request".into(), "request-1".into(), "approval".into())]
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_failed_task_in_a_deleted_thread_does_not_notify(pool: PgPool) {
+    let w = world(&pool).await;
+    with_thread(&w, "Gone").await;
+    push_batch(
+        &w,
+        &[update(
+            3,
+            "threads",
+            "thread-1",
+            "userDeletedAt",
+            json!("2026-11-02T10:00:00Z"),
+        )],
+    )
+    .await;
+    let now = stamp(&w.app, &w.mac, "0 seconds").await;
+    let outcome = push_batch(
+        &w,
+        &[task(4, "task-1", "failed", Some("exited"), Some(&now))],
+    )
+    .await;
+    assert!(outcome.notifications.is_empty());
+    assert!(ledger(&w).await.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+async fn seeing_the_tasks_withdraws_the_notification_once(pool: PgPool) {
+    let w = world(&pool).await;
+    with_thread(&w, "Seen").await;
+    let ended = stamp(&w.app, &w.mac, "0 seconds").await;
+    let failed = push_batch(
+        &w,
+        &[task(3, "task-1", "failed", Some("exited"), Some(&ended))],
+    )
+    .await;
+    assert_eq!(failed.notifications.len(), 2);
+
+    // The first phone sees the tasks; both phones, the reader included, withdraw it.
+    let seen = see_tasks(&w, 1, &ended).await;
+    assert!(seen.notifications.is_empty());
+    assert_eq!(withdrawn(&seen.withdrawals), to_both(&w, &["task:task-1"]));
+    assert_eq!(withdrawn_in_ledger(&w).await, ["task:task-1"]);
+
+    // The same value again, and a later one, withdraw nothing.
+    assert!(see_tasks(&w, 2, &ended).await.withdrawals.is_empty());
+    let later = stamp(&w.app, &w.mac, "1 minute").await;
+    assert!(see_tasks(&w, 3, &later).await.withdrawals.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_seen_time_before_the_failure_keeps_the_notification(pool: PgPool) {
+    let w = world(&pool).await;
+    with_thread(&w, "Unseen").await;
+    let ended = stamp(&w.app, &w.mac, "0 seconds").await;
+    let before = stamp(&w.app, &w.mac, "-1 second").await;
+    push_batch(
+        &w,
+        &[task(3, "task-1", "failed", Some("exited"), Some(&ended))],
+    )
+    .await;
+    let seen = see_tasks(&w, 1, &before).await;
+    assert!(seen.withdrawals.is_empty());
+    assert!(withdrawn_in_ledger(&w).await.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_failure_the_owner_has_already_seen_is_silent(pool: PgPool) {
+    let w = world(&pool).await;
+    with_thread(&w, "Seen first").await;
+    let ended = stamp(&w.app, &w.mac, "0 seconds").await;
+    let after = stamp(&w.app, &w.mac, "1 second").await;
+    see_tasks(&w, 1, &after).await;
+    let outcome = push_batch(
+        &w,
+        &[task(3, "task-1", "failed", Some("exited"), Some(&ended))],
+    )
+    .await;
+    assert!(outcome.notifications.is_empty());
+    assert!(outcome.withdrawals.is_empty());
+    // The ledger row is written and withdrawn in that push.
+    assert_eq!(withdrawn_in_ledger(&w).await, ["task:task-1"]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn deleting_a_task_withdraws_its_notification(pool: PgPool) {
+    let w = world(&pool).await;
+    with_thread(&w, "Delete").await;
+    let now = stamp(&w.app, &w.mac, "0 seconds").await;
+    push_batch(
+        &w,
+        &[task(3, "task-1", "failed", Some("exited"), Some(&now))],
+    )
+    .await;
+    let deleted = push_batch(&w, &[delete(4, "backgroundTasks", "task-1")]).await;
+    assert_eq!(
+        withdrawn(&deleted.withdrawals),
+        to_both(&w, &["task:task-1"])
+    );
+    assert_eq!(withdrawn_in_ledger(&w).await, ["task:task-1"]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn deleting_the_thread_withdraws_a_task_notification(pool: PgPool) {
+    let w = world(&pool).await;
+    with_thread(&w, "Delete thread").await;
+    let now = stamp(&w.app, &w.mac, "0 seconds").await;
+    push_batch(
+        &w,
+        &[task(3, "task-1", "lost", Some("vanished"), Some(&now))],
+    )
+    .await;
+    let deleted = changes::push(
+        &w.app,
+        &w.phones[1],
+        &[update(
+            1,
+            "threads",
+            "thread-1",
+            "userDeletedAt",
+            json!("2026-11-02T10:30:00Z"),
+        )],
+    )
+    .await
+    .unwrap();
+    assert!(deleted.rejected.is_empty(), "{:?}", deleted.rejected);
+    assert_eq!(
+        withdrawn(&deleted.withdrawals),
+        to_both(&w, &["task:task-1"])
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_running_or_failed_task_never_moves_a_band(pool: PgPool) {
+    let w = world(&pool).await;
+    with_thread(&w, "Bands").await;
+    let now = stamp(&w.app, &w.mac, "0 seconds").await;
+    push_batch(
+        &w,
+        &[
+            turn_in(3, "turn-1", "thread-1", "2026-11-02T10:00:00Z", &now),
+            update(4, "threads", "thread-1", "readTurnId", json!("turn-1")),
+            insert(
+                5,
+                "threads",
+                "thread-2",
+                json!({"id": "thread-2", "connectionId": "conn-1", "title": "Unread"}),
+            ),
+            turn_in(6, "turn-2", "thread-2", "2026-11-02T10:00:00Z", &now),
+            insert(
+                7,
+                "threads",
+                "thread-3",
+                json!({"id": "thread-3", "connectionId": "conn-1", "title": "Empty"}),
+            ),
+        ],
+    )
+    .await;
+    let band = |bands: &HashMap<String, String>, id: &str| bands[id].clone();
+    let bands = bands_of(&w).await;
+    assert_eq!(band(&bands, "thread-1"), "quiet");
+    assert_eq!(band(&bands, "thread-2"), "unread");
+    assert_eq!(band(&bands, "thread-3"), "quiet");
+    // thread-2's unread reply is the only thread that needs the user, before and after the tasks.
+    assert_eq!(needs_you(&w).await, 1);
+
+    let running = |seq: i64, id: &str, thread: &str| {
+        insert(
+            seq,
+            "backgroundTasks",
+            id,
+            json!({"id": id, "threadId": thread, "kind": "terminal", "status": "running",
+                   "title": "npm run dev", "startedAt": now}),
+        )
+    };
+    push_batch(
+        &w,
+        &[
+            task(8, "task-1", "running", None, None),
+            running(9, "task-2", "thread-2"),
+            running(10, "task-3", "thread-3"),
+        ],
+    )
+    .await;
+    let bands = bands_of(&w).await;
+    assert_eq!(band(&bands, "thread-1"), "quiet");
+    assert_eq!(band(&bands, "thread-2"), "unread");
+    assert_eq!(band(&bands, "thread-3"), "quiet");
+
+    push_batch(
+        &w,
+        &[
+            task_set(11, "task-1", "status", json!("failed")),
+            task_set(12, "task-1", "endReason", json!("exited")),
+            task_set(13, "task-1", "endedAt", json!(now)),
+        ],
+    )
+    .await;
+    let bands = bands_of(&w).await;
+    assert_eq!(band(&bands, "thread-1"), "quiet");
+    assert_eq!(band(&bands, "thread-2"), "unread");
+    assert_eq!(needs_you(&w).await, 1);
 }

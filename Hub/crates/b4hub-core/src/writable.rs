@@ -8,6 +8,7 @@ pub const PHONE_WRITABLE: &[(&str, &str)] = &[
     ("threads", "pinned"),
     ("threads", "archived"),
     ("threads", "readTurnId"),
+    ("threads", "tasksSeenAt"),
     ("threads", "userDeletedAt"),
     ("threads", "model"),
     ("threads", "permission"),
@@ -30,6 +31,7 @@ pub const CLOCKED: &[(&str, &str)] = &[
     ("threads", "pinned"),
     ("threads", "archived"),
     ("threads", "readTurnId"),
+    ("threads", "tasksSeenAt"),
     ("threads", "environmentId"),
     ("threads", "userDeletedAt"),
     ("threads", "model"),
@@ -70,12 +72,13 @@ mod tests {
 
     #[test]
     fn the_phone_may_write_exactly_the_documented_columns() {
-        assert_eq!(PHONE_WRITABLE.len(), 17);
+        assert_eq!(PHONE_WRITABLE.len(), 18);
         for (table, column) in [
             ("threads", "title"),
             ("threads", "pinned"),
             ("threads", "archived"),
             ("threads", "readTurnId"),
+            ("threads", "tasksSeenAt"),
             ("threads", "userDeletedAt"),
             ("threads", "model"),
             ("threads", "permission"),
@@ -104,6 +107,8 @@ mod tests {
             ("connections", "models"),
             ("connections", "commands"),
             ("connectionUsage", "tokens"),
+            ("backgroundTasks", "status"),
+            ("backgroundTasks", "stopRequestedAt"),
         ] {
             assert!(!is_phone_writable(table, column), "{table}.{column}");
         }

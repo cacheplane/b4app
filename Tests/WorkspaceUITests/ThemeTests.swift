@@ -32,7 +32,7 @@ import Testing
         LLA.Palette.bg, LLA.Palette.surface, LLA.Palette.surfaceRaised, LLA.Palette.ink,
         LLA.Palette.muted, LLA.Palette.rule, LLA.Palette.accent, LLA.Palette.accentHover,
         LLA.Palette.danger, LLA.Palette.codeBg, LLA.Palette.codeFg, LLA.Palette.selection,
-        LLA.Palette.ghost,
+        LLA.Palette.ghost, LLA.Palette.subtle, LLA.Palette.workingGlyph,
       ]
       var count = 0
       for dynamic in palette where NSColor(dynamic.color).usingColorSpace(.sRGB) != nil {
@@ -40,7 +40,7 @@ import Testing
       }
       return count
     }.value
-    #expect(resolved == 13)
+    #expect(resolved == 15)
   }
 
   @Test func parserHandlesRelativeAndCurveCommands() {
@@ -160,6 +160,35 @@ import Testing
         == .line)
     // The button is concentric with the 44 pt line's corner: equal gaps on every side it touches.
     #expect(Field.inset * 2 + Field.control == Field.line)
+  }
+
+  /// The status line's grey: a step lighter than `muted`, still 4.5:1 on the sidebar's surface and on
+  /// the phone's list background. On the selected row's fill it falls short; that pair is accepted.
+  @Test func subtleIsAStepLighterThanMutedAndClearsTextContrastOnSurface() {
+    let p = LLA.Palette.self
+    #expect(p.subtle.light == 0x6F6F73 && p.subtle.dark == 0x86868A)
+    for bg in [p.surface, p.bg] {
+      #expect(LLA.contrast(p.subtle.light, bg.light) >= 4.5)
+      #expect(LLA.contrast(p.subtle.dark, bg.dark) >= 4.5)
+      #expect(LLA.contrast(p.subtle.light, bg.light) < LLA.contrast(p.muted.light, bg.light))
+      #expect(LLA.contrast(p.subtle.dark, bg.dark) < LLA.contrast(p.muted.dark, bg.dark))
+    }
+    // The accepted exception: the selected fill (`surfaceRaised`). Under 4.5:1, never under 4:1.
+    // A palette change that moves either bound must come back to this test and the decision.
+    for (fg, bg) in [(p.subtle.light, p.surfaceRaised.light), (p.subtle.dark, p.surfaceRaised.dark)] {
+      #expect(LLA.contrast(fg, bg) < 4.5)
+      #expect(LLA.contrast(fg, bg) >= 4.0)
+    }
+  }
+
+  /// The accessory glyph's running tint clears the 3:1 graphics floor on the row and on its selected fill.
+  @Test func theRunningGlyphClearsTheGraphicsFloor() {
+    let p = LLA.Palette.self
+    #expect(p.workingGlyph.light == 0x5F7A10 && p.workingGlyph.dark == 0xB4CE37)
+    for bg in [p.surface, p.surfaceRaised, p.bg] {
+      #expect(LLA.contrast(p.workingGlyph.light, bg.light) >= 3)
+      #expect(LLA.contrast(p.workingGlyph.dark, bg.dark) >= 3)
+    }
   }
 
   @Test func contrast() {

@@ -96,9 +96,17 @@ enum WorkspaceLinks {
 }
 
 extension WorkspaceModel {
-  /// The line under the account name: the coordinator link in a few words. The error itself, when
-  /// there is one, goes in the notice above the button.
+  /// The line under the account name in a few words: the coordinator link on the Mac. The phone has
+  /// no coordinator: its threads are its own mirror, so once they are open the line follows its hub
+  /// link. The error itself, when there is one, goes in the notice above the button.
   var linkStatusText: String {
+    if relaysThroughHub {
+      switch link {
+      case .ready: return hubLinkPhase == .connected ? "Connected to the hub" : RelayCopy.connecting
+      case .connecting: return "Connecting…"
+      case .unavailable: return "Threads unavailable"
+      }
+    }
     switch link {
     case .ready: return "Coordinator connected"
     case .connecting: return "Connecting to coordinator…"
@@ -116,7 +124,7 @@ struct AccountNotices: View {
   var body: some View {
     if model.link == .unavailable {
       NoticeLine(
-        "Coordinator unavailable: \(model.linkMessage ?? "")", id: "link-note", actionTitle: "Retry"
+        "\(model.linkStatusText): \(model.linkMessage ?? "")", id: "link-note", actionTitle: "Retry"
       ) { model.connect() }
     }
     if let note = model.hostNote {

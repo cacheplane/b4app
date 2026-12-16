@@ -11,6 +11,7 @@ public enum RelayMethod: String, Codable, Sendable, CaseIterable {
   case environmentCreate = "environment.create"
   case environmentUpdate = "environment.update"
   case environmentDelete = "environment.delete"
+  case backgroundTaskStop = "backgroundTask.stop"
 }
 
 /// Which end of the relay a link is. A `macos` device is a host; `ios` and `cli` are clients.

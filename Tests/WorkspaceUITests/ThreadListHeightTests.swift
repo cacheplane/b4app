@@ -7,12 +7,14 @@
 
   @testable import WorkspaceUI
 
-  /// Which rows the Mac's sidebar draws tight, pinned by measuring the real list: each test adds one
-  /// row to a list and compares the fitting heights. A tight row adds `threadRowTiny` and the gap; any
-  /// other row adds `threadRow` and the gap.
+  /// The drawn heights of the Mac's sidebar, by state: a full-size row (approve, reply, failed,
+  /// finished, working) is `ThreadRowMetrics.mac.height`, a quiet row is tiny, in every arrangement and
+  /// in the archived block. Measured on the real list.
   @Suite(.serialized) @MainActor struct ThreadListHeightTests {
-    private static let tight = LLA.Metrics.threadRowTiny + LLA.Metrics.rowGap
-    private static let regular = LLA.Metrics.threadRow + LLA.Metrics.rowGap
+    private static let full = ThreadRowMetrics.mac.height
+    private static let tiny = LLA.Metrics.threadRowTiny
+    private static let gap = ThreadListView.gap
+    private static let hair = LLA.Metrics.rowGap
 
     private static func quiet(_ id: String, at minute: Int, environment: String? = nil) -> ConversationThread
     {
@@ -77,83 +79,61 @@
       return host.fittingSize.height
     }
 
-    /// The list's fitting height for `threads` under `settings`.
-    private static func height(
-      _ threads: [ConversationThread], _ settings: ViewSettings, open: Bool = false,
-      selected: String? = nil
-    ) async throws -> CGFloat {
-      let (model, _) = try await model(threads, settings)
-      model.selectedThreadId = selected
-      let height = height(model, open: open)
+    @Test func shownDrawsFullRowsByStateAndQuietRowsTiny() async throws {
+      // Top list: four full rows. Lower list: a working row (full) and two quiet rows (tiny).
+      let threads =
+        Self.topList + [Self.working("w", at: 30), Self.quiet("q0", at: 10), Self.quiet("q1", at: 11)]
+      let (model, _) = try await Self.model(threads, ViewSettings())
+      // 289
+      #expect(Self.height(model, open: false) == 5 * Self.full + 2 * Self.tiny + Self.gap + 5 * Self.hair)
       await model.disconnect()
-      return height
     }
 
-    @Test func aShownQuietRowIsTight() async throws {
-      let five = (0..<5).map { Self.quiet("q\($0)", at: 10 + $0) }
-      let six = five + [Self.quiet("q5", at: 20)]
-      let more = try await Self.height(six, ViewSettings())
-      let fewer = try await Self.height(five, ViewSettings())
-      #expect(fewer > 0)
-      #expect(more - fewer == Self.tight)
+    @Test func collapsedOpenedSizesTheStowedRowsByState() async throws {
+      // Selected quiet row (tiny), the "3 more, 1 working" row (28), then a working row and two quiet rows.
+      let threads = (0..<3).map { Self.quiet("q\($0)", at: 10 + $0) } + [Self.working("w", at: 30)]
+      let (model, _) = try await Self.model(threads, ViewSettings(quietThreads: .collapsed))
+      model.selectedThreadId = "q0"
+      #expect(
+        Self.height(model, open: true)
+          == Self.tiny + LLA.Metrics.threadRow + Self.full + 2 * Self.tiny + 4 * Self.hair)  // 136
+      #expect(Self.height(model, open: false) == Self.tiny + LLA.Metrics.threadRow + Self.hair)  // 49
+      await model.disconnect()
     }
 
-    @Test func collapsedOpenedAndSelectedRowsAreTight() async throws {
-      let settings = ViewSettings(quietThreads: .collapsed)
-      let four = (0..<4).map { Self.quiet("q\($0)", at: 10 + $0) }
-      let five = four + [Self.quiet("q4", at: 14)]
-      let working = Self.working("w", at: 30)
-      let more = try await Self.height(five + [working], settings, open: true, selected: "q0")
-      let fewer = try await Self.height(four + [working], settings, open: true, selected: "q0")
-      #expect(more - fewer == Self.tight)
-      // Closed: the selected row is the one tight row.
-      let selected = try await Self.height(four + [working], settings, open: false, selected: "q0")
-      let none = try await Self.height(four + [working], settings, open: false)
-      #expect(selected - none == Self.tight)
+    @Test func hiddenOpenedDrawsTheWorkingRowsFullSize() async throws {
+      let threads = (0..<3).map { Self.working("w\($0)", at: 30 + $0) } + [Self.quiet("q0", at: 10)]
+      let (model, _) = try await Self.model(threads, ViewSettings(quietThreads: .hidden))
+      #expect(Self.height(model, open: true) == 3 * Self.full + 2 * Self.hair)  // 134
+      await model.disconnect()
     }
 
-    @Test func aHiddenOpenedWorkingRowIsTight() async throws {
-      let settings = ViewSettings(quietThreads: .hidden)
-      let quiet = (0..<4).map { Self.quiet("q\($0)", at: 10 + $0) }
-      let three = (0..<3).map { Self.working("w\($0)", at: 30 + $0) } + quiet
-      let two = (0..<2).map { Self.working("w\($0)", at: 30 + $0) } + quiet
-      let more = try await Self.height(three, settings, open: true)
-      let fewer = try await Self.height(two, settings, open: true)
-      #expect(fewer > 0)
-      #expect(more - fewer == Self.tight)
+    @Test func byEnvironmentSizesRowsByState() async throws {
+      // One environment with three quiet threads, and "No folder" with an unread reply.
+      let threads =
+        (0..<3).map { Self.quiet("q\($0)", at: 10 + $0, environment: ListFixture.b4app) }
+        + [
+          ListFixture.thread(
+            "done", "Done", environment: nil, turn: "t-d", status: .terminal, outcome: .completed, at: 48)
+        ]
+      let (model, _) = try await Self.model(threads, ViewSettings(arrangement: .byEnvironment))
+      #expect(
+        Self.height(model, open: false)
+          == 2 * EnvironmentHeading.height + 3 * Self.tiny + 2 * Self.hair + EnvironmentHeading.groupGap
+          + Self.full)  // 170
+      await model.disconnect()
     }
 
-    @Test func aTopRowKeepsItsHeight() async throws {
-      let one = ListFixture.thread(
-        "extra", "Extra", environment: nil, turn: "t-x", status: .waitingForUser, pending: 1, at: 47)
-      for mode in ViewSettings.QuietThreads.allCases {
-        let settings = ViewSettings(quietThreads: mode)
-        let more = try await Self.height(Self.topList + [one], settings)
-        let fewer = try await Self.height(Self.topList, settings)
-        #expect(fewer > 0)
-        #expect(more - fewer == Self.regular, "\(mode)")
-      }
-    }
-
-    @Test func aByEnvironmentRowKeepsItsHeight() async throws {
-      let settings = ViewSettings(arrangement: .byEnvironment)
-      let three = (0..<3).map { Self.quiet("q\($0)", at: 10 + $0, environment: ListFixture.b4app) }
-      let four = three + [Self.quiet("q3", at: 13, environment: ListFixture.b4app)]
-      let loose = Self.quiet("loose", at: 5)
-      let more = try await Self.height(four + [loose], settings)
-      let fewer = try await Self.height(three + [loose], settings)
-      #expect(fewer > 0)
-      #expect(more - fewer == Self.regular)
-    }
-
-    @Test func anArchivedRowKeepsItsHeight() async throws {
-      let settings = ViewSettings(showArchived: true)
-      let base = Self.topList + [Self.quiet("q0", at: 10), Self.quiet("q1", at: 11)]
-      let four = base + (0..<4).map { Self.archived("a\($0)", at: $0) }
-      let three = base + (0..<3).map { Self.archived("a\($0)", at: $0) }
-      let more = try await Self.height(four, settings)
-      let fewer = try await Self.height(three, settings)
-      #expect(more - fewer == Self.regular)
+    @Test func archivedRowsAreSizedByState() async throws {
+      var unread = ListFixture.thread(
+        "old-reply", "Old reply", environment: nil, turn: "t-o", status: .terminal, outcome: .completed, at: 2
+      )
+      unread.archived = true
+      let threads = [Self.quiet("q0", at: 10), Self.archived("a0", at: 1), unread]
+      let (model, _) = try await Self.model(threads, ViewSettings(showArchived: true))
+      // 109
+      #expect(Self.height(model, open: false) == Self.tiny + Self.gap + Self.tiny + Self.hair + Self.full)
+      await model.disconnect()
     }
   }
 #endif
