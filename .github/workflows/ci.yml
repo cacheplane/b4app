@@ -186,7 +186,7 @@ jobs:
         run: swift test --filter 'AccountRegistryTests/aLedgerIsCreatedOnlyWhenMissing'
       # The parser's and the code colouring's linearity checks (ParserTimingTests,
       # CodeColouringTimingTests) compare CPU times, so they run only with
-      # B4APP_TIMING, in a third process of their own after the others, with no other test running.
+      # B4APP_TIMING, in a process of their own after the others, with no other test running.
       # The storage and coordinator tests run at most 8 at a time: uncapped, hundreds started at once,
       # the median test took 91 s and the slowest 245 s (past its 120 s limit on one queue run), and
       # their connections reached the cluster's limit. At 8 that process finished sooner (3.9 min
@@ -198,7 +198,12 @@ jobs:
           status=0
           SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=8 \
             swift test --skip-build --filter '^(WorkspaceStorageTests|CoordinatorTests)\.' || status=1
-          swift test --skip-build --skip '^(WorkspaceStorageTests|CoordinatorTests)\.' || status=1
+          # These fixtures launch subprocesses under the real ten-second discovery deadline.
+          # Starting them alongside hundreds of tests delayed even the first response by 15s.
+          discovery='^(CodexAdapterTests|ClaudeAdapterTests)\..*SessionDiscoveryTests'
+          SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=4 \
+            swift test --skip-build --filter "$discovery" || status=1
+          swift test --skip-build --skip "^(WorkspaceStorageTests|CoordinatorTests)\.|$discovery" || status=1
           B4APP_TIMING=1 swift test --skip-build --filter 'ParserTimingTests|CodeColouringTimingTests' || status=1
           exit "$status"
       - name: Save the SwiftPM build
