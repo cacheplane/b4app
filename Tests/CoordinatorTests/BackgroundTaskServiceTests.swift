@@ -449,6 +449,19 @@ extension Rig {
     #expect(row.endReason == "userStop")
   }
 
+  /// A runtime that dies while a stop is pending took the task the owner asked to stop: stopped, with
+  /// the stop's reason, never lost.
+  @Test func aRuntimeDeathDuringAStopIsTheStop() async throws {
+    let rig = try Rig()
+    await rig.install(StopProbe())
+    let task = try #require(await rig.started("b1"))
+    _ = try await rig.service.stop(taskId: task.id)
+    await rig.runtimeEnded(deliberate: false)
+    let row = try #require(try rig.row("b1"))
+    #expect(row.status == "stopped")
+    #expect(row.endReason == "userStop")
+  }
+
   @Test func stoppingATerminalRowChangesNothing() async throws {
     let rig = try Rig()
     let probe = StopProbe()

@@ -205,11 +205,14 @@ public actor BackgroundTaskService {
 
   // MARK: Runtime and coordinator
 
-  /// A runtime process ended: every open row of the thread ends with it.
+  /// A runtime process ended: every open row of the thread ends with it. A row whose stop was requested
+  /// ends `stopped` with the stop's reason (a delete closes the runtime it asked to stop the task in).
   public func runtimeEnded(threadId: String, deliberate: Bool) async {
     guard !closed, let open = try? database.openBackgroundTasks(threadId: threadId) else { return }
     for row in open {
-      if deliberate {
+      if row.stopRequestedAt != nil || row.state == .stopping {
+        await end(row, status: "stopped", reason: pendingStopReasons[row.id] ?? "userStop")
+      } else if deliberate {
         await end(row, status: "stopped", reason: "runtimeStopped")
       } else {
         await end(row, status: "lost", reason: "runtimeExited")

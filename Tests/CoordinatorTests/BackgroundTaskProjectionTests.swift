@@ -344,6 +344,21 @@ private func storedRow(
     await r.h.stop()
   }
 
+  /// Deleting the thread closes its runtime (Claude: one process per session), whose exit arrives as the
+  /// thread's disconnect while the stop is pending: the task was stopped, not lost.
+  @Test func aDeletedThreadsRuntimeExitIsTheStop() async throws {
+    let r = try await TaskRig.make()
+    let (_, launched) = try await r.launch()
+    _ = try await r.h.delete(r.thread)
+    try await eventually("the stop") { try r.row("b1")?.state == .stopping }
+    r.deliver.yield(r.event(.connectionChanged, turn: nil, payload: ["transport": "disconnected"]))
+    try await eventually("the end") { try r.row("b1")?.isOpen == false }
+    let row = try #require(try r.db.backgroundTask(id: launched.id))
+    #expect(row.state == .stopped)
+    #expect(row.endReason == "threadDeleted")
+    await r.h.stop()
+  }
+
   @Test func archivingAThreadLeavesItsTasks() async throws {
     let r = try await TaskRig.make()
     _ = try await r.launch()
