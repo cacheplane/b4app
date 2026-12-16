@@ -141,6 +141,7 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
         Task { await self.followRateLimits(generation: generation) }
       }
       await discoverTerminals(message, generation: generation)
+      if reportTaskFrame(message, generation: generation) { return }
       noteCommands(message)
       if case .notification("serverRequest/resolved", let params) = message {
         let requestId = params["requestId"]
@@ -709,6 +710,33 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
       .backgroundTaskSnapshot(
         connectionId: connectionId, nativeThreadId: threadId, adapterGeneration: generation,
         nativeIds: listed.compactMap { $0["itemId"]?.stringValue }, reported: true))
+  }
+
+  /// A frame for a terminal handed over to the task table is the task's, not its old turn's: a late
+  /// `item/completed` ends it (`ended`, and the tracker forgets it), and a late output delta is an
+  /// `updated` report for the URL scan. Neither reaches the transcript. True when `message` was one.
+  private func reportTaskFrame(_ message: RpcMessage, generation: Int) -> Bool {
+    guard case .notification(let method, let params) = message, let threadId = params["threadId"]?.stringValue
+    else { return false }
+    let report: BackgroundTaskReport
+    switch method {
+    case "item/completed":
+      guard let item = params["item"], item["type"]?.stringValue == "commandExecution",
+        let itemId = item["id"]?.stringValue, terminals.isTask(itemId)
+      else { return false }
+      terminals.ended(itemId: itemId)
+      report = CodexTerminalTracker.endedReport(itemId: itemId, item: item)
+    case "item/commandExecution/outputDelta":
+      guard let itemId = params["itemId"]?.stringValue, terminals.isTask(itemId) else { return false }
+      guard let delta = params["delta"]?.stringValue, !delta.isEmpty else { return true }
+      report = CodexTerminalTracker.outputReport(itemId: itemId, delta: delta)
+    default:
+      return false
+    }
+    eventContinuation.yield(
+      .backgroundTaskReported(
+        connectionId: connectionId, nativeThreadId: threadId, adapterGeneration: generation, report))
+    return true
   }
 
   /// Codex 0.166 ends an interrupted turn but leaves its running commands alive as background

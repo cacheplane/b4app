@@ -182,6 +182,118 @@ private func isTaskEvent(_ event: AdapterEvent) -> Bool {
     await adapter.dispose()
   }
 
+  // MARK: The late completion and late output
+
+  /// Codex 0.166.0's late completions (`docs/verification/2026-12-15-codex-background-terminal-live-checks.md`):
+  /// every one reads `failed`, so the exit code decides.
+  @Test func theOutcomeOfALateCompletion() {
+    typealias Outcome = (outcome: String, endReason: String, exitCode: Int?)
+    let cases: [(String?, Int?, Outcome)] = [
+      ("completed", 0, ("completed", "exited", 0)),
+      ("failed", 0, ("completed", "exited", 0)),
+      ("failed", 3, ("failed", "exited", 3)),
+      ("failed", 1, ("failed", "exited", 1)),
+      ("completed", 255, ("failed", "exited", 255)),
+      ("failed", -1, ("stopped", "unknown", nil)),
+      ("completed", -1, ("stopped", "unknown", nil)),
+      ("failed", 130, ("stopped", "modelStop", 130)),
+      ("failed", 137, ("stopped", "unknown", 137)),
+      ("failed", 143, ("stopped", "unknown", 143)),
+      ("failed", nil, ("stopped", "unknown", nil)),
+      (nil, nil, ("stopped", "unknown", nil)),
+      ("completed", nil, ("completed", "exited", nil)),
+    ]
+    for (status, exitCode, expected) in cases {
+      let outcome = CodexTerminalTracker.outcome(status: status, exitCode: exitCode)
+      #expect(
+        outcome.outcome == expected.outcome && outcome.endReason == expected.endReason
+          && outcome.exitCode == expected.exitCode,
+        "\(status ?? "nil"), \(exitCode.map(String.init) ?? "nil") gave \(outcome)")
+    }
+  }
+
+  /// The events for the task's item after its turn finished.
+  private func afterTheTurn(_ collector: EventCollector, turnId: String) async -> [AdapterEvent] {
+    let events = await collector.events
+    guard
+      let finished = events.firstIndex(where: { $0.kind == .turnFinished && $0.nativeIds["turnId"] == turnId }
+      )
+    else { return [] }
+    return Array(events[(finished + 1)...])
+  }
+
+  private func ended(_ collector: EventCollector) async throws -> BackgroundTaskReport {
+    try await collector.waitFor { $0.backgroundTaskReport?.phase == .ended }
+    return try #require(
+      await collector.events.compactMap(\.backgroundTaskReport).first { $0.phase == .ended })
+  }
+
+  @Test func aLateCompletionEndsTheTaskAndIsNotAToolEvent() async throws {
+    let adapter = makeAdapter()
+    let collector = EventCollector(adapter.events())
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
+    let receipt = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "leave quick"))
+    let turnId = try #require(receipt.nativeTurnId)
+    let report = try await ended(collector)
+    #expect(report.nativeId == "exec-\(turnId)")
+    #expect(report.outcome == "completed")
+    #expect(report.endReason == "exited")
+    #expect(report.details == ["exitCode": 0])
+    let ended = try #require(
+      await collector.events.first { $0.backgroundTaskReport?.phase == .ended })
+    #expect(ended.nativeIds["threadId"] == ref.nativeSessionId)
+    let late = await afterTheTurn(collector, turnId: turnId)
+    #expect(!late.contains { $0.kind == .toolCompleted && $0.nativeIds["itemId"] == "exec-\(turnId)" })
+    await adapter.dispose()
+  }
+
+  @Test func aFailedLateCompletionCarriesItsExitCode() async throws {
+    let adapter = makeAdapter()
+    let collector = EventCollector(adapter.events())
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
+    let receipt = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "leave fail"))
+    let turnId = try #require(receipt.nativeTurnId)
+    let report = try await ended(collector)
+    #expect(report.outcome == "failed")
+    #expect(report.endReason == "exited")
+    #expect(report.details == ["exitCode": 3])
+    await adapter.dispose()
+  }
+
+  @Test func lateOutputFeedsTheTaskAndIsNotStored() async throws {
+    let adapter = makeAdapter()
+    let collector = EventCollector(adapter.events())
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
+    let receipt = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "leave quick"))
+    let turnId = try #require(receipt.nativeTurnId)
+    _ = try await ended(collector)
+    let reports = await collector.events.compactMap(\.backgroundTaskReport)
+    #expect(reports.map(\.phase) == [.started, .updated, .ended])
+    let update = try #require(reports.first { $0.phase == .updated })
+    #expect(update.nativeId == "exec-\(turnId)")
+    #expect(update.outputDelta == "  Local: http://localhost:5173/\n")
+    let late = await afterTheTurn(collector, turnId: turnId)
+    #expect(!late.contains { $0.kind == .toolOutputDelta && $0.nativeIds["itemId"] == "exec-\(turnId)" })
+    await adapter.dispose()
+  }
+
+  @Test func outputDuringTheTurnIsStillAToolOutputDelta() async throws {
+    let adapter = makeAdapter()
+    let collector = EventCollector(adapter.events())
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
+    let receipt = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "leave quick"))
+    let turnId = try #require(receipt.nativeTurnId)
+    _ = try await ended(collector)
+    let events = await collector.events
+    let finished = try #require(
+      events.firstIndex { $0.kind == .turnFinished && $0.nativeIds["turnId"] == turnId })
+    let deltas = events[..<finished].filter {
+      $0.kind == .toolOutputDelta && $0.nativeIds["itemId"] == "exec-\(turnId)"
+    }
+    #expect(deltas.map { $0.payload["delta"]?.stringValue } == ["> vite\n"])
+    await adapter.dispose()
+  }
+
   @Test(arguments: [
     ("/bin/zsh -lc 'npm run dev'", "npm run dev"),
     ("/bin/zsh -lc ls", "ls"),

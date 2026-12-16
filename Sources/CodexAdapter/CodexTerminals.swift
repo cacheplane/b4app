@@ -88,6 +88,44 @@ struct CodexTerminalTracker: Sendable {
       stopHandle: processId)
   }
 
+  /// A terminal's `ended` report, from its late `item/completed`: the outcome, and `details.exitCode`
+  /// when there is one.
+  static func endedReport(itemId: String, item: JSONValue) -> BackgroundTaskReport {
+    let code = item["exitCode"]?.numberValue.flatMap { Int(exactly: $0) }
+    let end = outcome(status: item["status"]?.stringValue, exitCode: code)
+    return BackgroundTaskReport(
+      nativeId: itemId, phase: .ended, nativeItemId: itemId,
+      details: end.exitCode.map { ["exitCode": .number(Double($0))] },
+      outcome: end.outcome, endReason: end.endReason)
+  }
+
+  /// A terminal's `updated` report: output it printed after it was handed over, for the URL scan.
+  static func outputReport(itemId: String, delta: String) -> BackgroundTaskReport {
+    BackgroundTaskReport(nativeId: itemId, phase: .updated, nativeItemId: itemId, outputDelta: delta)
+  }
+
+  /// How a late completion ended, as the coordinator stores it. Codex 0.166.0 reads every late completion
+  /// `failed`, so the exit code decides (the live checks,
+  /// `docs/verification/2026-12-15-codex-background-terminal-live-checks.md`): `terminate` exits 137 or -1,
+  /// `clean` -1, an outside SIGTERM 143, and the model's own Ctrl-C 130 or 1. With no Stop pending (a
+  /// pending Stop wins in the coordinator, as `userStop`), -1, 130, 137 and 143 are `stopped` (130 as
+  /// `modelStop`, the others `unknown`; -1 keeps no code), 0 is `completed`, and any other code is
+  /// `failed`. Without a code, Codex's own `completed` is believed and anything else is `stopped`.
+  ///
+  /// Known limit: the model stopping its own terminal sometimes exits 1, which cannot be told apart from
+  /// a real failure, and reads as `failed`.
+  static func outcome(status: String?, exitCode: Int?) -> (outcome: String, endReason: String, exitCode: Int?)
+  {
+    switch exitCode {
+    case 0: return ("completed", "exited", 0)
+    case -1: return ("stopped", "unknown", nil)
+    case 130: return ("stopped", "modelStop", 130)
+    case 137, 143: return ("stopped", "unknown", exitCode)
+    case .some(let code): return ("failed", "exited", code)
+    case nil: return status == "completed" ? ("completed", "exited", nil) : ("stopped", "unknown", nil)
+    }
+  }
+
   /// One line for the tile: the first non-empty line, trimmed, and " …" when more lines follow.
   static func title(_ command: String) -> String {
     let lines = command.split(whereSeparator: \.isNewline)

@@ -14,9 +14,10 @@ out and then starts the turn, "unsent"
 completes the sent turn and then runs a second turn nobody sent. FAKE_CODEX_TURN_FAIL_ONCE=1 refuses
 the first turn/start.
 "background" starts a command and waits for turn/interrupt, which (as in 0.166) leaves the command
-running as a background terminal; "leave" starts one and completes the turn with it still running
-and listed. "leave quick" ends it 300 ms after the turn, after one output delta, `completed` with exit
-0; "leave fail" the same, `failed` with exit 3; "leave gone" leaves it unlisted at the turn's end.
+running as a background terminal; "leave" starts one, prints "> vite", and completes the turn with it
+still running and listed. "leave quick" ends it 300 ms after the turn, after one output delta,
+`completed` with exit 0; "leave fail" the same, `failed` with exit 3; "leave clean" `failed` with exit
+-1 (as `clean` ends one); "leave gone" leaves it unlisted at the turn's end.
 "ordinary" runs a command that completes inside its turn. `terminate` of a listed terminal ends it
 with the late `item/completed` 0.166 sends (`failed`, exit 137, the starting turn's id).
 FAKE_CODEX_LIST_FAIL=1 refuses `thread/backgroundTerminals/list` with "thread not found".
@@ -518,6 +519,9 @@ while True:
             continue
         if "leave" in text:
             start_command(thread_id, turn_id, "npm run dev", listed="leave gone" not in text)
+            # What it prints inside the turn (no address yet).
+            notify("item/commandExecution/outputDelta", {"threadId": thread_id, "turnId": turn_id,
+                                                         "itemId": "exec-%s" % turn_id, "delta": "> vite\n"})
         if "ordinary" in text:
             start_command(thread_id, turn_id, "ls", listed=False)
             notify("item/completed", {"threadId": thread_id, "turnId": turn_id, "completedAtMs": 2,
@@ -583,6 +587,8 @@ while True:
             end_command_later(thread_id, turn_id, "completed", 0)
         elif "leave fail" in text:
             end_command_later(thread_id, turn_id, "failed", 3)
+        elif "leave clean" in text:
+            end_command_later(thread_id, turn_id, "failed", -1)
         if "unsent" in text:
             # A turn the runtime starts on its own, with nothing sent for it.
             turn_counter += 1
