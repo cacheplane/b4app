@@ -102,7 +102,7 @@ struct AgentProtocolArchiveSchemaIntegrationTests {
         "format": "b4app-export", "version": 4, "at": "then", "purpose": "preMigration", "migrations": names,
         "requiredTables": dataTables, "sourceContextTables": ["schemaMigrations", "hubLink"],
       ]
-      if names.count == 17 { header["protocolSchema"] = "generation_epochs_v1" }
+      if names.count >= 17 { header["protocolSchema"] = "generation_epochs_v1" }
       let footer: [String: Any] = [
         "format": "b4app-export-end", "version": 4, "rows": records.count, "tableRows": counts,
       ]
@@ -171,7 +171,10 @@ private enum ArchiveSchemaIntegrationFixture {
   static let fifteen = fourteen + ["0015_density"]
   static let sixteen = fifteen + ["0016_turn_open_work"]
   static let seventeen = sixteen + ["0017_agent_protocol"]
-  static let sourceLedgers = [nine, ten, eleven, twelve, thirteen, fourteen, fifteen, sixteen, seventeen]
+  static let eighteen = seventeen + ["0018_background_tasks"]
+  static let sourceLedgers = [
+    nine, ten, eleven, twelve, thirteen, fourteen, fifteen, sixteen, seventeen, eighteen,
+  ]
   static let environmentTables = preProtocolTables.map {
     $0 == "projects" ? "environments" : ($0 == "projectFolders" ? "environmentFolders" : $0)
   }
@@ -184,7 +187,9 @@ private enum ArchiveSchemaIntegrationFixture {
       count < 11
       ? preProtocolTables
       : (count < 12 ? environmentTables : (count < 13 ? appFolderTables : viewSettingsTables))
-    return base + (count >= 17 ? protocolTables : [])
+    let all = base + (count >= 17 ? protocolTables : [])
+    guard count >= 18, let at = all.firstIndex(of: "displayItems") else { return all }
+    return Array(all[...at]) + ["backgroundTasks"] + Array(all[(at + 1)...])
   }
   static var environmentConnectionColumns: Set<String> {
     connectionColumns.subtracting(["projectId"]).union(["environmentId"])
@@ -232,7 +237,7 @@ private enum ArchiveSchemaIntegrationFixture {
       "format": "b4app-export", "version": 4, "at": "then", "purpose": "preMigration", "migrations": names,
       "requiredTables": dataTables, "sourceContextTables": context,
     ]
-    if names.count == 17 { header["protocolSchema"] = "generation_epochs_v1" }
+    if names.count >= 17 { header["protocolSchema"] = "generation_epochs_v1" }
     let footer: [String: Any] = [
       "format": "b4app-export-end", "version": 4, "rows": body.count, "tableRows": counts,
     ]

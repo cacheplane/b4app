@@ -137,7 +137,7 @@ private enum MainSchemaAdmissionFixture {
     ten + [
       "0011_environments", "0012_app_folders", "0013_view_settings", "0014_connection_commands",
       "0015_density",
-      "0016_turn_open_work", "0017_agent_protocol",
+      "0016_turn_open_work", "0017_agent_protocol", "0018_background_tasks",
     ]
   static let oldTables = [
     "localServers", "projects", "projectFolders", "connections", "threads", "turns", "displayItems",
@@ -151,7 +151,10 @@ private enum MainSchemaAdmissionFixture {
   static let allTables =
     oldTables.flatMap { table in
       table == "threads"
-        ? ["threads", "appFolders"] : [AgentProtocolFoundationFixture.currentTable(old: table)]
+        ? ["threads", "appFolders"]
+        : table == "displayItems"
+          ? ["displayItems", "backgroundTasks"]
+          : [AgentProtocolFoundationFixture.currentTable(old: table)]
     } + ["viewSettings"] + protocolTables
   static let apFields = [
     "peerProfile", "agentId", "authMode", "authHeaderName", "protocolRetiredAt", "protocolRetiredReason",
@@ -387,7 +390,7 @@ private enum MainSchemaAdmissionFixture {
     let oldLedger = try #require(before.rows["schemaMigrations"])
     let newLedger = try #require(after.rows["schemaMigrations"])
     #expect(Set(oldLedger).isSubset(of: Set(newLedger)))
-    #expect(newLedger.count == oldLedger.count + 7)
+    #expect(newLedger.count == oldLedger.count + 8)
     let addedNames = try Set(newLedger).subtracting(oldLedger).map { text in
       let row = try #require(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
       return try #require(row["name"] as? String)
@@ -397,7 +400,7 @@ private enum MainSchemaAdmissionFixture {
         == Set([
           "0011_environments", "0012_app_folders", "0013_view_settings", "0014_connection_commands",
           "0015_density",
-          "0016_turn_open_work", "0017_agent_protocol",
+          "0016_turn_open_work", "0017_agent_protocol", "0018_background_tasks",
         ]))
     #expect(after.sequences == before.sequences)
     for table in protocolTables { #expect(after.rows[table]?.isEmpty == true) }
@@ -435,7 +438,7 @@ private enum MainSchemaAdmissionFixture {
     var headerFields: Set<String> = [
       "format", "version", "at", "purpose", "migrations", "requiredTables", "sourceContextTables",
     ]
-    if migrations.count == 17 {
+    if migrations.count >= 17 {
       headerFields.insert("protocolSchema")
       #expect(header["protocolSchema"] as? String == "generation_epochs_v1")
     }

@@ -29,6 +29,8 @@ public struct CoordinatorOptions: Sendable {
   public var threadDeleteSweep: Duration
   /// Which hub a sign-in goes to and whether Sign in with Apple is offered; tests pick one.
   public var flavor: Flavor
+  /// The background task service's periods (grace, stop fallback, retention); tests shorten them.
+  public var backgroundTaskTiming: BackgroundTaskService.Timing
 
   public init(
     paths: PlatformPaths? = nil, environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -36,7 +38,8 @@ public struct CoordinatorOptions: Sendable {
     hubAPIFactory: HubSync.APIFactory? = nil, hubLinkConnection: (any HubLinkConnection)? = nil,
     powerAssertions: (any PowerAssertions)? = nil, legacyAdoption: LegacyAdoption.Plan? = nil,
     flavor: Flavor = .current, checkRetryDelays: [Duration] = [.seconds(1), .seconds(3)],
-    threadDeleteSweep: Duration = .seconds(60)
+    threadDeleteSweep: Duration = .seconds(60),
+    backgroundTaskTiming: BackgroundTaskService.Timing = .init()
   ) {
     self.flavor = flavor
     self.environment = environment
@@ -52,6 +55,7 @@ public struct CoordinatorOptions: Sendable {
     self.hubLinkConnection = hubLinkConnection
     self.powerAssertions = powerAssertions
     self.threadDeleteSweep = threadDeleteSweep
+    self.backgroundTaskTiming = backgroundTaskTiming
   }
 }
 
@@ -212,7 +216,7 @@ public enum Coordinator {
       eventLog: eventLog, diagnostics: diagnostics, adapterFactory: options.adapterFactory,
       hubAPIFactory: options.hubAPIFactory, hubLinkConnection: options.hubLinkConnection,
       powerAssertions: options.powerAssertions, checkRetryDelays: options.checkRetryDelays,
-      threadDeleteSweep: options.threadDeleteSweep)
+      threadDeleteSweep: options.threadDeleteSweep, backgroundTaskTiming: options.backgroundTaskTiming)
     let accounts = AccountManager(
       context: AccountManager.Context(
         cluster: cluster, registry: registry,

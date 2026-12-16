@@ -291,6 +291,8 @@ public struct ConversationThread: Codable, Sendable, Equatable, Identifiable {
   /// The permission mode chosen for the thread, a `PermissionOption.id`; nil when none was chosen and
   /// the runtime's own configuration applies.
   public var permission: String?
+  /// When the owner last looked at the thread's background tasks; a failure that ended after it is unseen.
+  public var tasksSeenAt: String?
 
   public init(
     id: String, connectionId: String, nativeThreadId: String, nativeScope: String = "", title: String = "",
@@ -299,7 +301,7 @@ public struct ConversationThread: Codable, Sendable, Equatable, Identifiable {
     createdAt: String = Timestamp.now(), updatedAt: String = Timestamp.now(),
     environmentId: String? = nil, readTurnId: String? = nil, activity: ThreadActivity? = nil,
     ownerDeviceName: String? = nil, ownerDeviceId: String? = nil, userDeletedAt: String? = nil,
-    model: String? = nil, permission: String? = nil
+    model: String? = nil, permission: String? = nil, tasksSeenAt: String? = nil
   ) {
     self.id = id
     self.connectionId = connectionId
@@ -320,6 +322,7 @@ public struct ConversationThread: Codable, Sendable, Equatable, Identifiable {
     self.ownerDeviceId = ownerDeviceId
     self.model = model
     self.permission = permission
+    self.tasksSeenAt = tasksSeenAt
   }
 }
 
@@ -661,12 +664,32 @@ public enum Timestamp {
   public static func now() -> String { string(from: Date()) }
   public static func string(from date: Date) -> String { date.formatted(style) }
   public static func date(from string: String) -> Date? { try? style.parse(string) }
+
+  /// `string` in the one shape `now()` writes (milliseconds and `Z`), so stored times compare
+  /// bytewise; nil when it is not an ISO 8601 time. A string already in that shape is returned as it
+  /// is: a round trip through `Date` can come back a millisecond low, because formatting truncates.
+  public static func normalized(_ string: String) -> String? {
+    if isNormalized(string) { return string }
+    guard let date = date(from: string) else { return nil }
+    // Round to the millisecond, then nudge inside it, so the formatter's truncation keeps it.
+    let ms = (date.timeIntervalSince1970 * 1000).rounded()
+    return self.string(from: Date(timeIntervalSince1970: ms / 1000 + 0.0001))
+  }
+
+  private static func isNormalized(_ s: String) -> Bool {
+    let u = Array(s.utf8)
+    guard u.count == 24, date(from: s) != nil else { return false }
+    let digits = [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18, 20, 21, 22]
+    let marks: [Int: UInt8] = [4: 45, 7: 45, 10: 84, 13: 58, 16: 58, 19: 46, 23: 90]
+    return digits.allSatisfy { (48...57).contains(u[$0]) } && marks.allSatisfy { u[$0.key] == $0.value }
+  }
 }
 
 extension DisplayItem {
-  /// Whether an item's payload is work that can outlive its turn: an agent (`agent`) or a shell command
-  /// run in the background (`background`, D-295). In progress, it is the turn's open work.
+  /// Whether an item's payload is work that can outlive its turn: an agent (`agent`). In progress, it is
+  /// the turn's open work. A background shell is not: it is a task row (the background tasks decision,
+  /// which amends D-295), and a stored item that still carries `background` is read as any other step.
   public static func isBackgroundWork(_ payload: JSONValue) -> Bool {
-    payload["agent"]?.boolValue == true || payload["background"]?.boolValue == true
+    payload["agent"]?.boolValue == true
   }
 }

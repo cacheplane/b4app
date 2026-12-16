@@ -9,7 +9,12 @@ extension MirrorStore {
   /// - `turn:<id>`: the turn exists, its thread is not deleted, and the thread's `readTurnId` is nil
   ///   or names a turn created before it (`createdAt`, then `id`, bytewise, as the hub compares).
   ///   A read turn the mirror does not hold cannot be compared and leaves the notification up.
-  /// - `task:<id>`: always outstanding for now (see the comment in the loop; Task B6).
+  /// - `task:<id>`: the task exists, is a failure (`failed`, or `lost` with `vanished` or
+  ///   `runtimeExited`; the Mac's `failedTasks`), its thread is not deleted, and the thread's
+  ///   `tasksSeenAt` is nil or before the task's `endedAt` (bytewise, as the hub withdraws: seen at or
+  ///   after the end withdraws). A failure with no `endedAt` stays up only while nothing is seen. While
+  ///   `snapshotOwed` (a file upgraded from before schema 13, which skipped task rows) every `task:`
+  ///   key is outstanding, since a missing row proves nothing until the snapshot arrives.
   /// - Archiving a thread ends neither kind of notification (the hub withdraws only when a request is
   ///   answered or expires, when a turn is read, or when the thread or request is deleted); it only
   ///   takes the thread out of the badge and the list.
@@ -17,16 +22,17 @@ extension MirrorStore {
   public func stillOutstanding(keys: [String]) throws -> Set<String> {
     try locked {
       var outstanding = Set<String>()
+      let owed =
+        try query(#"SELECT "snapshotOwed" FROM "syncState" WHERE "id" = 1"#).first?["snapshotOwed"]
+        == .integer(1)
       for key in Set(keys) {
         let isOutstanding: Bool
         if let id = Self.id(in: key, prefix: "request:") {
           isOutstanding = try requestIsOutstanding(id)
         } else if let id = Self.id(in: key, prefix: "turn:") {
           isOutstanding = try turnIsOutstanding(id)
-        } else if Self.id(in: key, prefix: "task:") != nil {
-          // The mirror holds no background tasks yet, so it cannot judge one; leave it up until
-          // Task B6 gives it the table.
-          isOutstanding = true
+        } else if let id = Self.id(in: key, prefix: "task:") {
+          isOutstanding = try owed || taskIsOutstanding(id)
         } else {
           isOutstanding = false
         }
@@ -57,6 +63,20 @@ extension MirrorStore {
       """
       SELECT r."state" = 'pending' AND t."userDeletedAt" IS NULL AS "open"
       FROM "runtimeRequests" r JOIN "threads" t ON t."id" = r."threadId" WHERE r."id" = ?
+      """, [.text(id)])
+    return rows.first?["open"] == .integer(1)
+  }
+
+  private func taskIsOutstanding(_ id: String) throws -> Bool {
+    // Text comparison is SQLite's BINARY collation, the bytewise order the hub and the Mac use.
+    let rows = try query(
+      """
+      SELECT t."userDeletedAt" IS NULL
+        AND (k."status" = 'failed'
+          OR (k."status" = 'lost' AND k."endReason" IN ('vanished', 'runtimeExited')))
+        AND (t."tasksSeenAt" IS NULL OR (k."endedAt" IS NOT NULL AND t."tasksSeenAt" < k."endedAt"))
+        AS "open"
+      FROM "backgroundTasks" k JOIN "threads" t ON t."id" = k."threadId" WHERE k."id" = ?
       """, [.text(id)])
     return rows.first?["open"] == .integer(1)
   }

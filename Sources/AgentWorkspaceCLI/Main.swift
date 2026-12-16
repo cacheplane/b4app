@@ -55,7 +55,8 @@ struct AgentWorkspace: AsyncParsableCommand {
     abstract: "Manage the Personal Agent Workspace coordinator, local B4 servers, and connections.",
     version: CoordinatorVersion.current,
     subcommands: [
-      Doctor.self, ConnectionCommand.self, ThreadCommand.self, TurnCommand.self, RequestCommand.self,
+      Doctor.self, ConnectionCommand.self, ThreadCommand.self, TurnCommand.self, TaskCommand.self,
+      RequestCommand.self,
       Server.self, Credential.self, CoordinatorCommand.self, DatabaseCommand.self, HubCommand.self,
       AccountCommand.self, DocsRecord.self,
     ])

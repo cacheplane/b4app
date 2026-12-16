@@ -50,13 +50,19 @@ public struct ThreadActivity: Codable, Sendable, Equatable {
   /// The agents the thread's turns started that are still running, summed over its turns. Absent on
   /// the wire reads as 0.
   public var openWork: Int
+  /// The thread's background tasks that are open, and the ones that ended in failure and that the owner
+  /// has not seen (`tasksSeenAt`). Absent on the wire reads as 0.
+  public var runningTasks: Int
+  public var failedTasks: Int
   /// The newest of the thread's `createdAt` and its latest turn's and requests' `updatedAt`. Never
   /// the thread's own `updatedAt`, which moves on renames and pins.
   public var lastActivityAt: String
 
   public init(
     latestTurnId: String? = nil, latestTurnStatus: TurnStatus? = nil, latestTurnOutcome: TurnOutcome? = nil,
-    pendingRequests: Int = 0, pendingApprovals: Int = 0, openWork: Int = 0, lastActivityAt: String
+    pendingRequests: Int = 0, pendingApprovals: Int = 0, openWork: Int = 0, runningTasks: Int = 0,
+    failedTasks: Int = 0,
+    lastActivityAt: String
   ) {
     self.latestTurnId = latestTurnId
     self.latestTurnStatus = latestTurnStatus
@@ -64,12 +70,14 @@ public struct ThreadActivity: Codable, Sendable, Equatable {
     self.pendingRequests = pendingRequests
     self.pendingApprovals = pendingApprovals
     self.openWork = openWork
+    self.runningTasks = runningTasks
+    self.failedTasks = failedTasks
     self.lastActivityAt = lastActivityAt
   }
 
   private enum CodingKeys: String, CodingKey {
     case latestTurnId, latestTurnStatus, latestTurnOutcome, pendingRequests, pendingApprovals, openWork,
-      lastActivityAt
+      runningTasks, failedTasks, lastActivityAt
   }
 
   public init(from decoder: any Decoder) throws {
@@ -80,6 +88,8 @@ public struct ThreadActivity: Codable, Sendable, Equatable {
     pendingRequests = try c.decode(Int.self, forKey: .pendingRequests)
     pendingApprovals = try c.decodeIfPresent(Int.self, forKey: .pendingApprovals) ?? 0
     openWork = try c.decodeIfPresent(Int.self, forKey: .openWork) ?? 0
+    runningTasks = try c.decodeIfPresent(Int.self, forKey: .runningTasks) ?? 0
+    failedTasks = try c.decodeIfPresent(Int.self, forKey: .failedTasks) ?? 0
     lastActivityAt = try c.decode(String.self, forKey: .lastActivityAt)
   }
 }

@@ -165,6 +165,7 @@ private func connect(_ coordinator: RunningCoordinator) async throws -> Workspac
     }
     #expect(published == [set, both, last])
     #expect(Router.needsAccount(.viewSettingsGet) && Router.needsAccount(.viewSettingsSet))
+    #expect(Router.needsAccount(.backgroundTaskStop))
     await client.close()
     await coordinator.close()
   }

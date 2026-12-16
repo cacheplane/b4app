@@ -214,6 +214,18 @@ private struct HubHarness {
 }
 
 @Suite struct SyncFilterTests {
+  @Test func aBackgroundTaskChangeIsSentWholeToTheHub() throws {
+    let value: JSONValue = [
+      "id": "task1", "threadId": "t1", "kind": "terminal", "status": "running",
+      "details": ["v": 1, "command": "npm run dev", "cwd": "/Users/me/app", "url": "http://localhost:3000"],
+      "title": "dev server",
+    ]
+    let insert = try record(1, "backgroundTasks", "insert", rowId: "task1", value: value)
+    let out = try #require(SyncFilter.outbound(insert))
+    #expect(out.table == "backgroundTasks")
+    #expect(out.value == insert.value)
+  }
+
   @Test func filterBlanksConnectionSecretsAndPathsAndTruncatesBigItems() throws {
     let connection = try record(
       1, "connections", "insert", rowId: "c1",

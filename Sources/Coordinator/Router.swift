@@ -100,7 +100,8 @@ public actor Router {
       .databaseRestore, .databaseImportSQLite, .hubStatus, .hubLeave, .hubPair, .hubPairStatus,
       .settingsRead, .settingsUpdate, .environmentList, .environmentCreate, .environmentUpdate,
       .environmentRename, .environmentDelete, .threadMarkRead, .usageRead, .connectionUpdate,
-      .credentialRemove, .threadDelete, .threadStart, .viewSettingsGet, .viewSettingsSet:
+      .credentialRemove, .threadDelete, .threadStart, .viewSettingsGet, .viewSettingsSet,
+      .backgroundTaskStop:
       return true
     }
   }
@@ -308,6 +309,9 @@ public actor Router {
     case .turnInterrupt:
       return try JSONValue(
         encoding: try await sessions.turnInterrupt(try command.params(for: TurnInterrupt.self)))
+    case .backgroundTaskStop:
+      return try JSONValue(
+        encoding: try await scope.backgroundTasks.stop(try command.params(for: BackgroundTaskStop.self)))
     case .turnAbandon:
       return try JSONValue(
         encoding: try await sessions.turnAbandon(try command.params(for: TurnAbandon.self)))
