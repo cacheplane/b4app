@@ -43,7 +43,18 @@ public final class StreamingProcess: Sendable {
   /// so a write to a dead child surfaces as an error instead of killing the coordinator.
   public static func start(
     executable: String, arguments: [String], environment: [String: String]? = nil,
-    workingDirectory: String? = nil, privateOutputLimit: Int? = nil
+    workingDirectory: String? = nil
+  ) throws -> StreamingProcess {
+    try start(
+      executable: executable, arguments: arguments, environment: environment,
+      workingDirectory: workingDirectory, privateOutputLimit: nil)
+  }
+
+  /// A private reader discards stderr and stops delivering stdout when its byte budget is exceeded.
+  /// Keep the ordinary entry point above available to already compiled callers.
+  public static func start(
+    executable: String, arguments: [String], environment: [String: String]? = nil,
+    workingDirectory: String? = nil, privateOutputLimit: Int?
   ) throws -> StreamingProcess {
     signal(SIGPIPE, SIG_IGN)
     let process = Process()

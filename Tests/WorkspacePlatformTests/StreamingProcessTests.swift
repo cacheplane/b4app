@@ -22,7 +22,9 @@ private func collect(_ stream: AsyncStream<[UInt8]>) async -> String {
     #expect(child.recentStderr().isEmpty)
   }
   @Test func echoesWrittenLinesAndEndsAtEOF() async throws {
-    let child = try StreamingProcess.start(executable: "/bin/cat", arguments: [])
+    // Refer to the original entry point directly so a defaulted fifth argument cannot replace it.
+    let start = StreamingProcess.start(executable:arguments:environment:workingDirectory:)
+    let child = try start("/bin/cat", [], nil, nil)
     try child.write(Data("one\n".utf8))
     try child.write(Data("two\n".utf8))
     child.closeInput()

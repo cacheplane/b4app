@@ -32,4 +32,4 @@ A local focused run measured 0.47 and 0.43 seconds from Show Sessions to the fir
 
 ### Remaining release checks
 
-Two local XCUITest attempts timed out while enabling macOS automation before executing the desktop journeys. This does not count as successful File-menu, keyboard or composer-focus coverage. Run `./Scripts/test-macos-smoke.sh -only-testing:WorkspaceSmokeTests/ImportSmokeTests` on an automation-enabled Mac. Verify VoiceOver speech, IME composition and keyboard-only confirmation in a packaged build. No global Mac automation settings were changed.
+Local XCUITest attempts timed out while enabling macOS automation. The [desktop rerun](2026-12-16-import-editor.md) on GitHub covered File-menu entry, text input and composer focus. No global Mac automation settings were changed. Verify VoiceOver speech, IME composition and keyboard-only confirmation in a packaged build.
