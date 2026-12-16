@@ -325,6 +325,19 @@ private func isTaskEvent(_ event: AdapterEvent) -> Bool {
     #expect(await makeAdapter(["B4APP_CODEX_TERMINAL_POLL": value]).terminalPoll == poll)
   }
 
+  /// Both environment durations are finite, above zero and at most 600 s, or the default: "inf" and
+  /// 1e30 would trap in `Duration`.
+  @Test(arguments: [
+    ("inf", nil), ("1e30", nil), ("nan", nil), ("601", nil), ("600", Duration.seconds(600)),
+    ("2.5", .milliseconds(2500)),
+  ])
+  func anEnvironmentDurationIsFiniteAndBounded(value: String, expected: Duration?) async {
+    #expect(CodexAdapter.seconds(value) == expected)
+    let adapter = makeAdapter(["B4APP_CODEX_TERMINAL_POLL": value, "B4APP_CODEX_SHUTDOWN_GRACE": value])
+    #expect(await adapter.terminalPoll == expected ?? .seconds(10))
+    #expect(await adapter.shutdownGrace == expected ?? CodexAdapter.shutdownGrace)
+  }
+
   @Test func theListIsPolledWhileATaskIsOpen() async throws {
     let adapter = await pollingAdapter()
     let collector = EventCollector(adapter.events())
@@ -485,18 +498,21 @@ private func isTaskEvent(_ event: AdapterEvent) -> Bool {
   // MARK: Dispose
 
   /// With no task open, `dispose` gives app-server the ordinary 2 s; with one open it waits the longer
-  /// shutdown grace (shortened here), and says the exit was forced when app-server outstayed it.
+  /// shutdown grace (set here), and says the exit was forced when app-server outstayed it.
   @Test func disposeWaitsLongerOnlyWhileATaskIsOpen() async throws {
-    let staying = ["FAKE_CODEX_IGNORE_EOF": "1", "B4APP_CODEX_SHUTDOWN_GRACE": "3"]
-    let idle = makeAdapter(staying)
+    // With no task the long grace (8 s here) is not waited: the close ends after the ordinary 2 s,
+    // with room for a loaded runner.
+    let idle = makeAdapter(["FAKE_CODEX_IGNORE_EOF": "1", "B4APP_CODEX_SHUTDOWN_GRACE": "8"])
     _ = try await idle.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
     var start = ContinuousClock.now
     await idle.dispose()
     let idleTook = ContinuousClock.now - start
-    #expect(idleTook >= .seconds(2) && idleTook < .milliseconds(2900))
+    #expect(idleTook >= .seconds(2) && idleTook < .seconds(6))
     #expect(await idle.forcedExitWithTasks == false)
 
-    let (busy, _, _, _) = try await leftTerminal(staying)
+    let (busy, _, _, _) = try await leftTerminal([
+      "FAKE_CODEX_IGNORE_EOF": "1", "B4APP_CODEX_SHUTDOWN_GRACE": "3",
+    ])
     start = ContinuousClock.now
     await busy.dispose()
     #expect(ContinuousClock.now - start >= .seconds(3))

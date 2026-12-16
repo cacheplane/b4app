@@ -18,17 +18,19 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
   public func setThreadPolicy(_ policy: CodexProtocol.ThreadPolicy?) { threadPolicy = policy }
 
   /// How often a thread with an open task lists its terminals (the background tasks design, "Codex"):
-  /// membership only, since Codex has no push for it. `B4APP_CODEX_TERMINAL_POLL` (seconds) shortens it
-  /// for the coordinator's fixture tests.
+  /// membership only, since Codex has no push for it. `B4APP_CODEX_TERMINAL_POLL` (seconds, read in
+  /// production too) overrides it; the coordinator's fixture tests shorten it.
   var terminalPoll: Duration
 
   /// Shorten (or lengthen) the terminal poll, for tests.
   func setTerminalPoll(_ interval: Duration) { terminalPoll = interval }
 
   /// How long `dispose` waits for app-server to leave while a task is open, against 2 s without one.
-  public static let shutdownGrace = Duration.seconds(10)
-  /// `shutdownGrace`, or `B4APP_CODEX_SHUTDOWN_GRACE` (seconds) for the coordinator's fixture tests.
-  private let shutdownGrace: Duration
+  /// Under log-out's 9.5 s work budget (`LogoutTimeouts.standard`), so a sign-out does not cut it off.
+  public static let shutdownGrace = Duration.seconds(8)
+  /// `shutdownGrace`, or `B4APP_CODEX_SHUTDOWN_GRACE` (seconds, read in production too); the
+  /// coordinator's fixture tests shorten it.
+  let shutdownGrace: Duration
   /// True once `dispose` had to terminate app-server while a task was open: its tasks are lost, not
   /// stopped.
   public private(set) var forcedExitWithTasks = false
@@ -73,14 +75,18 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
     self.executablePath = executablePath
     self.environment = environment
     self.clientVersion = clientVersion
-    // A value of zero or less (or not a number) keeps the default: it would list without a pause.
-    terminalPoll =
-      environment["B4APP_CODEX_TERMINAL_POLL"].flatMap(Double.init)
-      .flatMap { $0 > 0 ? Duration.seconds($0) : nil } ?? .seconds(10)
-    shutdownGrace =
-      environment["B4APP_CODEX_SHUTDOWN_GRACE"].flatMap(Double.init)
-      .flatMap { $0 > 0 ? Duration.seconds($0) : nil } ?? Self.shutdownGrace
+    terminalPoll = Self.seconds(environment["B4APP_CODEX_TERMINAL_POLL"]) ?? .seconds(10)
+    shutdownGrace = Self.seconds(environment["B4APP_CODEX_SHUTDOWN_GRACE"]) ?? Self.shutdownGrace
     (eventStream, eventContinuation) = AsyncStream<AdapterEvent>.makeStream()
+  }
+
+  /// A duration in seconds from an environment value: finite, above zero and at most 600, or nil (keep
+  /// the default). Zero or less would list without a pause, and "inf" or 1e30 would trap in `Duration`.
+  static func seconds(_ value: String?) -> Duration? {
+    guard let seconds = value.flatMap(Double.init), seconds.isFinite, seconds > 0, seconds <= 600 else {
+      return nil
+    }
+    return .seconds(seconds)
   }
 
   /// Convenience for a connection whose executable was already recorded.

@@ -174,7 +174,7 @@ public actor CodexAppServer {
 
   /// Close stdin, give the child `grace` to exit, then terminate it. Never a remote cancel: Codex
   /// keeps its own thread history. True when the child left by itself (or none was running); false
-  /// when it had to be terminated.
+  /// when it had to be terminated. A cancelled caller stops waiting at once and terminates the child.
   @discardableResult
   public func close(grace: Duration = .seconds(2)) async -> Bool {
     closed = true
@@ -187,7 +187,8 @@ public actor CodexAppServer {
     // cancellation, so a child that outstayed the grace would hold `close` until it exited.
     let deadline = ContinuousClock.now + grace
     while process.isRunning, ContinuousClock.now < deadline {
-      try? await Task.sleep(for: .milliseconds(20))
+      // A cancelled sleep returns at once: stop waiting rather than spin until the deadline.
+      do { try await Task.sleep(for: .milliseconds(20)) } catch { break }
     }
     let exited = !process.isRunning
     if !exited { process.terminate() }

@@ -172,6 +172,8 @@ public actor SessionService {
   /// The adapters are disposed side by side (each runtime may take a moment to exit), and forgotten
   /// before the first suspension, so a second call does nothing.
   public func shutdown() async {
+    // A second, overlapping call disposes nothing, and must not end rows the first is still deciding.
+    let first = !closing
     closing = true
     stagedProtocolProfiles.removeAll()
     protocolObservers.removeAll()
@@ -194,6 +196,7 @@ public actor SessionService {
       for adapter in disposing { group.addTask { await adapter.dispose() } }
     }
     // The runtimes are gone now, and with them every task they ran.
+    guard first else { return }
     var forced: Set<String> = []
     for (connectionId, adapter) in runtimes {
       if let codex = adapter as? CodexAdapter, await codex.forcedExitWithTasks { forced.insert(connectionId) }
