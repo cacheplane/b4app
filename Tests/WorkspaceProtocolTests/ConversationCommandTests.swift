@@ -45,6 +45,20 @@ private func parse(_ json: String) throws -> ParsedCommand { try parseCommand(Da
     #expect(try peek.decode(ThreadRead.Params.self) == ThreadRead.Params(threadId: "t", peek: true))
   }
 
+  @Test func backgroundTaskStopIsAMutationNamedAsTheSheetSays() {
+    #expect(WorkspaceProtocol.Method.backgroundTaskStop.rawValue == "backgroundTask.stop")
+    #expect(WorkspaceProtocol.Method.backgroundTaskStop.isMutation)
+    #expect(BackgroundTaskStop.method == .backgroundTaskStop)
+  }
+
+  @Test func backgroundTaskStopParamsDecodeEitherForm() throws {
+    let one = try ({ () -> JSONValue in ["taskId": "x"] })().decode(BackgroundTaskStop.Params.self)
+    #expect(one == BackgroundTaskStop.Params(taskId: "x"))
+    let all = try ({ () -> JSONValue in ["threadId": "t", "all": true] })().decode(
+      BackgroundTaskStop.Params.self)
+    #expect(all == BackgroundTaskStop.Params(threadId: "t", all: true))
+  }
+
   @Test func everyNewMethodDeclaresItsMutationFlag() {
     let mutations: Set<WorkspaceProtocol.Method> = [
       .connectionAdd, .connectionInspect, .connectionLogin, .threadCreate, .threadImport, .threadUpdate,
@@ -59,7 +73,7 @@ private func parse(_ json: String) throws -> ParsedCommand { try parseCommand(Da
       .connectionUpdate,
       .accountPasskeyFinish, .accountAppleFinish, .accountCompleteProfile, .accountLogout,
       .accountAddPasskeyFinish, .accountRemoveIdentity, .accountDelete, .accountDismissNotice,
-      .accountAppleLinkFinish, .credentialRemove, .threadDelete, .viewSettingsSet,
+      .accountAppleLinkFinish, .credentialRemove, .threadDelete, .viewSettingsSet, .backgroundTaskStop,
     ]
     for method in WorkspaceProtocol.Method.allCases {
       #expect(method.isMutation == mutations.contains(method), "\(method)")

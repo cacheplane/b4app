@@ -170,6 +170,52 @@ private func turn(
     #expect(Attention.state(of: thread) == .reply)
   }
 
+  private func bgTask(_ id: String, status: String, reason: String?, ended: String?) -> BackgroundTask {
+    BackgroundTask(
+      id: id, threadId: "t1", runtime: "claude", nativeId: "n-\(id)", status: status, endReason: reason,
+      startedAt: "2026-10-31T09:00:00Z", endedAt: ended, updatedAt: "2026-10-31T09:00:00Z")
+  }
+
+  @Test func runningTasksCountsRunningAndStopping() throws {
+    let db = try WorkspaceDatabase.temporary()
+    try seed(db)
+    try db.upsertBackgroundTask(bgTask("a", status: "running", reason: nil, ended: nil))
+    try db.upsertBackgroundTask(bgTask("b", status: "stopping", reason: nil, ended: nil))
+    try db.upsertBackgroundTask(
+      bgTask("c", status: "completed", reason: "exited", ended: "2026-10-31T10:00:00Z"))
+    #expect(try db.thread(id: "t1")?.activity?.runningTasks == 2)
+    #expect(try db.listThreads().first?.activity?.runningTasks == 2)
+  }
+
+  @Test func failedTasksCountsFailuresEndedAfterTasksSeenAt() throws {
+    let db = try WorkspaceDatabase.temporary()
+    try seed(db)
+    try db.upsertBackgroundTask(
+      bgTask("f", status: "failed", reason: "exited", ended: "2026-10-31T10:00:00Z"))
+    try db.upsertBackgroundTask(
+      bgTask("l1", status: "lost", reason: "vanished", ended: "2026-10-31T11:00:00Z"))
+    try db.upsertBackgroundTask(
+      bgTask("l2", status: "lost", reason: "coordinatorRestarted", ended: "2026-10-31T11:00:00Z"))
+    try db.upsertBackgroundTask(
+      bgTask("s", status: "stopped", reason: "userStop", ended: "2026-10-31T11:00:00Z"))
+    #expect(try db.thread(id: "t1")?.activity?.failedTasks == 2)
+    _ = try db.updateThread(id: "t1") { $0.tasksSeenAt = "2026-10-31T10:30:00Z" }
+    #expect(try db.thread(id: "t1")?.activity?.failedTasks == 1)
+    _ = try db.updateThread(id: "t1") { $0.tasksSeenAt = "2026-10-31T11:00:00Z" }
+    #expect(try db.thread(id: "t1")?.activity?.failedTasks == 0)
+  }
+
+  @Test func tasksNeverMoveTheThreadsState() throws {
+    let db = try WorkspaceDatabase.temporary()
+    try seed(db, turns: [turn("u1", created: "2026-10-31T09:05:00Z")])
+    _ = try db.markRead(threadId: "t1", turnId: "u1")
+    try db.upsertBackgroundTask(bgTask("a", status: "running", reason: nil, ended: nil))
+    let thread = try #require(try db.thread(id: "t1"))
+    #expect(Attention.state(of: thread) == .quiet)
+    #expect(thread.activity?.openWork == 0)
+    #expect(thread.activity?.runningTasks == 1)
+  }
+
   @Test func activityIsNeverWrittenBack() throws {
     let db = try WorkspaceDatabase.temporary()
     try seed(db, turns: [turn("u1", created: "2026-10-31T09:05:00Z")])

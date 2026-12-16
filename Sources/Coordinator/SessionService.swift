@@ -28,6 +28,8 @@ public actor SessionService {
     public var checkRetryDelays: [Duration]
     /// How often deleted threads' runtime copies are retried (deleting threads); zero runs no sweep loop.
     public var threadDeleteSweep: Duration
+    /// The account's background tasks; the projection hands it the adapters' task events.
+    public var backgroundTasks: BackgroundTaskService?
     var currentProtocolAccount: (@Sendable () -> AccountRow?)?
 
     public init(
@@ -35,7 +37,8 @@ public actor SessionService {
       environment: [String: String], clientVersion: String, secretStore: any SecretStore,
       environments: EnvironmentService, adapterFactory: AdapterFactory? = nil,
       servers: LocalServerService? = nil,
-      checkRetryDelays: [Duration] = [.seconds(1), .seconds(3)], threadDeleteSweep: Duration = .zero
+      checkRetryDelays: [Duration] = [.seconds(1), .seconds(3)], threadDeleteSweep: Duration = .zero,
+      backgroundTasks: BackgroundTaskService? = nil
     ) {
       self.database = database
       self.eventLog = eventLog
@@ -48,6 +51,7 @@ public actor SessionService {
       self.environments = environments
       self.checkRetryDelays = checkRetryDelays
       self.threadDeleteSweep = threadDeleteSweep
+      self.backgroundTasks = backgroundTasks
     }
   }
 
@@ -185,6 +189,8 @@ public actor SessionService {
     await withTaskGroup(of: Void.self) { group in
       for adapter in disposing { group.addTask { await adapter.dispose() } }
     }
+    // The runtimes are gone now, and with them every task they ran.
+    await endTasksOfStoppedRuntimes()
   }
 
   // MARK: - Adapters
@@ -208,7 +214,7 @@ public actor SessionService {
     return adapter
   }
 
-  private func connectionAndAdapter(id: String) throws -> (Connection, any AgentAdapter) {
+  func connectionAndAdapter(id: String) throws -> (Connection, any AgentAdapter) {
     guard let connection = try db.connection(id: id) else {
       throw WorkspaceError(.notFound, "Connection \(id) does not exist.")
     }
@@ -645,7 +651,9 @@ public actor SessionService {
     ThreadRead.Result(
       thread: try db.thread(id: thread.id) ?? thread, turns: try db.turns(threadId: thread.id),
       items: try db.displayItems(threadId: thread.id),
-      requests: try db.pendingRuntimeRequests(threadId: thread.id))
+      requests: try db.pendingRuntimeRequests(threadId: thread.id),
+      backgroundTasks: try db.backgroundTasks(
+        threadId: thread.id, endedSince: Timestamp.string(from: Date().addingTimeInterval(-86_400))))
   }
 
   /// A thread created under one native identity never continues under another (spec 5.1).
@@ -780,6 +788,12 @@ public actor SessionService {
           if let archived = params.archived { $0.archived = archived }
           if let model = params.model { $0.model = model }
           if let permission = params.permission { $0.permission = permission }
+          // When the owner last looked never moves back (timestamps compare bytewise).
+          if let seen = params.tasksSeenAt,
+            Array(($0.tasksSeenAt ?? "").utf8).lexicographicallyPrecedes(Array(seen.utf8))
+          {
+            $0.tasksSeenAt = seen
+          }
         })
     else { throw WorkspaceError(.notFound, "Thread \(params.threadId) does not exist.") }
     await publishVisibleEvent(try AdapterEvent.threadUpdated(thread))
@@ -1822,6 +1836,10 @@ public actor SessionService {
         // The list belongs to the connection; clients learn of it from `connection.changed`.
         try await storeCommands(raw)
         return
+      case .backgroundTaskReported, .backgroundTaskSnapshot:
+        // Adapter-only kinds: the service tells clients with `background_task.changed`.
+        if let thread { await projectBackgroundTaskLoggingFailure(raw, thread: thread) }
+        return
       case .adapterError:
         await context.diagnostics.recordError(
           scope: raw.payload["scope"]?.stringValue ?? "adapter",
@@ -1851,10 +1869,22 @@ public actor SessionService {
     }
   }
 
+  private func projectBackgroundTaskLoggingFailure(_ raw: AdapterEvent, thread: ConversationThread) async {
+    do {
+      try await projectBackgroundTask(raw, thread: thread)
+    } catch {
+      logger.error(
+        "projection of \(raw.kind.rawValue, privacy: .public) failed: \(String(describing: error), privacy: .public)"
+      )
+      await context.diagnostics.recordError(
+        scope: "projection", code: "internal", message: String(describing: error))
+    }
+  }
+
   /// Writes what a running tool has printed since the last write into its item's `aggregatedOutput` and
   /// announces the item as `tool.started`. An item that has ended, or whose output was cleared (its
   /// completion, its turn's end, a reconcile), is left as it is.
-  private func flushLiveOutput(threadId: String, nativeItemId: String) async {
+  func flushLiveOutput(threadId: String, nativeItemId: String) async {
     outputFlushDue.remove("\(threadId) \(nativeItemId)")
     guard let text = liveOutput[threadId]?[nativeItemId] else { return }
     do {
@@ -1881,7 +1911,7 @@ public actor SessionService {
 
   /// A turn's open work is how many of its agent items are still in progress, counted from the stored
   /// items every time so it never drifts. Written, and published, only when the number changes.
-  private func recountOpenWork(turnId: String, thread: ConversationThread) async throws {
+  func recountOpenWork(turnId: String, thread: ConversationThread) async throws {
     let open = try db.openAgentCount(threadId: thread.id, turnId: turnId)
     guard let current = try db.turn(id: turnId), current.openWork != open else { return }
     guard let updated = try db.updateTurn(id: turnId, { $0.openWork = open }) else { return }
@@ -2048,6 +2078,14 @@ public actor SessionService {
       fields["endedAt"] = .string(Timestamp.now())
       payload = .object(fields)
     }
+    // A step that launched a background task keeps the task's id through the runtime's later writes.
+    if role == .tool, let nativeItemId, payload["backgroundTaskId"] == nil, var fields = payload.objectValue,
+      let taskId = try db.displayItem(threadId: thread.id, nativeItemId: nativeItemId)?
+        .payload["backgroundTaskId"]
+    {
+      fields["backgroundTaskId"] = taskId
+      payload = .object(fields)
+    }
     return try db.upsertDisplayItem(
       threadId: thread.id, turnId: turn?.id, nativeItemId: nativeItemId, role: role, type: type,
       payload: payload,
@@ -2082,6 +2120,7 @@ public actor SessionService {
         await publishTurn(.turnStateChanged, updated, thread: thread, payload: ["reason": "runtime_exited"])
       }
       await closeOpenWorkLoggingFailure(threadId: thread.id, reason: "runtime_exited")
+      await context.backgroundTasks?.runtimeEnded(threadId: thread.id, deliberate: false)
       return
     }
     let status = raw.payload["status"]?.stringValue.flatMap(ConnectionStatus.init(rawValue:))
@@ -2121,6 +2160,16 @@ public actor SessionService {
     } catch {
       await recordOpenWorkFailure(error)
     }
+    if let service = context.backgroundTasks {
+      do {
+        for threadId in Set(try db.openBackgroundTasks().map(\.threadId))
+        where try db.thread(id: threadId)?.connectionId == raw.connectionId {
+          await service.runtimeEnded(threadId: threadId, deliberate: false)
+        }
+      } catch {
+        await recordOpenWorkFailure(error)
+      }
+    }
   }
 
   private func merge(_ base: JSONValue, _ extra: [String: JSONValue]) -> JSONValue {
@@ -2129,7 +2178,7 @@ public actor SessionService {
 }
 
 /// The synchronous callback runs in the event-log actor turn while storage holds the row lease.
-private func publishVisibleEnvelope(
+func publishVisibleEnvelope(
   _ event: AdapterEvent, database: WorkspaceDatabase, eventLog: isolated EventLog
 ) throws {
   if let threadId = event.threadId {

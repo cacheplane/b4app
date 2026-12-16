@@ -30,7 +30,8 @@ struct Harness {
   static func start(
     paths: PlatformPaths? = nil, extraEnvironment: [String: String] = [:],
     secretStore: any SecretStore = MemorySecretStore(), checkRetryDelays: [Duration] = [.zero, .zero],
-    adapterFactory: SessionService.AdapterFactory? = nil, threadDeleteSweep: Duration = .zero
+    adapterFactory: SessionService.AdapterFactory? = nil, threadDeleteSweep: Duration = .zero,
+    backgroundTaskTiming: BackgroundTaskService.Timing = .init()
   ) async throws -> Harness {
     let paths = try paths ?? temporaryPaths()
     // The fixture is a Python script, so the child needs the real PATH; Node lookups stay isolated.
@@ -45,7 +46,8 @@ struct Harness {
     let outcome = try await Coordinator.startSignedIn(
       options: CoordinatorOptions(
         paths: paths, environment: env, secretStore: secretStore, adapterFactory: adapterFactory,
-        checkRetryDelays: checkRetryDelays, threadDeleteSweep: threadDeleteSweep))
+        checkRetryDelays: checkRetryDelays, threadDeleteSweep: threadDeleteSweep,
+        backgroundTaskTiming: backgroundTaskTiming))
     guard case .running(let coordinator) = outcome else {
       throw WorkspaceError(.internalError, "expected running")
     }
@@ -167,10 +169,13 @@ private struct LateReceiptAdapter: AgentAdapter {
   func dispose() async { await inner.dispose() }
 }
 
-/// A real adapter (the fake Codex runtime) that also delivers the events a test hands it.
+/// A real adapter (the fake Codex runtime) that also delivers the events a test hands it. With `stops`,
+/// a background task's stop is recorded there (`stopBackgroundTask:<native thread>:<native id>`) and
+/// taken, and its end is left to the test; without, it goes to the runtime.
 struct InjectingAdapter: AgentAdapter {
   let inner: any AgentAdapter
   let injected: AsyncStream<AdapterEvent>
+  var stops: RuntimeCalls? = nil
   var kind: ConnectionKind { inner.kind }
   func inspectConnection() async throws -> ConnectionInspection { try await inner.inspectConnection() }
   func createSession(_ input: NewSessionInput) async throws -> NativeSessionRef {
@@ -200,6 +205,12 @@ struct InjectingAdapter: AgentAdapter {
     return merged
   }
   func dispose() async { await inner.dispose() }
+  func stopBackgroundTask(_ ref: NativeSessionRef, nativeId: String, stopHandle: String?) async throws {
+    guard let stops else {
+      return try await inner.stopBackgroundTask(ref, nativeId: nativeId, stopHandle: stopHandle)
+    }
+    await stops.record("stopBackgroundTask:\(ref.nativeSessionId):\(nativeId)")
+  }
 }
 
 actor EventCollector {

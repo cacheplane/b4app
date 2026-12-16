@@ -421,7 +421,8 @@ public final class WorkspaceDatabase: Sendable {
 
   /// Every thread column plus `activity`, computed in the same query: the latest turn (greatest
   /// `createdAt`, ties by greatest `id`), the count of pending runtime requests and of those that ask
-  /// for approval (`RuntimeRequestKind.isApproval`), the sum of the thread's turns' `openWork`, and
+  /// for approval (`RuntimeRequestKind.isApproval`), the sum of the thread's turns' `openWork`, the thread's running (and stopping) background tasks and its
+  /// failures ended since `tasksSeenAt`, and
   /// the newest of the thread's `createdAt` and its latest turn's and latest request's `updatedAt`.
   /// Timestamps are ISO-8601 text, compared bytewise (`COLLATE "C"`). Callers append a WHERE clause
   /// on `t`.
@@ -433,6 +434,8 @@ public final class WorkspaceDatabase: Sendable {
       'pendingRequests', pr."n",
       'pendingApprovals', pr."approvals",
       'openWork', ow."n",
+      'runningTasks', bt."running",
+      'failedTasks', bt."failed",
       'lastActivityAt', (
         SELECT max(v."x" COLLATE "C") FROM (VALUES (t."createdAt"), (lt."updatedAt"), (lr."updatedAt")) AS v("x"))
     ) AS "activity"
@@ -450,6 +453,12 @@ public final class WorkspaceDatabase: Sendable {
       FROM "runtimeRequests" WHERE "threadId" = t."id" AND "state" = 'pending') pr
     CROSS JOIN LATERAL (
       SELECT COALESCE(sum("openWork"), 0) AS "n" FROM "turns" WHERE "threadId" = t."id") ow
+    CROSS JOIN LATERAL (
+      SELECT count(*) FILTER (WHERE "status" IN ('running', 'stopping')) AS "running",
+        count(*) FILTER (
+          WHERE ("status" = 'failed' OR ("status" = 'lost' AND "endReason" IN ('vanished', 'runtimeExited')))
+            AND (t."tasksSeenAt" IS NULL OR "endedAt" COLLATE "C" > t."tasksSeenAt" COLLATE "C")) AS "failed"
+      FROM "backgroundTasks" WHERE "threadId" = t."id") bt
     """
 
   public func listThreads(_ filter: ThreadFilter = ThreadFilter()) throws -> [ConversationThread] {

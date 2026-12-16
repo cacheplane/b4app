@@ -291,6 +291,8 @@ public struct ConversationThread: Codable, Sendable, Equatable, Identifiable {
   /// The permission mode chosen for the thread, a `PermissionOption.id`; nil when none was chosen and
   /// the runtime's own configuration applies.
   public var permission: String?
+  /// When the owner last looked at the thread's background tasks; a failure that ended after it is unseen.
+  public var tasksSeenAt: String?
 
   public init(
     id: String, connectionId: String, nativeThreadId: String, nativeScope: String = "", title: String = "",
@@ -299,7 +301,7 @@ public struct ConversationThread: Codable, Sendable, Equatable, Identifiable {
     createdAt: String = Timestamp.now(), updatedAt: String = Timestamp.now(),
     environmentId: String? = nil, readTurnId: String? = nil, activity: ThreadActivity? = nil,
     ownerDeviceName: String? = nil, ownerDeviceId: String? = nil, userDeletedAt: String? = nil,
-    model: String? = nil, permission: String? = nil
+    model: String? = nil, permission: String? = nil, tasksSeenAt: String? = nil
   ) {
     self.id = id
     self.connectionId = connectionId
@@ -320,6 +322,7 @@ public struct ConversationThread: Codable, Sendable, Equatable, Identifiable {
     self.ownerDeviceId = ownerDeviceId
     self.model = model
     self.permission = permission
+    self.tasksSeenAt = tasksSeenAt
   }
 }
 
