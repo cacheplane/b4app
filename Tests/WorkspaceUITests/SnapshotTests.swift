@@ -534,7 +534,7 @@ private final class BackgroundWindow: NSWindow {
     }
     model.selectedThreadId = nil
     try await show(.hidden)
-    guard case .needsYouFirst(_, .hidden(let working, _)) = model.listLayout.body else {
+    guard case .needsYouFirst(_, .hidden(let working, _, _)) = model.listLayout.body else {
       Issue.record("Hidden: \(model.listLayout.body)")
       return
     }
@@ -615,7 +615,7 @@ private final class BackgroundWindow: NSWindow {
     try await show(ViewSettings(quietThreads: .collapsed, showArchived: true))
     model.selectedThreadId = "quiet"
     try await render("macSidebar-collapsed-open", size: size) { list(open: true) }
-    guard case .needsYouFirst(_, .collapsed(_, _, let stowed, let selected)) = model.listLayout.body else {
+    guard case .needsYouFirst(_, .collapsed(_, _, let stowed, let selected, _)) = model.listLayout.body else {
       Issue.record("Collapsed: \(model.listLayout.body)")
       return
     }
@@ -627,7 +627,7 @@ private final class BackgroundWindow: NSWindow {
     // Hidden opened: the selected quiet row, tiny, and the working rows it opens, full-size.
     try await show(ViewSettings(quietThreads: .hidden, showArchived: true))
     try await render("macSidebar-hidden-open", size: size) { list(open: true) }
-    guard case .needsYouFirst(_, .hidden(let working, let kept)) = model.listLayout.body else {
+    guard case .needsYouFirst(_, .hidden(let working, let kept, _)) = model.listLayout.body else {
       Issue.record("Hidden: \(model.listLayout.body)")
       return
     }
