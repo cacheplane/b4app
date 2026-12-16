@@ -141,6 +141,206 @@ enum BackgroundTaskFixture {
   }
 }
 
+@Suite(.serialized) @MainActor struct BackgroundTaskActionTests {
+  private typealias F = BackgroundTaskFixture
+
+  private func stopReply(_ tasks: [BackgroundTask]) -> ScriptedTransport.Reply {
+    .result(try! JSONValue(encoding: BackgroundTaskStop.Result(tasks: tasks)))
+  }
+
+  private func open(
+    tasks: [BackgroundTask], threads: [ConversationThread] = [PhoneFixture.thread()],
+    refetchDelay: Duration = .seconds(60), online: Bool? = true
+  ) async throws -> (WorkspaceModel, ScriptedTransport) {
+    let transport = PhoneFixture.transport(threads: threads)
+    transport.setRead(
+      ThreadRead.Result(
+        thread: threads[0], turns: [], items: [], requests: [], backgroundTasks: tasks))
+    let model = try await PhoneFixture.model(transport, clock: TestClock(), online: online)
+    model.refetchDelay = refetchDelay
+    return (model, transport)
+  }
+
+  private func state(_ model: WorkspaceModel, _ id: String) -> BackgroundTask.State? {
+    model.detail?.backgroundTasks.first { $0.id == id }?.state
+  }
+
+  private func failing(_ count: Int) -> ConversationThread {
+    var thread = PhoneFixture.thread()
+    thread.activity?.failedTasks = count
+    return thread
+  }
+
+  @Test func stopSendsTheTaskIdAndShowsStoppingAtOnce() async throws {
+    let (model, transport) = try await open(tasks: [F.task("a")])
+    transport.script(.backgroundTaskStop, [.hold])
+    let stop = Task { await model.stopBackgroundTask(id: "a") }
+    try await waitUntil("stopping") { state(model, "a") == .stopping }
+    try await waitUntil("held") { transport.heldCount(.backgroundTaskStop) == 1 }
+    let call = try #require(transport.recorded(.backgroundTaskStop).first)
+    #expect(call.params["taskId"] == "a")
+    #expect(call.operationId != nil)
+    transport.release(
+      .backgroundTaskStop,
+      with: stopReply([F.task("a", status: "stopping", updatedAt: PhoneFixture.at(5))]))
+    await stop.value
+    #expect(state(model, "a") == .stopping)
+    #expect(model.backgroundTaskNotes["t1"] == nil)
+    await model.disconnect()
+  }
+
+  @Test func aRefusedStopPutsTheRowBackAndSaysWhy() async throws {
+    let (model, transport) = try await open(tasks: [F.task("a")])
+    transport.script(.backgroundTaskStop, [.failure(WorkspaceError(.deviceOffline, "offline"))])
+    await model.stopBackgroundTask(id: "a")
+    #expect(state(model, "a") == .running)
+    #expect(model.backgroundTaskNotes["t1"] != nil)
+    #expect(model.lastError == nil)
+    #expect(!model.busy)
+    // The next Stop clears the note.
+    transport.script(.backgroundTaskStop, [stopReply([F.task("a", status: "stopping")])])
+    await model.stopBackgroundTask(id: "a")
+    #expect(model.backgroundTaskNotes["t1"] == nil)
+    await model.disconnect()
+  }
+
+  @Test func stopAllSendsTheThreadAndAll() async throws {
+    let (model, transport) = try await open(tasks: [F.task("a"), F.task("b", startedAt: PhoneFixture.at(1))])
+    transport.script(.backgroundTaskStop, [.hold])
+    let stop = Task { await model.stopAllBackgroundTasks(threadId: "t1") }
+    try await waitUntil("held") { transport.heldCount(.backgroundTaskStop) == 1 }
+    let call = try #require(transport.recorded(.backgroundTaskStop).first)
+    #expect(call.params["threadId"] == "t1")
+    #expect(call.params["all"] == true)
+    #expect(state(model, "a") == .stopping)
+    #expect(state(model, "b") == .stopping)
+    transport.release(.backgroundTaskStop, with: stopReply([]))
+    await stop.value
+    await model.disconnect()
+  }
+
+  @Test func stopAllWithNothingOpenSendsNothing() async throws {
+    let done = F.task("a", status: "completed", endedAt: PhoneFixture.at(2))
+    let (model, transport) = try await open(tasks: [done])
+    await model.stopAllBackgroundTasks(threadId: "t1")
+    #expect(transport.recorded(.backgroundTaskStop).isEmpty)
+    await model.disconnect()
+  }
+
+  @Test func stopOfAnEndedOrStoppingRowSendsNothing() async throws {
+    let (model, transport) = try await open(tasks: [
+      F.task("done", status: "completed", endedAt: PhoneFixture.at(2)),
+      F.task("stopping", status: "stopping", startedAt: PhoneFixture.at(1)),
+    ])
+    await model.stopBackgroundTask(id: "done")
+    await model.stopBackgroundTask(id: "stopping")
+    await model.stopBackgroundTask(id: "nope")
+    #expect(transport.recorded(.backgroundTaskStop).isEmpty)
+    await model.disconnect()
+  }
+
+  @Test func stopDoesNothingWhileTheMacIsOffline() async throws {
+    let (model, transport) = try await open(tasks: [F.task("a")], online: nil)
+    transport.emit(PhoneFixture.presence(online: false, lastSeen: -120))
+    let thread = try #require(model.detail?.thread)
+    try await waitUntil("offline") { model.controlsDisabledReason(for: thread) != nil }
+    #expect(!model.canStopBackgroundTasks(in: thread))
+    await model.stopBackgroundTask(id: "a")
+    await model.stopAllBackgroundTasks(threadId: "t1")
+    #expect(transport.recorded(.backgroundTaskStop).isEmpty)
+    #expect(state(model, "a") == .running)
+    await model.disconnect()
+  }
+
+  @Test func theMacCanAlwaysStop() async throws {
+    let (model, _) = try await open(tasks: [], online: nil)
+    model.accountSource = .coordinator
+    #expect(model.canStopBackgroundTasks(in: PhoneFixture.thread()))
+    await model.disconnect()
+  }
+
+  @Test func theReplysRowsStayOverAnOlderRead() async throws {
+    let (model, transport) = try await open(
+      tasks: [F.task("a", updatedAt: PhoneFixture.at(1))], refetchDelay: .zero)
+    transport.script(
+      .backgroundTaskStop,
+      [stopReply([F.task("a", status: "stopping", updatedAt: PhoneFixture.at(20))])])
+    await model.stopBackgroundTask(id: "a")
+    func reread(_ tasks: [BackgroundTask]) async throws {
+      let before = transport.recorded(.threadRead).count
+      transport.setRead(
+        ThreadRead.Result(
+          thread: PhoneFixture.thread(), turns: [], items: [], requests: [], backgroundTasks: tasks))
+      transport.emit(
+        AdapterEvent(
+          kind: .threadUpdated, connectionId: "c1", threadId: "t1",
+          payload: ["thread": try JSONValue(encoding: PhoneFixture.thread())]))
+      try await waitUntil("a read") { transport.recorded(.threadRead).count > before }
+      try await waitUntil("settled") { model.refetchTasks["t1"] == nil }
+    }
+    try await reread([F.task("a", updatedAt: PhoneFixture.at(10))])
+    #expect(state(model, "a") == .stopping)
+    try await reread([
+      F.task("a", status: "stopped", endedAt: PhoneFixture.at(30), updatedAt: PhoneFixture.at(30))
+    ])
+    try await waitUntil("stopped") { state(model, "a") == .stopped }
+    await model.disconnect()
+  }
+
+  @Test func aStopUsesTheRelaysLongTimeout() {
+    #expect(WorkspaceModel.relayTimeout(for: .backgroundTaskStop) == .seconds(100))
+  }
+
+  @Test func markTasksSeenSendsNowOnceWhileAFailureIsUnseen() async throws {
+    let (model, transport) = try await open(tasks: [], threads: [failing(1)])
+    transport.script(
+      .threadUpdate, [.result(try JSONValue(encoding: ThreadCreate.Result(thread: failing(1))))])
+    await model.markTasksSeen(threadId: "t1")
+    await model.markTasksSeen(threadId: "t1")
+    let calls = transport.recorded(.threadUpdate)
+    #expect(calls.count == 1)
+    #expect(calls.first?.params["tasksSeenAt"] == .string(Timestamp.string(from: model.now())))
+    await model.disconnect()
+  }
+
+  @Test func markTasksSeenDoesNothingWithoutAFailure() async throws {
+    let (model, transport) = try await open(tasks: [], threads: [failing(0)])
+    await model.markTasksSeen(threadId: "t1")
+    #expect(transport.recorded(.threadUpdate).isEmpty)
+    await model.disconnect()
+  }
+
+  @Test func aNewFailureAfterASeenOneIsSentAgain() async throws {
+    let (model, transport) = try await open(tasks: [], threads: [failing(1)])
+    transport.script(
+      .threadUpdate,
+      [
+        .result(try JSONValue(encoding: ThreadCreate.Result(thread: failing(1)))),
+        .result(try JSONValue(encoding: ThreadCreate.Result(thread: failing(1)))),
+      ])
+    await model.markTasksSeen(threadId: "t1")
+    model.store(failing(0))
+    model.store(failing(1))
+    await model.markTasksSeen(threadId: "t1")
+    #expect(transport.recorded(.threadUpdate).count == 2)
+    await model.disconnect()
+  }
+
+  @Test func aFailedSeenSendIsTriedAgain() async throws {
+    let (model, transport) = try await open(tasks: [], threads: [failing(1)])
+    transport.script(
+      .threadUpdate,
+      [
+        .failure(WorkspaceError(.deviceOffline, "offline")),
+        .result(try JSONValue(encoding: ThreadCreate.Result(thread: failing(1)))),
+      ])
+    await model.markTasksSeen(threadId: "t1")
+    await model.markTasksSeen(threadId: "t1")
+    #expect(transport.recorded(.threadUpdate).count == 2)
+    await model.disconnect()
+  }
+}
+
 @Suite struct BackgroundTaskMergeTests {
   private typealias F = BackgroundTaskFixture
 

@@ -57,3 +57,105 @@ extension WorkspaceModel {
     scheduleRefetch(threadId: threadId)
   }
 }
+
+// MARK: - Stop, and seen
+
+extension WorkspaceModel {
+  /// False while the thread's Mac is offline or has left the hub (the phone); always true on the Mac.
+  public func canStopBackgroundTasks(in thread: ConversationThread) -> Bool {
+    controlsDisabledReason(for: thread) == nil
+  }
+
+  /// Asks the runtime to stop one task. The row shows `stopping` at once; the reply's row (still
+  /// `stopping`) is kept over an older read, and the row's end arrives as an event.
+  public func stopBackgroundTask(id: String) async {
+    guard let detail, let row = detail.backgroundTasks.first(where: { $0.id == id }),
+      row.isOpen, row.state != .stopping, canStopBackgroundTasks(in: detail.thread)
+    else { return }
+    await requestStop(
+      threadId: detail.thread.id, rows: [row], params: BackgroundTaskStop.Params(taskId: id))
+  }
+
+  /// Asks the runtime to stop every open task of the open thread.
+  public func stopAllBackgroundTasks(threadId: String) async {
+    guard let detail, detail.thread.id == threadId, canStopBackgroundTasks(in: detail.thread) else {
+      return
+    }
+    let open = detail.backgroundTasks.filter { $0.isOpen && $0.state != .stopping }
+    guard !open.isEmpty else { return }
+    await requestStop(
+      threadId: threadId, rows: open, params: BackgroundTaskStop.Params(threadId: threadId, all: true))
+  }
+
+  private func requestStop(
+    threadId: String, rows: [BackgroundTask], params: BackgroundTaskStop.Params
+  ) async {
+    guard let client else { return }
+    let generation = accountGeneration
+    let before = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.status) })
+    backgroundTaskNotes[threadId] = nil
+    patchBackgroundTasks(of: threadId) { current in
+      current.map { row in
+        guard before[row.id] != nil else { return row }
+        var stopping = row
+        stopping.status = BackgroundTask.State.stopping.rawValue
+        return stopping
+      }
+    }
+    do {
+      let result = try await client.request(
+        BackgroundTaskStop.self, params,
+        options: Self.mutation(
+          timeout: relaysThroughHub ? Self.relayTimeout(for: .backgroundTaskStop) : .seconds(30)))
+      guard generation == accountGeneration else { return }
+      for row in result.tasks {
+        taskOverlay[row.id] = row
+        patchBackgroundTasks(of: row.threadId) { BackgroundTaskMerge.merged($0, with: row) }
+      }
+    } catch {
+      guard generation == accountGeneration else { return }
+      // Only a row still showing the optimistic status goes back: an event may have moved it on.
+      patchBackgroundTasks(of: threadId) { current in
+        current.map { row in
+          guard let status = before[row.id], row.state == .stopping else { return row }
+          var restored = row
+          restored.status = status
+          return restored
+        }
+      }
+      backgroundTaskNotes[threadId] = SendRules.reason(WorkspaceError.from(error), now: now())
+    }
+  }
+
+  /// Tells the coordinator the owner has looked at the thread's failed tasks: once per failure set. Called
+  /// only by the background view while it is on screen.
+  public func markTasksSeen(threadId: String) async {
+    guard let thread = threads.first(where: { $0.id == threadId }),
+      (thread.activity?.failedTasks ?? 0) > 0, tasksSeenSent[threadId] == nil, let client
+    else { return }
+    let generation = accountGeneration
+    let stamp = Timestamp.string(from: now())
+    tasksSeenSent[threadId] = stamp
+    do {
+      let fresh = try await client.request(
+        ThreadUpdate.self, ThreadUpdate.Params(threadId: threadId, tasksSeenAt: stamp),
+        options: Self.mutation()
+      ).thread
+      guard generation == accountGeneration else { return }
+      store(fresh)
+    } catch {
+      if generation == accountGeneration, tasksSeenSent[threadId] == stamp {
+        tasksSeenSent[threadId] = nil
+      }
+    }
+  }
+
+  /// A thread whose failures are all seen (or gone) can be marked seen again when one rises.
+  func forgetSeenFailuresThatEnded() {
+    guard !tasksSeenSent.isEmpty else { return }
+    for threadId in Array(tasksSeenSent.keys)
+    where (threads.first { $0.id == threadId }?.activity?.failedTasks ?? 0) == 0 {
+      tasksSeenSent[threadId] = nil
+    }
+  }
+}
