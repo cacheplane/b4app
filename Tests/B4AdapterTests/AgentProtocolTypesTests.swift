@@ -499,11 +499,11 @@ func protocolFixture(_ name: String) throws -> AgentProtocol.Value {
       malformed["capabilities"]?[key]?[field] = value
       try expectFailure(AgentProtocol.B4Agent.self, value: malformed, path: ["capabilities", key, field])
     }
-    var metadata = try fixture("agent metadata")
-    metadata["limits"] = try fixture("all named agent limits")
+    var meta = try fixture("agent metadata")
+    meta["limits"] = try fixture("all named agent limits")
     for value in [AgentProtocol.Value.integer(9_007_199_254_740_992), .null] {
-      metadata["limits"]?["pendingWebhooks"] = value
-      try expectFailure(AgentProtocol.AgentMetadata.self, value: metadata, path: ["limits", "pendingWebhooks"])
+      meta["limits"]?["pendingWebhooks"] = value
+      try expectFailure(AgentProtocol.AgentMetadata.self, value: meta, path: ["limits", "pendingWebhooks"])
     }
   }
 
