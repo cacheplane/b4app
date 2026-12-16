@@ -5,7 +5,9 @@ import WorkspaceStorage
 
 @testable import Coordinator
 
-/// One Claude connection with two threads, a log, and a service with a short snapshot grace.
+/// One Claude connection with two threads, a log, and a service. Its timers are long unless a test
+/// asks for short ones: a test fires an expiry with `fireGrace` or `fireStopFallback`, and only one
+/// test per timer waits for the real thing.
 private struct Rig {
   let db: WorkspaceDatabase
   let log: EventLog
@@ -13,7 +15,7 @@ private struct Rig {
   let thread: ConversationThread
   let other: ConversationThread
 
-  init(stopFallback: Duration = .seconds(30)) throws {
+  init(snapshotGrace: Duration = .seconds(3600), stopFallback: Duration = .seconds(3600)) throws {
     db = try WorkspaceDatabase.temporary()
     log = EventLog()
     _ = try db.insertConnection(
@@ -25,7 +27,7 @@ private struct Rig {
       ConversationThread(
         id: "t2", connectionId: "c1", nativeThreadId: "n2", title: "Second", context: "/tmp/p"))
     var timing = BackgroundTaskService.Timing()
-    timing.snapshotGrace = .milliseconds(150)
+    timing.snapshotGrace = snapshotGrace
     timing.stopFallback = stopFallback
     timing.tailEvery = .milliseconds(30)
     service = BackgroundTaskService(database: db, eventLog: log, timing: timing)
@@ -84,8 +86,8 @@ private struct Rig {
 }
 
 /// Poll until `condition` holds, for at most `seconds`. It returns as soon as the condition holds, so the
-/// long budget costs nothing when the run is quiet; the timers under test are 150 to 200 ms, but in an
-/// uncapped run the other suites' synchronous database calls hold every cooperative thread, and a
+/// long budget costs nothing when the run is quiet; the real timers under test are 150 to 200 ms, but in
+/// an uncapped run the other suites' synchronous database calls hold every cooperative thread, and a
 /// timer's wake-up can wait well past 5 s for one.
 private func eventually(_ seconds: Double = 30, _ condition: () throws -> Bool) async rethrows -> Bool {
   let deadline = Date().addingTimeInterval(seconds)
@@ -218,8 +220,9 @@ private func eventually(_ seconds: Double = 30, _ condition: () throws -> Bool) 
   }
 
   // Rule 2
+  /// The one grace test on the real timer: the scheduling path itself.
   @Test func aRowAbsentFromAReportedSnapshotIsLostAfterTheGrace() async throws {
-    let rig = try Rig()
+    let rig = try Rig(snapshotGrace: .milliseconds(150))
     await rig.started("b1")
     await rig.snapshot([])
     #expect(try rig.row("b1")?.status == "running")
@@ -238,10 +241,10 @@ private func eventually(_ seconds: Double = 30, _ condition: () throws -> Bool) 
 
   @Test func anEndCancelsTheGrace() async throws {
     let rig = try Rig()
-    await rig.started("b1")
+    let task = try #require(await rig.started("b1"))
     await rig.snapshot([])
     await rig.ended("b1", outcome: "completed")
-    try await Task.sleep(for: .milliseconds(450))
+    #expect(await !rig.service.fireGrace(id: task.id))
     let row = try #require(try rig.row("b1"))
     #expect(row.status == "completed")
     #expect(row.endReason == "exited")
@@ -249,28 +252,29 @@ private func eventually(_ seconds: Double = 30, _ condition: () throws -> Bool) 
 
   @Test func aSnapshotThatListsItAgainCancelsTheGrace() async throws {
     let rig = try Rig()
-    await rig.started("b1")
+    let task = try #require(await rig.started("b1"))
     await rig.snapshot([])
     await rig.snapshot(["b1"])
-    try await Task.sleep(for: .milliseconds(450))
+    #expect(await !rig.service.fireGrace(id: task.id))
     #expect(try rig.row("b1")?.status == "running")
   }
 
   @Test func anUnreportedSnapshotClosesNothing() async throws {
     let rig = try Rig()
-    await rig.started("b1")
+    let task = try #require(await rig.started("b1"))
     await rig.snapshot([], reported: false)
-    try await Task.sleep(for: .milliseconds(450))
+    #expect(await !rig.service.fireGrace(id: task.id))
     #expect(try rig.row("b1")?.status == "running")
   }
 
   @Test func aSnapshotOfOneThreadLeavesAnothersRows() async throws {
     let rig = try Rig()
-    await rig.started("b1")
-    await rig.started("b1", on: rig.other)
+    let task = try #require(await rig.started("b1"))
+    let others = try #require(await rig.started("b1", on: rig.other))
     await rig.snapshot([])
-    #expect(try await eventually { try rig.row("b1")?.status == "lost" })
-    try await Task.sleep(for: .milliseconds(300))
+    #expect(await !rig.service.fireGrace(id: others.id))
+    #expect(await rig.service.fireGrace(id: task.id))
+    #expect(try rig.row("b1")?.status == "lost")
     #expect(try rig.row("b1", rig.other)?.status == "running")
   }
 
@@ -284,7 +288,7 @@ private func eventually(_ seconds: Double = 30, _ condition: () throws -> Bool) 
       $0.stopRequestedAt = stamp
     }
     await rig.snapshot([])
-    #expect(try await eventually { try rig.row("b1")?.isOpen == false })
+    #expect(await rig.service.fireGrace(id: id))
     let row = try #require(try rig.row("b1"))
     #expect(row.status == "stopped")
     #expect(row.endReason == "userStop")
@@ -388,10 +392,10 @@ private func eventually(_ seconds: Double = 30, _ condition: () throws -> Bool) 
 
   @Test func shutdownStopsWriting() async throws {
     let rig = try Rig()
-    await rig.started("b1")
+    let task = try #require(await rig.started("b1"))
     await rig.snapshot([])
     await rig.service.shutdown()
-    try await Task.sleep(for: .milliseconds(450))
+    #expect(await !rig.service.fireGrace(id: task.id))
     #expect(try rig.row("b1")?.status == "running")
     #expect(await rig.ended("b1") == nil)
     #expect(try rig.row("b1")?.status == "running")
@@ -558,6 +562,7 @@ extension Rig {
     #expect(await rig.changes().last?.status == "running")
   }
 
+  /// The one stop fallback test on the real timer: the scheduling path itself.
   @Test func aStopStillListedAfterTheFallbackGoesBackToRunning() async throws {
     let rig = try Rig(stopFallback: .milliseconds(200))
     await rig.install(StopProbe())
@@ -574,12 +579,12 @@ extension Rig {
   }
 
   @Test func theFallbackDoesNothingOnceTheRowEnded() async throws {
-    let rig = try Rig(stopFallback: .milliseconds(150))
+    let rig = try Rig()
     await rig.install(StopProbe())
     let task = try #require(await rig.started("b1"))
     _ = try await rig.service.stop(taskId: task.id)
     await rig.ended("b1", outcome: "failed")
-    try await Task.sleep(for: .milliseconds(400))
+    #expect(await !rig.service.fireStopFallback(id: task.id))
     #expect(try rig.row("b1")?.status == "stopped")
     #expect(await rig.adapterErrors().isEmpty)
   }
@@ -617,7 +622,7 @@ extension Rig {
   }
 
   @Test func shutdownCancelsEveryTimer() async throws {
-    let rig = try Rig(stopFallback: .milliseconds(200))
+    let rig = try Rig()
     await rig.install(StopProbe())
     let task = try #require(await rig.started("b1"))
     let path = try outputFile()
@@ -626,15 +631,102 @@ extension Rig {
     await rig.snapshot([])
     let before = try #require(try rig.row("b1"))
     let changes = await rig.changes().count
+    #expect(await !rig.service.tails.isEmpty)
     await rig.service.shutdown()
+    #expect(await !rig.service.fireGrace(id: task.id))
+    #expect(await !rig.service.fireStopFallback(id: task.id))
+    #expect(await rig.service.tails.isEmpty)
     try append("Local: http://localhost:5173/\n", to: path)
-    try await Task.sleep(for: .milliseconds(450))
     #expect(try rig.row("b1") == before)
     #expect(await rig.changes().count == changes)
     #expect(await rig.adapterErrors().isEmpty)
     await #expect {
       try await rig.service.stop(taskId: task.id)
     } throws: { ($0 as? WorkspaceError)?.code == .notFound }
+  }
+
+  /// The runtime ends the task while it is asked, then the adapter's call fails: that is the stop.
+  @Test func aStopThatRacesTheTasksEndReturnsTheEndedRow() async throws {
+    let rig = try Rig()
+    let probe = StopProbe()
+    await probe.setFailFirst()
+    await probe.setHook { await rig.ended("b1", outcome: "failed") }
+    await rig.install(probe)
+    let task = try #require(await rig.started("b1"))
+    let rows = try await rig.service.stop(taskId: task.id)
+    #expect(rows.map(\.status) == ["stopped"])
+    #expect(try rig.row("b1")?.status == "stopped")
+    #expect(try rig.row("b1")?.endReason == "userStop")
+    #expect(await rig.adapterErrors().isEmpty)
+    #expect(await rig.changes().last?.status == "stopped")
+  }
+
+  @Test func stopAllSaysNothingForATaskThatEndedWhileAsked() async throws {
+    let rig = try Rig()
+    let probe = StopProbe()
+    await probe.setFailFirst()
+    await probe.setHook { await rig.ended("b1", outcome: "failed") }
+    await rig.install(probe)
+    await rig.started("b1")
+    let rows = await rig.service.stopAll(threadId: "t1", reason: "userStop")
+    #expect(rows.map(\.status) == ["stopped"])
+    #expect(await rig.adapterErrors().isEmpty)
+  }
+
+  /// The row ended without the service hearing of it before the fallback fired: nothing is reverted,
+  /// and nothing says it did not stop.
+  @Test func theFallbackPublishesNothingForARowThatEnded() async throws {
+    let rig = try Rig()
+    await rig.install(StopProbe())
+    let task = try #require(await rig.started("b1"))
+    _ = try await rig.service.stop(taskId: task.id)
+    _ = try rig.db.endBackgroundTask(
+      id: task.id, status: "stopped", endReason: "userStop", endedAt: Timestamp.now(), exitCode: nil)
+    #expect(await rig.service.fireStopFallback(id: task.id))
+    #expect(try rig.row("b1")?.status == "stopped")
+    #expect(await rig.adapterErrors().isEmpty)
+    #expect(await rig.service.stopTimers[task.id] == nil)
+  }
+
+  /// The first stop's fallback reverts it, the owner stops again, and only then does the first call
+  /// fail: the newer stop stands.
+  @Test func aLateFailureOfAnEarlierStopLeavesTheNewerStop() async throws {
+    let rig = try Rig()
+    let probe = GateProbe()
+    await rig.service.setStopper { _, _ in try await probe.stop() }
+    let task = try #require(await rig.started("b1"))
+    let service = rig.service
+    let first = Task { try await service.stop(taskId: task.id) }
+    var asked = await probe.calls
+    for _ in 0..<1500 where asked == 0 {
+      try await Task.sleep(for: .milliseconds(20))
+      asked = await probe.calls
+    }
+    try #require(asked == 1)
+    #expect(await rig.service.fireStopFallback(id: task.id))
+    #expect(try rig.row("b1")?.status == "running")
+    #expect(await rig.adapterErrors().count == 1)
+    let second = try await rig.service.stop(taskId: task.id)
+    #expect(second.map(\.status) == ["stopping"])
+    #expect(await probe.calls == 2)
+    await probe.release()
+    let late = try await first.value
+    #expect(late.map(\.status) == ["stopping"])
+    #expect(try rig.row("b1")?.status == "stopping")
+    #expect(try rig.row("b1")?.stopRequestedAt != nil)
+    #expect(await rig.service.stopTimers[task.id] != nil)
+    #expect(await rig.adapterErrors().count == 1)
+  }
+
+  @Test func theStopFailureMessageIsRedacted() async throws {
+    let rig = try Rig()
+    await rig.install(StopProbe())
+    let task = try #require(await rig.started("b1", title: "API_KEY=hunter2secret npm run dev"))
+    _ = try await rig.service.stop(taskId: task.id)
+    #expect(await rig.service.fireStopFallback(id: task.id))
+    let message = try #require(await rig.adapterErrors().first?.payload["message"]?.stringValue)
+    #expect(!message.contains("hunter2secret"))
+    #expect(message == "API_KEY=[redacted] npm run dev did not stop.")
   }
 
   // URL detection
@@ -719,6 +811,26 @@ extension Rig {
     let task = try #require(await rig.started("b1"))
     await rig.service.feedOutput(taskId: task.id, text: "ready on http://127.0.0.1:8080/app\n")
     #expect(try rig.row("b1")?.url == "http://127.0.0.1:8080/app")
+  }
+}
+
+/// A stopper whose first call waits for `release()` and then fails; later calls succeed.
+private actor GateProbe {
+  private(set) var calls = 0
+  private var gate: CheckedContinuation<Void, Never>?
+  private var released = false
+
+  func stop() async throws {
+    calls += 1
+    guard calls == 1 else { return }
+    if !released { await withCheckedContinuation { gate = $0 } }
+    throw WorkspaceError(.cancellationUnconfirmed, "Stop was not confirmed.")
+  }
+
+  func release() {
+    released = true
+    gate?.resume()
+    gate = nil
   }
 }
 
