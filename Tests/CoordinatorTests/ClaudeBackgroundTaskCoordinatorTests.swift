@@ -90,4 +90,58 @@ import WorkspaceProtocol
     #expect(try await tasks(rig).first?.endReason == "userStop")
     await rig.h.stop()
   }
+
+  // A restart-needing send: a process that ignores the allow flag cannot switch into bypass live.
+  private let ignoring = ["FAKE_CLAUDE_IGNORE_ALLOW_FLAG": "1"]
+
+  @Test func aRestartRefusalNamesTheRunningTasks() async throws {
+    let rig = try await Rig.start(environment: ignoring)
+    let first = try await rig.send("replay background-shell-wake.jsonl pause 19")
+    try await rig.finished(first)
+    try await eventually("the task row") { try await tasks(rig).first?.status == "running" }
+    let turnsBefore = try await rig.turns().count
+    try await rig.setPermission("bypassPermissions")
+    let refused = await #expect(throws: WorkspaceError.self) { _ = try await rig.send("again") }
+    #expect(refused?.details?["reason"]?.stringValue == "restart_required")
+    #expect(refused?.details?["backgroundTasks"] == ["sleep 8; echo done"])
+    #expect(refused?.details?["commands"]?.numberValue == 1)
+    #expect(refused?.details?["openWork"]?.numberValue == 1)
+    #expect(try await rig.turns().count == turnsBefore)
+    await rig.h.stop()
+  }
+
+  @Test func aRestartRefusalWithNoTasksCarriesAnEmptyList() async throws {
+    let rig = try await Rig.start(environment: ignoring)
+    let first = try await rig.send("hello there")
+    try await rig.finished(first)
+    try await rig.setPermission("bypassPermissions")
+    let refused = await #expect(throws: WorkspaceError.self) { _ = try await rig.send("again") }
+    #expect(refused?.details?["reason"]?.stringValue == "restart_required")
+    #expect(refused?.details?["backgroundTasks"] == [])
+    await rig.h.stop()
+  }
+
+  @Test func anotherRefusalIsLeftAsItIs() {
+    let other = WorkspaceError(.protocolInvalid, "no", details: ["reason": "something_else"])
+    #expect(SessionService.refusal(other, naming: ["npm run dev"]) == other)
+    let bare = WorkspaceError(.protocolInvalid, "no")
+    #expect(SessionService.refusal(bare, naming: ["x"]) == bare)
+    let restart = WorkspaceError(
+      .protocolInvalid, "no", details: ["reason": "restart_required", "agents": 1])
+    let named = SessionService.refusal(restart, naming: ["npm run dev"])
+    #expect(named.details?["backgroundTasks"] == ["npm run dev"])
+    #expect(named.details?["agents"]?.numberValue == 1)
+  }
+
+  @Test func aConsentedRestartEndsTheRowsStopped() async throws {
+    let rig = try await Rig.start(environment: ignoring)
+    let first = try await rig.send("replay background-shell-wake.jsonl pause 19")
+    try await rig.finished(first)
+    try await eventually("the task row") { try await tasks(rig).first?.status == "running" }
+    try await rig.setPermission("bypassPermissions")
+    _ = try await rig.send("again", allowRestart: true)
+    try await eventually("the task stops") { try await tasks(rig).first?.status == "stopped" }
+    #expect(try await tasks(rig).first?.endReason == "runtimeStopped")
+    await rig.h.stop()
+  }
 }

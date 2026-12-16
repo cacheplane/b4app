@@ -984,7 +984,7 @@ public actor SessionService {
       permission: thread.permission, additionalDirectories: try additionalDirectories(for: thread),
       allowRestart: params.allowRestart ?? false)
     // The adapter may refuse before anything is written: a refusal leaves no turn and no message.
-    try await adapter.admitSend(ref, input: input)
+    try await namingRunningTasks(threadId: thread.id) { try await adapter.admitSend(ref, input: input) }
     // The adapter was awaited: another send of this thread, or a retry of this one, may have made its
     // turn meanwhile. Nothing suspends between these checks and the insert below.
     if let existing = try priorSend(threadId: thread.id, operationId: operationId) { return existing }
@@ -1002,7 +1002,11 @@ public actor SessionService {
         payload: ["displayItem": try JSONValue(encoding: userItem), "role": "user"]))
     await publishTurn(.turnStateChanged, turn, thread: thread)
     do {
-      let receipt = try await adapter.sendTurn(ref, input: input)
+      // The process may have changed since `admitSend`: that refusal names the tasks too (it then lands
+      // in the failed turn's `cause`).
+      let receipt = try await namingRunningTasks(threadId: thread.id) {
+        try await adapter.sendTurn(ref, input: input)
+      }
       turn =
         try db.updateTurn(id: turn.id) {
           if $0.nativeTurnId == nil { $0.nativeTurnId = receipt.nativeTurnId }
@@ -1046,6 +1050,34 @@ public actor SessionService {
         failure.code, failure.message,
         details: ["turnId": .string(turn.id), "cause": failure.details ?? .null])
     }
+  }
+
+  /// Runs `body`; a `restart_required` refusal it throws also names the thread's running background
+  /// tasks (`details.backgroundTasks`, their titles in start order), since a restart ends them. Any other
+  /// error passes unchanged. A title is a command line and may hold a path (the background tasks spec).
+  private func namingRunningTasks<T>(threadId: String, _ body: () async throws -> T) async throws -> T {
+    do {
+      return try await body()
+    } catch let error as WorkspaceError {
+      guard Self.isRestartRefusal(error) else { throw error }
+      let titles = ((try? db.openBackgroundTasks(threadId: threadId)) ?? []).map(\.title)
+      throw Self.refusal(error, naming: titles)
+    }
+  }
+
+  static func isRestartRefusal(_ error: WorkspaceError) -> Bool {
+    error.details?["reason"]?.stringValue == "restart_required"
+  }
+
+  /// The refusal with `backgroundTasks` added beside its other details; a refusal that is not a restart's
+  /// is returned as it is.
+  static func refusal(_ error: WorkspaceError, naming titles: [String]) -> WorkspaceError {
+    guard isRestartRefusal(error) else { return error }
+    var named = error
+    var details = error.details?.objectValue ?? [:]
+    details["backgroundTasks"] = .array(titles.map { .string($0) })
+    named.details = .object(details)
+    return named
   }
 
   /// What an earlier send with this operationId made: its turn, or the user item it steered into a turn
