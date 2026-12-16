@@ -433,6 +433,14 @@ private final class BackgroundWindow: NSWindow {
     }
     #expect(groups.map(\.title) == ["b4app", "Marketing site", "No folder"])
     #expect(groups.first?.mostUrgent == .approve)
+    // Each group's rows in state order (approve, reply, failed, finished, working, quiet); the archived
+    // thread and Docs, which has no live thread, are in none.
+    #expect(
+      groups.map { $0.threads.map(\.id) } == [
+        ["approving", "asks", "failed", "unread", "pinned", "quiet"], ["busy", "copy"], ["loose"],
+      ])
+    #expect(groups.map(\.environmentId) == [ListFixture.b4app, ListFixture.marketing, nil])
+    #expect(model.listLayout.archived.isEmpty)
     try await render("macSidebarGroupsByEnvironment-collapsed", size: size) {
       ScrollView {
         EnvironmentGroupsView(model: model, groups: groups, collapsed: .constant([ListFixture.b4app]))
@@ -441,6 +449,13 @@ private final class BackgroundWindow: NSWindow {
     }
     transport.emit(try .viewSettingsChanged(ViewSettings(arrangement: .byEnvironment, showArchived: true)))
     try await waitUntil("archived shown") { model.viewSettings.showArchived }
+    // Show archived adds the block after the last group and leaves the groups as they were.
+    #expect(model.listLayout.archived.map(\.id) == ["old"])
+    guard case .byEnvironment(let shown) = model.listLayout.body else {
+      Issue.record("By environment, archived shown: \(model.listLayout.body)")
+      return
+    }
+    #expect(shown == groups)
     try await render(
       "macSidebarGroupsByEnvironment-archived", size: CGSize(width: LLA.Metrics.sidebarWidth, height: 640)
     ) {

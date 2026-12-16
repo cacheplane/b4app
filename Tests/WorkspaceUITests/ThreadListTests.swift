@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 import Testing
 import WorkspaceProtocol
 
@@ -93,9 +95,16 @@ import WorkspaceProtocol
       StowedThreadsRow.accessibilityLabel("2 working") == "2 working, Show threads that don't need you")
   }
 
-  @Test func tinyRowsAreTwentyPointsWithEightPointMarks() {
-    #expect(LLA.Metrics.threadRowTiny == 20)
-    #expect(LLA.Metrics.markTiny == 8)
+  /// A tiny row's mark is drawn in an 8 pt box, a regular one in 12, in every state (quiet keeps its
+  /// empty box). Measured on the drawn mark; the tiny row's 20 pt height is measured on the drawn list
+  /// by `ThreadListHeightTests`.
+  @Test func tinyRowsDrawEightPointMarks() {
+    for state in ThreadState.allCases {
+      let tiny = NSHostingView(rootView: ThreadMark(state: state, animated: false, tiny: true)).fittingSize
+      #expect(tiny == CGSize(width: 8, height: 8), "\(state)")
+      let regular = NSHostingView(rootView: ThreadMark(state: state, animated: false)).fittingSize
+      #expect(regular == CGSize(width: 12, height: 12), "\(state)")
+    }
     #expect(ThreadListView.gap == 24)
   }
 

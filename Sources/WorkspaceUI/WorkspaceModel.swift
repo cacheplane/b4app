@@ -867,8 +867,25 @@ public final class WorkspaceModel {
   public func refreshSnapshot() async throws {
     guard let client else { return }
     let generation = accountGeneration
-    let snapshot = try await client.request(EventsSnapshot.self, EmptyParams())
+    // The view settings are read beside the snapshot and shown before its threads, so the list never
+    // draws once with the defaults (D-208's follow-up). A read that fails, or that a set or an event
+    // overtook, is left to `refreshViewSettings` below, as before.
+    let settingsChanges = viewSettingsChanges
+    async let settingsRead = try? client.request(ViewSettingsGet.self, EmptyParams())
+    let snapshot: EventsSnapshot.Result
+    do {
+      snapshot = try await client.request(EventsSnapshot.self, EmptyParams())
+    } catch {
+      _ = await settingsRead
+      throw error
+    }
+    let earlySettings = await settingsRead
     guard generation == accountGeneration else { return }
+    var settingsShown = false
+    if let earlySettings, viewSettingsSetsOut == 0, settingsChanges == viewSettingsChanges {
+      showViewSettings(earlySettings)
+      settingsShown = true
+    }
     tabsHaveThreads = true
     connections = snapshot.connections
     // Progress from before the snapshot may never see its closing event.
@@ -898,8 +915,10 @@ public final class WorkspaceModel {
     let listed = (try? await client.request(ServerList.self, EmptyParams()).servers) ?? []
     guard generation == accountGeneration else { return }
     servers = listed
-    await refreshViewSettings()
-    guard generation == accountGeneration else { return }
+    if !settingsShown {
+      await refreshViewSettings()
+      guard generation == accountGeneration else { return }
+    }
     await refreshEnvironments()
     guard generation == accountGeneration else { return }
     await client.resetCursor(epoch: snapshot.epoch, sequence: snapshot.sequence)

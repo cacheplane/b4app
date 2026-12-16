@@ -52,6 +52,25 @@ import WorkspaceProtocol
     await other.disconnect()
   }
 
+  /// The list never draws once with the defaults on connect: the threads and the stored settings arrive
+  /// together, so a slow settings read holds the snapshot's threads back until it answers.
+  @Test func theThreadsWaitForTheSettingsOnConnect() async throws {
+    let transport = ScriptedTransport()
+    transport.set(threads: [Self.thread("t1")])
+    transport.script(.viewSettingsGet, [.hold])
+    let model = WorkspaceModel(transportProvider: { transport }, accountSource: .coordinator)
+    model.connect()
+    try await waitUntil("the settings read is out") { transport.heldCount(.viewSettingsGet) == 1 }
+    // Give the snapshot every chance to land first.
+    for _ in 0..<20 { await Task.yield() }
+    #expect(model.threads.isEmpty)
+    #expect(transport.release(.viewSettingsGet, with: try Self.reply(Self.stored)))
+    try await waitUntil("the threads") { !model.threads.isEmpty }
+    #expect(model.viewSettings == Self.stored)
+    #expect(transport.recorded(.viewSettingsGet).count == 1)
+    await model.disconnect()
+  }
+
   @Test func aChangeFromAnotherDeviceUpdatesTheModel() async throws {
     let transport = ScriptedTransport()
     let model = try await Self.connected(transport)
