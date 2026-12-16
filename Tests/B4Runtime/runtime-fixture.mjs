@@ -12,6 +12,87 @@ import { parseEvents } from './sse.mjs';
 const packageDir = dirname(fileURLToPath(import.meta.url));
 const cli = join(packageDir, 'node_modules/@b4run/cli/dist/index.js');
 const results = resolve(packageDir, '../../.build/B4Runtime');
+const assistantId = '/chat#agent';
+
+export class RuntimeClient {
+  constructor(url) {
+    this.url = url;
+  }
+
+  async request(path, body, stream = false) {
+    const response = await fetch(`${this.url}${path}`, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: { 'content-type': 'application/json', accept: stream ? 'text/event-stream' : 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(stream ? 30_000 : 10_000),
+    });
+    if (response.status !== 200) {
+      throw new Error(`B4 ${path} returned ${response.status}: ${await response.text()}`);
+    }
+    return stream ? response : response.json();
+  }
+
+  async createThread() {
+    const thread_id = crypto.randomUUID();
+    const thread = await this.request('/threads', { thread_id });
+    assert.equal(thread.thread_id, thread_id);
+    return thread;
+  }
+
+  async *send(threadId, text, expected = 'completed') {
+    const path = `/threads/${threadId}`;
+    const { generation, throughSeq } = (await this.request(path)).metadata.b4;
+    // Subscribe before submission. The thread stream remains open across turns.
+    const stream = await this.request(`${path}/stream`, {
+      channels: ['messages', 'tools', 'updates', 'input', 'lifecycle'],
+      namespaces: [[]],
+      since: throughSeq,
+      b4: { v: 1, generation },
+    }, true);
+    try {
+      assert.match(stream.headers.get('content-type'), /^text\/event-stream\b/);
+      const submissionId = crypto.randomUUID();
+      const reply = await this.request(`${path}/commands`, {
+        id: 1,
+        method: 'run.start',
+        params: {
+          assistantId,
+          input: { messages: [{ id: crypto.randomUUID(), role: 'user', content: text }] },
+          metadata: { b4: { v: 1, submissionId, expected: { generation } } },
+        },
+      });
+      assert.equal(reply.type, 'success', JSON.stringify(reply));
+      assert.equal(reply.meta.b4.receipt.submissionId, submissionId);
+      const { runId } = reply.result;
+      assert.equal(reply.meta.b4.receipt.runId, runId);
+      assert.equal(reply.meta.b4.receipt.replayed, false);
+      let cursor = throughSeq;
+      for await (const { event, data } of parseEvents(stream.body)) {
+        assert.equal(event, 'message');
+        assert.equal(data.type, 'event', JSON.stringify(data));
+        assert.equal(data.b4.generation, generation);
+        assert.equal(data.b4.runId, runId);
+        assert.equal(data.b4.turnId, runId);
+        assert.ok(data.seq > cursor, 'expected new events in journal order');
+        cursor = data.seq;
+        yield data;
+        if (data.method !== 'lifecycle' || ['started', 'running'].includes(data.params.data.event)) continue;
+        assert.equal(data.params.data.event, expected);
+        const run = await this.request(`/runs/${runId}`);
+        assert.equal(run.run_id, runId);
+        assert.equal(run.thread_id, threadId);
+        assert.equal(run.agent_id, assistantId);
+        assert.equal(run.metadata.b4.phase, 'settled');
+        assert.equal(run.status, expected === 'completed' ? 'success' : 'error');
+        assert.equal(run.metadata.b4.reason, expected === 'completed' ? 'completed' : 'execution_error');
+        return;
+      }
+      assert.fail(`B4 stream ended before run ${runId} settled`);
+    } finally {
+      await stream.body.cancel();
+    }
+  }
+}
 
 export async function startRuntimeFixture({ parentDirectory = tmpdir(), artifactDirectory, onCreate, signal } = {}) {
   const root = await mkdtemp(join(parentDirectory, 'b4aimock-'));
@@ -101,33 +182,6 @@ class RuntimeFixture {
       await delay(25);
     }
     throw new Error(`B4 readiness deadline exceeded: ${this.log}`);
-  }
-
-  async get(path) {
-    const response = await fetch(`${this.url}${path}`, { signal: AbortSignal.timeout(10_000) });
-    assert.equal(response.status, 200, await response.clone().text());
-    return response.json();
-  }
-
-  async createThread() {
-    const response = await fetch(`${this.url}/threads`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
-      signal: AbortSignal.timeout(10_000),
-    });
-    assert.equal(response.status, 200, await response.clone().text());
-    return response.json();
-  }
-
-  async *send(threadId, text) {
-    const response = await fetch(`${this.url}/threads/${threadId}/runs/stream`, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ route: '/chat#agent', input: { messages: [{ role: 'user', content: text }] } }),
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (response.status !== 200) {
-      throw new Error(`B4 stream returned ${response.status}: ${await response.text()}`);
-    }
-    yield* parseEvents(response.body);
   }
 
   assertProviderRequests() {

@@ -1,9 +1,9 @@
 {
-  "status": "UNPUBLISHED_SOURCE_STAGING_PACK_ONLY",
+  "status": "PUBLISHED_NPM",
   "package": "@b4run/sdk",
   "version": "0.15.9",
-  "tarballSha256": "185d111d01e7ff9660a5472fbb33e43c92d689bda845d86c38d9e7c2492980a3",
-  "tarballBytes": 259563,
+  "tarballSha256": "6bb6b709b6d6b7fab087fa9a0e2a8941f5ff7c1ae63b906b2d9b94a4dd21d51d",
+  "tarballBytes": 224953,
   "files": [
     {
       "path": "package/dist/agent-protocol.schema.json",
@@ -16,9 +16,11 @@
       "sha256": "37fb22423bcfd5eeee951f99f5365f4374d8ae85cc25950f8f308a70c3647248"
     }
   ],
-  "packSourceCommit": "347cf293d27c19c7b3657ba2b046f43bab8c3920",
-  "sourceTree": "0c1c70e2538ff764514f9a892ef14cfd96d5a842",
-  "buildEvidence": "Clean version proposal checkout. The qualification command built the workspace, packed all 21 packages in dependency order and checked the installed archives against the recorded integrity hashes.",
-  "command": "pnpm verify:agent-protocol collect <private-directory> <b4app-checkout>",
-  "limits": "Unpublished candidate. Server acceptance, published integrity, app builds and production activation require separate evidence."
+  "packSourceCommit": "1b81701bdd858cd17e4bffb43f694e0a73fe7c4a",
+  "sourceTree": "71a595ab4f234cd58fc78e29a02616ad4eee4f52",
+  "buildEvidence": "The npm archive matches the SHA-256, SHA-512, size and npm integrity in the v0.15.9 release manifest. Both imported files match the published SDK members.",
+  "command": "npm pack @b4run/sdk@0.15.9 --ignore-scripts --registry=https://registry.npmjs.org",
+  "limits": "Package identity and fixture provenance only. Runtime, live provider and device qualification require separate evidence.",
+  "npmIntegrity": "sha512-8yyfu11Y+DnLrFhsMxIz93Ofx7FxYNsfN65P7lx3c+HlRfRbxn+hR1naETYMKyyypgcxh9oGStA9Sj+3KM29+w==",
+  "tarballUrl": "https://registry.npmjs.org/@b4run/sdk/-/sdk-0.15.9.tgz"
 }

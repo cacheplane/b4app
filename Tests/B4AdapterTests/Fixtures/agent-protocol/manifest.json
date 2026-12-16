@@ -2,14 +2,14 @@
   "package": {
     "name": "@b4run/sdk",
     "version": "0.15.9",
-    "status": "unpublished staging candidate",
-    "sha256": "185d111d01e7ff9660a5472fbb33e43c92d689bda845d86c38d9e7c2492980a3",
-    "sourceRevision": "347cf293d27c19c7b3657ba2b046f43bab8c3920",
-    "sourceRevisionNote": "Unpublished B4.run version proposal. Generated client fixtures use this exact SDK tarball. Requalify on source or archive changes."
+    "status": "published npm",
+    "sha256": "6bb6b709b6d6b7fab087fa9a0e2a8941f5ff7c1ae63b906b2d9b94a4dd21d51d",
+    "sourceRevision": "1b81701bdd858cd17e4bffb43f694e0a73fe7c4a",
+    "sourceRevisionNote": "B4.run v0.15.9. Requalify on source or archive changes."
   },
   "artifactManifest": {
     "filename": "sdk-agent-protocol-artifact-manifest.json",
-    "sha256": "87f6679cad500e59422fe2cce219d8b4fe0d56ef91db863758543f77fd033638"
+    "sha256": "2671d3596988667229bfa93a4c4deca1e3ac0f9087e56aab02cb984a4a2ba813"
   },
   "source": {
     "repository": "https://github.com/langchain-ai/agent-protocol",
@@ -82,7 +82,7 @@
       "bytes": 224889
     }
   ],
-  "refreshCommand": "python3 - \"$SDK_TARBALL\" \"$SDK_ARTIFACT_MANIFEST\" Tests/B4AdapterTests/Fixtures/agent-protocol <<'B4APP_REFRESH'\nfrom pathlib import Path\nimport hashlib, json, sys, tarfile\npackage, provenance, destination = map(Path, sys.argv[1:])\nexpected_package = \"185d111d01e7ff9660a5472fbb33e43c92d689bda845d86c38d9e7c2492980a3\"\nexpected_manifest = \"87f6679cad500e59422fe2cce219d8b4fe0d56ef91db863758543f77fd033638\"\nassert hashlib.sha256(package.read_bytes()).hexdigest() == expected_package\nassert hashlib.sha256(provenance.read_bytes()).hexdigest() == expected_manifest\nrecord = json.loads(provenance.read_bytes())\nassert record[\"tarballSha256\"] == expected_package\nentries = {entry[\"path\"]: entry for entry in record[\"files\"]}\nexpected_files = {\n    \"agent-protocol.schema.json\": \"c233fefc50439ac1c1066ea03e0a1f696c72b361d49bd9e4f9becbcaab0565bd\",\n    \"agent-protocol.fixtures.json\": \"37fb22423bcfd5eeee951f99f5365f4374d8ae85cc25950f8f308a70c3647248\",\n}\ndestination.mkdir(parents=True, exist_ok=True)\nwith tarfile.open(package, \"r:gz\") as archive:\n    for name, expected in expected_files.items():\n        member = \"package/dist/\" + name\n        content = archive.extractfile(member).read()\n        assert hashlib.sha256(content).hexdigest() == entries[member][\"sha256\"] == expected\n        assert len(content) == entries[member][\"bytes\"]\n        (destination / name).write_bytes(content)\nB4APP_REFRESH",
+  "refreshCommand": "python3 - \"$SDK_TARBALL\" \"$SDK_ARTIFACT_MANIFEST\" Tests/B4AdapterTests/Fixtures/agent-protocol <<'B4APP_REFRESH'\nfrom pathlib import Path\nimport hashlib, json, sys, tarfile\npackage, provenance, destination = map(Path, sys.argv[1:])\nexpected_package = \"6bb6b709b6d6b7fab087fa9a0e2a8941f5ff7c1ae63b906b2d9b94a4dd21d51d\"\nexpected_manifest = \"2671d3596988667229bfa93a4c4deca1e3ac0f9087e56aab02cb984a4a2ba813\"\nassert hashlib.sha256(package.read_bytes()).hexdigest() == expected_package\nassert hashlib.sha256(provenance.read_bytes()).hexdigest() == expected_manifest\nrecord = json.loads(provenance.read_bytes())\nassert record[\"tarballSha256\"] == expected_package\nentries = {entry[\"path\"]: entry for entry in record[\"files\"]}\nexpected_files = {\n    \"agent-protocol.schema.json\": \"c233fefc50439ac1c1066ea03e0a1f696c72b361d49bd9e4f9becbcaab0565bd\",\n    \"agent-protocol.fixtures.json\": \"37fb22423bcfd5eeee951f99f5365f4374d8ae85cc25950f8f308a70c3647248\",\n}\ndestination.mkdir(parents=True, exist_ok=True)\nwith tarfile.open(package, \"r:gz\") as archive:\n    for name, expected in expected_files.items():\n        member = \"package/dist/\" + name\n        content = archive.extractfile(member).read()\n        assert hashlib.sha256(content).hexdigest() == entries[member][\"sha256\"] == expected\n        assert len(content) == entries[member][\"bytes\"]\n        (destination / name).write_bytes(content)\nB4APP_REFRESH",
   "refreshEnvironment": {
     "SDK_TARBALL": "Path to the exact package tarball identified by package.sha256",
     "SDK_ARTIFACT_MANIFEST": "Path to the exact pack artifact manifest identified by artifactManifest.sha256"

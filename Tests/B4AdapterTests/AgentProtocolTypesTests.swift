@@ -3,7 +3,7 @@ import Testing
 
 @testable import B4Adapter
 
-/// The corpus is copied byte for byte from the pinned, unpublished SDK package.
+/// The corpus is copied byte for byte from the pinned, published SDK package.
 /// Loading through #filePath keeps the existing test target's fixture exclusions intact.
 private struct Corpus: Decodable, Sendable {
   struct Fixture: Decodable, Sendable {
