@@ -46,6 +46,12 @@ actor ClaudeSession {
   /// its plugins have loaded, so the list may be short of what a later session reports.
   private(set) var commands: [RuntimeCommand] = []
 
+  /// The permission mode Claude Code last reported: its `system/init`, a `system/status` that names one
+  /// (Claude Code changes its own mode, as an approved ExitPlanMode does, and says so only there), or the
+  /// answer to `set_permission_mode`. Read off the frames in the order they arrive, before any later
+  /// control answer is handed back; nil until one names a mode.
+  private(set) var reportedPermissionMode: String?
+
   var isRunning: Bool { process?.isRunning ?? false }
   var processIdentifier: Int32? { process?.processIdentifier }
 
@@ -122,6 +128,13 @@ actor ClaudeSession {
   }
 
   private func dispatch(_ frame: ClaudeStream.Frame) {
+    switch frame {
+    case .systemInit(let initFrame):
+      if let mode = initFrame.permissionMode { reportedPermissionMode = mode }
+    case .system(subtype: "status", let body):
+      if let mode = body["permissionMode"]?.stringValue { reportedPermissionMode = mode }
+    default: break
+    }
     if case .controlResponse(let response) = frame,
       let waiter = pending.removeValue(forKey: response.requestId)
     {
@@ -187,7 +200,9 @@ actor ClaudeSession {
 
   /// `set_permission_mode`; returns the mode the answer echoes (nil when it echoes none).
   @discardableResult func setPermissionMode(_ mode: String) async throws -> String? {
-    try await control("set_permission_mode", ["mode": .string(mode)])["mode"]?.stringValue
+    let echoed = try await control("set_permission_mode", ["mode": .string(mode)])["mode"]?.stringValue
+    reportedPermissionMode = echoed ?? mode
+    return echoed
   }
 
   /// `get_settings`: the whole answer (`effective`, `sources`, `applied`).
