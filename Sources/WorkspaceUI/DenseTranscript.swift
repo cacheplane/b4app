@@ -607,10 +607,11 @@ extension DenseTranscript {
     }
   }
 
-  /// "Running in the background" while the task named by the item's `backgroundTaskId` is open.
+  /// "Running in the background" while the item's task is open: the task its `backgroundTaskId` names,
+  /// or one whose `displayItemId` is the item (a step stored before the key was written has only that).
   static func backgroundNote(for item: DisplayItem, tasks: [BackgroundTask]) -> String? {
-    guard let id = item.payload["backgroundTaskId"]?.stringValue,
-      tasks.contains(where: { $0.id == id && $0.isOpen })
+    let named = item.payload["backgroundTaskId"]?.stringValue
+    guard tasks.contains(where: { ($0.id == named || $0.displayItemId == item.id) && $0.isOpen })
     else { return nil }
     return "Running in the background"
   }

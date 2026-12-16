@@ -1404,6 +1404,18 @@ import WorkspaceProtocol
       DenseTranscript.backgroundNote(for: launching("c2", task: nil), tasks: [task("a", "running")]) == nil)
   }
 
+  @Test func aStepWithoutTheKeyFindsItsTaskByDisplayItem() {
+    let item = launching("c1", task: nil)
+    var owned = task("a", "running")
+    owned.displayItemId = item.id
+    #expect(DenseTranscript.backgroundNote(for: item, tasks: [owned]) == "Running in the background")
+    owned.status = "completed"
+    #expect(DenseTranscript.backgroundNote(for: item, tasks: [owned]) == nil)
+    var other = task("b", "running")
+    other.displayItemId = "c2"
+    #expect(DenseTranscript.backgroundNote(for: item, tasks: [other]) == nil)
+  }
+
   @Test func theStepRowCarriesTheNoteAndReadsCompleted() throws {
     let items = [user("u1"), launching("c1", task: "a"), message("m1", text: "Started.")]
     let result = DenseTranscript.entries(
