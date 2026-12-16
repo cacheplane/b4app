@@ -108,7 +108,7 @@ import WorkspaceProtocol
     #expect(ThreadListView.gapAbove(isFirst: false, sectionGap: 24) == 1)
     #expect(ThreadListView.gapAbove(isFirst: true, sectionGap: 24) == 24)
     #expect(ThreadListView.gapAbove(isFirst: true, sectionGap: 0) == 0)
-    // The row heights are unchanged.
+    // The one-line row heights are unchanged.
     #if os(macOS)
       #expect(LLA.Metrics.threadRow == 28)
     #else
