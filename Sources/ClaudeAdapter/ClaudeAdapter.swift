@@ -731,7 +731,7 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
     // The agents open at the Stop, taken before the interrupt goes out: while it is awaited the actor
     // handles the process's frames, and an agent launched meanwhile is not the Stop's to close.
     let agents = tracker.openAgentIds
-    let shells = tracker.openShellTasks
+    let shells = tracker.openShellTaskIds
     let generation = tracker.generation
     if tracker.activeTurnUuid != nil { trackers[id]?.markInterruptRequested() }
     // `cancel_queued` cancels a steered message Claude Code has not taken.
