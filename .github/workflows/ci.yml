@@ -473,7 +473,9 @@ jobs:
         working-directory: Hub
     services:
       postgres:
-        image: postgres:17
+        # The official image from ECR Public's copy of Docker Hub's library: anonymous Docker Hub
+        # pulls were refused (D-315).
+        image: public.ecr.aws/docker/library/postgres:17
         env:
           POSTGRES_PASSWORD: postgres
         ports:

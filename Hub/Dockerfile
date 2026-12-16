@@ -1,5 +1,6 @@
 # The hub image. Build context is Hub/ (docker build Hub). Builds for linux/arm64 and linux/amd64
-# (both base images are multi-platform indexes, pinned by index digest).
+# (both base images are multi-platform indexes, pinned by index digest). Both come from ECR Public's
+# copy of Docker Hub's official library, which serves the same digests, never from Docker Hub (D-315).
 #
 # The Rust stages run on the build machine's own platform ($BUILDPLATFORM) and compile for the
 # target's ($TARGETARCH): natively when the two match (CI builds each architecture on its own
@@ -7,7 +8,7 @@
 # linux/amd64` on an Apple-silicon Mac never runs rustc under emulation (Hub/scripts/build-image.sh).
 
 # rust:1.93.1-slim-bookworm
-FROM --platform=$BUILDPLATFORM rust@sha256:5b9332190bb3b9ece73b810cd1f1e9f06343b294ce184bcb067f0747d7d333ea AS chef
+FROM --platform=$BUILDPLATFORM public.ecr.aws/docker/library/rust@sha256:5b9332190bb3b9ece73b810cd1f1e9f06343b294ce184bcb067f0747d7d333ea AS chef
 # cargo-chef splits dependency compilation from the hub's own, so a source-only change reuses the
 # dependency layer.
 RUN cargo install cargo-chef --locked --version 0.1.78
@@ -54,7 +55,7 @@ RUN cargo build --release --locked --offline --target "$(cat /rust-target)" --bi
     && cp "target/$(cat /rust-target)/release/b4hub" /b4hub
 
 # debian:bookworm-slim
-FROM --platform=$BUILDPLATFORM debian@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS rdsca
+FROM --platform=$BUILDPLATFORM public.ecr.aws/docker/library/debian@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS rdsca
 # The Amazon RDS CA bundle (a platform-independent file) is fetched at build time so the image has no network dependency at run
 # time, and the deploy's attestation covers it.
 RUN apt-get update \
@@ -63,7 +64,7 @@ RUN apt-get update \
     && curl -fsSL https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem -o /rds-global-bundle.pem
 
 # debian:bookworm-slim
-FROM debian@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS runtime
+FROM public.ecr.aws/docker/library/debian@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS runtime
 RUN apt-get update \
     && apt-get install --no-install-recommends --yes ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
