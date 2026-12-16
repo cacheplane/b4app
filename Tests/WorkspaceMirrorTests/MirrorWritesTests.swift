@@ -70,15 +70,22 @@ private func pulled(
       id: "thread-1", title: nil, pinned: nil, archived: nil, tasksSeenAt: "2026-12-14T10:01:00.000Z")
     #expect(again?.tasksSeenAt == "2026-12-14T10:05:00.000Z" && store.outboxCount == before)
     // A pulled write with an older clock loses to the phone's; one with a newer clock wins.
+    // Stamps are taken from the phone's own, so neither can tie with it or fall outside the clamp.
+    let local = try clock(
+      try store.columnClock(table: "threads", rowId: "thread-1", column: "tasksSeenAt"))
+    let olderStamp = HLC(millis: local.millis - 1, counter: 0, deviceId: macId)
+    let newerStamp = HLC(millis: local.millis + 1, counter: 0, deviceId: macId)
     let older = try store.apply([
       change(
         "threads", "thread-1", "update", column: "tasksSeenAt", value: "2026-12-14T09:00:00.000Z",
-        hlc: "000000000001-0000-mac-1")
+        hlc: olderStamp.rawValue)
     ])
     #expect(older.touchedThreadIds.isEmpty)
     #expect(try store.thread(id: "thread-1")?.tasksSeenAt == "2026-12-14T10:05:00.000Z")
     let newer = try store.apply([
-      change("threads", "thread-1", "update", column: "tasksSeenAt", value: "2026-12-14T12:00:00.000Z")
+      change(
+        "threads", "thread-1", "update", column: "tasksSeenAt", value: "2026-12-14T12:00:00.000Z",
+        hlc: newerStamp.rawValue)
     ])
     #expect(newer.touchedThreadIds == ["thread-1"])
     #expect(try store.thread(id: "thread-1")?.tasksSeenAt == "2026-12-14T12:00:00.000Z")
