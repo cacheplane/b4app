@@ -133,10 +133,12 @@ public actor SessionService {
       for connection in processConnections {
         _ = try db.expireRuntimeRequests(connectionId: connection.id)
       }
-      for turn in try db.unresolvedTurns() where turn.status != .reconciling {
+      for turn in try db.unresolvedTurns() {
         guard let thread = try db.thread(id: turn.threadId),
           processConnectionIds.contains(thread.connectionId)
         else { continue }
+        try markUnlinkedSteersNotSent(turn)
+        guard turn.status != .reconciling else { continue }
         _ = try db.updateTurn(id: turn.id) {
           $0.status = .reconciling
           if $0.submission == .acknowledged || $0.nativeTurnId != nil { $0.submission = .unknown }
@@ -164,6 +166,28 @@ public actor SessionService {
     startOpenWorkClose(leftBehind)
     startThreadDeleteSweep()
     readMissingCommands()
+  }
+
+  /// A message steered into `turn` (a user item carrying its send's `operationId`, which a turn's own first
+  /// message never does) that the runtime never echoed, left by a coordinator that stopped before the
+  /// steer's answer: whether it reached the runtime is unknown, so it reads "Not sent." as a refused
+  /// steer does, and a retry of it is refused. A late echo or acknowledgement still clears it (D-277). An
+  /// item that is its turn's own message (the turn the runtime's acknowledgement made for it) was taken.
+  /// Start-up only, before any session runs, so no steer of this process can be in flight.
+  private func markUnlinkedSteersNotSent(_ turn: Turn) throws {
+    for item in try db.displayItems(threadId: turn.threadId)
+    where item.turnId == turn.id && item.role == .user && item.nativeItemId == nil
+      && item.payload["notSent"] == nil
+    {
+      // A turn made for the item by the runtime's acknowledgement carries its operationId: taken.
+      guard let operationId = item.payload["operationId"]?.stringValue, operationId != turn.operationId
+      else { continue }
+      _ = try db.updateDisplayItem(id: item.id) {
+        var payload = $0.payload.objectValue ?? [:]
+        payload["notSent"] = true
+        $0.payload = .object(payload)
+      }
+    }
   }
 
   /// Dispose every adapter. `closing` is set before the first suspension, so no adapter (and no
