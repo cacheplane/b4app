@@ -62,6 +62,9 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
 
   /// Shorten (or lengthen) Stop's wait for the agents' notifications, for tests.
   func setStopWait(_ limit: Duration) { stopWait = limit }
+
+  /// The session's background shells reported and not ended, for tests.
+  func openShellTaskIds(sessionId id: String) -> [String] { trackers[id]?.openShellTaskIds ?? [] }
   private var generation = 0
   private var scope: String?
   private var projectsDirectory: String?
@@ -362,9 +365,11 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
   ) async throws -> ClaudeSession {
     let old = sessions.removeValue(forKey: id)
     let pump = pumps.removeValue(forKey: id)
-    // The process's agents die with it, and no exit is reported for a restart: their rows close here.
+    // The process's agents and shells die with it, and no exit is reported for a restart: their rows
+    // close here, the shells' as stopped by b4app (`runtimeStopped`).
     if var tracker = trackers[id] {
-      let closes = tracker.closeOpenAgents(status: "stopped")
+      let closes =
+        tracker.closeOpenAgents(status: "stopped") + tracker.endShellTasks(endReason: "runtimeStopped")
       trackers[id] = tracker
       emit(closes, sessionId: id)
     }
@@ -717,8 +722,9 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
   }
 
   /// The same `interrupt` control request as Stop: Claude Code kills its background agents, and their rows
-  /// close through their notifications. The interrupt spares background shells, so each open shell is
-  /// ended with `stop_task` for its task (D-295). Nothing open (or no process): nothing is sent. The interrupt is
+  /// close through their notifications. The interrupt spares background shells, as the owner's rule wants
+  /// (the turn's Stop spares tasks; each has its own Stop, `stopBackgroundTask`), so only open agents call
+  /// for it. Nothing open (or no process): nothing is sent. The interrupt is
   /// marked on the tracker only while a turn runs, so a later turn is never taken for a stopped one. A
   /// notification can be lost (or its `task_started` never seen): `stopWait` after the interrupt, every
   /// agent that was open at the Stop and still is is closed `stopped`, so the open work cannot outlive
@@ -731,7 +737,6 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
     // The agents open at the Stop, taken before the interrupt goes out: while it is awaited the actor
     // handles the process's frames, and an agent launched meanwhile is not the Stop's to close.
     let agents = tracker.openAgentIds
-    let shells = tracker.openShellTaskIds
     let generation = tracker.generation
     if tracker.activeTurnUuid != nil { trackers[id]?.markInterruptRequested() }
     // `cancel_queued` cancels a steered message Claude Code has not taken.
@@ -743,27 +748,22 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
         .cancellationUnconfirmed,
         "Claude Code did not confirm the stop of its agents: \(WorkspaceError.from(error).message)")
     }
-    // Each shell on its own: one that ended meanwhile is refused (its notification closes it), and the
-    // others are still stopped. A shell whose stop was not confirmed is left out of the wait, so it is
-    // never closed `stopped` while it may still run.
-    var unconfirmed: [String] = []
-    for task in shells {
-      do {
-        _ = try await session.control("stop_task", ["task_id": .string(task)], timeout: .seconds(15))
-      } catch {
-        unconfirmed.append(task)
-      }
+    scheduleStopWait(sessionId: id, agents: agents, generation: generation)
+  }
+
+  /// Stop one background task with `stop_task`. Its success reply says only that Claude Code took the
+  /// request: nothing is ended here, and the task's row ends on its `task_notification`.
+  public func stopBackgroundTask(_ ref: NativeSessionRef, nativeId: String, stopHandle: String?) async throws
+  {
+    guard let session = sessions[ref.nativeSessionId], await session.isRunning else {
+      throw WorkspaceError(.cancellationUnconfirmed, "No Claude process is running for this thread.")
     }
-    let waiting = agents.filter { agent in
-      guard let task = trackers[id]?.task(ofCall: agent) else { return true }
-      return !unconfirmed.contains(task)
-    }
-    scheduleStopWait(sessionId: id, agents: waiting, generation: generation)
-    guard unconfirmed.isEmpty else {
+    do {
+      _ = try await session.control("stop_task", ["task_id": .string(nativeId)], timeout: .seconds(15))
+    } catch {
       throw WorkspaceError(
         .cancellationUnconfirmed,
-        "Claude Code did not confirm the stop of \(unconfirmed.count == 1 ? "a background command" : "\(unconfirmed.count) background commands")."
-      )
+        "Claude Code did not confirm the stop of a background command: \(WorkspaceError.from(error).message)")
     }
   }
 
