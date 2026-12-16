@@ -41,16 +41,36 @@ enum BackgroundTaskMerge {
       })
   }
 
+  /// A read's rows, each kept as `current` holds it when the current row has ended and the read's is
+  /// open, or when the read's is older: a read issued before an event must not undo it. Rows the read
+  /// lacks are dropped, as from any read.
+  static func folded(read: [BackgroundTask], over current: [BackgroundTask]) -> [BackgroundTask] {
+    let held = Dictionary(current.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    return sorted(
+      read.map { row in
+        guard let existing = held[row.id] else { return row }
+        if !existing.isOpen && row.isOpen { return existing }
+        if row.updatedAt < existing.updatedAt { return existing }
+        return row
+      })
+  }
+
   private static func sorted(_ rows: [BackgroundTask]) -> [BackgroundTask] {
     rows.sorted { ($0.startedAt, $0.id) < ($1.startedAt, $1.id) }
   }
 }
 
 extension WorkspaceModel {
-  /// A read's rows as the detail shows them: the overlay over them, and a row whose Stop is still in
-  /// flight as `stopping` while the read has it open. A terminal row is never touched.
-  func readBackgroundTasks(_ read: [BackgroundTask]) -> [BackgroundTask] {
-    BackgroundTaskMerge.merged(read: read, over: taskOverlay).map { row in
+  /// A read's rows as the detail shows them: the overlay over them, folded against the rows the open
+  /// detail already holds when the read is of that thread (an ended row never reopens, a newer row is
+  /// never replaced by an older one), and a row whose Stop is still in flight as `stopping` while it is
+  /// open. A terminal row is never touched.
+  func readBackgroundTasks(_ read: [BackgroundTask], threadId: String) -> [BackgroundTask] {
+    var rows = BackgroundTaskMerge.merged(read: read, over: taskOverlay)
+    if let detail, detail.thread.id == threadId {
+      rows = BackgroundTaskMerge.folded(read: rows, over: detail.backgroundTasks)
+    }
+    return rows.map { row in
       guard pendingStops[row.id] != nil, row.isOpen, row.state != .stopping else { return row }
       var stopping = row
       stopping.status = BackgroundTask.State.stopping.rawValue

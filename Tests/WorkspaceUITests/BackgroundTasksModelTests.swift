@@ -150,6 +150,30 @@ enum BackgroundTaskFixture {
     await model.disconnect()
   }
 
+  /// A read issued before a row ended answers with it still open: the ended row stays ended. The read
+  /// also carries a marker row, so the test knows the read has been applied.
+  @Test func aStaleReadNeverReopensAnEndedRow() async throws {
+    typealias F = BackgroundTaskFixture
+    let (model, transport) = try await open(tasks: [F.task("a")])
+    let marker = F.task("m", startedAt: PhoneFixture.at(50))
+    transport.setRead(read(tasks: [F.task("a", updatedAt: PhoneFixture.at(1)), marker]))
+    transport.emit(
+      F.event(
+        .backgroundTaskChanged,
+        F.task("a", status: "failed", endedAt: PhoneFixture.at(5), updatedAt: PhoneFixture.at(5))))
+    try await waitUntil("the read") { model.detail?.backgroundTasks.contains { $0.id == "m" } == true }
+    #expect(model.detail?.backgroundTasks.first?.state == .failed)
+    // A later read of the open thread (any thread change) keeps it ended too.
+    transport.setRead(read(tasks: [F.task("a", updatedAt: PhoneFixture.at(2))]))
+    transport.emit(
+      AdapterEvent(
+        kind: .threadUpdated, connectionId: "c1", threadId: "t1",
+        payload: ["thread": try JSONValue(encoding: PhoneFixture.thread())]))
+    try await waitUntil("the second read") { model.detail?.backgroundTasks.count == 1 }
+    #expect(model.detail?.backgroundTasks.first?.state == .failed)
+    await model.disconnect()
+  }
+
   @Test func anEventForAnotherThreadLeavesTheDetailAndRereadsItsRow() async throws {
     let mine = BackgroundTaskFixture.task("a")
     let (model, transport) = try await open(
@@ -314,6 +338,29 @@ enum BackgroundTaskFixture {
     await model.disconnect()
   }
 
+  /// The Stop's reply (`stopping`, newer than the read) is held in the overlay; a stale read after the
+  /// row's end must not put the overlay's `stopping` back over `stopped`.
+  @Test func aStaleReadNeverPutsTheOverlayOverAStoppedRow() async throws {
+    let (model, transport) = try await open(
+      tasks: [F.task("a", updatedAt: PhoneFixture.at(1))], refetchDelay: .zero)
+    transport.script(
+      .backgroundTaskStop,
+      [stopReply([F.task("a", status: "stopping", updatedAt: PhoneFixture.at(20))])])
+    await model.stopBackgroundTask(id: "a")
+    let marker = F.task("m", startedAt: PhoneFixture.at(50))
+    transport.setRead(
+      ThreadRead.Result(
+        thread: PhoneFixture.thread(), turns: [], items: [], requests: [],
+        backgroundTasks: [F.task("a", updatedAt: PhoneFixture.at(10)), marker]))
+    transport.emit(
+      F.event(
+        .backgroundTaskChanged,
+        F.task("a", status: "stopped", endedAt: PhoneFixture.at(30), updatedAt: PhoneFixture.at(30))))
+    try await waitUntil("the read") { state(model, "m") != nil }
+    #expect(state(model, "a") == .stopped)
+    await model.disconnect()
+  }
+
   @Test func aReadDuringAStopStillShowsStoppingUntilItFails() async throws {
     let (model, transport) = try await open(
       tasks: [F.task("a", updatedAt: PhoneFixture.at(1))], refetchDelay: .zero)
@@ -413,6 +460,16 @@ enum BackgroundTaskFixture {
     #expect(BackgroundTaskMerge.merged(read: [older], over: ["a": overlay]) == [overlay])
     #expect(BackgroundTaskMerge.merged(read: [equal], over: ["a": overlay]) == [equal])
     #expect(BackgroundTaskMerge.merged(read: [newer], over: ["a": overlay]) == [newer])
+  }
+
+  @Test func aFoldedReadKeepsEndedAndNewerRowsAndDropsMissingOnes() {
+    let failed = F.task("a", status: "failed", endedAt: PhoneFixture.at(5), updatedAt: PhoneFixture.at(5))
+    let newer = F.task("b", title: "newer", updatedAt: PhoneFixture.at(20))
+    let gone = F.task("c")
+    let read = [F.task("a", updatedAt: PhoneFixture.at(9)), F.task("b", updatedAt: PhoneFixture.at(10))]
+    #expect(BackgroundTaskMerge.folded(read: read, over: [failed, newer, gone]) == [failed, newer])
+    let caughtUp = F.task("b", title: "caught up", updatedAt: PhoneFixture.at(30))
+    #expect(BackgroundTaskMerge.folded(read: [caughtUp], over: [newer]) == [caughtUp])
   }
 
   @Test func anOverlayRowNotInTheReadIsDropped() {

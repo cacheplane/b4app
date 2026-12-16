@@ -1243,7 +1243,7 @@ public final class WorkspaceModel {
       let requests = projectRequests(read, revision: requestRevision)
       let next = ThreadDetail(
         thread: read.thread, turns: read.turns, items: read.items, requests: requests,
-        backgroundTasks: readBackgroundTasks(read.backgroundTasks))
+        backgroundTasks: readBackgroundTasks(read.backgroundTasks, threadId: id))
       // A reload of the open thread mid-reply keeps the text streamed so far: the next delta appends
       // to it, and only a completion or the turn's end ends it, as without the reload.
       keepStreams(from: detail, to: next)
@@ -1711,7 +1711,7 @@ public final class WorkspaceModel {
       current.turns = read.turns
       current.items = read.items
       current.requests = requests
-      current.backgroundTasks = readBackgroundTasks(read.backgroundTasks)
+      current.backgroundTasks = readBackgroundTasks(read.backgroundTasks, threadId: threadId)
       // No turn runs any more: a stream whose `turn.finished` never arrived does not stay live. A
       // read issued before the running turn was known lacks it, and says nothing about it.
       if current.activeTurn == nil, !predatesRunningTurn(threadId, turns: read.turns) {
