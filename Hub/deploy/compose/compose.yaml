@@ -15,7 +15,7 @@ services:
   db:
     # Pin the major. A data directory written by one PostgreSQL major will not start under another;
     # moving to 18 means a dump and restore, not a changed tag.
-    image: postgres:17
+    image: public.ecr.aws/docker/library/postgres:17
     environment:
       POSTGRES_DB: b4hub
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
@@ -74,7 +74,7 @@ services:
     restart: unless-stopped
 
   caddy:
-    image: caddy:2
+    image: public.ecr.aws/docker/library/caddy:2
     profiles: [tls]
     ports:
       - "80:80"
