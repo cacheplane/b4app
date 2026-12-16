@@ -452,7 +452,19 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
   /// now runs as wanted or no process is live. Throws what a restart would not fix. `workingDirectory`
   /// is the send's, for the folder confirmation (a folder inside it counts as listed).
   private func settle(id: String, wanted: Settings, workingDirectory: String) async throws -> String? {
-    guard let live = sessions[id], await live.isRunning, let current = applied[id] else { return nil }
+    guard let live = sessions[id], await live.isRunning, var current = applied[id] else { return nil }
+    // Claude Code changes its own mode (an approved ExitPlanMode leaves plan): what was applied follows
+    // what it reports, so a send still in the old mode asks for it again (D-312). A permission left to
+    // Claude Code's settings (nil) has nothing to drift from.
+    if current.permission != nil, let reported = await live.reportedPermissionMode,
+      reported != current.permission
+    {
+      logger.info(
+        "Claude Code moved itself from \(current.permission ?? "", privacy: .public) to \(reported, privacy: .public)"
+      )
+      applied[id]?.permission = reported
+      current.permission = reported
+    }
     if wanted.model != current.model {
       if let cause = try await ask("set_model", { try await live.setModel(wanted.model) }) { return cause }
       applied[id]?.model = wanted.model
