@@ -1,7 +1,14 @@
 ## 2026-12-15: Background tasks on the Mac
 
 - **What was run.** On the branch `blove/bg-tasks-screens` (D-307, Phase A of plan 6), from the worktree root.
-  <<GATES>>
+  At `01623468` (after merging plan 5's `d9c85952`), with `B4APP_TEST_POSTGRES_DIR` naming a short scratch directory. No test was re-run.
+  - `swift build`: Build complete.
+  - `swift test`, in CI's two processes: `SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=8 swift test --filter "WorkspaceStorageTests|CoordinatorTests"`: 814 tests in 108 suites passed; `swift test --skip "WorkspaceStorageTests|CoordinatorTests"`: 2383 tests in 251 suites passed.
+  - `swift format lint --strict --recursive Sources Tests Apps Package.swift`: no output, exit 0.
+  - `./Scripts/generate-project.sh`, then `xcodebuild build` for `B4App-macOS` (`platform=macOS`) and `B4App-iOS` (`generic/platform=iOS Simulator`): both succeeded.
+  - `./Scripts/test-ios-layout.sh`: the whole iOS layout suite, 15 of 15 passed (the phone's list draws the new `kept` rows and accessories).
+  - `Scripts/docs-index.sh --check`: passes with the decision numbered D-307.
+  - An earlier whole-package `swift test` in one process (before the review fixes) had three of plan 5's coordinator timer tests time out under load (`BackgroundTaskServiceTests`, `BackgroundTaskStopTests`); they passed alone (42 of 42) and in the split run above.
 - **A fix found by review and made test first.** `markTasksSeen` parsed the newest failed row's `endedAt` into a `Date` and formatted it back, which loses a millisecond about half the time (`…:00.002Z` came back as `…:00.001Z`), so the coordinator, which counts a failure unseen while `endedAt COLLATE "C" > tasksSeenAt`, would have kept it unseen. `BackgroundTasksModelTests.aSeenStampKeepsTheStoredEndStringItself` failed first (sent `2026-10-26T07:35:00.001Z` for an end of `.002Z`) and passes now that the stamp is chosen as a string; `swift test --filter BackgroundTask`: 158 tests in 16 suites passed.
 - **Renders looked at** (`ListSnapshotTests` with `B4APP_SNAPSHOT_DIR`; each in light and dark):
   - `inspectorPanel-tiles`: the panel at 300 pt, header "Background · 3 running" with "Stop all" trailing, then two columns of 134 pt square tiles. Running: a monitor ("1:02:06", "Monitor", the command middle-truncated), the dev server ("2:06", the command, `localhost:5173` in `accent` middle-truncated to "localh…t:5173" beside the copy control), and a stopping tile (the ring without the arc, a spinner in Stop's place, "0:41"). "Ended", then Failed and Lost in `danger` with `danger` dots, Completed and Stopped in ink with the small finished dot. Each tile's content fits inside its square with room above; the commands cut in the middle on one line. Colours and outlines read in both appearances; the spinner is faint in dark.
