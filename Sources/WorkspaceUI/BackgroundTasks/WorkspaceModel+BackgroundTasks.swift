@@ -1,6 +1,12 @@
 import Foundation
 import WorkspaceProtocol
 
+/// An ask to show a thread's background tasks; `serial` counts the asks (`WorkspaceModel.showBackground`).
+public nonisolated struct BackgroundRequest: Equatable, Sendable {
+  public var threadId: String
+  public var serial: Int
+}
+
 /// How the open thread's task rows are kept: by event on the Mac, by the read on the phone.
 enum BackgroundTaskMerge {
   /// `incoming` folded into `current`, sorted by `(startedAt, id)`. A terminal row never reopens, and an

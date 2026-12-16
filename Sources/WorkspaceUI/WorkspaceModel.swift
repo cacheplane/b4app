@@ -458,6 +458,9 @@ public final class WorkspaceModel {
   @ObservationIgnored var pendingStops: [String: String] = [:]
   /// Thread id to the `tasksSeenAt` last sent for it, kept until its failures are seen to be 0 again.
   @ObservationIgnored var tasksSeenSent: [String: String] = [:]
+  /// The last ask to show a thread's background tasks (`showBackground(threadId:)`); the Mac's shell
+  /// opens its right panel on a change. Only the palette's command asks.
+  public private(set) var backgroundRequest: BackgroundRequest?
   /// Each Mac's presence by device id, from `host.presence`; only `MirrorTransport` emits it.
   public internal(set) var hostPresence: [String: HostPresence] = [:]
   /// The phone's own hub link, from `host.presence`; nil until reported (always, on the Mac).
@@ -770,6 +773,12 @@ public final class WorkspaceModel {
         do { try await clock.sleep(until: retryAt, tolerance: nil) } catch { return }
       }
     }
+  }
+
+  /// Asks for the thread's background tasks: the Mac's shell opens its right panel on "tasks". Counted,
+  /// so asking twice asks twice.
+  public func showBackground(threadId: String) {
+    backgroundRequest = BackgroundRequest(threadId: threadId, serial: (backgroundRequest?.serial ?? 0) + 1)
   }
 
   /// Moves the iPhone to the thread column (the root view watches `detailRequest`).
