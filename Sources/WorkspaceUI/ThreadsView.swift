@@ -133,7 +133,21 @@ struct ThreadDetailView: View {
       Text("The title is local to this app; the runtime's own history is not changed.")
     }
     .deleteThreadAlert(model: model, thread: $deleting)
+    #if os(iOS)
+      .navigationDestination(isPresented: backgroundPageOpen) {
+        BackgroundPage(model: model, thread: thread)
+      }
+    #endif
   }
+
+  #if os(iOS)
+    /// The Background page is pushed while the model says it is this thread's; leaving it closes it.
+    private var backgroundPageOpen: Binding<Bool> {
+      Binding(
+        get: { model.backgroundPage == thread.id },
+        set: { if !$0 { model.closeBackgroundPage() } })
+    }
+  #endif
 
   /// The iPhone shows the thread as one of its tabs' pages (D-288): while it is the current tab on
   /// screen and is read, or once it is.

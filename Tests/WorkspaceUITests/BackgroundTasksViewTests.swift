@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 import WorkspaceProtocol
 
@@ -42,6 +43,15 @@ private typealias F = BackgroundTaskFixture
     #expect(TaskBadge.of(runningTasks: 2, failedTasks: 1) == .failed)
     #expect(TaskBadge.of(runningTasks: 2, failedTasks: 0) == .running(2))
     #expect(TaskBadge.of(runningTasks: 0, failedTasks: 0) == .plain)
+  }
+}
+
+@Suite struct BackgroundPageLayoutTests {
+  @Test func thePageIsTwoColumnsUntilAccessibilitySizes() {
+    #expect(BackgroundPageLayout.columns(for: .large) == 2)
+    #expect(BackgroundPageLayout.columns(for: .xxxLarge) == 2)
+    #expect(BackgroundPageLayout.columns(for: .accessibility1) == 1)
+    #expect(BackgroundPageLayout.columns(for: .accessibility5) == 1)
   }
 }
 
@@ -90,6 +100,27 @@ private typealias F = BackgroundTaskFixture
       // The window is shorter than the content, so the document is its content: 12 + 134 + 8 + 134 + 12.
       // One column would be taller (three rows).
       #expect(abs(height - (2 * 134 + 8 + 2 * 12)) <= 4)
+      await model.disconnect()
+    }
+
+    @Test func twoFixedColumnsInside16ptMargins() async throws {
+      let tasks = (1...2).map { F.task("r\($0)", startedAt: PhoneFixture.at(Double($0))) }
+      let (model, _) = try await open(tasks: tasks)
+      let window = SnapshotWindow(
+        rootView: BackgroundTasksView(
+          model: model, thread: model.detail?.thread, isOnScreen: false, columns: 2, margin: 16
+        )
+        .frame(width: 402, height: 150),
+        size: CGSize(width: 402, height: 150))
+      defer { window.window.close() }
+      window.host.layoutSubtreeIfNeeded()
+      let scroll = try #require(Self.scrollView(in: window.host))
+      let height = scroll.documentView?.frame.height ?? 0
+      // The host is shorter than one row, so the document is its content: one row of two square
+      // tiles, (402 - 32 - 8) / 2 = 181 a side, between 16 pt margins. (A scroll view's own
+      // `sizeThatFits` is its least height, so the document's height is the measure.)
+      let side = (402.0 - 32 - 8) / 2
+      #expect(abs(height - (side + 32)) <= 4)
       await model.disconnect()
     }
 
