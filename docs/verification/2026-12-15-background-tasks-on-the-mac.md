@@ -1,10 +1,10 @@
 ## 2026-12-15: Background tasks on the Mac, the Phase A gate (D-306)
 
-The gate for D-306 (Claude Code background tasks on the coordinator). Each section below is still `pending`. The gate run fills it in with what was seen, the commit it ran at, and how long it took.
+The gate for D-306 (Claude Code background tasks on the coordinator): what was seen, the commit it ran at, and how long it took.
 
 ### Gate commands
 
-Status: pending.
+Status: passed. The suites ran in CI's split (`WorkspaceStorageTests|CoordinatorTests` in one process capped at 8 tests at once, everything else in another), with `B4APP_TEST_POSTGRES_DIR` set; the live checks ran with Claude Code's environment scrubbed (`env -i` with `HOME`, `PATH` and `USER`).
 
 ```bash
 swift build && swift test
@@ -15,10 +15,12 @@ env -i HOME="$HOME" PATH="$PATH" USER="$USER" B4APP_LIVE_CLAUDE=1 B4APP_TEST_POS
 
 | Command | Commit | Result |
 |---|---|---|
-| `swift build && swift test` | pending | pending |
-| `swift format lint --strict ...` | pending | pending |
-| `Scripts/docs-index.sh --check` | pending | pending |
-| `ClaudeOpenWorkLiveTests` (live, Claude Code 2.1.282) | pending | pending |
+| `swift build && swift test` | 7a1d34d5 | Passed: 823 tests (storage and coordinator) and 2283 (the rest). At 6fd44680 an earlier run had 8 issues, none in this branch's code: `AccountCommandTests.logoutStopsAServerStartInFlight` ran out its 10 s under load and passed alone, and `PostgresServerTests` lacked this worktree's `.build/postgres`, then passed. |
+| `swift format lint --strict ...` | 7a1d34d5 | Clean. |
+| `Scripts/docs-index.sh --check` | 7a1d34d5 | Passed. |
+| `ClaudeOpenWorkLiveTests` (live, Claude Code 2.1.282) | 7a1d34d5 | 4 of 4 passed in 87 s. |
+| `ClaudeBackgroundTaskLiveTests` (live, checks 1 to 6) | 6fd44680 | 6 of 6 passed in 820 s; check 5 held a shell for about 12 minutes. `ClaudeOpenWorkLiveTests` also passed 4 of 4 in that run. |
+| `BackgroundTaskServiceTests` and `BackgroundTaskStopTests`, uncapped, three runs | 7a1d34d5 | 48 of 48 each time, 4 to 5 s, with the grace and stop fallback fired by test hooks (one real-timer test per timer is kept). |
 
 ### Dev-coordinator check
 
@@ -95,4 +97,5 @@ Afterwards the Mac left the hub (`hub leave`). The coordinator, the hub and its 
 
 ### Not run here
 
-Pending.
+- A deployed hub. Prod was on hub-v0.6.0, without the table, when the check ran; joining the test hub needs an operator's enrollment code or the owner's passkey. The hub ran from this tree's `Hub/` with `cargo`, on its own throwaway PostgreSQL, and its code is unchanged since 287af138 (#320). The Docker image build stalled for over an hour on the base image's metadata and was stopped.
+- The phone, the Mac's panel, and Codex: the mirror plan, the screens plan, and Phase B.
