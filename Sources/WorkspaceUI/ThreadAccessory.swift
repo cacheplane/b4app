@@ -66,7 +66,25 @@ enum ThreadAccessoryLayout {
 }
 
 extension WorkspaceModel {
-  /// What a thread's row carries in its accessories slot, any order. None yet: background tasks add
-  /// the running and failed markers.
-  func accessories(for thread: ConversationThread) -> [ThreadAccessory] { [] }
+  /// What a thread's row carries in its accessories slot, any order: the background tasks' marker, by
+  /// `TaskBadge`. One id for the failure and the count, so a change swaps the marker in place.
+  func accessories(for thread: ConversationThread) -> [ThreadAccessory] {
+    let running = thread.activity?.runningTasks ?? 0
+    switch TaskBadge.of(runningTasks: running, failedTasks: thread.activity?.failedTasks ?? 0) {
+    case .failed:
+      return [
+        ThreadAccessory(
+          id: "tasks", priority: 100, symbol: "play.fill", text: "failed", tint: .danger,
+          spokenLabel: "a background task failed")
+      ]
+    case .running(let count):
+      return [
+        ThreadAccessory(
+          id: "tasks", priority: 100, symbol: "play.fill", text: "\(count)", tint: .running,
+          spokenLabel: count == 1 ? "1 background task running" : "\(count) background tasks running")
+      ]
+    case .plain:
+      return []
+    }
+  }
 }

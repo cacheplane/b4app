@@ -30,8 +30,8 @@ struct B4AppMac: App {
 
   var body: some Scene {
     WindowGroup("Personal Agent Workspace") {
+      // The window's minimum (900 by 600, wider while the right panel is open) is the root view's.
       WorkspaceRootView(model: sharedModel)
-        .frame(minWidth: LLA.Metrics.minimumWindow.width, minHeight: LLA.Metrics.minimumWindow.height)
         .task { CoordinatorHost.wire(sharedModel) }
         // A `b4app*://auth` callback opened outside Apple's session (a stray or replayed redirect)
         // belongs to no ceremony: it is dropped here, unread, and opens no second window.

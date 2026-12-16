@@ -3,7 +3,7 @@
 recorded from Claude Code 2.1.282 (docs/research/2026-10-30-claude-cli-stream-protocol.md and the
 2026-10-31 probe). Behavior is scripted by the user text: "tool" asks for a Bash permission,
 "question" asks an AskUserQuestion, "elicitation" sends an MCP elicitation, "hang" waits for an
-interrupt, "crash" exits mid-turn, "fail" returns an error result, "brokenstep" runs a Bash step that fails and then fails the turn, "subagent" replays subagent-run.jsonl (a turn in which one Agent call runs
+interrupt, "exitplan [<mode>]" makes an approved ExitPlanMode call that leaves plan mode (for <mode>, else default) with only a status frame, "crash" exits mid-turn, "fail" returns an error result, "brokenstep" runs a Bash step that fails and then fails the turn, "subagent" replays subagent-run.jsonl (a turn in which one Agent call runs
 two tools, recorded on 2.1.282) frame by frame, and writes only the parent's lines to the transcript, as the
 real CLI does. Resuming session "missing" fails as
 the real CLI does; "missing-late" fails the same way, but its stderr line is written by a grandchild
@@ -17,7 +17,7 @@ the fake has reached line n, and the fake sends nothing new for it. The k-th use
 in every line sent, the uuid of the recording's k-th replayed owner message (a replayed user frame with
 no origin). Nothing else is sent for those messages and no transcript is written; afterwards the fake
 answers stdin as usual. FAKE_CLAUDE_LOG=<file> appends one JSON line for the argv at
-start, one per control request and one per user message (its text and uuid), in order; FAKE_CLAUDE_REJECT_CONTROL=<subtype>
+start, one per control request and one per user message (its text, uuid and the permission mode it found), in order; FAKE_CLAUDE_REJECT_CONTROL=<subtype>
 answers that control request with "Unsupported control request subtype: <subtype>" and no error code;
 FAKE_CLAUDE_REFUSE_CODE=<subtype>:<code> refuses that control request with the error_code <code> and a text naming a path.
 State is per process, as in Claude Code. set_model sets the applied model (null, absent and "default" give
@@ -163,7 +163,7 @@ def read():
     if msg.get("type") == "control_request":
         record_log({"control": msg["request"].get("subtype"), "request": msg["request"]})
     elif msg.get("type") == "user":
-        record_log({"user": msg["message"]["content"][0]["text"], "uuid": msg.get("uuid")})
+        record_log({"user": msg["message"]["content"][0]["text"], "uuid": msg.get("uuid"), "mode": current_mode})
     return msg
 
 
@@ -517,6 +517,25 @@ while True:
                     record({"type": frame["type"], "uuid": frame.get("uuid") or next_id("uuid"), "message": frame["message"]})
         continue
     reply = "Hello from fake Claude."
+    if "exitplan" in text:
+        # An approved ExitPlanMode call: Claude Code leaves plan mode by itself, for the mode the text's
+        # last word names (else default), and says so only in a status frame; nobody sent
+        # set_permission_mode. Outside plan mode the call changes nothing.
+        words = text.split()
+        target = words[-1] if words[-1] in VALID_MODES else "default"
+        tool_use_id = next_id("toolu")
+        message = {"id": next_id("msg"), "role": "assistant", "model": "claude-fake",
+                   "content": [{"type": "tool_use", "id": tool_use_id, "name": "ExitPlanMode", "input": {"plan": "1. Write the file."}}],
+                   "stop_reason": "tool_use"}
+        send({"type": "assistant", "message": message, "parent_tool_use_id": None, "uuid": next_id("uuid"), "user_message_uuid": user_uuid})
+        record({"type": "assistant", "uuid": next_id("uuid"), "message": message})
+        if current_mode == "plan":
+            current_mode = target
+            send({"type": "system", "subtype": "status", "status": None, "permissionMode": current_mode, "uuid": next_id("uuid")})
+        tool_result = {"type": "tool_result", "tool_use_id": tool_use_id, "content": "User has approved your plan.", "is_error": False}
+        send({"type": "user", "message": {"role": "user", "content": [tool_result]}, "parent_tool_use_id": None, "uuid": next_id("uuid")})
+        record({"type": "user", "uuid": next_id("uuid"), "message": {"role": "user", "content": [tool_result]}})
+        reply = "Leaving plan mode."
     if "tool" in text:
         request_id = next_id("req")
         tool_use_id = next_id("toolu")

@@ -122,6 +122,15 @@ struct Rig {
   }
 
   /// Each launch's arguments, in order.
+  /// The permission mode the fake was in when it read each user message, by its text.
+  func userModes() throws -> [String: String] {
+    var modes: [String: String] = [:]
+    for line in try logLines() {
+      if let text = line["user"]?.stringValue { modes[text] = line["mode"]?.stringValue }
+    }
+    return modes
+  }
+
   func launches() throws -> [[String]] {
     try logLines().compactMap { $0["argv"]?.arrayValue?.compactMap(\.stringValue) }
   }
@@ -785,6 +794,60 @@ func values(of flag: String, in argv: [String]) -> [String] {
     _ = try? await rig.turn(ref, "once more", permission: "bypassPermissions")
     #expect(try rig.controls("set_permission_mode").count == 2)
     #expect(try rig.launches().count == 1)
+    await rig.adapter.dispose()
+  }
+
+  /// A Bypass that Claude Code restricts leaves the mode that was applied before it: the next send in
+  /// that mode asks nothing and runs in it, and a later Bypass is asked for again, never restarted.
+  @Test func aRestrictedBypassLeavesTheAppliedModeAsItWas() async throws {
+    let rig = try Rig(environment: ["FAKE_CLAUDE_BYPASS": "restricted"])
+    let ref = try await rig.adapter.createSession(
+      NewSessionInput(workingDirectory: rig.workDir, permission: "acceptEdits"))
+    try await rig.completedTurn(ref, "hello", permission: "acceptEdits")
+    let refused = await #expect(throws: WorkspaceError.self) {
+      _ = try await rig.turn(ref, "hello again", permission: "bypassPermissions")
+    }
+    #expect(refused?.details?["reason"]?.stringValue == "bypass_unavailable")
+    #expect(refused?.details?["errorCode"]?.stringValue == "bypass_restricted")
+    try await rig.completedTurn(ref, "back", permission: "acceptEdits")
+    #expect(
+      try rig.controls("set_permission_mode").map { $0["request"]?["mode"]?.stringValue }
+        == ["bypassPermissions"])
+    #expect(try rig.userModes() == ["hello": "acceptEdits", "back": "acceptEdits"])
+    let again = await #expect(throws: WorkspaceError.self) {
+      _ = try await rig.turn(ref, "once more", permission: "bypassPermissions")
+    }
+    #expect(again?.details?["reason"]?.stringValue == "bypass_unavailable")
+    #expect(try rig.controls("set_permission_mode").count == 2)
+    #expect(try rig.launches().count == 1)
+    await rig.adapter.dispose()
+  }
+
+  /// An approved ExitPlanMode takes Claude Code out of plan mode by itself, reported only in a status
+  /// frame. The mode the adapter holds as applied follows it, so a thread still set to plan is put back
+  /// in plan on its next send rather than left running in the mode Claude Code chose.
+  @Test func plansOwnExitIsFollowedAndAThreadInPlanGoesBack() async throws {
+    let rig = try Rig()
+    let ref = try await rig.adapter.createSession(
+      NewSessionInput(workingDirectory: rig.workDir, permission: "plan"))
+    try await rig.completedTurn(ref, "exitplan", permission: "plan")
+    try await rig.completedTurn(ref, "next", permission: "plan")
+    #expect(
+      try rig.controls("set_permission_mode").map { $0["request"]?["mode"]?.stringValue } == ["plan"])
+    #expect(try rig.userModes() == ["exitplan": "plan", "next": "plan"])
+    #expect(try rig.launches().count == 1)
+    await rig.adapter.dispose()
+  }
+
+  /// A send in the mode Claude Code already moved to by itself asks nothing: applied is that mode.
+  @Test func aSendInTheModePlanLeftForAsksNothing() async throws {
+    let rig = try Rig()
+    let ref = try await rig.adapter.createSession(
+      NewSessionInput(workingDirectory: rig.workDir, permission: "plan"))
+    try await rig.completedTurn(ref, "exitplan acceptEdits", permission: "plan")
+    try await rig.completedTurn(ref, "next", permission: "acceptEdits")
+    #expect(try rig.controls("set_permission_mode").isEmpty)
+    #expect(try rig.userModes() == ["exitplan acceptEdits": "plan", "next": "acceptEdits"])
     await rig.adapter.dispose()
   }
 

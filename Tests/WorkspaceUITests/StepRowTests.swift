@@ -298,6 +298,14 @@ import WorkspaceProtocol
       StepRowView(row: row, streams: streams, open: open, toggle: {})
     }
 
+    /// The note follows the title on the same line: the title gives way, the row does not grow.
+    @Test func aBackgroundNoteStaysOnTheRowsLine() {
+      let long = command(String(repeating: "npm run dev ", count: 20))
+      var notedRow = long
+      notedRow.note = "Running in the background"
+      #expect(height(view(notedRow), width: 320) == height(view(long), width: 320))
+    }
+
     @Test func aRowIsOneLineCutAtItsTail() {
       let long = command(String(repeating: "swift test --filter Something ", count: 10))
       #expect(height(view(long), width: 320) == height(view(command("ls")), width: 320))

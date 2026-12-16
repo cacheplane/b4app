@@ -30,6 +30,7 @@ public nonisolated struct CommandID: RawRepresentable, Hashable, Sendable {
   public static let threadStop = CommandID("thread.stop")
   public static let threadCheckAgain = CommandID("thread.checkAgain")
   public static let threadAbandon = CommandID("thread.abandon")
+  public static let threadBackground = CommandID("thread.background")
   public static let draftEnvironment = CommandID("draft.environment")
   public static let draftChooseFolder = CommandID("draft.chooseFolder")
   public static let draftRuntime = CommandID("draft.runtime")
@@ -171,6 +172,9 @@ public enum CommandCatalog {
     CommandDefinition(
       .threadAbandon, "Abandon turn", symbol: "xmark.circle", aliases: ["give up", "unknown"]),
     CommandDefinition(
+      .threadBackground, "Show Background Tasks", symbol: "sidebar.trailing",
+      aliases: ["background", "tasks", "dev server", "terminals", "inspector"]),
+    CommandDefinition(
       .draftEnvironment, "Choose where it starts\u{2026}", symbol: "folder",
       aliases: ["environment", "folder", "place"], slash: "environment", slashAliases: ["env", "folder"],
       argument: .choice),
@@ -251,6 +255,7 @@ extension WorkspaceModel {
         list += [.threadModel, .threadPermission]
       }
       list.append(.threadNewWithRuntime)
+      list.append(.threadBackground)
       let turn = openTurn(of: id)
       if let turn, turn.status != .reconciling {
         list.append(.threadStop)
@@ -403,7 +408,7 @@ extension WorkspaceModel {
     }
     switch id {
     case .find, .commands, .openSettings, .connectionOpen, .threadOpen, .showArchived,
-      .draftEnvironment, .draftChooseFolder, .draftRuntime, .draftPermission:
+      .threadBackground, .draftEnvironment, .draftChooseFolder, .draftRuntime, .draftPermission:
       return .available
     case .newThread, .threadNewWithRuntime:
       return newThreadEntryReason.map(CommandAvailability.unavailable) ?? .available
@@ -710,6 +715,16 @@ extension WorkspaceModel {
       await stop()
       // A stop is a request: the turn's own state says when it has stopped.
       return relaysThroughHub ? .completed("Stop sent to your Mac") : settled("Stop requested")
+    case .threadBackground:
+      // The panel follows the selection, so a thread found in the palette is opened first, as "Open
+      // thread" opens it; then the Mac's shell opens its right panel on "tasks" and the phone pushes its page.
+      if selectedThreadId != threadId {
+        selectedThreadId = threadId
+        showDetailColumn()
+        Task { await openThread(id: threadId) }
+      }
+      showBackground(threadId: threadId)
+      return .completed("Background shown")
     case .threadCheckAgain:
       await reconcileThread(id: threadId)
       return settled("Checked")
