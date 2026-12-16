@@ -78,6 +78,8 @@ struct BackgroundTasksView: View {
   var isOnScreen: Bool
   var columns: Int? = nil
   var margin: CGFloat = LLA.Space.m
+  /// An accessibility identifier for the scroll view while there are tiles (the empty state keeps its own).
+  var scrollIdentifier: String? = nil
 
   private struct SeenKey: Equatable {
     var threadId: String?
@@ -129,6 +131,7 @@ struct BackgroundTasksView: View {
           }
           .padding(margin)
         }
+        .accessibilityIdentifier(scrollIdentifier ?? "background-tasks")
       } else {
         Text(BackgroundTasksContent.empty).llaSmallMuted().multilineTextAlignment(.center)
           .padding(margin)

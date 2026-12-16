@@ -20,20 +20,19 @@ enum BackgroundPageLayout {
     @Environment(\.scenePhase) private var scenePhase
 
     private var running: Int {
-      guard model.detail?.thread.id == thread.id else { return thread.activity?.runningTasks ?? 0 }
-      return model.detail?.thread.activity?.runningTasks ?? thread.activity?.runningTasks ?? 0
+      (model.detail?.thread.id == thread.id ? model.detail?.thread : nil).map {
+        $0.activity?.runningTasks ?? 0
+      } ?? thread.activity?.runningTasks ?? 0
     }
 
     var body: some View {
-      VStack(spacing: 0) {
-        if let notice = model.threadNotice(for: thread) {
-          HostNotice(message: notice)
-        }
-        BackgroundTasksView(
-          model: model, thread: thread, isOnScreen: scenePhase == .active,
-          columns: BackgroundPageLayout.columns(for: typeSize), margin: LLA.Metrics.margin
-        )
-        .accessibilityIdentifier("background-page")
+      BackgroundTasksView(
+        model: model, thread: thread, isOnScreen: scenePhase == .active,
+        columns: BackgroundPageLayout.columns(for: typeSize), margin: LLA.Metrics.margin,
+        scrollIdentifier: "background-page"
+      )
+      .safeAreaInset(edge: .top, spacing: 0) {
+        if let notice = model.threadNotice(for: thread) { HostNotice(message: notice) }
       }
       .background(LLA.Color.bg)
       .navigationTitle("Background")

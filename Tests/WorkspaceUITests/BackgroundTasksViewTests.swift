@@ -104,23 +104,23 @@ private typealias F = BackgroundTaskFixture
     }
 
     @Test func twoFixedColumnsInside16ptMargins() async throws {
-      let tasks = (1...2).map { F.task("r\($0)", startedAt: PhoneFixture.at(Double($0))) }
+      let tasks = (1...4).map { F.task("r\($0)", startedAt: PhoneFixture.at(Double($0))) }
       let (model, _) = try await open(tasks: tasks)
       let window = SnapshotWindow(
         rootView: BackgroundTasksView(
           model: model, thread: model.detail?.thread, isOnScreen: false, columns: 2, margin: 16
         )
-        .frame(width: 402, height: 150),
-        size: CGSize(width: 402, height: 150))
+        .frame(width: 402, height: 300),
+        size: CGSize(width: 402, height: 300))
       defer { window.window.close() }
       window.host.layoutSubtreeIfNeeded()
       let scroll = try #require(Self.scrollView(in: window.host))
       let height = scroll.documentView?.frame.height ?? 0
-      // The host is shorter than one row, so the document is its content: one row of two square
-      // tiles, (402 - 32 - 8) / 2 = 181 a side, between 16 pt margins. (A scroll view's own
+      // The host (300) is shorter than the content (402), so the document is its content: two rows of two square
+      // tiles 8 pt apart, (402 - 32 - 8) / 2 = 181 a side, between 16 pt margins. (A scroll view's own
       // `sizeThatFits` is its least height, so the document's height is the measure.)
       let side = (402.0 - 32 - 8) / 2
-      #expect(abs(height - (side + 32)) <= 4)
+      #expect(abs(height - (2 * side + 8 + 32)) <= 1)
       await model.disconnect()
     }
 
