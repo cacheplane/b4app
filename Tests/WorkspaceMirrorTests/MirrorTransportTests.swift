@@ -84,6 +84,37 @@ private final class WriteCounter: Sendable {
     await client.close()
   }
 
+  @Test func threadUpdateSetsTasksSeenAtAndAnnouncesTheThread() async throws {
+    let store = try MirrorStore.inMemory()
+    try store.saveLink(syncedLink)
+    _ = try store.apply(try fixtureAsStored())
+    let writes = WriteCounter()
+    let transport = MirrorTransport(store: store, version: "0.2.0", onLocalWrite: { writes.bump() })
+    let client = WorkspaceClient(transport: transport)
+    _ = try await client.ready()
+    let events = await client.events()
+    let updated = try await client.request(
+      ThreadUpdate.self, .init(threadId: "thread-1", tasksSeenAt: "2026-12-14T10:05:00Z"),
+      options: RequestOptions(operationId: "op-seen"))
+    #expect(updated.thread.tasksSeenAt == "2026-12-14T10:05:00.000Z")
+    #expect(writes.count == 1)
+    var received: [AdapterEvent] = []
+    for await envelope in events {
+      received.append(envelope.event)
+      if envelope.event.kind == .threadUpdated { break }
+    }
+    #expect(received.map(\.kind) == [.threadUpdated])
+    #expect(received.first?.threadId == "thread-1")
+    let bad = await #expect(throws: WorkspaceError.self) {
+      try await client.request(
+        ThreadUpdate.self, .init(threadId: "thread-1", tasksSeenAt: "yesterday"),
+        options: RequestOptions(operationId: "op-bad"))
+    }
+    #expect(bad?.code == .protocolInvalid && bad?.details?["reason"] == "invalid_timestamp")
+    #expect(writes.count == 1)
+    await client.close()
+  }
+
   @Test func transportRenamesAndPublishes() async throws {
     let store = try MirrorStore.inMemory()
     try store.saveLink(syncedLink)
