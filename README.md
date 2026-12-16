@@ -277,6 +277,14 @@ The hub (`Hub/`, a Rust service backed by PostgreSQL) mirrors conversations crea
 
 The hub image is published to GHCR as `ghcr.io/cacheplane/b4hub` (linux/amd64 and linux/arm64) by `.github/workflows/hub-image.yml`: tagged `sha-<commit>` and `main` on every change to `Hub/`, plus a `nightly` rebuild that is skipped when nothing changed. Each image carries a signed build-provenance attestation; check one with `gh attestation verify oci://ghcr.io/cacheplane/b4hub@sha256:<digest> -R cacheplane/b4app`. The first push creates the package private: the owner makes it public once in the package settings (GitHub, Packages, `b4hub`, Package settings, Change visibility). `.github/workflows/hub-ghcr-cleanup.yml` prunes old tags weekly; it only logs (dry run) until the repository variable `HUB_GHCR_CLEANUP_LIVE` is set to `true`.
 
+To build the image the hosted hubs run (`linux/amd64`) on an Apple-silicon Mac, or either architecture on any machine, without pushing it anywhere:
+
+```bash
+Hub/scripts/build-image.sh --check
+```
+
+It tags `b4hub:local-amd64` (`--platform linux/arm64` builds the other), and `--check` runs the image contract and the production Compose smoke test against it, which starts the hub under Docker's emulation and asks `/readyz`. The Dockerfile cross-compiles the hub rather than running the Rust compiler emulated (D-312); `docker buildx build --platform linux/amd64 Hub` does the same.
+
 To self-host a hub for real use (PostgreSQL, migrations, file secrets, optional Caddy TLS), see `Hub/deploy/compose/README.md`.
 
 The hosted hubs (`hub.b4.run` and `hub.test.b4.run`) are designed in `docs/deployment-architecture.md`. To run a hub yourself, `Hub/deploy/compose/README.md` covers Docker Compose and `Hub/chart/b4hub/README.md` covers Helm. The provisioning and operations runbooks for the hosted hubs live in `Infra/README.md`.
