@@ -62,6 +62,98 @@ import WorkspaceSync
     await model.disconnect()
   }
 
+  @Test func a_task_notification_opens_the_thread_with_its_background_page() async throws {
+    let transport = try mirroredTransport()
+    let model = WorkspaceModel(transportProvider: { transport })
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    model.requestOpenThread("thread-1", background: true)
+    try await waitUntil("detail") { model.detail?.thread.id == "thread-1" }
+    try await waitUntil("open completed") { model.pendingThreadOpen == nil }
+    #expect(model.backgroundPage == "thread-1")
+    await model.disconnect()
+  }
+
+  @Test func an_ordinary_open_pushes_no_page() async throws {
+    let transport = try mirroredTransport()
+    let model = WorkspaceModel(transportProvider: { transport })
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    model.requestOpenThread("thread-1")
+    try await waitUntil("detail") { model.detail?.thread.id == "thread-1" }
+    try await waitUntil("open completed") { model.pendingThreadOpen == nil }
+    #expect(model.backgroundPage == nil)
+    await model.disconnect()
+  }
+
+  @Test func a_task_open_of_a_thread_without_rows_still_pushes_the_page() async throws {
+    let transport = try mirroredTransport()
+    let model = WorkspaceModel(transportProvider: { transport })
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    model.requestOpenThread("thread-1", background: true)
+    try await waitUntil("open completed") {
+      model.detail?.thread.id == "thread-1" && model.pendingThreadOpen == nil
+    }
+    #expect(model.detail?.backgroundTasks.isEmpty == true)
+    #expect(model.backgroundPage == "thread-1")
+    await model.disconnect()
+  }
+
+  @Test func a_task_open_that_times_out_pushes_nothing() async throws {
+    let transport = try mirroredTransport()
+    let clock = TestClock()
+    let model = WorkspaceModel(transportProvider: { transport }, accountSource: .host)
+    model.clock = clock
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    model.requestOpenThread("not-synced", background: true)
+    try await waitUntil("first missing read finished") {
+      model.selectedThreadId == "not-synced" && !model.detailLoading
+    }
+    try await waitUntil("missing-thread retry scheduled") { clock.sleepingCount > 0 }
+    clock.advance(by: WorkspaceModel.threadOpenWait)
+    try await waitUntil("open timeout") { model.pendingThreadOpen == nil }
+    #expect(model.backgroundPage == nil)
+    #expect(model.lastError != nil)
+    await model.disconnect()
+  }
+
+  @Test func back_while_a_task_open_waits_pushes_nothing_later() async throws {
+    let (transport, store, fixture) = try mirrored(seedThread: false)
+    let clock = TestClock()
+    let model = WorkspaceModel(transportProvider: { transport }, accountSource: .host)
+    model.clock = clock
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    model.requestOpenThread("thread-1", background: true)
+    try await waitUntil("first missing read finished") {
+      model.selectedThreadId == "thread-1" && !model.detailLoading
+    }
+    model.cancelThreadOpen()
+    transport.publish(try store.apply(Array(fixture.dropFirst())))
+    clock.advance(by: WorkspaceModel.threadOpenWait)
+    try await model.refreshSnapshot()
+    #expect(model.backgroundPage == nil)
+    await model.disconnect()
+  }
+
+  @Test func a_later_plain_request_drops_the_background_flag() async throws {
+    let (transport, store, fixture) = try mirrored(seedThread: false)
+    let model = WorkspaceModel(transportProvider: { transport }, accountSource: .host)
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    model.requestOpenThread("thread-1", background: true)
+    try await waitUntil("first missing read finished") {
+      model.selectedThreadId == "thread-1" && !model.detailLoading
+    }
+    model.requestOpenThread("thread-1")
+    transport.publish(try store.apply(Array(fixture.dropFirst())))
+    try await waitUntil("detail") { model.detail?.thread.id == "thread-1" && model.pendingThreadOpen == nil }
+    #expect(model.backgroundPage == nil)
+    await model.disconnect()
+  }
+
   /// The alert can arrive while the phone is suspended, before its mirror has pulled the thread.
   /// Opening it must keep the intent until that row arrives, rather than declare it deleted.
   @Test(arguments: [false, true])

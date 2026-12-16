@@ -272,7 +272,10 @@ public final class WorkspaceModel {
   public var settingsVisible = false
   public var selectedThreadId: String? {
     didSet {
-      if selectedThreadId != oldValue { holdSelectedState(restart: true) }
+      if selectedThreadId != oldValue {
+        backgroundPage = nil
+        holdSelectedState(restart: true)
+      }
       if selectedThreadId == nil { leaveTabsToList() }
     }
   }
@@ -466,6 +469,12 @@ public final class WorkspaceModel {
   /// The last ask to show a thread's background tasks (`showBackground(threadId:)`); the Mac's shell
   /// opens its right panel on a change. Only the palette's command asks.
   public private(set) var backgroundRequest: BackgroundRequest?
+  /// The thread whose Background page is pushed over it (the iPhone); nil on the Mac and whenever it is not.
+  /// Cleared whenever the selection moves to another value, and with the workspace.
+  public internal(set) var backgroundPage: String?
+  /// Whether the pending open (`pendingThreadOpen`) was a task notification's: its thread opens with the
+  /// Background page pushed.
+  private var pendingBackgroundOpen = false
   /// The last ask to scroll the open transcript to a background task's launching step
   /// (`revealInTranscript(_:)`); `TranscriptView` reacts to a change.
   public internal(set) var transcriptReveal: TranscriptReveal?
@@ -719,11 +728,13 @@ public final class WorkspaceModel {
 
   /// Open a notification or widget's thread after the link is ready. A new thread may reach the
   /// phone's mirror after its notification, so missing phone reads wait briefly for sync to catch up.
-  public func requestOpenThread(_ id: String) {
+  /// `background` is a task notification's open: the thread opens with its Background page pushed.
+  public func requestOpenThread(_ id: String, background: Bool = false) {
     detailRequest += 1
     stopThreadOpen()
     lastError = nil
     pendingThreadOpen = id
+    pendingBackgroundOpen = background
     openRequestedThread()
   }
 
@@ -739,6 +750,7 @@ public final class WorkspaceModel {
     threadOpenTask?.cancel()
     threadOpenTask = nil
     pendingThreadOpen = nil
+    pendingBackgroundOpen = false
   }
 
   private func openRequestedThread() {
@@ -761,15 +773,19 @@ public final class WorkspaceModel {
       while !Task.isCancelled, pendingThreadOpen == id, generation == accountGeneration {
         if await loadDetail(id: id) {
           guard !Task.isCancelled, pendingThreadOpen == id, generation == accountGeneration else { return }
+          let background = pendingBackgroundOpen
           pendingThreadOpen = nil
+          pendingBackgroundOpen = false
           threadOpenTask = nil
           openTab(id, from: .explicit)
+          if background { backgroundPage = id }
           await markReadIfNeeded(threadId: id)
           return
         }
         guard !Task.isCancelled, pendingThreadOpen == id, generation == accountGeneration else { return }
         if clock.now >= deadline {
           pendingThreadOpen = nil
+          pendingBackgroundOpen = false
           threadOpenTask = nil
           dropSelection(of: id)
           lastError = "This thread is unavailable. Check your connection and try again."
@@ -787,6 +803,9 @@ public final class WorkspaceModel {
   /// so asking twice asks twice.
   public func showBackground(threadId: String) {
     backgroundRequest = BackgroundRequest(threadId: threadId, serial: (backgroundRequest?.serial ?? 0) + 1)
+    #if os(iOS)
+      openBackgroundPage(threadId: threadId)
+    #endif
   }
 
   /// Moves the iPhone to the thread column (the root view watches `detailRequest`).
@@ -2281,6 +2300,7 @@ public final class WorkspaceModel {
     taskOverlay = [:]
     pendingStops = [:]
     tasksSeenSent = [:]
+    backgroundPage = nil
     diagnosticsError = nil
     connections = []
     // Before the rows go, so emptying them prunes nothing into the store first.

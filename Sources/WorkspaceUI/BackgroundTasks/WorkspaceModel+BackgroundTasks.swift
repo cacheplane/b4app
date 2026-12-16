@@ -102,6 +102,25 @@ extension WorkspaceModel {
   }
 }
 
+// MARK: - The iPhone's page
+
+extension WorkspaceModel {
+  /// Pushes the thread's Background page, when it is the selected thread's.
+  public func openBackgroundPage(threadId: String) {
+    guard threadId == selectedThreadId else { return }
+    backgroundPage = threadId
+  }
+
+  public func closeBackgroundPage() { backgroundPage = nil }
+
+  /// Whether the open detail is this thread's and holds task rows, running or ended: the capsule that
+  /// opens the page.
+  public func showsBackgroundCapsule(for thread: ConversationThread) -> Bool {
+    guard let detail, detail.thread.id == thread.id else { return false }
+    return !detail.backgroundTasks.isEmpty
+  }
+}
+
 // MARK: - Show in Transcript
 
 extension WorkspaceModel {

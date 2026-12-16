@@ -107,7 +107,8 @@ struct WorkspaceShell: View {
     #if os(macOS)
       return appearsActive
     #else
-      return horizontalSizeClass != .compact || compactColumn == .detail
+      // The Background page covers the transcript, so a reply under it is not read.
+      return model.backgroundPage == nil && (horizontalSizeClass != .compact || compactColumn == .detail)
     #endif
   }
 
