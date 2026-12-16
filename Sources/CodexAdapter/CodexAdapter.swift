@@ -65,9 +65,10 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
     self.executablePath = executablePath
     self.environment = environment
     self.clientVersion = clientVersion
+    // A value of zero or less (or not a number) keeps the default: it would list without a pause.
     terminalPoll =
-      environment["B4APP_CODEX_TERMINAL_POLL"].flatMap(Double.init).map { Duration.seconds($0) }
-      ?? .seconds(10)
+      environment["B4APP_CODEX_TERMINAL_POLL"].flatMap(Double.init)
+      .flatMap { $0 > 0 ? Duration.seconds($0) : nil } ?? .seconds(10)
     (eventStream, eventContinuation) = AsyncStream<AdapterEvent>.makeStream()
   }
 
@@ -360,6 +361,10 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
       }
       loadedThreads.insert(ref.nativeSessionId)
       // A resumed thread's terminals may have changed while it was not loaded: list them once now.
+      // Its snapshot names only tasks this process handed over, so after a fresh app server it names
+      // none. That is right only because no task row outlives its app server: the coordinator ends
+      // every open row when the runtime exits (`runtimeExited`) or the coordinator starts
+      // (`coordinatorRestarted`). If rows ever survived a restart, this snapshot would end them.
       startPoll(threadId: ref.nativeSessionId, listFirst: true)
       return result
     } catch {
@@ -755,9 +760,7 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
     polls[threadId] = (
       token,
       Task { [weak self] in
-        if listFirst { _ = await self?.listTerminals(threadId: threadId) }
-        await self?.pollTerminals(threadId: threadId)
-        await self?.pollEnded(threadId: threadId, token: token)
+        await self?.pollTerminals(threadId: threadId, token: token, listFirst: listFirst)
       }
     )
   }
@@ -767,12 +770,32 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
   /// vanished: the coordinator's grace ends its row, and its late `item/completed`, if one comes, still
   /// ends it here). A failed list is an unreported snapshot and the poll goes on. Cancelled at `.exited`,
   /// at `dispose` and when the thread is deleted; a cancelled poll yields nothing further.
-  private func pollTerminals(threadId: String) async {
+  ///
+  /// The poll clears its own entry (`token`) as it ends, in the same actor step as its last check, so a
+  /// hand-over can never see an entry that is about to go and skip starting a poll. A task handed over
+  /// while a list was in flight is not in that list, so a list that names none of the tasks ends the
+  /// poll only when no task was handed over meanwhile.
+  private func pollTerminals(threadId: String, token: Int, listFirst: Bool) async {
+    defer { if polls[threadId]?.token == token { polls[threadId] = nil } }
+    if listFirst {
+      let before = Set(terminals.tasks(threadId: threadId).keys)
+      if await listTerminals(threadId: threadId) == false, !handedOver(since: before, threadId: threadId) {
+        return
+      }
+    }
     while !terminals.tasks(threadId: threadId).isEmpty {
       try? await Task.sleep(for: terminalPoll)
       guard !Task.isCancelled, !terminals.tasks(threadId: threadId).isEmpty else { return }
-      if await listTerminals(threadId: threadId) == false { return }
+      let before = Set(terminals.tasks(threadId: threadId).keys)
+      if await listTerminals(threadId: threadId) == false, !handedOver(since: before, threadId: threadId) {
+        return
+      }
     }
+  }
+
+  /// Whether the thread has a task that was not among `before`.
+  private func handedOver(since before: Set<String>, threadId: String) -> Bool {
+    !Set(terminals.tasks(threadId: threadId).keys).subtracting(before).isEmpty
   }
 
   /// One list of the thread's terminals, reported as a snapshot of its tasks. True when it named one of
@@ -803,10 +826,6 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
         connectionId: connectionId, nativeThreadId: threadId, adapterGeneration: loadedGeneration,
         nativeIds: named, reported: true))
     return !named.isEmpty
-  }
-
-  private func pollEnded(threadId: String, token: Int) {
-    if polls[threadId]?.token == token { polls[threadId] = nil }
   }
 
   private func cancelPoll(threadId: String) {

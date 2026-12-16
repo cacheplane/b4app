@@ -318,6 +318,13 @@ private func isTaskEvent(_ event: AdapterEvent) -> Bool {
     return adapter
   }
 
+  @Test(arguments: [
+    ("0", Duration.seconds(10)), ("-1", .seconds(10)), ("soon", .seconds(10)), ("0.5", .milliseconds(500)),
+  ])
+  func aPollOfZeroOrLessKeepsTheDefault(value: String, poll: Duration) async {
+    #expect(await makeAdapter(["B4APP_CODEX_TERMINAL_POLL": value]).terminalPoll == poll)
+  }
+
   @Test func theListIsPolledWhileATaskIsOpen() async throws {
     let adapter = await pollingAdapter()
     let collector = EventCollector(adapter.events())
@@ -341,11 +348,14 @@ private func isTaskEvent(_ event: AdapterEvent) -> Bool {
     let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
     _ = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "leave quick"))
     _ = try await ended(collector)
-    // A list already asked when the end arrived may still be answered; none is asked after it.
-    try await Task.sleep(for: .milliseconds(150))
-    let lists = try recorded("thread/backgroundTerminals/list", in: file).count
+    // Counted from the ended report: at most the one list already asked when the end arrived (recorded
+    // late under load), and none after it.
+    let atEnd = try recorded("thread/backgroundTerminals/list", in: file).count
+    try await Task.sleep(for: .milliseconds(500))
+    let settled = try recorded("thread/backgroundTerminals/list", in: file).count
+    #expect(settled <= atEnd + 1)
     try await Task.sleep(for: .milliseconds(400))
-    #expect(try recorded("thread/backgroundTerminals/list", in: file).count == lists)
+    #expect(try recorded("thread/backgroundTerminals/list", in: file).count == settled)
     await adapter.dispose()
   }
 
