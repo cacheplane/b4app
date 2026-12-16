@@ -113,6 +113,40 @@ private func storedDensity(_ db: WorkspaceDatabase) throws -> String? {
     #expect(try db.environment(id: "p1")?.name == "Renamed")
   }
 
+  @Test func aPhonesTasksSeenAtMergesByClock() throws {
+    let db = try WorkspaceDatabase.temporary()
+    try seed(db)
+    let at = stamp(epochMillis() + 1_000, phone)
+    let applied = try db.applyRemote(
+      [remote(phone, at, "threads", "t1", column: "tasksSeenAt", value: "2026-12-15T10:00:00.000Z")],
+      ownDeviceId: mac, macDeviceIds: [mac], cursor: 3)
+    #expect(applied.applied == 1 && applied.skipped == 0)
+    #expect(try db.thread(id: "t1")?.tasksSeenAt == "2026-12-15T10:00:00.000Z")
+    let older = stamp(epochMillis() + 500, phone)
+    let loses = try db.applyRemote(
+      [remote(phone, older, "threads", "t1", column: "tasksSeenAt", value: "2026-12-14T10:00:00.000Z")],
+      ownDeviceId: mac, macDeviceIds: [mac], cursor: 4)
+    #expect(loses.applied == 0)
+    #expect(try db.thread(id: "t1")?.tasksSeenAt == "2026-12-15T10:00:00.000Z")
+    #expect(try db.columnClock(table: "threads", rowId: "t1", column: "tasksSeenAt") == at)
+  }
+
+  @Test func aRemoteBackgroundTaskChangeIsSkipped() throws {
+    let db = try WorkspaceDatabase.temporary()
+    try seed(db)
+    let result = try db.applyRemote(
+      [
+        remote(
+          phone, stamp(epochMillis() + 1_000, phone), "backgroundTasks", "task1", "insert",
+          value: ["id": "task1", "threadId": "t1", "status": "running"])
+      ], ownDeviceId: mac, macDeviceIds: [mac], cursor: 5)
+    #expect(result.skipped == 1 && result.applied == 0)
+    let count = try db.read {
+      try $0.execute("SELECT count(*) AS n FROM \"backgroundTasks\"").rows.first?.text("n")
+    }
+    #expect(count == "0")
+  }
+
   @Test func aPhonePermissionChangeIsApplied() throws {
     let db = try WorkspaceDatabase.temporary()
     try seed(db)

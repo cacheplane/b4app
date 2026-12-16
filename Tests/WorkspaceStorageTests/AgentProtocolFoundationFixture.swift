@@ -16,6 +16,7 @@ enum AgentProtocolFoundationFixture {
     "0006_usage", "0007_connection_usage", "0008_thread_delete", "0009_thread_runtime_choice",
     "0010_owned_rows", "0011_environments", "0012_app_folders", "0013_view_settings",
     "0014_connection_commands", "0015_density", "0016_turn_open_work", "0017_agent_protocol",
+    "0018_background_tasks",
   ]
 
   static let protocolTables = [
@@ -244,7 +245,7 @@ enum AgentProtocolFoundationFixture {
   }
 
   static func preservationPrefix(_ originalNames: [String], expectedCount: Int) throws -> PreservationPrefix {
-    guard (8...17).contains(expectedCount), originalNames.count == expectedCount,
+    guard (8...18).contains(expectedCount), originalNames.count == expectedCount,
       Set(originalNames).count == expectedCount,
       originalNames == Array(migrations.prefix(expectedCount))
     else { throw Failure.canonicalSet }
@@ -267,7 +268,7 @@ enum AgentProtocolFoundationFixture {
       "authMode": 17, "authHeaderName": 17, "protocolRetiredAt": 17, "protocolRetiredReason": 17,
     ],
     "turns": ["openWork": 16, "origin": 16],
-    "threads": ["model": 9, "permission": 9], "hubLink": ["ownedAs": 10],
+    "threads": ["model": 9, "permission": 9, "tasksSeenAt": 18], "hubLink": ["ownedAs": 10],
   ]
 
   static func introducedColumns(after source: PreservationPrefix, table: String) -> [String] {
@@ -303,11 +304,12 @@ enum AgentProtocolFoundationFixture {
         ? appFolderDataTables
         : source.count >= 11 ? legacyDataTables.map { currentTable(old: $0) } : legacyDataTables
     let expectedTables =
-      sourceTables + (source.count == 17 ? protocolTables : [])
+      sourceTables + (source.count >= 17 ? protocolTables : [])
+      + (source.count >= 18 ? ["backgroundTasks"] : [])
       + ["schemaMigrations", "hubLink"]
     guard tables == Set(expectedTables) else { throw Failure.schema }
     for table in protocolTables {
-      guard tables.contains(table) == (source.count == 17) else { throw Failure.schema }
+      guard tables.contains(table) == (source.count >= 17) else { throw Failure.schema }
     }
     guard tables.contains("appFolders") == (source.count >= 12),
       tables.contains("viewSettings") == (source.count >= 13)
@@ -320,7 +322,7 @@ enum AgentProtocolFoundationFixture {
   static func requireIntroducedSQLDefaults(
     _ raw: PostgresConnection, source: PreservationPrefix, table: String, originalRows: [String]
   ) throws {
-    _ = try preservationPrefix(raw, expectedCount: 17)
+    _ = try preservationPrefix(raw, expectedCount: 18)
     let destination = currentTable(old: table)
     let columns = introducedColumns(after: source, table: table)
     guard !columns.isEmpty else { return }

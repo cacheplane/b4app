@@ -245,6 +245,9 @@ public protocol AgentAdapter: Sendable {
   /// the user item `itemId` of that turn; the adapter names it by that id so its echo links to the item.
   /// Only the event stream makes a new turn row for it (if the turn ended first), never this return.
   func steer(_ ref: NativeSessionRef, turn: ActiveTurnRef, text: String, itemId: String) async throws
+  /// Stop one background task of the session. Its end arrives as a `backgroundTaskReported` event; the
+  /// coordinator never marks it ended on this return alone.
+  func stopBackgroundTask(_ ref: NativeSessionRef, nativeId: String, stopHandle: String?) async throws
 }
 
 extension AgentAdapter {
@@ -271,6 +274,14 @@ extension AgentAdapter {
       .unsupportedCapability,
       "Sending during a running turn arrives with the Claude Code and Codex adapter changes of the send-during-a-turn plan."
     )
+  }
+
+  /// An adapter that cannot stop a background task says so; it never reports a stop that did not happen.
+  public func stopBackgroundTask(_ ref: NativeSessionRef, nativeId: String, stopHandle: String?) async throws
+  {
+    throw WorkspaceError(
+      .unsupportedCapability,
+      "Stopping a background task arrives with the background tasks work for this runtime.")
   }
 }
 

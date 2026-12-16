@@ -41,9 +41,19 @@ public enum EventKind: String, Codable, Sendable, CaseIterable {
   /// Output a running tool printed (Codex's `item/commandExecution/outputDelta`), keyed by the item's
   /// native id; `payload["delta"]` is the text. Adapters emit it; the coordinator adds it to the stored
   /// item's `aggregatedOutput` and tells clients with `tool.started`, so no client sees this kind.
+  case toolOutputDelta = "tool.output_delta"
+  /// An adapter's report of one background task; `payload` is a `BackgroundTaskReport`. The coordinator
+  /// folds it into the task's row and tells clients with `background_task.changed`, so no client sees it.
+  case backgroundTaskReported = "background_task.reported"
+  /// The tasks a runtime says are open now: `payload["nativeIds"]` and `payload["reported"]`. Adapter to
+  /// coordinator only, so no client sees it.
+  case backgroundTaskSnapshot = "background_task.snapshot"
+  /// A background task's row changed. `payload["backgroundTask"]` is the `BackgroundTask`.
+  case backgroundTaskChanged = "background_task.changed"
+  /// A background task's row was removed. `payload["id"]` and `payload["threadId"]` name it.
   /// Last, as a new kind must be: a case added in the middle moves the cases after it, and a build that
   /// kept objects compiled before it (an incremental one, as CI's cached `.build`) compares them wrongly.
-  case toolOutputDelta = "tool.output_delta"
+  case backgroundTaskRemoved = "background_task.removed"
 }
 
 /// One normalized adapter event. Identity fields are always present; the payload shape depends on `kind`.

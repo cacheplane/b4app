@@ -172,29 +172,27 @@ public actor CodexAppServer {
       try JSONRPC.encodeError(id: id, error: RpcError(code: code, message: message, data: nil)))
   }
 
-  /// Close stdin, give the child two seconds to exit, then terminate it. Never a remote cancel: Codex
-  /// keeps its own thread history.
-  public func close() async {
+  /// Close stdin, give the child `grace` to exit, then terminate it. Never a remote cancel: Codex
+  /// keeps its own thread history. True when the child left by itself (or none was running); false
+  /// when it had to be terminated. A cancelled caller stops waiting at once and terminates the child.
+  @discardableResult
+  public func close(grace: Duration = .seconds(2)) async -> Bool {
     closed = true
     guard let process else {
       inboundContinuation.finish()
-      return
+      return true
     }
     process.closeInput()
-    let exited = await withTaskGroup(of: Bool.self) { group in
-      group.addTask {
-        _ = await process.waitForExit()
-        return true
-      }
-      group.addTask {
-        try? await Task.sleep(for: .seconds(2))
-        return false
-      }
-      let first = await group.next() ?? false
-      group.cancelAll()
-      return first
+    // Polled, not raced in a task group: a group waits for every child, and `waitForExit` ignores
+    // cancellation, so a child that outstayed the grace would hold `close` until it exited.
+    let deadline = ContinuousClock.now + grace
+    while process.isRunning, ContinuousClock.now < deadline {
+      // A cancelled sleep returns at once: stop waiting rather than spin until the deadline.
+      do { try await Task.sleep(for: .milliseconds(20)) } catch { break }
     }
+    let exited = !process.isRunning
     if !exited { process.terminate() }
+    return exited
   }
 }
 

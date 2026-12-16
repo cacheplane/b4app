@@ -35,7 +35,10 @@ was passed (the flag does not make bypass available); FAKE_CLAUDE_DEFAULT_MODE i
 --permission-mode is absent and effective.permissions.defaultMode in get_settings; FAKE_CLAUDE_DROP_DIRECTORY=<path>
 leaves that path out of list_permission_rules and FAKE_CLAUDE_RESOLVE_DIRECTORIES=1 lists the real paths;
 FAKE_CLAUDE_EXIT_ON_CONTROL=<subtype> exits with status 1 on that request, answering nothing. A paused replay
-answers the five settings requests and stays paused."""
+answers the five settings requests and stays paused. A stop_task control for a task a replayed recording
+started (task_started) and has not ended (task_notification) answers success and then sends that task's
+task_notification "stopped"; with FAKE_CLAUDE_STOP_TASK_SILENT=1 it answers success and sends nothing, and an
+unknown task id answers success and sends nothing."""
 import json
 import os
 import sys
@@ -184,6 +187,8 @@ SETTINGS_SUBTYPES = ("set_model", "set_permission_mode", "apply_flag_settings", 
 current_mode = arg("--permission-mode") or os.environ.get("FAKE_CLAUDE_DEFAULT_MODE") or "default"
 applied_model = arg("--model") or DEFAULT_MODEL
 flag_layer = {}
+# The tasks a replayed recording started and has not ended: task id to its launching call.
+replayed_tasks = {}
 
 
 def next_id(prefix):
@@ -344,6 +349,14 @@ def answer_control(msg):
     elif request.get("subtype") == "interrupt":
         send({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"],
                                                        "response": {"still_queued": 0, "cancelled": False}}})
+    elif request.get("subtype") == "stop_task":
+        send({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"], "response": {}}})
+        task_id = request.get("task_id")
+        if task_id in replayed_tasks and os.environ.get("FAKE_CLAUDE_STOP_TASK_SILENT") != "1":
+            send({"type": "system", "subtype": "task_notification", "task_id": task_id,
+                  "tool_use_id": replayed_tasks.pop(task_id), "status": "stopped",
+                  "output_file": "/work/tasks/tasks/%s.output" % task_id, "summary": "stopped",
+                  "uuid": next_id("uuid")})
     elif request.get("subtype") in SETTINGS_SUBTYPES:
         answer_settings(msg)
     else:
@@ -383,6 +396,10 @@ def replay(msg, text):
             frame = json.loads(line)
             if "session_id" in frame:
                 frame["session_id"] = session_id
+            if frame.get("subtype") == "task_started" and frame.get("task_id"):
+                replayed_tasks[frame["task_id"]] = frame.get("tool_use_id")
+            elif frame.get("subtype") == "task_notification":
+                replayed_tasks.pop(frame.get("task_id"), None)
             send(frame)
 
     take(msg)

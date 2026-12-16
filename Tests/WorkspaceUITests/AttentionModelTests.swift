@@ -804,6 +804,51 @@ private struct AttentionDocument: Decodable {
     #expect(transport.calls(.draftSave).count == saves)
   }
 
+  private func backgroundTask(_ id: String, in threadId: String, at minute: Int) -> BackgroundTask {
+    BackgroundTask(
+      id: id, threadId: threadId, runtime: "claude", nativeId: "n-\(id)", startedAt: minutes(minute))
+  }
+
+  @Test func threadDetailTakesItsTasksFromTheRead() async throws {
+    let transport = ScriptedTransport()
+    let t = thread("t1")
+    transport.set(threads: [t])
+    var result = read(t)
+    result.backgroundTasks = [backgroundTask("b", in: "t1", at: 2), backgroundTask("a", in: "t1", at: 1)]
+    transport.setRead(result)
+    let model = try await connected(transport)
+    await model.openThread(id: "t1")
+    #expect(model.detail?.backgroundTasks.map(\.id) == ["a", "b"])
+  }
+
+  @Test func aChangedTaskIsUpsertedAndARemovedOneDropped() async throws {
+    let transport = ScriptedTransport()
+    let t = thread("t1")
+    transport.set(threads: [t, thread("t2")])
+    transport.setRead(read(t))
+    let model = try await connected(transport)
+    // Each event also schedules a re-read, whose rows (none here) replace the held ones: held off, so
+    // only the events' patches are seen.
+    model.refetchDelay = .seconds(60)
+    await model.openThread(id: "t1")
+    #expect(model.detail?.backgroundTasks == [])
+
+    transport.emit(try .backgroundTaskChanged(backgroundTask("a", in: "t1", at: 1), connectionId: "c1"))
+    transport.emit(try .backgroundTaskChanged(backgroundTask("b", in: "t2", at: 1), connectionId: "c1"))
+    var ended = backgroundTask("a", in: "t1", at: 1)
+    ended.status = "completed"
+    transport.emit(try .backgroundTaskChanged(ended, connectionId: "c1"))
+    transport.emit(try .backgroundTaskChanged(backgroundTask("c", in: "t1", at: 0), connectionId: "c1"))
+    try await waitUntil("tasks upserted") { model.detail?.backgroundTasks.count == 2 }
+    #expect(model.detail?.backgroundTasks.map(\.id) == ["c", "a"])
+    #expect(model.detail?.backgroundTasks.last?.status == "completed")
+
+    transport.emit(.backgroundTaskRemoved(id: "b", threadId: "t2", connectionId: "c1"))
+    transport.emit(.backgroundTaskRemoved(id: "a", threadId: "t1", connectionId: "c1"))
+    try await waitUntil("task dropped") { model.detail?.backgroundTasks.count == 1 }
+    #expect(model.detail?.backgroundTasks.map(\.id) == ["c"])
+  }
+
   @Test func aBurstOfDeltasSendsNoReadAndTurnEventsCoalesce() async throws {
     let transport = ScriptedTransport()
     let t = thread("t1", activity: activity(turn: "u1", status: .running, at: 2))
@@ -1228,7 +1273,8 @@ private struct AttentionDocument: Decodable {
     try await waitUntil("collapsed") { model.viewSettings.quietThreads == .collapsed }
     await model.openThread(id: "t1")
     guard
-      case .needsYouFirst(let top, .collapsed(let count, _, let stowed, let selected)) = model.listLayout.body
+      case .needsYouFirst(let top, .collapsed(let count, _, let stowed, let selected, _)) = model.listLayout
+        .body
     else {
       Issue.record("Collapsed: \(model.listLayout.body)")
       return
@@ -1239,7 +1285,7 @@ private struct AttentionDocument: Decodable {
     #expect(selected == nil)
 
     model.selectedThreadId = nil
-    guard case .needsYouFirst(let after, .collapsed(let count, _, let stowed, nil)) = model.listLayout.body
+    guard case .needsYouFirst(let after, .collapsed(let count, _, let stowed, nil, _)) = model.listLayout.body
     else {
       Issue.record("Collapsed, released: \(model.listLayout.body)")
       return

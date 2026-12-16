@@ -128,7 +128,9 @@ public final class HybridClock: Sendable {
 /// needs it and does not import `WorkspaceSync`.
 public enum SyncColumns {
   public static let phoneWritable: [String: Set<String>] = [
-    "threads": ["title", "pinned", "archived", "readTurnId", "userDeletedAt", "model", "permission"],
+    "threads": [
+      "title", "pinned", "archived", "readTurnId", "userDeletedAt", "model", "permission", "tasksSeenAt",
+    ],
     "environments": ["name"],
     "drafts": ["threadId", "text", "updatedAt"],
     // `density` stays: the Mac's 0015 trigger lists it and the lists must be equal

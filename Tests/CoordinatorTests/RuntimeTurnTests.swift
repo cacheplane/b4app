@@ -690,6 +690,35 @@ func agent(
       payload: ["transport": "disconnected"])
   }
 
+  /// A step an older build marked `background` is an ordinary step now: it never counts as its turn's
+  /// open work, and a close of the thread's open work leaves it as it is.
+  @Test func aStepMarkedBackgroundIsNotOpenWork() async throws {
+    let f = try await RuntimeTurnTests.Fixture.make()
+    let turn = try #require(try await f.turns().last)
+    let native = try #require(turn.nativeTurnId)
+    let before = await f.h.events.events.filter { $0.event.kind == .toolStarted }.count
+    f.deliver.yield(
+      AdapterEvent(
+        kind: .toolStarted, connectionId: f.connection.id,
+        nativeIds: ["threadId": f.thread.nativeThreadId, "itemId": "sh-1", "turnId": .init(native)],
+        payload: [
+          "type": "commandExecution", "role": "tool",
+          "item": ["background": true, "status": "inProgress"],
+        ]))
+    _ = await f.h.events.until { $0.filter { $0.kind == .toolStarted }.count > before }
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(try f.h.coordinator.database.turn(id: turn.id)?.openWork == 0)
+    #expect(try f.h.coordinator.database.turnsWithOpenWork(threadId: f.thread.id).isEmpty)
+    let item = try #require(try await f.h.read(f.thread).items.first { $0.nativeItemId == "sh-1" })
+    try await f.h.coordinator.sessions.closeOpenWork(
+      threadId: f.thread.id, reason: "runtime_exited", items: [item.id])
+    try await Task.sleep(for: .milliseconds(300))
+    let after = try #require(try await f.h.read(f.thread).items.first { $0.nativeItemId == "sh-1" })
+    #expect(after.payload["status"]?.stringValue == "inProgress")
+    #expect(after.payload["endedAt"] == nil)
+    await f.h.stop()
+  }
+
   /// Opens an agent on the thread's last turn and waits until its count is stored.
   func open(
     _ f: RuntimeTurnTests.Fixture, _ thread: ConversationThread, id: String
