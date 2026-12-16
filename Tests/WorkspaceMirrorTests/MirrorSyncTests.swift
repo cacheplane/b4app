@@ -173,9 +173,8 @@ private let link = MirrorLink(
     let batches = await recorder.batches
     #expect(batches.first?.touchedThreadIds == ["thread-1"])
     #expect(batches.first?.touchedItems.count == 4)
-    // backgroundTasks arrives with mirror schema 13 (sync-path plan, Task B1)
     #expect(batches.first?.skipped == 0)
-    #expect(batches.last?.skipped == 2)
+    #expect(batches.last?.skipped == 0)
     #expect(batches.allSatisfy { $0.undecodableRows == 0 })
     #expect(try store.link()?.lastSyncAt != nil)
     #expect(try store.link()?.lastError == nil)
