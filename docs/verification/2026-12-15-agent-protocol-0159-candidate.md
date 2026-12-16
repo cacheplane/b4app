@@ -5,6 +5,26 @@ and [D-285](../decisions/D-285-agent-protocol-candidate-qualification.md). It su
 SDK input in the [earlier A10 record](2026-12-12-agent-protocol-candidate-qualification.md).
 Production minimum 1 and the execution gate are unchanged.
 
+### 2026-12-16 npm follow-up
+
+The [version PR](https://github.com/cacheplane/b4run/pull/1131) merged at
+`1b81701bdd858cd17e4bffb43f694e0a73fe7c4a`. The npm packages supersede the
+staged archives below. The schema and corpus match the published SDK byte for
+byte. All ten B4 lockfile entries match the verified public package integrities.
+
+The [managed runtime job](https://github.com/cacheplane/b4app/actions/runs/49775596690/job/153345277785)
+passed all 14 tests on `bd739f0c`. It uses the released CLI, SQLite and a simulated
+provider through the thread stream and commands API. It covers streaming,
+allowed and denied tools, restart recovery and explicit failure on unmatched
+requests. It does not establish live provider or device acceptance.
+
+The [published harness](https://github.com/cacheplane/b4run/actions/runs/49766156335/job/153342976643)
+failed strict TypeScript declaration checking in the SDK. npm publication succeeded.
+GitHub release completion is blocked. The [source repair](https://github.com/cacheplane/b4run/pull/1169)
+cannot change 0.15.9. Keep activation gated pending release recovery and A10 evidence.
+
+### Original staging record
+
 ### Inputs and checks
 
 - App baseline `7ae102d1320ad086a97ac9f4b1ee23b9ffc18229`.
@@ -40,7 +60,7 @@ acknowledgement followed by success. Keep interruption qualification blocked
 until a matching candidate proves the interrupted outcome. No live provider or
 app acceptance follows from this server-only exercise.
 
-### Remaining evidence
+### Remaining evidence at staging
 
 Run the client against the exact packed server in the managed test environment.
 The existing integration fixture uses the earlier streaming dialect. Qualify the

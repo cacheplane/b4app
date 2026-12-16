@@ -395,4 +395,4 @@ The coordinator and phones with Mirror12 advertise Hub protocol 2 on HTTP and re
 
 ### Agent Protocol candidate qualification (D-285)
 
-The [published 0.15.9 release](https://github.com/cacheplane/b4run/releases/tag/v0.15.9) supplies the runtime integration packages and the SDK schema and corpus. The SDK files match the [candidate import](verification/2026-12-15-agent-protocol-0159-candidate.md). The adapter test compares the SDK archive integrity with the runtime lock. Execution remains gated pending live provider, authenticated remote, packaged Mac and physical phone evidence.
+The [0.15.9 npm release](https://www.npmjs.com/package/@b4run/sdk/v/0.15.9) supplies the runtime integration packages and the SDK schema and corpus. The SDK files match the [candidate import](verification/2026-12-15-agent-protocol-0159-candidate.md). The adapter test compares the SDK archive integrity with the runtime lock. Execution remains gated pending live provider, authenticated remote, packaged Mac and physical phone evidence.
