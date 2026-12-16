@@ -9,6 +9,7 @@ extension MirrorStore {
   /// - `turn:<id>`: the turn exists, its thread is not deleted, and the thread's `readTurnId` is nil
   ///   or names a turn created before it (`createdAt`, then `id`, bytewise, as the hub compares).
   ///   A read turn the mirror does not hold cannot be compared and leaves the notification up.
+  /// - `task:<id>`: always outstanding for now (see the comment in the loop; Task B6).
   /// - Archiving a thread ends neither kind of notification (the hub withdraws only when a request is
   ///   answered or expires, when a turn is read, or when the thread or request is deleted); it only
   ///   takes the thread out of the badge and the list.
@@ -22,6 +23,10 @@ extension MirrorStore {
           isOutstanding = try requestIsOutstanding(id)
         } else if let id = Self.id(in: key, prefix: "turn:") {
           isOutstanding = try turnIsOutstanding(id)
+        } else if Self.id(in: key, prefix: "task:") != nil {
+          // The mirror holds no background tasks yet, so it cannot judge one; leave it up until
+          // Task B6 gives it the table.
+          isOutstanding = true
         } else {
           isOutstanding = false
         }

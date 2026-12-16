@@ -79,7 +79,8 @@ func change(
     #expect(batch.touchedThreadIds == ["thread-1"])
     #expect(batch.touchedConnectionIds == ["conn-1"])
     #expect(batch.touchedItems.map(\.id) == ["item-1", "item-2", "item-3", "item-4"])
-    #expect(batch.skipped == 0)
+    // backgroundTasks arrives with mirror schema 13 (sync-path plan, Task B1)
+    #expect(batch.skipped == 2)
 
     let orphan = StoredChange(
       hubSeq: 99, deviceId: "d", deviceSeq: 99, wall: 0, table: "displayItems", rowId: "x", op: "insert",
@@ -90,12 +91,21 @@ func change(
     #expect(try store.items(threadId: "missing").isEmpty)
   }
 
+  @Test func aTableThisBuildDoesNotKnowIsSkippedAndTheRestApplies() throws {
+    let store = try MirrorStore.inMemory()
+    let batch = try store.apply(try fixtureAsStored())
+    #expect(batch.skipped == 2)
+    #expect(try store.threads(includeArchived: true, connectionId: nil, query: nil).first?.title == "Renamed")
+    #expect(try store.viewSettings().quietThreads == .collapsed)
+  }
+
   @Test func applyIsIdempotentAndUpdatesOneColumn() throws {
     let store = try MirrorStore.inMemory()
     let changes = try fixtureAsStored()
     _ = try store.apply(changes)
     let again = try store.apply(changes)
-    #expect(again.skipped == 0)
+    // backgroundTasks arrives with mirror schema 13 (sync-path plan, Task B1)
+    #expect(again.skipped == 2)
     #expect(try store.connections().count == 1)
     #expect(try store.threads(includeArchived: true, connectionId: nil, query: nil).count == 1)
     #expect(try store.turns(threadId: "thread-1").count == 2)
@@ -275,7 +285,8 @@ func change(
   @Test func theSharedFixtureDecodesCompletelyThroughTheProtocolTypes() throws {
     let store = try MirrorStore.inMemory()
     let batch = try store.apply(try fixtureAsStored())
-    #expect(batch.skipped == 0)
+    // backgroundTasks arrives with mirror schema 13 (sync-path plan, Task B1)
+    #expect(batch.skipped == 2)
     #expect(batch.undecodableRows == 0)
     #expect(try store.connections().count == 1)
     #expect(try store.threads(includeArchived: true, connectionId: nil, query: nil).count == 1)

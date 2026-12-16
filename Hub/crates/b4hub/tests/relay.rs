@@ -816,12 +816,13 @@ async fn revoking_an_offline_mac_updates_the_phones_list(pool: PgPool) {
 
 const QUIET: Duration = Duration::from_millis(300);
 
-const METHODS: [RelayMethod; 5] = [
+const METHODS: [RelayMethod; 6] = [
     RelayMethod::TurnSend,
     RelayMethod::TurnInterrupt,
     RelayMethod::RequestRespond,
     RelayMethod::ThreadStart,
     RelayMethod::TurnLookup,
+    RelayMethod::BackgroundTaskStop,
 ];
 
 /// Params a phone would send for `method`, naming the seeded rows.
@@ -838,6 +839,7 @@ fn params_for(method: RelayMethod) -> Value {
             "text": "start here",
         }),
         RelayMethod::TurnLookup => json!({"operationId": "op-1", "threadId": "thread-1"}),
+        RelayMethod::BackgroundTaskStop => json!({"taskId": "task-1"}),
         RelayMethod::EnvironmentCreate
         | RelayMethod::EnvironmentUpdate
         | RelayMethod::EnvironmentDelete => {
@@ -865,6 +867,8 @@ impl World {
         hub.seed_connection(&blove, mac_id, "conn-1").await;
         hub.seed_thread(&blove, mac_id, "thread-1").await;
         hub.seed_request(&blove, mac_id, "request-1", "thread-1", "pending")
+            .await;
+        hub.seed_background_task(&blove, mac_id, "task-1", "thread-1")
             .await;
         hub.seed_environment(&blove, mac_id, "project-1").await;
         World {
@@ -1361,6 +1365,112 @@ async fn interrupt_is_held_and_delivered_on_reconnect(pool: PgPool) {
     assert_eq!((id.as_str(), error), ("stop-1", None));
     assert_eq!(result, Some(json!({"turn": {"id": "turn-1"}})));
     assert_eq!(world.hub.state.relay.held(world.mac_id), 0);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_task_stop_is_held_and_delivered_on_reconnect(pool: PgPool) {
+    let world = World::new(spawn_hub_paused(&pool).await).await;
+    let clock = pause_clock();
+    world.mac_flaps().await;
+    let mut phone = world.phone().await;
+
+    phone
+        .command(
+            "task-stop-1",
+            RelayMethod::BackgroundTaskStop,
+            params_for(RelayMethod::BackgroundTaskStop),
+        )
+        .await;
+    world.await_held(1).await;
+    clock
+        .advance_alive(Duration::from_secs(20), &mut [&mut phone])
+        .await;
+    phone.expect_quiet(QUIET).await;
+    assert_eq!(world.hub.state.relay.held(world.mac_id), 1);
+
+    let (mut mac, hello_time) = FakeDevice::ready(world.hub.addr, &world.mac_token).await;
+    let (id, method, _, deadline, _) = mac.expect_command().await;
+    assert_eq!(
+        (id.as_str(), method),
+        ("task-stop-1", RelayMethod::BackgroundTaskStop)
+    );
+    let ahead = seconds_between(&hello_time, &deadline.unwrap());
+    assert!((ahead - 10.0).abs() < 1e-6, "{ahead}");
+
+    mac.reply("task-stop-1", json!({"tasks": []})).await;
+    let (id, result, error) = phone.expect_reply().await;
+    assert_eq!((id.as_str(), error), ("task-stop-1", None));
+    assert_eq!(result, Some(json!({"tasks": []})));
+    assert_eq!(world.hub.state.relay.held(world.mac_id), 0);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_task_stop_routes_by_thread_when_it_names_no_task(pool: PgPool) {
+    let world = World::new(spawn_hub(&pool).await).await;
+    let mut mac = world.mac().await;
+    let mut phone = world.phone().await;
+
+    let params = json!({"threadId": "thread-1", "all": true});
+    phone
+        .command("stop-all", RelayMethod::BackgroundTaskStop, params.clone())
+        .await;
+    let (id, method, got, ..) = mac.expect_command().await;
+    assert_eq!(
+        (id.as_str(), method),
+        ("stop-all", RelayMethod::BackgroundTaskStop)
+    );
+    assert_eq!(got, params);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_task_stop_the_hub_cannot_place_is_not_found(pool: PgPool) {
+    let world = World::new(spawn_hub(&pool).await).await;
+    let hub = &world.hub;
+    let colleague = hub.user("cacheplane", "colleague").await;
+    let (_, colleague_mac) = hub.enroll(&colleague, "macos", "Their Mac").await;
+    hub.seed_thread(&colleague, colleague_mac, "their-thread")
+        .await;
+    hub.seed_background_task(&colleague, colleague_mac, "their-task", "their-thread")
+        .await;
+    hub.seed_background_task(&world.blove, world.mac_id, "gone-task", "thread-1")
+        .await;
+    sqlx::query("UPDATE \"backgroundTasks\" SET deleted_at = now() WHERE \"id\" = 'gone-task'")
+        .execute(&hub.admin.pool)
+        .await
+        .unwrap();
+    hub.seed_background_task(&world.blove, world.mac_id, "orphan-task", "thread-1")
+        .await;
+    sqlx::query("UPDATE \"backgroundTasks\" SET \"threadId\" = NULL WHERE \"id\" = 'orphan-task'")
+        .execute(&hub.admin.pool)
+        .await
+        .unwrap();
+    let mut mac = world.mac().await;
+    let mut phone = world.phone().await;
+
+    for (n, params) in [
+        json!({"taskId": "no-such"}),
+        json!({"taskId": "no-such", "threadId": "thread-1"}),
+        json!({}),
+        json!({"taskId": 7}),
+        json!({"taskId": "gone-task"}),
+        json!({"taskId": "their-task"}),
+        json!({"taskId": "orphan-task"}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("stop-{n}");
+        phone
+            .command(&id, RelayMethod::BackgroundTaskStop, params.clone())
+            .await;
+        let (got, error) = phone.expect_refusal().await;
+        assert_eq!(
+            (got.as_str(), error.code.as_str()),
+            (id.as_str(), "not_found"),
+            "{params}"
+        );
+    }
+    mac.expect_quiet(QUIET).await;
 }
 
 #[sqlx::test(migrations = false)]
@@ -2673,6 +2783,7 @@ async fn maintenance_refuses_link_writes_and_keeps_reads(pool: PgPool) {
         RelayMethod::EnvironmentCreate,
         RelayMethod::EnvironmentUpdate,
         RelayMethod::EnvironmentDelete,
+        RelayMethod::BackgroundTaskStop,
     ] {
         phone
             .command(

@@ -90,7 +90,7 @@ public actor RelayExecutor {
       if let threadId, threadStarts[threadId] == task { threadStarts[threadId] = nil }
       return reply
     case .turnInterrupt, .requestRespond, .turnLookup, .environmentCreate, .environmentUpdate,
-      .environmentDelete:
+      .environmentDelete, .backgroundTaskStop:
       return await reply(id: id, method: method, params: params)
     }
   }
@@ -196,6 +196,10 @@ public actor RelayExecutor {
     case .environmentDelete:
       return try JSONValue(
         encoding: try await environments.delete(try decode(EnvironmentDelete.self, params)))
+    case .backgroundTaskStop:
+      throw WorkspaceError(
+        .unsupportedCapability,
+        "Stopping a background task from another device arrives with background tasks on the Mac.")
     }
   }
 

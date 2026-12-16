@@ -20,7 +20,7 @@ import WorkspaceProtocol
 
   @Test func decodesTheSharedFixture() throws {
     let changes = try fixtureChanges()
-    #expect(changes.count == 15)
+    #expect(changes.count == 17)
     #expect(changes[0].table == "connections" && changes[0].op == "insert")
     #expect(changes[0].deviceSeq == 1)
     #expect(changes[0].value?["id"] == "conn-1")
@@ -39,6 +39,12 @@ import WorkspaceProtocol
       changes[14].table == "viewSettings" && changes[14].op == "update"
         && changes[14].column == "quietThreads"
         && changes[14].value == "collapsed")
+    // The Mac's background task, inserted and then asked to stop.
+    #expect(changes[15].table == "backgroundTasks" && changes[15].op == "insert")
+    #expect(changes[15].value?["details"]?["url"] == "http://localhost:5173")
+    #expect(
+      changes[16].table == "backgroundTasks" && changes[16].column == "status"
+        && changes[16].value == "stopping")
   }
 
   /// One entry of `conflicts.json`: the change the device made, which device it was, and its place.

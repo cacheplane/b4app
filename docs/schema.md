@@ -243,10 +243,11 @@ The mirrored tables hold the Mac's synced rows, with the Mac's quoted camelCase 
 | Table | Key | Created | Columns beyond the Mac's `0001` set, by migration |
 | --- | --- | --- | --- |
 | `connections` | `id` | `0002` | `environmentId` (`0004` as `projectId`, renamed `0018`), `models` (`0017`), `commands` (`0021`), `peerProfile`, `agentId`, `protocolRetiredAt`, `protocolRetiredReason` (`0024`). No `authMode` or `authHeaderName`: auth stays on the Mac |
-| `threads` | `id` | `0002` | `environmentId`, `readTurnId` (`0003`; renamed `0018`), `userDeletedAt` (`0011`), `model`, `permission` (`0017`) |
+| `threads` | `id` | `0002` | `environmentId`, `readTurnId` (`0003`; renamed `0018`), `userDeletedAt` (`0011`), `model`, `permission` (`0017`), `tasksSeenAt` text null (`0025`; phone-writable, clocked) |
 | `turns` | `id` | `0002` | `openWork` integer null, `origin` text null (`0023`); index `turns_by_thread` (`org_id`, `user_id`, `threadId`) (`0013`) |
 | `displayItems` | `id` | `0002` | none |
 | `runtimeRequests` | `id` | `0002` | index `runtimeRequests_by_thread` (`0013`) |
+| `backgroundTasks` | `id` | `0025` | `threadId`, `turnId`, `displayItemId`, `parentTaskId`, `runtime`, `kind`, `nativeId`, `stopHandle`, `status`, `endReason`, `title`, `details` jsonb, `stopRequestedAt`, `startedAt`, `endedAt`, `updatedAt`; indexes `backgroundTasks_by_user` and `backgroundTasks_by_thread`. Mac-written only; the same migration widens `notifications_sent.kind` to `request`, `turn` or `task` |
 | `drafts` | `threadId` | `0002` | none |
 | `environments` | `id` | `0003` as `projects`, renamed `0018` | `id`, `name`, `manual`, `createdAt`, `updatedAt` |
 | `environmentFolders` | `id` | `0003` as `projectFolders`, renamed `0018` | `id`, `environmentId`, `path`, `createdAt` |
@@ -307,7 +308,7 @@ The Mac-only tables (`localServers`, `settings`, `usageReadings`, `tokenUsage`, 
 
 ## 4. How the three relate
 
-**What syncs.** The ten synced tables (`WorkspaceDatabase.syncedTables` = `MirrorSchema.syncedTables` = the hub's `TableSpec` list): `connections`, `environments`, `environmentFolders`, `threads`, `turns`, `displayItems`, `runtimeRequests`, `drafts`, `connectionUsage`, `viewSettings`. Everything else is local to its store.
+**What syncs.** The ten synced tables (`WorkspaceDatabase.syncedTables` = `MirrorSchema.syncedTables`; the hub's `TableSpec` list already holds an eleventh, `backgroundTasks`, until the coordinator and mirror plans add it, D-304): `connections`, `environments`, `environmentFolders`, `threads`, `turns`, `displayItems`, `runtimeRequests`, `drafts`, `connectionUsage`, `viewSettings`. Everything else is local to its store.
 
 **Mac to hub.** The trigger writes every change to the Mac's `changes`. `HubSync` sends unsynced rows in `seq` order through `SyncFilter` (`Sources/Coordinator/HubSync/SyncFilter.swift`), which drops non-synced tables, blanks `authReference`, `localServerId` and `target` on a `connections` insert and never sends updates of them or of `authMode`/`authHeaderName`, hashes a `nativeScope` containing `/` to `scope:<16 hex>`, and truncates payloads over 1 MiB. The hub appends to its `changes` (idempotent on `device_id`, `device_seq`), applies each change to its mirrored table if the parent exists and, for clocked columns, if the clock is greater, and answers `acceptedThrough`; the Mac then marks those rows `synced`.
 

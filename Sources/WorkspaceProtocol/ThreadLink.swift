@@ -6,6 +6,8 @@ public enum PushReason: String, Codable, Sendable {
   case question
   case replied
   case failed
+  case taskFailed
+  case taskLost
 }
 
 /// `<scheme>://thread/<id>`: the one link a notification tap, a widget row, and the app's own routing

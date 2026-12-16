@@ -72,6 +72,8 @@ struct ThreadLinkTests {
     #expect(ThreadLink.reason(fromNotification: ["reason": "question"]) == .question)
     #expect(ThreadLink.reason(fromNotification: ["reason": "replied"]) == .replied)
     #expect(ThreadLink.reason(fromNotification: ["reason": "failed"]) == .failed)
+    #expect(ThreadLink.reason(fromNotification: ["reason": "taskFailed"]) == .taskFailed)
+    #expect(ThreadLink.reason(fromNotification: ["reason": "taskLost"]) == .taskLost)
     #expect(ThreadLink.reason(fromNotification: ["reason": "other"]) == nil)
     #expect(ThreadLink.reason(fromNotification: ["reason": 1]) == nil)
     #expect(ThreadLink.reason(fromNotification: [:]) == nil)
@@ -96,6 +98,7 @@ struct ThreadLinkTests {
   @Test func readsTheKeyFromANotification() {
     #expect(ThreadLink.key(fromNotification: ["key": "request:r-1"]) == "request:r-1")
     #expect(ThreadLink.key(fromNotification: ["key": "turn:u-1"]) == "turn:u-1")
+    #expect(ThreadLink.key(fromNotification: ["key": "task:t-1"]) == "task:t-1")
     #expect(ThreadLink.key(fromNotification: [:]) == nil)
     #expect(ThreadLink.key(fromNotification: ["key": ""]) == nil)
     #expect(ThreadLink.key(fromNotification: ["key": 3]) == nil)

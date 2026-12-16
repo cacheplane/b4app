@@ -308,6 +308,16 @@ private func failure(
     #expect(try h.db.turns(threadId: thread.id).isEmpty)
   }
 
+  @Test func aRelayedTaskStopSaysItIsNotBuiltYet() async throws {
+    let h = try await RelayHarness.start()
+    defer { Task { await h.close() } }
+    let now = Date()
+    let reply = try await run(
+      h.executor, .backgroundTaskStop, ["taskId": "task-1"], hubNow: now,
+      deadline: now.addingTimeInterval(8))
+    #expect(failure(reply)?.code == ErrorCode.unsupportedCapability.rawValue)
+  }
+
   /// Review Focus 1: the deadline is judged on the hub's clock, whatever the Mac's says.
   @Test func deadlineUsesTheHubClockNotTheMacs() async throws {
     let h = try await RelayHarness.start()
