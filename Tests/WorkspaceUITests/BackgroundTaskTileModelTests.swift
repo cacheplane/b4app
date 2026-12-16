@@ -82,12 +82,21 @@ import WorkspaceProtocol
   @Test func theCommandFallsBackToTheTitleThenAName() {
     #expect(model(title: "Dev server", details: ["v": 1]).command == "Dev server")
     #expect(model(title: "", details: ["v": 1]).command == "Background task")
+    #expect(model(title: "  \n ", details: ["v": 1]).command == "Background task")
     #expect(model().command == "npm run dev")
   }
 
   @Test func aLongCommandIsKeptWhole() {
     let long = String(repeating: "a", count: 4_000)
     #expect(model(details: ["v": 1, "command": .string(long)]).command.count == 4_000)
+  }
+
+  @Test func theSpokenCommandStopsAtTwoHundredCharacters() {
+    let long = String(repeating: "a", count: 4_000)
+    let label = model(details: ["v": 1, "command": .string(long)]).spokenLabel(now: now)
+    #expect(label.hasPrefix(String(repeating: "a", count: 200) + "\u{2026}, running for"))
+    let exact = String(repeating: "b", count: 200)
+    #expect(model(details: ["v": 1, "command": .string(exact)]).spokenLabel(now: now).hasPrefix(exact + ","))
   }
 
   @Test func anUnknownDetailsVersionDrawsTheTitleOnly() {

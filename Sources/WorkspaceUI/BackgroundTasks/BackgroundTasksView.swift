@@ -37,26 +37,27 @@ enum BackgroundTasksContent {
   static let empty = "Nothing is running in the background."
 }
 
-/// "Stop all" with its confirmation; shown only while a row is open.
+/// "Stop all" with its confirmation; shown only while a row is running (a stopping row's Stop is
+/// already asked for).
 struct StopAllButton: View {
   @Bindable var model: WorkspaceModel
   let thread: ConversationThread
 
-  /// The open rows when the alert opened; nil while it is closed.
+  /// The running rows when the alert opened; nil while it is closed.
   @State private var asking: Int?
 
-  private var open: Int {
+  private var running: Int {
     guard model.detail?.thread.id == thread.id else { return 0 }
-    return model.detail?.backgroundTasks.filter(\.isOpen).count ?? 0
+    return model.detail?.backgroundTasks.filter { $0.state == .running }.count ?? 0
   }
 
   var body: some View {
-    if open > 0 || asking != nil {
-      Button("Stop all") { asking = open }
+    if running > 0 || asking != nil {
+      Button("Stop all") { asking = running }
         .disabled(!model.canStopBackgroundTasks(in: thread))
         .accessibilityIdentifier("background-stop-all")
         .alert(
-          BackgroundTasksContent.stopAllTitle(count: asking ?? open),
+          BackgroundTasksContent.stopAllTitle(count: asking ?? running),
           isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } })
         ) {
           Button("Stop all", role: .destructive) {
@@ -82,11 +83,17 @@ struct BackgroundTasksView: View {
     var threadId: String?
     var failed: Int
     var onScreen: Bool
+    var showsItsDetail: Bool
+  }
+
+  /// Whether the open detail is this view's thread: until it is, the view draws nothing of it.
+  private var showsItsDetail: Bool {
+    guard let thread else { return false }
+    return model.detail?.thread.id == thread.id
   }
 
   private var tasks: [WorkspaceProtocol.BackgroundTask] {
-    guard let thread, model.detail?.thread.id == thread.id else { return [] }
-    return model.detail?.backgroundTasks ?? []
+    showsItsDetail ? model.detail?.backgroundTasks ?? [] : []
   }
 
   private var gridItems: [GridItem] {
@@ -131,9 +138,13 @@ struct BackgroundTasksView: View {
     }
     .task(
       id: SeenKey(
-        threadId: thread?.id, failed: thread?.activity?.failedTasks ?? 0, onScreen: isOnScreen)
+        threadId: thread?.id, failed: thread?.activity?.failedTasks ?? 0, onScreen: isOnScreen,
+        showsItsDetail: showsItsDetail)
     ) {
-      guard isOnScreen, let thread, (thread.activity?.failedTasks ?? 0) > 0 else { return }
+      // Seen only once the thread's own rows are drawn, never over the previous detail.
+      guard isOnScreen, showsItsDetail, let thread, (thread.activity?.failedTasks ?? 0) > 0 else {
+        return
+      }
       await model.markTasksSeen(threadId: thread.id)
     }
   }

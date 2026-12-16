@@ -97,13 +97,17 @@ struct StepRowView: View {
     .contentShape(Rectangle())
   }
 
+  /// The note beside the title; the title's label already speaks it. At accessibility sizes it wraps
+  /// rather than holding its one-line width.
   @ViewBuilder private var noteText: some View {
     if let note {
+      let stacked = typeSize.isAccessibilitySize
       Text(note)
         .font(LLAFont.caption)
         .foregroundStyle(LLA.Color.muted)
-        .lineLimit(1)
-        .fixedSize()
+        .lineLimit(stacked ? nil : 1)
+        .fixedSize(horizontal: !stacked, vertical: true)
+        .accessibilityHidden(true)
     }
   }
 

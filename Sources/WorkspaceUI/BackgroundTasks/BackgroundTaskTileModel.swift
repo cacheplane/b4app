@@ -36,8 +36,8 @@ struct BackgroundTaskTileModel: Equatable {
     isStopping = task.state == .stopping
     // The protocol's accessors read only version-1 details, so another version draws the title only.
     let command = task.command?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    self.command =
-      !command.isEmpty ? command : (task.title.isEmpty ? "Background task" : task.title)
+    let title = task.title.trimmingCharacters(in: .whitespacesAndNewlines)
+    self.command = !command.isEmpty ? command : (title.isEmpty ? "Background task" : title)
     caption = task.isMonitor ? "Monitor" : nil
     let web = Self.webURL(task.url)
     url = web?.url
@@ -60,8 +60,14 @@ struct BackgroundTaskTileModel: Equatable {
     return parts.isEmpty ? nil : parts.joined(separator: " · ")
   }
 
+  /// The most of the command a spoken label reads; a longer one ends in "…".
+  static let spokenCommandLimit = 200
+
   func spokenLabel(now: Date) -> String {
-    var parts = [command]
+    let spoken =
+      command.count > Self.spokenCommandLimit
+      ? String(command.prefix(Self.spokenCommandLimit)) + "\u{2026}" : command
+    var parts = [spoken]
     if isStopping {
       parts.append("stopping")
     } else if isOpen {
@@ -94,6 +100,8 @@ struct BackgroundTaskTileModel: Equatable {
     return ISO8601DateFormatter().date(from: timestamp)
   }
 
+  /// Only http and https, by its own test rather than `LinkPolicy.opens`: the policy also allows
+  /// `mailto`, and a tile's URL is a page the task serves, never an address to write to.
   private static func webURL(_ text: String?) -> (url: URL, text: String)? {
     guard let text, let url = URL(string: text), let scheme = url.scheme?.lowercased(),
       scheme == "http" || scheme == "https", let host = url.host(), !host.isEmpty

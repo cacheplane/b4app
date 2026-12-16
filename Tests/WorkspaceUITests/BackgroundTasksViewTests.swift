@@ -116,6 +116,24 @@ private typealias F = BackgroundTaskFixture
       await model.disconnect()
     }
 
+    @Test func aThreadThatIsNotTheOpenDetailMarksNothing() async throws {
+      var other = PhoneFixture.thread("t2")
+      other.activity?.failedTasks = 1
+      let transport = PhoneFixture.transport(threads: [failing(0), other])
+      transport.setRead(
+        ThreadRead.Result(thread: failing(0), turns: [], items: [], requests: [], backgroundTasks: []))
+      let model = try await PhoneFixture.model(transport, clock: TestClock())
+      #expect(model.detail?.thread.id == "t1")
+      let window = SnapshotWindow(
+        rootView: BackgroundTasksView(model: model, thread: other, isOnScreen: true)
+          .frame(width: 300, height: 400),
+        size: CGSize(width: 300, height: 400))
+      defer { window.window.close() }
+      try await Task.sleep(for: .milliseconds(300))
+      #expect(transport.recorded(.threadUpdate).isEmpty)
+      await model.disconnect()
+    }
+
     @Test func offScreenMarksNothing() async throws {
       let (model, transport) = try await open(tasks: [], failed: 1)
       let window = SnapshotWindow(

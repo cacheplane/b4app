@@ -20,7 +20,7 @@ struct BackgroundTaskTile: View {
 
   var body: some View {
     let model = model
-    content(model)
+    let card = content(model)
       .padding(LLA.Metrics.tilePadding)
       .modifier(TileShape(square: !large))
       .background(
@@ -32,6 +32,18 @@ struct BackgroundTaskTile: View {
       )
       .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
       .contextMenu { menu(model) }
+    // An open task's spoken "running for" is read again each minute; an ended one's words do not move
+    // by the minute ("3 min. ago" is re-read whenever the tile is drawn).
+    if task.isOpen {
+      TimelineView(.everyMinute) { _ in accessible(card, model) }
+    } else {
+      accessible(card, model)
+    }
+  }
+
+  /// The tile as one accessibility element: its spoken label read at `now()`, its state, and its actions.
+  private func accessible(_ card: some View, _ model: BackgroundTaskTileModel) -> some View {
+    card
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(model.spokenLabel(now: now()))
       .accessibilityIdentifier("background-task-tile")
@@ -53,7 +65,7 @@ struct BackgroundTaskTile: View {
       }
       Spacer(minLength: 0)
       if let time = model.time(now: now()) {
-        clock(time, open: true)
+        clock(time)
       } else if let outcome = model.outcome {
         Text(outcome).font(LLAFont.tileOutcome)
           .foregroundStyle(model.outcomeIsDanger ? LLA.Color.danger : LLA.Color.ink)
@@ -74,7 +86,7 @@ struct BackgroundTaskTile: View {
     .frame(maxWidth: .infinity, alignment: .leading)
   }
 
-  @ViewBuilder private func clock(_ time: String, open: Bool) -> some View {
+  @ViewBuilder private func clock(_ time: String) -> some View {
     if visible {
       TimelineView(.periodic(from: .now, by: 1)) { context in
         Text(model.time(now: context.date) ?? time)
@@ -133,6 +145,9 @@ struct BackgroundTaskTile: View {
       }
       .buttonStyle(.plain)
       .accessibilityLabel("Copy URL")
+      #if os(macOS)
+        .help("Copy URL")
+      #endif
     }
     .frame(maxWidth: .infinity, alignment: .leading)
   }
@@ -146,7 +161,8 @@ struct BackgroundTaskTile: View {
       #endif
     }
     if let showInTranscript { Button("Show in Transcript", action: showInTranscript) }
-    if task.isOpen { Button("Stop", action: stop).disabled(!canStop) }
+    // A stopping row's Stop is already asked for: only a running row offers it.
+    if task.state == .running { Button("Stop", action: stop).disabled(!canStop) }
   }
 }
 
@@ -167,9 +183,11 @@ private struct TileActions: ViewModifier {
   let stop: () -> Void
   let copyURL: (() -> Void)?
   func body(content: Content) -> some View {
-    content
-      .accessibilityAction(named: "Stop") { if canStop { stop() } }
-      .accessibilityAction(named: "Copy URL") { copyURL?() }
+    // Each action is offered only when it can act: Stop on a running row that may stop, Copy URL with a URL.
+    content.accessibilityActions {
+      if canStop { Button("Stop", action: stop) }
+      if let copyURL { Button("Copy URL", action: copyURL) }
+    }
   }
 }
 
