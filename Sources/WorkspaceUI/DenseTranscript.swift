@@ -196,7 +196,9 @@ enum DenseTranscript {
 
   /// `open` holds the groups whose lines are open and the ids of the step rows that are open; an agent's
   /// row draws its children only while its id is there.
-  static func entries(items: [DisplayItem], turns: [Turn], open: Set<String>) -> [Entry] {
+  static func entries(
+    items: [DisplayItem], turns: [Turn], open: Set<String>, tasks: [BackgroundTask] = []
+  ) -> [Entry] {
     #if DEBUG
       countProjection(items)
     #endif
@@ -214,7 +216,7 @@ enum DenseTranscript {
     // on the groups, their answers, counts and running names see only the top level.
     let tree = Tree(ordered)
     let topLevel = ordered.filter { !tree.isChild($0) }
-    let rows = Rows(tree: tree, open: open)
+    let rows = Rows(tree: tree, open: open, tasks: tasks)
 
     // One pass: each item goes to a group. A turn's items are gathered where its first stands, and a
     // turnless item joins the group of the item before it; before any group it is drawn as it is.
@@ -316,7 +318,7 @@ enum DenseTranscript {
 
   /// Work that is still running past its turn: an agent (`payload.agent`, whatever its type) whose status
   /// is `inProgress`; a background shell is a task row, not open work.
-  static func isOpenWork(_ item: DisplayItem) -> Bool {
+  static func isOpenAgent(_ item: DisplayItem) -> Bool {
     DisplayItem.isBackgroundWork(item.payload) && item.payload["status"]?.stringValue == "inProgress"
   }
 
@@ -513,7 +515,7 @@ enum DenseTranscript {
     -> DisplayItem
   {
     if let turn, runningStatuses.contains(turn.status) { return item }
-    if hasOpenWork(turn), underOpenAgent || isOpenWork(item) { return item }
+    if hasOpenWork(turn), underOpenAgent || isOpenAgent(item) { return item }
     let reconciling = turn?.status == .reconciling
     let toolWord = reconciling ? "unknown" : "unfinished"
     let taskWord = reconciling ? "unknown" : "stopped"
@@ -584,6 +586,8 @@ extension DenseTranscript {
     var duration: Int?
     /// It has something to draw when pressed: a step's output, a thought's text, an agent's steps.
     var opens: Bool
+    /// "Running in the background" while the task this step launched still runs.
+    var note: String? = nil
 
     var id: String { item.id }
 
@@ -599,8 +603,16 @@ extension DenseTranscript {
     /// The state, the title and the duration: "Completed, swift test, 8 seconds". A running step's
     /// clock speaks its own time after it.
     var spoken: String {
-      [state, title, duration.map(ActivityTime.words)].compactMap { $0 }.joined(separator: ", ")
+      [state, title, note, duration.map(ActivityTime.words)].compactMap { $0 }.joined(separator: ", ")
     }
+  }
+
+  /// "Running in the background" while the task named by the item's `backgroundTaskId` is open.
+  static func backgroundNote(for item: DisplayItem, tasks: [BackgroundTask]) -> String? {
+    guard let id = item.payload["backgroundTaskId"]?.stringValue,
+      tasks.contains(where: { $0.id == id && $0.isOpen })
+    else { return nil }
+    return "Running in the background"
   }
 
   /// A tool or a reasoning item: drawn as a step row, never by `TranscriptRow`.
@@ -693,6 +705,7 @@ extension DenseTranscript {
   struct Rows {
     let tree: Tree
     let open: Set<String>
+    var tasks: [BackgroundTask] = []
 
     /// A child settles with the turn of the row it stands under, whatever turn it names.
     /// `underOpenAgent`: a running agent of a turn with open work stands above this row, so its work
@@ -703,12 +716,13 @@ extension DenseTranscript {
       -> [Entry]
     {
       let children = tree.children(of: item)
-      let row = stepRow(
+      var row = stepRow(
         settled(item, in: turn, underOpenAgent: underOpenAgent), in: turn?.status, depth: depth,
         children: children)
+      row.note = backgroundNote(for: item, tasks: tasks)
       guard case .agent = row.kind, open.contains(row.id) else { return [.step(row)] }
       var result: [Entry] = [.step(row)]
-      let below = underOpenAgent || (hasOpenWork(turn) && isOpenWork(item))
+      let below = underOpenAgent || (hasOpenWork(turn) && isOpenAgent(item))
       for child in children {
         result += entries(for: child, turn: turn, depth: depth + 1, underOpenAgent: below)
       }
