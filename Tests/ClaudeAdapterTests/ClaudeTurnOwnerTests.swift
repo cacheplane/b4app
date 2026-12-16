@@ -72,8 +72,8 @@ import WorkspaceProtocol
     #expect(!run.events.contains(where: isRuntimeAck))
     let finished = finishes(run.events)
     #expect(finished.map { $0.nativeIds["turnId"] } == [uuids[0], uuids[1]])
-    // The first turn's background shell closes at its launch note (line 10), under that turn; its task's
-    // reports carry no turn, and nothing of the shell closes in the wake-up.
+    // The first turn's background shell closes at its launch note (line 10), under that turn, and nothing
+    // of it closes in the wake-up. Its task's reports and snapshots are left out of the turn check.
     let shell = "toolu_014GafwXnuqVCe3qHxDPqbQr"
     let isShellClose: (AdapterEvent) -> Bool = {
       $0.nativeIds["itemId"] == shell && $0.kind == .toolCompleted

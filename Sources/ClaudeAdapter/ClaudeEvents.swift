@@ -292,7 +292,8 @@ public struct ClaudeTurnTracker: Sendable {
 
   private mutating func taskStarted(_ body: JSONValue) -> [AdapterEvent] {
     let call = body["tool_use_id"]?.stringValue
-    if body["task_type"]?.stringValue == "local_agent", let call, let task = body["task_id"]?.stringValue {
+    if body["task_type"]?.stringValue == Self.agentTaskType, let call, let task = body["task_id"]?.stringValue
+    {
       agentTasks[call] = task
       openAgents[call]?.taskId = task
     }
@@ -326,7 +327,7 @@ public struct ClaudeTurnTracker: Sendable {
   /// never marked. The shells it lists are the coordinator's snapshot, always sent.
   private mutating func backgroundTasksChanged(_ body: JSONValue) -> [AdapterEvent] {
     let live = Set(
-      (body["tasks"]?.arrayValue ?? []).filter { $0["task_type"]?.stringValue == "local_agent" }
+      (body["tasks"]?.arrayValue ?? []).filter { $0["task_type"]?.stringValue == Self.agentTaskType }
         .compactMap { $0["task_id"]?.stringValue })
     let closed = closeMissingAgents(live: live)
     for id in openAgentIds {
@@ -387,6 +388,8 @@ public struct ClaudeTurnTracker: Sendable {
 
   /// The tool names that start a sub-agent.
   static let agentToolNames: Set<String> = ["Agent", "Task"]
+  /// The `task_type` of a background agent's task.
+  static let agentTaskType = "local_agent"
 
   /// An agent's title: its description, else the first line of its prompt.
   static func agentTitle(input: JSONValue) -> String {

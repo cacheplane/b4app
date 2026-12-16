@@ -133,16 +133,35 @@ public actor BackgroundTaskService {
     }
   }
 
-  /// An update names the row's output path; it makes no row and writes none.
+  /// An update names the row's output path and fills the open row's `details` keys that are missing or
+  /// null (the stored non-null keys win, as at a second start, so a detected `url` stays); it makes no
+  /// row, and writes only when a key is filled.
   private func updated(
     _ report: BackgroundTaskReport, thread: ConversationThread
   ) async -> BackgroundTask? {
     guard
-      let row = try? database.backgroundTask(threadId: thread.id, nativeId: report.nativeId)
+      var row = try? database.backgroundTask(threadId: thread.id, nativeId: report.nativeId)
     else { return nil }
+    if row.isOpen, let incoming = report.details?.objectValue,
+      let filled = try? database.updateOpenBackgroundTask(
+        id: row.id, { $0.details = Self.filling($0.details, with: incoming) }),
+      filled != row
+    {
+      row = filled
+      await publishChanged(filled, thread: thread)
+    }
     if row.isOpen, let path = report.outputPath { outputPaths[row.id] = path }
     await receiveOutput(of: row, report: report, thread: thread)
     return (try? database.backgroundTask(id: row.id)) ?? row
+  }
+
+  /// `stored` with each non-null key of `incoming` that `stored` lacks or holds as null.
+  static func filling(_ stored: JSONValue, with incoming: [String: JSONValue]) -> JSONValue {
+    var members = stored.objectValue ?? ["v": .number(1)]
+    for (key, value) in incoming where value != .null && (members[key] ?? .null) == .null {
+      members[key] = value
+    }
+    return .object(members)
   }
 
   private func ended(_ report: BackgroundTaskReport, thread: ConversationThread) async -> BackgroundTask? {
