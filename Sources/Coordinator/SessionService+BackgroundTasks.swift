@@ -82,16 +82,27 @@ extension SessionService {
       try sessionRef(for: current), nativeId: task.nativeId, stopHandle: task.stopHandle)
   }
 
-  /// Every runtime `shutdown` disposed was ended on purpose, and took its tasks with it.
-  func endTasksOfStoppedRuntimes() async {
-    guard let service = context.backgroundTasks else { return }
-    let threads: Set<String>
+  /// The threads with an open task, by id, each with its connection id. A thread that cannot be read
+  /// has the empty connection id, which names no forced runtime, so its rows still end as deliberate.
+  func threadsWithOpenTasks() -> [String: String] {
     do {
-      threads = Set(try db.openBackgroundTasks().map(\.threadId))
+      var threads: [String: String] = [:]
+      for threadId in Set(try db.openBackgroundTasks().map(\.threadId)) {
+        threads[threadId] = (try? db.thread(id: threadId))??.connectionId ?? ""
+      }
+      return threads
     } catch {
       logger.error("open background task read failed: \(String(describing: error), privacy: .public)")
-      return
+      return [:]
     }
-    for threadId in threads { await service.runtimeEnded(threadId: threadId, deliberate: true) }
+  }
+
+  /// Every runtime `shutdown` disposed was ended on purpose and took its tasks with it, except one that
+  /// had to be killed with a task open (`forcedConnections`): what its tasks did is unknown.
+  func endTasksOfStoppedRuntimes(_ threads: [String: String], forcedConnections: Set<String>) async {
+    guard let service = context.backgroundTasks else { return }
+    for (threadId, connectionId) in threads {
+      await service.runtimeEnded(threadId: threadId, deliberate: !forcedConnections.contains(connectionId))
+    }
   }
 }
