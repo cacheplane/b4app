@@ -188,12 +188,17 @@ extension WorkspaceModel {
 
   /// Tells the coordinator the owner has looked at the thread's failed tasks: once per failure set. Called
   /// only by the background view while it is on screen.
+  ///
+  /// The stamp is this clock's now, or the newest failed row's end in the open detail when that is later:
+  /// the end comes from the Mac's clock, which can run ahead of this one, and a stamp before it would
+  /// leave the failure unseen. A reply whose thread still counts a failure leaves the thread unsent, so
+  /// the next appearance (or rise) sends again.
   public func markTasksSeen(threadId: String) async {
     guard let thread = threads.first(where: { $0.id == threadId }),
       (thread.activity?.failedTasks ?? 0) > 0, tasksSeenSent[threadId] == nil, let client
     else { return }
     let generation = accountGeneration
-    let stamp = Timestamp.string(from: now())
+    let stamp = Timestamp.string(from: seenStamp(threadId: threadId))
     tasksSeenSent[threadId] = stamp
     do {
       let fresh = try await client.request(
@@ -202,11 +207,24 @@ extension WorkspaceModel {
       ).thread
       guard generation == accountGeneration else { return }
       store(fresh)
+      if (fresh.activity?.failedTasks ?? 0) > 0, tasksSeenSent[threadId] == stamp {
+        tasksSeenSent[threadId] = nil
+      }
     } catch {
       if generation == accountGeneration, tasksSeenSent[threadId] == stamp {
         tasksSeenSent[threadId] = nil
       }
     }
+  }
+
+  /// `now()`, or the newest end of a failed row in the open detail of `threadId` when it is later.
+  private func seenStamp(threadId: String) -> Date {
+    let clock = now()
+    guard let detail, detail.thread.id == threadId else { return clock }
+    let ends = detail.backgroundTasks.filter(\.isFailure).compactMap { row in
+      row.endedAt.flatMap { Timestamp.date(from: $0) ?? ISO8601DateFormatter().date(from: $0) }
+    }
+    return max(clock, ends.max() ?? clock)
   }
 
   /// A thread whose failures are all seen (or gone) can be marked seen again when one rises.

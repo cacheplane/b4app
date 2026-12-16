@@ -389,12 +389,42 @@ enum BackgroundTaskFixture {
   @Test func markTasksSeenSendsNowOnceWhileAFailureIsUnseen() async throws {
     let (model, transport) = try await open(tasks: [], threads: [failing(1)])
     transport.script(
-      .threadUpdate, [.result(try JSONValue(encoding: ThreadCreate.Result(thread: failing(1))))])
+      .threadUpdate, [.result(try JSONValue(encoding: ThreadCreate.Result(thread: failing(0))))])
     await model.markTasksSeen(threadId: "t1")
     await model.markTasksSeen(threadId: "t1")
     let calls = transport.recorded(.threadUpdate)
     #expect(calls.count == 1)
     #expect(calls.first?.params["tasksSeenAt"] == .string(Timestamp.string(from: model.now())))
+    await model.disconnect()
+  }
+
+  @Test func aSeenStampIsNeverBeforeTheNewestFailedEnd() async throws {
+    // The Mac's clock runs ahead: the failed row ended after this clock's now.
+    let failed = F.task(
+      "a", status: "failed", endedAt: PhoneFixture.at(100), updatedAt: PhoneFixture.at(100))
+    let earlier = F.task(
+      "b", status: "lost", startedAt: PhoneFixture.at(1), endedAt: PhoneFixture.at(50),
+      updatedAt: PhoneFixture.at(50))
+    let (model, transport) = try await open(tasks: [failed, earlier], threads: [failing(2)])
+    transport.script(
+      .threadUpdate, [.result(try JSONValue(encoding: ThreadCreate.Result(thread: failing(0))))])
+    await model.markTasksSeen(threadId: "t1")
+    #expect(transport.recorded(.threadUpdate).first?.params["tasksSeenAt"] == .string(PhoneFixture.at(100)))
+    await model.disconnect()
+  }
+
+  @Test func aReplyStillCountingAFailureLetsTheNextMarkSendAgain() async throws {
+    let (model, transport) = try await open(tasks: [], threads: [failing(1)])
+    transport.script(
+      .threadUpdate,
+      [
+        .result(try JSONValue(encoding: ThreadCreate.Result(thread: failing(1)))),
+        .result(try JSONValue(encoding: ThreadCreate.Result(thread: failing(0)))),
+      ])
+    await model.markTasksSeen(threadId: "t1")
+    await model.markTasksSeen(threadId: "t1")
+    await model.markTasksSeen(threadId: "t1")
+    #expect(transport.recorded(.threadUpdate).count == 2)
     await model.disconnect()
   }
 
@@ -410,8 +440,8 @@ enum BackgroundTaskFixture {
     transport.script(
       .threadUpdate,
       [
-        .result(try JSONValue(encoding: ThreadCreate.Result(thread: failing(1)))),
-        .result(try JSONValue(encoding: ThreadCreate.Result(thread: failing(1)))),
+        .result(try JSONValue(encoding: ThreadCreate.Result(thread: failing(0)))),
+        .result(try JSONValue(encoding: ThreadCreate.Result(thread: failing(0)))),
       ])
     await model.markTasksSeen(threadId: "t1")
     model.store(failing(0))
