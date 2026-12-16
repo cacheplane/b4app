@@ -61,6 +61,16 @@ struct InspectorState: Codable, Equatable {
 #if os(macOS)
   import SwiftUI
 
+  /// One window's `InspectorState`, held by `WorkspaceShell` as a `StateObject`, whose autoclosure runs
+  /// once per shell: the stored state is decoded when the window first appears, not on every `init`.
+  final class InspectorStore: ObservableObject {
+    @Published var state: InspectorState
+
+    init(preferences: any LocalPreferences) {
+      state = InspectorState.load(from: preferences)
+    }
+  }
+
   /// The least width the window's content asks for: `WorkspaceShell` publishes it from its panel and
   /// `WorkspaceRootView` applies it, so a window too narrow for an opened panel widens.
   struct MinimumWindowWidthKey: PreferenceKey {

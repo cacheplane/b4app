@@ -627,11 +627,11 @@ private final class BackgroundWindow: NSWindow {
     // Hidden opened: the selected quiet row, tiny, and the working rows it opens, full-size.
     try await show(ViewSettings(quietThreads: .hidden, showArchived: true))
     try await render("macSidebar-hidden-open", size: size) { list(open: true) }
-    guard case .needsYouFirst(_, .hidden(let working, let kept, _)) = model.listLayout.body else {
+    guard case .needsYouFirst(_, .hidden(let working, let hiddenSelected, _)) = model.listLayout.body else {
       Issue.record("Hidden: \(model.listLayout.body)")
       return
     }
-    #expect(kept?.id == "quiet")
+    #expect(hiddenSelected?.id == "quiet")
     #expect(working.map(\.id) == ["pinned", "busy"])
     #expect(working.map { rowSize($0.id) } == [.full, .full])
     #expect(rowSize("quiet") == .quiet)

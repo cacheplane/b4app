@@ -94,8 +94,9 @@
     @Binding var width: Double
     /// The width the panel draws at during a drag; nil between drags.
     @Binding var liveWidth: Double?
-    /// The width when the drag began; nil between drags.
-    @State private var start: Double?
+    /// The width when the drag began; nil between drags. Gesture state, so a drag the system cancels
+    /// (onEnded never runs) still resets it, and the cursor and the live width with it.
+    @GestureState private var start: Double?
     @State private var hovering = false
     /// Whether this handle has pushed the resize cursor (so every push has one pop).
     @State private var cursorPushed = false
@@ -115,25 +116,30 @@
             .gesture(
               // Global, so the handle moving under the pointer does not move the translation.
               DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                .onChanged { drag in
-                  let from = start ?? width
-                  start = from
-                  liveWidth = Double(InspectorState.clamp(CGFloat(from) - drag.translation.width))
+                .updating($start) { _, start, _ in
+                  if start == nil { start = width }
                 }
-                .onEnded { _ in
-                  if let liveWidth, liveWidth != width { width = liveWidth }
+                .onChanged { drag in
+                  liveWidth = Double(
+                    InspectorState.clamp(CGFloat(start ?? width) - drag.translation.width))
+                }
+                .onEnded { drag in
+                  // Read from the drag itself: `start` may already be reset, and `width` has not moved.
+                  let final = Double(
+                    InspectorState.clamp(CGFloat(start ?? width) - drag.translation.width))
+                  if final != width { width = final }
                   liveWidth = nil
-                  start = nil
                 }
             )
+            // A cancelled drag ends here with nothing stored; an ended one has already stored its width.
+            .onChange(of: start) { _, now in
+              if now == nil { liveWidth = nil }
+            }
             .onHover { hovering = $0 }
             .onChange(of: wantsCursor) { _, wanted in setCursor(wanted) }
             .onDisappear {
               setCursor(false)
-              if start != nil {
-                liveWidth = nil
-                start = nil
-              }
+              liveWidth = nil
             }
         }
         // Over both neighbours, so the half of the drag area over the panel still takes the drag.

@@ -73,9 +73,10 @@ struct WorkspaceShell: View {
   #if os(macOS)
     /// Where the title bar's command centre is, for the palette that opens over it.
     @State private var commandCenter = CommandCenterAnchor()
-    /// This window's right panel. Seeded from this device's preferences when the shell is made, and
-    /// stored on every change, so a new window opens as the last-changed one was left.
-    @State private var inspector: InspectorState
+    /// This window's right panel. Seeded from this device's preferences once, when the window's shell
+    /// first appears (`StateObject` builds it once, not on every `init`), and stored on every change, so
+    /// a new window opens as the last-changed one was left.
+    @StateObject private var inspectorStore: InspectorStore
     /// The panel's width while its handle is dragged; nil otherwise. Not stored until the drag ends.
     @State private var inspectorDragWidth: Double?
   #endif
@@ -113,9 +114,17 @@ struct WorkspaceShell: View {
   init(model: WorkspaceModel) {
     self.model = model
     #if os(macOS)
-      _inspector = State(initialValue: InspectorState.load(from: model.preferences))
+      let preferences = model.preferences
+      _inspectorStore = StateObject(wrappedValue: InspectorStore(preferences: preferences))
     #endif
   }
+
+  #if os(macOS)
+    private var inspector: InspectorState {
+      get { inspectorStore.state }
+      nonmutating set { inspectorStore.state = newValue }
+    }
+  #endif
 
   var body: some View {
     NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $compactColumn) {
@@ -141,7 +150,7 @@ struct WorkspaceShell: View {
             // The detail's own toolbar, so it is there with no thread selected, with the sidebar hidden,
             // and on the new-thread screen.
             ToolbarItem(placement: .primaryAction) {
-              InspectorButton(model: model, state: $inspector)
+              InspectorButton(model: model, state: $inspectorStore.state)
             }
           }
           // The title bar's middle is the command centre's; the thread's title is the heading under
@@ -249,9 +258,9 @@ struct WorkspaceShell: View {
         ThreadsView(model: model)
           .frame(minWidth: InspectorState.detailFloor, maxWidth: .infinity)
         if inspector.isOpen {
-          InspectorResizeHandle(width: $inspector.width, liveWidth: $inspectorDragWidth)
+          InspectorResizeHandle(width: $inspectorStore.state.width, liveWidth: $inspectorDragWidth)
           InspectorPanel(
-            model: model, state: $inspector,
+            model: model, state: $inspectorStore.state,
             isOnScreen: inspector.isOpen && appearsActive
           )
           .frame(width: InspectorState.clamp(CGFloat(inspectorDragWidth ?? inspector.width)))
