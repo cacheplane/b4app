@@ -461,7 +461,7 @@ private func isTaskEvent(_ event: AdapterEvent) -> Bool {
 
   // MARK: Stop
 
-  /// The methods the adapter asked, in order, but the account reads it makes on its own meanwhile.
+  /// The methods the adapter asked, in order, except the account reads it makes on its own meanwhile.
   private func methods(in file: URL) throws -> [String] {
     guard let text = try? String(contentsOf: file, encoding: .utf8) else { return [] }
     return try text.split(separator: "\n").compactMap { line in
@@ -480,6 +480,32 @@ private func isTaskEvent(_ event: AdapterEvent) -> Bool {
     let turnId = try #require(receipt.nativeTurnId)
     try await collector.waitFor { $0.kind == .turnFinished && $0.nativeIds["turnId"] == turnId }
     return (adapter, collector, ref, turnId)
+  }
+
+  // MARK: Dispose
+
+  /// With no task open, `dispose` gives app-server the ordinary 2 s; with one open it waits the longer
+  /// shutdown grace (shortened here), and says the exit was forced when app-server outstayed it.
+  @Test func disposeWaitsLongerOnlyWhileATaskIsOpen() async throws {
+    let staying = ["FAKE_CODEX_IGNORE_EOF": "1", "B4APP_CODEX_SHUTDOWN_GRACE": "3"]
+    let idle = makeAdapter(staying)
+    _ = try await idle.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
+    var start = ContinuousClock.now
+    await idle.dispose()
+    let idleTook = ContinuousClock.now - start
+    #expect(idleTook >= .seconds(2) && idleTook < .milliseconds(2900))
+    #expect(await idle.forcedExitWithTasks == false)
+
+    let (busy, _, _, _) = try await leftTerminal(staying)
+    start = ContinuousClock.now
+    await busy.dispose()
+    #expect(ContinuousClock.now - start >= .seconds(3))
+    #expect(await busy.forcedExitWithTasks)
+
+    // App-server that leaves by itself is a clean exit, task or not.
+    let (clean, _, _, _) = try await leftTerminal()
+    await clean.dispose()
+    #expect(await clean.forcedExitWithTasks == false)
   }
 
   @Test func stopListsThenTerminatesByProcessId() async throws {

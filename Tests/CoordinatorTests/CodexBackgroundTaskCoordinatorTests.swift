@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import WorkspaceClient
 import WorkspaceProtocol
+import WorkspaceStorage
 
 @testable import Coordinator
 
@@ -114,6 +115,36 @@ import WorkspaceProtocol
     #expect(row.status == "lost")
     #expect(row.endReason == "runtimeExited")
     await run.h.stop()
+  }
+
+  // MARK: Shutdown
+
+  /// Stops the coordinator with its task open and reads the row back from the store.
+  private func rowAfterShutdown(_ run: Run) async throws -> BackgroundTask {
+    try await eventually("the task is a row") { try await tasks(run).first?.status == "running" }
+    let row = try #require(try await tasks(run).first)
+    let paths = run.h.coordinator.paths
+    await run.h.stop()
+    let database = try WorkspaceDatabase(endpoint: paths.postgres, binDir: paths.postgres.binDir!)
+    defer { try? database.close() }
+    return try #require(try database.backgroundTask(id: row.id))
+  }
+
+  /// App-server leaves when its stdin closes and sends nothing for the terminals it ends: the rows end
+  /// on the runtime's deliberate stop.
+  @Test func aCleanShutdownStopsCodexTasks() async throws {
+    let row = try await rowAfterShutdown(try await pollingRun("leave"))
+    #expect(row.status == "stopped")
+    #expect(row.endReason == "runtimeStopped")
+  }
+
+  /// App-server that outstays the shutdown grace is terminated, and what its terminals did is unknown.
+  @Test func aForcedShutdownLosesCodexTasks() async throws {
+    let row = try await rowAfterShutdown(
+      try await pollingRun(
+        "leave", environment: ["FAKE_CODEX_IGNORE_EOF": "1", "B4APP_CODEX_SHUTDOWN_GRACE": "0.3"]))
+    #expect(row.status == "lost")
+    #expect(row.endReason == "runtimeExited")
   }
 
   // MARK: Stop

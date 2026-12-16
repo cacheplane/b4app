@@ -26,6 +26,7 @@ FAKE_CODEX_TERMINAL_DIES=<seconds> drops a "leave" turn's terminal from the list
 turn, with no `item/completed`, as a terminal Codex lost track of.
 FAKE_CODEX_TERMINATE_FALSE=1 answers `terminate` `{"terminated": false}`, drops the terminal from the
 list and sends no completion, as for a process already gone; FAKE_CODEX_TERMINATE_FAIL=1 refuses it.
+FAKE_CODEX_IGNORE_EOF=1 keeps running after its stdin closes, until it is terminated.
 Never run in place of the real server for anything the docs call live-tested."""
 import json
 import os
@@ -64,6 +65,11 @@ def log(text):
 def read():
     line = sys.stdin.readline()
     if not line:
+        if os.environ.get("FAKE_CODEX_IGNORE_EOF") == "1":
+            # A server that does not leave when its stdin closes, so only a terminate ends it.
+            log("stdin closed; staying")
+            while True:
+                time.sleep(3600)
         log("stdin closed; exiting")
         sys.exit(0)
     msg = json.loads(line)

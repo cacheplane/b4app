@@ -25,6 +25,14 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
   /// Shorten (or lengthen) the terminal poll, for tests.
   func setTerminalPoll(_ interval: Duration) { terminalPoll = interval }
 
+  /// How long `dispose` waits for app-server to leave while a task is open, against 2 s without one.
+  public static let shutdownGrace = Duration.seconds(10)
+  /// `shutdownGrace`, or `B4APP_CODEX_SHUTDOWN_GRACE` (seconds) for the coordinator's fixture tests.
+  private let shutdownGrace: Duration
+  /// True once `dispose` had to terminate app-server while a task was open: its tasks are lost, not
+  /// stopped.
+  public private(set) var forcedExitWithTasks = false
+
   private struct PendingRequest {
     var id: RpcId
     var method: CodexProtocol.ServerRequestMethod?
@@ -69,6 +77,9 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
     terminalPoll =
       environment["B4APP_CODEX_TERMINAL_POLL"].flatMap(Double.init)
       .flatMap { $0 > 0 ? Duration.seconds($0) : nil } ?? .seconds(10)
+    shutdownGrace =
+      environment["B4APP_CODEX_SHUTDOWN_GRACE"].flatMap(Double.init)
+      .flatMap { $0 > 0 ? Duration.seconds($0) : nil } ?? Self.shutdownGrace
     (eventStream, eventContinuation) = AsyncStream<AdapterEvent>.makeStream()
   }
 
@@ -983,11 +994,16 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
 
   public nonisolated func events() -> AsyncStream<AdapterEvent> { eventStream }
 
-  /// Final: the app server stops, and every later call refuses instead of starting another.
+  /// Final: the app server stops, and every later call refuses instead of starting another. While a
+  /// task is open app-server gets `shutdownGrace` to end its terminals and leave (it ends them when its
+  /// stdin closes and sends nothing for them); if it has to be terminated, `forcedExitWithTasks` says
+  /// so, and what its terminals did is unknown.
   public func dispose() async {
     disposed = true
     cancelPolls()
-    await server?.close()
+    let withTasks = terminals.hasTasks
+    let leftByItself = await server?.close(grace: withTasks ? shutdownGrace : .seconds(2)) ?? true
+    if withTasks && !leftByItself { forcedExitWithTasks = true }
     server = nil
   }
 }

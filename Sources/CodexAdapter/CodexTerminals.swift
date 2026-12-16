@@ -56,6 +56,9 @@ struct CodexTerminalTracker: Sendable {
 
   func isTask(_ itemId: String) -> Bool { handed[itemId] != nil }
 
+  /// True while any thread has a handed-over terminal.
+  var hasTasks: Bool { !handed.isEmpty }
+
   /// The thread's handed-over terminals: item id to process id.
   func tasks(threadId: String) -> [String: String] {
     handed.reduce(into: [:]) { result, entry in
