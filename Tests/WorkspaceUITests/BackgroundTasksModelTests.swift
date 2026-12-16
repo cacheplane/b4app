@@ -10,7 +10,7 @@ enum BackgroundTaskFixture {
     _ id: String, thread: String = "t1", status: String = "running", endReason: String? = nil,
     title: String = "npm run dev", details: JSONValue = ["v": 1, "command": "npm run dev"],
     startedAt: String = PhoneFixture.at(0), endedAt: String? = nil,
-    updatedAt: String = PhoneFixture.at(0)
+    updatedAt: String = PhoneFixture.at(0), displayItemId: String? = nil
   ) -> BackgroundTask {
     var object: [String: JSONValue] = [
       "id": .string(id), "threadId": .string(thread), "runtime": "claude", "kind": "terminal",
@@ -19,6 +19,7 @@ enum BackgroundTaskFixture {
     ]
     if let endReason { object["endReason"] = .string(endReason) }
     if let endedAt { object["endedAt"] = .string(endedAt) }
+    if let displayItemId { object["displayItemId"] = .string(displayItemId) }
     return try! JSONValue.object(object).decode(BackgroundTask.self)
   }
 
@@ -46,6 +47,32 @@ enum BackgroundTaskFixture {
     let model = try await PhoneFixture.model(transport, clock: TestClock())
     model.refetchDelay = refetchDelay
     return (model, transport)
+  }
+
+  @Test func revealInTranscriptAsksForTheLaunchingStep() async throws {
+    let task = BackgroundTaskFixture.task("a", displayItemId: "i1")
+    let (model, _) = try await open(tasks: [task])
+    model.revealInTranscript(task)
+    #expect(model.transcriptReveal == TranscriptReveal(threadId: "t1", itemId: "i1", serial: 1))
+    model.revealInTranscript(task)
+    #expect(model.transcriptReveal?.serial == 2)
+    await model.disconnect()
+  }
+
+  @Test func aTaskWithoutAStepRevealsNothing() async throws {
+    let task = BackgroundTaskFixture.task("a")
+    let (model, _) = try await open(tasks: [task])
+    model.revealInTranscript(task)
+    #expect(model.transcriptReveal == nil)
+    await model.disconnect()
+  }
+
+  @Test func aTaskOfAnotherThreadRevealsNothing() async throws {
+    let task = BackgroundTaskFixture.task("a", thread: "other", displayItemId: "i1")
+    let (model, _) = try await open()
+    model.revealInTranscript(task)
+    #expect(model.transcriptReveal == nil)
+    await model.disconnect()
   }
 
   @Test func threadReadFillsTheDetailsTasks() async throws {

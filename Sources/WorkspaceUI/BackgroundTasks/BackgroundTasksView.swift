@@ -145,7 +145,7 @@ struct BackgroundTasksView: View {
       BackgroundTaskTile(
         task: row, canStop: model.canStopBackgroundTasks(in: thread),
         stop: { Task { await model.stopBackgroundTask(id: row.id) } },
-        showInTranscript: nil)
+        showInTranscript: row.displayItemId == nil ? nil : { model.revealInTranscript(row) })
     }
   }
 }

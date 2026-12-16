@@ -461,6 +461,9 @@ public final class WorkspaceModel {
   /// The last ask to show a thread's background tasks (`showBackground(threadId:)`); the Mac's shell
   /// opens its right panel on a change. Only the palette's command asks.
   public private(set) var backgroundRequest: BackgroundRequest?
+  /// The last ask to scroll the open transcript to a background task's launching step
+  /// (`revealInTranscript(_:)`); `TranscriptView` reacts to a change.
+  public internal(set) var transcriptReveal: TranscriptReveal?
   /// Each Mac's presence by device id, from `host.presence`; only `MirrorTransport` emits it.
   public internal(set) var hostPresence: [String: HostPresence] = [:]
   /// The phone's own hub link, from `host.presence`; nil until reported (always, on the Mac).

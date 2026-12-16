@@ -7,6 +7,13 @@ public nonisolated struct BackgroundRequest: Equatable, Sendable {
   public var serial: Int
 }
 
+/// An ask to scroll a thread's transcript to one of its steps; `serial` counts the asks.
+public nonisolated struct TranscriptReveal: Equatable, Sendable {
+  public var threadId: String
+  public var itemId: String
+  public var serial: Int
+}
+
 /// How the open thread's task rows are kept: by event on the Mac, by the read on the phone.
 enum BackgroundTaskMerge {
   /// `incoming` folded into `current`, sorted by `(startedAt, id)`. A terminal row never reopens, and an
@@ -72,6 +79,18 @@ extension WorkspaceModel {
     default: break
     }
     scheduleRefetch(threadId: threadId)
+  }
+}
+
+// MARK: - Show in Transcript
+
+extension WorkspaceModel {
+  /// Asks the open transcript to show the step that launched `task`. Nothing without a step, or when the
+  /// task's thread is not the open one.
+  public func revealInTranscript(_ task: BackgroundTask) {
+    guard let itemId = task.displayItemId, detail?.thread.id == task.threadId else { return }
+    transcriptReveal = TranscriptReveal(
+      threadId: task.threadId, itemId: itemId, serial: (transcriptReveal?.serial ?? 0) + 1)
   }
 }
 
