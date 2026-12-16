@@ -294,6 +294,161 @@ private func isTaskEvent(_ event: AdapterEvent) -> Bool {
     await adapter.dispose()
   }
 
+  // MARK: Membership by polling
+
+  /// The snapshots so far.
+  private func snapshots(_ collector: EventCollector) async -> [AdapterEvent] {
+    await collector.events.filter { $0.kind == .backgroundTaskSnapshot }
+  }
+
+  /// Waits until `condition` holds, checking every 20 ms; the budget only ends a test that would hang.
+  private func eventually(
+    _ what: String, budget: Duration = .seconds(30), _ condition: () async throws -> Bool
+  ) async throws {
+    let deadline = ContinuousClock.now + budget
+    while try await !condition() {
+      try #require(ContinuousClock.now < deadline, "never: \(what)")
+      try await Task.sleep(for: .milliseconds(20))
+    }
+  }
+
+  private func pollingAdapter(_ environment: [String: String] = [:]) async -> CodexAdapter {
+    let adapter = makeAdapter(environment)
+    await adapter.setTerminalPoll(.milliseconds(100))
+    return adapter
+  }
+
+  @Test func theListIsPolledWhileATaskIsOpen() async throws {
+    let adapter = await pollingAdapter()
+    let collector = EventCollector(adapter.events())
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
+    let receipt = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "leave"))
+    let turnId = try #require(receipt.nativeTurnId)
+    try await eventually("three snapshots") { await snapshots(collector).count >= 3 }
+    for snapshot in await snapshots(collector) {
+      #expect(snapshot.nativeIds["threadId"] == ref.nativeSessionId)
+      #expect(snapshot.payload["reported"]?.boolValue == true)
+      #expect(snapshot.payload["nativeIds"] == .array([.string("exec-\(turnId)")]))
+    }
+    await adapter.dispose()
+  }
+
+  @Test func pollingStopsWhenTheLastTaskEnds() async throws {
+    let file = paramsFile()
+    defer { try? FileManager.default.removeItem(at: file) }
+    let adapter = await pollingAdapter(["FAKE_CODEX_PARAMS": file.path])
+    let collector = EventCollector(adapter.events())
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
+    _ = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "leave quick"))
+    _ = try await ended(collector)
+    // A list already asked when the end arrived may still be answered; none is asked after it.
+    try await Task.sleep(for: .milliseconds(150))
+    let lists = try recorded("thread/backgroundTerminals/list", in: file).count
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(try recorded("thread/backgroundTerminals/list", in: file).count == lists)
+    await adapter.dispose()
+  }
+
+  @Test func aTerminalThatVanishesIsReportedAbsent() async throws {
+    let adapter = await pollingAdapter(["FAKE_CODEX_TERMINAL_DIES": "0.2"])
+    let collector = EventCollector(adapter.events())
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
+    _ = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "leave"))
+    let absent = try await collector.waitFor {
+      $0.kind == .backgroundTaskSnapshot && $0.payload["nativeIds"] == []
+    }
+    #expect(absent.nativeIds["threadId"] == ref.nativeSessionId)
+    #expect(absent.payload["reported"]?.boolValue == true)
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(!(await collector.events.contains { $0.backgroundTaskReport?.phase == .ended }))
+    await adapter.dispose()
+  }
+
+  @Test func aPollThatFailsIsAnUnreportedSnapshot() async throws {
+    let adapter = await pollingAdapter(["FAKE_CODEX_LIST_FAIL_AFTER": "1"])
+    let collector = EventCollector(adapter.events())
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
+    _ = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "leave"))
+    let failed = try await collector.waitFor {
+      $0.kind == .backgroundTaskSnapshot && $0.payload["reported"]?.boolValue == false
+    }
+    #expect(failed.nativeIds["threadId"] == ref.nativeSessionId)
+    #expect(failed.payload["nativeIds"] == [])
+    // The discovery's list was answered, and the task is still open: it is no reason to report an end.
+    #expect(await snapshots(collector).first?.payload["reported"]?.boolValue == true)
+    #expect(!(await collector.events.contains { $0.backgroundTaskReport?.phase == .ended }))
+    await adapter.dispose()
+  }
+
+  @Test func aResumeListsOnce() async throws {
+    let file = paramsFile()
+    defer { try? FileManager.default.removeItem(at: file) }
+    let adapter = await pollingAdapter(["FAKE_CODEX_PARAMS": file.path])
+    let collector = EventCollector(adapter.events())
+    let ref = NativeSessionRef(nativeSessionId: "thr_existing", nativeScope: "owner@example.com")
+    _ = try await adapter.loadSession(ref)
+    try await eventually("a snapshot after the resume") { await !snapshots(collector).isEmpty }
+    try await Task.sleep(for: .milliseconds(400))
+    let lists = try recorded("thread/backgroundTerminals/list", in: file)
+    #expect(lists.map { $0["threadId"]?.stringValue } == ["thr_existing"])
+    let seen = await snapshots(collector)
+    #expect(seen.count == 1)
+    #expect(seen.first?.nativeIds["threadId"] == "thr_existing")
+    #expect(seen.first?.payload["reported"]?.boolValue == true)
+    #expect(seen.first?.payload["nativeIds"] == [])
+    // The list came after the resume.
+    let text = try String(contentsOf: file, encoding: .utf8)
+    let resume = try #require(text.range(of: "\"thread/resume\""))
+    let list = try #require(text.range(of: "\"thread/backgroundTerminals/list\""))
+    #expect(resume.lowerBound < list.lowerBound)
+    await adapter.dispose()
+  }
+
+  @Test func anAppServerExitStopsThePoll() async throws {
+    let pidfile = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "fake-codex-poll-\(UUID().uuidString).pid")
+    defer { try? FileManager.default.removeItem(at: pidfile) }
+    let adapter = await pollingAdapter(["FAKE_CODEX_PIDFILE": pidfile.path])
+    let collector = EventCollector(adapter.events())
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
+    _ = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "leave"))
+    try await eventually("a polled snapshot") { await snapshots(collector).count >= 2 }
+    let pid = try #require(Int32(String(contentsOf: pidfile, encoding: .utf8)))
+    kill(pid, SIGKILL)
+    try await collector.waitFor { $0.kind == .connectionChanged && $0.payload["status"] == "offline" }
+    let count = await snapshots(collector).count
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(await snapshots(collector).count == count)
+    await adapter.dispose()
+  }
+
+  @Test func deletingTheThreadStopsThePoll() async throws {
+    let file = paramsFile()
+    defer { try? FileManager.default.removeItem(at: file) }
+    let adapter = await pollingAdapter(["FAKE_CODEX_PARAMS": file.path])
+    let collector = EventCollector(adapter.events())
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
+    _ = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "leave"))
+    try await eventually("a polled snapshot") { await snapshots(collector).count >= 2 }
+    _ = try await adapter.deleteSession(ref)
+    let count = await snapshots(collector).count
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(await snapshots(collector).count == count)
+    await adapter.dispose()
+  }
+
+  @Test func disposeStopsThePoll() async throws {
+    let adapter = await pollingAdapter()
+    let collector = EventCollector(adapter.events())
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
+    _ = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "leave"))
+    try await eventually("a polled snapshot") { await snapshots(collector).count >= 2 }
+    await adapter.dispose()
+    let count = await snapshots(collector).count
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(await snapshots(collector).count == count)
+  }
+
   @Test(arguments: [
     ("/bin/zsh -lc 'npm run dev'", "npm run dev"),
     ("/bin/zsh -lc ls", "ls"),

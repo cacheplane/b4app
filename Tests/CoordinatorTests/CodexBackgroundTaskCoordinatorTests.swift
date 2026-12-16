@@ -68,4 +68,51 @@ import WorkspaceProtocol
     #expect(Attention.state(of: thread) == .finished)
     await run.h.stop()
   }
+
+  // MARK: Membership
+
+  /// A run whose adapter polls the terminal list every 100 ms, with `environment` for the fake.
+  private func pollingRun(
+    _ text: String, environment: [String: String] = [:], timing: BackgroundTaskService.Timing = .init()
+  ) async throws -> Run {
+    let h = try await Harness.start(
+      extraEnvironment: environment.merging(["B4APP_CODEX_TERMINAL_POLL": "0.1"]) { $1 },
+      backgroundTaskTiming: timing)
+    let connection = try await h.addCodex()
+    let thread = try await h.newThread(connection)
+    let turn = try await h.send(thread, text)
+    return Run(h: h, thread: thread, turn: turn)
+  }
+
+  @Test func aVanishedTerminalEndsLostAfterTheGrace() async throws {
+    // A long grace, fired by hand once a reported snapshot leaves the row out: never a short real timer.
+    var timing = BackgroundTaskService.Timing()
+    timing.snapshotGrace = .seconds(600)
+    let run = try await pollingRun("leave", environment: ["FAKE_CODEX_TERMINAL_DIES": "0.2"], timing: timing)
+    try await eventually("the task is a row") { try await !tasks(run).isEmpty }
+    let row = try #require(try await tasks(run).first)
+    #expect(row.isOpen)
+    let service = run.h.coordinator.scope.backgroundTasks
+    try await eventually("the grace is armed and fired") { await service.fireGrace(id: row.id) }
+    let ended = try #require(try await tasks(run).first)
+    #expect(ended.status == "lost")
+    #expect(ended.endReason == "vanished")
+    let thread = try #require(try await run.h.read(run.thread).thread)
+    #expect(thread.activity?.failedTasks == 1)
+    await run.h.stop()
+  }
+
+  @Test func anAppServerDeathLosesTheRows() async throws {
+    let pidfile = NSTemporaryDirectory() + "fake-codex-death-\(UUID().uuidString).pid"
+    defer { try? FileManager.default.removeItem(atPath: pidfile) }
+    let run = try await pollingRun("leave", environment: ["FAKE_CODEX_PIDFILE": pidfile])
+    try await eventually("the task is a row") { try await !tasks(run).isEmpty }
+    let pid = try #require(Int32(String(contentsOfFile: pidfile, encoding: .utf8)))
+    kill(pid, SIGKILL)
+    try await eventually("the task ends") { try await tasks(run).first.map { !$0.isOpen } ?? false }
+    let row = try #require(try await tasks(run).first)
+    #expect(row.status == "lost")
+    #expect(row.endReason == "runtimeExited")
+    await run.h.stop()
+  }
 }
