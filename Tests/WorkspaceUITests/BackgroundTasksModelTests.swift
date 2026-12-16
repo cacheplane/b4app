@@ -38,12 +38,13 @@ enum BackgroundTaskFixture {
   }
 
   private func open(
-    tasks: [BackgroundTask] = [], threads: [ConversationThread] = [PhoneFixture.thread()]
+    tasks: [BackgroundTask] = [], threads: [ConversationThread] = [PhoneFixture.thread()],
+    refetchDelay: Duration = .zero
   ) async throws -> (WorkspaceModel, ScriptedTransport) {
     let transport = PhoneFixture.transport(threads: threads)
     transport.setRead(read(tasks: tasks))
     let model = try await PhoneFixture.model(transport, clock: TestClock())
-    model.refetchDelay = .zero
+    model.refetchDelay = refetchDelay
     return (model, transport)
   }
 
@@ -55,8 +56,10 @@ enum BackgroundTaskFixture {
     await model.disconnect()
   }
 
+  // The next four tests hold the refetch back for a minute, so `detail` shows only the event's patch.
+
   @Test func aChangedEventUpsertsTheRow() async throws {
-    let (model, transport) = try await open()
+    let (model, transport) = try await open(refetchDelay: .seconds(60))
     transport.emit(BackgroundTaskFixture.event(.backgroundTaskChanged, BackgroundTaskFixture.task("a")))
     try await waitUntil("the row") { model.detail?.backgroundTasks.count == 1 }
     transport.emit(
@@ -70,9 +73,9 @@ enum BackgroundTaskFixture {
 
   @Test func aRemovedEventDropsTheRow() async throws {
     let task = BackgroundTaskFixture.task("a")
-    let (model, transport) = try await open(tasks: [task])
+    // The read keeps returning the row, so only the removal patch can empty the detail.
+    let (model, transport) = try await open(tasks: [task], refetchDelay: .seconds(60))
     #expect(model.detail?.backgroundTasks.count == 1)
-    transport.setRead(read(tasks: []))
     transport.emit(BackgroundTaskFixture.event(.backgroundTaskRemoved, task))
     try await waitUntil("gone") { model.detail?.backgroundTasks.isEmpty == true }
     await model.disconnect()
@@ -81,24 +84,30 @@ enum BackgroundTaskFixture {
   @Test func aTerminalRowNeverReopens() async throws {
     let failed = BackgroundTaskFixture.task(
       "a", status: "failed", endedAt: PhoneFixture.at(5), updatedAt: PhoneFixture.at(5))
-    let (model, transport) = try await open(tasks: [failed])
+    let (model, transport) = try await open(tasks: [failed], refetchDelay: .seconds(60))
     transport.emit(
       BackgroundTaskFixture.event(
         .backgroundTaskChanged, BackgroundTaskFixture.task("a", updatedAt: PhoneFixture.at(9))))
-    // The refetch the event schedules reads the same row back; wait for it.
-    try await waitUntil("a second read") { transport.recorded(.threadRead).count >= 2 }
+    // Events apply in order: once the marker row is in, the reopening event has been applied.
+    transport.emit(
+      BackgroundTaskFixture.event(
+        .backgroundTaskChanged, BackgroundTaskFixture.task("m", startedAt: PhoneFixture.at(50))))
+    try await waitUntil("the marker") { model.detail?.backgroundTasks.count == 2 }
     #expect(model.detail?.backgroundTasks.first?.state == .failed)
     await model.disconnect()
   }
 
   @Test func anOlderRowDoesNotReplaceANewerOne() async throws {
     let current = BackgroundTaskFixture.task("a", updatedAt: PhoneFixture.at(20))
-    let (model, transport) = try await open(tasks: [current])
+    let (model, transport) = try await open(tasks: [current], refetchDelay: .seconds(60))
     transport.emit(
       BackgroundTaskFixture.event(
         .backgroundTaskChanged,
         BackgroundTaskFixture.task("a", title: "old", updatedAt: PhoneFixture.at(10))))
-    try await waitUntil("a second read") { transport.recorded(.threadRead).count >= 2 }
+    transport.emit(
+      BackgroundTaskFixture.event(
+        .backgroundTaskChanged, BackgroundTaskFixture.task("m", startedAt: PhoneFixture.at(50))))
+    try await waitUntil("the marker") { model.detail?.backgroundTasks.count == 2 }
     #expect(model.detail?.backgroundTasks.first?.title == "npm run dev")
     await model.disconnect()
   }

@@ -37,24 +37,22 @@ extension WorkspaceModel {
   /// A task's row changed or was removed. The open thread's rows are patched at once; every thread is
   /// re-read, since its running and failed counts are computed on read.
   func applyBackgroundTask(_ event: AdapterEvent) {
+    // An undecodable row is dropped here; the refetch below reads it from the coordinator.
     let row = try? event.payload["backgroundTask"]?.decode(BackgroundTask.self)
     guard
       let threadId = event.threadId ?? row?.threadId
         ?? event.payload["threadId"]?.stringValue
     else { return }
-    if var current = detail, current.thread.id == threadId {
-      switch event.kind {
-      case .backgroundTaskChanged:
-        if let row {
-          current.backgroundTasks = BackgroundTaskMerge.merged(current.backgroundTasks, with: row)
-        }
-      case .backgroundTaskRemoved:
-        if let id = event.payload["id"]?.stringValue {
-          current.backgroundTasks.removeAll { $0.id == id }
-        }
-      default: break
+    switch event.kind {
+    case .backgroundTaskChanged:
+      if let row {
+        patchBackgroundTasks(of: threadId) { BackgroundTaskMerge.merged($0, with: row) }
       }
-      detail = current
+    case .backgroundTaskRemoved:
+      if let id = event.payload["id"]?.stringValue {
+        patchBackgroundTasks(of: threadId) { $0.filter { $0.id != id } }
+      }
+    default: break
     }
     scheduleRefetch(threadId: threadId)
   }

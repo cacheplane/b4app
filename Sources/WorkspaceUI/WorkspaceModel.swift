@@ -127,7 +127,7 @@ public final class WorkspaceModel {
   public private(set) var serverLogs: [String: ServerLogs.Result] = [:]
   /// A stop or restart the coordinator refused because a turn is running; the view confirms force.
   public var pendingForceStop: (serverId: String, restart: Bool, threadIds: [String])?
-  public internal(set) var detail: ThreadDetail?
+  public private(set) var detail: ThreadDetail?
   /// The open thread's streaming assistant messages, by native item id. Outside `detail`, so a delta
   /// does not reassign it and re-evaluate the whole transcript.
   public let streams: MessageStreamStore
@@ -1647,6 +1647,13 @@ public final class WorkspaceModel {
   }
 
   // MARK: - Keeping rows current
+
+  /// Changes the open thread's task rows when `threadId` is the open thread.
+  func patchBackgroundTasks(of threadId: String, _ change: ([BackgroundTask]) -> [BackgroundTask]) {
+    guard var current = detail, current.thread.id == threadId else { return }
+    current.backgroundTasks = change(current.backgroundTasks)
+    detail = current
+  }
 
   /// Re-read one thread shortly after an event about it, so its `activity` (and the open thread's
   /// turns and requests) are current. The first event opens a window; the rest join its one read.
