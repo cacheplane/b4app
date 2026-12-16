@@ -2129,7 +2129,7 @@ public actor SessionService {
 }
 
 /// The synchronous callback runs in the event-log actor turn while storage holds the row lease.
-private func publishVisibleEnvelope(
+func publishVisibleEnvelope(
   _ event: AdapterEvent, database: WorkspaceDatabase, eventLog: isolated EventLog
 ) throws {
   if let threadId = event.threadId {

@@ -1,0 +1,274 @@
+import Foundation
+import WorkspacePlatform
+import WorkspaceProtocol
+import WorkspaceStorage
+
+/// The only writer of the `backgroundTasks` table, and the owner of its lifecycle rules (the background
+/// tasks design, "Lifecycle and reconciliation"): upsert by (`threadId`, `nativeId`) with the first
+/// terminal write winning, a grace period before a row missing from a reported snapshot is lost, the
+/// runtime's end, coordinator start, and retention. Every row change is published as
+/// `background_task.changed` to a thread that is still visible.
+public actor BackgroundTaskService {
+  public struct Timing: Sendable, Equatable {
+    public var snapshotGrace: Duration = .seconds(5)
+    public var stopFallback: Duration = .seconds(30)
+    public var retention: TimeInterval = 86_400
+    public var sweepEvery: Duration = .seconds(3600)
+    public var tailEvery: Duration = .milliseconds(500)
+    public init() {}
+  }
+
+  public typealias Stopper =
+    @Sendable (_ task: BackgroundTask, _ thread: ConversationThread) async throws -> Void
+
+  private let database: WorkspaceDatabase
+  private let eventLog: EventLog
+  private let timing: Timing
+  private let logger = Log.logger("background-tasks")
+  private var stopper: Stopper?
+  private var closed = false
+  private var sweepLoop: Task<Void, Never>?
+  /// The end reason a row ends with when its stop was requested, by row id; `userStop` when absent.
+  private var pendingStopReasons: [String: String] = [:]
+  /// The grace timers of rows a reported snapshot did not list, by row id.
+  private var graceTimers: [String: Task<Void, Never>] = [:]
+  /// Where a row's output is written, by row id, as the adapter reported it.
+  private var outputPaths: [String: String] = [:]
+
+  public init(database: WorkspaceDatabase, eventLog: EventLog, timing: Timing = Timing()) {
+    self.database = database
+    self.eventLog = eventLog
+    self.timing = timing
+  }
+
+  public func setStopper(_ stopper: Stopper?) {
+    guard !closed else { return }
+    self.stopper = stopper
+  }
+
+  public func start() async {
+    guard !closed else { return }
+    await closeAllAtStart()
+    await prune(now: Date())
+    guard sweepLoop == nil, !closed else { return }
+    let every = timing.sweepEvery
+    sweepLoop = Task { [weak self] in
+      while !Task.isCancelled {
+        try? await Task.sleep(for: every)
+        if Task.isCancelled { return }
+        await self?.prune(now: Date())
+      }
+    }
+  }
+
+  public func shutdown() {
+    closed = true
+    sweepLoop?.cancel()
+    sweepLoop = nil
+    for timer in graceTimers.values { timer.cancel() }
+    graceTimers = [:]
+    pendingStopReasons = [:]
+    outputPaths = [:]
+    stopper = nil
+  }
+
+  // MARK: Adapter events
+
+  @discardableResult
+  public func handle(
+    _ event: AdapterEvent, thread: ConversationThread, turnId: String?, displayItemId: String?
+  ) async -> BackgroundTask? {
+    guard !closed else { return nil }
+    switch event.kind {
+    case .backgroundTaskReported:
+      guard let report = event.backgroundTaskReport else { return nil }
+      switch report.phase {
+      case .started: return await started(report, thread: thread, turnId: turnId, itemId: displayItemId)
+      case .updated: return updated(report, thread: thread)
+      case .ended: return await ended(report, thread: thread)
+      }
+    case .backgroundTaskSnapshot:
+      await snapshot(event, thread: thread)
+      return nil
+    default:
+      return nil
+    }
+  }
+
+  private func started(
+    _ report: BackgroundTaskReport, thread: ConversationThread, turnId: String?, itemId: String?
+  ) async -> BackgroundTask? {
+    do {
+      let existing = try database.backgroundTask(threadId: thread.id, nativeId: report.nativeId)
+      if let existing, !existing.isOpen { return existing }
+      guard let connection = try database.connection(id: thread.connectionId) else { return nil }
+      var details = report.details?.objectValue ?? [:]
+      details["v"] = .number(1)
+      let row = BackgroundTask(
+        id: UUID().uuidString.lowercased(), threadId: thread.id, turnId: turnId, displayItemId: itemId,
+        runtime: connection.kind.rawValue, kind: report.kind, nativeId: report.nativeId,
+        stopHandle: report.stopHandle, title: report.title ?? "", details: .object(details))
+      let stored = try database.upsertBackgroundTask(row)
+      if let path = report.outputPath { outputPaths[stored.id] = path }
+      if stored != existing { await publishChanged(stored, thread: thread) }
+      return stored
+    } catch {
+      logFailure("start", error)
+      return nil
+    }
+  }
+
+  /// An update names the row's output path; it makes no row and writes none.
+  private func updated(_ report: BackgroundTaskReport, thread: ConversationThread) -> BackgroundTask? {
+    guard
+      let row = try? database.backgroundTask(threadId: thread.id, nativeId: report.nativeId)
+    else { return nil }
+    if row.isOpen, let path = report.outputPath { outputPaths[row.id] = path }
+    return row
+  }
+
+  private func ended(_ report: BackgroundTaskReport, thread: ConversationThread) async -> BackgroundTask? {
+    guard let row = try? database.backgroundTask(threadId: thread.id, nativeId: report.nativeId)
+    else { return nil }
+    guard row.isOpen else { return row }
+    var status = Self.terminalStatuses.contains(report.outcome ?? "") ? report.outcome! : "completed"
+    var reason = report.endReason ?? "exited"
+    if row.stopRequestedAt != nil {
+      status = "stopped"
+      reason = pendingStopReasons[row.id] ?? "userStop"
+    }
+    let exitCode = report.details?["exitCode"]?.numberValue.flatMap { Int(exactly: $0) }
+    return await end(row, status: status, reason: reason, exitCode: exitCode, thread: thread)
+  }
+
+  private func snapshot(_ event: AdapterEvent, thread: ConversationThread) async {
+    guard event.payload["reported"]?.boolValue == true else { return }
+    let listed = Set(event.payload["nativeIds"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+    guard let open = try? database.openBackgroundTasks(threadId: thread.id) else { return }
+    for row in open {
+      if listed.contains(row.nativeId) {
+        cancelGrace(row.id)
+      } else if graceTimers[row.id] == nil {
+        armGrace(row.id)
+      }
+    }
+  }
+
+  private func armGrace(_ id: String) {
+    let grace = timing.snapshotGrace
+    graceTimers[id] = Task { [weak self] in
+      try? await Task.sleep(for: grace)
+      if Task.isCancelled { return }
+      await self?.graceExpired(id)
+    }
+  }
+
+  private func cancelGrace(_ id: String) {
+    graceTimers.removeValue(forKey: id)?.cancel()
+  }
+
+  private func graceExpired(_ id: String) async {
+    guard !closed, graceTimers.removeValue(forKey: id) != nil else { return }
+    guard let row = try? database.backgroundTask(id: id), row.isOpen else { return }
+    if row.stopRequestedAt != nil || row.state == .stopping {
+      await end(row, status: "stopped", reason: pendingStopReasons[id] ?? "userStop")
+    } else {
+      await end(row, status: "lost", reason: "vanished")
+    }
+  }
+
+  // MARK: Runtime and coordinator
+
+  /// A runtime process ended: every open row of the thread ends with it.
+  public func runtimeEnded(threadId: String, deliberate: Bool) async {
+    guard !closed, let open = try? database.openBackgroundTasks(threadId: threadId) else { return }
+    for row in open {
+      if deliberate {
+        await end(row, status: "stopped", reason: "runtimeStopped")
+      } else {
+        await end(row, status: "lost", reason: "runtimeExited")
+      }
+    }
+  }
+
+  /// No runtime survives the coordinator, so every open row ends lost.
+  public func closeAllAtStart() async {
+    guard !closed, let open = try? database.openBackgroundTasks() else { return }
+    for row in open { await end(row, status: "lost", reason: "coordinatorRestarted") }
+  }
+
+  /// Delete the rows that ended more than `retention` before `now`, and tell clients.
+  public func prune(now: Date) async {
+    guard !closed else { return }
+    do {
+      let cutoff = Timestamp.string(from: now.addingTimeInterval(-timing.retention))
+      for row in try database.deleteBackgroundTasks(endedBefore: cutoff) {
+        forget(row.id)
+        guard let thread = try database.thread(id: row.threadId) else { continue }
+        await publish(
+          .backgroundTaskRemoved(id: row.id, threadId: row.threadId, connectionId: thread.connectionId))
+      }
+    } catch {
+      logFailure("prune", error)
+    }
+  }
+
+  // MARK: Writing
+
+  /// End an open row and tell clients. The row as it stands afterwards (the earlier terminal write when
+  /// this one lost); nil when it is gone.
+  @discardableResult
+  private func end(
+    _ row: BackgroundTask, status: String, reason: String, exitCode: Int? = nil,
+    thread knownThread: ConversationThread? = nil
+  ) async -> BackgroundTask? {
+    do {
+      let ended = try database.endBackgroundTask(
+        id: row.id, status: status, endReason: reason, endedAt: Timestamp.now(), exitCode: exitCode)
+      forget(row.id)
+      guard let ended else { return try database.backgroundTask(id: row.id) }
+      await publishChanged(ended, thread: knownThread)
+      return ended
+    } catch {
+      logFailure("end", error)
+      return nil
+    }
+  }
+
+  /// Drop everything held in memory for a row that ended or went.
+  private func forget(_ id: String) {
+    cancelGrace(id)
+    pendingStopReasons[id] = nil
+    outputPaths[id] = nil
+  }
+
+  private func publishChanged(_ row: BackgroundTask, thread knownThread: ConversationThread? = nil) async {
+    guard let connectionId = connectionId(of: row.threadId, known: knownThread) else { return }
+    do {
+      await publish(try .backgroundTaskChanged(row, connectionId: connectionId))
+    } catch {
+      logFailure("publish", error)
+    }
+  }
+
+  /// A deleted thread publishes nothing: `publishVisibleEnvelope` holds the thread's row lease.
+  private func publish(_ event: AdapterEvent) async {
+    do {
+      try await publishVisibleEnvelope(event, database: database, eventLog: eventLog)
+    } catch {
+      logFailure("publish", error)
+    }
+  }
+
+  private func connectionId(of threadId: String, known: ConversationThread?) -> String? {
+    if let known, known.id == threadId { return known.connectionId }
+    return (try? database.thread(id: threadId))?.connectionId
+  }
+
+  private func logFailure(_ what: String, _ error: any Error) {
+    logger.error(
+      "background task \(what, privacy: .public) failed: \(String(describing: error), privacy: .public)")
+  }
+
+  private static let terminalStatuses: Set<String> = ["completed", "failed", "stopped", "lost"]
+}
