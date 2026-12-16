@@ -68,6 +68,8 @@ public struct ThreadDetail: Sendable, Equatable {
   public var turns: [Turn]
   public var items: [DisplayItem]
   public var requests: [RuntimeRequest]
+  /// The thread's background tasks, sorted by `(startedAt, id)`.
+  public var backgroundTasks: [BackgroundTask] = []
 
   public var activeTurn: Turn? { turns.last { $0.status != .terminal } }
 
@@ -125,7 +127,7 @@ public final class WorkspaceModel {
   public private(set) var serverLogs: [String: ServerLogs.Result] = [:]
   /// A stop or restart the coordinator refused because a turn is running; the view confirms force.
   public var pendingForceStop: (serverId: String, restart: Bool, threadIds: [String])?
-  public private(set) var detail: ThreadDetail?
+  public internal(set) var detail: ThreadDetail?
   /// The open thread's streaming assistant messages, by native item id. Outside `detail`, so a delta
   /// does not reassign it and re-evaluate the whole transcript.
   public let streams: MessageStreamStore
@@ -1228,7 +1230,8 @@ public final class WorkspaceModel {
       }
       let requests = projectRequests(read, revision: requestRevision)
       let next = ThreadDetail(
-        thread: read.thread, turns: read.turns, items: read.items, requests: requests)
+        thread: read.thread, turns: read.turns, items: read.items, requests: requests,
+        backgroundTasks: BackgroundTaskMerge.merged(read: read.backgroundTasks, over: [:]))
       // A reload of the open thread mid-reply keeps the text streamed so far: the next delta appends
       // to it, and only a completion or the turn's end ends it, as without the reload.
       keepStreams(from: detail, to: next)
@@ -1647,7 +1650,7 @@ public final class WorkspaceModel {
 
   /// Re-read one thread shortly after an event about it, so its `activity` (and the open thread's
   /// turns and requests) are current. The first event opens a window; the rest join its one read.
-  private func scheduleRefetch(threadId: String) {
+  func scheduleRefetch(threadId: String) {
     guard refetchTasks[threadId] == nil else { return }
     let delay = refetchDelay
     refetchTasks[threadId] = Task { [weak self] in
@@ -1685,6 +1688,7 @@ public final class WorkspaceModel {
       current.turns = read.turns
       current.items = read.items
       current.requests = requests
+      current.backgroundTasks = BackgroundTaskMerge.merged(read: read.backgroundTasks, over: [:])
       // No turn runs any more: a stream whose `turn.finished` never arrived does not stay live. A
       // read issued before the running turn was known lacks it, and says nothing about it.
       if current.activeTurn == nil, !predatesRunningTurn(threadId, turns: read.turns) {
@@ -2004,6 +2008,8 @@ public final class WorkspaceModel {
         if detail?.thread.id == thread.id { reloadRemoteDraftIfIdle(threadId: thread.id) }
         scheduleRefetch(threadId: thread.id)
       }
+    case .backgroundTaskChanged, .backgroundTaskRemoved:
+      applyBackgroundTask(event)
     case .environmentChanged:
       Task { await refreshEnvironments() }
     case .viewSettingsChanged:
