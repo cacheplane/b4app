@@ -113,7 +113,12 @@ struct ThreadDetailView: View {
         ToolbarItemGroup { threadActions }
       #else
         // One overflow menu on the phone, so the inline title keeps the bar's width (HIG, Toolbars:
-        // the most important items in the bar, the rest in a More menu).
+        // the most important items in the bar, the rest in a More menu). The Background capsule leads
+        // it as a glass shape of its own, while the open thread holds task rows.
+        if model.showsBackgroundCapsule(for: thread) {
+          ToolbarItem { BackgroundCapsule(model: model, thread: thread) }
+          ToolbarSpacer(.fixed)
+        }
         ToolbarItem {
           Menu("Thread actions", systemImage: "ellipsis") { threadActions }
             .accessibilityIdentifier("thread-actions")
