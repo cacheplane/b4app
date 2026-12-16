@@ -13,9 +13,67 @@ private func turnRow(_ id: String, thread: String, created: String) throws -> JS
 }
 
 @Suite struct MirrorNotificationsTests {
-  @Test func aTaskKeyIsLeftUpUntilTheMirrorCanJudgeIt() throws {
-    let store = try MirrorStore.inMemory()
-    #expect(try store.stillOutstanding(keys: ["task:task-1", "task:", "other:x"]) == ["task:task-1"])
+  @Test func aTaskNotificationFollowsTheRowAndTheSeenTime() throws {
+    let store = try AttentionFixture.load().store()
+    let ended = "2026-10-31T06:00:00Z"
+    func outstanding() throws -> Bool { try store.stillOutstanding(keys: ["task:bt-1"]) == ["task:bt-1"] }
+    func seen(_ value: JSONValue) throws {
+      _ = try store.apply([
+        change("threads", "t-task-running", "update", column: "tasksSeenAt", value: value)
+      ])
+    }
+    // Still running: not a failure, so nothing to announce.
+    #expect(try !outstanding())
+    _ = try store.apply([
+      change("backgroundTasks", "bt-1", "update", column: "status", value: "failed"),
+      change("backgroundTasks", "bt-1", "update", column: "endReason", value: "exited"),
+      change("backgroundTasks", "bt-1", "update", column: "endedAt", value: .string(ended)),
+    ])
+    #expect(try outstanding())
+    try seen(.string("2026-10-31T05:59:59Z"))
+    #expect(try outstanding())
+    try seen(.string(ended))
+    #expect(try !outstanding())
+    try seen(.string("2026-10-31T06:00:01Z"))
+    #expect(try !outstanding())
+
+    // Lost: only the two unexpected reasons announce.
+    try seen(.null)
+    _ = try store.apply([
+      change("backgroundTasks", "bt-1", "update", column: "status", value: "lost"),
+      change("backgroundTasks", "bt-1", "update", column: "endReason", value: "coordinatorRestarted"),
+    ])
+    #expect(try !outstanding())
+    for reason in ["vanished", "runtimeExited"] {
+      _ = try store.apply([
+        change("backgroundTasks", "bt-1", "update", column: "endReason", value: .string(reason))
+      ])
+      #expect(try outstanding(), "\(reason)")
+    }
+
+    // A failure with no end time stays up only while nothing has been seen.
+    _ = try store.apply([
+      change("backgroundTasks", "bt-1", "update", column: "status", value: "failed"),
+      change("backgroundTasks", "bt-1", "update", column: "endedAt", value: .null),
+    ])
+    #expect(try outstanding())
+    try seen(.string(ended))
+    #expect(try !outstanding())
+    try seen(.null)
+    #expect(try outstanding())
+
+    // The thread deleted, the row deleted, an unknown id and an empty id.
+    _ = try store.apply([
+      change("threads", "t-task-running", "update", column: "userDeletedAt", value: .string(ended))
+    ])
+    #expect(try !outstanding())
+    _ = try store.apply([
+      change("threads", "t-task-running", "update", column: "userDeletedAt", value: .null)
+    ])
+    #expect(try outstanding())
+    _ = try store.apply([change("backgroundTasks", "bt-1", "delete")])
+    #expect(try !outstanding())
+    #expect(try store.stillOutstanding(keys: ["task:unknown", "task:"]).isEmpty)
   }
 
   @Test func outstandingFollowsRequestsAndReads() throws {

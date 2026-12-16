@@ -36,6 +36,90 @@ private func pulled(
 }
 
 @Suite struct MirrorWritesTests {
+  /// thread-1 with one task that failed (exited) at 2026-12-14T10:00:00.000Z.
+  private func storeWithFailedTask() throws -> MirrorStore {
+    let store = try linkedStore()
+    _ = try store.apply([
+      change(
+        "backgroundTasks", "task-1", "insert",
+        value: try JSONValue(
+          encoding: BackgroundTask(
+            id: "task-1", threadId: "thread-1", runtime: "claude", nativeId: "native-1",
+            status: "failed", endReason: "exited", startedAt: "2026-12-14T09:00:00.000Z",
+            endedAt: "2026-12-14T10:00:00.000Z", updatedAt: "2026-12-14T10:00:00.000Z")))
+    ])
+    return store
+  }
+
+  @Test func tasksSeenAtIsWrittenQueuedAndClearsTheFailedCount() throws {
+    let store = try storeWithFailedTask()
+    #expect(try store.thread(id: "thread-1")?.activity?.failedTasks == 1)
+    let seen = try store.updateThread(
+      id: "thread-1", title: nil, pinned: nil, archived: nil, tasksSeenAt: "2026-12-14T10:05:00.000Z")
+    #expect(seen?.tasksSeenAt == "2026-12-14T10:05:00.000Z" && seen?.activity?.failedTasks == 0)
+    let queued = try store.outbox(limit: 10)
+    #expect(queued.map(\.column) == ["tasksSeenAt"] && queued.first?.value == "2026-12-14T10:05:00.000Z")
+  }
+
+  @Test func tasksSeenAtNeverMovesBack() throws {
+    let store = try storeWithFailedTask()
+    _ = try store.updateThread(
+      id: "thread-1", title: nil, pinned: nil, archived: nil, tasksSeenAt: "2026-12-14T10:05:00.000Z")
+    let before = store.outboxCount
+    let again = try store.updateThread(
+      id: "thread-1", title: nil, pinned: nil, archived: nil, tasksSeenAt: "2026-12-14T10:01:00.000Z")
+    #expect(again?.tasksSeenAt == "2026-12-14T10:05:00.000Z" && store.outboxCount == before)
+    // A pulled write with an older clock loses to the phone's; one with a newer clock wins.
+    // Stamps are taken from the phone's own, so neither can tie with it or fall outside the clamp.
+    let local = try clock(
+      try store.columnClock(table: "threads", rowId: "thread-1", column: "tasksSeenAt"))
+    let olderStamp = HLC(millis: local.millis - 1, counter: 0, deviceId: macId)
+    let newerStamp = HLC(millis: local.millis + 1, counter: 0, deviceId: macId)
+    let older = try store.apply([
+      change(
+        "threads", "thread-1", "update", column: "tasksSeenAt", value: "2026-12-14T09:00:00.000Z",
+        hlc: olderStamp.rawValue)
+    ])
+    #expect(older.touchedThreadIds.isEmpty)
+    #expect(try store.thread(id: "thread-1")?.tasksSeenAt == "2026-12-14T10:05:00.000Z")
+    let newer = try store.apply([
+      change(
+        "threads", "thread-1", "update", column: "tasksSeenAt", value: "2026-12-14T12:00:00.000Z",
+        hlc: newerStamp.rawValue)
+    ])
+    #expect(newer.touchedThreadIds == ["thread-1"])
+    #expect(try store.thread(id: "thread-1")?.tasksSeenAt == "2026-12-14T12:00:00.000Z")
+  }
+
+  @Test func tasksSeenAtIsStoredInTheShapeNowWrites() throws {
+    let store = try storeWithFailedTask()
+    let plain = try store.updateThread(
+      id: "thread-1", title: nil, pinned: nil, archived: nil, tasksSeenAt: "2026-12-14T10:05:00Z")
+    #expect(plain?.tasksSeenAt == "2026-12-14T10:05:00.000Z")
+    #expect(try store.outbox(limit: 10).last?.value == "2026-12-14T10:05:00.000Z")
+    let offset = try store.updateThread(
+      id: "thread-1", title: nil, pinned: nil, archived: nil, tasksSeenAt: "2026-12-14T11:05:00+01:00")
+    // The same instant as the stored one: nothing moves, nothing queues.
+    #expect(offset?.tasksSeenAt == "2026-12-14T10:05:00.000Z" && store.outboxCount == 1)
+    let fresh = try storeWithFailedTask()
+    let shifted = try fresh.updateThread(
+      id: "thread-1", title: nil, pinned: nil, archived: nil, tasksSeenAt: "2026-12-14T11:05:00+01:00")
+    #expect(shifted?.tasksSeenAt == "2026-12-14T10:05:00.000Z")
+    #expect(try fresh.outbox(limit: 10).first?.value == "2026-12-14T10:05:00.000Z")
+  }
+
+  @Test func tasksSeenAtThatIsNotATimeIsRefusedAndWritesNothing() throws {
+    let store = try storeWithFailedTask()
+    let before = store.outboxCount
+    let error = #expect(throws: WorkspaceError.self) {
+      try store.updateThread(
+        id: "thread-1", title: "Renamed", pinned: nil, archived: nil, tasksSeenAt: "yesterday")
+    }
+    #expect(error?.code == .protocolInvalid && error?.details?["reason"] == "invalid_timestamp")
+    #expect(store.outboxCount == before)
+    #expect(try store.thread(id: "thread-1")?.title != "Renamed")
+  }
+
   @Test func localEditAppliesAtOnceAndQueues() throws {
     let store = try linkedStore()
     let before = try #require(try store.thread(id: "thread-1"))
