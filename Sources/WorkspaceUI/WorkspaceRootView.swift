@@ -200,6 +200,9 @@ struct WorkspaceShell: View {
     .onChange(of: compactColumn) { _, column in
       guard column == .sidebar else { return }
       model.cancelThreadOpen()
+      // The page is pushed in the detail column, so it leaves with it: kept, it would hold back the
+      // thread's task notifications while the list is in front.
+      model.closeBackgroundPage()
       // The iPhone's tabs: the thread left the screen, so a tab kept only while it showed may go.
       model.threadLeftScreen()
     }

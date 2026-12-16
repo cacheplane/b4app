@@ -259,16 +259,19 @@ struct LayoutApp: App {
             .buttonStyle(.borderedProminent)
             .padding()
           }
-          if screen == "background-notification", !taskNotificationOpened {
-            // A failed task's notification, opened as `AppDelegate` opens it, beside a reply's.
+          if screen == "background-notification" {
+            // A failed task's notification, opened as `AppDelegate` opens it, beside a reply's. The
+            // reply's stays after the task's is opened, so a test can open it over the page.
             VStack {
               Button("Open notification") { model.requestOpenThread("thread-1") }
                 .accessibilityIdentifier("fixture.open-notification")
-              Button("Open task notification") {
-                taskNotificationOpened = true
-                model.requestOpenThread("thread-1", background: true)
+              if !taskNotificationOpened {
+                Button("Open task notification") {
+                  taskNotificationOpened = true
+                  model.requestOpenThread("thread-1", background: true)
+                }
+                .accessibilityIdentifier("fixture.open-task-notification")
               }
-              .accessibilityIdentifier("fixture.open-task-notification")
             }
             .buttonStyle(.borderedProminent)
             .padding()
@@ -352,17 +355,24 @@ extension LayoutApp {
     let fallback = screen == "background" ? "thread-1,thread-2,thread-3,thread-1" : ""
     let ids = (ProcessInfo.processInfo.environment["LAYOUT_TABS"] ?? fallback)
       .split(separator: ",").map(String.init)
-    defer { tabsOpened = true }
-    guard !ids.isEmpty else { return }
+    guard !ids.isEmpty else {
+      tabsOpened = true
+      return
+    }
     _ = await model.settledLink()
     for id in ids {
       model.requestOpenThread(id)
+      // Bounded: a thread that never opens leaves the mark unset after this, and the tests' wait for
+      // the tabs, or for the thread, fails with its own message instead of hanging the app.
+      let deadline = ContinuousClock.now.advanced(by: .seconds(30))
       while model.detail?.thread.id != id || model.selectedThreadId != id {
+        guard ContinuousClock.now < deadline else { return }
         try? await Task.sleep(for: .milliseconds(50))
       }
       // The open finishes (its tab, its read mark) after the detail lands.
       try? await Task.sleep(for: .milliseconds(300))
     }
+    tabsOpened = true
   }
 }
 

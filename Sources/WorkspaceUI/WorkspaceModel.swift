@@ -170,7 +170,7 @@ public final class WorkspaceModel {
   /// always show it. Unlike `isDetailOnScreen`, it stays true while the Mac's window is not key.
   /// The selected thread's hold lasts only while it is true: going back to the list releases it, and
   /// showing the detail again starts a fresh one from the thread's state now.
-  var isDetailColumnShown = true {
+  public internal(set) var isDetailColumnShown = true {
     didSet { if isDetailColumnShown != oldValue { holdSelectedState(restart: true) } }
   }
   /// Every environment with its folders, loaded with the threads and refreshed on `environment.changed`.
@@ -470,7 +470,8 @@ public final class WorkspaceModel {
   /// opens its right panel on a change. Only the palette's command asks.
   public private(set) var backgroundRequest: BackgroundRequest?
   /// The thread whose Background page is pushed over it (the iPhone); nil on the Mac and whenever it is not.
-  /// Cleared whenever the selection moves to another value, and with the workspace.
+  /// Cleared whenever the selection moves to another value, by a plain open (a notification's or a
+  /// widget's) even of the same thread, when the iPhone returns to the list, and with the workspace.
   public internal(set) var backgroundPage: String?
   /// Whether the pending open (`pendingThreadOpen`) was a task notification's: its thread opens with the
   /// Background page pushed.
@@ -778,7 +779,8 @@ public final class WorkspaceModel {
           pendingBackgroundOpen = false
           threadOpenTask = nil
           openTab(id, from: .explicit)
-          if background { backgroundPage = id }
+          // A plain open shows the transcript, so it drops a page already up over this same thread.
+          backgroundPage = background ? id : nil
           await markReadIfNeeded(threadId: id)
           return
         }

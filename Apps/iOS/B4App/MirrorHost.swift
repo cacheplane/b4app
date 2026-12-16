@@ -448,11 +448,13 @@ extension MirrorAccount: @retroactive AccountHost {}
   /// Whether a foreground notification for the thread is not shown. A turn or request notification
   /// waits on the open thread being in front of the owner (`isDetailOnScreen`, false under the
   /// Background page); a task's only on that thread's Background page being in front, with the scene
-  /// active (the page is pushed from the detail column, and going back clears `backgroundPage`).
+  /// active and the detail column shown (the page is pushed from the detail column; going back, or
+  /// back to the list, clears `backgroundPage`).
   func isOnScreen(threadId: String, background: Bool = false) -> Bool {
     guard let model else { return false }
     if background {
-      return UIApplication.shared.applicationState == .active && model.backgroundPage == threadId
+      return UIApplication.shared.applicationState == .active && model.isDetailColumnShown
+        && model.backgroundPage == threadId
     }
     return model.isDetailOnScreen && model.selectedThreadId == threadId
   }

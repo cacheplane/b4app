@@ -154,6 +154,20 @@ import WorkspaceSync
     await model.disconnect()
   }
 
+  @Test func a_plain_open_of_the_thread_under_its_page_drops_the_page() async throws {
+    let transport = try mirroredTransport()
+    let model = WorkspaceModel(transportProvider: { transport })
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    model.requestOpenThread("thread-1", background: true)
+    try await waitUntil("page") { model.backgroundPage == "thread-1" && model.pendingThreadOpen == nil }
+    model.requestOpenThread("thread-1")
+    try await waitUntil("open completed") { model.pendingThreadOpen == nil }
+    #expect(model.selectedThreadId == "thread-1")
+    #expect(model.backgroundPage == nil)
+    await model.disconnect()
+  }
+
   /// The alert can arrive while the phone is suspended, before its mirror has pulled the thread.
   /// Opening it must keep the intent until that row arrives, rather than declare it deleted.
   @Test(arguments: [false, true])
