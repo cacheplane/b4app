@@ -141,14 +141,42 @@ private func isTaskEvent(_ event: AdapterEvent) -> Bool {
     await adapter.dispose()
   }
 
+  /// A Stop of the turn that arrives while its end waits for the list: the command the list hands over
+  /// is the task's, and the turn's interrupt never terminates it (D-267 ends only what is not a task).
+  @Test func aStopDuringTheListSparesTheHandedOverCommand() async throws {
+    let file = paramsFile()
+    defer { try? FileManager.default.removeItem(at: file) }
+    let adapter = makeAdapter(["FAKE_CODEX_PARAMS": file.path, "FAKE_CODEX_LIST_DELAY": "0.5"])
+    let collector = EventCollector(adapter.events())
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
+    let receipt = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "leave"))
+    let turnId = try #require(receipt.nativeTurnId)
+    // The turn's end is waiting for the list once the fake has read the request.
+    let deadline = ContinuousClock.now + .seconds(30)
+    while try recorded("thread/backgroundTerminals/list", in: file).isEmpty {
+      try #require(ContinuousClock.now < deadline, "the list was never asked")
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    _ = try await adapter.interrupt(ref, turn: ActiveTurnRef(nativeTurnId: turnId))
+    try await collector.waitFor { $0.kind == .turnFinished && $0.nativeIds["turnId"] == turnId }
+    #expect(try recorded("thread/backgroundTerminals/terminate", in: file).isEmpty)
+    let reports = await collector.events.compactMap(\.backgroundTaskReport)
+    #expect(reports.map(\.phase) == [.started])
+    #expect(reports.first?.nativeId == "exec-\(turnId)")
+    await adapter.dispose()
+  }
+
   @Test func aSubAgentsTerminalIsLeftAlone() async throws {
     let file = paramsFile()
     defer { try? FileManager.default.removeItem(at: file) }
     let adapter = makeAdapter(["FAKE_CODEX_PARAMS": file.path])
     let collector = EventCollector(adapter.events())
     let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
-    _ = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "subagent"))
-    try await collector.waitFor { $0.kind == .turnFinished }
+    // The agent's turn completes while its command runs, and Codex lists it under the agent's thread.
+    _ = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "subagent returns"))
+    try await collector.waitFor {
+      $0.kind == .turnFinished && $0.nativeIds["threadId"] == ref.nativeSessionId
+    }
     #expect(await collector.events.filter(isTaskEvent).isEmpty)
     #expect(try recorded("thread/backgroundTerminals/list", in: file).isEmpty)
     await adapter.dispose()

@@ -676,6 +676,9 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
     guard !unfinished.isEmpty, let server else { return }
     let listed: [JSONValue]
     do {
+      // The actor is free while this waits. A send meanwhile steers a turn Codex has completed and is
+      // refused (`notSent`), which is harmless; an `interrupt` of this turn spares what is handed over
+      // here (`endCommands`).
       let page = try await server.request(
         "thread/backgroundTerminals/list", ["threadId": .string(threadId)], timeout: .seconds(5))
       listed = page["data"]?.arrayValue ?? []
@@ -718,7 +721,8 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
         "thread/backgroundTerminals/list", ["threadId": .string(threadId)])
     else { return }
     for terminal in listed["data"]?.arrayValue ?? [] {
-      guard let itemId = terminal["itemId"]?.stringValue, started.contains(itemId),
+      // A command handed over as a task while the stop waited is the task's now: only its own Stop ends it.
+      guard let itemId = terminal["itemId"]?.stringValue, started.contains(itemId), !terminals.isTask(itemId),
         let processId = terminal["processId"]?.stringValue
       else { continue }
       _ = try? await server.request(

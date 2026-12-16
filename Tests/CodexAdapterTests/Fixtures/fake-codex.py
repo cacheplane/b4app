@@ -8,7 +8,7 @@ real server does when a reply is stopped; with "emptied" too, the interrupt comp
 no text), "crash" exits mid-turn. "replay <name>" replays Fixtures/<name>.jsonl (every line but
 `thread/started`, the recording's root thread id mapped to the request's; a recorded `turn/steer`
 waits for the client's and is answered as recorded, the steer recordings' mode), "subagent" starts a
-sub-agent that outlives the turn and ends on a turn/interrupt naming its turn (with "approve" it also asks a command approval from the agent's thread), "noturn"
+sub-agent that outlives the turn and ends on a turn/interrupt naming its turn (with "approve" it also asks a command approval from the agent's thread; with "returns" the agent's turn completes while its command runs), "noturn"
 with it leaves the agent without a turn of its own, "late start" answers nothing until the RPC times
 out and then starts the turn, "unsent"
 completes the sent turn and then runs a second turn nobody sent. FAKE_CODEX_TURN_FAIL_ONCE=1 refuses
@@ -212,8 +212,10 @@ def agent_activity(agent, kind):
             "reasoningEffort": None}
 
 
-def start_subagent(thread_id, turn_id, approve, child_turn_started=True):
-    """An agent that outlives the parent's turn: the parent completes, the agent waits for an interrupt."""
+def start_subagent(thread_id, turn_id, approve, child_turn_started=True, child_returns=False):
+    """An agent that outlives the parent's turn: the parent completes, the agent waits for an interrupt.
+    With `child_returns`, the agent's turn completes while its command still runs, listed under the
+    agent's thread (as 0.166.0 lists it), and only then does the parent's turn complete."""
     child_thread = "thr_agent_%s" % turn_id
     child_turn = "turn_agent_%s" % turn_id
     agent = {"thread": child_thread, "parent": thread_id, "root": turn_id}
@@ -226,7 +228,15 @@ def start_subagent(thread_id, turn_id, approve, child_turn_started=True):
                                                                     "status": "inProgress", "items": [], "error": None}})
     notify("item/started", {"threadId": child_thread, "turnId": child_turn, "startedAtMs": 1,
                             "item": {"id": "exec-child", "type": "commandExecution", "command": "sleep 60",
-                                     "cwd": "/tmp", "status": "inProgress", "commandActions": []}})
+                                     "cwd": "/tmp", "processId": "p-child", "status": "inProgress",
+                                     "commandActions": []}})
+    if child_returns:
+        terminals.setdefault(child_thread, []).append(
+            {"itemId": "exec-child", "processId": "p-child", "command": "sleep 60", "cwd": "/tmp",
+             "osPid": None, "cpuPercent": None, "rssKb": None})
+        notify("turn/completed", {"threadId": child_thread,
+                                  "turn": {"id": child_turn, "rootTurnId": turn_id, "status": "completed",
+                                           "items": [], "error": None}})
     if approve:
         send({"id": 21, "method": "item/commandExecution/requestApproval",
               "params": {"threadId": child_thread, "turnId": child_turn, "itemId": "item_child_cmd",
@@ -484,7 +494,7 @@ while True:
         # "late ack": the turn runs and its notifications flow, but the RPC response is lost.
         notify("turn/started", {"threadId": thread_id, "turn": {"id": turn_id, "status": "inProgress", "items": [], "error": None}})
         if "subagent" in text:
-            start_subagent(thread_id, turn_id, "approve" in text, "noturn" not in text)
+            start_subagent(thread_id, turn_id, "approve" in text, "noturn" not in text, "returns" in text)
             continue
         if "crash" in text:
             log("crashing on request")
@@ -652,6 +662,8 @@ while True:
     elif method == "thread/backgroundTerminals/list" and os.environ.get("FAKE_CODEX_LIST_FAIL") == "1":
         send({"id": req_id, "error": {"code": -32600, "message": "thread not found: %s" % params["threadId"]}})
     elif method == "thread/backgroundTerminals/list":
+        # FAKE_CODEX_LIST_DELAY=<seconds> holds every list answer back, for a stop during the wait.
+        time.sleep(float(os.environ.get("FAKE_CODEX_LIST_DELAY", "0")))
         send({"id": req_id, "result": {"data": terminals.get(params["threadId"], []), "nextCursor": None}})
     elif method == "thread/backgroundTerminals/terminate":
         thread_id = params["threadId"]
