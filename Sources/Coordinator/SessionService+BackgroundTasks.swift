@@ -30,7 +30,7 @@ extension SessionService {
   }
 
   /// The step that started `task` ends now: completed (when it was still in progress) with its end
-  /// stamped, carrying the task's id and no `background` flag, announced as `tool.completed`. What it
+  /// stamped, carrying the task's id, announced as `tool.completed`. What it
   /// printed before the task was reported goes to the task's URL scan. A step already closed for this
   /// task is left as it is.
   private func closeLaunchingStep(
@@ -39,7 +39,7 @@ extension SessionService {
     if let native = step.nativeItemId { await flushLiveOutput(threadId: thread.id, nativeItemId: native) }
     guard let current = try db.displayItem(id: step.id) else { return }
     let closed =
-      current.payload["backgroundTaskId"]?.stringValue == task.id && current.payload["background"] == nil
+      current.payload["backgroundTaskId"]?.stringValue == task.id
       && current.payload["status"]?.stringValue != "inProgress"
     guard !closed,
       let stamped = try db.updateDisplayItem(
@@ -47,7 +47,6 @@ extension SessionService {
         {
           var payload = $0.payload.objectValue ?? [:]
           payload["backgroundTaskId"] = .string(task.id)
-          payload["background"] = nil
           if payload["status"]?.stringValue == "inProgress" {
             payload["status"] = "completed"
             payload["endedAt"] = .string(Timestamp.now())

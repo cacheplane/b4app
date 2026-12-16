@@ -56,7 +56,7 @@ enum BackgroundTaskMerge {
   }
 
   private static func sorted(_ rows: [BackgroundTask]) -> [BackgroundTask] {
-    rows.sorted { ($0.startedAt, $0.id) < ($1.startedAt, $1.id) }
+    ThreadDetail.ordered(rows)
   }
 }
 

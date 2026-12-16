@@ -258,56 +258,46 @@ func replay(_ fixture: String, sends: [Int: Int] = [0: 0]) -> [AdapterEvent] {
     }
   }
 
-  /// The background shell's call (line 5), its task (line 9's `task_started`, line 10's launch note).
+  /// The background shell's call (line 5); its task starts at line 9 and its launch note is line 10.
   private static let shell = "toolu_01JgSNVtZKkDfzPyKJSA6v6V"
-  private static let shellTask = "bc5319n5a"
 
-  /// Open work counted by kind, by the call's tool: a background shell is a command from its launch note
-  /// (line 10) to its notification; background agents are agents.
+  /// What a restart would end, by kind: open agents, and the background shells reported and not ended
+  /// (commands, from the shell's `task_started` at line 9 to its first end frame at line 20).
   @Test func openWorkCountsShellsAsCommandsAndTheRestAsAgents() throws {
-    let launched = replayed("background-shell-wake", through: 10).tracker
-    #expect(launched.openWorkCounts.agents == 0)
-    #expect(launched.openWorkCounts.commands == 1)
-    let ended = replayed("background-shell-wake", through: 18).tracker
-    #expect(ended.openWorkCounts.agents == 0)
-    #expect(ended.openWorkCounts.commands == 1)
-    #expect(replayed("background-shell-wake").tracker.openWorkCounts.commands == 0)
+    let before = replayed("background-shell-wake", through: 8).tracker
+    #expect(before.openWorkCounts.agents == 0)
+    #expect(before.openWorkCounts.commands == 0)
+    let started = replayed("background-shell-wake", through: 9).tracker
+    #expect(started.openWorkCounts.agents == 0)
+    #expect(started.openWorkCounts.commands == 1)
+    let turnEnded = replayed("background-shell-wake", through: 18).tracker
+    #expect(turnEnded.openWorkCounts.agents == 0)
+    #expect(turnEnded.openWorkCounts.commands == 1)
+    #expect(replayed("background-shell-wake", through: 20).tracker.openWorkCounts.commands == 0)
     // Two background agents (line 30).
     let parallel = replayed("subagent-background-parallel", through: 30).tracker
     #expect(parallel.openWorkCounts.agents == 2)
     #expect(parallel.openWorkCounts.commands == 0)
   }
 
-  /// A shell command run in the background is open work, as an agent is (D-295): its row is marked
-  /// `background`, stays in progress past its launch note and its turn, and closes at its notification,
-  /// held (line 21) for the wake-up turn it begins (line 24), under the turn that started it.
-  @Test func aBackgroundShellIsOpenWorkUntilItsNotification() throws {
+  /// A shell command run in the background is not open work (amends D-295): its step is not marked
+  /// `background`, closes completed at its launch note (line 10) under the turn that started it, and
+  /// nothing of it closes in the wake-up turn its end begins (line 24).
+  @Test func aBackgroundShellIsNotOpenWork() throws {
     let run = replayed("background-shell-wake")
     let sent = try #require(sentUuids("background-shell-wake").first)
     #expect(!run.events.contains { item($0)?["agent"]?.boolValue == true })
-    let started = try #require(
-      run.byLine[5].first { $0.kind == .toolStarted && $0.nativeIds["itemId"] == Self.shell })
-    #expect(item(started)?["background"]?.boolValue == true)
-    // Its launch note closes nothing, and it is still open when its turn ends.
-    #expect(!run.byLine[10].contains { $0.kind == .toolCompleted })
-    let atEnd = replayed("background-shell-wake", through: 18).tracker
-    #expect(atEnd.openAgentIds == [Self.shell])
-    #expect(atEnd.openShellTasks == [Self.shellTask])
-    // The empty task list (line 19) only marks it; the notification's close is held for the wake-up.
-    #expect(run.byLine[19].isEmpty)
-    #expect(run.byLine[21].isEmpty)
-    let wake = run.byLine[24]
-    #expect(wake.first.map { $0.kind == .turnAcknowledged } == true)
-    let close = try #require(wake.first { isClose($0, of: Self.shell) })
+    #expect(!run.events.contains { item($0)?["background"] != nil })
+    let close = try #require(run.byLine[10].first { isClose($0, of: Self.shell) })
     #expect(status(close) == "completed")
-    #expect(item(close)?["background"]?.boolValue == true)
-    #expect(item(close)?["output"]?.stringValue?.hasPrefix("Background command") == true)
     #expect(close.nativeIds["turnId"] == sent)
-    #expect(run.tracker.openAgentIds.isEmpty)
+    #expect(replayed("background-shell-wake", through: 18).tracker.openAgentIds.isEmpty)
+    #expect(!run.byLine[24].contains { isClose($0, of: Self.shell) })
     #expect(run.events.filter { isClose($0, of: Self.shell) }.count == 1)
+    #expect(run.tracker.openAgentIds.isEmpty)
   }
 
-  /// A background shell that failed to start (its result an error) never opens: it closes failed.
+  /// A background shell whose launch note is an error closes failed, and names no output file.
   @Test func aBackgroundShellThatFailsToStartClosesAtOnce() throws {
     var run = replayed("background-shell-wake", through: 9)
     let lines = fixtureLines("background-shell-wake")
@@ -322,6 +312,7 @@ func replay(_ fixture: String, sends: [Int: Int] = [0: 0]) -> [AdapterEvent] {
     let close = try #require(
       events.first { $0.kind == .toolCompleted && $0.nativeIds["itemId"] == Self.shell })
     #expect(status(close) == "failed")
+    #expect(!events.contains { $0.kind == .backgroundTaskReported })
     #expect(run.tracker.openAgentIds.isEmpty)
   }
 

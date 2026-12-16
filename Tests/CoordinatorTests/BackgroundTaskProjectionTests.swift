@@ -169,7 +169,6 @@ private func storedRow(
     #expect(item.payload["status"]?.stringValue == "completed")
     #expect(item.payload["endedAt"]?.stringValue != nil)
     #expect(item.payload["backgroundTaskId"]?.stringValue == row.id)
-    #expect(item.payload["background"] == nil)
     let completions = await r.published().filter {
       $0.kind == .toolCompleted && $0.payload["displayItem"]?["id"]?.stringValue == item.id
     }

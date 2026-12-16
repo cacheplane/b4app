@@ -287,7 +287,9 @@ struct TranscriptContent: View {
   /// Each turn's work folds into a line, an ended turn's open steps settle, and its note goes with it.
   private var window: DenseTranscript.Window {
     DenseTranscript.window(
-      DenseTranscript.entries(items: detail.items, turns: detail.turns, open: folds.open),
+      DenseTranscript.entries(
+        items: detail.items, turns: detail.turns, open: folds.open,
+        tasks: detail.backgroundTasks),
       shown: folds.shown)
   }
 
@@ -335,10 +337,7 @@ struct TranscriptContent: View {
       }
       .id(entry.id)
     case .step(let row):
-      StepRowView(
-        row: row, streams: streams, open: folds.open.contains(row.id),
-        note: DenseTranscript.backgroundNote(for: row.item, tasks: detail.backgroundTasks)
-      ) {
+      StepRowView(row: row, streams: streams, open: folds.open.contains(row.id)) {
         folds.toggle(row.id)
       }
       .id(entry.id)

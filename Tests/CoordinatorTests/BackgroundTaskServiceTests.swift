@@ -143,6 +143,30 @@ private func eventually(_ seconds: Double = 30, _ condition: () throws -> Bool) 
     #expect(try rig.row("b1") == task)
   }
 
+  @Test func anUpdateFillsMissingDetailsAndKeepsStoredOnes() async throws {
+    let rig = try Rig()
+    let started = BackgroundTaskReport(
+      nativeId: "b1", phase: .started, title: "sleep 400",
+      details: ["v": 1, "command": "sleep 400", "backgroundedBy": .null, "url": "http://localhost:5173/"])
+    let task = try #require(
+      await rig.service.handle(rig.report(started), thread: rig.thread, turnId: nil, displayItemId: nil))
+    #expect(task.details["backgroundedBy"] == .null)
+    let update = BackgroundTaskReport(
+      nativeId: "b1", phase: .updated,
+      details: ["v": 1, "command": "other", "backgroundedBy": "timeout", "url": "http://localhost:3000/"])
+    let updated = try #require(
+      await rig.service.handle(rig.report(update), thread: rig.thread, turnId: nil, displayItemId: nil))
+    #expect(updated.details["backgroundedBy"]?.stringValue == "timeout")
+    #expect(updated.details["url"]?.stringValue == "http://localhost:5173/")
+    #expect(updated.details["command"]?.stringValue == "sleep 400")
+    #expect(try rig.row("b1") == updated)
+    #expect(await rig.changes().count == 2)
+    // The same update again fills nothing and writes nothing.
+    await rig.service.handle(rig.report(update), thread: rig.thread, turnId: nil, displayItemId: nil)
+    #expect(try rig.row("b1") == updated)
+    #expect(await rig.changes().count == 2)
+  }
+
   @Test func theFirstTerminalWriteWins() async throws {
     let rig = try Rig()
     await rig.started("b1")

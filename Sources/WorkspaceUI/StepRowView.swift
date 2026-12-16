@@ -8,8 +8,6 @@ struct StepRowView: View {
   let row: DenseTranscript.StepRow
   let streams: MessageStreamStore
   let open: Bool
-  /// "Running in the background" while the task this step launched runs; drawn after the title.
-  var note: String? = nil
   let toggle: () -> Void
   @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -97,10 +95,10 @@ struct StepRowView: View {
     .contentShape(Rectangle())
   }
 
-  /// The note beside the title; the title's label already speaks it. At accessibility sizes it wraps
-  /// rather than holding its one-line width.
+  /// The row's note ("Running in the background") beside the title; the title's label already speaks it
+  /// (`StepRow.spoken`). At accessibility sizes it wraps rather than holding its one-line width.
   @ViewBuilder private var noteText: some View {
-    if let note {
+    if let note = row.note {
       let stacked = typeSize.isAccessibilitySize
       Text(note)
         .font(LLAFont.caption)
@@ -119,7 +117,7 @@ struct StepRowView: View {
       .lineLimit(stacked ? nil : 1)
       .truncationMode(.tail)
       .fixedSize(horizontal: false, vertical: stacked)
-      .accessibilityLabel([row.spoken, note].compactMap { $0 }.joined(separator: ", "))
+      .accessibilityLabel(row.spoken)
   }
 
   /// The title is a command or a path: a command, or a tool use that names one.

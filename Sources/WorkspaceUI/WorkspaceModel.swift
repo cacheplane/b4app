@@ -76,6 +76,11 @@ public struct ThreadDetail: Sendable, Equatable {
   /// Agents the thread's turns started that are still running, summed over its turns.
   public var openWork: Int { turns.reduce(0) { $0 + $1.openWork } }
 
+  /// Rows in the detail's order, `(startedAt, id)`: the one sort every path uses.
+  static func ordered(_ tasks: [BackgroundTask]) -> [BackgroundTask] {
+    tasks.sorted { ($0.startedAt, $0.id) < ($1.startedAt, $1.id) }
+  }
+
   mutating func upsert(_ item: DisplayItem) {
     if let index = items.firstIndex(where: { $0.id == item.id }) {
       items[index] = item
@@ -1329,7 +1334,8 @@ public final class WorkspaceModel {
     noteThreadList()
     if detail?.thread.id == id {
       let next = ThreadDetail(
-        thread: read.thread, turns: read.turns, items: read.items, requests: requests)
+        thread: read.thread, turns: read.turns, items: read.items, requests: requests,
+        backgroundTasks: readBackgroundTasks(read.backgroundTasks, threadId: id))
       keepStreams(from: detail, to: next)
       detail = next
     }
@@ -1704,7 +1710,9 @@ public final class WorkspaceModel {
     let requests = projectRequests(read, revision: requestRevision)
     if neighbourIds.contains(threadId) {
       showNeighbour(
-        ThreadDetail(thread: read.thread, turns: read.turns, items: read.items, requests: requests),
+        ThreadDetail(
+          thread: read.thread, turns: read.turns, items: read.items, requests: requests,
+          backgroundTasks: ThreadDetail.ordered(read.backgroundTasks)),
         for: threadId, serial: neighbourSerial)
     }
     if var current = detail, current.thread.id == threadId {
