@@ -105,8 +105,10 @@ struct BackgroundTasksView: View {
             if let note = model.backgroundTaskNotes[thread.id] {
               Text(note).llaSmallMuted()
             }
-            LazyVGrid(columns: gridItems, spacing: LLA.Metrics.tileGap) {
-              tiles(sections.running, in: thread)
+            if !sections.running.isEmpty {
+              LazyVGrid(columns: gridItems, spacing: LLA.Metrics.tileGap) {
+                tiles(sections.running, in: thread)
+              }
             }
             if !sections.ended.isEmpty {
               Text("Ended").font(LLAFont.smallStrong).foregroundStyle(LLA.Color.muted)

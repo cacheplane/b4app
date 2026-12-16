@@ -80,14 +80,16 @@ private typealias F = BackgroundTaskFixture
       let (model, _) = try await open(tasks: tasks)
       let window = SnapshotWindow(
         rootView: BackgroundTasksView(model: model, thread: model.detail?.thread, isOnScreen: false)
-          .frame(width: 300, height: 800),
-        size: CGSize(width: 300, height: 800))
+          .frame(width: 300, height: 200),
+        size: CGSize(width: 300, height: 200))
       defer { window.window.close() }
       window.host.layoutSubtreeIfNeeded()
       let scroll = try #require(Self.scrollView(in: window.host))
       let height = scroll.documentView?.frame.height ?? 0
       // 300 - 2 * 12 = 276: two 134 pt tiles a row, two rows, 8 pt apart.
-      #expect(height >= 2 * 134 + 8)
+      // The window is shorter than the content, so the document is its content: 12 + 134 + 8 + 134 + 12.
+      // One column would be taller (three rows).
+      #expect(abs(height - (2 * 134 + 8 + 2 * 12)) <= 4)
       await model.disconnect()
     }
 
