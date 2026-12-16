@@ -34,6 +34,7 @@ struct LayoutApp: App {
   @State private var sync: FixtureSync
   @State private var connect = ConnectMac(siteDomain: "example.invalid", hasCamera: true, copy: { _ in })
   private let account: MirrorAccount
+  private let store: MirrorStore
   private let relay: MirrorRelay
   private let connection: FakeHubLinkConnection
   private let completeNotificationSync: () -> Void
@@ -169,6 +170,17 @@ struct LayoutApp: App {
           table: "displayItems", rowId: "item-long-a", op: "insert", column: nil, value: .object(answer)),
       ])
     }
+    // The Background screens: thread-1's three background tasks, synced as the Mac pushes them.
+    if screen.hasPrefix("background") {
+      _ = try! store.apply(
+        Self.fixtureTasks(threadId: "thread-1").enumerated().map { index, task in
+          StoredChange(
+            hubSeq: 4000 + index, deviceId: "mac-1", deviceSeq: 4000 + index, wall: changes[1].wall,
+            table: "backgroundTasks", rowId: task.id, op: "insert", column: nil,
+            value: try! JSONValue(encoding: task))
+        })
+    }
+    self.store = store
     FixtureTrace.watchMainThread()
     let connection = FakeHubLinkConnection()
     self.connection = connection
@@ -184,14 +196,7 @@ struct LayoutApp: App {
       configuration: .init(hubURL: URL(string: "https://example.invalid")!, deviceName: "Fixture iPhone"),
       memory: MirrorDeviceMemory(url: nil), makeAPI: { _, _ in FakeHubAPI() })
     self.account = account
-    // The Background screens: thread-1's three task rows, laid over the mirror until it carries them
-    // (`FixtureTaskTransport`).
-    let served: any WorkspaceTransport =
-      screen.hasPrefix("background")
-      ? FixtureTaskTransport(
-        base: transport, threadId: "thread-1", tasks: FixtureTaskTransport.fixtureTasks(threadId: "thread-1"))
-      : transport
-    let model = WorkspaceModel(transportProvider: { served }, accountSource: .host)
+    let model = WorkspaceModel(transportProvider: { transport }, accountSource: .host)
     model.accountHost = account
     if ProcessInfo.processInfo.environment["LAYOUT_HOLD_THREAD_OPEN"] == "1" { model.clock = HeldClock() }
     model.accountHasNoMac = screen == "connect-mac"
@@ -312,9 +317,15 @@ struct LayoutApp: App {
                   deviceId: "mac-1", name: "Fixture Mac", online: notice != "host-offline",
                   lastSeenAt: Timestamp.string(from: Date().addingTimeInterval(-120)))
               ]))
-            Task {
+            // The fake Mac answers a relayed Stop with the named rows `stopping`, as the Mac's reply does.
+            Task { [store] in
               while let frame = try? await socket.nextSent() {
-                if case .ping = frame { socket.deliver(.pong(hubTime: Timestamp.now())) }
+                switch frame {
+                case .ping: socket.deliver(.pong(hubTime: Timestamp.now()))
+                case .command(let id, .backgroundTaskStop, let params, _, _):
+                  socket.deliver(.reply(id: id, result: Self.stopped(params, store: store)))
+                default: break
+                }
               }
             }
             guard !prepared else { continue }
@@ -373,6 +384,54 @@ extension LayoutApp {
       try? await Task.sleep(for: .milliseconds(300))
     }
     tabsOpened = true
+  }
+}
+
+extension LayoutApp {
+  /// The Background screens' rows for `threadId`, timed from now: a dev server with its URL and a type
+  /// check running, and a test watcher that failed.
+  fileprivate static func fixtureTasks(
+    threadId: String, now: Date = Date()
+  ) -> [WorkspaceProtocol.BackgroundTask] {
+    func ago(_ seconds: TimeInterval) -> String { Timestamp.string(from: now.addingTimeInterval(-seconds)) }
+    return [
+      WorkspaceProtocol.BackgroundTask(
+        id: "task-dev", threadId: threadId, runtime: "claude", nativeId: "native-dev", title: "npm run dev",
+        details: ["v": 1, "command": "npm run dev", "url": "http://localhost:5173"], startedAt: ago(724),
+        updatedAt: ago(724)),
+      WorkspaceProtocol.BackgroundTask(
+        id: "task-tsc", threadId: threadId, runtime: "claude", nativeId: "native-tsc",
+        title: "npx tsc --watch --noEmit", details: ["v": 1, "command": "npx tsc --watch --noEmit"],
+        startedAt: ago(700), updatedAt: ago(700)),
+      WorkspaceProtocol.BackgroundTask(
+        id: "task-test", threadId: threadId, runtime: "claude", nativeId: "native-test",
+        status: WorkspaceProtocol.BackgroundTask.State.failed.rawValue, endReason: "exited",
+        title: "npm test -- --watch",
+        details: ["v": 1, "command": "npm test -- --watch", "exitCode": 1], startedAt: ago(900),
+        endedAt: ago(180), updatedAt: ago(180)),
+    ]
+  }
+
+  /// The fake Mac's reply to a relayed `backgroundTask.stop`: the open rows it names (one by `taskId`,
+  /// or a thread's with `all`) as `stopping`. The mirror's rows stay as synced; the reply is what the
+  /// phone shows until a synced row is as new.
+  fileprivate nonisolated static func stopped(_ params: JSONValue, store: MirrorStore) -> JSONValue {
+    let params = (try? params.decode(BackgroundTaskStop.Params.self)) ?? BackgroundTaskStop.Params()
+    var rows: [WorkspaceProtocol.BackgroundTask] = []
+    if let taskId = params.taskId, let row = try? store.backgroundTask(id: taskId) {
+      rows = [row]
+    } else if params.all == true, let threadId = params.threadId {
+      rows = (try? store.backgroundTasks(threadId: threadId, endedSince: "")) ?? []
+    }
+    let stamp = Timestamp.now()
+    let stopping = rows.filter(\.isOpen).map { row in
+      var row = row
+      row.status = WorkspaceProtocol.BackgroundTask.State.stopping.rawValue
+      row.stopRequestedAt = stamp
+      row.updatedAt = stamp
+      return row
+    }
+    return (try? JSONValue(encoding: BackgroundTaskStop.Result(tasks: stopping))) ?? .object([:])
   }
 }
 
