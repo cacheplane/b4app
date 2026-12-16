@@ -459,6 +459,125 @@ private func isTaskEvent(_ event: AdapterEvent) -> Bool {
     #expect(await snapshots(collector).count == count)
   }
 
+  // MARK: Stop
+
+  /// The methods the adapter asked, in order, but the account reads it makes on its own meanwhile.
+  private func methods(in file: URL) throws -> [String] {
+    guard let text = try? String(contentsOf: file, encoding: .utf8) else { return [] }
+    return try text.split(separator: "\n").compactMap { line in
+      try JSONDecoder().decode(JSONValue.self, from: Data(line.utf8))["method"]?.stringValue
+    }.filter { !$0.hasPrefix("account/") }
+  }
+
+  /// A "leave" turn whose terminal is handed over: the adapter, its events, the thread and the turn id.
+  private func leftTerminal(
+    _ environment: [String: String] = [:]
+  ) async throws -> (CodexAdapter, EventCollector, NativeSessionRef, String) {
+    let adapter = makeAdapter(environment)
+    let collector = EventCollector(adapter.events())
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
+    let receipt = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "leave"))
+    let turnId = try #require(receipt.nativeTurnId)
+    try await collector.waitFor { $0.kind == .turnFinished && $0.nativeIds["turnId"] == turnId }
+    return (adapter, collector, ref, turnId)
+  }
+
+  @Test func stopListsThenTerminatesByProcessId() async throws {
+    let file = paramsFile()
+    defer { try? FileManager.default.removeItem(at: file) }
+    let (adapter, collector, ref, turnId) = try await leftTerminal(["FAKE_CODEX_PARAMS": file.path])
+    let before = try methods(in: file).count
+    try await adapter.stopBackgroundTask(ref, nativeId: "exec-\(turnId)", stopHandle: "p-\(turnId)")
+    let asked = Array(try methods(in: file).dropFirst(before))
+    #expect(asked == ["thread/backgroundTerminals/list", "thread/backgroundTerminals/terminate"])
+    let terminate = try #require(try recorded("thread/backgroundTerminals/terminate", in: file).first)
+    #expect(terminate == ["threadId": .string(ref.nativeSessionId), "processId": .string("p-\(turnId)")])
+    let report = try await ended(collector)
+    #expect(report.nativeId == "exec-\(turnId)")
+    #expect(report.outcome == "stopped")
+    #expect(report.endReason == "unknown")
+    await adapter.dispose()
+  }
+
+  @Test func stopOfATerminalAlreadyGoneSendsNoTerminate() async throws {
+    let file = paramsFile()
+    defer { try? FileManager.default.removeItem(at: file) }
+    let (adapter, collector, ref, turnId) = try await leftTerminal([
+      "FAKE_CODEX_PARAMS": file.path, "FAKE_CODEX_TERMINAL_DIES": "0",
+    ])
+    // The terminal has left the list.
+    try await Task.sleep(for: .milliseconds(100))
+    let before = await snapshots(collector).count
+    try await adapter.stopBackgroundTask(ref, nativeId: "exec-\(turnId)", stopHandle: "p-\(turnId)")
+    #expect(try recorded("thread/backgroundTerminals/terminate", in: file).isEmpty)
+    try await eventually("the stop's snapshot") { await snapshots(collector).count >= before + 1 }
+    let after = await snapshots(collector)
+    #expect(after.count == before + 1)
+    #expect(after.last?.payload["reported"]?.boolValue == true)
+    #expect(after.last?.payload["nativeIds"] == [])
+    await adapter.dispose()
+  }
+
+  @Test func terminatedFalseReportsASnapshotAtOnce() async throws {
+    let file = paramsFile()
+    defer { try? FileManager.default.removeItem(at: file) }
+    let (adapter, collector, ref, turnId) = try await leftTerminal([
+      "FAKE_CODEX_PARAMS": file.path, "FAKE_CODEX_TERMINATE_FALSE": "1",
+    ])
+    let before = await snapshots(collector).count
+    try await adapter.stopBackgroundTask(ref, nativeId: "exec-\(turnId)", stopHandle: "p-\(turnId)")
+    #expect(try recorded("thread/backgroundTerminals/terminate", in: file).count == 1)
+    // The stop's own list named the task; the list after `terminated: false` does not.
+    try await eventually("both snapshots") { await snapshots(collector).count >= before + 2 }
+    let after = Array(await snapshots(collector).dropFirst(before))
+    #expect(after.map { $0.payload["nativeIds"] } == [.array([.string("exec-\(turnId)")]), []])
+    #expect(after.last?.payload["reported"]?.boolValue == true)
+    #expect(!(await collector.events.contains { $0.backgroundTaskReport?.phase == .ended }))
+    await adapter.dispose()
+  }
+
+  @Test func stopWithoutAHandleIsUnconfirmed() async throws {
+    let file = paramsFile()
+    defer { try? FileManager.default.removeItem(at: file) }
+    let (adapter, _, ref, turnId) = try await leftTerminal(["FAKE_CODEX_PARAMS": file.path])
+    let before = try methods(in: file).count
+    let error = await #expect(throws: WorkspaceError.self) {
+      try await adapter.stopBackgroundTask(ref, nativeId: "exec-\(turnId)", stopHandle: nil)
+    }
+    #expect(error?.code == .cancellationUnconfirmed)
+    #expect(try methods(in: file).count == before)
+    await adapter.dispose()
+  }
+
+  @Test func aRefusedTerminateIsUnconfirmed() async throws {
+    let (adapter, collector, ref, turnId) = try await leftTerminal(["FAKE_CODEX_TERMINATE_FAIL": "1"])
+    let error = await #expect(throws: WorkspaceError.self) {
+      try await adapter.stopBackgroundTask(ref, nativeId: "exec-\(turnId)", stopHandle: "p-\(turnId)")
+    }
+    #expect(error?.code == .cancellationUnconfirmed)
+    #expect(error?.message.hasPrefix("Codex did not confirm the stop of a background command: ") == true)
+    #expect(!(await collector.events.contains { $0.backgroundTaskReport?.phase == .ended }))
+    await adapter.dispose()
+  }
+
+  /// A later turn's interrupt ends only that turn's commands: the terminal an earlier turn handed over is
+  /// the task's, and only its own Stop ends it.
+  @Test func interruptingALaterTurnLeavesAHandedOverTerminal() async throws {
+    let file = paramsFile()
+    defer { try? FileManager.default.removeItem(at: file) }
+    let (adapter, collector, ref, first) = try await leftTerminal(["FAKE_CODEX_PARAMS": file.path])
+    let receipt = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op2", text: "background"))
+    let second = try #require(receipt.nativeTurnId)
+    try await collector.waitFor { $0.kind == .toolStarted && $0.nativeIds["turnId"] == second }
+    _ = try await adapter.interrupt(ref, turn: ActiveTurnRef(nativeTurnId: second))
+    try await collector.waitFor { $0.kind == .turnFinished && $0.nativeIds["turnId"] == second }
+    let ended = try recorded("thread/backgroundTerminals/terminate", in: file)
+    #expect(ended.map { $0["processId"]?.stringValue } == ["p-\(second)"])
+    #expect(!ended.contains { $0["processId"]?.stringValue == "p-\(first)" })
+    #expect(!(await collector.events.contains { $0.backgroundTaskReport?.phase == .ended }))
+    await adapter.dispose()
+  }
+
   @Test(arguments: [
     ("/bin/zsh -lc 'npm run dev'", "npm run dev"),
     ("/bin/zsh -lc ls", "ls"),

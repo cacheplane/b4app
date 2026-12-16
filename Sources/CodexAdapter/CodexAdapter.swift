@@ -803,6 +803,21 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
   /// was cancelled (nothing reported).
   private func listTerminals(threadId: String) async -> Bool? {
     guard let server, !Task.isCancelled else { return nil }
+    do {
+      guard let listed = try await listAndReport(threadId: threadId, server: server) else { return nil }
+      return !tasksNamed(by: listed, threadId: threadId).isEmpty
+    } catch {
+      logger.warning(
+        "polling the terminals of \(threadId, privacy: .public) failed: \(String(describing: error), privacy: .public)"
+      )
+      return nil
+    }
+  }
+
+  /// Lists the thread's terminals and reports the list as a snapshot of its tasks; the poll and Stop both
+  /// come here. A list that could not be read is an unreported snapshot, and its error is thrown. Nil,
+  /// with nothing reported, when the calling task was cancelled.
+  private func listAndReport(threadId: String, server: CodexAppServer) async throws -> [JSONValue]? {
     let listed: [JSONValue]
     do {
       let page = try await server.request(
@@ -810,22 +825,18 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
       listed = page["data"]?.arrayValue ?? []
     } catch {
       guard !Task.isCancelled else { return nil }
-      logger.warning(
-        "polling the terminals of \(threadId, privacy: .public) failed: \(String(describing: error), privacy: .public)"
-      )
       eventContinuation.yield(
         .backgroundTaskSnapshot(
           connectionId: connectionId, nativeThreadId: threadId, adapterGeneration: loadedGeneration,
           nativeIds: [], reported: false))
-      return nil
+      throw error
     }
     guard !Task.isCancelled else { return nil }
-    let named = tasksNamed(by: listed, threadId: threadId)
     eventContinuation.yield(
       .backgroundTaskSnapshot(
         connectionId: connectionId, nativeThreadId: threadId, adapterGeneration: loadedGeneration,
-        nativeIds: named, reported: true))
-    return !named.isEmpty
+        nativeIds: tasksNamed(by: listed, threadId: threadId), reported: true))
+    return listed
   }
 
   private func cancelPoll(threadId: String) {
@@ -881,6 +892,38 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
       _ = try? await server.request(
         "thread/backgroundTerminals/terminate",
         ["threadId": .string(threadId), "processId": .string(processId)])
+    }
+  }
+
+  /// Stops one terminal handed over as a task (the background tasks design, "Codex", Stop), with or
+  /// without a turn running, since it does not go through one. The list comes first and is reported as a
+  /// snapshot, as a poll's is; a terminal it no longer names is gone already, and the coordinator's grace
+  /// ends its row. Otherwise `terminate` by the task's process id (`stopHandle`): its end arrives as the
+  /// late `item/completed` (`reportTaskFrame`), and `terminated: false` (the process was gone) lists again
+  /// and reports that at once. Anything Codex does not answer is `cancellationUnconfirmed`.
+  public func stopBackgroundTask(_ ref: NativeSessionRef, nativeId: String, stopHandle: String?) async throws
+  {
+    let threadId = ref.nativeSessionId
+    do {
+      guard let stopHandle else {
+        throw WorkspaceError(.protocolInvalid, "no process id is known for it")
+      }
+      let server = try await ensureStarted()
+      _ = try await ensureLoaded(ref, cwd: nil, server: server)
+      guard let listed = try await listAndReport(threadId: threadId, server: server) else {
+        throw CancellationError()
+      }
+      guard listed.contains(where: { $0["itemId"]?.stringValue == nativeId }) else { return }
+      let answer = try await server.request(
+        "thread/backgroundTerminals/terminate",
+        ["threadId": .string(threadId), "processId": .string(stopHandle)])
+      if answer["terminated"]?.boolValue == false {
+        _ = try? await listAndReport(threadId: threadId, server: server)
+      }
+    } catch {
+      throw WorkspaceError(
+        .cancellationUnconfirmed,
+        "Codex did not confirm the stop of a background command: \(WorkspaceError.from(error).message)")
     }
   }
 

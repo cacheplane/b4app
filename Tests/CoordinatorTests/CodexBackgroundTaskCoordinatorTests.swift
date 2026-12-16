@@ -115,4 +115,83 @@ import WorkspaceProtocol
     #expect(row.endReason == "runtimeExited")
     await run.h.stop()
   }
+
+  // MARK: Stop
+
+  /// The statuses published for `taskId`, in order, repeats dropped.
+  private func statuses(_ run: Run, taskId: String) async -> [String] {
+    var seen: [String] = []
+    for envelope in await run.h.events.events where envelope.event.kind == .backgroundTaskChanged {
+      let task = envelope.event.payload["backgroundTask"]
+      guard task?["id"]?.stringValue == taskId, let status = task?["status"]?.stringValue else { continue }
+      if seen.last != status { seen.append(status) }
+    }
+    return seen
+  }
+
+  private func stop(_ run: Run, _ params: BackgroundTaskStop.Params) async throws -> [BackgroundTask] {
+    try await run.h.client.request(
+      BackgroundTaskStop.self, params,
+      options: RequestOptions(operationId: UUID().uuidString, timeout: .seconds(30))
+    ).tasks
+  }
+
+  @Test func stopWorksWithNoActiveTurn() async throws {
+    let run = try await Run.start("leave")
+    try await eventually("the task is a row") { try await tasks(run).first?.status == "running" }
+    try await eventually("the turn is terminal") {
+      try await run.h.read(run.thread).turns.allSatisfy { $0.status == .terminal }
+    }
+    let row = try #require(try await tasks(run).first)
+    let returned = try await stop(run, BackgroundTaskStop.Params(taskId: row.id))
+    #expect(returned.map(\.id) == [row.id])
+    try await eventually("the task ends") { try await tasks(run).first.map { !$0.isOpen } ?? false }
+    let ended = try #require(try await tasks(run).first)
+    // The late completion's own code reads as a failure or an unknown stop; the pending Stop wins.
+    #expect(ended.status == "stopped")
+    #expect(ended.endReason == "userStop")
+    #expect(await statuses(run, taskId: row.id) == ["running", "stopping", "stopped"])
+    // The turn's Stop is still refused: a task is not the turn's work.
+    let refused = await #expect(throws: WorkspaceError.self) {
+      _ = try await run.h.client.request(
+        TurnInterrupt.self, TurnInterrupt.Params(threadId: run.thread.id),
+        options: RequestOptions(operationId: UUID().uuidString, timeout: .seconds(30)))
+    }
+    #expect(refused?.code == .notFound)
+    await run.h.stop()
+  }
+
+  @Test func stopAllEndsEveryTerminalOfTheThread() async throws {
+    let run = try await Run.start("leave")
+    try await eventually("the first task") { try await tasks(run).count == 1 }
+    try await eventually("the first turn is terminal") {
+      try await run.h.read(run.thread).turns.allSatisfy { $0.status == .terminal }
+    }
+    _ = try await run.h.send(run.thread, "leave")
+    try await eventually("both tasks run") {
+      let rows = try await tasks(run)
+      return rows.count == 2 && rows.allSatisfy { $0.status == "running" }
+    }
+    let returned = try await stop(run, BackgroundTaskStop.Params(threadId: run.thread.id, all: true))
+    #expect(returned.count == 2)
+    try await eventually("both end") { try await tasks(run).allSatisfy { !$0.isOpen } }
+    for row in try await tasks(run) {
+      #expect(row.status == "stopped")
+      #expect(row.endReason == "userStop")
+    }
+    await run.h.stop()
+  }
+
+  @Test func deletingACodexThreadTerminatesItsTerminals() async throws {
+    let run = try await Run.start("leave")
+    try await eventually("the task is a row") { try await tasks(run).first?.status == "running" }
+    let row = try #require(try await tasks(run).first)
+    _ = try await run.h.delete(run.thread)
+    let database = run.h.coordinator.database
+    try await eventually("the task ends") { try database.backgroundTask(id: row.id)?.isOpen == false }
+    let ended = try #require(try database.backgroundTask(id: row.id))
+    #expect(ended.status == "stopped")
+    #expect(ended.endReason == "threadDeleted")
+    await run.h.stop()
+  }
 }

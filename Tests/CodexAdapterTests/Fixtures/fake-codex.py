@@ -24,6 +24,8 @@ FAKE_CODEX_LIST_FAIL=1 refuses `thread/backgroundTerminals/list` with "thread no
 FAKE_CODEX_LIST_FAIL_AFTER=<n> answers the first n lists and refuses every later one the same way.
 FAKE_CODEX_TERMINAL_DIES=<seconds> drops a "leave" turn's terminal from the list that long after the
 turn, with no `item/completed`, as a terminal Codex lost track of.
+FAKE_CODEX_TERMINATE_FALSE=1 answers `terminate` `{"terminated": false}`, drops the terminal from the
+list and sends no completion, as for a process already gone; FAKE_CODEX_TERMINATE_FAIL=1 refuses it.
 Never run in place of the real server for anything the docs call live-tested."""
 import json
 import os
@@ -691,9 +693,14 @@ while True:
         time.sleep(float(os.environ.get("FAKE_CODEX_LIST_DELAY", "0")))
         lists_answered += 1
         send({"id": req_id, "result": {"data": terminals.get(params["threadId"], []), "nextCursor": None}})
+    elif method == "thread/backgroundTerminals/terminate" and os.environ.get("FAKE_CODEX_TERMINATE_FAIL") == "1":
+        send({"id": req_id, "error": {"code": -32603, "message": "terminate failed"}})
     elif method == "thread/backgroundTerminals/terminate":
         thread_id = params["threadId"]
         ended = next((t for t in terminals.get(thread_id, []) if t["processId"] == params["processId"]), None)
+        if ended and os.environ.get("FAKE_CODEX_TERMINATE_FALSE") == "1":
+            terminals[thread_id] = [t for t in terminals[thread_id] if t is not ended]
+            ended = None
         send({"id": req_id, "result": {"terminated": ended is not None}})
         if ended:
             # As 0.166.0: the command completes `failed` with exit 137 under the turn that started it.
