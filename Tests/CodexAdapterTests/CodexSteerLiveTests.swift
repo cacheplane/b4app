@@ -1,3 +1,4 @@
+import CodexTestSupport
 import Foundation
 import Testing
 import WorkspaceProtocol
@@ -21,53 +22,54 @@ struct CodexSteerLiveTests {
     let cwd = NSTemporaryDirectory() + "b4app-codex-steer-\(UUID().uuidString.prefix(8))"
     try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
     let ref = try await adapter.createSession(NewSessionInput(workingDirectory: cwd))
+    try await withCodexTestThread(ref.nativeSessionId, tearDown: { await adapter.dispose() }) {
 
-    let receipt = try await adapter.sendTurn(
-      ref,
-      input: TurnInput(
-        operationId: UUID().uuidString,
-        text: "Run the shell command `sleep 10`, then reply with one short sentence naming a colour.",
-        workingDirectory: cwd))
-    let first = try #require(receipt.nativeTurnId)
-    try await events.waitFor(timeout: .seconds(120)) {
-      $0.kind == .toolStarted && $0.nativeIds["turnId"] == first
-    }
+      let receipt = try await adapter.sendTurn(
+        ref,
+        input: TurnInput(
+          operationId: UUID().uuidString,
+          text: "Run the shell command `sleep 10`, then reply with one short sentence naming a colour.",
+          workingDirectory: cwd))
+      let first = try #require(receipt.nativeTurnId)
+      try await events.waitFor(timeout: .seconds(120)) {
+        $0.kind == .toolStarted && $0.nativeIds["turnId"] == first
+      }
 
-    let itemId = UUID().uuidString.lowercased()
-    try await adapter.steer(
-      ref, turn: ActiveTurnRef(nativeTurnId: first), text: Self.banana, itemId: itemId)
-    let echo = try await events.waitFor(timeout: .seconds(120)) {
-      $0.kind == .messageCompleted && $0.payload["role"]?.stringValue == "user"
-        && $0.payload["item"]?["clientId"]?.stringValue == itemId
-    }
-    #expect(echo.nativeIds["turnId"] == first, "the message joined the running turn")
-    let finished = try await events.waitFor(timeout: .seconds(240)) {
-      $0.kind == .turnFinished && $0.nativeIds["turnId"] == first
-    }
-    #expect(finished.payload["outcome"]?.stringValue == "completed", "\(finished.payload)")
+      let itemId = UUID().uuidString.lowercased()
+      try await adapter.steer(
+        ref, turn: ActiveTurnRef(nativeTurnId: first), text: Self.banana, itemId: itemId)
+      let echo = try await events.waitFor(timeout: .seconds(120)) {
+        $0.kind == .messageCompleted && $0.payload["role"]?.stringValue == "user"
+          && $0.payload["item"]?["clientId"]?.stringValue == itemId
+      }
+      #expect(echo.nativeIds["turnId"] == first, "the message joined the running turn")
+      let finished = try await events.waitFor(timeout: .seconds(240)) {
+        $0.kind == .turnFinished && $0.nativeIds["turnId"] == first
+      }
+      #expect(finished.payload["outcome"]?.stringValue == "completed", "\(finished.payload)")
 
-    try await Task.sleep(for: .seconds(5))
-    let all = await events.events
-    let acknowledged = all.filter { $0.kind == .turnAcknowledged }.compactMap { $0.nativeIds["turnId"] }
-    #expect(Set(acknowledged).isSubset(of: [first]), "acknowledged: \(acknowledged)")
-    #expect(all.filter { $0.kind == .turnFinished }.count == 1)
-    // Every reply that started was completed, the abandoned one included.
-    let started = Set(all.filter { $0.kind == .messageStarted }.compactMap { $0.nativeIds["itemId"] })
-    let completed = Set(all.filter { $0.kind == .messageCompleted }.compactMap { $0.nativeIds["itemId"] })
-    #expect(started.isSubset(of: completed), "left streaming: \(started.subtracting(completed))")
-    let answer = all.last {
-      $0.kind == .messageCompleted && $0.payload["role"]?.stringValue == "assistant"
-        && $0.nativeIds["turnId"] == first && !($0.payload["item"]?["text"]?.stringValue ?? "").isEmpty
+      try await Task.sleep(for: .seconds(5))
+      let all = await events.events
+      let acknowledged = all.filter { $0.kind == .turnAcknowledged }.compactMap { $0.nativeIds["turnId"] }
+      #expect(Set(acknowledged).isSubset(of: [first]), "acknowledged: \(acknowledged)")
+      #expect(all.filter { $0.kind == .turnFinished }.count == 1)
+      // Every reply that started was completed, the abandoned one included.
+      let started = Set(all.filter { $0.kind == .messageStarted }.compactMap { $0.nativeIds["itemId"] })
+      let completed = Set(all.filter { $0.kind == .messageCompleted }.compactMap { $0.nativeIds["itemId"] })
+      #expect(started.isSubset(of: completed), "left streaming: \(started.subtracting(completed))")
+      let answer = all.last {
+        $0.kind == .messageCompleted && $0.payload["role"]?.stringValue == "assistant"
+          && $0.nativeIds["turnId"] == first && !($0.payload["item"]?["text"]?.stringValue ?? "").isEmpty
+      }
+      let said = answer?.payload["item"]?["text"]?.stringValue ?? ""
+      print("live steer answer:", said)
+      #expect(said.lowercased().contains("banana"), "the answer follows the steered message")
+      for event in all {
+        print(
+          "live steer:", event.kind.rawValue, event.nativeIds["turnId"] ?? "-",
+          event.payload["role"]?.stringValue ?? "", event.payload["item"]?["clientId"]?.stringValue ?? "",
+          event.payload["abandoned"]?.boolValue == true ? "abandoned" : "")
+      }
     }
-    let said = answer?.payload["item"]?["text"]?.stringValue ?? ""
-    print("live steer answer:", said)
-    #expect(said.lowercased().contains("banana"), "the answer follows the steered message")
-    for event in all {
-      print(
-        "live steer:", event.kind.rawValue, event.nativeIds["turnId"] ?? "-",
-        event.payload["role"]?.stringValue ?? "", event.payload["item"]?["clientId"]?.stringValue ?? "",
-        event.payload["abandoned"]?.boolValue == true ? "abandoned" : "")
-    }
-    await adapter.dispose()
   }
 }

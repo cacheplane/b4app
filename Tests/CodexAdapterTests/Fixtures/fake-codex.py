@@ -342,6 +342,8 @@ while True:
                                            "model": "gpt-fake", "modelProvider": "openai", "cwd": cwd,
                                            "approvalPolicy": "on-request", "approvalsReviewer": "user",
                                            "sandbox": {"type": "workspaceWrite"}}})
+    elif method == "thread/archive":
+        send({"id": req_id, "result": {}})
     elif method == "thread/delete":
         # codex-cli 0.166.0: `{ threadId }` -> `{}`. Older builds have no such method.
         thread_id = params.get("threadId")

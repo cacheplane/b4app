@@ -247,6 +247,10 @@ B4APP_LIVE_CODEX=1 swift test --filter CodexLive
 B4APP_LIVE_CLAUDE=1 swift test --filter ClaudeLive
 ```
 
+Live Codex tests archive their own threads during teardown, including when a test throws.
+Wrap new live checks in `withCodexTestThread` as soon as Codex returns the new thread ID.
+Keep any restart and history checks inside that scope. Never pass an existing user's thread.
+
 To test import with another writer holding the session, release, restart and continuation, run `B4APP_LIVE_CODEX=1 B4APP_LIVE_CLAUDE=1 swift test --filter ThreadImportLiveTests`. This makes two inference calls per provider.
 
 Run `Scripts/test-import-sync.py` for a separate [paired-device check](docs/verification/2026-12-15-import-contention-and-sync.md). It uses synthetic history, a temporary local hub and a disposable iPhone 17 Simulator. It needs Apple silicon, Xcode with an iOS 26 Simulator runtime, Rust and `./Scripts/fetch-postgres.sh`.

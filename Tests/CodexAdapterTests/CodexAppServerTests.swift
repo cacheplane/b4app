@@ -1,3 +1,4 @@
+import CodexTestSupport
 import Foundation
 import Testing
 import WorkspaceProtocol
@@ -80,6 +81,32 @@ private func paramsFile() -> URL {
 }
 
 @Suite(.serialized) struct CodexAppServerTests {
+  @Test(arguments: [false, true])
+  func liveTeardownArchivesOnlyTheCreatedThread(_ fail: Bool) async throws {
+    struct TestFailure: Error {}
+    let file = paramsFile()
+    defer { try? FileManager.default.removeItem(at: file) }
+    var environment = ProcessInfo.processInfo.environment
+    environment["FAKE_CODEX_PARAMS"] = file.path
+    let adapter = makeAdapter(environment)
+    _ = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp"))
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp"))
+    do {
+      try await withCodexTestThread(
+        ref.nativeSessionId, executablePath: fakeCodexPath(), environment: environment,
+        tearDown: { await adapter.dispose() }
+      ) {
+        #expect(try recordedParams("thread/archive", in: file).isEmpty)
+        if fail { throw TestFailure() }
+      }
+      #expect(!fail)
+    } catch is TestFailure {
+      #expect(fail)
+    }
+    #expect(try recordedParams("thread/archive", in: file) == [["threadId": .string(ref.nativeSessionId)]])
+    #expect(try recordedParams("thread/delete", in: file).isEmpty)
+  }
+
   private func imported(_ id: String) -> NativeSessionRef {
     NativeSessionRef(
       nativeSessionId: id, nativeScope: "owner@example.com",
