@@ -1,6 +1,6 @@
 # Schema
 
-Written on 2026-12-15 from the migrations up to: coordinator `0018` (registry `0002`), hub `0024`, mirror schema 12. Everything here is read from the migrations and the code that applies them; where they do not say, this file says so. When a migration lands after these, the migration is right and this file is stale.
+Written on 2026-12-15 from the migrations up to: coordinator `0018` (registry `0002`), hub `0024`, mirror schema 13. Everything here is read from the migrations and the code that applies them; where they do not say, this file says so. When a migration lands after these, the migration is right and this file is stale.
 
 There are three stores:
 
@@ -299,20 +299,21 @@ The mirrored tables hold the Mac's synced rows, with the Mac's quoted camelCase 
 
 ### How migrations are applied
 
-- `MirrorSchema.migrations` is an ordered list of statement lists keyed by the `PRAGMA user_version` each leaves behind; the current version is the last one, 12.
+- `MirrorSchema.migrations` is an ordered list of statement lists keyed by the `PRAGMA user_version` each leaves behind; the current version is the last one, 13 (background tasks, `threads.tasksSeenAt` and `syncState.snapshotOwed`).
 - `MirrorStore.prepare` (`MirrorMigrations.swift`) runs the pending versions inside `BEGIN IMMEDIATE` transactions and sets `user_version`: versions up to 11 in one, with foreign keys on (version 7's renames rely on SQLite rewriting foreign keys), then the rest in another with foreign keys off (version 12 rebuilds `connections`), which runs `PRAGMA foreign_key_check` and fails on any bad reference.
 - A file newer than the build, or a migration that fails, raises `needsRebuild(outboxEmpty:)`. A rebuild (only offered when the outbox is empty) deletes the file and starts fresh at the current version, carrying over only the link and the highest `deviceSeq` issued, so the phone keeps its device and never reuses a sequence number; the rows come back from the snapshot.
 - The same D-178 rule applies in spirit: a version's statements are never changed once shipped; a change is a new version. No test pins them by hash.
 
-### Tables (after version 12)
+### Tables (after version 13)
 
 All tables are `STRICT`. Booleans are `INTEGER` 0 or 1 with a CHECK; JSON is `TEXT`. `ownerDeviceId` is the mirror's own column (the device of the row's latest insert), never set by a change.
 
 | Table | Versions | Columns and keys | Differences from the Mac |
 | --- | --- | --- | --- |
 | `connections` | 1, 2, 3, 6, 7, 9, 12 | the Mac's `0001` columns; `ownerDeviceId`; `environmentId`; `models`, `commands` (JSON); `peerProfile`, `agentId`, `protocolRetiredAt`, `protocolRetiredReason`. `kind` CHECK includes `agentProtocol`. Version 12 rebuilt the table (copy, drop, rename) | no `localServers` FK; no `authMode` or `authHeaderName`; the machine-local columns arrive blanked |
-| `threads` | 1, 2, 5, 6, 7 | the Mac's columns: `environmentId` (no FK), `readTurnId`, `userDeletedAt`, `model`, `permission`, plus `ownerDeviceId`. UNIQUE (`connectionId`, `nativeScope`, `nativeThreadId`); FK `connections` RESTRICT; indexes `threadsByConnection`, `threadsByEnvironment` | `environmentId` has no FK: the phone never refuses a thread whose environment has not arrived |
+| `threads` | 1, 2, 5, 6, 7, 13 | the Mac's columns: `environmentId` (no FK), `readTurnId`, `userDeletedAt`, `model`, `permission`, plus `ownerDeviceId`; `tasksSeenAt` TEXT null (13, when the owner last saw the thread's failed tasks). UNIQUE (`connectionId`, `nativeScope`, `nativeThreadId`); FK `connections` RESTRICT; indexes `threadsByConnection`, `threadsByEnvironment` | `environmentId` has no FK: the phone never refuses a thread whose environment has not arrived |
 | `turns` | 1, 11 | the Mac's columns; `openWork` INTEGER null (null reads as 0), `origin` TEXT null; FK `threads` CASCADE; index `turnsByThread` | `openWork` nullable |
+| `backgroundTasks` | 13 | the Mac's columns: `id` PK, `threadId` FK `threads` CASCADE, `turnId`, `displayItemId`, `parentTaskId`, `runtime`, `kind`, `nativeId`, `stopHandle`, `status`, `endReason`, `title`, `details` (JSON), `stopRequestedAt`, `startedAt`, `endedAt`, `updatedAt`; index `backgroundTasksByThread` (`threadId`, `startedAt`) | `turnId` and `displayItemId` have no foreign key, so a task is never refused because its step has not arrived; no UNIQUE on (`threadId`, `nativeId`) |
 | `displayItems` | 1, 3 | the Mac's columns; UNIQUE (`threadId`, `sequence`); index `displayItemsByNativeId` (`threadId`, `nativeItemId`) for the relay's per-delta lookup | extra index |
 | `runtimeRequests` | 1 | the Mac's columns; index `runtimeRequestsByThread` (`threadId`, `createdAt`) | index is on `createdAt`, the Mac's on `state` |
 | `drafts` | 1 | `threadId` PK FK `threads` CASCADE, `text`, `updatedAt` | |
@@ -323,7 +324,7 @@ All tables are `STRICT`. Booleans are `INTEGER` 0 or 1 with a CHECK; JSON is `TE
 | `devices` | 2 | `id` PK, `name`, `platform`, `lastSeenAt`, `revokedAt` | the hub's device list, not the Mac's `devices` |
 | `columnClocks` | 2, 7 | `table`, `rowId`, `column`, `hlc`; PK (`table`, `rowId`, `column`) | same shape as the Mac's |
 | `outbox` | 2, 7 | `deviceSeq` INTEGER PK; `hlc`; `table`; `rowId`; `op` CHECK `insert`/`update` (the phone never deletes); `column` null; `value` null (JSON) | the phone's equivalent of the Mac's `changes`, holding only its own unsent edits |
-| `syncState` | 1, 2 | one row (`id` = 1): `cursor` (the hub feed position), `link` (JSON `MirrorLink`: hub URL, device id and name, `tokenRef`, org, user), `lastDeviceSeq` (high-water mark), `refusedUploads` | the Mac keeps this in `hubLink` |
+| `syncState` | 1, 2, 13 | one row (`id` = 1): `cursor` (the hub feed position), `link` (JSON `MirrorLink`: hub URL, device id and name, `tokenRef`, org, user), `lastDeviceSeq` (high-water mark), `refusedUploads`, `snapshotOwed` (13: set for a file upgraded after it pulled, until `applySnapshot` succeeds) | the Mac keeps this in `hubLink` |
 | `undecodableRows` | 1, 7 | `table`, `rowId`; PK both | rows this build cannot decode, for diagnostics |
 
 The Mac-only tables (`localServers`, `settings`, `usageReadings`, `tokenUsage`, `threadDeletes`, `appFolders`, `hubLink`, the `protocol*` tables) have no mirror.

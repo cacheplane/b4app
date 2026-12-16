@@ -549,6 +549,19 @@ private func writeVersion1File(_ path: String) throws {
     #expect(!again.snapshotOwed)
   }
 
+  @Test func aTaskKeyStaysWhileTheSnapshotIsOwed() throws {
+    let path = temporaryPath()
+    defer { MirrorStoreTests.remove(path) }
+    try writeVersion12File(path, cursor: 87)
+    let store = try MirrorStore(path: path)
+    #expect(store.snapshotOwed)
+    #expect(try store.stillOutstanding(keys: ["task:unknown", "other:x"]) == ["task:unknown"])
+    let fixture = try fixtureAsStored()
+    _ = try store.applySnapshot(
+      SnapshotResponse(changes: [fixture[0], fixture[1], fixture[15]], clocks: [], next: 90))
+    #expect(try store.stillOutstanding(keys: ["task:unknown"]).isEmpty)
+  }
+
   @Test func aNewFileOwesNoSnapshot() throws {
     #expect(try MirrorStore.inMemory().snapshotOwed == false)
   }
