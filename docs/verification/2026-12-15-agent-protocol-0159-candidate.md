@@ -28,6 +28,18 @@ Production minimum 1 and the execution gate are unchanged.
   dependency resolution only. The managed integration lane still runs the
   published 0.15.8 lock with a simulated provider.
 
+### Packed server follow-up
+
+The upgrade lock above installed but the CLI could not resolve LangGraph. A fresh
+private install of the same archives started. In a B4.run loopback probe with
+a simulated provider, the server emitted `started`, `running` and `completed`.
+The B4 fixture now includes `running` and the candidate probe treats both active
+states as nonterminal. It still requires the correlated completion or interruption,
+lookup and recovered state. The server probe also observed a cancellation
+acknowledgement followed by success. Keep interruption qualification blocked
+until a matching candidate proves the interrupted outcome. No live provider or
+app acceptance follows from this server-only exercise.
+
 ### Remaining evidence
 
 Run the client against the exact packed server in the managed test environment.

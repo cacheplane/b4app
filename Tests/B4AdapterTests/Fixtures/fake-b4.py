@@ -326,6 +326,8 @@ def start(thread, submission, user=None, previous=None, decisions=None):
     thread.update(current=rid, turnState="running")
     thread["row"].update(status="busy", updated_at=stamp)
     emit(thread, "lifecycle", {"event": "started"})
+    if B4:
+        emit(thread, "lifecycle", {"event": "running"})
     if decisions:
         tool_outcomes(thread, run, decisions)
     thread["pending"] = []

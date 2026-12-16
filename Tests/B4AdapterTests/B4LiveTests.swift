@@ -76,7 +76,8 @@ private enum CandidateProbe {
             break
           }
         }
-        if event.method == "lifecycle", data?["event"] != .string("started") {
+        if event.method == "lifecycle" {
+          if data?["event"] == .string("started") || data?["event"] == .string("running") { continue }
           guard data?["event"] == .string("completed"), !interrupt else { throw Failure.settlement }
           observed = streamed.trimmingCharacters(in: .whitespacesAndNewlines) == expected
           break
