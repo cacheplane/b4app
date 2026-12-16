@@ -191,6 +191,11 @@ public enum LLAFont {
   /// A tiny thread row's title (the Mac's quiet rows), 11 pt on every platform.
   public static var rowTiny: Font { sans(11, relativeTo: .caption2) }
   public static var rowTinyMedium: Font { sans(11, weight: .medium, relativeTo: .caption2) }
+  /// A background task tile's clock, outcome, command and URL.
+  public static var tileTime: Font { mono(24, weight: .semibold, relativeTo: .title2) }
+  public static var tileOutcome: Font { sans(17, weight: .semibold, relativeTo: .headline) }
+  public static var tileCommand: Font { mono(11, relativeTo: .caption2) }
+  public static var tileURL: Font { mono(11, relativeTo: .caption2) }
   /// A full-size row's status line.
   static var rowStatus: Font {
     let metrics = ThreadRowMetrics.current

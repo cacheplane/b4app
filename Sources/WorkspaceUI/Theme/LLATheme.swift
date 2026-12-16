@@ -110,6 +110,8 @@ public enum LLA {
     /// Floating menus (the profile menu).
     public static let menu: CGFloat = 12
     public static let pill: CGFloat = 999
+    /// A background task's tile.
+    public static let tile: CGFloat = 20
   }
 
   public enum Space {
@@ -148,6 +150,16 @@ public enum LLA {
     /// The space between consecutive rows in the sidebar's lists: a hairline of space, not a drawn
     /// line. A section gap above a list's first row replaces it (D-208, the owner's changes).
     public static let rowGap: CGFloat = 1
+    /// A background task tile's least side, the gap between tiles, and the padding inside one.
+    public static let tileMin: CGFloat = 128
+    public static let tileGap: CGFloat = 8
+    public static let tilePadding: CGFloat = 12
+    #if os(macOS)
+      /// The tile's Stop circle.
+      public static let tileStop: CGFloat = 24
+    #else
+      public static let tileStop: CGFloat = 30
+    #endif
     /// A tiny row's mark box.
     public static let markTiny: CGFloat = 8
     /// Reading column for transcripts and long copy.
