@@ -82,6 +82,8 @@ public final class AccountScope: Sendable {
     public var checkRetryDelays: [Duration]
     /// How often deleted threads' runtime copies are retried; zero runs no background sweep (tests).
     public var threadDeleteSweep: Duration
+    /// The background task service's periods; tests shorten them.
+    public var backgroundTaskTiming: BackgroundTaskService.Timing
     /// The app's flavour: whether the joined hub is the one its pairing links' site implies.
     public var flavor: Flavor = .current
 
@@ -90,7 +92,8 @@ public final class AccountScope: Sendable {
       diagnostics: DiagnosticsService, adapterFactory: SessionService.AdapterFactory? = nil,
       hubAPIFactory: HubSync.APIFactory? = nil, hubLinkConnection: (any HubLinkConnection)? = nil,
       powerAssertions: (any PowerAssertions)? = nil,
-      checkRetryDelays: [Duration] = [.seconds(1), .seconds(3)], threadDeleteSweep: Duration = .zero
+      checkRetryDelays: [Duration] = [.seconds(1), .seconds(3)], threadDeleteSweep: Duration = .zero,
+      backgroundTaskTiming: BackgroundTaskService.Timing = .init()
     ) {
       self.paths = paths
       self.environment = environment
@@ -103,6 +106,7 @@ public final class AccountScope: Sendable {
       self.powerAssertions = powerAssertions
       self.checkRetryDelays = checkRetryDelays
       self.threadDeleteSweep = threadDeleteSweep
+      self.backgroundTaskTiming = backgroundTaskTiming
     }
 
     /// The hub client for `url`, as `HubSync` builds it.
@@ -121,6 +125,8 @@ public final class AccountScope: Sendable {
   private let gate: ScopeGate
   public let database: WorkspaceDatabase
   public let sessions: SessionService
+  /// The account's background tasks; the only writer of their rows.
+  public let backgroundTasks: BackgroundTaskService
   public let servers: LocalServerService
   public let environments: EnvironmentService
   public let hub: HubSync
@@ -144,14 +150,15 @@ public final class AccountScope: Sendable {
 
   private init(
     row: AccountRow, instance: UUID, gate: ScopeGate, database: WorkspaceDatabase,
-    sessions: SessionService, servers: LocalServerService, environments: EnvironmentService, hub: HubSync,
-    relay: RelayExecutor
+    sessions: SessionService, backgroundTasks: BackgroundTaskService, servers: LocalServerService,
+    environments: EnvironmentService, hub: HubSync, relay: RelayExecutor
   ) {
     self.row = Mutex(row)
     self.instance = instance
     self.gate = gate
     self.database = database
     self.sessions = sessions
+    self.backgroundTasks = backgroundTasks
     self.servers = servers
     self.environments = environments
     self.hub = hub
@@ -221,14 +228,21 @@ public final class AccountScope: Sendable {
     } catch {
       logger.error("environment backfill failed: \(String(describing: error), privacy: .public)")
     }
+    let backgroundTasks = BackgroundTaskService(
+      database: database, eventLog: eventLog, timing: context.backgroundTaskTiming)
     var sessionContext = SessionService.Context(
       database: database, eventLog: eventLog, diagnostics: context.diagnostics,
       environment: context.environment, clientVersion: CoordinatorVersion.current,
       secretStore: context.secretStore, environments: environments, adapterFactory: context.adapterFactory,
       servers: servers, checkRetryDelays: context.checkRetryDelays,
-      threadDeleteSweep: context.threadDeleteSweep)
+      threadDeleteSweep: context.threadDeleteSweep, backgroundTasks: backgroundTasks)
     if let currentAccount { sessionContext.currentProtocolAccount = { currentAccount(false) } }
     let sessions = SessionService(context: sessionContext)
+    // Before the sessions start, so no runtime can report a task that start-up would then end.
+    await backgroundTasks.setStopper { [sessions] task, thread in
+      try await sessions.stopBackgroundTask(task, thread: thread)
+    }
+    await backgroundTasks.start()
     await sessions.start()
     await servers.startAll()
     let relay = RelayExecutor(
@@ -246,8 +260,8 @@ public final class AccountScope: Sendable {
       powerAssertions: context.powerAssertions ?? IOKitPowerAssertions(), flavor: context.flavor,
       currentAccount: currentAccount, onUnauthorized: onUnauthorized)
     return AccountScope(
-      row: row, instance: instance, gate: gate, database: database, sessions: sessions, servers: servers,
-      environments: environments, hub: hub, relay: relay)
+      row: row, instance: instance, gate: gate, database: database, sessions: sessions,
+      backgroundTasks: backgroundTasks, servers: servers, environments: environments, hub: hub, relay: relay)
   }
 
   /// Close the scope, in this order: refuse new work (before anything suspends, so no command, relayed
@@ -279,7 +293,9 @@ public final class AccountScope: Sendable {
         "\(self.gate.inside, privacy: .public) commands were still running as account \(self.account.id, privacy: .public) closed"
       )
     }
+    // After the sessions, whose shutdown ends the rows of the runtimes it stops.
     await sessions.shutdown()
+    await backgroundTasks.shutdown()
     if stoppingServers { await servers.stopAll(within: serverBudget) }
     await servers.shutdown()
     try? database.close()
