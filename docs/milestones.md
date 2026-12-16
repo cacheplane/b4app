@@ -218,9 +218,9 @@ Design: `docs/superpowers/specs/2026-10-31-storage-and-sync-design.md`. Plan: `d
 - [x] `db status|migrate|backup|restore|import-sqlite` through the coordinator; JSON-lines export and restore. `fixture-tested` (`ChangeLogTests`), `live-tested` through the CLI.
 - [x] Change log written by triggers, read and replayed by the store (`changes(after:)`, `replay`). `fixture-tested`: every write leaves rows and the log replays into an equal store.
 - [x] Hybrid logical clock and device identity. `implemented` and `fixture-tested` in M8b (D-049): every change carries an `hlc`; `live-tested` in the M8b live gate on 2026-11-01 (offline phone and Mac edits converged by clock on the owner's Mac and hub, `docs/verification/2026-11-01-m8b-live-gate.md` item 3); the reversed-clock order is fixture-tested only.
-- [x] Schema documentation (`docs/schema.md`). `implemented` on 2026-12-13: the coordinator's store through `0017` and the `registry` database through `0002`, the hub through `0024`, and the phone's mirror at schema 12, with how they sync.
+- [x] Schema documentation (`docs/schema.md`). `implemented` on 2026-12-13: the coordinator's store through `0017` (`0018`, background tasks, added on 2026-12-15) and the `registry` database through `0002`, the hub through `0024` (`0025`, background tasks, added on 2026-12-16), and the phone's mirror at schema 12, with how they sync.
 
-Exit gate status: met. The store runs on Postgres end to end; sync shipped in M8a to M8f (below); `docs/schema.md` documents the schema as of coordinator `0017`, hub `0024`, mirror schema 12.
+Exit gate status: met. The store runs on Postgres end to end; sync shipped in M8a to M8f (below); `docs/schema.md` documents the schema as of coordinator `0018`, hub `0025`, mirror schema 13.
 
 ## Coordinator robustness and failed restores (D-030, D-052, D-280)
 
@@ -700,7 +700,7 @@ One row per checklist item above, in order (280 items). The state is the highest
 | M7 | `db status\|migrate\|backup\|restore\|import-sqlite` | Live-tested | `ChangeLogTests`; M7 record |
 | M7 | Change log by triggers; replay | Fixture-tested | `ChangeLogTests.everyWriteLeavesChangesAndTheLogReplaysIntoAnEqualStore` |
 | M7 | Hybrid logical clock and device identity | Live-tested | `HybridClockTests`; `docs/verification/2026-11-01-m8b-live-gate.md` item 3 |
-| M7 | Schema documentation `docs/schema.md` | Implemented only | `docs/schema.md` (coordinator `0017`, registry `0002`, hub `0024`, mirror schema 12) |
+| M7 | Schema documentation `docs/schema.md` | Implemented only | `docs/schema.md` (coordinator `0018`, registry `0002`, hub `0025`, mirror schema 13) |
 | Coordinator robustness and failed restores | `server stop\|restart` refuse during a turn (D-030) | Fixture-tested | `LocalServerTests.stopRefusesWhileATurnIsRunningUnlessForced` |
 | Coordinator robustness and failed restores | Keychain off actors, token once, own cluster (D-052) | Fixture-tested | `KeychainCallTests`; `docs/verification/2026-11-01-coordinator-robustness.md` |
 | Coordinator robustness and failed restores | A start that cannot open the data says why (D-280) | Fixture-tested | `AccountManagerTests.aRestoreThatCannotOpenTheDatabaseSaysWhy`; `docs/verification/2026-12-11-a-failed-restore-says-why.md` |
