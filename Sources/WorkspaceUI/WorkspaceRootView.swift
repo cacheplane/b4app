@@ -15,9 +15,20 @@ public struct WorkspaceRootView: View {
     self.model = model
   }
 
+  #if os(macOS)
+    /// The least width the shell asks for: wider while its right panel is open.
+    @State private var minimumWidth = MinimumWindowWidthKey.defaultValue
+  #endif
+
   public var body: some View {
     RootScreenView(model: model)
       .task { model.connect() }
+      #if os(macOS)
+        .onPreferenceChange(MinimumWindowWidthKey.self) { minimumWidth = $0 }
+        // The window's content minimum: the scene's content-minimum sizing widens a window too narrow
+        // for an opened panel, and leaves it alone when the panel closes.
+        .frame(minWidth: minimumWidth, minHeight: LLA.Metrics.minimumWindow.height)
+      #endif
   }
 }
 
@@ -62,6 +73,12 @@ struct WorkspaceShell: View {
   #if os(macOS)
     /// Where the title bar's command centre is, for the palette that opens over it.
     @State private var commandCenter = CommandCenterAnchor()
+    /// This window's right panel. Seeded from this device's preferences once, when the window's shell
+    /// first appears (`StateObject` builds it once, not on every `init`), and stored on every change, so
+    /// a new window opens as the last-changed one was left.
+    @StateObject private var inspectorStore: InspectorStore
+    /// The panel's width while its handle is dragged; nil otherwise. Not stored until the drag ends.
+    @State private var inspectorDragWidth: Double?
   #endif
   @Environment(\.scenePhase) private var scenePhase
   #if os(macOS)
@@ -94,6 +111,21 @@ struct WorkspaceShell: View {
     #endif
   }
 
+  init(model: WorkspaceModel) {
+    self.model = model
+    #if os(macOS)
+      let preferences = model.preferences
+      _inspectorStore = StateObject(wrappedValue: InspectorStore(preferences: preferences))
+    #endif
+  }
+
+  #if os(macOS)
+    private var inspector: InspectorState {
+      get { inspectorStore.state }
+      nonmutating set { inspectorStore.state = newValue }
+    }
+  #endif
+
   var body: some View {
     NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $compactColumn) {
       SidebarView(model: model)
@@ -105,7 +137,7 @@ struct WorkspaceShell: View {
           .navigationSplitViewColumnWidth(min: 240, ideal: 290)
         #endif
     } detail: {
-      ThreadsView(model: model)
+      detailColumn
         .modifier(WorkspaceWindowBackground())
         #if os(iOS)
           // Empty detail has no scrolling large-title host; use the thread's inline mode there too.
@@ -115,6 +147,11 @@ struct WorkspaceShell: View {
           .toolbar {
             TopBarItems(
               model: model, buttons: TopBarButton.mainView(columnVisibility), placement: .navigation)
+            // The detail's own toolbar, so it is there with no thread selected, with the sidebar hidden,
+            // and on the new-thread screen.
+            ToolbarItem(placement: .primaryAction) {
+              InspectorButton(model: model, state: $inspectorStore.state)
+            }
           }
           // The title bar's middle is the command centre's; the thread's title is the heading under
           // it (and still the window's name in Mission Control and the Window menu).
@@ -123,6 +160,21 @@ struct WorkspaceShell: View {
         .safeAreaInset(edge: .top, spacing: 0) { statusBanner?() }
     }
     .environment(\.showDetail, showDetail)
+    #if os(macOS)
+      .preference(
+        key: MinimumWindowWidthKey.self,
+        value: InspectorState.minimumWindowWidth(
+          isOpen: inspector.isOpen, width: CGFloat(inspector.width))
+      )
+      .onChange(of: inspector) { _, state in state.save(to: model.preferences) }
+      // The palette's "Show Background Tasks": the active window opens its panel on "tasks". The model
+      // has already selected and opened the request's thread, so the panel shows that thread's tasks.
+      .onChange(of: model.backgroundRequest) { _, request in
+        guard request != nil, appearsActive else { return }
+        inspector.paneId = "tasks"
+        inspector.isOpen = true
+      }
+    #endif
     // The column first, so a thread opened from the list holds its state before it is marked read.
     .onChange(of: detailColumnShown, initial: true) { _, shown in model.isDetailColumnShown = shown }
     .onChange(of: detailOnScreen, initial: true) { _, onScreen in
@@ -196,6 +248,27 @@ struct WorkspaceShell: View {
       openURL(url)
       model.pendingLoginURL = nil
     }
+  }
+
+  /// The selected thread or the new-thread screen; on the Mac with the right panel beside it while it
+  /// is open, the detail keeping `InspectorState.detailFloor` of width.
+  @ViewBuilder private var detailColumn: some View {
+    #if os(macOS)
+      HStack(spacing: 0) {
+        ThreadsView(model: model)
+          .frame(minWidth: InspectorState.detailFloor, maxWidth: .infinity)
+        if inspector.isOpen {
+          InspectorResizeHandle(width: $inspectorStore.state.width, liveWidth: $inspectorDragWidth)
+          InspectorPanel(
+            model: model, state: $inspectorStore.state,
+            isOnScreen: inspector.isOpen && appearsActive
+          )
+          .frame(width: InspectorState.clamp(CGFloat(inspectorDragWidth ?? inspector.width)))
+        }
+      }
+    #else
+      ThreadsView(model: model)
+    #endif
   }
 
   /// Moves the collapsed iPhone to the thread column. A sheet takes its environment from where

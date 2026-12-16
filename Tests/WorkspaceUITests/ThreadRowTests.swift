@@ -214,3 +214,66 @@ import WorkspaceProtocol
     }
   #endif
 }
+
+/// The row's task marker: one accessory by `TaskBadge`, a full-size row, and what VoiceOver says.
+@Suite @MainActor struct ThreadRowTaskTests {
+  private func thread(running: Int = 0, failed: Int = 0, quiet: Bool = true) -> ConversationThread {
+    var thread = ConversationThread(
+      id: "t", connectionId: "c1", nativeThreadId: "n", title: "T", createdAt: "2026-12-01T00:00:00Z",
+      updatedAt: "2026-12-01T00:00:00Z", readTurnId: quiet ? "u" : nil,
+      activity: ThreadActivity(
+        latestTurnId: "u", latestTurnStatus: .terminal, latestTurnOutcome: .completed,
+        runningTasks: running, failedTasks: failed, lastActivityAt: "2026-12-01T00:00:00Z"))
+    thread.activity?.runningTasks = running
+    return thread
+  }
+
+  private func model() async throws -> WorkspaceModel { try await ListFixture.model() }
+
+  @Test func runningTasksAreOneAccessoryWithTheCount() async throws {
+    let marks = try await model().accessories(for: thread(running: 2))
+    #expect(
+      marks == [
+        ThreadAccessory(
+          id: "tasks", priority: 100, symbol: "play.fill", text: "2", tint: .running,
+          spokenLabel: "2 background tasks running")
+      ])
+  }
+
+  @Test func oneRunningTaskIsSingular() async throws {
+    let marks = try await model().accessories(for: thread(running: 1))
+    #expect(marks.first?.spokenLabel == "1 background task running")
+  }
+
+  @Test func aFailedTaskReplacesTheCount() async throws {
+    let marks = try await model().accessories(for: thread(running: 2, failed: 1))
+    #expect(marks.count == 1)
+    #expect(marks.first?.id == "tasks")
+    #expect(marks.first?.text == "failed")
+    #expect(marks.first?.tint == .danger)
+    #expect(marks.first?.spokenLabel == "a background task failed")
+  }
+
+  @Test func noTasksNoAccessory() async throws {
+    let model = try await model()
+    #expect(model.accessories(for: thread()).isEmpty)
+    var bare = thread()
+    bare.activity = nil
+    #expect(model.accessories(for: bare).isEmpty)
+  }
+
+  @Test func aQuietThreadWithATaskIsFullSize() {
+    #expect(ThreadRowSize.of(thread(), selection: nil) == .quiet)
+    #expect(ThreadRowSize.of(thread(running: 1), selection: nil) == .full)
+    #expect(ThreadRowSize.of(thread(failed: 1), selection: nil) == .full)
+  }
+
+  @Test func theRowSpeaksItsTasks() async throws {
+    let model = try await model()
+    let running = ThreadRow.accessibilityLabel(model: model, thread: thread(running: 2))
+    #expect(running.components(separatedBy: "2 background tasks running").count == 2)
+    let failed = ThreadRow.accessibilityLabel(model: model, thread: thread(running: 2, failed: 1))
+    #expect(failed.contains("a background task failed"))
+    #expect(!failed.contains("running"))
+  }
+}

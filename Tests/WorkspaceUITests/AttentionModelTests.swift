@@ -827,6 +827,9 @@ private struct AttentionDocument: Decodable {
     transport.set(threads: [t, thread("t2")])
     transport.setRead(read(t))
     let model = try await connected(transport)
+    // Each event also schedules a re-read, whose rows (none here) replace the held ones: held off, so
+    // only the events' patches are seen.
+    model.refetchDelay = .seconds(60)
     await model.openThread(id: "t1")
     #expect(model.detail?.backgroundTasks == [])
 
@@ -1270,7 +1273,8 @@ private struct AttentionDocument: Decodable {
     try await waitUntil("collapsed") { model.viewSettings.quietThreads == .collapsed }
     await model.openThread(id: "t1")
     guard
-      case .needsYouFirst(let top, .collapsed(let count, _, let stowed, let selected)) = model.listLayout.body
+      case .needsYouFirst(let top, .collapsed(let count, _, let stowed, let selected, _)) = model.listLayout
+        .body
     else {
       Issue.record("Collapsed: \(model.listLayout.body)")
       return
@@ -1281,7 +1285,7 @@ private struct AttentionDocument: Decodable {
     #expect(selected == nil)
 
     model.selectedThreadId = nil
-    guard case .needsYouFirst(let after, .collapsed(let count, _, let stowed, nil)) = model.listLayout.body
+    guard case .needsYouFirst(let after, .collapsed(let count, _, let stowed, nil, _)) = model.listLayout.body
     else {
       Issue.record("Collapsed, released: \(model.listLayout.body)")
       return

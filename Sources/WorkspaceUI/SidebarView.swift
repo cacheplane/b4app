@@ -99,7 +99,7 @@ struct SidebarView: View {
         }
         // Hidden's row: pinned to the bottom of the scrolling area, just above the profile footer. The
         // working threads it opens are the scrolling list's last rows (`ThreadListView`).
-        if case .needsYouFirst(_, .hidden(let working, _)) = layout.body, !working.isEmpty {
+        if case .needsYouFirst(_, .hidden(let working, _, _)) = layout.body, !working.isEmpty {
           HiddenWorkingRow(working: working.count, open: $showsStowed)
             .padding(.horizontal, 10)
             .padding(.vertical, LLA.Space.xs)
