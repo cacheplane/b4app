@@ -168,6 +168,29 @@ import WorkspaceStorage
     await run.h.stop()
   }
 
+  /// A thread's first row, appearing while the runtimes are leaving (as a start report already in flight
+  /// when the pumps were cancelled would add it), is ended too: the open rows are read after disposal.
+  /// App-server outstays its 2 s grace here, which holds the shutdown in disposal.
+  @Test func aRowAddedWhileTheRuntimesLeaveIsEnded() async throws {
+    let run = try await pollingRun("ordinary", environment: ["FAKE_CODEX_IGNORE_EOF": "1"])
+    try await eventually("the turn is terminal") {
+      try await run.h.read(run.thread).turns.allSatisfy { $0.status == .terminal }
+    }
+    #expect(try await tasks(run).isEmpty)
+    let scope = run.h.coordinator.scope
+    let sessions = scope.sessions
+    let shutdown = Task { await sessions.shutdown() }
+    try await eventually("the shutdown has begun") { await sessions.closing }
+    let late = try scope.database.upsertBackgroundTask(
+      BackgroundTask(
+        id: UUID().uuidString.lowercased(), threadId: run.thread.id, runtime: "codex", nativeId: "late",
+        title: "late", details: ["v": 1]))
+    await shutdown.value
+    let ended = try #require(try scope.database.backgroundTask(id: late.id))
+    #expect(!ended.isOpen, "a row added during disposal was left running")
+    await run.h.stop()
+  }
+
   // MARK: Stop
 
   /// The statuses published for `taskId`, in order, repeats dropped.

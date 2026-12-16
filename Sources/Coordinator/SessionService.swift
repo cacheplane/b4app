@@ -199,10 +199,9 @@ public actor SessionService {
     for cancel in protocolObserverCancellations.values { cancel() }
     protocolObserverCancellations.removeAll()
     for (id, pump) in pumps { pump.cancel(); pumps[id] = nil }
-    // Captured before the adapters are cleared: which connection each open task's thread is on, so a
-    // runtime that had to be killed is told from one that left by itself.
+    // Captured before the adapters are cleared, so a runtime that had to be killed is told from one that
+    // left by itself.
     let runtimes = adapters
-    let openTaskThreads = threadsWithOpenTasks()
     let disposing = Array(adapters.values) + Array(importReaders.values)
     importReaders.removeAll()
     adapters = [:]
@@ -219,7 +218,9 @@ public actor SessionService {
     for (connectionId, adapter) in runtimes {
       if let codex = adapter as? CodexAdapter, await codex.forcedExitWithTasks { forced.insert(connectionId) }
     }
-    await endTasksOfStoppedRuntimes(openTaskThreads, forcedConnections: forced)
+    // Read after disposal, not before: a start report already in flight when the pumps were cancelled
+    // can still add a thread's first task while the runtimes leave.
+    await endTasksOfStoppedRuntimes(threadsWithOpenTasks(), forcedConnections: forced)
   }
 
   // MARK: - Adapters
