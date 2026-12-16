@@ -193,7 +193,6 @@ private func eventually(_ seconds: Double = 5, _ condition: () throws -> Bool) a
     let rig = try Rig()
     await rig.started("b1")
     await rig.snapshot([])
-    try await Task.sleep(for: .milliseconds(50))
     #expect(try rig.row("b1")?.status == "running")
     #expect(try await eventually { try rig.row("b1")?.status == "lost" })
     let row = try #require(try rig.row("b1"))
@@ -336,6 +335,20 @@ private func eventually(_ seconds: Double = 5, _ condition: () throws -> Bool) a
     await rig.ended("b1", outcome: "completed")
     #expect(try rig.row("b1")?.status == "completed")
     #expect(await rig.changes().count == before)
+  }
+
+  @Test func shutdownDuringAMultiRowEndWritesNothingMore() async throws {
+    let rig = try Rig()
+    for i in 0..<40 { await rig.started("b\(i)") }
+    let ending = Task { await rig.service.runtimeEnded(threadId: "t1", deliberate: true) }
+    await Task.yield()
+    await rig.service.shutdown()
+    let openAfter = try rig.db.openBackgroundTasks().count
+    let changesAfter = await rig.changes().count
+    await ending.value
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(try rig.db.openBackgroundTasks().count == openAfter)
+    #expect(await rig.changes().count == changesAfter)
   }
 
   @Test func shutdownStopsWriting() async throws {

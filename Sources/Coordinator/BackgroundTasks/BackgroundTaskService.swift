@@ -31,7 +31,8 @@ public actor BackgroundTaskService {
   /// The end reason a row ends with when its stop was requested, by row id; `userStop` when absent.
   private var pendingStopReasons: [String: String] = [:]
   /// The grace timers of rows a reported snapshot did not list, by row id.
-  private var graceTimers: [String: Task<Void, Never>] = [:]
+  private var graceTimers: [String: (token: Int, task: Task<Void, Never>)] = [:]
+  private var graceGeneration = 0
   /// Where a row's output is written, by row id, as the adapter reported it.
   private var outputPaths: [String: String] = [:]
 
@@ -65,7 +66,7 @@ public actor BackgroundTaskService {
     closed = true
     sweepLoop?.cancel()
     sweepLoop = nil
-    for timer in graceTimers.values { timer.cancel() }
+    for timer in graceTimers.values { timer.task.cancel() }
     graceTimers = [:]
     pendingStopReasons = [:]
     outputPaths = [:]
@@ -156,19 +157,27 @@ public actor BackgroundTaskService {
 
   private func armGrace(_ id: String) {
     let grace = timing.snapshotGrace
-    graceTimers[id] = Task { [weak self] in
-      try? await Task.sleep(for: grace)
-      if Task.isCancelled { return }
-      await self?.graceExpired(id)
-    }
+    graceGeneration += 1
+    let token = graceGeneration
+    graceTimers[id] = (
+      token,
+      Task { [weak self] in
+        try? await Task.sleep(for: grace)
+        if Task.isCancelled { return }
+        await self?.graceExpired(id, token: token)
+      }
+    )
   }
 
   private func cancelGrace(_ id: String) {
-    graceTimers.removeValue(forKey: id)?.cancel()
+    graceTimers.removeValue(forKey: id)?.task.cancel()
   }
 
-  private func graceExpired(_ id: String) async {
-    guard !closed, graceTimers.removeValue(forKey: id) != nil else { return }
+  /// Act only when this timer is still the one armed for the row: a cancelled timer whose expiry was
+  /// already queued must not end a row a later snapshot re-armed.
+  private func graceExpired(_ id: String, token: Int) async {
+    guard !closed, graceTimers[id]?.token == token else { return }
+    graceTimers[id] = nil
     guard let row = try? database.backgroundTask(id: id), row.isOpen else { return }
     if row.stopRequestedAt != nil || row.state == .stopping {
       await end(row, status: "stopped", reason: pendingStopReasons[id] ?? "userStop")
@@ -203,6 +212,7 @@ public actor BackgroundTaskService {
     do {
       let cutoff = Timestamp.string(from: now.addingTimeInterval(-timing.retention))
       for row in try database.deleteBackgroundTasks(endedBefore: cutoff) {
+        guard !closed else { return }
         forget(row.id)
         guard let thread = try database.thread(id: row.threadId) else { continue }
         await publish(
@@ -222,6 +232,7 @@ public actor BackgroundTaskService {
     _ row: BackgroundTask, status: String, reason: String, exitCode: Int? = nil,
     thread knownThread: ConversationThread? = nil
   ) async -> BackgroundTask? {
+    guard !closed else { return nil }
     do {
       let ended = try database.endBackgroundTask(
         id: row.id, status: status, endReason: reason, endedAt: Timestamp.now(), exitCode: exitCode)
