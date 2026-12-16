@@ -432,4 +432,31 @@ private func storedRow(
     #expect(try await r.h.read(r.thread).thread.activity?.failedTasks == 0)
     await r.h.stop()
   }
+
+  /// Timestamps compare bytewise, so a seen time is stored as `Timestamp.now()` writes one.
+  @Test func tasksSeenAtIsStoredNormalisedAndComparedAsATime() async throws {
+    let r = try await TaskRig.make()
+    let bare = try await r.update(.init(threadId: r.thread.id, tasksSeenAt: "2026-12-15T10:00:00Z"))
+    #expect(bare.tasksSeenAt == "2026-12-15T10:00:00.000Z")
+    #expect(try r.db.thread(id: r.thread.id)?.tasksSeenAt == "2026-12-15T10:00:00.000Z")
+    // Bytewise, "10:00:00.500Z" sorts before "10:00:00Z"; as a time it is later.
+    let later = try await r.update(.init(threadId: r.thread.id, tasksSeenAt: "2026-12-15T10:00:00.500Z"))
+    #expect(later.tasksSeenAt == "2026-12-15T10:00:00.500Z")
+    let offset = try await r.update(.init(threadId: r.thread.id, tasksSeenAt: "2026-12-15T12:00:00+02:00"))
+    #expect(offset.tasksSeenAt == "2026-12-15T10:00:00.500Z")
+    let forward = try await r.update(.init(threadId: r.thread.id, tasksSeenAt: "2026-12-15T12:00:01+02:00"))
+    #expect(forward.tasksSeenAt == "2026-12-15T10:00:01.000Z")
+    await r.h.stop()
+  }
+
+  @Test func anUnparseableTasksSeenAtIsRefused() async throws {
+    let r = try await TaskRig.make()
+    for bad in ["yesterday", "", "2026-12-15"] {
+      await #expect {
+        try await r.update(.init(threadId: r.thread.id, tasksSeenAt: bad))
+      } throws: { ($0 as? WorkspaceError)?.code == .protocolInvalid }
+    }
+    #expect(try r.db.thread(id: r.thread.id)?.tasksSeenAt == nil)
+    await r.h.stop()
+  }
 }

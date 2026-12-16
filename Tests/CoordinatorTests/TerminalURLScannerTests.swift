@@ -29,6 +29,22 @@ import Testing
     #expect(scanner.feed("Listening on http://0.0.0.0:8000 \n") == "http://localhost:8000")
   }
 
+  /// Python's `http.server` prints the IPv6 any-address by default.
+  @Test func rewritesTheIPv6AnyAddressToLocalhost() {
+    var scanner = TerminalURLScanner()
+    let line = "Serving HTTP on :: port 8765 (http://[::]:8765/) ...\n"
+    #expect(scanner.feed(line) == "http://localhost:8765/")
+  }
+
+  @Test func theIPv6AnyAddressCutByAChunkIsNotTakenShort() {
+    for cut in ["http://[", "http://[::", "http://[::]", "http://[::]:87"] {
+      var scanner = TerminalURLScanner()
+      let whole = "(http://[::]:8765/) ...\n"
+      #expect(scanner.feed("Serving " + cut) == nil)
+      #expect(scanner.feed(String(whole.dropFirst(1 + cut.count))) == "http://localhost:8765/")
+    }
+  }
+
   @Test func ignoresOtherHosts() {
     var scanner = TerminalURLScanner()
     #expect(scanner.feed("https://example.com/ http://192.168.1.4:3000/\n") == nil)

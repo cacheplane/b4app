@@ -23,7 +23,7 @@ public actor BackgroundTaskService {
 
   let database: WorkspaceDatabase
   let eventLog: EventLog
-  let timing: Timing
+  nonisolated let timing: Timing
   private let logger = Log.logger("background-tasks")
   var stopper: Stopper?
   /// Checked before every write: after `shutdown()` nothing is written.
@@ -207,6 +207,16 @@ public actor BackgroundTaskService {
 
   private func cancelGrace(_ id: String) {
     graceTimers.removeValue(forKey: id)?.task.cancel()
+  }
+
+  /// Tests: run the row's armed grace now, through the same token check as its timer. False when none
+  /// is armed.
+  @discardableResult
+  func fireGrace(id: String) async -> Bool {
+    guard let timer = graceTimers[id] else { return false }
+    timer.task.cancel()
+    await graceExpired(id, token: timer.token)
+    return true
   }
 
   /// Act only when this timer is still the one armed for the row: a cancelled timer whose expiry was

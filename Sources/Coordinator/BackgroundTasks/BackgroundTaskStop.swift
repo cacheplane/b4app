@@ -1,4 +1,5 @@
 import Foundation
+import WorkspacePlatform
 import WorkspaceProtocol
 import WorkspaceStorage
 
@@ -42,9 +43,13 @@ extension BackgroundTaskService {
       do {
         rows.append(try await requestStop(row, thread: thread, reason: reason))
       } catch {
-        let code = (error as? WorkspaceError)?.code ?? .cancellationUnconfirmed
-        await publishStopFailure(row, thread: thread, code: code)
-        if let current = try? database.backgroundTask(id: row.id) { rows.append(current) }
+        // A task that ended while it was asked did stop: no error for it.
+        let current = try? database.backgroundTask(id: row.id)
+        if current?.isOpen != false {
+          let code = (error as? WorkspaceError)?.code ?? .cancellationUnconfirmed
+          await publishStopFailure(row, thread: thread, code: code)
+        }
+        if let current { rows.append(current) }
       }
     }
     return rows
@@ -68,26 +73,33 @@ extension BackgroundTaskService {
         })
     else { return row }
     if let reason { pendingStopReasons[row.id] = reason }
-    armStopFallback(row.id)
+    let token = armStopFallback(row.id)
     await publishChanged(stopping, thread: thread)
     // The row may have ended, or the service closed, while the change was published.
     guard !closed, let current = try database.backgroundTask(id: row.id), current.isOpen else {
       return (try? database.backgroundTask(id: row.id)) ?? stopping
     }
     guard let stopper else {
-      await revertToRunning(row.id, thread: thread)
+      await revertToRunning(row.id, token: token, thread: thread)
       throw WorkspaceError(.cancellationUnconfirmed, "No runtime can stop this task.")
     }
     do {
       try await stopper(current, thread)
     } catch {
-      await revertToRunning(row.id, thread: thread)
+      // The runtime may have ended the task while it was asked: that is the stop, not a failure.
+      guard let after = try? database.backgroundTask(id: row.id) else { throw error }
+      guard after.isOpen else { return after }
+      // Only this request's own failure reverts it: after its fallback fired, or a newer stop was
+      // requested, the row is that one's.
+      guard stopTimers[row.id]?.token == token else { return after }
+      await revertToRunning(row.id, token: token, thread: thread)
       throw error
     }
     return (try? database.backgroundTask(id: row.id)) ?? current
   }
 
-  private func armStopFallback(_ id: String) {
+  /// Arm the row's stop fallback; the token names this stop request.
+  private func armStopFallback(_ id: String) -> Int {
     let fallback = timing.stopFallback
     generation += 1
     let token = generation
@@ -100,26 +112,36 @@ extension BackgroundTaskService {
         await self?.stopFallbackExpired(id, token: token)
       }
     )
+    return token
   }
 
   func cancelStopTimer(_ id: String) {
     stopTimers.removeValue(forKey: id)?.task.cancel()
   }
 
+  /// Tests: run the row's armed stop fallback now, through the same token check as its timer. False
+  /// when none is armed.
+  @discardableResult
+  func fireStopFallback(id: String) async -> Bool {
+    guard let timer = stopTimers[id] else { return false }
+    timer.task.cancel()
+    await stopFallbackExpired(id, token: timer.token)
+    return true
+  }
+
   private func stopFallbackExpired(_ id: String, token: Int) async {
-    guard !closed, stopTimers[id]?.token == token else { return }
-    stopTimers[id] = nil
-    guard let row = try? database.backgroundTask(id: id), row.status == "stopping",
-      let thread = try? database.thread(id: row.threadId)
+    guard !closed, stopTimers[id]?.token == token,
+      let row = try? database.backgroundTask(id: id), let thread = try? database.thread(id: row.threadId),
+      await revertToRunning(id, token: token, thread: thread)
     else { return }
-    await revertToRunning(id, thread: thread)
-    guard !closed else { return }
     await publishStopFailure(row, thread: thread, code: .cancellationUnconfirmed)
   }
 
   /// A stop that did not happen: `running` again with no stop requested, and no end reason pending.
-  private func revertToRunning(_ id: String, thread: ConversationThread) async {
-    guard !closed else { return }
+  /// Only while the stop request `token` is still the row's; true when the row was reverted.
+  @discardableResult
+  private func revertToRunning(_ id: String, token: Int, thread: ConversationThread) async -> Bool {
+    guard !closed, stopTimers[id]?.token == token else { return false }
     cancelStopTimer(id)
     pendingStopReasons[id] = nil
     guard
@@ -131,8 +153,9 @@ extension BackgroundTaskService {
           $0.status = BackgroundTask.State.running.rawValue
           $0.stopRequestedAt = nil
         }), reverted != before
-    else { return }
+    else { return false }
     await publishChanged(reverted, thread: thread)
+    return true
   }
 
   private func publishStopFailure(
@@ -143,7 +166,8 @@ extension BackgroundTaskService {
       AdapterEvent(
         kind: .adapterError, connectionId: thread.connectionId, threadId: thread.id,
         payload: [
-          "message": .string("\(row.title) did not stop."), "errorCode": .string(code.rawValue),
+          "message": .string(LogRedactor.redact("\(row.title) did not stop.")),
+          "errorCode": .string(code.rawValue),
           "willRetry": false, "backgroundTaskId": .string(row.id),
         ]))
   }

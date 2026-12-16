@@ -848,11 +848,12 @@ extension DenseTranscript {
 // MARK: - Background tasks
 
 extension DenseTranscript {
-  /// "Running in the background" while the task the step launched (`payload.backgroundTaskId`) is among
-  /// `tasks` and open; nil once it ends, or when the step launched none.
+  /// "Running in the background" while the task the step launched is among `tasks` and open: the task
+  /// its `payload.backgroundTaskId` names, or one whose `displayItemId` is the step (a history merge can
+  /// drop the payload key). Nil once it ends, or when the step launched none.
   static func backgroundNote(for item: DisplayItem, tasks: [BackgroundTask]) -> String? {
-    guard let id = item.payload["backgroundTaskId"]?.stringValue,
-      tasks.contains(where: { $0.id == id && $0.isOpen })
+    let named = item.payload["backgroundTaskId"]?.stringValue
+    guard tasks.contains(where: { ($0.id == named || $0.displayItemId == item.id) && $0.isOpen })
     else { return nil }
     return "Running in the background"
   }

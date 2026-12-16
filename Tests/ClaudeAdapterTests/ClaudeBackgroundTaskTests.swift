@@ -264,4 +264,27 @@ import WorkspaceProtocol
     #expect(reports(events).isEmpty)
     #expect(run.tracker.openShellTaskIds == [])
   }
+
+  /// A title is one line for the tile; `details.command` keeps the whole text.
+  @Test func aCommandOfSeveralLinesIsTitledByItsDescription() throws {
+    let heredoc = "\n  cat > /tmp/serve.py <<'EOF'\nimport http.server\nEOF\npython3 /tmp/serve.py\n"
+    let call = ClaudeShellTasks.Call(
+      name: "Bash", input: ["command": .string(heredoc)], underAgent: false, turn: "turn-1")
+    func started(_ description: String?) -> BackgroundTaskReport? {
+      var tasks = ClaudeShellTasks()
+      var body: [String: JSONValue] = [
+        "task_id": "b1", "tool_use_id": "toolu_1", "task_type": "local_bash", "is_backgrounded": true,
+      ]
+      if let description { body["description"] = .string(description) }
+      return tasks.started(.object(body), call: call).first
+    }
+    let described = try #require(started("Serve the scratch page"))
+    #expect(described.title == "Serve the scratch page")
+    #expect(described.details?["command"]?.stringValue == heredoc)
+    #expect(try #require(started(nil)).title == "cat > /tmp/serve.py <<'EOF' …")
+    #expect(try #require(started("  ")).title == "cat > /tmp/serve.py <<'EOF' …")
+    #expect(
+      ClaudeShellTasks.title(command: "  npm run dev  \n\n", description: "Dev server") == "npm run dev")
+    #expect(ClaudeShellTasks.title(command: nil, description: "Dev server") == "Dev server")
+  }
 }
