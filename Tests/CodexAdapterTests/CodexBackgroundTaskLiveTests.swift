@@ -1,3 +1,4 @@
+import CodexTestSupport
 import Foundation
 import Testing
 import WorkspacePlatform
@@ -246,15 +247,18 @@ struct CodexBackgroundTaskLiveTests {
   }
 
   /// Starts a rig, runs `body`, and always cleans up after it.
-  private func withRig(_ label: String, _ body: (Rig) async throws -> Void) async throws {
+  private func withRig(_ label: String, _ body: (Rig, String) async throws -> Void) async throws {
     let rig = try await Rig.start(label)
+    let thread: String
     do {
-      try await body(rig)
+      thread = try await rig.startThread()
     } catch {
       await rig.finish(label)
       throw error
     }
-    await rig.finish(label)
+    try await withCodexTestThread(thread, tearDown: { await rig.finish(label) }) {
+      try await body(rig, thread)
+    }
   }
 
   private static func launch(_ command: String) -> String {
@@ -268,8 +272,7 @@ struct CodexBackgroundTaskLiveTests {
   // MARK: - Check 7
 
   @Test func check7WhereASubAgentsTerminalIsListed() async throws {
-    try await withRig("check7") { rig in
-      let parent = try await rig.startThread()
+    try await withRig("check7") { rig, parent in
       let command = rig.sleep(300)
       _ = try await rig.turn(
         parent,
@@ -361,8 +364,7 @@ struct CodexBackgroundTaskLiveTests {
 
   private func idle(poll: Bool) async throws -> IdleResult {
     var outcome = IdleResult(running: false, listed: false, closed: false, loaded: false)
-    try await withRig(poll ? "check8-poll" : "check8") { rig in
-      let thread = try await rig.startThread()
+    try await withRig(poll ? "check8-poll" : "check8") { rig, thread in
       _ = try await rig.turn(thread, Self.launch(rig.sleep(900)))
       let item = try await rig.tokenItem()
       #expect(await rig.completed(item.itemId) == nil, "the command still runs at turn/completed")
@@ -393,16 +395,15 @@ struct CodexBackgroundTaskLiveTests {
   @Test func check9WhichEndingsGiveMinusOne() async throws {
     var rows: [String] = []
     for ending in Ending.allCases {
-      try await withRig("check9-\(ending.rawValue)") { rig in
-        rows.append(try await end(rig, by: ending))
+      try await withRig("check9-\(ending.rawValue)") { rig, thread in
+        rows.append(try await end(rig, thread: thread, by: ending))
       }
     }
     print("live check 9: minusOneCauses")
     for row in rows { print("live check 9:", row) }
   }
 
-  private func end(_ rig: Rig, by ending: Ending) async throws -> String {
-    let thread = try await rig.startThread()
+  private func end(_ rig: Rig, thread: String, by ending: Ending) async throws -> String {
     _ = try await rig.turn(thread, Self.launch(rig.sleep(600)))
     let item = try await rig.tokenItem()
     #expect(await rig.completed(item.itemId) == nil, "the command still runs at turn/completed")
