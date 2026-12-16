@@ -154,6 +154,9 @@ public enum LLA {
     public static let tileMin: CGFloat = 128
     public static let tileGap: CGFloat = 8
     public static let tilePadding: CGFloat = 12
+    /// The task badge's danger dot, and the space between its ring and count.
+    public static let badgeDot: CGFloat = 6
+    public static let badgeGap: CGFloat = 4
     #if os(macOS)
       /// The tile's Stop circle.
       public static let tileStop: CGFloat = 24

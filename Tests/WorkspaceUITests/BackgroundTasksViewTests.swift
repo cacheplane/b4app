@@ -1,0 +1,129 @@
+import Foundation
+import Testing
+import WorkspaceProtocol
+
+@testable import WorkspaceUI
+
+private typealias F = BackgroundTaskFixture
+
+@Suite struct BackgroundTasksContentTests {
+  @Test func runningComesFirstThenEndedNewestFirst() {
+    let failed = F.task(
+      "failed", status: "failed", startedAt: PhoneFixture.at(1), endedAt: PhoneFixture.at(30))
+    let running = F.task("running", startedAt: PhoneFixture.at(10))
+    let stopping = F.task("stopping", status: "stopping", startedAt: PhoneFixture.at(5))
+    let completed = F.task(
+      "completed", status: "completed", startedAt: PhoneFixture.at(2), endedAt: PhoneFixture.at(60))
+    let sections = BackgroundTasksContent.sections([failed, running, stopping, completed])
+    #expect(sections.running.map(\.id) == ["stopping", "running"])
+    #expect(sections.ended.map(\.id) == ["completed", "failed"])
+  }
+
+  @Test func theHeaderCountsOpenRows() {
+    #expect(BackgroundTasksContent.header(running: 2) == "Background · 2 running")
+    #expect(BackgroundTasksContent.header(running: 0) == "Background")
+    #expect(BackgroundTasksContent.detail(running: 0) == nil)
+    #expect(BackgroundTasksContent.detail(running: 2) == "2 running")
+  }
+
+  @Test func theStopAllQuestionAgrees() {
+    #expect(BackgroundTasksContent.stopAllTitle(count: 2) == "Stop 2 background tasks?")
+    #expect(BackgroundTasksContent.stopAllTitle(count: 1) == "Stop 1 background task?")
+  }
+
+  @Test func theSubtitleNamesTheThread() {
+    #expect(
+      BackgroundTasksContent.subtitle(threadTitle: "Fix the login redirect", running: 2)
+        == "Fix the login redirect · 2 running")
+    #expect(BackgroundTasksContent.subtitle(threadTitle: "", running: 0) == "Untitled")
+  }
+
+  @Test func aFailureWinsTheBadge() {
+    #expect(TaskBadge.of(runningTasks: 2, failedTasks: 1) == .failed)
+    #expect(TaskBadge.of(runningTasks: 2, failedTasks: 0) == .running(2))
+    #expect(TaskBadge.of(runningTasks: 0, failedTasks: 0) == .plain)
+  }
+}
+
+#if os(macOS)
+  import AppKit
+  import SwiftUI
+
+  @Suite(.serialized) @MainActor struct BackgroundTasksViewTests {
+    private func failing(_ count: Int) -> ConversationThread {
+      var thread = PhoneFixture.thread()
+      thread.activity?.failedTasks = count
+      return thread
+    }
+
+    private func open(
+      tasks: [WorkspaceProtocol.BackgroundTask], failed: Int = 0
+    ) async throws -> (
+      WorkspaceModel, ScriptedTransport
+    ) {
+      let thread = failing(failed)
+      let transport = PhoneFixture.transport(threads: [thread])
+      transport.setRead(
+        ThreadRead.Result(thread: thread, turns: [], items: [], requests: [], backgroundTasks: tasks))
+      let model = try await PhoneFixture.model(transport, clock: TestClock())
+      return (model, transport)
+    }
+
+    private static func scrollView(in view: NSView) -> NSScrollView? {
+      if let scroll = view as? NSScrollView { return scroll }
+      for subview in view.subviews { if let found = scrollView(in: subview) { return found } }
+      return nil
+    }
+
+    @Test func theGridIsTwoColumnsAtTheDefaultPanelWidth() async throws {
+      let tasks = (1...3).map { F.task("r\($0)", startedAt: PhoneFixture.at(Double($0))) }
+      let (model, _) = try await open(tasks: tasks)
+      let window = SnapshotWindow(
+        rootView: BackgroundTasksView(model: model, thread: model.detail?.thread, isOnScreen: false)
+          .frame(width: 300, height: 800),
+        size: CGSize(width: 300, height: 800))
+      defer { window.window.close() }
+      window.host.layoutSubtreeIfNeeded()
+      let scroll = try #require(Self.scrollView(in: window.host))
+      let height = scroll.documentView?.frame.height ?? 0
+      // 300 - 2 * 12 = 276: two 134 pt tiles a row, two rows, 8 pt apart.
+      #expect(height >= 2 * 134 + 8)
+      await model.disconnect()
+    }
+
+    @Test func theEmptyStateFitsTheNarrowestPanel() async throws {
+      let (model, _) = try await open(tasks: [])
+      let controller = NSHostingController(
+        rootView: BackgroundTasksView(model: model, thread: nil, isOnScreen: false))
+      let height = controller.sizeThatFits(in: CGSize(width: 260, height: 0)).height
+      #expect(height <= 600 - 52)
+      await model.disconnect()
+    }
+
+    @Test func appearingOnScreenWithAFailureMarksItSeen() async throws {
+      let (model, transport) = try await open(tasks: [], failed: 1)
+      transport.script(
+        .threadUpdate, [.result(try JSONValue(encoding: ThreadCreate.Result(thread: failing(1))))])
+      let window = SnapshotWindow(
+        rootView: BackgroundTasksView(model: model, thread: model.detail?.thread, isOnScreen: true)
+          .frame(width: 300, height: 400),
+        size: CGSize(width: 300, height: 400))
+      defer { window.window.close() }
+      try await waitUntil("seen") { transport.recorded(.threadUpdate).count == 1 }
+      #expect(transport.recorded(.threadUpdate).first?.params["tasksSeenAt"] != nil)
+      await model.disconnect()
+    }
+
+    @Test func offScreenMarksNothing() async throws {
+      let (model, transport) = try await open(tasks: [], failed: 1)
+      let window = SnapshotWindow(
+        rootView: BackgroundTasksView(model: model, thread: model.detail?.thread, isOnScreen: false)
+          .frame(width: 300, height: 400),
+        size: CGSize(width: 300, height: 400))
+      defer { window.window.close() }
+      try await Task.sleep(for: .milliseconds(300))
+      #expect(transport.recorded(.threadUpdate).isEmpty)
+      await model.disconnect()
+    }
+  }
+#endif

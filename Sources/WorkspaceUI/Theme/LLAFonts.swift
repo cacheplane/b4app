@@ -192,6 +192,8 @@ public enum LLAFont {
   public static var rowTiny: Font { sans(11, relativeTo: .caption2) }
   public static var rowTinyMedium: Font { sans(11, weight: .medium, relativeTo: .caption2) }
   /// A background task tile's clock, outcome, command and URL.
+  /// The task badge's running count.
+  public static var badgeCount: Font { mono(11, weight: .semibold, relativeTo: .caption2) }
   public static var tileTime: Font { mono(24, weight: .semibold, relativeTo: .title2) }
   public static var tileOutcome: Font { sans(17, weight: .semibold, relativeTo: .headline) }
   public static var tileCommand: Font { mono(11, relativeTo: .caption2) }
