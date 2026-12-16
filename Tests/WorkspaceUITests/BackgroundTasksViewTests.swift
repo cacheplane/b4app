@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 import WorkspaceProtocol
 
@@ -42,6 +43,15 @@ private typealias F = BackgroundTaskFixture
     #expect(TaskBadge.of(runningTasks: 2, failedTasks: 1) == .failed)
     #expect(TaskBadge.of(runningTasks: 2, failedTasks: 0) == .running(2))
     #expect(TaskBadge.of(runningTasks: 0, failedTasks: 0) == .plain)
+  }
+}
+
+@Suite struct BackgroundPageLayoutTests {
+  @Test func thePageIsTwoColumnsUntilAccessibilitySizes() {
+    #expect(BackgroundPageLayout.columns(for: .large) == 2)
+    #expect(BackgroundPageLayout.columns(for: .xxxLarge) == 2)
+    #expect(BackgroundPageLayout.columns(for: .accessibility1) == 1)
+    #expect(BackgroundPageLayout.columns(for: .accessibility5) == 1)
   }
 }
 
@@ -129,6 +139,31 @@ private typealias F = BackgroundTaskFixture
       #expect(BackgroundTasksContent.columns(width: 396) == 2)  // the 420 pt panel
       #expect(BackgroundTasksContent.columns(width: 400) == 3)
       #expect(BackgroundTasksContent.columns(width: 0) == 1)
+    }
+
+    @Test func twoFixedColumnsInside16ptMargins() async throws {
+      let tasks = (1...4).map { F.task("r\($0)", startedAt: PhoneFixture.at(Double($0))) }
+      let (model, _) = try await open(tasks: tasks)
+      let window = SnapshotWindow(
+        rootView: BackgroundTasksView(
+          model: model, thread: model.detail?.thread, isOnScreen: false, columns: 2, margin: 16
+        )
+        .frame(width: 402, height: 300),
+        size: CGSize(width: 402, height: 300))
+      defer { window.window.close() }
+      window.host.layoutSubtreeIfNeeded()
+      let scroll = try #require(Self.scrollView(in: window.host))
+      let height = scroll.documentView?.frame.height ?? 0
+      // The host (300) is shorter than the content, so the document is its content: two rows of two square
+      // tiles 8 pt apart between 16 pt margins, (402 - 32 - 8) / 2 = 181 a side with overlay scroll bars. A Mac
+      // set to always show scroll bars (CI's runner) gives the bar some of the 402, so the side is measured
+      // from the width the content gets. (A scroll view's own `sizeThatFits` is its least height, so the
+      // document's height is the measure.)
+      let width = scroll.contentView.bounds.width
+      #expect(width > 402 - 20 && width <= 402)
+      let side = (width - 32 - 8) / 2
+      #expect(abs(height - (2 * side + 8 + 32)) <= 1)
+      await model.disconnect()
     }
 
     @Test func theEmptyStateFitsTheNarrowestPanel() async throws {
