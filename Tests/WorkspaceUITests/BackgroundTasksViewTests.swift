@@ -88,7 +88,7 @@ private typealias F = BackgroundTaskFixture
     /// The scrolled document's height for `tasks` at the default panel width, with the grid's columns
     /// adaptive (nil) or forced.
     private func documentHeight(
-      tasks: [WorkspaceProtocol.BackgroundTask], columns: Int?
+      tasks: [WorkspaceProtocol.BackgroundTask], columns: Int?, legacyScrollers: Bool = false
     ) async throws
       -> CGFloat
     {
@@ -102,6 +102,14 @@ private typealias F = BackgroundTaskFixture
       defer { window.window.close() }
       window.host.layoutSubtreeIfNeeded()
       let scroll = try #require(Self.scrollView(in: window.host))
+      if legacyScrollers {
+        // What a Mac set to always show scroll bars draws (CI's runner is one): the scroller takes width.
+        scroll.scrollerStyle = .legacy
+        scroll.autohidesScrollers = false
+        scroll.hasVerticalScroller = true
+        scroll.tile()
+        window.host.layoutSubtreeIfNeeded()
+      }
       let height = scroll.documentView?.frame.height ?? 0
       await model.disconnect()
       return height
@@ -116,6 +124,21 @@ private typealias F = BackgroundTaskFixture
       let one = try await documentHeight(tasks: tasks, columns: 1)
       #expect(abs(adaptive - two) <= 1)
       #expect(one > two + 50)
+      let legacy = try await documentHeight(tasks: tasks, columns: nil, legacyScrollers: true)
+      let legacyTwo = try await documentHeight(tasks: tasks, columns: 2, legacyScrollers: true)
+      let legacyOne = try await documentHeight(tasks: tasks, columns: 1, legacyScrollers: true)
+      #expect(abs(legacy - legacyTwo) <= 1)
+      #expect(legacyOne > legacyTwo + 50)
+    }
+
+    @Test func theColumnsAreHowMany128PointTilesTheWidthHolds() {
+      #expect(BackgroundTasksContent.columns(width: 276) == 2)  // the 300 pt panel inside 12 pt margins
+      #expect(BackgroundTasksContent.columns(width: 236) == 1)  // the 260 pt panel
+      #expect(BackgroundTasksContent.columns(width: 264) == 2)
+      #expect(BackgroundTasksContent.columns(width: 263) == 1)
+      #expect(BackgroundTasksContent.columns(width: 396) == 2)  // the 420 pt panel
+      #expect(BackgroundTasksContent.columns(width: 400) == 3)
+      #expect(BackgroundTasksContent.columns(width: 0) == 1)
     }
 
     @Test func twoFixedColumnsInside16ptMargins() async throws {
