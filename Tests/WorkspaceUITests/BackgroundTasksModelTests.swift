@@ -413,6 +413,21 @@ enum BackgroundTaskFixture {
     await model.disconnect()
   }
 
+  @Test func aSeenStampKeepsTheStoredEndStringItself() async throws {
+    // `.002Z` parses to a Date that formats back as `.001Z`: a stamp made through a Date would sit a
+    // millisecond before the end, and the coordinator would count the failure unseen.
+    let ahead = PhoneFixture.at(100).replacingOccurrences(of: ".000Z", with: ".002Z")
+    #expect(ahead != PhoneFixture.at(100))
+    #expect(Timestamp.date(from: ahead).map { Timestamp.string(from: $0) } != ahead)
+    let failed = F.task("a", status: "failed", endedAt: ahead, updatedAt: ahead)
+    let (model, transport) = try await open(tasks: [failed], threads: [failing(1)])
+    transport.script(
+      .threadUpdate, [.result(try JSONValue(encoding: ThreadCreate.Result(thread: failing(0))))])
+    await model.markTasksSeen(threadId: "t1")
+    #expect(transport.recorded(.threadUpdate).first?.params["tasksSeenAt"] == .string(ahead))
+    await model.disconnect()
+  }
+
   @Test func aReplyStillCountingAFailureLetsTheNextMarkSendAgain() async throws {
     let (model, transport) = try await open(tasks: [], threads: [failing(1)])
     transport.script(

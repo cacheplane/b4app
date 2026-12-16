@@ -79,6 +79,15 @@ import WorkspaceProtocol
     #expect(model().endedLine(now: now) == nil)
   }
 
+  /// The parts the ended line is made of, so a tile too narrow for one line puts each on its own.
+  @Test func theEndedLinesPartsAreTheExitCodeThenTheTime() {
+    let withCode = model(
+      status: "failed", details: ["v": 1, "command": "x", "exitCode": 1], startedAgo: 600, endedAgo: 180)
+    #expect(withCode.endedParts(now: now) == ["exit 1", "3 min. ago"])
+    #expect(model(status: "failed", endedAgo: 180).endedParts(now: now) == ["3 min. ago"])
+    #expect(model().endedParts(now: now).isEmpty)
+  }
+
   @Test func theCommandFallsBackToTheTitleThenAName() {
     #expect(model(title: "Dev server", details: ["v": 1]).command == "Dev server")
     #expect(model(title: "", details: ["v": 1]).command == "Background task")

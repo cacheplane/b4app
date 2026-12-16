@@ -79,8 +79,15 @@ struct BackgroundTaskTile: View {
       if let url = model.url, let text = model.urlText {
         urlRow(url, text)
       } else if let ended = model.endedLine(now: now()) {
-        Text(ended).font(LLAFont.tileCommand).foregroundStyle(LLA.Color.muted).lineLimit(1)
-          .frame(maxWidth: .infinity, alignment: .leading)
+        // "exit 1 · 3 min. ago" is wider than a 128 pt tile's text: there the parts take a line each.
+        ViewThatFits(in: .horizontal) {
+          Text(ended).lineLimit(1)
+          VStack(alignment: .leading, spacing: 2) {
+            ForEach(model.endedParts(now: now()), id: \.self) { Text($0).lineLimit(1) }
+          }
+        }
+        .font(LLAFont.tileCommand).foregroundStyle(LLA.Color.muted)
+        .frame(maxWidth: .infinity, alignment: .leading)
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)

@@ -198,7 +198,7 @@ extension WorkspaceModel {
       (thread.activity?.failedTasks ?? 0) > 0, tasksSeenSent[threadId] == nil, let client
     else { return }
     let generation = accountGeneration
-    let stamp = Timestamp.string(from: seenStamp(threadId: threadId))
+    let stamp = seenStamp(threadId: threadId)
     tasksSeenSent[threadId] = stamp
     do {
       let fresh = try await client.request(
@@ -217,13 +217,14 @@ extension WorkspaceModel {
     }
   }
 
-  /// `now()`, or the newest end of a failed row in the open detail of `threadId` when it is later.
-  private func seenStamp(threadId: String) -> Date {
-    let clock = now()
+  /// `now()` as a timestamp, or the newest stored end of a failed row in the open detail of `threadId`
+  /// when it is later. Chosen as strings, by the coordinator's own order (`COLLATE "C"`, which is
+  /// Swift's `String` order for these ASCII stamps): parsing an end into a `Date` and formatting it back
+  /// can lose a millisecond, and a stamp a millisecond before the end leaves the failure unseen.
+  private func seenStamp(threadId: String) -> String {
+    let clock = Timestamp.string(from: now())
     guard let detail, detail.thread.id == threadId else { return clock }
-    let ends = detail.backgroundTasks.filter(\.isFailure).compactMap { row in
-      row.endedAt.flatMap { Timestamp.date(from: $0) ?? ISO8601DateFormatter().date(from: $0) }
-    }
+    let ends = detail.backgroundTasks.filter(\.isFailure).compactMap(\.endedAt)
     return max(clock, ends.max() ?? clock)
   }
 

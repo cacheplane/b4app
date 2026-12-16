@@ -54,10 +54,16 @@ struct BackgroundTaskTileModel: Equatable {
 
   /// "exit 1 · 3 min. ago", or "3 min. ago" without an exit code; nil while the task is open.
   func endedLine(now: Date) -> String? {
-    guard !isOpen else { return nil }
-    let parts = [exitCode.map { "exit \($0)" }, Self.relative(endedAt, now: now)]
-      .compactMap { $0 }.filter { !$0.isEmpty }
+    let parts = endedParts(now: now)
     return parts.isEmpty ? nil : parts.joined(separator: " · ")
+  }
+
+  /// The ended line's parts, the exit code then the time; none while the task is open. A tile too
+  /// narrow for the line draws each part on its own line, so the time is never cut.
+  func endedParts(now: Date) -> [String] {
+    guard !isOpen else { return [] }
+    return [exitCode.map { "exit \($0)" }, Self.relative(endedAt, now: now)]
+      .compactMap { $0 }.filter { !$0.isEmpty }
   }
 
   /// The most of the command a spoken label reads; a longer one ends in "…".
