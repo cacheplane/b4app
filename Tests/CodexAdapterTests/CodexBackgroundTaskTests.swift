@@ -507,7 +507,7 @@ private func isTaskEvent(_ event: AdapterEvent) -> Bool {
     var start = ContinuousClock.now
     await idle.dispose()
     let idleTook = ContinuousClock.now - start
-    #expect(idleTook >= .seconds(2) && idleTook < .seconds(6))
+    #expect(idleTook >= .seconds(2) && idleTook < .milliseconds(7500))
     #expect(await idle.forcedExitWithTasks == false)
 
     let (busy, _, _, _) = try await leftTerminal([

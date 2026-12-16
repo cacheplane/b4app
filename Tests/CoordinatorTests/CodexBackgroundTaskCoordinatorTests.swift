@@ -147,6 +147,27 @@ import WorkspaceStorage
     #expect(row.endReason == "runtimeExited")
   }
 
+  /// A second `shutdown()` that overlaps the first returns only once the first has ended the rows, so
+  /// `AccountScope.close` never shuts the task service down under it. App-server outstays a 1 s grace
+  /// here, so the first is still disposing when the second is called.
+  @Test func anOverlappingShutdownWaitsForTheFirst() async throws {
+    let run = try await pollingRun(
+      "leave", environment: ["FAKE_CODEX_IGNORE_EOF": "1", "B4APP_CODEX_SHUTDOWN_GRACE": "1"])
+    try await eventually("the task is a row") { try await tasks(run).first?.status == "running" }
+    let row = try #require(try await tasks(run).first)
+    let scope = run.h.coordinator.scope
+    let sessions = scope.sessions
+    let first = Task { await sessions.shutdown() }
+    try await eventually("the first shutdown has begun") { await sessions.closing }
+    await sessions.shutdown()
+    let ended = try #require(try scope.database.backgroundTask(id: row.id))
+    #expect(!ended.isOpen, "the second call returned before the first ended the row")
+    #expect(ended.status == "lost")
+    #expect(ended.endReason == "runtimeExited")
+    await first.value
+    await run.h.stop()
+  }
+
   // MARK: Stop
 
   /// The statuses published for `taskId`, in order, repeats dropped.

@@ -90,6 +90,8 @@ public actor SessionService {
   var runningChecks: Set<String> = []
   /// Set by `shutdown`; no adapter is made after it.
   var closing = false
+  /// The first `shutdown`'s work, which every later call waits for.
+  private var shutdownWork: Task<Void, Never>?
   /// Runtime requests whose answer is with the adapter right now. `requestRespond` suspends on the
   /// adapter before it marks the request resolved, so without this a second answer (one from the Mac,
   /// one relayed from the phone) could reach the runtime too.
@@ -169,12 +171,29 @@ public actor SessionService {
   /// Dispose every adapter. `closing` is set before the first suspension, so no adapter (and no
   /// runtime) can be made once a shutdown has begun.
   ///
-  /// The adapters are disposed side by side (each runtime may take a moment to exit), and forgotten
-  /// before the first suspension, so a second call does nothing.
+  /// The adapters are disposed side by side (each runtime may take a moment to exit). The first call's
+  /// work is kept as `shutdownWork`, and every call, overlapping or later, waits for it, so none returns
+  /// before the stopped runtimes' rows are ended (`AccountScope.close` shuts the background-task
+  /// service down next). A cancelled caller cancels the work, which then stops waiting for runtimes to
+  /// leave by themselves and terminates them.
   public func shutdown() async {
-    // A second, overlapping call disposes nothing, and must not end rows the first is still deciding.
-    let first = !closing
-    closing = true
+    let work: Task<Void, Never>
+    if let shutdownWork {
+      work = shutdownWork
+    } else {
+      closing = true
+      work = Task { await self.shutDownOnce() }
+      shutdownWork = work
+    }
+    await withTaskCancellationHandler {
+      await work.value
+    } onCancel: {
+      work.cancel()
+    }
+  }
+
+  /// The one shutdown's work (`shutdown`).
+  private func shutDownOnce() async {
     stagedProtocolProfiles.removeAll()
     protocolObservers.removeAll()
     for cancel in protocolObserverCancellations.values { cancel() }
@@ -196,7 +215,6 @@ public actor SessionService {
       for adapter in disposing { group.addTask { await adapter.dispose() } }
     }
     // The runtimes are gone now, and with them every task they ran.
-    guard first else { return }
     var forced: Set<String> = []
     for (connectionId, adapter) in runtimes {
       if let codex = adapter as? CodexAdapter, await codex.forcedExitWithTasks { forced.insert(connectionId) }

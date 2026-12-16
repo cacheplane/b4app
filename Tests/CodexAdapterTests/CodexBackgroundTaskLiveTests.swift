@@ -458,19 +458,29 @@ struct CodexBackgroundTaskLiveTests {
     let status = done?.item?["status"]?.stringValue ?? "-"
     let exitCode = done?.item?["exitCode"]?.numberValue.map { String(Int($0)) } ?? "-"
     let delay = done.map { String(format: "%.1f s", $0.at.timeIntervalSince(endedAt)) } ?? "-"
+    // The late item/completed can come before the process has exited (a `clean` run saw it), so the
+    // process is given up to 5 s to go.
+    let runningAtCompletion = rig.running()
+    var gone = !runningAtCompletion
+    let goneBy = ContinuousClock.now.advanced(by: .seconds(5))
+    while !gone && ContinuousClock.now < goneBy {
+      try await Task.sleep(for: .milliseconds(250))
+      gone = !rig.running()
+    }
     let row =
       "\(ending.rawValue): reachedWire=\(done != nil) status=\(status) exitCode=\(exitCode) after \(delay);"
-      + " processRunning=\(rig.running()); \(note)"
+      + " processRunning=\(runningAtCompletion), gone within 5 s=\(gone); \(note)"
     print("live check 9:", row)
     // What the record says (docs/verification/2026-12-15-codex-background-terminal-live-checks.md).
     // Over four runs `terminate` read -1 three times and 137 once, and the model's Ctrl-C read 130
-    // twice and 1 twice; each set below is what was seen.
+    // twice and 1 twice; each set below is what was seen. An outside SIGTERM read 143 in those four
+    // runs and 1 once in the Phase B gate (D-309's exit-1 known limit).
     let expected: Set<String>? =
       switch ending {
       case .terminate: ["-1", "137"]
       case .model: ["1", "130"]
       case .clean: ["-1"]
-      case .signal: ["143"]
+      case .signal: ["1", "143"]
       case .stdinClose: nil
       }
     if let expected {
@@ -485,7 +495,7 @@ struct CodexBackgroundTaskLiveTests {
           "app-server did not exit 0 on stdin close: \(String(describing: await rig.recorder.exit?.status))")
       }
     }
-    #expect(!rig.running(), "\(ending.rawValue): the process is gone")
+    #expect(gone, "\(ending.rawValue): the process is gone within 5 s")
     return row
   }
 }

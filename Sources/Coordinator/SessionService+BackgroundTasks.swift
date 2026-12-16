@@ -82,12 +82,13 @@ extension SessionService {
       try sessionRef(for: current), nativeId: task.nativeId, stopHandle: task.stopHandle)
   }
 
-  /// The threads with an open task, by id, each with its connection id.
+  /// The threads with an open task, by id, each with its connection id. A thread that cannot be read
+  /// has the empty connection id, which names no forced runtime, so its rows still end as deliberate.
   func threadsWithOpenTasks() -> [String: String] {
     do {
       var threads: [String: String] = [:]
       for threadId in Set(try db.openBackgroundTasks().map(\.threadId)) {
-        if let thread = try db.thread(id: threadId) { threads[threadId] = thread.connectionId }
+        threads[threadId] = (try? db.thread(id: threadId))??.connectionId ?? ""
       }
       return threads
     } catch {
