@@ -35,6 +35,11 @@ enum BackgroundTasksContent {
   }
 
   static let empty = "Nothing is running in the background."
+
+  /// How many 128 pt tiles, 8 pt apart, fit in `width`; at least one.
+  static func columns(width: CGFloat) -> Int {
+    max(1, Int(((width + LLA.Metrics.tileGap) / (LLA.Metrics.tileMin + LLA.Metrics.tileGap)).rounded(.down)))
+  }
 }
 
 /// "Stop all" with its confirmation; shown only while a row is running (a stopping row's Stop is
@@ -96,38 +101,48 @@ struct BackgroundTasksView: View {
     showsItsDetail ? model.detail?.backgroundTasks ?? [] : []
   }
 
-  private var gridItems: [GridItem] {
-    if let columns {
-      return Array(repeating: GridItem(.flexible(), spacing: LLA.Metrics.tileGap), count: columns)
+  /// The grid's columns: the host's count when it gives one, else as many 128 pt tiles as the view's own
+  /// width holds inside its margins. The width is the view's, not the scrolled content's: a Mac set to
+  /// always show scroll bars takes about 15 pt from the content, and an adaptive grid would then drop
+  /// the 300 pt panel to one column.
+  private func gridItems(width: CGFloat) -> [GridItem] {
+    let count = columns ?? BackgroundTasksContent.columns(width: width - 2 * margin)
+    return Array(repeating: GridItem(.flexible(), spacing: LLA.Metrics.tileGap), count: count)
+  }
+
+  private func grid(
+    _ sections: BackgroundTasksContent.Sections, in thread: ConversationThread, columns: [GridItem]
+  ) -> some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: LLA.Metrics.tileGap) {
+        if let note = model.backgroundTaskNotes[thread.id] {
+          Text(note).llaSmallMuted()
+        }
+        if !sections.running.isEmpty {
+          LazyVGrid(columns: columns, spacing: LLA.Metrics.tileGap) {
+            tiles(sections.running, in: thread)
+          }
+        }
+        if !sections.ended.isEmpty {
+          Text("Ended").font(LLAFont.smallStrong).foregroundStyle(LLA.Color.muted)
+            .padding(.top, LLA.Space.s)
+            .accessibilityIdentifier("background-ended")
+            .accessibilityAddTraits(.isHeader)
+          LazyVGrid(columns: columns, spacing: LLA.Metrics.tileGap) {
+            tiles(sections.ended, in: thread)
+          }
+        }
+      }
+      .padding(margin)
     }
-    return [GridItem(.adaptive(minimum: LLA.Metrics.tileMin), spacing: LLA.Metrics.tileGap)]
   }
 
   var body: some View {
     let sections = BackgroundTasksContent.sections(tasks)
     Group {
       if let thread, !tasks.isEmpty {
-        ScrollView {
-          VStack(alignment: .leading, spacing: LLA.Metrics.tileGap) {
-            if let note = model.backgroundTaskNotes[thread.id] {
-              Text(note).llaSmallMuted()
-            }
-            if !sections.running.isEmpty {
-              LazyVGrid(columns: gridItems, spacing: LLA.Metrics.tileGap) {
-                tiles(sections.running, in: thread)
-              }
-            }
-            if !sections.ended.isEmpty {
-              Text("Ended").font(LLAFont.smallStrong).foregroundStyle(LLA.Color.muted)
-                .padding(.top, LLA.Space.s)
-                .accessibilityIdentifier("background-ended")
-                .accessibilityAddTraits(.isHeader)
-              LazyVGrid(columns: gridItems, spacing: LLA.Metrics.tileGap) {
-                tiles(sections.ended, in: thread)
-              }
-            }
-          }
-          .padding(margin)
+        GeometryReader { proxy in
+          grid(sections, in: thread, columns: gridItems(width: proxy.size.width))
         }
       } else {
         Text(BackgroundTasksContent.empty).llaSmallMuted().multilineTextAlignment(.center)
