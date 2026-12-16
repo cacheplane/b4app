@@ -684,7 +684,8 @@ private struct AttentionDocument: Decodable {
 
   @Test func reasonLinesFollowTheStateAndTheRequestKind() async throws {
     let transport = ScriptedTransport()
-    let waiting = thread("wait", activity: activity(turn: "u1", status: .waitingForUser, pending: 1))
+    let waiting = thread(
+      "wait", activity: activity(turn: "u1", status: .waitingForUser, pending: 1, approvals: 1))
     let asked = thread("ask", activity: activity(turn: "u2", status: .waitingForUser, pending: 1))
     let replied = thread(
       "replied", activity: activity(turn: "u3", status: .terminal, outcome: .completed, at: 7))
@@ -700,8 +701,10 @@ private struct AttentionDocument: Decodable {
     transport.setRead(read(asked, requests: [request("r2", in: "ask", kind: .userQuestion)]))
     let model = try await connected(transport)  // now is ten minutes after `minutes(0)`
 
-    // Without the open thread the list knows only that something is pending.
-    #expect(model.reasonLine(for: waiting) == "Waiting for your input")
+    // Without the open thread the list does not know the kind: an approve thread still says approval, a
+    // reply thread says input.
+    #expect(model.reasonLine(for: waiting) == "Waiting for your approval")
+    #expect(model.reasonLine(for: asked) == "Waiting for your input")
     await model.openThread(id: "wait")
     #expect(model.reasonLine(for: waiting) == "Waiting for your approval")
     await model.openThread(id: "ask")

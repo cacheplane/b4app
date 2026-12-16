@@ -515,8 +515,12 @@ public final class WorkspaceModel {
   var listLayout: ListLayout {
     ListLayout.build(
       threads: threads.filter { connectionFilter == nil || $0.connectionId == connectionFilter },
-      environments: environments, settings: viewSettings,
-      selection: selectedThreadId.map { ListLayout.Selection(threadId: $0, held: selectionHold) })
+      environments: environments, settings: viewSettings, selection: listSelection)
+  }
+
+  /// The selected thread and its hold, as the list ranks and sizes rows by them.
+  var listSelection: ListLayout.Selection? {
+    selectedThreadId.map { ListLayout.Selection(threadId: $0, held: selectionHold) }
   }
 
   /// Keeps `selectionHold` the most urgent state the selected thread has had since it was selected;
@@ -551,7 +555,8 @@ public final class WorkspaceModel {
       switch pending?.kind {
       case .commandApproval?, .fileChangeApproval?, .toolPermission?: return "Waiting for your approval"
       case .userQuestion?, .elicitation?: return "Has a question for you"
-      case .unknown?, nil: return "Waiting for your input"
+      // The kind is known only for the open thread; another approve thread still says approval.
+      case .unknown?, nil: return state == .approve ? "Waiting for your approval" : "Waiting for your input"
       }
     case .failed, .finished:
       let when = relative(thread.activity?.lastActivityAt)
