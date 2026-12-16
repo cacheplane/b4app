@@ -12,6 +12,15 @@ enum TaskBadge: Equatable {
     if runningTasks > 0 { return .running(runningTasks) }
     return .plain
   }
+
+  /// What VoiceOver says after "Background tasks", on the Mac's button and the iPhone's capsule.
+  var accessibilityValue: String? {
+    switch self {
+    case .running(let count): "\(count) running"
+    case .failed: "A task failed"
+    case .plain: nil
+    }
+  }
 }
 
 /// The badge drawn: the working ring with a mono count, the glyph with a danger dot, or the glyph alone.

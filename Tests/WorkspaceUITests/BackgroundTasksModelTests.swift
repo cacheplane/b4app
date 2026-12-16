@@ -49,6 +49,57 @@ enum BackgroundTaskFixture {
     return (model, transport)
   }
 
+  @Test func thePageClosesWhenAnotherThreadIsSelected() async throws {
+    let (model, _) = try await open(threads: [PhoneFixture.thread("t1"), PhoneFixture.thread("t2")])
+    model.openBackgroundPage(threadId: "t1")
+    #expect(model.backgroundPage == "t1")
+    await model.openThread(id: "t2")
+    #expect(model.backgroundPage == nil)
+    await model.disconnect()
+  }
+
+  @Test func thePageOpensOnlyForTheSelectedThread() async throws {
+    let (model, _) = try await open(threads: [PhoneFixture.thread("t1"), PhoneFixture.thread("t2")])
+    model.openBackgroundPage(threadId: "t2")
+    #expect(model.backgroundPage == nil)
+    model.openBackgroundPage(threadId: "t1")
+    model.closeBackgroundPage()
+    #expect(model.backgroundPage == nil)
+    await model.disconnect()
+  }
+
+  @Test func theCapsuleShowsWhileTheOpenThreadHasRows() async throws {
+    let (model, transport) = try await open(
+      tasks: [BackgroundTaskFixture.task("a")],
+      threads: [PhoneFixture.thread("t1"), PhoneFixture.thread("t2")])
+    let t1 = try #require(model.threads.first { $0.id == "t1" })
+    let t2 = try #require(model.threads.first { $0.id == "t2" })
+    #expect(model.showsBackgroundCapsule(for: t1))
+    #expect(!model.showsBackgroundCapsule(for: t2))
+    let ended = BackgroundTaskFixture.task(
+      "b", status: "completed", startedAt: PhoneFixture.at(0), endedAt: PhoneFixture.at(1))
+    transport.setRead(read(tasks: [ended]))
+    await model.openThread(id: "t1")
+    try await waitUntil("ended row") { model.detail?.backgroundTasks.map(\.id) == ["b"] }
+    #expect(model.showsBackgroundCapsule(for: t1))
+    transport.setRead(read(tasks: []))
+    await model.openThread(id: "t2")
+    transport.setRead(read(PhoneFixture.thread("t1"), tasks: []))
+    await model.openThread(id: "t1")
+    try await waitUntil("no rows") { model.detail?.backgroundTasks.isEmpty == true }
+    #expect(!model.showsBackgroundCapsule(for: t1))
+    await model.disconnect()
+  }
+
+  @Test func signingOutClosesThePage() async throws {
+    let (model, _) = try await open()
+    model.openBackgroundPage(threadId: "t1")
+    #expect(model.backgroundPage == "t1")
+    model.forgetWorkspace()
+    #expect(model.backgroundPage == nil)
+    await model.disconnect()
+  }
+
   @Test func revealInTranscriptAsksForTheLaunchingStep() async throws {
     let task = BackgroundTaskFixture.task("a", displayItemId: "i1")
     let (model, _) = try await open(tasks: [task])

@@ -83,6 +83,12 @@ struct BackgroundTasksView: View {
   var isOnScreen: Bool
   var columns: Int? = nil
   var margin: CGFloat = LLA.Space.m
+  /// An accessibility identifier for the scroll view while there are tiles (the empty state keeps its own).
+  var scrollIdentifier: String? = nil
+  /// Drawn first, full width, above the tiles or the empty text, and scrolled with them: the iPhone's
+  /// page puts the app's notices here, since a top safe-area inset kept its bar from drawing the title
+  /// (as the list found, `SidebarView`). Nil on the Mac.
+  var header: AnyView? = nil
 
   private struct SeenKey: Equatable {
     var threadId: String?
@@ -114,27 +120,31 @@ struct BackgroundTasksView: View {
     _ sections: BackgroundTasksContent.Sections, in thread: ConversationThread, columns: [GridItem]
   ) -> some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: LLA.Metrics.tileGap) {
-        if let note = model.backgroundTaskNotes[thread.id] {
-          Text(note).llaSmallMuted()
-        }
-        if !sections.running.isEmpty {
-          LazyVGrid(columns: columns, spacing: LLA.Metrics.tileGap) {
-            tiles(sections.running, in: thread)
+      VStack(alignment: .leading, spacing: 0) {
+        header
+        VStack(alignment: .leading, spacing: LLA.Metrics.tileGap) {
+          if let note = model.backgroundTaskNotes[thread.id] {
+            Text(note).llaSmallMuted()
+          }
+          if !sections.running.isEmpty {
+            LazyVGrid(columns: columns, spacing: LLA.Metrics.tileGap) {
+              tiles(sections.running, in: thread)
+            }
+          }
+          if !sections.ended.isEmpty {
+            Text("Ended").font(LLAFont.smallStrong).foregroundStyle(LLA.Color.muted)
+              .padding(.top, LLA.Space.s)
+              .accessibilityIdentifier("background-ended")
+              .accessibilityAddTraits(.isHeader)
+            LazyVGrid(columns: columns, spacing: LLA.Metrics.tileGap) {
+              tiles(sections.ended, in: thread)
+            }
           }
         }
-        if !sections.ended.isEmpty {
-          Text("Ended").font(LLAFont.smallStrong).foregroundStyle(LLA.Color.muted)
-            .padding(.top, LLA.Space.s)
-            .accessibilityIdentifier("background-ended")
-            .accessibilityAddTraits(.isHeader)
-          LazyVGrid(columns: columns, spacing: LLA.Metrics.tileGap) {
-            tiles(sections.ended, in: thread)
-          }
-        }
+        .padding(margin)
       }
-      .padding(margin)
     }
+    .accessibilityIdentifier(scrollIdentifier ?? "background-tasks")
   }
 
   var body: some View {
@@ -145,10 +155,13 @@ struct BackgroundTasksView: View {
           grid(sections, in: thread, columns: gridItems(width: proxy.size.width))
         }
       } else {
-        Text(BackgroundTasksContent.empty).llaSmallMuted().multilineTextAlignment(.center)
-          .padding(margin)
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-          .accessibilityIdentifier("background-empty")
+        VStack(spacing: 0) {
+          header
+          Text(BackgroundTasksContent.empty).llaSmallMuted().multilineTextAlignment(.center)
+            .padding(margin)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityIdentifier("background-empty")
+        }
       }
     }
     .task(

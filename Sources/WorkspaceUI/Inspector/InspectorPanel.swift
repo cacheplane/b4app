@@ -165,18 +165,7 @@
     static let glyph = "sidebar.trailing"
 
     private var badge: TaskBadge {
-      let activity = model.threads.first { $0.id == model.selectedThreadId }?.activity
-      return TaskBadge.of(
-        runningTasks: activity?.runningTasks ?? 0, failedTasks: activity?.failedTasks ?? 0)
-    }
-
-    /// What VoiceOver says after "Background tasks".
-    static func accessibilityValue(_ badge: TaskBadge) -> String? {
-      switch badge {
-      case .running(let count): "\(count) running"
-      case .failed: "A task failed"
-      case .plain: nil
-      }
+      model.selectedThreadId.map { model.taskBadge(forThread: $0) } ?? .plain
     }
 
     static func help(isOpen: Bool) -> String { isOpen ? "Hide Background" : "Show Background" }
@@ -197,7 +186,7 @@
       .tint(state.isOpen ? LLA.Color.ink : LLA.Color.muted)
       .help(Self.help(isOpen: state.isOpen))
       .accessibilityLabel("Background tasks")
-      .accessibilityValue(Self.accessibilityValue(badge) ?? "")
+      .accessibilityValue(badge.accessibilityValue ?? "")
       .accessibilityIdentifier("inspector-toggle")
     }
   }
