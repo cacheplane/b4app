@@ -1,6 +1,6 @@
 # Schema
 
-Written on 2026-12-13 from the migrations up to: coordinator `0017` (registry `0002`), hub `0024`, mirror schema 12. Everything here is read from the migrations and the code that applies them; where they do not say, this file says so. When a migration lands after these, the migration is right and this file is stale.
+Written on 2026-12-13 from the migrations up to: coordinator `0017` (registry `0002`), hub `0024`, mirror schema 12; brought up to hub `0025` on 2026-12-16. Everything here is read from the migrations and the code that applies them; where they do not say, this file says so. When a migration lands after these, the migration is right and this file is stale.
 
 There are three stores:
 
@@ -198,9 +198,9 @@ The hub this account's Mac is linked to, at most one row. Created by `0003`; `ow
 ### How migrations are applied
 
 - `b4hub migrate` runs sqlx's embedded migrator (`sqlx::migrate!()`, ledger `_sqlx_migrations`) as the owner, then creates or updates the `b4hub_app` role (SCRAM verifier only) and grants it `SELECT, INSERT, UPDATE, DELETE` on all tables and default privileges for later ones, revoking writes on `_sqlx_migrations` and `hub_settings`. `0018` runs through a guard (`migrate/environment_history.rs`).
-- sqlx stores each applied migration's checksum and refuses a database whose applied migration has changed. D-178: never edit a migration once it is on `main`; `Hub/crates/b4hub-db/tests/migrations_frozen.rs` pins the SHA-256 of every file and fails on a change, a removal, or an unpinned new file. All 24 are pinned.
+- sqlx stores each applied migration's checksum and refuses a database whose applied migration has changed. D-178: never edit a migration once it is on `main`; `Hub/crates/b4hub-db/tests/migrations_frozen.rs` pins the SHA-256 of every file and fails on a change, a removal, or an unpinned new file. All 25 are pinned.
 - Numbers have gaps in history only (branches claimed numbers in parallel; several migrations' comments say so); sqlx applies whatever the ledger lacks, in order.
-- `0018` to `0024` reached production with `hub-v0.6.0` on 2026-12-14 UTC (`docs/verification/2026-12-13-hub-v0-6-0-on-production.md`); `hub-v0.5.2` ended at `0017`.
+- `0018` to `0024` reached production with `hub-v0.6.0` on 2026-12-14 UTC (`docs/verification/2026-12-13-hub-v0-6-0-on-production.md`); `hub-v0.5.2` ended at `0017`. `0025` reached production with `hub-v0.7.0` on 2026-12-16 UTC (`docs/verification/2026-12-16-hub-v0-7-0-on-production.md`).
 
 ### Tenancy and row-level security
 
@@ -261,7 +261,7 @@ The mirrored tables hold the Mac's synced rows, with the Mac's quoted camelCase 
 | Table | Migrations | Columns and keys | What a row is |
 | --- | --- | --- | --- |
 | `push_tokens` | `0012` | `device_id` uuid PK FK `devices`; `org_id` FK; `token`; `environment` CHECK `sandbox`/`production`; `bundle_id`; `updated_at`; index on `org_id`. RLS | one APNs token per iOS device |
-| `notifications_sent` | `0012`, `0013` | `org_id`; `kind` CHECK `request`/`turn`; `row_id`; `user_id`; `thread_id`; `reason`; `sent_at`; `withdrawn_at` null (`0013`). PK (`org_id`, `kind`, `row_id`); index (`org_id`, `sent_at`); partial index `notifications_sent_outstanding` (`org_id`, `thread_id`) WHERE `withdrawn_at IS NULL`. RLS | the at-most-once ledger of what the hub decided to notify about, and its withdrawal |
+| `notifications_sent` | `0012`, `0013`, `0025` | `org_id`; `kind` CHECK `request`/`turn`/`task` (`task` since `0025`: a failed or lost background task, keyed `task:<id>`); `row_id`; `user_id`; `thread_id`; `reason`; `sent_at`; `withdrawn_at` null (`0013`). PK (`org_id`, `kind`, `row_id`); index (`org_id`, `sent_at`); partial index `notifications_sent_outstanding` (`org_id`, `thread_id`) WHERE `withdrawn_at IS NULL`. RLS | the at-most-once ledger of what the hub decided to notify about, and its withdrawal |
 
 #### Hub-wide and relay
 
