@@ -138,12 +138,19 @@ struct WorkspaceShell: View {
           .navigationSplitViewColumnWidth(min: 240, ideal: 290)
         #endif
     } detail: {
-      detailColumn
-        .modifier(WorkspaceWindowBackground())
-        #if os(iOS)
-          // Empty detail has no scrolling large-title host; use the thread's inline mode there too.
-          .navigationBarTitleDisplayMode(.inline)
-        #else
+      #if os(iOS)
+        // The detail column's own stack, so the thread can push its Background page over itself: a
+        // `navigationDestination` in a split view's last column with no stack of its own is ignored.
+        NavigationStack {
+          detailColumn
+            .modifier(WorkspaceWindowBackground())
+            // Empty detail has no scrolling large-title host; use the thread's inline mode there too.
+            .navigationBarTitleDisplayMode(.inline)
+            .safeAreaInset(edge: .top, spacing: 0) { statusBanner?() }
+        }
+      #else
+        detailColumn
+          .modifier(WorkspaceWindowBackground())
           // Beside the sidebar toggle, where the sidebar's own buttons were.
           .toolbar {
             TopBarItems(
@@ -157,8 +164,8 @@ struct WorkspaceShell: View {
           // The title bar's middle is the command centre's; the thread's title is the heading under
           // it (and still the window's name in Mission Control and the Window menu).
           .toolbar(removing: .title)
-        #endif
-        .safeAreaInset(edge: .top, spacing: 0) { statusBanner?() }
+          .safeAreaInset(edge: .top, spacing: 0) { statusBanner?() }
+      #endif
     }
     .environment(\.showDetail, showDetail)
     #if os(macOS)
