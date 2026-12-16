@@ -36,6 +36,8 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
   private var loadedThreads: Set<String> = []
   /// The command items each running turn started, by native turn id; dropped when the turn completes.
   private var commandItems: [String: Set<String>] = [:]
+  /// Each main thread's running commands, and the ones handed over as background tasks.
+  private var terminals = CodexTerminalTracker()
   private var loadedGeneration = 0
   private var pendingRequests: [String: PendingRequest] = [:]
   private var account: CodexAccount?
@@ -138,6 +140,7 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
       if case .notification("account/rateLimits/updated", _) = message {
         Task { await self.followRateLimits(generation: generation) }
       }
+      await discoverTerminals(message, generation: generation)
       noteCommands(message)
       if case .notification("serverRequest/resolved", let params) = message {
         let requestId = params["requestId"]
@@ -154,6 +157,7 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
       loadedThreads = []
       pendingRequests = [:]
       agents.reset()
+      terminals.reset()
       let tail = stderrTail.split(separator: "\n").suffix(3).joined(separator: " | ")
       eventContinuation.yield(
         AdapterEvent.connectionChanged(
@@ -643,6 +647,7 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
   }
 
   private func noteCommands(_ message: RpcMessage) {
+    terminals.note(message) { agents.isAgentThread($0) }
     guard case .notification(let method, let params) = message else { return }
     switch method {
     case "item/started":
@@ -655,6 +660,52 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
     default:
       break
     }
+  }
+
+  /// A main thread's turn that completed (not interrupted) with commands still running: they are
+  /// background terminals if the thread's list names them. Each one the list confirms is handed over and
+  /// reported `started`, then the list is the snapshot (`reported: false` when it could not be read),
+  /// all before the turn's own events. Responses do not travel on `server.inbound`, so the wait only holds
+  /// later frames back. An interrupted turn's commands are ended by `interrupt` instead (D-267).
+  private func discoverTerminals(_ message: RpcMessage, generation: Int) async {
+    guard case .notification("turn/completed", let params) = message,
+      let threadId = params["threadId"]?.stringValue, let turnId = params["turn"]?["id"]?.stringValue,
+      params["turn"]?["status"]?.stringValue != "interrupted", !agents.isAgentThread(threadId)
+    else { return }
+    let unfinished = terminals.unfinished(turnId: turnId)
+    guard !unfinished.isEmpty, let server else { return }
+    let listed: [JSONValue]
+    do {
+      let page = try await server.request(
+        "thread/backgroundTerminals/list", ["threadId": .string(threadId)], timeout: .seconds(5))
+      listed = page["data"]?.arrayValue ?? []
+    } catch {
+      logger.warning(
+        "listing the terminals of \(threadId, privacy: .public) failed: \(String(describing: error), privacy: .public)"
+      )
+      eventContinuation.yield(
+        .backgroundTaskSnapshot(
+          connectionId: connectionId, nativeThreadId: threadId, adapterGeneration: generation, nativeIds: [],
+          reported: false))
+      return
+    }
+    for entry in listed {
+      guard let itemId = entry["itemId"]?.stringValue, let command = unfinished[itemId],
+        let processId = entry["processId"]?.stringValue ?? command.processId
+      else { continue }
+      terminals.handOver(itemId: itemId, processId: processId)
+      let report = CodexTerminalTracker.startedReport(
+        itemId: itemId, processId: processId, turnId: turnId,
+        command: entry["command"]?.stringValue ?? command.command,
+        cwd: entry["cwd"]?.stringValue ?? command.cwd)
+      eventContinuation.yield(
+        .backgroundTaskReported(
+          connectionId: connectionId, nativeThreadId: threadId, adapterGeneration: generation, report))
+    }
+    eventContinuation.yield(
+      .backgroundTaskSnapshot(
+        connectionId: connectionId, nativeThreadId: threadId, adapterGeneration: generation,
+        nativeIds: listed.compactMap { $0["itemId"]?.stringValue }, reported: true))
   }
 
   /// Codex 0.166 ends an interrupted turn but leaves its running commands alive as background

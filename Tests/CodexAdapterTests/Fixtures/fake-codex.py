@@ -14,11 +14,17 @@ out and then starts the turn, "unsent"
 completes the sent turn and then runs a second turn nobody sent. FAKE_CODEX_TURN_FAIL_ONCE=1 refuses
 the first turn/start.
 "background" starts a command and waits for turn/interrupt, which (as in 0.166) leaves the command
-running as a background terminal; "leave" starts one and completes the turn with it still running.
+running as a background terminal; "leave" starts one and completes the turn with it still running
+and listed. "leave quick" ends it 300 ms after the turn, after one output delta, `completed` with exit
+0; "leave fail" the same, `failed` with exit 3; "leave gone" leaves it unlisted at the turn's end.
+"ordinary" runs a command that completes inside its turn. `terminate` of a listed terminal ends it
+with the late `item/completed` 0.166 sends (`failed`, exit 137, the starting turn's id).
+FAKE_CODEX_LIST_FAIL=1 refuses `thread/backgroundTerminals/list` with "thread not found".
 Never run in place of the real server for anything the docs call live-tested."""
 import json
 import os
 import sys
+import threading
 import time
 
 if len(sys.argv) > 1 and sys.argv[1] == "--version":
@@ -34,9 +40,14 @@ if pidfile:
         f.write(str(os.getpid()))
 
 
+send_lock = threading.Lock()
+
+
 def send(obj):
-    sys.stdout.write(json.dumps(obj) + "\n")
-    sys.stdout.flush()
+    # Locked: a late command completion is sent from a timer thread.
+    with send_lock:
+        sys.stdout.write(json.dumps(obj) + "\n")
+        sys.stdout.flush()
 
 
 def log(text):
@@ -158,14 +169,40 @@ fail_turn_once = os.environ.get("FAKE_CODEX_TURN_FAIL_ONCE") == "1"
 FIXTURES = os.path.dirname(os.path.abspath(__file__))
 
 
-def start_command(thread_id, turn_id, command):
-    item_id = "exec-%s" % turn_id
+def command_item(turn_id, command, status, exit_code=None):
+    return {"id": "exec-%s" % turn_id, "type": "commandExecution", "command": command, "cwd": "/tmp",
+            "processId": "p-%s" % turn_id, "status": status, "exitCode": exit_code, "commandActions": []}
+
+
+def start_command(thread_id, turn_id, command, listed=True):
     notify("item/started", {"threadId": thread_id, "turnId": turn_id, "startedAtMs": 1,
-                            "item": {"id": item_id, "type": "commandExecution", "command": command, "cwd": "/tmp",
-                                     "status": "inProgress", "commandActions": []}})
-    terminals.setdefault(thread_id, []).append(
-        {"itemId": item_id, "processId": "p-%s" % turn_id, "command": command, "cwd": "/tmp",
-         "osPid": None, "cpuPercent": None, "rssKb": None})
+                            "item": command_item(turn_id, command, "inProgress")})
+    if listed:
+        terminals.setdefault(thread_id, []).append(
+            {"itemId": "exec-%s" % turn_id, "processId": "p-%s" % turn_id, "command": command, "cwd": "/tmp",
+             "osPid": None, "cpuPercent": None, "rssKb": None})
+
+
+def end_command(thread_id, turn_id, status, exit_code):
+    """A running command's late `item/completed`, under the turn that started it; it leaves the list."""
+    item_id = "exec-%s" % turn_id
+    running = terminals.get(thread_id, [])
+    entry = next((t for t in running if t["itemId"] == item_id), None)
+    terminals[thread_id] = [t for t in running if t["itemId"] != item_id]
+    command = entry["command"] if entry else "npm run dev"
+    notify("item/completed", {"threadId": thread_id, "turnId": turn_id, "completedAtMs": 9,
+                              "item": command_item(turn_id, command, status, exit_code)})
+
+
+def end_command_later(thread_id, turn_id, status, exit_code):
+    def run():
+        notify("item/commandExecution/outputDelta", {"threadId": thread_id, "turnId": turn_id,
+                                                     "itemId": "exec-%s" % turn_id,
+                                                     "delta": "  Local: http://localhost:5173/\n"})
+        end_command(thread_id, turn_id, status, exit_code)
+    timer = threading.Timer(0.3, run)
+    timer.daemon = True
+    timer.start()
 
 
 
@@ -470,7 +507,11 @@ while True:
             hanging = (thread_id, turn_id)
             continue
         if "leave" in text:
-            start_command(thread_id, turn_id, "npm run dev")
+            start_command(thread_id, turn_id, "npm run dev", listed="leave gone" not in text)
+        if "ordinary" in text:
+            start_command(thread_id, turn_id, "ls", listed=False)
+            notify("item/completed", {"threadId": thread_id, "turnId": turn_id, "completedAtMs": 2,
+                                      "item": command_item(turn_id, "ls", "completed", 0)})
         reply = "Hello from fake Codex."
         if "approve" in text:
             send({"id": 7, "method": "item/commandExecution/requestApproval",
@@ -510,7 +551,7 @@ while True:
                 "message": "upstream said no: Authorization: Bearer abc.def.ghi; key sk-proj-ABCDEFGHIJKLMNOP; see https://auth.example/cb?code=SECRETCODE&state=xyz&access_token=tok123",
                 "codexErrorInfo": "usageLimitExceeded"})
             continue
-        if "fail" in text:
+        if "fail" in text and "leave fail" not in text:
             finish_turn(thread_id, turn_id, "failed", {"message": "usage limit reached", "codexErrorInfo": "usageLimitExceeded"})
             continue
         if "checklist" in text:
@@ -528,6 +569,10 @@ while True:
         else:
             stream_message(thread_id, turn_id, reply)
         finish_turn(thread_id, turn_id, "completed")
+        if "leave quick" in text:
+            end_command_later(thread_id, turn_id, "completed", 0)
+        elif "leave fail" in text:
+            end_command_later(thread_id, turn_id, "failed", 3)
         if "unsent" in text:
             # A turn the runtime starts on its own, with nothing sent for it.
             turn_counter += 1
@@ -604,13 +649,17 @@ while True:
             hanging = None
     elif method in ("thread/backgroundTerminals/list", "thread/backgroundTerminals/terminate") and not experimental:
         send({"id": req_id, "error": {"code": -32600, "message": "%s requires experimentalApi capability" % method}})
+    elif method == "thread/backgroundTerminals/list" and os.environ.get("FAKE_CODEX_LIST_FAIL") == "1":
+        send({"id": req_id, "error": {"code": -32600, "message": "thread not found: %s" % params["threadId"]}})
     elif method == "thread/backgroundTerminals/list":
         send({"id": req_id, "result": {"data": terminals.get(params["threadId"], []), "nextCursor": None}})
     elif method == "thread/backgroundTerminals/terminate":
-        running = terminals.get(params["threadId"], [])
-        kept = [t for t in running if t["processId"] != params["processId"]]
-        terminals[params["threadId"]] = kept
-        send({"id": req_id, "result": {"terminated": len(kept) < len(running)}})
+        thread_id = params["threadId"]
+        ended = next((t for t in terminals.get(thread_id, []) if t["processId"] == params["processId"]), None)
+        send({"id": req_id, "result": {"terminated": ended is not None}})
+        if ended:
+            # As 0.166.0: the command completes `failed` with exit 137 under the turn that started it.
+            end_command(thread_id, ended["itemId"][len("exec-"):], "failed", 137)
     elif method is None:
         pass  # the answer to a request of the server's own
     elif req_id is not None:

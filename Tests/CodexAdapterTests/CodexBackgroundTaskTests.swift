@@ -1,0 +1,173 @@
+import Foundation
+import Testing
+import WorkspaceProtocol
+
+@testable import CodexAdapter
+
+private func makeAdapter(_ environment: [String: String] = [:]) -> CodexAdapter {
+  CodexAdapter(
+    connectionId: "c1", executablePath: fakeCodexPath(),
+    environment: ProcessInfo.processInfo.environment.merging(environment) { $1 }, clientVersion: "test")
+}
+
+private func paramsFile() -> URL {
+  FileManager.default.temporaryDirectory.appendingPathComponent(
+    "fake-codex-background-\(UUID().uuidString).jsonl")
+}
+
+private func recorded(_ method: String, in file: URL) throws -> [JSONValue] {
+  guard let text = try? String(contentsOf: file, encoding: .utf8) else { return [] }
+  return try text.split(separator: "\n").compactMap { line in
+    let entry = try JSONDecoder().decode(JSONValue.self, from: Data(line.utf8))
+    return entry["method"]?.stringValue == method ? entry["params"] : nil
+  }
+}
+
+private func isTaskEvent(_ event: AdapterEvent) -> Bool {
+  event.kind == .backgroundTaskReported || event.kind == .backgroundTaskSnapshot
+}
+
+/// Codex's background terminals (the background tasks design, "Codex"): a command still running when
+/// its turn completes, and named by the thread's terminal list, is reported as a task before the turn
+/// finishes.
+@Suite(.serialized) struct CodexBackgroundTaskTests {
+  @Test func aCommandStillRunningAtTurnEndIsReportedBeforeTheTurnFinishes() async throws {
+    let adapter = makeAdapter()
+    let collector = EventCollector(adapter.events())
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
+    let receipt = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "leave"))
+    let turnId = try #require(receipt.nativeTurnId)
+    try await collector.waitFor { $0.kind == .turnFinished && $0.nativeIds["turnId"] == turnId }
+    let events = await collector.events
+    let order = events.filter { isTaskEvent($0) || $0.kind == .turnFinished }.map(\.kind)
+    #expect(order == [.backgroundTaskReported, .backgroundTaskSnapshot, .turnFinished])
+
+    let reportEvent = try #require(events.first { $0.kind == .backgroundTaskReported })
+    #expect(reportEvent.nativeIds["threadId"] == ref.nativeSessionId)
+    let report = try #require(reportEvent.backgroundTaskReport)
+    #expect(report.phase == .started)
+    #expect(report.kind == "terminal")
+    #expect(report.nativeId == "exec-\(turnId)")
+    #expect(report.nativeItemId == "exec-\(turnId)")
+    #expect(report.stopHandle == "p-\(turnId)")
+    #expect(report.nativeTurnId == turnId)
+    #expect(report.title == "npm run dev")
+    #expect(
+      report.details
+        == [
+          "v": 1, "command": "npm run dev", "cwd": "/tmp", "monitor": false, "backgroundedBy": "model",
+        ])
+
+    let snapshot = try #require(events.first { $0.kind == .backgroundTaskSnapshot })
+    #expect(snapshot.nativeIds["threadId"] == ref.nativeSessionId)
+    #expect(snapshot.payload["reported"]?.boolValue == true)
+    #expect(snapshot.payload["nativeIds"] == .array([.string("exec-\(turnId)")]))
+    await adapter.dispose()
+  }
+
+  @Test func theListIsAskedOnceAtTurnEnd() async throws {
+    let file = paramsFile()
+    defer { try? FileManager.default.removeItem(at: file) }
+    let adapter = makeAdapter(["FAKE_CODEX_PARAMS": file.path])
+    let collector = EventCollector(adapter.events())
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
+    _ = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "leave"))
+    try await collector.waitFor { $0.kind == .turnFinished }
+    let lists = try recorded("thread/backgroundTerminals/list", in: file)
+    #expect(lists.count == 1)
+    #expect(lists.first?["threadId"]?.stringValue == ref.nativeSessionId)
+    await adapter.dispose()
+  }
+
+  @Test func anItemTheListDoesNotConfirmIsNotReported() async throws {
+    let adapter = makeAdapter()
+    let collector = EventCollector(adapter.events())
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
+    _ = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "leave gone"))
+    try await collector.waitFor { $0.kind == .turnFinished }
+    let events = await collector.events
+    #expect(events.filter { $0.kind == .backgroundTaskReported }.isEmpty)
+    let snapshot = try #require(events.first { $0.kind == .backgroundTaskSnapshot })
+    #expect(snapshot.payload["reported"]?.boolValue == true)
+    #expect(snapshot.payload["nativeIds"] == [])
+    await adapter.dispose()
+  }
+
+  @Test func aFailedListReportsNothingAndAnUnreportedSnapshot() async throws {
+    let adapter = makeAdapter(["FAKE_CODEX_LIST_FAIL": "1"])
+    let collector = EventCollector(adapter.events())
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
+    _ = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "leave"))
+    try await collector.waitFor { $0.kind == .turnFinished }
+    let events = await collector.events
+    #expect(events.filter { $0.kind == .backgroundTaskReported }.isEmpty)
+    let snapshot = try #require(events.first { $0.kind == .backgroundTaskSnapshot })
+    #expect(snapshot.nativeIds["threadId"] == ref.nativeSessionId)
+    #expect(snapshot.payload["reported"]?.boolValue == false)
+    #expect(snapshot.payload["nativeIds"] == [])
+    await adapter.dispose()
+  }
+
+  @Test func aCommandThatFinishedInItsTurnIsNotATask() async throws {
+    let file = paramsFile()
+    defer { try? FileManager.default.removeItem(at: file) }
+    let adapter = makeAdapter(["FAKE_CODEX_PARAMS": file.path])
+    let collector = EventCollector(adapter.events())
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
+    _ = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "ordinary"))
+    try await collector.waitFor { $0.kind == .turnFinished }
+    #expect(await collector.events.contains { $0.kind == .toolCompleted })
+    #expect(await collector.events.filter(isTaskEvent).isEmpty)
+    #expect(try recorded("thread/backgroundTerminals/list", in: file).isEmpty)
+    await adapter.dispose()
+  }
+
+  @Test func anInterruptedTurnsCommandsAreNotHandedOver() async throws {
+    let file = paramsFile()
+    defer { try? FileManager.default.removeItem(at: file) }
+    let adapter = makeAdapter(["FAKE_CODEX_PARAMS": file.path])
+    let collector = EventCollector(adapter.events())
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
+    let receipt = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "background"))
+    let turnId = try #require(receipt.nativeTurnId)
+    try await collector.waitFor { $0.kind == .toolStarted && $0.nativeIds["turnId"] == turnId }
+    _ = try await adapter.interrupt(ref, turn: ActiveTurnRef(nativeTurnId: turnId))
+    try await collector.waitFor { $0.kind == .turnFinished }
+    // D-267: the stopped turn's command is ended, not handed over.
+    let ended = try recorded("thread/backgroundTerminals/terminate", in: file)
+    #expect(ended.map { $0["processId"]?.stringValue } == ["p-\(turnId)"])
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(await collector.events.filter(isTaskEvent).isEmpty)
+    await adapter.dispose()
+  }
+
+  @Test func aSubAgentsTerminalIsLeftAlone() async throws {
+    let file = paramsFile()
+    defer { try? FileManager.default.removeItem(at: file) }
+    let adapter = makeAdapter(["FAKE_CODEX_PARAMS": file.path])
+    let collector = EventCollector(adapter.events())
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
+    _ = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "subagent"))
+    try await collector.waitFor { $0.kind == .turnFinished }
+    #expect(await collector.events.filter(isTaskEvent).isEmpty)
+    #expect(try recorded("thread/backgroundTerminals/list", in: file).isEmpty)
+    await adapter.dispose()
+  }
+
+  @Test(arguments: [
+    ("/bin/zsh -lc 'npm run dev'", "npm run dev"),
+    ("/bin/zsh -lc ls", "ls"),
+    ("/bin/bash -c 'echo '\\''hi'\\'''", "echo 'hi'"),
+    ("sh -c \"say \\\"hi\\\"\"", "say \"hi\""),
+    ("npm run dev", "npm run dev"),
+    ("/bin/zsh -lc", "/bin/zsh -lc"),
+  ])
+  func aShellWrappedCommandIsUnwrapped(wrapped: String, command: String) {
+    #expect(CodexTerminalTracker.unwrap(wrapped) == command)
+  }
+
+  @Test func aTitleIsTheFirstLine() {
+    #expect(CodexTerminalTracker.title("  npm run dev  ") == "npm run dev")
+    #expect(CodexTerminalTracker.title("\ncd web\nnpm run dev\n") == "cd web …")
+  }
+}
