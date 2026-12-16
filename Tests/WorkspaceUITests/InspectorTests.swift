@@ -98,6 +98,23 @@ import WorkspaceProtocol
     #expect(model.availability(of: .threadBackground, target: .thread("gone")).reason != nil)
     await model.disconnect()
   }
+
+  /// The panel follows the selection, so the command on a thread that is not selected (a search
+  /// result) opens that thread first, as "Open thread" does, and asks for its panel.
+  @Test func thePaletteCommandOpensAThreadThatIsNotSelected() async throws {
+    let transport = PhoneFixture.transport(threads: [PhoneFixture.thread("t1"), PhoneFixture.thread("t2")])
+    let model = try await PhoneFixture.model(transport, clock: TestClock())
+    try #require(model.selectedThreadId == "t1")
+    let column = model.detailRequest
+    #expect(await model.run(.threadBackground, target: .thread("t1")) == .completed("Background shown"))
+    #expect(model.selectedThreadId == "t1" && model.detailRequest == column)
+    #expect(await model.run(.threadBackground, target: .thread("t2")) == .completed("Background shown"))
+    #expect(model.selectedThreadId == "t2")
+    #expect(model.detailRequest == column + 1)
+    #expect(model.backgroundRequest == BackgroundRequest(threadId: "t2", serial: 2))
+    try await waitUntil("t2 open") { model.detail?.thread.id == "t2" }
+    await model.disconnect()
+  }
 }
 
 #if os(macOS)

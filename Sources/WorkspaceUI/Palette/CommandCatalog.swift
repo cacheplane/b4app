@@ -716,7 +716,13 @@ extension WorkspaceModel {
       // A stop is a request: the turn's own state says when it has stopped.
       return relaysThroughHub ? .completed("Stop sent to your Mac") : settled("Stop requested")
     case .threadBackground:
-      // The Mac's shell opens its right panel on "tasks"; nothing else changes.
+      // The panel follows the selection, so a thread found in the palette is opened first, as "Open
+      // thread" opens it; then the Mac's shell opens its right panel on "tasks".
+      if selectedThreadId != threadId {
+        selectedThreadId = threadId
+        showDetailColumn()
+        Task { await openThread(id: threadId) }
+      }
       showBackground(threadId: threadId)
       return .completed("Background shown")
     case .threadCheckAgain:

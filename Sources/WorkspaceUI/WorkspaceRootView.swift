@@ -76,6 +76,8 @@ struct WorkspaceShell: View {
     /// This window's right panel. Seeded from this device's preferences when the shell is made, and
     /// stored on every change, so a new window opens as the last-changed one was left.
     @State private var inspector: InspectorState
+    /// The panel's width while its handle is dragged; nil otherwise. Not stored until the drag ends.
+    @State private var inspectorDragWidth: Double?
   #endif
   @Environment(\.scenePhase) private var scenePhase
   #if os(macOS)
@@ -156,7 +158,8 @@ struct WorkspaceShell: View {
           isOpen: inspector.isOpen, width: CGFloat(inspector.width))
       )
       .onChange(of: inspector) { _, state in state.save(to: model.preferences) }
-      // The palette's "Show Background Tasks": the active window opens its panel on "tasks".
+      // The palette's "Show Background Tasks": the active window opens its panel on "tasks". The model
+      // has already selected and opened the request's thread, so the panel shows that thread's tasks.
       .onChange(of: model.backgroundRequest) { _, request in
         guard request != nil, appearsActive else { return }
         inspector.paneId = "tasks"
@@ -246,12 +249,12 @@ struct WorkspaceShell: View {
         ThreadsView(model: model)
           .frame(minWidth: InspectorState.detailFloor, maxWidth: .infinity)
         if inspector.isOpen {
-          InspectorResizeHandle(width: $inspector.width)
+          InspectorResizeHandle(width: $inspector.width, liveWidth: $inspectorDragWidth)
           InspectorPanel(
             model: model, state: $inspector,
             isOnScreen: inspector.isOpen && appearsActive
           )
-          .frame(width: InspectorState.clamp(CGFloat(inspector.width)))
+          .frame(width: InspectorState.clamp(CGFloat(inspectorDragWidth ?? inspector.width)))
         }
       }
     #else

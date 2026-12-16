@@ -88,12 +88,21 @@
   }
 
   /// The 1 pt rule between the detail and the panel, with an 8 pt drag area over it that sets the
-  /// panel's width (clamped to `InspectorState.widthRange`).
+  /// panel's width (clamped to `InspectorState.widthRange`). While dragging only `liveWidth` moves; the
+  /// stored `width` (and so the preference and the window minimum) is set once, when the drag ends.
   struct InspectorResizeHandle: View {
     @Binding var width: Double
+    /// The width the panel draws at during a drag; nil between drags.
+    @Binding var liveWidth: Double?
     /// The width when the drag began; nil between drags.
     @State private var start: Double?
     @State private var hovering = false
+    /// Whether this handle has pushed the resize cursor (so every push has one pop).
+    @State private var cursorPushed = false
+
+    /// The cursor stays the resize cursor while the pointer is over the handle or a drag is under way,
+    /// even if the pointer leaves the handle mid-drag (at either end of the range).
+    private var wantsCursor: Bool { hovering || start != nil }
 
     var body: some View {
       Rectangle().fill(LLA.Color.rule)
@@ -109,18 +118,22 @@
                 .onChanged { drag in
                   let from = start ?? width
                   start = from
-                  width = Double(InspectorState.clamp(CGFloat(from) - drag.translation.width))
+                  liveWidth = Double(InspectorState.clamp(CGFloat(from) - drag.translation.width))
                 }
-                .onEnded { _ in start = nil }
+                .onEnded { _ in
+                  if let liveWidth, liveWidth != width { width = liveWidth }
+                  liveWidth = nil
+                  start = nil
+                }
             )
-            .onHover { inside in
-              guard inside != hovering else { return }
-              hovering = inside
-              if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-            }
+            .onHover { hovering = $0 }
+            .onChange(of: wantsCursor) { _, wanted in setCursor(wanted) }
             .onDisappear {
-              if hovering { NSCursor.pop() }
-              hovering = false
+              setCursor(false)
+              if start != nil {
+                liveWidth = nil
+                start = nil
+              }
             }
         }
         // Over both neighbours, so the half of the drag area over the panel still takes the drag.
@@ -128,6 +141,12 @@
         .accessibilityElement()
         .accessibilityLabel("Background panel width")
         .accessibilityIdentifier("inspector-resize")
+    }
+
+    private func setCursor(_ wanted: Bool) {
+      guard wanted != cursorPushed else { return }
+      cursorPushed = wanted
+      if wanted { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
     }
   }
 
