@@ -85,22 +85,37 @@ private typealias F = BackgroundTaskFixture
       return nil
     }
 
-    @Test func theGridIsTwoColumnsAtTheDefaultPanelWidth() async throws {
-      let tasks = (1...3).map { F.task("r\($0)", startedAt: PhoneFixture.at(Double($0))) }
+    /// The scrolled document's height for `tasks` at the default panel width, with the grid's columns
+    /// adaptive (nil) or forced.
+    private func documentHeight(
+      tasks: [WorkspaceProtocol.BackgroundTask], columns: Int?
+    ) async throws
+      -> CGFloat
+    {
       let (model, _) = try await open(tasks: tasks)
       let window = SnapshotWindow(
-        rootView: BackgroundTasksView(model: model, thread: model.detail?.thread, isOnScreen: false)
-          .frame(width: 300, height: 200),
+        rootView: BackgroundTasksView(
+          model: model, thread: model.detail?.thread, isOnScreen: false, columns: columns
+        )
+        .frame(width: 300, height: 200),
         size: CGSize(width: 300, height: 200))
       defer { window.window.close() }
       window.host.layoutSubtreeIfNeeded()
       let scroll = try #require(Self.scrollView(in: window.host))
       let height = scroll.documentView?.frame.height ?? 0
-      // 300 - 2 * 12 = 276: two 134 pt tiles a row, two rows, 8 pt apart.
-      // The window is shorter than the content, so the document is its content: 12 + 134 + 8 + 134 + 12.
-      // One column would be taller (three rows).
-      #expect(abs(height - (2 * 134 + 8 + 2 * 12)) <= 4)
       await model.disconnect()
+      return height
+    }
+
+    @Test func theGridIsTwoColumnsAtTheDefaultPanelWidth() async throws {
+      // 300 - 2 * 12 = 276 holds two 128 pt minimum tiles and an 8 pt gap, not three. Measured against
+      // the same view with its columns forced, so the runner's tile height and scroll metrics cancel out.
+      let tasks = (1...3).map { F.task("r\($0)", startedAt: PhoneFixture.at(Double($0))) }
+      let adaptive = try await documentHeight(tasks: tasks, columns: nil)
+      let two = try await documentHeight(tasks: tasks, columns: 2)
+      let one = try await documentHeight(tasks: tasks, columns: 1)
+      #expect(abs(adaptive - two) <= 1)
+      #expect(one > two + 50)
     }
 
     @Test func twoFixedColumnsInside16ptMargins() async throws {

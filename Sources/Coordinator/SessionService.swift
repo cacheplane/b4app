@@ -787,11 +787,11 @@ public actor SessionService {
     // Stored timestamps compare bytewise (here, in the activity query and at the hub), so a seen time
     // is stored only in the shape `Timestamp.now()` writes: milliseconds and `Z`.
     let seen = try params.tasksSeenAt.map { raw in
-      guard let date = Timestamp.date(from: raw) else {
+      guard let stored = Timestamp.normalized(raw) else {
         throw WorkspaceError(
           .protocolInvalid, "tasksSeenAt is not an ISO 8601 time.", details: ["reason": "invalid_timestamp"])
       }
-      return (date: date, stored: Timestamp.string(from: date))
+      return stored
     }
     guard
       let thread = try db.updateThread(
@@ -803,8 +803,8 @@ public actor SessionService {
           if let model = params.model { $0.model = model }
           if let permission = params.permission { $0.permission = permission }
           // When the owner last looked never moves back; an earlier value that does not parse is replaced.
-          if let seen, $0.tasksSeenAt.flatMap(Timestamp.date(from:)).map({ $0 < seen.date }) ?? true {
-            $0.tasksSeenAt = seen.stored
+          if let seen, $0.tasksSeenAt.flatMap(Timestamp.normalized).map({ $0 < seen }) ?? true {
+            $0.tasksSeenAt = seen
           }
         })
     else { throw WorkspaceError(.notFound, "Thread \(params.threadId) does not exist.") }
