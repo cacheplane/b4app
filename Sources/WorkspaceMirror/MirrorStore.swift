@@ -62,15 +62,22 @@ public struct AppliedBatch: Sendable, Equatable {
   public var touchedUsageIds: Set<String>
   /// The view settings row (`viewSettings`, id `view`) was written.
   public var touchedViewSettings: Bool
+  /// Background tasks written (inserted or updated).
+  public var touchedTaskIds: Set<String>
+  /// Background tasks deleted, with the thread each belonged to.
+  public var removedTasks: [RemovedTask]
   public var skipped: Int
   public var undecodableRows: Int
 
   public init(
     touchedThreadIds: Set<String> = [], touchedItems: [DisplayItem] = [],
     touchedConnectionIds: Set<String> = [], touchedEnvironmentIds: Set<String> = [],
-    touchedUsageIds: Set<String> = [], touchedViewSettings: Bool = false, skipped: Int = 0,
+    touchedUsageIds: Set<String> = [], touchedViewSettings: Bool = false,
+    touchedTaskIds: Set<String> = [], removedTasks: [RemovedTask] = [], skipped: Int = 0,
     undecodableRows: Int = 0
   ) {
+    self.touchedTaskIds = touchedTaskIds
+    self.removedTasks = removedTasks
     self.touchedThreadIds = touchedThreadIds
     self.touchedItems = touchedItems
     self.touchedConnectionIds = touchedConnectionIds
@@ -79,6 +86,17 @@ public struct AppliedBatch: Sendable, Equatable {
     self.touchedViewSettings = touchedViewSettings
     self.skipped = skipped
     self.undecodableRows = undecodableRows
+  }
+}
+
+/// A background task a batch deleted, and the thread it belonged to.
+public struct RemovedTask: Sendable, Equatable {
+  public var id: String
+  public var threadId: String
+
+  public init(id: String, threadId: String) {
+    self.id = id
+    self.threadId = threadId
   }
 }
 
@@ -461,6 +479,16 @@ public final class MirrorStore: @unchecked Sendable {
     return 0
   }
 
+  /// True for a file upgraded from a schema before 13 that had pulled anything, until `applySnapshot`
+  /// succeeds: the rows it never saw (background tasks) arrive only in a snapshot.
+  public var snapshotOwed: Bool {
+    let value = try? locked {
+      try query(#"SELECT "snapshotOwed" FROM "syncState" WHERE "id" = 1"#).first?["snapshotOwed"]
+    }
+    if case .integer(let owed)? = value { return owed != 0 }
+    return false
+  }
+
   public func setCursor(_ cursor: Int) throws {
     try locked { try run(#"UPDATE "syncState" SET "cursor" = ? WHERE "id" = 1"#, [.integer(Int64(cursor))]) }
   }
@@ -569,6 +597,7 @@ public final class MirrorStore: @unchecked Sendable {
     case "turns": return decode(Turn.self, table: table, row) != nil
     case "displayItems": return decode(DisplayItem.self, table: table, row) != nil
     case "runtimeRequests": return decode(RuntimeRequest.self, table: table, row) != nil
+    case "backgroundTasks": return decode(BackgroundTask.self, table: table, row) != nil
     case "drafts": return decode(Draft.self, table: table, row) != nil
     case "connectionUsage": return decode(ConnectionUsage.self, table: table, row) != nil
     default: return true

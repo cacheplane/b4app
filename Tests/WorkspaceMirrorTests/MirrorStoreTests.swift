@@ -79,8 +79,7 @@ func change(
     #expect(batch.touchedThreadIds == ["thread-1"])
     #expect(batch.touchedConnectionIds == ["conn-1"])
     #expect(batch.touchedItems.map(\.id) == ["item-1", "item-2", "item-3", "item-4"])
-    // backgroundTasks arrives with mirror schema 13 (sync-path plan, Task B1)
-    #expect(batch.skipped == 2)
+    #expect(batch.skipped == 0)
 
     let orphan = StoredChange(
       hubSeq: 99, deviceId: "d", deviceSeq: 99, wall: 0, table: "displayItems", rowId: "x", op: "insert",
@@ -91,12 +90,24 @@ func change(
     #expect(try store.items(threadId: "missing").isEmpty)
   }
 
-  @Test func aTableThisBuildDoesNotKnowIsSkippedAndTheRestApplies() throws {
+  @Test func taskRowsApplyOneByOneAndTouchTheirThread() throws {
     let store = try MirrorStore.inMemory()
-    let batch = try store.apply(try fixtureAsStored())
-    #expect(batch.skipped == 2)
-    #expect(try store.threads(includeArchived: true, connectionId: nil, query: nil).first?.title == "Renamed")
-    #expect(try store.viewSettings().quietThreads == .collapsed)
+    let fixture = try fixtureAsStored()
+    _ = try store.apply(Array(fixture.prefix(15)))
+    let inserted = try store.apply([fixture[15]])
+    #expect(inserted.skipped == 0 && inserted.undecodableRows == 0)
+    #expect(inserted.touchedTaskIds == ["task-1"] && inserted.touchedThreadIds == ["thread-1"])
+    let updated = try store.apply([fixture[16]])
+    #expect(updated.touchedTaskIds == ["task-1"] && updated.touchedThreadIds == ["thread-1"])
+    let removed = try store.apply([change("backgroundTasks", "task-1", "delete")])
+    #expect(removed.removedTasks == [.init(id: "task-1", threadId: "thread-1")])
+    #expect(removed.touchedTaskIds.isEmpty && removed.touchedThreadIds == ["thread-1"])
+    // A task whose thread is not here is skipped, as an orphan item is.
+    var orphan = try #require(fixture[15].value?.objectValue)
+    orphan["id"] = "task-2"
+    orphan["threadId"] = "missing"
+    #expect(
+      try store.apply([change("backgroundTasks", "task-2", "insert", value: .object(orphan))]).skipped == 1)
   }
 
   @Test func applyIsIdempotentAndUpdatesOneColumn() throws {
@@ -104,8 +115,7 @@ func change(
     let changes = try fixtureAsStored()
     _ = try store.apply(changes)
     let again = try store.apply(changes)
-    // backgroundTasks arrives with mirror schema 13 (sync-path plan, Task B1)
-    #expect(again.skipped == 2)
+    #expect(again.skipped == 0)
     #expect(try store.connections().count == 1)
     #expect(try store.threads(includeArchived: true, connectionId: nil, query: nil).count == 1)
     #expect(try store.turns(threadId: "thread-1").count == 2)
@@ -285,8 +295,7 @@ func change(
   @Test func theSharedFixtureDecodesCompletelyThroughTheProtocolTypes() throws {
     let store = try MirrorStore.inMemory()
     let batch = try store.apply(try fixtureAsStored())
-    // backgroundTasks arrives with mirror schema 13 (sync-path plan, Task B1)
-    #expect(batch.skipped == 2)
+    #expect(batch.skipped == 0)
     #expect(batch.undecodableRows == 0)
     #expect(try store.connections().count == 1)
     #expect(try store.threads(includeArchived: true, connectionId: nil, query: nil).count == 1)
