@@ -454,6 +454,8 @@ public final class WorkspaceModel {
   public internal(set) var backgroundTaskNotes: [String: String] = [:]
   /// The rows a Stop's reply returned, by task id: they win over a read that is older than they are.
   @ObservationIgnored var taskOverlay: [String: BackgroundTask] = [:]
+  /// Task id to thread id for each Stop sent and not yet answered: a read shows those rows as stopping.
+  @ObservationIgnored var pendingStops: [String: String] = [:]
   /// Thread id to the `tasksSeenAt` last sent for it, kept until its failures are seen to be 0 again.
   @ObservationIgnored var tasksSeenSent: [String: String] = [:]
   /// Each Mac's presence by device id, from `host.presence`; only `MirrorTransport` emits it.
@@ -492,6 +494,7 @@ public final class WorkspaceModel {
   @ObservationIgnored private var linkWaiters: [CheckedContinuation<LinkState, Never>] = []
   @ObservationIgnored private var lastComposerChange = Date.distantPast
   /// Threads with a `thread.read` already scheduled; further events inside the window join it.
+  // internal for tests
   @ObservationIgnored var refetchTasks: [String: Task<Void, Never>] = [:]
   /// `"<threadId>/<turnId>"` for every `thread.markRead` sent, so a turn is marked at most once.
   @ObservationIgnored private var markedRead: Set<String> = []
@@ -1239,7 +1242,7 @@ public final class WorkspaceModel {
       let requests = projectRequests(read, revision: requestRevision)
       let next = ThreadDetail(
         thread: read.thread, turns: read.turns, items: read.items, requests: requests,
-        backgroundTasks: BackgroundTaskMerge.merged(read: read.backgroundTasks, over: taskOverlay))
+        backgroundTasks: readBackgroundTasks(read.backgroundTasks))
       // A reload of the open thread mid-reply keeps the text streamed so far: the next delta appends
       // to it, and only a completion or the turn's end ends it, as without the reload.
       keepStreams(from: detail, to: next)
@@ -1625,6 +1628,7 @@ public final class WorkspaceModel {
     backgroundTaskNotes[threadId] = nil
     tasksSeenSent[threadId] = nil
     taskOverlay = taskOverlay.filter { $0.value.threadId != threadId }
+    pendingStops = pendingStops.filter { $0.value != threadId }
     refetchTasks.removeValue(forKey: threadId)?.cancel()
     unreadHold.remove(threadId)
     neighbourDetails[threadId] = nil
@@ -1706,7 +1710,7 @@ public final class WorkspaceModel {
       current.turns = read.turns
       current.items = read.items
       current.requests = requests
-      current.backgroundTasks = BackgroundTaskMerge.merged(read: read.backgroundTasks, over: taskOverlay)
+      current.backgroundTasks = readBackgroundTasks(read.backgroundTasks)
       // No turn runs any more: a stream whose `turn.finished` never arrived does not stay live. A
       // read issued before the running turn was known lacks it, and says nothing about it.
       if current.activeTurn == nil, !predatesRunningTurn(threadId, turns: read.turns) {
@@ -2266,6 +2270,7 @@ public final class WorkspaceModel {
     pendingForceStop = nil
     backgroundTaskNotes = [:]
     taskOverlay = [:]
+    pendingStops = [:]
     tasksSeenSent = [:]
     diagnosticsError = nil
     connections = []

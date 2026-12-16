@@ -287,6 +287,27 @@ enum BackgroundTaskFixture {
     await model.disconnect()
   }
 
+  @Test func aReadDuringAStopStillShowsStoppingUntilItFails() async throws {
+    let (model, transport) = try await open(
+      tasks: [F.task("a", updatedAt: PhoneFixture.at(1))], refetchDelay: .zero)
+    transport.script(.backgroundTaskStop, [.hold])
+    let stop = Task { await model.stopBackgroundTask(id: "a") }
+    try await waitUntil("held") { transport.heldCount(.backgroundTaskStop) == 1 }
+    let before = transport.recorded(.threadRead).count
+    transport.emit(
+      AdapterEvent(
+        kind: .threadUpdated, connectionId: "c1", threadId: "t1",
+        payload: ["thread": try JSONValue(encoding: PhoneFixture.thread())]))
+    try await waitUntil("a read") { transport.recorded(.threadRead).count > before }
+    try await waitUntil("settled") { model.refetchTasks["t1"] == nil }
+    #expect(state(model, "a") == .stopping)
+    transport.release(.backgroundTaskStop, with: .failure(WorkspaceError(.deviceOffline, "offline")))
+    await stop.value
+    #expect(state(model, "a") == .running)
+    #expect(model.pendingStops.isEmpty)
+    await model.disconnect()
+  }
+
   @Test func aStopUsesTheRelaysLongTimeout() {
     #expect(WorkspaceModel.relayTimeout(for: .backgroundTaskStop) == .seconds(100))
   }

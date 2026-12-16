@@ -34,6 +34,17 @@ enum BackgroundTaskMerge {
 }
 
 extension WorkspaceModel {
+  /// A read's rows as the detail shows them: the overlay over them, and a row whose Stop is still in
+  /// flight as `stopping` while the read has it open. A terminal row is never touched.
+  func readBackgroundTasks(_ read: [BackgroundTask]) -> [BackgroundTask] {
+    BackgroundTaskMerge.merged(read: read, over: taskOverlay).map { row in
+      guard pendingStops[row.id] != nil, row.isOpen, row.state != .stopping else { return row }
+      var stopping = row
+      stopping.status = BackgroundTask.State.stopping.rawValue
+      return stopping
+    }
+  }
+
   /// A task's row changed or was removed. The open thread's rows are patched at once; every thread is
   /// re-read, since its running and failed counts are computed on read.
   func applyBackgroundTask(_ event: AdapterEvent) {
@@ -94,6 +105,7 @@ extension WorkspaceModel {
     let generation = accountGeneration
     let before = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.status) })
     backgroundTaskNotes[threadId] = nil
+    for id in before.keys { pendingStops[id] = threadId }
     patchBackgroundTasks(of: threadId) { current in
       current.map { row in
         guard before[row.id] != nil else { return row }
@@ -108,12 +120,14 @@ extension WorkspaceModel {
         options: Self.mutation(
           timeout: relaysThroughHub ? Self.relayTimeout(for: .backgroundTaskStop) : .seconds(30)))
       guard generation == accountGeneration else { return }
+      for id in before.keys { pendingStops[id] = nil }
       for row in result.tasks {
         taskOverlay[row.id] = row
         patchBackgroundTasks(of: row.threadId) { BackgroundTaskMerge.merged($0, with: row) }
       }
     } catch {
       guard generation == accountGeneration else { return }
+      for id in before.keys { pendingStops[id] = nil }
       // Only a row still showing the optimistic status goes back: an event may have moved it on.
       patchBackgroundTasks(of: threadId) { current in
         current.map { row in
