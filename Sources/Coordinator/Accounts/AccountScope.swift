@@ -246,8 +246,8 @@ public final class AccountScope: Sendable {
     await sessions.start()
     await servers.startAll()
     let relay = RelayExecutor(
-      sessions: sessions, environments: environments, database: database, diagnostics: context.diagnostics,
-      gate: gate)
+      sessions: sessions, environments: environments, backgroundTasks: backgroundTasks,
+      database: database, diagnostics: context.diagnostics, gate: gate)
     let linkConnection = context.hubLinkConnection ?? URLSessionHubLinkConnection()
     let makeLink: HubSync.LinkFactory = { url, token in
       HubLink(

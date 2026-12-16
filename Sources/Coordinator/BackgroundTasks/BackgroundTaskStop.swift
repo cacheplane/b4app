@@ -15,6 +15,20 @@ extension BackgroundTaskService {
     return [try await requestStop(row, thread: thread, reason: nil)]
   }
 
+  /// The `backgroundTask.stop` command: one task by `taskId`, or every open task of `threadId` with
+  /// `all: true`. Both the socket and the relay come here.
+  public func stop(_ params: BackgroundTaskStop.Params) async throws -> BackgroundTaskStop.Result {
+    if let taskId = params.taskId { return .init(tasks: try await stop(taskId: taskId)) }
+    guard let threadId = params.threadId, params.all == true else {
+      throw WorkspaceError(
+        .protocolInvalid, "backgroundTask.stop needs taskId, or threadId with all: true.")
+    }
+    guard !closed, let thread = try database.thread(id: threadId), thread.userDeletedAt == nil else {
+      throw WorkspaceError(.notFound, "No such thread.")
+    }
+    return .init(tasks: await stopAll(threadId: threadId, reason: "userStop"))
+  }
+
   /// Ask the runtime to stop every open task of a thread; `reason` (`userStop` or `threadDeleted`) is the
   /// end reason each ends with. A task that cannot be asked does not hold up the others. The thread's
   /// tasks, as they stand afterwards.

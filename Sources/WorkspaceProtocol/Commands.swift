@@ -60,6 +60,7 @@ public enum Method: String, Codable, Sendable, CaseIterable {
   case threadDelete = "thread.delete"
   case viewSettingsGet = "viewSettings.get"
   case viewSettingsSet = "viewSettings.set"
+  case backgroundTaskStop = "backgroundTask.stop"
   /// Relayed from the hub only (`RelayExecutor`); `Router` refuses both over the local socket. Listed so
   /// `MirrorTransport` can serve `thread.start` through the relay.
   case threadStart = "thread.start"
@@ -98,7 +99,8 @@ public enum Method: String, Codable, Sendable, CaseIterable {
       .environmentDelete, .threadMarkRead, .threadStart, .settingsUpdate, .connectionUpdate,
       .accountPasskeyFinish, .accountAppleFinish, .accountCompleteProfile, .accountLogout,
       .accountAddPasskeyFinish, .accountRemoveIdentity, .accountDelete, .accountDismissNotice,
-      .accountAppleLinkFinish, .credentialRemove, .threadDelete, .viewSettingsSet:
+      .accountAppleLinkFinish, .credentialRemove, .threadDelete, .viewSettingsSet,
+      .backgroundTaskStop:
       return true
     case .systemPing, .diagnosticsRead, .connectionList, .connectionCatalog, .threadList, .draftRead,
       .eventsSnapshot,
@@ -570,6 +572,26 @@ public enum TurnSend: WorkspaceCommand {
     }
   }
   public static let method = Method.turnSend
+}
+
+/// Ask the runtime to stop a background task, or every open task of a thread. The rows come back as
+/// they stand after the request (`stopping`); each ends when the runtime says it ended.
+public enum BackgroundTaskStop: WorkspaceCommand {
+  public struct Params: Codable, Sendable, Equatable {
+    public var taskId: String?
+    public var threadId: String?
+    public var all: Bool?
+    public init(taskId: String? = nil, threadId: String? = nil, all: Bool? = nil) {
+      self.taskId = taskId
+      self.threadId = threadId
+      self.all = all
+    }
+  }
+  public struct Result: Codable, Sendable, Equatable {
+    public var tasks: [BackgroundTask]
+    public init(tasks: [BackgroundTask]) { self.tasks = tasks }
+  }
+  public static let method = Method.backgroundTaskStop
 }
 
 public enum TurnInterrupt: WorkspaceCommand {

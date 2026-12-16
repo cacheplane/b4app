@@ -359,6 +359,44 @@ private func storedRow(
     await r.h.stop()
   }
 
+  @Test func stopOverTheSocketReturnsTheStoppingRow() async throws {
+    let r = try await TaskRig.make()
+    let (_, launched) = try await r.launch()
+    let result = try await r.h.client.request(
+      BackgroundTaskStop.self, BackgroundTaskStop.Params(taskId: launched.id),
+      options: RequestOptions(operationId: UUID().uuidString, timeout: .seconds(30)))
+    #expect(result.tasks.map(\.id) == [launched.id])
+    #expect(result.tasks.first?.state == .stopping)
+    #expect(await r.stops.calls == ["stopBackgroundTask:\(r.thread.nativeThreadId):b1"])
+    await r.h.stop()
+  }
+
+  @Test func stopAllOverTheSocketReturnsTheThreadsRows() async throws {
+    let r = try await TaskRig.make()
+    let (_, first) = try await r.launch()
+    let second = try storedRow(r.db, thread: r.thread, nativeId: "b2", endedHoursAgo: nil)
+    let result = try await r.h.client.request(
+      BackgroundTaskStop.self, BackgroundTaskStop.Params(threadId: r.thread.id, all: true),
+      options: RequestOptions(operationId: UUID().uuidString, timeout: .seconds(30)))
+    #expect(Set(result.tasks.map(\.id)) == [first.id, second.id])
+    #expect(result.tasks.allSatisfy { $0.state == .stopping })
+    #expect(try r.row("b1")?.state == .stopping)
+    await r.h.stop()
+  }
+
+  @Test func stopWithNeitherFormIsRefused() async throws {
+    let r = try await TaskRig.make()
+    for params in [BackgroundTaskStop.Params(), BackgroundTaskStop.Params(threadId: r.thread.id)] {
+      let error = await #expect(throws: WorkspaceError.self) {
+        _ = try await r.h.client.request(
+          BackgroundTaskStop.self, params,
+          options: RequestOptions(operationId: UUID().uuidString, timeout: .seconds(30)))
+      }
+      #expect(error?.code == .protocolInvalid)
+    }
+    await r.h.stop()
+  }
+
   @Test func archivingAThreadLeavesItsTasks() async throws {
     let r = try await TaskRig.make()
     _ = try await r.launch()
