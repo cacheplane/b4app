@@ -1,0 +1,340 @@
+import XCTest
+
+/// The iPhone's Background page: the capsule that leads the thread's ⋯ menu and pushes it, its tiles
+/// in two columns, Stop and Stop all, Back to the thread from any tab, and a task notification's open.
+/// The `background` screen opens thread-1 (tabs thread-1, thread-2, thread-3) with three task rows: two
+/// running, one failed.
+final class BackgroundPageTests: XCTestCase {
+  private let first = ("thread-1", "Fix the login bug")
+  private let second = ("thread-2", "Layout thread 02")
+  private let third = ("thread-3", "Layout thread 03")
+
+  @MainActor private func launch(
+    screen: String = "background", notice: String = "healthy", tabs: String? = nil,
+    largestText: Bool = false, reduceMotion: Bool = false
+  ) -> XCUIApplication {
+    continueAfterFailure = false
+    if XCUIDevice.shared.orientation.isLandscape { XCUIDevice.shared.orientation = .portrait }
+    let app = XCUIApplication()
+    app.launchEnvironment = ["LAYOUT_SCREEN": screen, "LAYOUT_NOTICE": notice]
+    if let tabs { app.launchEnvironment["LAYOUT_TABS"] = tabs }
+    if reduceMotion { app.launchEnvironment["LAYOUT_REDUCE_MOTION"] = "1" }
+    if largestText {
+      app.launchArguments += [
+        "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+      ]
+    }
+    app.launch()
+    return app
+  }
+
+  @MainActor private func shot(_ app: XCUIApplication, _ name: String) {
+    let attachment = XCTAttachment(screenshot: app.screenshot())
+    attachment.name = name
+    attachment.lifetime = .keepAlways
+    add(attachment)
+  }
+
+  @MainActor private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+    app.descendants(matching: .any).matching(identifier: id).firstMatch
+  }
+
+  @MainActor private func title(_ app: XCUIApplication, _ thread: (String, String)) -> XCUIElement {
+    app.navigationBars.staticTexts[thread.1]
+  }
+
+  @MainActor private func pageTitle(_ app: XCUIApplication) -> XCUIElement {
+    app.navigationBars.staticTexts["Background"]
+  }
+
+  @MainActor private func capsule(_ app: XCUIApplication) -> XCUIElement {
+    element(app, "background-capsule")
+  }
+
+  /// The page's tiles, in the page's order: the running ones by start, then the ended.
+  @MainActor private func tiles(_ app: XCUIApplication) -> [XCUIElement] {
+    app.descendants(matching: .any).matching(identifier: "background-task-tile").allElementsBoundByIndex
+  }
+
+  /// Waits for the screen's tabs to be open, then for thread-1 on screen with its rows read (its
+  /// capsule shows).
+  @MainActor private func waitForThread(_ app: XCUIApplication) {
+    XCTAssertTrue(element(app, "fixture.tabs-open").appears(within: 60), "The fixture's tabs are open")
+    XCTAssertTrue(title(app, first).appears(within: 60), "Thread-1 is open")
+    XCTAssertTrue(capsule(app).appears(within: 30), "Thread-1's capsule shows")
+  }
+
+  /// Taps the capsule and waits for the page.
+  @MainActor private func push(_ app: XCUIApplication) {
+    XCTAssertTrue(capsule(app).appears(within: 30))
+    capsule(app).tap()
+    XCTAssertTrue(pageTitle(app).appears(within: 10), "The capsule pushes the Background page")
+    XCTAssertTrue(element(app, "background-page").appears(within: 10), "The page's tiles show")
+  }
+
+  @MainActor private func tapBack(_ app: XCUIApplication) {
+    app.navigationBars.buttons.element(boundBy: 0).tap()
+  }
+
+  /// Back from the page lands on thread-1, not the list or another tab.
+  @MainActor private func onThread(_ app: XCUIApplication, _ message: String) {
+    XCTAssertTrue(title(app, first).appears(within: 10), message)
+    XCTAssertTrue(pageTitle(app).disappears(within: 10), "The page is gone")
+    XCTAssertFalse(title(app, second).exists, "Not the neighbouring tab")
+    XCTAssertFalse(app.buttons["new-thread-dock"].exists, "Not the list")
+  }
+
+  /// Whether the element's accessibility value is `value` within `timeout`.
+  @MainActor private func value(
+    of element: XCUIElement, is value: String, within timeout: TimeInterval = 10
+  ) -> Bool {
+    let deadline = Date.now.addingTimeInterval(timeout)
+    repeat {
+      let began = Date.now
+      if element.exists, element.value as? String == value { return true }
+      pause(afterLookStartedAt: began, atLeast: 0.1)
+    } while Date.now < deadline
+    return element.exists && element.value as? String == value
+  }
+
+  /// Taps a running tile's Stop: the tile is one accessibility element (Stop is its action), so the
+  /// tap lands on the 44 pt target in its top trailing corner, 5 pt inside the card's edges.
+  @MainActor private func tapStop(on tile: XCUIElement) {
+    tile.coordinate(withNormalizedOffset: .zero)
+      .withOffset(CGVector(dx: tile.frame.width - 27, dy: 27))
+      .tap()
+  }
+
+  @MainActor func testCapsuleLeadsTheMenuAndPushesThePage() {
+    let app = launch()
+    waitForThread(app)
+    let capsule = capsule(app)
+    let menu = element(app, "thread-actions")
+    XCTAssertTrue(capsule.isHittable, "The capsule can be hit")
+    XCTAssertTrue(menu.exists)
+    XCTAssertLessThanOrEqual(capsule.frame.maxX, menu.frame.minX, "The capsule leads the ⋯ menu")
+    XCTAssertTrue(value(of: capsule, is: "A task failed"), "A failure comes first")
+    shot(app, "background-capsule")
+
+    capsule.tap()
+    XCTAssertTrue(pageTitle(app).appears(within: 10), "The capsule pushes the Background page")
+    XCTAssertTrue(element(app, "background-page").appears(within: 10))
+    XCTAssertFalse(app.buttons["composer-plus"].exists, "The page has no composer")
+    shot(app, "background-page")
+    app.terminate()
+  }
+
+  @MainActor func testNoCapsuleOnAThreadWithoutTasks() {
+    let app = launch()
+    waitForThread(app)
+    let tab = element(app, "tab-\(second.0)")
+    XCTAssertTrue(tab.appears(within: 10), "Thread-2 is in the strip")
+    tab.tap()
+    XCTAssertTrue(title(app, second).appears(within: 30), "The strip opens thread-2")
+    XCTAssertTrue(capsule(app).disappears(within: 10), "Thread-2 has no tasks, so no capsule")
+    pause(afterLookStartedAt: .now, atLeast: 1.5)
+    XCTAssertFalse(capsule(app).exists, "No capsule once thread-2 is read")
+    app.terminate()
+  }
+
+  @MainActor func testTilesAreTwoColumnsInsideTheMargins() {
+    let app = launch()
+    waitForThread(app)
+    push(app)
+    let all = tiles(app)
+    XCTAssertEqual(all.count, 3, "Two running tiles and the failed one")
+    guard all.count == 3 else { return }
+    let running = all.prefix(2).sorted { $0.frame.minX < $1.frame.minX }
+    let (left, right) = (running[0].frame, running[1].frame)
+    let width = app.frame.width
+    XCTAssertEqual(left.minX, 16, accuracy: 1, "The first tile is on the page's margin")
+    XCTAssertEqual(right.maxX, width - 16, accuracy: 1, "The second tile ends on the page's margin")
+    XCTAssertEqual(right.minX - left.maxX, 8, accuracy: 1, "An 8 pt gap between the columns")
+    XCTAssertEqual(left.width, right.width, accuracy: 1, "The columns are equal")
+    XCTAssertEqual(left.width, left.height, accuracy: 1, "A tile is square")
+    XCTAssertEqual(left.minY, right.minY, accuracy: 1, "The running tiles share a row")
+    let ended = element(app, "background-ended")
+    XCTAssertTrue(ended.exists, "The Ended header shows")
+    XCTAssertGreaterThanOrEqual(ended.frame.minY, max(left.maxY, right.maxY), "Ended is below the running")
+    XCTAssertGreaterThanOrEqual(all[2].frame.minY, ended.frame.maxY, "The failed tile is under Ended")
+    shot(app, "background-tiles")
+    app.terminate()
+  }
+
+  @MainActor func testBackReturnsToTheThreadFromTheFirstTab() {
+    let app = launch()
+    waitForThread(app)
+    push(app)
+    tapBack(app)
+    onThread(app, "Back returns to thread-1")
+    XCTAssertTrue(element(app, "tab-strip").appears(within: 10), "The strip is back")
+    shot(app, "background-back-first")
+    app.terminate()
+  }
+
+  @MainActor func testBackReturnsToTheThreadFromTheSecondTab() {
+    // Tabs thread-2, thread-1, thread-3, with thread-3 on screen; the strip opens thread-1, the second.
+    let app = launch(tabs: "thread-2,thread-1,thread-3")
+    XCTAssertTrue(element(app, "fixture.tabs-open").appears(within: 60), "The fixture's tabs are open")
+    XCTAssertTrue(title(app, third).appears(within: 30), "Thread-3 is open")
+    let tab = element(app, "tab-\(first.0)")
+    XCTAssertTrue(tab.appears(within: 10))
+    tab.tap()
+    waitForThread(app)
+    push(app)
+
+    // From the left edge, slowly, as Back is swiped: the page goes, not the thread's tab.
+    swipeBack(app, fromX: 2, y: app.frame.height * 0.5)
+    onThread(app, "A swipe from the edge returns to thread-1")
+    shot(app, "background-back-second-swipe")
+
+    push(app)
+    tapBack(app)
+    onThread(app, "Back returns to thread-1")
+    app.terminate()
+  }
+
+  @MainActor func testASwipeOnThePageDoesNotPageTabs() {
+    let app = launch()
+    waitForThread(app)
+    push(app)
+    let page = element(app, "background-page")
+    let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.6))
+    let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.6))
+    start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+    pause(afterLookStartedAt: .now, atLeast: 1.5)
+    XCTAssertTrue(pageTitle(app).exists, "A swipe left on the page stays on it")
+    XCTAssertTrue(page.exists)
+    tapBack(app)
+    onThread(app, "Back returns to thread-1, not its neighbour")
+    app.terminate()
+  }
+
+  @MainActor func testStopAllAsksFirst() {
+    let app = launch()
+    waitForThread(app)
+    push(app)
+    let stopAll = app.buttons["background-stop-all"]
+    XCTAssertTrue(stopAll.appears(within: 10))
+    stopAll.tap()
+    let alert = app.alerts["Stop 2 background tasks?"]
+    XCTAssertTrue(alert.appears(within: 10), "Stop all asks first")
+    XCTAssertTrue(alert.buttons["Stop all"].exists)
+    XCTAssertTrue(alert.buttons["Cancel"].exists)
+    shot(app, "background-stop-all-alert")
+    alert.buttons["Cancel"].tap()
+    XCTAssertTrue(alert.disappears(within: 10))
+    let running = Array(tiles(app).prefix(2))
+    for tile in running { XCTAssertTrue(value(of: tile, is: "running"), "Cancel stops nothing") }
+
+    stopAll.tap()
+    XCTAssertTrue(alert.appears(within: 10))
+    alert.buttons["Stop all"].tap()
+    for tile in running { XCTAssertTrue(value(of: tile, is: "stopping"), "Stop all stops both") }
+    shot(app, "background-stopping")
+    app.terminate()
+  }
+
+  @MainActor func testStopOnATileShowsStopping() {
+    let app = launch()
+    waitForThread(app)
+    push(app)
+    let tile = tiles(app)[0]
+    XCTAssertTrue(value(of: tile, is: "running"))
+    tapStop(on: tile)
+    XCTAssertTrue(value(of: tile, is: "stopping"), "The tile's Stop shows it stopping")
+    XCTAssertTrue(value(of: tiles(app)[1], is: "running"), "The other tile keeps running")
+    app.terminate()
+  }
+
+  @MainActor func testStopIsDisabledWhileTheMacIsOffline() {
+    let app = launch(notice: "host-offline")
+    waitForThread(app)
+    push(app)
+    XCTAssertTrue(element(app, "host-notice").appears(within: 10), "The page says the Mac is offline")
+    let stopAll = app.buttons["background-stop-all"]
+    XCTAssertTrue(stopAll.appears(within: 10))
+    XCTAssertFalse(stopAll.isEnabled, "Stop all waits for the Mac")
+    XCTAssertEqual(tiles(app).count, 3, "The tiles still show")
+    shot(app, "background-offline")
+    app.terminate()
+  }
+
+  @MainActor func testOpeningThePageClearsTheFailureMarker() {
+    let app = launch()
+    waitForThread(app)
+    XCTAssertTrue(value(of: capsule(app), is: "A task failed"))
+    push(app)
+    tapBack(app)
+    onThread(app, "Back returns to thread-1")
+    XCTAssertTrue(value(of: capsule(app), is: "2 running"), "The page marked the failure seen")
+    app.terminate()
+  }
+
+  @MainActor func testTaskNotificationOpensThePage() {
+    let app = launch(screen: "background-notification")
+    XCTAssertTrue(app.buttons["new-thread-dock"].appears(within: 60), "The app is at the list")
+    let open = app.buttons["fixture.open-task-notification"]
+    XCTAssertTrue(open.appears(within: 30))
+    XCTAssertTrue(app.buttons["fixture.open-notification"].exists)
+    open.tap()
+    XCTAssertTrue(pageTitle(app).appears(within: 30), "The notification opens the Background page")
+    XCTAssertTrue(element(app, "background-page").appears(within: 10))
+    shot(app, "background-notification")
+    tapBack(app)
+    XCTAssertTrue(title(app, first).appears(within: 10), "Back returns to the thread")
+    XCTAssertTrue(pageTitle(app).disappears(within: 10))
+    tapBack(app)
+    XCTAssertTrue(app.buttons["new-thread-dock"].appears(within: 30), "Back again returns to the list")
+    app.terminate()
+  }
+
+  @MainActor func testPageAtTheLargestTextSize() {
+    let app = launch(largestText: true)
+    waitForThread(app)
+    push(app)
+    let stopAll = app.buttons["background-stop-all"]
+    XCTAssertTrue(stopAll.appears(within: 10))
+    XCTAssertTrue(stopAll.isHittable, "Stop all can be hit")
+    let heading = pageTitle(app)
+    XCTAssertGreaterThan(heading.frame.height, 0)
+    let titleImage = heading.screenshot()
+    let titleShot = XCTAttachment(screenshot: titleImage)
+    titleShot.name = "background-largest-title"
+    titleShot.lifetime = .keepAlways
+    add(titleShot)
+    XCTAssertGreaterThan(foregroundFraction(titleImage.image), 0.01, "The title is drawn")
+    shot(app, "background-largest")
+
+    let running = Array(tiles(app).prefix(2))
+    XCTAssertEqual(running.count, 2)
+    guard running.count == 2 else { return }
+    XCTAssertEqual(running[0].frame.minX, 16, accuracy: 1, "One column, on the margin")
+    XCTAssertEqual(running[0].frame.maxX, app.frame.width - 16, accuracy: 1, "One column, full width")
+    XCTAssertGreaterThanOrEqual(running[1].frame.minY, running[0].frame.maxY, "One tile under the other")
+    // Each Stop can be hit: tapping it, scrolled into view, stops its tile.
+    let page = element(app, "background-page")
+    for tile in running {
+      var swipes = 0
+      while !tile.isHittable, swipes < 4 {
+        page.swipeUp(velocity: .slow)
+        swipes += 1
+      }
+      XCTAssertTrue(tile.isHittable, "The tile scrolls into view")
+      tapStop(on: tile)
+      XCTAssertTrue(value(of: tile, is: "stopping"), "The tile's Stop can be hit")
+    }
+    app.terminate()
+  }
+
+  @MainActor func testPageUnderReduceMotion() {
+    let app = launch(reduceMotion: true)
+    XCTAssertTrue(
+      app.descendants(matching: .any)["fixture.reduce-motion"].appears(within: 30), "Reduce Motion is on")
+    waitForThread(app)
+    push(app)
+    tapBack(app)
+    onThread(app, "Back returns to thread-1")
+    app.terminate()
+  }
+}

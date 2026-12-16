@@ -1,4 +1,5 @@
 import SwiftUI
+import WorkspaceClient
 import WorkspaceMirror
 import WorkspaceProtocol
 import WorkspaceSecrets
@@ -37,6 +38,9 @@ struct LayoutApp: App {
   private let connection: FakeHubLinkConnection
   private let completeNotificationSync: () -> Void
   @State private var notificationSynced = false
+  @State private var taskNotificationOpened = false
+  /// Whether `openTabs` has opened the Background screens' tabs; the tests wait for its mark.
+  @State private var tabsOpened = false
   private let screen = ProcessInfo.processInfo.environment["LAYOUT_SCREEN"] ?? "list"
   private let notice = ProcessInfo.processInfo.environment["LAYOUT_NOTICE"] ?? "sync"
 
@@ -84,8 +88,10 @@ struct LayoutApp: App {
           value: try! JSONValue(encoding: folder)),
       ])
     }
-    // "tabs": three threads to open as the iPhone's tabs; "rows": the same three, the first not quiet.
-    if screen == "scrolling" || screen == "tabs" || screen == "rows",
+    // "tabs" (and the Background screens, which use its threads): three threads to open as the
+    // iPhone's tabs; "rows": the same three, the first not quiet.
+    let tabsFixture = screen == "tabs" || screen.hasPrefix("background")
+    if screen == "scrolling" || tabsFixture || screen == "rows",
       let template = changes[1].value?.objectValue
     {
       for index in 2...(screen == "scrolling" ? 35 : 3) {
@@ -103,7 +109,7 @@ struct LayoutApp: App {
     }
     // "tabs": the second thread's answer holds a code block wider than the screen, which scrolls
     // sideways under a swipe that would otherwise page between tabs.
-    if screen == "tabs", var turn = changes[2].value?.objectValue, var item = changes[5].value?.objectValue {
+    if tabsFixture, var turn = changes[2].value?.objectValue, var item = changes[5].value?.objectValue {
       turn["id"] = "turn-wide"
       turn["threadId"] = "thread-2"
       turn["nativeTurnId"] = "native-turn-wide"
@@ -126,7 +132,7 @@ struct LayoutApp: App {
     }
     // "tabs": the third thread is a long transcript, so the composer and the strip sit over text when
     // it is on screen (and a test can tell its page from another's).
-    if screen == "tabs", var turn = changes[2].value?.objectValue,
+    if tabsFixture, var turn = changes[2].value?.objectValue,
       var question = changes[4].value?.objectValue,
       var answer = changes[5].value?.objectValue
     {
@@ -178,7 +184,14 @@ struct LayoutApp: App {
       configuration: .init(hubURL: URL(string: "https://example.invalid")!, deviceName: "Fixture iPhone"),
       memory: MirrorDeviceMemory(url: nil), makeAPI: { _, _ in FakeHubAPI() })
     self.account = account
-    let model = WorkspaceModel(transportProvider: { transport }, accountSource: .host)
+    // The Background screens: thread-1's three task rows, laid over the mirror until it carries them
+    // (`FixtureTaskTransport`).
+    let served: any WorkspaceTransport =
+      screen.hasPrefix("background")
+      ? FixtureTaskTransport(
+        base: transport, threadId: "thread-1", tasks: FixtureTaskTransport.fixtureTasks(threadId: "thread-1"))
+      : transport
+    let model = WorkspaceModel(transportProvider: { served }, accountSource: .host)
     model.accountHost = account
     if ProcessInfo.processInfo.environment["LAYOUT_HOLD_THREAD_OPEN"] == "1" { model.clock = HeldClock() }
     model.accountHasNoMac = screen == "connect-mac"
@@ -217,6 +230,14 @@ struct LayoutApp: App {
         )
         .preferredColorScheme(ProcessInfo.processInfo.environment["LAYOUT_DARK"] == "1" ? .dark : .light)
         .overlay(alignment: .topLeading) { ReduceMotionProbe() }
+        .overlay(alignment: .topTrailing) {
+          if tabsOpened {
+            Color.clear.frame(width: 1, height: 1)
+              .accessibilityElement()
+              .accessibilityLabel("Tabs open")
+              .accessibilityIdentifier("fixture.tabs-open")
+          }
+        }
         .background { FixtureTouchTrace() }
         // Reduce Motion as the views read it, without changing the Simulator's own setting.
         .environment(
@@ -234,6 +255,20 @@ struct LayoutApp: App {
                 notificationSynced = true
               }
               .accessibilityIdentifier("fixture.finish-sync")
+            }
+            .buttonStyle(.borderedProminent)
+            .padding()
+          }
+          if screen == "background-notification", !taskNotificationOpened {
+            // A failed task's notification, opened as `AppDelegate` opens it, beside a reply's.
+            VStack {
+              Button("Open notification") { model.requestOpenThread("thread-1") }
+                .accessibilityIdentifier("fixture.open-notification")
+              Button("Open task notification") {
+                taskNotificationOpened = true
+                model.requestOpenThread("thread-1", background: true)
+              }
+              .accessibilityIdentifier("fixture.open-task-notification")
             }
             .buttonStyle(.borderedProminent)
             .padding()
@@ -289,6 +324,7 @@ struct LayoutApp: App {
 
   /// The fixture's state that needs a settled link, set up once, after the first hello.
   private func prepare() async {
+    if screen.hasPrefix("background") { await openTabs() }
     if screen == "new-thread" || screen == "no-ready-detail" {
       _ = await model.settledLink()
       await model.openNewThread()
@@ -303,6 +339,29 @@ struct LayoutApp: App {
     if notice == "action-error", screen != "detail" {
       _ = await model.settledLink()
       model.lastError = "The requested action could not be completed."
+    }
+  }
+}
+
+extension LayoutApp {
+  /// The Background screens' tabs, opened one after another as the owner would from the list:
+  /// `LAYOUT_TABS` (thread ids, comma-separated; the last is on screen). `background` opens thread-1,
+  /// thread-2 and thread-3, then thread-1 again (tabs 1, 2, 3, thread-1 on screen);
+  /// `background-notification` stays at the list.
+  fileprivate func openTabs() async {
+    let fallback = screen == "background" ? "thread-1,thread-2,thread-3,thread-1" : ""
+    let ids = (ProcessInfo.processInfo.environment["LAYOUT_TABS"] ?? fallback)
+      .split(separator: ",").map(String.init)
+    defer { tabsOpened = true }
+    guard !ids.isEmpty else { return }
+    _ = await model.settledLink()
+    for id in ids {
+      model.requestOpenThread(id)
+      while model.detail?.thread.id != id || model.selectedThreadId != id {
+        try? await Task.sleep(for: .milliseconds(50))
+      }
+      // The open finishes (its tab, its read mark) after the detail lands.
+      try? await Task.sleep(for: .milliseconds(300))
     }
   }
 }

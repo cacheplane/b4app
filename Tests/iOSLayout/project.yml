@@ -36,6 +36,8 @@ targets:
       - package: b4app
         product: WorkspaceUI
       - package: b4app
+        product: WorkspaceClient
+      - package: b4app
         product: WorkspaceMirror
       - package: b4app
         product: WorkspaceSync
