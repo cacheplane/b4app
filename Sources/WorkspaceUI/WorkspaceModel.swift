@@ -68,11 +68,26 @@ public struct ThreadDetail: Sendable, Equatable {
   public var turns: [Turn]
   public var items: [DisplayItem]
   public var requests: [RuntimeRequest]
+  /// The thread's background tasks, sorted by `(startedAt, id)`.
+  public var backgroundTasks: [BackgroundTask] = []
 
   public var activeTurn: Turn? { turns.last { $0.status != .terminal } }
 
   /// Agents the thread's turns started that are still running, summed over its turns.
   public var openWork: Int { turns.reduce(0) { $0 + $1.openWork } }
+
+  static func ordered(_ tasks: [BackgroundTask]) -> [BackgroundTask] {
+    tasks.sorted { ($0.startedAt, $0.id) < ($1.startedAt, $1.id) }
+  }
+
+  mutating func upsert(_ task: BackgroundTask) {
+    if let index = backgroundTasks.firstIndex(where: { $0.id == task.id }) {
+      backgroundTasks[index] = task
+    } else {
+      backgroundTasks.append(task)
+    }
+    backgroundTasks = Self.ordered(backgroundTasks)
+  }
 
   mutating func upsert(_ item: DisplayItem) {
     if let index = items.firstIndex(where: { $0.id == item.id }) {
@@ -1228,7 +1243,8 @@ public final class WorkspaceModel {
       }
       let requests = projectRequests(read, revision: requestRevision)
       let next = ThreadDetail(
-        thread: read.thread, turns: read.turns, items: read.items, requests: requests)
+        thread: read.thread, turns: read.turns, items: read.items, requests: requests,
+        backgroundTasks: ThreadDetail.ordered(read.backgroundTasks))
       // A reload of the open thread mid-reply keeps the text streamed so far: the next delta appends
       // to it, and only a completion or the turn's end ends it, as without the reload.
       keepStreams(from: detail, to: next)
@@ -1314,7 +1330,8 @@ public final class WorkspaceModel {
     noteThreadList()
     if detail?.thread.id == id {
       let next = ThreadDetail(
-        thread: read.thread, turns: read.turns, items: read.items, requests: requests)
+        thread: read.thread, turns: read.turns, items: read.items, requests: requests,
+        backgroundTasks: ThreadDetail.ordered(read.backgroundTasks))
       keepStreams(from: detail, to: next)
       detail = next
     }
@@ -1678,13 +1695,16 @@ public final class WorkspaceModel {
     let requests = projectRequests(read, revision: requestRevision)
     if neighbourIds.contains(threadId) {
       showNeighbour(
-        ThreadDetail(thread: read.thread, turns: read.turns, items: read.items, requests: requests),
+        ThreadDetail(
+          thread: read.thread, turns: read.turns, items: read.items, requests: requests,
+          backgroundTasks: ThreadDetail.ordered(read.backgroundTasks)),
         for: threadId, serial: neighbourSerial)
     }
     if var current = detail, current.thread.id == threadId {
       current.turns = read.turns
       current.items = read.items
       current.requests = requests
+      current.backgroundTasks = ThreadDetail.ordered(read.backgroundTasks)
       // No turn runs any more: a stream whose `turn.finished` never arrived does not stay live. A
       // read issued before the running turn was known lacks it, and says nothing about it.
       if current.activeTurn == nil, !predatesRunningTurn(threadId, turns: read.turns) {
@@ -2003,6 +2023,16 @@ public final class WorkspaceModel {
         store(thread)
         if detail?.thread.id == thread.id { reloadRemoteDraftIfIdle(threadId: thread.id) }
         scheduleRefetch(threadId: thread.id)
+      }
+    case .backgroundTaskChanged:
+      if let task = try? event.payload["backgroundTask"]?.decode(BackgroundTask.self),
+        detail?.thread.id == task.threadId
+      {
+        detail?.upsert(task)
+      }
+    case .backgroundTaskRemoved:
+      if let id = event.payload["id"]?.stringValue, detail?.thread.id == event.threadId {
+        detail?.backgroundTasks.removeAll { $0.id == id }
       }
     case .environmentChanged:
       Task { await refreshEnvironments() }

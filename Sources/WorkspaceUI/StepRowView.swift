@@ -77,6 +77,7 @@ struct StepRowView: View {
       HStack(alignment: stacked ? .firstTextBaseline : .center, spacing: LLA.Space.s) {
         mark
         title
+        note
       }
       .frame(maxWidth: stacked ? nil : .infinity, alignment: .leading)
       time
@@ -103,6 +104,17 @@ struct StepRowView: View {
       .truncationMode(.tail)
       .fixedSize(horizontal: false, vertical: stacked)
       .accessibilityLabel(row.spoken)
+  }
+
+  @ViewBuilder private var note: some View {
+    if let note = row.note {
+      Text(note)
+        .font(LLAFont.caption)
+        .foregroundStyle(LLA.Color.muted)
+        .lineLimit(1)
+        .fixedSize()
+        .accessibilityHidden(true)
+    }
   }
 
   /// The title is a command or a path: a command, or a tool use that names one.

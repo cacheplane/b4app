@@ -9,7 +9,7 @@ enum WorkspaceArchive {
   static let protocolSchema = "generation_epochs_v1"
   static let dataTables = [
     "localServers", "environments", "environmentFolders", "connections", "threads", "appFolders", "turns",
-    "displayItems",
+    "displayItems", "backgroundTasks",
     "runtimeRequests", "drafts", "devices", "changes", "columnClocks", "settings", "usageReadings",
     "tokenUsage", "connectionUsage", "threadDeletes", "viewSettings", "protocolSubscriptions",
     "protocolRunSegments",
@@ -25,7 +25,7 @@ enum WorkspaceArchive {
     "0001_init", "0002_changes", "0003_hub", "0004_organisation", "0005_relay", "0006_usage",
     "0007_connection_usage", "0008_thread_delete", "0009_thread_runtime_choice", "0010_owned_rows",
     "0011_environments", "0012_app_folders", "0013_view_settings", "0014_connection_commands",
-    "0015_density", "0016_turn_open_work", "0017_agent_protocol",
+    "0015_density", "0016_turn_open_work", "0017_agent_protocol", "0018_background_tasks",
   ]
   enum Rejection: Error { case invalid, future, joined, notEmpty }
   struct Schema {
@@ -34,10 +34,12 @@ enum WorkspaceArchive {
     let context: [String]
     var tables: [String] { context + data }
   }
-  // Fixed inventory from bundled0001–0017 column declarations; no SQL parser runs in production.
+  // Fixed inventory from bundled0001–0018 column declarations; no SQL parser runs in production.
   // Missing/unknown columns fail closed rather than silently discarding owner obligations.
   private static let currentColumns: [String: String] = [
     "appFolders": "path threadId createdAt",
+    "backgroundTasks":
+      "id threadId turnId displayItemId parentTaskId runtime kind nativeId stopHandle status endReason title details stopRequestedAt startedAt endedAt updatedAt",
     "changes": "seq deviceId wall table rowId op column value synced hlc",
     "columnClocks": "table rowId column hlc",
     "connectionUsage": "connectionId reading tokens updatedAt",
@@ -71,7 +73,7 @@ enum WorkspaceArchive {
     "settings": "key value",
     "threadDeletes": "threadId state attempts nextAttemptAt lastError updatedAt",
     "threads":
-      "id connectionId nativeThreadId nativeScope title context pinned archived continuity createdAt updatedAt environmentId readTurnId userDeletedAt model permission",
+      "id connectionId nativeThreadId nativeScope title context pinned archived continuity createdAt updatedAt environmentId readTurnId userDeletedAt model permission tasksSeenAt",
     "tokenUsage": "turnId connectionId recordedAt totalTokens",
     "turns":
       "id threadId operationId nativeTurnId inputRef status submission outcome createdAt updatedAt openWork origin",
@@ -80,6 +82,7 @@ enum WorkspaceArchive {
   ]
   private static let tableSince: [String: Int] = [
     "appFolders": 12,
+    "backgroundTasks": 18,
     "changes": 2,
     "columnClocks": 4,
     "connectionUsage": 7,
@@ -118,7 +121,9 @@ enum WorkspaceArchive {
       "protocolRetiredAt": 17, "protocolRetiredReason": 17,
     ],
     "hubLink": ["ownedAs": 10],
-    "threads": ["environmentId": 4, "readTurnId": 4, "userDeletedAt": 8, "model": 9, "permission": 9],
+    "threads": [
+      "environmentId": 4, "readTurnId": 4, "userDeletedAt": 8, "model": 9, "permission": 9, "tasksSeenAt": 18,
+    ],
   ]
   static func schema(_ names: [String]) throws -> Schema {
     guard names.count <= migrations.count else { throw Rejection.future }
@@ -219,7 +224,7 @@ enum WorkspaceArchive {
     guard try Migrator.files().map(\.name) == migrations else { throw Rejection.future }
     let schema = try schema(Migrator.recorded(c))
     guard present == Set(schema.tables) else { throw Rejection.invalid }
-    if schema.migrations.count == 17 { try Migrator.validateProtocolGenerationSchema(c) }
+    if schema.migrations.count >= 17 { try Migrator.validateProtocolGenerationSchema(c) }
     for table in schema.tables {
       let actual = Set(
         try c.execute(
@@ -244,7 +249,7 @@ enum WorkspaceArchive {
       "format": format, "version": version, "at": Timestamp.now(), "purpose": purpose,
       "migrations": schema.migrations, "requiredTables": schema.data, "sourceContextTables": schema.context,
     ]
-    if schema.migrations.count == 17 { header["protocolSchema"] = protocolSchema }
+    if schema.migrations.count >= 17 { header["protocolSchema"] = protocolSchema }
     try line(header)
     try headerWritten?()
     var counts = Dictionary(uniqueKeysWithValues: schema.tables.map { ($0, 0) })
@@ -305,7 +310,7 @@ enum WorkspaceArchive {
       var headerFields: Set<String> = [
         "format", "version", "at", "purpose", "migrations", "requiredTables", "sourceContextTables",
       ]
-      if schema.migrations.count == 17 {
+      if schema.migrations.count >= 17 {
         headerFields.insert("protocolSchema")
         guard header.object["protocolSchema"] as? String == protocolSchema else { throw Rejection.invalid }
       }

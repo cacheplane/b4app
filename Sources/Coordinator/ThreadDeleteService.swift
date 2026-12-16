@@ -30,11 +30,13 @@ extension SessionService {
     return ThreadCreate.Result(thread: thread)
   }
 
-  /// Ask the deleted thread's open work to stop, then end its unresolved turn. A live one is interrupted through its adapter (the
+  /// Ask the deleted thread's background tasks (reason `threadDeleted`) and open work to stop, then end
+  /// its unresolved turn. A live one is interrupted through its adapter (the
   /// thread commands refuse a deleted thread, so not through `turnInterrupt`), asking again once the
   /// runtime has named the turn, and given up to 10 seconds to end. Whatever is still unresolved after
   /// that, or was already `reconciling`, is ended here as cancelled: nothing would ever show or resolve it.
   private func stopTurn(of thread: ConversationThread, connection: Connection?) async {
+    _ = await context.backgroundTasks?.stopAll(threadId: thread.id, reason: "threadDeleted")
     await stopOpenWork(of: thread, connection: connection)
     guard let active = try? db.activeTurn(threadId: thread.id) else { return }
     if active.status != .reconciling, let connection, connection.enabled,

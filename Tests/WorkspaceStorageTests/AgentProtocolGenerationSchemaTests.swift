@@ -183,7 +183,8 @@ struct AgentProtocolGenerationSchemaTests {
     try Self.withFixture { f in
       try Self.seed(f, count: 17, oldThirteen: true)
       try Self.seedOwner(f)
-      #expect(try Migrator.recorded(f.raw) == AgentProtocolFoundationFixture.migrations)
+      #expect(
+        try Migrator.recorded(f.raw) == Array(AgentProtocolFoundationFixture.migrations.prefix(17)))
       try Self.assertRefusal(f)
     }
   }
