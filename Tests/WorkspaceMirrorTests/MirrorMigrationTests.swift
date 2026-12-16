@@ -89,17 +89,6 @@ private func writeVersion1File(_ path: String) throws {
   try raw.exec("COMMIT")
 }
 
-extension MirrorStore {
-  /// A stored background task, read directly (the typed reads arrive with a later task).
-  fileprivate func backgroundTaskRow(id: String) throws -> BackgroundTask? {
-    try locked {
-      try one(
-        BackgroundTask.self, "backgroundTasks", #"SELECT * FROM "backgroundTasks" WHERE "id" = ?"#,
-        [.text(id)])
-    }
-  }
-}
-
 @Suite struct MirrorMigrationTests {
   @Test func aNewFileIsCreatedAtTheCurrentVersion() throws {
     let path = temporaryPath()
@@ -537,7 +526,7 @@ extension MirrorStore {
     #expect(try store.thread(id: "thread-1")?.tasksSeenAt == nil)
     let batch = try store.apply([try fixtureAsStored()[15]])
     #expect(batch.skipped == 0)
-    let task = try #require(try store.backgroundTaskRow(id: "task-1"))
+    let task = try #require(try store.backgroundTask(id: "task-1"))
     #expect(task.details["url"] == "http://localhost:5173")
   }
 
@@ -555,7 +544,7 @@ extension MirrorStore {
     _ = try reopened.applySnapshot(
       SnapshotResponse(changes: [fixture[0], fixture[1], fixture[15]], clocks: [], next: 90))
     #expect(!reopened.snapshotOwed)
-    #expect(try reopened.backgroundTaskRow(id: "task-1") != nil)
+    #expect(try reopened.backgroundTask(id: "task-1") != nil)
     let again = try MirrorStore(path: path)
     #expect(!again.snapshotOwed)
   }

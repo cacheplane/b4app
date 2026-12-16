@@ -252,7 +252,9 @@ public final class MirrorStore: @unchecked Sendable {
   /// that ask for approval (`RuntimeRequestKind.isApproval`), and the newest of the thread's
   /// `createdAt` and its latest turn's and latest request's `updatedAt`, all compared bytewise, the
   /// same as the Mac's query, and `openWork`, the sum of the thread's turns' open work (a null counts
-  /// as 0). Callers append a WHERE clause on `t`.
+  /// as 0), `runningTasks` (tasks that are running or stopping) and `failedTasks` (failed, or lost as vanished
+  /// or runtimeExited, ended after the thread's `tasksSeenAt` or the thread has none; a null `endedAt`
+  /// never compares greater, as in the Mac's query). Callers append a WHERE clause on `t`.
   static let threadWithActivity = """
     SELECT t.*, d."name" AS "ownerDeviceName", json_object(
       'latestTurnId', lt."id",
@@ -264,6 +266,13 @@ public final class MirrorStore: @unchecked Sendable {
         SELECT count(*) FROM "runtimeRequests" WHERE "threadId" = t."id" AND "state" = 'pending'
           AND "kind" IN ('command_approval', 'file_change_approval', 'tool_permission')),
       'openWork', (SELECT coalesce(sum("openWork"), 0) FROM "turns" WHERE "threadId" = t."id"),
+      'runningTasks', (
+        SELECT count(*) FROM "backgroundTasks" WHERE "threadId" = t."id"
+          AND "status" IN ('running', 'stopping')),
+      'failedTasks', (
+        SELECT count(*) FROM "backgroundTasks" WHERE "threadId" = t."id"
+          AND ("status" = 'failed' OR ("status" = 'lost' AND "endReason" IN ('vanished', 'runtimeExited')))
+          AND (t."tasksSeenAt" IS NULL OR "endedAt" > t."tasksSeenAt")),
       'lastActivityAt', max(
         t."createdAt", coalesce(lt."updatedAt", ''),
         coalesce((SELECT max("updatedAt") FROM "runtimeRequests" WHERE "threadId" = t."id"), ''))
