@@ -182,3 +182,33 @@ import Testing
     #expect(ThreadTabs.load(from: preferences).tabs.isEmpty)
   }
 }
+
+/// The strip draws the thread on screen as its own filled tab (the Codex async questions design,
+/// amending D-288), and leads with the open thread's alerts.
+@Suite struct ThreadTabStripEntriesTests {
+  private func tabs(_ ids: [String], current: String? = nil) -> ThreadTabs {
+    var tabs = ThreadTabs()
+    for id in ids { tabs.open(id) }
+    if let current { tabs.land(on: current) }
+    return tabs
+  }
+
+  @Test func stripIncludesTheCurrentTabInOrder() {
+    let t = tabs(["a", "b", "c"], current: "b")
+    #expect(t.stripEntries == [.tab("a"), .current("b"), .tab("c")])
+  }
+
+  @Test func stripShowsWithASingleTab() {
+    let t = tabs(["a"], current: "a")
+    #expect(t.stripEntries == [.current("a")])
+    #expect(ThreadTabs.showsStrip(entries: t.stripEntries, alerts: 0))
+  }
+
+  @Test func newThreadComposerKeepsTodaysRule() {
+    var t = tabs(["a"], current: "a")
+    t.leaveToList()
+    #expect(t.stripEntries == [.tab("a")])
+    #expect(ThreadTabs.showsStrip(entries: t.stripEntries, alerts: 0))
+    #expect(!ThreadTabs.showsStrip(entries: [], alerts: 0))
+  }
+}

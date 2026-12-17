@@ -27,6 +27,13 @@ struct QuestionDraft: Equatable {
   }
 }
 
+/// Something in the open thread that needs the owner, leading the iPhone's tab strip: today the hidden
+/// question card ("question"); its tap shows the card again.
+struct StripAlert: Equatable, Identifiable {
+  var id: String
+  var text: String
+}
+
 /// Codex's async questions in the open thread (the Codex async questions design): the floating card,
 /// its Hide, the Mac's chip and the iPhone strip's alert read these.
 extension WorkspaceModel {
@@ -66,6 +73,12 @@ extension WorkspaceModel {
     let itemId = request.payload["request"]?["itemId"]?.stringValue ?? request.nativeRequestId
     guard let asked = detail.items.first(where: { $0.nativeItemId == itemId }) else { return false }
     return detail.items.contains { $0.turnId == turnId && $0.sequence > asked.sequence }
+  }
+
+  /// The strip's alerts for the thread on screen: a question card hidden into the strip.
+  func stripAlerts(threadId: String) -> [StripAlert] {
+    guard isQuestionCardHidden(threadId: threadId) else { return [] }
+    return [StripAlert(id: "question", text: Self.stripAlertText(count: questionCount(threadId: threadId)))]
   }
 
   static func questionChipText(count: Int) -> String {

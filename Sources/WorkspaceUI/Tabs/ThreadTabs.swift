@@ -48,6 +48,22 @@ struct ThreadTabs: Codable, Equatable {
     return (rest, index)
   }
 
+  /// One place in the strip: another tab, or the thread on screen (drawn filled, so the owner sees
+  /// where they are; the Codex async questions design, amending D-288).
+  enum StripEntry: Equatable {
+    case tab(String)
+    case current(String)
+  }
+
+  /// Every tab in order, the one on screen marked; all plain while the list or new-thread composer shows.
+  var stripEntries: [StripEntry] {
+    tabs.map { onScreen && $0.id == current ? .current($0.id) : .tab($0.id) }
+  }
+
+  /// The strip shows with any tab in it (the thread on screen alone included) or an alert. In the
+  /// new-thread composer nothing is current, so it needs another tab, as before.
+  static func showsStrip(entries: [StripEntry], alerts: Int) -> Bool { !entries.isEmpty || alerts > 0 }
+
   func neighbour(of id: String, _ side: Side) -> String? {
     guard let index = tabs.firstIndex(where: { $0.id == id }) else { return nil }
     let next = side == .left ? index - 1 : index + 1

@@ -9,7 +9,9 @@ import WorkspaceProtocol
 @Suite @MainActor struct AsyncQuestionModelTests {
   private let thread = ConversationThread(id: "th", connectionId: "c", nativeThreadId: "native")
 
-  private func question(_ id: String, at: Double = 0, item: String = "item_ask", options: JSONValue = ["A", "B"])
+  private func question(
+    _ id: String, at: Double = 0, item: String = "item_ask", options: JSONValue = ["A", "B"]
+  )
     -> RuntimeRequest
   {
     RuntimeRequest(
@@ -32,7 +34,8 @@ import WorkspaceProtocol
   }
 
   private func model(
-    _ transport: ScriptedTransport, requests: [RuntimeRequest], turns: [Turn]? = nil, items: [DisplayItem] = []
+    _ transport: ScriptedTransport, requests: [RuntimeRequest], turns: [Turn]? = nil,
+    items: [DisplayItem] = []
   ) async throws -> WorkspaceModel {
     transport.set(
       connections: [Connection(id: "c", kind: .codex, label: "Codex", target: "", status: .ready)],
@@ -121,7 +124,8 @@ import WorkspaceProtocol
     let transport = ScriptedTransport()
     var resolved = question("q1")
     resolved.state = .resolved
-    transport.script(.requestRespond, [.result(try JSONValue(encoding: RequestRespond.Result(request: resolved)))])
+    transport.script(
+      .requestRespond, [.result(try JSONValue(encoding: RequestRespond.Result(request: resolved)))])
     let model = try await model(transport, requests: [question("q1")])
     await model.dismissQuestion(requestId: "q1")
     let sent = try #require(transport.recorded(.requestRespond).first)
@@ -148,6 +152,23 @@ import WorkspaceProtocol
     let asked = question("q1")
     let model = try await model(ScriptedTransport(), requests: [asked], turns: [turn(.terminal)])
     #expect(model.movedOn(asked))
+    await model.disconnect()
+  }
+}
+
+extension AsyncQuestionModelTests {
+  @Test func aHiddenQuestionLeadsTheStrip() async throws {
+    let model = try await model(ScriptedTransport(), requests: [question("q1")])
+    #expect(model.stripAlerts(threadId: "th").isEmpty)
+    model.hideQuestionCard(threadId: "th")
+    #expect(model.stripAlerts(threadId: "th") == [StripAlert(id: "question", text: "Question")])
+    await model.disconnect()
+  }
+
+  @Test func noAlertWhenTheCardShows() async throws {
+    let model = try await model(ScriptedTransport(), requests: [question("q1")])
+    model.showQuestionCard(threadId: "th")
+    #expect(model.stripAlerts(threadId: "th").isEmpty)
     await model.disconnect()
   }
 }
