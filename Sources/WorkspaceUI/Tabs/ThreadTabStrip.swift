@@ -61,6 +61,7 @@
     /// reads as scrolled, not clipped.
     @State private var scrolledUnder = ScrolledUnder()
     private static let gapId = "tab-gap"
+    private static let trackId = "tab-track"
     /// How far in from an end its fade runs.
     private static let fade: CGFloat = 32
 
@@ -135,6 +136,7 @@
             }
           }
           .padding(.horizontal, max(endInset, LLA.Space.m))
+          .id(Self.trackId)
           .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { contentWidth = $0 }
         }
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
@@ -153,8 +155,13 @@
         .clipShape(.capsule)
         .onChange(of: entries.map(\.id), initial: true) { _, ids in
           guard ids.contains(Self.gapId) else { return }
-          // The current tab last: the track's end, so it and the tab beside it show whole.
-          proxy.scrollTo(Self.gapId, anchor: ids.last == Self.gapId ? .trailing : .center)
+          // The current tab last: the track's very end, its inset included, so the pill is clear of the
+          // trailing fade and the tab beside it shows whole.
+          if ids.last == Self.gapId {
+            proxy.scrollTo(Self.trackId, anchor: .trailing)
+          } else {
+            proxy.scrollTo(Self.gapId, anchor: .center)
+          }
         }
       }
     }
