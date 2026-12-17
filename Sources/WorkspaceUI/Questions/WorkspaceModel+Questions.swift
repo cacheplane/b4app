@@ -1,0 +1,76 @@
+import Foundation
+import WorkspaceProtocol
+
+/// What the owner has chosen and typed on an async question card: a choice per question (its first
+/// option to start) and free text, which replaces the choice when it is not blank.
+struct QuestionDraft: Equatable {
+  var choice: [String: String] = [:]
+  var typed: [String: String] = [:]
+
+  init(questions: [AsyncQuestion]) {
+    for question in questions {
+      if let first = question.options.first { choice[question.id] = first }
+    }
+  }
+
+  func answers(for questions: [AsyncQuestion]) -> [String: [String]] {
+    var answers: [String: [String]] = [:]
+    for question in questions {
+      let text = (typed[question.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      if !text.isEmpty {
+        answers[question.id] = [text]
+      } else if let picked = choice[question.id] {
+        answers[question.id] = [picked]
+      }
+    }
+    return answers
+  }
+}
+
+/// Codex's async questions in the open thread (the Codex async questions design): the floating card,
+/// its Hide, the Mac's chip and the iPhone strip's alert read these.
+extension WorkspaceModel {
+  /// The open thread's pending async questions, oldest first; empty for any other thread.
+  func asyncQuestions(threadId: String) -> [RuntimeRequest] {
+    guard let detail, detail.thread.id == threadId else { return [] }
+    return detail.requests
+      .filter { $0.state == .pending && AsyncQuestions.isAsync($0.payload) }
+      .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+  }
+
+  /// The questions inside them (one request may ask several).
+  func questionCount(threadId: String) -> Int {
+    asyncQuestions(threadId: threadId).reduce(0) { $0 + max(1, AsyncQuestions.questions($1.payload).count) }
+  }
+
+  /// Hidden until a question arrives that was not open when the owner hid the card, or the thread is left.
+  func isQuestionCardHidden(threadId: String) -> Bool {
+    let open = Set(asyncQuestions(threadId: threadId).map(\.id))
+    guard let hidden = hiddenQuestions[threadId], !open.isEmpty else { return false }
+    return open.isSubset(of: hidden)
+  }
+
+  func hideQuestionCard(threadId: String) {
+    hiddenQuestions[threadId] = Set(asyncQuestions(threadId: threadId).map(\.id))
+  }
+
+  func showQuestionCard(threadId: String) { hiddenQuestions[threadId] = nil }
+
+  /// Dismiss: the question ends and Codex is sent nothing.
+  func dismissQuestion(requestId: String) async { await decline(requestId: requestId) }
+
+  /// Codex carried on after asking: its turn ended, or something came after the question in it.
+  func movedOn(_ request: RuntimeRequest) -> Bool {
+    guard let detail, let turnId = request.turnId else { return false }
+    if detail.turns.first(where: { $0.id == turnId })?.status == .terminal { return true }
+    let itemId = request.payload["request"]?["itemId"]?.stringValue ?? request.nativeRequestId
+    guard let asked = detail.items.first(where: { $0.nativeItemId == itemId }) else { return false }
+    return detail.items.contains { $0.turnId == turnId && $0.sequence > asked.sequence }
+  }
+
+  static func questionChipText(count: Int) -> String {
+    count == 1 ? "Codex asked a question" : "Codex asked \(count) questions"
+  }
+
+  static func stripAlertText(count: Int) -> String { count == 1 ? "Question" : "\(count) Questions" }
+}

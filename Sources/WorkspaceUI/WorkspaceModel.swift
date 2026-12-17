@@ -134,6 +134,8 @@ public final class WorkspaceModel {
   /// A stop or restart the coordinator refused because a turn is running; the view confirms force.
   public var pendingForceStop: (serverId: String, restart: Bool, threadIds: [String])?
   public private(set) var detail: ThreadDetail?
+  /// Per thread, the async questions open when the owner hid their card (in memory, this device only).
+  var hiddenQuestions: [String: Set<String>] = [:]
   /// The open thread's streaming assistant messages, by native item id. Outside `detail`, so a delta
   /// does not reassign it and re-evaluate the whole transcript.
   public let streams: MessageStreamStore
@@ -274,6 +276,7 @@ public final class WorkspaceModel {
     didSet {
       if selectedThreadId != oldValue {
         backgroundPage = nil
+        if let oldValue { hiddenQuestions[oldValue] = nil }
         holdSelectedState(restart: true)
       }
       if selectedThreadId == nil { leaveTabsToList() }
@@ -1935,6 +1938,21 @@ public final class WorkspaceModel {
         RequestRespond.self, RequestRespond.Params(requestId: requestId, answers: answers),
         options: Self.mutation()
       ).request
+    }
+    settle(answered, context: context)
+  }
+
+  /// Decline a request: for a Codex async question, Dismiss (nothing is sent to Codex).
+  public func decline(requestId: String) async {
+    guard canRespond(requestId: requestId) else { return }
+    let params = RequestRespond.Params(requestId: requestId, decline: true)
+    if relaysThroughHub {
+      await relayRespond(params)
+      return
+    }
+    let context = requestReplyContext(requestId: requestId)
+    let answered = await perform {
+      try await $0.request(RequestRespond.self, params, options: Self.mutation()).request
     }
     settle(answered, context: context)
   }
