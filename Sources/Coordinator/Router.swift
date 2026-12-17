@@ -308,7 +308,8 @@ public actor Router {
           fromAnotherDevice: false))
     case .turnInterrupt:
       return try JSONValue(
-        encoding: try await sessions.turnInterrupt(try command.params(for: TurnInterrupt.self)))
+        encoding: try await sessions.turnInterrupt(
+          try command.params(for: TurnInterrupt.self), operationId: command.envelope.operationId))
     case .backgroundTaskStop:
       return try JSONValue(
         encoding: try await scope.backgroundTasks.stop(try command.params(for: BackgroundTaskStop.self)))

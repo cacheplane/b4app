@@ -30,6 +30,8 @@ public actor SessionService {
     public var threadDeleteSweep: Duration
     /// The account's background tasks; the projection hands it the adapters' task events.
     public var backgroundTasks: BackgroundTaskService?
+    // Supplied only by an isolated qualification owner. Production construction leaves this nil.
+    var protocolTransport: ProtocolConversation.Transport?
     var currentProtocolAccount: (@Sendable () -> AccountRow?)?
 
     public init(
@@ -70,11 +72,12 @@ public actor SessionService {
     .unsupportedCapability,
     "This B4 connection is historical and read-only. Use an upgraded Agent Protocol connection for new conversations.",
     details: ["reason": "agent_protocol_cutover"])
-  private static let protocolUnavailableError = WorkspaceError(
+  static let protocolUnavailableError = WorkspaceError(
     .unsupportedCapability, "Agent Protocol execution is not available in this build.")
 
   let context: Context
   var adapters: [String: any AgentAdapter] = [:]
+  var protocolConversations: [Data: (owner: ProtocolConversation, task: Task<Void, Never>)] = [:]
   var protocolObserverCancellations: [Data: @Sendable () -> Void] = [:]
   var protocolObservers: [Data: UUID] = [:]
   var protocolAnswersInFlight: Set<Data> = []
@@ -218,6 +221,11 @@ public actor SessionService {
 
   /// The one shutdown's work (`shutdown`).
   private func shutDownOnce() async {
+    for conversation in protocolConversations.values {
+      conversation.owner.close()
+      conversation.task.cancel()
+    }
+    protocolConversations.removeAll()
     stagedProtocolProfiles.removeAll()
     protocolObservers.removeAll()
     for cancel in protocolObserverCancellations.values { cancel() }
@@ -406,6 +414,14 @@ public actor SessionService {
   func threadCreate(
     _ params: ThreadCreate.Params, model: String?, permission: String?
   ) async throws -> ThreadCreate.Result {
+    if let connection = try db.connection(id: params.connectionId), connection.kind == .agentProtocol {
+      guard model == nil, permission == nil, params.workingDirectory == nil else {
+        throw Self.protocolUnavailableError
+      }
+      let id = params.threadId ?? UUID().uuidString.lowercased()
+      let thread = try await createProtocolConversation(connection, id: id, title: params.title)
+      return ThreadCreate.Result(thread: thread)
+    }
     let (connection, adapter) = try connectionAndAdapter(id: params.connectionId)
     if let outage = await managedServerOutage(connection) { throw outage }
     let threadId = params.threadId ?? UUID().uuidString.lowercased()
@@ -666,7 +682,12 @@ public actor SessionService {
     guard var thread = try db.thread(id: params.threadId), thread.userDeletedAt == nil else {
       throw WorkspaceError(.notFound, "Thread \(params.threadId) does not exist.")
     }
-    if try db.connection(id: thread.connectionId)?.isProtocolReadOnly == true {
+    let connection = try db.connection(id: thread.connectionId)
+    if connection?.isProtocolReadOnly == true { return try readResult(thread) }
+    if connection?.kind == .agentProtocol {
+      if context.protocolTransport != nil, !params.peek {
+        _ = try? await observeProtocolConversation(thread)
+      }
       return try readResult(thread)
     }
     if let reconciling = try db.activeTurn(threadId: thread.id), reconciling.status == .reconciling {
@@ -690,6 +711,10 @@ public actor SessionService {
       throw WorkspaceError(.notFound, "Connection \(thread.connectionId) does not exist.")
     }
     if connection.isProtocolReadOnly { return try readResult(thread) }
+    if connection.kind == .agentProtocol, context.protocolTransport != nil {
+      try await reconcileProtocolConversation(thread)
+      return try readResult(try db.thread(id: thread.id) ?? thread)
+    }
     if Self.identityChanged(thread: thread, connection: connection) {
       thread = await setContinuity(thread, .identityChanged)
       return try readResult(thread)
@@ -909,6 +934,9 @@ public actor SessionService {
     guard Self.isLowercaseUUID(params.threadId) else {
       throw Self.refusal("The new thread's id is not valid.", reason: "invalid_thread_id")
     }
+    if let connection = try db.connection(id: params.connectionId), connection.kind == .agentProtocol {
+      return try await startProtocolConversation(params, connection: connection, operationId: operationId)
+    }
     // A retry of a start that already made its turn gets that answer, whatever changed since (the
     // connection may have gone offline): refusing it now would tell the caller the send never happened.
     if let turn = try db.turn(operationId: operationId) {
@@ -1022,6 +1050,9 @@ public actor SessionService {
   public func turnSend(_ params: TurnSend.Params, operationId: String) async throws -> TurnSend.Result {
     let text = params.text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else { throw WorkspaceError(.protocolInvalid, "Turn text must not be empty.") }
+    if let thread = try protocolConversationThread(params.threadId) {
+      return try await sendProtocolMessage(thread, text: text, operationId: operationId)
+    }
     if let existing = try priorSend(threadId: params.threadId, operationId: operationId) { return existing }
     let (thread, connection, adapter) = try threadContext(id: params.threadId)
     // A Codex or Claude thread's folder deleted or unmounted since: its runtime has nowhere to work. The
@@ -1417,7 +1448,12 @@ public actor SessionService {
     return TurnSend.Result(turn: turn)
   }
 
-  public func turnInterrupt(_ params: TurnInterrupt.Params) async throws -> TurnSend.Result {
+  public func turnInterrupt(
+    _ params: TurnInterrupt.Params, operationId: String? = nil
+  ) async throws -> TurnSend.Result {
+    if let thread = try protocolConversationThread(params.threadId) {
+      return try await stopProtocolTurn(thread, operationId: operationId)
+    }
     let (thread, _, adapter) = try threadContext(id: params.threadId)
     let active = try db.activeTurn(threadId: thread.id)
     let openWork = try db.turnsWithOpenWork(threadId: thread.id)
@@ -1601,6 +1637,9 @@ public actor SessionService {
       throw WorkspaceError(
         .unsupportedCapability,
         "This request can be allowed once or denied; its runtime offers nothing wider for it.")
+    }
+    if let thread = try protocolConversationThread(request.threadId) {
+      return try await respondToProtocolPrompt(thread, params: params)
     }
     // First answer wins at the runtime: checked and claimed with no suspension point in between.
     guard answering.insert(request.id).inserted else {
