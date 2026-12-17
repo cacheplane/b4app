@@ -202,7 +202,8 @@ This amends D-288 **(owner, option A)**.
 
 ### Upgrade to Codex 0.178.0
 
-- **Schema and docs.** Regenerate the schema (`codex app-server generate-json-schema --experimental`) and update `CodexProtocol`'s header and `docs/compatibility.md`: version, live-tested methods, the async question, and that the adapter minimum stays 0.166.0 **(call)**. 0.166.0 already carries the `delivery` and `questions` fields, and the async path needs nothing newer.
+- **Schema and docs.** Regenerate the schema (`codex app-server generate-json-schema --experimental`) and update `CodexProtocol`'s header and `docs/compatibility.md`: version, live-tested methods, the async question.
+- **Minimum version (owner).** The adapter's minimum becomes 0.178.0 (`CodexInspector.minimumVersion`). An older `codex` is reported `incompatible` ("older than the tested minimum"), as an old Claude Code is. The fake Codex reports 0.178.0. Code and tests that exist only for pre-0.178 behaviour are dropped where 0.178.0 is shown not to need them; a 0.166 quirk the adapter handles stays until a live check on 0.178.0 shows it gone.
 - **The owner's `codex`.** The upgrade itself is the owner's go-ahead, asked in the session before any live test against it.
 - **Fixtures.** `fake-codex.py` scenes:
   - an async question with options;
