@@ -12,6 +12,7 @@ extension MirrorStore {
         try deleteRows()
         try exec(#"DELETE FROM "outbox""#)
         try exec(#"DELETE FROM "devices""#)
+        try exec(#"DELETE FROM "questionDismissals""#)
       }
       clock.deviceId = "local"
     }

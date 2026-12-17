@@ -61,7 +61,7 @@ extension MirrorStore {
   private func requestIsOutstanding(_ id: String) throws -> Bool {
     let rows = try query(
       """
-      SELECT r."state" = 'pending' AND t."userDeletedAt" IS NULL AS "open"
+      SELECT r."state" = 'pending' AND t."userDeletedAt" IS NULL AND NOT \(Self.queuedDismissal) AS "open"
       FROM "runtimeRequests" r JOIN "threads" t ON t."id" = r."threadId" WHERE r."id" = ?
       """, [.text(id)])
     return rows.first?["open"] == .integer(1)

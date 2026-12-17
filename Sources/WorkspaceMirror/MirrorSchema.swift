@@ -86,7 +86,7 @@ enum MirrorSchema {
   static let migrations: [(version: Int, statements: [String])] = [
     (1, version1), (2, version2), (3, version3), (4, version4), (5, version5), (6, version6),
     (7, version7), (8, version8), (9, version9), (10, version10),
-    (11, version11), (12, version12), (13, version13),
+    (11, version11), (12, version12), (13, version13), (14, version14),
   ]
 
   /// M8a's schema.
@@ -386,6 +386,16 @@ enum MirrorSchema {
     #"ALTER TABLE "threads" ADD COLUMN "tasksSeenAt" TEXT"#,
     #"ALTER TABLE "syncState" ADD COLUMN "snapshotOwed" INTEGER NOT NULL DEFAULT 0"#,
     #"UPDATE "syncState" SET "snapshotOwed" = 1 WHERE "cursor" > 0"#,
+  ]
+
+  /// Dismissals of Codex async questions queued on this phone (a swiped notification) until the Mac
+  /// takes them. Local, never synced: no clocks, no outbox.
+  static let version14 = [
+    """
+    CREATE TABLE "questionDismissals" (
+      "requestId" TEXT PRIMARY KEY, "threadId" TEXT NOT NULL, "createdAt" TEXT NOT NULL
+    ) STRICT
+    """
   ]
 
   /// Protocol 2's public profile and retirement metadata. Credentials, grants, operation intents
