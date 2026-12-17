@@ -474,12 +474,14 @@ struct CodexBackgroundTaskLiveTests {
     // What the record says (docs/verification/2026-12-15-codex-background-terminal-live-checks.md).
     // Over four runs `terminate` read -1 three times and 137 once, and the model's Ctrl-C read 130
     // twice and 1 twice; each set below is what was seen. An outside SIGTERM read 143 in those four
-    // runs and 1 once in the Phase B gate (D-309's exit-1 known limit).
+    // runs and 1 once in the Phase B gate (D-309's exit-1 known limit). On 0.178.0 (D-317, two runs)
+    // `terminate` read 1 and 137, `clean` 143 and 1, the model's Ctrl-C 1 twice, and an outside SIGTERM
+    // 1 and 143; -1 was not seen.
     let expected: Set<String>? =
       switch ending {
-      case .terminate: ["-1", "137"]
+      case .terminate: ["-1", "1", "137"]
       case .model: ["1", "130"]
-      case .clean: ["-1"]
+      case .clean: ["-1", "1", "143"]
       case .signal: ["1", "143"]
       case .stdinClose: nil
       }

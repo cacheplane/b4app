@@ -5,8 +5,8 @@ import WorkspaceProtocol
 @testable import CodexAdapter
 
 /// Opt-in live checks of the runtime requests the real `codex app-server` had never been seen to send
-/// through the adapter: a file-change approval (approved, then declined) and a question to the owner
-/// (`item/tool/requestUserInput`), answered. The thread runs on the "Read only" preset, so an edit in its
+/// through the adapter: a file-change approval (approved, then declined) and Codex 0.178.0's async
+/// question to the owner (`request_user_input_async`), answered and left unanswered. The thread runs on the "Read only" preset, so an edit in its
 /// own folder needs an approval. The model is passed on every start and turn (`B4APP_LIVE_CODEX_MODEL`,
 /// default `gpt-6.2-sol`): the owner's configured default is refused for a ChatGPT account. Needs
 /// `codex login`. Enabled only with `B4APP_LIVE_CODEX=1`; never in CI.
@@ -135,51 +135,111 @@ struct CodexRequestsLiveTests {
     await rig.adapter.dispose()
   }
 
-  /// Codex 0.166.0 offers `request_user_input` only in Plan mode, which the app never sets, unless the
-  /// under-development feature `default_mode_request_user_input` is on. This turns it on for this
-  /// app-server alone (a `-c` override through a shim; the owner's configuration is not touched), so the
-  /// adapter's question path runs against the real runtime.
-  @Test func aQuestionToTheOwnerIsAnswered() async throws {
-    let rig = try await Rig.start("question", config: ["features.default_mode_request_user_input=true"])
-    let turnId = try await rig.send(
-      "question",
-      "Use your request_user_input tool to ask me one multiple-choice question: which colour I prefer, "
-        + "with the options Red and Blue. Do not answer it yourself and do not guess. After I answer, reply "
-        + "with exactly the colour I chose and nothing else.")
-    var seen = Set<String>()
-    var answered = false
-    while let request = try await rig.nextRequest(turnId, seen: seen) {
-      seen.insert(request.nativeIds["requestId"]!)
-      let kind = request.payload["kind"]?.stringValue ?? "-"
-      print("live question request:", kind, request.payload["method"]?.stringValue ?? "-")
-      print("live question payload:", request.payload["request"] ?? .null)
-      guard kind == RuntimeRequestKind.userQuestion.rawValue, !answered else {
-        try await rig.respond(request, .decision(.deny))
-        continue
-      }
-      #expect(request.payload["answerable"]?.boolValue == true)
-      let questions = request.payload["request"]?["questions"]?.arrayValue ?? []
-      try #require(!questions.isEmpty, "a question with no questions")
-      var answers: [String: [String]] = [:]
-      for question in questions {
-        let id = try #require(question["id"]?.stringValue, "a question with no id: \(question)")
-        let labels = (question["options"]?.arrayValue ?? []).compactMap { $0["label"]?.stringValue }
-        answers[id] = [labels.first { $0.lowercased().contains("blue") } ?? "Blue"]
-      }
-      try await rig.respond(request, .answers(answers))
-      answered = true
+  /// The prompt that has Codex ask the owner through `request_user_input_async` (Codex 0.178.0 asks
+  /// that way outside Plan mode, which the app never sets).
+  static let askPrompt =
+    "Use your request_user_input_async tool now to ask me one question: which colour I prefer, with the "
+    + "options Red and Blue. Do not answer it yourself and do not guess. When I answer, reply with exactly "
+    + "the colour I chose and nothing else."
+
+  /// The async question the turn opens, or nil when the turn ends first.
+  private func asyncQuestion(_ rig: Rig, _ turnId: String) async throws -> AdapterEvent? {
+    let event = try await rig.events.waitFor(timeout: .seconds(300)) {
+      $0.nativeIds["turnId"] == turnId
+        && ($0.kind == .turnFinished
+          || ($0.kind == .runtimeRequestOpened
+            && $0.payload["method"]?.stringValue == CodexEventTranslator.asyncQuestionMethod))
     }
-    let finished = try await rig.finished(turnId)
-    let said = await rig.answer(turnId)
-    print("live question outcome:", finished.payload["outcome"]?.stringValue ?? "-", "answer:", said)
-    if !answered {
-      for event in await rig.events.events where event.nativeIds["turnId"] == turnId {
-        print("live question event:", event.kind.rawValue, "\(event.payload)".prefix(400))
+    guard event.kind == .runtimeRequestOpened else {
+      for each in await rig.events.events where each.nativeIds["turnId"] == turnId {
+        print("live async event:", each.kind.rawValue, "\(each.payload)".prefix(400))
       }
+      return nil
     }
-    #expect(answered, "Codex did not ask a question")
+    print("live async payload:", event.payload["request"] ?? .null)
+    #expect(event.payload["kind"]?.stringValue == RuntimeRequestKind.userQuestion.rawValue)
+    #expect(event.payload["answerable"]?.boolValue == true)
+    #expect(AsyncQuestions.isAsync(event.payload))
+    #expect(event.nativeIds["requestId"] == event.nativeIds["itemId"])
+    return event
+  }
+
+  /// Codex asks without waiting for the app: the request opens, `respond` refuses it (the answer is a
+  /// message), and a steer with the answer (or, when Codex already went on, a new turn) is followed.
+  @Test func anAsyncQuestionIsAnsweredBySteer() async throws {
+    let rig = try await Rig.start("async")
+    let turnId = try await rig.send("async", Self.askPrompt)
+    let opened = try #require(try await asyncQuestion(rig, turnId), "Codex did not ask")
+    let questions = AsyncQuestions.questions(opened.payload)
+    try #require(!questions.isEmpty)
+    let options = questions[0].options
+    print("live async question:", questions[0].title, options)
+    await #expect(throws: WorkspaceError.self) { try await rig.respond(opened, .answers(["q0": ["Blue"]])) }
+
+    let answer = try #require(
+      AsyncQuestions.answerText(
+        questions, answers: ["q0": [options.first { $0.lowercased() == "blue" } ?? "Blue"]]))
+    var answeredIn = turnId
+    let ended = await rig.events.events.contains {
+      $0.kind == .turnFinished && $0.nativeIds["turnId"] == turnId
+    }
+    if !ended, rig.adapter.canSteer {
+      do {
+        try await rig.adapter.steer(
+          rig.ref, turn: ActiveTurnRef(nativeTurnId: turnId), text: answer, itemId: UUID().uuidString)
+        print("live async: answered by steer")
+      } catch {
+        print("live async: the steer was refused (\(error)); answering with a new turn")
+        _ = try await rig.finished(turnId)
+        answeredIn = try await rig.send("async-answer", answer)
+      }
+    } else {
+      _ = try await rig.finished(turnId)
+      answeredIn = try await rig.send("async-answer", answer)
+      print("live async: answered with a new turn")
+    }
+    let finished = try await rig.finished(answeredIn)
+    let said = await rig.answer(answeredIn)
+    print("live async outcome:", finished.payload["outcome"]?.stringValue ?? "-", "answer:", said)
     #expect(finished.payload["outcome"]?.stringValue == "completed", "\(finished.payload)")
     #expect(said.lowercased().contains("blue"), "the answer did not follow the owner's choice")
+    let ends = await rig.events.events.filter {
+      ($0.kind == .runtimeRequestResolved || $0.kind == .runtimeRequestExpired)
+        && $0.nativeIds["requestId"] == opened.nativeIds["requestId"]
+    }
+    #expect(ends.isEmpty, "the adapter ended an async question itself")
+    await rig.adapter.dispose()
+  }
+
+  /// Left unanswered past Codex's wait (about 30 s), the question is never ended by the adapter: only
+  /// the owner ends it, through the coordinator. Told not to guess, Codex may go on waiting in a tool
+  /// rather than end the turn (seen live on 0.178.0), so the turn is given 120 s and then interrupted,
+  /// and the question still stands either way.
+  @Test func anUnansweredAsyncQuestionStaysPending() async throws {
+    let rig = try await Rig.start("async-unanswered")
+    let turnId = try await rig.send("async-unanswered", Self.askPrompt)
+    let opened = try #require(try await asyncQuestion(rig, turnId), "Codex did not ask")
+    let finished = try? await rig.events.waitFor(timeout: .seconds(120)) {
+      $0.kind == .turnFinished && $0.nativeIds["turnId"] == turnId
+    }
+    for tool in await rig.events.events where tool.kind == .toolStarted && tool.nativeIds["turnId"] == turnId
+    {
+      print("live async-unanswered tool:", "\(tool.payload)".prefix(300))
+    }
+    if let finished {
+      print("live async-unanswered: the turn ended:", finished.payload["outcome"]?.stringValue ?? "-")
+      print("live async-unanswered answer:", await rig.answer(turnId))
+    } else {
+      print("live async-unanswered: still running after 120 s; interrupting")
+      _ = try await rig.adapter.interrupt(rig.ref, turn: ActiveTurnRef(nativeTurnId: turnId))
+      let stopped = try await rig.finished(turnId)
+      print("live async-unanswered: interrupted:", stopped.payload["outcome"]?.stringValue ?? "-")
+    }
+    let ends = await rig.events.events.filter {
+      ($0.kind == .runtimeRequestResolved || $0.kind == .runtimeRequestExpired)
+        && $0.nativeIds["requestId"] == opened.nativeIds["requestId"]
+    }
+    #expect(ends.isEmpty, "the adapter ended an async question itself")
     await rig.adapter.dispose()
   }
 }

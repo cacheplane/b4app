@@ -116,7 +116,10 @@ struct CodexTerminalTracker: Sendable {
   /// `failed`. Without a code, Codex's own `completed` is believed and anything else is `stopped`.
   ///
   /// Known limit: the model stopping its own terminal sometimes exits 1, which cannot be told apart from
-  /// a real failure, and reads as `failed`.
+  /// a real failure, and reads as `failed`. On Codex 0.178.0 (D-317) the codes moved: `terminate` exited
+  /// 1 or 137, `clean` 143 or 1, an outside SIGTERM 1 or 143, and the model's Ctrl-C 1 in both runs, so
+  /// an ending the app did not ask for reads `failed` more often; the app's own Stop is unaffected (a
+  /// pending Stop wins).
   static func outcome(status: String?, exitCode: Int?) -> (outcome: String, endReason: String, exitCode: Int?)
   {
     switch exitCode {
