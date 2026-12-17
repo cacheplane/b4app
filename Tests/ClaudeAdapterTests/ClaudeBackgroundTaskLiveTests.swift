@@ -33,6 +33,13 @@ struct ClaudeBackgroundTaskLiveTests {
 
     static func start() async throws -> Rig {
       let environment = ProcessInfo.processInfo.environment
+      // Inside a Claude Code session the CLI runs against the harness, not the owner's login, and
+      // check 2's interrupt never reported the background agent stopped (2026-12-17). Removing
+      // the variables one by one with `env -u` still left `CLAUDECODE` set in the test process;
+      // `env -i` works.
+      try #require(
+        environment["CLAUDECODE"] == nil && environment["ANTHROPIC_BASE_URL"] == nil,
+        "Run outside Claude Code (env -i HOME PATH USER TMPDIR ...): CLAUDECODE or ANTHROPIC_BASE_URL is set")
       let found = try #require(
         ExecutableLocator.find("claude", explicitPath: nil, environment: environment), "claude not found")
       let cwd = NSTemporaryDirectory() + "b4app-claude-tasks-\(UUID().uuidString.prefix(8))"
