@@ -53,8 +53,16 @@ enum ProtocolOperationTests {
     _ = await sessions.reconcileAll(reason: "reconnect")
     let active = try #require(try scope.database.activeTurn(threadId: id))
     #expect(active.nativeTurnId == peer.runID && active.submission == .acknowledged)
+    let profile = try await sessions.recoveryProfile(connectionId: "recovery", threadId: id)
+    func revision() throws -> String? {
+      try scope.database.protocolRecoveryFence(
+        profile: profile.profile, threadId: id, admission: profile.admission
+      ).revision
+    }
+    let before = try revision()
     let stopping = try await sessions.turnInterrupt(.init(threadId: id), operationId: UUID().uuidString)
     #expect(stopping.turn.status == .stopping && stopping.turn.outcome == nil)
+    #expect(try revision() == before)
     _ = try await sessions.threadReconcile(.init(threadId: id))
     let completed = try #require(try scope.database.turn(operationId: operation))
     #expect(completed.outcome == .completed)
@@ -378,6 +386,7 @@ private actor OperationPeer: ProtocolRecoveryTransport {
   func observe(threadID: String, body: AgentProtocol.Value) async throws -> AgentProtocolClient.Observation {
     guard mayObserve else { throw AgentProtocolTransportError.invalidResponse }
     #expect(body["b4"]?["generation"] == .string(generation))
+    #expect(body["channels"] == .array([.string("messages"), .string("input"), .string("lifecycle")]))
     let pair = AsyncThrowingStream<AgentProtocolReceivedEvent, any Error>.makeStream()
     return AgentProtocolClient.Observation(events: pair.stream, cancel: { pair.continuation.finish() })
   }

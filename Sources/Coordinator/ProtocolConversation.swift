@@ -127,7 +127,8 @@ extension SessionService {
       let conversation = ProtocolConversation(transport)
       owner = conversation
       let coverage = ProtocolProjectionCoverage(
-        channels: ["messages", "input"], namespaces: [[]],
+        // Stop can settle without emitting another message or permission prompt.
+        channels: ["messages", "input", "lifecycle"], namespaces: [[]],
         descriptor: try ProtocolProjectionJSON(utf8: Data("{}".utf8)))
       let task = Task<Void, Never> {
         defer {
@@ -174,16 +175,26 @@ extension SessionService {
     let owner = try await observeProtocolConversation(thread)
     guard let current = owner.image else { throw Self.recoveryRefusal }
     let state = current.thread.projection.precondition
-    let image = try await recoverProtocolImage(
-      connectionId: thread.connectionId, threadId: thread.id, coverage: state.coverage,
-      via: owner.link, expected: state)
-    guard let turn = image.recovery?.turn, turn.turnID.rawValue.uuidString.lowercased() == root,
-      let run = image.recovery?.run, run.runID == turn.currentRunID,
-      image.thread.projection.precondition.epoch == state.epoch
+    // Target discovery is read-only. Installing another projection here would race the observer
+    // when a tool starts, even when both reads describe the same Run.
+    guard case .b4(let epoch) = state.epoch, let generation = UUID(uuidString: epoch),
+      let native = UUID(uuidString: state.owner.nativeThreadId),
+      let profile = stagedProtocolProfiles[Data(thread.connectionId.utf8)]
+    else { throw Self.recoveryRefusal }
+    let link = owner.link
+    _ = try db.protocolRecoveryFence(
+      profile: profile.profile, threadId: thread.id, admission: current.thread.projection.admission,
+      expected: state)
+    let peer = try operationTransport(profile, link)
+    guard let snapshot = try? await peer.thread(id: native), snapshot.threadID == native,
+      let image = try? Self.recovery(snapshot, generation: generation),
+      let turn = image.turn, turn.turnID.rawValue.uuidString.lowercased() == root,
+      let run = image.run, run.runID == turn.currentRunID, run.turnID == turn.turnID,
+      turn.state == .running || turn.state == .waiting
     else { throw Self.recoveryRefusal }
     let result = try await stagedProtocolOperation(
-      image.thread.projection, id: id, action: .stop(run: run.runID.rawValue), attempt: .submit,
-      via: owner.link)
+      current.thread.projection, id: id, action: .stop(run: run.runID.rawValue), attempt: .submit,
+      via: link)
     guard result.status == .stopping, let saved = try db.turn(id: active.id) else {
       throw WorkspaceError(.cancellationUnconfirmed, "Refresh this thread to check whether the turn stopped.")
     }

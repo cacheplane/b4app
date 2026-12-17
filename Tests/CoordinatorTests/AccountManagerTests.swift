@@ -509,6 +509,13 @@ private let acme = AuthSession(
     try await ProtocolPermissionTests.verify(reopened, peer)
   }
 
+  @Test(.enabled(if: ProcessInfo.processInfo.environment["B4APP_COORDINATOR_CHECK"] != nil))
+  func coordinatorAgainstPublishedB4() async throws {
+    let rig = try await Self.protocolRig()
+    defer { Task { await rig.close() } }
+    try await ProtocolRuntimeCheck.exercise(rig.accounts.scope())
+  }
+
   @Test func protocolCoordinatorRequiresObservationAndReconcilesWithoutResending() async throws {
     let rig = try await Self.protocolRig()
     defer { Task { await rig.close() } }
