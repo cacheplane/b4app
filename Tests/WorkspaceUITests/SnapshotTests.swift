@@ -168,13 +168,6 @@ private let fakeClaude =
     window.close()
     #expect(FileManager.default.fileExists(atPath: "\(dir)/settings-diagnostics-dark.png"))
   }
-}
-
-/// The sidebar and the detail side by side without `NavigationSplitView`, whose sidebar column only
-/// draws for a window the user can see. Every piece is the app's own view.
-/// A palette put in a state by the test, for the shell's overlay to draw.
-@MainActor final class PaletteHolder {
-  var palette: PaletteModel?
 
   /// Codex's async question on the Mac (D-317): the card floating above the composer, then hidden into
   /// the chip beside the composer's line. `async-question-<card|chip>-<light|dark>.png`.
@@ -202,6 +195,13 @@ private let fakeClaude =
       try await window.capture(to: "\(dir)/async-question-chip-\(suffix).png")
     }
   }
+}
+
+/// The sidebar and the detail side by side without `NavigationSplitView`, whose sidebar column only
+/// draws for a window the user can see. Every piece is the app's own view.
+/// A palette put in a state by the test, for the shell's overlay to draw.
+@MainActor final class PaletteHolder {
+  var palette: PaletteModel?
 }
 
 struct SnapshotShell: View {
