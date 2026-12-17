@@ -70,6 +70,10 @@ def log(text):
 def read():
     line = sys.stdin.readline()
     if not line:
+        if os.environ.get("FAKE_CODEX_SLOW_BUSY"):
+            time.sleep(4)
+        if os.environ.get("FAKE_CODEX_BAD_TRAILER"):
+            print("invalid-trailer", flush=True)
         if os.environ.get("FAKE_CODEX_IGNORE_EOF") == "1":
             # A server that does not leave when its stdin closes, so only a terminate ends it.
             log("stdin closed; staying")
@@ -106,7 +110,7 @@ def wait_response(req_id, waiting_thread=None):
             continue
         if method == "thread/read":
             thread_id = msg["params"]["threadId"]
-            record = thread_record(thread_id, loaded.get(thread_id, "/tmp"))
+            record = thread_record(thread_id, loaded.get(thread_id, os.environ.get("FAKE_CODEX_CWD", "/tmp")))
             if thread_id == waiting_thread:
                 record["status"] = {"type": "active", "activeFlags": ["waitingOnApproval"]}
             elif hanging and hanging[0] == thread_id:
@@ -295,7 +299,7 @@ def wait_request(method):
             continue
         if msg.get("method") == "thread/read":
             thread_id = msg["params"]["threadId"]
-            send({"id": msg["id"], "result": {"thread": thread_record(thread_id, loaded.get(thread_id, "/tmp"))}})
+            send({"id": msg["id"], "result": {"thread": thread_record(thread_id, loaded.get(thread_id, os.environ.get("FAKE_CODEX_CWD", "/tmp")))}})
             continue
         log("ignoring %s while waiting for %s" % (msg.get("method"), method))
 
@@ -498,7 +502,10 @@ while True:
     elif method == "thread/read":
         thread_id = params["threadId"]
         status = {"type": "active", "activeFlags": []} if hanging and hanging[0] == thread_id else {"type": "idle"}
-        record = thread_record(thread_id, loaded.get(thread_id, "/tmp"))
+        record = thread_record(thread_id, loaded.get(thread_id, os.environ.get("FAKE_CODEX_CWD", "/tmp")))
+        if os.environ.get("FAKE_CODEX_SLOW_BUSY"):
+            time.sleep(1.25)
+            status = {"type": "active", "activeFlags": []}
         record["status"] = status
         send({"id": req_id, "result": {"thread": record}})
     elif method == "thread/turns/list":

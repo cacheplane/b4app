@@ -13,6 +13,7 @@ public nonisolated struct CommandID: RawRepresentable, Hashable, Sendable {
 
   public static let find = CommandID("workspace.find")
   public static let commands = CommandID("workspace.commands")
+  public static let importSession = CommandID("workspace.importSession")
   public static let newThread = CommandID("workspace.newThread")
   public static let showArchived = CommandID("workspace.showArchived")
   public static let useAsMessage = CommandID("workspace.useAsMessage")
@@ -142,6 +143,8 @@ public enum CommandCatalog {
       .newThread, "New thread", symbol: "square.and.pencil", aliases: ["compose", "start", "new chat"],
       slash: "new", shortcut: KeyboardShortcut("n"), shortcutLabel: "\u{2318}N"),
     CommandDefinition(
+      .importSession, "Import Session", symbol: "square.and.arrow.down", aliases: ["resume", "terminal"]),
+    CommandDefinition(
       .showArchived, "Show archived threads", symbol: "archivebox", aliases: ["archive", "hidden"]),
     CommandDefinition(.useAsMessage, "Use as message", symbol: "text.bubble", aliases: ["send", "ask"]),
     CommandDefinition(.openSettings, "Settings", symbol: "gearshape", aliases: ["settings", "preferences"]),
@@ -232,7 +235,7 @@ extension WorkspaceModel {
     switch target {
     case .workspace:
       #if os(macOS)
-        return [.newThread, .showArchived]
+        return [.newThread, .importSession, .showArchived]
       #else
         return [.newThread]
       #endif
@@ -389,6 +392,21 @@ extension WorkspaceModel {
   public func availability(
     of id: CommandID, target: CommandTarget, text: String? = nil
   ) -> CommandAvailability {
+    if id == .importSession {
+      #if os(macOS)
+        if target == .workspace, link == .ready, rootScreen == .workspace, accountStatus?.state == .signedIn,
+          accountStatus?.account != nil, !relaysThroughHub, sideTransportProvider != nil,
+          importBrowser == nil, importPresenter != nil,
+          environmentSheet == nil, !showAddPhone
+        {
+          return .available
+        }
+      #endif
+      return .unavailable("Open a signed-in Mac workspace and close other sheets first.")
+    }
+    #if os(macOS)
+      if importBrowser != nil { return .unavailable("Close Import Session first.") }
+    #endif
     if case .thread(let threadId) = target, thread(id: threadId) == nil {
       return .unavailable("This thread is no longer here.")
     }
@@ -604,6 +622,13 @@ extension WorkspaceModel {
     case (.commands, _):
       presentPalette(.commands)
       return .completed("Commands")
+    #if os(macOS)
+      case (.importSession, .workspace):
+        guard let accountID = accountStatus?.account?.id else { return .failed("Sign in first.") }
+        showSearch = false
+        importBrowser = ImportBrowser(workspace: self, accountID: accountID)
+        return .completed("Import Session")
+    #endif
     case (.newThread, _):
       await openNewThread()
       return .completed("New thread")

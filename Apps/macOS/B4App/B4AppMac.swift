@@ -44,8 +44,8 @@ struct B4AppMac: App {
       // are declared here only, so they work with the sidebar (and its top bar) hidden.
       CommandGroup(replacing: .newItem) {
         // The catalog's commands, with the catalog's shortcuts: the menu, the palette, and the toolbar
-        // name and run the same three.
-        ForEach([CommandID.newThread, .find, .commands], id: \.self) { id in
+        // name and run the same commands.
+        ForEach([CommandID.newThread, .importSession, .find, .commands], id: \.self) { id in
           let command = CommandCatalog.definition(id)
           Button(id == .newThread ? "New Thread" : "\(command.title)\u{2026}") {
             Task { _ = await sharedModel.run(id, target: .workspace) }

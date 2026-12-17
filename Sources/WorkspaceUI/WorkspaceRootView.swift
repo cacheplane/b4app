@@ -24,6 +24,7 @@ public struct WorkspaceRootView: View {
     RootScreenView(model: model)
       .task { model.connect() }
       #if os(macOS)
+        .modifier(ImportPresenter(model: model))
         .onPreferenceChange(MinimumWindowWidthKey.self) { minimumWidth = $0 }
         // The window's content minimum: the scene's content-minimum sizing widens a window too narrow
         // for an opened panel, and leaves it alone when the panel closes.

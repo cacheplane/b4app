@@ -11,6 +11,7 @@ public actor CodexAppServer {
     public var environment: [String: String]
     public var clientVersion: String
     public var requestTimeout: Duration
+    public var privateOutputLimit: Int?
     public var handshakeTimeout: Duration
 
     public init(
@@ -39,6 +40,8 @@ public actor CodexAppServer {
   public private(set) var generation = 0
   private var starting: Task<Void, any Error>?
   private var closed = false
+  private var privateReader: Task<Void, Never>?
+  private var validOutput = false
   private let logger = CodexLog.logger("codex.app-server")
 
   public init(options: Options) {
@@ -66,13 +69,15 @@ public actor CodexAppServer {
   private func launch() async throws {
     guard !closed else { throw WorkspaceError(.endpointUnavailable, "Codex app server was disposed.") }
     let child = try StreamingProcess.start(
-      executable: options.executablePath, arguments: ["app-server"], environment: options.environment)
+      executable: options.executablePath, arguments: ["app-server"], environment: options.environment,
+      privateOutputLimit: options.privateOutputLimit)
     generation += 1
     process = child
     let generation = generation
     logger.info(
       "started pid \(child.processIdentifier, privacy: .public) generation \(generation, privacy: .public)")
-    Task { await self.readLoop(child, generation: generation) }
+    let reader = Task { await self.readLoop(child, generation: generation) }
+    if options.privateOutputLimit != nil { privateReader = reader }
     do {
       _ = try await request(
         "initialize", CodexProtocol.initializeParams(version: options.clientVersion),
@@ -87,12 +92,42 @@ public actor CodexAppServer {
   }
 
   private func readLoop(_ child: StreamingProcess, generation: Int) async {
+    if options.privateOutputLimit != nil {
+      await readPrivateReplies(child, generation: generation)
+      return
+    }
     var decoder = RpcDecoder()
     for await chunk in child.stdout {
       for message in decoder.push(chunk) { dispatch(message, generation: generation) }
     }
     let status = await child.waitForExit()
     handleExit(generation: generation, status: status, stderr: child.recentStderr())
+  }
+
+  // No raw errors, notifications, stderr or malformed lines retained by preview readers.
+  private func readPrivateReplies(_ child: StreamingProcess, generation: Int) async {
+    var valid = true
+    var line = Data()
+    outer: for await chunk in child.stdout {
+      for byte in chunk {
+        if byte != 10 { line.append(byte); continue }
+        guard !line.isEmpty, String(validating: line, as: UTF8.self) != nil,
+          let value = try? JSONCoding.decoder.decode(JSONValue.self, from: line),
+          let message = JSONRPC.classify(value)
+        else { valid = false; break outer }
+        line.removeAll(keepingCapacity: true)
+        switch message {
+        case .response(let id, _):
+          guard pending[id] != nil else { valid = false; break outer }
+          dispatch(message, generation: generation)
+        case .notification: continue
+        case .request, .error: valid = false; break outer
+        }
+      }
+    }
+    validOutput = valid && line.isEmpty && !child.exceededOutputLimit && !Task.isCancelled
+    if child.isRunning { child.kill() }
+    handleExit(generation: generation, status: await child.waitForExit(), stderr: "")
   }
 
   private func dispatch(_ message: RpcMessage, generation: Int) {
@@ -171,6 +206,20 @@ public actor CodexAppServer {
     guard let process else { throw WorkspaceError(.endpointUnavailable, "codex app-server is not running.") }
     try process.write(
       try JSONRPC.encodeError(id: id, error: RpcError(code: code, message: message, data: nil)))
+  }
+
+  /// The last reply alone cannot prove that the bounded stream was complete.
+  /// An inherited open descriptor must not hold the reader past shutdown.
+  func validatePrivateOutput() async throws {
+    guard let reader = privateReader else { throw WorkspaceError(.protocolInvalid, "No preview stream.") }
+    let timeout = Task {
+      try await Task.sleep(for: .milliseconds(150)); reader.cancel()
+    }
+    await reader.value
+    timeout.cancel()
+    guard validOutput && !reader.isCancelled else {
+      throw WorkspaceError(.endpointUnavailable, "Preview was incomplete.")
+    }
   }
 
   /// Close stdin, give the child `grace` to exit, then terminate it. Never a remote cancel: Codex

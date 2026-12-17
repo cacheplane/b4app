@@ -53,10 +53,11 @@ final class ScriptedTransport: WorkspaceTransport {
     case hold
   }
 
-  init() {
+  init(guardedImport: Int? = nil, preview: Int? = nil) {
     (incoming, continuation) = AsyncStream.makeStream(of: Data.self)
     let hello = HelloEnvelope(
-      epoch: epoch, sequence: 0, coordinator: CoordinatorIdentity(version: "t", pid: 1))
+      epoch: epoch, sequence: 0, coordinator: CoordinatorIdentity(version: "t", pid: 1),
+      guardedSessionImportVersion: guardedImport, sessionPreviewVersion: preview)
     continuation.yield(try! NDJSON.encodeLine(hello))
   }
 

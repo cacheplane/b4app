@@ -16,6 +16,7 @@ public enum Method: String, Codable, Sendable, CaseIterable {
   case connectionInspect = "connection.inspect"
   case connectionLogin = "connection.login"
   case threadCreate = "thread.create"
+  case threadPreview = "thread.preview"
   case threadDiscover = "thread.discover"
   case threadImport = "thread.import"
   case threadRead = "thread.read"
@@ -103,7 +104,8 @@ public enum Method: String, Codable, Sendable, CaseIterable {
       .accountAppleLinkFinish, .credentialRemove, .threadDelete, .viewSettingsSet,
       .backgroundTaskStop:
       return true
-    case .systemPing, .diagnosticsRead, .connectionList, .connectionCatalog, .threadDiscover, .threadList,
+    case .systemPing, .diagnosticsRead, .connectionList, .connectionCatalog, .threadPreview, .threadDiscover,
+      .threadList,
       .draftRead,
       .eventsSnapshot,
       .eventsReplay, .threadRead, .serverList, .serverStatus, .serverLogs, .workspaceActiveWork,

@@ -5,7 +5,8 @@ import os
 
 /// Claude Code adapter over the CLI's stream-json protocol (spec section 8, decision D-002). One
 /// `claude` process per native session (D-015); every control request gets exactly one answer.
-public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing, SessionDiscovering {
+public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing, SessionDiscovering, SessionPreviewing
+{
   public nonisolated let kind = ConnectionKind.claude
   public nonisolated let connectionId: String
   public var autoDeclineUnsupported = true
@@ -122,6 +123,10 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing, SessionD
     projectsDirectory = status.projectsDirectory
     scope = assessment.nativeScope ?? status.email ?? "claude"
     return scope!
+  }
+
+  public func previewSession(_ ref: NativeSessionRef) async throws -> ThreadPreview.Result {
+    try await ClaudeSessionDiscovery.preview(executable: locate(), environment: environment, ref: ref)
   }
 
   public func discoverSessions(expectedScope: String) async throws -> NativeSessionPage {

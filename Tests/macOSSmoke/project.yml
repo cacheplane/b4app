@@ -49,6 +49,8 @@ targets:
     platform: macOS
     sources:
       - path: UITests
+      - path: ../ClaudeAdapterTests/Fixtures/fake-claude.py
+        buildPhase: resources
       - path: ../CodexAdapterTests/Fixtures/fake-codex.py
         buildPhase: resources
     settings:

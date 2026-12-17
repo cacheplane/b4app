@@ -86,7 +86,18 @@ struct ThreadImportSyncTests {
     let page = try await client.request(ThreadDiscover.self, .init(connectionId: connection.id))
     let item = try #require(page.items.first)
     try #require(page.items.count == 1 && item.nativeSessionId == session && item.state == .candidate)
+    let preview = try await client.request(
+      ThreadPreview.self,
+      .init(
+        connectionId: connection.id, nativeSessionId: session, workingDirectory: cwd,
+        expectedAccountId: coordinator.scope.account.id, expectedProfileRevision: page.profileRevision,
+        expectedNativeScope: try #require(connection.nativeScope)))
+    try #require(preview == PreviewText.pair("row-1200", "row-1201"))
     #expect(try db.changes(after: before).isEmpty)
+    _ = try await coordinator.hub.pushNow()
+    try Data().write(to: root.appendingPathComponent("preview-checked"), options: .atomic)
+    try await wait { FileManager.default.fileExists(atPath: root.path + "/before-import") }
+
     #expect(try db.listThreads().isEmpty)
     let thread = try await client.request(
       ThreadImport.self,
@@ -132,6 +143,7 @@ struct ThreadImportSyncTests {
       let content: JSONValue = user ? .string(text) : [["type": "text", "text": .string(text)]]
       let row: JSONValue = [
         "type": .string(role), "sessionId": .string(session), "cwd": .string(cwd),
+        "parentUuid": index == 0 ? .null : .string("id-\(index-1)"),
         "uuid": .string("id-\(index)"), "message": ["role": .string(role), "content": content],
       ]
       lines.append(try JSONCoding.encoder.encode(row))

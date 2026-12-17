@@ -153,7 +153,7 @@ public final class SocketServer: Sendable {
           epoch: eventLog.epoch, sequence: await eventLog.sequence,
           coordinator: CoordinatorIdentity(
             version: CoordinatorVersion.current, pid: ProcessInfo.processInfo.processIdentifier),
-          guardedSessionImportVersion: 1)
+          guardedSessionImportVersion: 1, sessionPreviewVersion: 1)
         try await outbound.write(ByteBuffer(bytes: try NDJSON.encodeLine(hello)))
         let events = await eventLog.subscribe()
         try await withThrowingTaskGroup(of: Void.self) { group in

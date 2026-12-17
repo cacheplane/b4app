@@ -34,7 +34,7 @@ import XCTest
   enum Reading: String { case short = "", tall, long }
 
   static func start(
-    in test: XCTestCase, historicalB4: Bool = false, reading: Reading? = nil
+    in test: XCTestCase, historicalB4: Bool = false, reading: Reading? = nil, importing: Bool = false
   ) async throws
     -> SmokeFixture
   {
@@ -64,6 +64,10 @@ import XCTest
     let ownerPipe = Pipe()
     process.executableURL = host
     process.arguments = [root.path, fake.path]
+    if importing {
+      let second = try XCTUnwrap(bundle.url(forResource: "fake-claude", withExtension: "py"))
+      process.arguments = [root.path, fake.path, second.path]
+    }
     process.standardOutput = output
     process.standardError = output
     process.standardInput = ownerPipe

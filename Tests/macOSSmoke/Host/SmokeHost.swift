@@ -18,7 +18,7 @@ import WorkspaceStorage
   }
 
   static func run() async throws {
-    guard CommandLine.arguments.count == 3 else {
+    guard (3...4).contains(CommandLine.arguments.count) else {
       throw WorkspaceError(.protocolInvalid, "Expected private fixture root and fake executable.")
     }
     let root = URL(fileURLWithPath: CommandLine.arguments[1]).standardizedFileURL
@@ -61,6 +61,34 @@ import WorkspaceStorage
     var environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "B4APP_NODE_PATH": "/nonexistent/node"]
     environment["TMPDIR"] = NSTemporaryDirectory()
     environment["FAKE_CODEX_PARAMS"] = root.appendingPathComponent("runtime-requests.jsonl").path
+    let second = CommandLine.arguments.count == 4 ? CommandLine.arguments[3] : nil
+    if let second {
+      guard FileManager.default.isExecutableFile(atPath: second) else {
+        throw WorkspaceError(.protocolInvalid, "Missing second fixture.")
+      }
+      let projects = root.appendingPathComponent("projects")
+      environment["FAKE_CODEX_CWD"] = root.appendingPathComponent("work").path
+      environment["FAKE_CLAUDE_PROJECTS"] = projects.path
+      for (folder, prompt) in [("work", "Map the sidebar"), ("other/work", "Check layouts")] {
+        let cwd = root.appendingPathComponent(folder)
+        try FileManager.default.createDirectory(at: cwd, withIntermediateDirectories: true)
+        let project = projects.appendingPathComponent(folder == "work" ? "first" : "second")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        let id = UUID().uuidString.lowercased()
+        let user: JSONValue = [
+          "type": "user", "uuid": "u", "sessionId": .string(id), "cwd": .string(cwd.path),
+          "message": ["role": "user", "content": .string(prompt)],
+        ]
+        let reply: JSONValue = [
+          "type": "assistant", "uuid": "a", "parentUuid": "u", "sessionId": .string(id),
+          "cwd": .string(cwd.path),
+          "message": ["role": "assistant", "content": [["type": "text", "text": "The layout is ready"]]],
+        ]
+        var lines = Data()
+        for row in [user, reply] { lines.append(try JSONCoding.encoder.encode(row)); lines.append(10) }
+        try lines.write(to: project.appendingPathComponent(id + ".jsonl"))
+      }
+    }
     trace("Starting coordinator")
     guard
       case .running(let coordinator) = try await Coordinator.start(
@@ -85,6 +113,11 @@ import WorkspaceStorage
             root: root, client: client, database: database, fake: fake)
           threadId = B4SmokeSeed.threadId
         } else {
+          if let second {
+            _ = try await client.request(
+              ConnectionAdd.self, .init(kind: .claude, label: "Other fixture", executablePath: second),
+              options: .init(operationId: UUID().uuidString))
+          }
           let connection = try await client.request(
             ConnectionAdd.self, .init(kind: .codex, label: "Fixture runtime", executablePath: fake),
             options: .init(operationId: UUID().uuidString)

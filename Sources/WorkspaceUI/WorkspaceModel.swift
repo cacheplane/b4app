@@ -106,15 +106,38 @@ public struct ThreadDetail: Sendable, Equatable {
 public final class WorkspaceModel {
   public typealias TransportProvider = @Sendable () async throws -> any WorkspaceTransport
 
-  public private(set) var link: LinkState = .connecting
+  #if os(macOS)
+    var importBrowser: ImportBrowser?
+    var importPresenter: UUID?
+    func unregisterImportPresenter(_ id: UUID) {
+      if importBrowser?.presenter == id { importBrowser?.close() }
+      if importPresenter == id { importPresenter = nil }
+    }
+  #endif
+  public private(set) var link: LinkState = .connecting {
+    didSet {
+      #if os(macOS)
+        if link != .ready { importBrowser?.disconnect() } else { importBrowser?.sourceChanged() }
+      #endif
+    }
+  }
   public private(set) var linkMessage: String?
-  public private(set) var connections: [Connection] = []
+  public private(set) var connections: [Connection] = [] {
+    didSet {
+      #if os(macOS)
+        importBrowser?.sourceChanged()
+      #endif
+    }
+  }
   /// Set only by the model itself; open to the module so a test can give a model a large list
   /// without sending it through a transport.
   public internal(set) var threads: [ConversationThread] = [] {
     didSet {
       holdSelectedState()
       syncTabs()
+      #if os(macOS)
+        importBrowser?.sourceChanged()
+      #endif
       forgetSeenFailuresThatEnded()
     }
   }
@@ -179,7 +202,13 @@ public final class WorkspaceModel {
     didSet { if isDetailColumnShown != oldValue { holdSelectedState(restart: true) } }
   }
   /// Every environment with its folders, loaded with the threads and refreshed on `environment.changed`.
-  public internal(set) var environments: [WorkEnvironment] = []
+  public internal(set) var environments: [WorkEnvironment] = [] {
+    didSet {
+      #if os(macOS)
+        importBrowser?.sourceChanged()
+      #endif
+    }
+  }
   /// The account's view settings as stored (one synced row, read with the first snapshot and followed
   /// through `viewSettings.changed`); the defaults until read, and again once the account ends.
   public private(set) var viewSettings = ViewSettings()
@@ -275,9 +304,11 @@ public final class WorkspaceModel {
   public var showSettingsSheet = false
   /// Set by the Settings views while they are on screen.
   public var settingsVisible = false
+  @ObservationIgnored var navigationGeneration = 0
   public var selectedThreadId: String? {
     didSet {
       if selectedThreadId != oldValue {
+        navigationGeneration += 1
         backgroundPage = nil
         if let oldValue { hiddenQuestions[oldValue] = nil }
         holdSelectedState(restart: true)
@@ -721,6 +752,9 @@ public final class WorkspaceModel {
   var showsStore: Bool { (accountSource == .host && accountHost == nil) || accountState == .signedIn }
 
   public func disconnect() async {
+    #if os(macOS)
+      importBrowser?.disconnect()
+    #endif
     threadOpenTask?.cancel()
     threadOpenTask = nil
     reconnectTask?.cancel()
@@ -754,6 +788,7 @@ public final class WorkspaceModel {
   }
 
   private func stopThreadOpen() {
+    navigationGeneration += 1
     threadOpenTask?.cancel()
     threadOpenTask = nil
     pendingThreadOpen = nil
@@ -1204,17 +1239,52 @@ public final class WorkspaceModel {
   }
 
   public func openThread(id: String, from source: OpenSource = .explicit) async {
+    await openThread(id: id, from: source, whilePresented: nil)
+  }
+
+  /// A draft write can outlive its window, selection, link or account. Only the initiating
+  /// navigation can install the new detail and acknowledge its activity.
+  @discardableResult
+  func openThread(id: String, from source: OpenSource, whilePresented: (() -> Bool)?) async -> Bool {
     stopThreadOpen()
+    let generation = accountGeneration
+    let originalClient = client
+    let ticket = navigationGeneration
+    func current() -> Bool {
+      !Task.isCancelled && generation == accountGeneration && client === originalClient
+        && (whilePresented?() ?? true) && !deletedThreadIds.contains(id)
+    }
+    guard current() else { return false }
+    // On a retry the selection already moved after a successful draft write,
+    // but the previous detail can still be on screen until the read succeeds.
+    if let currentDetail = detail, currentDetail.thread.id != id,
+      whilePresented == nil || selectedThreadId == currentDetail.thread.id
+    {
+      let stamp = lastComposerChange
+      if whilePresented != nil {
+        cancelPendingDraftSave()
+        guard await writeDraft(threadId: currentDetail.thread.id, text: composerText),
+          stamp == lastComposerChange
+        else { return false }
+      } else {
+        await saveDraft(threadId: currentDetail.thread.id)
+      }
+      guard current(), ticket == navigationGeneration else { return false }
+    }
     editingEnvironmentId = nil
     openTab(id, from: source)
-    if let current = detail, current.thread.id != id { await saveDraft(threadId: current.thread.id) }
     selectedThreadId = id
+    let opening = navigationGeneration
     unreadHold.remove(id)
-    await loadDetail(id: id)
+    let loaded = await loadDetail(id: id, whilePresented: whilePresented)
+    guard loaded, current(), opening == navigationGeneration, selectedThreadId == id,
+      whilePresented == nil || detail?.thread.id == id
+    else { return false }
     if let at = threads.first(where: { $0.id == id })?.activity?.lastActivityAt {
       acknowledgedActivity[id] = at
     }
     await markReadIfNeeded(threadId: id)
+    return current() && opening == navigationGeneration && selectedThreadId == id
   }
 
   /// Whether the thread was opened on this device since its latest activity. The open thread counts
@@ -1265,26 +1335,39 @@ public final class WorkspaceModel {
     noteThreadList()
   }
 
-  @discardableResult private func loadDetail(id: String) async -> Bool {
+  @discardableResult private func loadDetail(id: String, whilePresented: (() -> Bool)? = nil) async -> Bool {
     guard let client else { return true }
     detailLoading = true
     defer { detailLoading = false }
     let generation = accountGeneration
+    let opening = navigationGeneration
+    func currentRead() -> Bool {
+      !Task.isCancelled && generation == accountGeneration && selectedThreadId == id
+        && self.client === client && (whilePresented?() ?? true)
+        && (whilePresented == nil || opening == navigationGeneration)
+    }
     requestTargetRevisions[id, default: 0] += 1
     let requestRevision = requestTargetRevisions[id, default: 0]
     do {
       let read = try await client.request(
         ThreadRead.self, ThreadRead.Params(threadId: id), options: RequestOptions(timeout: .seconds(60)))
-      guard !Task.isCancelled, generation == accountGeneration, selectedThreadId == id else { return true }
+      guard currentRead() else { return true }
       // Deleted while this read was out (a refresh can start just before a delete): stay closed.
-      if deletedThreadIds.contains(id) { return true }
+      guard !deletedThreadIds.contains(id), read.thread.id == id, read.thread.userDeletedAt == nil else {
+        return true
+      }
       // The saved draft is restored only when switching threads, and before the detail is published
       // so the composer is live only once it is settled. A refresh of the open thread (snapshot,
       // wake, a connection change) keeps whatever is being typed: restoring from disk there would
       // overwrite it, and the save already scheduled would then persist the overwrite.
       if detail?.thread.id != id {
-        let draft = try? await client.request(DraftRead.self, DraftRead.Params(threadId: id)).draft
-        guard !Task.isCancelled, generation == accountGeneration, selectedThreadId == id else { return true }
+        let draft: Draft?
+        if whilePresented != nil {
+          draft = try await client.request(DraftRead.self, DraftRead.Params(threadId: id)).draft
+        } else {
+          draft = try? await client.request(DraftRead.self, DraftRead.Params(threadId: id)).draft
+        }
+        guard currentRead(), !deletedThreadIds.contains(id) else { return true }
         restoringDraft = true
         composerText = draft?.text ?? ""
         restoringDraft = false
@@ -1310,7 +1393,8 @@ public final class WorkspaceModel {
       }
       lastError = nil
     } catch {
-      guard !Task.isCancelled, generation == accountGeneration, selectedThreadId == id else { return true }
+      guard currentRead() else { return true }
+      if whilePresented != nil { return false }
       if startedThreadMissing(threadId: id, error: error) || deletedThreadIds.contains(id) { return true }
       // A push can precede the phone's first pull of a new thread. Only external phone opens wait;
       // an ordinary read (or a Mac read) keeps its existing not-found behavior.
@@ -1329,9 +1413,14 @@ public final class WorkspaceModel {
   }
 
   func saveDraft(threadId: String, text: String) async {
-    guard let client else { return }
-    _ = try? await client.request(
-      DraftSave.self, DraftSave.Params(threadId: threadId, text: text), options: Self.mutation())
+    _ = await writeDraft(threadId: threadId, text: text)
+  }
+
+  private func writeDraft(threadId: String, text: String) async -> Bool {
+    guard let client else { return false }
+    return
+      (try? await client.request(
+        DraftSave.self, DraftSave.Params(threadId: threadId, text: text), options: Self.mutation())) != nil
   }
 
   /// Save the open thread's draft shortly after typing stops, so a crash or Quit keeps the text.
@@ -1502,6 +1591,7 @@ public final class WorkspaceModel {
 
   /// Open the Mac's environment form in the main view; Done (`closeEnvironmentForm`) shows what was there.
   public func openEnvironmentForm(id: String) {
+    navigationGeneration += 1
     editingEnvironmentId = id
   }
 
@@ -2320,6 +2410,9 @@ public final class WorkspaceModel {
   /// Everything of an account that is no longer the signed-in one: no row, filter, pending send (they
   /// hold message text), or timer of it may stay, or write into the next account's store.
   func forgetWorkspace() {
+    #if os(macOS)
+      importBrowser?.close()
+    #endif
     stopThreadOpen()
     accountGeneration += 1
     pendingRequestTargets = [:]

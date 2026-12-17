@@ -150,6 +150,15 @@ import WorkspaceProtocol
         return failure
       }
 
+      // Moving the original directory aside and installing a symlink at the
+      // same path cannot silently change the environment the user reviewed.
+      let originalDirectory = cwd + "-original"
+      try FileManager.default.moveItem(atPath: cwd, toPath: originalDirectory)
+      try FileManager.default.createSymbolicLink(atPath: cwd, withDestinationPath: originalDirectory)
+      #expect(try await refused()?.details?["reason"] == "native_project_mismatch")
+      try FileManager.default.removeItem(atPath: cwd)
+      try FileManager.default.moveItem(atPath: originalDirectory, toPath: cwd)
+
       let pid = ProcessInfo.processInfo.processIdentifier
       let registrations = URL(fileURLWithPath: h.workDir).deletingLastPathComponent().appendingPathComponent(
         "sessions")

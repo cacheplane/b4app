@@ -24,10 +24,16 @@ public final class StreamingProcess: Sendable {
   public let processIdentifier: Int32
   /// Raw stdout bytes as they arrive. Single consumer; finishes at EOF.
   public let stdout: AsyncStream<[UInt8]>
+  private let exceeded: @Sendable () -> Bool
+  public var exceededOutputLimit: Bool { exceeded() }
   private let state: Mutex<State>
   private static let stderrLimit = 16 * 1024
 
-  private init(process: Process, stdin: FileHandle, stdout: AsyncStream<[UInt8]>) {
+  private init(
+    process: Process, stdin: FileHandle, stdout: AsyncStream<[UInt8]>,
+    exceeded: @escaping @Sendable () -> Bool
+  ) {
+    self.exceeded = exceeded
     self.processIdentifier = process.processIdentifier
     self.stdout = stdout
     self.state = Mutex(State(process: process, stdin: stdin))
@@ -38,6 +44,17 @@ public final class StreamingProcess: Sendable {
   public static func start(
     executable: String, arguments: [String], environment: [String: String]? = nil,
     workingDirectory: String? = nil
+  ) throws -> StreamingProcess {
+    try start(
+      executable: executable, arguments: arguments, environment: environment,
+      workingDirectory: workingDirectory, privateOutputLimit: nil)
+  }
+
+  /// A private reader discards stderr and stops delivering stdout when its byte budget is exceeded.
+  /// Keep the ordinary entry point above available to already compiled callers.
+  public static func start(
+    executable: String, arguments: [String], environment: [String: String]? = nil,
+    workingDirectory: String? = nil, privateOutputLimit: Int?
   ) throws -> StreamingProcess {
     signal(SIGPIPE, SIG_IGN)
     let process = Process()
@@ -53,12 +70,26 @@ public final class StreamingProcess: Sendable {
     process.standardError = stderrPipe
 
     let (stream, continuation) = AsyncStream<[UInt8]>.makeStream()
+    // Disposable readers bound bytes before enqueueing, even for an unterminated line.
+    let remaining = Mutex(privateOutputLimit ?? 0)
     stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
       let data = handle.availableData
       if data.isEmpty {
         handle.readabilityHandler = nil
         continuation.finish()
       } else {
+        if privateOutputLimit != nil {
+          let allowed = remaining.withLock { budget in
+            guard data.count <= budget else { budget = -1; return false }
+            budget -= data.count
+            return true
+          }
+          if !allowed {
+            handle.readabilityHandler = nil
+            continuation.finish()
+            return
+          }
+        }
         continuation.yield(Array(data))
       }
     }
@@ -76,6 +107,7 @@ public final class StreamingProcess: Sendable {
         holder.withLock { $0 }?.endStderr()
         return
       }
+      if privateOutputLimit != nil { return }
       // Checked and kept under the holder's lock, so the setter below sees every early byte.
       let instance = holder.withLock { instance in
         if instance == nil { earlyStderr.withLock { $0.append(contentsOf: data) } }
@@ -95,7 +127,9 @@ public final class StreamingProcess: Sendable {
       continuation.finish()
       throw WorkspaceError(.missingExecutable, "Could not start \(executable): \(error.localizedDescription)")
     }
-    let instance = StreamingProcess(process: process, stdin: stdinPipe.fileHandleForWriting, stdout: stream)
+    let instance = StreamingProcess(
+      process: process, stdin: stdinPipe.fileHandleForWriting, stdout: stream,
+      exceeded: { remaining.withLock { $0 < 0 } })
     holder.withLock { $0 = instance }
     // Before anything a later handler call appended: stderr stays in the order it was written.
     instance.prependStderr(earlyStderr.withLock { $0 })

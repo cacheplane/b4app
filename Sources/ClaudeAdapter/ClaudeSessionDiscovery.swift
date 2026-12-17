@@ -5,8 +5,8 @@ import WorkspaceProtocol
 
 /// A hint for an explicit import. No launch, snapshot projection, or cached account state.
 enum ClaudeSessionDiscovery {
-  private static let openFlags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK
-  private static let directoryFlags = openFlags | O_DIRECTORY
+  static let openFlags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK
+  static let directoryFlags = openFlags | O_DIRECTORY
   private static let byteLimit = 4 * 1024 * 1024
   private static let headerLimit = 64 * 1024
   private static let unavailable = WorkspaceError(
@@ -18,28 +18,8 @@ enum ClaudeSessionDiscovery {
   ) async throws -> NativeSessionPage {
     let deadline = ContinuousClock.now + SessionDiscoveryBudget.timeout
     func verifiedProjects() async throws -> String {
-      try Task.checkCancellation()
-      let read = await ClaudeAuth.readStatus(
-        executable: executable, environment: environment,
-        timeout: max(.zero, ContinuousClock.now.duration(to: deadline)))
-      try Task.checkCancellation()
-      guard let status = read.status else {
-        throw WorkspaceError(.incompatibleVersion, "Could not verify Claude Code’s account.")
-      }
-      let assessment = ClaudeAuth.assess(status, environment: environment)
-      guard assessment.authStatus == .authenticated, let scope = assessment.nativeScope,
-        !scope.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      else {
-        throw WorkspaceError(
-          assessment.error?.code ?? .authRequired, "Sign in to verify the Claude Code account.")
-      }
-      guard scope == expectedScope else {
-        throw WorkspaceError(
-          .identityChanged, "The signed-in account has changed since this connection was checked.")
-      }
-      guard let projects = status.projectsDirectory, projects.hasPrefix("/"), !projects.utf8.contains(0)
-      else { throw unavailable }
-      return projects
+      try await Self.verifiedProjects(
+        executable: executable, environment: environment, expectedScope: expectedScope, deadline: deadline)
     }
     let projects = try await verifiedProjects()
     let page = try await scan(projects: projects, deadline: deadline)
@@ -50,8 +30,36 @@ enum ClaudeSessionDiscovery {
     return page
   }
 
+  static func verifiedProjects(
+    executable: String, environment: [String: String], expectedScope: String,
+    deadline: ContinuousClock.Instant
+  ) async throws -> String {
+    try Task.checkCancellation()
+    let read = await ClaudeAuth.readStatus(
+      executable: executable, environment: environment,
+      timeout: max(.zero, ContinuousClock.now.duration(to: deadline)))
+    try Task.checkCancellation()
+    guard let status = read.status else {
+      throw WorkspaceError(.incompatibleVersion, "Could not verify Claude Code’s account.")
+    }
+    let assessment = ClaudeAuth.assess(status, environment: environment)
+    guard assessment.authStatus == .authenticated, let scope = assessment.nativeScope,
+      !scope.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else {
+      throw WorkspaceError(
+        assessment.error?.code ?? .authRequired, "Sign in to verify the Claude Code account.")
+    }
+    guard scope == expectedScope else {
+      throw WorkspaceError(
+        .identityChanged, "The signed-in account has changed since this connection was checked.")
+    }
+    guard let projects = status.projectsDirectory, projects.hasPrefix("/"), !projects.utf8.contains(0)
+    else { throw unavailable }
+    return projects
+  }
+
   /// Count every entry, including unrelated files, without materializing a directory listing.
-  private static func visit(
+  static func visit(
     _ directory: Int32, deadline: ContinuousClock.Instant, _ body: (String) throws -> Void
   ) throws {
     let copy = dup(directory)
@@ -74,7 +82,7 @@ enum ClaudeSessionDiscovery {
     }
   }
 
-  private static func regular(_ directory: Int32, _ name: String) -> stat? {
+  static func regular(_ directory: Int32, _ name: String) -> stat? {
     var info = stat()
     guard fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFREG
     else { return nil }
@@ -208,7 +216,7 @@ enum ClaudeSessionDiscovery {
   }
 
   /// Only complete lines up to the first root message count. Ignore the rest, even a torn tail.
-  private static func workingDirectory(_ data: Data, id: String) throws -> String? {
+  static func workingDirectory(_ data: Data, id: String, verifyingSelection: Bool = false) throws -> String? {
     var rest = data[...]
     while let end = rest.firstIndex(of: 10) {
       try Task.checkCancellation()
@@ -221,6 +229,7 @@ enum ClaudeSessionDiscovery {
       guard row.type == "user" || row.type == "assistant", row.isSidechain != true, row.isMeta != true else {
         continue
       }
+      if verifyingSelection, let actual = row.sessionId, actual != id { throw SessionPreviewBudget.changed }
       guard row.sessionId == id, let cwd = row.cwd, cwd.hasPrefix("/"), !cwd.utf8.contains(0) else {
         return nil
       }
@@ -229,7 +238,7 @@ enum ClaudeSessionDiscovery {
     return nil
   }
 
-  private static func registeredWriters(
+  static func registeredWriters(
     projects: String, deadline: ContinuousClock.Instant
   ) throws -> (ids: Set<String>, bytes: Int) {
     let sessions = URL(fileURLWithPath: projects, isDirectory: true).deletingLastPathComponent()

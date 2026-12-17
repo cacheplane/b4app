@@ -99,7 +99,7 @@ public actor EnvironmentService {
     _ thread: ConversationThread, connection: Connection, directory: String, items: [SnapshotItem]
   ) async throws -> ConversationThread {
     guard let path = thread.context, SessionService.isDirectory(path),
-      SessionService.canonicalDirectory(path) == directory
+      SessionService.canonicalDirectory(path).utf8.elementsEqual(directory.utf8)
     else {
       throw WorkspaceError(.protocolInvalid, "The session folder changed during import.")
     }

@@ -100,6 +100,7 @@ private let hello = HelloEnvelope(
     let transport = FakeTransport()
     let client = WorkspaceClient(transport: transport)
     var peer = hello
+    peer.sessionPreviewVersion = version
     peer.guardedSessionImportVersion = version
     try transport.receive(.hello(peer))
     _ = try await client.ready()
@@ -113,6 +114,14 @@ private let hello = HelloEnvelope(
         options: .init(operationId: "op", timeout: .milliseconds(100)))
     }
     #expect(error?.code == .incompatibleVersion)
+    let rejected = await #expect(throws: WorkspaceError.self) {
+      try await client.request(
+        ThreadPreview.self,
+        .init(
+          connectionId: "c", nativeSessionId: "s", workingDirectory: "/tmp", expectedAccountId: "a",
+          expectedProfileRevision: 1, expectedNativeScope: "n"))
+    }
+    #expect(rejected?.code == .unsupportedCapability)
     #expect(transport.sent.isEmpty)
     await client.close()
   }

@@ -28,12 +28,14 @@ import WorkspaceUI
             .utf8))
     }
     dark = env["SMOKE_DARK"] == "1"
-    let model = WorkspaceModel(transportProvider: {
+    let transport: WorkspaceModel.TransportProvider = {
       guard socket.hasPrefix("/tmp/b4smk-"), socket.hasSuffix("/rt/coordinator.sock") else {
         throw WorkspaceError(.protocolInvalid, "Missing explicit smoke fixture socket.")
       }
       return try await UnixSocketTransport.connect(path: socket)
-    })
+    }
+    let model = WorkspaceModel(transportProvider: transport)
+    model.sideTransportProvider = transport
     model.preferences = InMemoryPreferences()
     SmokeDelegate.model = model
     _model = State(initialValue: model)
@@ -55,7 +57,7 @@ import WorkspaceUI
       // The shipped app's File menu (`B4AppMac`) declares Find and Commands from the catalog, with
       // its shortcuts. New Window stays: the journeys open one when macOS restores none.
       CommandGroup(after: .newItem) {
-        ForEach([CommandID.find, .commands], id: \.self) { id in
+        ForEach([CommandID.find, .commands, .importSession], id: \.self) { id in
           let command = CommandCatalog.definition(id)
           Button("\(command.title)\u{2026}") {
             Task { _ = await model.run(id, target: .workspace) }

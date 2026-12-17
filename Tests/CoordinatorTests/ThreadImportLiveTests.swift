@@ -92,6 +92,20 @@ import WorkspaceProtocol
           connectionId: connection.id, nativeSessionId: selection.nativeSessionId, workingDirectory: path,
           expectedAccountId: h.coordinator.scope.account.id, expectedProfileRevision: revision,
           expectedNativeScope: scope)
+        if environment["B4APP_LIVE_PREVIEW"] == "1" {
+          let db = h.coordinator.database
+          let before = try db.changes(after: 0).last?.seq ?? 0
+          let preview = try await h.client.request(
+            ThreadPreview.self,
+            .init(
+              connectionId: connection.id, nativeSessionId: session, workingDirectory: path,
+              expectedAccountId: h.coordinator.scope.account.id, expectedProfileRevision: revision,
+              expectedNativeScope: scope))
+          let correct = preview == PreviewText.pair(prompt, "ready")
+          try #require(correct, "Fresh local preview did not yield the expected pair.")
+          #expect(try db.changes(after: before).isEmpty)
+          #expect(try db.listThreads().isEmpty)
+        }
       }
       let options = mutation()
       try await verifyContention(
@@ -167,6 +181,32 @@ import WorkspaceProtocol
       throw error
     }
     await cold.stop()
+
+    // A new unowned workspace can preview the newest exchange after continuation.
+    if environment["B4APP_LIVE_DISCOVERY"] == "1", environment["B4APP_LIVE_PREVIEW"] == "1" {
+      let observer = try await Harness.start()
+      do {
+        let connection = try await observer.client.request(
+          ConnectionAdd.self, .init(kind: kind, label: "Live read"), options: mutation()
+        ).connection
+        let (row, revision) = try await discover(observer, connection.id, session: session)
+        let directory = try #require(row.workingDirectory)
+        let scope = try #require(connection.nativeScope)
+        let pair = try await observer.client.request(
+          ThreadPreview.self,
+          .init(
+            connectionId: connection.id, nativeSessionId: session, workingDirectory: directory,
+            expectedAccountId: observer.coordinator.scope.account.id, expectedProfileRevision: revision,
+            expectedNativeScope: scope))
+        let latest = pair == PreviewText.pair(recall, word)
+        try #require(latest, "The continued session did not show the latest exchange.")
+        #expect(try observer.coordinator.database.listThreads().isEmpty)
+      } catch {
+        await observer.stop()
+        throw error
+      }
+      await observer.stop()
+    }
   }
 
   /// Keep unrelated metadata out of test diagnostics. Never fall back to the known ID.
