@@ -605,7 +605,8 @@ public final class MirrorTransport: WorkspaceTransport {
     for task in overlay.tasks.values {
       if let index = tasks.firstIndex(where: { $0.id == task.id }) {
         if tasks[index].updatedAt < task.updatedAt { tasks[index] = task }
-      } else {
+      } else if task.endedAt.map({ $0 >= endedSince }) ?? true {
+        // A held reply keeps to the same day of ended tasks as the rows.
         tasks.append(task)
       }
     }

@@ -8,12 +8,19 @@ import WorkspaceStorage
 /// back to `running` at once (the adapter refused) or after `timing.stopFallback`.
 extension BackgroundTaskService {
   /// Ask the runtime to stop one task. The row after the request: `stopping`, or as it was when it is
-  /// ended already or a stop is under way.
+  /// ended already or a stop is under way. A request that ends with the row `running` again (its
+  /// fallback fired while the runtime was still being asked) throws `cancellationUnconfirmed`, so the
+  /// caller hears the stop did not happen rather than reading a running row as an answer.
   public func stop(taskId: String) async throws -> [BackgroundTask] {
     guard !closed, let row = try database.backgroundTask(id: taskId),
       let thread = try database.thread(id: row.threadId), thread.userDeletedAt == nil
     else { throw WorkspaceError(.notFound, "No such background task.") }
-    return [try await requestStop(row, thread: thread, reason: nil)]
+    let wasRunning = row.status == BackgroundTask.State.running.rawValue
+    let after = try await requestStop(row, thread: thread, reason: nil)
+    if wasRunning, after.status == BackgroundTask.State.running.rawValue {
+      throw WorkspaceError(.cancellationUnconfirmed, "\(after.title) did not stop.")
+    }
+    return [after]
   }
 
   /// The `backgroundTask.stop` command: one task by `taskId`, or every open task of `threadId` with
@@ -130,10 +137,11 @@ extension BackgroundTaskService {
   }
 
   private func stopFallbackExpired(_ id: String, token: Int) async {
-    guard !closed, stopTimers[id]?.token == token,
-      let row = try? database.backgroundTask(id: id), let thread = try? database.thread(id: row.threadId),
-      await revertToRunning(id, token: token, thread: thread)
-    else { return }
+    guard !closed, stopTimers[id]?.token == token else { return }
+    // A row (or its thread) that went while the stop was asked leaves nothing behind.
+    guard let row = try? database.backgroundTask(id: id), let thread = try? database.thread(id: row.threadId)
+    else { return forget(id) }
+    guard await revertToRunning(id, token: token, thread: thread) else { return }
     await publishStopFailure(row, thread: thread, code: .cancellationUnconfirmed)
   }
 

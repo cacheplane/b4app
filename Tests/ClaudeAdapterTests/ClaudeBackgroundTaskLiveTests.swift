@@ -422,7 +422,9 @@ struct ClaudeBackgroundTaskLiveTests {
     try await Task.sleep(for: .seconds(30))
     let later = Array(await rig.all.dropFirst(notificationIndex + 1))
     let wakes = later.contains {
-      ($0.type == "stream_event" || $0.type == "assistant") && $0.value["parent_tool_use_id"] == .null
+      // Top level as the adapter reads it: a null or missing parent.
+      ($0.type == "stream_event" || $0.type == "assistant")
+        && $0.value["parent_tool_use_id"]?.stringValue == nil
     }
     print(
       "live check 6: stopWakesModel=\(wakes) framesAfterStop=\(later.compactMap { $0.subtype ?? $0.type }) stoppedAt=\(stopAt)"

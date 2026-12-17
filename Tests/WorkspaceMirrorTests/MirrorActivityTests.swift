@@ -172,6 +172,29 @@ private func requestRow(
     #expect(try store.backgroundTasks(threadId: "t-working", endedSince: "").isEmpty)
   }
 
+  /// Tasks that started together are ordered by id, and one that ended exactly at the window's start
+  /// is still in it.
+  @Test func tasksStartedTogetherOrderByIdAndTheWindowIncludesItsEdge() throws {
+    let store = try AttentionFixture.load().store()
+    func row(_ id: String, endedAt: String) throws -> JSONValue {
+      try JSONValue(
+        encoding: BackgroundTask(
+          id: id, threadId: "t-working", runtime: "claude", nativeId: "native-\(id)",
+          status: "completed", endReason: "exited", startedAt: "2026-10-31T05:00:00.000Z",
+          endedAt: endedAt, updatedAt: endedAt))
+    }
+    _ = try store.apply([
+      change(
+        "backgroundTasks", "bt-b", "insert", value: try row("bt-b", endedAt: "2026-10-31T06:00:00.000Z")),
+      change(
+        "backgroundTasks", "bt-a", "insert", value: try row("bt-a", endedAt: "2026-10-31T06:00:00.000Z")),
+      change(
+        "backgroundTasks", "bt-c", "insert", value: try row("bt-c", endedAt: "2026-10-31T05:59:59.999Z")),
+    ])
+    let rows = try store.backgroundTasks(threadId: "t-working", endedSince: "2026-10-31T06:00:00.000Z")
+    #expect(rows.map(\.id) == ["bt-a", "bt-b"])
+  }
+
   @Test func pendingApprovalsCountOnlyPendingApprovalKinds() throws {
     let store = try AttentionFixture.load().store()
     func activity() throws -> ThreadActivity? { try store.thread(id: "t-working")?.activity }

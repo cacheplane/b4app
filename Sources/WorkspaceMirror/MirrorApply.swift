@@ -127,11 +127,15 @@ extension MirrorStore {
       case "environmentFolders": state.batch.touchedEnvironmentIds.formUnion(parents)
       case "backgroundTasks":
         state.batch.touchedThreadIds.formUnion(parents)
+        // The batch's last change to a row decides it: a row deleted and written again is changed,
+        // and one written and then deleted is removed.
         if change.op == "delete" {
+          state.batch.touchedTaskIds.remove(change.rowId)
           if let thread = parents.first {
             state.batch.removedTasks.append(RemovedTask(id: change.rowId, threadId: thread))
           }
         } else {
+          state.batch.removedTasks.removeAll { $0.id == change.rowId }
           state.batch.touchedTaskIds.insert(change.rowId)
         }
       case "displayItems" where change.op != "delete":

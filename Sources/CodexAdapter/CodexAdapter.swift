@@ -849,10 +849,12 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
       throw error
     }
     guard !Task.isCancelled else { return nil }
+    let named = tasksNamed(by: listed, threadId: threadId)
+    terminals.listed(threadId: threadId, itemIds: Set(named))
     eventContinuation.yield(
       .backgroundTaskSnapshot(
         connectionId: connectionId, nativeThreadId: threadId, adapterGeneration: loadedGeneration,
-        nativeIds: tasksNamed(by: listed, threadId: threadId), reported: true))
+        nativeIds: named, reported: true))
     return listed
   }
 
@@ -1003,7 +1005,8 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
   /// Final: the app server stops, and every later call refuses instead of starting another. While a
   /// task is open app-server gets `shutdownGrace` to end its terminals and leave (it ends them when its
   /// stdin closes and sends nothing for them); if it has to be terminated, `forcedExitWithTasks` says
-  /// so, and what its terminals did is unknown.
+  /// so, and what its terminals did is unknown. A terminal the thread's latest list no longer named
+  /// is not waited for: its row ends by the coordinator's grace.
   public func dispose() async {
     disposed = true
     cancelPolls()

@@ -1205,6 +1205,33 @@ private final class WriteCounter: Sendable {
     if let failure { throw failure }
   }
 
+  /// A held reply keeps to the read's day of ended tasks: a row it holds that ended before the window is
+  /// not added to the read.
+  @Test func aHeldReplyThatEndedBeforeTheWindowIsNotRead() async throws {
+    let (store, h, socket) = try await runningTaskMirror()
+    let client = WorkspaceClient(transport: MirrorTransport(store: store, version: "0.2.0", relay: h.relay))
+    var failure: (any Error)?
+    do {
+      _ = try await client.ready()
+      _ = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      var old = stoppingTask1()
+      old.id = "task-old"
+      old.nativeId = "bash-old"
+      old.status = "stopped"
+      old.endReason = "userStop"
+      old.startedAt = "2020-01-01T00:00:00.000Z"
+      old.endedAt = "2020-01-01T00:01:00.000Z"
+      let params = BackgroundTaskStop.Params(threadId: "thread-1", all: true)
+      let stopped = try await stop(client, socket, params, reply: [stoppingTask1(), old])
+      #expect(stopped.tasks.map(\.id) == ["task-1", "task-old"])
+      let read = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      #expect(read.backgroundTasks.map(\.id) == ["task-1"])
+    } catch { failure = error }
+    await client.close()
+    await h.relay.stop()
+    if let failure { throw failure }
+  }
+
   @Test func aRefusedStopChangesNothing() async throws {
     let (store, h, socket) = try await runningTaskMirror()
     let client = WorkspaceClient(transport: MirrorTransport(store: store, version: "0.2.0", relay: h.relay))

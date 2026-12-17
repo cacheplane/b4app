@@ -61,6 +61,21 @@ func change(
       ])
   }
 
+  /// A batch's last change to a task decides what it announces: deleted and written again is a change,
+  /// written and then deleted is a removal.
+  @Test func aTasksLastChangeInABatchDecidesIt() throws {
+    let store = try MirrorStore.inMemory()
+    let fixture = try fixtureAsStored()
+    _ = try store.apply(Array(fixture.prefix(16)))
+    let readded = try store.apply([change("backgroundTasks", "task-1", "delete"), fixture[15]])
+    #expect(readded.touchedTaskIds == ["task-1"] && readded.removedTasks.isEmpty)
+    #expect(try store.backgroundTask(id: "task-1") != nil)
+    let gone = try store.apply([fixture[16], change("backgroundTasks", "task-1", "delete")])
+    #expect(gone.touchedTaskIds.isEmpty)
+    #expect(gone.removedTasks == [.init(id: "task-1", threadId: "thread-1")])
+    #expect(try store.backgroundTask(id: "task-1") == nil)
+  }
+
   @Test func applyingTheFixtureMaterialisesAndSkipsOrphans() throws {
     let store = try MirrorStore.inMemory()
     let batch = try store.apply(try fixtureAsStored())
