@@ -159,6 +159,29 @@
       marked.insertText("work", replacementRange: marked.markedRange())
       try #require(browser.canConfirm)
       if projects {
+        // A dead key can be pending in the keyboard layout before the field
+        // editor marks a range. Command-Return must not cross that boundary.
+        func input(_ text: String, modifiers: NSEvent.ModifierFlags) throws {
+          let key = try #require(
+            NSEvent.keyEvent(
+              with: .keyDown, location: .zero, modifierFlags: modifiers,
+              timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+              context: nil,
+              characters: text, charactersIgnoringModifiers: "e", isARepeat: false, keyCode: 14))
+          NSApp.sendEvent(key)
+        }
+        try input("", modifiers: .option)
+        try commandReturn(in: window)
+        try #require(browser.intent == nil)
+        try input("é", modifiers: [])
+        if browser.review == nil {
+          browser.search("work")
+          browser.beginReview()
+          try await screen.until("review after composition") { screen.has("sessionImport.confirm") }
+          if screen.has("sessionImport.consequences") { try await press("consequences") }
+          try await waitUntil("review ready again", timeout: .seconds(6)) { browser.canConfirm }
+        }
+        try #require(browser.canConfirm)
         try commandReturn(in: window)
       } else {
         try await press("confirm")

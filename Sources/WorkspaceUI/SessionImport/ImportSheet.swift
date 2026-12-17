@@ -404,10 +404,12 @@
     final class CommandsView: NSView {
       var handle: ((String) -> Bool)?
       private var monitor: Any?
+      private var pendingDeadKey = false
 
       func stop() {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
+        pendingDeadKey = false
       }
 
       override func viewDidMoveToWindow() {
@@ -415,12 +417,20 @@
         stop()
         guard window != nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-          guard let self, let window = self.window, event.window === window,
-            event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
-            let key = event.charactersIgnoringModifiers?.lowercased()
+          guard let self, let window = self.window, event.window === window else { return event }
+          let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+          // A layout can hold an accent before the field editor has a marked
+          // range. Command keys do not resolve it. The next input key does.
+          if modifiers.isDisjoint(with: [.command, .control]) {
+            self.pendingDeadKey = event.characters?.isEmpty != false
+            return event
+          }
+          guard modifiers == .command, let key = event.charactersIgnoringModifiers?.lowercased()
           else { return event }
           let marked = (window.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
-          if marked || event.isARepeat { return key == "\r" || key == "\u{3}" ? nil : event }
+          if self.pendingDeadKey || marked || event.isARepeat {
+            return key == "\r" || key == "\u{3}" ? nil : event
+          }
           return self.handle?(key) == true ? nil : event
         }
       }
