@@ -265,7 +265,8 @@ extension SessionService {
   /// One owner per thread. A filtered event is a signal to read a coherent replacement image.
   /// Its event ID alone never advances the durable cursor. A resync always goes through GET.
   func observeStagedProtocolThread(
-    connectionId: String, threadId: String, coverage: ProtocolProjectionCoverage, via link: StagedProtocolLink
+    connectionId: String, threadId: String, coverage: ProtocolProjectionCoverage,
+    via link: StagedProtocolLink, conversation: ProtocolConversation? = nil
   ) async throws {
     let key = Data(threadId.utf8)
     let token = UUID()
@@ -276,21 +277,24 @@ extension SessionService {
     for attempt in 0..<Self.observeAttempts {
       let retry = attempt < Self.observeAttempts - 1
       do {
-        var current = try await recoverProtocolImage(
+        var image = try await recoverProtocolImage(
           connectionId: connectionId, threadId: threadId, coverage: coverage, via: link,
           expected: expected, observer: token
-        ).thread
+        )
+        var current = image.thread
         expected = current.projection.precondition
         let replay = current.replay
         let peer = try recoveryTransport(current, link)
         let stream = try await peer.observe(
           threadID: current.projection.precondition.owner.nativeThreadId, body: replay.body)
         defer {
+          conversation?.update(nil)
           if protocolObservers[key] == token { protocolObserverCancellations[key] = nil }
           stream.cancel()
         }
         guard !closing, protocolObservers[key] == token else { throw Self.recoveryRefusal }
         protocolObserverCancellations[key] = stream.cancel
+        conversation?.update(image)
         for try await event in stream.events {
           try Task.checkCancellation()
           guard let minimum = try replay.next(event.frame, after: current.replay.through) else { continue }
@@ -300,12 +304,20 @@ extension SessionService {
           {
             interrupt = id
           }
-          current = try await recoverProtocolImage(
+          image = try await recoverProtocolImage(
             connectionId: connectionId, threadId: threadId, coverage: coverage, via: link,
             minimum: minimum, expected: expected, observer: token, genericInterrupt: interrupt
-          ).thread
+          )
+          guard !closing, protocolObservers[key] == token else { throw Self.recoveryRefusal }
+          current = image.thread
           expected = current.projection.precondition
           if current.replay.generation != replay.generation { throw AgentProtocolDiagnostic.resyncRequired }
+          if let conversation {
+            conversation.update(image)
+            if image.recovery?.run?.phase == .settled {
+              try? await reconcileProtocolReceipts(image, via: conversation)
+            }
+          }
         }
         return
       } catch let failure as AgentProtocolRESTFailure

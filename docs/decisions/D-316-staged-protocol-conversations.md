@@ -1,0 +1,7 @@
+## 2026-12-16 (Staged Agent Protocol conversations)
+
+- **D-316 Exercise the normal coordinator commands under an isolated transport (extends D-285).** Only an internal session context can supply this transport. Production constructs no such session. No setting, command or environment variable enables execution.
+  - **Identity.** A B4 thread keeps the caller's UUID across a lost creation reply. The owner checks account admission, local enrollment and explicit authentication before accessing the peer. Historical connections stay read-only. Generic peers are outside this qualification.
+  - **Observation.** Each thread owns one subscription. A start waits for the initial authorized image and subscription, uses the server's receipt retention and retains the original submission identity. Reconciliation reopens the subscription and checks receipts without resending. Stop targets the current native Run of the acknowledged turn. A successful cancellation request alone leaves the turn stopping.
+  - **Approval.** Choices use the same revalidated pending set and durable batch for local and relayed replies. A missing reply leaves the request pending until the receipt can be verified.
+  - **Evidence.** [Managed 0.15.10 qualification](https://github.com/cacheplane/b4app/actions/runs/49935600290) passed with a simulated provider. Coordinator tests use fixture transports. Real provider, authenticated remote, signed Mac, physical phone and staged hub checks remain open. Production minimum 1 and the execution gate are unchanged.

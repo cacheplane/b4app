@@ -73,7 +73,7 @@ extension SessionService {
     return ref
   }
 
-  func recoveryProfile(connectionId: String, threadId: String) async throws -> StagedProtocolProfile {
+  func recoveryProfile(connectionId: String, threadId: String?) async throws -> StagedProtocolProfile {
     guard !closing else { throw Self.projectionAdmissionFailure }
     let key = Data(connectionId.utf8)
     if let existing = stagedProtocolProfiles[key] { return existing }
@@ -81,12 +81,20 @@ extension SessionService {
     guard let profile = try db.connection(id: connectionId),
       try validatedProtocolTarget(profile).utf8.elementsEqual(profile.target.utf8)
     else { throw Self.projectionAdmissionFailure }
-    _ = try db.protocolRecoveryFence(profile: profile, threadId: threadId, admission: admission)
+    func checkEnrollment() throws {
+      if let threadId {
+        _ = try db.protocolRecoveryFence(profile: profile, threadId: threadId, admission: admission)
+      } else {
+        // Before the first thread, creation checks the exact owner in its own transaction.
+        try db.checkProtocolSettings(admission)
+      }
+    }
+    try checkEnrollment()
     let seal = try enrollmentReference(profile)
     guard try await context.secretStore.readHere(seal) == "protocol-enrolled-v1", !closing else {
       throw Self.projectionAdmissionFailure
     }
-    _ = try db.protocolRecoveryFence(profile: profile, threadId: threadId, admission: admission)
+    try checkEnrollment()
     let restored = StagedProtocolProfile(profile: profile, admission: admission)
     stagedProtocolProfiles[key] = restored
     return restored

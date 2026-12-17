@@ -1,0 +1,232 @@
+import B4Adapter
+import Foundation
+import Synchronization
+import WorkspaceProtocol
+import WorkspaceStorage
+
+/// One live subscription, owned by the account's session. Opening HTTP and installing the
+/// initial image must both succeed before a command can pass the synchronous storage checks.
+final class ProtocolConversation: Sendable {
+  typealias Transport = @Sendable (AgentProtocolClient) -> any ProtocolRecoveryTransport
+
+  private let transport: Transport
+  private let current = Mutex<SessionService.RecoveryResult?>(nil)
+  private let subscription = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+
+  init(_ transport: @escaping Transport) {
+    self.transport = transport
+  }
+
+  var image: SessionService.RecoveryResult? { current.withLock { $0 } }
+
+  func update(_ image: SessionService.RecoveryResult?) {
+    current.withLock { $0 = image }
+    if image != nil {
+      subscription.continuation.yield(())
+      subscription.continuation.finish()
+    }
+  }
+
+  func close() {
+    update(nil)
+    subscription.continuation.finish()
+  }
+
+  func waitForSubscription() async {
+    for await _ in subscription.stream { break }
+  }
+
+  var link: StagedProtocolLink {
+    StagedProtocolLink(
+      online: { !Task.isCancelled },
+      observing: { connection, thread, epoch in
+        guard let state = self.image?.thread.projection.precondition else { return false }
+        return state.owner.connectionId.utf8.elementsEqual(connection.utf8)
+          && state.owner.nativeThreadId == thread.uuidString.lowercased() && state.epoch == epoch
+      },
+      receiptSeconds: image?.recovery?.retention.receiptSecondsAfterSettlement.rawValue,
+      transport: { [transport] client in transport(client) })
+  }
+}
+
+extension SessionService {
+  func protocolConversationThread(_ id: String) throws -> ConversationThread? {
+    guard context.protocolTransport != nil, let thread = try db.thread(id: id),
+      try db.connection(id: thread.connectionId)?.kind == .agentProtocol
+    else { return nil }
+    guard thread.userDeletedAt == nil else {
+      throw Self.protocolUnavailableError
+    }
+    return thread
+  }
+
+  private func authorizedTransport(_ connection: Connection) async throws -> ProtocolConversation.Transport {
+    guard let transport = context.protocolTransport, !closing, connection.enabled,
+      connection.kind == .agentProtocol, connection.peerProfile == .b4
+    else { throw Self.protocolUnavailableError }
+    if connection.b4Mode == .managedLocal {
+      guard let servers = context.servers, let id = connection.localServerId,
+        try await servers.catalogTarget(id: id) == connection.target
+      else { throw Self.settingsRefusal }
+    }
+    return transport
+  }
+
+  func createProtocolConversation(
+    _ connection: Connection, id: String, title: String?
+  ) async throws -> ConversationThread {
+    guard Self.isLowercaseUUID(id), let native = UUID(uuidString: id) else { throw Self.settingsRefusal }
+    let transport = try await authorizedTransport(connection)
+    _ = try await recoveryProfile(connectionId: connection.id, threadId: nil)
+    return try await createStagedProtocolThread(
+      connectionId: connection.id, id: native, localID: id, title: title,
+      via: ProtocolConversation(transport).link)
+  }
+
+  func startProtocolConversation(
+    _ params: ThreadStart.Params, connection: Connection, operationId: String
+  ) async throws -> ThreadStart.Result {
+    let text = params.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard context.protocolTransport != nil, params.model == nil, params.permission == nil,
+      params.folder == nil, params.environmentId == connection.environmentId,
+      !text.isEmpty, let operation = UUID(uuidString: operationId),
+      operation.uuidString.lowercased() != params.threadId
+    else { throw Self.protocolUnavailableError }
+    if let prior = try db.turn(operationId: operation.uuidString.lowercased()),
+      prior.threadId != params.threadId
+    {
+      throw Self.recoveryRefusal
+    }
+    let thread = try await createProtocolConversation(
+      connection, id: params.threadId, title: ThreadTitle.fromFirstMessage(text))
+    let result = try await sendProtocolMessage(thread, text: text, operationId: operationId)
+    return ThreadStart.Result(thread: thread, turn: result.turn)
+  }
+
+  func closeProtocolConversation(_ key: Data) {
+    if let conversation = protocolConversations.removeValue(forKey: key) {
+      conversation.owner.close()
+      conversation.task.cancel()
+    }
+    protocolObservers[key] = nil
+    protocolObserverCancellations.removeValue(forKey: key)?()
+  }
+
+  /// Never share an observer between accounts, credential revisions or native threads.
+  func observeProtocolConversation(_ thread: ConversationThread) async throws -> ProtocolConversation {
+    let key = Data(thread.id.utf8)
+    guard let connection = try db.connection(id: thread.connectionId), thread.userDeletedAt == nil else {
+      throw Self.recoveryRefusal
+    }
+    let transport = try await authorizedTransport(connection)
+    guard !closing, !Task.isCancelled else { throw Self.recoveryRefusal }
+    let owner: ProtocolConversation
+    if let existing = protocolConversations[key] {
+      owner = existing.owner
+    } else {
+      let conversation = ProtocolConversation(transport)
+      owner = conversation
+      let coverage = ProtocolProjectionCoverage(
+        channels: ["messages", "input"], namespaces: [[]],
+        descriptor: try ProtocolProjectionJSON(utf8: Data("{}".utf8)))
+      let task = Task<Void, Never> {
+        defer {
+          conversation.close()
+          if protocolConversations[key]?.owner === conversation { protocolConversations[key] = nil }
+        }
+        guard !Task.isCancelled else { return }
+        try? await observeStagedProtocolThread(
+          connectionId: connection.id, threadId: thread.id, coverage: coverage, via: conversation.link,
+          conversation: conversation)
+      }
+      protocolConversations[key] = (conversation, task)
+      await conversation.waitForSubscription()
+    }
+    guard !closing, !Task.isCancelled, protocolConversations[key]?.owner === owner,
+      let state = owner.image?.thread.projection,
+      state.precondition.owner.connectionId == connection.id,
+      state.precondition.owner.nativeThreadId == thread.nativeThreadId
+    else { throw Self.recoveryRefusal }
+    try state.admission.requireAccount()
+    return owner
+  }
+
+  func sendProtocolMessage(
+    _ thread: ConversationThread, text: String, operationId: String
+  ) async throws -> TurnSend.Result {
+    try Self.requireStorableText(text)
+    guard let id = UUID(uuidString: operationId) else { throw Self.recoveryRefusal }
+    let owner = try await observeProtocolConversation(thread)
+    guard let image = owner.image else { throw Self.recoveryRefusal }
+    _ = try await stagedProtocolOperation(
+      image.thread.projection, id: id, action: .start(message: id, text: text), attempt: .submit,
+      via: owner.link)
+    guard let turn = try db.turn(operationId: id.uuidString.lowercased()), turn.threadId == thread.id else {
+      throw Self.recoveryRefusal
+    }
+    return TurnSend.Result(turn: turn)
+  }
+
+  func stopProtocolTurn(_ thread: ConversationThread, operationId: String?) async throws -> TurnSend.Result {
+    guard let operationId, let id = UUID(uuidString: operationId),
+      let active = try db.activeTurn(threadId: thread.id), let root = active.nativeTurnId
+    else { throw Self.recoveryRefusal }
+    let owner = try await observeProtocolConversation(thread)
+    guard let current = owner.image else { throw Self.recoveryRefusal }
+    let state = current.thread.projection.precondition
+    let image = try await recoverProtocolImage(
+      connectionId: thread.connectionId, threadId: thread.id, coverage: state.coverage,
+      via: owner.link, expected: state)
+    guard let turn = image.recovery?.turn, turn.turnID.rawValue.uuidString.lowercased() == root,
+      let run = image.recovery?.run, run.runID == turn.currentRunID,
+      image.thread.projection.precondition.epoch == state.epoch
+    else { throw Self.recoveryRefusal }
+    let result = try await stagedProtocolOperation(
+      image.thread.projection, id: id, action: .stop(run: run.runID.rawValue), attempt: .submit,
+      via: owner.link)
+    guard result.status == .stopping, let saved = try db.turn(id: active.id) else {
+      throw WorkspaceError(.cancellationUnconfirmed, "Refresh this thread to check whether the turn stopped.")
+    }
+    return TurnSend.Result(turn: saved)
+  }
+
+  func respondToProtocolPrompt(
+    _ thread: ConversationThread, params: RequestRespond.Params
+  ) async throws -> RequestRespond.Result {
+    guard params.answers == nil, params.decline != true, let choice = params.decision else {
+      throw Self.recoveryRefusal
+    }
+    let decision: AgentProtocol.Decision
+    switch choice {
+    case .allowOnce: decision = .once
+    case .allowAlways: decision = .always
+    case .deny: decision = .deny
+    }
+    let owner = try await observeProtocolConversation(thread)
+    guard let image = owner.image else { throw Self.recoveryRefusal }
+    _ = try await answerStagedProtocolRequest(
+      image.thread, request: params.requestId, decision: decision, via: owner.link)
+    guard let saved = try db.runtimeRequest(id: params.requestId) else { throw Self.recoveryRefusal }
+    return RequestRespond.Result(request: saved)
+  }
+
+  func reconcileProtocolConversation(_ thread: ConversationThread) async throws {
+    closeProtocolConversation(Data(thread.id.utf8))
+    let owner = try await observeProtocolConversation(thread)
+    guard let image = owner.image else { throw Self.recoveryRefusal }
+    try await reconcileProtocolReceipts(image, via: owner)
+  }
+
+  /// Only lookups. A reconnect cannot submit a command or repeat a cancellation.
+  func reconcileProtocolReceipts(_ image: RecoveryResult, via owner: ProtocolConversation) async throws {
+    let state = image.thread.projection
+    let thread = state.precondition.owner.threadId
+    if let turn = try db.activeTurn(threadId: thread), let id = UUID(uuidString: turn.operationId) {
+      _ = try await checkStagedProtocolOperation(state, id: id, via: owner.link)
+    }
+    let pending = try db.unresolvedProtocolAnswers(state.precondition, admission: state.admission)
+    for id in pending {
+      _ = try await checkStagedProtocolAnswer(image.thread, id: id, via: owner.link)
+    }
+  }
+}
