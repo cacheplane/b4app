@@ -173,8 +173,8 @@ struct ThreadDetailView: View {
       prioritizingRecovery: model.lastError != nil
         && !Remediation.coveredByContinuity(model.lastFailure, continuity: detail.thread.continuity)
     ) {
-      if !detail.requests.isEmpty {
-        RuntimeRequestList(model: model, requests: detail.requests)
+      if !RuntimeRequestList.docked(detail.requests).isEmpty {
+        RuntimeRequestList(model: model, requests: RuntimeRequestList.docked(detail.requests))
           // Reserve the recovery row's height when continuity also needs attention. The requests
           // already scroll; the composer and recovery actions must still fit the smallest window.
           .frame(
@@ -184,6 +184,11 @@ struct ThreadDetailView: View {
       }
       if thread.continuity != .available {
         ContinuityBanner(model: model, thread: thread)
+      }
+      // Codex's async questions, raised over the composer until hidden into its bar.
+      if !model.asyncQuestions(threadId: thread.id).isEmpty, !model.isQuestionCardHidden(threadId: thread.id)
+      {
+        AsyncQuestionCard(model: model, threadId: thread.id)
       }
       ComposerView(model: model, detail: detail)
     }

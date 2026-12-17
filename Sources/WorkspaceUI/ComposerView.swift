@@ -132,8 +132,16 @@ struct ComposerView: View {
         // Where the thread runs, and the permission and model its next turn uses: on the Mac one line
         // naming the runtime and permission, on the iPad the picker row.
         #if os(macOS)
-          ComposerSummaryLine(summary: .thread(detail.thread, in: model))
+          HStack(spacing: LLA.Space.s) {
+            if model.isQuestionCardHidden(threadId: detail.thread.id) {
+              QuestionChip(model: model, threadId: detail.thread.id)
+            }
+            ComposerSummaryLine(summary: .thread(detail.thread, in: model))
+          }
         #else
+          if model.isQuestionCardHidden(threadId: detail.thread.id) {
+            QuestionChip(model: model, threadId: detail.thread.id)
+          }
           ComposerPickerRow(model: model, .thread(detail.thread))
         #endif
       }
