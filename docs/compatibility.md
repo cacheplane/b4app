@@ -348,13 +348,13 @@ Read from `.github/workflows/hub-chart.yml`, `ci.yml`, `Infra/`, and `Hub/chart/
 | kubeconform | 0.8.0 (sha256-checked), schemas for Kubernetes 1.31.0 | `hub-chart.yml`; ran on GitHub |
 | CRD schema catalog | `datreeio/CRDs-catalog` commit `27233a506de0085e71c7f9702597806a7f95eb24` (HTTPRoute, ServiceMonitor) | `hub-chart.yml` `CRD_SCHEMAS` |
 | kind | 0.31.0 in CI (the newest release with a Kubernetes 1.31 node image); 0.32.0 locally | `helm/kind-action` v1.15.1 in `hub-chart.yml` |
-| kind node image | `kindest/node:v1.31.14@sha256:6f86cf509dbb42767b6e79debc3f2c32e4ee01386f0489b3b2be24b0a55aac2b`, kubectl v1.31.14 | `hub-chart.yml` install job |
+| kind node image | `mirror.gcr.io/kindest/node:v1.31.14@sha256:6f86cf509dbb42767b6e79debc3f2c32e4ee01386f0489b3b2be24b0a55aac2b`, kubectl v1.31.14 | `hub-chart.yml` install job |
 | CloudNativePG operator chart | `cloudnative-pg` 0.29.1 (operator 1.30.1) | `hub-chart.yml` install job via `.github/scripts/chart-kind-test.sh`. CloudNativePG 1.30 lists Kubernetes 1.31 as "tested, but not supported": it works in the install test; move the test cluster to 1.34 or later when the chart's floor allows |
 | PostgreSQL for the hosted hubs | 17 (RDS `engine_version = "17"`, major only; minor upgrades are automatic) | `Infra/modules/hub/rds.tf`; asserted by the mocked `terraform test`, not applied |
 | PostgreSQL in the self-hosting examples | 17 (`public.ecr.aws/docker/library/postgres:17` in `Hub/deploy/compose/compose.yaml`; `ghcr.io/cloudnative-pg/postgresql:17` in the CNPG example) | Compose first boot ran locally; the CNPG cluster ran in kind on GitHub |
 | bats | 1.14.0 (sha256-checked tarball) | `ci.yml` lint job; `bats Infra/scripts/tests` runs 39 tests against stubs |
 | actionlint | 1.7.12 (sha256-checked) | `ci.yml` lint job |
-| `curlimages/curl` | 8.22.0 (digest-pinned) | `hub-chart.yml` install job probe |
+| `quay.io/curl/curl` | 8.22.0 (digest-pinned; the same image as Docker Hub's `curlimages/curl`) | `hub-chart.yml` install job probe |
 | cargo-chef | 0.1.78 | See the Hub (M8a) table |
 
 ## Known limits of the shell

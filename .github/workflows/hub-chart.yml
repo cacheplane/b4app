@@ -186,7 +186,8 @@ jobs:
       packages: read
     env:
       CNPG_CHART_VERSION: 0.29.1
-      CURL_IMAGE: curlimages/curl:8.22.0@sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+      # The curl project's own registry; the same digest as Docker Hub's curlimages/curl (D-318).
+      CURL_IMAGE: quay.io/curl/curl:8.22.0@sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
       IMAGE_REPOSITORY: ghcr.io/cacheplane/b4hub
       IMAGE_PULL_SECRET: ghcr-pull
     steps:
@@ -196,11 +197,12 @@ jobs:
       - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
         with:
           version: ${{ env.HELM_VERSION }}
-      # kind v0.31.0 is the newest release with a prebuilt Kubernetes 1.31 node image.
+      # kind v0.31.0 is the newest release with a prebuilt Kubernetes 1.31 node image. The node
+      # image is Docker Hub's kindest/node through Google's mirror, pinned by the same digest (D-318).
       - uses: helm/kind-action@1544676c07bb3570fcb70166beaa07c4528fd4aa # v1.15.1
         with:
           version: v0.31.0
-          node_image: kindest/node:v1.31.14@sha256:6f86cf509dbb42767b6e79debc3f2c32e4ee01386f0489b3b2be24b0a55aac2b
+          node_image: mirror.gcr.io/kindest/node:v1.31.14@sha256:6f86cf509dbb42767b6e79debc3f2c32e4ee01386f0489b3b2be24b0a55aac2b
           kubectl_version: v1.31.14
           cluster_name: b4hub-chart
           wait: 120s
