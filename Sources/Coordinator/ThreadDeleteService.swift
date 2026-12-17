@@ -37,6 +37,11 @@ extension SessionService {
   /// that, or was already `reconciling`, is ended here as cancelled: nothing would ever show or resolve it.
   private func stopTurn(of thread: ConversationThread, connection: Connection?) async {
     _ = await context.backgroundTasks?.stopAll(threadId: thread.id, reason: "threadDeleted")
+    // Codex's async questions outlive their turn; nothing would ever show or answer them now.
+    for request in (try? db.pendingRuntimeRequests(threadId: thread.id)) ?? []
+    where AsyncQuestions.isAsync(request.payload) {
+      _ = try? db.transitionRuntimeRequest(id: request.id, to: .expired)
+    }
     await stopOpenWork(of: thread, connection: connection)
     guard let active = try? db.activeTurn(threadId: thread.id) else { return }
     if active.status != .reconciling, let connection, connection.enabled,

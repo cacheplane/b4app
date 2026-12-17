@@ -985,14 +985,21 @@ public final class WorkspaceDatabase: Sendable {
 
   // MARK: - Runtime requests
 
-  public func pendingRuntimeRequests(threadId: String) throws -> [RuntimeRequest] {
+  /// A thread's pending requests, oldest first. `includeAsync: false` leaves out Codex's async
+  /// questions, which no turn waits on and only the owner ends (the paths that expire requests with a
+  /// turn or a runtime, and the wait a turn is in).
+  public func pendingRuntimeRequests(threadId: String, includeAsync: Bool = true) throws -> [RuntimeRequest] {
     try read {
       try all(
         $0, RuntimeRequest.self,
-        "SELECT * FROM \"runtimeRequests\" WHERE \"threadId\" = $1 AND \"state\" = 'pending' ORDER BY \"createdAt\"",
+        "SELECT * FROM \"runtimeRequests\" WHERE \"threadId\" = $1 AND \"state\" = 'pending'"
+          + (includeAsync ? "" : " AND \(Self.notAsyncQuestion)") + " ORDER BY \"createdAt\"",
         [threadId])
     }
   }
+
+  /// SQL true for a request that is not a Codex async question (`payload.request.async`).
+  static let notAsyncQuestion = "COALESCE(\"payload\"->'request'->>'async', 'false') <> 'true'"
 
   public func insertRuntimeRequest(_ request: RuntimeRequest) throws -> RuntimeRequest {
     try write { c in
@@ -1026,11 +1033,12 @@ public final class WorkspaceDatabase: Sendable {
     }
   }
 
-  public func pendingRuntimeRequests(connectionId: String) throws -> [RuntimeRequest] {
+  public func pendingRuntimeRequests(connectionId: String, includeAsync: Bool = true) throws -> [RuntimeRequest] {
     try read {
       try all(
         $0, RuntimeRequest.self,
-        "SELECT * FROM \"runtimeRequests\" WHERE \"state\" = 'pending' AND \"threadId\" IN (SELECT \"id\" FROM \"threads\" WHERE \"connectionId\" = $1)",
+        "SELECT * FROM \"runtimeRequests\" WHERE \"state\" = 'pending' AND \"threadId\" IN (SELECT \"id\" FROM \"threads\" WHERE \"connectionId\" = $1)"
+          + (includeAsync ? "" : " AND \(Self.notAsyncQuestion)"),
         [connectionId])
     }
   }
@@ -1045,10 +1053,12 @@ public final class WorkspaceDatabase: Sendable {
   }
 
   /// Expire every pending request of every thread on a connection (its runtime process is gone).
+  /// Expire a connection's pending requests at start-up, Codex's async questions aside (only the owner
+  /// ends one, and its answer is a message, which a new process can carry).
   public func expireRuntimeRequests(connectionId: String) throws -> Int {
     try write {
       try $0.execute(
-        "UPDATE \"runtimeRequests\" SET \"state\" = 'expired', \"updatedAt\" = $1 WHERE \"state\" = 'pending' AND \"threadId\" IN (SELECT \"id\" FROM \"threads\" WHERE \"connectionId\" = $2)",
+        "UPDATE \"runtimeRequests\" SET \"state\" = 'expired', \"updatedAt\" = $1 WHERE \"state\" = 'pending' AND \"threadId\" IN (SELECT \"id\" FROM \"threads\" WHERE \"connectionId\" = $2) AND \(Self.notAsyncQuestion)",
         [Timestamp.now(), connectionId]
       ).affected
     }
