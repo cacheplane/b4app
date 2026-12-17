@@ -46,10 +46,14 @@
           }
           Spacer()
           Button("Cancel") { browser.close() }
-          Button("Show Sessions") { browser.show() }
-            .buttonStyle(.borderedProminent)
-            .disabled(!connections.contains { browser.chosen.contains($0.id) && $0.importRemedy == nil })
-            .accessibilityIdentifier("sessionImport.show")
+          Button("Show Sessions") {
+            guard NSApp.currentEvent?.isRepeatedKey != true else { return }
+            browser.show()
+          }
+          .keyboardShortcut(.defaultAction)
+          .buttonStyle(.borderedProminent)
+          .disabled(!connections.contains { browser.chosen.contains($0.id) && $0.importRemedy == nil })
+          .accessibilityIdentifier("sessionImport.show")
         }
       }.padding(LLA.Space.xl)
     }
@@ -69,7 +73,7 @@
                 case .loading, .none: ProgressView().controlSize(.mini); Text("Loading…")
                 case .failed: Text("Check connection")
                 case .complete(let count, let limited, let skipped):
-                  Text(count == 0 ? "No sessions" : "\(count) sessions")
+                  Text(count == 0 ? "No sessions" : count == 1 ? "1 session" : "\(count) sessions")
                   if limited { Text("Recent only") }
                   if skipped > 0 { Text("\(skipped) skipped") }
                 }
@@ -193,7 +197,8 @@
                   .contentShape(Rectangle())
               }.buttonStyle(.plain).id(row.id)
                 .accessibilityAddTraits(selected ? .isSelected : [])
-                .accessibilityValue("\(browser.label(row.source)), \(index+1) of \(rows.count)")
+                .accessibilityValue("\(index+1) of \(rows.count)")
+                .accessibilityIdentifier("sessionImport.result")
             }
           }.frame(maxWidth: .infinity, alignment: .leading).padding(LLA.Space.s)
         }
@@ -216,7 +221,7 @@
     }
     private var clearFilters: some View {
       HStack {
-        if browser.searching { Button("Clear Search") { browser.search("") } }
+        if browser.searching { Button("Clear Search") { browser.clearSearch() } }
         if browser.provider != nil { Button("Show All Providers") { browser.filter(nil) } }
       }
     }

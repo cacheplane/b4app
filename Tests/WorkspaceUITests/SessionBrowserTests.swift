@@ -135,6 +135,30 @@
       return t
     }
 
+    @Test func submittingUnchangedSearchReviewsTheArrowSelection() async throws {
+      let (model, b) = try await browser([discovery()])
+      b.setPreviews(false)
+      b.show()
+      try await waitUntil("two rows", timeout: .seconds(15)) { b.rows.count == 2 }
+      for text in ["", "tabs"] {
+        b.search(text)
+        let chosen = try #require(b.rows.last?.id)
+        b.select(chosen)
+        // AppKit writes back the field's existing value before onSubmit.
+        b.search(text)
+        b.beginReview()
+        #expect(b.review?.row.id == chosen)
+        b.back()
+      }
+      b.search("codex resume second")
+      #expect(b.query.isEmpty)
+      b.search(b.query)
+      #expect(b.rows.map(\.id.nativeID) == ["second"])
+      b.clearSearch()
+      #expect(!b.searching && b.rows.count == 2)
+      await model.disconnect()
+    }
+
     @Test func reviewRemembersEditsAndRejectsSourceChanges() async throws {
       let scan = try discovery()
       let (model, b) = try await browser([scan])

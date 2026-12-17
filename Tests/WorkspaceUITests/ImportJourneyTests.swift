@@ -67,6 +67,21 @@
         let control = try #require(screen.element(id))
         try #require(control.object.accessibilityPerformPress?() == true)
       }
+      func fieldEditor(_ id: String) throws -> NSTextView {
+        let field = try #require(screen.element("sessionImport." + id))
+        #expect(field.role == .textField)
+        // AppKit may expose the field's cell as its accessibility element.
+        let control = (field.object as? NSCell)?.controlView ?? (field.object as? NSView)
+        let input = try #require(control as? NSTextField)
+        try #require(input.window?.makeFirstResponder(input) == true)
+        let editor = try #require(input.currentEditor() as? NSTextView)
+        editor.selectAll(nil)
+        editor.setMarkedText(
+          "にほん", selectedRange: NSRange(location: 3, length: 0),
+          replacementRange: editor.selectedRange())
+        try #require(editor.hasMarkedText())
+        return editor
+      }
       let before = model.threads.count
       let start = ContinuousClock.now
       try await press("show")
@@ -90,19 +105,28 @@
       #expect(browser.selected?.id.nativeID == expected)
       #expect(model.threads.count == before)
       #expect(!screen.has("sessionImport.confirm"))
+      #expect(screen.label("sessionImport.search") == "Search sessions and projects")
+      let result = try #require(screen.element("sessionImport.result"))
+      #expect(result.value == "1 of 1")
+      let search = try fieldEditor("search")
+      let window = try #require(search.window)
+      await Task.yield()
+      #expect(browser.query.isEmpty)
+      #expect(browser.selected?.id.nativeID == expected)
+      search.insertText("work", replacementRange: search.markedRange())
+      try await waitUntil("committed search", timeout: .seconds(3)) { browser.query == "work" }
+      #expect(!search.hasMarkedText())
+      #expect(browser.review == nil)
       try await press("review")
       try await press("edit")
       let name = projects ? "Layout work" : "Recent work"
       try await screen.until("editable name") { screen.has("sessionImport.name") }
-      let field = try #require(screen.element("sessionImport.name"))
-      #expect(field.role == .textField)
-      // AppKit may expose the field's cell as its accessibility element.
-      let control = (field.object as? NSCell)?.controlView ?? (field.object as? NSView)
-      let input = try #require(control as? NSTextField)
-      try #require(input.window?.makeFirstResponder(input) == true)
-      let editor = try #require(input.currentEditor() as? NSTextView)
-      editor.selectAll(nil)
-      editor.insertText(name, replacementRange: editor.selectedRange())
+      let original = browser.name
+      let editor = try fieldEditor("name")
+      await Task.yield()
+      #expect(browser.name == original)
+      editor.insertText(name, replacementRange: editor.markedRange())
+      #expect(!editor.hasMarkedText())
       try await waitUntil("edited title", timeout: .seconds(3)) { browser.name == name }
       try await press("finishEditing")
       try await screen.until("returned to title") { screen.has("sessionImport.edit") }
@@ -116,7 +140,29 @@
         projects ? "project review warnings" : "recent review warnings", timeout: .seconds(6)
       ) { browser.consequencesSeen }
       try #require(browser.canConfirm)
-      try await press("confirm")
+      func commandReturn(in target: NSWindow, repeated: Bool = false) throws {
+        let key = try #require(
+          NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: target.windowNumber, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: repeated, keyCode: 36))
+        NSApp.sendEvent(key)
+      }
+      let other = NSWindow()
+      try commandReturn(in: other)
+      try commandReturn(in: window, repeated: true)
+      #expect(browser.intent == nil)
+      let marked = try fieldEditor("search")
+      try commandReturn(in: window)
+      #expect(marked.hasMarkedText())
+      #expect(browser.intent == nil)
+      marked.insertText("work", replacementRange: marked.markedRange())
+      try #require(browser.canConfirm)
+      if projects {
+        try commandReturn(in: window)
+      } else {
+        try await press("confirm")
+      }
       try await waitUntil("confirm action", timeout: .seconds(6)) {
         browser.phase != .browsing || model.importBrowser == nil
       }

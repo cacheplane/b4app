@@ -30,6 +30,6 @@ A local focused run measured 0.47 and 0.43 seconds from Show Sessions to the fir
 - `./Scripts/test-ios-layout.sh` passed all 13 tests on an iPhone 17 Pro Simulator.
 - The reviewed-folder regression replaced the selected directory with a symlink between discovery and confirmation. The request was rejected without storing a thread, environment or change. Another fixture kept the server alive into the read deadline and retained its authoritative busy rejection.
 
-### Remaining release checks
+### Desktop follow-up
 
-Local XCUITest attempts timed out while enabling macOS automation. The [desktop rerun](2026-12-16-import-editor.md) on GitHub covered File-menu entry, text input and composer focus. No global Mac automation settings were changed. Verify VoiceOver speech, IME composition and keyboard-only confirmation in a packaged build.
+Local XCUITest attempts timed out while enabling macOS automation. The [desktop rerun](2026-12-16-import-editor.md) on GitHub covered File-menu entry, text input and composer focus. No global Mac automation settings were changed. See the [packaged release checks](2026-12-16-packaged-session-import.md) for VoiceOver speech, composition and keyboard-only import.

@@ -253,6 +253,15 @@
     }
 
     func search(_ text: String) {
+      // Submission can replay the current field value. Never move an arrow
+      // selection or erase a resolved resume command on that write-back.
+      guard text != query else { return }
+      applySearch(text)
+    }
+
+    func clearSearch() { applySearch("") }
+
+    private func applySearch(_ text: String) {
       guard phase == .browsing else { return }
       interacted = true
       restoring = nil

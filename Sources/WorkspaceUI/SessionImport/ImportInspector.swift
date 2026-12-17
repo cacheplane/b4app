@@ -81,6 +81,7 @@
             if !Task.isCancelled && editing { focus.wrappedValue = .name }
           }
           .onSubmit { finishEditing() }
+          .accessibilityLabel("Thread name")
           .accessibilityIdentifier("sessionImport.name")
           Button("Done") { finishEditing() }
             .accessibilityIdentifier("sessionImport.finishEditing")
@@ -94,6 +95,7 @@
             } label: {
               Image(systemName: "pencil")
             }
+            .help("Edit thread name (⌘R)")
             .accessibilityLabel("Edit thread name").accessibilityIdentifier("sessionImport.edit")
           }
         }
@@ -139,7 +141,7 @@
     private func consequences(_ review: ImportBrowser.Review) -> some View {
       VStack(alignment: .leading, spacing: LLA.Space.s) {
         Divider()
-        Text("Before you import").font(LLAFont.bodyStrong)
+        Text("Before you import").font(LLAFont.bodyStrong).accessibilityAddTraits(.isHeader)
         Text(
           "Close this session in \(review.row.source.providerName) first. You’ll continue the same conversation here."
         )

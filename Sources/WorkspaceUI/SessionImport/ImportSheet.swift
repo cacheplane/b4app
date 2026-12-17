@@ -44,6 +44,7 @@
     let browser: ImportBrowser
     @FocusState private var focus: ImportField?
     @State private var reveal = 0
+    @State private var navigation: ImportKey?
     // The editor belongs to a review. AppKit can move focus through nil or
     // restore search while mounting the text field after a mouse click.
     @State private var editingName = false
@@ -83,18 +84,43 @@
         .foregroundStyle(LLA.Color.ink)
         .tint(LLA.Color.accent)
         .background(LLA.Color.bg)
-        .onChange(of: browser.phase) { _, phase in
-          if phase == .browsing { focus = .search }
-        }
+        .background { ImportKeyCommands(handle: command) }
         .onChange(of: browser.review?.id) {
           editingName = false
-          if focus == .name { focus = .search }
+          navigation = nil
+          if browser.phase == .browsing { focus = .search }
+        }
+        .task(id: browser.review?.id) {
+          guard browser.review != nil else { return }
+          // Let AppKit finish announcing the field and sheet before the warning.
+          // Back, a new selection, and dismissal cancel the old review's task.
+          try? await Task.sleep(for: .milliseconds(650))
+          guard !Task.isCancelled, browser.phase == .browsing, !editingName else { return }
+          var warning = AttributedString(
+            "Review session. Messages sync to your devices. Deleting the thread can delete the original session. Escape goes back."
+          )
+          warning.accessibilitySpeechAnnouncementPriority = .high
+          AccessibilityNotification.Announcement(warning).post()
         }
         .onChange(of: browser.message) {
           if let text = browser.message { AccessibilityNotification.Announcement(text).post() }
         }
         .onChange(of: browser.scans) {
-          AccessibilityNotification.Announcement("\(browser.rows.count) sessions shown").post()
+          if browser.phase == .browsing, browser.review == nil, !browser.scans.values.contains(.loading) {
+            Announcement.post(
+              browser.rows.count == 1 ? "1 session shown" : "\(browser.rows.count) sessions shown")
+          }
+        }
+        .task(id: navigation) {
+          // Coalesce held arrows and keep titles, paths and messages out of speech.
+          guard let navigation else { return }
+          try? await Task.sleep(for: .milliseconds(450))
+          guard !Task.isCancelled, browser.phase == .browsing, browser.review == nil,
+            browser.selection == navigation,
+            let index = browser.rows.firstIndex(where: { $0.id == navigation })
+          else { return }
+          Announcement.post(
+            "\(browser.rows[index].source.providerName), \(index + 1) of \(browser.rows.count)")
         }
         .onExitCommand { escape() }
         .onKeyPress(keys: [.return], phases: .down) { key in
@@ -105,15 +131,14 @@
           return .handled
         }
         .onKeyPress(keys: [.upArrow, .downArrow]) { key in
-          guard browsing, focus != .name, !composing, !browser.rows.isEmpty else { return .ignored }
+          guard browser.phase == .browsing, focus != .name, !composing, !browser.rows.isEmpty else {
+            return .ignored
+          }
           let index = browser.rows.firstIndex { $0.id == browser.selection } ?? 0
           let next = ThreadSearch.step(index, by: key.key == .upArrow ? -1 : 1, count: browser.rows.count)
-          browser.select(browser.rows[next].id)
-          return .handled
-        }
-        .onKeyPress(keys: ["f"], phases: .down) { key in
-          guard key.modifiers == .command, focus != .name, browsing else { return .ignored }
-          focus = .search
+          let row = browser.rows[next]
+          browser.select(row.id)
+          navigation = row.id
           return .handled
         }
         .onKeyPress(phases: [.down, .repeat]) { press in
@@ -128,6 +153,22 @@
       }
     }
 
+    private func command(_ key: String) -> Bool {
+      guard browser.phase == .browsing, !editingName else { return false }
+      switch key {
+      case "1", "2": switchView(key == "2")
+      case "f": focus = .search
+      case "r" where browser.review != nil: editingName = true
+      case "d" where browser.review != nil && !browser.consequencesSeen: reveal += 1
+      case "\r", "\u{3}":
+        // Consume even when details have not been shown. Never fall through
+        // to the search field's submit action or bypass the review gate.
+        if browser.canConfirm { browser.confirm() }
+      default: return false
+      }
+      return true
+    }
+
     private var composing: Bool {
       (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() == true
     }
@@ -140,7 +181,7 @@
       } else if browser.review != nil {
         browser.back(); focus = .search
       } else if browser.searching {
-        browser.search(""); focus = .search
+        browser.clearSearch(); focus = .search
       } else {
         browser.close()
       }
@@ -188,10 +229,18 @@
         .accessibilityIdentifier("sessionImport." + id)
     }
 
+    private func switchView(_ projects: Bool) {
+      guard !composing else { return }
+      browser.switchProjects(projects)
+      if !editingName { focus = .search }
+    }
+
     private var tools: some View {
       HStack {
-        segment("Recents", selected: !browser.projects, id: "recents") { browser.switchProjects(false) }
-        segment("Projects", selected: browser.projects, id: "projects") { browser.switchProjects(true) }
+        segment("Recents", selected: !browser.projects, id: "recents") { switchView(false) }
+          .help("Recents (⌘1)")
+        segment("Projects", selected: browser.projects, id: "projects") { switchView(true) }
+          .help("Projects (⌘2)")
         HStack {
           Image(systemName: "magnifyingglass")
           TextField(
@@ -200,6 +249,13 @@
           )
           .textFieldStyle(.plain)
           .focused($focus, equals: .search)
+          .task {
+            // The chooser is replaced in place. Wait for AppKit to install the field.
+            await Task.yield()
+            if !Task.isCancelled && !editingName { focus = .search }
+          }
+          .accessibilityLabel("Search sessions and projects")
+          .accessibilityHint("Use the arrow keys to select a session and Return to review it.")
           .onSubmit { activate() }
           .onKeyPress(.escape) {
             guard !composing else { return .ignored }; escape(); return .handled
@@ -207,7 +263,7 @@
           .accessibilityIdentifier("sessionImport.search")
           if browser.searching {
             Button {
-              browser.search(""); focus = .search
+              browser.clearSearch(); focus = .search
             } label: {
               Image(systemName: "xmark.circle.fill")
             }
@@ -269,7 +325,10 @@
             Spacer()
             if browser.review != nil {
               if !browser.consequencesSeen {
-                Button("Show details") { reveal += 1 }.accessibilityIdentifier("sessionImport.consequences")
+                Button("Show details") { if !composing { reveal += 1 } }
+                  .help("Show details (⌘D)")
+                  .accessibilityHint("Press Command D to show the import details before confirming.")
+                  .accessibilityIdentifier("sessionImport.consequences")
               }
               Button("Back") {
                 browser.back(); focus = .search
@@ -277,9 +336,11 @@
               Button(browser.busy ? "Try Again" : "Import Session") {
                 guard !composing, NSApp.currentEvent?.isRepeatActivation != true else { return }
                 browser.confirm()
-              }.keyboardShortcut(.return, modifiers: .command)
-                .buttonStyle(.borderedProminent).disabled(!browser.canConfirm)
-                .accessibilityIdentifier("sessionImport.confirm")
+              }
+              .buttonStyle(.borderedProminent).disabled(!browser.canConfirm || editingName)
+              .help("Import Session (⌘Return)")
+              .accessibilityHint("Press Command Return to import this session.")
+              .accessibilityIdentifier("sessionImport.confirm")
             } else {
               Button("Cancel") { browser.close() }.accessibilityIdentifier("sessionImport.cancel")
               if let row = browser.selected, [.owned, .archivedOwner].contains(row.state) {
@@ -331,9 +392,44 @@
     }
   }
 
-  private extension NSEvent {
+  /// SwiftUI button shortcuts in a sheet can be missed while a field editor
+  /// owns first responder. Handle only this sheet's Command keys, before submit.
+  private struct ImportKeyCommands: NSViewRepresentable {
+    let handle: (String) -> Bool
+
+    func makeNSView(context: Context) -> CommandsView { CommandsView() }
+    func updateNSView(_ view: CommandsView, context: Context) { view.handle = handle }
+    static func dismantleNSView(_ view: CommandsView, coordinator: ()) { view.stop() }
+
+    final class CommandsView: NSView {
+      var handle: ((String) -> Bool)?
+      private var monitor: Any?
+
+      func stop() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+      }
+
+      override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        stop()
+        guard window != nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+          guard let self, let window = self.window, event.window === window,
+            event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+            let key = event.charactersIgnoringModifiers?.lowercased()
+          else { return event }
+          let marked = (window.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
+          if marked || event.isARepeat { return key == "\r" || key == "\u{3}" ? nil : event }
+          return self.handle?(key) == true ? nil : event
+        }
+      }
+    }
+  }
+
+  extension NSEvent {
     var isRepeatedKey: Bool { type == .keyDown && isARepeat }
-    var isRepeatActivation: Bool {
+    fileprivate var isRepeatActivation: Bool {
       isRepeatedKey || ((type == .leftMouseUp || type == .leftMouseDown) && clickCount > 1)
     }
   }
