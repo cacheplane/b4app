@@ -247,7 +247,7 @@ private func paramsFile() -> URL {
     #expect(inspection.status == .ready)
     #expect(inspection.authStatus == .authenticated)
     #expect(inspection.nativeScope == "owner@example.com")
-    #expect(inspection.version == "0.166.0")
+    #expect(inspection.version == "0.178.0")
     #expect(inspection.capabilities[.streaming] == .supported)
     let login = try await adapter.startLogin()
     #expect(login.authUrl.hasPrefix("https://auth.example/login"))

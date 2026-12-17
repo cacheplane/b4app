@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """A stand-in for `codex app-server` used by fixture tests. It speaks the same NDJSON JSON-RPC
-shapes as codex-cli 0.166.0 for the handful of methods the adapter uses, and scripts its behavior
+shapes as codex-cli 0.178.0 for the handful of methods the adapter uses, and scripts its behavior
 from the turn text: "approve" asks for a command approval, "permissions" asks for a permissions
 grant, "question" asks a user question, "hang" waits for turn/interrupt (and takes a turn/steer),
 "partial" streams part of a reply and then waits for turn/interrupt without completing it (as the
@@ -35,7 +35,7 @@ import threading
 import time
 
 if len(sys.argv) > 1 and sys.argv[1] == "--version":
-    print("codex-cli 0.166.0")
+    print("codex-cli 0.178.0")
     sys.exit(0)
 if len(sys.argv) < 2 or sys.argv[1] != "app-server":
     sys.stderr.write("fake-codex: unsupported arguments\n")
@@ -119,7 +119,7 @@ def thread_record(thread_id, cwd, name=None):
     return {
         "id": thread_id, "sessionId": thread_id, "cwd": cwd, "name": name, "preview": "",
         "status": {"type": "idle"}, "turns": [], "modelProvider": "openai", "model": "gpt-fake",
-        "createdAt": 1, "updatedAt": 1, "ephemeral": False, "cliVersion": "0.166.0", "source": "appServer",
+        "createdAt": 1, "updatedAt": 1, "ephemeral": False, "cliVersion": "0.178.0", "source": "appServer",
         "projectId": None,
     }
 
@@ -339,7 +339,7 @@ while True:
     params = msg.get("params") or {}
     if method == "initialize":
         experimental = bool((params.get("capabilities") or {}).get("experimentalApi"))
-        send({"id": req_id, "result": {"userAgent": "fake-codex/0.166.0", "codexHome": "/tmp/fake-codex",
+        send({"id": req_id, "result": {"userAgent": "fake-codex/0.178.0", "codexHome": "/tmp/fake-codex",
                                        "platformFamily": "unix", "platformOs": "macos"}})
         notify("account/updated", {"authMode": "chatgpt", "planType": "plus"})
     elif method == "initialized":
