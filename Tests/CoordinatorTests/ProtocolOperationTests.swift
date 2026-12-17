@@ -1,8 +1,8 @@
-import B4Adapter
 import Foundation
 import Testing
 import WorkspaceProtocol
 
+@testable import B4Adapter
 @testable import Coordinator
 @testable import WorkspaceStorage
 

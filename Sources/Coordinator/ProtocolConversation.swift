@@ -39,8 +39,8 @@ final class ProtocolConversation: Sendable {
   var link: StagedProtocolLink {
     StagedProtocolLink(
       online: { !Task.isCancelled },
-      observing: { [weak self] connection, thread, epoch in
-        guard let state = self?.image?.thread.projection.precondition else { return false }
+      observing: { connection, thread, epoch in
+        guard let state = self.image?.thread.projection.precondition else { return false }
         return state.owner.connectionId.utf8.elementsEqual(connection.utf8)
           && state.owner.nativeThreadId == thread.uuidString.lowercased() && state.epoch == epoch
       },
