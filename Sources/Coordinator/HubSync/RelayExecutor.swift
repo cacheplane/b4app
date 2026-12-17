@@ -178,7 +178,8 @@ public actor RelayExecutor {
       try SessionService.requireStorableText(send.text)
       return try JSONValue(encoding: try await sessions.turnSend(send, operationId: id))
     case .turnInterrupt:
-      return try JSONValue(encoding: try await sessions.turnInterrupt(try decode(TurnInterrupt.self, params)))
+      return try JSONValue(
+        encoding: try await sessions.turnInterrupt(try decode(TurnInterrupt.self, params), operationId: id))
     case .requestRespond:
       return try JSONValue(
         encoding: try await sessions.requestRespond(try decode(RequestRespond.self, params)))

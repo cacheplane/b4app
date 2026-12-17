@@ -241,10 +241,10 @@ Both packagings below are built in this project, not deferred (the owner's decis
 
 `Hub/compose.yaml` today is the local and reference stack. The production self-hosting profile extends it rather than replacing it:
 
-- `db`: `postgres:17` pinned to the major (operators upgrade majors deliberately; PostgreSQL does not upgrade its data directory on its own), named volume, `pg_isready` health check, `restart: unless-stopped`.
+- `db`: `postgres:17` (from `public.ecr.aws/docker/library/`, D-315) pinned to the major (operators upgrade majors deliberately; PostgreSQL does not upgrade its data directory on its own), named volume, `pg_isready` health check, `restart: unless-stopped`.
 - `migrate`: the hub image, `command: ["migrate"]`, `restart: "no"`, `depends_on: db: condition: service_healthy`, both database URLs.
 - `hub`: `command: ["serve"]`, `depends_on: migrate: condition: service_completed_successfully`, `init: true`, `stop_grace_period: 40s`, `restart: unless-stopped`, only `DATABASE_URL`, `B4HUB_SECRET_KEY` (both as files), and the hub's public configuration.
-- `caddy` (profile `tls`, optional): `caddy:2` with `reverse_proxy hub:8080` and automatic HTTPS for the operator's hostname; it appends the client address to `X-Forwarded-For`, so `B4HUB_TRUST_X_FORWARDED_FOR=1` is documented alongside it. Operators with their own proxy leave the profile off and are told the hub expects an appending proxy.
+- `caddy` (profile `tls`, optional): `caddy:2` (from `public.ecr.aws/docker/library/`) with `reverse_proxy hub:8080` and automatic HTTPS for the operator's hostname; it appends the client address to `X-Forwarded-For`, so `B4HUB_TRUST_X_FORWARDED_FOR=1` is documented alongside it. Operators with their own proxy leave the profile off and are told the hub expects an appending proxy.
 - Secrets: Compose `secrets:` with file sources mounted under `/run/secrets`, read through the hub's `*_FILE` variables (`DATABASE_URL_FILE`, `DATABASE_ADMIN_URL_FILE`, and, since the sign-in hub, `B4HUB_SECRET_KEY_FILE` and the `B4HUB_APPLE_*_FILE` forms; a variable and its `_FILE` form are mutually exclusive).
 - Upgrade runbook: `docker compose pull && docker compose run --rm migrate && docker compose up -d`. Backup: `docker compose exec db pg_dump -Fc` on a schedule, plus the secret files.
 

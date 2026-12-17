@@ -107,8 +107,7 @@ extension SessionService {
       stagedProtocolProfiles[Data(current.id.utf8)] = nil
       for id in changes.threads {
         let key = Data(id.utf8)
-        protocolObservers[key] = nil
-        protocolObserverCancellations.removeValue(forKey: key)?()
+        closeProtocolConversation(key)
       }
       await evictAdapter(connectionId: current.id)
       for request in changes.expired {

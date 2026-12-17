@@ -18,7 +18,7 @@ x-b4hub: &b4hub
 
 services:
   db:
-    image: postgres:17
+    image: public.ecr.aws/docker/library/postgres:17
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in Hub/.env (see .env.example)}
       POSTGRES_DB: b4hub

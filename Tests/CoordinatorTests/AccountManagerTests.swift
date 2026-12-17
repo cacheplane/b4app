@@ -509,6 +509,18 @@ private let acme = AuthSession(
     try await ProtocolPermissionTests.verify(reopened, peer)
   }
 
+  @Test func protocolCoordinatorRequiresObservationAndReconcilesWithoutResending() async throws {
+    let rig = try await Self.protocolRig()
+    defer { Task { await rig.close() } }
+    try await ProtocolOperationTests.verifyCoordinator(in: rig.accounts.scope())
+  }
+
+  @Test func protocolCoordinatorCollectsTheWholePermissionBatch() async throws {
+    let rig = try await Self.protocolRig()
+    defer { Task { await rig.close() } }
+    try await ProtocolPermissionTests.verifyCoordinator(in: rig.accounts.scope())
+  }
+
   @Test func stagedProtocolStartsRespectBusyThreadsAndPreserveRefusedDrafts() async throws {
     let rig = try await Self.protocolRig()
     defer { Task { await rig.close() } }

@@ -9,6 +9,8 @@ npm test --prefix Tests/B4Runtime
 
 Requires Node.js 24 or newer. The tests exercise model routing and streaming, tool calls and provider requests, continuation after stopping and restarting the same project/thread, strict failure for an unmatched fixture, and the UI fixture owner's lifecycle. They use a private temporary project and SQLite database, loopback-only aimock, and a dummy OpenAI credential; no paid provider is called and no owner app or project is used.
 
+The runtime and owner tests use the Agent Protocol. They subscribe to `/threads/{thread_id}/stream` before submitting `run.start` for `/chat#agent`, then check the lifecycle event against `/runs/{run_id}`. The first text delta must arrive while the thread is busy. For a refused tool, the stream reports the reason and `/threads/{thread_id}/history` records the matching tool message with a denied step.
+
 The trial writes synthetic diagnostics under `.build/B4Runtime/`, uploaded by CI for seven days. Runtime checks alone do not verify UI promotion or an installed app.
 
 The macOS UI smoke driver creates an owned private `0700` directory directly under `/tmp` named `b4smk-*`, then launches `node Tests/B4Runtime/owner.mjs <directory>` with an environment allowlist. The owner publishes `b4-runtime.json` by atomic rename with initial id `startup`, state `ready`, B4 `url`, aimock `modelURL`, temporary `projectPath`, sanitized provider `requests`, and actual `toolCalls`. Only synthetic request bodies are retained; credential headers are omitted.

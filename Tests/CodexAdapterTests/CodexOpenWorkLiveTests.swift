@@ -1,3 +1,4 @@
+import CodexTestSupport
 import Foundation
 import Testing
 import WorkspaceProtocol
@@ -75,37 +76,39 @@ struct CodexOpenWorkLiveTests {
 
   @Test func aSubAgentNotWaitedForOutlivesItsTurn() async throws {
     let rig = try await Rig.start()
-    let first = try await rig.turn(String(format: Self.launch, 15))
-    let agent = try #require(await rig.agentsOpened(in: first).first, "Codex spawned no sub-agent")
-    await rig.log("outlive")
-    // The turn finished while the agent still runs.
-    #expect(!(await rig.events.events.contains { Self.isClose($0, agent) }))
+    try await withCodexTestThread(rig.ref.nativeSessionId, tearDown: { await rig.adapter.dispose() }) {
+      let first = try await rig.turn(String(format: Self.launch, 15))
+      let agent = try #require(await rig.agentsOpened(in: first).first, "Codex spawned no sub-agent")
+      await rig.log("outlive")
+      // The turn finished while the agent still runs.
+      #expect(!(await rig.events.events.contains { Self.isClose($0, agent) }))
 
-    let close = try await rig.events.waitFor(timeout: .seconds(240)) { Self.isClose($0, agent) }
-    #expect(close.payload["item"]?["status"]?.stringValue == "completed", "\(close.payload)")
-    let output = close.payload["item"]?["output"]?.stringValue ?? ""
-    #expect(!output.isEmpty, "the agent's report is on its close")
-    let all = await rig.events.events
-    let finishAt = try #require(
-      all.firstIndex { $0.kind == .turnFinished && $0.nativeIds["turnId"] == first })
-    let closeAt = try #require(all.firstIndex { Self.isClose($0, agent) })
-    #expect(finishAt < closeAt, "the parent's turn finishes before the agent closes")
-    // Whether Codex starts a parent turn at the child's end is recorded, not asserted.
-    try await Task.sleep(for: .seconds(10))
-    await rig.log("after")
-    await rig.adapter.dispose()
+      let close = try await rig.events.waitFor(timeout: .seconds(240)) { Self.isClose($0, agent) }
+      #expect(close.payload["item"]?["status"]?.stringValue == "completed", "\(close.payload)")
+      let output = close.payload["item"]?["output"]?.stringValue ?? ""
+      #expect(!output.isEmpty, "the agent's report is on its close")
+      let all = await rig.events.events
+      let finishAt = try #require(
+        all.firstIndex { $0.kind == .turnFinished && $0.nativeIds["turnId"] == first })
+      let closeAt = try #require(all.firstIndex { Self.isClose($0, agent) })
+      #expect(finishAt < closeAt, "the parent's turn finishes before the agent closes")
+      // Whether Codex starts a parent turn at the child's end is recorded, not asserted.
+      try await Task.sleep(for: .seconds(10))
+      await rig.log("after")
+    }
   }
 
   @Test func stopEndsARunningSubAgent() async throws {
     let rig = try await Rig.start()
-    let first = try await rig.turn(String(format: Self.launch, 300))
-    let agent = try #require(await rig.agentsOpened(in: first).first, "Codex spawned no sub-agent")
-    #expect(!(await rig.events.events.contains { Self.isClose($0, agent) }))
+    try await withCodexTestThread(rig.ref.nativeSessionId, tearDown: { await rig.adapter.dispose() }) {
+      let first = try await rig.turn(String(format: Self.launch, 300))
+      let agent = try #require(await rig.agentsOpened(in: first).first, "Codex spawned no sub-agent")
+      #expect(!(await rig.events.events.contains { Self.isClose($0, agent) }))
 
-    try await rig.adapter.stopOpenWork(rig.ref)
-    let close = try await rig.events.waitFor(timeout: .seconds(60)) { Self.isClose($0, agent) }
-    #expect(close.payload["item"]?["status"]?.stringValue == "stopped", "\(close.payload)")
-    await rig.log("stop")
-    await rig.adapter.dispose()
+      try await rig.adapter.stopOpenWork(rig.ref)
+      let close = try await rig.events.waitFor(timeout: .seconds(60)) { Self.isClose($0, agent) }
+      #expect(close.payload["item"]?["status"]?.stringValue == "stopped", "\(close.payload)")
+      await rig.log("stop")
+    }
   }
 }

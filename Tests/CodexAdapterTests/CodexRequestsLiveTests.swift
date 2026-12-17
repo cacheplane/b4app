@@ -1,3 +1,4 @@
+import CodexTestSupport
 import Foundation
 import Testing
 import WorkspaceProtocol
@@ -21,7 +22,9 @@ struct CodexRequestsLiveTests {
     let cwd: String
 
     /// `executablePath` nil is the installed `codex`; `config` adds `-c` overrides through a shim.
-    static func start(_ label: String, config: [String] = []) async throws -> Rig {
+    static func withThread(
+      _ label: String, config: [String] = [], _ body: (Rig) async throws -> Void
+    ) async throws {
       var executable: String?
       if !config.isEmpty {
         let shim = NSTemporaryDirectory() + "b4app-codex-shim-\(UUID().uuidString.prefix(8))"
@@ -39,7 +42,9 @@ struct CodexRequestsLiveTests {
       let cwd = NSTemporaryDirectory() + "b4app-codex-\(label)-\(UUID().uuidString.prefix(8))"
       try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
       let ref = try await adapter.createSession(NewSessionInput(workingDirectory: cwd, model: model))
-      return Rig(adapter: adapter, events: events, ref: ref, cwd: cwd)
+      try await withCodexTestThread(ref.nativeSessionId, tearDown: { await adapter.dispose() }) {
+        try await body(Rig(adapter: adapter, events: events, ref: ref, cwd: cwd))
+      }
     }
 
     func send(_ id: String, _ text: String) async throws -> String {
@@ -122,17 +127,18 @@ struct CodexRequestsLiveTests {
   }
 
   @Test func aFileChangeApprovalIsApprovedThenDeclined() async throws {
-    let rig = try await Rig.start("patch")
-    let approvedKinds = try await editTurn(rig, "patch-approve", name: "approved.txt", decision: .allowOnce)
-    #expect(approvedKinds.contains(RuntimeRequestKind.fileChangeApproval.rawValue), "\(approvedKinds)")
-    let approved = try? String(contentsOfFile: rig.cwd + "/approved.txt", encoding: .utf8)
-    #expect(
-      approved?.trimmingCharacters(in: .whitespacesAndNewlines) == "ok", "approved.txt: \(approved ?? "nil")")
+    try await Rig.withThread("patch") { rig in
+      let approvedKinds = try await editTurn(rig, "patch-approve", name: "approved.txt", decision: .allowOnce)
+      #expect(approvedKinds.contains(RuntimeRequestKind.fileChangeApproval.rawValue), "\(approvedKinds)")
+      let approved = try? String(contentsOfFile: rig.cwd + "/approved.txt", encoding: .utf8)
+      #expect(
+        approved?.trimmingCharacters(in: .whitespacesAndNewlines) == "ok",
+        "approved.txt: \(approved ?? "nil")")
 
-    let declinedKinds = try await editTurn(rig, "patch-decline", name: "declined.txt", decision: .deny)
-    #expect(declinedKinds.contains(RuntimeRequestKind.fileChangeApproval.rawValue), "\(declinedKinds)")
-    #expect(!FileManager.default.fileExists(atPath: rig.cwd + "/declined.txt"), "a declined edit landed")
-    await rig.adapter.dispose()
+      let declinedKinds = try await editTurn(rig, "patch-decline", name: "declined.txt", decision: .deny)
+      #expect(declinedKinds.contains(RuntimeRequestKind.fileChangeApproval.rawValue), "\(declinedKinds)")
+      #expect(!FileManager.default.fileExists(atPath: rig.cwd + "/declined.txt"), "a declined edit landed")
+    }
   }
 
   /// The prompt that has Codex ask the owner through `request_user_input_async` (Codex 0.178.0 asks
@@ -167,48 +173,48 @@ struct CodexRequestsLiveTests {
   /// Codex asks without waiting for the app: the request opens, `respond` refuses it (the answer is a
   /// message), and a steer with the answer (or, when Codex already went on, a new turn) is followed.
   @Test func anAsyncQuestionIsAnsweredBySteer() async throws {
-    let rig = try await Rig.start("async")
-    let turnId = try await rig.send("async", Self.askPrompt)
-    let opened = try #require(try await asyncQuestion(rig, turnId), "Codex did not ask")
-    let questions = AsyncQuestions.questions(opened.payload)
-    try #require(!questions.isEmpty)
-    let options = questions[0].options
-    print("live async question:", questions[0].title, options)
-    await #expect(throws: WorkspaceError.self) { try await rig.respond(opened, .answers(["q0": ["Blue"]])) }
+    try await Rig.withThread("async") { rig in
+      let turnId = try await rig.send("async", Self.askPrompt)
+      let opened = try #require(try await asyncQuestion(rig, turnId), "Codex did not ask")
+      let questions = AsyncQuestions.questions(opened.payload)
+      try #require(!questions.isEmpty)
+      let options = questions[0].options
+      print("live async question:", questions[0].title, options)
+      await #expect(throws: WorkspaceError.self) { try await rig.respond(opened, .answers(["q0": ["Blue"]])) }
 
-    let answer = try #require(
-      AsyncQuestions.answerText(
-        questions, answers: ["q0": [options.first { $0.lowercased() == "blue" } ?? "Blue"]]))
-    var answeredIn = turnId
-    let ended = await rig.events.events.contains {
-      $0.kind == .turnFinished && $0.nativeIds["turnId"] == turnId
-    }
-    if !ended, rig.adapter.canSteer {
-      do {
-        try await rig.adapter.steer(
-          rig.ref, turn: ActiveTurnRef(nativeTurnId: turnId), text: answer, itemId: UUID().uuidString)
-        print("live async: answered by steer")
-      } catch {
-        print("live async: the steer was refused (\(error)); answering with a new turn")
+      let answer = try #require(
+        AsyncQuestions.answerText(
+          questions, answers: ["q0": [options.first { $0.lowercased() == "blue" } ?? "Blue"]]))
+      var answeredIn = turnId
+      let ended = await rig.events.events.contains {
+        $0.kind == .turnFinished && $0.nativeIds["turnId"] == turnId
+      }
+      if !ended, rig.adapter.canSteer {
+        do {
+          try await rig.adapter.steer(
+            rig.ref, turn: ActiveTurnRef(nativeTurnId: turnId), text: answer, itemId: UUID().uuidString)
+          print("live async: answered by steer")
+        } catch {
+          print("live async: the steer was refused (\(error)); answering with a new turn")
+          _ = try await rig.finished(turnId)
+          answeredIn = try await rig.send("async-answer", answer)
+        }
+      } else {
         _ = try await rig.finished(turnId)
         answeredIn = try await rig.send("async-answer", answer)
+        print("live async: answered with a new turn")
       }
-    } else {
-      _ = try await rig.finished(turnId)
-      answeredIn = try await rig.send("async-answer", answer)
-      print("live async: answered with a new turn")
+      let finished = try await rig.finished(answeredIn)
+      let said = await rig.answer(answeredIn)
+      print("live async outcome:", finished.payload["outcome"]?.stringValue ?? "-", "answer:", said)
+      #expect(finished.payload["outcome"]?.stringValue == "completed", "\(finished.payload)")
+      #expect(said.lowercased().contains("blue"), "the answer did not follow the owner's choice")
+      let ends = await rig.events.events.filter {
+        ($0.kind == .runtimeRequestResolved || $0.kind == .runtimeRequestExpired)
+          && $0.nativeIds["requestId"] == opened.nativeIds["requestId"]
+      }
+      #expect(ends.isEmpty, "the adapter ended an async question itself")
     }
-    let finished = try await rig.finished(answeredIn)
-    let said = await rig.answer(answeredIn)
-    print("live async outcome:", finished.payload["outcome"]?.stringValue ?? "-", "answer:", said)
-    #expect(finished.payload["outcome"]?.stringValue == "completed", "\(finished.payload)")
-    #expect(said.lowercased().contains("blue"), "the answer did not follow the owner's choice")
-    let ends = await rig.events.events.filter {
-      ($0.kind == .runtimeRequestResolved || $0.kind == .runtimeRequestExpired)
-        && $0.nativeIds["requestId"] == opened.nativeIds["requestId"]
-    }
-    #expect(ends.isEmpty, "the adapter ended an async question itself")
-    await rig.adapter.dispose()
   }
 
   /// Left unanswered past Codex's wait (about 30 s), the question is never ended by the adapter: only
@@ -216,30 +222,30 @@ struct CodexRequestsLiveTests {
   /// rather than end the turn (seen live on 0.178.0), so the turn is given 120 s and then interrupted,
   /// and the question still stands either way.
   @Test func anUnansweredAsyncQuestionStaysPending() async throws {
-    let rig = try await Rig.start("async-unanswered")
-    let turnId = try await rig.send("async-unanswered", Self.askPrompt)
-    let opened = try #require(try await asyncQuestion(rig, turnId), "Codex did not ask")
-    let finished = try? await rig.events.waitFor(timeout: .seconds(120)) {
-      $0.kind == .turnFinished && $0.nativeIds["turnId"] == turnId
+    try await Rig.withThread("async-unanswered") { rig in
+      let turnId = try await rig.send("async-unanswered", Self.askPrompt)
+      let opened = try #require(try await asyncQuestion(rig, turnId), "Codex did not ask")
+      let finished = try? await rig.events.waitFor(timeout: .seconds(120)) {
+        $0.kind == .turnFinished && $0.nativeIds["turnId"] == turnId
+      }
+      for tool in await rig.events.events
+      where tool.kind == .toolStarted && tool.nativeIds["turnId"] == turnId {
+        print("live async-unanswered tool:", "\(tool.payload)".prefix(300))
+      }
+      if let finished {
+        print("live async-unanswered: the turn ended:", finished.payload["outcome"]?.stringValue ?? "-")
+        print("live async-unanswered answer:", await rig.answer(turnId))
+      } else {
+        print("live async-unanswered: still running after 120 s; interrupting")
+        _ = try await rig.adapter.interrupt(rig.ref, turn: ActiveTurnRef(nativeTurnId: turnId))
+        let stopped = try await rig.finished(turnId)
+        print("live async-unanswered: interrupted:", stopped.payload["outcome"]?.stringValue ?? "-")
+      }
+      let ends = await rig.events.events.filter {
+        ($0.kind == .runtimeRequestResolved || $0.kind == .runtimeRequestExpired)
+          && $0.nativeIds["requestId"] == opened.nativeIds["requestId"]
+      }
+      #expect(ends.isEmpty, "the adapter ended an async question itself")
     }
-    for tool in await rig.events.events where tool.kind == .toolStarted && tool.nativeIds["turnId"] == turnId
-    {
-      print("live async-unanswered tool:", "\(tool.payload)".prefix(300))
-    }
-    if let finished {
-      print("live async-unanswered: the turn ended:", finished.payload["outcome"]?.stringValue ?? "-")
-      print("live async-unanswered answer:", await rig.answer(turnId))
-    } else {
-      print("live async-unanswered: still running after 120 s; interrupting")
-      _ = try await rig.adapter.interrupt(rig.ref, turn: ActiveTurnRef(nativeTurnId: turnId))
-      let stopped = try await rig.finished(turnId)
-      print("live async-unanswered: interrupted:", stopped.payload["outcome"]?.stringValue ?? "-")
-    }
-    let ends = await rig.events.events.filter {
-      ($0.kind == .runtimeRequestResolved || $0.kind == .runtimeRequestExpired)
-        && $0.nativeIds["requestId"] == opened.nativeIds["requestId"]
-    }
-    #expect(ends.isEmpty, "the adapter ended an async question itself")
-    await rig.adapter.dispose()
   }
 }
