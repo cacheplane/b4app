@@ -402,7 +402,7 @@ extension SessionService {
     let turn: AgentProtocol.TurnSummary
   }
 
-  private static func recovery(
+  static func recovery(
     _ thread: AgentProtocol.Thread, generation: UUID
   ) throws -> AgentProtocol.Recovery {
     let snapshot = try JSONDecoder().decode(AgentProtocol.B4Thread.self, from: JSONEncoder().encode(thread))

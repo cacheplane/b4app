@@ -397,4 +397,4 @@ The coordinator and phones with Mirror12 advertise Hub protocol 2 on HTTP and re
 
 ### Agent Protocol candidate qualification (D-285)
 
-The [0.15.10 npm release](https://www.npmjs.com/package/@b4run/sdk/v/0.15.10) supplies the runtime integration packages and the SDK schema and corpus. The SDK files match the [candidate import](verification/2026-12-15-agent-protocol-0159-candidate.md). The adapter test compares the SDK archive integrity with the runtime lock. Execution remains gated pending live provider, authenticated remote, packaged Mac and physical phone evidence.
+The [0.15.10 npm release](https://www.npmjs.com/package/@b4run/sdk/v/0.15.10) supplies the runtime integration packages and the SDK schema and corpus. The SDK files match the [candidate import](verification/2026-12-15-agent-protocol-0159-candidate.md). The adapter test compares the SDK archive integrity with the runtime lock. The [local coordinator and streaming checks](verification/2026-12-16-protocol-coordinator-live.md) passed with a live provider using `gpt-5.4-mini`. Execution remains gated pending authenticated remote, packaged Mac and physical phone evidence.
