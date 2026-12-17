@@ -1,0 +1,18 @@
+## 2026-12-16: Claude Code live, plan mode after an approved ExitPlanMode (D-313) and `bypass_restricted` (2.1.282)
+
+Two opt-in live checks in `Tests/ClaudeAdapterTests/ClaudePlanExitLiveTests.swift`, run with `env -i HOME USER LOGNAME PATH TMPDIR B4APP_RUNTIME_DIR=<scratch> B4APP_DATA_DIR=<scratch> B4APP_LIVE_CLAUDE=1 swift test --filter ClaudePlanExitLiveTests`, so no Claude Code harness variable reached the CLI and nothing touched the real data directory. Claude Code 2.1.282, Sonnet for the plan turns. Two runs on branch `blove/d313-live-gate` (from `origin/main` 9aba464e): run 1 the plan check alone (passed, 30 s), run 2 both checks (2 of 2 passed, 33 s). The two runs agree on every observation below. No owner settings or policy file was read or changed.
+
+To read the modes, `ClaudeAdapter.permissionModes(sessionId:)` (internal, for these checks) returns the mode Claude Code last reported (`ClaudeSession.reportedPermissionMode`) and the mode the adapter holds as applied.
+
+- **D-313, a thread in Plan after its ExitPlanMode is approved: Pass, as D-313 describes.** One session, launched `--permission-mode plan`, through the adapter; every request answered by the test.
+  - At launch, reported none (no `system/init` before the first message), applied `plan`.
+  - Turn 1 (`plan`), asked to present a one-step plan with ExitPlanMode: the model called ExitPlanMode; the test allowed it once. The model then tried Write, which was asked for (denied). After the turn, reported `default`, applied still `plan`: Claude Code left plan by itself, and the adapter adopts the change at the next `settle`, as D-313 says.
+  - Turn 2 (`plan` again), asked to create `two.txt` now: `settle` sent `set_permission_mode plan`; the model asked for ExitPlanMode again (denied) and asked for no Write, Edit or Bash; the file was not written. Reported `plan`, applied `plan`.
+  - Turn 3 (`acceptEdits`), asked to create `three.txt`: completed, nothing asked, the file written. Reported `acceptEdits`, applied `acceptEdits`.
+  - One adapter generation for the whole session: no restart.
+- **`bypass_restricted`: reached on the wire, not reachable through the adapter.** The code comes from Claude Code's `--restricted` launch flag (restricted mode), not from a settings or policy file, so it was tried without changing anything of the owner's. Through `ClaudeWireProbe` (no adapter, no inference):
+  - Launched `--permission-mode default --restricted`: `set_permission_mode bypassPermissions` was refused with `bypass_restricted` ("bypassPermissions not supported in restricted mode"); a following `set_permission_mode acceptEdits` was answered `{"mode":"acceptEdits"}`.
+  - Launched `--restricted --allow-dangerously-skip-permissions`: the process exited 1 before answering `initialize`.
+  - So the adapter cannot meet `bypass_restricted` today: it never passes `--restricted`, and every adapter launch carries `--allow-dangerously-skip-permissions` (D-301), with which a restricted launch does not start. The adapter's mapping (`bypass_unavailable`, the earlier mode kept, no restart) stays fixture-tested only (`aRestrictedBypassLeavesTheAppliedModeAsItWas`, `aRestrictedBypassIsReportedAndWritesNothing`); the live code and its text match what the fake sends.
+
+Not checked: which frame carried `default` after the ExitPlanMode approval (a `system/status` or the next `system/init`; the check reads the recorded mode, not the frame); an ExitPlanMode approved with a `setMode` permission update (the adapter's Allow once sends none); the coordinator and the UI (the thread's stored permission staying `plan`); a `bypass_restricted` arising any other way than `--restricted`.

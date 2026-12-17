@@ -672,7 +672,8 @@
      "sound": "default",
      "badge": 1,
      "content-available": 1,
-     "thread-id": "thread-2"
+     "thread-id": "thread-2",
+     "category": "question"
     },
     "threadId": "thread-2",
     "reason": "question",
@@ -729,6 +730,30 @@
    },
    "key": "turn:turn-4",
    "badge": 12
+  },
+  {
+   "threadId": "thread-5",
+   "title": "Fix the build",
+   "reason": "taskFailed",
+   "bundleId": "com.cacheplane.b4app.dev",
+   "key": "task:task-1",
+   "badge": 0,
+   "expected": {
+    "aps": {
+     "alert": {
+      "title": "Fix the build",
+      "body": "Background task failed"
+     },
+     "sound": "default",
+     "badge": 0,
+     "content-available": 1,
+     "thread-id": "thread-5"
+    },
+    "threadId": "thread-5",
+    "reason": "taskFailed",
+    "key": "task:task-1",
+    "Simulator Target Bundle": "com.cacheplane.b4app.dev"
+   }
   }
  ],
  "withdrawals": [
@@ -781,6 +806,23 @@
      "turn:turn-5"
     ],
     "Simulator Target Bundle": "com.cacheplane.b4app.ios"
+   }
+  },
+  {
+   "keys": [
+    "task:task-1",
+    "turn:turn-9"
+   ],
+   "bundleId": "com.cacheplane.b4app.dev",
+   "expected": {
+    "aps": {
+     "content-available": 1
+    },
+    "withdraw": [
+     "task:task-1",
+     "turn:turn-9"
+    ],
+    "Simulator Target Bundle": "com.cacheplane.b4app.dev"
    }
   }
  ],

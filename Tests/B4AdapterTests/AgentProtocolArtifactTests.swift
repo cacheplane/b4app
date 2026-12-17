@@ -4,7 +4,7 @@ import Testing
 
 @testable import B4Adapter
 
-/// This checks the imported evidence only. A runtime pack needs its own manifest and verification.
+/// Compare the imported schema and corpus with the SDK pinned by the runtime integration suite.
 @Suite struct AgentProtocolArtifactTests {
   @Test func schemaAndCorpusMatchTheRecordedSDKPack() throws {
     let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
@@ -22,7 +22,15 @@ import Testing
     let pack = try decoder.decode(AgentProtocol.Value.self, from: record)
     #expect(manifest["artifactManifest"]?["filename"] == .string(name))
     #expect(manifest["artifactManifest"]?["sha256"] == digest(record))
-    #expect(pack["status"] == .string("UNPUBLISHED_SOURCE_STAGING_PACK_ONLY"))
+    #expect(pack["status"] == .string("PUBLISHED_NPM"))
+    let lockFile = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent()
+      .appendingPathComponent("B4Runtime/package-lock.json")
+    let lock = try decoder.decode(AgentProtocol.Value.self, from: Data(contentsOf: lockFile))
+    let sdk = try #require(lock["packages"]?["node_modules/@b4run/sdk"])
+    #expect(sdk["version"] == pack["version"])
+    #expect(sdk["integrity"] == pack["npmIntegrity"])
+    #expect(sdk["resolved"] == pack["tarballUrl"])
     #expect(pack["package"] == .string("@b4run/sdk"))
     #expect(pack["package"] == manifest["package"]?["name"])
     #expect(pack["version"] == manifest["package"]?["version"])

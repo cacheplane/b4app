@@ -461,6 +461,24 @@ impl Hub {
         .await;
     }
 
+    /// Inserts the running background task `task_id` on `thread_id`.
+    pub async fn seed_background_task(
+        &self,
+        who: &Seeded,
+        owner: Uuid,
+        task_id: &str,
+        thread_id: &str,
+    ) {
+        self.seed(
+            "INSERT INTO \"backgroundTasks\" (\"id\", \"threadId\", \"status\", org_id, user_id, \
+             device_id, owner_device_id) VALUES ($4, $5, 'running', $1, $2, $3, $3)",
+            who,
+            owner,
+            &[task_id, thread_id],
+        )
+        .await;
+    }
+
     /// Inserts the environment `environment_id`.
     pub async fn seed_environment(&self, who: &Seeded, owner: Uuid, environment_id: &str) {
         self.seed(

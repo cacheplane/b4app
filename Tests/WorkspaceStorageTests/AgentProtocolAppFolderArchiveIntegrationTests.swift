@@ -67,7 +67,7 @@ struct AgentProtocolAppFolderArchiveIntegrationTests {
       endpoint: endpoint, binDir: endpoint.binDir!, backupDirectory: root + "/backups")
     defer { try? upgraded.close() }
     func checkTurnFields(in db: WorkspaceDatabase) throws {
-      #expect(try db.appliedMigrations().last == "0017_agent_protocol")
+      #expect(try db.appliedMigrations().last == "0018_background_tasks")
       try db.read { c in
         let row = try #require(
           try c.execute(#"SELECT "openWork", origin FROM turns WHERE id='u'"#).rows.first)

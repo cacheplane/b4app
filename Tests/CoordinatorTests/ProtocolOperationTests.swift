@@ -1,13 +1,81 @@
-import B4Adapter
 import Foundation
 import Testing
 import WorkspaceProtocol
 
+@testable import B4Adapter
 @testable import Coordinator
 @testable import WorkspaceStorage
 
 /// A single linked account exercises both the A5 event writer and A6 receipt writer.
 enum ProtocolOperationTests {
+  static func verifyCoordinator(in scope: AccountScope) async throws {
+    let peer = OperationPeer()
+    let id = UUID().uuidString.lowercased()
+    let operation = peer.token.uuidString.lowercased()
+    let params = ThreadStart.Params(threadId: id, connectionId: "recovery", text: "hello")
+    await #expect(throws: WorkspaceError.self) {
+      try await scope.sessions.threadStart(params, operationId: operation, fromAnotherDevice: false)
+    }
+    #expect(try scope.database.thread(id: id) == nil)
+
+    var context = await scope.sessions.context
+    context.protocolTransport = { _ in peer }
+    let sessions = SessionService(context: context)
+    defer { Task { await sessions.shutdown() } }
+    func start() async throws -> ThreadStart.Result {
+      try await sessions.threadStart(params, operationId: operation, fromAnotherDevice: false)
+    }
+    // First create loses its reply. The next one succeeds but subscription is refused.
+    await #expect(throws: WorkspaceError.self) { try await start() }
+    await #expect(throws: WorkspaceError.self) { try await start() }
+    #expect(await peer.commands.isEmpty)
+    #expect(try scope.database.turns(threadId: id).isEmpty)
+    await peer.allowObservation()
+    let started = try await start()
+    #expect(started.thread.id == id && started.thread.nativeThreadId == id)
+    #expect(started.turn.submission == .unknown)
+    let sent = try await sessions.turnSend(.init(threadId: id, text: "hello"), operationId: operation)
+    #expect(sent.turn.id == started.turn.id)
+    await #expect(throws: WorkspaceError.self) {
+      try await sessions.turnSend(.init(threadId: id, text: "changed"), operationId: operation)
+    }
+    #expect(await peer.commands.count == 1)
+    #expect(await peer.creations.map { $0.uuidString.lowercased() } == [id, id])
+
+    let other = UUID().uuidString.lowercased()
+    await #expect(throws: WorkspaceError.self) {
+      try await sessions.threadStart(
+        .init(threadId: other, connectionId: "recovery", text: "hello"), operationId: operation,
+        fromAnotherDevice: true)
+    }
+    #expect(try scope.database.thread(id: other) == nil)
+    await peer.exposeReceipt()
+    _ = await sessions.reconcileAll(reason: "reconnect")
+    let active = try #require(try scope.database.activeTurn(threadId: id))
+    #expect(active.nativeTurnId == peer.runID && active.submission == .acknowledged)
+    let profile = try await sessions.recoveryProfile(connectionId: "recovery", threadId: id)
+    func revision() throws -> String? {
+      try scope.database.protocolRecoveryFence(
+        profile: profile.profile, threadId: id, admission: profile.admission
+      ).revision
+    }
+    let before = try revision()
+    let stopping = try await sessions.turnInterrupt(.init(threadId: id), operationId: UUID().uuidString)
+    #expect(stopping.turn.status == .stopping && stopping.turn.outcome == nil)
+    #expect(try revision() == before)
+    _ = try await sessions.threadReconcile(.init(threadId: id))
+    let completed = try #require(try scope.database.turn(operationId: operation))
+    #expect(completed.outcome == .completed)
+    let creation = UUID().uuidString.lowercased()
+    let create = ThreadCreate.Params(connectionId: "recovery")
+    let first = try await sessions.threadCreate(create, operationId: creation)
+    let duplicate = try await sessions.threadCreate(create, operationId: creation)
+    #expect(first.thread.id == creation && duplicate.thread.id == creation)
+    #expect(await peer.creations.count == 3)
+    #expect(await peer.cancelled.map { $0.uuidString.lowercased() } == [peer.runID])
+    #expect(await peer.commands.count == 1)
+  }
+
   static func verifyBusyStarts(in scope: AccountScope) async throws {
     let peer = OperationPeer()
     let db = scope.database
@@ -308,7 +376,25 @@ enum ProtocolOperationTests {
   }
 }
 
-private actor OperationPeer: ProtocolOperationTransport {
+private actor OperationPeer: ProtocolRecoveryTransport {
+  var mayObserve = false
+  var receiptVisible = false
+
+  func allowObservation() { mayObserve = true }
+  func exposeReceipt() { receiptVisible = true }
+
+  func observe(threadID: String, body: AgentProtocol.Value) async throws -> AgentProtocolClient.Observation {
+    guard mayObserve else { throw AgentProtocolTransportError.invalidResponse }
+    #expect(body["b4"]?["generation"] == .string(generation))
+    #expect(body["channels"] == .array([.string("messages"), .string("input"), .string("lifecycle")]))
+    let pair = AsyncThrowingStream<AgentProtocolReceivedEvent, any Error>.makeStream()
+    return AgentProtocolClient.Observation(events: pair.stream, cancel: { pair.continuation.finish() })
+  }
+
+  func history(thread: UUID, before: String) async throws -> [AgentProtocol.B4ThreadState] {
+    throw AgentProtocolTransportError.invalidResponse
+  }
+
   enum Head { case empty, busy, interrupted, running, waiting, unreadable, stale }
   var head = Head.empty
   var threadReads = 0
@@ -405,7 +491,7 @@ private actor OperationPeer: ProtocolOperationTransport {
     }
     #expect(query.submissionID.rawValue == token)
     #expect(query.operationThreadID.rawValue == creations.first)
-    guard commands.count >= 2 else { return [] }
+    guard receiptVisible || commands.count >= 2 else { return [] }
     return [try JSONDecoder().decode(AgentProtocol.B4Run.self, from: runData())]
   }
 

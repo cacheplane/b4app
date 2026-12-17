@@ -30,11 +30,18 @@ extension SessionService {
     return ThreadCreate.Result(thread: thread)
   }
 
-  /// Ask the deleted thread's open work to stop, then end its unresolved turn. A live one is interrupted through its adapter (the
+  /// Ask the deleted thread's background tasks (reason `threadDeleted`) and open work to stop, then end
+  /// its unresolved turn. A live one is interrupted through its adapter (the
   /// thread commands refuse a deleted thread, so not through `turnInterrupt`), asking again once the
   /// runtime has named the turn, and given up to 10 seconds to end. Whatever is still unresolved after
   /// that, or was already `reconciling`, is ended here as cancelled: nothing would ever show or resolve it.
   private func stopTurn(of thread: ConversationThread, connection: Connection?) async {
+    _ = await context.backgroundTasks?.stopAll(threadId: thread.id, reason: "threadDeleted")
+    // Codex's async questions outlive their turn; nothing would ever show or answer them now.
+    for request in (try? db.pendingRuntimeRequests(threadId: thread.id)) ?? []
+    where AsyncQuestions.isAsync(request.payload) {
+      _ = try? db.transitionRuntimeRequest(id: request.id, to: .expired)
+    }
     await stopOpenWork(of: thread, connection: connection)
     guard let active = try? db.activeTurn(threadId: thread.id) else { return }
     if active.status != .reconciling, let connection, connection.enabled,
@@ -118,6 +125,7 @@ extension SessionService {
       // Historical and unavailable protocol rows cannot settle native work through a harness path.
       // This check must precede stopTurn, which has harness-specific terminalization behavior.
       if connection?.isProtocolReadOnly == true || connection?.kind == .agentProtocol {
+        closeProtocolConversation(Data(thread.id.utf8))
         return try db.recordThreadDelete(
           threadId: thread.id, outcome: .unsupported, error: nil, nextAttemptAt: nil)
       }

@@ -208,8 +208,6 @@ public actor CodexAppServer {
       try JSONRPC.encodeError(id: id, error: RpcError(code: code, message: message, data: nil)))
   }
 
-  /// Close stdin, give the child two seconds to exit, then terminate it. Never a remote cancel: Codex
-  /// keeps its own thread history.
   /// The last reply alone cannot prove that the bounded stream was complete.
   /// An inherited open descriptor must not hold the reader past shutdown.
   func validatePrivateOutput() async throws {
@@ -224,23 +222,34 @@ public actor CodexAppServer {
     }
   }
 
-  public func close() async {
+  /// Close stdin, give the child `grace` to exit, then terminate it. Never a remote cancel: Codex
+  /// keeps its own thread history. True when the child left by itself (or none was running); false
+  /// when it had to be terminated. A cancelled caller stops waiting at once and terminates the child.
+  @discardableResult
+  public func close(grace: Duration = .seconds(2)) async -> Bool {
     closed = true
     guard let process else {
       inboundContinuation.finish()
-      return
+      return true
     }
     process.closeInput()
-    // waitForExit uses a continuation, so cancelling a task group cannot interrupt it.
-    // Escalate from the timer itself, then reap the same child before returning.
+    // Polled, not raced in a task group: a group waits for every child, and `waitForExit` ignores
+    // cancellation, so a child that outstayed the grace would hold `close` until it exited.
+    let deadline = ContinuousClock.now + grace
+    while process.isRunning, ContinuousClock.now < deadline {
+      // A cancelled sleep returns at once: stop waiting rather than spin until the deadline.
+      do { try await Task.sleep(for: .milliseconds(20)) } catch { break }
+    }
+    guard process.isRunning else { return true }
+    process.terminate()
+    // A discovery reader may ignore termination. Reap it before releasing the scan.
     let escalation = Task {
-      try await Task.sleep(for: .seconds(2))
-      process.terminate()
       try await Task.sleep(for: .milliseconds(500))
-      process.kill()
+      if process.isRunning { process.kill() }
     }
     _ = await process.waitForExit()
     escalation.cancel()
+    return false
   }
 }
 

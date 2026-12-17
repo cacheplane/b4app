@@ -72,7 +72,8 @@ extension WorkspaceModel {
           }
           let detail = ThreadDetail(
             thread: read.thread, turns: read.turns, items: read.items,
-            requests: self.neighbourRequests(read, revision: start.revision))
+            requests: self.neighbourRequests(read, revision: start.revision),
+            backgroundTasks: ThreadDetail.ordered(read.backgroundTasks))
           self.showNeighbour(detail, for: start.id, serial: start.serial)
         }
       }

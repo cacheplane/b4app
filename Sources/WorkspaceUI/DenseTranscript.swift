@@ -196,7 +196,9 @@ enum DenseTranscript {
 
   /// `open` holds the groups whose lines are open and the ids of the step rows that are open; an agent's
   /// row draws its children only while its id is there.
-  static func entries(items: [DisplayItem], turns: [Turn], open: Set<String>) -> [Entry] {
+  static func entries(
+    items: [DisplayItem], turns: [Turn], open: Set<String>, tasks: [BackgroundTask] = []
+  ) -> [Entry] {
     #if DEBUG
       countProjection(items)
     #endif
@@ -214,7 +216,7 @@ enum DenseTranscript {
     // on the groups, their answers, counts and running names see only the top level.
     let tree = Tree(ordered)
     let topLevel = ordered.filter { !tree.isChild($0) }
-    let rows = Rows(tree: tree, open: open)
+    let rows = Rows(tree: tree, open: open, tasks: tasks)
 
     // One pass: each item goes to a group. A turn's items are gathered where its first stands, and a
     // turnless item joins the group of the item before it; before any group it is drawn as it is.
@@ -314,9 +316,9 @@ enum DenseTranscript {
 
   private static let runningStatuses: Set<TurnStatus> = [.submitting, .running, .waitingForUser, .stopping]
 
-  /// Work that is still running past its turn: an agent (`payload.agent`, whatever its type) or a shell
-  /// command run in the background (`payload.background`, D-295), whose status is `inProgress`.
-  static func isOpenWork(_ item: DisplayItem) -> Bool {
+  /// Work that is still running past its turn: an agent (`payload.agent`, whatever its type) whose status
+  /// is `inProgress`; a background shell is a task row, not open work.
+  static func isOpenAgent(_ item: DisplayItem) -> Bool {
     DisplayItem.isBackgroundWork(item.payload) && item.payload["status"]?.stringValue == "inProgress"
   }
 
@@ -513,7 +515,7 @@ enum DenseTranscript {
     -> DisplayItem
   {
     if let turn, runningStatuses.contains(turn.status) { return item }
-    if hasOpenWork(turn), underOpenAgent || isOpenWork(item) { return item }
+    if hasOpenWork(turn), underOpenAgent || isOpenAgent(item) { return item }
     let reconciling = turn?.status == .reconciling
     let toolWord = reconciling ? "unknown" : "unfinished"
     let taskWord = reconciling ? "unknown" : "stopped"
@@ -584,6 +586,8 @@ extension DenseTranscript {
     var duration: Int?
     /// It has something to draw when pressed: a step's output, a thought's text, an agent's steps.
     var opens: Bool
+    /// "Running in the background" while the task this step launched still runs.
+    var note: String? = nil
 
     var id: String { item.id }
 
@@ -599,7 +603,7 @@ extension DenseTranscript {
     /// The state, the title and the duration: "Completed, swift test, 8 seconds". A running step's
     /// clock speaks its own time after it.
     var spoken: String {
-      [state, title, duration.map(ActivityTime.words)].compactMap { $0 }.joined(separator: ", ")
+      [state, title, note, duration.map(ActivityTime.words)].compactMap { $0 }.joined(separator: ", ")
     }
   }
 
@@ -693,6 +697,7 @@ extension DenseTranscript {
   struct Rows {
     let tree: Tree
     let open: Set<String>
+    var tasks: [BackgroundTask] = []
 
     /// A child settles with the turn of the row it stands under, whatever turn it names.
     /// `underOpenAgent`: a running agent of a turn with open work stands above this row, so its work
@@ -703,12 +708,13 @@ extension DenseTranscript {
       -> [Entry]
     {
       let children = tree.children(of: item)
-      let row = stepRow(
+      var row = stepRow(
         settled(item, in: turn, underOpenAgent: underOpenAgent), in: turn?.status, depth: depth,
         children: children)
+      row.note = backgroundNote(for: item, tasks: tasks)
       guard case .agent = row.kind, open.contains(row.id) else { return [.step(row)] }
       var result: [Entry] = [.step(row)]
-      let below = underOpenAgent || (hasOpenWork(turn) && isOpenWork(item))
+      let below = underOpenAgent || (hasOpenWork(turn) && isOpenAgent(item))
       for child in children {
         result += entries(for: child, turn: turn, depth: depth + 1, underOpenAgent: below)
       }
@@ -836,5 +842,62 @@ extension DenseTranscript {
       runs.append([entry])
     }
     return runs
+  }
+}
+
+// MARK: - Background tasks
+
+extension DenseTranscript {
+  /// "Running in the background" while the task the step launched is among `tasks` and open: the task
+  /// its `payload.backgroundTaskId` names, or one whose `displayItemId` is the step (a history merge can
+  /// drop the payload key). Nil once it ends, or when the step launched none.
+  static func backgroundNote(for item: DisplayItem, tasks: [BackgroundTask]) -> String? {
+    let named = item.payload["backgroundTaskId"]?.stringValue
+    guard tasks.contains(where: { ($0.id == named || $0.displayItemId == item.id) && $0.isOpen })
+    else { return nil }
+    return "Running in the background"
+  }
+
+  /// What must be open for one item to be drawn, and the id of its row.
+  struct Reveal: Equatable, Sendable {
+    /// The activity-line groups, and the agent rows, that must be open.
+    var groups: Set<String>
+    var rowId: String
+  }
+
+  /// What to open to draw the item `itemId`: its turn's line and the agents it stands under. Nothing
+  /// when it is drawn already (an answer, a message of a running turn). Nil when no item has that id.
+  static func reveal(itemId: String, items: [DisplayItem], turns: [Turn]) -> Reveal? {
+    guard items.contains(where: { $0.id == itemId }) else { return nil }
+    let ordered = drawn(items).enumerated().sorted {
+      ($0.element.sequence, $0.offset) < ($1.element.sequence, $1.offset)
+    }.map(\.element)
+    let tree = Tree(ordered)
+    // The item's ancestors, nearest first: the agents it stands under.
+    var byNative: [String: DisplayItem] = [:]
+    for item in ordered {
+      if let native = item.nativeItemId, byNative[native] == nil { byNative[native] = item }
+    }
+    var ancestors: [DisplayItem] = []
+    var current = ordered.first { $0.id == itemId }
+    while let item = current, tree.isChild(item),
+      let parent = item.payload["parentNativeItemId"]?.stringValue.flatMap({ byNative[$0] }),
+      !ancestors.contains(where: { $0.id == parent.id })
+    {
+      ancestors.append(parent)
+      current = parent
+    }
+    var groups = Set(ancestors.map(\.id))
+    let root = ancestors.last?.id ?? itemId
+    let topLevel = ordered.filter { !tree.isChild($0) }
+    if let index = topLevel.firstIndex(where: { $0.id == root }), let key = groupKeys(topLevel)[index] {
+      groups.insert(key)
+    }
+    let reveal = Reveal(groups: groups, rowId: itemId)
+    // Drawn with nothing open: nothing to open.
+    if entries(items: items, turns: turns, open: []).contains(where: { $0.id == itemId }) {
+      return Reveal(groups: [], rowId: itemId)
+    }
+    return reveal
   }
 }

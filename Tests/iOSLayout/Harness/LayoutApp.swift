@@ -1,4 +1,5 @@
 import SwiftUI
+import WorkspaceClient
 import WorkspaceMirror
 import WorkspaceProtocol
 import WorkspaceSecrets
@@ -33,10 +34,14 @@ struct LayoutApp: App {
   @State private var sync: FixtureSync
   @State private var connect = ConnectMac(siteDomain: "example.invalid", hasCamera: true, copy: { _ in })
   private let account: MirrorAccount
+  private let store: MirrorStore
   private let relay: MirrorRelay
   private let connection: FakeHubLinkConnection
   private let completeNotificationSync: () -> Void
   @State private var notificationSynced = false
+  @State private var taskNotificationOpened = false
+  /// Whether `openTabs` has opened the Background screens' tabs; the tests wait for its mark.
+  @State private var tabsOpened = false
   private let screen = ProcessInfo.processInfo.environment["LAYOUT_SCREEN"] ?? "list"
   private let notice = ProcessInfo.processInfo.environment["LAYOUT_NOTICE"] ?? "sync"
 
@@ -56,7 +61,7 @@ struct LayoutApp: App {
     let changes = try! JSONCoding.decoder.decode([SyncChange].self, from: Data(contentsOf: url))
     let count =
       screen == "no-ready-detail" || screen.hasPrefix("notification")
-      ? 0 : screen == "empty" || screen == "connect-mac" ? 1 : 2
+      ? 0 : screen == "empty" || screen == "connect-mac" ? 1 : screen == "rows" ? 9 : 2
     let rows =
       changes
       .enumerated().map { index, change in
@@ -84,9 +89,13 @@ struct LayoutApp: App {
           value: try! JSONValue(encoding: folder)),
       ])
     }
-    // "tabs": three threads to open as the iPhone's tabs.
-    if screen == "scrolling" || screen == "tabs", let template = changes[1].value?.objectValue {
-      for index in 2...(screen == "tabs" ? 3 : 35) {
+    // "tabs" (and the Background screens, which use its threads): three threads to open as the
+    // iPhone's tabs; "rows": the same three, the first not quiet.
+    let tabsFixture = screen == "tabs" || screen.hasPrefix("background")
+    if screen == "scrolling" || tabsFixture || screen == "rows",
+      let template = changes[1].value?.objectValue
+    {
+      for index in 2...(screen == "scrolling" ? 35 : 3) {
         let id = "thread-\(index)"
         var value = template
         value["id"] = .string(id)
@@ -101,7 +110,7 @@ struct LayoutApp: App {
     }
     // "tabs": the second thread's answer holds a code block wider than the screen, which scrolls
     // sideways under a swipe that would otherwise page between tabs.
-    if screen == "tabs", var turn = changes[2].value?.objectValue, var item = changes[5].value?.objectValue {
+    if tabsFixture, var turn = changes[2].value?.objectValue, var item = changes[5].value?.objectValue {
       turn["id"] = "turn-wide"
       turn["threadId"] = "thread-2"
       turn["nativeTurnId"] = "native-turn-wide"
@@ -124,7 +133,7 @@ struct LayoutApp: App {
     }
     // "tabs": the third thread is a long transcript, so the composer and the strip sit over text when
     // it is on screen (and a test can tell its page from another's).
-    if screen == "tabs", var turn = changes[2].value?.objectValue,
+    if tabsFixture, var turn = changes[2].value?.objectValue,
       var question = changes[4].value?.objectValue,
       var answer = changes[5].value?.objectValue
     {
@@ -161,6 +170,17 @@ struct LayoutApp: App {
           table: "displayItems", rowId: "item-long-a", op: "insert", column: nil, value: .object(answer)),
       ])
     }
+    // The Background screens: thread-1's three background tasks, synced as the Mac pushes them.
+    if screen.hasPrefix("background") {
+      _ = try! store.apply(
+        Self.fixtureTasks(threadId: "thread-1").enumerated().map { index, task in
+          StoredChange(
+            hubSeq: 4000 + index, deviceId: "mac-1", deviceSeq: 4000 + index, wall: changes[1].wall,
+            table: "backgroundTasks", rowId: task.id, op: "insert", column: nil,
+            value: try! JSONValue(encoding: task))
+        })
+    }
+    self.store = store
     FixtureTrace.watchMainThread()
     let connection = FakeHubLinkConnection()
     self.connection = connection
@@ -215,6 +235,14 @@ struct LayoutApp: App {
         )
         .preferredColorScheme(ProcessInfo.processInfo.environment["LAYOUT_DARK"] == "1" ? .dark : .light)
         .overlay(alignment: .topLeading) { ReduceMotionProbe() }
+        .overlay(alignment: .topTrailing) {
+          if tabsOpened {
+            Color.clear.frame(width: 1, height: 1)
+              .accessibilityElement()
+              .accessibilityLabel("Tabs open")
+              .accessibilityIdentifier("fixture.tabs-open")
+          }
+        }
         .background { FixtureTouchTrace() }
         // Reduce Motion as the views read it, without changing the Simulator's own setting.
         .environment(
@@ -232,6 +260,23 @@ struct LayoutApp: App {
                 notificationSynced = true
               }
               .accessibilityIdentifier("fixture.finish-sync")
+            }
+            .buttonStyle(.borderedProminent)
+            .padding()
+          }
+          if screen == "background-notification" {
+            // A failed task's notification, opened as `AppDelegate` opens it, beside a reply's. The
+            // reply's stays after the task's is opened, so a test can open it over the page.
+            VStack {
+              Button("Open notification") { model.requestOpenThread("thread-1") }
+                .accessibilityIdentifier("fixture.open-notification")
+              if !taskNotificationOpened {
+                Button("Open task notification") {
+                  taskNotificationOpened = true
+                  model.requestOpenThread("thread-1", background: true)
+                }
+                .accessibilityIdentifier("fixture.open-task-notification")
+              }
             }
             .buttonStyle(.borderedProminent)
             .padding()
@@ -272,9 +317,15 @@ struct LayoutApp: App {
                   deviceId: "mac-1", name: "Fixture Mac", online: notice != "host-offline",
                   lastSeenAt: Timestamp.string(from: Date().addingTimeInterval(-120)))
               ]))
-            Task {
+            // The fake Mac answers a relayed Stop with the named rows `stopping`, as the Mac's reply does.
+            Task { [store] in
               while let frame = try? await socket.nextSent() {
-                if case .ping = frame { socket.deliver(.pong(hubTime: Timestamp.now())) }
+                switch frame {
+                case .ping: socket.deliver(.pong(hubTime: Timestamp.now()))
+                case .command(let id, .backgroundTaskStop, let params, _, _):
+                  socket.deliver(.reply(id: id, result: Self.stopped(params, store: store)))
+                default: break
+                }
               }
             }
             guard !prepared else { continue }
@@ -287,6 +338,7 @@ struct LayoutApp: App {
 
   /// The fixture's state that needs a settled link, set up once, after the first hello.
   private func prepare() async {
+    if screen.hasPrefix("background") { await openTabs() }
     if screen == "new-thread" || screen == "no-ready-detail" {
       _ = await model.settledLink()
       await model.openNewThread()
@@ -302,6 +354,84 @@ struct LayoutApp: App {
       _ = await model.settledLink()
       model.lastError = "The requested action could not be completed."
     }
+  }
+}
+
+extension LayoutApp {
+  /// The Background screens' tabs, opened one after another as the owner would from the list:
+  /// `LAYOUT_TABS` (thread ids, comma-separated; the last is on screen). `background` opens thread-1,
+  /// thread-2 and thread-3, then thread-1 again (tabs 1, 2, 3, thread-1 on screen);
+  /// `background-notification` stays at the list.
+  fileprivate func openTabs() async {
+    let fallback = screen == "background" ? "thread-1,thread-2,thread-3,thread-1" : ""
+    let ids = (ProcessInfo.processInfo.environment["LAYOUT_TABS"] ?? fallback)
+      .split(separator: ",").map(String.init)
+    guard !ids.isEmpty else {
+      tabsOpened = true
+      return
+    }
+    _ = await model.settledLink()
+    for id in ids {
+      model.requestOpenThread(id)
+      // Bounded: a thread that never opens leaves the mark unset after this, and the tests' wait for
+      // the tabs, or for the thread, fails with its own message instead of hanging the app.
+      let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+      while model.detail?.thread.id != id || model.selectedThreadId != id {
+        guard ContinuousClock.now < deadline else { return }
+        try? await Task.sleep(for: .milliseconds(50))
+      }
+      // The open finishes (its tab, its read mark) after the detail lands.
+      try? await Task.sleep(for: .milliseconds(300))
+    }
+    tabsOpened = true
+  }
+}
+
+extension LayoutApp {
+  /// The Background screens' rows for `threadId`, timed from now: a dev server with its URL and a type
+  /// check running, and a test watcher that failed.
+  fileprivate static func fixtureTasks(
+    threadId: String, now: Date = Date()
+  ) -> [WorkspaceProtocol.BackgroundTask] {
+    func ago(_ seconds: TimeInterval) -> String { Timestamp.string(from: now.addingTimeInterval(-seconds)) }
+    return [
+      WorkspaceProtocol.BackgroundTask(
+        id: "task-dev", threadId: threadId, runtime: "claude", nativeId: "native-dev", title: "npm run dev",
+        details: ["v": 1, "command": "npm run dev", "url": "http://localhost:5173"], startedAt: ago(724),
+        updatedAt: ago(724)),
+      WorkspaceProtocol.BackgroundTask(
+        id: "task-tsc", threadId: threadId, runtime: "claude", nativeId: "native-tsc",
+        title: "npx tsc --watch --noEmit", details: ["v": 1, "command": "npx tsc --watch --noEmit"],
+        startedAt: ago(700), updatedAt: ago(700)),
+      WorkspaceProtocol.BackgroundTask(
+        id: "task-test", threadId: threadId, runtime: "claude", nativeId: "native-test",
+        status: WorkspaceProtocol.BackgroundTask.State.failed.rawValue, endReason: "exited",
+        title: "npm test -- --watch",
+        details: ["v": 1, "command": "npm test -- --watch", "exitCode": 1], startedAt: ago(900),
+        endedAt: ago(180), updatedAt: ago(180)),
+    ]
+  }
+
+  /// The fake Mac's reply to a relayed `backgroundTask.stop`: the open rows it names (one by `taskId`,
+  /// or a thread's with `all`) as `stopping`. The mirror's rows stay as synced; the reply is what the
+  /// phone shows until a synced row is as new.
+  fileprivate nonisolated static func stopped(_ params: JSONValue, store: MirrorStore) -> JSONValue {
+    let params = (try? params.decode(BackgroundTaskStop.Params.self)) ?? BackgroundTaskStop.Params()
+    var rows: [WorkspaceProtocol.BackgroundTask] = []
+    if let taskId = params.taskId, let row = try? store.backgroundTask(id: taskId) {
+      rows = [row]
+    } else if params.all == true, let threadId = params.threadId {
+      rows = (try? store.backgroundTasks(threadId: threadId, endedSince: "")) ?? []
+    }
+    let stamp = Timestamp.now()
+    let stopping = rows.filter(\.isOpen).map { row in
+      var row = row
+      row.status = WorkspaceProtocol.BackgroundTask.State.stopping.rawValue
+      row.stopRequestedAt = stamp
+      row.updatedAt = stamp
+      return row
+    }
+    return (try? JSONValue(encoding: BackgroundTaskStop.Result(tasks: stopping))) ?? .object([:])
   }
 }
 

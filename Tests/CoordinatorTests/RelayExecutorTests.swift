@@ -47,7 +47,8 @@ private struct RelayHarness {
     let snapshot = try await client.request(EventsSnapshot.self, EmptyParams())
     await client.resetCursor(epoch: snapshot.epoch, sequence: snapshot.sequence)
     let executor = RelayExecutor(
-      sessions: coordinator.sessions, environments: coordinator.environments, database: coordinator.database,
+      sessions: coordinator.sessions, environments: coordinator.environments,
+      backgroundTasks: coordinator.scope.backgroundTasks, database: coordinator.database,
       diagnostics: coordinator.diagnostics)
     return RelayHarness(
       coordinator: coordinator, client: client, events: EventCollector(await client.events()),
@@ -306,6 +307,36 @@ private func failure(
     #expect(failure(reply)?.code == ErrorCode.commandExpired.rawValue)
     #expect(try h.db.turn(operationId: id) == nil)
     #expect(try h.db.turns(threadId: thread.id).isEmpty)
+  }
+
+  @Test func aRelayedTaskStopRunsTheSameStop() async throws {
+    let stops = RuntimeCalls()
+    let (injected, _) = AsyncStream<AdapterEvent>.makeStream()
+    let h = try await RelayHarness.start(adapterFactory: { connection, environment, version, secrets in
+      InjectingAdapter(
+        inner: try SessionService.defaultAdapterFactory(connection, environment, version, secrets),
+        injected: injected, stops: stops)
+    })
+    defer { Task { await h.close() } }
+    let connection = try await h.addCodex()
+    let thread = try await h.newThread(connection, in: try h.folder("work"))
+    let row = try h.db.upsertBackgroundTask(
+      BackgroundTask(
+        id: UUID().uuidString.lowercased(), threadId: thread.id, runtime: "codex", nativeId: "b1",
+        title: "npm run dev", details: ["v": 1]))
+    let reply = try await run(h.executor, .backgroundTaskStop, BackgroundTaskStop.Params(taskId: row.id))
+    let stopped = try result(reply, as: BackgroundTaskStop.Result.self)
+    #expect(stopped.tasks.map(\.id) == [row.id])
+    #expect(stopped.tasks.first?.state == .stopping)
+    #expect(try h.db.backgroundTask(id: row.id)?.state == .stopping)
+    #expect(await stops.calls == ["stopBackgroundTask:\(thread.nativeThreadId):b1"])
+  }
+
+  @Test func aRelayedStopOfAnUnknownTaskKeepsItsCode() async throws {
+    let h = try await RelayHarness.start()
+    defer { Task { await h.close() } }
+    let reply = try await run(h.executor, .backgroundTaskStop, BackgroundTaskStop.Params(taskId: "task-1"))
+    #expect(failure(reply)?.code == ErrorCode.notFound.rawValue)
   }
 
   /// Review Focus 1: the deadline is judged on the hub's clock, whatever the Mac's says.

@@ -97,8 +97,8 @@ private func writeVersion1File(_ path: String) throws {
     let raw = try RawSQLite(path: path)
     defer { raw.close() }
     #expect(try raw.integer("PRAGMA user_version") == MirrorSchema.version)
-    #expect(MirrorSchema.version == 12)
-    #expect(MirrorSchema.migrations.map(\.version) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+    #expect(MirrorSchema.version == 14)
+    #expect(MirrorSchema.migrations.map(\.version) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14])
     for table in ["environments", "environmentFolders", "devices", "outbox", "columnClocks"] {
       #expect(try raw.integer("SELECT count(*) FROM sqlite_master WHERE name = '\(table)'") == 1, "\(table)")
     }
@@ -337,7 +337,7 @@ private func writeVersion1File(_ path: String) throws {
       try raw.exec("PRAGMA user_version = 7")
       try raw.exec("COMMIT")
     }
-    #expect(MirrorSchema.version == 12)
+    #expect(MirrorSchema.version == 14)
 
     let store = try MirrorStore(path: path)
     #expect(try store.thread(id: "thread-1")?.title == "Kept")
@@ -446,7 +446,7 @@ private func writeVersion1File(_ path: String) throws {
     }
     let raw = try RawSQLite(path: path)
     defer { raw.close() }
-    #expect(try raw.integer("PRAGMA user_version") == 12)
+    #expect(try raw.integer("PRAGMA user_version") == 14)
   }
 
   /// A version 9 file with no view settings row opens at version 10 with none, and an empty outbox.
@@ -495,6 +495,75 @@ private func writeVersion1File(_ path: String) throws {
     #expect(turn.id == "turn-1")
     #expect(turn.openWork == 0)
     #expect(turn.origin == nil)
+  }
+
+  /// A version-12 file: migrations 2 to 12 on the version-1 file, as `version12AddsPublicProtocolFields...`.
+  private func writeVersion12File(_ path: String, cursor: Int? = nil) throws {
+    try writeVersion1File(path)
+    let raw = try RawSQLite(path: path)
+    defer { raw.close() }
+    // As `MirrorStore.prepare`: migrations 2 to 11 with foreign keys on (version 7 relies on SQLite
+    // rewriting references), then 12, which replaces `connections`, with them off.
+    try raw.exec("PRAGMA foreign_keys = ON")
+    try raw.exec("BEGIN")
+    for migration in MirrorSchema.migrations where (2...11).contains(migration.version) {
+      for statement in migration.statements { try raw.exec(statement) }
+    }
+    try raw.exec("COMMIT")
+    try raw.exec("PRAGMA foreign_keys = OFF")
+    try raw.exec("BEGIN")
+    for statement in MirrorSchema.version12 { try raw.exec(statement) }
+    if let cursor { try raw.exec(#"UPDATE "syncState" SET "cursor"=\#(cursor)"#) }
+    try raw.exec("PRAGMA user_version = 12")
+    try raw.exec("COMMIT")
+  }
+
+  @Test func version13AddsBackgroundTasksAndTasksSeenAt() throws {
+    let path = temporaryPath()
+    defer { MirrorStoreTests.remove(path) }
+    try writeVersion12File(path)
+    let store = try MirrorStore(path: path)
+    #expect(try store.thread(id: "thread-1")?.tasksSeenAt == nil)
+    let batch = try store.apply([try fixtureAsStored()[15]])
+    #expect(batch.skipped == 0)
+    let task = try #require(try store.backgroundTask(id: "task-1"))
+    #expect(task.details["url"] == "http://localhost:5173")
+  }
+
+  @Test func version13OwesASnapshotThatBringsTheMissedRows() throws {
+    let path = temporaryPath()
+    defer { MirrorStoreTests.remove(path) }
+    try writeVersion12File(path, cursor: 87)
+    do {
+      let store = try MirrorStore(path: path)
+      #expect(store.snapshotOwed)
+    }
+    let reopened = try MirrorStore(path: path)
+    #expect(reopened.snapshotOwed)
+    let fixture = try fixtureAsStored()
+    _ = try reopened.applySnapshot(
+      SnapshotResponse(changes: [fixture[0], fixture[1], fixture[15]], clocks: [], next: 90))
+    #expect(!reopened.snapshotOwed)
+    #expect(try reopened.backgroundTask(id: "task-1") != nil)
+    let again = try MirrorStore(path: path)
+    #expect(!again.snapshotOwed)
+  }
+
+  @Test func aTaskKeyStaysWhileTheSnapshotIsOwed() throws {
+    let path = temporaryPath()
+    defer { MirrorStoreTests.remove(path) }
+    try writeVersion12File(path, cursor: 87)
+    let store = try MirrorStore(path: path)
+    #expect(store.snapshotOwed)
+    #expect(try store.stillOutstanding(keys: ["task:unknown", "other:x"]) == ["task:unknown"])
+    let fixture = try fixtureAsStored()
+    _ = try store.applySnapshot(
+      SnapshotResponse(changes: [fixture[0], fixture[1], fixture[15]], clocks: [], next: 90))
+    #expect(try store.stillOutstanding(keys: ["task:unknown"]).isEmpty)
+  }
+
+  @Test func aNewFileOwesNoSnapshot() throws {
+    #expect(try MirrorStore.inMemory().snapshotOwed == false)
   }
 
   @Test func version12AddsPublicProtocolFieldsAndKeepsVersion11State() throws {

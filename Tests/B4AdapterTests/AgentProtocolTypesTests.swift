@@ -3,7 +3,7 @@ import Testing
 
 @testable import B4Adapter
 
-/// The corpus is copied byte for byte from the pinned, unpublished SDK package.
+/// The corpus is copied byte for byte from the pinned, published SDK package.
 /// Loading through #filePath keeps the existing test target's fixture exclusions intact.
 private struct Corpus: Decodable, Sendable {
   struct Fixture: Decodable, Sendable {
@@ -470,6 +470,40 @@ func protocolFixture(_ name: String) throws -> AgentProtocol.Value {
       capability[field] = value
       let agent = try agentWithCapabilities([name: capability])
       try expectFailure(AgentProtocol.B4Agent.self, value: agent, path: ["capabilities", name, field])
+    }
+  }
+
+  @Test func candidateStoreAndWebhookFieldsRemainOptionalAndValidateWhenPresent() throws {
+    var store = try fixture("capability store")
+    store["filter"] = .string("top-level-equality")
+    store["managedPrefix"] = .array([.string("b4"), .string("memory")])
+    store["approvalVersion"] = .integer(1)
+    store["receiptRetentionMs"] = .integer(1)
+    store["future"] = .bool(true)
+    let key = "run.b4.store"
+    var agent = try agentWithCapabilities([key: store])
+    agent["metadata"]?["b4"]?["limits"]?["pendingWebhooks"] = .integer(0)
+    let decoded = try JSONDecoder().decode(AgentProtocol.B4Agent.self, from: JSONEncoder().encode(agent))
+    try roundTrip(decoded, equals: agent)
+
+    let invalid: [(String, AgentProtocol.Value)] = [
+      ("filter", .string("contains")),
+      ("managedPrefix", .array([.string("b4")])),
+      ("approvalVersion", .integer(2)),
+      ("receiptRetentionMs", .integer(0)),
+      ("receiptRetentionMs", .real(1.5)),
+      ("receiptRetentionMs", .null),
+    ]
+    for (field, value) in invalid {
+      var malformed = agent
+      malformed["capabilities"]?[key]?[field] = value
+      try expectFailure(AgentProtocol.B4Agent.self, value: malformed, path: ["capabilities", key, field])
+    }
+    var meta = try fixture("agent metadata")
+    meta["limits"] = try fixture("all named agent limits")
+    for value in [AgentProtocol.Value.integer(9_007_199_254_740_992), .null] {
+      meta["limits"]?["pendingWebhooks"] = value
+      try expectFailure(AgentProtocol.AgentMetadata.self, value: meta, path: ["limits", "pendingWebhooks"])
     }
   }
 

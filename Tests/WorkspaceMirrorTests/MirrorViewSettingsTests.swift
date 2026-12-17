@@ -128,7 +128,7 @@ private func settingsEvent(_ events: AsyncStream<EventEnvelope>) async throws ->
     let events = await client.events()
 
     // The shared fixture: an insert of the row, then an update of `quietThreads`.
-    let batch = try store.apply(Array(try fixtureAsStored().suffix(2)))
+    let batch = try store.apply(Array(try fixtureAsStored().filter { $0.table == "viewSettings" }))
     #expect(batch.touchedViewSettings)
     #expect(batch.skipped == 0)
     #expect(try store.viewSettings() == ViewSettings(quietThreads: .collapsed))

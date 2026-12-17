@@ -381,7 +381,7 @@ private struct AttentionDocument: Decodable {
       "t-ask-request-late", "t-ask-turn-late", "t-open-work-failed", "t-failed-unread", "t-unread-b",
       "t-unread-a", "t-pinned-working", "t-equal-created", "t-open-work-unread", "t-latest-created",
       "t-open-work-earlier", "t-open-work-read", "t-working", "t-pinned-quiet", "t-completed-read",
-      "t-no-turns", "t-tie-a", "t-tie-b", "t-stale-updated",
+      "t-no-turns", "t-tie-a", "t-tie-b", "t-stale-updated", "t-task-running",
     ]
     #expect(model.orderedThreads.map(\.id) == expected)
     #expect(
@@ -685,7 +685,8 @@ private struct AttentionDocument: Decodable {
 
   @Test func reasonLinesFollowTheStateAndTheRequestKind() async throws {
     let transport = ScriptedTransport()
-    let waiting = thread("wait", activity: activity(turn: "u1", status: .waitingForUser, pending: 1))
+    let waiting = thread(
+      "wait", activity: activity(turn: "u1", status: .waitingForUser, pending: 1, approvals: 1))
     let asked = thread("ask", activity: activity(turn: "u2", status: .waitingForUser, pending: 1))
     let replied = thread(
       "replied", activity: activity(turn: "u3", status: .terminal, outcome: .completed, at: 7))
@@ -701,8 +702,10 @@ private struct AttentionDocument: Decodable {
     transport.setRead(read(asked, requests: [request("r2", in: "ask", kind: .userQuestion)]))
     let model = try await connected(transport)  // now is ten minutes after `minutes(0)`
 
-    // Without the open thread the list knows only that something is pending.
-    #expect(model.reasonLine(for: waiting) == "Waiting for your input")
+    // Without the open thread the list does not know the kind: an approve thread still says approval, a
+    // reply thread says input.
+    #expect(model.reasonLine(for: waiting) == "Waiting for your approval")
+    #expect(model.reasonLine(for: asked) == "Waiting for your input")
     await model.openThread(id: "wait")
     #expect(model.reasonLine(for: waiting) == "Waiting for your approval")
     await model.openThread(id: "ask")
@@ -800,6 +803,51 @@ private struct AttentionDocument: Decodable {
     // Timed on purpose: no save may follow; an absence has no event to await.
     try await Task.sleep(for: .milliseconds(50))
     #expect(transport.calls(.draftSave).count == saves)
+  }
+
+  private func backgroundTask(_ id: String, in threadId: String, at minute: Int) -> BackgroundTask {
+    BackgroundTask(
+      id: id, threadId: threadId, runtime: "claude", nativeId: "n-\(id)", startedAt: minutes(minute))
+  }
+
+  @Test func threadDetailTakesItsTasksFromTheRead() async throws {
+    let transport = ScriptedTransport()
+    let t = thread("t1")
+    transport.set(threads: [t])
+    var result = read(t)
+    result.backgroundTasks = [backgroundTask("b", in: "t1", at: 2), backgroundTask("a", in: "t1", at: 1)]
+    transport.setRead(result)
+    let model = try await connected(transport)
+    await model.openThread(id: "t1")
+    #expect(model.detail?.backgroundTasks.map(\.id) == ["a", "b"])
+  }
+
+  @Test func aChangedTaskIsUpsertedAndARemovedOneDropped() async throws {
+    let transport = ScriptedTransport()
+    let t = thread("t1")
+    transport.set(threads: [t, thread("t2")])
+    transport.setRead(read(t))
+    let model = try await connected(transport)
+    // Each event also schedules a re-read, whose rows (none here) replace the held ones: held off, so
+    // only the events' patches are seen.
+    model.refetchDelay = .seconds(60)
+    await model.openThread(id: "t1")
+    #expect(model.detail?.backgroundTasks == [])
+
+    transport.emit(try .backgroundTaskChanged(backgroundTask("a", in: "t1", at: 1), connectionId: "c1"))
+    transport.emit(try .backgroundTaskChanged(backgroundTask("b", in: "t2", at: 1), connectionId: "c1"))
+    var ended = backgroundTask("a", in: "t1", at: 1)
+    ended.status = "completed"
+    transport.emit(try .backgroundTaskChanged(ended, connectionId: "c1"))
+    transport.emit(try .backgroundTaskChanged(backgroundTask("c", in: "t1", at: 0), connectionId: "c1"))
+    try await waitUntil("tasks upserted") { model.detail?.backgroundTasks.count == 2 }
+    #expect(model.detail?.backgroundTasks.map(\.id) == ["c", "a"])
+    #expect(model.detail?.backgroundTasks.last?.status == "completed")
+
+    transport.emit(.backgroundTaskRemoved(id: "b", threadId: "t2", connectionId: "c1"))
+    transport.emit(.backgroundTaskRemoved(id: "a", threadId: "t1", connectionId: "c1"))
+    try await waitUntil("task dropped") { model.detail?.backgroundTasks.count == 1 }
+    #expect(model.detail?.backgroundTasks.map(\.id) == ["c"])
   }
 
   @Test func aBurstOfDeltasSendsNoReadAndTurnEventsCoalesce() async throws {
@@ -1226,7 +1274,8 @@ private struct AttentionDocument: Decodable {
     try await waitUntil("collapsed") { model.viewSettings.quietThreads == .collapsed }
     await model.openThread(id: "t1")
     guard
-      case .needsYouFirst(let top, .collapsed(let count, _, let stowed, let selected)) = model.listLayout.body
+      case .needsYouFirst(let top, .collapsed(let count, _, let stowed, let selected, _)) = model.listLayout
+        .body
     else {
       Issue.record("Collapsed: \(model.listLayout.body)")
       return
@@ -1237,7 +1286,7 @@ private struct AttentionDocument: Decodable {
     #expect(selected == nil)
 
     model.selectedThreadId = nil
-    guard case .needsYouFirst(let after, .collapsed(let count, _, let stowed, nil)) = model.listLayout.body
+    guard case .needsYouFirst(let after, .collapsed(let count, _, let stowed, nil, _)) = model.listLayout.body
     else {
       Issue.record("Collapsed, released: \(model.listLayout.body)")
       return

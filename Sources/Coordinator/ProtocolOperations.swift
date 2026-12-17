@@ -4,8 +4,8 @@ import WorkspacePlatform
 import WorkspaceProtocol
 import WorkspaceStorage
 
-/// The owner of a passive observer supplies readiness for its exact binding. There is deliberately
-/// no installed producer, adapter factory, startup drain or RPC that can enable this path.
+/// Only an enrolled owner with a matching passive observer can supply readiness.
+/// No production factory, startup drain or RPC enables the transport.
 struct StagedProtocolLink: Sendable {
   let online: @Sendable () -> Bool
   let observing: @Sendable (String, UUID, ProtocolProjectionEpoch) -> Bool
@@ -60,7 +60,7 @@ extension SessionService {
 
   /// Supply the same creation UUID on explicit retry. No mutable metadata is sent or merged.
   func createStagedProtocolThread(
-    connectionId: String, id: UUID, via link: StagedProtocolLink
+    connectionId: String, id: UUID, localID: String? = nil, title: String? = nil, via link: StagedProtocolLink
   ) async throws -> ConversationThread {
     guard !closing, !Task.isCancelled, link.online(),
       let staged = stagedProtocolProfiles[Data(connectionId.utf8)], let scope = staged.profile.nativeScope,
@@ -68,9 +68,12 @@ extension SessionService {
     else { throw Self.operationRefusal }
     defer { protocolOperationsInFlight.remove(id) }
     let native = id.uuidString.lowercased()
-    let thread = ConversationThread(
-      id: "protocol.thread." + native, connectionId: connectionId, nativeThreadId: native,
+    guard localID == nil || localID == native else { throw Self.operationRefusal }
+    var thread = ConversationThread(
+      id: localID ?? "protocol.thread." + native, connectionId: connectionId, nativeThreadId: native,
       nativeScope: scope, context: staged.profile.agentId)
+    if let title { thread.title = title }
+    thread.environmentId = staged.profile.environmentId
     let request = AgentProtocol.ThreadCreateRequest(threadID: id)
     let intent = ProtocolIntent(
       id: id, kind: .create, target: nil, payload: try Self.operationBody(request.body))
@@ -399,7 +402,7 @@ extension SessionService {
     let turn: AgentProtocol.TurnSummary
   }
 
-  private static func recovery(
+  static func recovery(
     _ thread: AgentProtocol.Thread, generation: UUID
   ) throws -> AgentProtocol.Recovery {
     let snapshot = try JSONDecoder().decode(AgentProtocol.B4Thread.self, from: JSONEncoder().encode(thread))

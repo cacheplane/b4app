@@ -82,6 +82,17 @@ import WorkspaceStorage
       }.count
     }
 
+    /// The permission mode the fake was in when it read each user message, by its text.
+    func userModes() throws -> [String: String] {
+      let text = (try? String(contentsOfFile: log, encoding: .utf8)) ?? ""
+      var modes: [String: String] = [:]
+      for line in text.split(separator: "\n") {
+        let value = try JSONDecoder().decode([String: JSONValue].self, from: Data(line.utf8))
+        if let user = value["user"]?.stringValue { modes[user] = value["mode"]?.stringValue }
+      }
+      return modes
+    }
+
     /// The thread's permission, as the next send reads it.
     func setPermission(_ id: String) async throws {
       _ = try await h.client.request(
@@ -178,16 +189,19 @@ import WorkspaceStorage
     #expect(turns.count == 2)
     #expect(turns.map(\.origin) == [nil, "task-notification"])
     #expect(turns.allSatisfy { $0.status == .terminal && $0.outcome == .completed })
-    // The shell is the first turn's open work from its call until its end (D-295), and both end at zero.
+    // The shell is a task row, never open work (the background tasks decision): the first turn's count
+    // stays zero, and the step that launched it is closed with the task's id.
     let first = turns[0].id
     let opens = await rig.turnEvents().filter { $0.payload["turn"]?["id"]?.stringValue == first }
       .compactMap { $0.payload["turn"]?["openWork"]?.numberValue }
-    #expect(opens.contains(1))
-    #expect(opens.last == 0)
+    #expect(!opens.isEmpty)
+    #expect(opens.allSatisfy { $0 == 0 })
     #expect(turns.allSatisfy { $0.openWork == 0 })
+    let task = try #require(try await rig.h.read(rig.thread).backgroundTasks.first)
     let items = try await rig.items()
-    let shell = try #require(items.first { $0.payload["background"]?.boolValue == true })
+    let shell = try #require(items.first { $0.id == task.displayItemId })
     #expect(shell.turnId == first)
+    #expect(shell.payload["backgroundTaskId"]?.stringValue == task.id)
     #expect(shell.payload["status"]?.stringValue == "completed")
     #expect(await rig.mostUnfinishedAtOnce() == 1)
     await rig.h.stop()
@@ -304,6 +318,37 @@ import WorkspaceStorage
     }
     #expect(agents.count == 2)
     #expect(agents.allSatisfy { $0.payload["status"]?.stringValue == "stopped" })
+    await rig.h.stop()
+  }
+
+  /// Bypass that Claude Code restricts (`bypass_restricted`) is reported to the owner and never
+  /// restarted for, consent or not; the refused send writes nothing, and the thread keeps the permission
+  /// the owner chose (it is theirs to change), while the process stays in the mode it had.
+  @Test func aRestrictedBypassIsReportedAndWritesNothing() async throws {
+    let rig = try await Rig.start(environment: ["FAKE_CLAUDE_BYPASS": "restricted"])
+    try await rig.setPermission("acceptEdits")
+    let first = try await rig.send("hello")
+    try await rig.finished(first)
+    let turnsBefore = try await rig.turns().count
+    let usersBefore = try await rig.items().filter { $0.role == .user }.count
+    try await rig.setPermission("bypassPermissions")
+    for consent in [nil, true] as [Bool?] {
+      let refused = await #expect(throws: WorkspaceError.self) {
+        _ = try await rig.send("look elsewhere", allowRestart: consent)
+      }
+      #expect(refused?.code == .unsupportedCapability)
+      #expect(refused?.details?["reason"]?.stringValue == "bypass_unavailable")
+      #expect(refused?.details?["errorCode"]?.stringValue == "bypass_restricted")
+    }
+    #expect(try await rig.turns().count == turnsBefore)
+    #expect(try await rig.items().filter { $0.role == .user }.count == usersBefore)
+    #expect(try rig.launches() == 1)
+    #expect(try await rig.h.read(rig.thread).thread.permission == "bypassPermissions")
+    try await rig.setPermission("acceptEdits")
+    let after = try await rig.send("back")
+    try await rig.finished(after)
+    #expect(try rig.launches() == 1)
+    #expect(try rig.userModes()["back"] == "acceptEdits")
     await rig.h.stop()
   }
 

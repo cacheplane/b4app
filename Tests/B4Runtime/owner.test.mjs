@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
+import { RuntimeClient } from './runtime-fixture.mjs';
 
 const packageDir = dirname(fileURLToPath(import.meta.url));
 
@@ -52,15 +53,6 @@ async function closed(url) {
   await assert.rejects(fetch(url, { signal: AbortSignal.timeout(1_000) }));
 }
 
-async function request(url, path, body) {
-  const response = await fetch(`${url}${path}`, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-    signal: AbortSignal.timeout(30_000),
-  });
-  assert.equal(response.status, 200, await response.clone().text());
-  return response;
-}
-
 test('owner preserves endpoint and journal across commands and EOF closes both listeners with artifacts', { timeout: 90_000 }, async (t) => {
   const fixture = await owner(t);
   const ready = await fixture.manifest('startup');
@@ -69,10 +61,9 @@ test('owner preserves endpoint and journal across commands and EOF closes both l
   assert.ok(ready.projectPath.startsWith(`${fixture.root}/`));
   assert.equal(new URL(ready.url).hostname, '127.0.0.1');
   assert.equal(new URL(ready.modelURL).hostname, '127.0.0.1');
-  const thread = await (await request(ready.url, '/threads', {})).json();
-  await (await request(ready.url, `/threads/${thread.id}/runs/stream`, {
-    route: '/chat#agent', input: { messages: [{ role: 'user', content: 'smoke-tool' }] },
-  })).text();
+  const client = new RuntimeClient(ready.url);
+  const thread = await client.createThread();
+  const events = await Array.fromAsync(client.send(thread.thread_id, 'smoke-tool'));
   const snapshot = await fixture.command('journal-snapshot', 'snapshot');
   assert.equal(snapshot.state, 'ready');
   assert.equal(snapshot.requests.length, 2);
@@ -93,8 +84,10 @@ test('owner preserves endpoint and journal across commands and EOF closes both l
   assert.equal(restarted.state, 'ready');
   assert.equal(restarted.url, ready.url);
   assert.equal(restarted.projectPath, ready.projectPath);
-  const previous = await (await fetch(`${ready.url}/threads/${thread.id}`)).json();
-  assert.equal(previous.id, thread.id);
+  const previous = await client.request(`/threads/${thread.thread_id}`);
+  assert.equal(previous.thread_id, thread.thread_id);
+  assert.equal(previous.metadata.b4.generation, thread.metadata.b4.generation);
+  assert.equal(previous.metadata.b4.run.runId, events.at(-1).b4.runId);
   fixture.child.stdin.end();
   assert.deepEqual(await fixture.exited, [0, null], fixture.stderr());
   await closed(`${ready.url}/healthz`);

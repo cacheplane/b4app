@@ -108,6 +108,10 @@ const PINNED: &[(&str, &str)] = &[
         "0024_client_protocol.sql",
         "b2473aa8454ad3a1e5eab733032788fcf3be886111e53a2a9d23dbd0f559e526",
     ),
+    (
+        "0025_background_tasks.sql",
+        "79d106978b6e5aede257fe541f6358e6a4332a133b53ed080722b297ca2a7d7f",
+    ),
 ];
 
 #[test]

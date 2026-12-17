@@ -102,6 +102,37 @@ private final class WriteCounter: Sendable {
     await client.close()
   }
 
+  @Test func threadUpdateSetsTasksSeenAtAndAnnouncesTheThread() async throws {
+    let store = try MirrorStore.inMemory()
+    try store.saveLink(syncedLink)
+    _ = try store.apply(try fixtureAsStored())
+    let writes = WriteCounter()
+    let transport = MirrorTransport(store: store, version: "0.2.0", onLocalWrite: { writes.bump() })
+    let client = WorkspaceClient(transport: transport)
+    _ = try await client.ready()
+    let events = await client.events()
+    let updated = try await client.request(
+      ThreadUpdate.self, .init(threadId: "thread-1", tasksSeenAt: "2026-12-14T10:05:00Z"),
+      options: RequestOptions(operationId: "op-seen"))
+    #expect(updated.thread.tasksSeenAt == "2026-12-14T10:05:00.000Z")
+    #expect(writes.count == 1)
+    var received: [AdapterEvent] = []
+    for await envelope in events {
+      received.append(envelope.event)
+      if envelope.event.kind == .threadUpdated { break }
+    }
+    #expect(received.map(\.kind) == [.threadUpdated])
+    #expect(received.first?.threadId == "thread-1")
+    let bad = await #expect(throws: WorkspaceError.self) {
+      try await client.request(
+        ThreadUpdate.self, .init(threadId: "thread-1", tasksSeenAt: "yesterday"),
+        options: RequestOptions(operationId: "op-bad"))
+    }
+    #expect(bad?.code == .protocolInvalid && bad?.details?["reason"] == "invalid_timestamp")
+    #expect(writes.count == 1)
+    await client.close()
+  }
+
   @Test func transportRenamesAndPublishes() async throws {
     let store = try MirrorStore.inMemory()
     try store.saveLink(syncedLink)
@@ -289,6 +320,70 @@ private final class WriteCounter: Sendable {
 
       let ping = try await client.request(SystemPing.self, EmptyParams())
       #expect(ping.sequence == 7)
+    } catch { failure = error }
+    await client.close()
+    if let failure { throw failure }
+  }
+
+  @Test func threadReadCarriesOpenAndRecentlyEndedTasks() async throws {
+    let store = try MirrorStore.inMemory()
+    let fixture = try fixtureAsStored()
+    _ = try store.apply(Array(fixture.prefix(16)))
+    func row(_ id: String, endedAt: String) throws -> StoredChange {
+      change(
+        "backgroundTasks", id, "insert",
+        value: try JSONValue(
+          encoding: BackgroundTask(
+            id: id, threadId: "thread-1", runtime: "claude", nativeId: "native-\(id)",
+            status: "completed", endReason: "exited", startedAt: "2026-12-13T10:00:00.000Z",
+            endedAt: endedAt, updatedAt: endedAt)))
+    }
+    _ = try store.apply([
+      try row("task-a", endedAt: "2026-12-14T11:00:00.000Z"),
+      try row("task-b", endedAt: "2026-12-13T11:00:00.000Z"),
+    ])
+    let noon = try #require(Timestamp.date(from: "2026-12-14T12:00:00.000Z"))
+    let transport = MirrorTransport(store: store, version: "0.2.0", wallNow: { noon })
+    let client = WorkspaceClient(transport: transport)
+    var failure: (any Error)?
+    do {
+      _ = try await client.ready()
+      let read = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      #expect(read.backgroundTasks.map(\.id) == ["task-1", "task-a"])
+      let peek = try await client.request(ThreadRead.self, .init(threadId: "thread-1", peek: true))
+      #expect(peek.backgroundTasks.map(\.id) == ["task-1", "task-a"])
+    } catch { failure = error }
+    await client.close()
+    if let failure { throw failure }
+  }
+
+  @Test func aSyncedTaskIsAnnouncedAndARemovedOneIsToo() async throws {
+    let store = try MirrorStore.inMemory()
+    let fixture = try fixtureAsStored()
+    _ = try store.apply(Array(fixture.prefix(15)))
+    let transport = MirrorTransport(store: store, version: "0.2.0")
+    let client = WorkspaceClient(transport: transport)
+    var failure: (any Error)?
+    do {
+      _ = try await client.ready()
+      let events = await client.events()
+      transport.publish(try store.apply([fixture[15]]))
+      transport.publish(try store.apply([change("backgroundTasks", "task-1", "delete")]))
+      var received: [AdapterEvent] = []
+      for await envelope in events {
+        received.append(envelope.event)
+        if received.count == 4 { break }
+      }
+      #expect(
+        received.map(\.kind) == [
+          .threadUpdated, .backgroundTaskChanged, .threadUpdated, .backgroundTaskRemoved,
+        ])
+      let changed = received[1]
+      #expect(changed.payload["backgroundTask"]?["id"] == "task-1")
+      #expect(changed.threadId == "thread-1" && changed.connectionId == "conn-1")
+      let removed = received[3]
+      #expect(removed.payload["id"] == "task-1" && removed.payload["threadId"] == "thread-1")
+      #expect(removed.threadId == "thread-1" && removed.connectionId == "conn-1")
     } catch { failure = error }
     await client.close()
     if let failure { throw failure }
@@ -957,9 +1052,344 @@ private final class WriteCounter: Sendable {
     await client.close()
     await h.relay.stop()
   }
+
+  // MARK: - Stopping a background task
+
+  /// A question relayed before its synced row, then swiped: the dismissal hides the relayed copy too,
+  /// and once the row arrives (and later resolves) the relayed copy never brings it back.
+  @Test func aSwipedQuestionStaysHiddenInTheRelayedOverlay() async throws {
+    let (store, h, socket) = try await relayedMirror()
+    let transport = MirrorTransport(store: store, version: "0.2.0", relay: h.relay)
+    let client = WorkspaceClient(transport: transport)
+    var failure: (any Error)?
+    do {
+      _ = try await client.ready()
+      var events = (await client.events()).makeAsyncIterator()
+      _ = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      let question = asyncQuestion("q-late")
+      socket.deliver(
+        .event(
+          AdapterEvent(
+            kind: .runtimeRequestOpened, connectionId: "conn-1", threadId: "thread-1",
+            payload: ["runtimeRequest": try JSONValue(encoding: question)])))
+      _ = try await collect(&events, until: .runtimeRequestOpened)
+      let shown = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      #expect(shown.requests.map(\.id).contains("q-late"))
+
+      #expect(try store.queueQuestionDismissal(notificationKey: "request:q-late"))
+      let swiped = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      #expect(!swiped.requests.map(\.id).contains("q-late"), "the relayed copy of a swiped question")
+
+      transport.publish(
+        try store.apply([
+          change("runtimeRequests", "q-late", "insert", value: try JSONValue(encoding: question))
+        ]))
+      let synced = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      #expect(!synced.requests.map(\.id).contains("q-late"))
+      #expect(try store.queuedQuestionDismissals().map(\.requestId) == ["q-late"])
+
+      // The Mac takes the dismissal: the row resolves and the queue lets go of it.
+      transport.publish(
+        try store.apply([change("runtimeRequests", "q-late", "update", column: "state", value: "resolved")]))
+      #expect(try store.queuedQuestionDismissals().isEmpty)
+      let after = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      #expect(!after.requests.map(\.id).contains("q-late"), "the relayed copy came back")
+    } catch { failure = error }
+    await client.close()
+    await h.relay.stop()
+    if let failure { throw failure }
+  }
+
+  @Test func stoppingATaskGoesToTheMacAndTheReplyShowsAtOnce() async throws {
+    let (store, h, socket) = try await runningTaskMirror()
+    let client = WorkspaceClient(transport: MirrorTransport(store: store, version: "0.2.0", relay: h.relay))
+    var failure: (any Error)?
+    do {
+      _ = try await client.ready()
+      var events = (await client.events()).makeAsyncIterator()
+      _ = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      let stopped = try await stop(client, socket, .init(taskId: "task-1"), reply: [stoppingTask1()])
+      #expect(stopped.tasks == [stoppingTask1()])
+      let changed = try await collect(&events, until: .backgroundTaskChanged)
+      #expect(changed.map(\.kind) == [.backgroundTaskChanged])
+      #expect(changed.last?.payload["backgroundTask"]?["status"] == "stopping")
+      #expect(changed.last?.threadId == "thread-1" && changed.last?.connectionId == "conn-1")
+
+      let read = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      #expect(read.backgroundTasks.map(\.status) == ["stopping"])
+      #expect(try store.backgroundTask(id: "task-1")?.status == "running")
+      #expect(read.thread.activity?.runningTasks == 1)
+    } catch { failure = error }
+    await client.close()
+    await h.relay.stop()
+    if let failure { throw failure }
+  }
+
+  @Test func theSyncedRowReplacesTheReply() async throws {
+    let (store, h, socket) = try await runningTaskMirror()
+    let transport = MirrorTransport(store: store, version: "0.2.0", relay: h.relay)
+    let client = WorkspaceClient(transport: transport)
+    var failure: (any Error)?
+    do {
+      _ = try await client.ready()
+      _ = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      _ = try await stop(client, socket, .init(taskId: "task-1"), reply: [stoppingTask1()])
+      transport.publish(
+        try store.apply([
+          change("backgroundTasks", "task-1", "update", column: "status", value: "stopped"),
+          change(
+            "backgroundTasks", "task-1", "update", column: "updatedAt", value: "2026-10-31T10:05:02.000Z"),
+        ]))
+      let read = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      #expect(read.backgroundTasks.map(\.status) == ["stopped"])
+      // The held reply is gone: nothing can bring `stopping` back.
+      let again = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      #expect(again.backgroundTasks.map(\.status) == ["stopped"])
+    } catch { failure = error }
+    await client.close()
+    await h.relay.stop()
+    if let failure { throw failure }
+  }
+
+  @Test func anOlderSyncedRowDoesNotTakeStoppingBack() async throws {
+    let (store, h, socket) = try await runningTaskMirror()
+    let transport = MirrorTransport(store: store, version: "0.2.0", relay: h.relay)
+    let client = WorkspaceClient(transport: transport)
+    var failure: (any Error)?
+    do {
+      _ = try await client.ready()
+      var events = (await client.events()).makeAsyncIterator()
+      _ = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      _ = try await stop(client, socket, .init(taskId: "task-1"), reply: [stoppingTask1()])
+      _ = try await collect(&events, until: .backgroundTaskChanged)
+      let details: JSONValue = ["v": 1, "command": "npm run dev", "url": "http://localhost:5174"]
+      transport.publish(
+        try store.apply([change("backgroundTasks", "task-1", "update", column: "details", value: details)]))
+      #expect(try store.backgroundTask(id: "task-1")?.updatedAt == "2026-10-31T10:00:16.000Z")
+      // The event says what the read says: the held row, not the older synced one.
+      let announced = try await collect(&events, until: .backgroundTaskChanged)
+      #expect(announced.last?.payload["backgroundTask"]?["status"] == "stopping")
+      let read = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      #expect(read.backgroundTasks.map(\.status) == ["stopping"])
+    } catch { failure = error }
+    await client.close()
+    await h.relay.stop()
+    if let failure { throw failure }
+  }
+
+  @Test func aLateStopReplyNeverUndoesANewerSyncedRow() async throws {
+    let (store, h, socket) = try await runningTaskMirror()
+    let transport = MirrorTransport(store: store, version: "0.2.0", relay: h.relay)
+    let client = WorkspaceClient(transport: transport)
+    var failure: (any Error)?
+    do {
+      _ = try await client.ready()
+      var events = (await client.events()).makeAsyncIterator()
+      _ = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      let stopping = Task {
+        try await client.request(
+          BackgroundTaskStop.self, .init(taskId: "task-1"), options: RequestOptions(operationId: "op-stop"))
+      }
+      guard case .command(let id, .backgroundTaskStop, _, _, _) = try await RelayHarness.nextCommand(socket)
+      else {
+        Issue.record("expected backgroundTask.stop")
+        return
+      }
+      // Sync brings the stopped row before the Mac's reply arrives.
+      transport.publish(
+        try store.apply([
+          change("backgroundTasks", "task-1", "update", column: "status", value: "stopped"),
+          change(
+            "backgroundTasks", "task-1", "update", column: "updatedAt", value: "2026-10-31T10:05:02.000Z"),
+        ]))
+      let synced = try await collect(&events, until: .backgroundTaskChanged)
+      #expect(synced.last?.payload["backgroundTask"]?["status"] == "stopped")
+      socket.deliver(
+        .reply(id: id, result: try JSONValue(encoding: BackgroundTaskStop.Result(tasks: [stoppingTask1()]))))
+      // The caller still gets the Mac's reply as it is.
+      #expect(try await stopping.value.tasks == [stoppingTask1()])
+      // No task event for the reply: the next one is the marker the Mac relays after it.
+      socket.deliver(.event(marker()))
+      let seen = try await collect(&events, until: .turnStateChanged)
+      #expect(seen.map(\.kind) == [.turnStateChanged])
+      let read = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      #expect(read.backgroundTasks.map(\.status) == ["stopped"])
+    } catch { failure = error }
+    await client.close()
+    await h.relay.stop()
+    if let failure { throw failure }
+  }
+
+  @Test func aRemovedTaskDropsItsHeldReply() async throws {
+    let (store, h, socket) = try await runningTaskMirror()
+    let transport = MirrorTransport(store: store, version: "0.2.0", relay: h.relay)
+    let client = WorkspaceClient(transport: transport)
+    var failure: (any Error)?
+    do {
+      _ = try await client.ready()
+      _ = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      _ = try await stop(client, socket, .init(taskId: "task-1"), reply: [stoppingTask1()])
+      transport.publish(try store.apply([change("backgroundTasks", "task-1", "delete")]))
+      let read = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      #expect(read.backgroundTasks.isEmpty)
+    } catch { failure = error }
+    await client.close()
+    await h.relay.stop()
+    if let failure { throw failure }
+  }
+
+  @Test func leavingTheThreadDiscardsItsHeldReply() async throws {
+    let (store, h, socket) = try await runningTaskMirror()
+    let client = WorkspaceClient(transport: MirrorTransport(store: store, version: "0.2.0", relay: h.relay))
+    var failure: (any Error)?
+    do {
+      _ = try await client.ready()
+      _ = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      _ = try await stop(client, socket, .init(taskId: "task-1"), reply: [stoppingTask1()])
+      _ = try await client.request(ThreadRead.self, .init(threadId: "thread-2"))
+      let read = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      #expect(read.backgroundTasks.map(\.status) == ["running"])
+    } catch { failure = error }
+    await client.close()
+    await h.relay.stop()
+    if let failure { throw failure }
+  }
+
+  @Test func stopAllSendsTheThreadAndOverlaysEveryRow() async throws {
+    let (store, h, socket) = try await runningTaskMirror()
+    let client = WorkspaceClient(transport: MirrorTransport(store: store, version: "0.2.0", relay: h.relay))
+    var failure: (any Error)?
+    do {
+      _ = try await client.ready()
+      _ = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      var second = stoppingTask1()
+      second.id = "task-2"
+      second.nativeId = "bash-8"
+      second.startedAt = "2026-10-31T10:01:00.000Z"
+      let params = BackgroundTaskStop.Params(threadId: "thread-1", all: true)
+      let stopped = try await stop(client, socket, params, reply: [stoppingTask1(), second])
+      #expect(stopped.tasks.map(\.id) == ["task-1", "task-2"])
+      let read = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      #expect(read.backgroundTasks.map(\.id) == ["task-1", "task-2"])
+      #expect(read.backgroundTasks.map(\.status) == ["stopping", "stopping"])
+    } catch { failure = error }
+    await client.close()
+    await h.relay.stop()
+    if let failure { throw failure }
+  }
+
+  /// A held reply keeps to the read's day of ended tasks: a row it holds that ended before the window is
+  /// not added to the read.
+  @Test func aHeldReplyThatEndedBeforeTheWindowIsNotRead() async throws {
+    let (store, h, socket) = try await runningTaskMirror()
+    let client = WorkspaceClient(transport: MirrorTransport(store: store, version: "0.2.0", relay: h.relay))
+    var failure: (any Error)?
+    do {
+      _ = try await client.ready()
+      _ = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      var old = stoppingTask1()
+      old.id = "task-old"
+      old.nativeId = "bash-old"
+      old.status = "stopped"
+      old.endReason = "userStop"
+      old.startedAt = "2020-01-01T00:00:00.000Z"
+      old.endedAt = "2020-01-01T00:01:00.000Z"
+      let params = BackgroundTaskStop.Params(threadId: "thread-1", all: true)
+      let stopped = try await stop(client, socket, params, reply: [stoppingTask1(), old])
+      #expect(stopped.tasks.map(\.id) == ["task-1", "task-old"])
+      let read = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      #expect(read.backgroundTasks.map(\.id) == ["task-1"])
+    } catch { failure = error }
+    await client.close()
+    await h.relay.stop()
+    if let failure { throw failure }
+  }
+
+  @Test func aRefusedStopChangesNothing() async throws {
+    let (store, h, socket) = try await runningTaskMirror()
+    let client = WorkspaceClient(transport: MirrorTransport(store: store, version: "0.2.0", relay: h.relay))
+    var failure: (any Error)?
+    do {
+      _ = try await client.ready()
+      var events = (await client.events()).makeAsyncIterator()
+      _ = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      let stopping = Task {
+        try await client.request(
+          BackgroundTaskStop.self, .init(taskId: "task-1"), options: RequestOptions(operationId: "op-stop"))
+      }
+      guard case .command(let id, .backgroundTaskStop, _, _, _) = try await RelayHarness.nextCommand(socket)
+      else {
+        Issue.record("expected backgroundTask.stop")
+        return
+      }
+      socket.deliver(.reply(id: id, error: RelayWireError(.deviceOffline, "The Mac is offline.")))
+      let refused = await #expect(throws: WorkspaceError.self) { try await stopping.value }
+      #expect(refused?.code == .deviceOffline)
+      // No task event: the next one is the marker the Mac relays after it.
+      socket.deliver(.event(marker()))
+      let seen = try await collect(&events, until: .turnStateChanged)
+      #expect(seen.map(\.kind) == [.turnStateChanged])
+      let read = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      #expect(read.backgroundTasks.map(\.status) == ["running"])
+    } catch { failure = error }
+    await client.close()
+    await h.relay.stop()
+    if let failure { throw failure }
+  }
+
+  @Test func withoutARelayStoppingATaskIsDoneOnTheMac() async throws {
+    let store = try MirrorStore.inMemory()
+    _ = try store.apply(try fixtureAsStored())
+    let client = WorkspaceClient(transport: MirrorTransport(store: store, version: "0.2.0"))
+    _ = try await client.ready()
+    let refused = await #expect(throws: WorkspaceError.self) {
+      try await client.request(
+        BackgroundTaskStop.self, .init(taskId: "task-1"), options: RequestOptions(operationId: "op-stop"))
+    }
+    #expect(refused?.code == .unsupportedCapability)
+    #expect(refused?.message.hasSuffix("is done on the Mac.") == true, "\(refused?.message ?? "")")
+    await client.close()
+  }
 }
 
 // MARK: - Relay helpers
+
+/// `relayedMirror()` with `task-1` running: the fixture's last change makes it `stopping`, which a
+/// newer status change undoes without moving its `updatedAt`.
+private func runningTaskMirror() async throws -> (MirrorStore, RelayHarness, FakeHubLinkSocket) {
+  let (store, h, socket) = try await relayedMirror()
+  _ = try store.apply([change("backgroundTasks", "task-1", "update", column: "status", value: "running")])
+  return (store, h, socket)
+}
+
+/// `task-1` as the Mac answers a stop: `stopping`, asked at 10:05.
+private func stoppingTask1() -> BackgroundTask {
+  BackgroundTask(
+    id: "task-1", threadId: "thread-1", turnId: "turn-2", displayItemId: "item-4", runtime: "claude",
+    nativeId: "bash-7", status: "stopping", title: "npm run dev",
+    details: ["v": 1, "command": "npm run dev", "url": "http://localhost:5173"],
+    stopRequestedAt: "2026-10-31T10:05:00.000Z", startedAt: "2026-10-31T10:00:16.000Z",
+    updatedAt: "2026-10-31T10:05:00.000Z")
+}
+
+/// Sends `backgroundTask.stop`, checks the command the Mac gets, and answers it with `reply`.
+private func stop(
+  _ client: WorkspaceClient, _ socket: FakeHubLinkSocket, _ params: BackgroundTaskStop.Params,
+  reply: [BackgroundTask]
+) async throws -> BackgroundTaskStop.Result {
+  let stopping = Task {
+    try await client.request(BackgroundTaskStop.self, params, options: RequestOptions(operationId: "op-stop"))
+  }
+  let frame = try await RelayHarness.nextCommand(socket)
+  guard case .command(let id, .backgroundTaskStop, let sent, _, _) = frame else {
+    stopping.cancel()
+    throw WorkspaceError(.internalError, "expected backgroundTask.stop, got \(frame)")
+  }
+  #expect(sent == (try JSONValue(encoding: params)))
+  socket.deliver(
+    .reply(id: id, result: try JSONValue(encoding: BackgroundTaskStop.Result(tasks: reply))))
+  return try await stopping.value
+}
 
 /// The fixture plus a second thread, and a relay connected to a fake hub.
 private func relayedMirror() async throws -> (MirrorStore, RelayHarness, FakeHubLinkSocket) {
@@ -1016,4 +1446,17 @@ private func collect(
     if envelope.event.kind == kind { return seen }
   }
   throw WorkspaceError(.internalError, "the event stream ended")
+}
+
+/// A Codex async question on thread-1.
+private func asyncQuestion(_ id: String) -> RuntimeRequest {
+  RuntimeRequest(
+    id: id, nativeRequestId: "n-\(id)", threadId: "thread-1", turnId: nil, adapterGeneration: 1,
+    kind: .userQuestion, state: .pending,
+    payload: [
+      "kind": .string(RuntimeRequestKind.userQuestion.rawValue), "answerable": true,
+      "request": AsyncQuestions.requestPayload(
+        itemId: "item-\(id)", questions: [["title": "Which?", "options": ["A"]]]),
+    ],
+    createdAt: "2026-10-31T13:00:00Z", updatedAt: "2026-10-31T13:00:00Z")
 }

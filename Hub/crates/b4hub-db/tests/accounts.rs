@@ -930,8 +930,9 @@ async fn remove_last_identity_refused(pool: PgPool) {
 
 /// Every table with an `org_id` column. A new one fails `delete_user_removes_every_tenant_row`
 /// until it is listed here and `delete_user` clears it.
-const ORG_TABLES: [&str; 23] = [
+const ORG_TABLES: [&str; 24] = [
     "auth_handoffs",
+    "backgroundTasks",
     "changes",
     "column_clocks",
     "connectionUsage",
@@ -993,32 +994,32 @@ async fn fill_org(admin: &Db, app: &Db, pool: &PgPool, created: &accounts::Creat
     let mut batch = common::filtered_fixture();
     batch.extend([
         insert(
-            16,
+            18,
             "environments",
             "proj-1",
             json!({"id": "proj-1", "name": "b4app", "manual": false}),
         ),
         insert(
-            17,
+            19,
             "environmentFolders",
             "folder-1",
             json!({"id": "folder-1", "environmentId": "proj-1", "path": "/tmp/b4app"}),
         ),
         insert(
-            18,
+            20,
             "drafts",
             "thread-1",
             json!({"threadId": "thread-1", "text": "hello"}),
         ),
         insert(
-            19,
+            21,
             "connectionUsage",
             "conn-1",
             json!({"connectionId": "conn-1", "reading": null, "tokens": {"today": 5}}),
         ),
     ]);
     let outcome = changes::push(app, &who, &batch).await.unwrap();
-    assert_eq!(outcome.accepted_through, 19);
+    assert_eq!(outcome.accepted_through, 21);
     devices::create_enrollment_code(
         admin,
         created.org_id,

@@ -117,7 +117,9 @@ import Testing
   @Test func phoneWritableListIsExact() {
     #expect(
       SyncColumns.phoneWritable == [
-        "threads": ["title", "pinned", "archived", "readTurnId", "userDeletedAt", "model", "permission"],
+        "threads": [
+          "title", "pinned", "archived", "readTurnId", "userDeletedAt", "model", "permission", "tasksSeenAt",
+        ],
         "environments": ["name"],
         "drafts": ["threadId", "text", "updatedAt"],
         "viewSettings": ["id", "arrangement", "quietThreads", "showArchived", "updatedAt", "density"],

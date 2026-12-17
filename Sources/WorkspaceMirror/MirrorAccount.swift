@@ -560,7 +560,7 @@ import os
     let sync = MirrorSync(
       store: store, api: api, onBatch: onBatch, onStatus: onSyncStatus,
       initialBackoff: configuration.syncBackoff,
-      startFromSnapshot: fromSnapshot,
+      startFromSnapshot: fromSnapshot || store.snapshotOwed,
       onUnauthorized: { [weak self] in
         // Not awaited by the loop's caller: signing out waits for the loop, which is still running.
         Task { @MainActor in await self?.rejected(generation: seen) }

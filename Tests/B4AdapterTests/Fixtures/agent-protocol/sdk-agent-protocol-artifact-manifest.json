@@ -1,14 +1,14 @@
 {
-  "status": "UNPUBLISHED_SOURCE_STAGING_PACK_ONLY",
+  "status": "PUBLISHED_NPM",
   "package": "@b4run/sdk",
-  "version": "0.15.8",
-  "tarballSha256": "c01d03b78c91e29ace2ae0af0fe5eaf974b318e4e512c3b5fda188ca53ca44ce",
-  "tarballBytes": 242697,
+  "version": "0.15.10",
+  "tarballSha256": "f772e8ec8fbac06b3bb2441a71d24343eb131f47397edd5b88e2e2d231db0176",
+  "tarballBytes": 224961,
   "files": [
     {
       "path": "package/dist/agent-protocol.schema.json",
-      "bytes": 212880,
-      "sha256": "bcea770e7338cf3dbc3c47c5fa2078e802d3042d82e6173225ad6cbb6230c5fb"
+      "bytes": 213348,
+      "sha256": "c233fefc50439ac1c1066ea03e0a1f696c72b361d49bd9e4f9becbcaab0565bd"
     },
     {
       "path": "package/dist/agent-protocol.fixtures.json",
@@ -16,11 +16,11 @@
       "sha256": "37fb22423bcfd5eeee951f99f5365f4374d8ae85cc25950f8f308a70c3647248"
     }
   ],
-  "packSourceCommit": "dbf3d0ac0f913586c1ab980ede41134a026c3817",
-  "mergedCommit": "521c8bae61d202db4104f22724e8e84e8795386f",
-  "commonTree": "6e977f7862e7ae7a5ba3107b58aa05a14f77fad6",
-  "sourceTreeEvidence": "Root git rev-parse dbf tree and GitHub git/commits/521 tree equality; immutable qualified worktree clean",
-  "buildEvidence": "Preserved Node build29 and SDK777 qualification from execution checkpoint; pack used existing built dist, no rebuild or tests in this operation",
-  "command": "npm pack exact SDK directory --ignore-scripts --json --pack-destination private staging --cache private staging/npm-cache",
-  "limits": "Not final coordinated version/release artifact. No publication, source checkout mutation, runtime execution or new native coverage. SDK corpus/schema bytes match client frozen fixture hashes."
+  "packSourceCommit": "d665fb556d15e30a0ff46cdd61e61514cbf07c77",
+  "sourceTree": "69304e0e475b4262627a533d76658ab76e4b0826",
+  "buildEvidence": "The npm archive matches the SHA-256, SHA-512, size and npm integrity in the v0.15.10 release manifest. Both imported files match the published SDK members.",
+  "command": "npm pack @b4run/sdk@0.15.10 --ignore-scripts --registry=https://registry.npmjs.org",
+  "limits": "Package identity and fixture provenance only. Runtime, live provider and device qualification require separate evidence.",
+  "npmIntegrity": "sha512-A2gW+Y6UTq/XMlix10wOMyFn0n+BnhHMu+ld9Q+PVrq2VdQsk+NEq7VAT57eJ0LjIvCk/vPQG3Gzhw7EhIMm4Q==",
+  "tarballUrl": "https://registry.npmjs.org/@b4run/sdk/-/sdk-0.15.10.tgz"
 }

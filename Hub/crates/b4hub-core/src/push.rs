@@ -1,12 +1,17 @@
 //! When the hub notifies a phone, and what the notification says (decisions D-121 and D-124).
 //! Pure rules and payloads; the database detection and the sender live elsewhere. A notification
-//! body is one of four fixed phrases, never transcript, command, or path text.
+//! body is one of six fixed phrases, never transcript, command, or path text; that covers a
+//! background task too, whose notification says only that a task failed or stopped (D-121).
 
 use serde_json::{json, Value};
 
 /// A turn notifies only when it changed within this many seconds of the hub's clock, so an upload
 /// of old history does not flood the phone.
 pub const TURN_RECENCY_SECS: i64 = 600;
+
+/// A background task notifies only when it ended within this many seconds of the hub's clock (judged
+/// by its `endedAt`), for the same reason.
+pub const TASK_RECENCY_SECS: i64 = 600;
 
 /// The longest notification title, in characters.
 const TITLE_LIMIT: usize = 100;
@@ -18,6 +23,8 @@ pub enum Reason {
     Question,
     Replied,
     Failed,
+    TaskFailed,
+    TaskLost,
 }
 
 impl Reason {
@@ -28,6 +35,8 @@ impl Reason {
             Reason::Question => "question",
             Reason::Replied => "replied",
             Reason::Failed => "failed",
+            Reason::TaskFailed => "taskFailed",
+            Reason::TaskLost => "taskLost",
         }
     }
 
@@ -38,6 +47,8 @@ impl Reason {
             Reason::Question => "Has a question for you",
             Reason::Replied => "Replied",
             Reason::Failed => "Turn failed",
+            Reason::TaskFailed => "Background task failed",
+            Reason::TaskLost => "Background task stopped unexpectedly",
         }
     }
 }
@@ -75,6 +86,21 @@ pub fn turn_reason(
     }
 }
 
+/// A background task notifies when it changed recently (`recent`, within [`TASK_RECENCY_SECS`])
+/// and ended in a way its owner did not ask for: status `failed`, or status `lost` with end reason
+/// `vanished` or `runtimeExited`. A stop, a completion, a coordinator restart, an unknown end
+/// reason, and any status this hub does not know never notify.
+pub fn task_reason(status: &str, end_reason: Option<&str>, recent: bool) -> Option<Reason> {
+    if !recent {
+        return None;
+    }
+    match (status, end_reason) {
+        ("failed", _) => Some(Reason::TaskFailed),
+        ("lost", Some("vanished" | "runtimeExited")) => Some(Reason::TaskLost),
+        _ => None,
+    }
+}
+
 /// The notification title: the thread title trimmed, `Untitled thread` when it is missing or
 /// blank, cut to 100 characters on a character boundary.
 pub fn alert_title(thread_title: Option<&str>) -> String {
@@ -85,11 +111,12 @@ pub fn alert_title(thread_title: Option<&str>) -> String {
     trimmed.chars().take(TITLE_LIMIT).collect()
 }
 
-/// What a notification key names: a request or a turn.
+/// What a notification key names: a request, a turn, or a background task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Request,
     Turn,
+    Task,
 }
 
 impl Kind {
@@ -98,20 +125,22 @@ impl Kind {
         match self {
             Kind::Request => "request",
             Kind::Turn => "turn",
+            Kind::Task => "task",
         }
     }
 }
 
-/// The notification key, `request:<id>` or `turn:<id>`. It rides in the payload and is the APNs
-/// collapse id, so the app and the hub name one notification the same way.
+/// The notification key, `request:<id>`, `turn:<id>` or `task:<id>`. It rides in the payload and
+/// is the APNs collapse id, so the app and the hub name one notification the same way.
 pub fn key(kind: Kind, row_id: &str) -> String {
     format!("{}:{row_id}", kind.as_str())
 }
 
 /// The APNs alert payload. It carries the thread id, the notification `key`, and the app icon
-/// `badge`, and no URL; the app builds the link itself.
+/// `badge`, and no URL; the app builds the link itself. A question's carries `aps.category`
+/// `"question"`.
 pub fn payload(thread_id: &str, title: &str, reason: Reason, key: &str, badge: i64) -> Value {
-    json!({
+    let mut payload = json!({
         "aps": {
             "alert": { "title": title, "body": reason.body() },
             "sound": "default",
@@ -122,7 +151,13 @@ pub fn payload(thread_id: &str, title: &str, reason: Reason, key: &str, badge: i
         "threadId": thread_id,
         "reason": reason.as_str(),
         "key": key,
-    })
+    });
+    // A question's notification carries the "question" category, so the phone hears it swiped away
+    // (a swipe dismisses a Codex async question, the Codex async questions design); no other does.
+    if reason == Reason::Question {
+        payload["aps"]["category"] = json!("question");
+    }
+    payload
 }
 
 /// [`payload`] plus the `Simulator Target Bundle` key `simctl push` reads from a `.apns` file.
@@ -227,6 +262,8 @@ mod tests {
                 "question" => Reason::Question,
                 "replied" => Reason::Replied,
                 "failed" => Reason::Failed,
+                "taskFailed" => Reason::TaskFailed,
+                "taskLost" => Reason::TaskLost,
                 other => panic!("unknown reason {other}"),
             };
             let (thread_id, title) = (str_of(case, "threadId"), str_of(case, "title"));
@@ -294,6 +331,8 @@ mod tests {
         assert_eq!(Kind::Turn.as_str(), "turn");
         assert_eq!(key(Kind::Request, "req-1"), "request:req-1");
         assert_eq!(key(Kind::Turn, "turn-9"), "turn:turn-9");
+        assert_eq!(Kind::Task.as_str(), "task");
+        assert_eq!(key(Kind::Task, "task-1"), "task:task-1");
     }
 
     #[test]
@@ -309,10 +348,41 @@ mod tests {
     }
 
     #[test]
-    fn bodies_are_the_four_phrases() {
+    fn bodies_are_fixed_phrases() {
         assert_eq!(Reason::Approval.body(), "Waiting for your approval");
         assert_eq!(Reason::Question.body(), "Has a question for you");
         assert_eq!(Reason::Replied.body(), "Replied");
         assert_eq!(Reason::Failed.body(), "Turn failed");
+        assert_eq!(Reason::TaskFailed.body(), "Background task failed");
+        assert_eq!(Reason::TaskFailed.as_str(), "taskFailed");
+        assert_eq!(
+            Reason::TaskLost.body(),
+            "Background task stopped unexpectedly"
+        );
+        assert_eq!(Reason::TaskLost.as_str(), "taskLost");
+    }
+
+    #[test]
+    fn a_task_notifies_only_for_a_failure_it_did_not_ask_for() {
+        let r = |s, e| task_reason(s, e, true).map(|r| r.as_str());
+        assert_eq!(r("failed", Some("exited")), Some("taskFailed"));
+        assert_eq!(r("failed", None), Some("taskFailed"));
+        assert_eq!(r("lost", Some("vanished")), Some("taskLost"));
+        assert_eq!(r("lost", Some("runtimeExited")), Some("taskLost"));
+        for (status, reason) in [
+            ("lost", Some("coordinatorRestarted")),
+            ("lost", Some("runtimeStopped")),
+            ("lost", Some("unknown")),
+            ("lost", None),
+            ("completed", Some("exited")),
+            ("stopped", Some("userStop")),
+            ("stopped", Some("unknown")),
+            ("running", None),
+            ("stopping", None),
+            ("paused", None),
+        ] {
+            assert_eq!(r(status, reason), None, "{status} {reason:?}");
+        }
+        assert_eq!(task_reason("failed", Some("exited"), false), None);
     }
 }

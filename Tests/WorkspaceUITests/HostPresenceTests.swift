@@ -164,6 +164,25 @@ import WorkspaceProtocol
     await model.disconnect()
   }
 
+  /// The phone has no coordinator: the line under the account name follows its own hub link.
+  @Test func thePhonesStatusLineNamesTheHubNotACoordinator() async throws {
+    let transport = PhoneFixture.transport()
+    let model = try await PhoneFixture.model(transport, clock: TestClock(), online: true)
+    transport.emit(PhoneFixture.link(.connected))
+    try await waitUntil("link up") { model.hubLinkPhase == .connected }
+    #expect(model.linkStatusText == "Connected to the hub")
+    transport.emit(PhoneFixture.link(.offline))
+    try await waitUntil("link down") { model.hubLinkPhase == .offline }
+    #expect(model.linkStatusText == "Connecting to the hub…")
+    // Before its threads open, or when they cannot, the phone says so in its own words.
+    let failing = WorkspaceModel(transportProvider: { throw WorkspaceError(.endpointUnavailable, "gone") })
+    failing.accountSource = .host
+    #expect(failing.linkStatusText == "Connecting…")
+    failing.connect()
+    _ = await failing.settledLink()
+    #expect(failing.linkStatusText == "Threads unavailable")
+  }
+
   @Test func phoneLinkDownShowsConnectingToTheHub() async throws {
     let clock = TestClock()
     let transport = PhoneFixture.transport()

@@ -578,3 +578,50 @@ struct EventPrinter {
     return nil
   }
 }
+
+struct TaskCommand: AsyncParsableCommand {
+  static let configuration = CommandConfiguration(
+    commandName: "task",
+    abstract: "Stop a background task a runtime left running.",
+    subcommands: [Stop.self])
+
+  struct Stop: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract:
+        "Ask the runtime to stop one background task, or with --thread and --all every open task of a thread."
+    )
+    @OptionGroup var global: GlobalOptions
+    @Argument(help: "The task to stop.") var taskId: String?
+    @Option(name: .long, help: "With --all, the thread whose open tasks to stop.") var thread: String?
+    @Flag(name: .long, help: "Stop every open task of --thread.") var all = false
+
+    func validate() throws {
+      if taskId != nil {
+        guard thread == nil, !all else {
+          throw ValidationError("Give a task id, or --thread with --all, not both.")
+        }
+      } else if thread == nil || !all {
+        throw ValidationError("Give a task id, or --thread <thread-id> with --all.")
+      }
+    }
+
+    func run() async throws {
+      do {
+        let client = try await Link.open()
+        let params =
+          taskId.map { BackgroundTaskStop.Params(taskId: $0) }
+          ?? BackgroundTaskStop.Params(threadId: thread, all: true)
+        let result = try await client.request(
+          BackgroundTaskStop.self, params, options: Link.mutation())
+        await client.close()
+        if global.json {
+          print(try Format.jsonOk(result))
+        } else {
+          for task in result.tasks { print("\(task.id) \(task.status) \(task.title)") }
+        }
+      } catch {
+        Output.fail(error, json: global.json)
+      }
+    }
+  }
+}

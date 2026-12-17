@@ -17,6 +17,7 @@ struct AttentionFixture: Decodable {
   var threads: [JSONValue]
   var turns: [JSONValue]
   var runtimeRequests: [JSONValue]
+  var backgroundTasks: [JSONValue]
   var expected: Expected
 
   static func load(file: StaticString = #filePath) throws -> AttentionFixture {
@@ -29,7 +30,7 @@ struct AttentionFixture: Decodable {
   var inserts: [StoredChange] {
     let tables: [(String, [JSONValue])] = [
       ("connections", connections), ("threads", threads), ("turns", turns),
-      ("runtimeRequests", runtimeRequests),
+      ("runtimeRequests", runtimeRequests), ("backgroundTasks", backgroundTasks),
     ]
     return tables.flatMap { table, rows in
       rows.map { row in change(table, row["id"]?.stringValue ?? "", "insert", value: row) }
@@ -101,6 +102,7 @@ private func requestRow(
     let store = try fixture.store()
     let turns = try fixture.turns.map { try $0.decode(Turn.self) }
     let requests = try fixture.runtimeRequests.map { try $0.decode(RuntimeRequest.self) }
+    let tasks = try fixture.backgroundTasks.map { try $0.decode(BackgroundTask.self) }
     for row in fixture.threads {
       let thread = try row.decode(ConversationThread.self)
       let latest = turns.filter { $0.threadId == thread.id }.max {
@@ -113,9 +115,84 @@ private func requestRow(
         pendingRequests: own.filter { $0.state == .pending }.count,
         pendingApprovals: own.filter { $0.state == .pending && $0.kind.isApproval }.count,
         openWork: turns.filter { $0.threadId == thread.id }.reduce(0) { $0 + $1.openWork },
+        runningTasks: tasks.filter {
+          $0.threadId == thread.id && ($0.status == "running" || $0.status == "stopping")
+        }.count,
         lastActivityAt: stamps.max()!)
       #expect(try store.thread(id: thread.id)?.activity == expected, "\(thread.id)")
     }
+  }
+
+  @Test func tasksAreCountedAndNeverChangeAState() throws {
+    let store = try AttentionFixture.load().store()
+    func thread() throws -> ConversationThread { try #require(try store.thread(id: "t-task-running")) }
+    #expect(try thread().activity?.runningTasks == 1 && thread().activity?.failedTasks == 0)
+    #expect(Attention.state(of: try thread()) == .quiet)
+    _ = try store.apply([
+      change("backgroundTasks", "bt-1", "update", column: "status", value: "failed"),
+      change("backgroundTasks", "bt-1", "update", column: "endReason", value: "exited"),
+      change("backgroundTasks", "bt-1", "update", column: "endedAt", value: "2026-10-31T06:00:00Z"),
+    ])
+    #expect(try thread().activity?.runningTasks == 0 && thread().activity?.failedTasks == 1)
+    #expect(Attention.state(of: try thread()) == .quiet)
+    _ = try store.apply([
+      change("threads", "t-task-running", "update", column: "tasksSeenAt", value: "2026-10-31T06:00:00Z")
+    ])
+    #expect(try thread().activity?.failedTasks == 0)
+    _ = try store.apply([
+      change("backgroundTasks", "bt-1", "update", column: "status", value: "lost"),
+      change("backgroundTasks", "bt-1", "update", column: "endReason", value: "coordinatorRestarted"),
+      change("threads", "t-task-running", "update", column: "tasksSeenAt", value: .null),
+    ])
+    #expect(try thread().activity?.failedTasks == 0)
+    _ = try store.apply([change("backgroundTasks", "bt-1", "update", column: "endReason", value: "vanished")])
+    #expect(try thread().activity?.failedTasks == 1)
+  }
+
+  @Test func tasksAreReadOpenFirstByStartAndEndedOnlyIfRecent() throws {
+    let store = try AttentionFixture.load().store()
+    func row(_ id: String, startedAt: String, endedAt: String) throws -> JSONValue {
+      try JSONValue(
+        encoding: BackgroundTask(
+          id: id, threadId: "t-task-running", runtime: "claude", nativeId: "native-\(id)",
+          status: "completed", endReason: "exited", startedAt: startedAt, endedAt: endedAt,
+          updatedAt: endedAt))
+    }
+    _ = try store.apply([
+      change(
+        "backgroundTasks", "bt-2", "insert",
+        value: try row("bt-2", startedAt: "2026-10-31T05:20:00Z", endedAt: "2026-10-31T06:00:00Z")),
+      change(
+        "backgroundTasks", "bt-3", "insert",
+        value: try row("bt-3", startedAt: "2026-10-30T04:00:00Z", endedAt: "2026-10-30T05:00:00Z")),
+    ])
+    let rows = try store.backgroundTasks(threadId: "t-task-running", endedSince: "2026-10-30T06:00:00Z")
+    #expect(rows.map(\.id) == ["bt-1", "bt-2"])
+    #expect(try store.backgroundTask(id: "bt-3")?.endedAt == "2026-10-30T05:00:00Z")
+    #expect(try store.backgroundTasks(threadId: "t-working", endedSince: "").isEmpty)
+  }
+
+  /// Tasks that started together are ordered by id, and one that ended exactly at the window's start
+  /// is still in it.
+  @Test func tasksStartedTogetherOrderByIdAndTheWindowIncludesItsEdge() throws {
+    let store = try AttentionFixture.load().store()
+    func row(_ id: String, endedAt: String) throws -> JSONValue {
+      try JSONValue(
+        encoding: BackgroundTask(
+          id: id, threadId: "t-working", runtime: "claude", nativeId: "native-\(id)",
+          status: "completed", endReason: "exited", startedAt: "2026-10-31T05:00:00.000Z",
+          endedAt: endedAt, updatedAt: endedAt))
+    }
+    _ = try store.apply([
+      change(
+        "backgroundTasks", "bt-b", "insert", value: try row("bt-b", endedAt: "2026-10-31T06:00:00.000Z")),
+      change(
+        "backgroundTasks", "bt-a", "insert", value: try row("bt-a", endedAt: "2026-10-31T06:00:00.000Z")),
+      change(
+        "backgroundTasks", "bt-c", "insert", value: try row("bt-c", endedAt: "2026-10-31T05:59:59.999Z")),
+    ])
+    let rows = try store.backgroundTasks(threadId: "t-working", endedSince: "2026-10-31T06:00:00.000Z")
+    #expect(rows.map(\.id) == ["bt-a", "bt-b"])
   }
 
   @Test func pendingApprovalsCountOnlyPendingApprovalKinds() throws {

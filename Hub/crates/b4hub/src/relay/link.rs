@@ -1083,8 +1083,10 @@ async fn hub_stopping(stopping: &mut tokio::sync::watch::Receiver<bool>) {
 }
 
 /// The commands that change something on the Mac, refused while maintenance is on: `turn.send`,
-/// `thread.start`, `request.respond`, and the environment edits. `turn.lookup` is a read, and
-/// `turn.interrupt` stops work rather than starting it, so both continue.
+/// `thread.start`, `request.respond`, the environment edits, and `backgroundTask.stop`.
+/// `turn.lookup` is a read, and `turn.interrupt` stops work rather than starting it, so both
+/// continue; a task stop is refused in maintenance by the spec's rule although `turn.interrupt` is
+/// not.
 fn writes(method: RelayMethod) -> bool {
     matches!(
         method,
@@ -1094,6 +1096,7 @@ fn writes(method: RelayMethod) -> bool {
             | RelayMethod::EnvironmentCreate
             | RelayMethod::EnvironmentUpdate
             | RelayMethod::EnvironmentDelete
+            | RelayMethod::BackgroundTaskStop
     )
 }
 

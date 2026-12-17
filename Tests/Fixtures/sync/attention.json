@@ -313,6 +313,21 @@
    "updatedAt": "2026-10-31T11:47:00Z",
    "environmentId": null,
    "readTurnId": null
+  },
+  {
+   "id": "t-task-running",
+   "connectionId": "conn-attn",
+   "nativeThreadId": "native-t-task-running",
+   "nativeScope": "/Users/brian/project",
+   "title": "t-task-running",
+   "context": "/Users/brian/project",
+   "pinned": false,
+   "archived": false,
+   "continuity": "available",
+   "createdAt": "2026-10-31T05:00:00Z",
+   "updatedAt": "2026-10-31T05:00:00Z",
+   "environmentId": null,
+   "readTurnId": "u-tr1"
   }
  ],
  "turns": [
@@ -561,6 +576,19 @@
    "createdAt": "2026-10-31T11:50:00Z",
    "updatedAt": "2026-10-31T11:51:00Z",
    "openWork": 0
+  },
+  {
+   "id": "u-tr1",
+   "threadId": "t-task-running",
+   "operationId": "op-u-tr1",
+   "nativeTurnId": "native-u-tr1",
+   "inputRef": null,
+   "status": "terminal",
+   "submission": "acknowledged",
+   "outcome": "completed",
+   "createdAt": "2026-10-31T05:10:00Z",
+   "updatedAt": "2026-10-31T05:20:00Z",
+   "openWork": 0
   }
  ],
  "runtimeRequests": [
@@ -621,6 +649,33 @@
    "updatedAt": "2026-10-31T10:10:00Z"
   }
  ],
+ "backgroundTasks": [
+  {
+   "id": "bt-1",
+   "threadId": "t-task-running",
+   "turnId": "u-tr1",
+   "displayItemId": null,
+   "parentTaskId": null,
+   "runtime": "claude",
+   "kind": "terminal",
+   "nativeId": "native-bt-1",
+   "stopHandle": null,
+   "status": "running",
+   "endReason": null,
+   "title": "npm run dev",
+   "details": {
+    "v": 1,
+    "command": "npm run dev",
+    "url": "http://localhost:5173",
+    "exitCode": null,
+    "monitor": false
+   },
+   "stopRequestedAt": null,
+   "startedAt": "2026-10-31T05:12:00Z",
+   "endedAt": null,
+   "updatedAt": "2026-10-31T05:12:00Z"
+  }
+ ],
  "expected": {
   "bands": {
    "t-pinned-working": "working",
@@ -641,7 +696,8 @@
    "t-open-work-unread": "working",
    "t-open-work-earlier": "working",
    "t-open-work-read": "working",
-   "t-open-work-failed": "unread"
+   "t-open-work-failed": "unread",
+   "t-task-running": "quiet"
   },
   "order": [
    "t-pinned-working",
@@ -662,7 +718,8 @@
    "t-no-turns",
    "t-tie-a",
    "t-tie-b",
-   "t-stale-updated"
+   "t-stale-updated",
+   "t-task-running"
   ]
  }
 }

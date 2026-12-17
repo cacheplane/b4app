@@ -16,7 +16,7 @@ import WorkspaceProtocol
 
   private func thread(
     _ id: String, _ kind: Kind, at minute: Int, pinned: Bool = false, archived: Bool = false,
-    environment: String? = nil
+    environment: String? = nil, runningTasks: Int = 0, failedTasks: Int = 0
   ) -> ConversationThread {
     let turn = "u-\(id)"
     let activity: ThreadActivity
@@ -42,10 +42,13 @@ import WorkspaceProtocol
         lastActivityAt: stamp(minute))
       read = turn
     }
+    var withTasks = activity
+    withTasks.runningTasks = runningTasks
+    withTasks.failedTasks = failedTasks
     return ConversationThread(
       id: id, connectionId: "c1", nativeThreadId: "n-\(id)", title: id, pinned: pinned, archived: archived,
       createdAt: stamp(0), updatedAt: stamp(0), environmentId: environment, readTurnId: read,
-      activity: activity)
+      activity: withTasks)
   }
 
   private func layout(
@@ -122,7 +125,7 @@ import WorkspaceProtocol
     var threads = mixed
     threads += (0..<5).map { thread("quiet-\($0)", .quiet, at: 0) }
     let built = try #require(parts(layout(threads, ViewSettings(quietThreads: .collapsed))))
-    guard case .collapsed(let count, let working, let stowed, nil) = built.lower else {
+    guard case .collapsed(let count, let working, let stowed, nil, _) = built.lower else {
       Issue.record("Collapsed stows the lower list: \(built.lower)")
       return
     }
@@ -142,7 +145,7 @@ import WorkspaceProtocol
 
   @Test func hiddenKeepsOnlyWorkingAndIsNilLabelWithNone() throws {
     let built = try #require(parts(layout(mixed, ViewSettings(quietThreads: .hidden))))
-    guard case .hidden(let working, nil) = built.lower else {
+    guard case .hidden(let working, nil, _) = built.lower else {
       Issue.record("Hidden keeps the working threads: \(built.lower)")
       return
     }
@@ -470,5 +473,58 @@ import WorkspaceProtocol
     let quietFirst = ListLayout.Group(
       id: "pa", title: "Alpha", environmentId: "pa", threads: [threads[1], threads[3]])
     #expect(quietFirst.mostUrgent == .working)
+  }
+
+  // MARK: Background tasks
+
+  @Test func aQuietThreadWithATaskIsNotStowedUnderCollapsed() throws {
+    let threads = [
+      thread("a", .quiet, at: 3, runningTasks: 1), thread("b", .quiet, at: 2), thread("c", .quiet, at: 1),
+    ]
+    let built = try #require(parts(layout(threads, ViewSettings(quietThreads: .collapsed))))
+    #expect(
+      built.lower
+        == .collapsed(
+          count: 2, working: 0, threads: [threads[1], threads[2]], selected: nil, kept: [threads[0]]))
+  }
+
+  @Test func aWorkingThreadWithATaskIsNotStowedUnderHidden() throws {
+    let threads = [thread("w", .working, at: 2, failedTasks: 1), thread("x", .working, at: 1)]
+    let built = try #require(parts(layout(threads, ViewSettings(quietThreads: .hidden))))
+    #expect(built.lower == .hidden(working: [threads[1]], selected: nil, kept: [threads[0]]))
+  }
+
+  @Test func theSelectedThreadWithATaskIsDrawnOnce() throws {
+    let threads = [thread("a", .quiet, at: 2, runningTasks: 1), thread("b", .quiet, at: 1)]
+    let selection = ListLayout.Selection(threadId: "a", held: .quiet)
+    let built = try #require(
+      parts(layout(threads, ViewSettings(quietThreads: .collapsed), selection: selection)))
+    #expect(built.lower.selected?.id == "a")
+    #expect(built.lower.kept.isEmpty)
+  }
+
+  @Test func keptRowsCountAsDrawn() {
+    let a = thread("a", .quiet, at: 1, runningTasks: 1)
+    let collapsed = ListLayout.Lower.collapsed(count: 0, working: 0, threads: [], kept: [a])
+    let hidden = ListLayout.Lower.hidden(working: [], kept: [a])
+    #expect(!collapsed.drawsNothing)
+    #expect(collapsed.drawsInList)
+    #expect(!hidden.drawsNothing)
+    #expect(hidden.drawsInList)
+  }
+
+  @Test func tasksNeverMoveAThread() throws {
+    func ids(_ tasks: Int) throws -> [String] {
+      let threads = [
+        thread("a", .quiet, at: 3), thread("b", .quiet, at: 2, runningTasks: tasks),
+        thread("c", .quiet, at: 1),
+      ]
+      guard
+        case .rows(let rows) = try #require(parts(layout(threads, ViewSettings(quietThreads: .shown)))).lower
+      else { return [] }
+      return rows.map(\.id)
+    }
+    #expect(try ids(0) == ids(1))
+    #expect(try ids(1) == ["a", "b", "c"])
   }
 }

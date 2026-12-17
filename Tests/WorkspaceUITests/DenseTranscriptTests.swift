@@ -87,6 +87,92 @@ import WorkspaceProtocol
       updatedAt: updatedAt ?? Self.began)
   }
 
+  // MARK: background tasks
+
+  @Test func aLaunchingStepSaysItsTaskRunsInTheBackground() {
+    let step = item(
+      "s", role: .tool, type: "commandExecution", status: "completed",
+      payload: ["backgroundTaskId": "a"])
+    for status in ["running", "stopping"] {
+      let tasks = [BackgroundTaskFixture.task("a", status: status)]
+      #expect(DenseTranscript.backgroundNote(for: step, tasks: tasks) == "Running in the background")
+    }
+  }
+
+  @Test func theNoteGoesWhenTheTaskEndsOrIsUnknown() {
+    let step = item(
+      "s", role: .tool, type: "commandExecution", status: "completed",
+      payload: ["backgroundTaskId": "a"])
+    let failed = [BackgroundTaskFixture.task("a", status: "failed")]
+    #expect(DenseTranscript.backgroundNote(for: step, tasks: failed) == nil)
+    #expect(DenseTranscript.backgroundNote(for: step, tasks: []) == nil)
+    let plain = command("c")
+    #expect(DenseTranscript.backgroundNote(for: plain, tasks: [BackgroundTaskFixture.task("a")]) == nil)
+  }
+
+  private func revealThread() -> (items: [DisplayItem], turns: [Turn]) {
+    let items = numbered([
+      user("u"), command("c1"), command("c2"), message("answer", text: "Done."),
+    ])
+    return (items, [turn()])
+  }
+
+  @Test func revealOpensTheLineThatHoldsTheStep() throws {
+    let (items, turns) = revealThread()
+    let reveal = try #require(DenseTranscript.reveal(itemId: "c2", items: items, turns: turns))
+    #expect(reveal.groups == ["t1"])
+    #expect(reveal.rowId == "c2")
+    let entries = DenseTranscript.entries(items: items, turns: turns, open: reveal.groups)
+    #expect(ids(entries).contains(reveal.rowId))
+    let closed = DenseTranscript.entries(items: items, turns: turns, open: [])
+    #expect(!ids(closed).contains("c2"))
+  }
+
+  @Test func revealOfADrawnAnswerOpensNothing() throws {
+    let (items, turns) = revealThread()
+    let reveal = try #require(DenseTranscript.reveal(itemId: "answer", items: items, turns: turns))
+    #expect(reveal.groups.isEmpty)
+    #expect(reveal.rowId == "answer")
+  }
+
+  @Test func revealOfAnUnknownItemIsNil() {
+    let (items, turns) = revealThread()
+    #expect(DenseTranscript.reveal(itemId: "nope", items: items, turns: turns) == nil)
+  }
+
+  @Test func revealOpensTheAgentsAboveAChildStep() throws {
+    var agent = item("ag", role: .tool, type: "toolCall", status: "completed", payload: ["agent": true])
+    agent.nativeItemId = "native-ag"
+    let child = item(
+      "ch", role: .tool, type: "commandExecution", status: "completed",
+      payload: ["command": "ls", "parentNativeItemId": "native-ag"])
+    let items = numbered([user("u"), agent, child, message("answer", text: "Done.")])
+    let reveal = try #require(DenseTranscript.reveal(itemId: "ch", items: items, turns: [turn()]))
+    #expect(reveal.groups == ["t1", "ag"])
+    let entries = DenseTranscript.entries(items: items, turns: [turn()], open: reveal.groups)
+    #expect(ids(entries).contains("ch"))
+  }
+
+  @Test func revealGrowsTheWindowToAnEarlyRow() throws {
+    var items: [DisplayItem] = []
+    var turns: [Turn] = []
+    for n in 0..<400 {
+      let id = "t\(n)"
+      items += [user("u\(n)", turn: id), command("c\(n)", turn: id), message("m\(n)", turn: id)]
+      turns.append(turn(id))
+    }
+    items = numbered(items)
+    let reveal = try #require(DenseTranscript.reveal(itemId: "c0", items: items, turns: turns))
+    let folds = TranscriptFolds()
+    let entries = DenseTranscript.entries(
+      items: items, turns: turns, open: folds.open.union(reveal.groups))
+    #expect(!ids(DenseTranscript.window(entries, shown: folds.shown).entries).contains(reveal.rowId))
+    folds.reveal(reveal, in: entries)
+    #expect(ids(DenseTranscript.window(entries, shown: folds.shown).entries).contains(reveal.rowId))
+    #expect(folds.holds)
+    #expect(folds.open.contains("t0"))
+  }
+
   private func ids(_ entries: [DenseTranscript.Entry]) -> [String] { entries.map(\.id) }
 
   private func line(
@@ -1363,21 +1449,68 @@ import WorkspaceProtocol
     #expect(other.state == "Unfinished")
   }
 
-  /// A shell command run in the background (`background`, D-295) is open work as an agent is: it runs on
-  /// a terminal turn with open work, while a step that was simply left open reads "Unfinished".
-  @Test func anOpenBackgroundShellRuns() throws {
+  /// A shell marked `background` is a task row, not open work: with the turn over it reads "Unfinished"
+  /// whatever an agent elsewhere keeps open.
+  @Test func aStepMarkedBackgroundIsNoLongerRunning() throws {
     var shell = command("b1", status: "inProgress", command: "sleep 60")
     shell.payload = .object(
       (shell.payload.objectValue ?? [:]).merging(["background": true]) { _, new in new })
-    let items = [user("u1"), shell, command("c1", status: "inProgress"), message("m1", text: "Started.")]
+    let items = [user("u1"), shell, message("m1", text: "Started.")]
     let result = entries(items, turns: [turn("t1", .terminal, .completed, openWork: 1)], open: ["t1"])
-    let running = try #require(row("b1", in: result))
-    #expect(running.mark == .running)
-    let other = try #require(row("c1", in: result))
-    #expect(other.mark == .unfinished)
-    // Once the turn has no open work left, an open shell is no longer taken for running.
-    let settled = entries(items, turns: [turn("t1", .terminal, .completed, openWork: 0)], open: ["t1"])
-    #expect(try #require(row("b1", in: settled)).mark == .unfinished)
+    #expect(try #require(row("b1", in: result)).mark == .unfinished)
+  }
+
+  private func launching(_ id: String, task: String?, status: String = "completed") -> DisplayItem {
+    var launch = command(id, status: status, command: "npm run dev")
+    if let task {
+      launch.payload = .object(
+        (launch.payload.objectValue ?? [:]).merging(["backgroundTaskId": .string(task)]) { _, new in new })
+    }
+    return launch
+  }
+
+  private func task(_ id: String, _ status: String) -> BackgroundTask {
+    BackgroundTask(id: id, threadId: "th1", runtime: "claude", nativeId: "n-\(id)", status: status)
+  }
+
+  @Test func aLaunchedTasksStepNotesItWhileRunningOrStopping() {
+    let item = launching("c1", task: "a")
+    #expect(
+      DenseTranscript.backgroundNote(for: item, tasks: [task("a", "running")]) == "Running in the background")
+    #expect(
+      DenseTranscript.backgroundNote(for: item, tasks: [task("a", "stopping")]) == "Running in the background"
+    )
+  }
+
+  @Test func aLaunchedTasksNoteGoesOnceItFailsOrWithNoTask() {
+    let item = launching("c1", task: "a")
+    #expect(DenseTranscript.backgroundNote(for: item, tasks: [task("a", "failed")]) == nil)
+    #expect(DenseTranscript.backgroundNote(for: item, tasks: []) == nil)
+    #expect(
+      DenseTranscript.backgroundNote(for: launching("c2", task: nil), tasks: [task("a", "running")]) == nil)
+  }
+
+  @Test func aStepWithoutTheKeyFindsItsTaskByDisplayItem() {
+    let item = launching("c1", task: nil)
+    var owned = task("a", "running")
+    owned.displayItemId = item.id
+    #expect(DenseTranscript.backgroundNote(for: item, tasks: [owned]) == "Running in the background")
+    owned.status = "completed"
+    #expect(DenseTranscript.backgroundNote(for: item, tasks: [owned]) == nil)
+    var other = task("b", "running")
+    other.displayItemId = "c2"
+    #expect(DenseTranscript.backgroundNote(for: item, tasks: [other]) == nil)
+  }
+
+  @Test func theStepRowCarriesTheNoteAndReadsCompleted() throws {
+    let items = [user("u1"), launching("c1", task: "a"), message("m1", text: "Started.")]
+    let result = DenseTranscript.entries(
+      items: numbered(items), turns: [turn("t1", .terminal, .completed)], open: ["t1"],
+      tasks: [task("a", "running")])
+    let step = try #require(row("c1", in: result))
+    #expect(step.mark == .done)
+    #expect(step.note == "Running in the background")
+    #expect(step.spoken == "Completed, npm run dev, Running in the background")
   }
 
   @Test func aNestedOpenAgentRunsWithItsChild() throws {

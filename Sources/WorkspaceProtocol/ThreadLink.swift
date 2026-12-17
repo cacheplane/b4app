@@ -6,6 +6,8 @@ public enum PushReason: String, Codable, Sendable {
   case question
   case replied
   case failed
+  case taskFailed
+  case taskLost
 }
 
 /// `<scheme>://thread/<id>`: the one link a notification tap, a widget row, and the app's own routing
@@ -70,6 +72,13 @@ public enum ThreadLink {
   public static func key(fromNotification userInfo: [AnyHashable: Any]) -> String? {
     guard let key = userInfo["key"] as? String, !key.isEmpty else { return nil }
     return key
+  }
+
+  /// Whether a notification's top-level `key` is a task's (`task:<id>`): its tap opens the thread's
+  /// Background page. The flag travels beside the thread id, not in `url`, which refuses a query.
+  public static func opensBackground(fromNotification userInfo: [AnyHashable: Any]) -> Bool {
+    guard let key = key(fromNotification: userInfo), key.hasPrefix("task:") else { return false }
+    return key.count > "task:".count
   }
 
   /// The keys a withdrawal push lists in its top-level `withdraw`: the strings in it, in order, and

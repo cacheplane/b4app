@@ -1,3 +1,4 @@
+import CodexTestSupport
 import Foundation
 import Testing
 import WorkspaceProtocol
@@ -80,6 +81,32 @@ private func paramsFile() -> URL {
 }
 
 @Suite(.serialized) struct CodexAppServerTests {
+  @Test(arguments: [false, true])
+  func liveTeardownArchivesOnlyTheCreatedThread(_ fail: Bool) async throws {
+    struct TestFailure: Error {}
+    let file = paramsFile()
+    defer { try? FileManager.default.removeItem(at: file) }
+    var environment = ProcessInfo.processInfo.environment
+    environment["FAKE_CODEX_PARAMS"] = file.path
+    let adapter = makeAdapter(environment)
+    _ = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp"))
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp"))
+    do {
+      try await withCodexTestThread(
+        ref.nativeSessionId, executablePath: fakeCodexPath(), environment: environment,
+        tearDown: { await adapter.dispose() }
+      ) {
+        #expect(try recordedParams("thread/archive", in: file).isEmpty)
+        if fail { throw TestFailure() }
+      }
+      #expect(!fail)
+    } catch is TestFailure {
+      #expect(fail)
+    }
+    #expect(try recordedParams("thread/archive", in: file) == [["threadId": .string(ref.nativeSessionId)]])
+    #expect(try recordedParams("thread/delete", in: file).isEmpty)
+  }
+
   private func imported(_ id: String) -> NativeSessionRef {
     NativeSessionRef(
       nativeSessionId: id, nativeScope: "owner@example.com",
@@ -174,6 +201,56 @@ private func paramsFile() -> URL {
     #expect(try recordedParams("turn/start", in: file).isEmpty)
   }
 
+  /// `close` says whether app-server left by itself once its stdin closed; one that stays past the
+  /// grace is terminated, and reads false.
+  @Test func closeSaysWhetherTheProcessLeftByItself() async throws {
+    let leaves = CodexAppServer(
+      options: .init(
+        executablePath: fakeCodexPath(), environment: ProcessInfo.processInfo.environment,
+        clientVersion: "test"))
+    try await leaves.ensureStarted()
+    #expect(await leaves.close())
+
+    let pidfile = NSTemporaryDirectory() + "fake-codex-close-\(UUID().uuidString).pid"
+    defer { try? FileManager.default.removeItem(atPath: pidfile) }
+    let stays = CodexAppServer(
+      options: .init(
+        executablePath: fakeCodexPath(),
+        environment: ProcessInfo.processInfo.environment.merging([
+          "FAKE_CODEX_IGNORE_EOF": "1", "FAKE_CODEX_PIDFILE": pidfile,
+        ]) { $1 }, clientVersion: "test"))
+    try await stays.ensureStarted()
+    let pid = try #require(Int32(String(contentsOfFile: pidfile, encoding: .utf8)))
+    #expect(await stays.close(grace: .milliseconds(300)) == false)
+    let deadline = ContinuousClock.now + .seconds(10)
+    while kill(pid, 0) == 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(25)) }
+    #expect(kill(pid, 0) != 0)
+  }
+
+  /// A cancelled close (log-out's bound runs out) stops waiting at once, terminates the child and
+  /// reads false, rather than spinning until the grace ends.
+  @Test func aCancelledCloseStopsWaitingAndTerminates() async throws {
+    let pidfile = NSTemporaryDirectory() + "fake-codex-cancel-\(UUID().uuidString).pid"
+    defer { try? FileManager.default.removeItem(atPath: pidfile) }
+    let server = CodexAppServer(
+      options: .init(
+        executablePath: fakeCodexPath(),
+        environment: ProcessInfo.processInfo.environment.merging([
+          "FAKE_CODEX_IGNORE_EOF": "1", "FAKE_CODEX_PIDFILE": pidfile,
+        ]) { $1 }, clientVersion: "test"))
+    try await server.ensureStarted()
+    let pid = try #require(Int32(String(contentsOfFile: pidfile, encoding: .utf8)))
+    let start = ContinuousClock.now
+    let closing = Task { await server.close(grace: .seconds(30)) }
+    try await Task.sleep(for: .milliseconds(200))
+    closing.cancel()
+    #expect(await closing.value == false)
+    #expect(ContinuousClock.now - start < .seconds(10))
+    let deadline = ContinuousClock.now + .seconds(10)
+    while kill(pid, 0) == 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(25)) }
+    #expect(kill(pid, 0) != 0)
+  }
+
   /// A dispose is final: the coordinator disposes adapters as an account signs out, and a call still
   /// on its way must not start an app server that nobody stops.
   @Test func aDisposedAdapterStartsNoAppServerAgain() async throws {
@@ -197,7 +274,7 @@ private func paramsFile() -> URL {
     #expect(inspection.status == .ready)
     #expect(inspection.authStatus == .authenticated)
     #expect(inspection.nativeScope == "owner@example.com")
-    #expect(inspection.version == "0.166.0")
+    #expect(inspection.version == "0.178.0")
     #expect(inspection.capabilities[.streaming] == .supported)
     let login = try await adapter.startLogin()
     #expect(login.authUrl.hasPrefix("https://auth.example/login"))

@@ -287,5 +287,51 @@
   "column": "quietThreads",
   "value": "collapsed",
   "hlc": "019a396cad98-0000-01a194cf-0d12-7418-b3b5-5559dbee2441"
+ },
+ {
+  "deviceSeq": 16,
+  "wall": 1761900016000,
+  "table": "backgroundTasks",
+  "rowId": "task-1",
+  "op": "insert",
+  "column": null,
+  "value": {
+   "id": "task-1",
+   "threadId": "thread-1",
+   "turnId": "turn-2",
+   "displayItemId": "item-4",
+   "parentTaskId": null,
+   "runtime": "claude",
+   "kind": "terminal",
+   "nativeId": "bash-7",
+   "stopHandle": null,
+   "status": "running",
+   "endReason": null,
+   "title": "npm run dev",
+   "details": {
+    "v": 1,
+    "command": "npm run dev",
+    "cwd": "/Users/blove/repos/b4app",
+    "url": "http://localhost:5173",
+    "exitCode": null,
+    "monitor": false,
+    "backgroundedBy": "model"
+   },
+   "stopRequestedAt": null,
+   "startedAt": "2026-10-31T10:00:16.000Z",
+   "endedAt": null,
+   "updatedAt": "2026-10-31T10:00:16.000Z"
+  },
+  "hlc": "019a396cb180-0000-01a194cf-0d12-7418-b3b5-5559dbee2441"
+ },
+ {
+  "deviceSeq": 17,
+  "wall": 1761900017000,
+  "table": "backgroundTasks",
+  "rowId": "task-1",
+  "op": "update",
+  "column": "status",
+  "value": "stopping",
+  "hlc": "019a396cb568-0000-01a194cf-0d12-7418-b3b5-5559dbee2441"
  }
 ]
