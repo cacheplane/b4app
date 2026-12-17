@@ -67,6 +67,8 @@
         let control = try #require(screen.element(id))
         try #require(control.object.accessibilityPerformPress?() == true)
       }
+      let reading = projects ? "にほんご" : "にほん"
+      let name = projects ? "日本語" : "日本"
       func fieldEditor(_ id: String) throws -> NSTextView {
         let field = try #require(screen.element("sessionImport." + id))
         #expect(field.role == .textField)
@@ -77,10 +79,30 @@
         let editor = try #require(input.currentEditor() as? NSTextView)
         editor.selectAll(nil)
         editor.setMarkedText(
-          "にほん", selectedRange: NSRange(location: 3, length: 0),
+          reading, selectedRange: NSRange(location: reading.utf16.count, length: 0),
           replacementRange: editor.selectedRange())
         try #require(editor.hasMarkedText())
         return editor
+      }
+      func commandReturn(in target: NSWindow, repeated: Bool = false) throws {
+        let key = try #require(
+          NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: target.windowNumber, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: repeated, keyCode: 36))
+        NSApp.sendEvent(key)
+      }
+      // Exercise the field editor boundary used by an input method when a
+      // reading becomes a candidate. The candidate is still uncommitted.
+      func selectCandidate(in editor: NSTextView) async throws {
+        editor.setMarkedText(
+          name, selectedRange: NSRange(location: 0, length: name.utf16.count),
+          replacementRange: editor.markedRange())
+        try commandReturn(in: #require(editor.window))
+        await Task.yield()
+        try #require(editor.hasMarkedText())
+        #expect(editor.string == name)
+        #expect(browser.intent == nil)
       }
       let before = model.threads.count
       let start = ContinuousClock.now
@@ -119,12 +141,14 @@
       #expect(browser.review == nil)
       try await press("review")
       try await press("edit")
-      let name = projects ? "Layout work" : "Recent work"
       try await screen.until("editable name") { screen.has("sessionImport.name") }
       let original = browser.name
       let editor = try fieldEditor("name")
       await Task.yield()
       #expect(browser.name == original)
+      try await selectCandidate(in: editor)
+      #expect(browser.name == original)
+      #expect(screen.has("sessionImport.name"))
       editor.insertText(name, replacementRange: editor.markedRange())
       #expect(!editor.hasMarkedText())
       try await waitUntil("edited title", timeout: .seconds(3)) { browser.name == name }
@@ -140,22 +164,15 @@
         projects ? "project review warnings" : "recent review warnings", timeout: .seconds(6)
       ) { browser.consequencesSeen }
       try #require(browser.canConfirm)
-      func commandReturn(in target: NSWindow, repeated: Bool = false) throws {
-        let key = try #require(
-          NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: .command,
-            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: target.windowNumber, context: nil,
-            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: repeated, keyCode: 36))
-        NSApp.sendEvent(key)
-      }
       let other = NSWindow()
       try commandReturn(in: other)
       try commandReturn(in: window, repeated: true)
       #expect(browser.intent == nil)
       let marked = try fieldEditor("search")
-      try commandReturn(in: window)
-      #expect(marked.hasMarkedText())
-      #expect(browser.intent == nil)
+      try await selectCandidate(in: marked)
+      #expect(browser.query == "work")
+      #expect(browser.selected?.id.nativeID == expected)
+      try #require(browser.canConfirm)
       marked.insertText("work", replacementRange: marked.markedRange())
       try #require(browser.canConfirm)
       if projects {
