@@ -30,7 +30,8 @@ FAKE_CODEX_IGNORE_EOF=1 keeps running after its stdin closes, until it is termin
 "async ask" sends an async question (Codex 0.178.0's `request_user_input_async`: an `agentMessage` with
 `delivery: "async"` and `questions`, two options) and waits; a `turn/steer` then echoes the message and
 ends the turn with "Thanks". "async free" asks one with no options, "async two" asks two in two items,
-and "async moveon" asks, runs a command, and completes the turn with a final message.
+and "async moveon" asks, runs a command, and completes the turn with a final message. A steer whose
+text has "ask now" asks an async question before the steer is answered.
 Never run in place of the real server for anything the docs call live-tested."""
 import json
 import os
@@ -698,6 +699,11 @@ while True:
             send({"id": req_id, "error": {"code": -32600, "message": "expected active turn id `%s` but found `%s`"
                                           % (expected, hanging[1])}})
         else:
+            if "ask now" in params["input"][0]["text"]:
+                # A question asked while the steer is on its way: completed (and given time to be stored)
+                # before the steer is answered.
+                async_question(thread_id, hanging[1], 7, "Asked while you steered?", ["Yes", "No"])
+                time.sleep(0.5)
             send({"id": req_id, "result": {"turnId": hanging[1]}})
             steer_counter += 1
             steered = {"type": "userMessage", "id": "user_steer_%d" % steer_counter,

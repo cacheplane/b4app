@@ -1020,12 +1020,19 @@ public actor SessionService {
   // MARK: - Turns
 
   public func turnSend(_ params: TurnSend.Params, operationId: String) async throws -> TurnSend.Result {
-    let result = try await send(params, operationId: operationId)
     // Any message from the owner answers the thread's open async questions (the owner's rule: only
-    // the owner ends one, by Send, Dismiss, or any message). A send that throws ends none.
-    for request in try db.pendingRuntimeRequests(threadId: params.threadId)
-    where AsyncQuestions.isAsync(request.payload) {
+    // the owner ends one, by Send, Dismiss, or any message). Only those open before the send: one Codex
+    // asks while the message is on its way has not been seen. A replay of an earlier send ends none, and
+    // nor does a send that throws.
+    if try priorSend(threadId: params.threadId, operationId: operationId) != nil {
+      return try await send(params, operationId: operationId)
+    }
+    let open = ((try? db.pendingRuntimeRequests(threadId: params.threadId)) ?? [])
+      .filter { AsyncQuestions.isAsync($0.payload) }.map(\.id)
+    let result = try await send(params, operationId: operationId)
+    for id in open {
       // Answered or dismissed meanwhile: that answer stands, and the message was still sent.
+      guard let request = try? db.runtimeRequest(id: id), request.state == .pending else { continue }
       _ = try? await resolveAsyncQuestion(request, source: "message")
     }
     return result

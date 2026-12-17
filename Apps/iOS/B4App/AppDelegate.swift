@@ -97,7 +97,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     if response.actionIdentifier == UNNotificationDismissActionIdentifier {
       let key = userInfo["key"] as? String
       Task { @MainActor in
-        await MirrorHost.shared.dismissQuestion(notificationKey: key)
+        // Queues the dismissal and returns; sending it does not hold the callback.
+        MirrorHost.shared.dismissQuestion(notificationKey: key)
         completionHandler()
       }
       return

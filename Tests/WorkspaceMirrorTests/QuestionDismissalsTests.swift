@@ -41,8 +41,7 @@ import WorkspaceSync
       ("done", try request("done", state: .resolved)),
     ])
     for key in [
-      "turn:ask", "task:ask", "request:approve", "request:blocking", "request:done", "request:unknown",
-      "request:", "ask",
+      "turn:ask", "task:ask", "request:approve", "request:blocking", "request:done", "request:", "ask",
     ] {
       #expect(try !store.queueQuestionDismissal(notificationKey: key), "\(key)")
     }
@@ -53,6 +52,43 @@ import WorkspaceSync
     // A second swipe of the same question queues nothing more.
     #expect(try store.queueQuestionDismissal(notificationKey: "request:ask"))
     #expect(try store.queuedQuestionDismissals().count == 1)
+  }
+
+  /// A swipe can come before the request's row reaches the mirror: it is kept, unconfirmed, and takes
+  /// effect once the row arrives as a pending async question.
+  @Test func aSwipeBeforeTheRowArrivesIsKept() throws {
+    let store = try store(with: [])
+    let before = try store.needsYouCount()
+    #expect(try store.queueQuestionDismissal(notificationKey: "request:late"))
+    #expect(try store.queuedQuestionDismissals().isEmpty, "nothing to send until the row is known")
+    _ = try store.apply([change("runtimeRequests", "late", "insert", value: try request("late"))])
+    #expect(try store.queuedQuestionDismissals().map(\.requestId) == ["late"])
+    #expect(try store.queuedQuestionDismissals().map(\.threadId) == [thread])
+    #expect(try store.needsYouCount() == before)
+    #expect(try store.requests(threadId: thread).isEmpty)
+  }
+
+  /// An unconfirmed swipe whose row turns out not to be an async question changes nothing.
+  @Test func anUnconfirmedSwipeOfAnotherRequestIsDropped() throws {
+    let store = try store(with: [])
+    #expect(try store.queueQuestionDismissal(notificationKey: "request:blocking"))
+    _ = try store.apply([
+      change("runtimeRequests", "blocking", "insert", value: try request("blocking", async: false))
+    ])
+    #expect(try store.requests(threadId: thread).map(\.id) == ["blocking"])
+    #expect(try store.stillOutstanding(keys: ["request:blocking"]) == ["request:blocking"])
+    #expect(try store.queuedQuestionDismissals().isEmpty)
+  }
+
+  /// An unconfirmed swipe whose row never comes lapses after a day.
+  @Test func anUnconfirmedSwipeLapses() throws {
+    let store = try store(with: [])
+    #expect(try store.queueQuestionDismissal(notificationKey: "request:never"))
+    let later = Date().addingTimeInterval(25 * 3600)
+    #expect(try store.queuedQuestionDismissals(now: later).isEmpty)
+    _ = try store.apply([change("runtimeRequests", "never", "insert", value: try request("never"))])
+    #expect(try store.queuedQuestionDismissals().isEmpty, "the lapsed swipe is gone")
+    #expect(try store.requests(threadId: thread).map(\.id) == ["never"])
   }
 
   @Test func aQueuedQuestionNoLongerNeedsYou() throws {

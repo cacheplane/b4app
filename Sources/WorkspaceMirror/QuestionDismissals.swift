@@ -12,12 +12,23 @@ extension MirrorStore {
     public var threadId: String
   }
 
-  /// SQL true for a request the phone has queued a dismissal of (`r` is `runtimeRequests`).
-  static let queuedDismissal = #"r."id" IN (SELECT "requestId" FROM "questionDismissals")"#
+  /// SQL true for a Codex async question the phone has queued a dismissal of (`r` is
+  /// `runtimeRequests`). The kind is checked here too, since an entry can be queued before its row is
+  /// known (below) and must never hide any other request.
+  static let queuedDismissal = """
+    (r."id" IN (SELECT "requestId" FROM "questionDismissals") AND r."kind" = 'user_question' \
+    AND coalesce(json_extract(r."payload", '$.request.async'), 0) = 1)
+    """
 
-  /// Queue the dismissal a swiped notification stands for. Only a `request:<id>` key whose request is a
-  /// pending Codex async question is queued; any other notification queues nothing (false). True when
-  /// the dismissal is queued, now or by an earlier swipe.
+  /// How long a dismissal queued before its request's row reached the mirror waits for the row.
+  static let unconfirmedLifetime: TimeInterval = 24 * 3600
+
+  /// Queue the dismissal a swiped notification stands for. A `request:<id>` key whose request is a
+  /// pending Codex async question is queued; one whose request is anything else queues nothing (false).
+  /// One whose row has not reached the mirror yet (the push's wake came late, or never) is queued
+  /// unconfirmed: it takes effect when the row arrives as a pending async question, is dropped if the
+  /// row is anything else, and lapses after `unconfirmedLifetime`. True when the dismissal is queued,
+  /// now or by an earlier swipe.
   public func queueQuestionDismissal(notificationKey key: String) throws -> Bool {
     guard key.hasPrefix("request:") else { return false }
     let id = String(key.dropFirst("request:".count))
@@ -26,11 +37,15 @@ extension MirrorStore {
       try transaction {
         let rows = try query(
           """
-          SELECT "threadId" FROM "runtimeRequests"
-          WHERE "id" = ? AND "state" = 'pending' AND "kind" = 'user_question'
-            AND json_extract("payload", '$.request.async') = 1
+          SELECT "threadId", "state" = 'pending' AND "kind" = 'user_question'
+            AND coalesce(json_extract("payload", '$.request.async'), 0) = 1 AS "open"
+          FROM "runtimeRequests" WHERE "id" = ?
           """, [.text(id)])
-        guard case .text(let threadId)? = rows.first?["threadId"] else { return false }
+        var threadId = ""
+        if let row = rows.first {
+          guard row["open"] == .integer(1), case .text(let thread)? = row["threadId"] else { return false }
+          threadId = thread
+        }
         try run(
           #"INSERT OR IGNORE INTO "questionDismissals" ("requestId", "threadId", "createdAt") VALUES (?, ?, ?)"#,
           [.text(id), .text(threadId), .text(Timestamp.now())])
@@ -39,17 +54,29 @@ extension MirrorStore {
     }
   }
 
-  /// The dismissals still to send, oldest first. Entries whose request is no longer pending, or gone,
-  /// are removed first: that answer already stands.
-  public func queuedQuestionDismissals() throws -> [QueuedDismissal] {
+  /// The dismissals to send, oldest first: those whose row is in the mirror as a pending async
+  /// question. Entries whose row is anything else (answered elsewhere, or not an async question) are
+  /// removed first, as are unconfirmed ones older than `unconfirmedLifetime`; unconfirmed ones younger
+  /// than that are kept and not returned.
+  public func queuedQuestionDismissals(now: Date = Date()) throws -> [QueuedDismissal] {
     try locked {
       try run(
         """
-        DELETE FROM "questionDismissals" WHERE "requestId" NOT IN (
-          SELECT "id" FROM "runtimeRequests" WHERE "state" = 'pending')
+        DELETE FROM "questionDismissals" WHERE "requestId" IN (
+          SELECT "id" FROM "runtimeRequests" WHERE NOT ("state" = 'pending' AND "kind" = 'user_question'
+            AND coalesce(json_extract("payload", '$.request.async'), 0) = 1))
         """)
+      try run(
+        """
+        DELETE FROM "questionDismissals" WHERE "createdAt" < ?
+          AND "requestId" NOT IN (SELECT "id" FROM "runtimeRequests")
+        """, [.text(Timestamp.string(from: now.addingTimeInterval(-Self.unconfirmedLifetime)))])
       return try query(
-        #"SELECT "requestId", "threadId" FROM "questionDismissals" ORDER BY "createdAt", "requestId""#
+        """
+        SELECT d."requestId", r."threadId" FROM "questionDismissals" d
+        JOIN "runtimeRequests" r ON r."id" = d."requestId"
+        ORDER BY d."createdAt", d."requestId"
+        """
       )
       .compactMap { row in
         guard case .text(let requestId)? = row["requestId"], case .text(let threadId)? = row["threadId"]

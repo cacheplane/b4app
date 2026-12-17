@@ -144,6 +144,23 @@ import WorkspaceProtocol
     await h.stop()
   }
 
+  /// A message resolves only the questions open when it was sent: one Codex asks while a steer is on
+  /// its way stays pending.
+  @Test func aQuestionAskedDuringASteerStaysPending() async throws {
+    let h = try await Harness.start()
+    let thread = try await h.newThread(try await h.addCodex())
+    let turn = try await h.send(thread, "hang")
+    try await poll("turn running") { try h.coordinator.database.turn(id: turn.id)?.nativeTurnId != nil }
+    _ = try await h.send(thread, "ask now, please")
+    let opened = try await h.events.waitFor {
+      $0.kind == .runtimeRequestOpened && $0.threadId == thread.id
+    }
+    let id = try #require(opened.payload["runtimeRequest"]?["id"]?.stringValue)
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(try h.coordinator.database.runtimeRequest(id: id)?.state == .pending)
+    await h.stop()
+  }
+
   @Test func aFailedMessageResolvesNothing() async throws {
     let h = try await Harness.start()
     let thread = try await h.newThread(try await h.addCodex())
