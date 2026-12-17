@@ -1023,7 +1023,8 @@ public actor SessionService {
     let result = try await send(params, operationId: operationId)
     // Any message from the owner answers the thread's open async questions (the owner's rule: only
     // the owner ends one, by Send, Dismiss, or any message). A send that throws ends none.
-    for request in try db.pendingRuntimeRequests(threadId: params.threadId) where AsyncQuestions.isAsync(request.payload) {
+    for request in try db.pendingRuntimeRequests(threadId: params.threadId)
+    where AsyncQuestions.isAsync(request.payload) {
       // Answered or dismissed meanwhile: that answer stands, and the message was still sent.
       _ = try? await resolveAsyncQuestion(request, source: "message")
     }
@@ -1679,7 +1680,8 @@ public actor SessionService {
   }
 
   @discardableResult
-  private func resolveAsyncQuestion(_ request: RuntimeRequest, source: String) async throws -> RuntimeRequest {
+  private func resolveAsyncQuestion(_ request: RuntimeRequest, source: String) async throws -> RuntimeRequest
+  {
     guard try db.transitionRuntimeRequest(id: request.id, to: .resolved) else {
       throw WorkspaceError(.staleRuntimeRequest, "Runtime request \(request.id) was answered concurrently.")
     }
@@ -1960,7 +1962,9 @@ public actor SessionService {
             id: UUID().uuidString.lowercased(), nativeRequestId: nativeRequestId, threadId: thread.id,
             turnId: turn?.id, adapterGeneration: raw.adapterGeneration, kind: kind, payload: raw.payload))
         // Codex does not wait on an async question: its turn keeps running (or ends) as it was.
-        if let turn, turn.status == .running || turn.status == .reconciling, !AsyncQuestions.isAsync(raw.payload) {
+        if let turn, turn.status == .running || turn.status == .reconciling,
+          !AsyncQuestions.isAsync(raw.payload)
+        {
           _ = try db.updateTurn(id: turn.id) { $0.status = .waitingForUser }
         }
         event.payload = merge(raw.payload, ["runtimeRequest": try JSONValue(encoding: request)])

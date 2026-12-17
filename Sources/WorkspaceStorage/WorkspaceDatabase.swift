@@ -1033,7 +1033,9 @@ public final class WorkspaceDatabase: Sendable {
     }
   }
 
-  public func pendingRuntimeRequests(connectionId: String, includeAsync: Bool = true) throws -> [RuntimeRequest] {
+  public func pendingRuntimeRequests(
+    connectionId: String, includeAsync: Bool = true
+  ) throws -> [RuntimeRequest] {
     try read {
       try all(
         $0, RuntimeRequest.self,

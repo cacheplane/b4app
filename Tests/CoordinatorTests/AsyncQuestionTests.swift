@@ -17,7 +17,9 @@ import WorkspaceProtocol
     }
   }
 
-  private func options() -> RequestOptions { RequestOptions(operationId: UUID().uuidString, timeout: .seconds(30)) }
+  private func options() -> RequestOptions {
+    RequestOptions(operationId: UUID().uuidString, timeout: .seconds(30))
+  }
 
   /// Sends `text` and returns the thread's async requests once `count` are open.
   private func ask(
@@ -114,7 +116,9 @@ import WorkspaceProtocol
     let h = try await Harness.start()
     let thread = try await h.newThread(try await h.addCodex())
     let (_, requests) = try await ask(h, thread, "async ask")
-    await #expect(throws: WorkspaceError.self) { _ = try await respond(h, requests[0], answers: ["q0": [" "]]) }
+    await #expect(throws: WorkspaceError.self) {
+      _ = try await respond(h, requests[0], answers: ["q0": [" "]])
+    }
     #expect(try h.coordinator.database.runtimeRequest(id: requests[0].id)?.state == .pending)
     await h.stop()
   }
@@ -186,7 +190,8 @@ import WorkspaceProtocol
       try h.coordinator.database.turn(id: turn.id)?.status == .reconciling
     }
     #expect(try h.coordinator.database.runtimeRequest(id: requests[0].id)?.state == .pending)
-    _ = try await h.client.request(TurnAbandon.self, TurnInterrupt.Params(threadId: thread.id), options: options())
+    _ = try await h.client.request(
+      TurnAbandon.self, TurnInterrupt.Params(threadId: thread.id), options: options())
     #expect(try h.coordinator.database.runtimeRequest(id: requests[0].id)?.state == .pending)
     await h.stop()
   }

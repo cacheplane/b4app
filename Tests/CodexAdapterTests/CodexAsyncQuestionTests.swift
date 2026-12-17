@@ -15,7 +15,9 @@ import WorkspaceProtocol
     [
       "id": .string(id), "type": "agentMessage", "text": "Which language?", "phase": "final_answer",
       "delivery": "async",
-      "questions": [["title": "Which language should the script use?", "options": ["POSIX shell", "Python"]]],
+      "questions": [
+        ["title": "Which language should the script use?", "options": ["POSIX shell", "Python"]]
+      ],
     ]
   }
 
@@ -31,7 +33,9 @@ import WorkspaceProtocol
     let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
     _ = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "async ask"))
     let opened = try await collector.waitFor { $0.kind == .runtimeRequestOpened }
-    let message = try await collector.waitFor { $0.kind == .messageCompleted && $0.nativeIds["itemId"] != nil }
+    let message = try await collector.waitFor {
+      $0.kind == .messageCompleted && $0.nativeIds["itemId"] != nil
+    }
     #expect(opened.nativeIds["requestId"] == message.nativeIds["itemId"])
     #expect(opened.nativeIds["itemId"] == message.nativeIds["itemId"])
     #expect(opened.nativeIds["turnId"] != nil)

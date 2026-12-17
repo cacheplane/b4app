@@ -18,7 +18,8 @@ import WorkspaceProtocol
     #expect(AsyncQuestions.isAsync(stored))
     #expect(
       AsyncQuestions.questions(stored) == [
-        AsyncQuestion(id: "q0", title: "Which language should the script use?", options: ["POSIX shell", "Python"]),
+        AsyncQuestion(
+          id: "q0", title: "Which language should the script use?", options: ["POSIX shell", "Python"]),
         AsyncQuestion(id: "q1", title: "What should it print?", options: []),
       ])
     #expect(AsyncQuestions.requestPayload(itemId: "item_1", questions: wire)["itemId"] == "item_1")
