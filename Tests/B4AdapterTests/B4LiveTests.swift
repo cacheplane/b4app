@@ -8,7 +8,7 @@ import WorkspaceProtocol
 /// Keep values from a live peer out of test diagnostics, including on assertion failure.
 private enum CandidateProbe {
   enum Failure: Error, Equatable {
-    case configuration, authentication, catalog, identity, streaming, settlement, reply
+    case configuration, authentication, catalog, identity, streaming, settlement, reply, subscription, replay
   }
 
   static func client(url: String, agent: String, secret: String?) throws -> AgentProtocolClient {
@@ -28,8 +28,24 @@ private enum CandidateProbe {
       decodingPolicy: .negotiatedB4V1, resolveSecret: { _ in secret }, timeout: 120)
   }
 
+  /// Read one lifecycle event from the published peer. Use the same generation and cursor
+  /// checks as SSE, but reject duplicates and any event from a different run.
+  static func lifecycle(
+    _ socket: AgentProtocolClient.WebSocket, replay: AgentProtocol.Replay, after: UInt64,
+    run: UUID, expected: String
+  ) async throws -> (sequence: UInt64, id: String) {
+    let frame = try await socket.receive()
+    guard case .event(let event) = frame, event.method == "lifecycle",
+      event.params["data"]?["event"] == .string(expected),
+      event.correlation?.runID?.rawValue == run, event.correlation?.turnID?.rawValue == run,
+      let id = event.eventID, let next = try replay.next(frame, after: after)
+    else { throw Failure.replay }
+    return (next, id)
+  }
+
   static func exercise(
-    _ client: AgentProtocolClient, selected: String, expected: String, longPrompt: String
+    _ client: AgentProtocolClient, selected: String, expected: String, longPrompt: String,
+    verifySocket: Bool = false
   ) async throws {
     let agent = try await client.agent(id: selected)
     guard agent.agentID.utf8.elementsEqual(selected.utf8), ProtocolChat.supports(agent, profile: .b4),
@@ -53,7 +69,27 @@ private enum CandidateProbe {
       let outgoing = try AgentProtocol.Outgoing(
         id: UUID(), thread: id, generation: generation, agent: selected,
         action: .start(message: UUID(), text: text))
+      // The Python fixture advertises SSE only. Subscribe on the first live run before admission.
+      let key = id.uuidString.lowercased()
+      let socket = verifySocket && !interrupt ? try await client.connect(threadID: key) : nil
+      var subscription: String?
+      if let socket {
+        let command = try AgentProtocol.Command(
+          id: .init(1), method: .subscriptionSubscribe,
+          params: ["channels": .array([.string("lifecycle")]), "namespaces": .array([.array([])])])
+        try await socket.send(command)
+        guard case .success(let response) = try await socket.receive(), response.id == command.id,
+          case .string(let value) = response.result["subscriptionId"], !value.isEmpty
+        else { throw Failure.subscription }
+        subscription = value
+      }
       let ack = try await client.submit(outgoing)
+      var start: (sequence: UInt64, id: String)?
+      if let socket {
+        start = try await lifecycle(
+          socket, replay: replay, after: replay.through, run: ack.run, expected: "started")
+        socket.close()
+      }
       var cursor = replay.through
       var streamed = ""
       var observed = false
@@ -91,6 +127,26 @@ private enum CandidateProbe {
       let run = try await client.run(id: ack.run)
       guard run.runID == ack.run, run.threadID == id, run.status == (interrupt ? .interrupted : .success)
       else { throw Failure.settlement }
+      // Settlement is already confirmed over HTTP. A new socket must replay the missed events.
+      if verifySocket && !interrupt {
+        guard let subscription, let start else { throw Failure.subscription }
+        let restored = try await client.connect(threadID: key)
+        defer { restored.close() }
+        let command = try AgentProtocol.Command(
+          id: .init(2), method: .subscriptionReconnect,
+          params: [
+            "runId": .string(ack.run.uuidString.lowercased()), "lastEventId": .string(start.id),
+            "subscriptions": .array([.string(subscription)]),
+          ])
+        try await restored.send(command)
+        guard case .success(let response) = try await restored.receive(), response.id == command.id,
+          response.result["restored"] == .bool(true)
+        else { throw Failure.replay }
+        let running = try await lifecycle(
+          restored, replay: replay, after: start.sequence, run: ack.run, expected: "running")
+        _ = try await lifecycle(
+          restored, replay: replay, after: running.sequence, run: ack.run, expected: "completed")
+      }
       return ack.run
     }
 
@@ -190,6 +246,6 @@ private enum CandidateProbe {
     let client = try CandidateProbe.client(url: url, agent: selected, secret: env["B4APP_LIVE_B4_SECRET"])
     try await CandidateProbe.exercise(
       client, selected: selected, expected: "pong",
-      longPrompt: "Count slowly from one to two hundred, one number per line.")
+      longPrompt: "Count slowly from one to two hundred, one number per line.", verifySocket: true)
   }
 }
