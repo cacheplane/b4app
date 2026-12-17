@@ -524,6 +524,48 @@ private func isTaskEvent(_ event: AdapterEvent) -> Bool {
     #expect(await clean.forcedExitWithTasks == false)
   }
 
+  /// A terminal the latest list no longer names is not waited for: `dispose` takes the ordinary 2 s,
+  /// and the exit is not a forced exit with tasks.
+  @Test func disposeDoesNotWaitForAVanishedTerminal() async throws {
+    let adapter = await pollingAdapter([
+      "FAKE_CODEX_TERMINAL_DIES": "0.2", "FAKE_CODEX_IGNORE_EOF": "1", "B4APP_CODEX_SHUTDOWN_GRACE": "8",
+    ])
+    let collector = EventCollector(adapter.events())
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
+    _ = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "leave"))
+    _ = try await collector.waitFor {
+      $0.kind == .backgroundTaskSnapshot && $0.payload["nativeIds"] == []
+    }
+    let start = ContinuousClock.now
+    await adapter.dispose()
+    #expect(ContinuousClock.now - start < .milliseconds(7500))
+    #expect(await adapter.forcedExitWithTasks == false)
+  }
+
+  @Test func theTrackerForgetsAVanishedTerminalUntilAListNamesItAgain() {
+    var tracker = CodexTerminalTracker()
+    tracker.note(
+      .notification(
+        method: "item/started",
+        params: [
+          "threadId": "th", "turnId": "tu",
+          "item": ["type": "commandExecution", "id": "i1", "command": "sleep 60"],
+        ]), isAgentThread: { _ in false })
+    tracker.handOver(itemId: "i1", processId: "p1")
+    #expect(tracker.hasTasks)
+    tracker.listed(threadId: "other", itemIds: [])
+    #expect(tracker.hasTasks)
+    tracker.listed(threadId: "th", itemIds: [])
+    #expect(!tracker.hasTasks)
+    #expect(tracker.isTask("i1"))
+    tracker.listed(threadId: "th", itemIds: ["i1"])
+    #expect(tracker.hasTasks)
+    tracker.listed(threadId: "th", itemIds: [])
+    tracker.ended(itemId: "i1")
+    #expect(!tracker.hasTasks)
+    #expect(!tracker.isTask("i1"))
+  }
+
   @Test func stopListsThenTerminatesByProcessId() async throws {
     let file = paramsFile()
     defer { try? FileManager.default.removeItem(at: file) }

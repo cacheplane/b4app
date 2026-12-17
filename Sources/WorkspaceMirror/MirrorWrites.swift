@@ -21,8 +21,9 @@ extension MirrorStore {
     var value: JSONValue
   }
 
-  /// Rename, pin, archive, set the model or permission of a thread, or record when its tasks were seen; nil arguments are left as they
-  /// are. Nil when the thread does not exist (or this build cannot read it).
+  /// Rename, pin, archive, set the model or permission of a thread, or record when its tasks were seen;
+  /// nil arguments are left as they are. Nil when the thread does not exist (or this build cannot read
+  /// it).
   public func updateThread(
     id: String, title: String?, pinned: Bool?, archived: Bool?, model: String? = nil,
     permission: String? = nil, tasksSeenAt: String? = nil

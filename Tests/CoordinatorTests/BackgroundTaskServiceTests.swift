@@ -578,6 +578,40 @@ extension Rig {
     #expect(errors.first?.payload["willRetry"]?.boolValue == false)
   }
 
+  /// The fallback fires while the runtime is still being asked, then the runtime's answer comes: the
+  /// caller hears the stop did not happen, and the fallback's own error is the only event.
+  @Test func aStopWhoseFallbackFiredWhileAskedThrows() async throws {
+    let rig = try Rig()
+    let probe = StopProbe()
+    await rig.install(probe)
+    let task = try #require(await rig.started("b1"))
+    let service = rig.service
+    let id = task.id
+    await probe.setHook { await service.fireStopFallback(id: id) }
+    await #expect {
+      try await rig.service.stop(taskId: id)
+    } throws: {
+      ($0 as? WorkspaceError)?.code == .cancellationUnconfirmed
+        && ($0 as? WorkspaceError)?.message == "npm run dev did not stop."
+    }
+    #expect(try rig.row("b1")?.status == "running")
+    #expect(await rig.adapterErrors().count == 1)
+  }
+
+  /// Stop all says what each row is and leaves the error to the fallback's event.
+  @Test func stopAllWhoseFallbackFiredWhileAskedReturnsTheRunningRow() async throws {
+    let rig = try Rig()
+    let probe = StopProbe()
+    await rig.install(probe)
+    let task = try #require(await rig.started("b1"))
+    let service = rig.service
+    let id = task.id
+    await probe.setHook { await service.fireStopFallback(id: id) }
+    let rows = await rig.service.stopAll(threadId: "t1", reason: "userStop")
+    #expect(rows.map(\.status) == ["running"])
+    #expect(await rig.adapterErrors().count == 1)
+  }
+
   @Test func theFallbackDoesNothingOnceTheRowEnded() async throws {
     let rig = try Rig()
     await rig.install(StopProbe())

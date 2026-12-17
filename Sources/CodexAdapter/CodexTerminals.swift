@@ -16,6 +16,9 @@ struct CodexTerminalTracker: Sendable {
   private var running: [String: Command] = [:]
   /// Handed over to the task table, by item id: later frames for these are the task's.
   private var handed: [String: Command] = [:]
+  /// Handed over, and missing from the thread's latest list. Kept in `handed` so a late completion still
+  /// ends the task, but no longer a reason for `dispose` to wait the long grace.
+  private var vanished: Set<String> = []
 
   /// item/started and item/completed of a commandExecution on a main thread, and `turn/completed`,
   /// which drops what its turn left running and was not handed over.
@@ -52,12 +55,21 @@ struct CodexTerminalTracker: Sendable {
     guard var command = running.removeValue(forKey: itemId) ?? handed[itemId] else { return }
     command.processId = processId
     handed[itemId] = command
+    vanished.remove(itemId)
   }
 
   func isTask(_ itemId: String) -> Bool { handed[itemId] != nil }
 
-  /// True while any thread has a handed-over terminal.
-  var hasTasks: Bool { !handed.isEmpty }
+  /// True while any thread has a handed-over terminal its latest list still names.
+  var hasTasks: Bool { handed.keys.contains { !vanished.contains($0) } }
+
+  /// The thread's list was read: its handed-over terminals the list leaves out have vanished, and those
+  /// it names are back.
+  mutating func listed(threadId: String, itemIds: Set<String>) {
+    for (itemId, command) in handed where command.threadId == threadId {
+      if itemIds.contains(itemId) { vanished.remove(itemId) } else { vanished.insert(itemId) }
+    }
+  }
 
   /// The thread's handed-over terminals: item id to process id.
   func tasks(threadId: String) -> [String: String] {
@@ -68,11 +80,15 @@ struct CodexTerminalTracker: Sendable {
     }
   }
 
-  mutating func ended(itemId: String) { handed[itemId] = nil }
+  mutating func ended(itemId: String) {
+    handed[itemId] = nil
+    vanished.remove(itemId)
+  }
 
   mutating func reset() {
     running = [:]
     handed = [:]
+    vanished = []
   }
 
   // MARK: - Reports
