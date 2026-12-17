@@ -120,6 +120,7 @@ extension SessionService {
       // Historical and unavailable protocol rows cannot settle native work through a harness path.
       // This check must precede stopTurn, which has harness-specific terminalization behavior.
       if connection?.isProtocolReadOnly == true || connection?.kind == .agentProtocol {
+        closeProtocolConversation(Data(thread.id.utf8))
         return try db.recordThreadDelete(
           threadId: thread.id, outcome: .unsupported, error: nil, nextAttemptAt: nil)
       }

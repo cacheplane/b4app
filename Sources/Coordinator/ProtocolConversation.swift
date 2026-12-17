@@ -51,10 +51,10 @@ final class ProtocolConversation: Sendable {
 
 extension SessionService {
   func protocolConversationThread(_ id: String) throws -> ConversationThread? {
-    guard let thread = try db.thread(id: id),
+    guard context.protocolTransport != nil, let thread = try db.thread(id: id),
       try db.connection(id: thread.connectionId)?.kind == .agentProtocol
     else { return nil }
-    guard thread.userDeletedAt == nil, context.protocolTransport != nil else {
+    guard thread.userDeletedAt == nil else {
       throw Self.protocolUnavailableError
     }
     return thread
@@ -92,6 +92,11 @@ extension SessionService {
       !text.isEmpty, let operation = UUID(uuidString: operationId),
       operation.uuidString.lowercased() != params.threadId
     else { throw Self.protocolUnavailableError }
+    if let prior = try db.turn(operationId: operation.uuidString.lowercased()),
+      prior.threadId != params.threadId
+    {
+      throw Self.recoveryRefusal
+    }
     let thread = try await createProtocolConversation(
       connection, id: params.threadId, title: ThreadTitle.fromFirstMessage(text))
     let result = try await sendProtocolMessage(thread, text: text, operationId: operationId)

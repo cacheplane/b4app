@@ -403,8 +403,10 @@ public actor SessionService {
 
   // MARK: - Threads
 
-  public func threadCreate(_ params: ThreadCreate.Params) async throws -> ThreadCreate.Result {
-    try await threadCreate(params, model: nil, permission: nil)
+  public func threadCreate(
+    _ params: ThreadCreate.Params, operationId: String? = nil
+  ) async throws -> ThreadCreate.Result {
+    try await threadCreate(params, model: nil, permission: nil, operationId: operationId)
   }
 
   /// `threadCreate` with the thread's runtime choices, already validated (`threadStart`): they are stored
@@ -412,13 +414,15 @@ public actor SessionService {
   /// `workingDirectory` works in a folder the app makes for the thread (`appFolder(forThread:)`), made
   /// after every check that can refuse; it has no environment.
   func threadCreate(
-    _ params: ThreadCreate.Params, model: String?, permission: String?
+    _ params: ThreadCreate.Params, model: String?, permission: String?, operationId: String? = nil
   ) async throws -> ThreadCreate.Result {
-    if let connection = try db.connection(id: params.connectionId), connection.kind == .agentProtocol {
+    if context.protocolTransport != nil, let connection = try db.connection(id: params.connectionId),
+      connection.kind == .agentProtocol
+    {
       guard model == nil, permission == nil, params.workingDirectory == nil else {
         throw Self.protocolUnavailableError
       }
-      let id = params.threadId ?? UUID().uuidString.lowercased()
+      let id = params.threadId ?? operationId?.lowercased() ?? UUID().uuidString.lowercased()
       let thread = try await createProtocolConversation(connection, id: id, title: params.title)
       return ThreadCreate.Result(thread: thread)
     }
@@ -685,8 +689,8 @@ public actor SessionService {
     let connection = try db.connection(id: thread.connectionId)
     if connection?.isProtocolReadOnly == true { return try readResult(thread) }
     if connection?.kind == .agentProtocol {
-      if context.protocolTransport != nil, !params.peek {
-        _ = try? await observeProtocolConversation(thread)
+      if context.protocolTransport != nil, !params.peek, protocolConversations[Data(thread.id.utf8)] == nil {
+        try? await reconcileProtocolConversation(thread)
       }
       return try readResult(thread)
     }
@@ -815,6 +819,12 @@ public actor SessionService {
 
   /// Ask the runtime what became of a turn whose outcome is unknown. Never assumes success.
   private func reconcile(_ turn: Turn, thread: ConversationThread) async {
+    if context.protocolTransport != nil,
+      (try? db.connection(id: thread.connectionId))?.kind == .agentProtocol
+    {
+      try? await reconcileProtocolConversation(thread)
+      return
+    }
     guard let (_, connection, adapter) = try? threadContext(id: thread.id) else { return }
     // A stopped managed server cannot answer; the turn stays reconciling until it is back.
     if await managedServerOutage(connection) != nil { return }
@@ -934,7 +944,9 @@ public actor SessionService {
     guard Self.isLowercaseUUID(params.threadId) else {
       throw Self.refusal("The new thread's id is not valid.", reason: "invalid_thread_id")
     }
-    if let connection = try db.connection(id: params.connectionId), connection.kind == .agentProtocol {
+    if context.protocolTransport != nil, let connection = try db.connection(id: params.connectionId),
+      connection.kind == .agentProtocol
+    {
       return try await startProtocolConversation(params, connection: connection, operationId: operationId)
     }
     // A retry of a start that already made its turn gets that answer, whatever changed since (the

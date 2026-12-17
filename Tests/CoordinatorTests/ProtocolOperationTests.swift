@@ -42,8 +42,15 @@ enum ProtocolOperationTests {
     #expect(await peer.commands.count == 1)
     #expect(await peer.creations.map { $0.uuidString.lowercased() } == [id, id])
 
+    let other = UUID().uuidString.lowercased()
+    await #expect(throws: WorkspaceError.self) {
+      try await sessions.threadStart(
+        .init(threadId: other, connectionId: "recovery", text: "hello"), operationId: operation,
+        fromAnotherDevice: true)
+    }
+    #expect(try scope.database.thread(id: other) == nil)
     await peer.exposeReceipt()
-    _ = try await sessions.threadReconcile(.init(threadId: id))
+    _ = await sessions.reconcileAll(reason: "reconnect")
     let active = try #require(try scope.database.activeTurn(threadId: id))
     #expect(active.nativeTurnId == peer.runID && active.submission == .acknowledged)
     let stopping = try await sessions.turnInterrupt(.init(threadId: id), operationId: UUID().uuidString)
@@ -51,6 +58,12 @@ enum ProtocolOperationTests {
     _ = try await sessions.threadReconcile(.init(threadId: id))
     let completed = try #require(try scope.database.turn(operationId: operation))
     #expect(completed.outcome == .completed)
+    let creation = UUID().uuidString.lowercased()
+    let create = ThreadCreate.Params(connectionId: "recovery")
+    let first = try await sessions.threadCreate(create, operationId: creation)
+    let duplicate = try await sessions.threadCreate(create, operationId: creation)
+    #expect(first.thread.id == creation && duplicate.thread.id == creation)
+    #expect(await peer.creations.count == 3)
     #expect(await peer.cancelled.map { $0.uuidString.lowercased() } == [peer.runID])
     #expect(await peer.commands.count == 1)
   }

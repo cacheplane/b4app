@@ -266,7 +266,8 @@ public actor Router {
       // A caller-chosen thread id is for `thread.start` only.
       var params = try command.params(for: ThreadCreate.self)
       params.threadId = nil
-      return try JSONValue(encoding: try await sessions.threadCreate(params))
+      return try JSONValue(
+        encoding: try await sessions.threadCreate(params, operationId: command.envelope.operationId))
     case .threadImport:
       return try JSONValue(
         encoding: try await sessions.threadImport(try command.params(for: ThreadImport.self)))
