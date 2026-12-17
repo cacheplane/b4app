@@ -89,8 +89,8 @@ private nonisolated func edited(
     ]
   }
 
-  @Test(arguments: try variants())
-  func threadDetailFitsTheMinimumWindow(_ variant: Variant) async throws {
+  /// The variant's thread, opened, with a long draft and the variant's error.
+  private func openedModel(_ variant: Variant) async throws -> WorkspaceModel {
     let store = try MirrorStore.inMemory()
     let transport = MirrorTransport(store: store, version: "0.2.0")
     let model = WorkspaceModel(transportProvider: { transport })
@@ -108,7 +108,12 @@ private nonisolated func edited(
     if let failure = variant.error {
       let _: Bool? = await model.perform { _ in throw failure }
     }
+    return model
+  }
 
+  @Test(arguments: try variants())
+  func threadDetailFitsTheMinimumWindow(_ variant: Variant) async throws {
+    let model = try await openedModel(variant)
     let controller = NSHostingController(rootView: ThreadsView(model: model))
     let atZero = controller.sizeThatFits(in: .zero)
     let atDetailWidth = controller.sizeThatFits(in: CGSize(width: Self.detailWidth, height: 0))
@@ -120,6 +125,44 @@ private nonisolated func edited(
       atDetailWidth.height <= Self.availableHeight,
       "\(variant): minimum height \(atDetailWidth.height) at \(Self.detailWidth) wide exceeds \(Self.availableHeight)"
     )
+    await model.disconnect()
+  }
+
+  /// Beside the open right panel the detail keeps `InspectorState.detailFloor` (480 pt) of width, and
+  /// must still fit the window's height there.
+  @Test(arguments: try variants())
+  func threadDetailFitsBesideTheOpenPanel(_ variant: Variant) async throws {
+    let model = try await openedModel(variant)
+    let controller = NSHostingController(rootView: ThreadsView(model: model))
+    let width = InspectorState.detailFloor
+    let height = controller.sizeThatFits(in: CGSize(width: width, height: 0)).height
+    #expect(
+      height <= Self.availableHeight,
+      "\(variant): minimum height \(height) at \(width) wide exceeds \(Self.availableHeight)")
+    await model.disconnect()
+  }
+
+  /// The right panel scrolls its tiles: however many run, it asks for no more than the window's height
+  /// at any width it can be dragged to.
+  @Test func thePanelFitsTheMinimumWindowAtEveryWidth() async throws {
+    var thread = PhoneFixture.thread()
+    thread.activity?.runningTasks = 8
+    let tasks = (1...8).map {
+      BackgroundTaskFixture.task("r\($0)", startedAt: PhoneFixture.at(Double($0)))
+    }
+    let transport = PhoneFixture.transport(threads: [thread])
+    transport.setRead(
+      ThreadRead.Result(thread: thread, turns: [], items: [], requests: [], backgroundTasks: tasks))
+    let model = try await PhoneFixture.model(transport, clock: TestClock())
+    try #require(model.detail?.backgroundTasks.count == 8)
+    for width in [CGFloat(260), 300, 420] {
+      let controller = NSHostingController(
+        rootView: InspectorPanel(
+          model: model, state: .constant(InspectorState(isOpen: true, paneId: "tasks", width: width)),
+          isOnScreen: false))
+      let height = controller.sizeThatFits(in: CGSize(width: width, height: 0)).height
+      #expect(height <= Self.availableHeight, "the panel is \(height) tall at \(width) wide")
+    }
     await model.disconnect()
   }
 

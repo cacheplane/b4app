@@ -9,6 +9,8 @@ npm test --prefix Tests/B4Runtime
 
 Requires Node.js 24 or newer. The tests exercise model routing and streaming, tool calls and provider requests, continuation after stopping and restarting the same project/thread, strict failure for an unmatched fixture, and the UI fixture owner's lifecycle. They use a private temporary project and SQLite database, loopback-only aimock, and a dummy OpenAI credential; no paid provider is called and no owner app or project is used.
 
+The runtime and owner tests use the Agent Protocol. They subscribe to `/threads/{thread_id}/stream` before submitting `run.start` for `/chat#agent`, then check the lifecycle event against `/runs/{run_id}`. The first text delta must arrive while the thread is busy. For a refused tool, the stream reports the reason and `/threads/{thread_id}/history` records the matching tool message with a denied step.
+
 The trial writes synthetic diagnostics under `.build/B4Runtime/`, uploaded by CI for seven days. Runtime checks alone do not verify UI promotion or an installed app.
 
 The macOS UI smoke driver creates an owned private `0700` directory directly under `/tmp` named `b4smk-*`, then launches `node Tests/B4Runtime/owner.mjs <directory>` with an environment allowlist. The owner publishes `b4-runtime.json` by atomic rename with initial id `startup`, state `ready`, B4 `url`, aimock `modelURL`, temporary `projectPath`, sanitized provider `requests`, and actual `toolCalls`. Only synthetic request bodies are retained; credential headers are omitted.
@@ -16,3 +18,18 @@ The macOS UI smoke driver creates an owned private `0700` directory directly und
 Write one JSON command per stdin line: `{"id":"operation-id","command":"stop"}`, `start`, or `snapshot`. Each completed command publishes the same id. Stop closes B4 alone; start reuses its project, native database and endpoint; snapshot changes no lifecycle state. The separate `smoke-ui-stream` fixture uses 4-character chunks and 1000 ms latency to expose pending UI state.
 
 Closing stdin or sending SIGTERM cancels startup/current readiness polling, serializes cleanup with any active command, and closes both owned servers. The final manifest reports `stopped`; malformed/unknown commands, startup failures and cleanup failures report `failed` with an `error` and a nonzero exit. The owner preserves `b4-artifacts/{b4.log,provider-requests.json,tool-calls.json}` before removing its inner temporary project. The driver owns removal of the outer directory after collecting artifacts.
+
+## Coordinator qualification
+
+Run this opt-in check from the app root on macOS. It starts the published server with aimock, runs only the Swift coordinator probe and checks the provider and tool counts. The Swift test uses an isolated workspace and a simulated account.
+
+```bash
+./Scripts/fetch-postgres.sh
+npm ci --prefix Tests/B4Runtime --ignore-scripts --no-audit --no-fund
+swift build --build-tests --disable-automatic-resolution --jobs 4
+node Tests/B4Runtime/check-coordinator.mjs
+```
+
+For an approved live check, start a disposable loopback server with a live model on `/chat#agent` and only the [fixture lookup tool](project/src/app/chat/tools/fixture_lookup.ts) allowed. Keep provider credentials in the server. Set its `B4APP_FIXTURE_TOOL_LOG` to a fresh absolute path ending in `/tool-calls.jsonl` inside a private temporary directory. Give the test the same path as `B4APP_COORDINATOR_TOOL_LOG`, set `B4APP_COORDINATOR_URL` to `http://127.0.0.1:<port>` and run `B4APP_COORDINATOR_CHECK=live swift test --skip-build --filter coordinatorAgainstPublishedB4`. The test releases the tool after requesting Stop.
+
+For the separate streaming probe, use a fresh route that replies directly to the greeting and emits a short text preamble before calling the tool for the counting request. Set `B4APP_LIVE_B4_URL` to the loopback URL and run `B4APP_LIVE_B4_AGENT_ID='/chat#agent' swift test --skip-build --filter streamsInterruptsAndReopensAgainstARealServer`. A single final model step may finish naturally before interruption. Shut down each server and discard its private project after use.

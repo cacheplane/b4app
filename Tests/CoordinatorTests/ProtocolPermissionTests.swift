@@ -25,6 +25,9 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
   /// What the first subscribes are refused with, one per attempt, before one is served.
   var refusals: [any Error] = [AgentProtocolTransportError.http(status: 409)]
 
+  var keepOpen = false
+  func holdOpen() { keepOpen = true; refusals = [] }
+
   func refuse(_ errors: [any Error]) { refusals = errors }
 
   nonisolated var link: StagedProtocolLink {
@@ -132,6 +135,10 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
     #expect(body["b4"]?["generation"] == .string(generation))
     observations += 1
     if observations <= refusals.count { throw refusals[observations - 1] }
+    if keepOpen {
+      let pair = AsyncThrowingStream<AgentProtocolReceivedEvent, any Error>.makeStream()
+      return AgentProtocolClient.Observation(events: pair.stream, cancel: { pair.continuation.finish() })
+    }
     sequence = 7
     let data = """
       {"type":"event","method":"custom","params":{},"seq":6,
@@ -190,6 +197,29 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
 }
 
 enum ProtocolPermissionTests {
+  static func verifyCoordinator(in scope: AccountScope) async throws {
+    let peer = RecoveryPeer()
+    await peer.holdOpen()
+    try insertThread("batch", in: scope, peer)
+    var context = await scope.sessions.context
+    context.protocolTransport = { _ in peer }
+    let sessions = SessionService(context: context)
+    defer { Task { await sessions.shutdown() } }
+    _ = try await sessions.threadRead(.init(threadId: "batch"))
+    let requests = try scope.database.pendingRuntimeRequests(threadId: "batch")
+    let one = try #require(requests.first)
+    let two = try #require(requests.last)
+    #expect(one.id != two.id)
+    _ = try await sessions.requestRespond(.init(requestId: one.id, decision: .allowOnce))
+    #expect(await peer.commands == 0)
+    _ = try await sessions.requestRespond(.init(requestId: two.id, decision: .deny))
+    #expect(await peer.commands == 1)
+    #expect(try scope.database.pendingRuntimeRequests(threadId: "batch").count == 2)
+    _ = try await sessions.threadReconcile(.init(threadId: "batch"))
+    #expect(try scope.database.pendingRuntimeRequests(threadId: "batch").isEmpty)
+    #expect(await peer.commands == 1)
+  }
+
   static func coverage(wide: Bool = false) throws -> ProtocolProjectionCoverage {
     ProtocolProjectionCoverage(
       channels: wide ? ["messages", "input", "custom"] : ["messages", "input"], namespaces: [[]],

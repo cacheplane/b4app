@@ -393,6 +393,12 @@ async fn moving_a_protocol_child_to_a_legacy_parent_refuses_the_whole_staged_bat
             "owned-request",
             json!({"id":"owned-request","threadId":"modern-thread"}),
         ),
+        row(
+            8,
+            "backgroundTasks",
+            "owned-task",
+            json!({"id":"owned-task","threadId":"modern-thread"}),
+        ),
     ];
     changes::push_for_protocol(&app, &who, &seed, ClientProtocol::SUPPORTED)
         .await
@@ -401,6 +407,7 @@ async fn moving_a_protocol_child_to_a_legacy_parent_refuses_the_whole_staged_bat
         ("turns", "owned-turn"),
         ("displayItems", "owned-item"),
         ("runtimeRequests", "owned-request"),
+        ("backgroundTasks", "owned-task"),
     ];
     // Prove setup reached native mirrored children before exercising the ancestry refusal.
     for (table, id) in children {
@@ -430,13 +437,13 @@ async fn moving_a_protocol_child_to_a_legacy_parent_refuses_the_whole_staged_bat
             .await
             .unwrap();
     for (table, id) in children {
-        let mut update = row(9, table, id, json!("legacy-thread"));
+        let mut update = row(10, table, id, json!("legacy-thread"));
         update.op = ChangeOp::Update;
         update.column = Some("threadId".into());
         let outcome = changes::push_for_protocol(
             &app,
             &who,
-            &[insert(8, "codex"), update],
+            &[insert(9, "codex"), update],
             ClientProtocol::SUPPORTED,
         )
         .await;
@@ -465,7 +472,7 @@ async fn moving_a_protocol_child_to_a_legacy_parent_refuses_the_whole_staged_bat
                 .await
                 .unwrap()
                 .accepted_through,
-            7
+            8
         );
     }
     let leaked: bool =

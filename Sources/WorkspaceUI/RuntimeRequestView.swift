@@ -10,6 +10,11 @@ struct RuntimeRequestList: View {
   @Bindable var model: WorkspaceModel
   let requests: [RuntimeRequest]
 
+  /// The requests the docked list draws: Codex's async questions go to their own card.
+  static func docked(_ requests: [RuntimeRequest]) -> [RuntimeRequest] {
+    requests.filter { !AsyncQuestions.isAsync($0.payload) }
+  }
+
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: LLA.Space.m) {

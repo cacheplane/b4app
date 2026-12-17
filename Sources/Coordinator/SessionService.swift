@@ -28,6 +28,10 @@ public actor SessionService {
     public var checkRetryDelays: [Duration]
     /// How often deleted threads' runtime copies are retried (deleting threads); zero runs no sweep loop.
     public var threadDeleteSweep: Duration
+    /// The account's background tasks; the projection hands it the adapters' task events.
+    public var backgroundTasks: BackgroundTaskService?
+    // Supplied only by an isolated qualification owner. Production construction leaves this nil.
+    var protocolTransport: ProtocolConversation.Transport?
     var currentProtocolAccount: (@Sendable () -> AccountRow?)?
 
     public init(
@@ -35,7 +39,8 @@ public actor SessionService {
       environment: [String: String], clientVersion: String, secretStore: any SecretStore,
       environments: EnvironmentService, adapterFactory: AdapterFactory? = nil,
       servers: LocalServerService? = nil,
-      checkRetryDelays: [Duration] = [.seconds(1), .seconds(3)], threadDeleteSweep: Duration = .zero
+      checkRetryDelays: [Duration] = [.seconds(1), .seconds(3)], threadDeleteSweep: Duration = .zero,
+      backgroundTasks: BackgroundTaskService? = nil
     ) {
       self.database = database
       self.eventLog = eventLog
@@ -48,6 +53,7 @@ public actor SessionService {
       self.environments = environments
       self.checkRetryDelays = checkRetryDelays
       self.threadDeleteSweep = threadDeleteSweep
+      self.backgroundTasks = backgroundTasks
     }
   }
 
@@ -66,11 +72,12 @@ public actor SessionService {
     .unsupportedCapability,
     "This B4 connection is historical and read-only. Use an upgraded Agent Protocol connection for new conversations.",
     details: ["reason": "agent_protocol_cutover"])
-  private static let protocolUnavailableError = WorkspaceError(
+  static let protocolUnavailableError = WorkspaceError(
     .unsupportedCapability, "Agent Protocol execution is not available in this build.")
 
   let context: Context
   var adapters: [String: any AgentAdapter] = [:]
+  var protocolConversations: [Data: (owner: ProtocolConversation, task: Task<Void, Never>)] = [:]
   var protocolObserverCancellations: [Data: @Sendable () -> Void] = [:]
   var protocolObservers: [Data: UUID] = [:]
   var protocolAnswersInFlight: Set<Data> = []
@@ -86,6 +93,8 @@ public actor SessionService {
   var runningChecks: Set<String> = []
   /// Set by `shutdown`; no adapter is made after it.
   var closing = false
+  /// The first `shutdown`'s work, which every later call waits for.
+  private var shutdownWork: Task<Void, Never>?
   /// Runtime requests whose answer is with the adapter right now. `requestRespond` suspends on the
   /// adapter before it marks the request resolved, so without this a second answer (one from the Mac,
   /// one relayed from the phone) could reach the runtime too.
@@ -129,10 +138,12 @@ public actor SessionService {
       for connection in processConnections {
         _ = try db.expireRuntimeRequests(connectionId: connection.id)
       }
-      for turn in try db.unresolvedTurns() where turn.status != .reconciling {
+      for turn in try db.unresolvedTurns() {
         guard let thread = try db.thread(id: turn.threadId),
           processConnectionIds.contains(thread.connectionId)
         else { continue }
+        try markUnlinkedSteersNotSent(turn)
+        guard turn.status != .reconciling else { continue }
         _ = try db.updateTurn(id: turn.id) {
           $0.status = .reconciling
           if $0.submission == .acknowledged || $0.nativeTurnId != nil { $0.submission = .unknown }
@@ -162,13 +173,59 @@ public actor SessionService {
     readMissingCommands()
   }
 
+  /// A message steered into `turn` (a user item carrying its send's `operationId`, which a turn's own first
+  /// message never does) that the runtime never echoed, left by a coordinator that stopped before the
+  /// steer's answer: whether it reached the runtime is unknown, so it reads "Not sent." as a refused
+  /// steer does, and a retry of it is refused. A late echo or acknowledgement still clears it (D-277). An
+  /// item that is its turn's own message (the turn the runtime's acknowledgement made for it) was taken.
+  /// Start-up only, before any session runs, so no steer of this process can be in flight.
+  private func markUnlinkedSteersNotSent(_ turn: Turn) throws {
+    for item in try db.displayItems(threadId: turn.threadId)
+    where item.turnId == turn.id && item.role == .user && item.nativeItemId == nil
+      && item.payload["notSent"] == nil
+    {
+      // A turn made for the item by the runtime's acknowledgement carries its operationId: taken.
+      guard let operationId = item.payload["operationId"]?.stringValue, operationId != turn.operationId
+      else { continue }
+      _ = try db.updateDisplayItem(id: item.id) {
+        var payload = $0.payload.objectValue ?? [:]
+        payload["notSent"] = true
+        $0.payload = .object(payload)
+      }
+    }
+  }
+
   /// Dispose every adapter. `closing` is set before the first suspension, so no adapter (and no
   /// runtime) can be made once a shutdown has begun.
   ///
-  /// The adapters are disposed side by side (each runtime may take a moment to exit), and forgotten
-  /// before the first suspension, so a second call does nothing.
+  /// The adapters are disposed side by side (each runtime may take a moment to exit). The first call's
+  /// work is kept as `shutdownWork`, and every call, overlapping or later, waits for it, so none returns
+  /// before the stopped runtimes' rows are ended (`AccountScope.close` shuts the background-task
+  /// service down next). A cancelled caller cancels the work, which then stops waiting for runtimes to
+  /// leave by themselves and terminates them.
   public func shutdown() async {
-    closing = true
+    let work: Task<Void, Never>
+    if let shutdownWork {
+      work = shutdownWork
+    } else {
+      closing = true
+      work = Task { await self.shutDownOnce() }
+      shutdownWork = work
+    }
+    await withTaskCancellationHandler {
+      await work.value
+    } onCancel: {
+      work.cancel()
+    }
+  }
+
+  /// The one shutdown's work (`shutdown`).
+  private func shutDownOnce() async {
+    for conversation in protocolConversations.values {
+      conversation.owner.close()
+      conversation.task.cancel()
+    }
+    protocolConversations.removeAll()
     adopted.removeAll()
     adoptionOrder.removeAll()
     let pendingScans = Array(scans.values)
@@ -178,6 +235,9 @@ public actor SessionService {
     for cancel in protocolObserverCancellations.values { cancel() }
     protocolObserverCancellations.removeAll()
     for (id, pump) in pumps { pump.cancel(); pumps[id] = nil }
+    // Captured before the adapters are cleared, so a runtime that had to be killed is told from one that
+    // left by itself.
+    let runtimes = adapters
     let disposing = Array(adapters.values) + Array(importReaders.values)
     importReaders.removeAll()
     adapters = [:]
@@ -190,6 +250,14 @@ public actor SessionService {
       for scan in pendingScans { group.addTask { await scan.stop() } }
       for adapter in disposing { group.addTask { await adapter.dispose() } }
     }
+    // The runtimes are gone now, and with them every task they ran.
+    var forced: Set<String> = []
+    for (connectionId, adapter) in runtimes {
+      if let codex = adapter as? CodexAdapter, await codex.forcedExitWithTasks { forced.insert(connectionId) }
+    }
+    // Read after disposal, not before: a start report already in flight when the pumps were cancelled
+    // can still add a thread's first task while the runtimes leave.
+    await endTasksOfStoppedRuntimes(threadsWithOpenTasks(), forcedConnections: forced)
   }
 
   // MARK: - Adapters
@@ -213,7 +281,7 @@ public actor SessionService {
     return adapter
   }
 
-  private func connectionAndAdapter(id: String) throws -> (Connection, any AgentAdapter) {
+  func connectionAndAdapter(id: String) throws -> (Connection, any AgentAdapter) {
     guard let connection = try db.connection(id: id) else {
       throw WorkspaceError(.notFound, "Connection \(id) does not exist.")
     }
@@ -340,8 +408,10 @@ public actor SessionService {
 
   // MARK: - Threads
 
-  public func threadCreate(_ params: ThreadCreate.Params) async throws -> ThreadCreate.Result {
-    try await threadCreate(params, model: nil, permission: nil)
+  public func threadCreate(
+    _ params: ThreadCreate.Params, operationId: String? = nil
+  ) async throws -> ThreadCreate.Result {
+    try await threadCreate(params, model: nil, permission: nil, operationId: operationId)
   }
 
   /// `threadCreate` with the thread's runtime choices, already validated (`threadStart`): they are stored
@@ -349,8 +419,18 @@ public actor SessionService {
   /// `workingDirectory` works in a folder the app makes for the thread (`appFolder(forThread:)`), made
   /// after every check that can refuse; it has no environment.
   func threadCreate(
-    _ params: ThreadCreate.Params, model: String?, permission: String?
+    _ params: ThreadCreate.Params, model: String?, permission: String?, operationId: String? = nil
   ) async throws -> ThreadCreate.Result {
+    if context.protocolTransport != nil, let connection = try db.connection(id: params.connectionId),
+      connection.kind == .agentProtocol
+    {
+      guard model == nil, permission == nil, params.workingDirectory == nil else {
+        throw Self.protocolUnavailableError
+      }
+      let id = params.threadId ?? operationId?.lowercased() ?? UUID().uuidString.lowercased()
+      let thread = try await createProtocolConversation(connection, id: id, title: params.title)
+      return ThreadCreate.Result(thread: thread)
+    }
     let (connection, adapter) = try connectionAndAdapter(id: params.connectionId)
     if let outage = await managedServerOutage(connection) { throw outage }
     let threadId = params.threadId ?? UUID().uuidString.lowercased()
@@ -684,7 +764,12 @@ public actor SessionService {
     guard var thread = try db.thread(id: params.threadId), thread.userDeletedAt == nil else {
       throw WorkspaceError(.notFound, "Thread \(params.threadId) does not exist.")
     }
-    if try db.connection(id: thread.connectionId)?.isProtocolReadOnly == true {
+    let connection = try db.connection(id: thread.connectionId)
+    if connection?.isProtocolReadOnly == true { return try readResult(thread) }
+    if connection?.kind == .agentProtocol {
+      if context.protocolTransport != nil, !params.peek, protocolConversations[Data(thread.id.utf8)] == nil {
+        try? await reconcileProtocolConversation(thread)
+      }
       return try readResult(thread)
     }
     if let reconciling = try db.activeTurn(threadId: thread.id), reconciling.status == .reconciling {
@@ -708,6 +793,10 @@ public actor SessionService {
       throw WorkspaceError(.notFound, "Connection \(thread.connectionId) does not exist.")
     }
     if connection.isProtocolReadOnly { return try readResult(thread) }
+    if connection.kind == .agentProtocol, context.protocolTransport != nil {
+      try await reconcileProtocolConversation(thread)
+      return try readResult(try db.thread(id: thread.id) ?? thread)
+    }
     if Self.identityChanged(thread: thread, connection: connection) {
       thread = await setContinuity(thread, .identityChanged)
       return try readResult(thread)
@@ -719,11 +808,18 @@ public actor SessionService {
     return try readResult(thread)
   }
 
+  /// How long an ended task stays: the task service's retention, so a read lists what a prune keeps.
+  private var taskRetention: TimeInterval {
+    (context.backgroundTasks?.timing ?? BackgroundTaskService.Timing()).retention
+  }
+
   private func readResult(_ thread: ConversationThread) throws -> ThreadRead.Result {
     ThreadRead.Result(
       thread: try db.thread(id: thread.id) ?? thread, turns: try db.turns(threadId: thread.id),
       items: try db.displayItems(threadId: thread.id),
-      requests: try db.pendingRuntimeRequests(threadId: thread.id))
+      requests: try db.pendingRuntimeRequests(threadId: thread.id),
+      backgroundTasks: try db.backgroundTasks(
+        threadId: thread.id, endedSince: Timestamp.string(from: Date().addingTimeInterval(-taskRetention))))
   }
 
   /// A thread created under one native identity never continues under another (spec 5.1).
@@ -801,6 +897,12 @@ public actor SessionService {
 
   /// Ask the runtime what became of a turn whose outcome is unknown. Never assumes success.
   private func reconcile(_ turn: Turn, thread: ConversationThread) async {
+    if context.protocolTransport != nil,
+      (try? db.connection(id: thread.connectionId))?.kind == .agentProtocol
+    {
+      try? await reconcileProtocolConversation(thread)
+      return
+    }
     guard let (_, connection, adapter) = try? threadContext(id: thread.id) else { return }
     // A stopped managed server cannot answer; the turn stays reconciling until it is back.
     if await managedServerOutage(connection) != nil { return }
@@ -849,6 +951,15 @@ public actor SessionService {
       }
       try Self.validateRuntimeChoice(model: params.model, permission: params.permission, kind: kind)
     }
+    // Stored timestamps compare bytewise (here, in the activity query and at the hub), so a seen time
+    // is stored only in the shape `Timestamp.now()` writes: milliseconds and `Z`.
+    let seen = try params.tasksSeenAt.map { raw in
+      guard let stored = Timestamp.normalized(raw) else {
+        throw WorkspaceError(
+          .protocolInvalid, "tasksSeenAt is not an ISO 8601 time.", details: ["reason": "invalid_timestamp"])
+      }
+      return stored
+    }
     guard
       let thread = try db.updateThread(
         id: params.threadId,
@@ -858,6 +969,10 @@ public actor SessionService {
           if let archived = params.archived { $0.archived = archived }
           if let model = params.model { $0.model = model }
           if let permission = params.permission { $0.permission = permission }
+          // When the owner last looked never moves back; an earlier value that does not parse is replaced.
+          if let seen, $0.tasksSeenAt.flatMap(Timestamp.normalized).map({ $0 < seen }) ?? true {
+            $0.tasksSeenAt = seen
+          }
         })
     else { throw WorkspaceError(.notFound, "Thread \(params.threadId) does not exist.") }
     await publishVisibleEvent(try AdapterEvent.threadUpdated(thread))
@@ -906,6 +1021,11 @@ public actor SessionService {
     // The caller mints the id; the thread row keeps it, so only the form this Mac mints is taken.
     guard Self.isLowercaseUUID(params.threadId) else {
       throw Self.refusal("The new thread's id is not valid.", reason: "invalid_thread_id")
+    }
+    if context.protocolTransport != nil, let connection = try db.connection(id: params.connectionId),
+      connection.kind == .agentProtocol
+    {
+      return try await startProtocolConversation(params, connection: connection, operationId: operationId)
     }
     // A retry of a start that already made its turn gets that answer, whatever changed since (the
     // connection may have gone offline): refusing it now would tell the caller the send never happened.
@@ -1018,8 +1138,30 @@ public actor SessionService {
   // MARK: - Turns
 
   public func turnSend(_ params: TurnSend.Params, operationId: String) async throws -> TurnSend.Result {
+    // Any message from the owner answers the thread's open async questions (the owner's rule: only
+    // the owner ends one, by Send, Dismiss, or any message). Only those open before the send: one Codex
+    // asks while the message is on its way has not been seen. A replay of an earlier send ends none, and
+    // nor does a send that throws.
+    if try priorSend(threadId: params.threadId, operationId: operationId) != nil {
+      return try await send(params, operationId: operationId)
+    }
+    let open = ((try? db.pendingRuntimeRequests(threadId: params.threadId)) ?? [])
+      .filter { AsyncQuestions.isAsync($0.payload) }.map(\.id)
+    let result = try await send(params, operationId: operationId)
+    for id in open {
+      // Answered or dismissed meanwhile: that answer stands, and the message was still sent.
+      guard let request = try? db.runtimeRequest(id: id), request.state == .pending else { continue }
+      _ = try? await resolveAsyncQuestion(request, source: "message")
+    }
+    return result
+  }
+
+  private func send(_ params: TurnSend.Params, operationId: String) async throws -> TurnSend.Result {
     let text = params.text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else { throw WorkspaceError(.protocolInvalid, "Turn text must not be empty.") }
+    if let thread = try protocolConversationThread(params.threadId) {
+      return try await sendProtocolMessage(thread, text: text, operationId: operationId)
+    }
     if let existing = try priorSend(threadId: params.threadId, operationId: operationId) { return existing }
     let (thread, connection, adapter) = try threadContext(id: params.threadId)
     // A Codex or Claude thread's folder deleted or unmounted since: its runtime has nowhere to work. The
@@ -1048,7 +1190,7 @@ public actor SessionService {
       permission: thread.permission, additionalDirectories: try additionalDirectories(for: thread),
       allowRestart: params.allowRestart ?? false)
     // The adapter may refuse before anything is written: a refusal leaves no turn and no message.
-    try await adapter.admitSend(ref, input: input)
+    try await namingRunningTasks(threadId: thread.id) { try await adapter.admitSend(ref, input: input) }
     // The adapter was awaited: another send of this thread, or a retry of this one, may have made its
     // turn meanwhile. Nothing suspends between these checks and the insert below.
     if let existing = try priorSend(threadId: thread.id, operationId: operationId) { return existing }
@@ -1066,7 +1208,11 @@ public actor SessionService {
         payload: ["displayItem": try JSONValue(encoding: userItem), "role": "user"]))
     await publishTurn(.turnStateChanged, turn, thread: thread)
     do {
-      let receipt = try await adapter.sendTurn(ref, input: input)
+      // The process may have changed since `admitSend`: that refusal names the tasks too (it then lands
+      // in the failed turn's `cause`).
+      let receipt = try await namingRunningTasks(threadId: thread.id) {
+        try await adapter.sendTurn(ref, input: input)
+      }
       turn =
         try db.updateTurn(id: turn.id) {
           if $0.nativeTurnId == nil { $0.nativeTurnId = receipt.nativeTurnId }
@@ -1110,6 +1256,34 @@ public actor SessionService {
         failure.code, failure.message,
         details: ["turnId": .string(turn.id), "cause": failure.details ?? .null])
     }
+  }
+
+  /// Runs `body`; a `restart_required` refusal it throws also names the thread's running background
+  /// tasks (`details.backgroundTasks`, their titles in start order), since a restart ends them. Any other
+  /// error passes unchanged. A title is a command line and may hold a path (the background tasks spec).
+  private func namingRunningTasks<T>(threadId: String, _ body: () async throws -> T) async throws -> T {
+    do {
+      return try await body()
+    } catch let error as WorkspaceError {
+      guard Self.isRestartRefusal(error) else { throw error }
+      let titles = ((try? db.openBackgroundTasks(threadId: threadId)) ?? []).map(\.title)
+      throw Self.refusal(error, naming: titles)
+    }
+  }
+
+  static func isRestartRefusal(_ error: WorkspaceError) -> Bool {
+    error.details?["reason"]?.stringValue == "restart_required"
+  }
+
+  /// The refusal with `backgroundTasks` added beside its other details; a refusal that is not a restart's
+  /// is returned as it is.
+  static func refusal(_ error: WorkspaceError, naming titles: [String]) -> WorkspaceError {
+    guard isRestartRefusal(error) else { return error }
+    var named = error
+    var details = error.details?.objectValue ?? [:]
+    details["backgroundTasks"] = .array(titles.map { .string($0) })
+    named.details = .object(details)
+    return named
   }
 
   /// What an earlier send with this operationId made: its turn, or the user item it steered into a turn
@@ -1353,7 +1527,7 @@ public actor SessionService {
           "reason": "turn_active", "turnId": .string(active.id), "status": .string(active.status.rawValue),
         ])
     }
-    for request in try db.pendingRuntimeRequests(threadId: thread.id) {
+    for request in try db.pendingRuntimeRequests(threadId: thread.id, includeAsync: false) {
       _ = try db.transitionRuntimeRequest(id: request.id, to: .expired)
     }
     // The runtime never ended the turn; whatever streamed is of unknown standing and is not stored.
@@ -1383,7 +1557,12 @@ public actor SessionService {
     return TurnSend.Result(turn: turn)
   }
 
-  public func turnInterrupt(_ params: TurnInterrupt.Params) async throws -> TurnSend.Result {
+  public func turnInterrupt(
+    _ params: TurnInterrupt.Params, operationId: String? = nil
+  ) async throws -> TurnSend.Result {
+    if let thread = try protocolConversationThread(params.threadId) {
+      return try await stopProtocolTurn(thread, operationId: operationId)
+    }
     let (thread, _, adapter) = try threadContext(id: params.threadId)
     let active = try db.activeTurn(threadId: thread.id)
     let openWork = try db.turnsWithOpenWork(threadId: thread.id)
@@ -1568,11 +1747,15 @@ public actor SessionService {
         .unsupportedCapability,
         "This request can be allowed once or denied; its runtime offers nothing wider for it.")
     }
+    if let thread = try protocolConversationThread(request.threadId) {
+      return try await respondToProtocolPrompt(thread, params: params)
+    }
     // First answer wins at the runtime: checked and claimed with no suspension point in between.
     guard answering.insert(request.id).inserted else {
       throw WorkspaceError(.staleRuntimeRequest, "Runtime request \(request.id) is already being answered.")
     }
     defer { answering.remove(request.id) }
+    if AsyncQuestions.isAsync(request.payload) { return try await answerAsyncQuestion(request, params) }
     let (thread, connection, adapter) = try threadContext(id: request.threadId)
     let response: RuntimeResponse
     if params.decline == true {
@@ -1601,7 +1784,7 @@ public actor SessionService {
         payload: ["source": "user", "runtimeRequest": try JSONValue(encoding: resolved)]))
     // The answer ends the wait: a runtime may say nothing until the tool it allowed has finished.
     if let turnId = request.turnId, try db.turn(id: turnId)?.status == .waitingForUser,
-      try db.pendingRuntimeRequests(threadId: thread.id).isEmpty,
+      try db.pendingRuntimeRequests(threadId: thread.id, includeAsync: false).isEmpty,
       let running = try db.updateTurn(
         id: turnId, { if $0.status == .waitingForUser { $0.status = .running } }),
       running.status == .running
@@ -1609,6 +1792,44 @@ public actor SessionService {
       await publishTurn(.turnStateChanged, running, thread: thread, payload: ["source": "answer"])
     }
     return RequestRespond.Result(request: resolved)
+  }
+
+  /// A Codex async question (the Codex async questions design): Codex is not waiting on it, so the
+  /// answer goes as a message, a steer while a turn runs and a new turn otherwise, and Dismiss sends
+  /// nothing. The request ends only once the send returns; a send that throws leaves it pending.
+  private func answerAsyncQuestion(
+    _ request: RuntimeRequest, _ params: RequestRespond.Params
+  ) async throws -> RequestRespond.Result {
+    if params.decline == true {
+      return RequestRespond.Result(request: try await resolveAsyncQuestion(request, source: "dismissed"))
+    }
+    guard params.decision == nil, let answers = params.answers,
+      let text = AsyncQuestions.answerText(AsyncQuestions.questions(request.payload), answers: answers)
+    else {
+      throw WorkspaceError(
+        .protocolInvalid, "An async question is answered with at least one answer, or dismissed.",
+        details: ["reason": "no_answer"])
+    }
+    _ = try await send(
+      TurnSend.Params(threadId: request.threadId, text: text), operationId: UUID().uuidString.lowercased())
+    return RequestRespond.Result(request: try await resolveAsyncQuestion(request, source: "user"))
+  }
+
+  @discardableResult
+  private func resolveAsyncQuestion(_ request: RuntimeRequest, source: String) async throws -> RuntimeRequest
+  {
+    guard try db.transitionRuntimeRequest(id: request.id, to: .resolved) else {
+      throw WorkspaceError(.staleRuntimeRequest, "Runtime request \(request.id) was answered concurrently.")
+    }
+    let resolved = try db.runtimeRequest(id: request.id) ?? request
+    let connectionId = try db.thread(id: request.threadId)?.connectionId ?? ""
+    await publishVisibleEvent(
+      AdapterEvent(
+        kind: .runtimeRequestResolved, connectionId: connectionId, threadId: request.threadId,
+        turnId: request.turnId, nativeIds: ["requestId": request.nativeRequestId],
+        adapterGeneration: request.adapterGeneration,
+        payload: ["source": .string(source), "runtimeRequest": try JSONValue(encoding: resolved)]))
+    return resolved
   }
 
   // MARK: - Projection of adapter events
@@ -1876,7 +2097,10 @@ public actor SessionService {
           RuntimeRequest(
             id: UUID().uuidString.lowercased(), nativeRequestId: nativeRequestId, threadId: thread.id,
             turnId: turn?.id, adapterGeneration: raw.adapterGeneration, kind: kind, payload: raw.payload))
-        if let turn, turn.status == .running || turn.status == .reconciling {
+        // Codex does not wait on an async question: its turn keeps running (or ends) as it was.
+        if let turn, turn.status == .running || turn.status == .reconciling,
+          !AsyncQuestions.isAsync(raw.payload)
+        {
           _ = try db.updateTurn(id: turn.id) { $0.status = .waitingForUser }
         }
         event.payload = merge(raw.payload, ["runtimeRequest": try JSONValue(encoding: request)])
@@ -1887,7 +2111,7 @@ public actor SessionService {
         else { break }
         _ = try db.transitionRuntimeRequest(id: request.id, to: .resolved)
         if let turn, turn.status == .waitingForUser,
-          try db.pendingRuntimeRequests(threadId: thread.id).isEmpty
+          try db.pendingRuntimeRequests(threadId: thread.id, includeAsync: false).isEmpty
         {
           _ = try db.updateTurn(id: turn.id) { $0.status = .running }
         }
@@ -1899,6 +2123,10 @@ public actor SessionService {
       case .commandsChanged:
         // The list belongs to the connection; clients learn of it from `connection.changed`.
         try await storeCommands(raw)
+        return
+      case .backgroundTaskReported, .backgroundTaskSnapshot:
+        // Adapter-only kinds: the service tells clients with `background_task.changed`.
+        if let thread { await projectBackgroundTaskLoggingFailure(raw, thread: thread) }
         return
       case .adapterError:
         await context.diagnostics.recordError(
@@ -1929,10 +2157,22 @@ public actor SessionService {
     }
   }
 
+  private func projectBackgroundTaskLoggingFailure(_ raw: AdapterEvent, thread: ConversationThread) async {
+    do {
+      try await projectBackgroundTask(raw, thread: thread)
+    } catch {
+      logger.error(
+        "projection of \(raw.kind.rawValue, privacy: .public) failed: \(String(describing: error), privacy: .public)"
+      )
+      await context.diagnostics.recordError(
+        scope: "projection", code: "internal", message: String(describing: error))
+    }
+  }
+
   /// Writes what a running tool has printed since the last write into its item's `aggregatedOutput` and
   /// announces the item as `tool.started`. An item that has ended, or whose output was cleared (its
   /// completion, its turn's end, a reconcile), is left as it is.
-  private func flushLiveOutput(threadId: String, nativeItemId: String) async {
+  func flushLiveOutput(threadId: String, nativeItemId: String) async {
     outputFlushDue.remove("\(threadId) \(nativeItemId)")
     guard let text = liveOutput[threadId]?[nativeItemId] else { return }
     do {
@@ -1959,7 +2199,7 @@ public actor SessionService {
 
   /// A turn's open work is how many of its agent items are still in progress, counted from the stored
   /// items every time so it never drifts. Written, and published, only when the number changes.
-  private func recountOpenWork(turnId: String, thread: ConversationThread) async throws {
+  func recountOpenWork(turnId: String, thread: ConversationThread) async throws {
     let open = try db.openAgentCount(threadId: thread.id, turnId: turnId)
     guard let current = try db.turn(id: turnId), current.openWork != open else { return }
     guard let updated = try db.updateTurn(id: turnId, { $0.openWork = open }) else { return }
@@ -2126,6 +2366,14 @@ public actor SessionService {
       fields["endedAt"] = .string(Timestamp.now())
       payload = .object(fields)
     }
+    // A step that launched a background task keeps the task's id through the runtime's later writes.
+    if role == .tool, let nativeItemId, payload["backgroundTaskId"] == nil, var fields = payload.objectValue,
+      let taskId = try db.displayItem(threadId: thread.id, nativeItemId: nativeItemId)?
+        .payload["backgroundTaskId"]
+    {
+      fields["backgroundTaskId"] = taskId
+      payload = .object(fields)
+    }
     return try db.upsertDisplayItem(
       threadId: thread.id, turnId: turn?.id, nativeItemId: nativeItemId, role: role, type: type,
       payload: payload,
@@ -2140,7 +2388,7 @@ public actor SessionService {
       guard let thread = try db.thread(connectionId: raw.connectionId, nativeThreadId: nativeThreadId) else {
         return
       }
-      for request in try db.pendingRuntimeRequests(threadId: thread.id) {
+      for request in try db.pendingRuntimeRequests(threadId: thread.id, includeAsync: false) {
         _ = try db.transitionRuntimeRequest(id: request.id, to: .expired)
         await publishVisibleEvent(
           AdapterEvent(
@@ -2160,6 +2408,7 @@ public actor SessionService {
         await publishTurn(.turnStateChanged, updated, thread: thread, payload: ["reason": "runtime_exited"])
       }
       await closeOpenWorkLoggingFailure(threadId: thread.id, reason: "runtime_exited")
+      await context.backgroundTasks?.runtimeEnded(threadId: thread.id, deliberate: false)
       return
     }
     let status = raw.payload["status"]?.stringValue.flatMap(ConnectionStatus.init(rawValue:))
@@ -2171,7 +2420,7 @@ public actor SessionService {
     guard disconnected else { return }
     // The runtime process is gone: its pending requests can never be answered and running turns are
     // of unknown outcome until reconciled. Never assume success or cancellation.
-    for request in try db.pendingRuntimeRequests(connectionId: raw.connectionId) {
+    for request in try db.pendingRuntimeRequests(connectionId: raw.connectionId, includeAsync: false) {
       _ = try db.transitionRuntimeRequest(id: request.id, to: .expired)
       await publishVisibleEvent(
         AdapterEvent(
@@ -2199,6 +2448,16 @@ public actor SessionService {
     } catch {
       await recordOpenWorkFailure(error)
     }
+    if let service = context.backgroundTasks {
+      do {
+        for threadId in Set(try db.openBackgroundTasks().map(\.threadId))
+        where try db.thread(id: threadId)?.connectionId == raw.connectionId {
+          await service.runtimeEnded(threadId: threadId, deliberate: false)
+        }
+      } catch {
+        await recordOpenWorkFailure(error)
+      }
+    }
   }
 
   private func merge(_ base: JSONValue, _ extra: [String: JSONValue]) -> JSONValue {
@@ -2207,7 +2466,7 @@ public actor SessionService {
 }
 
 /// The synchronous callback runs in the event-log actor turn while storage holds the row lease.
-private func publishVisibleEnvelope(
+func publishVisibleEnvelope(
   _ event: AdapterEvent, database: WorkspaceDatabase, eventLog: isolated EventLog
 ) throws {
   if let threadId = event.threadId {

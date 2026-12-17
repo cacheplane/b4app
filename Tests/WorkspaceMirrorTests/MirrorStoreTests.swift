@@ -61,6 +61,21 @@ func change(
       ])
   }
 
+  /// A batch's last change to a task decides what it announces: deleted and written again is a change,
+  /// written and then deleted is a removal.
+  @Test func aTasksLastChangeInABatchDecidesIt() throws {
+    let store = try MirrorStore.inMemory()
+    let fixture = try fixtureAsStored()
+    _ = try store.apply(Array(fixture.prefix(16)))
+    let readded = try store.apply([change("backgroundTasks", "task-1", "delete"), fixture[15]])
+    #expect(readded.touchedTaskIds == ["task-1"] && readded.removedTasks.isEmpty)
+    #expect(try store.backgroundTask(id: "task-1") != nil)
+    let gone = try store.apply([fixture[16], change("backgroundTasks", "task-1", "delete")])
+    #expect(gone.touchedTaskIds.isEmpty)
+    #expect(gone.removedTasks == [.init(id: "task-1", threadId: "thread-1")])
+    #expect(try store.backgroundTask(id: "task-1") == nil)
+  }
+
   @Test func applyingTheFixtureMaterialisesAndSkipsOrphans() throws {
     let store = try MirrorStore.inMemory()
     let batch = try store.apply(try fixtureAsStored())
@@ -88,6 +103,26 @@ func change(
     #expect(orphaned.skipped == 1)
     #expect(orphaned.touchedItems.isEmpty)
     #expect(try store.items(threadId: "missing").isEmpty)
+  }
+
+  @Test func taskRowsApplyOneByOneAndTouchTheirThread() throws {
+    let store = try MirrorStore.inMemory()
+    let fixture = try fixtureAsStored()
+    _ = try store.apply(Array(fixture.prefix(15)))
+    let inserted = try store.apply([fixture[15]])
+    #expect(inserted.skipped == 0 && inserted.undecodableRows == 0)
+    #expect(inserted.touchedTaskIds == ["task-1"] && inserted.touchedThreadIds == ["thread-1"])
+    let updated = try store.apply([fixture[16]])
+    #expect(updated.touchedTaskIds == ["task-1"] && updated.touchedThreadIds == ["thread-1"])
+    let removed = try store.apply([change("backgroundTasks", "task-1", "delete")])
+    #expect(removed.removedTasks == [.init(id: "task-1", threadId: "thread-1")])
+    #expect(removed.touchedTaskIds.isEmpty && removed.touchedThreadIds == ["thread-1"])
+    // A task whose thread is not here is skipped, as an orphan item is.
+    var orphan = try #require(fixture[15].value?.objectValue)
+    orphan["id"] = "task-2"
+    orphan["threadId"] = "missing"
+    #expect(
+      try store.apply([change("backgroundTasks", "task-2", "insert", value: .object(orphan))]).skipped == 1)
   }
 
   @Test func applyIsIdempotentAndUpdatesOneColumn() throws {

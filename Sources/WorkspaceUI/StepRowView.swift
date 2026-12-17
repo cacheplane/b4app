@@ -77,6 +77,7 @@ struct StepRowView: View {
       HStack(alignment: stacked ? .firstTextBaseline : .center, spacing: LLA.Space.s) {
         mark
         title
+        noteText
       }
       .frame(maxWidth: stacked ? nil : .infinity, alignment: .leading)
       time
@@ -92,6 +93,20 @@ struct StepRowView: View {
     .padding(.vertical, LLA.Space.xs)
     .frame(maxWidth: .infinity, minHeight: LLA.Metrics.row, alignment: .leading)
     .contentShape(Rectangle())
+  }
+
+  /// The row's note ("Running in the background") beside the title; the title's label already speaks it
+  /// (`StepRow.spoken`). At accessibility sizes it wraps rather than holding its one-line width.
+  @ViewBuilder private var noteText: some View {
+    if let note = row.note {
+      let stacked = typeSize.isAccessibilitySize
+      Text(note)
+        .font(LLAFont.caption)
+        .foregroundStyle(LLA.Color.muted)
+        .lineLimit(stacked ? nil : 1)
+        .fixedSize(horizontal: !stacked, vertical: true)
+        .accessibilityHidden(true)
+    }
   }
 
   private var title: some View {

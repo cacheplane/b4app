@@ -105,7 +105,8 @@ public actor Router {
       .databaseRestore, .databaseImportSQLite, .hubStatus, .hubLeave, .hubPair, .hubPairStatus,
       .settingsRead, .settingsUpdate, .environmentList, .environmentCreate, .environmentUpdate,
       .environmentRename, .environmentDelete, .threadMarkRead, .usageRead, .connectionUpdate,
-      .credentialRemove, .threadDelete, .threadStart, .viewSettingsGet, .viewSettingsSet:
+      .credentialRemove, .threadDelete, .threadStart, .viewSettingsGet, .viewSettingsSet,
+      .backgroundTaskStop:
       return true
     }
   }
@@ -270,7 +271,8 @@ public actor Router {
       // A caller-chosen thread id is for `thread.start` only.
       var params = try command.params(for: ThreadCreate.self)
       params.threadId = nil
-      return try JSONValue(encoding: try await sessions.threadCreate(params))
+      return try JSONValue(
+        encoding: try await sessions.threadCreate(params, operationId: command.envelope.operationId))
     case .threadDiscover:
       let page = try await sessions.threadDiscover(try command.params(for: ThreadDiscover.self))
       guard !scope.isClosing else { throw WorkspaceError(.signedOut, AccountManager.signedOutMessage) }
@@ -323,7 +325,11 @@ public actor Router {
           fromAnotherDevice: false))
     case .turnInterrupt:
       return try JSONValue(
-        encoding: try await sessions.turnInterrupt(try command.params(for: TurnInterrupt.self)))
+        encoding: try await sessions.turnInterrupt(
+          try command.params(for: TurnInterrupt.self), operationId: command.envelope.operationId))
+    case .backgroundTaskStop:
+      return try JSONValue(
+        encoding: try await scope.backgroundTasks.stop(try command.params(for: BackgroundTaskStop.self)))
     case .turnAbandon:
       return try JSONValue(
         encoding: try await sessions.turnAbandon(try command.params(for: TurnAbandon.self)))

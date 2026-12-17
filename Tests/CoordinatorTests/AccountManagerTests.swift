@@ -559,6 +559,25 @@ private let acme = AuthSession(
     try await ProtocolPermissionTests.verify(reopened, peer)
   }
 
+  @Test(.enabled(if: ProcessInfo.processInfo.environment["B4APP_COORDINATOR_CHECK"] != nil))
+  func coordinatorAgainstPublishedB4() async throws {
+    let rig = try await Self.protocolRig()
+    defer { Task { await rig.close() } }
+    try await ProtocolRuntimeCheck.exercise(rig.accounts.scope())
+  }
+
+  @Test func protocolCoordinatorRequiresObservationAndReconcilesWithoutResending() async throws {
+    let rig = try await Self.protocolRig()
+    defer { Task { await rig.close() } }
+    try await ProtocolOperationTests.verifyCoordinator(in: rig.accounts.scope())
+  }
+
+  @Test func protocolCoordinatorCollectsTheWholePermissionBatch() async throws {
+    let rig = try await Self.protocolRig()
+    defer { Task { await rig.close() } }
+    try await ProtocolPermissionTests.verifyCoordinator(in: rig.accounts.scope())
+  }
+
   @Test func stagedProtocolStartsRespectBusyThreadsAndPreserveRefusedDrafts() async throws {
     let rig = try await Self.protocolRig()
     defer { Task { await rig.close() } }
@@ -827,6 +846,15 @@ private let acme = AuthSession(
         database: endpoint.database, displayName: "Ann", orgName: orgName))
     try registry.activate(id: id, tokenRef: SecretRef.make().rawValue)
     return id
+  }
+
+  @Test func stopWhileSignedOutIsSignedOut() async throws {
+    let rig = try await AccountRig.start()
+    defer { Task { await rig.close() } }
+    let line =
+      #"{"protocolVersion":1,"kind":"command","requestId":"r","operationId":"\#(UUID().uuidString)","method":"backgroundTask.stop","params":{"taskId":"x"}}"#
+    let response = await rig.coordinator.router.dispatch(line: Data(line.utf8))
+    #expect(response.error?.code == .signedOut)
   }
 
   @Test func storeCommandsSignedOut() async throws {

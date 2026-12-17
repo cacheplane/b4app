@@ -21,6 +21,10 @@
       "response": { "toolCalls": [{ "id": "call_fixture_lookup", "name": "fixture_lookup", "arguments": "{\"query\":\"fixture-proof\"}" }] }
     },
     {
+      "match": { "userMessage": "smoke-stop", "hasToolResult": false },
+      "response": { "toolCalls": [{ "id": "call_stop_lookup", "name": "fixture_lookup", "arguments": "{\"query\":\"hold-for-stop\"}" }] }
+    },
+    {
       "match": { "userMessage": "smoke-after-restart" },
       "response": { "content": "The same conversation continued after restart." }
     },

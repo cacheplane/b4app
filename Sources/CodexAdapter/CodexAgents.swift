@@ -93,6 +93,11 @@ public struct CodexAgentTracker: Sendable {
 
   public static func nativeItemId(agent threadId: String) -> String { "agent:\(threadId)" }
 
+  /// A sub-agent's thread: a child, closed or open, or a foreign thread. Its work is its agent's.
+  public func isAgentThread(_ threadId: String) -> Bool {
+    children[threadId] != nil || foreign[threadId] != nil
+  }
+
   // MARK: - Processing
 
   public mutating func process(

@@ -17,6 +17,24 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
 
   public func setThreadPolicy(_ policy: CodexProtocol.ThreadPolicy?) { threadPolicy = policy }
 
+  /// How often a thread with an open task lists its terminals (the background tasks design, "Codex"):
+  /// membership only, since Codex has no push for it. `B4APP_CODEX_TERMINAL_POLL` (seconds, read in
+  /// production too) overrides it; the coordinator's fixture tests shorten it.
+  var terminalPoll: Duration
+
+  /// Shorten (or lengthen) the terminal poll, for tests.
+  func setTerminalPoll(_ interval: Duration) { terminalPoll = interval }
+
+  /// How long `dispose` waits for app-server to leave while a task is open, against 2 s without one.
+  /// Under log-out's 9.5 s work budget (`LogoutTimeouts.standard`), so a sign-out does not cut it off.
+  public static let shutdownGrace = Duration.seconds(8)
+  /// `shutdownGrace`, or `B4APP_CODEX_SHUTDOWN_GRACE` (seconds, read in production too); the
+  /// coordinator's fixture tests shorten it.
+  let shutdownGrace: Duration
+  /// True once `dispose` had to terminate app-server while a task was open: its tasks are lost, not
+  /// stopped.
+  public private(set) var forcedExitWithTasks = false
+
   private struct PendingRequest {
     var id: RpcId
     var method: CodexProtocol.ServerRequestMethod?
@@ -36,8 +54,16 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
   private var loadedThreads: Set<String> = []
   /// The command items each running turn started, by native turn id; dropped when the turn completes.
   private var commandItems: [String: Set<String>] = [:]
+  /// Each main thread's running commands, and the ones handed over as background tasks.
+  private var terminals = CodexTerminalTracker()
+  /// One terminal poll per main thread, by native thread id; the token tells a poll that ended from one
+  /// that replaced it.
+  private var polls: [String: (token: Int, task: Task<Void, Never>)] = [:]
+  private var pollToken = 0
   private var loadedGeneration = 0
   private var pendingRequests: [String: PendingRequest] = [:]
+  /// The async questions this process opened (their item ids): answered with a message, never here.
+  private var asyncQuestions: Set<String> = []
   private var account: CodexAccount?
   /// Sub-agents, the sends not yet answered by a `turn/started`, and what each agent still has pending.
   private var agents = CodexAgentTracker()
@@ -51,7 +77,18 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
     self.executablePath = executablePath
     self.environment = environment
     self.clientVersion = clientVersion
+    terminalPoll = Self.seconds(environment["B4APP_CODEX_TERMINAL_POLL"]) ?? .seconds(10)
+    shutdownGrace = Self.seconds(environment["B4APP_CODEX_SHUTDOWN_GRACE"]) ?? Self.shutdownGrace
     (eventStream, eventContinuation) = AsyncStream<AdapterEvent>.makeStream()
+  }
+
+  /// A duration in seconds from an environment value: finite, above zero and at most 600, or nil (keep
+  /// the default). Zero or less would list without a pause, and "inf" or 1e30 would trap in `Duration`.
+  static func seconds(_ value: String?) -> Duration? {
+    guard let seconds = value.flatMap(Double.init), seconds.isFinite, seconds > 0, seconds <= 600 else {
+      return nil
+    }
+    return .seconds(seconds)
   }
 
   /// Convenience for a connection whose executable was already recorded.
@@ -138,6 +175,8 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
       if case .notification("account/rateLimits/updated", _) = message {
         Task { await self.followRateLimits(generation: generation) }
       }
+      await discoverTerminals(message, generation: generation)
+      if reportTaskFrame(message, generation: generation) { return }
       noteCommands(message)
       if case .notification("serverRequest/resolved", let params) = message {
         let requestId = params["requestId"]
@@ -145,6 +184,11 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
         pendingRequests[key] = nil
       }
       for event in agents.process(message, connectionId: connectionId, generation: generation) {
+        if event.kind == .runtimeRequestOpened, AsyncQuestions.isAsync(event.payload),
+          let id = event.nativeIds["requestId"]
+        {
+          asyncQuestions.insert(id)
+        }
         eventContinuation.yield(event)
       }
       for agent in agents.closedByLastMessage {
@@ -154,6 +198,8 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
       loadedThreads = []
       pendingRequests = [:]
       agents.reset()
+      terminals.reset()
+      cancelPolls()
       let tail = stderrTail.split(separator: "\n").suffix(3).joined(separator: " | ")
       eventContinuation.yield(
         AdapterEvent.connectionChanged(
@@ -382,6 +428,12 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
         if requireIdle, thread["status"]?["type"]?.stringValue != "idle" { throw Self.notIdle }
       }
       loadedThreads.insert(ref.nativeSessionId)
+      // A resumed thread's terminals may have changed while it was not loaded: list them once now.
+      // Its snapshot names only tasks this process handed over, so after a fresh app server it names
+      // none. That is right only because no task row outlives its app server: the coordinator ends
+      // every open row when the runtime exits (`runtimeExited`) or the coordinator starts
+      // (`coordinatorRestarted`). If rows ever survived a restart, this snapshot would end them.
+      startPoll(threadId: ref.nativeSessionId, listFirst: true)
       return result
     } catch {
       let failure = WorkspaceError.from(error)
@@ -597,7 +649,10 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
   /// other error, an invalid params included, is thrown and the delete is tried again.
   public func deleteSession(_ ref: NativeSessionRef) async throws -> SessionDeletion {
     let server = try await ensureStarted()
-    defer { loadedThreads.remove(ref.nativeSessionId) }
+    defer {
+      loadedThreads.remove(ref.nativeSessionId)
+      cancelPoll(threadId: ref.nativeSessionId)
+    }
     if ref.importDirectory != nil {
       do {
         _ = try await ensureLoaded(ref, cwd: nil, server: server, requireIdle: true)
@@ -687,6 +742,7 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
   }
 
   private func noteCommands(_ message: RpcMessage) {
+    terminals.note(message) { agents.isAgentThread($0) }
     guard case .notification(let method, let params) = message else { return }
     switch method {
     case "item/started":
@@ -701,6 +757,194 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
     }
   }
 
+  /// A main thread's turn that completed (not interrupted) with commands still running: they are
+  /// background terminals if the thread's list names them. Each one the list confirms is handed over and
+  /// reported `started`, then the list is the snapshot (`reported: false` when it could not be read),
+  /// all before the turn's own events. Responses do not travel on `server.inbound`, so the wait only holds
+  /// later frames back. An interrupted turn's commands are ended by `interrupt` instead (D-267).
+  private func discoverTerminals(_ message: RpcMessage, generation: Int) async {
+    guard case .notification("turn/completed", let params) = message,
+      let threadId = params["threadId"]?.stringValue, let turnId = params["turn"]?["id"]?.stringValue,
+      params["turn"]?["status"]?.stringValue != "interrupted", !agents.isAgentThread(threadId)
+    else { return }
+    let unfinished = terminals.unfinished(turnId: turnId)
+    guard !unfinished.isEmpty, let server else { return }
+    let listed: [JSONValue]
+    do {
+      // The actor is free while this waits. A send meanwhile steers a turn Codex has completed and is
+      // refused (`notSent`), which is harmless; an `interrupt` of this turn spares what is handed over
+      // here (`endCommands`).
+      let page = try await server.request(
+        "thread/backgroundTerminals/list", ["threadId": .string(threadId)], timeout: .seconds(5))
+      listed = page["data"]?.arrayValue ?? []
+    } catch {
+      logger.warning(
+        "listing the terminals of \(threadId, privacy: .public) failed: \(String(describing: error), privacy: .public)"
+      )
+      eventContinuation.yield(
+        .backgroundTaskSnapshot(
+          connectionId: connectionId, nativeThreadId: threadId, adapterGeneration: generation, nativeIds: [],
+          reported: false))
+      return
+    }
+    var handedOver = false
+    for entry in listed {
+      guard let itemId = entry["itemId"]?.stringValue, let command = unfinished[itemId],
+        let processId = entry["processId"]?.stringValue ?? command.processId
+      else { continue }
+      terminals.handOver(itemId: itemId, processId: processId)
+      handedOver = true
+      let report = CodexTerminalTracker.startedReport(
+        itemId: itemId, processId: processId, turnId: turnId,
+        command: entry["command"]?.stringValue ?? command.command,
+        cwd: entry["cwd"]?.stringValue ?? command.cwd)
+      eventContinuation.yield(
+        .backgroundTaskReported(
+          connectionId: connectionId, nativeThreadId: threadId, adapterGeneration: generation, report))
+    }
+    eventContinuation.yield(
+      .backgroundTaskSnapshot(
+        connectionId: connectionId, nativeThreadId: threadId, adapterGeneration: generation,
+        nativeIds: tasksNamed(by: listed, threadId: threadId), reported: true))
+    if handedOver { startPoll(threadId: threadId, listFirst: false) }
+  }
+
+  /// The thread's tasks among the items a list names, in its order. Any other item it names (a command
+  /// of a running turn, a sub-agent's, one from before this process) is no task and is left out.
+  private func tasksNamed(by listed: [JSONValue], threadId: String) -> [String] {
+    let tasks = terminals.tasks(threadId: threadId)
+    return listed.compactMap { $0["itemId"]?.stringValue }.filter { tasks[$0] != nil }
+  }
+
+  // MARK: - Membership
+
+  /// Starts the thread's poll unless one runs. `listFirst` (after a `thread/resume`) lists before the
+  /// first wait, and replaces a poll already running so the resume's list is never skipped.
+  private func startPoll(threadId: String, listFirst: Bool) {
+    guard !disposed, listFirst || polls[threadId] == nil else { return }
+    polls.removeValue(forKey: threadId)?.task.cancel()
+    pollToken += 1
+    let token = pollToken
+    polls[threadId] = (
+      token,
+      Task { [weak self] in
+        await self?.pollTerminals(threadId: threadId, token: token, listFirst: listFirst)
+      }
+    )
+  }
+
+  /// Lists the thread's terminals every `terminalPoll` while it has a task, and reports each list as a
+  /// snapshot. It ends when the thread has no task left, or when a list names none of them (each one
+  /// vanished: the coordinator's grace ends its row, and its late `item/completed`, if one comes, still
+  /// ends it here). A failed list is an unreported snapshot and the poll goes on. Cancelled at `.exited`,
+  /// at `dispose` and when the thread is deleted; a cancelled poll yields nothing further.
+  ///
+  /// The poll clears its own entry (`token`) as it ends, in the same actor step as its last check, so a
+  /// hand-over can never see an entry that is about to go and skip starting a poll. A task handed over
+  /// while a list was in flight is not in that list, so a list that names none of the tasks ends the
+  /// poll only when no task was handed over meanwhile.
+  private func pollTerminals(threadId: String, token: Int, listFirst: Bool) async {
+    defer { if polls[threadId]?.token == token { polls[threadId] = nil } }
+    if listFirst {
+      let before = Set(terminals.tasks(threadId: threadId).keys)
+      if await listTerminals(threadId: threadId) == false, !handedOver(since: before, threadId: threadId) {
+        return
+      }
+    }
+    while !terminals.tasks(threadId: threadId).isEmpty {
+      try? await Task.sleep(for: terminalPoll)
+      guard !Task.isCancelled, !terminals.tasks(threadId: threadId).isEmpty else { return }
+      let before = Set(terminals.tasks(threadId: threadId).keys)
+      if await listTerminals(threadId: threadId) == false, !handedOver(since: before, threadId: threadId) {
+        return
+      }
+    }
+  }
+
+  /// Whether the thread has a task that was not among `before`.
+  private func handedOver(since before: Set<String>, threadId: String) -> Bool {
+    !Set(terminals.tasks(threadId: threadId).keys).subtracting(before).isEmpty
+  }
+
+  /// One list of the thread's terminals, reported as a snapshot of its tasks. True when it named one of
+  /// them, false when it named none, nil when it could not be read (an unreported snapshot) or the poll
+  /// was cancelled (nothing reported).
+  private func listTerminals(threadId: String) async -> Bool? {
+    guard let server, !Task.isCancelled else { return nil }
+    do {
+      guard let listed = try await listAndReport(threadId: threadId, server: server) else { return nil }
+      return !tasksNamed(by: listed, threadId: threadId).isEmpty
+    } catch {
+      logger.warning(
+        "polling the terminals of \(threadId, privacy: .public) failed: \(String(describing: error), privacy: .public)"
+      )
+      return nil
+    }
+  }
+
+  /// Lists the thread's terminals and reports the list as a snapshot of its tasks; the poll and Stop both
+  /// come here. A list that could not be read is an unreported snapshot, and its error is thrown. Nil,
+  /// with nothing reported, when the calling task was cancelled.
+  private func listAndReport(threadId: String, server: CodexAppServer) async throws -> [JSONValue]? {
+    let listed: [JSONValue]
+    do {
+      let page = try await server.request(
+        "thread/backgroundTerminals/list", ["threadId": .string(threadId)], timeout: .seconds(5))
+      listed = page["data"]?.arrayValue ?? []
+    } catch {
+      guard !Task.isCancelled else { return nil }
+      eventContinuation.yield(
+        .backgroundTaskSnapshot(
+          connectionId: connectionId, nativeThreadId: threadId, adapterGeneration: loadedGeneration,
+          nativeIds: [], reported: false))
+      throw error
+    }
+    guard !Task.isCancelled else { return nil }
+    let named = tasksNamed(by: listed, threadId: threadId)
+    terminals.listed(threadId: threadId, itemIds: Set(named))
+    eventContinuation.yield(
+      .backgroundTaskSnapshot(
+        connectionId: connectionId, nativeThreadId: threadId, adapterGeneration: loadedGeneration,
+        nativeIds: named, reported: true))
+    return listed
+  }
+
+  private func cancelPoll(threadId: String) {
+    polls.removeValue(forKey: threadId)?.task.cancel()
+  }
+
+  private func cancelPolls() {
+    for poll in polls.values { poll.task.cancel() }
+    polls = [:]
+  }
+
+  /// A frame for a terminal handed over to the task table is the task's, not its old turn's: a late
+  /// `item/completed` ends it (`ended`, and the tracker forgets it), and a late output delta is an
+  /// `updated` report for the URL scan. Neither reaches the transcript. True when `message` was one.
+  private func reportTaskFrame(_ message: RpcMessage, generation: Int) -> Bool {
+    guard case .notification(let method, let params) = message, let threadId = params["threadId"]?.stringValue
+    else { return false }
+    let report: BackgroundTaskReport
+    switch method {
+    case "item/completed":
+      guard let item = params["item"], item["type"]?.stringValue == "commandExecution",
+        let itemId = item["id"]?.stringValue, terminals.isTask(itemId)
+      else { return false }
+      terminals.ended(itemId: itemId)
+      report = CodexTerminalTracker.endedReport(itemId: itemId, item: item)
+    case "item/commandExecution/outputDelta":
+      guard let itemId = params["itemId"]?.stringValue, terminals.isTask(itemId) else { return false }
+      guard let delta = params["delta"]?.stringValue, !delta.isEmpty else { return true }
+      report = CodexTerminalTracker.outputReport(itemId: itemId, delta: delta)
+    default:
+      return false
+    }
+    eventContinuation.yield(
+      .backgroundTaskReported(
+        connectionId: connectionId, nativeThreadId: threadId, adapterGeneration: generation, report))
+    return true
+  }
+
   /// Codex 0.166 ends an interrupted turn but leaves its running commands alive as background
   /// terminals. End the ones this turn started; any an earlier turn left running are not touched. A
   /// Codex that refuses the requests (not offered, or not experimental) leaves the stop as it was.
@@ -711,7 +955,8 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
         "thread/backgroundTerminals/list", ["threadId": .string(threadId)])
     else { return }
     for terminal in listed["data"]?.arrayValue ?? [] {
-      guard let itemId = terminal["itemId"]?.stringValue, started.contains(itemId),
+      // A command handed over as a task while the stop waited is the task's now: only its own Stop ends it.
+      guard let itemId = terminal["itemId"]?.stringValue, started.contains(itemId), !terminals.isTask(itemId),
         let processId = terminal["processId"]?.stringValue
       else { continue }
       _ = try? await server.request(
@@ -720,7 +965,43 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
     }
   }
 
+  /// Stops one terminal handed over as a task (the background tasks design, "Codex", Stop), with or
+  /// without a turn running, since it does not go through one. The list comes first and is reported as a
+  /// snapshot, as a poll's is; a terminal it no longer names is gone already, and the coordinator's grace
+  /// ends its row. Otherwise `terminate` by the task's process id (`stopHandle`): its end arrives as the
+  /// late `item/completed` (`reportTaskFrame`), and `terminated: false` (the process was gone) lists again
+  /// and reports that at once. Anything Codex does not answer is `cancellationUnconfirmed`.
+  public func stopBackgroundTask(_ ref: NativeSessionRef, nativeId: String, stopHandle: String?) async throws
+  {
+    let threadId = ref.nativeSessionId
+    do {
+      guard let stopHandle else {
+        throw WorkspaceError(.protocolInvalid, "no process id is known for it")
+      }
+      let server = try await ensureStarted()
+      _ = try await ensureLoaded(ref, cwd: nil, server: server)
+      guard let listed = try await listAndReport(threadId: threadId, server: server) else {
+        throw CancellationError()
+      }
+      guard listed.contains(where: { $0["itemId"]?.stringValue == nativeId }) else { return }
+      let answer = try await server.request(
+        "thread/backgroundTerminals/terminate",
+        ["threadId": .string(threadId), "processId": .string(stopHandle)])
+      if answer["terminated"]?.boolValue == false {
+        _ = try? await listAndReport(threadId: threadId, server: server)
+      }
+    } catch {
+      throw WorkspaceError(
+        .cancellationUnconfirmed,
+        "Codex did not confirm the stop of a background command: \(WorkspaceError.from(error).message)")
+    }
+  }
+
   public func respond(_ ref: RuntimeRequestRef, response: RuntimeResponse) async throws {
+    if asyncQuestions.contains(ref.nativeRequestId) {
+      throw WorkspaceError(
+        .unsupportedCapability, "An async question is answered with a message, not a request response.")
+    }
     guard let server else { throw WorkspaceError(.staleRuntimeRequest, "No Codex process is running.") }
     guard let pending = pendingRequests[ref.nativeRequestId], pending.generation == ref.adapterGeneration
     else {
@@ -776,10 +1057,17 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
 
   public nonisolated func events() -> AsyncStream<AdapterEvent> { eventStream }
 
-  /// Final: the app server stops, and every later call refuses instead of starting another.
+  /// Final: the app server stops, and every later call refuses instead of starting another. While a
+  /// task is open app-server gets `shutdownGrace` to end its terminals and leave (it ends them when its
+  /// stdin closes and sends nothing for them); if it has to be terminated, `forcedExitWithTasks` says
+  /// so, and what its terminals did is unknown. A terminal the thread's latest list no longer named
+  /// is not waited for: its row ends by the coordinator's grace.
   public func dispose() async {
     disposed = true
-    await server?.close()
+    cancelPolls()
+    let withTasks = terminals.hasTasks
+    let leftByItself = await server?.close(grace: withTasks ? shutdownGrace : .seconds(2)) ?? true
+    if withTasks && !leftByItself { forcedExitWithTasks = true }
     server = nil
   }
 }

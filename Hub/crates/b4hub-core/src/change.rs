@@ -26,13 +26,14 @@ pub const MAX_PULL_LIMIT: usize = 1000;
 pub const MAX_PAGE_BYTES: usize = 8 * 1024 * 1024;
 
 /// The tables whose rows sync, in dependency order.
-pub const SYNCED_TABLES: [&str; 10] = [
+pub const SYNCED_TABLES: [&str; 11] = [
     "connections",
     "environments",
     "environmentFolders",
     "threads",
     "turns",
     "displayItems",
+    "backgroundTasks",
     "runtimeRequests",
     "drafts",
     "connectionUsage",
@@ -54,7 +55,7 @@ pub struct TableSpec {
     pub parent: Option<(&'static str, &'static str)>,
 }
 
-const TABLES: [TableSpec; 10] = [
+const TABLES: [TableSpec; 11] = [
     TableSpec {
         name: "connections",
         key: "id",
@@ -117,6 +118,7 @@ const TABLES: [TableSpec; 10] = [
             "userDeletedAt",
             "model",
             "permission",
+            "tasksSeenAt",
         ],
         parent: Some(("connectionId", "connections")),
     },
@@ -153,6 +155,32 @@ const TABLES: [TableSpec; 10] = [
             "sequence",
             "provenance",
             "createdAt",
+        ],
+        parent: Some(("threadId", "threads")),
+    },
+    // A background task (a terminal, an agent, a watch) the runtime started in a thread, written
+    // only by the Mac; `details` is a JSON document.
+    TableSpec {
+        name: "backgroundTasks",
+        key: "id",
+        columns: &[
+            "id",
+            "threadId",
+            "turnId",
+            "displayItemId",
+            "parentTaskId",
+            "runtime",
+            "kind",
+            "nativeId",
+            "stopHandle",
+            "status",
+            "endReason",
+            "title",
+            "details",
+            "stopRequestedAt",
+            "startedAt",
+            "endedAt",
+            "updatedAt",
         ],
         parent: Some(("threadId", "threads")),
     },
@@ -473,9 +501,9 @@ mod tests {
     #[test]
     fn fixture_decodes() {
         let changes: Vec<Change> = serde_json::from_str(FIXTURE).unwrap();
-        assert_eq!(changes.len(), 15);
+        assert_eq!(changes.len(), 17);
         let seqs: Vec<i64> = changes.iter().map(|c| c.device_seq).collect();
-        assert_eq!(seqs, (1..=15).collect::<Vec<_>>());
+        assert_eq!(seqs, (1..=17).collect::<Vec<_>>());
         // Every change names a synced table, and the one big payload is over the limit.
         assert!(changes.iter().all(|c| table_spec(&c.table).is_some()));
         let oversize: Vec<&str> = changes
@@ -502,6 +530,20 @@ mod tests {
             .columns
             .contains(&"environmentId"));
         assert!(!is_scrubbed("connections", "environmentId"));
+        // The Mac's background task: inserted, then asked to stop.
+        let tasks: Vec<(&str, ChangeOp, Option<&str>)> = changes
+            .iter()
+            .filter(|c| c.table == "backgroundTasks")
+            .map(|c| (c.row_id.as_str(), c.op, c.column.as_deref()))
+            .collect();
+        assert_eq!(
+            tasks,
+            vec![
+                ("task-1", ChangeOp::Insert, None),
+                ("task-1", ChangeOp::Update, Some("status"))
+            ]
+        );
+        assert_eq!(changes[15].value.as_ref().unwrap()["details"]["v"], 1);
         // The user's settings: the `view` row inserted, then one column changed.
         let view: Vec<(&str, ChangeOp, Option<&str>)> = changes
             .iter()
@@ -558,6 +600,41 @@ mod tests {
             spec.columns,
             &["connectionId", "reading", "tokens", "updatedAt"]
         );
+    }
+
+    #[test]
+    fn background_tasks_sync_under_their_thread() {
+        let spec = table_spec("backgroundTasks").unwrap();
+        assert_eq!(spec.key, "id");
+        assert_eq!(spec.parent, Some(("threadId", "threads")));
+        assert_eq!(
+            spec.columns,
+            &[
+                "id",
+                "threadId",
+                "turnId",
+                "displayItemId",
+                "parentTaskId",
+                "runtime",
+                "kind",
+                "nativeId",
+                "stopHandle",
+                "status",
+                "endReason",
+                "title",
+                "details",
+                "stopRequestedAt",
+                "startedAt",
+                "endedAt",
+                "updatedAt"
+            ]
+        );
+        assert_eq!(SYNCED_TABLES.len(), 11);
+        assert_eq!(SYNCED_TABLES[6], "backgroundTasks");
+        assert!(table_spec("threads")
+            .unwrap()
+            .columns
+            .contains(&"tasksSeenAt"));
     }
 
     #[test]

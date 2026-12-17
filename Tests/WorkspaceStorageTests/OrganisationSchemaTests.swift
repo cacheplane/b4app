@@ -115,6 +115,7 @@ private func clocks(_ db: WorkspaceDatabase, table: String, rowId: String) throw
       "threads": [
         "title": "'x'", "pinned": "true", "archived": "true", "readTurnId": "'u9'", "environmentId": "'p1'",
         "userDeletedAt": "'2026-11-02T12:00:00.000Z'", "model": "'opus'", "permission": "'plan'",
+        "tasksSeenAt": "'2026-12-15T12:00:00.000Z'",
       ],
       "environments": ["name": "'Renamed'"],
       "drafts": ["threadId": "'t2'", "text": "'again'", "updatedAt": "'later'"],
@@ -157,7 +158,7 @@ private func clocks(_ db: WorkspaceDatabase, table: String, rowId: String) throw
     #expect(
       WorkspaceDatabase.syncedTables.map(\.table) == [
         "connections", "environments", "environmentFolders", "threads", "turns", "displayItems",
-        "runtimeRequests",
+        "backgroundTasks", "runtimeRequests",
         "drafts", "connectionUsage", "viewSettings",
       ])
     let changes = try db.changes(after: 0)
@@ -375,7 +376,7 @@ private func clocks(_ db: WorkspaceDatabase, table: String, rowId: String) throw
       Array(try db.appliedMigrations().dropFirst(10)) == [
         "0011_environments", "0012_app_folders", "0013_view_settings", "0014_connection_commands",
         "0015_density",
-        "0016_turn_open_work", "0017_agent_protocol",
+        "0016_turn_open_work", "0017_agent_protocol", "0018_background_tasks",
       ])
     func scalar(_ sql: String) throws -> Int {
       try db.read { c in try c.execute(sql).rows.first?.text("n").flatMap(Int.init) ?? -1 }

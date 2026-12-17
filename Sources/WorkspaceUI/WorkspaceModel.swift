@@ -68,11 +68,18 @@ public struct ThreadDetail: Sendable, Equatable {
   public var turns: [Turn]
   public var items: [DisplayItem]
   public var requests: [RuntimeRequest]
+  /// The thread's background tasks, sorted by `(startedAt, id)`.
+  public var backgroundTasks: [BackgroundTask] = []
 
   public var activeTurn: Turn? { turns.last { $0.status != .terminal } }
 
   /// Agents the thread's turns started that are still running, summed over its turns.
   public var openWork: Int { turns.reduce(0) { $0 + $1.openWork } }
+
+  /// Rows in the detail's order, `(startedAt, id)`: the one sort every path uses.
+  static func ordered(_ tasks: [BackgroundTask]) -> [BackgroundTask] {
+    tasks.sorted { ($0.startedAt, $0.id) < ($1.startedAt, $1.id) }
+  }
 
   mutating func upsert(_ item: DisplayItem) {
     if let index = items.firstIndex(where: { $0.id == item.id }) {
@@ -108,6 +115,7 @@ public final class WorkspaceModel {
     didSet {
       holdSelectedState()
       syncTabs()
+      forgetSeenFailuresThatEnded()
     }
   }
   public private(set) var diagnostics: DiagnosticsReport?
@@ -126,6 +134,11 @@ public final class WorkspaceModel {
   /// A stop or restart the coordinator refused because a turn is running; the view confirms force.
   public var pendingForceStop: (serverId: String, restart: Bool, threadIds: [String])?
   public private(set) var detail: ThreadDetail?
+  /// Per thread, the async questions open when the owner hid their card (in memory, this device only).
+  var hiddenQuestions: [String: Set<String>] = [:]
+  /// What the owner has chosen and typed on each open async question, by request id (in memory, this
+  /// device only); kept across Hide and leaving the thread, dropped once the question ends here.
+  var questionDrafts: [String: QuestionDraft] = [:]
   /// The open thread's streaming assistant messages, by native item id. Outside `detail`, so a delta
   /// does not reassign it and re-evaluate the whole transcript.
   public let streams: MessageStreamStore
@@ -162,7 +175,7 @@ public final class WorkspaceModel {
   /// always show it. Unlike `isDetailOnScreen`, it stays true while the Mac's window is not key.
   /// The selected thread's hold lasts only while it is true: going back to the list releases it, and
   /// showing the detail again starts a fresh one from the thread's state now.
-  var isDetailColumnShown = true {
+  public internal(set) var isDetailColumnShown = true {
     didSet { if isDetailColumnShown != oldValue { holdSelectedState(restart: true) } }
   }
   /// Every environment with its folders, loaded with the threads and refreshed on `environment.changed`.
@@ -264,7 +277,11 @@ public final class WorkspaceModel {
   public var settingsVisible = false
   public var selectedThreadId: String? {
     didSet {
-      if selectedThreadId != oldValue { holdSelectedState(restart: true) }
+      if selectedThreadId != oldValue {
+        backgroundPage = nil
+        if let oldValue { hiddenQuestions[oldValue] = nil }
+        holdSelectedState(restart: true)
+      }
       if selectedThreadId == nil { leaveTabsToList() }
     }
   }
@@ -446,6 +463,28 @@ public final class WorkspaceModel {
   /// The phone's Stop by thread id, and its answers by request id, while they wait or after they failed.
   public internal(set) var stopStates: [String: ControlState] = [:]
   public internal(set) var answerStates: [String: ControlState] = [:]
+  /// One line under the background view's header after a refused Stop, by thread; the next Stop there
+  /// clears it.
+  public internal(set) var backgroundTaskNotes: [String: String] = [:]
+  /// The rows a Stop's reply returned, by task id: they win over a read that is older than they are.
+  @ObservationIgnored var taskOverlay: [String: BackgroundTask] = [:]
+  /// Task id to thread id for each Stop sent and not yet answered: a read shows those rows as stopping.
+  @ObservationIgnored var pendingStops: [String: String] = [:]
+  /// Thread id to the `tasksSeenAt` last sent for it, kept until its failures are seen to be 0 again.
+  @ObservationIgnored var tasksSeenSent: [String: String] = [:]
+  /// The last ask to show a thread's background tasks (`showBackground(threadId:)`); the Mac's shell
+  /// opens its right panel on a change. Only the palette's command asks.
+  public private(set) var backgroundRequest: BackgroundRequest?
+  /// The thread whose Background page is pushed over it (the iPhone); nil on the Mac and whenever it is not.
+  /// Cleared whenever the selection moves to another value, by a plain open (a notification's or a
+  /// widget's) even of the same thread, when the iPhone returns to the list, and with the workspace.
+  public internal(set) var backgroundPage: String?
+  /// Whether the pending open (`pendingThreadOpen`) was a task notification's: its thread opens with the
+  /// Background page pushed.
+  private var pendingBackgroundOpen = false
+  /// The last ask to scroll the open transcript to a background task's launching step
+  /// (`revealInTranscript(_:)`); `TranscriptView` reacts to a change.
+  public internal(set) var transcriptReveal: TranscriptReveal?
   /// Each Mac's presence by device id, from `host.presence`; only `MirrorTransport` emits it.
   public internal(set) var hostPresence: [String: HostPresence] = [:]
   /// The phone's own hub link, from `host.presence`; nil until reported (always, on the Mac).
@@ -482,7 +521,8 @@ public final class WorkspaceModel {
   @ObservationIgnored private var linkWaiters: [CheckedContinuation<LinkState, Never>] = []
   @ObservationIgnored private var lastComposerChange = Date.distantPast
   /// Threads with a `thread.read` already scheduled; further events inside the window join it.
-  @ObservationIgnored private var refetchTasks: [String: Task<Void, Never>] = [:]
+  // internal for tests
+  @ObservationIgnored var refetchTasks: [String: Task<Void, Never>] = [:]
   /// `"<threadId>/<turnId>"` for every `thread.markRead` sent, so a turn is marked at most once.
   @ObservationIgnored private var markedRead: Set<String> = []
   /// Threads the owner marked unread while open; they stay unread until the thread is opened again
@@ -515,8 +555,12 @@ public final class WorkspaceModel {
   var listLayout: ListLayout {
     ListLayout.build(
       threads: threads.filter { connectionFilter == nil || $0.connectionId == connectionFilter },
-      environments: environments, settings: viewSettings,
-      selection: selectedThreadId.map { ListLayout.Selection(threadId: $0, held: selectionHold) })
+      environments: environments, settings: viewSettings, selection: listSelection)
+  }
+
+  /// The selected thread and its hold, as the list ranks and sizes rows by them.
+  var listSelection: ListLayout.Selection? {
+    selectedThreadId.map { ListLayout.Selection(threadId: $0, held: selectionHold) }
   }
 
   /// Keeps `selectionHold` the most urgent state the selected thread has had since it was selected;
@@ -551,7 +595,8 @@ public final class WorkspaceModel {
       switch pending?.kind {
       case .commandApproval?, .fileChangeApproval?, .toolPermission?: return "Waiting for your approval"
       case .userQuestion?, .elicitation?: return "Has a question for you"
-      case .unknown?, nil: return "Waiting for your input"
+      // The kind is known only for the open thread; another approve thread still says approval.
+      case .unknown?, nil: return state == .approve ? "Waiting for your approval" : "Waiting for your input"
       }
     case .failed, .finished:
       let when = relative(thread.activity?.lastActivityAt)
@@ -567,19 +612,8 @@ public final class WorkspaceModel {
     }
   }
 
-  /// "3 min. ago", or "just now" inside the last minute. The reply's time comes from the Mac's clock,
-  /// which can run a little ahead of the phone's, and the formatter then said "in 0 sec.".
   private func relative(_ timestamp: String?) -> String {
-    guard let timestamp, let date = Self.date(from: timestamp) else { return "" }
-    if now().timeIntervalSince(date) < 60 { return "just now" }
-    let formatter = RelativeDateTimeFormatter()
-    formatter.unitsStyle = .short
-    return formatter.localizedString(for: date, relativeTo: now())
-  }
-
-  private static func date(from timestamp: String) -> Date? {
-    if let date = Timestamp.date(from: timestamp) { return date }
-    return ISO8601DateFormatter().date(from: timestamp)
+    BackgroundTaskTileModel.relative(timestamp, now: now())
   }
 
   /// Sidebar state for one thread: the connection's availability wins over an idle thread, and a
@@ -638,7 +672,7 @@ public final class WorkspaceModel {
         // Who is signed in comes first: nothing of a store is read, or shown, before it is known.
         try await readAccountState(client)
         if showsStore {
-          try await refreshSnapshot()
+          try await refreshSnapshot(settingsFirst: true)
           await refreshAccount()
         }
         let covered = snapshotPosition ?? (hello.epoch, hello.sequence)
@@ -701,11 +735,13 @@ public final class WorkspaceModel {
 
   /// Open a notification or widget's thread after the link is ready. A new thread may reach the
   /// phone's mirror after its notification, so missing phone reads wait briefly for sync to catch up.
-  public func requestOpenThread(_ id: String) {
+  /// `background` is a task notification's open: the thread opens with its Background page pushed.
+  public func requestOpenThread(_ id: String, background: Bool = false) {
     detailRequest += 1
     stopThreadOpen()
     lastError = nil
     pendingThreadOpen = id
+    pendingBackgroundOpen = background
     openRequestedThread()
   }
 
@@ -721,6 +757,7 @@ public final class WorkspaceModel {
     threadOpenTask?.cancel()
     threadOpenTask = nil
     pendingThreadOpen = nil
+    pendingBackgroundOpen = false
   }
 
   private func openRequestedThread() {
@@ -743,15 +780,20 @@ public final class WorkspaceModel {
       while !Task.isCancelled, pendingThreadOpen == id, generation == accountGeneration {
         if await loadDetail(id: id) {
           guard !Task.isCancelled, pendingThreadOpen == id, generation == accountGeneration else { return }
+          let background = pendingBackgroundOpen
           pendingThreadOpen = nil
+          pendingBackgroundOpen = false
           threadOpenTask = nil
           openTab(id, from: .explicit)
+          // A plain open shows the transcript, so it drops a page already up over this same thread.
+          backgroundPage = background ? id : nil
           await markReadIfNeeded(threadId: id)
           return
         }
         guard !Task.isCancelled, pendingThreadOpen == id, generation == accountGeneration else { return }
         if clock.now >= deadline {
           pendingThreadOpen = nil
+          pendingBackgroundOpen = false
           threadOpenTask = nil
           dropSelection(of: id)
           lastError = "This thread is unavailable. Check your connection and try again."
@@ -763,6 +805,15 @@ public final class WorkspaceModel {
         do { try await clock.sleep(until: retryAt, tolerance: nil) } catch { return }
       }
     }
+  }
+
+  /// Asks for the thread's background tasks: the Mac's shell opens its right panel on "tasks". Counted,
+  /// so asking twice asks twice.
+  public func showBackground(threadId: String) {
+    backgroundRequest = BackgroundRequest(threadId: threadId, serial: (backgroundRequest?.serial ?? 0) + 1)
+    #if os(iOS)
+      openBackgroundPage(threadId: threadId)
+    #endif
   }
 
   /// Moves the iPhone to the thread column (the root view watches `detailRequest`).
@@ -859,11 +910,29 @@ public final class WorkspaceModel {
     (accountSource == .host && accountHost == nil) || accountState == .signedIn
   }
 
-  public func refreshSnapshot() async throws {
+  /// `settingsFirst` (the connect path only) reads the view settings after the snapshot answers and shows
+  /// them before its threads, so the list never draws once with the defaults (D-208's follow-up). Not
+  /// before the snapshot: a change another device made before the snapshot's sequence is never replayed
+  /// as an event, so an earlier read could keep the settings from before it. Only while connecting:
+  /// there nothing else touches the model during the read (`observe` has not started and the link is
+  /// not ready), while any other refresh (an event's, a removed server's) must apply its snapshot without
+  /// waiting, or a thread made meanwhile would be overwritten by the older list.
+  public func refreshSnapshot(settingsFirst: Bool = false) async throws {
     guard let client else { return }
     let generation = accountGeneration
     let snapshot = try await client.request(EventsSnapshot.self, EmptyParams())
     guard generation == accountGeneration else { return }
+    // A read that fails, or that a set overtook, is left to `refreshViewSettings` below, as before.
+    var settingsShown = false
+    if settingsFirst {
+      let settingsChanges = viewSettingsChanges
+      let earlySettings = try? await client.request(ViewSettingsGet.self, EmptyParams())
+      guard generation == accountGeneration else { return }
+      if let earlySettings, viewSettingsSetsOut == 0, settingsChanges == viewSettingsChanges {
+        showViewSettings(earlySettings)
+        settingsShown = true
+      }
+    }
     tabsHaveThreads = true
     connections = snapshot.connections
     // Progress from before the snapshot may never see its closing event.
@@ -893,8 +962,10 @@ public final class WorkspaceModel {
     let listed = (try? await client.request(ServerList.self, EmptyParams()).servers) ?? []
     guard generation == accountGeneration else { return }
     servers = listed
-    await refreshViewSettings()
-    guard generation == accountGeneration else { return }
+    if !settingsShown {
+      await refreshViewSettings()
+      guard generation == accountGeneration else { return }
+    }
     await refreshEnvironments()
     guard generation == accountGeneration else { return }
     await client.resetCursor(epoch: snapshot.epoch, sequence: snapshot.sequence)
@@ -1223,7 +1294,8 @@ public final class WorkspaceModel {
       }
       let requests = projectRequests(read, revision: requestRevision)
       let next = ThreadDetail(
-        thread: read.thread, turns: read.turns, items: read.items, requests: requests)
+        thread: read.thread, turns: read.turns, items: read.items, requests: requests,
+        backgroundTasks: readBackgroundTasks(read.backgroundTasks, threadId: id))
       // A reload of the open thread mid-reply keeps the text streamed so far: the next delta appends
       // to it, and only a completion or the turn's end ends it, as without the reload.
       keepStreams(from: detail, to: next)
@@ -1309,7 +1381,8 @@ public final class WorkspaceModel {
     noteThreadList()
     if detail?.thread.id == id {
       let next = ThreadDetail(
-        thread: read.thread, turns: read.turns, items: read.items, requests: requests)
+        thread: read.thread, turns: read.turns, items: read.items, requests: requests,
+        backgroundTasks: readBackgroundTasks(read.backgroundTasks, threadId: id))
       keepStreams(from: detail, to: next)
       detail = next
     }
@@ -1606,6 +1679,10 @@ public final class WorkspaceModel {
     pendingRequestTargets = pendingRequestTargets.filter { $0.value.threadId != threadId }
     requestTargetRevisions[threadId, default: 0] += 1
     stopStates[threadId] = nil
+    backgroundTaskNotes[threadId] = nil
+    tasksSeenSent[threadId] = nil
+    taskOverlay = taskOverlay.filter { $0.value.threadId != threadId }
+    pendingStops = pendingStops.filter { $0.value != threadId }
     refetchTasks.removeValue(forKey: threadId)?.cancel()
     unreadHold.remove(threadId)
     neighbourDetails[threadId] = nil
@@ -1640,9 +1717,16 @@ public final class WorkspaceModel {
 
   // MARK: - Keeping rows current
 
+  /// Changes the open thread's task rows when `threadId` is the open thread.
+  func patchBackgroundTasks(of threadId: String, _ change: ([BackgroundTask]) -> [BackgroundTask]) {
+    guard var current = detail, current.thread.id == threadId else { return }
+    current.backgroundTasks = change(current.backgroundTasks)
+    detail = current
+  }
+
   /// Re-read one thread shortly after an event about it, so its `activity` (and the open thread's
   /// turns and requests) are current. The first event opens a window; the rest join its one read.
-  private func scheduleRefetch(threadId: String) {
+  func scheduleRefetch(threadId: String) {
     guard refetchTasks[threadId] == nil else { return }
     let delay = refetchDelay
     refetchTasks[threadId] = Task { [weak self] in
@@ -1673,13 +1757,16 @@ public final class WorkspaceModel {
     let requests = projectRequests(read, revision: requestRevision)
     if neighbourIds.contains(threadId) {
       showNeighbour(
-        ThreadDetail(thread: read.thread, turns: read.turns, items: read.items, requests: requests),
+        ThreadDetail(
+          thread: read.thread, turns: read.turns, items: read.items, requests: requests,
+          backgroundTasks: ThreadDetail.ordered(read.backgroundTasks)),
         for: threadId, serial: neighbourSerial)
     }
     if var current = detail, current.thread.id == threadId {
       current.turns = read.turns
       current.items = read.items
       current.requests = requests
+      current.backgroundTasks = readBackgroundTasks(read.backgroundTasks, threadId: threadId)
       // No turn runs any more: a stream whose `turn.finished` never arrived does not stay live. A
       // read issued before the running turn was known lacks it, and says nothing about it.
       if current.activeTurn == nil, !predatesRunningTurn(threadId, turns: read.turns) {
@@ -1858,6 +1945,21 @@ public final class WorkspaceModel {
     settle(answered, context: context)
   }
 
+  /// Decline a request: for a Codex async question, Dismiss (nothing is sent to Codex).
+  public func decline(requestId: String) async {
+    guard canRespond(requestId: requestId) else { return }
+    let params = RequestRespond.Params(requestId: requestId, decline: true)
+    if relaysThroughHub {
+      await relayRespond(params)
+      return
+    }
+    let context = requestReplyContext(requestId: requestId)
+    let answered = await perform {
+      try await $0.request(RequestRespond.self, params, options: Self.mutation()).request
+    }
+    settle(answered, context: context)
+  }
+
   /// Transient routing identity for this local call, without retaining the request's payload.
   private struct RequestReplyContext {
     let requestId: String
@@ -1999,6 +2101,8 @@ public final class WorkspaceModel {
         if detail?.thread.id == thread.id { reloadRemoteDraftIfIdle(threadId: thread.id) }
         scheduleRefetch(threadId: thread.id)
       }
+    case .backgroundTaskChanged, .backgroundTaskRemoved:
+      applyBackgroundTask(event)
     case .environmentChanged:
       Task { await refreshEnvironments() }
     case .viewSettingsChanged:
@@ -2235,6 +2339,11 @@ public final class WorkspaceModel {
     viewSettingsSetsOut = 0
     viewSettingsReadOwed = false
     pendingForceStop = nil
+    backgroundTaskNotes = [:]
+    taskOverlay = [:]
+    pendingStops = [:]
+    tasksSeenSent = [:]
+    backgroundPage = nil
     diagnosticsError = nil
     connections = []
     // Before the rows go, so emptying them prunes nothing into the store first.

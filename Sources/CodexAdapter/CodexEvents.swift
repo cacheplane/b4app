@@ -4,6 +4,9 @@ import WorkspaceProtocol
 /// Pure translation from app-server messages to normalized adapter events. Native ids travel in
 /// `nativeIds` (`threadId`, `turnId`, `itemId`, `requestId`); app ids are resolved by the coordinator.
 public enum CodexEventTranslator {
+  /// The method an async question's request is stored under: the tool Codex called.
+  public static let asyncQuestionMethod = "request_user_input_async"
+
   public static func translate(_ message: RpcMessage, connectionId: String, generation: Int) -> [AdapterEvent]
   {
     switch message {
@@ -81,7 +84,22 @@ public enum CodexEventTranslator {
       if type == "userMessage", let clientId = item["clientId"]?.stringValue {
         payload["clientId"] = .string(clientId)
       }
-      return [event(kind, .object(payload), extra: ["itemId": itemId])]
+      let message = event(kind, .object(payload), extra: ["itemId": itemId])
+      // An async question (Codex 0.178.0, `request_user_input_async`): Codex does not wait, and the
+      // owner's answer reaches it as a message. Opened once, when the item completes; never from history.
+      if !started, type == "agentMessage", item["delivery"]?.stringValue == "async",
+        let questions = item["questions"]?.arrayValue, !questions.isEmpty
+      {
+        let opened = event(
+          .runtimeRequestOpened,
+          [
+            "kind": .string(RuntimeRequestKind.userQuestion.rawValue),
+            "method": .string(asyncQuestionMethod), "answerable": true,
+            "request": AsyncQuestions.requestPayload(itemId: itemId, questions: questions),
+          ], extra: ["itemId": itemId, "requestId": itemId])
+        return [message, opened]
+      }
+      return [message]
     case "turn/plan/updated":
       // The whole plan each time: one task list per turn, replaced in place (its id names the turn).
       guard let turnId = ids["turnId"] else { return [] }

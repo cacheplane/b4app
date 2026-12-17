@@ -54,12 +54,16 @@ public enum LLA {
     public static let surfaceRaised = Dynamic(light: 0xECECEE, dark: 0x202022)
     public static let ink = Dynamic(light: 0x0D0D0D, dark: 0xECECEC)
     public static let muted = Dynamic(light: 0x5D5D5D, dark: 0x9C9C9C)
+    /// The thread row's status line: a step lighter than `muted`, 4.5:1 on `surface` and `bg`.
+    public static let subtle = Dynamic(light: 0x6F6F73, dark: 0x86868A)
     public static let rule = Dynamic(light: 0xE8E8E8, dark: 0x262628)
     public static let accent = Dynamic(light: 0x002FA7, dark: 0x7F98E0)
     public static let accentHover = Dynamic(light: 0x00247F, dark: 0xA3B5EA)
     public static let danger = Dynamic(light: 0x962E1F, dark: 0xE07A6A)
     /// The working mark's arc: the same lime in both modes.
     public static let working = Dynamic(light: 0xB4CE37, dark: 0xB4CE37)
+    /// The running accessory glyph's tint: the lime is 1.66:1 on the light surface, so light mode is darker.
+    public static let workingGlyph = Dynamic(light: 0x5F7A10, dark: 0xB4CE37)
     public static let codeBg = Dynamic(light: 0x0D0D0D, dark: 0x161617)
     public static let codeFg = Dynamic(light: 0xECECEC, dark: 0xECECEC)
     /// Code's colours (the Accent family): the card is dark in both modes, so each is one colour. Each
@@ -80,11 +84,15 @@ public enum LLA {
     public static let surfaceRaised = Palette.surfaceRaised.color
     public static let ink = Palette.ink.color
     public static let muted = Palette.muted.color
+    /// The thread row's status line.
+    public static let subtle = Palette.subtle.color
     public static let rule = Palette.rule.color
     public static let accent = Palette.accent.color
     public static let accentHover = Palette.accentHover.color
     public static let danger = Palette.danger.color
     public static let working = Palette.working.color
+    /// The running accessory glyph.
+    public static let workingGlyph = Palette.workingGlyph.color
     public static let codeBg = Palette.codeBg.color
     public static let codeFg = Palette.codeFg.color
     public static let codeKeyword = Palette.codeKeyword.color
@@ -102,6 +110,8 @@ public enum LLA {
     /// Floating menus (the profile menu).
     public static let menu: CGFloat = 12
     public static let pill: CGFloat = 999
+    /// A background task's tile.
+    public static let tile: CGFloat = 20
   }
 
   public enum Space {
@@ -140,6 +150,22 @@ public enum LLA {
     /// The space between consecutive rows in the sidebar's lists: a hairline of space, not a drawn
     /// line. A section gap above a list's first row replaces it (D-208, the owner's changes).
     public static let rowGap: CGFloat = 1
+    /// A background task tile's least side, the gap between tiles, and the padding inside one.
+    public static let tileMin: CGFloat = 128
+    public static let tileGap: CGFloat = 8
+    public static let tilePadding: CGFloat = 12
+    /// The task badge's danger dot, and the space between its ring and count.
+    public static let badgeDot: CGFloat = 6
+    public static let badgeGap: CGFloat = 4
+    #if os(macOS)
+      /// The tile's Stop circle.
+      public static let tileStop: CGFloat = 24
+    #else
+      public static let tileStop: CGFloat = 30
+    #endif
+    /// The Mac's right panel: the rule between it and the detail, and the drag area over that rule.
+    public static let panelRule: CGFloat = 1
+    public static let panelHandle: CGFloat = 8
     /// A tiny row's mark box.
     public static let markTiny: CGFloat = 8
     /// Reading column for transcripts and long copy.

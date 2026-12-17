@@ -335,11 +335,12 @@ In `CodexAdapter` and `CodexAgentTracker`:
 ## URL detection
 
 The service scans a running terminal's output for its first local address: `http://` or `https://`
-followed by `localhost`, `127.0.0.1`, `0.0.0.0` or `[::1]`, an optional port and path. `0.0.0.0` is
-rewritten to `localhost`. It scans at most the first 64 KiB of output and stops at the first match
-or when the task ends; ANSI escapes are stripped first. Claude: by tailing the output file. Codex:
-from the item's output deltas. The match is written once to `details.url`. Nothing else from the
-output is stored or synced.
+followed by `localhost`, `127.0.0.1`, `0.0.0.0`, `[::1]` or `[::]`, an optional port and path.
+`0.0.0.0` and `[::]` (which Python's `http.server` prints by default) are rewritten to `localhost`.
+It scans at most the first 64 KiB of output and stops at the first match or when the task ends; ANSI
+escapes are stripped first. Claude: by tailing the output file. Codex: from the item's output
+deltas. The match is written once to `details.url`. Nothing else from the output is stored or
+synced.
 
 ## Coordinator store
 

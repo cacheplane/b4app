@@ -1,6 +1,6 @@
 # Schema
 
-Written on 2026-12-13 from the migrations up to: coordinator `0017` (registry `0002`), hub `0024`, mirror schema 12. Everything here is read from the migrations and the code that applies them; where they do not say, this file says so. When a migration lands after these, the migration is right and this file is stale.
+Written on 2026-12-15 from the migrations up to: coordinator `0018` (registry `0002`), hub `0024`, mirror schema 13; brought up to hub `0025` on 2026-12-16. Everything here is read from the migrations and the code that applies them; where they do not say, this file says so. When a migration lands after these, the migration is right and this file is stale.
 
 There are three stores:
 
@@ -32,7 +32,7 @@ A clock (`hlc`) is `<12 hex digits of epoch ms>-<4 hex digits of counter>-<devic
 
 `b4app_record_change()` (created in `0002`, replaced in `0004`, `0008`, `0009`, `0011`, `0013`, `0015`) runs `AFTER INSERT OR UPDATE OR DELETE` on every synced table. It writes to `changes`: an insert as the whole row, an update as one row per changed column, a delete as a tombstone. It stamps each change with the session setting `b4app.hlc` (set once per transaction by the coordinator; when missing, a clock is derived from the wall time with counter 0) and `b4app.device_id` (default `local`), and for clocked columns upserts `columnClocks` when the new clock is greater. A session with `b4app.replaying = 'on'` (applying remote changes, restoring) records nothing. The clocked column lists in the function must equal `SyncColumns.clocked` in `WorkspaceProtocol`; a test reads them back. For `viewSettings` an insert records and clocks only the key and the non-null columns (`0013`).
 
-Synced tables, in dependency order (`WorkspaceDatabase.syncedTables`), each with a `<table>Changes` trigger: `connections`, `environments`, `environmentFolders`, `threads`, `turns`, `displayItems`, `runtimeRequests`, `drafts`, `connectionUsage`, `viewSettings`.
+Synced tables, in dependency order (`WorkspaceDatabase.syncedTables`), each with a `<table>Changes` trigger: `connections`, `environments`, `environmentFolders`, `threads`, `turns`, `displayItems`, `backgroundTasks`, `runtimeRequests`, `drafts`, `connectionUsage`, `viewSettings`.
 
 ### Tables (per-account database)
 
@@ -68,7 +68,7 @@ A configured runtime: Codex, Claude Code, B4, or an Agent Protocol peer. Created
 
 #### `threads` (synced)
 
-A conversation on one connection. Created by `0001`; changed by `0004`, `0008`, `0009`, `0011`, `0017`.
+A conversation on one connection. Created by `0001`; changed by `0004`, `0008`, `0009`, `0011`, `0017`, `0018`.
 
 | Column | Type | Null | Notes |
 | --- | --- | --- | --- |
@@ -85,6 +85,7 @@ A conversation on one connection. Created by `0001`; changed by `0004`, `0008`, 
 | `readTurnId` | text | yes | the read marker, the turn read through (`0004`, backfilled to the latest terminal turn); clocked |
 | `userDeletedAt` | text | yes | set when the owner deletes the thread; never cleared (`0008`); clocked |
 | `model`, `permission` | text | yes | the composer's choice (`0009`); clocked |
+| `tasksSeenAt` | text | yes | when the owner last looked at the thread's background tasks (`0018`); clocked and phone-writable |
 
 UNIQUE (`connectionId`, `nativeScope`, `nativeThreadId`); index `threadsByConnection` (`connectionId`, `updatedAt`); `threads_protocol_owner_key` UNIQUE (`id`, `connectionId`) (`0017`, for the protocol tables' foreign keys).
 
@@ -108,6 +109,27 @@ Index `turnsByThread` (`threadId`, `createdAt`); `turns_protocol_owner_key` UNIQ
 #### `displayItems` (synced)
 
 One transcript item. Created by `0001`. Columns: `id` text PK; `threadId` text not null, FK `threads` CASCADE; `turnId` text null, FK `turns` SET NULL; `nativeItemId` text null; `role`, `type` text not null; `payload` jsonb not null (over 1 MiB travels truncated, `SyncFilter`); `sequence` integer not null; `provenance` text not null, CHECK `live`, `snapshot`, `cache`; `createdAt` text not null. UNIQUE (`threadId`, `sequence`).
+
+#### `backgroundTasks` (synced)
+
+A long-running thing a turn left behind: a dev server, a watched command, a sub-agent's shell. Created by `0018`. Only the owning Mac writes it, so no column is clocked (a change logs whole on insert and per column on update, and a remote change to it is skipped); it goes to the hub whole (`SyncFilter` does not truncate it).
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | text | PK | |
+| `threadId` | text | no | FK `threads` ON DELETE CASCADE; index `backgroundTasksByThread` |
+| `turnId`, `displayItemId` | text | yes | no foreign key: a history reload rewrites a thread's items and the task outlives them |
+| `parentTaskId` | text | yes | the task that started this one |
+| `runtime`, `kind`, `nativeId` | text | no | UNIQUE (`threadId`, `nativeId`) |
+| `stopHandle` | text | yes | what the adapter needs to stop it |
+| `status` | text | no | `running`, `stopping`, `completed`, `failed`, `stopped`, `lost` |
+| `endReason` | text | yes | `exited`, `userStop`, `modelStop`, `threadDeleted`, `runtimeStopped`, `runtimeExited`, `coordinatorRestarted`, `vanished`, `evicted`, `unknown` |
+| `title` | text | no | default `''` |
+| `details` | jsonb | no | default `{}`; `{"v": 1, "command", "cwd", "url", "exitCode", "monitor", "backgroundedBy"}` |
+| `stopRequestedAt`, `endedAt` | text | yes | |
+| `startedAt`, `updatedAt` | text | no | |
+
+A finished row is kept 24 hours after `endedAt`, then removed.
 
 #### `runtimeRequests` (synced)
 
@@ -198,9 +220,9 @@ The hub this account's Mac is linked to, at most one row. Created by `0003`; `ow
 ### How migrations are applied
 
 - `b4hub migrate` runs sqlx's embedded migrator (`sqlx::migrate!()`, ledger `_sqlx_migrations`) as the owner, then creates or updates the `b4hub_app` role (SCRAM verifier only) and grants it `SELECT, INSERT, UPDATE, DELETE` on all tables and default privileges for later ones, revoking writes on `_sqlx_migrations` and `hub_settings`. `0018` runs through a guard (`migrate/environment_history.rs`).
-- sqlx stores each applied migration's checksum and refuses a database whose applied migration has changed. D-178: never edit a migration once it is on `main`; `Hub/crates/b4hub-db/tests/migrations_frozen.rs` pins the SHA-256 of every file and fails on a change, a removal, or an unpinned new file. All 24 are pinned.
+- sqlx stores each applied migration's checksum and refuses a database whose applied migration has changed. D-178: never edit a migration once it is on `main`; `Hub/crates/b4hub-db/tests/migrations_frozen.rs` pins the SHA-256 of every file and fails on a change, a removal, or an unpinned new file. All 25 are pinned.
 - Numbers have gaps in history only (branches claimed numbers in parallel; several migrations' comments say so); sqlx applies whatever the ledger lacks, in order.
-- `0018` to `0024` reached production with `hub-v0.6.0` on 2026-12-14 UTC (`docs/verification/2026-12-13-hub-v0-6-0-on-production.md`); `hub-v0.5.2` ended at `0017`.
+- `0018` to `0024` reached production with `hub-v0.6.0` on 2026-12-14 UTC (`docs/verification/2026-12-13-hub-v0-6-0-on-production.md`); `hub-v0.5.2` ended at `0017`. `0025` reached production with `hub-v0.7.0` on 2026-12-16 UTC (`docs/verification/2026-12-16-hub-v0-7-0-on-production.md`).
 
 ### Tenancy and row-level security
 
@@ -243,10 +265,11 @@ The mirrored tables hold the Mac's synced rows, with the Mac's quoted camelCase 
 | Table | Key | Created | Columns beyond the Mac's `0001` set, by migration |
 | --- | --- | --- | --- |
 | `connections` | `id` | `0002` | `environmentId` (`0004` as `projectId`, renamed `0018`), `models` (`0017`), `commands` (`0021`), `peerProfile`, `agentId`, `protocolRetiredAt`, `protocolRetiredReason` (`0024`). No `authMode` or `authHeaderName`: auth stays on the Mac |
-| `threads` | `id` | `0002` | `environmentId`, `readTurnId` (`0003`; renamed `0018`), `userDeletedAt` (`0011`), `model`, `permission` (`0017`) |
+| `threads` | `id` | `0002` | `environmentId`, `readTurnId` (`0003`; renamed `0018`), `userDeletedAt` (`0011`), `model`, `permission` (`0017`), `tasksSeenAt` text null (`0025`; phone-writable, clocked) |
 | `turns` | `id` | `0002` | `openWork` integer null, `origin` text null (`0023`); index `turns_by_thread` (`org_id`, `user_id`, `threadId`) (`0013`) |
 | `displayItems` | `id` | `0002` | none |
 | `runtimeRequests` | `id` | `0002` | index `runtimeRequests_by_thread` (`0013`) |
+| `backgroundTasks` | `id` | `0025` | `threadId`, `turnId`, `displayItemId`, `parentTaskId`, `runtime`, `kind`, `nativeId`, `stopHandle`, `status`, `endReason`, `title`, `details` jsonb, `stopRequestedAt`, `startedAt`, `endedAt`, `updatedAt`; indexes `backgroundTasks_by_user` and `backgroundTasks_by_thread`. Mac-written only; the same migration widens `notifications_sent.kind` to `request`, `turn` or `task` |
 | `drafts` | `threadId` | `0002` | none |
 | `environments` | `id` | `0003` as `projects`, renamed `0018` | `id`, `name`, `manual`, `createdAt`, `updatedAt` |
 | `environmentFolders` | `id` | `0003` as `projectFolders`, renamed `0018` | `id`, `environmentId`, `path`, `createdAt` |
@@ -260,7 +283,7 @@ The mirrored tables hold the Mac's synced rows, with the Mac's quoted camelCase 
 | Table | Migrations | Columns and keys | What a row is |
 | --- | --- | --- | --- |
 | `push_tokens` | `0012` | `device_id` uuid PK FK `devices`; `org_id` FK; `token`; `environment` CHECK `sandbox`/`production`; `bundle_id`; `updated_at`; index on `org_id`. RLS | one APNs token per iOS device |
-| `notifications_sent` | `0012`, `0013` | `org_id`; `kind` CHECK `request`/`turn`; `row_id`; `user_id`; `thread_id`; `reason`; `sent_at`; `withdrawn_at` null (`0013`). PK (`org_id`, `kind`, `row_id`); index (`org_id`, `sent_at`); partial index `notifications_sent_outstanding` (`org_id`, `thread_id`) WHERE `withdrawn_at IS NULL`. RLS | the at-most-once ledger of what the hub decided to notify about, and its withdrawal |
+| `notifications_sent` | `0012`, `0013`, `0025` | `org_id`; `kind` CHECK `request`/`turn`/`task` (`task` since `0025`: a failed or lost background task, keyed `task:<id>`); `row_id`; `user_id`; `thread_id`; `reason`; `sent_at`; `withdrawn_at` null (`0013`). PK (`org_id`, `kind`, `row_id`); index (`org_id`, `sent_at`); partial index `notifications_sent_outstanding` (`org_id`, `thread_id`) WHERE `withdrawn_at IS NULL`. RLS | the at-most-once ledger of what the hub decided to notify about, and its withdrawal |
 
 #### Hub-wide and relay
 
@@ -276,20 +299,21 @@ The mirrored tables hold the Mac's synced rows, with the Mac's quoted camelCase 
 
 ### How migrations are applied
 
-- `MirrorSchema.migrations` is an ordered list of statement lists keyed by the `PRAGMA user_version` each leaves behind; the current version is the last one, 12.
+- `MirrorSchema.migrations` is an ordered list of statement lists keyed by the `PRAGMA user_version` each leaves behind; the current version is the last one, 13 (background tasks, `threads.tasksSeenAt` and `syncState.snapshotOwed`).
 - `MirrorStore.prepare` (`MirrorMigrations.swift`) runs the pending versions inside `BEGIN IMMEDIATE` transactions and sets `user_version`: versions up to 11 in one, with foreign keys on (version 7's renames rely on SQLite rewriting foreign keys), then the rest in another with foreign keys off (version 12 rebuilds `connections`), which runs `PRAGMA foreign_key_check` and fails on any bad reference.
 - A file newer than the build, or a migration that fails, raises `needsRebuild(outboxEmpty:)`. A rebuild (only offered when the outbox is empty) deletes the file and starts fresh at the current version, carrying over only the link and the highest `deviceSeq` issued, so the phone keeps its device and never reuses a sequence number; the rows come back from the snapshot.
 - The same D-178 rule applies in spirit: a version's statements are never changed once shipped; a change is a new version. No test pins them by hash.
 
-### Tables (after version 12)
+### Tables (after version 13)
 
 All tables are `STRICT`. Booleans are `INTEGER` 0 or 1 with a CHECK; JSON is `TEXT`. `ownerDeviceId` is the mirror's own column (the device of the row's latest insert), never set by a change.
 
 | Table | Versions | Columns and keys | Differences from the Mac |
 | --- | --- | --- | --- |
 | `connections` | 1, 2, 3, 6, 7, 9, 12 | the Mac's `0001` columns; `ownerDeviceId`; `environmentId`; `models`, `commands` (JSON); `peerProfile`, `agentId`, `protocolRetiredAt`, `protocolRetiredReason`. `kind` CHECK includes `agentProtocol`. Version 12 rebuilt the table (copy, drop, rename) | no `localServers` FK; no `authMode` or `authHeaderName`; the machine-local columns arrive blanked |
-| `threads` | 1, 2, 5, 6, 7 | the Mac's columns: `environmentId` (no FK), `readTurnId`, `userDeletedAt`, `model`, `permission`, plus `ownerDeviceId`. UNIQUE (`connectionId`, `nativeScope`, `nativeThreadId`); FK `connections` RESTRICT; indexes `threadsByConnection`, `threadsByEnvironment` | `environmentId` has no FK: the phone never refuses a thread whose environment has not arrived |
+| `threads` | 1, 2, 5, 6, 7, 13 | the Mac's columns: `environmentId` (no FK), `readTurnId`, `userDeletedAt`, `model`, `permission`, plus `ownerDeviceId`; `tasksSeenAt` TEXT null (13, when the owner last saw the thread's failed tasks). UNIQUE (`connectionId`, `nativeScope`, `nativeThreadId`); FK `connections` RESTRICT; indexes `threadsByConnection`, `threadsByEnvironment` | `environmentId` has no FK: the phone never refuses a thread whose environment has not arrived |
 | `turns` | 1, 11 | the Mac's columns; `openWork` INTEGER null (null reads as 0), `origin` TEXT null; FK `threads` CASCADE; index `turnsByThread` | `openWork` nullable |
+| `backgroundTasks` | 13 | the Mac's columns: `id` PK, `threadId` FK `threads` CASCADE, `turnId`, `displayItemId`, `parentTaskId`, `runtime`, `kind`, `nativeId`, `stopHandle`, `status`, `endReason`, `title`, `details` (JSON), `stopRequestedAt`, `startedAt`, `endedAt`, `updatedAt`; index `backgroundTasksByThread` (`threadId`, `startedAt`) | `turnId` and `displayItemId` have no foreign key, so a task is never refused because its step has not arrived; no UNIQUE on (`threadId`, `nativeId`) |
 | `displayItems` | 1, 3 | the Mac's columns; UNIQUE (`threadId`, `sequence`); index `displayItemsByNativeId` (`threadId`, `nativeItemId`) for the relay's per-delta lookup | extra index |
 | `runtimeRequests` | 1 | the Mac's columns; index `runtimeRequestsByThread` (`threadId`, `createdAt`) | index is on `createdAt`, the Mac's on `state` |
 | `drafts` | 1 | `threadId` PK FK `threads` CASCADE, `text`, `updatedAt` | |
@@ -300,20 +324,20 @@ All tables are `STRICT`. Booleans are `INTEGER` 0 or 1 with a CHECK; JSON is `TE
 | `devices` | 2 | `id` PK, `name`, `platform`, `lastSeenAt`, `revokedAt` | the hub's device list, not the Mac's `devices` |
 | `columnClocks` | 2, 7 | `table`, `rowId`, `column`, `hlc`; PK (`table`, `rowId`, `column`) | same shape as the Mac's |
 | `outbox` | 2, 7 | `deviceSeq` INTEGER PK; `hlc`; `table`; `rowId`; `op` CHECK `insert`/`update` (the phone never deletes); `column` null; `value` null (JSON) | the phone's equivalent of the Mac's `changes`, holding only its own unsent edits |
-| `syncState` | 1, 2 | one row (`id` = 1): `cursor` (the hub feed position), `link` (JSON `MirrorLink`: hub URL, device id and name, `tokenRef`, org, user), `lastDeviceSeq` (high-water mark), `refusedUploads` | the Mac keeps this in `hubLink` |
+| `syncState` | 1, 2, 13 | one row (`id` = 1): `cursor` (the hub feed position), `link` (JSON `MirrorLink`: hub URL, device id and name, `tokenRef`, org, user), `lastDeviceSeq` (high-water mark), `refusedUploads`, `snapshotOwed` (13: set for a file upgraded after it pulled, until `applySnapshot` succeeds) | the Mac keeps this in `hubLink` |
 | `undecodableRows` | 1, 7 | `table`, `rowId`; PK both | rows this build cannot decode, for diagnostics |
 
 The Mac-only tables (`localServers`, `settings`, `usageReadings`, `tokenUsage`, `threadDeletes`, `appFolders`, `hubLink`, the `protocol*` tables) have no mirror.
 
 ## 4. How the three relate
 
-**What syncs.** The ten synced tables (`WorkspaceDatabase.syncedTables` = `MirrorSchema.syncedTables` = the hub's `TableSpec` list): `connections`, `environments`, `environmentFolders`, `threads`, `turns`, `displayItems`, `runtimeRequests`, `drafts`, `connectionUsage`, `viewSettings`. Everything else is local to its store.
+**What syncs.** The coordinator syncs eleven tables (`WorkspaceDatabase.syncedTables`): `connections`, `environments`, `environmentFolders`, `threads`, `turns`, `displayItems`, `backgroundTasks`, `runtimeRequests`, `drafts`, `connectionUsage`, `viewSettings`. The hub's `TableSpec` list holds the same eleven (D-304); `MirrorSchema.syncedTables` names the same eleven, `backgroundTasks` included (mirror schema 13, D-308). Everything else is local to its store.
 
 **Mac to hub.** The trigger writes every change to the Mac's `changes`. `HubSync` sends unsynced rows in `seq` order through `SyncFilter` (`Sources/Coordinator/HubSync/SyncFilter.swift`), which drops non-synced tables, blanks `authReference`, `localServerId` and `target` on a `connections` insert and never sends updates of them or of `authMode`/`authHeaderName`, hashes a `nativeScope` containing `/` to `scope:<16 hex>`, and truncates payloads over 1 MiB. The hub appends to its `changes` (idempotent on `device_id`, `device_seq`), applies each change to its mirrored table if the parent exists and, for clocked columns, if the clock is greater, and answers `acceptedThrough`; the Mac then marks those rows `synced`.
 
 **Hub to devices.** Both the Mac (`HubPull`) and the phone pull `GET /v1/changes?after=<cursor>` by `hub_seq`; the Mac keeps its cursor in `hubLink.cursor`, the phone in `syncState.cursor`. The Mac applies remote changes with `b4app.replaying = 'on'` (so they are not logged again) under the remote-apply lock, merging clocked columns against `columnClocks`. A cursor below `org_sync_horizons.horizon` gets `410 resync_required` and restores from `GET /v1/snapshot`.
 
-**Phone to hub.** The phone writes its edits to its rows and to `outbox` (only the columns in `SyncColumns.phoneWritable`: on `threads` `title`, `pinned`, `archived`, `readTurnId`, `userDeletedAt`, `model`, `permission`; `environments.name`; all of `drafts`; all of `viewSettings`), pushes them with `deviceSeq`, and the hub refuses any other column (`column_not_writable`, `Hub/crates/b4hub-core/src/writable.rs`).
+**Phone to hub.** The phone writes its edits to its rows and to `outbox` (only the columns in `SyncColumns.phoneWritable`: on `threads` `title`, `pinned`, `archived`, `readTurnId`, `userDeletedAt`, `model`, `permission`, `tasksSeenAt`; `environments.name`; all of `drafts`; all of `viewSettings`), pushes them with `deviceSeq`, and the hub refuses any other column (`column_not_writable`, `Hub/crates/b4hub-core/src/writable.rs`).
 
 **Clocks and ownership.** Clocked columns (`SyncColumns.clocked`, the phone-writable ones plus `threads.environmentId`) merge last-writer-wins by `hlc` in all three stores (`columnClocks` on the Mac and phone, `column_clocks` on the hub). `threads.userDeletedAt` is never cleared (`SyncColumns.neverCleared`). Columns written only by the owning Mac (`commands`, `openWork`, `origin`) are not clocked. A row's owner is the device of its latest insert (`owner_device_id` on the hub, `ownerDeviceId` in the mirror on `connections`, `threads`, `environments`); the Mac re-announces its rows when its device changes (`hubLink.ownedAs`, D-184).
 

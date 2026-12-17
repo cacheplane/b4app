@@ -1,4 +1,5 @@
 import CodexAdapter
+import CodexTestSupport
 import Foundation
 import Testing
 import WorkspaceClient
@@ -36,18 +37,38 @@ import WorkspaceProtocol
     let output = try await CommandRunner.run(
       "/usr/bin/env", command,
       options: CommandOptions(timeout: .seconds(180), environment: environment, workingDirectory: cwd))
-    try #require(output.succeeded, "The external session did not finish")
-    let session: String
     if kind == .claude {
+      try #require(output.succeeded, "The external session did not finish")
       let json = try JSONCoding.decoder.decode(JSONValue.self, from: Data(output.stdout.utf8))
-      session = try #require(json["session_id"]?.stringValue)
+      let session = try #require(json["session_id"]?.stringValue)
+      try await verify(session)
     } else {
-      let events = try output.stdout.split(separator: "\n").map {
-        try JSONCoding.decoder.decode(JSONValue.self, from: Data($0.utf8))
+      // exec can fail after creating a thread. Capture its ID before checking the exit status.
+      let session = try #require(codexThreadId(in: output.stdout))
+      try await withCodexTestThread(session, environment: environment) {
+        try #require(output.succeeded, "The external session did not finish")
+        try await verify(session)
       }
-      session = try #require(events.first { $0["type"] == "thread.started" }?["thread_id"]?.stringValue)
     }
 
+    func verify(_ session: String) async throws {
+      try await verifyImport(
+        kind, session: session, cwd: cwd, environment: environment, word: word, prompt: prompt)
+    }
+  }
+
+  private func codexThreadId(in output: String) -> String? {
+    for line in output.split(separator: "\n") {
+      let event = try? JSONCoding.decoder.decode(JSONValue.self, from: Data(line.utf8))
+      if event?["type"] == "thread.started" { return event?["thread_id"]?.stringValue }
+    }
+    return nil
+  }
+
+  private func verifyImport(
+    _ kind: ConnectionKind, session: String, cwd: String, environment: [String: String],
+    word: String, prompt: String
+  ) async throws {
     let h = try await Harness.start()
     let paths = h.coordinator.paths
     let thread: ConversationThread

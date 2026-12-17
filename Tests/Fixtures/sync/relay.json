@@ -93,6 +93,14 @@
  },
  {
   "type": "command",
+  "id": "6e2b9d70-4c1a-4f83-a2d5-3b7c8e9f0a12",
+  "method": "backgroundTask.stop",
+  "params": {
+   "taskId": "task-1"
+  }
+ },
+ {
+  "type": "command",
   "id": "a93f6c1d-8e47-4b2a-95c0-2e1d7b6a4f44",
   "method": "turn.interrupt",
   "params": {

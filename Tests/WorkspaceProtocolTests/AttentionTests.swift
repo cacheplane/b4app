@@ -133,11 +133,12 @@ struct AttentionFixture {
     #expect(Set(f.expected.bands.values) == ["needsInput", "unread", "working", "quiet"])
     #expect(f.connections.map(\.id) == ["conn-attn"])
     #expect(Set(f.threads.map(\.connectionId)) == ["conn-attn"])
-    // A newer thread `updatedAt` must not lift a thread whose activity is oldest.
+    // A newer thread `updatedAt` must not lift a thread whose activity is oldest: only
+    // `t-task-running`, whose activity (its turn's 05:20) is older still, comes after it.
     let stale = try #require(f.threads.first { $0.id == "t-stale-updated" })
     #expect(f.threads.allSatisfy { $0.updatedAt <= stale.updatedAt })
-    #expect(f.expected.order.last == stale.id)
-    #expect(f.expectedOrder.last == stale.id)
+    #expect(Array(f.expected.order.suffix(2)) == [stale.id, "t-task-running"])
+    #expect(Array(f.expectedOrder.suffix(2)) == [stale.id, "t-task-running"])
   }
 
   /// Each way of getting `lastActivityAt` or the latest turn wrong must change a state or the order, so

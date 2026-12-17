@@ -309,7 +309,8 @@ struct MirrorRelayTests {
 
   /// Stop and answer wait 90 s, send and start 30 s; then the phone says "not confirmed" on its own.
   @Test(arguments: [
-    (RelayMethod.turnInterrupt, 90), (.requestRespond, 90), (.turnSend, 30), (.threadStart, 30),
+    (RelayMethod.turnInterrupt, 90), (.requestRespond, 90), (.backgroundTaskStop, 90), (.turnSend, 30),
+    (.threadStart, 30),
   ])
   func aCommandWithNoReplyIsNotConfirmedAfterThePhonesWait(method: RelayMethod, seconds: Int) async throws {
     let h = RelayHarness()

@@ -61,6 +61,7 @@ public enum Method: String, Codable, Sendable, CaseIterable {
   case threadDelete = "thread.delete"
   case viewSettingsGet = "viewSettings.get"
   case viewSettingsSet = "viewSettings.set"
+  case backgroundTaskStop = "backgroundTask.stop"
   /// Relayed from the hub only (`RelayExecutor`); `Router` refuses both over the local socket. Listed so
   /// `MirrorTransport` can serve `thread.start` through the relay.
   case threadStart = "thread.start"
@@ -99,7 +100,8 @@ public enum Method: String, Codable, Sendable, CaseIterable {
       .environmentDelete, .threadMarkRead, .threadStart, .settingsUpdate, .connectionUpdate,
       .accountPasskeyFinish, .accountAppleFinish, .accountCompleteProfile, .accountLogout,
       .accountAddPasskeyFinish, .accountRemoveIdentity, .accountDelete, .accountDismissNotice,
-      .accountAppleLinkFinish, .credentialRemove, .threadDelete, .viewSettingsSet:
+      .accountAppleLinkFinish, .credentialRemove, .threadDelete, .viewSettingsSet,
+      .backgroundTaskStop:
       return true
     case .systemPing, .diagnosticsRead, .connectionList, .connectionCatalog, .threadDiscover, .threadList,
       .draftRead,
@@ -487,11 +489,28 @@ public enum ThreadRead: WorkspaceCommand {
     public var turns: [Turn]
     public var items: [DisplayItem]
     public var requests: [RuntimeRequest]
-    public init(thread: ConversationThread, turns: [Turn], items: [DisplayItem], requests: [RuntimeRequest]) {
+    /// The thread's open background tasks and those that ended within the last 24 hours.
+    public var backgroundTasks: [BackgroundTask]
+    public init(
+      thread: ConversationThread, turns: [Turn], items: [DisplayItem], requests: [RuntimeRequest],
+      backgroundTasks: [BackgroundTask] = []
+    ) {
       self.thread = thread
       self.turns = turns
       self.items = items
       self.requests = requests
+      self.backgroundTasks = backgroundTasks
+    }
+
+    private enum CodingKeys: String, CodingKey { case thread, turns, items, requests, backgroundTasks }
+
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: CodingKeys.self)
+      thread = try c.decode(ConversationThread.self, forKey: .thread)
+      turns = try c.decode([Turn].self, forKey: .turns)
+      items = try c.decode([DisplayItem].self, forKey: .items)
+      requests = try c.decode([RuntimeRequest].self, forKey: .requests)
+      backgroundTasks = try c.decodeIfPresent([BackgroundTask].self, forKey: .backgroundTasks) ?? []
     }
   }
   public static let method = Method.threadRead
@@ -507,9 +526,11 @@ public enum ThreadUpdate: WorkspaceCommand {
     public var archived: Bool?
     public var model: String?
     public var permission: String?
+    /// When the owner last looked at the thread's background tasks.
+    public var tasksSeenAt: String?
     public init(
       threadId: String, title: String? = nil, pinned: Bool? = nil, archived: Bool? = nil,
-      model: String? = nil, permission: String? = nil
+      model: String? = nil, permission: String? = nil, tasksSeenAt: String? = nil
     ) {
       self.threadId = threadId
       self.title = title
@@ -517,6 +538,7 @@ public enum ThreadUpdate: WorkspaceCommand {
       self.archived = archived
       self.model = model
       self.permission = permission
+      self.tasksSeenAt = tasksSeenAt
     }
   }
   public typealias Result = ThreadCreate.Result
@@ -562,6 +584,26 @@ public enum TurnSend: WorkspaceCommand {
     }
   }
   public static let method = Method.turnSend
+}
+
+/// Ask the runtime to stop a background task, or every open task of a thread. The rows come back as
+/// they stand after the request (`stopping`); each ends when the runtime says it ended.
+public enum BackgroundTaskStop: WorkspaceCommand {
+  public struct Params: Codable, Sendable, Equatable {
+    public var taskId: String?
+    public var threadId: String?
+    public var all: Bool?
+    public init(taskId: String? = nil, threadId: String? = nil, all: Bool? = nil) {
+      self.taskId = taskId
+      self.threadId = threadId
+      self.all = all
+    }
+  }
+  public struct Result: Codable, Sendable, Equatable {
+    public var tasks: [BackgroundTask]
+    public init(tasks: [BackgroundTask]) { self.tasks = tasks }
+  }
+  public static let method = Method.backgroundTaskStop
 }
 
 public enum TurnInterrupt: WorkspaceCommand {

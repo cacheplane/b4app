@@ -326,6 +326,8 @@ def start(thread, submission, user=None, previous=None, decisions=None):
     thread.update(current=rid, turnState="running")
     thread["row"].update(status="busy", updated_at=stamp)
     emit(thread, "lifecycle", {"event": "started"})
+    if B4:
+        emit(thread, "lifecycle", {"event": "running"})
     if decisions:
         tool_outcomes(thread, run, decisions)
     thread["pending"] = []
@@ -529,7 +531,8 @@ def cancel(run, query):
         emit(thread, "lifecycle", {"event": "interrupted"})
     else:
         require(run["status"] == "pending", "invalid_argument", 409)
-        settle(thread, run, "user_stop")
+        # The final model step may complete before cooperative Stop takes effect.
+        settle(thread, run, "completed" if os.environ.get("FAKE_B4_FINISH_ON_CANCEL") == "1" else "user_stop")
     effect("cancel")
 
 

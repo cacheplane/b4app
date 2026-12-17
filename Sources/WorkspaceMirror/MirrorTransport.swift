@@ -17,9 +17,10 @@ import WorkspaceSync
 /// uploader. Everything else the phone cannot do answers `unsupported_capability` "… is done on the Mac."
 ///
 /// With a `MirrorRelay` (M8c), `turn.send`, `turn.interrupt`, `request.respond`, `thread.start`,
-/// `turn.lookup`, and the environment edits (`environment.create`, `environment.update`, `environment.delete`) go to the
-/// Mac through the hub: `turn.send` and `thread.start` use the envelope's `operationId` as the relay id
-/// (the Mac's idempotency key), the others a fresh one. An environment the Mac returns is given the owner
+/// `turn.lookup`, `backgroundTask.stop`, and the environment edits (`environment.create`,
+/// `environment.update`, `environment.delete`) go to the Mac through the hub: `turn.send` and
+/// `thread.start` use the envelope's `operationId` as the relay id (the Mac's idempotency key), the
+/// others a fresh one. An environment the Mac returns is given the owner
 /// the mirror knows for it, so an edit never makes a known environment look ownerless; a new environment has
 /// none until its row syncs, which is also when the hub can route to it. The transport
 /// watches the thread read last, and only that one. Relayed events are re-emitted in this transport's
@@ -32,6 +33,8 @@ import WorkspaceSync
 /// - what the relayed events said about the open thread (items, turns, pending requests) is kept in
 ///   memory and merged into `thread.read` until the synced rows catch up, so a re-read never loses an
 ///   item still streaming;
+/// - the rows of a `backgroundTask.stop` reply are announced and held for the open thread until a synced
+///   row is as new (by `updatedAt`), so a stop shows at once;
 /// - a synced row of a message still streaming is announced as `message.started`, so its live text
 ///   keeps going until the relayed completion arrives;
 /// - a catch-up (`payload.catchUp`, the Mac's whole text so far after a relink or a rewatch) resumes the
@@ -57,6 +60,7 @@ public final class MirrorTransport: WorkspaceTransport {
   private let unavailable: String?
   private let relay: MirrorRelay?
   private let now: @Sendable () -> ContinuousClock.Instant
+  private let wallNow: @Sendable () -> Date
   /// The thread to watch, in the order threads are read; one task sends them to the relay.
   private let watchTargets: AsyncStream<String>.Continuation?
   private let tasks = Mutex<[Task<Void, Never>]>([])
@@ -103,6 +107,8 @@ public final class MirrorTransport: WorkspaceTransport {
     /// The live text the model holds for each native item id: what this transport's deltas added since
     /// the model last cleared it (a completion, or the turn finishing). A catch-up resumes from it.
     var shown: [String: String] = [:]
+    /// Rows of the Mac's reply to `backgroundTask.stop`, by task id, until a synced row is as new.
+    var tasks: [String: BackgroundTask] = [:]
   }
 
   struct Placeholder {
@@ -124,6 +130,7 @@ public final class MirrorTransport: WorkspaceTransport {
     .turnSend: .turnSend, .turnInterrupt: .turnInterrupt, .requestRespond: .requestRespond,
     .threadStart: .threadStart, .turnLookup: .turnLookup, .environmentCreate: .environmentCreate,
     .environmentUpdate: .environmentUpdate, .environmentDelete: .environmentDelete,
+    .backgroundTaskStop: .backgroundTaskStop,
   ]
 
   /// The methods the mirror answers; every other one is refused.
@@ -138,7 +145,7 @@ public final class MirrorTransport: WorkspaceTransport {
     switch method {
     case .environmentCreate, .environmentUpdate, .environmentDelete:
       return "Until this iPhone is paired with your Mac's hub, editing environments is done on the Mac."
-    case .turnSend, .turnInterrupt, .requestRespond, .threadStart, .turnLookup:
+    case .turnSend, .turnInterrupt, .requestRespond, .threadStart, .turnLookup, .backgroundTaskStop:
       return "Until this iPhone is paired with your Mac's hub, chatting is done on the Mac."
     case .threadDiscover, .threadImport:
       return "Finding and importing sessions is done on the Mac."
@@ -172,7 +179,8 @@ public final class MirrorTransport: WorkspaceTransport {
   public init(
     store: MirrorStore, version: String, onLocalWrite: (@Sendable () -> Void)? = nil,
     unavailable: String? = nil, relay: MirrorRelay? = nil,
-    now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
+    now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
+    wallNow: @escaping @Sendable () -> Date = { Date() }
   ) {
     (incoming, continuation) = AsyncStream.makeStream(of: Data.self)
     self.store = store
@@ -181,6 +189,7 @@ public final class MirrorTransport: WorkspaceTransport {
     self.unavailable = unavailable
     self.relay = relay
     self.now = now
+    self.wallNow = wallNow
     let targets: AsyncStream<String>?
     if relay != nil {
       let (stream, targetContinuation) = AsyncStream.makeStream(of: String.self)
@@ -261,6 +270,7 @@ public final class MirrorTransport: WorkspaceTransport {
   /// Emits `connection.changed` per touched connection (its status and sign-in, and the whole row, so
   /// a new owner, label, or model list reaches the model as it does from the coordinator),
   /// `environment.changed` per touched environment, `thread.updated` per touched thread (with the row),
+  /// `background_task.changed` per touched task still held and `background_task.removed` per removed one,
   /// `viewSettings.changed` (with the stored settings) when the view settings row was written, and
   /// `message.completed` carrying the `displayItem` for each touched item of the thread last read. Does
   /// nothing once closed.
@@ -293,6 +303,17 @@ public final class MirrorTransport: WorkspaceTransport {
       let event = try? AdapterEvent.viewSettingsChanged(settings)
     {
       events.append(event)
+    }
+    var synced: [(task: BackgroundTask, owner: String)] = []
+    for id in batch.touchedTaskIds.sorted() {
+      guard let task = try? store.backgroundTask(id: id), let thread = try? store.thread(id: task.threadId)
+      else { continue }
+      synced.append((task, thread.connectionId))
+    }
+    var removed: [AdapterEvent] = []
+    for task in batch.removedTasks {
+      let owner = (try? store.thread(id: task.threadId))?.connectionId ?? ""
+      removed.append(.backgroundTaskRemoved(id: task.id, threadId: task.threadId, connectionId: owner))
     }
     var owners: [String: String] = [:]
     for item in batch.touchedItems where owners[item.threadId] == nil {
@@ -334,7 +355,24 @@ public final class MirrorTransport: WorkspaceTransport {
             nativeIds: item.nativeItemId.map { ["itemId": $0] } ?? [:], payload: ["displayItem": payload]))
       }
       catchUp(batch, state: &state)
-      emit(events + open, state: &state)
+      // A stop's reply held for the open thread outlives a synced row older than it, and the event says
+      // what `thread.read` says.
+      var tasks: [AdapterEvent] = []
+      for (task, owner) in synced {
+        var shown = task
+        if let held = state.overlays[task.threadId]?.tasks[task.id] {
+          if held.updatedAt > task.updatedAt {
+            shown = held
+          } else {
+            state.overlays[task.threadId]?.tasks[task.id] = nil
+          }
+        }
+        if let event = try? AdapterEvent.backgroundTaskChanged(shown, connectionId: owner) {
+          tasks.append(event)
+        }
+      }
+      for task in batch.removedTasks { state.overlays[task.threadId]?.tasks[task.id] = nil }
+      emit(events + tasks + removed + open, state: &state)
     }
   }
 
@@ -358,7 +396,7 @@ public final class MirrorTransport: WorkspaceTransport {
         }
       }
       if !overlay.requests.isEmpty || !overlay.resolved.isEmpty,
-        let requests = try? store.requests(threadId: threadId)
+        let requests = try? store.requests(threadId: threadId, includingDismissed: true)
       {
         for request in requests {
           overlay.requests[request.id] = nil
@@ -489,7 +527,7 @@ public final class MirrorTransport: WorkspaceTransport {
       guard
         let thread = try store.updateThread(
           id: params.threadId, title: params.title, pinned: params.pinned, archived: params.archived,
-          model: params.model, permission: params.permission)
+          model: params.model, permission: params.permission, tasksSeenAt: params.tasksSeenAt)
       else { throw WorkspaceError(.notFound, "Thread \(params.threadId) does not exist.") }
       state.wrote = true
       emit([try AdapterEvent.threadUpdated(thread)], state: &state)
@@ -535,9 +573,14 @@ public final class MirrorTransport: WorkspaceTransport {
     var turns = try store.turns(threadId: thread.id)
     var items = try store.items(threadId: thread.id)
     var requests = try store.requests(threadId: thread.id)
+    // A day of ended tasks, as the Mac's `thread.read` answers.
+    let endedSince = Timestamp.string(from: wallNow().addingTimeInterval(-24 * 60 * 60))
+    var tasks = try store.backgroundTasks(threadId: thread.id, endedSince: endedSince)
     guard let overlay else {
-      return ThreadRead.Result(
+      var result = ThreadRead.Result(
         thread: thread, turns: turns, items: items, requests: requests.filter { $0.state == .pending })
+      result.backgroundTasks = tasks
+      return result
     }
     let finished = Set(turns.filter { $0.status == .terminal }.map(\.id))
     for turn in overlay.turns.values {
@@ -556,14 +599,27 @@ public final class MirrorTransport: WorkspaceTransport {
       }
     }
     for request in overlay.requests.values where !requests.contains(where: { $0.id == request.id }) {
+      // A swiped question is gone here, whether or not its row has arrived.
+      if (try? store.isQueuedDismissal(request)) == true { continue }
       requests.append(request)
     }
     turns.sort { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
     items.sort { ($0.sequence, $0.id) < ($1.sequence, $1.id) }
     requests.sort { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
-    return ThreadRead.Result(
+    for task in overlay.tasks.values {
+      if let index = tasks.firstIndex(where: { $0.id == task.id }) {
+        if tasks[index].updatedAt < task.updatedAt { tasks[index] = task }
+      } else if task.endedAt.map({ $0 >= endedSince }) ?? true {
+        // A held reply keeps to the same day of ended tasks as the rows.
+        tasks.append(task)
+      }
+    }
+    tasks.sort { ($0.startedAt, $0.id) < ($1.startedAt, $1.id) }
+    var result = ThreadRead.Result(
       thread: thread, turns: turns, items: items,
       requests: requests.filter { $0.state == .pending && !overlay.resolved.contains($0.id) })
+    result.backgroundTasks = tasks
+    return result
   }
 
   /// Makes `threadId` the open thread: the one whose items are published and the one watched. The
@@ -629,8 +685,41 @@ public final class MirrorTransport: WorkspaceTransport {
       await relay.releaseAutoWatch(started.threadId)
     }
     switch result {
+    case .success(let value) where method == .backgroundTaskStop:
+      try answerStop(requestId, value)
     case .success(let value): try answer(.success(requestId, result: value))
     case .failure(let error): try answer(.failure(requestId, error: error))
+    }
+  }
+
+  /// Answers `backgroundTask.stop` with the Mac's reply. Under one hold of the lock, so the events go out
+  /// ahead of the answer: each returned row newer than the mirror's is held in its thread's overlay (the
+  /// open thread has one) and announced with `background_task.changed`. The answer is the reply unchanged.
+  private func answerStop(_ requestId: String, _ value: JSONValue) throws {
+    // An undecodable reply goes to the caller as it is, with nothing held or announced, on purpose.
+    let returned = (try? value.decode(BackgroundTaskStop.Result.self))?.tasks ?? []
+    try state.withLock { state in
+      guard !state.closed else { throw Self.closedError }
+      var events: [AdapterEvent] = []
+      var owners: [String: String] = [:]
+      for task in returned {
+        // Read under the lock, as `publish` and `thread.read` read: a row sync already applied (and
+        // announced) at or after the reply's is never undone by it.
+        if let stored = try? store.backgroundTask(id: task.id), stored.updatedAt >= task.updatedAt {
+          continue
+        }
+        if owners[task.threadId] == nil {
+          owners[task.threadId] = (try? store.thread(id: task.threadId))?.connectionId ?? ""
+        }
+        state.overlays[task.threadId]?.tasks[task.id] = task
+        if let event = try? AdapterEvent.backgroundTaskChanged(
+          task, connectionId: owners[task.threadId] ?? "")
+        {
+          events.append(event)
+        }
+      }
+      emit(events, state: &state)
+      continuation.yield(try NDJSON.encodeLine(ResponseEnvelope.success(requestId, result: value)))
     }
   }
 

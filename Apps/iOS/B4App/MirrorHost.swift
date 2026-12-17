@@ -87,7 +87,8 @@ extension MirrorAccount: @retroactive AccountHost {}
   /// This phone's APNs token, hex-encoded. Kept in memory only and never logged (D-122).
   @ObservationIgnored private(set) var pushToken: String?
   /// A thread a link asked for before `makeModel` made the model (a cold launch from a tap).
-  @ObservationIgnored private var pendingOpen: String?
+  /// `background` is set when a failed task's notification asked for the thread's Background page.
+  @ObservationIgnored private var pendingOpen: (threadId: String, background: Bool)?
   /// Overlapping wakes share work, but a late arrival still requires a fresh catch-up cycle.
   @ObservationIgnored private let backgroundRefreshes = MirrorRefreshCoordinator()
 
@@ -223,9 +224,9 @@ extension MirrorAccount: @retroactive AccountHost {}
     model.accountHost = account
     self.model = model
     refreshHostState()
-    if let id = pendingOpen {
+    if let pending = pendingOpen {
       pendingOpen = nil
-      model.requestOpenThread(id)
+      model.requestOpenThread(pending.threadId, background: pending.background)
     }
     if isSignedIn { requestNotifications() }
     return model
@@ -388,6 +389,12 @@ extension MirrorAccount: @retroactive AccountHost {}
   /// Asks to show notifications, then registers for remote ones whatever the answer: a background
   /// push still refreshes the mirror and the widget when alerts are off.
   func requestNotifications() {
+    // A question's notification (the hub's `aps.category` "question") reports being swiped away, which
+    // dismisses a Codex async question (`dismissQuestion(notificationKey:)`).
+    UNUserNotificationCenter.current().setNotificationCategories([
+      UNNotificationCategory(
+        identifier: "question", actions: [], intentIdentifiers: [], options: [.customDismissAction])
+    ])
     Task {
       do {
         _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [
@@ -434,19 +441,27 @@ extension MirrorAccount: @retroactive AccountHost {}
     return true
   }
 
-  /// Opens a thread now, or once `makeModel` has made the model.
-  func open(threadId: String) {
+  /// Opens a thread now, or once `makeModel` has made the model; with `background` its Background
+  /// page opens on top.
+  func open(threadId: String, background: Bool = false) {
     if let model {
-      model.requestOpenThread(threadId)
+      model.requestOpenThread(threadId, background: background)
     } else {
-      pendingOpen = threadId
+      pendingOpen = (threadId, background)
     }
   }
 
-  /// Whether the thread is open and in front of the owner, so a foreground notification for it is
-  /// not shown.
-  func isOnScreen(threadId: String) -> Bool {
+  /// Whether a foreground notification for the thread is not shown. A turn or request notification
+  /// waits on the open thread being in front of the owner (`isDetailOnScreen`, false under the
+  /// Background page); a task's only on that thread's Background page being in front, with the scene
+  /// active and the detail column shown (the page is pushed from the detail column; going back, or
+  /// back to the list, clears `backgroundPage`).
+  func isOnScreen(threadId: String, background: Bool = false) -> Bool {
     guard let model else { return false }
+    if background {
+      return UIApplication.shared.applicationState == .active && model.isDetailColumnShown
+        && model.backgroundPage == threadId
+    }
     return model.isDetailOnScreen && model.selectedThreadId == threadId
   }
 
@@ -469,6 +484,7 @@ extension MirrorAccount: @retroactive AccountHost {}
     let remaining = min(Self.backgroundWait, ContinuousClock.now.duration(to: deadline))
     let caughtUp = await sync.refresh(waitingAtMost: remaining)
     WidgetCenter.shared.reloadAllTimelines()
+    await flushQuestionDismissals()
     await reconcileNotifications()
     if UIApplication.shared.applicationState != .active {
       await controlSync(.suspend)?.value
@@ -576,6 +592,46 @@ extension MirrorAccount: @retroactive AccountHost {}
     var identifier: String
     var key: String?
     var date: Date
+  }
+
+  // MARK: - Swiped questions (the Codex async questions design)
+
+  /// The owner swiped away a question's notification (or cleared it with Clear All): a Codex async
+  /// question with that key is dismissed. The dismissal is queued in the mirror first, so the list, the
+  /// card and the badge drop it at once (or, when its row has not arrived yet, once it does), and then
+  /// sent to the Mac; if that cannot happen now (offline, the Mac asleep, no link in the background), it
+  /// is sent at the next relay connection or refresh.
+  /// Any other notification's swipe changes nothing.
+  func dismissQuestion(notificationKey key: String?) {
+    guard let store, let key, (try? store.queueQuestionDismissal(notificationKey: key)) == true else {
+      return
+    }
+    Self.logger.notice("queued a swiped question's dismissal")
+    // Queued: the notification's callback can complete now. The rest runs on its own, the sync nudged
+    // first so a swipe that came before the question's row (queued unconfirmed) takes effect.
+    Task {
+      let assertion = BackgroundAssertion(name: "Dismiss a question")
+      defer { assertion.end() }
+      await account?.sync?.nudge()
+      try? await model?.refreshSnapshot()
+      WidgetCenter.shared.reloadAllTimelines()
+      await reconcileNotifications()
+      await flushQuestionDismissals()
+    }
+  }
+
+  /// Sends the queued dismissals through the relay (`QuestionDismissalFlusher`).
+  func flushQuestionDismissals() async {
+    guard let store else { return }
+    let relay = self.relay
+    await QuestionDismissalFlusher(store: store) { params in
+      guard let relay else {
+        throw WorkspaceError(.endpointUnavailable, "The relay is not running.")
+      }
+      let reply = await relay.command(
+        id: UUID().uuidString.lowercased(), method: .requestRespond, params: try JSONValue(encoding: params))
+      if case .failure(let error) = reply { throw error }
+    }.flush()
   }
 
   /// A withdrawal push named these keys (`request:<id>`, `turn:<id>`): remove the delivered
@@ -729,6 +785,7 @@ extension MirrorAccount: @retroactive AccountHost {}
   private func relayConnected(_ connected: MirrorRelay) async {
     guard connected === relay else { return }
     await account?.sync?.nudge()
+    await flushQuestionDismissals()
   }
 
   /// Stop a relay whose link has ended, after whatever was decided for it before.
