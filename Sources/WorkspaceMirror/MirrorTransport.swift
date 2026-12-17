@@ -394,7 +394,7 @@ public final class MirrorTransport: WorkspaceTransport {
         }
       }
       if !overlay.requests.isEmpty || !overlay.resolved.isEmpty,
-        let requests = try? store.requests(threadId: threadId)
+        let requests = try? store.requests(threadId: threadId, includingDismissed: true)
       {
         for request in requests {
           overlay.requests[request.id] = nil
@@ -597,6 +597,8 @@ public final class MirrorTransport: WorkspaceTransport {
       }
     }
     for request in overlay.requests.values where !requests.contains(where: { $0.id == request.id }) {
+      // A swiped question is gone here, whether or not its row has arrived.
+      if (try? store.isQueuedDismissal(request)) == true { continue }
       requests.append(request)
     }
     turns.sort { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }

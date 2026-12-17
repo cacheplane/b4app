@@ -83,7 +83,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     }
   }
 
-  /// A tap opens its thread through the same link a widget row uses.
+  /// A tap opens its thread through the same link a widget row uses; a swipe of a question's
+  /// notification dismisses its question.
   nonisolated func userNotificationCenter(
     _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
     withCompletionHandler completionHandler: @escaping @Sendable () -> Void
@@ -91,6 +92,17 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     let userInfo = response.notification.request.content.userInfo
     let threadId = ThreadLink.threadId(fromNotification: userInfo)
     let background = ThreadLink.opensBackground(fromNotification: userInfo)
+    // Swiped away (or cleared): a question's notification dismisses its Codex async question; it opens
+    // nothing.
+    if response.actionIdentifier == UNNotificationDismissActionIdentifier {
+      let key = userInfo["key"] as? String
+      Task { @MainActor in
+        // Queues the dismissal and returns; sending it does not hold the callback.
+        MirrorHost.shared.dismissQuestion(notificationKey: key)
+        completionHandler()
+      }
+      return
+    }
     Task { @MainActor in
       if let threadId, background {
         if MirrorHost.shared.isSignedIn { MirrorHost.shared.open(threadId: threadId, background: true) }

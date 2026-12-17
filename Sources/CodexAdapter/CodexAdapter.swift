@@ -62,6 +62,8 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
   private var pollToken = 0
   private var loadedGeneration = 0
   private var pendingRequests: [String: PendingRequest] = [:]
+  /// The async questions this process opened (their item ids): answered with a message, never here.
+  private var asyncQuestions: Set<String> = []
   private var account: CodexAccount?
   /// Sub-agents, the sends not yet answered by a `turn/started`, and what each agent still has pending.
   private var agents = CodexAgentTracker()
@@ -182,6 +184,11 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
         pendingRequests[key] = nil
       }
       for event in agents.process(message, connectionId: connectionId, generation: generation) {
+        if event.kind == .runtimeRequestOpened, AsyncQuestions.isAsync(event.payload),
+          let id = event.nativeIds["requestId"]
+        {
+          asyncQuestions.insert(id)
+        }
         eventContinuation.yield(event)
       }
       for agent in agents.closedByLastMessage {
@@ -947,6 +954,10 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting {
   }
 
   public func respond(_ ref: RuntimeRequestRef, response: RuntimeResponse) async throws {
+    if asyncQuestions.contains(ref.nativeRequestId) {
+      throw WorkspaceError(
+        .unsupportedCapability, "An async question is answered with a message, not a request response.")
+    }
     guard let server else { throw WorkspaceError(.staleRuntimeRequest, "No Codex process is running.") }
     guard let pending = pendingRequests[ref.nativeRequestId], pending.generation == ref.adapterGeneration
     else {

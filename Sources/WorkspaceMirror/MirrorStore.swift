@@ -261,7 +261,8 @@ public final class MirrorStore: @unchecked Sendable {
       'latestTurnStatus', lt."status",
       'latestTurnOutcome', lt."outcome",
       'pendingRequests', (
-        SELECT count(*) FROM "runtimeRequests" WHERE "threadId" = t."id" AND "state" = 'pending'),
+        SELECT count(*) FROM "runtimeRequests" r WHERE "threadId" = t."id" AND "state" = 'pending'
+          AND NOT \(queuedDismissal)),
       'pendingApprovals', (
         SELECT count(*) FROM "runtimeRequests" WHERE "threadId" = t."id" AND "state" = 'pending'
           AND "kind" IN ('command_approval', 'file_change_approval', 'tool_permission')),
@@ -357,12 +358,16 @@ public final class MirrorStore: @unchecked Sendable {
     }
   }
 
-  /// Every runtime request of the thread, in any state, oldest first.
-  public func requests(threadId: String) throws -> [RuntimeRequest] {
+  /// Every runtime request of the thread, in any state, oldest first, but for the questions whose
+  /// dismissal this phone has queued (a swiped notification): those are gone here already, unless
+  /// `includingDismissed` (the relay's catch-up, which must see every row it holds a copy of).
+  public func requests(threadId: String, includingDismissed: Bool = false) throws -> [RuntimeRequest] {
     try locked {
       try all(
         RuntimeRequest.self, "runtimeRequests",
-        #"SELECT * FROM "runtimeRequests" WHERE "threadId" = ? ORDER BY "createdAt""#, [.text(threadId)])
+        #"SELECT * FROM "runtimeRequests" r WHERE "threadId" = ?"#
+          + (includingDismissed ? "" : " AND NOT " + Self.queuedDismissal) + #" ORDER BY "createdAt""#,
+        [.text(threadId)])
     }
   }
 

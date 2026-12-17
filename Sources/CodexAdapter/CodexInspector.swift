@@ -3,8 +3,9 @@ import WorkspacePlatform
 import WorkspaceProtocol
 
 public enum CodexInspector {
-  /// Oldest Codex CLI line whose app-server surface matches the research baseline (0.166.0, 2026-10-29).
-  public static let minimumVersion = "0.166.0"
+  /// Oldest Codex CLI the app supports: 0.178.0 offers `request_user_input_async` in every mode, which
+  /// the app's questions rest on (the Codex async questions design, 2026-12-16).
+  public static let minimumVersion = "0.178.0"
 
   public static let installGuidance =
     "Install the Codex CLI with `npm install -g @openai/codex` or `brew install --cask codex`, or set an explicit executable path."

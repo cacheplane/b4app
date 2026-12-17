@@ -1,8 +1,8 @@
 import XCTest
 
-/// The iPhone's tab strip (D-288): a glass strip of the other open threads under the composer. The
-/// thread on screen is never in it; a tap switches to a tab, a long press closes one, and the strip
-/// goes while the keyboard is up.
+/// The iPhone's tab strip (D-288, amended by the Codex async questions design): a glass strip of the
+/// open threads under the composer, the one on screen a filled pill (`tab-current`); a tap switches to
+/// a tab, a long press closes one, and the strip goes while the keyboard is up.
 final class TabStripTests: XCTestCase {
   private let first = ("thread-1", "Fix the login bug")
   private let second = ("thread-2", "Layout thread 02")
@@ -60,7 +60,8 @@ final class TabStripTests: XCTestCase {
     XCTAssertTrue(strip.appears(within: 10), "The strip shows under the composer")
     XCTAssertTrue(element(app, "tab-\(first.0)").exists)
     XCTAssertTrue(element(app, "tab-\(second.0)").exists)
-    XCTAssertFalse(element(app, "tab-\(third.0)").exists, "The thread on screen is not in the strip")
+    XCTAssertFalse(element(app, "tab-\(third.0)").exists, "The thread on screen is not a plain tab")
+    XCTAssertTrue(element(app, "tab-current").exists, "The thread on screen is the strip's current tab")
     shot(app, "tab-strip")
 
     // A tap switches to the tab.
@@ -101,7 +102,9 @@ final class TabStripTests: XCTestCase {
     XCTAssertTrue(closeOthers.appears(within: 5), "The long press offers Close other tabs")
     closeOthers.tap()
     XCTAssertTrue(app.navigationBars.staticTexts[third.1].appears(within: 30), "The pressed tab is on screen")
-    XCTAssertTrue(strip.disappears(within: 10), "No other tab is left")
+    XCTAssertTrue(element(app, "tab-\(first.0)").disappears(within: 10), "No other tab is left")
+    XCTAssertTrue(strip.exists, "The strip stays, with the current tab alone")
+    XCTAssertTrue(element(app, "tab-current").exists)
     shot(app, "tab-close-others")
     // The only tab: a swipe left stays, and a swipe right is the system's Back (it is the first tab).
     let left = app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.4))
@@ -111,6 +114,17 @@ final class TabStripTests: XCTestCase {
     XCTAssertTrue(app.navigationBars.staticTexts[third.1].exists, "No tab is right of it")
     swipeBack(app, fromX: app.frame.width * 0.15, y: app.frame.height * 0.4)
     XCTAssertTrue(app.buttons["new-thread-dock"].appears(within: 10), "No tab is left of it")
+    app.terminate()
+  }
+
+  /// A single open thread still shows the strip, with itself as the current tab (so the owner sees
+  /// where they are).
+  @MainActor func testCurrentTabIsDrawn() {
+    let app = launch()
+    open(app, first)
+    XCTAssertTrue(element(app, "tab-strip").appears(within: 10), "The strip shows with one tab")
+    XCTAssertTrue(element(app, "tab-current").exists, "The thread on screen is drawn as the current tab")
+    shot(app, "tab-strip-current")
     app.terminate()
   }
 
@@ -191,14 +205,18 @@ final class TabStripTests: XCTestCase {
     XCTAssertTrue(strip.appears(within: 10), "The strip shows")
     let nearest = element(app, "tab-\(second.0)")
     XCTAssertTrue(nearest.exists)
-    XCTAssertTrue(nearest.isHittable, "The tab beside the hairline can be tapped")
+    XCTAssertTrue(nearest.isHittable, "The tab beside the current tab can be tapped")
     XCTAssertGreaterThan(nearest.frame.width, 150, "The tab's title has room to be read")
     XCTAssertGreaterThanOrEqual(
-      nearest.frame.minX, strip.frame.minX, "The tab beside the hairline is inside the strip")
+      nearest.frame.minX, strip.frame.minX, "The tab beside the current tab is inside the strip")
     XCTAssertLessThanOrEqual(nearest.frame.maxX, strip.frame.maxX)
     XCTAssertLessThan(
       nearest.frame.width, strip.frame.width - 60,
       "A tab leaves room in the strip: its width follows the strip's capped text size")
+    let current = element(app, "tab-current")
+    XCTAssertTrue(current.exists)
+    XCTAssertGreaterThanOrEqual(current.frame.minX, strip.frame.minX, "The current tab is inside the strip")
+    XCTAssertLessThanOrEqual(current.frame.maxX, strip.frame.maxX, "The current tab shows whole")
     shot(app, "tab-strip-largest-text")
     nearest.tap()
     XCTAssertTrue(app.navigationBars.staticTexts[second.1].appears(within: 30), "The tap opens the tab")

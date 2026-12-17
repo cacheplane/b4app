@@ -389,6 +389,12 @@ extension MirrorAccount: @retroactive AccountHost {}
   /// Asks to show notifications, then registers for remote ones whatever the answer: a background
   /// push still refreshes the mirror and the widget when alerts are off.
   func requestNotifications() {
+    // A question's notification (the hub's `aps.category` "question") reports being swiped away, which
+    // dismisses a Codex async question (`dismissQuestion(notificationKey:)`).
+    UNUserNotificationCenter.current().setNotificationCategories([
+      UNNotificationCategory(
+        identifier: "question", actions: [], intentIdentifiers: [], options: [.customDismissAction])
+    ])
     Task {
       do {
         _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [
@@ -478,6 +484,7 @@ extension MirrorAccount: @retroactive AccountHost {}
     let remaining = min(Self.backgroundWait, ContinuousClock.now.duration(to: deadline))
     let caughtUp = await sync.refresh(waitingAtMost: remaining)
     WidgetCenter.shared.reloadAllTimelines()
+    await flushQuestionDismissals()
     await reconcileNotifications()
     if UIApplication.shared.applicationState != .active {
       await controlSync(.suspend)?.value
@@ -585,6 +592,46 @@ extension MirrorAccount: @retroactive AccountHost {}
     var identifier: String
     var key: String?
     var date: Date
+  }
+
+  // MARK: - Swiped questions (the Codex async questions design)
+
+  /// The owner swiped away a question's notification (or cleared it with Clear All): a Codex async
+  /// question with that key is dismissed. The dismissal is queued in the mirror first, so the list, the
+  /// card and the badge drop it at once (or, when its row has not arrived yet, once it does), and then
+  /// sent to the Mac; if that cannot happen now (offline, the Mac asleep, no link in the background), it
+  /// is sent at the next relay connection or refresh.
+  /// Any other notification's swipe changes nothing.
+  func dismissQuestion(notificationKey key: String?) {
+    guard let store, let key, (try? store.queueQuestionDismissal(notificationKey: key)) == true else {
+      return
+    }
+    Self.logger.notice("queued a swiped question's dismissal")
+    // Queued: the notification's callback can complete now. The rest runs on its own, the sync nudged
+    // first so a swipe that came before the question's row (queued unconfirmed) takes effect.
+    Task {
+      let assertion = BackgroundAssertion(name: "Dismiss a question")
+      defer { assertion.end() }
+      await account?.sync?.nudge()
+      try? await model?.refreshSnapshot()
+      WidgetCenter.shared.reloadAllTimelines()
+      await reconcileNotifications()
+      await flushQuestionDismissals()
+    }
+  }
+
+  /// Sends the queued dismissals through the relay (`QuestionDismissalFlusher`).
+  func flushQuestionDismissals() async {
+    guard let store else { return }
+    let relay = self.relay
+    await QuestionDismissalFlusher(store: store) { params in
+      guard let relay else {
+        throw WorkspaceError(.endpointUnavailable, "The relay is not running.")
+      }
+      let reply = await relay.command(
+        id: UUID().uuidString.lowercased(), method: .requestRespond, params: try JSONValue(encoding: params))
+      if case .failure(let error) = reply { throw error }
+    }.flush()
   }
 
   /// A withdrawal push named these keys (`request:<id>`, `turn:<id>`): remove the delivered
@@ -738,6 +785,7 @@ extension MirrorAccount: @retroactive AccountHost {}
   private func relayConnected(_ connected: MirrorRelay) async {
     guard connected === relay else { return }
     await account?.sync?.nudge()
+    await flushQuestionDismissals()
   }
 
   /// Stop a relay whose link has ended, after whatever was decided for it before.

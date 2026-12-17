@@ -2,12 +2,15 @@
   import SwiftUI
   import WorkspaceProtocol
 
-  /// The iPhone's tabs under the composer (D-288): one glass track, scrolling sideways, of the open
-  /// threads other than the one on screen, each its state mark and title, muted. A 1 pt hairline marks
-  /// where the thread on screen sits among them (none in the new-thread composer), and the track scrolls
-  /// to keep it in view. A tap moves to the tab; a long press offers Open, Close tab and Close other
-  /// tabs. No counts, badges or close buttons. Hidden when there is no other tab, and while the keyboard
-  /// is up (`hidden`). A tab whose thread is not listed yet (still settling) is left out.
+  /// The iPhone's tabs under the composer (D-288, amended by the Codex async questions design): one
+  /// glass track, scrolling sideways, of the open threads, each its state mark and title, muted. The
+  /// thread on screen is a filled ink pill in its place, so the owner sees where they are, and the track
+  /// scrolls to keep it in view (none is current in the new-thread composer). The open thread's alerts
+  /// (a hidden question card) lead the track as accent capsules; a tap on one shows what it stands for.
+  /// A tap on a tab moves to it; a long press offers Open, Close tab and Close other tabs. No counts on
+  /// tabs or close buttons. Shown with any tab or alert in it (in a thread, the current tab alone is
+  /// enough); hidden while the keyboard is up (`hidden`). A tab whose thread is not listed yet (still
+  /// settling) is left out.
   ///
   /// The only motion is the glass: the track grows or shrinks as tabs come and go; nothing moves under
   /// Reduce Motion.
@@ -48,6 +51,9 @@
     /// The most a tab's title takes before it truncates: 160 pt at the default size, growing with the
     /// titles' Dynamic Type.
     @ScaledMetric(relativeTo: .subheadline) private var titleMax: CGFloat = 160
+    /// The current tab's title cap, 40% of a tab's: its title is already in the navigation bar above, and
+    /// at the largest text a full-width pill pushed the tab beside it out of the strip.
+    @ScaledMetric(relativeTo: .subheadline) private var currentTitleMax: CGFloat = 64
     /// The track's room at each end, growing with the strip's height so a tab at either end stays
     /// clear of the capsule's rounded ends.
     @ScaledMetric(relativeTo: .subheadline) private var endInset: CGFloat = LLA.Space.m
@@ -55,6 +61,7 @@
     /// reads as scrolled, not clipped.
     @State private var scrolledUnder = ScrolledUnder()
     private static let gapId = "tab-gap"
+    private static let trackId = "tab-track"
     /// How far in from an end its fade runs.
     private static let fade: CGFloat = 32
 
@@ -64,36 +71,42 @@
     }
 
     private enum Entry: Identifiable {
+      case alert(StripAlert)
       case tab(ConversationThread)
-      case gap
-
-      var isTab: Bool { if case .tab = self { true } else { false } }
+      case current(ConversationThread)
 
       var id: String {
         switch self {
+        case .alert(let alert): "alert-\(alert.id)"
         case .tab(let thread): "tab-\(thread.id)"
-        case .gap: CappedTabStrip.gapId
+        case .current: CappedTabStrip.gapId
         }
       }
     }
 
-    /// The listed other tabs in order, with the hairline where the thread on screen sits.
+    /// The open thread's alerts, then the listed tabs in order, the one on screen marked current.
     private var entries: [Entry] {
-      let others = model.tabs.others
       let threads = Dictionary(model.threads.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
       var entries: [Entry] = []
-      for (index, tab) in others.tabs.enumerated() {
-        if index == others.gap { entries.append(.gap) }
-        if let thread = threads[tab.id] { entries.append(.tab(thread)) }
+      let tabs = model.tabs.stripEntries
+      for entry in tabs {
+        if case .current(let id) = entry {
+          entries += model.stripAlerts(threadId: id).map(Entry.alert)
+        }
       }
-      if let gap = others.gap, gap >= others.tabs.count { entries.append(.gap) }
+      for entry in tabs {
+        switch entry {
+        case .tab(let id): if let thread = threads[id] { entries.append(.tab(thread)) }
+        case .current(let id): if let thread = threads[id] { entries.append(.current(thread)) }
+        }
+      }
       return entries
     }
 
     /// Nothing at all when not shown, so the composer's stack keeps no room or spacing for it.
     var body: some View {
       let entries = self.entries
-      if !hidden, entries.contains(where: \.isTab) {
+      if !hidden, !entries.isEmpty {
         GlassEffectContainer {
           track(entries)
             .glassEffect(.regular, in: .capsule)
@@ -116,12 +129,14 @@
           HStack(spacing: LLA.Space.m - 2 * LLA.Space.xs) {
             ForEach(entries) { entry in
               switch entry {
+              case .alert(let alert): alertCapsule(alert)
               case .tab(let thread): tab(thread)
-              case .gap: gap
+              case .current(let thread): currentTab(thread)
               }
             }
           }
           .padding(.horizontal, max(endInset, LLA.Space.m))
+          .id(Self.trackId)
           .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { contentWidth = $0 }
         }
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
@@ -140,8 +155,13 @@
         .clipShape(.capsule)
         .onChange(of: entries.map(\.id), initial: true) { _, ids in
           guard ids.contains(Self.gapId) else { return }
-          // The hairline last: the track's end, so the tab before it shows whole.
-          proxy.scrollTo(Self.gapId, anchor: ids.last == Self.gapId ? .trailing : .center)
+          // The current tab last: the track's very end, its inset included, so the pill is clear of the
+          // trailing fade and the tab beside it shows whole.
+          if ids.last == Self.gapId {
+            proxy.scrollTo(Self.trackId, anchor: .trailing)
+          } else {
+            proxy.scrollTo(Self.gapId, anchor: .center)
+          }
         }
       }
     }
@@ -208,13 +228,52 @@
       .accessibilityIdentifier("tab-\(thread.id)")
     }
 
-    /// Where the thread on screen sits: a 1 by 14 pt hairline.
-    private var gap: some View {
-      Rectangle()
-        .fill(LLA.Color.rule)
-        .frame(width: 1, height: 14)
+    /// The thread on screen: its mark and title on a filled ink pill. A tap does nothing; it is here.
+    private func currentTab(_ thread: ConversationThread) -> some View {
+      let state = Attention.state(of: thread)
+      let title = thread.title.isEmpty ? "Untitled" : thread.title
+      return HStack(spacing: LLA.Space.xs) {
+        ThreadMark(state: state, animated: false, tiny: true)
+        Text(title)
+          .font(LLAFont.smallStrong)
+          .foregroundStyle(LLA.Color.bg)
+          .lineLimit(1)
+          .frame(maxWidth: currentTitleMax, alignment: .leading)
+      }
+      .padding(.horizontal, LLA.Space.m)
+      .padding(.vertical, LLA.Space.xs)
+      .background(Capsule().fill(LLA.Color.ink))
+      .padding(.vertical, LLA.Space.xs)
+      .frame(minHeight: LLA.Metrics.control)
+      .padding(.horizontal, LLA.Space.xs)
+      .accessibilityElement(children: .combine)
+      .accessibilityLabel(title)
+      .accessibilityValue(state.spokenLabel)
+      .accessibilityAddTraits(.isSelected)
+      .accessibilityIdentifier("tab-current")
+    }
+
+    /// An alert of the thread on screen: an accent capsule whose tap shows what it stands for.
+    private func alertCapsule(_ alert: StripAlert) -> some View {
+      Button {
+        if alert.id == "question", let id = model.tabs.current { model.showQuestionCard(threadId: id) }
+      } label: {
+        HStack(spacing: LLA.Space.xs) {
+          Image(systemName: "questionmark.circle.fill").accessibilityHidden(true)
+          Text(alert.text).font(LLAFont.smallStrong).lineLimit(1)
+        }
+        .foregroundStyle(LLA.Color.bg)
+        .padding(.horizontal, LLA.Space.m)
+        .padding(.vertical, LLA.Space.xs)
+        .background(Capsule().fill(LLA.Color.accent))
+        .padding(.vertical, LLA.Space.xs)
+        .frame(minHeight: LLA.Metrics.control)
+        .contentShape(Rectangle())
         .padding(.horizontal, LLA.Space.xs)
-        .accessibilityHidden(true)
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("Codex asked \(alert.text.lowercased()), show")
+      .accessibilityIdentifier("tab-alert-\(alert.id)")
     }
   }
 #endif

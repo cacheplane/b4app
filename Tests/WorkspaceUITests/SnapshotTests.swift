@@ -168,6 +168,33 @@ private let fakeClaude =
     window.close()
     #expect(FileManager.default.fileExists(atPath: "\(dir)/settings-diagnostics-dark.png"))
   }
+
+  /// Codex's async question on the Mac (D-317): the card floating above the composer, then hidden into
+  /// the chip beside the composer's line. `async-question-<card|chip>-<light|dark>.png`.
+  @Test func asyncQuestionCardAndChip() async throws {
+    let dir = ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"]!
+    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    let h = try await ModelHarness.start()
+    defer { Task { await h.stop() } }
+    let model = h.model
+    let codex = try #require(
+      await model.addConnection(kind: .codex, label: "Codex", executablePath: fakeCodex))
+    await model.createThread(connectionId: codex.id, directory: h.workDir, title: "Greeting script")
+    let thread = try #require(model.threads.first { $0.title == "Greeting script" })
+    await model.openThread(id: thread.id)
+    model.composerText = "async ask"
+    await model.send()
+    try await waitUntil("question open") { model.asyncQuestions(threadId: thread.id).count == 1 }
+    let window = SnapshotWindow(rootView: SnapshotShell(model: model))
+    defer { window.close() }
+    for (appearance, suffix) in [(NSAppearance.Name.aqua, "light"), (.darkAqua, "dark")] {
+      window.appearance = NSAppearance(named: appearance)
+      model.showQuestionCard(threadId: thread.id)
+      try await window.capture(to: "\(dir)/async-question-card-\(suffix).png")
+      model.hideQuestionCard(threadId: thread.id)
+      try await window.capture(to: "\(dir)/async-question-chip-\(suffix).png")
+    }
+  }
 }
 
 /// The sidebar and the detail side by side without `NavigationSplitView`, whose sidebar column only

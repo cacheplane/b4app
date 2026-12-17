@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """A stand-in for `codex app-server` used by fixture tests. It speaks the same NDJSON JSON-RPC
-shapes as codex-cli 0.166.0 for the handful of methods the adapter uses, and scripts its behavior
+shapes as codex-cli 0.178.0 for the handful of methods the adapter uses, and scripts its behavior
 from the turn text: "approve" asks for a command approval, "permissions" asks for a permissions
 grant, "question" asks a user question, "hang" waits for turn/interrupt (and takes a turn/steer),
 "partial" streams part of a reply and then waits for turn/interrupt without completing it (as the
@@ -27,6 +27,11 @@ turn, with no `item/completed`, as a terminal Codex lost track of.
 FAKE_CODEX_TERMINATE_FALSE=1 answers `terminate` `{"terminated": false}`, drops the terminal from the
 list and sends no completion, as for a process already gone; FAKE_CODEX_TERMINATE_FAIL=1 refuses it.
 FAKE_CODEX_IGNORE_EOF=1 keeps running after its stdin closes, until it is terminated.
+"async ask" sends an async question (Codex 0.178.0's `request_user_input_async`: an `agentMessage` with
+`delivery: "async"` and `questions`, two options) and waits; a `turn/steer` then echoes the message and
+ends the turn with "Thanks". "async free" asks one with no options, "async two" asks two in two items,
+and "async moveon" asks, runs a command, and completes the turn with a final message. A steer whose
+text has "ask now" asks an async question before the steer is answered.
 Never run in place of the real server for anything the docs call live-tested."""
 import json
 import os
@@ -35,7 +40,7 @@ import threading
 import time
 
 if len(sys.argv) > 1 and sys.argv[1] == "--version":
-    print("codex-cli 0.166.0")
+    print("codex-cli 0.178.0")
     sys.exit(0)
 if len(sys.argv) < 2 or sys.argv[1] != "app-server":
     sys.stderr.write("fake-codex: unsupported arguments\n")
@@ -119,7 +124,7 @@ def thread_record(thread_id, cwd, name=None):
     return {
         "id": thread_id, "sessionId": thread_id, "cwd": cwd, "name": name, "preview": "",
         "status": {"type": "idle"}, "turns": [], "modelProvider": "openai", "model": "gpt-fake",
-        "createdAt": 1, "updatedAt": 1, "ephemeral": False, "cliVersion": "0.166.0", "source": "appServer",
+        "createdAt": 1, "updatedAt": 1, "ephemeral": False, "cliVersion": "0.178.0", "source": "appServer",
         "projectId": None,
     }
 
@@ -142,7 +147,17 @@ def stream_message(thread_id, turn_id, text, phase=None, item_id=None):
     notify("item/completed", {"threadId": thread_id, "turnId": turn_id, "item": message(text), "completedAtMs": 2})
 
 
+def async_question(thread_id, turn_id, n, title, options):
+    """An async question as Codex 0.178.0 completes it (probed 2026-12-16)."""
+    item = {"id": "item_%s_ask%d" % (turn_id, n), "type": "agentMessage", "phase": "final_answer",
+            "delivery": "async", "text": "**%s**" % title, "questions": [{"title": title, "options": options}]}
+    notify("item/started", {"threadId": thread_id, "turnId": turn_id, "startedAtMs": 1,
+                            "item": dict(item, text="")})
+    notify("item/completed", {"threadId": thread_id, "turnId": turn_id, "item": item, "completedAtMs": 2})
+
+
 finished = {}
+asking = set()
 
 
 def rate_limits():
@@ -339,7 +354,7 @@ while True:
     params = msg.get("params") or {}
     if method == "initialize":
         experimental = bool((params.get("capabilities") or {}).get("experimentalApi"))
-        send({"id": req_id, "result": {"userAgent": "fake-codex/0.166.0", "codexHome": "/tmp/fake-codex",
+        send({"id": req_id, "result": {"userAgent": "fake-codex/0.178.0", "codexHome": "/tmp/fake-codex",
                                        "platformFamily": "unix", "platformOs": "macos"}})
         notify("account/updated", {"authMode": "chatgpt", "planType": "plus"})
     elif method == "initialized":
@@ -534,6 +549,23 @@ while True:
                        {"threadId": thread_id, "turnId": turn_id, "itemId": item_id, "delta": piece})
             hanging = (thread_id, turn_id, item_id if "emptied" in text else None)
             continue
+        if "async" in text:
+            if "async free" in text:
+                async_question(thread_id, turn_id, 0, "What should it print?", None)
+            else:
+                async_question(thread_id, turn_id, 0, "Which language should the script use?", ["POSIX shell", "Python"])
+            if "async two" in text:
+                async_question(thread_id, turn_id, 1, "What should it print?", None)
+            if "async moveon" in text:
+                start_command(thread_id, turn_id, "ls", listed=False)
+                notify("item/completed", {"threadId": thread_id, "turnId": turn_id, "completedAtMs": 3,
+                                          "item": command_item(turn_id, "ls", "completed", 0)})
+                stream_message(thread_id, turn_id, "No answer, so I used POSIX shell.", phase="final_answer")
+                finish_turn(thread_id, turn_id, "completed")
+                continue
+            hanging = (thread_id, turn_id)
+            asking.add(turn_id)
+            continue
         if "hang" in text:
             hanging = (thread_id, turn_id)
             compacting = "compacting" in text
@@ -669,6 +701,11 @@ while True:
             send({"id": req_id, "error": {"code": -32600, "message": "expected active turn id `%s` but found `%s`"
                                           % (expected, hanging[1])}})
         else:
+            if "ask now" in params["input"][0]["text"]:
+                # A question asked while the steer is on its way: completed (and given time to be stored)
+                # before the steer is answered.
+                async_question(thread_id, hanging[1], 7, "Asked while you steered?", ["Yes", "No"])
+                time.sleep(0.5)
             send({"id": req_id, "result": {"turnId": hanging[1]}})
             steer_counter += 1
             steered = {"type": "userMessage", "id": "user_steer_%d" % steer_counter,
@@ -676,6 +713,12 @@ while True:
                        "content": [{"type": "text", "text": params["input"][0]["text"], "text_elements": []}]}
             notify("item/started", {"threadId": thread_id, "turnId": hanging[1], "item": steered, "startedAtMs": 1})
             notify("item/completed", {"threadId": thread_id, "turnId": hanging[1], "item": steered, "completedAtMs": 1})
+            if hanging[1] in asking:
+                # The answer to an async question: Codex goes on with it and ends the turn.
+                asking.discard(hanging[1])
+                stream_message(thread_id, hanging[1], "Thanks", phase="final_answer", item_id="item_%s_thanks" % hanging[1])
+                finish_turn(thread_id, hanging[1], "completed")
+                hanging = None
     elif method == "turn/interrupt":
         if hanging and hanging[1] == params.get("turnId") and any(
                 t["itemId"] == "exec-%s" % hanging[1] for t in terminals.get(hanging[0], [])):

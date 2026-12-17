@@ -1060,6 +1060,25 @@ public actor SessionService {
   // MARK: - Turns
 
   public func turnSend(_ params: TurnSend.Params, operationId: String) async throws -> TurnSend.Result {
+    // Any message from the owner answers the thread's open async questions (the owner's rule: only
+    // the owner ends one, by Send, Dismiss, or any message). Only those open before the send: one Codex
+    // asks while the message is on its way has not been seen. A replay of an earlier send ends none, and
+    // nor does a send that throws.
+    if try priorSend(threadId: params.threadId, operationId: operationId) != nil {
+      return try await send(params, operationId: operationId)
+    }
+    let open = ((try? db.pendingRuntimeRequests(threadId: params.threadId)) ?? [])
+      .filter { AsyncQuestions.isAsync($0.payload) }.map(\.id)
+    let result = try await send(params, operationId: operationId)
+    for id in open {
+      // Answered or dismissed meanwhile: that answer stands, and the message was still sent.
+      guard let request = try? db.runtimeRequest(id: id), request.state == .pending else { continue }
+      _ = try? await resolveAsyncQuestion(request, source: "message")
+    }
+    return result
+  }
+
+  private func send(_ params: TurnSend.Params, operationId: String) async throws -> TurnSend.Result {
     let text = params.text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else { throw WorkspaceError(.protocolInvalid, "Turn text must not be empty.") }
     if let thread = try protocolConversationThread(params.threadId) {
@@ -1430,7 +1449,7 @@ public actor SessionService {
           "reason": "turn_active", "turnId": .string(active.id), "status": .string(active.status.rawValue),
         ])
     }
-    for request in try db.pendingRuntimeRequests(threadId: thread.id) {
+    for request in try db.pendingRuntimeRequests(threadId: thread.id, includeAsync: false) {
       _ = try db.transitionRuntimeRequest(id: request.id, to: .expired)
     }
     // The runtime never ended the turn; whatever streamed is of unknown standing and is not stored.
@@ -1658,6 +1677,7 @@ public actor SessionService {
       throw WorkspaceError(.staleRuntimeRequest, "Runtime request \(request.id) is already being answered.")
     }
     defer { answering.remove(request.id) }
+    if AsyncQuestions.isAsync(request.payload) { return try await answerAsyncQuestion(request, params) }
     let (thread, connection, adapter) = try threadContext(id: request.threadId)
     let response: RuntimeResponse
     if params.decline == true {
@@ -1686,7 +1706,7 @@ public actor SessionService {
         payload: ["source": "user", "runtimeRequest": try JSONValue(encoding: resolved)]))
     // The answer ends the wait: a runtime may say nothing until the tool it allowed has finished.
     if let turnId = request.turnId, try db.turn(id: turnId)?.status == .waitingForUser,
-      try db.pendingRuntimeRequests(threadId: thread.id).isEmpty,
+      try db.pendingRuntimeRequests(threadId: thread.id, includeAsync: false).isEmpty,
       let running = try db.updateTurn(
         id: turnId, { if $0.status == .waitingForUser { $0.status = .running } }),
       running.status == .running
@@ -1694,6 +1714,44 @@ public actor SessionService {
       await publishTurn(.turnStateChanged, running, thread: thread, payload: ["source": "answer"])
     }
     return RequestRespond.Result(request: resolved)
+  }
+
+  /// A Codex async question (the Codex async questions design): Codex is not waiting on it, so the
+  /// answer goes as a message, a steer while a turn runs and a new turn otherwise, and Dismiss sends
+  /// nothing. The request ends only once the send returns; a send that throws leaves it pending.
+  private func answerAsyncQuestion(
+    _ request: RuntimeRequest, _ params: RequestRespond.Params
+  ) async throws -> RequestRespond.Result {
+    if params.decline == true {
+      return RequestRespond.Result(request: try await resolveAsyncQuestion(request, source: "dismissed"))
+    }
+    guard params.decision == nil, let answers = params.answers,
+      let text = AsyncQuestions.answerText(AsyncQuestions.questions(request.payload), answers: answers)
+    else {
+      throw WorkspaceError(
+        .protocolInvalid, "An async question is answered with at least one answer, or dismissed.",
+        details: ["reason": "no_answer"])
+    }
+    _ = try await send(
+      TurnSend.Params(threadId: request.threadId, text: text), operationId: UUID().uuidString.lowercased())
+    return RequestRespond.Result(request: try await resolveAsyncQuestion(request, source: "user"))
+  }
+
+  @discardableResult
+  private func resolveAsyncQuestion(_ request: RuntimeRequest, source: String) async throws -> RuntimeRequest
+  {
+    guard try db.transitionRuntimeRequest(id: request.id, to: .resolved) else {
+      throw WorkspaceError(.staleRuntimeRequest, "Runtime request \(request.id) was answered concurrently.")
+    }
+    let resolved = try db.runtimeRequest(id: request.id) ?? request
+    let connectionId = try db.thread(id: request.threadId)?.connectionId ?? ""
+    await publishVisibleEvent(
+      AdapterEvent(
+        kind: .runtimeRequestResolved, connectionId: connectionId, threadId: request.threadId,
+        turnId: request.turnId, nativeIds: ["requestId": request.nativeRequestId],
+        adapterGeneration: request.adapterGeneration,
+        payload: ["source": .string(source), "runtimeRequest": try JSONValue(encoding: resolved)]))
+    return resolved
   }
 
   // MARK: - Projection of adapter events
@@ -1961,7 +2019,10 @@ public actor SessionService {
           RuntimeRequest(
             id: UUID().uuidString.lowercased(), nativeRequestId: nativeRequestId, threadId: thread.id,
             turnId: turn?.id, adapterGeneration: raw.adapterGeneration, kind: kind, payload: raw.payload))
-        if let turn, turn.status == .running || turn.status == .reconciling {
+        // Codex does not wait on an async question: its turn keeps running (or ends) as it was.
+        if let turn, turn.status == .running || turn.status == .reconciling,
+          !AsyncQuestions.isAsync(raw.payload)
+        {
           _ = try db.updateTurn(id: turn.id) { $0.status = .waitingForUser }
         }
         event.payload = merge(raw.payload, ["runtimeRequest": try JSONValue(encoding: request)])
@@ -1972,7 +2033,7 @@ public actor SessionService {
         else { break }
         _ = try db.transitionRuntimeRequest(id: request.id, to: .resolved)
         if let turn, turn.status == .waitingForUser,
-          try db.pendingRuntimeRequests(threadId: thread.id).isEmpty
+          try db.pendingRuntimeRequests(threadId: thread.id, includeAsync: false).isEmpty
         {
           _ = try db.updateTurn(id: turn.id) { $0.status = .running }
         }
@@ -2249,7 +2310,7 @@ public actor SessionService {
       guard let thread = try db.thread(connectionId: raw.connectionId, nativeThreadId: nativeThreadId) else {
         return
       }
-      for request in try db.pendingRuntimeRequests(threadId: thread.id) {
+      for request in try db.pendingRuntimeRequests(threadId: thread.id, includeAsync: false) {
         _ = try db.transitionRuntimeRequest(id: request.id, to: .expired)
         await publishVisibleEvent(
           AdapterEvent(
@@ -2281,7 +2342,7 @@ public actor SessionService {
     guard disconnected else { return }
     // The runtime process is gone: its pending requests can never be answered and running turns are
     // of unknown outcome until reconciled. Never assume success or cancellation.
-    for request in try db.pendingRuntimeRequests(connectionId: raw.connectionId) {
+    for request in try db.pendingRuntimeRequests(connectionId: raw.connectionId, includeAsync: false) {
       _ = try db.transitionRuntimeRequest(id: request.id, to: .expired)
       await publishVisibleEvent(
         AdapterEvent(
