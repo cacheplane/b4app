@@ -137,9 +137,10 @@ pub fn key(kind: Kind, row_id: &str) -> String {
 }
 
 /// The APNs alert payload. It carries the thread id, the notification `key`, and the app icon
-/// `badge`, and no URL; the app builds the link itself.
+/// `badge`, and no URL; the app builds the link itself. A question's carries `aps.category`
+/// `"question"`.
 pub fn payload(thread_id: &str, title: &str, reason: Reason, key: &str, badge: i64) -> Value {
-    json!({
+    let mut payload = json!({
         "aps": {
             "alert": { "title": title, "body": reason.body() },
             "sound": "default",
@@ -150,7 +151,13 @@ pub fn payload(thread_id: &str, title: &str, reason: Reason, key: &str, badge: i
         "threadId": thread_id,
         "reason": reason.as_str(),
         "key": key,
-    })
+    });
+    // A question's notification carries the "question" category, so the phone hears it swiped away
+    // (a swipe dismisses a Codex async question, the Codex async questions design); no other does.
+    if reason == Reason::Question {
+        payload["aps"]["category"] = json!("question");
+    }
+    payload
 }
 
 /// [`payload`] plus the `Simulator Target Bundle` key `simctl push` reads from a `.apns` file.

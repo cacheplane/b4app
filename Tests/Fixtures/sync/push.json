@@ -672,7 +672,8 @@
      "sound": "default",
      "badge": 1,
      "content-available": 1,
-     "thread-id": "thread-2"
+     "thread-id": "thread-2",
+     "category": "question"
     },
     "threadId": "thread-2",
     "reason": "question",
