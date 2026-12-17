@@ -64,6 +64,7 @@ public actor CodexAppServer {
   }
 
   private func launch() async throws {
+    guard !closed else { throw WorkspaceError(.endpointUnavailable, "Codex app server was disposed.") }
     let child = try StreamingProcess.start(
       executable: options.executablePath, arguments: ["app-server"], environment: options.environment)
     generation += 1
@@ -190,9 +191,16 @@ public actor CodexAppServer {
       // A cancelled sleep returns at once: stop waiting rather than spin until the deadline.
       do { try await Task.sleep(for: .milliseconds(20)) } catch { break }
     }
-    let exited = !process.isRunning
-    if !exited { process.terminate() }
-    return exited
+    guard process.isRunning else { return true }
+    process.terminate()
+    // A discovery reader may ignore termination. Reap it before releasing the scan.
+    let escalation = Task {
+      try await Task.sleep(for: .milliseconds(500))
+      if process.isRunning { process.kill() }
+    }
+    _ = await process.waitForExit()
+    escalation.cancel()
+    return false
   }
 }
 

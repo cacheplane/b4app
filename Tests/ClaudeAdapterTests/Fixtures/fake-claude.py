@@ -53,6 +53,9 @@ if args[:3] == ["auth", "status", "--json"]:
     if os.environ.get("FAKE_CLAUDE_EMAIL_FILE"):
         with open(os.environ["FAKE_CLAUDE_EMAIL_FILE"]) as f:
             email = f.read().strip()
+        if os.environ.get("FAKE_CLAUDE_NEXT_EMAIL"):
+            with open(os.environ["FAKE_CLAUDE_EMAIL_FILE"], "w") as f:
+                f.write(os.environ["FAKE_CLAUDE_NEXT_EMAIL"])
     print(json.dumps({"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty",
                       "email": email, "orgName": "Owner", "subscriptionType": "max",
                       "projectsDirectory": os.environ.get("FAKE_CLAUDE_PROJECTS", "/tmp/fake-claude-projects"),

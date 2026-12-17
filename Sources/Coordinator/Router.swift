@@ -46,8 +46,12 @@ public actor Router {
       return .failure(requestId, error: failure)
     }
     let requestId = command.envelope.requestId
-    if let operationId = command.envelope.operationId, var previous = completedOperations[operationId],
-      command.method != .hubPair
+    // Import replay belongs to the account gate and must re-read the current owner.
+    // A read of another profile must never see a previously cached discovery result.
+    let cacheable =
+      command.method != .hubPair && command.method != .threadDiscover && command.method != .threadImport
+    if cacheable, let operationId = command.envelope.operationId,
+      var previous = completedOperations[operationId]
     {
       previous.requestId = requestId
       return previous
@@ -67,7 +71,7 @@ public actor Router {
     }
     // A pairing code is a credential: it is answered once, to the caller who asked, and never kept. A
     // `signed_out` answer is not kept either: the same operation succeeds once someone signs in.
-    if let operationId = command.envelope.operationId, command.method != .hubPair,
+    if cacheable, let operationId = command.envelope.operationId,
       response.error?.code != .signedOut
     {
       completedOperations[operationId] = response
@@ -92,7 +96,8 @@ public actor Router {
       return false
     case .connectionList, .connectionCatalog, .threadList, .draftRead, .draftSave, .eventsSnapshot,
       .connectionAdd,
-      .connectionInspect, .connectionLogin, .threadCreate, .threadImport, .threadRead, .threadUpdate,
+      .connectionInspect, .connectionLogin, .threadCreate, .threadDiscover, .threadImport, .threadRead,
+      .threadUpdate,
       .threadReconcile,
       .turnSend, .turnInterrupt, .turnAbandon, .requestRespond, .credentialAdd, .serverAdd, .serverList,
       .serverStart, .serverStatus, .serverLogs, .serverRestart, .serverStop, .serverInspect, .serverRemove,
@@ -268,9 +273,20 @@ public actor Router {
       params.threadId = nil
       return try JSONValue(
         encoding: try await sessions.threadCreate(params, operationId: command.envelope.operationId))
+    case .threadDiscover:
+      let page = try await sessions.threadDiscover(try command.params(for: ThreadDiscover.self))
+      guard !scope.isClosing else { throw WorkspaceError(.signedOut, AccountManager.signedOutMessage) }
+      return try JSONValue(encoding: page)
     case .threadImport:
-      return try JSONValue(
-        encoding: try await sessions.threadImport(try command.params(for: ThreadImport.self)))
+      let params = try command.params(for: ThreadImport.self)
+      if let account = params.expectedAccountId, account != scope.account.id {
+        throw WorkspaceError(.identityChanged, "The workspace account changed. Review the session again.")
+      }
+      let result = try await sessions.threadImport(
+        params, operationId: command.envelope.operationId,
+        accountId: scope.account.id)
+      guard !scope.isClosing else { throw WorkspaceError(.signedOut, AccountManager.signedOutMessage) }
+      return try JSONValue(encoding: result)
     case .threadRead:
       return try JSONValue(encoding: try await sessions.threadRead(try command.params(for: ThreadRead.self)))
     case .threadUpdate:

@@ -361,6 +361,56 @@ private let acme = AuthSession(
     #expect(await rig.accounts.status().known.count == 2)
   }
 
+  @Test func discoveryAndImportReplayCannotCrossWorkspaceAccounts() async throws {
+    let paths = try AccountRig.paths()
+    let rig = try await AccountRig.start(
+      paths: paths,
+      environment: [
+        "PATH": "/usr/bin:/bin", "HOME": paths.dataDir, "FAKE_CODEX_CWD": paths.dataDir,
+        ExecutableLocator.fallbackOverrideVariable: "",
+      ])
+    defer { Task { await rig.close() } }
+    await rig.hub.add(ann)
+    await rig.hub.add(bob)
+    _ = try await rig.accounts.signIn(session: ann, hubURL: hubURL)
+    let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+      .appendingPathComponent("CodexAdapterTests/Fixtures/fake-codex.py")
+    let connection = try await rig.client.request(
+      ConnectionAdd.self, .init(kind: .codex, label: "Local", executablePath: fixture.path),
+      options: .init(operationId: UUID().uuidString)
+    ).connection
+    let list = RequestOptions(operationId: UUID().uuidString)
+    let commit = RequestOptions(operationId: UUID().uuidString)
+    func browse() async throws -> SessionCandidate {
+      let result = try await rig.client.request(
+        ThreadDiscover.self, .init(connectionId: connection.id), options: list)
+      return try #require(result.items.first)
+    }
+    let row = try await browse()
+    let params = ThreadImport.Params(
+      connectionId: connection.id, nativeSessionId: row.nativeSessionId,
+      workingDirectory: try #require(row.workingDirectory),
+      expectedAccountId: try rig.accounts.scope().account.id,
+      expectedProfileRevision: connection.profileRevision,
+      expectedNativeScope: connection.nativeScope)
+    func submit() async throws {
+      _ = try await rig.client.request(ThreadImport.self, params, options: commit)
+    }
+    try await submit()
+    #expect(try await browse().state == .owned)
+    await rig.accounts.signOut(reason: nil)
+    let refused = await #expect(throws: WorkspaceError.self) { try await submit() }
+    #expect(refused?.code == .signedOut)
+    let hidden = await #expect(throws: WorkspaceError.self) { try await browse() }
+    #expect(hidden?.code == .signedOut)
+    _ = try await rig.accounts.signIn(session: bob, hubURL: hubURL)
+    _ = try rig.accounts.scope().database.insertConnection(connection)
+    let stale = await #expect(throws: WorkspaceError.self) { try await submit() }
+    #expect(stale?.code == .identityChanged)
+    #expect(try await browse().state == .candidate)
+    #expect(try await rig.threadIds().isEmpty)
+  }
+
   @Test func floorOneRefusesProtocolStoreSignInAndLeavesItsBacklog() async throws {
     let rig = try await AccountRig.start()
     defer { Task { await rig.close() } }

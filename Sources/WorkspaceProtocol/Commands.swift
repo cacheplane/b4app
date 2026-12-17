@@ -16,6 +16,7 @@ public enum Method: String, Codable, Sendable, CaseIterable {
   case connectionInspect = "connection.inspect"
   case connectionLogin = "connection.login"
   case threadCreate = "thread.create"
+  case threadDiscover = "thread.discover"
   case threadImport = "thread.import"
   case threadRead = "thread.read"
   case threadUpdate = "thread.update"
@@ -102,7 +103,8 @@ public enum Method: String, Codable, Sendable, CaseIterable {
       .accountAppleLinkFinish, .credentialRemove, .threadDelete, .viewSettingsSet,
       .backgroundTaskStop:
       return true
-    case .systemPing, .diagnosticsRead, .connectionList, .connectionCatalog, .threadList, .draftRead,
+    case .systemPing, .diagnosticsRead, .connectionList, .connectionCatalog, .threadDiscover, .threadList,
+      .draftRead,
       .eventsSnapshot,
       .eventsReplay, .threadRead, .serverList, .serverStatus, .serverLogs, .workspaceActiveWork,
       .databaseStatus, .hubStatus, .environmentList, .turnLookup, .hubPair, .hubPairStatus, .settingsRead,
@@ -435,8 +437,18 @@ public enum ThreadImport: WorkspaceCommand {
     public var workingDirectory: String
     /// Nil: the runtime's name for the session, else the folder's name.
     public var title: String?
-    public init(connectionId: String, nativeSessionId: String, workingDirectory: String, title: String? = nil)
-    {
+    /// A reviewed selection supplies all three guards. Existing CLI callers omit them.
+    public var expectedAccountId: String?
+    public var expectedProfileRevision: Int?
+    public var expectedNativeScope: String?
+    public init(
+      connectionId: String, nativeSessionId: String, workingDirectory: String, title: String? = nil,
+      expectedAccountId: String? = nil, expectedProfileRevision: Int? = nil,
+      expectedNativeScope: String? = nil
+    ) {
+      self.expectedAccountId = expectedAccountId
+      self.expectedProfileRevision = expectedProfileRevision
+      self.expectedNativeScope = expectedNativeScope
       self.connectionId = connectionId
       self.nativeSessionId = nativeSessionId
       self.workingDirectory = workingDirectory

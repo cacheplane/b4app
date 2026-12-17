@@ -147,6 +147,8 @@ public final class MirrorTransport: WorkspaceTransport {
       return "Until this iPhone is paired with your Mac's hub, editing environments is done on the Mac."
     case .turnSend, .turnInterrupt, .requestRespond, .threadStart, .turnLookup, .backgroundTaskStop:
       return "Until this iPhone is paired with your Mac's hub, chatting is done on the Mac."
+    case .threadDiscover, .threadImport:
+      return "Finding and importing sessions is done on the Mac."
     case .threadCreate:
       return "Starting a thread outside an environment is done on the Mac."
     case .turnAbandon, .threadReconcile, .workspaceReconcile, .workspaceStopLocalWork:

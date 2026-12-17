@@ -5,7 +5,7 @@ import os
 
 /// Claude Code adapter over the CLI's stream-json protocol (spec section 8, decision D-002). One
 /// `claude` process per native session (D-015); every control request gets exactly one answer.
-public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
+public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing, SessionDiscovering {
   public nonisolated let kind = ConnectionKind.claude
   public nonisolated let connectionId: String
   public var autoDeclineUnsupported = true
@@ -122,6 +122,11 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
     projectsDirectory = status.projectsDirectory
     scope = assessment.nativeScope ?? status.email ?? "claude"
     return scope!
+  }
+
+  public func discoverSessions(expectedScope: String) async throws -> NativeSessionPage {
+    try await ClaudeSessionDiscovery.discover(
+      executable: locate(), environment: environment, expectedScope: expectedScope)
   }
 
   public func inspectConnection() async throws -> ConnectionInspection {
@@ -960,14 +965,7 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
     let tasks: ClaudeTaskFold
   }
 
-  /// Claude Code 2.1.282 publishes sessions/<pid>.json beside projects while a writer is
-  /// open, even between turns. A registration is positive evidence only. Older clients
-  /// may omit it and there is no atomic lease against a writer starting after this check.
-  private struct WriterRegistration: Decodable {
-    let pid: Int32
-    let sessionId: String
-  }
-
+  /// A targeted import rechecks all registrations, regardless of the discovery page's limits.
   private func checkExternalWriter(_ id: String, projects: URL) async throws {
     let ownPID = await sessions[id]?.processIdentifier
     let directory = projects.deletingLastPathComponent().appendingPathComponent("sessions")
@@ -975,12 +973,9 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing {
     guard type == .typeDirectory else { throw Self.unsafeSource }
     let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
     for file in files where file.pathExtension == "json" {
-      guard let pid = Int32(file.deletingPathExtension().lastPathComponent),
-        pid > 0, pid != ownPID, ProcessInspector.isAlive(pid: pid),
-        try Self.entryType(file) == .typeRegular,
-        let data = try? Data(contentsOf: file),
-        let owner = try? JSONDecoder().decode(WriterRegistration.self, from: data),
-        owner.pid == pid, owner.sessionId == id
+      guard let pid = ClaudeWriterRegistration.livePID(file.lastPathComponent, excluding: ownPID),
+        try Self.entryType(file) == .typeRegular, let data = try? Data(contentsOf: file),
+        ClaudeWriterRegistration.session(in: data, pid: pid) == id
       else { continue }
       throw WorkspaceError(
         .protocolInvalid, "This Claude Code session is open in another process. Close it and try again.",

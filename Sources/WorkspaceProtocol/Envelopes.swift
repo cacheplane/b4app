@@ -75,7 +75,13 @@ public struct HelloEnvelope: Codable, Sendable, Equatable {
   public var sequence: Int
   public var coordinator: CoordinatorIdentity
 
-  public init(epoch: String, sequence: Int, coordinator: CoordinatorIdentity) {
+  /// Version 1 checks workspace, profile and provider identity on thread.import.
+  /// Old coordinators ignore unknown import fields. Clients must check this before sending a reviewed selection.
+  public var guardedSessionImportVersion: Int?
+  public init(
+    epoch: String, sequence: Int, coordinator: CoordinatorIdentity, guardedSessionImportVersion: Int? = nil
+  ) {
+    self.guardedSessionImportVersion = guardedSessionImportVersion
     self.protocolVersion = WorkspaceProtocol.protocolVersion
     self.kind = "hello"
     self.epoch = epoch

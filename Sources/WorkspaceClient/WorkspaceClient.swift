@@ -78,6 +78,16 @@ public actor WorkspaceClient {
     _ command: C.Type, _ params: C.Params, options: RequestOptions = RequestOptions()
   ) async throws -> C.Result {
     if let closeError { throw closeError }
+    // Wait for ready() before issuing a reviewed import. Legacy coordinators silently
+    // discard unknown Codable fields, so reject them locally, including manual retries.
+    if let selection = params as? ThreadImport.Params,
+      selection.expectedAccountId != nil || selection.expectedProfileRevision != nil
+        || selection.expectedNativeScope != nil,
+      hello?.guardedSessionImportVersion != 1
+    {
+      throw WorkspaceError(
+        .incompatibleVersion, "Connect to an updated coordinator before importing a reviewed session.")
+    }
     counter += 1
     let requestId = "\(ProcessInfo.processInfo.processIdentifier)-\(counter)-\(UUID().uuidString.prefix(8))"
     let envelope = CommandEnvelope(

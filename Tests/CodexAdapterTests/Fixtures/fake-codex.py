@@ -40,7 +40,7 @@ import threading
 import time
 
 if len(sys.argv) > 1 and sys.argv[1] == "--version":
-    print("codex-cli 0.178.0")
+    print("codex-cli 0.177.0" if os.environ.get("FAKE_CODEX_DISCOVERY") == "old" else "codex-cli 0.178.0")
     sys.exit(0)
 if len(sys.argv) < 2 or sys.argv[1] != "app-server":
     sys.stderr.write("fake-codex: unsupported arguments\n")
@@ -352,6 +352,9 @@ while True:
     method = msg.get("method")
     req_id = msg.get("id")
     params = msg.get("params") or {}
+    if method == "initialize" and os.environ.get("FAKE_CODEX_DISCOVERY") == "handshake":
+        send({"id": req_id, "error": {"code": -32601, "message": "SECRET_SENTINEL"}})
+        continue
     if method == "initialize":
         experimental = bool((params.get("capabilities") or {}).get("experimentalApi"))
         send({"id": req_id, "result": {"userAgent": "fake-codex/0.178.0", "codexHome": "/tmp/fake-codex",
@@ -359,6 +362,51 @@ while True:
         notify("account/updated", {"authMode": "chatgpt", "planType": "plus"})
     elif method == "initialized":
         pass
+    elif method == "thread/list":
+        mode = os.environ.get("FAKE_CODEX_DISCOVERY", "single")
+        cursor = params.get("cursor")
+        def candidate(index, **overrides):
+            item = {"id": "external_%s" % index, "sessionId": "different", "source": "cli",
+                    "cwd": os.environ.get("FAKE_CODEX_CWD", "/tmp"), "ephemeral": False,
+                    "updatedAt": 1700000001, "name": "Project", "status": {"type": "notLoaded"},
+                    "preview": "SECRET_SENTINEL", "path": "SECRET_SENTINEL", "turns": ["SECRET_SENTINEL"]}
+            item.update(overrides)
+            return item
+        page = {"data": [candidate(1)], "nextCursor": None}
+        if mode == "unsupported" or (mode == "lateFailure" and cursor):
+            send({"id": req_id, "error": {"code": -32601, "message": "SECRET_SENTINEL"}})
+            continue
+        if mode == "pause":
+            marker = os.environ["FAKE_CODEX_SCAN_MARKER"]
+            with open(marker, "w"):
+                pass
+            while os.path.exists(marker):
+                time.sleep(0.02)
+        if mode == "stall":
+            time.sleep(5)
+        if mode == "conflicts":
+            page = {"data": [candidate(1), candidate(2)], "nextCursor": "page"} if not cursor else {
+                "data": [candidate(1, status={"type":"active"}), candidate(2, cwd="/different")]}
+        if mode == "changed":
+            os.environ["FAKE_CODEX_EMAIL"] = "other@example.com"
+        elif mode == "badPage":
+            page["data"] = "SECRET_SENTINEL"
+        elif mode == "badCursor":
+            page["nextCursor"] = 1
+        elif mode in ("paged", "repeated", "lateFailure"):
+            if cursor is None:
+                page = {"data": [candidate(2, status={"type": "active"}), candidate(1),
+                                 candidate(5, parentThreadId="parent"), candidate(6, ephemeral=True),
+                                 candidate(7, source="subAgent"), candidate("../bad"), {"id":"bad"}],
+                        "nextCursor": "opaque"}
+            else:
+                page = {"data": [candidate(1), candidate(3, status={"type": "idle"})],
+                        "nextCursor": "opaque" if mode == "repeated" else None}
+        elif mode in ("sparse", "full"):
+            offset = int(cursor or 0)
+            end = offset + (50 if mode == "full" else 1)
+            page = {"data": [candidate(i) for i in range(offset, end)], "nextCursor": str(end)}
+        send({"id": req_id, "result": page})
     elif method == "account/read":
         send({"id": req_id, "result": {"account": {"type": "chatgpt", "email": os.environ.get("FAKE_CODEX_EMAIL", "owner@example.com"),
                                                    "planType": "plus", "workspaceName": None},
