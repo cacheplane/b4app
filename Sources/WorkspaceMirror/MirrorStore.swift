@@ -359,13 +359,15 @@ public final class MirrorStore: @unchecked Sendable {
   }
 
   /// Every runtime request of the thread, in any state, oldest first, but for the questions whose
-  /// dismissal this phone has queued (a swiped notification): those are gone here already.
-  public func requests(threadId: String) throws -> [RuntimeRequest] {
+  /// dismissal this phone has queued (a swiped notification): those are gone here already, unless
+  /// `includingDismissed` (the relay's catch-up, which must see every row it holds a copy of).
+  public func requests(threadId: String, includingDismissed: Bool = false) throws -> [RuntimeRequest] {
     try locked {
       try all(
         RuntimeRequest.self, "runtimeRequests",
-        #"SELECT * FROM "runtimeRequests" r WHERE "threadId" = ? AND NOT "# + Self.queuedDismissal
-          + #" ORDER BY "createdAt""#, [.text(threadId)])
+        #"SELECT * FROM "runtimeRequests" r WHERE "threadId" = ?"#
+          + (includingDismissed ? "" : " AND NOT " + Self.queuedDismissal) + #" ORDER BY "createdAt""#,
+        [.text(threadId)])
     }
   }
 

@@ -1027,6 +1027,51 @@ private final class WriteCounter: Sendable {
 
   // MARK: - Stopping a background task
 
+  /// A question relayed before its synced row, then swiped: the dismissal hides the relayed copy too,
+  /// and once the row arrives (and later resolves) the relayed copy never brings it back.
+  @Test func aSwipedQuestionStaysHiddenInTheRelayedOverlay() async throws {
+    let (store, h, socket) = try await relayedMirror()
+    let transport = MirrorTransport(store: store, version: "0.2.0", relay: h.relay)
+    let client = WorkspaceClient(transport: transport)
+    var failure: (any Error)?
+    do {
+      _ = try await client.ready()
+      var events = (await client.events()).makeAsyncIterator()
+      _ = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      let question = asyncQuestion("q-late")
+      socket.deliver(
+        .event(
+          AdapterEvent(
+            kind: .runtimeRequestOpened, connectionId: "conn-1", threadId: "thread-1",
+            payload: ["runtimeRequest": try JSONValue(encoding: question)])))
+      _ = try await collect(&events, until: .runtimeRequestOpened)
+      let shown = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      #expect(shown.requests.map(\.id).contains("q-late"))
+
+      #expect(try store.queueQuestionDismissal(notificationKey: "request:q-late"))
+      let swiped = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      #expect(!swiped.requests.map(\.id).contains("q-late"), "the relayed copy of a swiped question")
+
+      transport.publish(
+        try store.apply([
+          change("runtimeRequests", "q-late", "insert", value: try JSONValue(encoding: question))
+        ]))
+      let synced = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      #expect(!synced.requests.map(\.id).contains("q-late"))
+      #expect(try store.queuedQuestionDismissals().map(\.requestId) == ["q-late"])
+
+      // The Mac takes the dismissal: the row resolves and the queue lets go of it.
+      transport.publish(
+        try store.apply([change("runtimeRequests", "q-late", "update", column: "state", value: "resolved")]))
+      #expect(try store.queuedQuestionDismissals().isEmpty)
+      let after = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+      #expect(!after.requests.map(\.id).contains("q-late"), "the relayed copy came back")
+    } catch { failure = error }
+    await client.close()
+    await h.relay.stop()
+    if let failure { throw failure }
+  }
+
   @Test func stoppingATaskGoesToTheMacAndTheReplyShowsAtOnce() async throws {
     let (store, h, socket) = try await runningTaskMirror()
     let client = WorkspaceClient(transport: MirrorTransport(store: store, version: "0.2.0", relay: h.relay))
@@ -1346,4 +1391,17 @@ private func collect(
     if envelope.event.kind == kind { return seen }
   }
   throw WorkspaceError(.internalError, "the event stream ended")
+}
+
+/// A Codex async question on thread-1.
+private func asyncQuestion(_ id: String) -> RuntimeRequest {
+  RuntimeRequest(
+    id: id, nativeRequestId: "n-\(id)", threadId: "thread-1", turnId: nil, adapterGeneration: 1,
+    kind: .userQuestion, state: .pending,
+    payload: [
+      "kind": .string(RuntimeRequestKind.userQuestion.rawValue), "answerable": true,
+      "request": AsyncQuestions.requestPayload(
+        itemId: "item-\(id)", questions: [["title": "Which?", "options": ["A"]]]),
+    ],
+    createdAt: "2026-10-31T13:00:00Z", updatedAt: "2026-10-31T13:00:00Z")
 }

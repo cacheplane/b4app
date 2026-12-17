@@ -136,6 +136,9 @@ public final class WorkspaceModel {
   public private(set) var detail: ThreadDetail?
   /// Per thread, the async questions open when the owner hid their card (in memory, this device only).
   var hiddenQuestions: [String: Set<String>] = [:]
+  /// What the owner has chosen and typed on each open async question, by request id (in memory, this
+  /// device only); kept across Hide and leaving the thread, dropped once the question ends here.
+  var questionDrafts: [String: QuestionDraft] = [:]
   /// The open thread's streaming assistant messages, by native item id. Outside `detail`, so a delta
   /// does not reassign it and re-evaluate the whole transcript.
   public let streams: MessageStreamStore

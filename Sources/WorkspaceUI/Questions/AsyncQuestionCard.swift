@@ -57,12 +57,17 @@ struct AsyncQuestionCard: View {
 struct AsyncQuestionForm: View {
   @Bindable var model: WorkspaceModel
   let request: RuntimeRequest
-  @State private var draft: QuestionDraft?
 
   private var questions: [AsyncQuestion] { AsyncQuestions.questions(request.payload) }
 
+  /// Kept on the model by request id, so Hide (which unmounts this form) and leaving the thread keep it.
+  private var draft: QuestionDraft {
+    get { model.questionDraft(request) }
+    nonmutating set { model.setQuestionDraft(newValue, requestId: request.id) }
+  }
+
   var body: some View {
-    let current = draft ?? QuestionDraft(questions: questions)
+    let current = draft
     VStack(alignment: .leading, spacing: LLA.Space.s) {
       ForEach(questions, id: \.id) { question in
         VStack(alignment: .leading, spacing: LLA.Space.xs) {
@@ -80,20 +85,17 @@ struct AsyncQuestionForm: View {
             text: Binding(
               get: { current.typed[question.id] ?? "" },
               set: { text in
-                var next = draft ?? QuestionDraft(questions: questions)
+                var next = draft
                 next.typed[question.id] = text
                 draft = next
               }))
         }
       }
       HStack(spacing: LLA.Space.s) {
-        Button("Send answer") {
-          let answers = current.answers(for: questions)
-          Task { await model.answer(requestId: request.id, answers: answers) }
-        }
-        .buttonStyle(.llaPrimary)
-        .disabled(!model.canAnswer(request) || current.answers(for: questions).isEmpty)
-        .accessibilityIdentifier("async-question-send")
+        Button("Send answer") { Task { await model.sendQuestionAnswer(request) } }
+          .buttonStyle(.llaPrimary)
+          .disabled(!model.canAnswer(request) || current.answers(for: questions).isEmpty)
+          .accessibilityIdentifier("async-question-send")
         Button("Dismiss") { Task { await model.dismissQuestion(requestId: request.id) } }
           .buttonStyle(.llaSecondary)
           .disabled(!model.canAnswer(request))

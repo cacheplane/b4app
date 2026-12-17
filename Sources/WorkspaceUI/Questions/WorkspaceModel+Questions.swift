@@ -63,8 +63,32 @@ extension WorkspaceModel {
 
   func showQuestionCard(threadId: String) { hiddenQuestions[threadId] = nil }
 
+  /// What the owner has chosen and typed on the question so far: kept on the model by request id, not
+  /// in the card, which Hide and leaving the thread unmount.
+  func questionDraft(_ request: RuntimeRequest) -> QuestionDraft {
+    questionDrafts[request.id] ?? QuestionDraft(questions: AsyncQuestions.questions(request.payload))
+  }
+
+  func setQuestionDraft(_ draft: QuestionDraft, requestId: String) { questionDrafts[requestId] = draft }
+
+  /// Send answer: the draft's answers, and the draft goes once the question has ended.
+  func sendQuestionAnswer(_ request: RuntimeRequest) async {
+    let answers = questionDraft(request).answers(for: AsyncQuestions.questions(request.payload))
+    await answer(requestId: request.id, answers: answers)
+    dropDraftIfEnded(request.id)
+  }
+
   /// Dismiss: the question ends and Codex is sent nothing.
-  func dismissQuestion(requestId: String) async { await decline(requestId: requestId) }
+  func dismissQuestion(requestId: String) async {
+    await decline(requestId: requestId)
+    dropDraftIfEnded(requestId)
+  }
+
+  /// Drops the draft of a question no longer open in the thread on screen (a refused answer keeps it).
+  private func dropDraftIfEnded(_ requestId: String) {
+    let open = detail?.requests.contains { $0.id == requestId && $0.state == .pending } == true
+    if !open { questionDrafts[requestId] = nil }
+  }
 
   /// Codex carried on after asking: its turn ended, or something came after the question in it.
   func movedOn(_ request: RuntimeRequest) -> Bool {

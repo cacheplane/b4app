@@ -20,6 +20,17 @@ extension MirrorStore {
     AND coalesce(json_extract(r."payload", '$.request.async'), 0) = 1)
     """
 
+  /// Whether `request` is a Codex async question the phone has queued a dismissal of: the same rule as
+  /// `queuedDismissal`, for a request the relay announced before (or without) its row.
+  public func isQueuedDismissal(_ request: RuntimeRequest) throws -> Bool {
+    guard request.kind == .userQuestion, AsyncQuestions.isAsync(request.payload) else { return false }
+    return try locked {
+      try !query(
+        #"SELECT 1 FROM "questionDismissals" WHERE "requestId" = ?"#, [.text(request.id)]
+      ).isEmpty
+    }
+  }
+
   /// How long a dismissal queued before its request's row reached the mirror waits for the row.
   static let unconfirmedLifetime: TimeInterval = 24 * 3600
 

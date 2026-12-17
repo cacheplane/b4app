@@ -120,6 +120,35 @@ import WorkspaceProtocol
     await model.disconnect()
   }
 
+  /// The card's choice and typed text live on the model by request id, so hiding the card (which
+  /// unmounts it) or leaving the thread and coming back keeps them; an ended question drops its draft.
+  @Test func aDraftOutlivesHideAndLeavingTheThread() async throws {
+    let transport = ScriptedTransport()
+    var resolved = question("q1")
+    resolved.state = .resolved
+    transport.script(
+      .requestRespond, [.result(try JSONValue(encoding: RequestRespond.Result(request: resolved)))])
+    let model = try await model(transport, requests: [question("q1")])
+    let request = try #require(model.asyncQuestions(threadId: "th").first)
+    let id = try #require(AsyncQuestions.questions(request.payload).first?.id)
+    #expect(model.questionDraft(request).choice[id] == "A")
+    var draft = model.questionDraft(request)
+    draft.choice[id] = "B"
+    draft.typed[id] = "half typed"
+    model.setQuestionDraft(draft, requestId: "q1")
+
+    model.hideQuestionCard(threadId: "th")
+    model.showQuestionCard(threadId: "th")
+    #expect(model.questionDraft(request) == draft)
+    model.selectedThreadId = nil
+    model.selectedThreadId = "th"
+    #expect(model.questionDraft(request) == draft)
+
+    await model.dismissQuestion(requestId: "q1")
+    #expect(model.questionDraft(request).typed.isEmpty, "an ended question keeps no draft")
+    await model.disconnect()
+  }
+
   @Test func dismissSendsDecline() async throws {
     let transport = ScriptedTransport()
     var resolved = question("q1")
