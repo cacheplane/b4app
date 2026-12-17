@@ -27,6 +27,10 @@ turn, with no `item/completed`, as a terminal Codex lost track of.
 FAKE_CODEX_TERMINATE_FALSE=1 answers `terminate` `{"terminated": false}`, drops the terminal from the
 list and sends no completion, as for a process already gone; FAKE_CODEX_TERMINATE_FAIL=1 refuses it.
 FAKE_CODEX_IGNORE_EOF=1 keeps running after its stdin closes, until it is terminated.
+"async ask" sends an async question (Codex 0.178.0's `request_user_input_async`: an `agentMessage` with
+`delivery: "async"` and `questions`, two options) and waits; a `turn/steer` then echoes the message and
+ends the turn with "Thanks". "async free" asks one with no options, "async two" asks two in two items,
+and "async moveon" asks, runs a command, and completes the turn with a final message.
 Never run in place of the real server for anything the docs call live-tested."""
 import json
 import os
@@ -142,7 +146,17 @@ def stream_message(thread_id, turn_id, text, phase=None, item_id=None):
     notify("item/completed", {"threadId": thread_id, "turnId": turn_id, "item": message(text), "completedAtMs": 2})
 
 
+def async_question(thread_id, turn_id, n, title, options):
+    """An async question as Codex 0.178.0 completes it (probed 2026-12-16)."""
+    item = {"id": "item_%s_ask%d" % (turn_id, n), "type": "agentMessage", "phase": "final_answer",
+            "delivery": "async", "text": "**%s**" % title, "questions": [{"title": title, "options": options}]}
+    notify("item/started", {"threadId": thread_id, "turnId": turn_id, "startedAtMs": 1,
+                            "item": dict(item, text="")})
+    notify("item/completed", {"threadId": thread_id, "turnId": turn_id, "item": item, "completedAtMs": 2})
+
+
 finished = {}
+asking = set()
 
 
 def rate_limits():
@@ -532,6 +546,23 @@ while True:
                        {"threadId": thread_id, "turnId": turn_id, "itemId": item_id, "delta": piece})
             hanging = (thread_id, turn_id, item_id if "emptied" in text else None)
             continue
+        if "async" in text:
+            if "async free" in text:
+                async_question(thread_id, turn_id, 0, "What should it print?", None)
+            else:
+                async_question(thread_id, turn_id, 0, "Which language should the script use?", ["POSIX shell", "Python"])
+            if "async two" in text:
+                async_question(thread_id, turn_id, 1, "What should it print?", None)
+            if "async moveon" in text:
+                start_command(thread_id, turn_id, "ls", listed=False)
+                notify("item/completed", {"threadId": thread_id, "turnId": turn_id, "completedAtMs": 3,
+                                          "item": command_item(turn_id, "ls", "completed", 0)})
+                stream_message(thread_id, turn_id, "No answer, so I used POSIX shell.", phase="final_answer")
+                finish_turn(thread_id, turn_id, "completed")
+                continue
+            hanging = (thread_id, turn_id)
+            asking.add(turn_id)
+            continue
         if "hang" in text:
             hanging = (thread_id, turn_id)
             compacting = "compacting" in text
@@ -674,6 +705,12 @@ while True:
                        "content": [{"type": "text", "text": params["input"][0]["text"], "text_elements": []}]}
             notify("item/started", {"threadId": thread_id, "turnId": hanging[1], "item": steered, "startedAtMs": 1})
             notify("item/completed", {"threadId": thread_id, "turnId": hanging[1], "item": steered, "completedAtMs": 1})
+            if hanging[1] in asking:
+                # The answer to an async question: Codex goes on with it and ends the turn.
+                asking.discard(hanging[1])
+                stream_message(thread_id, hanging[1], "Thanks", phase="final_answer", item_id="item_%s_thanks" % hanging[1])
+                finish_turn(thread_id, hanging[1], "completed")
+                hanging = None
     elif method == "turn/interrupt":
         if hanging and hanging[1] == params.get("turnId") and any(
                 t["itemId"] == "exec-%s" % hanging[1] for t in terminals.get(hanging[0], [])):
