@@ -75,6 +75,8 @@
       model.connect()
       #expect(await model.settledLink() == .ready)
       await model.openThread(id: first.id)
+      model.draftSaveDelay = .seconds(60)
+      model.composerText = "unsent"
       main.script(.draftSave, [.hold])
       let open = Task { await model.openThread(id: next.id) }
       try await waitUntil("saving", timeout: .seconds(15)) { main.heldCount(.draftSave) == 1 }
@@ -582,6 +584,7 @@
       let submit = ScriptedTransport(guardedImport: 1)
       submit.script(.threadImport, [try reply(ThreadImport.Result(thread: adopted))])
       let (model, b) = try await browser([try discovery(), submit], main: main, prior: original.id)
+      model.composerText = "unsent"
       b.setPreviews(false)
       b.show()
       try await waitUntil("rows", timeout: .seconds(15)) { b.selected != nil }

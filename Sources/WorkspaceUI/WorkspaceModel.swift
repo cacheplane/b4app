@@ -179,6 +179,7 @@ public final class WorkspaceModel {
     didSet {
       if composerText != oldValue, !restoringDraft {
         remoteDraftTask?.cancel()
+        if let id = detail?.thread.id { pendingDrafts[id] = DraftEdit(text: composerText) }
         lastComposerChange = now()
         scheduleDraftSave()
       }
@@ -354,6 +355,13 @@ public final class WorkspaceModel {
   /// Draft writes are debounced; the pending one is flushed by `persistDraftNow()`.
   public private(set) var draftSaveTask: Task<Void, Never>?
   private var restoringDraft = false
+  /// Only local edits may advance a shared draft's clock. Keep an unacknowledged edit through
+  /// navigation, even when the local store is temporarily unreachable.
+  private struct DraftEdit {
+    let id = UUID()
+    let text: String
+  }
+  @ObservationIgnored private var pendingDrafts: [String: DraftEdit] = [:]
   /// Per model, so tests that change it cannot slow each other down (suites run in parallel).
   @ObservationIgnored public var draftSaveDelay: Duration = .milliseconds(600)
   /// A burst of events about one thread becomes one `thread.read` this long after the first. Per model,
@@ -1018,7 +1026,17 @@ public final class WorkspaceModel {
     guard generation == accountGeneration else { return }
     await client.resetCursor(epoch: snapshot.epoch, sequence: snapshot.sequence)
     snapshotPosition = (snapshot.epoch, snapshot.sequence)
-    if let id = selectedThreadId, detail != nil { await loadDetail(id: id) }
+    if let id = selectedThreadId, detail != nil {
+      let alreadyOpen = detail?.thread.id == id
+      await loadDetail(id: id)
+      // The snapshot cursor covers missed draft events. Keep the same typing and local-edit
+      // guards as for a live update when refreshing an already open thread.
+      if alreadyOpen, generation == accountGeneration, self.client === client,
+        selectedThreadId == id, detail?.thread.id == id
+      {
+        reloadRemoteDraftIfIdle(threadId: id)
+      }
+    }
     if tabsEnabled, generation == accountGeneration { readNeighbours(neighbourIds) }
     await refreshUsage()
   }
@@ -1243,12 +1261,12 @@ public final class WorkspaceModel {
   private func openNewThread(preselect: (NewThreadDraft) -> Void) async {
     stopThreadOpen()
     editingEnvironmentId = nil
-    let open = detail.map { (threadId: $0.thread.id, text: composerText) }
+    let open = detail?.thread.id
     selectedThreadId = nil
     preselect(newThreadDraft)
     newThreadFocusRequest += 1
     detailRequest += 1
-    if let open { await saveDraft(threadId: open.threadId, text: open.text) }
+    if let open { await saveDraft(threadId: open) }
   }
 
   public func openThread(id: String, from source: OpenSource = .explicit) async {
@@ -1276,7 +1294,7 @@ public final class WorkspaceModel {
       let stamp = lastComposerChange
       if whilePresented != nil {
         cancelPendingDraftSave()
-        guard await writeDraft(threadId: currentDetail.thread.id, text: composerText),
+        guard await writeDraft(threadId: currentDetail.thread.id, using: client),
           stamp == lastComposerChange
         else { return false }
       } else {
@@ -1382,7 +1400,7 @@ public final class WorkspaceModel {
         }
         guard currentRead(), !deletedThreadIds.contains(id) else { return true }
         restoringDraft = true
-        composerText = draft?.text ?? ""
+        composerText = pendingDrafts[id]?.text ?? draft?.text ?? ""
         restoringDraft = false
       }
       guard !deletedThreadIds.contains(id), read.thread.id == id, read.thread.userDeletedAt == nil else {
@@ -1422,18 +1440,23 @@ public final class WorkspaceModel {
   }
 
   public func saveDraft(threadId: String) async {
-    await saveDraft(threadId: threadId, text: composerText)
+    _ = await writeDraft(threadId: threadId, using: client)
   }
 
-  func saveDraft(threadId: String, text: String) async {
-    _ = await writeDraft(threadId: threadId, text: text)
-  }
-
-  private func writeDraft(threadId: String, text: String) async -> Bool {
-    guard let client else { return false }
-    return
-      (try? await client.request(
-        DraftSave.self, DraftSave.Params(threadId: threadId, text: text), options: Self.mutation())) != nil
+  private func writeDraft(
+    threadId: String, using client: WorkspaceClient?, timeout: Duration = .seconds(30)
+  ) async -> Bool {
+    guard let edit = pendingDrafts[threadId] else { return true }
+    guard let client,
+      let saved = try? await client.request(
+        DraftSave.self, .init(threadId: threadId, text: edit.text),
+        options: Self.mutation(timeout: timeout)
+      ).draft,
+      saved.threadId == threadId, saved.text == edit.text,
+      pendingDrafts[threadId]?.id == edit.id
+    else { return false }
+    pendingDrafts[threadId] = nil
+    return true
   }
 
   /// Save the open thread's draft shortly after typing stops, so a crash or Quit keeps the text.
@@ -1445,7 +1468,7 @@ public final class WorkspaceModel {
       try? await Task.sleep(for: delay)
       guard !Task.isCancelled, let self, self.detail?.thread.id == threadId else { return }
       await self.saveDraft(threadId: threadId)
-      self.draftSaveTask = nil
+      if !Task.isCancelled { self.draftSaveTask = nil }
     }
   }
 
@@ -1455,12 +1478,20 @@ public final class WorkspaceModel {
     draftSaveTask = nil
   }
 
-  /// Flush the pending draft write now (app termination, window close).
+  /// Retry unsaved edits, including a previous thread whose navigation flush failed.
   public func persistDraftNow() async {
-    draftSaveTask?.cancel()
-    draftSaveTask = nil
-    guard let threadId = detail?.thread.id else { return }
-    await saveDraft(threadId: threadId)
+    await persistDrafts(using: client)
+  }
+
+  func persistDrafts(using client: WorkspaceClient?, timeout: Duration = .seconds(30)) async {
+    cancelPendingDraftSave()
+    let generation = accountGeneration
+    for (id, edit) in pendingDrafts {
+      guard generation == accountGeneration else { return }
+      if pendingDrafts[id]?.id == edit.id {
+        _ = await writeDraft(threadId: id, using: client, timeout: timeout)
+      }
+    }
   }
 
   /// Deliberate reconciliation of one thread: unresolved turn, native history, continuity.
@@ -1772,6 +1803,7 @@ public final class WorkspaceModel {
   /// whose unsent text is discarded rather than saved or sent.
   func forget(threadId: String) {
     if pendingThreadOpen == threadId { stopThreadOpen() }
+    pendingDrafts[threadId] = nil
     deletedThreadIds.insert(threadId)
     // Before the list changes: a pending send keeps its thread's tab (`syncTabs`), so cleared later the
     // shown tab would not give way to its neighbour.
@@ -1898,7 +1930,7 @@ public final class WorkspaceModel {
       }
       guard !Task.isCancelled, let self, self.client === client,
         self.accountGeneration == generation, self.navigationGeneration == navigation,
-        self.detail?.thread.id == threadId,
+        self.detail?.thread.id == threadId, self.pendingDrafts[threadId] == nil,
         let draft = try? await client.request(DraftRead.self, DraftRead.Params(threadId: threadId)).draft,
         !Task.isCancelled, self.client === client, self.accountGeneration == generation,
         self.navigationGeneration == navigation, self.detail?.thread.id == threadId,
@@ -2443,6 +2475,7 @@ public final class WorkspaceModel {
     ownSendCounts = [:]
     remoteDraftTask?.cancel()
     remoteDraftTask = nil
+    pendingDrafts.removeAll()
     draftSaveTask?.cancel()
     draftSaveTask = nil
     for task in refetchTasks.values { task.cancel() }

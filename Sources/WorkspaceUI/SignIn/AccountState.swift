@@ -673,12 +673,7 @@ extension WorkspaceModel {
           return .failed(SignInCopy.coordinatorUnreachable)
         }
         defer { Task { await sideClient.close() } }
-        cancelPendingDraftSave()
-        if let threadId = detail?.thread.id {
-          _ = try? await sideClient.request(
-            DraftSave.self, DraftSave.Params(threadId: threadId, text: composerText),
-            options: RequestOptions(operationId: UUID().uuidString.lowercased(), timeout: .seconds(10)))
-        }
+        await persistDrafts(using: sideClient, timeout: .seconds(10))
         status = try await sideClient.request(AccountLogout.self, params, options: options)
       } else {
         await persistDraftNow()
