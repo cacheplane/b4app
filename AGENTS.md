@@ -21,6 +21,12 @@ This repository is the Personal Agent Workspace: a native Swift macOS app, an iO
 - `B4APP_TIMING=1 swift test --filter ParserTimingTests` runs the parser's linearity checks (`Tests/StreamingMarkdownTests/ParserTimingTests.swift`: the thread's CPU time at n and 16n, five rounds, failing at 64 times or more); without `B4APP_TIMING` the suite is skipped, so the ordinary run holds no parser timing assertion. CI's Test step runs it in a third process after the other two; `B4APP_TIMING_DIR=<dir>` also writes the numbers as JSON. It also enables `CodeColouringTimingTests` (`Tests/CodeHighlightTests/`: colouring a block streamed line by line or in pieces, and one long line, by the same measure), which CI runs in that same process. The same variable enables `StreamingTickTimingTests` (`swift test --filter StreamingTickTimingTests`: one paced tick in a hosted 150-row transcript), which CI does not run.
 - `B4APP_LIVE_CODEX=1 swift test --filter CodexLive` and `B4APP_LIVE_CLAUDE=1 swift test --filter ClaudeLive` run the opt-in live checks (real inference, need `codex login` / `claude auth login`). CI never sets them. Fixture tests use `Tests/CodexAdapterTests/Fixtures/fake-codex.py` and `Tests/ClaudeAdapterTests/Fixtures/fake-claude.py`.
 
+### Manual verification cleanup
+
+- Every manual or scripted verification run that creates disposable Codex threads must run `Scripts/archive-test-threads.py --created-id "$native_id"` in teardown, including on failure. Repeat `--created-id` for each thread. Swift live tests use `withCodexTestThread`.
+- Record each new native ID at creation. Use `thread_id` from the `thread.started` event in `codex exec --json` or `result.thread.nativeThreadId` from `agent-workspace thread show "$app_id" --json` for the new thread. Never target a pre-existing session, guess from a title or folder, or pass the workspace row ID.
+- Finish all checks, stop background tasks and release writers first. Use the same CLI and `CODEX_HOME` that created the threads. Archiving the workspace row leaves native history intact. Report any missing ID or cleanup failure before declaring the run complete. See [manual teardown](README.md#manual-verification-cleanup).
+
 ## Layout
 
 - `Sources/WorkspaceProtocol` and `Sources/WorkspaceClient` are Foundation-only and link on iOS. Never import AppKit, NIO, GRDB, or Subprocess there.
