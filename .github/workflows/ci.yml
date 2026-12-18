@@ -348,6 +348,13 @@ jobs:
         env:
           B4APP_LAYOUT_DERIVED_DATA: .build/DerivedData
         run: ./Scripts/test-ios-layout.sh --build-only -clonedSourcePackagesDirPath .spm
+      # A context menu's symbols are looked up in the runtime's SF Symbols catalogs on the app's main
+      # thread about 0.15 s into a long press; on a fresh runner's disk those reads took 1 to 8 s and
+      # the press came as a tap. Read whole once, the catalogs are cached before any test (D-324).
+      - name: Read the Simulator's symbol catalogs
+        env:
+          B4APP_LAYOUT_SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
+        run: python3 Scripts/read_symbol_catalogs.py "$B4APP_LAYOUT_SIMULATOR_UDID"
       - name: iOS navigation and banner regression tests
         env:
           B4APP_LAYOUT_SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
