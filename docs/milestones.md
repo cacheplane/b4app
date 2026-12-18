@@ -4,7 +4,7 @@ States: `implemented` (code exists), `fixture-tested` (covered by tests with fix
 
 ## Device lifecycle (2026-12-17)
 
-Implemented and fixture-tested on Mac and iPhone. Account → Devices identifies the current registration and removes a different one with step-up and stale-selection protection. The [local integration gate](verification/2026-12-17-device-lifecycle.md) verified pairing, returning IDs, revocation and history recovery across a real loopback hub, coordinator and Simulator mirror. Hosted rollout and physical-device Settings verification are pending.
+Implemented and fixture-tested on Mac and iPhone. Account → Devices identifies the current registration and removes a different one with step-up and stale-selection protection. The [local integration gate](verification/2026-12-17-device-lifecycle.md) verified pairing, returning IDs, revocation and history recovery across a real loopback hub, coordinator and Simulator mirror. The [beta gate](verification/2026-12-18-device-lifecycle-beta.md) covers the test hub deployment and both beta builds. On the physical iPhone the owner verified the same-account preview, re-pairing and passkey removal of an isolated Mac. The coordinator confirmed the same watch and a renewed phone registration, followed by loss of access on the removed Mac. The follow-up keeps device rows in place during refresh, protects the current device and wakes draft sync without waiting for another action. The signed package passed two-way draft and lifecycle checks with the Simulator. Cancellation preserved both phones on the installed Mac beta. Apple-only step-up has fixture coverage. Live Apple step-up, APNs and production rollout remain unverified here.
 
 ## Progress at a glance (audited 2026-12-12)
 

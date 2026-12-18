@@ -4,6 +4,11 @@ Recorded on 2026-10-30 (M0 baseline, updated for M1 the same day, M2 to M6 and M
 
 ## Device management (2026-12-17)
 
+[Beta verification](verification/2026-12-18-device-lifecycle-beta.md) used main at `5a9e11ee`,
+macOS 0.1.0 and internal TestFlight 0.1.0 (2612181624), built with Xcode 26.6.
+The follow-up from `81c40a8f` used the signed Mac beta 0.1.0 and internal TestFlight
+0.1.0 (2612181858), with the iOS 26.5 SDK.
+
 Apply hub migration 0026 and finish rolling out the hub before releasing the clients.
 The list gains optional `revision` and `isCurrent` fields. The new clients keep older lists
 read-only. A Mac can display a legacy code but cannot confirm redemption without a

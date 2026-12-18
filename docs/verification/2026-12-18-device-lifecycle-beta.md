@@ -1,0 +1,51 @@
+## 2026-12-18: Device lifecycle on the test hub
+
+Built from main at `5a9e11ee`, which includes the [device lifecycle change](https://github.com/cacheplane/b4app/pull/356). The [merge checks](https://github.com/cacheplane/b4app/actions/runs/50240648455) passed and [main CI](https://github.com/cacheplane/b4app/actions/runs/50252893903) passed all ten jobs. The [hub image workflow](https://github.com/cacheplane/b4app/actions/runs/50240648438) deployed to test and skipped production. The test hub returned HTTP 200 from `/readyz`.
+
+### Beta clients
+
+- Xcode 26.6 built macOS 0.1.0 with Developer ID. Strict verification of the app and its nested code passed. The app carries the test domain. The package ran locally with a private data directory, runtime directory and bundled coordinator. The installed app was left in place. Notarization was skipped. Gatekeeper reported `Unnotarized Developer ID`, so this package is unsuitable for distribution.
+- Xcode archived iOS 0.1.0 (2612181624) with the iOS 26.5 SDK. The app and widget passed the export entitlement checks. Apple reported zero errors, warning 90725 about the future SDK cutoff, a valid import and build, and `IN_BETA_TESTING` for the internal-only build. A separate group lookup returned HTTP 403.
+
+### Physical checks
+
+The owner installed the TestFlight beta and signed in to the isolated Mac. Its coordinator reported a paired receipt. The test hub returned one current Mac, the original Mac, and the two iPhone registrations present before this test. The newer phone had recent activity. The other phone was last seen in November. Neither was selected for removal.
+
+The owner confirmed that the first pairing followed a manual phone logout. On the next code, a signed-in scan showed “This iPhone is already paired” and the Mac remained in `waiting`. The same four registrations had unchanged revisions. After phone logout and a new scan, the same watch moved from `waiting` to `paired` in 50 seconds. The active iPhone retained its ID with a new revision. The other three revisions were unchanged. The count stayed at four. No pairing codes, credentials or raw identifiers are recorded here.
+
+### Removal
+
+The owner followed the cancel and retry instructions on the physical phone, confirmed passkey authentication and reported that the temporary Mac was removed. The intermediate cancel state was not separately observed. The four threads were still visible on the phone after removal. A device list read on that Mac returned `auth_required` and its coordinator transitioned to `signedOut`. This establishes refusal and sign-out on authenticated access. The observation cannot establish whether the relay alone would have signed it out first. The original Mac was still signed in and connected with the same thread counts and no pending changes. Its older coordinator did not implement the device list command. The isolated app and coordinator were closed, the installed beta was registered again for links and its coordinator still reported a connected relay. The two phone registrations were left intact.
+
+### Thread visibility
+
+Both Mac coordinators reported a connected relay, zero changes waiting to push, no error and the same view settings (quiet threads shown, archives hidden). The original had four active and two archived threads. The owner confirmed four visible threads on the physical phone after the re-pair. The isolated Mac had none, including when querying with archives included.
+
+The Mac skips other Macs' thread writes during remote apply. Only view settings are shared between Macs this way ([D-208](../decisions/D-208-arrangements-and-view-settings.md)). The phone mirror keeps an owning Mac on each thread and lists threads across hosts. The test's second Mac therefore cannot be used as the reference for the original Mac's thread count. No threads were copied or deleted to reconcile the lists.
+
+### Limits of the first pass
+
+The phone observations are owner-reported and the Mac checks use coordinator responses. Thread counts agree after pairing and removal. This did not compare the phone and Mac thread IDs individually or reproduce a discrepancy on the original Mac. The check covered passkey removal from the phone. It did not test Apple sign-in as the removal proof, remote removal of the physical phone, APNs delivery, or a production deployment.
+
+### Mirroring audit
+
+The follow-up started from `81c40a8f` with the original installed Mac beta and the same physical iPhone on build 2612181624. The installed Mac lacked Devices. The phone showed the current iPhone, the older same-name phone and the original Mac. Selecting the older phone showed its suffix and the consequences of removal. Cancel followed by Refresh preserved all three. The rows disappeared during refresh and the scroll position jumped. The phone also referred to “this Mac” in its sign-in instructions.
+
+Both clients showed the same four active titles in order. Pinning on the Mac moved the row on the phone, whose context menu changed to Unpin. Unpinning there restored the Mac list. Enabling Show archived on the phone revealed both imported test threads exactly once on each client. Hiding archives on the Mac restored the four rows on the phone. The phone reported zero undecodable changes, refusals or pending changes.
+
+A temporary draft entered on the phone appeared on the Mac. An isolated edit on the Mac stayed absent on the phone until a pin changed. Both drafts were cleared and the pin was restored. Two independent paths affected the result. The coordinator saved drafts without emitting an event to wake its push loop, leaving the periodic 30-second push as a backstop. The open composer discarded a remote change during its two-second typing guard even when no further change followed.
+
+### Corrections and verification
+
+The device changes are in `534b2993` and the draft changes in `9a0408f1`.
+
+- Device refresh keeps the list in place and disables removal until a fresh response. A failed refresh discards stale rows. The current registration appears first. The shared sign-in guidance works on either platform. The dedicated iOS 26.5 Simulator layout test passed current-device protection, same-name selection, Cancel and refresh position.
+- A draft save now schedules the existing coalesced hub push. An idle composer rechecks a deferred remote update, subject to the same thread, navigation, client and account. The isolated coordinator test failed before the change and passed for both edit and clear after it. A single remote edit during the typing guard also failed before the UI fix and passed afterwards. A held read released after a new keystroke left the new text intact and saved it.
+- The first broad batch under concurrent builds timed out in the session browser. The focused 64-test run passed. Separate batches passed 97 coordinator tests and 1,199 workspace UI tests. The mirror placeholder test raced the independent command reply and event subscription. It now observes a marker on that subscription before the first read and still requires the exact buffered text once. A frame-size test also timed out in parallel. Serial runs passed all 291 mirror and 174 sync tests. Both timing-sensitive relay cases passed together on three more runs. With builds complete, the final concurrent batches passed all 465 mirror and sync tests and 1,200 workspace UI tests including the added late-read case. The Apple-only removal check used a scripted sign-in sheet and verified the ID, revision and one-time proof.
+- The signed package passed `Scripts/test-import-sync.py --app` using a disposable loopback hub, database, simulator and synthetic history extended to 1,204 entries. The check covered the signed-in preview, unchanged ID with a rotated revision after re-pairing, stale confirmation rejection, revocation, re-enrollment with a new ID and independent removal of a second same-name installation. A second run required an isolated Mac draft, a phone edit back to the Mac and a Mac clear observed on the phone before archiving. This passed along with the lifecycle checks.
+- The new Mac package passed strict Developer ID signature checks. A rollback archive passed integrity checks. Quit left one change pending. Installation waited until sync was clear and the beta was idle, then replaced the app and restarted its coordinator. The Mac retained its registration, connected relay, four active threads and two archives. Settings identified the Mac first, omitted the revoked test Mac and offered removal only for the two phones. Cancel on the older phone and Refresh preserved both. No additional live registration was removed.
+- App Store Connect validated iOS 0.1.0 (2612181858) with warning 90725, accepted the internal-only upload and reported `VALID` and `IN_BETA_TESTING`. The Mac package was signed locally without notarization. No production release was made. Strict Swift format, documentation layout and whitespace checks passed.
+
+### Remaining physical checks
+
+Mirroring paused before installation of build 2612181858 could be verified. The physical refresh and draft observations above are from the earlier build. Repeat Cancel and Refresh on the updated phone, then test isolated edits and clears in both directions. Use one archived test thread for a Mac turn and a phone turn. Check the response count on the original thread, restore its archive state and verify no pending sync. An incoming thread row alone does not establish APNs delivery. The live test thread was still archived with no new turn at the last check. The physical phone was never revoked during the audit.
