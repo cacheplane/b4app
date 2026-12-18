@@ -94,6 +94,10 @@ nonisolated enum MainStack {
     let me = pthread_self()
     stackHigh = UInt(bitPattern: pthread_get_stackaddr_np(me))
     stackLow = stackHigh - UInt(pthread_get_stacksize_np(me))
+    // A static is made on its first use, which allocates: made here, never in `walk` while the main
+    // thread is stopped.
+    frames.initialize(repeating: 0, count: capacity)
+    _ = lock
   }
 
   /// Logs the stack, one `LAYOUT-TRACE <label> <n> #<frame>` line a frame, innermost first.
