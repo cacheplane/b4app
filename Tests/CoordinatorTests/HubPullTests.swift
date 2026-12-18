@@ -313,6 +313,30 @@ private actor EventRecorder {
     }
   }
 
+  @Test func newlyEnrolledMacIsNotMistakenForAPhoneDuringALongPoll() async throws {
+    try await PullHarness.with { h in
+      // Enrollment can finish while the first Mac's long poll is outstanding.
+      await h.fake.untilPulling()
+      let mac = DeviceInfo(id: "second-mac", name: "Mac", platform: "macos")
+      let phone = DeviceInfo(id: "second-phone", name: "Phone", platform: "ios")
+      await h.fake.setDevices(devices + [mac, phone])
+      _ = await h.append(
+        "threads", "t1", column: "pinned", value: true,
+        hlc: phoneClock(device: mac.id), device: mac.id)
+      _ = await h.append(
+        "viewSettings", "view", column: "showArchived", value: true,
+        hlc: phoneClock(device: mac.id), device: mac.id)
+      let last = await h.append(
+        "threads", "t1", column: "title", value: "From new phone",
+        hlc: phoneClock(device: phone.id), device: phone.id)
+      try await h.waitFor("both new registrations") { try h.db.hubLink()?.cursor == last }
+      let thread = try #require(try h.db.thread(id: "t1"))
+      #expect(!thread.pinned)
+      #expect(thread.title == "From new phone")
+      #expect(try h.db.viewSettings().showArchived)
+    }
+  }
+
   /// View settings written on another Mac reach this one through the feed and through a snapshot (whose
   /// columns are attributed to their clocks' Mac), while this Mac's own write, echoed back by the hub,
   /// changes nothing and publishes no `viewSettings.changed`.

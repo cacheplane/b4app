@@ -13,7 +13,7 @@ import WorkspaceSync
 /// - Nothing is applied until `GET /v1/devices` has answered once: its `macos` devices, revoked ones
 ///   included, are this Mac's own history (an old device id after `hub leave` and `hub join`), and
 ///   `applyRemote` skips them, except their `viewSettings` changes, whose source of truth is the hub.
-///   The list is refreshed at most once a minute.
+///   Refresh the list once a minute and whenever an unfamiliar writer appears.
 /// - `resync_required` (the cursor fell behind the hub's retention) fetches `GET /v1/snapshot` and
 ///   merges its phone-writable values (`remoteChanges(fromSnapshot:)`), continuing from its `next`.
 ///   Local rows stay; only newer clocks win.
@@ -42,6 +42,7 @@ public actor HubPull {
   private var admission: (@Sendable () async throws -> ProtocolSyncAdmission?)?
   /// `nil` until `devices()` first succeeds; nothing is applied before then.
   private var macDeviceIds: Set<String>?
+  private var registeredDeviceIds: Set<String> = []
   private var devicesLoadedAt: ContinuousClock.Instant?
   /// The last failure, nil after a successful pull.
   public private(set) var lastError: String?
@@ -104,14 +105,14 @@ public actor HubPull {
           try admitted?.requireCurrent()
           let page = try await api.pull(after: link.cursor, limit: Self.pageLimit, wait: Self.waitSeconds)
           guard !stopped, !Task.isCancelled else { break }
-          let applied = try apply(
+          let applied = try await apply(
             page.changes.map(Self.remoteChange), macs: macs, cursor: page.next, admission: admitted)
           await publish(applied)
         } catch let error as HubError where error.code == "resync_required" {
           try admitted?.requireCurrent()
           let snapshot = try await api.snapshot()
           guard !stopped, !Task.isCancelled else { break }
-          let applied = try apply(
+          let applied = try await apply(
             Self.remoteChanges(fromSnapshot: snapshot), macs: macs, cursor: snapshot.next,
             admission: admitted)
           logger.info("resynced from the hub's snapshot at \(snapshot.next, privacy: .public)")
@@ -141,7 +142,26 @@ public actor HubPull {
 
   private func apply(
     _ changes: [RemoteChange], macs: Set<String>, cursor: Int, admission: ProtocolSyncAdmission?
-  ) throws -> RemoteApplied {
+  ) async throws -> RemoteApplied {
+    // Enrollment can happen during a long poll. Classify both the feed source and column
+    // author before advancing the cursor. Other Macs may share view settings only.
+    var unfamiliar = Set<String>()
+    for change in changes
+    where change.table != "viewSettings" && SyncColumns.phoneWritable[change.table] != nil {
+      for id in [change.deviceId, HLC(rawValue: change.hlc)?.deviceId].compactMap({ $0 })
+      where id != ownDeviceId && id != "local" && !registeredDeviceIds.contains(id) {
+        unfamiliar.insert(id)
+      }
+    }
+    var macs = macs
+    if !unfamiliar.isEmpty {
+      macs = try await knownMacs(forceRefresh: true)
+      guard !stopped, !Task.isCancelled else { throw CancellationError() }
+      try admission?.requireCurrent()
+      // The authoritative list includes retired registrations. Never grant an unlisted
+      // writer the ability to change a local thread.
+      macs.formUnion(unfamiliar.subtracting(registeredDeviceIds))
+    }
     if let admission {
       return try database.applyRemote(
         changes, ownDeviceId: ownDeviceId, macDeviceIds: macs, cursor: cursor,
@@ -152,19 +172,22 @@ public actor HubPull {
   }
 
   /// The user's `macos` devices, revoked ones included, from a list at most a minute old. Throws until
-  /// the first list loads; a failed refresh after that keeps the last list.
-  private func knownMacs() async throws -> Set<String> {
-    if let macDeviceIds, let loaded = devicesLoadedAt, ContinuousClock.now - loaded < Self.devicesRefresh {
+  /// the first list loads. Only a periodic refresh can fall back to cached classifications.
+  private func knownMacs(forceRefresh: Bool = false) async throws -> Set<String> {
+    if !forceRefresh, let macDeviceIds, let loaded = devicesLoadedAt,
+      ContinuousClock.now - loaded < Self.devicesRefresh
+    {
       return macDeviceIds
     }
     do {
       let devices = try await api.devices()
       let macs = Set(devices.filter { $0.platform == "macos" }.map(\.id))
+      registeredDeviceIds = Set(devices.map(\.id))
       macDeviceIds = macs
       devicesLoadedAt = .now
       return macs
     } catch let error as HubError where error.code != "unauthorized" {
-      guard let macDeviceIds else { throw error }
+      guard !forceRefresh, let macDeviceIds else { throw error }
       logger.warning("could not refresh the hub's devices: \(error.description, privacy: .public)")
       devicesLoadedAt = .now
       return macDeviceIds

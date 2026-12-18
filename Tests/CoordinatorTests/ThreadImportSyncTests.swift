@@ -157,6 +157,21 @@ struct ThreadImportSyncTests {
     }
     _ = try await client.request(
       DraftSave.self, .init(threadId: thread.id, text: ""), options: mutation())
+    try await wait { FileManager.default.fileExists(atPath: root.path + "/offline") }
+    _ = try await client.request(
+      DraftSave.self, .init(threadId: thread.id, text: "while phone offline"), options: mutation())
+    _ = try await client.request(
+      ThreadUpdate.self, .init(threadId: thread.id, title: "Edited on Mac"), options: mutation())
+    try await wait { try await client.request(HubStatus.self, EmptyParams()).unsyncedChanges == 0 }
+    try Data().write(to: root.appendingPathComponent("mac-edited"), options: .atomic)
+    try await wait { FileManager.default.fileExists(atPath: root.path + "/recovered") }
+    try await wait {
+      try await client.request(DraftRead.self, .init(threadId: thread.id)).draft?.text == "after reopen"
+    }
+    try await wait { try await threads().first?.pinned == true }
+    #expect(try await threads().first?.title == "Edited on Mac")
+    _ = try await client.request(
+      DraftSave.self, .init(threadId: thread.id, text: ""), options: mutation())
     try await wait { try await threads().first?.archived == true }
     #expect(try await threads().first?.title == "Verified on iOS")
     try #require(FileManager.default.fileExists(atPath: file.path))

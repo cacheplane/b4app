@@ -8,7 +8,8 @@ import WorkspaceSecrets
 @main @MainActor
 struct ImportPhone {
   enum Failure: Error {
-    case timedOut, pairing, initialSync, order, unexpectedAttention, oversizedPayload, archive, deletion
+    case timedOut, pairing, initialSync, order, unexpectedAttention, oversizedPayload, archive, deletion,
+      recovery
   }
 
   static func wait(_ condition: () throws -> Bool) async throws {
@@ -26,10 +27,15 @@ struct ImportPhone {
     let code = try String(contentsOf: file, encoding: .utf8)
     try FileManager.default.removeItem(at: file)
     let hub = try HubURL.validate(CommandLine.arguments[2])
-    let store = try MirrorStore(path: root.appendingPathComponent("mirror.sqlite").path)
-    let account = MirrorAccount(
-      store: store, secrets: MemorySecretStore(),
-      configuration: .init(hubURL: hub, deviceName: "Import phone"), memory: .init(url: nil))
+    let path = root.appendingPathComponent("mirror.sqlite").path
+    let secrets = MemorySecretStore()
+    func makeAccount(_ store: MirrorStore) -> MirrorAccount {
+      MirrorAccount(
+        store: store, secrets: secrets, configuration: .init(hubURL: hub, deviceName: "Import phone"),
+        memory: .init(url: nil))
+    }
+    var store = try MirrorStore(path: path)
+    var account = makeAccount(store)
     guard case .signedIn = try await account.pair(.init(hub: hub, code: code), deviceName: "Import phone")
     else { throw Failure.pairing }
     guard await account.sync?.refresh(waitingAtMost: .seconds(30)) == true else { throw Failure.initialSync }
@@ -72,6 +78,35 @@ struct ImportPhone {
     _ = try store.saveDraft(threadId: id, text: "from phone")
     await account.sync?.nudge()
     try await wait { try store.draft(threadId: id)?.text == "" }
+
+    // The Mac writes while the phone is offline. The phone edits the same draft later,
+    // without seeing that write, and changes an independent column on the thread.
+    await account.stopSync()
+    guard let device = account.link?.deviceId else { throw Failure.recovery }
+    try Data().write(to: root.appendingPathComponent("offline"), options: .atomic)
+    try await wait { FileManager.default.fileExists(atPath: root.path + "/mac-edited") }
+    guard try store.draft(threadId: id)?.text == "" else { throw Failure.recovery }
+    _ = try store.saveDraft(threadId: id, text: "offline edit")
+    _ = try store.updateThread(id: id, title: nil, pinned: true, archived: nil)
+    let queued = try store.outbox(limit: 100)
+    guard !queued.isEmpty else { throw Failure.recovery }
+
+    // Recreate the account and SQLite connection. Only the credential store survives in memory.
+    store = try MirrorStore(path: path)
+    account = makeAccount(store)
+    guard account.link?.deviceId == device, try store.outbox(limit: 100) == queued,
+      try store.draft(threadId: id)?.text == "offline edit"
+    else { throw Failure.recovery }
+    _ = try store.saveDraft(threadId: id, text: "after reopen")
+    account.startSync()
+    try await wait { try store.outboxCount == 0 && store.thread(id: id)?.title == "Edited on Mac" }
+    guard try store.draft(threadId: id)?.text == "after reopen",
+      try store.thread(id: id)?.pinned == true, try store.refusedUploads == 0
+    else { throw Failure.recovery }
+    try Data().write(to: root.appendingPathComponent("recovered"), options: .atomic)
+    try await wait { try store.draft(threadId: id)?.text == "" }
+    print("iOS recovered the offline draft and pin, kept the Mac title and observed the final clear")
+
     guard try store.updateThread(id: id, title: "Verified on iOS", pinned: nil, archived: true) != nil
     else { throw Failure.archive }
     await account.sync?.nudge()

@@ -2981,3 +2981,52 @@ async fn lifecycle_removal_closes_the_phone_only(pool: PgPool) {
     assert_eq!(phone.expect_close().await, close_code::REVOKED);
     assert!(hub.state.relay.online(mac_id));
 }
+
+#[sqlx::test(migrations = false)]
+async fn removal_drops_only_the_selected_same_name_phones_live_watch(pool: PgPool) {
+    let world = World::new(spawn_hub(&pool).await).await;
+    let hub = &world.hub;
+    let (host_token, host_id) = hub.enroll(&world.blove, "macos", "Brian's Mac").await;
+    let (peer_token, peer_id) = hub.enroll(&world.blove, "ios", "iPhone").await;
+    hub.seed_thread(&world.blove, host_id, "thread-2").await;
+    let mut mac = world.mac().await;
+    let (mut host, _) = FakeDevice::ready(hub.addr, &host_token).await;
+    let mut phone = world.phone().await;
+    let (mut peer, _) = FakeDevice::ready(hub.addr, &peer_token).await;
+    phone.watch("thread-1").await;
+    assert_eq!(mac.expect_watching().await, ["thread-1"]);
+    peer.watch("thread-2").await;
+    assert_eq!(host.expect_watching().await, ["thread-2"]);
+
+    let (status, rows) = hub.http("GET", "/v1/devices", Some(&peer_token)).await;
+    assert_eq!(status, 200);
+    let target = rows["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(world.phone_id))
+        .unwrap();
+    assert_eq!(target["isCurrent"], false);
+    let body = json!({"deviceId":world.phone_id,"revision":target["revision"]});
+    let (status, _) = hub
+        .http_with("POST", "/v1/devices/revoke", Some(&peer_token), Some(&body))
+        .await;
+    assert_eq!(status, 204);
+    assert_eq!(phone.expect_close().await, close_code::REVOKED);
+    assert!(mac.expect_watching().await.is_empty());
+    let refused = FakeDevice::try_connect(hub.addr, Some(&world.phone_token), None)
+        .await
+        .err()
+        .expect("the retired phone must not be able to reconnect");
+    assert_eq!(refused.status, 401);
+
+    // The surviving phone still gets its own stream and can route work to the first Mac.
+    host.event("thread-2", "message.delta", "still here").await;
+    assert_eq!(peer.expect_event().await.2, "still here");
+    let method = RelayMethod::TurnInterrupt;
+    peer.command("remaining", method, params_for(method)).await;
+    let (id, _, _, _, from) = mac.expect_command().await;
+    assert_eq!(from.unwrap().device_id, peer_id);
+    mac.reply(&id, json!({})).await;
+    assert_eq!(peer.expect_reply().await.0, "remaining");
+}
