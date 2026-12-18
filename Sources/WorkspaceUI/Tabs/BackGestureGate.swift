@@ -10,9 +10,11 @@
   /// Each enclosing navigation controller's two recognisers get a delegate that answers "no" while
   /// back is not allowed and otherwise asks the system's own delegate, to which it passes every other
   /// question; leaving the screen puts the system's delegate back. The pager's scroll view (the nearest
-  /// enclosing one: the gate is drawn in its content) waits for both to fail, so on the first tab a
-  /// swipe right is Back rather than the pager's bounce, and elsewhere the pager takes it at once. Its
-  /// pan is off while `pages` is false, which leaves the scroll views inside the pages their own.
+  /// enclosing one: the gate is drawn in its content) waits for both to fail only while back is allowed
+  /// (`Gate.gestureRecognizer(_:shouldBeRequiredToFailBy:)`, asked afresh for each touch), so on the
+  /// first tab a swipe right is Back rather than the pager's bounce, and elsewhere the pager takes it
+  /// at once, however long the system's recognisers take to give up. Its pan is off while `pages` is
+  /// false, which leaves the scroll views inside the pages their own.
   struct BackGestureGate: UIViewControllerRepresentable {
     var allowsBack: Bool
     /// Whether the pager's own swipe pages; off while the draft is being written.
@@ -37,6 +39,8 @@
       }
       private var gates: [Gate] = []
       private weak var pager: UIScrollView?
+      /// The pager's pan, which waits for Back only while back is allowed.
+      var pagerPan: UIGestureRecognizer? { pager?.panGestureRecognizer }
 
       override func loadView() {
         view = UIView()
@@ -75,7 +79,6 @@
         if pager == nil, let scroll = horizontalScrollView() {
           pager = scroll
           scroll.panGestureRecognizer.isEnabled = pages
-          for gate in gates { scroll.panGestureRecognizer.require(toFail: gate.recognizer) }
         }
       }
 
@@ -121,6 +124,19 @@
       func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard owner?.allowsBack ?? true else { return false }
         return original?.gestureRecognizerShouldBegin?(gestureRecognizer) ?? true
+      }
+
+      /// Whether `other` waits for this Back recogniser to fail. The pager's pan waits only while back
+      /// is allowed: on any other tab the gate refuses Back anyway, and waiting held the pan until the
+      /// system's edge recogniser gave up, which on a loaded hosted runner was 0.76 s and 180 pt into
+      /// the swipe, too late for the page to turn (run 49747538992). Anything else is the system's to
+      /// answer.
+      func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldBeRequiredToFailBy other: UIGestureRecognizer
+      ) -> Bool {
+        if let owner, let pan = owner.pagerPan, other === pan { return owner.allowsBack }
+        return original?.gestureRecognizer?(gestureRecognizer, shouldBeRequiredToFailBy: other) ?? false
       }
 
       nonisolated override func responds(to selector: Selector!) -> Bool {
