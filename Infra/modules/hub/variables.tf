@@ -61,6 +61,12 @@ variable "db_backup_retention_days" {
   default     = 7
 }
 
+variable "scheduled_backups_enabled" {
+  description = "Assign the database to the daily AWS Backup plan. RDS automated backups are configured separately."
+  type        = bool
+  default     = true
+}
+
 variable "backup_copy_region" {
   description = "Region that receives cross-region backup copies; null disables the copy." # used by rds.tf
   type        = string

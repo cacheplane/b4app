@@ -285,7 +285,21 @@ run "backup_role_is_bounded" {
   }
 
   assert {
-    condition     = length(aws_backup_selection.hub.resources) == 1
+    condition     = length(aws_backup_selection.hub[0].resources) == 1
     error_message = "the selection targets the database"
+  }
+}
+
+run "pause_scheduled_backups" {
+  command = plan
+
+  variables {
+    scheduled_backups_enabled = false
+    backup_copy_region        = "us-west-2"
+  }
+
+  assert {
+    condition     = length(aws_backup_selection.hub) == 0 && length(aws_backup_vault.copy) == 1 && aws_db_instance.hub.backup_retention_period == var.db_backup_retention_days
+    error_message = "pausing removes the database assignment while keeping the copy vault and RDS recovery window"
   }
 }
