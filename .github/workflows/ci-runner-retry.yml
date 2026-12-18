@@ -1,0 +1,40 @@
+name: CI runner retry
+
+# When GitHub never gives a CI job a runner ("The job was not acquired by Runner of type hosted"),
+# re-run that run's failed jobs once, and only if nothing else failed (D-320). The rules are in
+# Scripts/ci_runner_retry.py; a merge-group run is never re-run (the queue has already dropped the
+# pull request), and its pull request gets a comment instead. `workflow_run` runs this file and the
+# script from main, never from the run's own branch.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  retry:
+    name: Re-run jobs that never got a runner
+    # Attempt 1 only: a loss on the automatic re-run, or on a hand re-run, stays red.
+    if: >-
+      github.event.workflow_run.run_attempt == 1 &&
+      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # gh run rerun --failed
+      checks: read # the jobs' annotations
+      contents: read # the checkout and the branch's head
+      pull-requests: write # the comment on a pull request a merge group dropped
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: Scripts/ci_runner_retry.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Re-run the jobs that lost their runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: python3 Scripts/ci_runner_retry.py "$RUN_ID" --repo "$GH_REPO" --apply
