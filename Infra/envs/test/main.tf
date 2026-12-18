@@ -38,24 +38,19 @@ module "hub" {
     aws.copy = aws.copy
   }
 
-  environment              = "test"
-  region                   = "us-east-2"
-  hostname                 = "hub.test.b4.run"
-  db_backup_retention_days = 7
-  backup_copy_region       = null
-  monthly_budget_usd       = 70
-  alarm_email              = var.alarm_email
+  environment               = "test"
+  region                    = "us-east-2"
+  hostname                  = "hub.test.b4.run"
+  db_backup_retention_days  = 0
+  scheduled_backups_enabled = false
+  backup_copy_region        = null
+  monthly_budget_usd        = 70
+  alarm_email               = var.alarm_email
 
-  # Created with no tasks so the first apply does not wait on an image that is
-  # not pushed yet. After the first deploy succeeds (Infra/README.md, "First
-  # deploy"), change this to 1 and apply again; that also enables the
-  # running-tasks alarm.
-  desired_count = 2
-
-  # Two tasks, as the "next" tier runs them (D-085): rolling deploys and the
-  # load balancer's application-cookie stickiness on `b4hub-instance`. Test
-  # runs them first, so prod's runbook 13 follows a live-tested setup.
-  task_count = 2
+  # Run one task at rest. Keep rolling deploys and stickiness so the old
+  # task can serve until its replacement passes the health check.
+  desired_count = 1
+  task_count    = 2
 }
 
 output "alb_dns_name" {

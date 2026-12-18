@@ -128,11 +128,25 @@ Each root declares two AWS providers (`aws` in `us-east-2`, and `aws.copy` for t
 | Setting | test | prod |
 | --- | --- | --- |
 | `hostname` | `hub.test.b4.run` | `hub.b4.run` |
-| `db_backup_retention_days` | 7 | 14 |
+| `db_backup_retention_days` | 0 | 0 |
 | `backup_copy_region` | none | `us-west-2` |
 | `log_retention_days` | 30 (module default) | 90 |
 | `monthly_budget_usd` | 70 | 80 |
-| `desired_count` | 0, then 1 | 0, then 1 |
+| `desired_count` | 1 | 2 |
+| `scheduled_backups_enabled` | false | false |
+
+Test runs one task with rolling deployments. To restore two steady tasks,
+set test `desired_count` to 2 and run
+`aws ecs update-service --profile b4hub-test --region us-east-2 --cluster b4hub-test --service b4hub-test-hub --desired-count 2`.
+Terraform ignores changes to the live service count.
+
+The daily AWS Backup plans have no database assignments during the pause.
+Existing recovery points age out after 35 days. The restore drill's fresh
+snapshot checks require resuming first. Set `scheduled_backups_enabled` to
+true in each environment and apply to resume daily snapshots and the
+production cross-region copy. To resume RDS point-in-time recovery, restore
+`db_backup_retention_days` to 7 in test and 14 in production and apply.
+Changing retention from zero causes a database outage.
 
 The one required input is `alarm_email`, with no default. CI passes it as `TF_VAR_alarm_email` from the repository variable `B4HUB_ALARM_EMAIL`; by hand, `export TF_VAR_alarm_email=you@example.com`. AWS emails a subscription confirmation to it once per environment; the alarms stay silent until it is confirmed.
 
