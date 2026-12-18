@@ -1771,16 +1771,16 @@ public actor SessionService {
       throw WorkspaceError(
         .staleRuntimeRequest, "Runtime request \(request.id) is already \(request.state.rawValue).")
     }
-    // A wider allow only where the request offers one: the card draws no such button otherwise, and
-    // the CLI's flag and a phone's relayed answer are held to the same (D-248).
+    // Agent Protocol revalidates the agent policy and each proposal's choices before claiming
+    // the batch. Other adapters advertise a wider decision through request.allowScope (D-248).
+    if let thread = try protocolConversationThread(request.threadId) {
+      guard !fromAnotherDevice else { throw Self.protocolUnavailableError }
+      return try await respondToProtocolPrompt(thread, params: params)
+    }
     if params.decision == .allowAlways, AllowScope(requestPayload: request.payload) == nil {
       throw WorkspaceError(
         .unsupportedCapability,
         "This request can be allowed once or denied; its runtime offers nothing wider for it.")
-    }
-    if let thread = try protocolConversationThread(request.threadId) {
-      guard !fromAnotherDevice else { throw Self.protocolUnavailableError }
-      return try await respondToProtocolPrompt(thread, params: params)
     }
     // First answer wins at the runtime: checked and claimed with no suspension point in between.
     guard answering.insert(request.id).inserted else {

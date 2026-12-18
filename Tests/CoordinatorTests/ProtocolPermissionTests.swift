@@ -11,6 +11,12 @@ import WorkspaceProtocol
 actor RecoveryPeer: ProtocolRecoveryTransport {
   let native = "871e7ea2-7a46-4678-bcac-3a912de1b008"
   let generation = "0da04590-7139-4020-b6c0-de2c25b34f8c"
+  let offersAlways: Bool
+
+  init(offersAlways: Bool = false) {
+    self.offersAlways = offersAlways
+  }
+
   var reads = 0
   var observations = 0
   var commands = 0
@@ -69,7 +75,7 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
     #expect(id == "/chat#agent")
     var row = try fixture("supported injection advertises schema and limits")
     row["capabilities"]?["run.b4.permissions"] = .object([
-      "v": .integer(1), "completeSet": .bool(true), "allowAlways": .bool(false),
+      "v": .integer(1), "completeSet": .bool(true), "allowAlways": .bool(offersAlways),
       "decisions": .array([.string("once"), .string("always"), .string("deny")]),
       "grants": .string("required"), "responseSchema": .object(["type": .string("object")]),
     ])
@@ -85,6 +91,8 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
     var source = try fixture("authorized Thread recovery envelope")
     var pending = try fixture("pending")
     var second = pending
+    // Only the first proposal offers a persistent decision, even with an agent that supports it.
+    if offersAlways { pending["data"]?["payload"]?["allowAlways"] = .bool(true) }
     second["data"]?["interruptId"] = .string("another")
     second["data"]?["payload"]?["request"]?["detail"] = .string("another request")
     if leaking {
@@ -169,6 +177,9 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
       throw AgentProtocolTransportError.invalidResponse
     }
     #expect(entries.count == 2)
+    if offersAlways {
+      #expect(entries.map { $0["response"]?["decision"] } == [.string("always"), .string("deny")])
+    }
     #expect(entries.allSatisfy { $0["response"]?["grant"] != nil })
     #expect(command.params["metadata"]?["b4"]?["expected"]?["runId"] == .string(native))
     throw AgentProtocolTransportError.unavailable(code: nil)
@@ -198,7 +209,7 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
 
 enum ProtocolPermissionTests {
   static func verifyCoordinator(in scope: AccountScope) async throws {
-    let peer = RecoveryPeer()
+    let peer = RecoveryPeer(offersAlways: true)
     await peer.holdOpen()
     try insertThread("batch", in: scope, peer)
     var context = await scope.sessions.context
@@ -207,14 +218,16 @@ enum ProtocolPermissionTests {
     defer { Task { await sessions.shutdown() } }
     _ = try await sessions.threadRead(.init(threadId: "batch"))
     let requests = try scope.database.pendingRuntimeRequests(threadId: "batch")
-    let one = try #require(requests.first)
-    let two = try #require(requests.last)
-    #expect(one.id != two.id)
+    let one = try #require(requests.first { $0.payload["allowAlways"]?.boolValue == true })
+    let two = try #require(requests.first { $0.payload["allowAlways"]?.boolValue == false })
     await #expect(throws: WorkspaceError.self) {
       try await sessions.requestRespond(
         .init(requestId: one.id, decision: .deny), fromAnotherDevice: true)
     }
-    _ = try await sessions.requestRespond(.init(requestId: one.id, decision: .allowOnce))
+    await #expect(throws: WorkspaceError.self) {
+      try await sessions.requestRespond(.init(requestId: two.id, decision: .allowAlways))
+    }
+    _ = try await sessions.requestRespond(.init(requestId: one.id, decision: .allowAlways))
     #expect(await peer.commands == 0)
     _ = try await sessions.requestRespond(.init(requestId: two.id, decision: .deny))
     #expect(await peer.commands == 1)
