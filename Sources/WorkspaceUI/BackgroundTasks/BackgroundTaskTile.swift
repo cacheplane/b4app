@@ -137,13 +137,11 @@ struct BackgroundTaskTile: View {
         Button {
           if LinkPolicy.opens(url) { openURL(url) }
         } label: {
-          Text(text).font(LLAFont.tileURL).foregroundStyle(LLA.Color.accent).lineLimit(1)
-            .truncationMode(.middle)
+          urlText(text)
         }
         .buttonStyle(.plain)
       #else
-        Text(text).font(LLAFont.tileURL).foregroundStyle(LLA.Color.accent).lineLimit(1)
-          .truncationMode(.middle)
+        urlText(text)
       #endif
       Button {
         Clipboard.copy(url.absoluteString)
@@ -157,6 +155,14 @@ struct BackgroundTaskTile: View {
       #endif
     }
     .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  /// The link's words. `localhost:5173` is a few points wider than a 128 to 146 pt tile leaves beside the
+  /// copy button, and the middle of it cut ("localh…t:8766") read as nothing: it shrinks a little first,
+  /// and only a longer link is cut.
+  private func urlText(_ text: String) -> some View {
+    Text(text).font(LLAFont.tileURL).foregroundStyle(LLA.Color.accent).lineLimit(1)
+      .minimumScaleFactor(0.8).truncationMode(.middle)
   }
 
   @ViewBuilder private func menu(_ model: BackgroundTaskTileModel) -> some View {
