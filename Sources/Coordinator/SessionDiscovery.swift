@@ -161,7 +161,8 @@ extension SessionService {
         state = .candidate
       }
       let name = row.name.flatMap { value in
-        value.utf8.count <= 256 && value.rangeOfCharacter(from: .controlCharacters) == nil ? value : nil
+        value.utf8.count <= 256 && value.rangeOfCharacter(from: .controlCharacters) == nil
+          ? PreviewText.safeTitle(value) : nil
       }
       let item = SessionCandidate(
         nativeSessionId: id, workingDirectory: cwd, name: name,

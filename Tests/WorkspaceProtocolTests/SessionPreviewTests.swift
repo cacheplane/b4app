@@ -4,6 +4,14 @@ import Testing
 @testable import WorkspaceProtocol
 
 struct SessionPreviewTests {
+  @Test func replayRequiresTheSameFolderBytes() {
+    let original = ThreadImport.Params(
+      connectionId: "c", nativeSessionId: "n", workingDirectory: "/Work/caf\u{e9}")
+    var other = original
+    other.workingDirectory = "/Work/cafe\u{301}"
+    #expect(other != original)
+  }
+
   @Test func wire() throws {
     #expect(!Method.threadPreview.isMutation)
     let result = ThreadPreview.Result.available(
@@ -35,7 +43,7 @@ struct SessionPreviewTests {
     )
     for value in [
       "  ", "run --password fictional", #"{"type":"tool"}"#, "Bearer fake-token-secret", "API_KEY=fictional",
-      "-----BEGIN PRIVATE KEY-----",
+      "-----BEGIN PRIVATE KEY-----", "\u{200D} {\"tool\":\"data\"}", "\u{200D}[1,2]", "\u{200D}",
       "sk-proj-" + String(repeating: "a", count: 50),
     ] {
       #expect(PreviewText.pair("test", value) == .unavailable)

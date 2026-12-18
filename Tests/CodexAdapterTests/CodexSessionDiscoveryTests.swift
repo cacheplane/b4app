@@ -63,6 +63,11 @@ struct CodexSessionDiscoveryTests {
     #expect(!FileManager.default.fileExists(atPath: log))
   }
 
+  @Test func differentFolderBytesAreAmbiguous() async throws {
+    let page = try await scan("unicode")
+    #expect(page.items.first?.ambiguous == true)
+  }
+
   @Test func repeatedRowsKeepPositiveEvidence() async throws {
     let page = try await scan("conflicts")
     #expect(page.items.first?.busy == true)
@@ -82,6 +87,14 @@ struct CodexSessionDiscoveryTests {
     task.cancel()
     await #expect(throws: CancellationError.self) { try await task.value }
     #expect(start.duration(to: .now) < .seconds(4))
+  }
+
+  @Test func overflowStillChecksTheRestOfTheReceivedPage() async throws {
+    let page = try await scan("overflow")
+    #expect(page.items.count == 100 && page.limited)
+    #expect(page.items.first { $0.nativeSessionId == "external_1" }?.busy == true)
+    #expect(page.items.first { $0.nativeSessionId == "external_2" }?.ambiguous == true)
+    #expect(!page.items.contains { $0.nativeSessionId == "external_101" })
   }
 
   @Test func limitsSparsePagesAndFullResults() async throws {

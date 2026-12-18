@@ -57,6 +57,13 @@ struct ImportPhone {
         guard item.payload["text"]?.stringValue == "row-\(index)" else { throw Failure.order }
       }
     }
+    func checkHistoryActivity() throws {
+      guard let current = try store.thread(id: id),
+        current.activity?.hasMessagesWithoutTurn == true, current.activity?.latestTurnId == nil,
+        Attention.state(of: current) == .quiet
+      else { throw Failure.unexpectedAttention }
+    }
+    try checkHistoryActivity()
     guard try store.needsYouCount() == 0, try store.turns(threadId: id).isEmpty,
       try store.requests(threadId: id).isEmpty
     else { throw Failure.unexpectedAttention }
@@ -76,10 +83,12 @@ struct ImportPhone {
       updated.last?.payload["text"]?.stringValue == "row-1203",
       try store.needsYouCount() == 0
     else { throw Failure.order }
+    try checkHistoryActivity()
+    try await wait { FileManager.default.fileExists(atPath: root.path + "/append-checked") }
     guard try store.deleteThread(id: id, at: Timestamp.now()) != nil else { throw Failure.deletion }
     await account.sync?.nudge()
     try await wait { try store.outbox(limit: 1).isEmpty }
     await account.stopSync()
-    print("iOS verified ordered history, truncation, badge, archive, appended rows and deletion")
+    print("iOS verified ordered history, truncation, activity, badge, archive, appended rows and deletion")
   }
 }

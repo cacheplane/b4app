@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Opt-in import gate. Run Scripts/fetch-postgres.sh first. Requires Apple silicon and an iOS 26 Simulator."""
+import argparse
 import base64
 import os
 from pathlib import Path
@@ -10,7 +11,7 @@ import subprocess
 import tempfile
 import time
 import urllib.request
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 ROOT = Path(__file__).resolve().parents[1]
 PG = ROOT / ".build/postgres/bin"
@@ -58,7 +59,7 @@ def simulator():
 
 
 @contextmanager
-def child(*args, **kwargs):
+def child(*args, shutdown_timeout=10, **kwargs):
     with subprocess.Popen(args, cwd=ROOT, **kwargs) as process:
         try:
             yield process
@@ -66,7 +67,7 @@ def child(*args, **kwargs):
             if process.poll() is None:
                 process.terminate()
                 try:
-                    process.wait(timeout=10)
+                    process.wait(timeout=shutdown_timeout)
                 except subprocess.TimeoutExpired:
                     process.kill()
 
@@ -115,14 +116,34 @@ def hub(root):
         run(*ctl, "stop", "-m", "fast")
 
 
-def check(root, build, device):
-    with hub(root) as url, child("xcrun", "simctl", "spawn", device,
-                                 build / "ImportPhone", root, url) as phone:
+def packaged(stack, root, app):
+    coordinator = app / "Contents/Helpers/B4AppCoordinator.app/Contents/MacOS/b4app-coordinator"
+    run("codesign", "--verify", "--deep", "--strict", app)
+    env = {k: os.environ[k] for k in ("HOME", "USER", "PATH", "TMPDIR", "LANG") if k in os.environ}
+    env.update(B4APP_RUNTIME_DIR=str(root / "rt"), B4APP_DATA_DIR=str(root / "mac"),
+               FAKE_CLAUDE_PROJECTS=str(root / "projects"))
+    server = stack.enter_context(child(coordinator, env=env, shutdown_timeout=65))
+    deadline = time.monotonic() + 90
+    while not (root / "rt/coordinator.sock").exists():
+        if server.poll() is not None or time.monotonic() >= deadline:
+            raise RuntimeError("packaged coordinator failed to start")
+        time.sleep(0.1)
+    return server.pid
+
+
+def check(root, build, device, app):
+    with hub(root) as url, ExitStack() as stack:
+        pid = packaged(stack, root, app) if app else None
+        phone = stack.enter_context(child("xcrun", "simctl", "spawn", device, build / "ImportPhone", root, url))
         env = dict(os.environ, B4APP_IMPORT_TEST_DIR=str(root), B4APP_IMPORT_TEST_URL=url)
+        env.pop("B4APP_IMPORT_TEST_PID", None)
+        if pid:
+            env["B4APP_IMPORT_TEST_PID"] = str(pid)
         with child("swift", "test", "--skip-build", "--filter", "ThreadImportSyncTests", env=env) as mac:
             deadline = time.monotonic() + 360
             while mac.poll() is None or phone.poll() is None:
-                if mac.poll() not in (None, 0) or phone.poll() not in (None, 0):
+                # Let the Mac unwind and sign out on a phone failure.
+                if mac.poll() not in (None, 0):
                     break
                 if time.monotonic() >= deadline:
                     raise TimeoutError("paired import")
@@ -132,6 +153,11 @@ def check(root, build, device):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--app", type=Path,
+                        help="Use a trusted signed app's coordinator with isolated data and a temporary "
+                             "loopback account. This stores a test token in Keychain until hub leave.")
+    args = parser.parse_args()
     if platform.machine() != "arm64" or not (PG / "initdb").exists():
         raise SystemExit("Requires Apple silicon and Scripts/fetch-postgres.sh")
     os.umask(0o077)
@@ -141,4 +167,4 @@ if __name__ == "__main__":
         directory = Path(temp)
         build_phone(directory)
         with simulator() as udid:
-            check(directory, directory, udid)
+            check(directory, directory, udid, args.app)

@@ -18,8 +18,10 @@ public enum PreviewText {
     }
     let clean = String(String.UnicodeScalarView(filtered)).split(whereSeparator: \.isWhitespace).joined(
       separator: " ")
-    guard !clean.isEmpty, !clean.hasPrefix("{"), !clean.hasPrefix("["),
-      clean.replacingOccurrences(of: "\u{200D}", with: "").range(
+    // Screen without invisible joiners, but preserve them in displayed emoji.
+    let visible = clean.replacingOccurrences(of: "\u{200D}", with: "").trimmingCharacters(in: .whitespaces)
+    guard !visible.isEmpty, !visible.hasPrefix("{"), !visible.hasPrefix("["),
+      visible.range(
         of:
           #"(?i)(bearer\s+|--(?:password|api[-_]?key|token|secret|credential)\s+|-----BEGIN [^-\n]*PRIVATE KEY|(?:api[-_ ]?key|password|passwd|credential|secret|token|authorization|cookie)["']?\s*[:=]|(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)[a-z0-9_-]{8,}|eyJ[\w-]{8,}\.[\w-]+\.|://[^/\s:]+:[^/\s]+@)"#,
         options: .regularExpression) == nil

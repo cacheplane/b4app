@@ -90,6 +90,22 @@ import WorkspaceProtocol
     await h.stop()
   }
 
+  @Test func discoveryScreensNativeTitlesBeforeReplying() async throws {
+    let h = try await Harness.start(extraEnvironment: ["FAKE_CODEX_DISCOVERY": "titles"])
+    do {
+      let c = try await h.addCodex()
+      let page = try await h.client.request(ThreadDiscover.self, .init(connectionId: c.id))
+      #expect(page.items.count == 2)
+      #expect(page.items.compactMap(\.name) == ["Project"])
+      let wire = try JSONCoding.encoder.encode(page)
+      #expect(!String(decoding: wire, as: UTF8.self).contains("SECRET_SENTINEL"))
+    } catch {
+      await h.stop()
+      throw error
+    }
+    await h.stop()
+  }
+
   @Test func knownWriterSurvivesPreviewShutdownTimeout() async throws {
     let h = try await Harness.start(extraEnvironment: ["FAKE_CODEX_SLOW_BUSY": "1"])
     do {

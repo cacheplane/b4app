@@ -35,6 +35,22 @@
       #expect(ImportCatalog(left + right).all.map(\.id) == rows.all.map(\.id))
     }
 
+    @Test func fullPagesKeepBothProvidersAndDisambiguateProjectNames() {
+      let candidates = (0..<100).map { i in
+        item("session-\(i)", "/Work/project-\(i)/app", title: i == 99 ? "Find this session" : "Review")
+      }
+      let left = ImportRow.rows(candidates, source: codex)
+      let right = ImportRow.rows(candidates, source: claude)
+      let catalog = ImportCatalog(right + left)
+      #expect(catalog.all.count == 200)
+      #expect(Set(catalog.all.map(\.id)).count == 200)
+      #expect(Set(catalog.folderNames.values).count == 100)
+      #expect(catalog.matches("find session").map(\.id.connectionID) == ["a", "b"])
+      #expect(catalog.matches("session-99").count == 2)
+      #expect(catalog.matches("claude --resume session-99").map(\.id.connectionID) == ["b"])
+      #expect(ImportCatalog(left + right).all.map(\.id) == catalog.all.map(\.id))
+    }
+
     @Test func eligibilityAndTitle() {
       var connection = codex
       #expect(connection.importRemedy == nil)
@@ -133,6 +149,32 @@
               limited: true, skipped: 1))
         ])
       return t
+    }
+
+    @Test func interruptedRefreshRestoresTheFilteredSelectionWithoutWriting() async throws {
+      let first = try discovery()
+      let failed = ScriptedTransport(guardedImport: 1, preview: 1)
+      failed.script(.threadDiscover, [.failure(.init(.endpointUnavailable, "transient"))])
+      let retry = try discovery()
+      let clients = [first, failed, retry]
+      let (model, b) = try await browser(clients)
+      b.setPreviews(false)
+      b.show()
+      try await waitUntil("initial results", timeout: .seconds(15)) { b.rows.count == 2 }
+      b.filter(.codex)
+      b.switchProjects(true)
+      b.search("Other")
+      #expect(b.selected?.id.nativeID == "second")
+      b.refresh(codex)
+      try await waitUntil("interrupted scan", timeout: .seconds(15)) { b.scans["a"] == .failed }
+      #expect(b.selected == nil && b.rows.isEmpty)
+      #expect(retry.calls(.threadDiscover).isEmpty)
+      b.refresh(codex)
+      try await waitUntil("recovered selection", timeout: .seconds(15)) { b.selected != nil }
+      #expect(b.projects && b.provider == .codex && b.query == "Other")
+      #expect(b.selected?.id.nativeID == "second")
+      #expect(clients.allSatisfy { $0.calls(.threadDiscover).count == 1 && $0.calls(.threadImport).isEmpty })
+      await model.disconnect()
     }
 
     @Test func claudePreviewSurvivesSlowAccountChecks() async throws {
@@ -272,6 +314,32 @@
       await model.disconnect()
     }
 
+    @Test(arguments: ["wrongFolder", "missingFolder", "deleted", "emptyID"])
+    func inconsistentOwnerRequiresCheckingStatus(_ problem: String) async throws {
+      let send = ScriptedTransport(guardedImport: 1)
+      var owner = ConversationThread(
+        id: problem == "emptyID" ? "" : "returned", connectionId: "a", nativeThreadId: "shared",
+        nativeScope: "local", context: "/Work/app")
+      if problem == "wrongFolder" { owner.context = "/somewhere/else" }
+      if problem == "missingFolder" { owner.context = nil }
+      if problem == "deleted" { owner.userDeletedAt = Timestamp.now() }
+      send.script(.threadImport, [try reply(ThreadImport.Result(thread: owner))])
+      let (model, b) = try await browser([try discovery(), send])
+      b.setPreviews(false)
+      b.show()
+      try await waitUntil("rows", timeout: .seconds(15)) { b.selected != nil }
+      b.beginReview()
+      b.consequencesSeen = true
+      b.confirm()
+      let operation = try #require(b.intent?.operation)
+      try await waitUntil("response", timeout: .seconds(15)) { b.phase != .submitting }
+      #expect(b.phase == .unknown)
+      #expect(b.intent?.operation == operation)
+      #expect(b.ownerID == nil && model.selectedThreadId == nil)
+      #expect(send.calls(.threadImport).count == 1)
+      await model.disconnect()
+    }
+
     @Test func malformedSuccessRequiresAnOwnershipCheck() async throws {
       let send = ScriptedTransport(guardedImport: 1)
       send.script(.threadImport, [.result(["thread": "unreadable"])])
@@ -351,7 +419,8 @@
       main.set(threads: [original])
       main.setRead(.init(thread: original, turns: [], items: [], requests: []))
       let adopted = ConversationThread(
-        id: "adopted", connectionId: "a", nativeThreadId: "shared", nativeScope: "local")
+        id: "adopted", connectionId: "a", nativeThreadId: "shared", nativeScope: "local", context: "/Work/app"
+      )
       let busy = ScriptedTransport(guardedImport: 1)
       busy.script(.threadImport, [.failure(SessionPreviewBudget.busy)])
       let confirmation = ScriptedTransport(guardedImport: 1)
@@ -469,7 +538,7 @@
       let main = ScriptedTransport()
       let original = ConversationThread(id: "original", connectionId: "a", nativeThreadId: "one")
       let adopted = ConversationThread(
-        id: "next", connectionId: "a", nativeThreadId: "shared", nativeScope: "local")
+        id: "next", connectionId: "a", nativeThreadId: "shared", nativeScope: "local", context: "/Work/app")
       main.set(threads: [original])
       main.setRead(.init(thread: original, turns: [], items: [], requests: []))
       main.script(
@@ -506,7 +575,7 @@
       let main = ScriptedTransport()
       let original = ConversationThread(id: "original", connectionId: "a", nativeThreadId: "one")
       let adopted = ConversationThread(
-        id: "next", connectionId: "a", nativeThreadId: "shared", nativeScope: "local")
+        id: "next", connectionId: "a", nativeThreadId: "shared", nativeScope: "local", context: "/Work/app")
       main.set(threads: [original])
       main.setRead(.init(thread: original, turns: [], items: [], requests: []))
       main.script(.draftSave, [.hold])
