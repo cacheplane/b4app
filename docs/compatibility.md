@@ -2,6 +2,14 @@
 
 Recorded on 2026-10-30 (M0 baseline, updated for M1 the same day, M2 to M6 and M8a on 2026-10-31, M8b on 2026-11-01, hosted-hub tooling, M8c, sign-in, M8f, and M8f APNs on 2026-11-02). Update whenever a pinned version, a verified behavior, or a known limit changes. "Verified" means exercised on the target Mac or against the real published artifact; "reviewed" means read in source or docs only.
 
+## Device management (2026-12-17)
+
+Apply hub migration 0026 and finish rolling out the hub before releasing the clients.
+The list gains optional `revision` and `isCurrent` fields. The new clients keep older lists
+read-only. A Mac can display a legacy code but cannot confirm redemption without a
+`pairingId`. A mixed deployment can miss a receipt when an old instance handles redemption.
+The pairing link, session credential, relay protocol and mirror schema are unchanged.
+
 ## Target machine
 
 | Item | Value |

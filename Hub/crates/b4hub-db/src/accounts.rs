@@ -902,7 +902,7 @@ pub(crate) async fn create_session(
                SELECT id FROM devices \
                WHERE id = ANY($1) AND org_id = $2 AND user_id = $3 AND platform = $4 \
                  AND revoked_at IS NULL \
-               ORDER BY array_position($1, id) LIMIT 1) \
+               ORDER BY array_position($1, id) LIMIT 1) AND revoked_at IS NULL \
              RETURNING id",
         )
         .bind(candidates)

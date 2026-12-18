@@ -1720,3 +1720,45 @@ async fn maintenance_pauses_sign_in_and_account_writes(pool: PgPool) {
     .await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
 }
+
+#[sqlx::test(migrations = false)]
+async fn lifecycle_removal_requires_fresh_step_up(pool: PgPool) {
+    let setup = setup(&pool).await;
+    let hub = &setup.hub;
+    let mut keys = Authenticator::new(ORIGIN);
+    let mac = sign_up(hub, &mut keys, device("Mac", "macos")).await;
+    let phone = sign_in(hub, &mut keys, 0, device("Phone", "ios")).await;
+    let caller = token(&phone.body);
+    let rows = hub.get("/v1/devices", Some(caller)).await.body;
+    let target = rows["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["platform"] == "macos")
+        .unwrap();
+    let body = json!({"deviceId":target["id"],"revision":target["revision"]});
+    let path = "/v1/devices/revoke";
+    assert_eq!(
+        hub.stepped("POST", path, Some(&body), caller, None)
+            .await
+            .code(),
+        "step_up_required"
+    );
+    let grant = hub.step_up(&mut keys, 0, caller).await;
+    assert_eq!(
+        hub.stepped("POST", path, Some(&body), caller, Some(&grant))
+            .await
+            .status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        hub.stepped("POST", path, Some(&body), caller, Some(&grant))
+            .await
+            .code(),
+        "step_up_required"
+    );
+    assert_eq!(
+        hub.get("/v1/me", Some(token(&mac))).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+}

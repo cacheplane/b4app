@@ -717,7 +717,33 @@ async fn devices_lists_this_users_devices_over_http(pool: PgPool) {
         .map(String::as_str)
         .collect();
     keys.sort_unstable();
-    assert_eq!(keys, ["id", "lastSeenAt", "name", "platform", "revokedAt"]);
+    assert_eq!(
+        keys,
+        [
+            "id",
+            "isCurrent",
+            "lastSeenAt",
+            "name",
+            "platform",
+            "revision",
+            "revokedAt"
+        ]
+    );
+    assert_eq!(device["isCurrent"], true);
+    assert!(device["revision"].as_str().is_some_and(|v| v.len() == 36));
+    let body = json!({"deviceId":device["id"],"revision":device["revision"]}).to_string();
+    assert_eq!(
+        send(
+            &state,
+            "POST",
+            "/v1/devices/revoke",
+            Some(&other),
+            Some(body)
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
 
     // Another user's device list is their own; a revoked device stays listed with revokedAt.
     let (_, theirs) = send(&state, "GET", "/v1/devices", Some(&other), None).await;

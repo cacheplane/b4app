@@ -2959,3 +2959,25 @@ async fn a_refused_watch_names_its_thread(pool: PgPool) {
         Some(json!("no-such-thread"))
     );
 }
+
+#[sqlx::test(migrations = false)]
+async fn lifecycle_removal_closes_the_phone_only(pool: PgPool) {
+    let hub = spawn_hub(&pool).await;
+    let owner = hub.user("cacheplane", "blove").await;
+    let (mac_token, mac_id) = hub.enroll(&owner, "macos", "Mac").await;
+    let (phone_token, id) = hub.enroll(&owner, "ios", "Phone").await;
+    let mut mac = FakeDevice::connect(hub.addr, &mac_token).await;
+    mac.next().await;
+    mac.expect_watching().await;
+    let mut phone = FakeDevice::connect(hub.addr, &phone_token).await;
+    phone.next().await;
+    phone.next().await;
+    let (_, rows) = hub.http("GET", "/v1/devices", Some(&mac_token)).await;
+    let body = serde_json::json!({"deviceId":id,"revision":rows["devices"][1]["revision"]});
+    let (status, _) = hub
+        .http_with("POST", "/v1/devices/revoke", Some(&mac_token), Some(&body))
+        .await;
+    assert_eq!(status, 204);
+    assert_eq!(phone.expect_close().await, close_code::REVOKED);
+    assert!(hub.state.relay.online(mac_id));
+}
