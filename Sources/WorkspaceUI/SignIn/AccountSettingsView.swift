@@ -13,7 +13,7 @@ public enum AccountCopy {
   public static let save = "Save"
   public static let methods = "Sign-in methods"
   public static let methodsIntro =
-    "Sign in with any of these to reach this account, on this Mac or your iPhone."
+    "Use any of these methods to sign in on your Mac or iPhone."
   public static let noMethods = "No sign-in methods yet. Add a passkey so you can sign in again."
   public static let addPasskey = "Add a passkey"
   public static let connectApple = "Connect Apple ID"

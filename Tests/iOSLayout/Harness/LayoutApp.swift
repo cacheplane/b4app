@@ -34,6 +34,7 @@ struct LayoutApp: App {
   @State private var sync: FixtureSync
   @State private var connect = ConnectMac(siteDomain: "example.invalid", hasCamera: true, copy: { _ in })
   private let account: MirrorAccount
+  private let accountAPI: FakeHubAPI
   private let store: MirrorStore
   private let relay: MirrorRelay
   private let connection: FakeHubLinkConnection
@@ -191,10 +192,12 @@ struct LayoutApp: App {
     completeNotificationSync = {
       transport.publish(try! store.apply(Array(rows.prefix(9))))
     }
+    let api = FakeHubAPI()
+    self.accountAPI = api
     let account = MirrorAccount(
       store: store, secrets: MemorySecretStore(),
       configuration: .init(hubURL: URL(string: "https://example.invalid")!, deviceName: "Fixture iPhone"),
-      memory: MirrorDeviceMemory(url: nil), makeAPI: { _, _ in FakeHubAPI() })
+      memory: MirrorDeviceMemory(url: nil), makeAPI: { _, _ in api })
     self.account = account
     let model = WorkspaceModel(transportProvider: { transport }, accountSource: .host)
     model.accountHost = account
@@ -342,6 +345,16 @@ struct LayoutApp: App {
     if screen == "new-thread" || screen == "no-ready-detail" {
       _ = await model.settledLink()
       await model.openNewThread()
+    }
+    if screen == "devices" {
+      await accountAPI.setDevices([
+        .init(id: "mac-00000001", name: "Fixture Mac", platform: "macos", revision: "a", isCurrent: false),
+        .init(id: "old-00000002", name: "iPhone", platform: "ios", revision: "b", isCurrent: false),
+        .init(id: "phone-1", name: "iPhone", platform: "ios", revision: "c", isCurrent: true),
+        .init(id: "gone-00000003", name: "Revoked", platform: "ios", revokedAt: Timestamp.now()),
+      ])
+      _ = await model.settledLink()
+      model.openSettings()
     }
     if notice == "account" {
       _ = await model.settledLink()

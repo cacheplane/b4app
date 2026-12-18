@@ -1,0 +1,39 @@
+import XCTest
+
+final class DeviceLayoutTests: XCTestCase {
+  @MainActor func testCurrentDeviceAndCancellationSurviveRefresh() {
+    continueAfterFailure = false
+    let app = XCUIApplication()
+    app.launchEnvironment = ["LAYOUT_SCREEN": "devices", "LAYOUT_NOTICE": "none"]
+    app.launch()
+    let account = app.buttons["Account"]
+    XCTAssertTrue(account.waitForExistence(timeout: 20))
+    account.tap()
+    let refresh = app.buttons["Refresh devices"]
+    XCTAssertTrue(refresh.waitForExistence(timeout: 10))
+    for _ in 0..<5 where !refresh.isHittable { app.swipeUp() }
+    XCTAssertTrue(refresh.isHittable)
+    let oldPhone = app.buttons["account.device.remove.old-00000002"]
+    XCTAssertTrue(oldPhone.isHittable)
+    XCTAssertFalse(app.buttons["account.device.remove.phone-1"].exists)
+    XCTAssertFalse(app.buttons["account.device.remove.gone-00000003"].exists)
+    let current = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "This device"))
+      .firstMatch
+    XCTAssertTrue(current.exists)
+    XCTAssertLessThan(current.frame.minY, oldPhone.frame.minY)
+    oldPhone.tap()
+    let dialog = app.alerts.firstMatch
+    XCTAssertTrue(dialog.waitForExistence(timeout: 5))
+    XCTAssertTrue(
+      dialog.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "00000002")).firstMatch.exists)
+    dialog.buttons["Cancel"].tap()
+    XCTAssertTrue(dialog.waitForNonExistence(timeout: 5))
+    XCTAssertTrue(oldPhone.isHittable)
+    let y = refresh.frame.midY
+    refresh.tap()
+    XCTAssertTrue(refresh.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+    XCTAssertTrue(refresh.isHittable)
+    XCTAssertEqual(refresh.frame.midY, y, accuracy: 4)
+    XCTAssertTrue(oldPhone.isHittable)
+  }
+}

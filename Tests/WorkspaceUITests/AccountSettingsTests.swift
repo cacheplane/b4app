@@ -338,6 +338,39 @@ private let minted = HubPair.Result(
     #expect(page.delete == "Delete account…")
   }
 
+  @Test func deviceRefreshKeepsRowsInPlaceButBlocksRemovalUntilFresh() async throws {
+    let transport = ScriptedTransport()
+    let model = try await connected(transport: transport)
+    let me = AccountDevice(id: "current", name: "iPhone", platform: "ios", revision: "v", isCurrent: true)
+    let other = AccountDevice(id: "old", name: "iPhone", platform: "ios", revision: "r", isCurrent: false)
+    transport.script(
+      .accountDevices,
+      [
+        try reply(AccountDevices.Result(devices: [other, me])), .hold,
+        .failure(WorkspaceError(.endpointUnavailable, "offline")),
+      ])
+    await model.refreshAccountDevices()
+    #expect(model.accountDevices == [me, other])
+    let refresh = Task { await model.refreshAccountDevices() }
+    try await waitUntil("device refresh") { transport.heldCount(.accountDevices) == 1 }
+    #expect(model.loadingDevices)
+    #expect(model.accountDevices == [me, other])
+    #expect(!model.canRevoke(other))
+    await model.revokeDevice(other, passkey: FakeCeremony(), apple: FakeAppleSheet())
+    #expect(transport.calls(.accountRevokeDevice).isEmpty)
+    var renewed = other
+    renewed.revision = "new"
+    transport.release(.accountDevices, with: try reply(AccountDevices.Result(devices: [renewed, me])))
+    await refresh.value
+    #expect(!model.loadingDevices && !model.canRevoke(other) && model.canRevoke(renewed))
+    await model.refreshAccountDevices()
+    #expect(model.accountDevices == nil && model.deviceLoadFailed && !model.canRevoke(renewed))
+  }
+
+  @Test func accountInstructionsApplyOnBothDevices() {
+    #expect(!AccountCopy.methodsIntro.contains("this Mac"))
+  }
+
   @Test func switchingAccountsDuringDeviceConfirmationDropsTheRemoval() async throws {
     let transport = ScriptedTransport()
     let model = try await connected(transport: transport)
@@ -372,6 +405,36 @@ private let minted = HubPair.Result(
     transport.release(.accountDevices, with: try reply(AccountDevices.Result(devices: [row])))
     await loading.value
     #expect(model.accountDevices == nil && !model.canRevoke(row))
+  }
+
+  @Test func appleOnlyAccountConfirmsTheSelectedDeviceRevision() async throws {
+    let transport = ScriptedTransport()
+    let model = try await connected(transport: transport)
+    let me = AccountDevice(id: "local", name: "Phone", platform: "ios", revision: "v", isCurrent: true)
+    let other = AccountDevice(id: "old", name: "Phone", platform: "ios", revision: "r", isCurrent: false)
+    transport.script(
+      .accountDevices,
+      [
+        try reply(AccountDevices.Result(devices: [me, other])),
+        try reply(AccountDevices.Result(devices: [me])),
+      ])
+    transport.script(
+      .accountIdentities, [try reply(AccountIdentities.Result(identities: [identity("i1", kind: "apple")]))])
+    let start = AccountStepUpAppleStart.Result(
+      url: "https://hub.test.b4.run/v1/auth/apple/start?ceremony=s9", callback: "b4app-beta://auth")
+    transport.script(.accountStepUpAppleStart, [try reply(start)])
+    transport.script(.accountRevokeDevice, [try reply(EmptyParams())])
+    let ceremony = FakeCeremony()
+    let apple = FakeAppleSheet()
+    await model.refreshAccountDevices()
+    await model.revokeDevice(other, passkey: ceremony, apple: apple)
+    #expect(apple.opened == [URL(string: start.url)!])
+    #expect(ceremony.confirmed.isEmpty)
+    #expect(
+      transport.calls(.accountRevokeDevice) == [
+        ["deviceId": "old", "revision": "r", "stepUp": ["handoff": "S-one-time"]]
+      ])
+    #expect(model.accountDevices == [me])
   }
 
   @Test func lifecycleDeviceActionsRequireCurrentListAndConfirmation() async throws {
