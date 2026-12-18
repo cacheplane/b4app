@@ -80,7 +80,9 @@ struct B4ConnectionSheet: View {
   var body: some View {
     LLASheet(
       title: editing ? "Edit connection" : "Add an agent",
-      lede: "Verify a chat agent now. Conversations are disabled during rollout.",
+      lede: model.localProtocolExecution && profile == .b4
+        ? "Verify a B4 chat agent for conversations on this Mac."
+        : "Verify a chat agent now. Conversations are disabled during rollout.",
       confirmTitle: editing ? "Save" : "Add",
       disabled: !canSave, cancel: { dismiss() }, confirm: { Task { await save() } }
     ) {

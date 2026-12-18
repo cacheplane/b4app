@@ -237,6 +237,7 @@ public final class AccountScope: Sendable {
       servers: servers, checkRetryDelays: context.checkRetryDelays,
       threadDeleteSweep: context.threadDeleteSweep, backgroundTasks: backgroundTasks)
     if let currentAccount { sessionContext.currentProtocolAccount = { currentAccount(false) } }
+    sessionContext.configureProtocolExecution(flavor: context.flavor)
     let sessions = SessionService(context: sessionContext)
     // Before the sessions start, so no runtime can report a task that start-up would then end.
     await backgroundTasks.setStopper { [sessions] task, thread in

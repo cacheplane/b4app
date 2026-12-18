@@ -7,7 +7,7 @@ import { startRuntimeFixture } from './runtime-fixture.mjs';
 // Run explicitly from the repository root after building the test bundle. No provider
 // credential, persistent PostgreSQL directory or live-test setting crosses into Swift.
 const name = 'coordinatorAgainstPublishedB4';
-const fixture = await startRuntimeFixture();
+const fixture = await startRuntimeFixture({ interactive: true });
 try {
   const { HOME, LANG, PATH, TMPDIR, USER } = process.env;
   const child = spawn('swift', ['test', '--skip-build', '--filter', name], {
@@ -27,8 +27,10 @@ try {
   process.stdout.write(output);
   assert.equal(code, 0);
   assert.ok(output.includes('Test ' + name + '() passed'), 'the coordinator test did not run');
-  assert.deepEqual(await fixture.toolCalls(), [{ query: 'hold-for-stop' }]);
-  assert.equal(fixture.assertProviderRequests().length, 2, 'unexpected extra send or step after Stop');
+  assert.deepEqual(await fixture.toolCalls(), [
+    { query: 'hold-for-stop' }, { guarded: { query: 'approved' } },
+  ]);
+  assert.equal(fixture.assertProviderRequests().length, 6, 'unexpected send, permission retry or step after Stop');
 } finally {
   await fixture.close();
 }

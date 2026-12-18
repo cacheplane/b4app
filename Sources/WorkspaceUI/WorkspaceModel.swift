@@ -421,6 +421,7 @@ public final class WorkspaceModel {
   public internal(set) var onboardingFailure: String?
   /// The flavour's site, Apple flag, and badge; the app sets it (`WorkspaceUI` cannot read `Flavor`).
   public var signInConfiguration: SignInConfiguration = .local
+  public var localProtocolExecution = false
   /// A fresh connection to the coordinator for commands that must not queue behind others on the
   /// main one (`account.logout`). Nil sends them on the main connection.
   @ObservationIgnored public var sideTransportProvider: TransportProvider?
@@ -682,7 +683,9 @@ public final class WorkspaceModel {
 
   /// Connections that can start a thread right now.
   public var conversationReadyConnections: [Connection] {
-    connections.filter { $0.enabled && $0.status == .ready && $0.kind.usesHarnessControls }
+    connections.filter {
+      ($0.enabled && $0.status == .ready && $0.kind.usesHarnessControls) || canUseLocalProtocol($0)
+    }
   }
 
   public func connect() {

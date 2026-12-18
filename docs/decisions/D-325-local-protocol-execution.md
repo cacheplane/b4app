@@ -1,0 +1,6 @@
+## 2026-12-18 (Local Mac Agent Protocol execution)
+
+- **D-325 Enable B4 conversations in the local Mac app and its coordinator (extends D-285 and D-316).** Both the effective flavour and bundled flavour must be local. Accept only the local app or its coordinator bundle ID. A shell override, a standalone executable or a missing plist cannot enable execution. The app controls presentation and the coordinator independently controls transport.
+  - **Scope.** Offer owned B4 catalog agents. A managed agent belongs to its project environment. Attached and remote profiles use no folder. Keep legacy history read-only and generic peers inactive. A phone cannot start, send, stop or answer protocol requests through the relay.
+  - **Authority.** Retain local enrollment, explicit authentication, account and credential proofs, managed server checks, and durable operation and replay checks. Joined accounts still require verified minimum 2. No hub setting changes as part of this decision.
+  - **Rollout.** The [opt-in probe](../../Tests/B4Runtime/README.md#coordinator-qualification) uses the same transport selection with a simulated local helper identity. Beta and production stay disabled pending a separate rollout decision.

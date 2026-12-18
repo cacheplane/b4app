@@ -70,6 +70,18 @@ public enum Flavor: String, Sendable, CaseIterable {
     }
   }
 
+  /// An environment override or the unbundled fallback cannot opt a process in.
+  public var allowsLocalProtocolExecution: Bool {
+    allowsLocalProtocolExecution(
+      bundleID: Bundle.main.bundleIdentifier,
+      bundleFlavor: Bundle.main.infoDictionary?["B4AppFlavor"] as? String)
+  }
+
+  package func allowsLocalProtocolExecution(bundleID: String?, bundleFlavor: String?) -> Bool {
+    self == .local && bundleFlavor == Flavor.local.rawValue
+      && (bundleID == macBundleId || bundleID == macBundleId + ".coordinator")
+  }
+
   public var hubURL: URL {
     switch self {
     case .prod: URL(string: "https://hub.b4.run")!

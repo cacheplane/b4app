@@ -278,7 +278,8 @@ extension WorkspaceModel {
     }
     switch connection.kind {
     case .b4: return "This historical conversation is read-only."
-    case .agentProtocol: return "This protocol connection is not active yet."
+    case .agentProtocol:
+      return canUseLocalProtocol(connection) ? nil : "This protocol connection is not active yet."
     case .codex, .claude: return nil
     }
   }
@@ -394,7 +395,7 @@ extension WorkspaceModel {
       guard folder == nil, startBlockedReason(forDevice: device) == nil else { return nil }
     }
     var chosen: String?
-    if connection.kind != .b4 {
+    if connection.kind.usesHarnessControls {
       chosen = folder ?? (environment?.folders.count == 1 ? environment?.folders.first?.path : nil)
       // With no environment and no folder, the Mac makes one.
       guard chosen != nil || environment == nil else { return nil }
@@ -410,7 +411,7 @@ extension WorkspaceModel {
       }
     }
     let threadId = UUID().uuidString.lowercased()
-    let b4 = connection.kind == .b4
+    let b4 = !connection.kind.usesHarnessControls
     let params = ThreadStart.Params(
       threadId: threadId, environmentId: environment?.id, connectionId: connectionId, folder: chosen,
       text: text,

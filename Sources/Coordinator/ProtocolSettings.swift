@@ -162,7 +162,9 @@ extension SessionService {
       ).carrying(profile))
     let inspection = ConnectionInspection(
       status: profile.status, authStatus: profile.authStatus,
-      message: "Catalog verified. Runtime execution is disabled.")
+      message: context.protocolTransport != nil && profile.peerProfile == .b4
+        ? "Catalog verified. Ready for local conversations."
+        : "Catalog verified. Runtime execution is disabled.")
     return ConnectionAdd.Result(connection: profile, inspection: inspection)
   }
 }

@@ -249,7 +249,7 @@ extension WorkspaceModel {
       #else
         let place: [CommandID] = [.draftEnvironment]
       #endif
-      return newThreadDraft.connection?.kind == .b4
+      return newThreadDraft.connection?.kind.usesHarnessControls == false
         ? place + [.draftRuntime] : place + [.draftRuntime, .draftPermission]
     case .thread(let id):
       guard let thread = thread(id: id) else { return [] }

@@ -70,8 +70,8 @@ final class NewThreadDraft {
 
   var connection: Connection? { connections.first { $0.id == connectionId } }
 
-  /// A remote B4 connection is chosen: no environment, no folder, no permission.
-  var isRemoteB4: Bool { connection.map { $0.kind == .b4 && $0.b4Mode == .remote } ?? false }
+  /// An attached or remote B4 connection is chosen: no environment, no folder, no permission.
+  var isRemoteB4: Bool { connection?.isStandaloneAgent == true }
 
   /// "No folder": a Codex or Claude thread in a folder the Mac makes for it. No environment and no chosen
   /// folder, and not a remote B4 (which has no folder of its own to make).
@@ -127,7 +127,7 @@ final class NewThreadDraft {
     folder = nil
     chosenFolder = path
     choseNoFolder = false
-    if connection == nil || connection?.kind == .b4 {
+    if connection == nil || connection?.kind.usesHarnessControls == false {
       apply(defaultRuntime(NewThreadMemory.load(from: workspace.preferences), allowRemote: false))
     }
   }
@@ -139,7 +139,7 @@ final class NewThreadDraft {
     folder = nil
     chosenFolder = nil
     choseNoFolder = true
-    if connection == nil || connection?.kind == .b4 {
+    if connection == nil || connection?.kind.usesHarnessControls == false {
       apply(defaultRuntime(NewThreadMemory.load(from: workspace.preferences), allowRemote: false))
     }
   }
@@ -151,8 +151,8 @@ final class NewThreadDraft {
     let previousKind = connection?.kind
     let wasRemoteB4 = isRemoteB4
     connectionId = id
-    model = next.kind == .b4 ? nil : chosen
-    if next.kind == .b4 || previousKind != next.kind { permission = nil }
+    model = !next.kind.usesHarnessControls ? nil : chosen
+    if !next.kind.usesHarnessControls || previousKind != next.kind { permission = nil }
     if isRemoteB4 {
       environmentId = nil
       folder = nil
@@ -166,7 +166,7 @@ final class NewThreadDraft {
 
   /// Choose a permission of the chosen runtime; nil is "As configured". Another runtime's is ignored.
   func selectPermission(_ id: String?) {
-    guard let kind = connection?.kind, kind != .b4 else { return }
+    guard let kind = connection?.kind, kind.usesHarnessControls else { return }
     if let id, !RuntimeOptions.permissions(for: kind).contains(where: { $0.id == id }) { return }
     permission = id
   }
@@ -213,7 +213,7 @@ final class NewThreadDraft {
   /// its default model and "As configured". A remembered remote B4 is taken only when no environment was
   /// asked for, since it would leave the environment.
   private func defaultRuntime(_ memory: NewThreadMemory, allowRemote: Bool) -> RuntimeChoice? {
-    let offered = connections.filter { allowRemote || !($0.kind == .b4 && $0.b4Mode == .remote) }
+    let offered = connections.filter { allowRemote || !$0.isStandaloneAgent }
     let remembered = [environmentId.flatMap { memory.runtimeByEnvironment[$0] }, memory.lastRuntime]
     for case let choice? in remembered {
       guard let connection = offered.first(where: { $0.id == choice.connectionId }) else { continue }
@@ -225,7 +225,7 @@ final class NewThreadDraft {
   /// A remembered choice with what the connection no longer takes dropped: a model it does not list
   /// (when it lists any), a permission of another runtime, either for B4.
   private static func valid(_ choice: RuntimeChoice, for connection: Connection) -> RuntimeChoice {
-    guard connection.kind != .b4 else { return RuntimeChoice(connectionId: connection.id) }
+    guard connection.kind.usesHarnessControls else { return RuntimeChoice(connectionId: connection.id) }
     var choice = choice
     if let model = choice.model, let models = connection.models, !models.contains(where: { $0.id == model }) {
       choice.model = nil
@@ -272,7 +272,7 @@ final class NewThreadDraft {
         ? "No ready connection on your Mac can start a thread in this environment."
         : "No ready connection can start a thread in this environment."
     }
-    if environment != nil, connection.kind != .b4, folder == nil {
+    if environment != nil, connection.kind.usesHarnessControls, folder == nil {
       return phone
         ? "This environment has no folder yet. Add one on your Mac." : "This environment has no folder yet."
     }
@@ -335,7 +335,7 @@ final class NewThreadDraft {
     startedThreadId = nil
     submitting = true
     defer { submitting = false }
-    let b4 = connection.kind == .b4
+    let b4 = !connection.kind.usesHarnessControls
     let sent = await workspace.startThread(
       environmentId: environmentId, connectionId: connection.id, folder: b4 ? nil : chosenFolder ?? folder,
       model: b4 ? nil : model, permission: b4 ? nil : permission, text: text)
@@ -373,7 +373,7 @@ extension WorkspaceModel {
   func newThreadStarted(_ start: ThreadStart.Params, text: String) {
     let thread = threads.first { $0.id == start.threadId }
     let remoteB4 =
-      connection(id: start.connectionId).map { $0.kind == .b4 && $0.b4Mode == .remote } ?? false
+      connection(id: start.connectionId)?.isStandaloneAgent == true
     NewThreadMemory.update(preferences) { memory in
       memory.remember(start, thread: thread, remoteB4: remoteB4)
       if memory.text.trimmingCharacters(in: .whitespacesAndNewlines) == text { memory.text = "" }

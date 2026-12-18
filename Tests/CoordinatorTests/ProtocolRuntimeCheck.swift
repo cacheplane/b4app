@@ -8,7 +8,8 @@ import WorkspaceProtocol
 /// Opt in with a private, loopback B4 server. Provider credentials stay in that server.
 enum ProtocolRuntimeCheck {
   enum Failure: Error {
-    case configuration, discovery, start, acknowledgement, settlement, transcript, replay, tool, stop, reopen
+    case configuration, discovery, start, acknowledgement, settlement, transcript, replay, tool, stop, reopen,
+      permission, partial
   }
 
   static func exercise(_ scope: AccountScope) async throws {
@@ -19,7 +20,9 @@ enum ProtocolRuntimeCheck {
       url == "http://127.0.0.1:\(port)"
     else { throw Failure.configuration }
     var context = await scope.sessions.context
-    context.protocolTransport = { $0 }
+    context.configureProtocolExecution(
+      flavor: .local, bundleID: "com.cacheplane.b4app.local.coordinator", bundleFlavor: "local")
+    guard context.protocolTransport != nil else { throw Failure.configuration }
     let sessions = SessionService(context: context)
     let reopened = SessionService(context: context)
     do {
@@ -41,7 +44,7 @@ enum ProtocolRuntimeCheck {
     let agent = "/chat#agent"
     let thread = UUID().uuidString.lowercased()
     let operation = UUID().uuidString.lowercased()
-    let prompt = fixture ? "smoke-stream" : "Reply with exactly the word pong and nothing else."
+    let prompt = fixture ? "smoke-ui-stream" : "Reply with exactly the word pong and nothing else."
     let expected = fixture ? "Streaming fixture reply arrives in several pieces." : "pong"
     var stage = Failure.discovery
     do {
@@ -54,6 +57,10 @@ enum ProtocolRuntimeCheck {
         let root = started.turn.nativeTurnId
       else { throw Failure.acknowledgement }
       // No manual refresh here. The passive subscription must deliver settlement on its own.
+      if fixture {
+        stage = .partial
+        try await waitForPartialReply(database, thread: thread, operation: operation, expected: expected)
+      }
       stage = .settlement
       try await waitForTurn(database, operation: operation, outcome: .completed)
       stage = .transcript
@@ -89,12 +96,44 @@ enum ProtocolRuntimeCheck {
         try database.turn(operationId: next)?.outcome == .cancelled,
         try database.turns(threadId: thread).count == 2
       else { throw Failure.reopen }
+      if fixture {
+        stage = .permission
+        try await verifyPermission(reopened, database, profile.connection.id, decision: .allowOnce)
+        try await verifyPermission(reopened, database, profile.connection.id, decision: .deny)
+      }
     } catch let failure as Failure {
       throw failure
     } catch {
       // Never surface a transport error containing a URL, a provider reply or a credential.
       throw stage
     }
+  }
+
+  private static func verifyPermission(
+    _ sessions: SessionService, _ database: WorkspaceDatabase, _ connectionID: String,
+    decision: RuntimeDecision
+  ) async throws {
+    let thread = UUID().uuidString.lowercased()
+    let operation = UUID().uuidString.lowercased()
+    let prompt = decision == .allowOnce ? "smoke-allow" : "smoke-denied"
+    _ = try await sessions.threadStart(
+      .init(threadId: thread, connectionId: connectionID, text: prompt),
+      operationId: operation, fromAnotherDevice: false)
+    let deadline = ContinuousClock.now + .seconds(45)
+    while try database.pendingRuntimeRequests(threadId: thread).isEmpty {
+      guard ContinuousClock.now < deadline else { throw Failure.permission }
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    let pending = try database.pendingRuntimeRequests(threadId: thread)
+    guard pending.count == 1, let request = pending.first else { throw Failure.permission }
+    _ = try await sessions.requestRespond(.init(requestId: request.id, decision: decision))
+    try await waitForTurn(database, operation: operation, outcome: .completed)
+    guard try database.pendingRuntimeRequests(threadId: thread).isEmpty else { throw Failure.permission }
+    // Tool proposals can have an empty assistant message before the final text.
+    try verifyReply(
+      database, thread: thread, prompt: prompt,
+      expected: decision == .allowOnce ? "The tool ran once." : "The guarded tool was refused.",
+      toolProposal: true)
   }
 
   private static func stopDuringTool(_ sessions: SessionService, thread: String, turn: String) async throws {
@@ -114,6 +153,23 @@ enum ProtocolRuntimeCheck {
     }
   }
 
+  private static func waitForPartialReply(
+    _ database: WorkspaceDatabase, thread: String, operation: String, expected: String
+  ) async throws {
+    let deadline = ContinuousClock.now + .seconds(45)
+    while ContinuousClock.now < deadline {
+      let items = try database.displayItems(threadId: thread)
+      if let text = items.last(where: { $0.role == .assistant })?.payload["text"]?.stringValue,
+        !text.isEmpty, text != expected, expected.hasPrefix(text)
+      {
+        return
+      }
+      if try database.turn(operationId: operation)?.status == .terminal { break }
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    throw Failure.partial
+  }
+
   private static func waitForTurn(
     _ database: WorkspaceDatabase, operation: String, outcome: TurnOutcome
   ) async throws {
@@ -130,7 +186,8 @@ enum ProtocolRuntimeCheck {
   }
 
   private static func verifyReply(
-    _ database: WorkspaceDatabase, thread: String, prompt: String, expected: String
+    _ database: WorkspaceDatabase, thread: String, prompt: String, expected: String,
+    toolProposal: Bool = false
   ) throws {
     let messages = try database.displayItems(threadId: thread)
     func texts(_ role: DisplayItemRole) -> [String] {
@@ -138,6 +195,9 @@ enum ProtocolRuntimeCheck {
         $0.payload["text"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
       }
     }
-    guard texts(.user) == [prompt], texts(.assistant) == [expected] else { throw Failure.transcript }
+    let reply = texts(.assistant)
+    guard texts(.user) == [prompt], reply == [expected] || (toolProposal && reply == ["", expected]) else {
+      throw Failure.transcript
+    }
   }
 }
