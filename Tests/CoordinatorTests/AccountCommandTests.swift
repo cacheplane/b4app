@@ -154,6 +154,10 @@ private struct ForwardingAPI: HubAPI {
     try await hub.enter("devices")
     return try await fake.devices()
   }
+  func revokeDevice(id: String, revision: String, stepUp: String?) async throws {
+    try await hub.enter("revokeDevice")
+    try await fake.revokeDevice(id: id, revision: revision, stepUp: stepUp)
+  }
   func mintPairingCode() async throws -> PairingCodeResponse {
     try await hub.enter("mintPairingCode")
     return try await fake.mintPairingCode()
@@ -1253,6 +1257,18 @@ private func sha256Hex(_ text: String) -> String {
       #expect(response.error?.message == signedOutMessage, "\(method.rawValue)")
     }
     #expect(rig.hub.calls.filter { $0 != "pull" }.isEmpty)
+  }
+
+  @Test func deviceRemovalDetectsARevokedMacImmediately() async throws {
+    let rig = try await CommandRig.start()
+    defer { Task { await rig.close() } }
+    try await rig.signIn(ann)
+    rig.hub.fail("revokeDevice", with: hubError("unauthorized", status: 401))
+    await #expect(throws: WorkspaceError.self) {
+      _ = try await rig.client.request(
+        AccountRevokeDevice.self, .init(deviceId: "other", revision: "v"), options: CommandRig.mutation())
+    }
+    #expect(try await rig.client.request(AccountStatus.self, EmptyParams()).state == .signedOut)
   }
 
   @Test func identitiesAreListedAddedAndRemoved() async throws {

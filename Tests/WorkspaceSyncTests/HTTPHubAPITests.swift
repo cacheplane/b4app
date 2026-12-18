@@ -541,6 +541,26 @@ final class TokenSequence: @unchecked Sendable {
     #expect(requests.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == "Bearer t0k" })
   }
 
+  @Test func pairingRequiresExactStatusFromTheReceiptEndpoint() async throws {
+    let api = make(host: "pairing-unexpected.test") { _ in .json(201, #"{"deviceName":"Wrong"}"#) }
+    do {
+      _ = try await api.pairedPhone(pairingId: "receipt")
+      Issue.record("Accepted an unexpected pairing status")
+    } catch let error as HubError {
+      #expect(error.code == "unexpected_status")
+    }
+  }
+
+  @Test func removalRequiresNoContentFromTheRequestedEndpoint() async throws {
+    let api = make(host: "device-unexpected.test") { _ in .json(200, "{}") }
+    do {
+      try await api.revokeDevice(id: "id", revision: "revision", stepUp: nil)
+      Issue.record("Unexpected success status accepted")
+    } catch let error as HubError {
+      #expect(error.code == "unexpected_status")
+    }
+  }
+
   @Test func receiptAndRemovalKeepSecretsOutOfURLsAndBodies() async throws {
     let recorder = Recorder()
     let api = make(host: "device-lifecycle.test") { captured in

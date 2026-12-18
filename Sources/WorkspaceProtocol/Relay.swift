@@ -162,7 +162,10 @@ public enum HubPair: WorkspaceCommand {
     public var code: String
     public var expiresAt: String
     public var link: String?
-    public init(url: String, code: String, expiresAt: String, link: String? = nil) {
+    /// Local watch identity for overlapping sheets. Never sent to the phone.
+    public var watchId: String?
+    public init(url: String, code: String, expiresAt: String, link: String? = nil, watchId: String? = nil) {
+      self.watchId = watchId
       self.url = url
       self.code = code
       self.expiresAt = expiresAt
@@ -177,8 +180,8 @@ public enum HubPair: WorkspaceCommand {
   public static let method = Method.hubPair
 }
 
-/// Where the latest `hub.pair` stands: `waiting` for the phone, `paired` once a new iOS device has
-/// appeared at the hub (with its name), `expired` once the code's five minutes have passed, `none`
+/// Where the latest `hub.pair` stands: `waiting` for the phone, `paired` once this code has
+/// been redeemed by an iOS device (including a returning one), `expired` once the code's five minutes have passed, `none`
 /// when no code has been minted since the coordinator started or since `hub leave`.
 public enum HubPairStatus: WorkspaceCommand {
   public typealias Params = EmptyParams
@@ -193,7 +196,9 @@ public enum HubPairStatus: WorkspaceCommand {
     }
     public var state: State
     public var deviceName: String?
-    public init(state: State, deviceName: String? = nil) {
+    public var watchId: String?
+    public init(state: State, deviceName: String? = nil, watchId: String? = nil) {
+      self.watchId = watchId
       self.state = state
       self.deviceName = deviceName
     }

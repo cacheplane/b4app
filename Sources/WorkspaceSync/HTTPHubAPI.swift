@@ -32,7 +32,7 @@ public final class HTTPHubAPI: HubAPI {
   }
 
   public func readiness() async throws -> HubReadiness {
-    let facts: HubReadiness = try await send(.get, "readyz", authenticated: false, confinedResponse: true)
+    let facts: HubReadiness = try await send(.get, "readyz", authenticated: false, confinedStatus: 200)
     guard facts.hasSupportedMinimum, facts.minClientProtocol <= client.advertisedVersion else {
       throw HubError(
         kind: "request_error", code: "protocol_invalid",
@@ -42,7 +42,7 @@ public final class HTTPHubAPI: HubAPI {
   }
 
   public func me() async throws -> MeResponse {
-    try await send(.get, "v1/me", confinedResponse: true)
+    try await send(.get, "v1/me", confinedStatus: 200)
   }
 
   public func push(_ changes: [SyncChange]) async throws -> PushResponse {
@@ -72,13 +72,13 @@ public final class HTTPHubAPI: HubAPI {
 
   public func pairedPhone(pairingId: String) async throws -> String? {
     let answer: PairingReceipt = try await send(
-      .post, "v1/pairing-codes/status", body: ["pairingId": pairingId])
+      .post, "v1/pairing-codes/status", body: ["pairingId": pairingId], confinedStatus: 200)
     return answer.deviceName
   }
 
   public func revokeDevice(id: String, revision: String, stepUp: String?) async throws {
     let body = try JSONCoding.encoder.encode(["deviceId": id, "revision": revision])
-    _ = try await perform(.post, "v1/devices/revoke", body: body, stepUp: stepUp, confinedResponse: true)
+    _ = try await perform(.post, "v1/devices/revoke", body: body, stepUp: stepUp, confinedStatus: 204)
   }
 
   public func mintPairingCode() async throws -> PairingCodeResponse {
@@ -235,17 +235,17 @@ public final class HTTPHubAPI: HubAPI {
   private func send<Response: Decodable>(
     _ method: Method, _ path: String, query: [URLQueryItem] = [], timeout: TimeInterval = 30,
     authenticated: Bool = true, bearer: String? = nil, stepUp: String? = nil,
-    confinedResponse: Bool = false
+    confinedStatus: Int? = nil
   ) async throws -> Response {
     let (data, status) = try await perform(
       method, path, query: query, timeout: timeout, authenticated: authenticated, bearer: bearer,
-      stepUp: stepUp, confinedResponse: confinedResponse)
+      stepUp: stepUp, confinedStatus: confinedStatus)
     return try decode(data, status: status)
   }
 
   private func send<Response: Decodable, Body: Encodable>(
     _ method: Method, _ path: String, body: Body, authenticated: Bool = true, bearer: String? = nil,
-    stepUp: String? = nil
+    stepUp: String? = nil, confinedStatus: Int? = nil
   ) async throws -> Response {
     let encoded: Data
     do {
@@ -255,7 +255,8 @@ public final class HTTPHubAPI: HubAPI {
         kind: "execution_error", code: "transport", message: "The request could not be encoded.", status: 0)
     }
     let (data, status) = try await perform(
-      method, path, body: encoded, authenticated: authenticated, bearer: bearer, stepUp: stepUp)
+      method, path, body: encoded, authenticated: authenticated, bearer: bearer, stepUp: stepUp,
+      confinedStatus: confinedStatus)
     return try decode(data, status: status)
   }
 
@@ -293,7 +294,7 @@ public final class HTTPHubAPI: HubAPI {
   private func perform(
     _ method: Method, _ path: String, query: [URLQueryItem] = [], body: Data? = nil,
     timeout: TimeInterval = 30, authenticated: Bool = true, bearer: String? = nil, stepUp: String? = nil,
-    confinedResponse: Bool = false
+    confinedStatus: Int? = nil
   ) async throws -> (Data, Int) {
     var request = URLRequest(url: try url(path, query: query), timeoutInterval: timeout)
     request.httpMethod = method.rawValue
@@ -315,7 +316,7 @@ public final class HTTPHubAPI: HubAPI {
     let data: Data
     let response: URLResponse
     do {
-      if confinedResponse {
+      if confinedStatus != nil {
         (data, response) = try await session.data(for: request, delegate: HubIdentityRedirectRefusal.shared)
       } else {
         (data, response) = try await session.data(for: request)
@@ -334,15 +335,15 @@ public final class HTTPHubAPI: HubAPI {
       throw HubError(
         kind: "execution_error", code: "transport", message: "The hub's answer was not HTTP.", status: 0)
     }
-    if confinedResponse, http.url?.absoluteString != request.url?.absoluteString {
+    if confinedStatus != nil, http.url?.absoluteString != request.url?.absoluteString {
       throw HubError(
         kind: "execution_error", code: "wrong_endpoint",
-        message: "The hub identity response came from a different endpoint.", status: http.statusCode)
+        message: "The hub response came from a different endpoint.", status: http.statusCode)
     }
-    if confinedResponse, (200..<300).contains(http.statusCode), http.statusCode != 200 {
+    if let confinedStatus, (200..<300).contains(http.statusCode), http.statusCode != confinedStatus {
       throw HubError(
         kind: "execution_error", code: "unexpected_status",
-        message: "The hub identity response was not HTTP 200.", status: http.statusCode)
+        message: "Expected HTTP \(confinedStatus) from the hub.", status: http.statusCode)
     }
     guard (200..<300).contains(http.statusCode) else { throw Self.error(from: data, status: http.statusCode) }
     return (data, http.statusCode)

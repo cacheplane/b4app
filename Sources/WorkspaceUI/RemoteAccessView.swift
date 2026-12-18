@@ -145,6 +145,13 @@
         if let status = await model.pairStatus() {
           guard !Task.isCancelled else { return }
           guard account == model.accountGeneration else { return endForAnotherAccount() }
+          // Another window can replace the coordinator's one watch while this sheet is open.
+          // Do not renew automatically here, or two sheets could keep replacing each other.
+          guard status.state == .none || status.watchId == minted.watchId else {
+            clear()
+            phase = .failed("Another pairing was started. Get a new code to try again.")
+            return
+          }
           switch status.state {
           case .paired:
             clear()

@@ -59,14 +59,15 @@ actor Pairing {
     watcher?.cancel()
     let generation = UUID()
     self.generation = generation
-    state = HubPairStatus.Result(state: .waiting)
+    state = HubPairStatus.Result(state: .waiting, watchId: generation.uuidString)
     let pairingId = minted.pairingId
     watcher = Task { [weak self] in
       await self?.watch(api: api, pairingId: pairingId, expiry: expiry, generation: generation)
     }
     logger.info("a pairing code was minted; watching for the phone")
     return HubPair.Result(
-      url: minted.hubURL ?? fallbackURL.absoluteString, code: minted.code, expiresAt: minted.expiresAt)
+      url: minted.hubURL ?? fallbackURL.absoluteString, code: minted.code, expiresAt: minted.expiresAt,
+      watchId: generation.uuidString)
   }
 
   /// Ends any watch and forgets the pairing (`hub leave`, coordinator exit).
@@ -92,13 +93,13 @@ actor Pairing {
       if let pairingId, let name = try? await api.pairedPhone(pairingId: pairingId),
         generation == self.generation
       {
-        state = HubPairStatus.Result(state: .paired, deviceName: name)
+        state = HubPairStatus.Result(state: .paired, deviceName: name, watchId: generation.uuidString)
         logger.info("a phone paired")
         return
       }
       guard generation == self.generation else { return }
       if uptime() >= expiry {
-        state = HubPairStatus.Result(state: .expired)
+        state = HubPairStatus.Result(state: .expired, watchId: generation.uuidString)
         logger.info("the pairing code expired")
         return
       }

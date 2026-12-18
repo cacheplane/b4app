@@ -338,6 +338,27 @@ private let minted = HubPair.Result(
     #expect(page.delete == "Delete account…")
   }
 
+  @Test func switchingAccountsDuringDeviceConfirmationDropsTheRemoval() async throws {
+    let transport = ScriptedTransport()
+    let model = try await connected(transport: transport)
+    let me = AccountDevice(id: "local", name: "Mac", platform: "macos", revision: "v", isCurrent: true)
+    let other = AccountDevice(id: "target", name: "Phone", platform: "ios", revision: "r", isCurrent: false)
+    transport.script(.accountDevices, [try reply(AccountDevices.Result(devices: [me, other]))])
+    transport.script(
+      .accountIdentities, [try reply(AccountIdentities.Result(identities: [identity("current")]))])
+    transport.script(.accountStepUpBegin, [.hold])
+    await model.refreshAccountDevices()
+    let removing = Task { await model.revokeDevice(other, passkey: FakeCeremony(), apple: FakeAppleSheet()) }
+    try await waitUntil("confirmation to start") { transport.heldCount(.accountStepUpBegin) == 1 }
+    var replacement = theAccount
+    replacement.id = "1111222233334444"
+    model.applyAccountStatus(.init(state: .signedIn, account: replacement), loadStore: false)
+    transport.release(.accountStepUpBegin, with: try stepUpBegun())
+    await removing.value
+    #expect(transport.calls(.accountRevokeDevice).isEmpty)
+    #expect(model.accountDevices == nil && model.stepUpCodeOffer == nil)
+  }
+
   @Test func deviceListFromAnEarlierAccountCannotLandAfterSignOut() async throws {
     let transport = ScriptedTransport()
     let model = try await connected(transport: transport)

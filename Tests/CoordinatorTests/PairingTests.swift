@@ -138,7 +138,8 @@ private func mac() -> DeviceInfo { DeviceInfo(id: "dev-mac", name: "Test Mac", p
     #expect(
       minted
         == HubPair.Result(
-          url: "https://hub.example.com/", code: "WXYZ2345", expiresAt: "2026-11-01T12:05:00.000000Z"))
+          url: "https://hub.example.com/", code: "WXYZ2345", expiresAt: "2026-11-01T12:05:00.000000Z",
+          watchId: minted.watchId))
 
     // Without a public URL the hub leaves `hubURL` out and the Mac uses the URL it joined with.
     await rig.fake.setPairingCode(code("QRST6789"))
@@ -193,8 +194,8 @@ private func mac() -> DeviceInfo { DeviceInfo(id: "dev-mac", name: "Test Mac", p
     let rig = try await SyncRig.make()
     let oldPhone = DeviceInfo(id: "old-phone", name: "Old iPhone", platform: "ios")
     await rig.fake.setDevices([mac(), oldPhone])
-    _ = try await rig.sync.pair()
-    #expect(await rig.sync.pairStatus() == HubPairStatus.Result(state: .waiting))
+    let minted = try await rig.sync.pair()
+    #expect(await rig.sync.pairStatus() == HubPairStatus.Result(state: .waiting, watchId: minted.watchId))
 
     // An unrelated registration cannot confirm this mint.
     await waitUntilTrue("the watcher to sleep") { rig.clock.sleeperCount == 1 }
@@ -217,7 +218,9 @@ private func mac() -> DeviceInfo { DeviceInfo(id: "dev-mac", name: "Test Mac", p
     await rig.fake.completePairing("mint-1", name: oldPhone.name)
     rig.clock.advance(by: .seconds(2))
     await waitUntilTrue("the status to turn paired") { await rig.sync.pairStatus().state == .paired }
-    #expect(await rig.sync.pairStatus() == HubPairStatus.Result(state: .paired, deviceName: oldPhone.name))
+    #expect(
+      await rig.sync.pairStatus()
+        == HubPairStatus.Result(state: .paired, deviceName: oldPhone.name, watchId: minted.watchId))
     // The watcher is done: it no longer polls.
     #expect(rig.clock.sleeperCount == 0)
   }
@@ -238,7 +241,7 @@ private func mac() -> DeviceInfo { DeviceInfo(id: "dev-mac", name: "Test Mac", p
 
       rig.clock.advance(by: .seconds(2))
       await waitUntilTrue("the status to expire") { await rig.sync.pairStatus().state == .expired }
-      #expect(await rig.sync.pairStatus() == HubPairStatus.Result(state: .expired))
+      #expect(await rig.sync.pairStatus() == HubPairStatus.Result(state: .expired, watchId: minted.watchId))
       #expect(rig.clock.sleeperCount == 0)
 
       // A new code starts over.
@@ -298,9 +301,11 @@ private func mac() -> DeviceInfo { DeviceInfo(id: "dev-mac", name: "Test Mac", p
 
   @Test func aNewCodeReplacesTheWatchOfTheOldOne() async throws {
     let rig = try await SyncRig.make()
-    _ = try await rig.sync.pair()
+    let first = try await rig.sync.pair()
     await waitUntilTrue("the first watcher") { rig.clock.sleeperCount == 1 }
-    _ = try await rig.sync.pair()
+    let second = try await rig.sync.pair()
+    #expect(first.watchId != nil && second.watchId != nil && first.watchId != second.watchId)
+    #expect(await rig.sync.pairStatus().watchId == second.watchId)
     // The first watcher is cancelled; only the second sleeps.
     await waitUntilTrue("one watcher") { rig.clock.sleeperCount == 1 }
     await rig.sync.stop()
