@@ -563,13 +563,23 @@ struct TranscriptRow: View {
     return item.role == .user && item.payload["notSent"]?.boolValue == true ? "Not sent." : nil
   }
 
+  /// Native Codex history stores the prompt in ordered content blocks. Keep
+  /// workspace-authored text authoritative when a message carries both forms.
+  static func userText(_ item: DisplayItem) -> String {
+    if let text = item.payload["text"]?.stringValue, !text.isEmpty { return text }
+    let blocks = item.payload["content"]?.arrayValue ?? []
+    return blocks.compactMap { block in
+      block["type"]?.stringValue == "text" ? block["text"]?.stringValue : nil
+    }.joined(separator: "\n")
+  }
+
   var body: some View {
     switch item.role {
     case .user:
       VStack(alignment: .trailing, spacing: LLA.Space.xs) {
         HStack {
           Spacer(minLength: 60)
-          Text(item.payload["text"]?.stringValue ?? "")
+          Text(Self.userText(item))
             .llaBody()
             .textSelection(.enabled)
             .padding(.horizontal, LLA.Space.l)

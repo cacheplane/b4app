@@ -1,0 +1,6 @@
+## 2026-12-17 (imported history before a local turn)
+
+- **D-319 Show native messages before the first local turn and budget previews by provider.** Amends D-314. The [packaged checks on main](../verification/2026-12-17-packaged-live-session-import.md) reproduced a blank Codex prompt, a misleading empty-thread label and intermittent Claude previews.
+  - **Transcript.** The user bubble prefers workspace text and otherwise joins ordered Codex text blocks. This also handles existing imports without rewriting stored history or including attachment metadata.
+  - **Thread list.** With no latest turn, the Mac store and phone mirror check for a user or assistant item. They project `hasMessagesWithoutTurn` into activity at read time. An older response omitting it decodes as false. A quiet thread with messages reads “Read”. This changes no stored or synced row, sort order, badge or notification. The import response includes the same activity as the list.
+  - **Preview.** Claude verifies account scope on both sides of the read. Both calls together can exceed three seconds, so use the ten-second discovery budget for the entire preview. Codex retains three seconds. The Mac allows one additional second for local communication. Keep the same cancellation, identity, file, privacy and concurrency checks. A preview never authorizes an import.

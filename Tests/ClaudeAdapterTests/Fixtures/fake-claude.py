@@ -49,6 +49,9 @@ if args[:1] == ["--version"]:
     print("2.1.282 (Claude Code)")
     sys.exit(0)
 if args[:3] == ["auth", "status", "--json"]:
+    delay = os.environ.get("FAKE_CLAUDE_SLOW_AUTH_FILE")
+    if delay and os.path.exists(delay):
+        time.sleep(2.2)
     email = "owner@example.com"
     if os.environ.get("FAKE_CLAUDE_EMAIL_FILE"):
         with open(os.environ["FAKE_CLAUDE_EMAIL_FILE"]) as f:

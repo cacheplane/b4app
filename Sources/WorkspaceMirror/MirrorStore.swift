@@ -257,6 +257,9 @@ public final class MirrorStore: @unchecked Sendable {
   /// never compares greater, as in the Mac's query). Callers append a WHERE clause on `t`.
   static let threadWithActivity = """
     SELECT t.*, d."name" AS "ownerDeviceName", json_object(
+      'hasMessagesWithoutTurn', json(CASE WHEN lt."id" IS NULL AND EXISTS (
+        SELECT 1 FROM "displayItems" WHERE "threadId" = t."id" AND "role" IN ('user', 'assistant'))
+        THEN 'true' ELSE 'false' END),
       'latestTurnId', lt."id",
       'latestTurnStatus', lt."status",
       'latestTurnOutcome', lt."outcome",

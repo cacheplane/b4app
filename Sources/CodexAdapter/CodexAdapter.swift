@@ -266,7 +266,8 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
     guard ref.importDirectory != nil, SessionPreviewBudget.validID(ref.nativeSessionId) else {
       throw SessionPreviewBudget.changed
     }
-    return try await withIsolatedServer(budget: SessionPreviewBudget.timeout, privateRead: true) {
+    return try await withIsolatedServer(budget: SessionPreviewBudget.timeout(for: .codex), privateRead: true)
+    {
       server, deadline in
       try await CodexSessionPreview(server: server, deadline: deadline).read(ref)
     }

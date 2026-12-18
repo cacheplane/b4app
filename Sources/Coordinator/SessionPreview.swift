@@ -24,7 +24,9 @@ extension SessionService {
     }
     let ref = NativeSessionRef(
       nativeSessionId: native, nativeScope: params.expectedNativeScope, importDirectory: directory)
-    let worker = SessionScan<ThreadPreview.Result>(adapter: adapter, budget: SessionPreviewBudget.timeout) {
+    let worker = SessionScan<ThreadPreview.Result>(
+      adapter: adapter, budget: SessionPreviewBudget.timeout(for: initial.kind)
+    ) {
       try await Self.checkPreviewFolder(directory)
       let pair = try await reader.previewSession(ref)
       try await Self.checkPreviewFolder(directory)

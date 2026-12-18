@@ -135,6 +135,34 @@
       return t
     }
 
+    @Test func claudePreviewSurvivesSlowAccountChecks() async throws {
+      let scan = ScriptedTransport(guardedImport: 1, preview: 1)
+      scan.script(
+        .threadDiscover,
+        [
+          try reply(
+            ThreadDiscover.Result(
+              connectionId: claude.id, profileRevision: 0, items: [item()], limited: false, skipped: 0))
+        ])
+      let reader = ScriptedTransport(guardedImport: 1, preview: 1)
+      reader.script(.threadPreview, [.hold])
+      let clock = TestClock()
+      let (model, b) = try await browser([scan, reader], clock: clock)
+      b.chosen = [claude.id]
+      b.show()
+      try await waitUntil("settled Claude row", timeout: .seconds(15)) {
+        b.selected != nil && clock.sleepingCount > 0
+      }
+      clock.advance(by: .milliseconds(250))
+      try await waitUntil("preview", timeout: .seconds(15)) { reader.heldCount(.threadPreview) == 1 }
+      try await Task.sleep(for: .milliseconds(4400))
+      let pair = PreviewText.pair("question", "reply")
+      reader.release(.threadPreview, with: try reply(pair))
+      try await waitUntil("preview result", timeout: .seconds(15)) { b.preview != nil }
+      #expect(b.preview == pair)
+      await model.disconnect()
+    }
+
     @Test func submittingUnchangedSearchReviewsTheArrowSelection() async throws {
       let (model, b) = try await browser([discovery()])
       b.setPreviews(false)

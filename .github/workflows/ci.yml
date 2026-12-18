@@ -143,6 +143,8 @@ jobs:
   # named the old symbol, as with `Turn`. `v5`: `TurnSend.Params` and `TurnInput` gained
   # `allowRestart` (D-301), with the same result. `v6`: guarded import changed the initializers
   # of `ThreadImport.Params` and `HelloEnvelope`, leaving test objects that named the old symbols.
+  # `v7`: D-319 changed ThreadActivity's layout. A restored v6 build reused test objects
+  # compiled against the old layout and the Swift test process exited with signal 11.
   package:
     name: Package build and tests
     runs-on: macos-26
@@ -162,8 +164,8 @@ jobs:
           path: |
             .build
             ~/Library/Caches/org.swift.swiftpm
-          key: spm-v6-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
-          restore-keys: spm-v6-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-
+          key: spm-v7-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
+          restore-keys: spm-v7-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-
       - name: Format lint
         run: swift format lint --strict --recursive Sources Tests Apps Package.swift
       - name: Cache the pinned PostgreSQL archive
@@ -213,7 +215,7 @@ jobs:
           path: |
             .build
             ~/Library/Caches/org.swift.swiftpm
-          key: spm-v6-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
+          key: spm-v7-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
 
   # The debug iOS and macOS app builds, in one DerivedData, beside the test jobs. The beta builds
   # differ only in Config/Flavor-beta.xcconfig and are built at release, not here (D-244).
@@ -299,10 +301,11 @@ jobs:
 
   # The fixture app builds from the package, not from the app builds, so it runs beside them.
   # "ios-layout-result" below reports it under the name the branch protection requires.
+  # A hosted run took 30 minutes including setup and artifact upload even with all 32 tests passing.
   ios-layout:
     name: iOS layout tests
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 45
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.apple != 'false' }}
     steps:

@@ -126,7 +126,7 @@ extension ClaudeSessionDiscovery {
     guard SessionPreviewBudget.validID(ref.nativeSessionId), ref.importDirectory != nil else {
       throw SessionPreviewBudget.changed
     }
-    let deadline = ContinuousClock.now + SessionPreviewBudget.timeout
+    let deadline = ContinuousClock.now + SessionPreviewBudget.timeout(for: .claude)
     @Sendable func verify() async throws -> String {
       try await verifiedProjects(
         executable: executable, environment: environment, expectedScope: ref.nativeScope, deadline: deadline)
