@@ -263,6 +263,24 @@ Run `Scripts/test-import-sync.py` for a separate [paired-device check](docs/veri
 
 To run that check through a built Mac package, use `python3 Scripts/test-import-sync.py --app "dist/Agent Workspace (Beta).app"` with a trusted signed app. The runner starts its bundled coordinator with private data and socket directories and checks its PID before enrollment. The normal coordinator uses Keychain for the temporary loopback account until the test signs out. The default in-process check uses an in-memory secret store and additionally inspects database writes and native file cleanup.
 
+### Manual verification cleanup
+
+For disposable Codex sessions created outside the Swift tests, capture each native UUID as soon as it exists.
+Use the `thread_id` on the `thread.started` event from `codex exec --json`. For a new workspace thread,
+read `result.thread.nativeThreadId` from `agent-workspace thread show "$app_id" --json` after the first send.
+Keep only IDs created by this run. The command can validate the UUID format but cannot establish ownership.
+
+Run this in a `finally` block or exit trap after the last check and after releasing writers, even on failure.
+
+```bash
+Scripts/archive-test-threads.py --created-id "$native_id"
+```
+
+Repeat `--created-id` for multiple threads in the same `CODEX_HOME`. The command uses `codex archive` on
+`PATH`, tries each distinct ID once and exits nonzero if any archive fails. Retry only the failed IDs.
+If the run also created a disposable workspace row, archive it separately with
+`agent-workspace thread update "$app_id" --archive`. Each command affects only its own history.
+
 ### Agent Protocol on the local Mac
 
 Use the local Mac build. Joined accounts require a local hub with minimum client protocol 2. In Connections, add an agent with the B4 profile, choose authentication explicitly, and select the exact agent from the catalog. Open a new thread and choose that agent in the runtime menu. For a managed project, choose its environment first. An attached or remote server uses no workspace folder.
