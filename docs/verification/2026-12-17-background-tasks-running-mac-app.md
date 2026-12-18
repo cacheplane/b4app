@@ -39,9 +39,9 @@ Driven by Claude through the accessibility interface with the app in the backgro
 
 ### Findings
 
-- A tile's own Stop button is not in the accessibility tree: the background driver found only Stop all and could not press the tile's button by position. VoiceOver is likely to miss it too.
-- The host in a tile's link is cut in the middle (`localh…t:8766`) at the panel's default width.
+- The host in a tile's link was cut in the middle (`localh…t:8766`) at the panel's default width; PR #354 lets the link shrink to 80% first.
 - Twice the app did not answer accessibility queries for about a minute while the panel was open; a sample showed the main thread in layout passes, and CPU was 0% when measured afterwards. Not reproduced on purpose.
+- Not a finding: the tile's own Stop looked absent from the accessibility tree, but the tile is one element by design with Stop as an accessibility action (`TileActions`). The background driver lists no `AXGroup` elements, so it never showed the tile, and its failed press there was the same intermittent "did not answer" error that hit Stop all and the toolbar button.
 
 ### Not checked
 
