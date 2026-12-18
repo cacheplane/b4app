@@ -1912,7 +1912,11 @@ actor EventCollector {
     #expect(read.thread.continuity == .available)
     #expect(read.turns.last?.submission == .prepared)
     #expect(read.turns.last?.outcome == .failed)
-    #expect(read.items.contains { $0.payload["text"]?.stringValue == draft })
+    let item = try #require(read.items.first { $0.payload["text"]?.stringValue == draft })
+    #expect(item.payload == ["text": .string(draft), "sendFailure": "native_session_archived"])
+    #expect(item.turnId == read.turns.last?.id)
+    let event = try await h.events.waitFor { $0.kind == .turnFinished && $0.turnId == item.turnId }
+    #expect(event.payload["sendFailure"]?.stringValue == "native_session_archived")
     await h.stop()
   }
 
@@ -1931,6 +1935,7 @@ actor EventCollector {
     #expect(read.thread.continuity == .available)
     #expect(read.turns.last?.outcome == .failed)
     #expect(read.items.contains { $0.payload["text"]?.stringValue == draft })
+    #expect(read.items.allSatisfy { $0.payload["sendFailure"] == nil })
     let recheck = await #expect(throws: WorkspaceError.self) {
       _ = try await h.client.request(
         ThreadReconcile.self, ThreadReconcile.Params(threadId: thread.id), options: mutation())

@@ -1273,12 +1273,28 @@ public actor SessionService {
             $0.outcome = .failed
           }
         } ?? turn
+      var payload: [String: JSONValue] = [
+        "outcome": unknown ? .null : "failed", "errorCode": .string(failure.code.rawValue),
+        "error": ["message": .string(failure.message)],
+      ]
+      // Only the caller sees the command error. Keep the typed refusal with the cached
+      // message for other devices and later reads, never the diagnostic or a shell command.
+      if connection.kind == .codex, failure.code == .protocolInvalid,
+        failure.details?["reason"]?.stringValue == "native_session_archived",
+        turn.outcome == .failed, turn.submission == .prepared
+      {
+        payload["sendFailure"] = "native_session_archived"
+        // The turn is already terminal. A cache failure must not swallow its finish event
+        // or replace the original refusal on the sending device.
+        let updated = try? db.updateDisplayItem(id: userItem.id) {
+          var fields = $0.payload.objectValue ?? [:]
+          fields["sendFailure"] = "native_session_archived"
+          $0.payload = .object(fields)
+        }
+        if let updated { await publishUserItem(updated, thread: thread) }
+      }
       await publishTurn(
-        unknown ? .turnStateChanged : .turnFinished, turn, thread: thread,
-        payload: [
-          "outcome": unknown ? .null : "failed", "errorCode": .string(failure.code.rawValue),
-          "error": ["message": .string(failure.message)],
-        ])
+        unknown ? .turnStateChanged : .turnFinished, turn, thread: thread, payload: .object(payload))
       await noteTurnFailure(code: failure.code, message: failure.message, connection: connection)
       throw WorkspaceError(
         failure.code, failure.message,

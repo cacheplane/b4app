@@ -1,6 +1,23 @@
 import XCTest
 
 final class DeviceLayoutTests: XCTestCase {
+  @MainActor func testArchivedRefusalShowsRecoveryFromMirror() {
+    continueAfterFailure = false
+    let app = XCUIApplication()
+    app.launchEnvironment = ["LAYOUT_SCREEN": "archived-refusal", "LAYOUT_NOTICE": "none"]
+    app.launch()
+    let explanation = app.staticTexts.containing(
+      NSPredicate(format: "label CONTAINS %@", "archived in Codex")
+    ).firstMatch
+    XCTAssertTrue(explanation.waitForExistence(timeout: 20))
+    let command = app.buttons["Copy command"]
+    let message = app.buttons["Copy message"]
+    XCTAssertTrue(command.isHittable)
+    XCTAssertTrue(message.isHittable)
+    XCTAssertFalse(command.frame.intersects(message.frame))
+    XCTAssertTrue(app.staticTexts["Continue my session"].exists)
+  }
+
   @MainActor func testCurrentDeviceAndCancellationSurviveRefresh() {
     continueAfterFailure = false
     let app = XCUIApplication()

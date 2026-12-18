@@ -59,3 +59,34 @@ The local follow-up on [PR #360](https://github.com/cacheplane/b4app/pull/360) u
 - The original 640 hub tests passed with a disposable PostgreSQL cluster. The additional four-device WebSocket test passed separately. Two same-name Macs served two same-name phones. Removing one phone closed its live connection, dropped its watch and denied reconnect. The other phone continued to receive its own stream and command the first Mac. Rust formatting and strict Clippy passed.
 - The expanded `python3 Scripts/test-import-sync.py` gate passed on the final coordinator and iOS Simulator. It stopped the phone sync loop, wrote a draft and title on the Mac, queued a later draft and pin on the disconnected phone, then reopened the SQLite mirror and reconstructed the account with the in-memory credential store. The queued sequence and device identity survived. After another edit and reconnect, both clients agreed on the later phone draft, the Mac title and the phone pin. The Mac clear reached the phone and the outbox drained with zero refusals. The same run verified the 1,204-item history, re-pair, stale revision, replacement and removal checks.
 - Reopening the store exercises recovery of committed edits. This does not simulate OS termination before the local save. Concurrent edits to one field retain the winning column clock. No automatic text merge or recovery of unsaved memory after a process exit is promised.
+
+### Updated clients
+
+Both clients were built from `19086e25`. All ten [CI jobs](https://github.com/cacheplane/b4app/actions/runs/50381471845) passed. The iOS layout suite passed all 33 tests, including the device selection, cancellation and refresh test.
+
+- App Store Connect validated iOS 0.1.0 (2612182213) with SDK warning 90725 and zero errors. The export specified internal testing only. Apple returned `VALID` and `IN_BETA_TESTING`.
+- The Developer ID signed Mac beta passed strict verification and the expanded `Scripts/test-import-sync.py --app` test in 39 seconds with an isolated hub and Simulator. The local Mac build was not submitted for notarization.
+- After verifying the rollback archive and checking for active work and pending changes before and after Quit, the update replaced the beta and restarted only its coordinator. Both installed binaries matched the tested package. The relay reconnected on the original registration with four active threads, two archived threads and no pending changes. The Mac listed itself first, offered removal only for the two iPhones and omitted the revoked test Mac. The older iPhone's confirmation matched its suffix. Cancel and Refresh kept both registrations.
+
+### Mirrored iPhone after the update
+
+The owner confirmed the TestFlight update. Diagnostics showed B4 0.1.0 on iOS 27.2.1, the test hub, zero unreadable rows, no uploads waiting and no refusals. The phone retained its original active registration. Devices showed it first, with no removal action, followed by the original Mac and the older iPhone. The revoked test Mac was absent. The older phone's confirmation showed its own suffix and date. Cancel left all three rows. Refresh updated the Mac's last-seen time without moving the list.
+
+The four active titles matched in order. Showing archives on the Mac added each of the two imported checks once on the phone. After unarchiving just the test thread, an isolated Mac draft reached its open phone composer, a phone clear disabled Send on the Mac, a new phone draft reached the open Mac composer and a Mac clear emptied the focused phone composer. Neither a pin nor a navigation was needed. Hiding archived rows on the phone propagated to the Mac.
+
+The first B4 CLI send exposed a test precondition. The provider session was archived independently. The terminal turn was still prepared, with no native turn ID. Both clients showed “Not sent.” The coordinator's bounded event replay identified the archived session. The generic status alone gives an observer no recovery guidance. The failed attempt does not count as inference or proof of push delivery.
+
+### Live continuation and notifications
+
+On the same physical clients at `19086e25`, the owner authorized restoring the provider archive temporarily. The CLI restored only the selected test session. The Mac beta then submitted one turn and the iPhone sent another through the live relay. Each was acknowledged with a native turn ID and completed with one PINE reply. Both clients showed the original history and exactly two new exchanges. The earlier prepared failure stayed in storage and disappeared from the rendered transcript under D-275.
+
+- The phone opened the first unread reply and the Mac row changed to Read. Activating the Mac window on the second reply cleared the phone's unread dot. The owner reported a separate B4 notification for the first reply. Mirroring showed the synced row and no separate banner. The hosted log query lacked credentials. Automatic withdrawal from the system notification list was not independently observed. All 15 isolated hub push tests passed, including alert and withdrawal delivery through test senders.
+- Restoring B4's archive returned both lists to four active threads. The phone showed zero unreadable rows, refusals or pending uploads. The native archive initially failed. An open file handle traced to a provider child of the beta coordinator. With no active work or pending sync, the beta coordinator was restarted. The CLI then restored the native archive. The active session file was absent, the archive file was present, the relay reconnected and the B4 test thread was archived with an empty draft and no pending sync.
+
+### Archived session recovery
+
+The physical run above exposed the gap on `19086e25`. Before the fix, the coordinator fixture lost the archive reason on readback and a hosted transcript rendered the same short note as a generic refusal. [D-328](../decisions/D-328-archived-send-recovery.md) records the new behavior. Future refusals carry a fixed reason. Existing unmarked failures keep the generic note.
+
+- 265 focused Swift tests passed across 15 suites, including coordinator readback, mirror updates, draft preservation, announcements, transcript scrolling and notification state. The 288-point hosted view copied the command and the original message separately into a test recorder. A malformed native ID offered no command. A later turn suppressed the old note.
+- Both device layout tests passed on an iPhone 17 Pro Simulator with iOS 26.5. The in-memory mirror opened on the preserved message, the explanation was accessible and the two controls were hittable without overlap. The Devices refresh and cancellation test passed alongside it.
+- The recovery controls have fixture and Simulator coverage only. An updated beta is needed to check them on physical devices. No additional live message was submitted for this regression.

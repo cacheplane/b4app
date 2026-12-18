@@ -70,7 +70,27 @@ struct LayoutApp: App {
           hubSeq: index + 1, deviceId: "mac-1", deviceSeq: change.deviceSeq, wall: change.wall,
           table: change.table, rowId: change.rowId, op: change.op, column: change.column, value: change.value)
       }
-    _ = try! store.apply(Array(rows.prefix(count)))
+    if screen == "archived-refusal" {
+      var thread = rows[1]
+      var turn = rows[2]
+      var item = rows[4]
+      var fields = thread.value!.objectValue!
+      fields["nativeThreadId"] = "01900000-0000-7000-8000-000000000001"
+      thread.value = .object(fields)
+      fields = turn.value!.objectValue!
+      fields["nativeTurnId"] = .null
+      fields["submission"] = "prepared"
+      fields["status"] = "terminal"
+      fields["outcome"] = "failed"
+      turn.value = .object(fields)
+      fields = item.value!.objectValue!
+      fields["nativeItemId"] = .null
+      fields["payload"] = ["text": "Continue my session", "sendFailure": "native_session_archived"]
+      item.value = .object(fields)
+      _ = try! store.apply([rows[0], thread, turn, item])
+    } else {
+      _ = try! store.apply(Array(rows.prefix(count)))
+    }
     // The archived threads close the list while the account's "Show archived" is on.
     if screen == "archived" { _ = try! store.setViewSettings(showArchived: true) }
     if screen != "connect-mac" {
@@ -203,7 +223,9 @@ struct LayoutApp: App {
     model.accountHost = account
     if ProcessInfo.processInfo.environment["LAYOUT_HOLD_THREAD_OPEN"] == "1" { model.clock = HeldClock() }
     model.accountHasNoMac = screen == "connect-mac"
-    if screen == "detail" || screen == "notification-cold" { model.requestOpenThread("thread-1") }
+    if screen == "detail" || screen == "notification-cold" || screen == "archived-refusal" {
+      model.requestOpenThread("thread-1")
+    }
     _model = State(initialValue: model)
     _sync = State(
       initialValue: FixtureSync(

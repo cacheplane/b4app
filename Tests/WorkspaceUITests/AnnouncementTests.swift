@@ -33,6 +33,19 @@ import WorkspaceProtocol
     #expect(Announcement.of(ended("A", nil))?.text == "Turn ended.")
   }
 
+  @Test func archivedRefusalIsSpokenWithoutTheNativeDiagnostic() {
+    func spoken(_ submission: SubmissionState) -> String? {
+      var event = ended("A", .failed, submission: submission)
+      var fields = event.payload.objectValue ?? [:]
+      fields["sendFailure"] = "native_session_archived"
+      fields["error"] = ["message": "private diagnostic"]
+      event.payload = .object(fields)
+      return Announcement.of(event)?.text
+    }
+    #expect(spoken(.prepared) == ArchivedSendRecovery.explanation)
+    #expect(spoken(.acknowledged) == "Turn failed.")
+  }
+
   @Test func aRequestSaysWhatItAsks() {
     #expect(
       Announcement.of(opened("r1", .commandApproval))
