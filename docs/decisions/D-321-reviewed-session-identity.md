@@ -1,0 +1,6 @@
+## 2026-12-17 (session identity and import confirmation)
+
+- **D-321 Keep the reviewed folder through discovery, replay and confirmation.** Amends D-305 and D-314.
+  - **Duplicate evidence.** The 100-session cap limits new IDs. Finish checking the bounded page already received for a busy status or conflicting path on a retained ID. Do not request another page once full. Two path spellings with different UTF-8 bytes disagree even if Swift considers the strings equivalent. Apply the same rule when comparing a retry with its original request.
+  - **Metadata.** Screen native titles with the excerpt policy before returning discovery results. Reject JSON prefixes and blank excerpts hidden by invisible joiners without removing the joiners from displayed emoji. A missing title leaves the existing folder and date fallback available.
+  - **Confirmation.** Open only a live owner with a nonempty ID, the reviewed connection, session and scope, and the same folder bytes. An inconsistent success might have committed. Keep the operation for Check Status, with no automatic retry. A later explicit owner lookup can still find a pre-existing or archived thread even if its original folder is no longer available.
