@@ -1,3 +1,4 @@
+import ObjectiveC
 import SwiftUI
 import UIKit
 
@@ -11,7 +12,13 @@ enum FixtureTrace {
   /// Logs each time the main thread takes more than a quarter of a second to run a block, and for how
   /// long. A second was too coarse: a left-edge swipe that failed on a hosted runner (run 49446852134)
   /// was drawn three times in its 1.4 s, 0.8 s and 0.5 s apart, and no stall was logged.
-  nonisolated static func watchMainThread() {
+  ///
+  /// A stall also logs where the main thread is, when it is seen and each second it lasts (`main stack`
+  /// lines, innermost frame first): a long press that came as a tap on a hosted runner showed only that
+  /// the main thread stopped about 0.2 s after the touch went down (nine of nine, 2026-12-17).
+  static func watchMainThread() {
+    MainStack.capture()
+    MenuTrace.install()
     Thread.detachNewThread {
       while true {
         let answered = DispatchSemaphore(value: 0)
@@ -19,12 +26,134 @@ enum FixtureTrace {
         DispatchQueue.main.async { answered.signal() }
         if answered.wait(timeout: .now() + 0.25) == .timedOut {
           NSLog("LAYOUT-TRACE main thread stalled")
-          answered.wait()
+          MainStack.log()
+          while answered.wait(timeout: .now() + 1) == .timedOut { MainStack.log() }
           NSLog("LAYOUT-TRACE main thread answered after %.1f s", Date.now.timeIntervalSince(asked))
         }
         Thread.sleep(forTimeInterval: 0.1)
       }
     }
+  }
+}
+
+/// Logs how long each context menu took to make when UIKit asked for it, and where the main thread
+/// was every 20 ms while it was made (`menu stack` lines, the first 50). UIKit asks about 0.15 s into
+/// a press, before the press counts as long (`-[UIContextMenuInteraction
+/// _delegate_configurationForMenuAtLocation:]`, from the long-press driver's `shouldBegin`), and
+/// SwiftUI makes the menu's items there, on the main thread. A press whose finger lifts before that
+/// returns is a tap: delayed 1.2 s there, the strip's long press opened the tab, with the trace a
+/// hosted runner left in nine failed presses (2026-12-17).
+enum MenuTrace {
+  nonisolated(unsafe) private static var making = 0
+
+  static func install() {
+    let selector = NSSelectorFromString("_delegate_configurationForMenuAtLocation:")
+    guard let method = class_getInstanceMethod(UIContextMenuInteraction.self, selector) else {
+      NSLog("LAYOUT-TRACE menu trace not installed")
+      return
+    }
+    typealias Ask = @convention(c) (AnyObject, Selector, CGPoint) -> AnyObject?
+    let original = unsafeBitCast(method_getImplementation(method), to: Ask.self)
+    let traced: @convention(block) (AnyObject, CGPoint) -> AnyObject? = { interaction, point in
+      let asked = Date.now
+      making += 1
+      let this = making
+      NSLog("LAYOUT-TRACE menu asked")
+      Thread.detachNewThread {
+        for _ in 0..<50 {
+          Thread.sleep(forTimeInterval: 0.02)
+          guard making == this else { return }
+          MainStack.log(as: "menu stack")
+        }
+      }
+      let configuration = original(interaction, selector, point)
+      making += 1
+      NSLog("LAYOUT-TRACE menu made in %.3f s", Date.now.timeIntervalSince(asked))
+      return configuration
+    }
+    method_setImplementation(method, imp_implementationWithBlock(traced))
+  }
+}
+
+/// The main thread's stack, read from another thread: the thread is suspended, its frame pointers
+/// walked into a buffer made beforehand (nothing may allocate while it is stopped, since it may hold
+/// the allocator's lock), and the addresses named once it runs again.
+nonisolated enum MainStack {
+  nonisolated(unsafe) private static var thread: thread_act_t = 0
+  nonisolated(unsafe) private static var stackLow: UInt = 0
+  nonisolated(unsafe) private static var stackHigh: UInt = 0
+  private static let capacity = 256
+  nonisolated(unsafe) private static let frames = UnsafeMutablePointer<UInt>.allocate(capacity: capacity)
+  nonisolated(unsafe) private static var taken = 0
+  private static let lock = NSLock()
+
+  /// Called on the main thread.
+  static func capture() {
+    precondition(Thread.isMainThread)
+    thread = mach_thread_self()
+    let me = pthread_self()
+    stackHigh = UInt(bitPattern: pthread_get_stackaddr_np(me))
+    stackLow = stackHigh - UInt(pthread_get_stacksize_np(me))
+    // A static is made on its first use, which allocates: made here, never in `walk` while the main
+    // thread is stopped.
+    frames.initialize(repeating: 0, count: capacity)
+    _ = lock
+  }
+
+  /// Logs the stack, one `LAYOUT-TRACE <label> <n> #<frame>` line a frame, innermost first.
+  static func log(as label: String = "main stack") {
+    guard thread != 0 else { return }
+    lock.lock()
+    defer { lock.unlock() }
+    let count = walk()
+    guard count > 0 else {
+      NSLog("LAYOUT-TRACE %@ unreadable", label)
+      return
+    }
+    taken += 1
+    for index in 0..<count {
+      NSLog("LAYOUT-TRACE %@ %d #%02d %@", label, taken, index, name(frames[index]))
+    }
+  }
+
+  private static func walk() -> Int {
+    guard thread_suspend(thread) == KERN_SUCCESS else { return 0 }
+    defer { thread_resume(thread) }
+    var state = arm_thread_state64_t()
+    var size = mach_msg_type_number_t(
+      MemoryLayout<arm_thread_state64_t>.size / MemoryLayout<natural_t>.size)
+    let read = withUnsafeMutablePointer(to: &state) {
+      $0.withMemoryRebound(to: natural_t.self, capacity: Int(size)) {
+        thread_get_state(thread, thread_state_flavor_t(ARM_THREAD_STATE64), $0, &size)
+      }
+    }
+    guard read == KERN_SUCCESS else { return 0 }
+    var count = 0
+    frames[count] = UInt(state.__pc)
+    count += 1
+    frames[count] = UInt(state.__lr)
+    count += 1
+    var pointer = UInt(state.__fp)
+    while count < capacity, pointer >= stackLow, pointer + 16 <= stackHigh, pointer % 8 == 0 {
+      let frame = UnsafePointer<UInt>(bitPattern: pointer)!
+      frames[count] = frame[1]
+      count += 1
+      guard frame[0] > pointer else { break }
+      pointer = frame[0]
+    }
+    return count
+  }
+
+  private static func name(_ address: UInt) -> String {
+    var info = Dl_info()
+    guard address != 0, dladdr(UnsafeRawPointer(bitPattern: address), &info) != 0 else {
+      return String(format: "0x%lx", address)
+    }
+    let image = info.dli_fname.map { (String(cString: $0) as NSString).lastPathComponent } ?? "?"
+    guard let symbol = info.dli_sname, let start = info.dli_saddr else {
+      return "\(image) 0x\(String(address, radix: 16))"
+    }
+    return "\(image) \(String(cString: symbol)) + \(address - UInt(bitPattern: start))"
   }
 }
 
