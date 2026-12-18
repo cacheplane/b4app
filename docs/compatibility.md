@@ -40,7 +40,7 @@ Codex CLI 0.166.0 and Claude Code 2.1.282 passed [live discovery, guarded import
 
 The Mac negotiates `sessionPreviewVersion` 1 independently of `guardedSessionImportVersion` 1 on each local socket. A missing or unrecognized preview capability leaves metadata and reviewed import available when supported. A missing guard blocks adoption. The mirror and relay do not serve `thread.preview`. No schema or protocol version change.
 
-Codex CLI 0.166.0 uses the state index for discovery and a disposable app server for an unloaded thread and its latest turns. Claude Code 2.1.282 uses the verified projects directory and a bounded read of a single local transcript. Both readers can decline a preview on unsupported, incomplete or unsafe input. See the [verification record](verification/2026-12-15-session-import-ui.md).
+Codex CLI 0.166.0 uses the state index for discovery and a disposable app server for an unloaded thread and its latest turns. Claude Code 2.1.282 uses the verified projects directory and a bounded read of a single local transcript. Both readers can decline a preview on unsupported, incomplete or unsafe input. See the [verification record](verification/2026-12-15-session-import-ui.md). The [packaged follow-up](verification/2026-12-17-import-follow-up.md) verified Codex CLI 0.178.0 and Claude Code 2.1.282. Older activity responses can omit `hasMessagesWithoutTurn` (defaults to false).
 
 ## Pinned dependencies
 
