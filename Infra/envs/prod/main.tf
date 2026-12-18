@@ -38,14 +38,15 @@ module "hub" {
     aws.copy = aws.copy
   }
 
-  environment              = "prod"
-  region                   = "us-east-2"
-  hostname                 = "hub.b4.run"
-  db_backup_retention_days = 14
-  backup_copy_region       = "us-west-2"
-  log_retention_days       = 90
-  monthly_budget_usd       = 80
-  alarm_email              = var.alarm_email
+  environment               = "prod"
+  region                    = "us-east-2"
+  hostname                  = "hub.b4.run"
+  db_backup_retention_days  = 0
+  scheduled_backups_enabled = false
+  backup_copy_region        = "us-west-2"
+  log_retention_days        = 90
+  monthly_budget_usd        = 80
+  alarm_email               = var.alarm_email
 
   # Created with no tasks so the first apply does not wait on an image that is
   # not pushed yet. After the first deploy succeeds (Infra/README.md, "First

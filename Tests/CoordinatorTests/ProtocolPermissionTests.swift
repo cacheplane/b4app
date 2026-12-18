@@ -210,6 +210,10 @@ enum ProtocolPermissionTests {
     let one = try #require(requests.first)
     let two = try #require(requests.last)
     #expect(one.id != two.id)
+    await #expect(throws: WorkspaceError.self) {
+      try await sessions.requestRespond(
+        .init(requestId: one.id, decision: .deny), fromAnotherDevice: true)
+    }
     _ = try await sessions.requestRespond(.init(requestId: one.id, decision: .allowOnce))
     #expect(await peer.commands == 0)
     _ = try await sessions.requestRespond(.init(requestId: two.id, decision: .deny))

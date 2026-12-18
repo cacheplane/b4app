@@ -14,6 +14,7 @@ import WorkspaceUI
 @MainActor let sharedModel: WorkspaceModel = {
   let model = WorkspaceModel(transportProvider: CoordinatorHost.transport, preferences: UserDefaults.standard)
   let flavor = Flavor.current
+  model.localProtocolExecution = flavor.allowsLocalProtocolExecution
   model.signInConfiguration = SignInConfiguration(
     siteDomain: flavor.siteDomain, appleSignIn: flavor.appleSignIn, badge: flavor.badge)
   // Connect only: a log-out never starts a coordinator (or the agent). With none running, there is no

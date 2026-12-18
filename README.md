@@ -263,6 +263,12 @@ Run `Scripts/test-import-sync.py` for a separate [paired-device check](docs/veri
 
 To run that check through a built Mac package, use `python3 Scripts/test-import-sync.py --app "dist/Agent Workspace (Beta).app"` with a trusted signed app. The runner starts its bundled coordinator with private data and socket directories and checks its PID before enrollment. The normal coordinator uses Keychain for the temporary loopback account until the test signs out. The default in-process check uses an in-memory secret store and additionally inspects database writes and native file cleanup.
 
+### Agent Protocol on the local Mac
+
+Use the local Mac build. Joined accounts require a local hub with minimum client protocol 2. In Connections, add an agent with the B4 profile, choose authentication explicitly, and select the exact agent from the catalog. Open a new thread and choose that agent in the runtime menu. For a managed project, choose its environment first. An attached or remote server uses no workspace folder.
+
+Beta, production and phone relay execution stay off. Older B4 conversations remain readable. For an isolated test without an installed app, see the [coordinator check](Tests/B4Runtime/README.md#coordinator-qualification).
+
 ### Agent Protocol live check
 
 Use the [candidate qualification record](docs/verification/2026-12-12-agent-protocol-candidate-qualification.md) to confirm the exact runtime and project pins before running this check.

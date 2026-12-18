@@ -176,13 +176,16 @@ public actor RelayExecutor {
     case .turnSend:
       let send = try decode(TurnSend.self, params)
       try SessionService.requireStorableText(send.text)
-      return try JSONValue(encoding: try await sessions.turnSend(send, operationId: id))
+      return try JSONValue(
+        encoding: try await sessions.turnSend(send, operationId: id, fromAnotherDevice: true))
     case .turnInterrupt:
       return try JSONValue(
-        encoding: try await sessions.turnInterrupt(try decode(TurnInterrupt.self, params), operationId: id))
+        encoding: try await sessions.turnInterrupt(
+          try decode(TurnInterrupt.self, params), operationId: id, fromAnotherDevice: true))
     case .requestRespond:
       return try JSONValue(
-        encoding: try await sessions.requestRespond(try decode(RequestRespond.self, params)))
+        encoding: try await sessions.requestRespond(
+          try decode(RequestRespond.self, params), fromAnotherDevice: true))
     case .threadStart:
       // From another device a start with a folder names its environment; one with neither works in a
       // folder the app makes.

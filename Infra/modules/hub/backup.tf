@@ -93,6 +93,8 @@ resource "aws_iam_role_policy_attachment" "backup" {
 }
 
 resource "aws_backup_selection" "hub" {
+  count = var.scheduled_backups_enabled ? 1 : 0
+
   name         = local.name
   plan_id      = aws_backup_plan.hub.id
   iam_role_arn = aws_iam_role.backup.arn
