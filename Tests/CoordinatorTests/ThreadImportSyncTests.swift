@@ -149,6 +149,14 @@ struct ThreadImportSyncTests {
     try #require(original.count == 1202)
     #expect(original[1001].payload["text"]?.stringValue?.utf8.count == 1_048_577)
     _ = try await coordinator?.hub.pushNow()
+    // Exercise normal draft pushes without an explicit flush or another local write.
+    _ = try await client.request(
+      DraftSave.self, .init(threadId: thread.id, text: "from Mac"), options: mutation())
+    try await wait {
+      try await client.request(DraftRead.self, .init(threadId: thread.id)).draft?.text == "from phone"
+    }
+    _ = try await client.request(
+      DraftSave.self, .init(threadId: thread.id, text: ""), options: mutation())
     try await wait { try await threads().first?.archived == true }
     #expect(try await threads().first?.title == "Verified on iOS")
     try #require(FileManager.default.fileExists(atPath: file.path))

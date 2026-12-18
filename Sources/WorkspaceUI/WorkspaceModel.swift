@@ -178,6 +178,7 @@ public final class WorkspaceModel {
   public var composerText = "" {
     didSet {
       if composerText != oldValue, !restoringDraft {
+        remoteDraftTask?.cancel()
         lastComposerChange = now()
         scheduleDraftSave()
       }
@@ -556,6 +557,7 @@ public final class WorkspaceModel {
   /// Callers of `settledLink()` waiting for the link to leave `.connecting`.
   @ObservationIgnored private var linkWaiters: [CheckedContinuation<LinkState, Never>] = []
   @ObservationIgnored private var lastComposerChange = Date.distantPast
+  @ObservationIgnored private var remoteDraftTask: Task<Void, Never>?
   /// Threads with a `thread.read` already scheduled; further events inside the window join it.
   // internal for tests
   @ObservationIgnored var refetchTasks: [String: Task<Void, Never>] = [:]
@@ -1879,19 +1881,29 @@ public final class WorkspaceModel {
     await markReadIfNeeded(threadId: threadId)
   }
 
-  /// A draft changed on another device shows in the open composer, but only when nothing has been
-  /// typed for `remoteDraftIdle` seconds: a focused composer keeps what is being typed.
+  /// A single change can be the last one the hub sends. Defer the read until typing stops
+  /// instead of dropping that change. A later keystroke or newer notification supersedes it.
   private func reloadRemoteDraftIfIdle(threadId: String) {
-    guard now().timeIntervalSince(lastComposerChange) >= Self.remoteDraftIdle, let client else { return }
-    let stamp = lastComposerChange
-    Task {
-      guard
+    remoteDraftTask?.cancel()
+    guard let client else { return }
+    let generation = accountGeneration
+    let navigation = navigationGeneration
+    let delay = Self.remoteDraftIdle - max(0, now().timeIntervalSince(lastComposerChange))
+    remoteDraftTask = Task { [weak self] in
+      if delay > 0 {
+        try? await Task.sleep(for: .seconds(delay))
+      }
+      guard !Task.isCancelled, let self, self.client === client,
+        self.accountGeneration == generation, self.navigationGeneration == navigation,
+        self.detail?.thread.id == threadId,
         let draft = try? await client.request(DraftRead.self, DraftRead.Params(threadId: threadId)).draft,
-        detail?.thread.id == threadId, lastComposerChange == stamp, composerText != draft.text
+        !Task.isCancelled, self.client === client, self.accountGeneration == generation,
+        self.navigationGeneration == navigation, self.detail?.thread.id == threadId,
+        draft.threadId == threadId, self.composerText != draft.text
       else { return }
-      restoringDraft = true
-      composerText = draft.text
-      restoringDraft = false
+      self.restoringDraft = true
+      self.composerText = draft.text
+      self.restoringDraft = false
     }
   }
 
@@ -2426,6 +2438,8 @@ public final class WorkspaceModel {
     pendingRequestTargets = [:]
     requestTargetRevisions = [:]
     ownSendCounts = [:]
+    remoteDraftTask?.cancel()
+    remoteDraftTask = nil
     draftSaveTask?.cancel()
     draftSaveTask = nil
     for task in refetchTasks.values { task.cancel() }

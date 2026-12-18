@@ -820,6 +820,11 @@ private final class WriteCounter: Sendable {
     socket.deliver(.event(try itemEvent(.messageStarted, reply)))
     socket.deliver(.event(delta("Hel", native: "native-a", threadId: "thread-new")))
     socket.deliver(.event(delta("lo", native: "native-a", threadId: "thread-new")))
+    // Replies and the transport's event subscription progress independently. Drain through a
+    // marker on another thread so both deltas really precede the first read of the placeholder.
+    socket.deliver(.event(marker()))
+    let beforeRead = try await collect(&events, until: .turnStateChanged)
+    #expect(beforeRead.map(\.kind) == [.turnStateChanged])
     let thread = ConversationThread(
       id: "thread-new", connectionId: "conn-1", nativeThreadId: "native-new",
       nativeScope: "/Users/brian/project",

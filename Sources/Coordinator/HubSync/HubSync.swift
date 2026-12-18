@@ -737,7 +737,8 @@ public actor HubSync {
 
   // MARK: - Pushing
 
-  private func nudge() {
+  /// Coalesce local writes, including those with no workspace event, into the next push.
+  func nudge() {
     guard pendingNudge == nil, api != nil, !suspended else { return }
     pendingNudge = Task { [weak self] in
       try? await Task.sleep(for: .milliseconds(250))

@@ -67,6 +67,11 @@ struct ImportPhone {
     guard try store.needsYouCount() == 0, try store.turns(threadId: id).isEmpty,
       try store.requests(threadId: id).isEmpty
     else { throw Failure.unexpectedAttention }
+    // Keep the archive write out of the draft round trip so it cannot wake a stalled push.
+    try await wait { try store.draft(threadId: id)?.text == "from Mac" }
+    _ = try store.saveDraft(threadId: id, text: "from phone")
+    await account.sync?.nudge()
+    try await wait { try store.draft(threadId: id)?.text == "" }
     guard try store.updateThread(id: id, title: "Verified on iOS", pinned: nil, archived: true) != nil
     else { throw Failure.archive }
     await account.sync?.nudge()
@@ -91,7 +96,9 @@ struct ImportPhone {
     await account.sync?.nudge()
     try await wait { try store.outbox(limit: 1).isEmpty }
     await account.stopSync()
-    print("iOS verified ordered history, truncation, activity, badge, archive, appended rows and deletion")
+    print(
+      "iOS verified ordered history, truncation, activity, badge, draft round trip, archive, appended rows and deletion"
+    )
   }
 
   static func checkLifecycle(

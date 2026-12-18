@@ -770,6 +770,53 @@ private struct AttentionDocument: Decodable {
     }
   }
 
+  @Test func singleRemoteDraftChangeDuringIdleWindowIsNotLost() async throws {
+    let transport = ScriptedTransport()
+    let t = thread("t1")
+    transport.set(threads: [t])
+    transport.setRead(read(t))
+    let model = WorkspaceModel(transportProvider: { transport })
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    await model.openThread(id: "t1")
+    let saved = DraftSave.Result(draft: Draft(threadId: "t1", text: "local"))
+    transport.script(.draftSave, [.result(try JSONValue(encoding: saved))])
+    model.composerText = "local"
+    await model.persistDraftNow()
+    let saves = transport.calls(.draftSave).count
+    #expect(saves == 1)
+    transport.setDraft(Draft(threadId: "t1", text: "remote"))
+    transport.emit(try .threadUpdated(t))
+    #expect(model.composerText == "local")
+    try await waitUntil("single remote edit after typing stops", timeout: .seconds(6)) {
+      model.composerText == "remote"
+    }
+    #expect(transport.calls(.draftSave).count == saves)
+    #expect(model.draftSaveTask == nil)
+  }
+
+  @Test func typingWhileARemoteDraftReadIsInFlightKeepsTheNewText() async throws {
+    let transport = ScriptedTransport()
+    let t = thread("t1")
+    transport.set(threads: [t])
+    transport.setRead(read(t))
+    let model = WorkspaceModel(transportProvider: { transport })
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    await model.openThread(id: "t1")
+    transport.script(.draftRead, [.hold])
+    transport.emit(try .threadUpdated(t))
+    try await waitUntil("draft read started") { transport.heldCount(.draftRead) == 1 }
+    let saved = DraftSave.Result(draft: Draft(threadId: "t1", text: "still typing"))
+    transport.script(.draftSave, [.result(try JSONValue(encoding: saved))])
+    model.composerText = "still typing"
+    let old = DraftRead.Result(draft: Draft(threadId: "t1", text: "earlier edit"))
+    try #require(transport.release(.draftRead, with: .result(try JSONValue(encoding: old))))
+    await model.draftSaveTask?.value
+    #expect(model.composerText == "still typing")
+    #expect(transport.calls(.draftSave).last?["text"] == "still typing")
+  }
+
   @Test func remoteDraftReloadsOnlyWhenIdle() async throws {
     let transport = ScriptedTransport()
     let t = thread("t1")

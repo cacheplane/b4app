@@ -247,8 +247,10 @@ public actor Router {
       guard try db.thread(id: params.threadId) != nil else {
         throw WorkspaceError(.notFound, "Thread \(params.threadId) does not exist.")
       }
-      return try JSONValue(
-        encoding: DraftSave.Result(draft: try db.saveDraft(threadId: params.threadId, text: params.text)))
+      let draft = try db.saveDraft(threadId: params.threadId, text: params.text)
+      // Draft writes have no local workspace event to wake the hub's event listener.
+      await scope.hub.nudge()
+      return try JSONValue(encoding: DraftSave.Result(draft: draft))
     case .viewSettingsGet:
       return try JSONValue(encoding: try db.viewSettings())
     case .viewSettingsSet:
