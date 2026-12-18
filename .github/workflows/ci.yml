@@ -294,6 +294,12 @@ jobs:
             echo "This change touches nothing the apps are built from."
             exit 0
           fi
+          # `abandoned`: GitHub never gave the job a runner. Still a failure (nothing was built);
+          # the "CI runner retry" workflow re-runs it once when nothing else failed (D-320).
+          if [ "$JOBS" = abandoned ]; then
+            echo "::error::App builds never got a runner (abandoned); nothing was built."
+            exit 1
+          fi
           test "$IOS" = success
           test "$MACOS" = success
 
@@ -408,6 +414,12 @@ jobs:
           if [ "$APPLE" = false ] && [ "$LAYOUT" = skipped ]; then
             echo "This change touches nothing the layout tests read."
             exit 0
+          fi
+          # `abandoned`: GitHub never gave the job a runner. Still a failure (nothing was tested);
+          # the "CI runner retry" workflow re-runs it once when nothing else failed (D-320).
+          if [ "$LAYOUT" = abandoned ]; then
+            echo "::error::iOS layout tests never got a runner (abandoned); nothing was tested."
+            exit 1
           fi
           test "$LAYOUT" = success
 
