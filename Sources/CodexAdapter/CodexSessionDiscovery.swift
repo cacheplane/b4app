@@ -7,6 +7,14 @@ struct CodexSessionDiscovery {
   let expectedScope: String
   let deadline: ContinuousClock.Instant
 
+  private static func samePath(_ lhs: String?, _ rhs: String?) -> Bool {
+    switch (lhs, rhs) {
+    case (nil, nil): true
+    case (.some(let l), .some(let r)): l.utf8.elementsEqual(r.utf8)
+    default: false
+    }
+  }
+
   private func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
     try Task.checkCancellation()
     let remaining = ContinuousClock.now.duration(to: deadline)
@@ -64,13 +72,14 @@ struct CodexSessionDiscovery {
         else { page.skipped += 1; continue }
         if let position = positions[id] {
           if status == "active" { page.items[position].busy = true }
-          if page.items[position].workingDirectory != row["cwd"]?.stringValue {
+          if !Self.samePath(page.items[position].workingDirectory, row["cwd"]?.stringValue) {
             page.items[position].ambiguous = true
             page.items[position].workingDirectory = nil
           }
           continue
         }
-        guard page.items.count < SessionDiscoveryBudget.maxItems else { page.limited = true; break }
+        // A later row in this bounded page can still disqualify a retained session.
+        guard page.items.count < SessionDiscoveryBudget.maxItems else { page.limited = true; continue }
         positions[id] = page.items.count
         page.items.append(
           NativeSessionSummary(

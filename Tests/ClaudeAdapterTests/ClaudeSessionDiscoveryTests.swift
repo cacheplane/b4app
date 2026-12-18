@@ -85,6 +85,37 @@ struct ClaudeSessionDiscoveryTests {
     await rig.adapter.dispose()
   }
 
+  @Test func largeLibraryKeepsTheNewestAcrossProjects() async throws {
+    let rig = try Rig()
+    for i in 0..<1200 {
+      try write(rig, "s\(i)", project: "-project\(i % 24)", modified: Double(i + 1))
+    }
+    let page = try await rig.adapter.discoverSessions(expectedScope: owner)
+    #expect(page.limited)
+    #expect(page.items.map(\.nativeSessionId) == (1100..<1200).reversed().map { "s\($0)" })
+    await rig.adapter.dispose()
+  }
+
+  @Test func slowLoginChangeDiscardsThePreview() async throws {
+    let email = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: email) }
+    try Data(owner.utf8).write(to: email)
+    let rig = try Rig(environment: [
+      "FAKE_CLAUDE_EMAIL_FILE": email.path, "FAKE_CLAUDE_NEXT_EMAIL": "other@example.com",
+      "FAKE_CLAUDE_SLOW_AUTH_FILE": email.path,
+    ])
+    let ref = NativeSessionRef(
+      nativeSessionId: "chat", nativeScope: owner,
+      importDirectory: URL(fileURLWithPath: "/tmp").standardizedFileURL.resolvingSymlinksInPath().path)
+    try write(
+      rig, "chat",
+      #"{"type":"user","sessionId":"chat","cwd":"/tmp","uuid":"1","message":{"role":"user","content":"request"}}"#
+        + "\n")
+    let failure = await #expect(throws: WorkspaceError.self) { try await rig.adapter.previewSession(ref) }
+    #expect(failure?.code == .identityChanged)
+    await rig.adapter.dispose()
+  }
+
   @Test func newestDistinctIDsWithDeterministicTiesAndOlderDuplicate() async throws {
     let rig = try Rig()
     for i in 0...100 { try write(rig, "s\(i)", modified: Double(i + 1)) }

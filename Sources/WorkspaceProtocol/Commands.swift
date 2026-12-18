@@ -456,6 +456,15 @@ public enum ThreadImport: WorkspaceCommand {
       self.workingDirectory = workingDirectory
       self.title = title
     }
+
+    // Pending and committed operation replays must preserve the exact reviewed path.
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+      lhs.connectionId == rhs.connectionId && lhs.nativeSessionId == rhs.nativeSessionId
+        && lhs.workingDirectory.utf8.elementsEqual(rhs.workingDirectory.utf8)
+        && lhs.title == rhs.title && lhs.expectedAccountId == rhs.expectedAccountId
+        && lhs.expectedProfileRevision == rhs.expectedProfileRevision
+        && lhs.expectedNativeScope == rhs.expectedNativeScope
+    }
   }
   public typealias Result = ThreadCreate.Result
   public static let method = Method.threadImport

@@ -261,6 +261,8 @@ To test import with another writer holding the session, release, restart and con
 
 Run `Scripts/test-import-sync.py` for a separate [paired-device check](docs/verification/2026-12-15-import-contention-and-sync.md). It uses synthetic history, a temporary local hub and a disposable iPhone 17 Simulator. It needs Apple silicon, Xcode with an iOS 26 Simulator runtime, Rust and `./Scripts/fetch-postgres.sh`.
 
+To run that check through a built Mac package, use `python3 Scripts/test-import-sync.py --app "dist/Agent Workspace (Beta).app"` with a trusted signed app. The runner starts its bundled coordinator with private data and socket directories and checks its PID before enrollment. The normal coordinator uses Keychain for the temporary loopback account until the test signs out. The default in-process check uses an in-memory secret store and additionally inspects database writes and native file cleanup.
+
 ### Agent Protocol live check
 
 Use the [candidate qualification record](docs/verification/2026-12-12-agent-protocol-candidate-qualification.md) to confirm the exact runtime and project pins before running this check.

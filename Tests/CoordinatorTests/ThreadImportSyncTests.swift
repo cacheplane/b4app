@@ -20,6 +20,30 @@ struct ThreadImportSyncTests {
     try #require(HubURL.isLoopback(hub))
     let work = root.appendingPathComponent("work")
     try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+    if let raw = env["B4APP_IMPORT_TEST_PID"] {
+      let pid = try #require(Int32(raw))
+      let client = try await UnixSocketTransport.client(path: root.path + "/rt/coordinator.sock")
+      do {
+        let hello = try await client.ready()
+        try #require(hello.coordinator.pid == pid)
+        let status = try await client.request(AccountStatus.self, EmptyParams())
+        try #require(status.state == .signedOut)
+        do {
+          try await exercise(nil, client, root, work, url)
+        } catch {
+          _ = try? await client.request(HubLeave.self, EmptyParams(), options: mutation())
+          throw error
+        }
+        _ = try await client.request(HubLeave.self, EmptyParams(), options: mutation())
+        let after = try await client.request(AccountStatus.self, EmptyParams())
+        #expect(after.state == .signedOut)
+      } catch {
+        await client.close()
+        throw error
+      }
+      await client.close()
+      return
+    }
     let paths = try EphemeralPostgres.paths(runtimeDir: root.path + "/rt", dataDir: root.path + "/mac")
     var environment = env
     environment["FAKE_CLAUDE_PROJECTS"] = root.path + "/projects"
@@ -49,9 +73,9 @@ struct ThreadImportSyncTests {
     RequestOptions(operationId: UUID().uuidString, timeout: .seconds(90))
   }
 
-  private func wait(_ condition: () throws -> Bool) async throws {
+  private func wait(_ condition: () async throws -> Bool) async throws {
     let deadline = ContinuousClock.now + .seconds(120)
-    while try !condition() {
+    while try await !condition() {
       guard ContinuousClock.now < deadline else {
         throw WorkspaceError(.internalError, "Timed out waiting for the paired phone")
       }
@@ -60,7 +84,7 @@ struct ThreadImportSyncTests {
   }
 
   private func exercise(
-    _ coordinator: RunningCoordinator, _ client: WorkspaceClient, _ root: URL, _ work: URL, _ url: String
+    _ coordinator: RunningCoordinator?, _ client: WorkspaceClient, _ root: URL, _ work: URL, _ url: String
   ) async throws {
     let code = try String(contentsOf: root.appendingPathComponent("enroll"), encoding: .utf8)
     _ = try await client.request(
@@ -81,8 +105,10 @@ struct ThreadImportSyncTests {
       at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
     let cwd = SessionService.canonicalDirectory(work.path)
     try writeHistory(1202, to: file, session: session, cwd: cwd)
-    let db = coordinator.database
-    let before = try db.changes(after: 0).last?.seq ?? 0
+    let status = try await client.request(AccountStatus.self, EmptyParams())
+    let accountID = try #require(status.account?.id)
+    let db = coordinator?.database
+    let before = try db?.changes(after: 0).last?.seq ?? 0
     let page = try await client.request(ThreadDiscover.self, .init(connectionId: connection.id))
     let item = try #require(page.items.first)
     try #require(page.items.count == 1 && item.nativeSessionId == session && item.state == .candidate)
@@ -90,40 +116,59 @@ struct ThreadImportSyncTests {
       ThreadPreview.self,
       .init(
         connectionId: connection.id, nativeSessionId: session, workingDirectory: cwd,
-        expectedAccountId: coordinator.scope.account.id, expectedProfileRevision: page.profileRevision,
+        expectedAccountId: accountID, expectedProfileRevision: page.profileRevision,
         expectedNativeScope: try #require(connection.nativeScope)))
     try #require(preview == PreviewText.pair("row-1200", "row-1201"))
-    #expect(try db.changes(after: before).isEmpty)
-    _ = try await coordinator.hub.pushNow()
+    if let db { #expect(try db.changes(after: before).isEmpty) }
+    _ = try await coordinator?.hub.pushNow()
     try Data().write(to: root.appendingPathComponent("preview-checked"), options: .atomic)
     try await wait { FileManager.default.fileExists(atPath: root.path + "/before-import") }
 
-    #expect(try db.listThreads().isEmpty)
+    func threads() async throws -> [ConversationThread] {
+      try await client.request(ThreadList.self, .init(includeArchived: true)).threads
+    }
+    #expect(try await threads().isEmpty)
     let thread = try await client.request(
       ThreadImport.self,
       .init(
         connectionId: connection.id, nativeSessionId: item.nativeSessionId,
         workingDirectory: try #require(item.workingDirectory),
-        expectedAccountId: coordinator.scope.account.id,
+        expectedAccountId: accountID,
         expectedProfileRevision: page.profileRevision,
         expectedNativeScope: connection.nativeScope), options: mutation()
     ).thread
-    let original = try db.displayItems(threadId: thread.id)
+    func checkHistoryActivity() async throws {
+      let rows = try await threads()
+      let current = try #require(rows.first { $0.id == thread.id })
+      #expect(current.activity?.hasMessagesWithoutTurn == true)
+      #expect(current.activity?.latestTurnId == nil)
+      #expect(Attention.state(of: current) == .quiet)
+    }
+    try await checkHistoryActivity()
+    let original = try await client.request(ThreadRead.self, .init(threadId: thread.id)).items
     try #require(original.count == 1202)
     #expect(original[1001].payload["text"]?.stringValue?.utf8.count == 1_048_577)
-    _ = try await coordinator.hub.pushNow()
-    try await wait { try db.thread(id: thread.id)?.archived == true }
-    #expect(try db.thread(id: thread.id)?.title == "Verified on iOS")
+    _ = try await coordinator?.hub.pushNow()
+    try await wait { try await threads().first?.archived == true }
+    #expect(try await threads().first?.title == "Verified on iOS")
     try #require(FileManager.default.fileExists(atPath: file.path))
-    let seq = try db.changes(after: 0).last?.seq ?? 0
+    let seq = try db?.changes(after: 0).last?.seq ?? 0
     try writeHistory(1204, to: file, session: session, cwd: cwd)
     _ = try await client.request(ThreadReconcile.self, .init(threadId: thread.id), options: mutation())
-    let delta = try db.changes(after: seq).filter { $0.table == "displayItems" }
-    #expect(delta.map(\.op) == ["insert", "insert"])
-    _ = try await coordinator.hub.pushNow()
-    try await wait { try db.thread(id: thread.id)?.userDeletedAt != nil }
-    await coordinator.sessions.sweepThreadDeletes()
-    #expect(!FileManager.default.fileExists(atPath: file.path))
+    try await checkHistoryActivity()
+    if let db {
+      let delta = try db.changes(after: seq).filter { $0.table == "displayItems" }
+      #expect(delta.map(\.op) == ["insert", "insert"])
+    }
+    _ = try await coordinator?.hub.pushNow()
+    // Automatic sync can deliver the append before the Mac finishes checking it.
+    try Data().write(to: root.appendingPathComponent("append-checked"), options: .atomic)
+    try await wait { try await threads().isEmpty }
+    if let coordinator {
+      #expect(try coordinator.database.thread(id: thread.id)?.userDeletedAt != nil)
+      await coordinator.sessions.sweepThreadDeletes()
+      #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
   }
 
   private func waitForPhone(_ client: WorkspaceClient) async throws {

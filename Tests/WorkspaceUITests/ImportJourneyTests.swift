@@ -107,7 +107,9 @@
       let before = model.threads.count
       let start = ContinuousClock.now
       try await press("show")
-      try await waitUntil("first result", timeout: .seconds(20)) { !browser.rows.isEmpty }
+      try await waitUntil("first selectable result", timeout: .seconds(20)) {
+        browser.selected != nil && screen.has("sessionImport.result")
+      }
       print("Time to first session", start.duration(to: .now))
       try await waitUntil("both providers", timeout: .seconds(20)) {
         browser.scans.count == 2 && !browser.scans.values.contains(.loading)

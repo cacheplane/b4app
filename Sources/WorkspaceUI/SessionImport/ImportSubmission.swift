@@ -77,9 +77,13 @@
               options: .init(operationId: request.operation, timeout: .seconds(120)))
           }
           guard active, !Task.isCancelled, intent?.operation == request.operation else { return }
-          guard result.thread.connectionId == request.params.connectionId,
+          // An inconsistent success can still represent a committed import.
+          // Keep its operation for Check Status and never navigate on that reply.
+          guard !result.thread.id.isEmpty, result.thread.userDeletedAt == nil,
+            result.thread.connectionId == request.params.connectionId,
             result.thread.nativeThreadId == request.params.nativeSessionId,
-            result.thread.nativeScope == request.params.expectedNativeScope
+            result.thread.nativeScope == request.params.expectedNativeScope,
+            ImportFolder(path: result.thread.context) == ImportFolder(path: request.params.workingDirectory)
           else { unknown(); return }
           intent = nil
           didImport = true

@@ -388,6 +388,8 @@ while True:
                 time.sleep(0.02)
         if mode == "stall":
             time.sleep(5)
+        if mode == "unicode":
+            page = {"data": [candidate(1, cwd="/caf\u00e9"), candidate(1, cwd="/cafe\u0301")]}
         if mode == "conflicts":
             page = {"data": [candidate(1), candidate(2)], "nextCursor": "page"} if not cursor else {
                 "data": [candidate(1, status={"type":"active"}), candidate(2, cwd="/different")]}
@@ -406,6 +408,16 @@ while True:
             else:
                 page = {"data": [candidate(1), candidate(3, status={"type": "idle"})],
                         "nextCursor": "opaque" if mode == "repeated" else None}
+        elif mode == "overflow":
+            start = int(cursor or 1)
+            if start == 100:
+                page = {"data": [candidate(100), candidate(101), candidate(1, status={"type":"active"}),
+                                 candidate(2, cwd="/different")]}
+            else:
+                end = min(start + 50, 100)
+                page = {"data": [candidate(i) for i in range(start, end)], "nextCursor": str(end)}
+        elif mode == "titles":
+            page = {"data": [candidate(1, name="password=SECRET_SENTINEL"), candidate(2)]}
         elif mode in ("sparse", "full"):
             offset = int(cursor or 0)
             end = offset + (50 if mode == "full" else 1)
