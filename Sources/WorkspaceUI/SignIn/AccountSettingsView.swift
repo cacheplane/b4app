@@ -152,6 +152,7 @@ public enum StepUpChange: Equatable, Sendable {
   case addPasskey
   case connectApple
   case removeIdentity(id: String)
+  case revokeDevice(AccountDevice)
   /// The org name as typed, and the account the delete sheet was opened for.
   case deleteAccount(accountId: String, typed: String)
 }
@@ -348,12 +349,13 @@ extension WorkspaceModel {
   func stepUp(
     for change: StepUpChange, code: String?, passkey: any PasskeyCeremony, apple: any AppleCeremony
   ) async throws -> AccountStepUp? {
+    let generation = accountGeneration
     if let code { return .enrollmentCode(code) }
     stepUpCodeOffer = nil
     do {
       return try await confirmIdentity(passkey: passkey, apple: apple)
     } catch  where error is SignInCanceled || error is PasskeySheetFailed {
-      stepUpCodeOffer = change
+      if generation == accountGeneration { stepUpCodeOffer = change }
       throw error
     }
   }
@@ -368,6 +370,8 @@ extension WorkspaceModel {
       await addPasskey(using: passkey, apple: apple, code: code)
     case .connectApple:
       await connectAppleID(using: apple, passkey: passkey, code: code)
+    case .revokeDevice(let device):
+      await revokeDevice(device, passkey: passkey, apple: apple, code: code)
     case .removeIdentity(let id):
       await removeIdentity(id: id, passkey: passkey, apple: apple, code: code)
     case .deleteAccount(let accountId, let typed):
@@ -512,9 +516,10 @@ struct AccountSettingsView: View {
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("account.failure")
         }
-        if let offer = model.stepUpCodeOffer, !offer.isDelete {
+        if let offer = model.stepUpCodeOffer, !offer.isDelete && !offer.isDevice {
           StepUpCodeRow(model: model)
         }
+        AccountDevicesView(model: model)
         Hairline().padding(.top, LLA.Space.s)
         Button(content.delete) {
           model.deleteFailure = nil
@@ -710,6 +715,10 @@ struct DeleteAccountSheet: View {
 }
 
 extension StepUpChange {
+  var isDevice: Bool {
+    if case .revokeDevice = self { return true }
+    return false
+  }
   var isDelete: Bool {
     if case .deleteAccount = self { return true }
     return false

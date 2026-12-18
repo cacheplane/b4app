@@ -316,6 +316,37 @@ extension AccountManager {
     return status()
   }
 
+  /// The session can end on another device. Close only after leaving the scope gate,
+  /// and only the instance that received the bearer refusal. Invalid proof is separate.
+  private func deviceCommand<T: Sendable>(_ body: (AccountScope) async throws -> T) async throws -> T {
+    let scope = try self.scope()
+    do {
+      return try await Self.inScope(scope) { try await body(scope) }
+    } catch let failure as WorkspaceError
+      where failure.code == .authRequired && failure.details?["hubCode"] == .string("unauthorized")
+    {
+      await hubRejected(instance: scope.instance)
+      throw failure
+    }
+  }
+
+  public func accountDevices() async throws -> AccountDevices.Result {
+    let devices = try await deviceCommand { scope in
+      try await Self.hubCall("list devices") { try await scope.hub.client().devices() }
+    }
+    return .init(devices: devices)
+  }
+
+  public func revokeDevice(_ params: AccountRevokeDevice.Params) async throws {
+    try await deviceCommand { scope in
+      let grant = try await stepUpGrant(params.stepUp, in: scope)
+      try await Self.hubCall("remove the device") {
+        try await scope.hub.client().revokeDevice(
+          id: params.deviceId, revision: params.revision, stepUp: grant)
+      }
+    }
+  }
+
   public func identities() async throws -> AccountIdentities.Result {
     let scope = try self.scope()
     let listed = try await Self.inScope(scope) {

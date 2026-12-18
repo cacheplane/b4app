@@ -269,6 +269,13 @@ public actor FakeHubAPI: HubAPI {
     return [DeviceInfo(id: device.deviceId, name: deviceName, platform: platform)]
   }
 
+  private var receipts: [String: String] = [:]
+  public func completePairing(_ id: String, name: String) { receipts[id] = name }
+  public func pairedPhone(pairingId: String) async throws -> String? {
+    try authorize()
+    return receipts[pairingId]
+  }
+
   public func mintPairingCode() async throws -> PairingCodeResponse {
     mintCalls += 1
     try authorize()
@@ -276,7 +283,8 @@ public actor FakeHubAPI: HubAPI {
     guard platform == "macos" else { throw Self.error("not_found", "Not found.", status: 404) }
     if let mintResponse { return mintResponse }
     return PairingCodeResponse(
-      code: "FAKE\(2345 + mintCalls)", expiresAt: Timestamp.string(from: Date().addingTimeInterval(300)))
+      code: "FAKE\(2345 + mintCalls)", expiresAt: Timestamp.string(from: Date().addingTimeInterval(300)),
+      pairingId: "mint-\(mintCalls)")
   }
 
   /// Answers for a code `enroll` would redeem, without redeeming it: the same account when the code's

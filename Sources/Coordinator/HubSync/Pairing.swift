@@ -4,10 +4,8 @@ import WorkspaceSync
 
 /// Pairing a phone (M8c): mints a single-use code at the hub and watches for the phone to use it.
 ///
-/// `mint` records the ids of the user's devices, asks the hub for a code, and starts a watcher that polls
-/// `GET /v1/devices` every two seconds until a device that was not in the recorded set appears with
-/// platform `ios` (the phone enrolled with the code) or the code's five minutes (counted from the mint on
-/// a monotonic clock) have passed. `status` says which.
+/// Only a receipt for this mint proves redemption, including a returning phone. On a legacy hub
+/// the code still works, but a change in the list alone never confirms a scan.
 /// One pairing is tracked at a time: a new `mint` ends the watch of the previous one.
 ///
 /// The code is a short-lived credential shown on purpose (D-058). It exists only in the `HubPair.Result`
@@ -54,8 +52,6 @@ actor Pairing {
   /// is dropped unused, the state stays `none`, and no watcher starts on the old api.
   func mint(api: any HubAPI, fallbackURL: URL) async throws -> HubPair.Result {
     let resetsAtStart = resets
-    // Recorded before the code exists, so no device enrolled with it can be among them.
-    let known = Set(try await api.devices().map(\.id))
     let minted = try await api.mintPairingCode()
     guard resets == resetsAtStart else { throw WorkspaceError(.protocolInvalid, "Join a hub first") }
     let expiry = uptime() + Self.lifetime
@@ -63,13 +59,15 @@ actor Pairing {
     watcher?.cancel()
     let generation = UUID()
     self.generation = generation
-    state = HubPairStatus.Result(state: .waiting)
+    state = HubPairStatus.Result(state: .waiting, watchId: generation.uuidString)
+    let pairingId = minted.pairingId
     watcher = Task { [weak self] in
-      await self?.watch(api: api, known: known, expiry: expiry, generation: generation)
+      await self?.watch(api: api, pairingId: pairingId, expiry: expiry, generation: generation)
     }
     logger.info("a pairing code was minted; watching for the phone")
     return HubPair.Result(
-      url: minted.hubURL ?? fallbackURL.absoluteString, code: minted.code, expiresAt: minted.expiresAt)
+      url: minted.hubURL ?? fallbackURL.absoluteString, code: minted.code, expiresAt: minted.expiresAt,
+      watchId: generation.uuidString)
   }
 
   /// Ends any watch and forgets the pairing (`hub leave`, coordinator exit).
@@ -83,7 +81,7 @@ actor Pairing {
     await watcher?.value
   }
 
-  private func watch(api: any HubAPI, known: Set<String>, expiry: Duration, generation: UUID) async {
+  private func watch(api: any HubAPI, pairingId: String?, expiry: Duration, generation: UUID) async {
     while !Task.isCancelled {
       do {
         try await sleep(pollInterval)
@@ -91,19 +89,17 @@ actor Pairing {
         return
       }
       guard generation == self.generation else { return }
-      // The devices come first: a phone that enrolled just before the expiry still counts.
-      if let devices = try? await api.devices(), generation == self.generation,
-        let phone = devices.first(where: {
-          $0.platform == "ios" && $0.revokedAt == nil && !known.contains($0.id)
-        })
+      // Poll before expiring so a redemption just before the deadline still counts.
+      if let pairingId, let name = try? await api.pairedPhone(pairingId: pairingId),
+        generation == self.generation
       {
-        state = HubPairStatus.Result(state: .paired, deviceName: phone.name)
+        state = HubPairStatus.Result(state: .paired, deviceName: name, watchId: generation.uuidString)
         logger.info("a phone paired")
         return
       }
       guard generation == self.generation else { return }
       if uptime() >= expiry {
-        state = HubPairStatus.Result(state: .expired)
+        state = HubPairStatus.Result(state: .expired, watchId: generation.uuidString)
         logger.info("the pairing code expired")
         return
       }

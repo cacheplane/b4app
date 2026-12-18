@@ -112,6 +112,10 @@ const PINNED: &[(&str, &str)] = &[
         "0025_background_tasks.sql",
         "79d106978b6e5aede257fe541f6358e6a4332a133b53ed080722b297ca2a7d7f",
     ),
+    (
+        "0026_device_lifecycle.sql",
+        "ba58441c80f587eabcbd687e36e44b05821c5b469489d74205434e2aaa338f19",
+    ),
 ];
 
 #[test]

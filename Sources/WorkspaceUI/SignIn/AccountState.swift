@@ -766,6 +766,21 @@ enum AccountCalls {
     }
   }
 
+  func devices() async throws -> [AccountDevice] {
+    switch self {
+    case .coordinator(let client):
+      return try await client.request(AccountDevices.self, EmptyParams(), options: Self.call()).devices
+    case .host(let host): return try await host.accountDevices()
+    }
+  }
+  func revokeDevice(_ params: AccountRevokeDevice.Params) async throws {
+    switch self {
+    case .coordinator(let client):
+      _ = try await client.request(AccountRevokeDevice.self, params, options: Self.mutation())
+    case .host(let host): try await host.revokeDevice(params)
+    }
+  }
+
   func identities() async throws -> [AccountIdentity] {
     switch self {
     case .coordinator(let client):

@@ -556,7 +556,7 @@ async fn an_operator_code_is_taken_once_by_its_own_user(pool: PgPool) {
         devices::create_enrollment_code(&admin, principal.org_id, principal.user_id, ten_minutes)
             .await
             .unwrap();
-    let (pairing, _) =
+    let (pairing, _, _) =
         devices::create_pairing_code(&app, principal.org_id, principal.user_id, created.device_id)
             .await
             .unwrap();

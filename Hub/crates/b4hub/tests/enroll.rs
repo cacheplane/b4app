@@ -1316,3 +1316,211 @@ async fn enrollment_candidates_are_capped_and_validated_before_the_code_is_used(
     let (status, body) = send(&state, "POST", "/v1/enroll", None, Some(&at_cap)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
+
+#[sqlx::test(migrations = false)]
+async fn lifecycle_receipt_tracks_only_its_redemption(pool: PgPool) {
+    let (admin, state) = migrated(&pool).await;
+    let owner = seed_blove(&admin).await;
+    let (mac, issuer) = enroll_as(&admin, &state, &owner, "macos").await;
+    let (other, _) = enroll_as(&admin, &state, &owner, "macos").await;
+    let (old, id) = enroll_as(&admin, &state, &owner, "ios").await;
+    let (_, a) = mint(&state, &mac).await;
+    let (_, b) = mint(&state, &mac).await;
+    let path = "/v1/pairing-codes/status";
+    let receipt = |m: &Value| json!({"pairingId":m["pairingId"]}).to_string();
+    assert!(a["pairingId"].is_string());
+    let code = a["code"].as_str().unwrap();
+    assert_eq!(check(&state, Some(&old), code).await.1["sameAccount"], true);
+    let (_, unrelated) = enroll_as(&admin, &state, &owner, "ios").await;
+    assert_ne!(id, unrelated);
+    assert_eq!(
+        send(&state, "POST", path, Some(&mac), Some(&receipt(&a))).await,
+        (StatusCode::OK, json!({"deviceName":null}))
+    );
+    let body =
+        json!({"code":code,"deviceName":"Returning","platform":"ios","deviceId":id}).to_string();
+    let (_, paired) = send(&state, "POST", "/v1/enroll", None, Some(&body)).await;
+    assert_eq!(paired["deviceId"], json!(id));
+    assert_eq!(
+        send(&state, "POST", path, Some(&mac), Some(&receipt(&a)))
+            .await
+            .1["deviceName"],
+        "Returning"
+    );
+    assert_eq!(
+        send(&state, "POST", path, Some(&mac), Some(&receipt(&b)))
+            .await
+            .1["deviceName"],
+        Value::Null
+    );
+    for t in [&other, paired["token"].as_str().unwrap()] {
+        assert_eq!(
+            send(&state, "POST", path, Some(t), Some(&receipt(&a)))
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    // The request has already authenticated when the revocation commits.
+    devices::revoke_self(&state.db, owner.org_id, issuer)
+        .await
+        .unwrap();
+    assert!(
+        devices::create_pairing_code(&state.db, owner.org_id, owner.user_id, issuer)
+            .await
+            .is_err()
+    );
+    assert!(devices::code_owner(&state.db, b["code"].as_str().unwrap())
+        .await
+        .unwrap()
+        .is_none());
+}
+
+#[sqlx::test(migrations = false)]
+async fn lifecycle_removal_is_scoped_to_one_registration(pool: PgPool) {
+    let (admin, state) = migrated(&pool).await;
+    let owner = seed_blove(&admin).await;
+    let other = orgs::seed(&admin, "other", "Other Org", "eve", "Eve", "e@example.test")
+        .await
+        .unwrap();
+    let (foreign, _) = enroll_as(&admin, &state, &other, "macos").await;
+    let (mac, _) = enroll_as(&admin, &state, &owner, "macos").await;
+    let (phone, id) = enroll_as(&admin, &state, &owner, "ios").await;
+    let (spare, _) = enroll_as(&admin, &state, &owner, "ios").await;
+    let route = "/v1/devices/revoke";
+    let list = send(&state, "GET", "/v1/devices", Some(&mac), None).await.1;
+    let rows = list["devices"].as_array().unwrap();
+    assert_eq!(rows.iter().filter(|r| r["isCurrent"] == true).count(), 1);
+    let request = |list: &Value| {
+        let row = list["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == json!(id))
+            .unwrap();
+        json!({"deviceId":id,"revision":row["revision"]}).to_string()
+    };
+    let stale = request(&list);
+    for token in [&phone, &foreign] {
+        assert_eq!(
+            send(&state, "POST", route, Some(token), Some(&stale))
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    let renew = |code: String| {
+        json!({"code":code,"platform":"ios","deviceName":"iPhone","deviceId":id}).to_string()
+    };
+    let (_, new) = send(
+        &state,
+        "POST",
+        "/v1/enroll",
+        None,
+        Some(&renew(fresh_code(&admin, &owner).await)),
+    )
+    .await;
+    assert_eq!(new["deviceId"], json!(id));
+    assert_eq!(
+        send(&state, "POST", route, Some(&mac), Some(&stale))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    let token = new["token"].as_str().unwrap();
+    let auth = devices::authenticate(&state.db, token)
+        .await
+        .unwrap()
+        .unwrap();
+    b4hub_db::push::save_token(&state.db, &auth, &"f".repeat(64), "sandbox", "test.app")
+        .await
+        .unwrap();
+    let fresh = request(&send(&state, "GET", "/v1/devices", Some(&mac), None).await.1);
+    assert_ne!(stale, fresh);
+    assert_eq!(
+        send(&state, "POST", route, Some(&mac), Some(&fresh))
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        send(&state, "POST", route, Some(&mac), Some(&fresh))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert!(devices::authenticate(&state.db, token)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(devices::authenticate(&state.db, &spare)
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM push_tokens WHERE device_id=$1")
+            .bind(id)
+            .fetch_one(&admin.pool)
+            .await
+            .unwrap(),
+        0
+    );
+    let (_, again) = send(
+        &state,
+        "POST",
+        "/v1/enroll",
+        None,
+        Some(&renew(fresh_code(&admin, &owner).await)),
+    )
+    .await;
+    assert!(again["deviceId"].is_string());
+    assert_ne!(again["deviceId"], json!(id));
+}
+
+/// Run both operations concurrently and contend for the registration. Whichever wins, no revoked
+/// issuer may leave a live code and no competing removal may kill a replacement session.
+#[sqlx::test(migrations = false)]
+async fn lifecycle_mint_and_reuse_serialize_with_removal(pool: PgPool) {
+    let (admin, state) = migrated(&pool).await;
+    let owner = seed_blove(&admin).await;
+    let (issuer, mac) = enroll_as(&admin, &state, &owner, "macos").await;
+    let (caller, _) = enroll_as(&admin, &state, &owner, "macos").await;
+    let (_, phone) = enroll_as(&admin, &state, &owner, "ios").await;
+    let who = devices::authenticate(&state.db, &caller)
+        .await
+        .unwrap()
+        .unwrap();
+    let listed = devices::list(&state.db, owner.org_id, owner.user_id)
+        .await
+        .unwrap();
+    let revision = listed.iter().find(|r| r.id == phone).unwrap().revision;
+    let db = &state.db;
+    let (minted, removed) = tokio::join!(
+        devices::create_pairing_code(db, owner.org_id, owner.user_id, mac),
+        devices::revoke_self(db, owner.org_id, mac)
+    );
+    removed.unwrap();
+    match minted {
+        Ok((code, _, _)) => assert!(devices::code_owner(db, &code).await.unwrap().is_none()),
+        Err(b4hub_db::Error::InvalidCode) => {}
+        Err(_) => panic!("unexpected mint failure"),
+    }
+    assert!(devices::authenticate(db, &issuer).await.unwrap().is_none());
+
+    let code = fresh_code(&admin, &owner).await;
+    let spec = b4hub_db::accounts::DeviceSpec {
+        name: "Returned".into(),
+        platform: devices::Platform::Ios,
+    };
+    let candidates = [phone];
+    let (renewed, removed) = tokio::join!(
+        devices::redeem_reusing(db, &code, &spec, &candidates, None),
+        devices::revoke_other(db, who, devices::SessionKey::of(&caller), phone, revision)
+    );
+    let session = renewed.unwrap();
+    assert_eq!(session.device_id != phone, removed.unwrap().is_some());
+    assert!(devices::authenticate(db, &session.token)
+        .await
+        .unwrap()
+        .is_some());
+}

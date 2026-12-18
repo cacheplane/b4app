@@ -103,6 +103,7 @@ pub struct DeviceInfo {
 /// `revoked_at` for one not revoked.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct DeviceSummary {
+    pub revision: Uuid,
     pub id: Uuid,
     pub name: String,
     pub platform: String,
@@ -151,7 +152,7 @@ pub const PAIRING_MINTS_PER_HOUR: i64 = 10;
 
 /// Mints a pairing code for `user_id`, on behalf of the Mac `device_id`: an enrollment code of the
 /// same alphabet and hashing that stays redeemable for [`PAIRING_TTL`] and remembers which device
-/// minted it. Returns the code and its expiry (RFC 3339 in UTC with microseconds, rendered by the
+/// minted it. Returns the code, receipt ID and expiry (RFC 3339 in UTC with microseconds, rendered by the
 /// database like the other timestamps). The user's tenth code within an hour is the last: the
 /// next is [`Error::RateLimited`] and stores nothing.
 pub async fn create_pairing_code(
@@ -159,13 +160,27 @@ pub async fn create_pairing_code(
     org_id: Uuid,
     user_id: Uuid,
     device_id: Uuid,
-) -> Result<(String, String)> {
+) -> Result<(String, String, Uuid)> {
     let mut tx = db.tenant_tx(org_id).await?;
     // Serialise one user's mints so two at once cannot both see room for the last slot.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))")
         .bind(user_id.to_string())
         .execute(&mut *tx)
         .await?;
+    // An already authenticated mint must serialize with withdrawal on device removal.
+    let active: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM devices WHERE id=$1 AND org_id=$2 AND user_id=$3 \
+          AND platform='macos' AND revoked_at IS NULL FOR UPDATE",
+    )
+    .bind(device_id)
+    .bind(org_id)
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if active.is_none() {
+        return Err(Error::InvalidCode);
+    }
+    let pairing_id = b4hub_core::ids::new_uuid();
     // The (limit)th most recent mint of the last hour: once it is an hour old there is room again.
     let blocking: Option<f64> = sqlx::query_scalar(
         "SELECT extract(epoch FROM minted_at + interval '1 hour' - clock_timestamp())::float8 \
@@ -187,8 +202,8 @@ pub async fn create_pairing_code(
     for _ in 0..5 {
         let code = new_code();
         let expires_at: Option<String> = sqlx::query_scalar(
-            "INSERT INTO enrollment_codes (code_hash, org_id, user_id, expires_at, created_by_device_id) \
-             VALUES ($1, $2, $3, now() + make_interval(secs => $4), $5) \
+            "INSERT INTO enrollment_codes (code_hash, org_id, user_id, expires_at, created_by_device_id, pairing_id) \
+             VALUES ($1, $2, $3, now() + make_interval(secs => $4), $5, $6) \
              ON CONFLICT (code_hash) DO NOTHING \
              RETURNING to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')",
         )
@@ -197,6 +212,7 @@ pub async fn create_pairing_code(
         .bind(user_id)
         .bind(PAIRING_TTL.as_secs_f64())
         .bind(device_id)
+        .bind(pairing_id)
         .fetch_optional(&mut *tx)
         .await?;
         if let Some(expires_at) = expires_at {
@@ -206,7 +222,7 @@ pub async fn create_pairing_code(
                 .execute(&mut *tx)
                 .await?;
             tx.commit().await?;
-            return Ok((code, expires_at));
+            return Ok((code, expires_at, pairing_id));
         }
     }
     Err(Error::Entropy)
@@ -281,6 +297,14 @@ async fn redeem_in(
 
     set_tenant(tx, org_id).await?;
     let session = accounts::create_session(tx, principal, device, candidates).await?;
+    sqlx::query(
+        "UPDATE enrollment_codes SET redeemed_device_id=$2 \
+         WHERE code_hash=$1 AND pairing_id IS NOT NULL",
+    )
+    .bind(&hash_code(code)[..])
+    .bind(session.device_id)
+    .execute(&mut **tx)
+    .await?;
     let info = describe(tx, session.device_id)
         .await?
         .ok_or(Error::InvalidCode)?;
@@ -334,6 +358,29 @@ pub async fn code_owner(db: &Db, code: &str) -> Result<Option<Principal>> {
     .fetch_optional(&db.pool)
     .await?;
     Ok(owner.map(|(org_id, user_id)| Principal { org_id, user_id }))
+}
+
+/// Only the issuer sees a receipt. An unused receipt has no phone name.
+pub async fn pairing_status(
+    db: &Db,
+    issuer: &AuthedDevice,
+    pairing_id: Uuid,
+) -> Result<Option<Option<String>>> {
+    let mut tx = db.tenant_tx(issuer.org_id).await?;
+    let receipt = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT d.name FROM enrollment_codes c LEFT JOIN devices d \
+         ON d.id=c.redeemed_device_id AND d.org_id=c.org_id AND d.user_id=c.user_id \
+         AND d.platform='ios' AND d.revoked_at IS NULL \
+         WHERE c.pairing_id=$1 AND c.created_by_device_id=$2 AND c.org_id=$3 AND c.user_id=$4",
+    )
+    .bind(pairing_id)
+    .bind(issuer.device_id)
+    .bind(issuer.org_id)
+    .bind(issuer.user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(receipt)
 }
 
 /// A session as the hub stores it: the SHA-256 of the token that opened it. A link keeps this, not
@@ -418,7 +465,7 @@ pub async fn list(db: &Db, org_id: Uuid, user_id: Uuid) -> Result<Vec<DeviceSumm
     const RFC3339: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'";
     let mut tx = db.tenant_tx(org_id).await?;
     let devices = sqlx::query_as(&format!(
-        "SELECT id, name, platform, \
+        "SELECT id, name, platform, revision, \
                 to_char(last_seen_at AT TIME ZONE 'UTC', {RFC3339}) AS last_seen_at, \
                 to_char(revoked_at AT TIME ZONE 'UTC', {RFC3339}) AS revoked_at \
          FROM devices WHERE org_id = $1 AND user_id = $2 \
@@ -440,9 +487,71 @@ pub async fn revoke_self(db: &Db, org_id: Uuid, device_id: Uuid) -> Result<()> {
         .bind(device_id)
         .execute(&mut *tx)
         .await?;
+    withdraw(&mut tx, device_id).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Lock both registrations in ID order so two devices retiring each other cannot deadlock.
+/// Recheck the calling session after step-up. A stale target and a foreign ID look identical.
+pub async fn revoke_other(
+    db: &Db,
+    caller: AuthedDevice,
+    key: SessionKey,
+    target: Uuid,
+    revision: Uuid,
+) -> Result<Option<Platform>> {
+    if target == caller.device_id {
+        return Ok(None);
+    }
+    let mut tx = db.tenant_tx(caller.org_id).await?;
+    let locked = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM devices WHERE org_id=$1 AND user_id=$2 AND revoked_at IS NULL \
+         AND (id=$3 OR (id=$4 AND revision=$5)) ORDER BY id FOR UPDATE",
+    )
+    .bind(caller.org_id)
+    .bind(caller.user_id)
+    .bind(caller.device_id)
+    .bind(target)
+    .bind(revision)
+    .fetch_all(&mut *tx)
+    .await?;
+    if locked.len() != 2 {
+        return Ok(None);
+    }
+    let active = sqlx::query_scalar::<_, Uuid>(
+        "SELECT device_id FROM device_tokens WHERE token_hash=$1 AND device_id=$2 \
+         AND revoked_at IS NULL FOR SHARE",
+    )
+    .bind(&key.0[..])
+    .bind(caller.device_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if active.is_none() {
+        return Ok(None);
+    }
+    let platform: String =
+        sqlx::query_scalar("UPDATE devices SET revoked_at=now() WHERE id=$1 RETURNING platform")
+            .bind(target)
+            .fetch_one(&mut *tx)
+            .await?;
+    withdraw(&mut tx, target).await?;
+    tx.commit().await?;
+    Ok(Platform::parse(&platform))
+}
+
+async fn withdraw(tx: &mut Transaction<'_, Postgres>, device_id: Uuid) -> Result<()> {
+    sqlx::query("DELETE FROM push_tokens WHERE device_id=$1")
+        .bind(device_id)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("DELETE FROM step_up_grants WHERE device_id=$1")
+        .bind(device_id)
+        .execute(&mut **tx)
+        .await?;
     sqlx::query("DELETE FROM device_tokens WHERE device_id = $1")
         .bind(device_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     // A pairing code this Mac minted and nobody redeemed yet is withdrawn with it.
     sqlx::query(
@@ -450,9 +559,8 @@ pub async fn revoke_self(db: &Db, org_id: Uuid, device_id: Uuid) -> Result<()> {
          WHERE created_by_device_id = $1 AND used_at IS NULL",
     )
     .bind(device_id)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
-    tx.commit().await?;
     Ok(())
 }
 

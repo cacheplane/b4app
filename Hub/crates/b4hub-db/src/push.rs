@@ -156,6 +156,17 @@ pub async fn save_token(
     bundle_id: &str,
 ) -> Result<()> {
     let mut tx = db.tenant_tx(auth.org_id).await?;
+    // Registration can arrive after the token was authenticated and the phone retired.
+    let active = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM devices WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL FOR SHARE",
+    )
+    .bind(auth.device_id)
+    .bind(auth.user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if active.is_none() {
+        return Ok(());
+    }
     sqlx::query("DELETE FROM push_tokens WHERE org_id = $1 AND token = $2 AND device_id <> $3")
         .bind(auth.org_id)
         .bind(token)

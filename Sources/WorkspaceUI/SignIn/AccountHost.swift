@@ -24,6 +24,8 @@ public protocol AccountHost: AnyObject {
   /// Always ends signed out, whatever the hub answers.
   func logOut() async -> AccountStatus.Result
 
+  func accountDevices() async throws -> [AccountDevice]
+  func revokeDevice(_ params: AccountRevokeDevice.Params) async throws
   func identities() async throws -> [AccountIdentity]
   /// Begin confirming it's you with a passkey (D-150): options for the account's own passkeys.
   func stepUpPasskeyBegin() async throws -> AccountStepUpBegin.Result

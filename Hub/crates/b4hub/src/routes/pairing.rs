@@ -29,10 +29,10 @@ pub async fn create(
     if device.platform != Platform::Macos {
         return Err(ApiError::not_found());
     }
-    let (code, expires_at) =
+    let (code, expires_at, pairing_id) =
         devices::create_pairing_code(&state.db, device.org_id, device.user_id, device.device_id)
             .await?;
-    let mut answer = json!({ "code": code, "expiresAt": expires_at });
+    let mut answer = json!({ "code": code, "expiresAt": expires_at, "pairingId": pairing_id });
     if let Some(url) = &state.public_url {
         answer["hubURL"] = json!(url.as_str());
     }
@@ -82,4 +82,25 @@ pub async fn check(
     Ok(Json(PairingCodeCheckResponse {
         same_account: owner.org_id == device.org_id,
     }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StatusRequest {
+    pairing_id: uuid::Uuid,
+}
+
+/// The receipt identifies a mint, and cannot enroll a phone.
+pub async fn status(
+    State(state): State<AppState>,
+    device: AuthedDevice,
+    ApiJson(request): ApiJson<StatusRequest>,
+) -> Result<Json<Value>, ApiError> {
+    if device.platform != Platform::Macos {
+        return Err(ApiError::not_found());
+    }
+    let name = devices::pairing_status(&state.db, &device, request.pairing_id)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    Ok(Json(json!({"deviceName":name})))
 }

@@ -441,24 +441,7 @@ public struct SnapshotResponse: Codable, Sendable, Equatable {
   }
 }
 
-/// One entry of `GET /v1/devices`. The timestamps are RFC 3339 in UTC with microseconds, exactly as
-/// the hub sent them; `nil` means never seen, or not revoked.
-public struct DeviceInfo: Codable, Sendable, Equatable {
-  public var id: String
-  public var name: String
-  public var platform: String
-  public var lastSeenAt: String?
-  public var revokedAt: String?
-
-  public init(id: String, name: String, platform: String, lastSeenAt: String? = nil, revokedAt: String? = nil)
-  {
-    self.id = id
-    self.name = name
-    self.platform = platform
-    self.lastSeenAt = lastSeenAt
-    self.revokedAt = revokedAt
-  }
-}
+public typealias DeviceInfo = AccountDevice
 
 /// The `{"devices": [...]}` envelope of `GET /v1/devices`.
 struct DevicesResponse: Codable, Sendable, Equatable {
@@ -475,7 +458,10 @@ public struct PairingCodeResponse: Codable, Sendable, Equatable, CustomStringCon
   public var expiresAt: String
   public var hubURL: String?
 
-  public init(code: String, expiresAt: String, hubURL: String? = nil) {
+  public var pairingId: String?
+
+  public init(code: String, expiresAt: String, hubURL: String? = nil, pairingId: String? = nil) {
+    self.pairingId = pairingId
     self.code = code
     self.expiresAt = expiresAt
     self.hubURL = hubURL
@@ -483,6 +469,10 @@ public struct PairingCodeResponse: Codable, Sendable, Equatable, CustomStringCon
 
   public var description: String { "PairingCodeResponse(expiresAt: \(expiresAt))" }
   public var debugDescription: String { description }
+}
+
+struct PairingReceipt: Decodable {
+  var deviceName: String?
 }
 
 /// `POST /v1/pairing-codes/check`'s body: a pairing link's code, which the check never spends (D-170).

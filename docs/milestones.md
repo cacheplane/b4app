@@ -2,6 +2,10 @@
 
 States: `implemented` (code exists), `fixture-tested` (covered by tests with fixtures or fake executables), `live-tested` (exercised on the target Mac against the real runtime), `blocked` (needs an external action, named). Never mark a mocked path as live.
 
+## Device lifecycle (2026-12-17)
+
+Implemented and fixture-tested on Mac and iPhone. Account → Devices identifies the current registration and removes a different one with step-up and stale-selection protection. The [local integration gate](verification/2026-12-17-device-lifecycle.md) verified pairing, returning IDs, revocation and history recovery across a real loopback hub, coordinator and Simulator mirror. Hosted rollout and physical-device Settings verification are pending.
+
 ## Progress at a glance (audited 2026-12-12)
 
 Every checklist item was checked against the code, the tests, the gate records in `docs/verification/`, the decisions and the git history at main `25fb2d42`, where main's CI is green, then brought up to date with PRs #282 (D-284) and #283 (the Agent Protocol's A9) (`docs/verification/2026-12-12-milestones-audit.md`). Each item counts once, at the highest state its main claim reached; `superseded` means built and then replaced or retired. No B4 conversation can run in the app today: the coordinator refuses new legacy B4 conversations (`agent_protocol_cutover`) and Agent Protocol execution ("not available in this build"), `Sources/Coordinator/SessionService.swift`.

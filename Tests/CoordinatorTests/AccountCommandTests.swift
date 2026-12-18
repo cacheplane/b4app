@@ -154,6 +154,10 @@ private struct ForwardingAPI: HubAPI {
     try await hub.enter("devices")
     return try await fake.devices()
   }
+  func revokeDevice(id: String, revision: String, stepUp: String?) async throws {
+    try await hub.enter("revokeDevice")
+    try await fake.revokeDevice(id: id, revision: revision, stepUp: stepUp)
+  }
   func mintPairingCode() async throws -> PairingCodeResponse {
     try await hub.enter("mintPairingCode")
     return try await fake.mintPairingCode()
@@ -1241,17 +1245,30 @@ private func sha256Hex(_ text: String) -> String {
     defer { Task { await rig.close() } }
     #expect(try await rig.client.request(AccountStatus.self, EmptyParams()).state == .signedOut)
     let scoped: [WorkspaceProtocol.Method] = [
-      .accountCompleteProfile, .accountLogout, .accountIdentities, .accountAddPasskeyBegin,
+      .accountCompleteProfile, .accountLogout, .accountIdentities, .accountDevices, .accountRevokeDevice,
+      .accountAddPasskeyBegin,
       .accountAddPasskeyFinish, .accountRemoveIdentity, .accountDelete,
     ]
     for method in scoped {
       let line =
-        #"{"protocolVersion":1,"kind":"command","requestId":"r","operationId":"\#(UUID().uuidString)","method":"\#(method.rawValue)","params":{"fullName":"A","ceremonyId":"c","attestation":{},"identityId":"i"}}"#
+        #"{"protocolVersion":1,"kind":"command","requestId":"r","operationId":"\#(UUID().uuidString)","method":"\#(method.rawValue)","params":{"fullName":"A","ceremonyId":"c","attestation":{},"identityId":"i","deviceId":"d","revision":"r"}}"#
       let response = await rig.coordinator.router.dispatch(line: Data(line.utf8))
       #expect(response.error?.code == .signedOut, "\(method.rawValue)")
       #expect(response.error?.message == signedOutMessage, "\(method.rawValue)")
     }
     #expect(rig.hub.calls.filter { $0 != "pull" }.isEmpty)
+  }
+
+  @Test func deviceRemovalDetectsARevokedMacImmediately() async throws {
+    let rig = try await CommandRig.start()
+    defer { Task { await rig.close() } }
+    try await rig.signIn(ann)
+    rig.hub.fail("revokeDevice", with: hubError("unauthorized", status: 401))
+    await #expect(throws: WorkspaceError.self) {
+      _ = try await rig.client.request(
+        AccountRevokeDevice.self, .init(deviceId: "other", revision: "v"), options: CommandRig.mutation())
+    }
+    #expect(try await rig.client.request(AccountStatus.self, EmptyParams()).state == .signedOut)
   }
 
   @Test func identitiesAreListedAddedAndRemoved() async throws {

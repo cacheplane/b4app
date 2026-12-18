@@ -243,6 +243,57 @@ public struct AccountIdentity: Codable, Sendable, Equatable, Identifiable {
   }
 }
 
+/// One entry of `GET /v1/devices`. The timestamps are RFC 3339 in UTC with microseconds, exactly as
+/// the hub sent them; `nil` means never seen, or not revoked.
+public struct AccountDevice: Identifiable, Codable, Sendable, Equatable {
+  public var id: String
+  public var name: String
+  public var platform: String
+  public var lastSeenAt: String?
+  public var revokedAt: String?
+
+  /// Both fields are absent from older hubs. Only a current list can authorize removal.
+  public var revision: String?
+  public var isCurrent: Bool?
+
+  public init(
+    id: String, name: String, platform: String, lastSeenAt: String? = nil, revokedAt: String? = nil,
+    revision: String? = nil, isCurrent: Bool? = nil
+  ) {
+    self.id = id
+    self.name = name
+    self.platform = platform
+    self.lastSeenAt = lastSeenAt
+    self.revokedAt = revokedAt
+    self.revision = revision
+    self.isCurrent = isCurrent
+  }
+}
+
+public enum AccountDevices: WorkspaceCommand {
+  public typealias Params = EmptyParams
+  public struct Result: Codable, Sendable, Equatable {
+    public var devices: [AccountDevice]
+    public init(devices: [AccountDevice]) { self.devices = devices }
+  }
+  public static let method = Method.accountDevices
+}
+
+public enum AccountRevokeDevice: WorkspaceCommand {
+  public struct Params: Codable, Sendable, Equatable {
+    public var deviceId: String
+    public var revision: String
+    public var stepUp: AccountStepUp?
+    public init(deviceId: String, revision: String, stepUp: AccountStepUp? = nil) {
+      self.deviceId = deviceId
+      self.revision = revision
+      self.stepUp = stepUp
+    }
+  }
+  public typealias Result = EmptyParams
+  public static let method = Method.accountRevokeDevice
+}
+
 /// The signed-in account's sign-in methods, oldest first.
 public enum AccountIdentities: WorkspaceCommand {
   public typealias Params = EmptyParams

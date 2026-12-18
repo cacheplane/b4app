@@ -88,6 +88,22 @@ private final class ClockBox: @unchecked Sendable {
 
   // MARK: The sheet
 
+  @Test func anotherWatchCannotConfirmThisSheet() async throws {
+    let transport = ScriptedTransport()
+    transport.setHub(joined)
+    let status = try JSONCoding.decoder.decode(
+      HubPairStatus.Result.self,
+      from: Data(#"{"state":"paired","watchId":"other","deviceName":"Different phone"}"#.utf8))
+    transport.setPairing(.success(minted), statuses: [status])
+    let model = try await connectedModel(transport)
+    let sheet = flow(model)
+    sheet.renewsExpiredCodes = 2
+    await sheet.run()
+    #expect(sheet.phase == .failed("Another pairing was started. Get a new code to try again."))
+    #expect(sheet.code == nil && sheet.link == nil)
+    #expect(transport.calls(.hubPair).count == 1)
+  }
+
   @Test func sheetClosesWhenPaired() async throws {
     let transport = ScriptedTransport()
     transport.setHub(joined)

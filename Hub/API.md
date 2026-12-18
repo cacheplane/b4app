@@ -77,7 +77,7 @@ in whole seconds.
 | 500 | `internal_error` | execution | Any unexpected failure; the cause is logged on the hub, never sent. |
 | 503 | `not_ready` | execution | `/readyz`: the database is unreachable, migrations are pending, the relay probe failed (`details.relay: "failed"`), or this instance's heartbeat is stale (`details.instances: "stale"`). |
 | 503 | `shutting_down` | execution | `/readyz` after SIGTERM. |
-| 503 | `maintenance` | execution | A write (`POST /v1/enroll`, `POST /v1/pairing-codes`, `POST /v1/changes`, `POST /v1/devices/self/push-token`, `DELETE /v1/devices/self`, and the sign-in and account writes listed under "Maintenance mode") while the operator has paused writes; carries `Retry-After: 30`. See "Maintenance mode". |
+| 503 | `maintenance` | execution | A write (`POST /v1/enroll`, `POST /v1/pairing-codes`, `POST /v1/changes`, `POST /v1/devices/self/push-token`, `POST /v1/devices/revoke`, `DELETE /v1/devices/self`, and the sign-in and account writes listed under "Maintenance mode") while the operator has paused writes; carries `Retry-After: 30`. See "Maintenance mode". |
 
 Six more codes exist only on the relay link, never as an HTTP status. They arrive in an `error`
 frame (a problem with the link or a frame) or in a `reply`'s `error` (a problem with one command):
@@ -254,7 +254,7 @@ device through `candidateDeviceIds`. The hub remembers which Mac minted it.
 `200`:
 
 ```json
-{"code": "ABCD2345", "expiresAt": "2026-11-01T12:05:00.000000Z", "hubURL": "https://hub.example.com/"}
+{"code": "ABCD2345", "pairingId": "0198...", "expiresAt": "2026-11-01T12:05:00.000000Z", "hubURL": "https://hub.example.com/"}
 ```
 
 `hubURL` is `B4HUB_PUBLIC_URL`, and is absent when that is not set. Neither the code nor its hash
@@ -263,6 +263,16 @@ is logged.
 A user may mint 10 codes in any hour. The eleventh is `429 rate_limited` with
 `details.retryAfterMs`, the milliseconds until the tenth most recent mint is an hour old; the
 refused request stores nothing. Codes of different users are limited separately.
+
+### `POST /v1/pairing-codes/status`
+
+Send `{"pairingId":"<uuid>"}` using the minting Mac's bearer. This ID cannot enroll a phone.
+The answer is `200` with `{"deviceName":null}` until a phone redeems this exact code.
+Successful redemption (including reuse) reports the phone's name while the registration
+remains unrevoked. A preview, withdrawal, failed transaction or unrelated sign-in never
+confirms pairing. The watcher stops after a final poll at five minutes. A missing or foreign
+receipt or a different issuer gets `404 not_found`. A hub that omits pairingId supports
+redemption without automatic confirmation.
 
 ### `POST /v1/pairing-codes/check`
 
@@ -911,15 +921,32 @@ revoked ones included), oldest enrolled first. Another user's devices never appe
 
 ```json
 {"devices": [
-  {"id": "0198...", "name": "Brian's MacBook Pro", "platform": "macos",
+  {"id": "0198...", "name": "Brian's MacBook Pro", "platform": "macos", "isCurrent": true, "revision": "e15a...",
    "lastSeenAt": "2026-10-31T12:00:00.000000Z", "revokedAt": null},
-  {"id": "0199...", "name": "iPhone", "platform": "ios", "lastSeenAt": null,
+  {"id": "0199...", "name": "iPhone", "platform": "ios", "isCurrent": false, "revision": "341a...", "lastSeenAt": null,
    "revokedAt": "2026-10-31T13:00:00.000000Z"}
 ]}
 ```
 
 `lastSeenAt` and `revokedAt` are RFC 3339 in UTC with microseconds, or `null` (never seen; not
 revoked). `lastSeenAt` is written at most once a minute per device. Errors: `401 unauthorized`.
+
+`isCurrent` identifies the calling registration. The opaque UUID `revision` changes on
+credential issuance, including reuse. Last-seen updates leave it alone. Treat older
+responses missing these fields as read-only.
+
+### `POST /v1/devices/revoke`
+
+Send `{"deviceId":"<uuid>","revision":"<uuid>"}` with the bearer and the same
+`B4-Step-Up` proof required for removing a sign-in method. Accounts without identities
+follow the same operator-only exception. Missing or spent proof when required gets
+`403 step_up_required`. Self, missing, foreign, already removed and renewed registrations
+all get `404 not_found`. Reload and confirm a fresh selection before another attempt.
+
+Success returns `204`. Both removal paths retire the registration and withdraw its
+credentials, outstanding grants, push registration and unused pairing codes. Open relay
+links close across instances. Uploaded history stays. Devices may still have offline
+copies until they reconnect. A later sign-in cannot reuse a retired ID.
 
 ### `DELETE /v1/devices/self`
 
@@ -1796,7 +1823,7 @@ and logs a warning on every poll until a read succeeds; an instance whose very f
 therefore starts with maintenance off (fail-open) until the database answers.
 
 While on, the client writes are refused: `POST /v1/enroll`, `POST /v1/pairing-codes`, `POST
-/v1/changes`, `POST /v1/devices/self/push-token`, `DELETE /v1/devices/self`, and the sign-in and account writes `POST /v1/auth/passkey/begin` and
+/v1/changes`, `POST /v1/devices/self/push-token`, `POST /v1/devices/revoke`, `DELETE /v1/devices/self`, and the sign-in and account writes `POST /v1/auth/passkey/begin` and
 `/finish`, `POST /v1/auth/apple/begin`, `/native`, and `/callback`, `POST /v1/auth/handoff`, `PUT
 /v1/me/profile`, `POST /v1/me/passkeys/begin` and `/finish`, `POST /v1/me/apple`, `/native`, and
 `/handoff`, `POST /v1/me/step-up/passkey/begin` and `/finish`, `POST /v1/me/step-up/apple`,

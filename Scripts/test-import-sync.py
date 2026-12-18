@@ -52,7 +52,17 @@ def simulator():
     device = capture("xcrun", "simctl", "create", "B4App Import " + secrets.token_hex(4),
                      "com.apple.CoreSimulator.SimDeviceType.iPhone-17")
     try:
-        run("xcrun", "simctl", "bootstatus", device, "-b", stdout=subprocess.DEVNULL)
+        # ImportPhone is a command-line process. SpringBoard may still be waiting on unrelated
+        # first-boot migrations long after the runtime can launch the verification binary.
+        run("xcrun", "simctl", "boot", device, timeout=90)
+        for _ in range(60):
+            probe = subprocess.run(["xcrun", "simctl", "spawn", device, "/usr/bin/true"],
+                                   timeout=15, stderr=subprocess.DEVNULL)
+            if probe.returncode == 0:
+                break
+            time.sleep(1)
+        else:
+            raise TimeoutError("Simulator process launch")
         yield device
     finally:
         run("xcrun", "simctl", "delete", device)

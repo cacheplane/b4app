@@ -618,3 +618,31 @@ async fn a_user_whose_last_link_here_ends_is_free_to_move_at_once(pool: PgPool) 
         .expect("`a` no longer serves the user");
     assert_eq!(refused.code(), "relocated");
 }
+
+#[sqlx::test(migrations = false)]
+async fn lifecycle_remote_removal_converges_across_instances(pool: PgPool) {
+    use b4hub_core::relay::RelayMessage;
+    let a = spawn_instance(&pool, BEAT).await;
+    let b = spawn_instance(&pool, BEAT).await;
+    let owner = user(&a).await;
+    real_sleep(Duration::from_millis(300)).await;
+    let (mut mac, _) = link(&a, &owner.mac_token, None).await;
+    mac.expect_watching().await;
+    let (mut phone, _) = link(&a, &owner.phone_token, None).await;
+    assert!(matches!(phone.next().await,RelayMessage::Presence { hosts } if hosts.len()==1));
+    let (_, rows) = b.http("GET", "/v1/devices", Some(&owner.phone_token)).await;
+    let revision = &rows["devices"][0]["revision"];
+    let body = json!({"deviceId":owner.mac_id,"revision":revision});
+    let (status, _) = b
+        .http_with(
+            "POST",
+            "/v1/devices/revoke",
+            Some(&owner.phone_token),
+            Some(&body),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(mac.expect_close().await, close_code::REVOKED);
+    assert!(matches!(phone.next().await,RelayMessage::Presence { hosts } if hosts.is_empty()));
+    assert!(a.state.relay.online(owner.phone_id));
+}
