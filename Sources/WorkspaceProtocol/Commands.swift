@@ -76,6 +76,8 @@ public enum Method: String, Codable, Sendable, CaseIterable {
   case accountAppleFinish = "account.appleFinish"
   case accountCompleteProfile = "account.completeProfile"
   case accountLogout = "account.logout"
+  case accountDevices = "account.devices"
+  case accountRevokeDevice = "account.revokeDevice"
   case accountIdentities = "account.identities"
   case accountAddPasskeyBegin = "account.addPasskeyBegin"
   case accountAddPasskeyFinish = "account.addPasskeyFinish"
@@ -100,7 +102,8 @@ public enum Method: String, Codable, Sendable, CaseIterable {
       .databaseImportSQLite, .hubJoin, .hubLeave, .environmentCreate, .environmentUpdate, .environmentRename,
       .environmentDelete, .threadMarkRead, .threadStart, .settingsUpdate, .connectionUpdate,
       .accountPasskeyFinish, .accountAppleFinish, .accountCompleteProfile, .accountLogout,
-      .accountAddPasskeyFinish, .accountRemoveIdentity, .accountDelete, .accountDismissNotice,
+      .accountAddPasskeyFinish, .accountRemoveIdentity, .accountRevokeDevice, .accountDelete,
+      .accountDismissNotice,
       .accountAppleLinkFinish, .credentialRemove, .threadDelete, .viewSettingsSet,
       .backgroundTaskStop:
       return true
@@ -111,6 +114,7 @@ public enum Method: String, Codable, Sendable, CaseIterable {
       .eventsReplay, .threadRead, .serverList, .serverStatus, .serverLogs, .workspaceActiveWork,
       .databaseStatus, .hubStatus, .environmentList, .turnLookup, .hubPair, .hubPairStatus, .settingsRead,
       .usageRead, .accountStatus, .accountPasskeyBegin, .accountAppleStart, .accountIdentities,
+      .accountDevices,
       .accountAddPasskeyBegin, .accountAppleLinkStart, .accountStepUpBegin, .accountStepUpAppleStart,
       .viewSettingsGet:
       return false

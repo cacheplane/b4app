@@ -50,7 +50,8 @@ public actor Router {
     // A read of another profile must never see a previously cached discovery result.
     let cacheable =
       command.method != .hubPair && command.method != .threadPreview && command.method != .threadDiscover
-      && command.method != .threadImport
+      && command.method != .threadImport && command.method != .accountDevices
+      && command.method != .accountRevokeDevice
     if cacheable, let operationId = command.envelope.operationId,
       var previous = completedOperations[operationId]
     {
@@ -91,7 +92,8 @@ public actor Router {
     switch method {
     case .systemPing, .diagnosticsRead, .eventsReplay, .hubJoin, .turnLookup, .accountStatus,
       .accountPasskeyBegin, .accountPasskeyFinish, .accountAppleStart, .accountAppleFinish,
-      .accountCompleteProfile, .accountLogout, .accountIdentities, .accountAddPasskeyBegin,
+      .accountCompleteProfile, .accountLogout, .accountIdentities, .accountDevices, .accountRevokeDevice,
+      .accountAddPasskeyBegin,
       .accountAddPasskeyFinish, .accountRemoveIdentity, .accountDelete, .accountDismissNotice,
       .accountAppleLinkStart, .accountAppleLinkFinish, .accountStepUpBegin, .accountStepUpAppleStart:
       return false
@@ -171,6 +173,11 @@ public actor Router {
     case .accountLogout:
       let params = try command.params(for: AccountLogout.self)
       return try JSONValue(encoding: try await context.accounts.logout(stopWork: params.stopWork))
+    case .accountDevices:
+      return try JSONValue(encoding: try await context.accounts.accountDevices())
+    case .accountRevokeDevice:
+      try await context.accounts.revokeDevice(try command.params(for: AccountRevokeDevice.self))
+      return try JSONValue(encoding: EmptyParams())
     case .accountIdentities:
       return try JSONValue(encoding: try await context.accounts.identities())
     case .accountAddPasskeyBegin:
@@ -216,7 +223,8 @@ public actor Router {
     switch command.method {
     case .systemPing, .diagnosticsRead, .eventsReplay, .hubJoin, .turnLookup, .accountStatus,
       .accountPasskeyBegin, .accountPasskeyFinish, .accountAppleStart, .accountAppleFinish,
-      .accountCompleteProfile, .accountLogout, .accountIdentities, .accountAddPasskeyBegin,
+      .accountCompleteProfile, .accountLogout, .accountIdentities, .accountDevices, .accountRevokeDevice,
+      .accountAddPasskeyBegin,
       .accountAddPasskeyFinish, .accountRemoveIdentity, .accountDelete, .accountDismissNotice,
       .accountAppleLinkStart, .accountAppleLinkFinish, .accountStepUpBegin, .accountStepUpAppleStart:
       throw WorkspaceError(.internalError, "\(command.method.rawValue) needs no account.")

@@ -315,6 +315,14 @@ private struct SlowDeleteHub: HubAPI {
     await rig.account.stopSync()
   }
 
+  @Test func lifecycleRepairsMissingDeviceMemoryFromSavedLink() async throws {
+    let rig = try Rig()
+    try await rig.signIn(session(device: "known"))
+    await rig.account.stopSync()
+    let restarted = try Rig(store: rig.store)
+    #expect(restarted.memory.devices(hubURL: "https://hub.test.b4.run") == ["known"])
+  }
+
   /// Review M1: a `/v1/me` answer asked for under an earlier link never lands on the next one.
   @Test func aLateProfileAnswerIsDroppedAfterASwitch() async throws {
     let fake = FakeHubAPI()

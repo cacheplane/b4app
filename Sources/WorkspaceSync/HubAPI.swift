@@ -22,6 +22,8 @@ public protocol HubAPI: Sendable {
   func snapshot() async throws -> SnapshotResponse
   /// `GET /v1/devices`: this user's devices, oldest enrolled first, revoked ones included.
   func devices() async throws -> [DeviceInfo]
+  func pairedPhone(pairingId: String) async throws -> String?
+  func revokeDevice(id: String, revision: String, stepUp: String?) async throws
   /// `POST /v1/pairing-codes`: a single-use code that enrolls a phone, valid five minutes. A `macos`
   /// device only; the eleventh in an hour is `429 rate_limited` with `retryAfterMs`.
   func mintPairingCode() async throws -> PairingCodeResponse
@@ -93,6 +95,12 @@ public protocol HubAPI: Sendable {
 }
 
 extension HubAPI {
+  public func pairedPhone(pairingId: String) async throws -> String? {
+    throw HubError.unsupported("pairedPhone")
+  }
+  public func revokeDevice(id: String, revision: String, stepUp: String?) async throws {
+    throw HubError.unsupported("revokeDevice")
+  }
   public func readiness() async throws -> HubReadiness { throw HubError.unsupported("readiness") }
 
   public func enroll(_ request: EnrollRequest, replacingToken token: String?) async throws -> EnrollResponse {

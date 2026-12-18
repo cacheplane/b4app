@@ -70,6 +70,17 @@ public final class HTTPHubAPI: HubAPI {
     return response.devices
   }
 
+  public func pairedPhone(pairingId: String) async throws -> String? {
+    let answer: PairingReceipt = try await send(
+      .post, "v1/pairing-codes/status", body: ["pairingId": pairingId])
+    return answer.deviceName
+  }
+
+  public func revokeDevice(id: String, revision: String, stepUp: String?) async throws {
+    let body = try JSONCoding.encoder.encode(["deviceId": id, "revision": revision])
+    _ = try await perform(.post, "v1/devices/revoke", body: body, stepUp: stepUp, confinedResponse: true)
+  }
+
   public func mintPairingCode() async throws -> PairingCodeResponse {
     try await send(.post, "v1/pairing-codes", body: EmptyBody())
   }

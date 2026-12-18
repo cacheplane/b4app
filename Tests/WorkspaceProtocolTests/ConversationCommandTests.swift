@@ -72,7 +72,8 @@ private func parse(_ json: String) throws -> ParsedCommand { try parseCommand(Da
       .environmentRename, .environmentDelete, .threadMarkRead, .threadStart, .settingsUpdate,
       .connectionUpdate,
       .accountPasskeyFinish, .accountAppleFinish, .accountCompleteProfile, .accountLogout,
-      .accountAddPasskeyFinish, .accountRemoveIdentity, .accountDelete, .accountDismissNotice,
+      .accountAddPasskeyFinish, .accountRemoveIdentity, .accountRevokeDevice, .accountDelete,
+      .accountDismissNotice,
       .accountAppleLinkFinish, .credentialRemove, .threadDelete, .viewSettingsSet, .backgroundTaskStop,
     ]
     for method in WorkspaceProtocol.Method.allCases {

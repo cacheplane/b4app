@@ -450,6 +450,11 @@ public final class WorkspaceModel {
   public internal(set) var logOutInFlight = false
   /// The one line a refused log-out shows, until dismissed.
   public internal(set) var logOutFailure: String?
+  public internal(set) var accountDevices: [AccountDevice]?
+  public internal(set) var deviceLoadFailed = false
+  public internal(set) var deviceOutcome: String?
+  var deviceRequest = 0
+  var loadingDevices = false
   /// The signed-in account's sign-in methods, from `account.identities`; nil until read.
   public internal(set) var identities: [AccountIdentity]?
   /// An Account page call is out (save the name, add or remove a method).
@@ -2471,6 +2476,11 @@ public final class WorkspaceModel {
     showAddPhone = false
     logOutConfirmation = nil
     logOutFailure = nil
+    deviceRequest += 1
+    accountDevices = nil
+    loadingDevices = false
+    deviceLoadFailed = false
+    deviceOutcome = nil
     identities = nil
     accountSettingsFailure = nil
     deleteFailure = nil

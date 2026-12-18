@@ -338,6 +338,77 @@ private let minted = HubPair.Result(
     #expect(page.delete == "Delete account…")
   }
 
+  @Test func deviceListFromAnEarlierAccountCannotLandAfterSignOut() async throws {
+    let transport = ScriptedTransport()
+    let model = try await connected(transport: transport)
+    transport.script(.accountDevices, [.hold])
+    let loading = Task { await model.refreshAccountDevices() }
+    try await waitUntil("device list") { transport.heldCount(.accountDevices) == 1 }
+    transport.emit(try .accountChanged(signedOut))
+    try await waitUntil("sign out") { model.accountState == .signedOut(reason: nil) }
+    let row = AccountDevice(
+      id: "previous", name: "Old phone", platform: "ios", revision: "r", isCurrent: false)
+    transport.release(.accountDevices, with: try reply(AccountDevices.Result(devices: [row])))
+    await loading.value
+    #expect(model.accountDevices == nil && !model.canRevoke(row))
+  }
+
+  @Test func lifecycleDeviceActionsRequireCurrentListAndConfirmation() async throws {
+    let transport = ScriptedTransport()
+    let model = try await connected(transport: transport)
+    let me = AccountDevice(id: "local", name: "Phone", platform: "ios", revision: "r", isCurrent: true)
+    let other = AccountDevice(id: "other", name: "Phone", platform: "ios", revision: "old", isCurrent: false)
+    let legacy = AccountDevice(id: "legacy", name: "Older", platform: "ios")
+    let gone = AccountDevice(id: "gone", name: "Removed", platform: "ios", revokedAt: "yesterday")
+    transport.script(
+      .accountDevices,
+      [
+        try reply(AccountDevices.Result(devices: [me, other, legacy, gone])),
+        try reply(AccountDevices.Result(devices: [me])),
+      ])
+    await model.refreshAccountDevices()
+    #expect(model.accountDevices == [me, other, legacy])
+    #expect(!model.canRevoke(me) && !model.canRevoke(legacy) && model.canRevoke(other))
+    transport.script(.accountIdentities, [try reply(AccountIdentities.Result(identities: [identity("i1")]))])
+    transport.script(.accountStepUpBegin, [try stepUpBegun(), try stepUpBegun()])
+    let closed = FakeCeremony()
+    closed.confirmError = SignInCanceled()
+    await model.revokeDevice(other, passkey: closed, apple: FakeAppleSheet())
+    #expect(transport.calls(.accountRevokeDevice).isEmpty)
+    transport.script(.accountRevokeDevice, [try reply(EmptyParams())])
+    await model.revokeDevice(other, passkey: FakeCeremony(), apple: FakeAppleSheet())
+    #expect(
+      transport.calls(.accountRevokeDevice) == [
+        ["deviceId": "other", "revision": "old", "stepUp": passkeyStepUp()]
+      ])
+    #expect(model.accountDevices == [me])
+    #expect(!model.canRevoke(other))
+    model.applyAccountStatus(AccountStatus.Result(state: .signedOut))
+    #expect(model.accountDevices == nil)
+  }
+
+  @Test(arguments: [true, false]) func lifecycleRefreshFailurePreservesRemovalOutcome(
+    stale: Bool
+  ) async throws {
+    let transport = ScriptedTransport()
+    let model = try await connected(transport: transport)
+    let me = AccountDevice(id: "mac", name: "Mac", platform: "macos", revision: "v", isCurrent: true)
+    let phone = AccountDevice(id: "p", name: "iPhone", platform: "ios", revision: "r", isCurrent: false)
+    transport.script(
+      .accountDevices,
+      [
+        try reply(AccountDevices.Result(devices: [me, phone])),
+        .failure(WorkspaceError(.endpointUnavailable, "offline")),
+      ])
+    transport.script(.accountIdentities, [try reply(AccountIdentities.Result(identities: []))])
+    transport.script(
+      .accountRevokeDevice, [stale ? .failure(WorkspaceError(.notFound, "stale")) : try reply(EmptyParams())])
+    await model.refreshAccountDevices()
+    await model.revokeDevice(phone, passkey: FakeCeremony(), apple: FakeAppleSheet())
+    #expect(model.deviceOutcome == (stale ? "The device list changed. Review it again." : "Device removed."))
+    #expect(model.deviceLoadFailed && !model.canRevoke(phone))
+  }
+
   @Test func removeDisabledForLastIdentity() async throws {
     let transport = ScriptedTransport()
     let model = try await connected(transport: transport)

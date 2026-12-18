@@ -531,6 +531,7 @@ final class TokenSequence: @unchecked Sendable {
 
     let devices = try await api.devices()
     #expect(devices.map(\.id) == ["d", "p"])
+    #expect(devices.allSatisfy { $0.isCurrent == nil && $0.revision == nil })
     #expect(devices[0].lastSeenAt == "2026-10-31T12:00:00.000000Z" && devices[0].revokedAt == nil)
     #expect(devices[1].lastSeenAt == nil && devices[1].revokedAt == "2026-10-31T13:00:00.000000Z")
 
@@ -538,6 +539,29 @@ final class TokenSequence: @unchecked Sendable {
     #expect(requests.map { $0.url?.path } == ["/v1/snapshot", "/v1/devices"])
     #expect(requests.allSatisfy { $0.httpMethod == "GET" })
     #expect(requests.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == "Bearer t0k" })
+  }
+
+  @Test func receiptAndRemovalKeepSecretsOutOfURLsAndBodies() async throws {
+    let recorder = Recorder()
+    let api = make(host: "device-lifecycle.test") { captured in
+      recorder.add(captured)
+      if captured.request.url?.path == "/v1/pairing-codes/status" {
+        return .json(200, #"{"deviceName":"Returned"}"#)
+      }
+      return .json(204, "")
+    }
+    #expect(try await api.pairedPhone(pairingId: "receipt") == "Returned")
+    try await api.revokeDevice(id: "id", revision: "generation", stepUp: "proof")
+    let requests = recorder.all
+    try #require(requests.count == 2)
+    #expect(requests.map { $0.request.url?.path } == ["/v1/pairing-codes/status", "/v1/devices/revoke"])
+    #expect(requests.allSatisfy { $0.request.url?.query == nil && $0.request.httpMethod == "POST" })
+    #expect(try JSONCoding.decoder.decode(JSONValue.self, from: requests[0].body) == ["pairingId": "receipt"])
+    #expect(
+      try JSONCoding.decoder.decode(JSONValue.self, from: requests[1].body) == [
+        "deviceId": "id", "revision": "generation",
+      ])
+    #expect(requests[1].request.value(forHTTPHeaderField: "B4-Step-Up") == "proof")
   }
 
   @Test func httpMintPairingCodeDecodes() async throws {

@@ -163,12 +163,65 @@ struct ThreadImportSyncTests {
     _ = try await coordinator?.hub.pushNow()
     // Automatic sync can deliver the append before the Mac finishes checking it.
     try Data().write(to: root.appendingPathComponent("append-checked"), options: .atomic)
+    try await checkDeviceLifecycle(client, root)
     try await wait { try await threads().isEmpty }
     if let coordinator {
       #expect(try coordinator.database.thread(id: thread.id)?.userDeletedAt != nil)
       await coordinator.sessions.sweepThreadDeletes()
       #expect(!FileManager.default.fileExists(atPath: file.path))
     }
+  }
+
+  private func checkDeviceLifecycle(_ client: WorkspaceClient, _ root: URL) async throws {
+    func phones() async throws -> [AccountDevice] {
+      let rows = try await client.request(AccountDevices.self, EmptyParams()).devices
+      try #require(rows.filter { $0.isCurrent == true }.map(\.platform) == ["macos"])
+      return rows.filter { $0.platform == "ios" && $0.revokedAt == nil }
+    }
+    func mint(_ file: String) async throws {
+      let pair = try await client.request(HubPair.self, EmptyParams(), options: mutation())
+      try Data(pair.code.utf8).write(to: root.appendingPathComponent(file), options: .atomic)
+    }
+    func remove(_ device: AccountDevice) async throws {
+      let revision = try #require(device.revision)
+      _ = try await client.request(
+        AccountRevokeDevice.self,
+        .init(deviceId: device.id, revision: revision), options: mutation())
+    }
+    let first = try await phones()
+    try #require(first.count == 1)
+    try await mint("returning")
+    try await wait { FileManager.default.fileExists(atPath: root.path + "/previewed") }
+    try #require(try await client.request(HubPairStatus.self, EmptyParams()).state == .waiting)
+    try Data().write(to: root.appendingPathComponent("redeem"), options: .atomic)
+    try await waitForPhone(client)
+    let renewed = try await phones()
+    try #require(renewed.count == 1 && renewed[0].id == first[0].id)
+    try #require(renewed[0].revision != first[0].revision)
+    do {
+      try await remove(first[0])
+      Issue.record("A stale confirmation was accepted")
+    } catch let error as WorkspaceError {
+      try #require(error.code == .notFound)
+    }
+    try await wait { FileManager.default.fileExists(atPath: root.path + "/restored") }
+    try await remove(renewed[0])
+    try #require(try await phones().isEmpty)
+    try await mint("replacement")
+    try await waitForPhone(client)
+    let fresh = try await phones()
+    try #require(fresh.count == 1 && fresh[0].id != first[0].id)
+    try #require(
+      try await client.request(AccountDevices.self, EmptyParams()).devices.contains {
+        $0.id == first[0].id && $0.revokedAt != nil
+      })
+    // A second installation with the same name is independently removable from iOS.
+    try await mint("second")
+    try await waitForPhone(client)
+    try #require(try await phones().count == 2)
+    try Data().write(to: root.appendingPathComponent("second-ready"), options: .atomic)
+    try await wait { FileManager.default.fileExists(atPath: root.path + "/retired") }
+    try #require(try await phones().map(\.id) == [fresh[0].id])
   }
 
   private func waitForPhone(_ client: WorkspaceClient) async throws {

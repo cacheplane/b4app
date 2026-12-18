@@ -85,10 +85,69 @@ struct ImportPhone {
     else { throw Failure.order }
     try checkHistoryActivity()
     try await wait { FileManager.default.fileExists(atPath: root.path + "/append-checked") }
+    try await checkLifecycle(
+      root: root, hub: hub, account: account, store: store, threadId: id, items: updated.map(\.id))
     guard try store.deleteThread(id: id, at: Timestamp.now()) != nil else { throw Failure.deletion }
     await account.sync?.nudge()
     try await wait { try store.outbox(limit: 1).isEmpty }
     await account.stopSync()
     print("iOS verified ordered history, truncation, activity, badge, archive, appended rows and deletion")
+  }
+
+  static func checkLifecycle(
+    root: URL, hub: URL, account: MirrorAccount, store: MirrorStore, threadId: String, items: [String]
+  ) async throws {
+    func waitFor(_ name: String) async throws {
+      try await wait { FileManager.default.fileExists(atPath: root.path + "/" + name) }
+    }
+    func readPair(_ file: String) async throws -> PairLink {
+      try await waitFor(file)
+      let path = root.appendingPathComponent(file)
+      let value = try String(contentsOf: path, encoding: .utf8)
+      try FileManager.default.removeItem(at: path)
+      return .init(hub: hub, code: value)
+    }
+    func signal(_ name: String) throws {
+      try Data().write(to: root.appendingPathComponent(name), options: .atomic)
+    }
+    func restore(_ link: PairLink) async throws {
+      guard case .signedIn = try await account.pair(link, deviceName: "Import phone") else {
+        throw Failure.pairing
+      }
+      try await wait { try store.items(threadId: threadId).count == items.count }
+      guard try store.items(threadId: threadId).map(\.id) == items else { throw Failure.order }
+    }
+    guard let initial = account.link?.deviceId else { throw Failure.pairing }
+    let returning = try await readPair("returning")
+    guard case .alreadyPaired = await account.offer(for: returning) else { throw Failure.pairing }
+    try signal("previewed")
+    try await waitFor("redeem")
+    _ = await account.logOut()
+    try await restore(returning)
+    guard account.link?.deviceId == initial else { throw Failure.pairing }
+    try signal("restored")
+    let replacement = try await readPair("replacement")
+    _ = try? await account.accountDevices()
+    try await wait { account.link == nil }
+    guard try store.items(threadId: threadId).isEmpty else { throw Failure.deletion }
+    try await restore(replacement)
+    guard let current = account.link?.deviceId, current != initial else { throw Failure.pairing }
+    let other = MirrorAccount(
+      store: try MirrorStore.inMemory(), secrets: MemorySecretStore(),
+      configuration: .init(hubURL: hub, deviceName: "Import phone"), memory: .init(url: nil))
+    let link = try await readPair("second")
+    guard case .signedIn = try await other.pair(link, deviceName: "Import phone") else {
+      throw Failure.pairing
+    }
+    try await waitFor("second-ready")
+    let devices = try await account.accountDevices()
+    guard let target = devices.first(where: { $0.id == other.link?.deviceId }), target.isCurrent == false,
+      let revision = target.revision, devices.first(where: { $0.isCurrent == true })?.id == current
+    else { throw Failure.pairing }
+    try await account.revokeDevice(.init(deviceId: target.id, revision: revision))
+    _ = try? await other.accountDevices()
+    try await wait { other.link == nil }
+    try signal("retired")
+    print("iOS verified re-pair, history recovery, replacement and removal of a same-name registration")
   }
 }

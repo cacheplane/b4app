@@ -316,6 +316,25 @@ extension AccountManager {
     return status()
   }
 
+  public func accountDevices() async throws -> AccountDevices.Result {
+    let scope = try self.scope()
+    let devices = try await Self.inScope(scope) {
+      try await Self.hubCall("list devices") { try await scope.hub.client().devices() }
+    }
+    return .init(devices: devices)
+  }
+
+  public func revokeDevice(_ params: AccountRevokeDevice.Params) async throws {
+    let scope = try self.scope()
+    try await Self.inScope(scope) {
+      let grant = try await stepUpGrant(params.stepUp, in: scope)
+      try await Self.hubCall("remove the device") {
+        try await scope.hub.client().revokeDevice(
+          id: params.deviceId, revision: params.revision, stepUp: grant)
+      }
+    }
+  }
+
   public func identities() async throws -> AccountIdentities.Result {
     let scope = try self.scope()
     let listed = try await Self.inScope(scope) {

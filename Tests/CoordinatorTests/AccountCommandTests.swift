@@ -1241,12 +1241,13 @@ private func sha256Hex(_ text: String) -> String {
     defer { Task { await rig.close() } }
     #expect(try await rig.client.request(AccountStatus.self, EmptyParams()).state == .signedOut)
     let scoped: [WorkspaceProtocol.Method] = [
-      .accountCompleteProfile, .accountLogout, .accountIdentities, .accountAddPasskeyBegin,
+      .accountCompleteProfile, .accountLogout, .accountIdentities, .accountDevices, .accountRevokeDevice,
+      .accountAddPasskeyBegin,
       .accountAddPasskeyFinish, .accountRemoveIdentity, .accountDelete,
     ]
     for method in scoped {
       let line =
-        #"{"protocolVersion":1,"kind":"command","requestId":"r","operationId":"\#(UUID().uuidString)","method":"\#(method.rawValue)","params":{"fullName":"A","ceremonyId":"c","attestation":{},"identityId":"i"}}"#
+        #"{"protocolVersion":1,"kind":"command","requestId":"r","operationId":"\#(UUID().uuidString)","method":"\#(method.rawValue)","params":{"fullName":"A","ceremonyId":"c","attestation":{},"identityId":"i","deviceId":"d","revision":"r"}}"#
       let response = await rig.coordinator.router.dispatch(line: Data(line.utf8))
       #expect(response.error?.code == .signedOut, "\(method.rawValue)")
       #expect(response.error?.message == signedOutMessage, "\(method.rawValue)")

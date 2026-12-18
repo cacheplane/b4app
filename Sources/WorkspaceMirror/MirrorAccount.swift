@@ -91,7 +91,12 @@ import os
     self.makeAPI = makeAPI
     self.onBatch = onBatch
     self.onSyncStatus = onSyncStatus
-    accountStatus = Self.status(for: try? store.link())
+    let saved = try? store.link()
+    accountStatus = Self.status(for: saved)
+    // The mirror may outlive the candidate file, including during App Group migration.
+    if let saved, memory.devices(hubURL: saved.hubURL).first != saved.deviceId {
+      memory.remember(.init(hubURL: saved.hubURL, deviceId: saved.deviceId))
+    }
   }
 
   /// The stored link, while signed in.
@@ -329,6 +334,17 @@ import os
     let me = try await authed("save your name") { try await $0.setProfile(ProfileRequest(fullName: name)) }
     profileArrived(me, generation: seen)
     return accountStatus
+  }
+
+  public func accountDevices() async throws -> [AccountDevice] {
+    try await authed("list devices") { try await $0.devices() }
+  }
+
+  public func revokeDevice(_ params: AccountRevokeDevice.Params) async throws {
+    try await authed("remove the device") { api in
+      try await api.revokeDevice(
+        id: params.deviceId, revision: params.revision, stepUp: try await Self.grant(params.stepUp, on: api))
+    }
   }
 
   public func identities() async throws -> [AccountIdentity] {
