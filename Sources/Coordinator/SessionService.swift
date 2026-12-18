@@ -30,9 +30,20 @@ public actor SessionService {
     public var threadDeleteSweep: Duration
     /// The account's background tasks; the projection hands it the adapters' task events.
     public var backgroundTasks: BackgroundTaskService?
-    // Supplied only by an isolated qualification owner. Production construction leaves this nil.
+    // Only the local Mac and its coordinator install a live transport.
     var protocolTransport: ProtocolConversation.Transport?
     var currentProtocolAccount: (@Sendable () -> AccountRow?)?
+
+    mutating func configureProtocolExecution(
+      flavor: Flavor, bundleID: String? = Bundle.main.bundleIdentifier,
+      bundleFlavor: String? = Bundle.main.infoDictionary?["B4AppFlavor"] as? String
+    ) {
+      guard flavor.allowsLocalProtocolExecution(bundleID: bundleID, bundleFlavor: bundleFlavor) else {
+        protocolTransport = nil
+        return
+      }
+      protocolTransport = { $0 }
+    }
 
     public init(
       database: WorkspaceDatabase, eventLog: EventLog, diagnostics: DiagnosticsService,
@@ -1036,6 +1047,7 @@ public actor SessionService {
     if context.protocolTransport != nil, let connection = try db.connection(id: params.connectionId),
       connection.kind == .agentProtocol
     {
+      guard !fromAnotherDevice else { throw Self.protocolUnavailableError }
       return try await startProtocolConversation(params, connection: connection, operationId: operationId)
     }
     // A retry of a start that already made its turn gets that answer, whatever changed since (the
@@ -1148,7 +1160,12 @@ public actor SessionService {
 
   // MARK: - Turns
 
-  public func turnSend(_ params: TurnSend.Params, operationId: String) async throws -> TurnSend.Result {
+  public func turnSend(
+    _ params: TurnSend.Params, operationId: String, fromAnotherDevice: Bool = false
+  ) async throws -> TurnSend.Result {
+    if fromAnotherDevice, try protocolConversationThread(params.threadId) != nil {
+      throw Self.protocolUnavailableError
+    }
     // Any message from the owner answers the thread's open async questions (the owner's rule: only
     // the owner ends one, by Send, Dismiss, or any message). Only those open before the send: one Codex
     // asks while the message is on its way has not been seen. A replay of an earlier send ends none, and
@@ -1569,9 +1586,10 @@ public actor SessionService {
   }
 
   public func turnInterrupt(
-    _ params: TurnInterrupt.Params, operationId: String? = nil
+    _ params: TurnInterrupt.Params, operationId: String? = nil, fromAnotherDevice: Bool = false
   ) async throws -> TurnSend.Result {
     if let thread = try protocolConversationThread(params.threadId) {
+      guard !fromAnotherDevice else { throw Self.protocolUnavailableError }
       return try await stopProtocolTurn(thread, operationId: operationId)
     }
     let (thread, _, adapter) = try threadContext(id: params.threadId)
@@ -1743,7 +1761,9 @@ public actor SessionService {
 
   // MARK: - Runtime requests
 
-  public func requestRespond(_ params: RequestRespond.Params) async throws -> RequestRespond.Result {
+  public func requestRespond(
+    _ params: RequestRespond.Params, fromAnotherDevice: Bool = false
+  ) async throws -> RequestRespond.Result {
     guard let request = try db.runtimeRequest(id: params.requestId) else {
       throw WorkspaceError(.notFound, "Runtime request \(params.requestId) does not exist.")
     }
@@ -1759,6 +1779,7 @@ public actor SessionService {
         "This request can be allowed once or denied; its runtime offers nothing wider for it.")
     }
     if let thread = try protocolConversationThread(request.threadId) {
+      guard !fromAnotherDevice else { throw Self.protocolUnavailableError }
       return try await respondToProtocolPrompt(thread, params: params)
     }
     // First answer wins at the runtime: checked and claimed with no suspension point in between.

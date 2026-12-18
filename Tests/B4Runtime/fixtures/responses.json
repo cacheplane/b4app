@@ -29,6 +29,14 @@
       "response": { "content": "The same conversation continued after restart." }
     },
     {
+      "match": { "userMessage": "smoke-allow", "hasToolResult": true, "toolResultContains": "guarded-value" },
+      "response": { "content": "The tool ran once." }
+    },
+    {
+      "match": { "userMessage": "smoke-allow", "hasToolResult": false },
+      "response": { "toolCalls": [{ "id": "call_fixture_approved", "name": "fixture_guarded", "arguments": "{\"query\":\"approved\"}" }] }
+    },
+    {
       "match": { "userMessage": "smoke-denied", "hasToolResult": true },
       "response": { "content": "The guarded tool was refused." }
     },

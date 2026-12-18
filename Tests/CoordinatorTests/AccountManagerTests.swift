@@ -566,6 +566,33 @@ private let acme = AuthSession(
     try await ProtocolRuntimeCheck.exercise(rig.accounts.scope())
   }
 
+  @Test func onlyLocalAppAndHelperCanInstallProtocolTransport() async throws {
+    let rig = try await Self.protocolRig()
+    defer { Task { await rig.close() } }
+    var context = await (try rig.accounts.scope()).sessions.context
+    let app = Flavor.local.macBundleId
+    for suffix in ["", ".coordinator"] {
+      context.configureProtocolExecution(flavor: .local, bundleID: app + suffix, bundleFlavor: "local")
+      #expect(context.protocolTransport != nil)
+      for other in [Flavor.prod, .beta] {
+        // Neither overriding the process flavour nor copying the local plist value suffices.
+        context.configureProtocolExecution(
+          flavor: .local, bundleID: other.macBundleId + suffix, bundleFlavor: other.rawValue)
+        #expect(context.protocolTransport == nil)
+        context.configureProtocolExecution(
+          flavor: .local, bundleID: other.macBundleId + suffix, bundleFlavor: "local")
+        #expect(context.protocolTransport == nil)
+        context.configureProtocolExecution(flavor: other, bundleID: app + suffix, bundleFlavor: "local")
+        #expect(context.protocolTransport == nil)
+        context.configureProtocolExecution(
+          flavor: .local, bundleID: app + suffix, bundleFlavor: other.rawValue)
+        #expect(context.protocolTransport == nil)
+      }
+    }
+    context.configureProtocolExecution(flavor: .local, bundleID: nil, bundleFlavor: nil)
+    #expect(context.protocolTransport == nil)
+  }
+
   @Test func protocolCoordinatorRequiresObservationAndReconcilesWithoutResending() async throws {
     let rig = try await Self.protocolRig()
     defer { Task { await rig.close() } }

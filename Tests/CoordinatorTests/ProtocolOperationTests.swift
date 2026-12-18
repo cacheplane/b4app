@@ -25,6 +25,10 @@ enum ProtocolOperationTests {
     func start() async throws -> ThreadStart.Result {
       try await sessions.threadStart(params, operationId: operation, fromAnotherDevice: false)
     }
+    await #expect(throws: WorkspaceError.self) {
+      try await sessions.threadStart(params, operationId: operation, fromAnotherDevice: true)
+    }
+    #expect(await peer.creations.isEmpty)
     // First create loses its reply. The next one succeeds but subscription is refused.
     await #expect(throws: WorkspaceError.self) { try await start() }
     await #expect(throws: WorkspaceError.self) { try await start() }
@@ -58,6 +62,14 @@ enum ProtocolOperationTests {
       try scope.database.protocolRecoveryFence(
         profile: profile.profile, threadId: id, admission: profile.admission
       ).revision
+    }
+    await #expect(throws: WorkspaceError.self) {
+      try await sessions.turnSend(
+        .init(threadId: id, text: "hello"), operationId: operation, fromAnotherDevice: true)
+    }
+    await #expect(throws: WorkspaceError.self) {
+      try await sessions.turnInterrupt(
+        .init(threadId: id), operationId: UUID().uuidString, fromAnotherDevice: true)
     }
     let before = try revision()
     let stopping = try await sessions.turnInterrupt(.init(threadId: id), operationId: UUID().uuidString)

@@ -95,31 +95,24 @@ struct ComposerPickerRow: View {
   @ViewBuilder private var place: some View {
     switch source {
     case .draft(let draft):
-      if draft.isRemoteB4 {
-        // A remote B4 has no environment; the runtime menu is the way back to one.
-        PickerLabel(text: "No folder")
-          .accessibilityLabel("Environment")
-          .accessibilityValue("No folder")
-          .accessibilityIdentifier("picker-place")
-      } else {
-        let text = placeText(draft)
-        Button {
-          #if os(iOS)
-            showingPlaces = true
-          #else
-            openPlaces()
-          #endif
-        } label: {
-          // A new choice fades up into the label.
-          PickerLabel(text: text, swaps: true)
-        }
-        .buttonStyle(.plain)
-        .quietPicker()
-        .animation(.easeOut(duration: 0.18), value: text)
-        .accessibilityLabel("Environment")
-        .accessibilityValue(text)
-        .accessibilityIdentifier("picker-place")
+      // A folderless agent can be the only runtime here. Keep a path back to managed projects.
+      let text = draft.isRemoteB4 ? "No folder" : placeText(draft)
+      Button {
+        #if os(iOS)
+          showingPlaces = true
+        #else
+          openPlaces()
+        #endif
+      } label: {
+        // A new choice fades up into the label.
+        PickerLabel(text: text, swaps: true)
       }
+      .buttonStyle(.plain)
+      .quietPicker()
+      .animation(.easeOut(duration: 0.18), value: text)
+      .accessibilityLabel("Environment")
+      .accessibilityValue(text)
+      .accessibilityIdentifier("picker-place")
     case .thread(let thread):
       PickerLabel(text: placeText(thread))
         .accessibilityLabel("Environment")
@@ -230,10 +223,8 @@ struct ComposerPickerMenu: View {
   @ViewBuilder private var place: some View {
     switch source {
     case .draft(let draft):
-      // A remote B4 has no environment; the runtime menu is the way back to one.
       let text = draft.isRemoteB4 ? "No folder" : ComposerSummary.placeText(draft)
       Button(text) { openPlaces() }
-        .disabled(draft.isRemoteB4)
         .accessibilityLabel("Environment, \(text)")
         .accessibilityIdentifier("menu-place")
     case .thread(let thread):
@@ -602,8 +593,8 @@ enum PickerMenus {
   ) -> (harness: [Connection], local: [Connection], remote: [Connection]) {
     (
       offered.filter { $0.kind == .claude } + offered.filter { $0.kind == .codex },
-      offered.filter { $0.kind == .b4 && $0.b4Mode != .remote },
-      offered.filter { $0.kind == .b4 && $0.b4Mode == .remote }
+      offered.filter { !$0.kind.usesHarnessControls && $0.b4Mode != .remote },
+      offered.filter { !$0.kind.usesHarnessControls && $0.b4Mode == .remote }
     )
   }
 }

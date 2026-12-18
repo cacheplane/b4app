@@ -98,7 +98,7 @@ export class RuntimeClient {
   }
 }
 
-export async function startRuntimeFixture({ parentDirectory = tmpdir(), artifactDirectory, onCreate, signal } = {}) {
+export async function startRuntimeFixture({ parentDirectory = tmpdir(), artifactDirectory, onCreate, signal, interactive = false } = {}) {
   const root = await mkdtemp(join(parentDirectory, 'b4aimock-'));
   await chmod(root, 0o700);
   const mock = new LLMock({ host: '127.0.0.1', port: 0, strict: true, strictToolArguments: true });
@@ -108,6 +108,8 @@ export async function startRuntimeFixture({ parentDirectory = tmpdir(), artifact
     onCreate?.(fixture);
     signal?.throwIfAborted();
     await cp(join(packageDir, 'project'), root, { recursive: true });
+    // Only the opt-in coordinator probe lets the route ask the user about fixture_guarded.
+    if (interactive) await writeFile(join(root, 'b4.config.ts'), 'export default { appDir: "src/app" };');
     await writeFile(join(root, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
     await symlink(join(packageDir, 'node_modules'), join(root, 'node_modules'), 'dir');
     mock.loadFixtureFile(join(packageDir, 'fixtures/responses.json'));

@@ -7,15 +7,34 @@ extension ConnectionKind {
   var usesHarnessControls: Bool { self == .codex || self == .claude }
 }
 
+extension Connection {
+  /// Attached and remote profiles have no workspace folder. Managed agents stay in their environment.
+  var isStandaloneAgent: Bool { kind == .agentProtocol && environmentId == nil }
+}
+
 extension WorkspaceModel {
+  /// Catalog profiles do not use the harness status check. The coordinator revalidates
+  /// enrollment, credentials, account proof and managed server readiness before access.
+  func canUseLocalProtocol(_ connection: Connection) -> Bool {
+    guard localProtocolExecution, !relaysThroughHub, connection.enabled,
+      connection.kind == .agentProtocol, connection.peerProfile == .b4,
+      connection.ownerDeviceId == nil, connection.protocolRetiredAt == nil,
+      connection.agentId?.isEmpty == false, connection.authMode != nil
+    else { return false }
+    switch connection.b4Mode {
+    case .managedLocal: return connection.environmentId != nil && connection.localServerId != nil
+    case .attachedLocal, .remote: return connection.environmentId == nil && connection.localServerId == nil
+    case nil: return false
+    }
+  }
+
   /// The environments a thread can be started in, the one with the newest thread activity first. The Mac
   /// offers every environment; the phone those whose owning Mac is known.
   var startEnvironments: [WorkEnvironment] {
     relaysThroughHub ? filterEnvironments.filter { $0.ownerDeviceId != nil } : filterEnvironments
   }
 
-  /// Ready harness connections for an environment. Historical B4 and staged protocol profiles cannot
-  /// start conversations. The phone offers only the connections of the Mac that owns the environment.
+  /// The phone offers only harness connections of the Mac that owns the environment.
   public func startConnections(for environment: WorkEnvironment) -> [Connection] {
     let owner = environment.ownerDeviceId
     if relaysThroughHub, owner == nil { return [] }
@@ -23,14 +42,15 @@ extension WorkspaceModel {
       if relaysThroughHub, connection.ownerDeviceId != owner { return false }
       switch connection.kind {
       case .codex, .claude: return true
-      case .b4, .agentProtocol: return false
+      case .agentProtocol: return connection.environmentId == environment.id
+      case .b4: return false
       }
     }
   }
 
-  /// Kept for existing composer callers. Historical B4 connections are never new-thread choices.
+  /// Folderless B4 agents are also available from an environment's runtime menu.
   public var remoteB4Connections: [Connection] {
-    []
+    conversationReadyConnections.filter(\.isStandaloneAgent)
   }
 
   /// The connections a start with no environment may use. On the Mac, a ready Codex or Claude connection
@@ -39,7 +59,7 @@ extension WorkspaceModel {
   /// Claude connections of the primary Mac, which makes the folder; none when no Mac is known.
   public var startConnectionsWithoutEnvironment: [Connection] {
     let harness = conversationReadyConnections.filter { $0.kind == .codex || $0.kind == .claude }
-    guard relaysThroughHub else { return harness }
+    guard relaysThroughHub else { return harness + remoteB4Connections }
     guard let primary = primaryHostId else { return [] }
     return harness.filter { $0.ownerDeviceId == primary }
   }
@@ -105,6 +125,7 @@ extension WorkspaceModel {
   public var newThreadEntryReason: String? {
     guard relaysThroughHub else {
       return startConnectionsWithoutEnvironment.isEmpty
+        && !startEnvironments.contains(where: { !startConnections(for: $0).isEmpty })
         ? "Add a ready Codex connection first" : newThreadDisabledReason
     }
     // "No folder" goes to the primary Mac.

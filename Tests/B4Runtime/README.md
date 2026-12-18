@@ -21,7 +21,7 @@ Closing stdin or sending SIGTERM cancels startup/current readiness polling, seri
 
 ## Coordinator qualification
 
-Run this opt-in check from the app root on macOS. It starts the published server with aimock, runs only the Swift coordinator probe and checks the provider and tool counts. The Swift test uses an isolated workspace and a simulated account.
+Run this opt-in check from the app root on macOS. It starts the published server with aimock, runs only the Swift coordinator probe and checks the provider and tool counts. The Swift test uses an isolated workspace, simulated account and the local coordinator bundle identity. It checks streaming, reopening without resending, interruption during a held tool and interactive permission decisions. Only this fixture enables prompts for the guarded tool. The ledger must contain one approved call and no denied call.
 
 ```bash
 ./Scripts/fetch-postgres.sh

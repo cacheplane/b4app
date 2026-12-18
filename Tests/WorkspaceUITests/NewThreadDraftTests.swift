@@ -886,6 +886,50 @@ enum Phone {
 
   // MARK: The Mac
 
+  @Test func localProtocolComposerOffersOnlyOwnedB4AndClearsHarnessChoices() async throws {
+    let transport = ScriptedTransport()
+    var attached = HistoricalActionFixture.staged(owner: nil)
+    attached.peerProfile = .b4
+    attached.b4Mode = .attachedLocal
+    attached.status = .unconfigured
+    attached.target = "http://127.0.0.1:8000"
+    var managed = attached
+    managed.id = "managed"
+    managed.b4Mode = .managedLocal
+    managed.localServerId = "server"
+    managed.environmentId = "p1"
+    var generic = HistoricalActionFixture.staged(owner: nil)
+    generic.id = "generic"
+    var mirror = attached
+    mirror.id = "other"
+    mirror.ownerDeviceId = "other-mac"
+    let model = try await Phone.macModel(
+      transport, connections: [attached, managed, generic, mirror])
+    defer { Task { await model.disconnect() } }
+    let thread = HistoricalActionFixture.read(attached).thread
+    #expect(model.conversationReadyConnections.isEmpty)
+    #expect(model.runtimeUnavailableReason(for: thread) != nil)
+    model.localProtocolExecution = true
+    #expect(model.runtimeUnavailableReason(for: thread) == nil)
+    #expect(model.startConnectionsWithoutEnvironment.map(\.id) == [attached.id])
+    #expect(model.startConnections(for: Phone.p1).map(\.id) == [managed.id])
+    #expect(model.startConnections(for: Phone.p2).isEmpty)
+    let draft = NewThreadDraft(model: model, environmentId: "p1")
+    #expect(PickerMenus.runtimeSections(draft.connections).local.map(\.id).contains(managed.id))
+    draft.selectRuntime(connectionId: attached.id, model: "unused")
+    #expect(draft.environmentId == nil && draft.folder == nil && draft.model == nil)
+    #expect(draft.connectionId == attached.id)
+    draft.selectEnvironment("p1")
+    #expect(draft.connectionId == managed.id)
+    draft.selectRuntime(connectionId: managed.id, model: "unused")
+    draft.text = "hello"
+    try #require(draft.canSend)
+    let call = try await Phone.land(draft, model, transport, environmentId: "p1", folder: nil)
+    #expect(call.params["connectionId"] == .string(managed.id))
+    #expect(call.params["environmentId"] == "p1")
+    for key in ["folder", "model", "permission"] { #expect(call.params[key] == nil) }
+  }
+
   @Test func macOffersCurrentHarnessesAndIgnoresHistoricalAndStagedDraftChoices() async throws {
     let transport = ScriptedTransport()
     let connections = Phone.macConnections + [HistoricalActionFixture.staged(owner: nil)]
