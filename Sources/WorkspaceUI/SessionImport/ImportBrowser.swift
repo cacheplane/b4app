@@ -396,7 +396,9 @@
             client, hello in
             guard hello.sessionPreviewVersion == 1 else { return .unavailable }
             let excerpt = try await self.retryCapacity {
-              try await client.request(ThreadPreview.self, params, options: .init(timeout: .seconds(4)))
+              try await client.request(
+                ThreadPreview.self, params,
+                options: .init(timeout: SessionPreviewBudget.clientTimeout(for: row.source.kind)))
             }
             try await self.verifyAccount(client)
             return excerpt

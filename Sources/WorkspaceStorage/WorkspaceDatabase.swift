@@ -428,6 +428,9 @@ public final class WorkspaceDatabase: Sendable {
   /// on `t`.
   static let threadWithActivity = """
     SELECT t.*, jsonb_build_object(
+      'hasMessagesWithoutTurn', CASE WHEN lt."id" IS NULL THEN EXISTS (
+        SELECT 1 FROM "displayItems" WHERE "threadId" = t."id" AND "role" IN ('user', 'assistant'))
+        ELSE false END,
       'latestTurnId', lt."id",
       'latestTurnStatus', lt."status",
       'latestTurnOutcome', lt."outcome",

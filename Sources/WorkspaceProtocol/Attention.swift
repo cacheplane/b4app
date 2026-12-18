@@ -38,6 +38,8 @@ extension RuntimeRequestKind {
 /// What a thread has been doing, computed on read from its turns and runtime requests (never a
 /// database column).
 public struct ThreadActivity: Codable, Sendable, Equatable {
+  /// Imported messages can precede the first local turn. Older peers omit this field.
+  public var hasMessagesWithoutTurn: Bool = false
   /// The latest turn by `createdAt`, ties by `id`.
   public var latestTurnId: String?
   public var latestTurnStatus: TurnStatus?
@@ -76,12 +78,14 @@ public struct ThreadActivity: Codable, Sendable, Equatable {
   }
 
   private enum CodingKeys: String, CodingKey {
-    case latestTurnId, latestTurnStatus, latestTurnOutcome, pendingRequests, pendingApprovals, openWork,
+    case hasMessagesWithoutTurn, latestTurnId, latestTurnStatus, latestTurnOutcome, pendingRequests,
+      pendingApprovals, openWork,
       runningTasks, failedTasks, lastActivityAt
   }
 
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
+    hasMessagesWithoutTurn = try c.decodeIfPresent(Bool.self, forKey: .hasMessagesWithoutTurn) ?? false
     latestTurnId = try c.decodeIfPresent(String.self, forKey: .latestTurnId)
     latestTurnStatus = try c.decodeIfPresent(TurnStatus.self, forKey: .latestTurnStatus)
     latestTurnOutcome = try c.decodeIfPresent(TurnOutcome.self, forKey: .latestTurnOutcome)

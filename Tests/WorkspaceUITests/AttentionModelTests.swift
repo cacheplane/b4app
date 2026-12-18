@@ -720,6 +720,10 @@ private struct AttentionDocument: Decodable {
     #expect(model.reasonLine(for: stopped) == "Stopped \(ago)")
     #expect(model.reasonLine(for: working) == "Working")
     #expect(model.reasonLine(for: read1) == "Read")
+    let history = try JSONCoding.decoder.decode(
+      ThreadActivity.self,
+      from: Data(#"{"hasMessagesWithoutTurn":true,"lastActivityAt":"2026-12-17","pendingRequests":0}"#.utf8))
+    #expect(model.reasonLine(for: thread("import", activity: history)) == "Read")
     #expect(model.reasonLine(for: fresh) == "No messages yet")
     #expect(model.reasonLine(for: bare) == "No messages yet")
   }

@@ -9,7 +9,9 @@ import WorkspaceProtocol
 @Suite(.serialized) struct SessionDiscoveryTests {
   @Test(arguments: [ConnectionKind.codex, .claude])
   func browsingNeverAdoptsAndOwnershipTracksTheCurrentThread(_ kind: ConnectionKind) async throws {
-    let h = try await Harness.start()
+    let slow = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: slow) }
+    let h = try await Harness.start(extraEnvironment: ["FAKE_CLAUDE_SLOW_AUTH_FILE": slow.path])
     do {
       let c = try await (kind == .codex ? h.addCodex() : h.addClaude())
       let db = h.coordinator.database
@@ -45,7 +47,10 @@ import WorkspaceProtocol
         connectionId: c.id, nativeSessionId: id, workingDirectory: cwd,
         expectedAccountId: h.coordinator.scope.account.id, expectedProfileRevision: c.profileRevision,
         expectedNativeScope: try #require(c.nativeScope))
+      // Two successful scope probes can take longer than four seconds together.
+      if kind == .claude { try Data().write(to: slow) }
       let result = try await h.client.request(ThreadPreview.self, preview)
+      if kind == .claude { try FileManager.default.removeItem(at: slow) }
       #expect(
         result
           == (kind == .codex
@@ -67,6 +72,10 @@ import WorkspaceProtocol
         options: .init(operationId: op)
       ).thread
       await #expect(throws: WorkspaceError.self) { try await h.client.request(ThreadPreview.self, preview) }
+      let listed = try #require(try db.listThreads().first)
+      #expect(thread.activity == listed.activity)
+      #expect(listed.activity?.latestTurnId == nil)
+      #expect(listed.activity?.hasMessagesWithoutTurn == true)
       let owned = try await browse()
       #expect(owned.state == .owned && owned.ownerThreadId == thread.id)
       _ = try db.updateThread(id: thread.id) { $0.archived = true }

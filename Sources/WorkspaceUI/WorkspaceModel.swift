@@ -639,7 +639,10 @@ public final class WorkspaceModel {
       // The phone does not call a turn on an offline Mac working; its state stays as synced.
       return activeTurnLabel(for: thread) ?? "Working"
     case .quiet:
-      return thread.activity?.latestTurnId == nil ? "No messages yet" : "Read"
+      if let activity = thread.activity, activity.latestTurnId != nil || activity.hasMessagesWithoutTurn {
+        return "Read"
+      }
+      return "No messages yet"
     }
   }
 

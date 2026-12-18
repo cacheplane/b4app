@@ -25,7 +25,8 @@
       try validate()
       let epoch = try await main.ready().epoch
       try validate()
-      let deadline = ContinuousClock.now + (preview ? .seconds(4) : .seconds(5))
+      let deadline =
+        ContinuousClock.now + (preview ? SessionPreviewBudget.clientTimeout(for: source.kind) : .seconds(5))
       let client = WorkspaceClient(transport: try await provider())
       let timer = Task {
         try await Task.sleep(until: deadline, clock: .continuous)

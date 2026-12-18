@@ -70,7 +70,16 @@ public protocol SessionPreviewing: Sendable {
 }
 
 public enum SessionPreviewBudget {
-  public static let timeout: Duration = .seconds(3)
+  /// Claude verifies account scope twice around its file read, just as in discovery.
+  public static func timeout(for kind: ConnectionKind) -> Duration {
+    kind == .claude ? SessionDiscoveryBudget.timeout : .seconds(3)
+  }
+
+  /// Leave room for the local socket handshake and the final account check.
+  public static func clientTimeout(for kind: ConnectionKind) -> Duration {
+    timeout(for: kind) + .seconds(1)
+  }
+
   public static let maximumBytes = 4096
   public static let busy = WorkspaceError(
     .protocolInvalid, "Close the original session first.", details: ["reason": "native_session_busy"])

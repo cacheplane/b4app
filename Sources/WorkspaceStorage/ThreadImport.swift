@@ -106,6 +106,8 @@ extension WorkspaceDatabase {
         #"INSERT INTO settings ("key", "value") VALUES ($1, to_jsonb($2::text))"#,
         [Self.importKey(bound.id), directory])
       _ = try mergeSnapshotItems(c, threadId: bound.id, items: items)
+      // Publish the same history indicator as a subsequent list or read.
+      bound.activity = try threadWithActivity(c, id: bound.id)?.activity
       return (bound, created)
     }
   }

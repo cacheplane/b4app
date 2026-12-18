@@ -42,6 +42,21 @@ func change(
 }
 
 @Suite struct MirrorStoreTests {
+  @Test func messagesCanArriveWithoutALocalTurn() throws {
+    let store = try MirrorStore.inMemory()
+    _ = try store.apply(fixtureAsStored().filter { ["connections", "threads"].contains($0.table) })
+    func hasMessages() throws -> Bool? {
+      let thread = try #require(try store.thread(id: "thread-1"))
+      #expect(thread.activity?.latestTurnId == nil)
+      return thread.activity?.hasMessagesWithoutTurn
+    }
+    #expect(try hasMessages() != true)
+    _ = try store.apply([change("displayItems", "x", "insert", value: itemJSON(threadId: "thread-1"))])
+    #expect(try hasMessages() == true)
+    _ = try store.apply([change("displayItems", "x", "delete", seq: 1001)])
+    #expect(try hasMessages() != true)
+  }
+
   @Test func protocolMirrorReceivesOnlyPublicPresentation() throws {
     let store = try MirrorStore.inMemory()
     let wire = try fixtureAsStored(name: "agent-protocol")

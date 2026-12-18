@@ -90,6 +90,26 @@
 
     private func row(_ item: DisplayItem) -> TranscriptRow { TranscriptRow(item: item, streams: streams) }
 
+    @Test func importedCodexPromptDrawsItsTextBlocks() {
+      let imported = item(
+        "native", turn: nil, role: .user, type: "userMessage",
+        payload: [
+          "content": [
+            ["type": "text", "text": "First line"],
+            ["type": "image", "text": "Ignore this block"],
+            ["type": "text", "text": "Second line"],
+          ]
+        ])
+      let plain = item(
+        "plain", turn: nil, role: .user, type: "userMessage",
+        payload: ["text": "First line\nSecond line"])
+      #expect(TranscriptRow.userText(imported) == "First line\nSecond line")
+      var both = imported
+      both.payload = ["text": "Original", "content": [["type": "text", "text": "Duplicate"]]]
+      #expect(TranscriptRow.userText(both) == "Original")
+      #expect(height(row(imported)) == height(row(plain)))
+    }
+
     private func line(
       counted: Int = 4, failed: Int = 0, state: DenseTranscript.ActivityLine.State = .ended,
       name: String? = nil, folded: Int = 1, duration: Int? = nil, messages: Int = 0
