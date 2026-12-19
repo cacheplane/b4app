@@ -134,7 +134,7 @@ private func onMiddleTab(_ transport: ScriptedTransport) async throws -> Workspa
     needing.activity?.pendingRequests = 1
     transport.setRead(read(needing))
     transport.emit(try .threadUpdated(needing))
-    try await waitUntil("p popped in") { model.tabs.ids == ["t1", "p"] }
+    try await waitUntil("p popped in") { model.tabs.ids == ["p", "t1"] }
     await model.neighbourRefresh?.value
     #expect(model.neighbourDetails.keys.sorted() == ["p"])
   }

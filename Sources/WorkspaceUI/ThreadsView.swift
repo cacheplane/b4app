@@ -73,7 +73,20 @@ struct ThreadDetailView: View {
           // scroll view and never reaches the transcript; `BarScrim` fades the text under the glass.
           ThreadPager(model: model, live: live, composing: composing)
             .safeAreaBar(edge: .bottom, spacing: 0) {
-              if let live { bottom(live).background { BarScrim() } }
+              // Keep the strip and its glass namespace alive while the next draft loads.
+              // Never show the previous thread's controls on the new page.
+              VStack(spacing: 0) {
+                if let live {
+                  bottom(live)
+                } else {
+                  Color.clear.frame(height: LLA.Metrics.control + 2 * LLA.Space.s)
+                }
+                ThreadTabStrip(model: model, hidden: composing)
+                  .padding(.horizontal, LLA.Metrics.margin)
+                  .padding(.bottom, composing ? 0 : LLA.Space.s)
+                  .frame(maxWidth: LLA.Metrics.column)
+              }
+              .background { BarScrim() }
             }
             .onPreferenceChange(ComposerFocusKey.self) { composing = $0 }
         #endif

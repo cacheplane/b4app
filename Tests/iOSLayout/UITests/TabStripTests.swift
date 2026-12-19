@@ -1,7 +1,7 @@
 import XCTest
 
 /// The iPhone's tab strip (D-288, amended by the Codex async questions design): a glass strip of the
-/// open threads under the composer, the one on screen a filled pill (`tab-current`); a tap switches to
+/// open threads under the composer, the one on screen an expanded glass pill (`tab-current`); a tap switches to
 /// a tab, a long press closes one, and the strip goes while the keyboard is up.
 final class TabStripTests: XCTestCase {
   private let first = ("thread-1", "Fix the login bug")
@@ -48,7 +48,71 @@ final class TabStripTests: XCTestCase {
     app.descendants(matching: .any).matching(identifier: id).firstMatch
   }
 
-  @MainActor func testStripHoldsTheOtherTabs() {
+  @MainActor func testNotificationRevealsLeadingAlert() {
+    continueAfterFailure = false
+    let app = XCUIApplication()
+    app.launchEnvironment = [
+      "LAYOUT_SCREEN": "tab-alert", "LAYOUT_NOTICE": "healthy", "LAYOUT_OPEN_ALERT": "1",
+    ]
+    app.launch()
+    XCTAssertTrue(element(app, "fixture.tabs-open").appears(within: 60))
+    let alert = element(app, "tab-current")
+    XCTAssertTrue(alert.isSelected)
+    XCTAssertEqual(alert.label, "Restore the last draft")
+    let short = element(app, "tab-thread-11")
+    let long = element(app, "tab-thread-10")
+    XCTAssertEqual(short.label, "Polish")
+    XCTAssertEqual(long.label, "Investigate slow startup")
+    XCTAssertGreaterThanOrEqual(short.frame.width, 80)
+    XCTAssertLessThan(short.frame.width, long.frame.width)
+    XCTAssertLessThanOrEqual(long.frame.width, 96)
+    XCTAssertLessThanOrEqual(alert.frame.width, 164)
+    XCTAssertLessThan(element(app, "tab-thread-1").frame.maxX, 0)
+    app.buttons["fixture.open-notification"].tap()
+    XCTAssertTrue(app.navigationBars.staticTexts[first.1].appears(within: 10))
+    XCTAssertTrue(alert.wait(for: \.label, toEqual: first.1, timeout: 5))
+    XCTAssertTrue(alert.isHittable)
+    XCTAssertGreaterThanOrEqual(alert.frame.minX, 0)
+    XCTAssertLessThan(alert.frame.minX, element(app, "tab-thread-2").frame.minX)
+    shot(app, "tab-alert-selected")
+
+    // Browsing keeps the approval active. A second notification reveals the same tab again.
+    let y = alert.frame.midY / app.frame.height
+    let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: y))
+    start.press(
+      forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: y)),
+      withVelocity: .slow, thenHoldForDuration: 0.2)
+    XCTAssertLessThan(alert.frame.maxX, 0)
+    XCTAssertTrue(alert.isSelected)
+    XCTAssertTrue(app.navigationBars.staticTexts[first.1].exists)
+    app.buttons["fixture.open-notification"].tap()
+    XCTAssertTrue(alert.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    XCTAssertTrue(alert.isSelected)
+    app.terminate()
+  }
+
+  @MainActor func testHiddenQuestionLeadsTheStrip() {
+    continueAfterFailure = false
+    let app = XCUIApplication()
+    app.launchEnvironment = [
+      "LAYOUT_SCREEN": "tab-alert", "LAYOUT_NOTICE": "healthy", "LAYOUT_TABS": "thread-3,thread-2",
+    ]
+    app.launch()
+    XCTAssertTrue(element(app, "fixture.tabs-open").appears(within: 60))
+    let hide = app.buttons["async-question-hide"]
+    XCTAssertTrue(hide.appears(within: 10))
+    hide.tap()
+    let alert = app.buttons["tab-alert-question"]
+    XCTAssertTrue(alert.appears(within: 10))
+    XCTAssertTrue(alert.isHittable)
+    XCTAssertLessThan(alert.frame.minX, element(app, "tab-thread-1").frame.minX)
+    alert.tap()
+    XCTAssertTrue(hide.appears(within: 10))
+    XCTAssertTrue(alert.disappears(within: 5))
+    app.terminate()
+  }
+
+  @MainActor func testStripExpandsTheSelectedTab() {
     let app = launch()
     open(app, first)
     back(app)
@@ -62,6 +126,10 @@ final class TabStripTests: XCTestCase {
     XCTAssertTrue(element(app, "tab-\(second.0)").exists)
     XCTAssertFalse(element(app, "tab-\(third.0)").exists, "The thread on screen is not a plain tab")
     XCTAssertTrue(element(app, "tab-current").exists, "The thread on screen is the strip's current tab")
+    let active = element(app, "tab-current")
+    XCTAssertTrue(active.isSelected)
+    XCTAssertGreaterThan(active.frame.width, element(app, "tab-\(second.0)").frame.width)
+    XCTAssertGreaterThanOrEqual(active.frame.height, 44)
     shot(app, "tab-strip")
 
     // A tap switches to the tab.
@@ -96,7 +164,7 @@ final class TabStripTests: XCTestCase {
       forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)))
     XCTAssertTrue(strip.appears(within: 10), "The strip is back once the keyboard is down")
 
-    // Close other tabs keeps only the pressed tab, on screen: no other tab, so no strip.
+    // Close other tabs keeps only the pressed tab, on screen: the strip keeps just that tab.
     element(app, "tab-\(third.0)").press(forDuration: 1)
     let closeOthers = app.buttons["Close other tabs"]
     XCTAssertTrue(closeOthers.appears(within: 5), "The long press offers Close other tabs")
@@ -207,9 +275,6 @@ final class TabStripTests: XCTestCase {
     XCTAssertTrue(nearest.exists)
     XCTAssertTrue(nearest.isHittable, "The tab beside the current tab can be tapped")
     XCTAssertGreaterThan(nearest.frame.width, 150, "The tab's title has room to be read")
-    XCTAssertGreaterThanOrEqual(
-      nearest.frame.minX, strip.frame.minX, "The tab beside the current tab is inside the strip")
-    XCTAssertLessThanOrEqual(nearest.frame.maxX, strip.frame.maxX)
     XCTAssertLessThan(
       nearest.frame.width, strip.frame.width - 60,
       "A tab leaves room in the strip: its width follows the strip's capped text size")
@@ -224,7 +289,7 @@ final class TabStripTests: XCTestCase {
     // The title changes before the strip is drawn again for the new thread: a look 0.1 s after the
     // title found no first tab (run 49438235684), so the strip is waited for, not looked at once.
     XCTAssertTrue(other.appears(within: 10), "The strip holds the first tab")
-    XCTAssertTrue(other.isHittable, "The first tab can be tapped")
+    XCTAssertTrue(element(app, "tab-current").isSelected)
     XCTAssertGreaterThan(other.frame.width, 150, "The first tab's title has room to be read")
     shot(app, "tab-strip-largest-text-middle")
     app.terminate()
