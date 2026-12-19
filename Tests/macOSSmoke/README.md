@@ -4,12 +4,13 @@ Run `./Scripts/test-macos-smoke.sh` on an Apple Silicon Mac with Xcode 26, Xcode
 
 The harness mounts the shipped `WorkspaceRootView` and connects over the real client/socket to a separate fixture host running the real coordinator. Current-runtime interactions use the existing deterministic fake Codex. Historical B4 rows are inserted into the host's owned account database as cached facts, without starting a legacy endpoint, Node, a model provider, or the dormant Agent Protocol client. Every journey has a fresh private `/tmp/b4smk-*` root, and the runner closes its own host at teardown. The installed app, owner account, Keychain and LaunchAgents are outside this suite.
 
-Five tests (D-244; the fifth journey is renamed for D-240's historical read-only policy):
+The suite includes these journeys (D-244, D-240).
 
 | Test | What it drives |
 | --- | --- |
 | `RecoverySmokeTests.testDesktopDarkRecovery` | An archived session at the desktop size in dark appearance: open through the sidebar, send once, Details, the recovery text against a rendered reference, Check again and Dismiss, relaunch to the persisted draft; protocol reads confirm one failed attempt and no native `turn/start` |
 | `HistoricalCacheSmokeTests.testDesktopDarkHistoricalCacheAndCurrentNative` | A genuine current fake-Codex thread: visible held partial deltas, Stop with a cancelled outcome and retained partial, native approval and one completed command item, cache reads and UI relaunch without resend, then an explicit continuation in the same native thread. A separate historical B4 cache stays readable with exact opaque identities, tool/task payloads, pending requests, unknown outcome and editable unsent draft; execution and answer controls must be disabled with a visible historical read-only reason, while Check again remains enabled and reads the historical cache without native execution. Native request journals, local reads and host database snapshots check these facts; the two historical requests have distinct fixed timestamps matching the database's creation-time ordering. |
+| `PaletteSmokeTests.testFindReadsAnArchivedReplyAgainAfterAnotherClientMarksItUnread` | Find opens a workspace-archived reply. Another key window takes focus while a second client marks the reply unread. Returning focus and reopening after another reset each advance the stored marker without restoring the thread. |
 | `PaletteSmokeTests.testPaletteAndSlashByKeyboard` | The command palette and the composer's `/` list by real keys: Find, Commands, thread actions, Rename, completions and the cursor afterwards |
 | `ReadingSmokeTests.testALongThreadShowsEarlierRowsOnRequest` | A thread longer than the transcript's window opens at its end; "Show earlier" draws the rest and the reader stays in place |
 | `FixtureLifetimeTests.testHostExitsWhenItsOwnerPipeCloses` | Closing the runner's ownership pipe stops the fixture host without a signal |

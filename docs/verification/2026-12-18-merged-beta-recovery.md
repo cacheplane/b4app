@@ -27,3 +27,17 @@ The owner confirmed that the physical iPhone's notification list contained “Im
 After the read synced, the owner verified that the Maple alert disappeared from the physical iPhone's Notification Center without tapping or dismissing it and without reopening B4. This confirms automatic withdrawal on hardware. No additional turn was needed. The temporary Mac notification checker was removed.
 
 On the verification branch, 62 attention model and mirror notification tests passed. The new fixture opened an archived thread both while active and while behind another window. The model left the hidden reply unread and sent one read for the latest turn when visible, preserving the archive in both cases. The fixture supplies the visibility flag directly. It does not exercise macOS window activation.
+
+### Archived read-on-focus investigation
+
+The earlier physical check did not establish why that particular automated open stayed unread. A separate, reproducible failure involved a reply already read once by the same window. The old model kept suppressing the read after another client cleared the marker. Both the refocus and reopen model cases failed before [D-329](../decisions/D-329-read-markers-on-refocus.md). A third case caught a repeat Find selection that left the thread ID unchanged.
+
+The Mac smoke test mounts the shipped workspace view with a private coordinator, PostgreSQL and a seeded completed reply. It opens a workspace-archived thread from Find and checks the marker through an independent client. A second window takes focus while the client marks the reply unread. An observer waits until the hidden detail has received the change. The test confirms the marker is still empty, closes that window and waits for the stored marker. It then leaves the thread, clears the marker again and reopens through Find. All reads check that the thread remains archived.
+
+The first local launch timed out enabling automation before any test ran. After the runner started, the original model passed first open but failed on refocus. The patched model passed the same journey. The test supplies neither the visibility flag nor the positive read marker. It uses fixture history and no live provider calls.
+
+A wider UI run exposed a second failure. An outstanding refresh could replace the new read marker with an old unread snapshot. A model test held both responses and reproduced the failure in both completion orders. The fix keeps the intervening marker in both the sidebar and the open detail when the snapshot still carries the starting value.
+
+The final shared UI and mirror run passed 1,507 tests in 137 suites. The archived journey passed in all three full Mac smoke runs on the patched model. In the run alongside the Swift tests, a separate keyboard import case timed out waiting for Escape to leave review. The standalone rerun passed all nine Mac tests without changes to import. Strict Swift lint and the documentation index check passed.
+
+To repeat locally, run `swift test --filter 'WorkspaceUITests|WorkspaceMirrorTests'` and then `./Scripts/test-macos-smoke.sh B4APP_SMOKE_DESKTOP_WIDTH=1000`. The two-window case is `PaletteSmokeTests.testFindReadsAnArchivedReplyAgainAfterAnotherClientMarksItUnread`. The installed beta predates this fix.
