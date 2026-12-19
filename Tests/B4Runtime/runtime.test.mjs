@@ -94,7 +94,7 @@ test('real B4 settles a tool its permissions refuse as denied, on the stream and
   fixture.assertProviderRequests();
 });
 
-test('Stop drains an active tool and survives restart without another model step', { timeout: 90_000 }, async (t) => {
+test('Stop drains the tool and a fresh turn after restart does not repeat it', { timeout: 90_000 }, async (t) => {
   const { fixture, client, thread } = await setup(t);
   const path = `/threads/${thread.thread_id}`;
   const ledger = join(fixture.root, 'tool-calls.jsonl');
@@ -133,6 +133,12 @@ test('Stop drains an active tool and survives restart without another model step
   assert.equal((await client.request(`/runs/${runId}`)).status, 'interrupted');
   assert.deepEqual(await fixture.toolCalls(), [{ query: 'hold-for-stop' }]);
   assert.equal(fixture.assertProviderRequests().length, 1);
+
+  const followUp = await Array.fromAsync(client.send(thread.thread_id, 'smoke-after-restart'));
+  assert.notEqual(followUp.at(-1).b4.runId, runId);
+  assert.equal(text(followUp), 'The same conversation continued after restart.');
+  assert.deepEqual(await fixture.toolCalls(), [{ query: 'hold-for-stop' }]);
+  assert.equal(fixture.assertProviderRequests().length, 2);
 });
 
 test('real B4 restart retains the same thread and continues without replaying a turn', { timeout: 90_000 }, async (t) => {
