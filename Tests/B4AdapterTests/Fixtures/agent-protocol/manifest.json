@@ -1,15 +1,15 @@
 {
   "package": {
     "name": "@b4run/sdk",
-    "version": "0.15.11",
+    "version": "0.15.12",
     "status": "published npm",
-    "sha256": "f8d9326ffe2e3378d3b9dbdcb2c4ef3f40f7f5c4d1cb1a967f7aeb0a40ce3101",
-    "sourceRevision": "0e296d76b3d26476d1d25da4fc7f65e76b4f1ae0",
-    "sourceRevisionNote": "B4.run v0.15.11. Requalify on source or archive changes."
+    "sha256": "eae25d8abccc39be601cb6a498487838e0acb06d3e680c213922080f883a6c08",
+    "sourceRevision": "5f02a890744cfb18cc8edefbe0b54c8f3ffd76c3",
+    "sourceRevisionNote": "B4.run v0.15.12. Requalify on source or archive changes."
   },
   "artifactManifest": {
     "filename": "sdk-agent-protocol-artifact-manifest.json",
-    "sha256": "798729fec69e55f63cc7311e1f9a064fbc8756de860dbdb05bdae27fcf2bae24"
+    "sha256": "8d52ec5e0d9fc76cf8e934f24e1472ca36cc8db98775726e75c6a89a5695fb35"
   },
   "source": {
     "repository": "https://github.com/langchain-ai/agent-protocol",
@@ -82,7 +82,7 @@
       "bytes": 224889
     }
   ],
-  "refreshCommand": "python3 - \"$SDK_TARBALL\" \"$SDK_ARTIFACT_MANIFEST\" Tests/B4AdapterTests/Fixtures/agent-protocol <<'B4APP_REFRESH'\nfrom pathlib import Path\nimport hashlib, json, sys, tarfile\npackage, provenance, destination = map(Path, sys.argv[1:])\nexpected_package = \"f8d9326ffe2e3378d3b9dbdcb2c4ef3f40f7f5c4d1cb1a967f7aeb0a40ce3101\"\nexpected_manifest = \"798729fec69e55f63cc7311e1f9a064fbc8756de860dbdb05bdae27fcf2bae24\"\nassert hashlib.sha256(package.read_bytes()).hexdigest() == expected_package\nassert hashlib.sha256(provenance.read_bytes()).hexdigest() == expected_manifest\nrecord = json.loads(provenance.read_bytes())\nassert record[\"tarballSha256\"] == expected_package\nentries = {entry[\"path\"]: entry for entry in record[\"files\"]}\nexpected_files = {\n    \"agent-protocol.schema.json\": \"c233fefc50439ac1c1066ea03e0a1f696c72b361d49bd9e4f9becbcaab0565bd\",\n    \"agent-protocol.fixtures.json\": \"37fb22423bcfd5eeee951f99f5365f4374d8ae85cc25950f8f308a70c3647248\",\n}\ndestination.mkdir(parents=True, exist_ok=True)\nwith tarfile.open(package, \"r:gz\") as archive:\n    for name, expected in expected_files.items():\n        member = \"package/dist/\" + name\n        content = archive.extractfile(member).read()\n        assert hashlib.sha256(content).hexdigest() == entries[member][\"sha256\"] == expected\n        assert len(content) == entries[member][\"bytes\"]\n        (destination / name).write_bytes(content)\nB4APP_REFRESH",
+  "refreshCommand": "python3 - \"$SDK_TARBALL\" \"$SDK_ARTIFACT_MANIFEST\" Tests/B4AdapterTests/Fixtures/agent-protocol <<'B4APP_REFRESH'\nfrom pathlib import Path\nimport hashlib, json, sys, tarfile\npackage, provenance, destination = map(Path, sys.argv[1:])\nexpected_package = \"eae25d8abccc39be601cb6a498487838e0acb06d3e680c213922080f883a6c08\"\nexpected_manifest = \"8d52ec5e0d9fc76cf8e934f24e1472ca36cc8db98775726e75c6a89a5695fb35\"\nassert hashlib.sha256(package.read_bytes()).hexdigest() == expected_package\nassert hashlib.sha256(provenance.read_bytes()).hexdigest() == expected_manifest\nrecord = json.loads(provenance.read_bytes())\nassert record[\"tarballSha256\"] == expected_package\nentries = {entry[\"path\"]: entry for entry in record[\"files\"]}\nexpected_files = {\n    \"agent-protocol.schema.json\": \"c233fefc50439ac1c1066ea03e0a1f696c72b361d49bd9e4f9becbcaab0565bd\",\n    \"agent-protocol.fixtures.json\": \"37fb22423bcfd5eeee951f99f5365f4374d8ae85cc25950f8f308a70c3647248\",\n}\ndestination.mkdir(parents=True, exist_ok=True)\nwith tarfile.open(package, \"r:gz\") as archive:\n    for name, expected in expected_files.items():\n        member = \"package/dist/\" + name\n        content = archive.extractfile(member).read()\n        assert hashlib.sha256(content).hexdigest() == entries[member][\"sha256\"] == expected\n        assert len(content) == entries[member][\"bytes\"]\n        (destination / name).write_bytes(content)\nB4APP_REFRESH",
   "refreshEnvironment": {
     "SDK_TARBALL": "Path to the exact package tarball identified by package.sha256",
     "SDK_ARTIFACT_MANIFEST": "Path to the exact pack artifact manifest identified by artifactManifest.sha256"
