@@ -15,4 +15,5 @@ The fixture now sends the first successful list containing the item before proce
 
 - Under the same 500 ms delay, the adapter confirmed the task, routed its late output and completion to the same ID and observed disappearance on a subsequent list. The original coordinator test passed in 1.44 seconds.
 - Repeated URL and exit-code recovery, clean stop and disappearance through the coordinator at 350, 500, 750, 1000 and 1500 ms. All 15 runs passed.
+- All four local Swift batches passed using the CI filters and parallelism limits (866, 57, 2,575 and 13 tests reported). The [hosted package job](https://github.com/cacheplane/b4app/actions/runs/50542126101/job/155953011785) passed on its first attempt, including the original coordinator case and the four delayed-list cases.
 - These are fixture tests. No live provider, deployed service, product code, timeout or CI retry policy changed.
