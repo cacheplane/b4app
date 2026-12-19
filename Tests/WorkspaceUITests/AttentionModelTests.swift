@@ -591,6 +591,135 @@ private struct AttentionDocument: Decodable {
     try await waitUntil("ended") { !model.streams.isStreaming("i1") }
   }
 
+  @Test(arguments: [true, false])
+  func archivedReplyIsReadOnlyWhenTheDetailIsInFront(onScreen: Bool) async throws {
+    let transport = ScriptedTransport()
+    let archived = thread(
+      "t1", archived: true, readTurnId: "u0",
+      activity: activity(turn: "u1", status: .terminal, outcome: .completed, at: 2))
+    transport.set(threads: [archived])
+    transport.setRead(read(archived, turns: [turn("u0", in: "t1", at: 1), turn("u1", in: "t1", at: 2)]))
+    let model = try await connected(transport, onScreen: onScreen)
+    await model.openThread(id: "t1")
+    #expect(model.detail?.thread.archived == true)
+    if !onScreen {
+      #expect(transport.calls(.threadMarkRead).isEmpty)
+      #expect(model.threads.first?.readTurnId == "u0")
+      model.isDetailOnScreen = true
+    }
+    try await waitUntil("archived reply marked read") {
+      model.threads.first?.readTurnId == "u1" && transport.calls(.threadMarkRead).count == 1
+    }
+    #expect(transport.calls(.threadMarkRead).first?["turnId"]?.stringValue == "u1")
+    #expect(model.threads.first?.archived == true)
+  }
+
+  @Test(arguments: [true, false])
+  func aPeerCanMarkAnArchivedReplyUnreadBeforeRefocus(reopen: Bool) async throws {
+    let transport = ScriptedTransport()
+    let archived = thread(
+      "t1", archived: true, activity: activity(turn: "u1", status: .terminal, outcome: .completed))
+    let cached = read(archived, turns: [turn("u1", in: "t1", at: 1)])
+    transport.set(threads: [archived])
+    transport.setRead(cached)
+    let model = try await connected(transport)
+    await model.openThread(id: "t1")
+    #expect(transport.calls(.threadMarkRead).count == 1)
+
+    if reopen { await model.openNewThread() } else { model.isDetailOnScreen = false }
+    transport.set(threads: [archived])
+    transport.setRead(cached)
+    model.apply(try .threadUpdated(archived))
+    #expect(model.threads.first?.readTurnId == nil)
+    #expect(transport.calls(.threadMarkRead).count == 1)
+    if reopen {
+      await model.openThread(id: "t1")
+    } else {
+      model.isDetailOnScreen = true
+    }
+    try await waitUntil("the same reply acknowledged again") {
+      transport.calls(.threadMarkRead).count == 2 && model.threads.first?.readTurnId == "u1"
+    }
+    #expect(model.threads.first?.archived == true)
+  }
+
+  @Test func remoteUnreadSurvivesPassiveRefreshUntilTheSameThreadIsExplicitlyReopened() async throws {
+    let transport = ScriptedTransport()
+    let archived = thread(
+      "t1", archived: true, activity: activity(turn: "u1", status: .terminal, outcome: .completed))
+    let cached = read(archived, turns: [turn("u1", in: "t1", at: 1)])
+    transport.set(threads: [archived])
+    transport.setRead(cached)
+    let model = try await connected(transport)
+    await model.openThread(id: "t1")
+
+    transport.set(threads: [archived])
+    transport.setRead(cached)
+    model.apply(try .threadUpdated(archived))
+    let refresh = try #require(model.refetchTasks["t1"])
+    await refresh.value
+    #expect(transport.calls(.threadMarkRead).count == 1)
+    #expect(model.threads.first?.readTurnId == nil)
+
+    await model.openThread(id: "t1")
+    #expect(transport.calls(.threadMarkRead).count == 2)
+    #expect(model.threads.first?.readTurnId == "u1")
+  }
+
+  @Test(arguments: [true, false])
+  func aDelayedUnreadRefreshCannotUndoTheReadFromReopening(refreshFirst: Bool) async throws {
+    let transport = ScriptedTransport()
+    let archived = thread(
+      "t1", archived: true, activity: activity(turn: "u1", status: .terminal, outcome: .completed))
+    let cached = read(archived, turns: [turn("u1", in: "t1", at: 1)])
+    transport.set(threads: [archived])
+    transport.setRead(cached)
+    let model = try await connected(transport)
+    await model.openThread(id: "t1")
+    transport.set(threads: [archived])
+    transport.setRead(cached)
+    transport.script(.threadRead, refreshFirst ? [.hold, .hold] : [.hold])
+    model.apply(try .threadUpdated(archived))
+    let pending = try #require(model.refetchTasks["t1"])
+    try await waitUntil("unread refresh in flight") { transport.heldCount(.threadRead) == 1 }
+
+    let opening = Task { await model.openThread(id: "t1") }
+    if refreshFirst {
+      try await waitUntil("both reads in flight") { transport.heldCount(.threadRead) == 2 }
+    } else {
+      await opening.value
+    }
+    let stale = try JSONValue(encoding: cached)
+    #expect(transport.release(.threadRead, with: .result(stale)))
+    await pending.value
+    if refreshFirst {
+      #expect(transport.release(.threadRead, with: .result(stale)))
+      await opening.value
+    }
+    #expect(model.threads.first?.readTurnId == "u1")
+    #expect(model.detail?.thread.readTurnId == "u1")
+    #expect(transport.calls(.threadMarkRead).count == 2)
+  }
+
+  @Test func aLocalUnreadChoiceOnAnArchivedReplySurvivesRefocusing() async throws {
+    let transport = ScriptedTransport()
+    let archived = thread(
+      "t1", archived: true, readTurnId: "u1", activity: activity(turn: "u1", status: .terminal))
+    transport.set(threads: [archived])
+    transport.setRead(read(archived, turns: [turn("u1", in: "t1", at: 1)]))
+    let model = try await connected(transport)
+    await model.openThread(id: "t1")
+    await model.markUnread(id: "t1")
+    model.isDetailOnScreen = false
+    model.isDetailOnScreen = true
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(transport.calls(.threadMarkRead).count == 1)
+    #expect(model.threads.first?.readTurnId == nil)
+    await model.openThread(id: "t1")
+    #expect(transport.calls(.threadMarkRead).count == 2)
+    #expect(model.threads.first?.readTurnId == "u1")
+  }
+
   @Test func aReplyArrivingWhileTheThreadIsNotOnScreenStaysUnreadUntilItIs() async throws {
     let transport = ScriptedTransport()
     let running = thread("t1", readTurnId: "u0", activity: activity(turn: "u1", status: .running, at: 2))

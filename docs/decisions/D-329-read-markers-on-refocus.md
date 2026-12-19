@@ -1,0 +1,6 @@
+## 2026-12-18 (reading a reply another device marked unread)
+
+- **D-329 Deduplicate automatic reads while the same reply stays in front.** Amends D-048. A window used to retain every thread and turn it had marked read until the account closed or that window explicitly marked the thread unread. If another client cleared the shared marker, that window could never acknowledge the same turn again.
+  - The shared model remembers the latest terminal turn it has seen during the current viewing. Opening a thread, including opening the same thread again from Find, or returning the detail to the foreground starts a new check against the current read marker. A passive refresh during the same viewing does not undo a peer's unread choice. An already read turn needs no write.
+  - The initial load and a refresh can finish in either order. If a returned snapshot still carries the read marker from the start of the request, keep any change to that marker made in the meantime. A snapshot with a different marker still updates the view.
+  - A deliberate local Mark as unread still holds through focus changes until an explicit open or a new reply. Background windows and covered details do not issue reads. The same rules apply with archives hidden. No archive flag, sync contract, storage schema or notification policy changes.

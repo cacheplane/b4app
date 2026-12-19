@@ -66,12 +66,39 @@ import WorkspaceUI
         }
       }
       CommandMenu("Fixture") {
+        Button("Show read observer") { ReadObserver.show(model) }
+          .keyboardShortcut("o", modifiers: [.command, .option])
         Button("Render recovery reference") {
           RecoveryReference.show(socket: ProcessInfo.processInfo.environment["SMOKE_SOCKET"] ?? "")
         }
         .keyboardShortcut("r", modifiers: [.command, .option])
       }
     }
+  }
+}
+
+/// Take the key window without switching threads. The observer reads the real root view's
+/// visibility and synced row. It never sets either of them.
+private struct ReadObserver: View {
+  private static var window: NSWindow?
+  let model: WorkspaceModel
+
+  static func show(_ model: WorkspaceModel) {
+    let panel = NSWindow(contentViewController: NSHostingController(rootView: ReadObserver(model: model)))
+    panel.isReleasedWhenClosed = false
+    panel.title = "Read observer"
+    panel.center()
+    panel.makeKeyAndOrderFront(nil)
+    window = panel
+  }
+
+  var body: some View {
+    let thread = model.detail?.thread
+    let inactive = !model.isDetailOnScreen && thread?.id == "smoke-reading"
+    let state = thread?.readTurnId == nil ? "unread" : "read"
+    Text(inactive ? "Inactive: " + state : "Waiting for inactive detail")
+      .accessibilityIdentifier(inactive ? "fixture.inactive." + state : "fixture.waiting")
+      .frame(width: 300, height: 100)
   }
 }
 

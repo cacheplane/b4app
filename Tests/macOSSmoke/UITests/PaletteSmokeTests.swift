@@ -7,6 +7,64 @@ import XCTest
 /// The command palette and the composer's `/` list, driven by real keys in the shipped root view
 /// over the real coordinator and the fake Codex runtime. Nothing here sends a turn.
 final class PaletteSmokeTests: XCTestCase {
+  /// This thread is archived in the workspace, independently of the runtime refusal fixture.
+  @MainActor func testFindReadsAnArchivedReplyAgainAfterAnotherClientMarksItUnread() async throws {
+    continueAfterFailure = false
+    let fixture = try await SmokeFixture.start(in: self, reading: .archived)
+    addTeardownBlock { @MainActor in try await fixture.stop(in: self) }
+    let app = XCUIApplication()
+    addTeardownBlock { @MainActor in
+      if app.state == .runningForeground || app.state == .runningBackground { app.terminate() }
+    }
+    app.launchEnvironment = ["SMOKE_SOCKET": fixture.socket, "SMOKE_WIDTH": "980", "SMOKE_HEIGHT": "640"]
+    try launchWithWindow(app)
+    try requireElement(app.buttons.matching(identifier: "thread-row").firstMatch, in: app, timeout: 30)
+    let id = "smoke-reading"
+    func marker() async throws -> String? {
+      let thread = try await fixture.client.request(ThreadRead.self, .init(threadId: id)).thread
+      XCTAssertTrue(thread.archived)
+      return thread.readTurnId
+    }
+    func resetMarker() async throws {
+      let unread = try await fixture.client.request(
+        ThreadMarkRead.self, .init(threadId: id, turnId: nil), options: .init(operationId: UUID().uuidString))
+      XCTAssertNil(unread.thread.readTurnId)
+    }
+    func openFromFind() async throws {
+      app.typeKey("k", modifierFlags: .command)
+      try requireElement(app.textFields["palette-field"], in: app)
+      app.typeText("reading")
+      let result = app.buttons.matching(identifier: "palette-row").firstMatch
+      try await wait("the archived search result") {
+        result.exists && result.label.contains("Reading fixture") && result.label.contains("Archived")
+      }
+      app.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
+      XCTAssertTrue(app.textFields["palette-field"].disappears(within: 5))
+      try requireElement(app.textViews["composer"], in: app)
+    }
+    let initial = try await marker()
+    XCTAssertNil(initial)
+    try await openFromFind()
+    try await wait("first archived read") { try await marker() == "reading-reply" }
+
+    // A different key window covers the detail. The observer can only report the remote reset
+    // after the coordinator's update reached the loaded thread in the real UI.
+    app.typeKey("o", modifierFlags: [.command, .option])
+    try requireElement(app.staticTexts["fixture.inactive.read"], in: app)
+    try await resetMarker()
+    try requireElement(app.staticTexts["fixture.inactive.unread"], in: app)
+    let behind = try await marker()
+    XCTAssertNil(behind)
+    app.windows["Read observer"].buttons[XCUIIdentifierCloseWindow].click()
+    try await wait("archived read on refocus") { try await marker() == "reading-reply" }
+
+    app.buttons["new-thread-toolbar"].click()
+    try requireElement(app.descendants(matching: .any)["new-thread"], in: app)
+    try await resetMarker()
+    try await openFromFind()
+    try await wait("archived read on reopening") { try await marker() == "reading-reply" }
+  }
+
   @MainActor func testPaletteAndSlashByKeyboard() async throws {
     continueAfterFailure = false
     let fixture = try await SmokeFixture.start(in: self)

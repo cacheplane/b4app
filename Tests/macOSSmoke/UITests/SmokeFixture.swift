@@ -31,7 +31,8 @@ import XCTest
 
   /// `reading` asks the host for a second thread that ends in a reply with a fenced block: forty short
   /// replies before it, or `tall`, one reply several windows tall, or `long`, a hundred questions and replies.
-  enum Reading: String { case short = "", tall, long }
+  /// `archived` instead seeds one completed, unread reply in a workspace-archived thread.
+  enum Reading: String { case short = "", tall, long, archived }
 
   static func start(
     in test: XCTestCase, historicalB4: Bool = false, reading: Reading? = nil, importing: Bool = false

@@ -174,16 +174,27 @@ import WorkspaceStorage
     "swift test --filter SyncTests \\\n  --parallel   # two spaces before, three before the comment"
 
   static func seedReading(_ database: WorkspaceDatabase, connection: Connection, root: URL) throws {
+    let mode = try? String(contentsOf: root.appendingPathComponent("reading"), encoding: .utf8)
     let thread = try database.insertThread(
       ConversationThread(
         id: "smoke-reading", connectionId: connection.id, nativeThreadId: "thr_reading",
         nativeScope: connection.nativeScope ?? "", title: "Reading fixture",
-        context: root.appendingPathComponent("work").path))
+        context: root.appendingPathComponent("work").path, archived: mode == "archived"))
+    if mode == "archived" {
+      let turn = try database.insertTurn(
+        Turn(
+          id: "reading-reply", threadId: thread.id, operationId: "reading-op",
+          status: .terminal, submission: .acknowledged, outcome: .completed))
+      _ = try database.insertDisplayItem(
+        DisplayItem(
+          id: "reading-message", threadId: thread.id, turnId: turn.id, role: .assistant,
+          type: "agentMessage", payload: ["text": "Archived reply."], sequence: 1, provenance: .cache))
+      return
+    }
     let fence = "```"
     // Forty short replies, not one tall one: a single message several windows tall does not open at
     // its end in the running app (seen on main too; the hill-climb record's defect 18).
     var texts: [(DisplayItemRole, String, String)] = [(.user, "userMessage", "How do I run the sync tests?")]
-    let mode = try? String(contentsOf: root.appendingPathComponent("reading"), encoding: .utf8)
     if mode == "tall" {
       // One reply several windows tall, as a long answer or a pasted log is.
       texts.append(

@@ -191,6 +191,7 @@ public final class WorkspaceModel {
   public var isDetailOnScreen = false {
     didSet {
       guard isDetailOnScreen, !oldValue, let id = selectedThreadId else { return }
+      visibleReadTurnId = nil
       acknowledgeOpenThread()
       Task { await markReadIfNeeded(threadId: id) }
     }
@@ -309,6 +310,8 @@ public final class WorkspaceModel {
   @ObservationIgnored var navigationGeneration = 0
   public var selectedThreadId: String? {
     didSet {
+      // An explicit open from Find can select the same thread again.
+      visibleReadTurnId = nil
       if selectedThreadId != oldValue {
         navigationGeneration += 1
         backgroundPage = nil
@@ -570,8 +573,9 @@ public final class WorkspaceModel {
   /// Threads with a `thread.read` already scheduled; further events inside the window join it.
   // internal for tests
   @ObservationIgnored var refetchTasks: [String: Task<Void, Never>] = [:]
-  /// `"<threadId>/<turnId>"` for every `thread.markRead` sent, so a turn is marked at most once.
-  @ObservationIgnored private var markedRead: Set<String> = []
+  /// Suppress duplicate events and refetches during this viewing only. Another device can mark
+  /// the very same turn unread before the owner next opens the thread or returns to this window.
+  @ObservationIgnored private var visibleReadTurnId: String?
   /// Threads the owner marked unread while open; they stay unread until the thread is opened again
   /// or a new reply finishes.
   @ObservationIgnored private var unreadHold: Set<String> = []
@@ -1379,6 +1383,7 @@ public final class WorkspaceModel {
     }
     requestTargetRevisions[id, default: 0] += 1
     let requestRevision = requestTargetRevisions[id, default: 0]
+    let markerAtStart = actionThread(id: id)?.readTurnId
     do {
       let read = try await client.request(
         ThreadRead.self, ThreadRead.Params(threadId: id), options: RequestOptions(timeout: .seconds(60)))
@@ -1407,14 +1412,15 @@ public final class WorkspaceModel {
         return true
       }
       let requests = projectRequests(read, revision: requestRevision)
+      let thread = mergingReadMarker(read.thread, markerAtStart: markerAtStart)
       let next = ThreadDetail(
-        thread: read.thread, turns: read.turns, items: read.items, requests: requests,
+        thread: thread, turns: read.turns, items: read.items, requests: requests,
         backgroundTasks: readBackgroundTasks(read.backgroundTasks, threadId: id))
       // A reload of the open thread mid-reply keeps the text streamed so far: the next delta appends
       // to it, and only a completion or the turn's end ends it, as without the reload.
       keepStreams(from: detail, to: next)
       detail = next
-      store(read.thread)
+      store(thread)
       resolvePendingSends(with: read.turns)
       prunePendingSends()
       if let active = read.turns.last(where: { $0.status != .terminal }) {
@@ -1720,7 +1726,7 @@ public final class WorkspaceModel {
   public func markUnread(id: String) async {
     let previous = threads.first { $0.id == id }?.readTurnId
     unreadHold.insert(id)
-    markedRead = markedRead.filter { !$0.hasPrefix("\(id)/") }
+    if selectedThreadId == id { visibleReadTurnId = nil }
     setReadTurn(threadId: id, turnId: nil, ownAction: true)
     let result: ConversationThread? = await perform {
       try await $0.request(
@@ -1736,7 +1742,7 @@ public final class WorkspaceModel {
   }
 
   /// When the open thread's latest turn is finished and is not the one marked read, mark it read:
-  /// once per (thread, turn) for the life of the model. Nothing is sent for a turn still running, and
+  /// once per turn while it stays visible. Nothing is sent for a turn still running, and
   /// nothing while the thread is not on screen (spec "Read state": the reply must be seen); the
   /// detail stays loaded behind the iPhone's list and the Mac's inactive window, so loaded is not seen.
   private func markReadIfNeeded(threadId: String) async {
@@ -1746,11 +1752,9 @@ public final class WorkspaceModel {
       latest.status == .terminal
     else { return }
     let readTurnId = threads.first { $0.id == threadId }?.readTurnId ?? detail.thread.readTurnId
-    guard readTurnId != latest.id, markedRead.insert("\(threadId)/\(latest.id)").inserted else { return }
-    guard let client else {
-      markedRead.remove("\(threadId)/\(latest.id)")
-      return
-    }
+    guard visibleReadTurnId != latest.id, let client else { return }
+    visibleReadTurnId = latest.id
+    guard readTurnId != latest.id else { return }
     setReadTurn(threadId: threadId, turnId: latest.id)
     do {
       let result = try await client.request(
@@ -1759,7 +1763,7 @@ public final class WorkspaceModel {
       store(result.thread)
     } catch {
       // Not sent after all: the dot comes back and a later open may try again.
-      markedRead.remove("\(threadId)/\(latest.id)")
+      if selectedThreadId == threadId, visibleReadTurnId == latest.id { visibleReadTurnId = nil }
       if threads.first(where: { $0.id == threadId })?.readTurnId == latest.id {
         setReadTurn(threadId: threadId, turnId: readTurnId, ownAction: true)
       }
@@ -1775,6 +1779,18 @@ public final class WorkspaceModel {
       noteThreadList(asBaseline: ownAction)
     }
     if detail?.thread.id == threadId { detail?.thread.readTurnId = turnId }
+  }
+
+  /// A detail load and a refresh can overlap. When a snapshot still has the marker it started
+  /// with, keep a read or unread change that arrived while the request was in flight.
+  private func mergingReadMarker(_ snapshot: ConversationThread, markerAtStart: String?) -> ConversationThread
+  {
+    guard snapshot.readTurnId == markerAtStart, let current = actionThread(id: snapshot.id) else {
+      return snapshot
+    }
+    var thread = snapshot
+    thread.readTurnId = current.readTurnId
+    return thread
   }
 
   /// Put a fresher copy of a thread into the list (and the open detail), keeping the `activity` and
@@ -1879,6 +1895,7 @@ public final class WorkspaceModel {
     let requestRevision = requestTargetRevisions[threadId, default: 0]
     // A thread that is not the open one is peeked: on the phone an ordinary read would move the relay
     // watch (and the live overlay) off the open thread.
+    let markerAtStart = actionThread(id: threadId)?.readTurnId
     let peek = threadId != selectedThreadId
     guard let client,
       let read = try? await client.request(
@@ -1890,10 +1907,11 @@ public final class WorkspaceModel {
       actionThread(id: threadId) != nil
     else { return }
     let requests = projectRequests(read, revision: requestRevision)
+    let thread = mergingReadMarker(read.thread, markerAtStart: markerAtStart)
     if neighbourIds.contains(threadId) {
       showNeighbour(
         ThreadDetail(
-          thread: read.thread, turns: read.turns, items: read.items, requests: requests,
+          thread: thread, turns: read.turns, items: read.items, requests: requests,
           backgroundTasks: ThreadDetail.ordered(read.backgroundTasks)),
         for: threadId, serial: neighbourSerial)
     }
@@ -1912,7 +1930,7 @@ public final class WorkspaceModel {
       prunePendingSends()
     }
     resolvePendingSends(with: read.turns)
-    store(read.thread)
+    store(thread)
     await markReadIfNeeded(threadId: threadId)
   }
 
@@ -2480,7 +2498,7 @@ public final class WorkspaceModel {
     draftSaveTask = nil
     for task in refetchTasks.values { task.cancel() }
     refetchTasks = [:]
-    markedRead = []
+    visibleReadTurnId = nil
     unreadHold = []
     endRelayState()
     isStartingThread = false
