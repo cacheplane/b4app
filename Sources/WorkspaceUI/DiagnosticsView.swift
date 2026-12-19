@@ -107,7 +107,7 @@ struct DiagnosticsView: View {
       }
     )
     .task(id: model.link) {
-      if model.link == .ready, model.diagnostics == nil { await model.refreshDiagnostics() }
+      if model.link == .ready { await model.refreshDiagnostics() }
     }
   }
 

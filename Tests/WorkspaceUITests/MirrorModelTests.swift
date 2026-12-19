@@ -23,6 +23,27 @@ private func fixtureAsStored(file: StaticString = #filePath) throws -> [StoredCh
 
 /// The real `WorkspaceModel` over a `MirrorTransport`: no coordinator, no socket.
 @Suite(.serialized) @MainActor struct MirrorModelTests {
+  @Test func openingDiagnosticsRefreshesACachedMirrorReport() async throws {
+    let store = try MirrorStore.inMemory()
+    try store.saveLink(
+      MirrorLink(
+        hubURL: "https://hub.example.com", deviceId: "phone-1", deviceName: "Test Phone",
+        tokenRef: "secret:fixture", orgSlug: "test", username: "test"))
+    let transport = MirrorTransport(store: store, version: "0.2.0")
+    let model = WorkspaceModel(transportProvider: { transport })
+    model.connect()
+    let link = await model.settledLink()
+    try #require(link == .ready)
+    await model.refreshDiagnostics()
+    try #require(model.diagnostics?.sync?.cursor == 0)
+
+    try store.setCursor(42)
+    let window = SnapshotWindow(rootView: DiagnosticsView(model: model), untitled: true)
+    defer { window.close() }
+    try await waitUntil("fresh mirror diagnostics") { model.diagnostics?.sync?.cursor == 42 }
+    await model.disconnect()
+  }
+
   @Test func modelShowsMirroredThreadsAndLiveItems() async throws {
     let store = try MirrorStore.inMemory()
     let transport = MirrorTransport(store: store, version: "0.2.0")

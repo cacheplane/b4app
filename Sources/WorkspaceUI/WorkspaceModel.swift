@@ -144,6 +144,7 @@ public final class WorkspaceModel {
   public private(set) var diagnostics: DiagnosticsReport?
   public private(set) var diagnosticsError: String?
   public private(set) var diagnosticsLoading = false
+  @ObservationIgnored private var diagnosticsRequest = 0
   public private(set) var servers: [LocalServer] = []
   /// Plan readings (Codex, Claude) and token totals (B4) per connection id, from `usage.read` and
   /// `usage.changed`. Empty on the phone: usage stays on the Mac.
@@ -1050,13 +1051,20 @@ public final class WorkspaceModel {
       diagnosticsError = "Coordinator is not connected."
       return
     }
+    diagnosticsRequest += 1
+    let request = diagnosticsRequest
     diagnosticsLoading = true
-    defer { diagnosticsLoading = false }
+    defer {
+      if diagnosticsRequest == request { diagnosticsLoading = false }
+    }
     do {
-      diagnostics = try await client.request(
+      let report = try await client.request(
         DiagnosticsRead.self, EmptyParams(), options: RequestOptions(timeout: .seconds(60)))
+      guard diagnosticsRequest == request, self.client === client else { return }
+      diagnostics = report
       diagnosticsError = nil
     } catch {
+      guard diagnosticsRequest == request, self.client === client else { return }
       diagnosticsError = Self.describe(error)
     }
   }
@@ -2513,7 +2521,6 @@ public final class WorkspaceModel {
     pendingStops = [:]
     tasksSeenSent = [:]
     backgroundPage = nil
-    diagnosticsError = nil
     connections = []
     // Before the rows go, so emptying them prunes nothing into the store first.
     forgetTabs()
@@ -2535,6 +2542,9 @@ public final class WorkspaceModel {
     account = nil
     hubJoined = false
     hubLink = nil
+    diagnosticsRequest += 1
+    diagnosticsLoading = false
+    diagnosticsError = nil
     diagnostics = nil
     environmentSheet = nil
     editingEnvironmentId = nil

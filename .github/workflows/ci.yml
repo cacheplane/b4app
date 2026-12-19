@@ -198,9 +198,10 @@ jobs:
           B4APP_TEST_POSTGRES_DIR: ${{ runner.temp }}/pg
         run: |
           status=0
-          # These fixtures launch subprocesses under the real discovery and preview deadlines.
+          # Real discovery and preview deadlines also run while UI tests hold the main actor.
+          # Keep the browser tests with the discovery fixtures so a slow preview has time to finish.
           # The coordinator preview also needs to run outside the PostgreSQL-heavy batch.
-          discovery='^(CodexAdapterTests|ClaudeAdapterTests)\..*Session(Discovery|Preview)Tests|^WorkspaceUITests\.ImportJourneyTests|^CoordinatorTests\.SessionDiscoveryTests'
+          discovery='^(CodexAdapterTests|ClaudeAdapterTests)\..*Session(Discovery|Preview)Tests|^WorkspaceUITests\.(ImportJourneyTests|SessionBrowserTests)|^CoordinatorTests\.SessionDiscoveryTests'
           SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=8 \
             swift test --skip-build --filter '^(WorkspaceStorageTests|CoordinatorTests)\.' --skip "$discovery" || status=1
           SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=4 \

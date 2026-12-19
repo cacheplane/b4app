@@ -43,6 +43,12 @@ final class DeviceLayoutTests: XCTestCase {
     XCTAssertTrue(dialog.waitForExistence(timeout: 5))
     XCTAssertTrue(
       dialog.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "00000002")).firstMatch.exists)
+    let warning = dialog.staticTexts.containing(
+      NSPredicate(format: "label CONTAINS %@", "Unsynced edits")
+    ).firstMatch
+    XCTAssertTrue(warning.exists)
+    XCTAssertTrue(warning.label.contains("Synced history stays in your account"))
+    XCTAssertTrue(warning.label.contains("offline"))
     dialog.buttons["Cancel"].tap()
     XCTAssertTrue(dialog.waitForNonExistence(timeout: 5))
     XCTAssertTrue(oldPhone.isHittable)

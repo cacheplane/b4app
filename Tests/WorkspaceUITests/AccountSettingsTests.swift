@@ -338,6 +338,39 @@ private let minted = HubPair.Result(
     #expect(page.delete == "Delete account…")
   }
 
+  @Test func onlyTheLatestDiagnosticsReadCanFinishLoading() async throws {
+    let transport = ScriptedTransport()
+    let model = try await connected(transport: transport)
+    transport.script(.diagnosticsRead, [.hold, .hold])
+    let first = Task { await model.refreshDiagnostics() }
+    try await waitUntil("first read") { transport.heldCount(.diagnosticsRead) == 1 }
+    let second = Task { await model.refreshDiagnostics() }
+    try await waitUntil("second read") { transport.heldCount(.diagnosticsRead) == 2 }
+    transport.release(.diagnosticsRead, with: .failure(WorkspaceError(.endpointUnavailable, "old")))
+    await first.value
+    #expect(model.diagnosticsLoading)
+    #expect(model.diagnosticsError == nil)
+    transport.release(.diagnosticsRead, with: .failure(WorkspaceError(.endpointUnavailable, "new")))
+    await second.value
+    #expect(!model.diagnosticsLoading)
+    #expect(model.diagnosticsError?.contains("new") == true)
+  }
+
+  @Test func forgettingTheWorkspaceDiscardsPendingDiagnostics() async throws {
+    let transport = ScriptedTransport()
+    let model = try await connected(transport: transport)
+    transport.script(.diagnosticsRead, [.hold])
+    let pending = Task { await model.refreshDiagnostics() }
+    try await waitUntil("diagnostics read") { transport.heldCount(.diagnosticsRead) == 1 }
+    model.forgetWorkspace()
+    #expect(!model.diagnosticsLoading)
+    transport.release(
+      .diagnosticsRead, with: .failure(WorkspaceError(.endpointUnavailable, "previous account")))
+    await pending.value
+    #expect(model.diagnosticsError == nil)
+    #expect(model.diagnostics == nil)
+  }
+
   @Test func deviceRefreshKeepsRowsInPlaceButBlocksRemovalUntilFresh() async throws {
     let transport = ScriptedTransport()
     let model = try await connected(transport: transport)
