@@ -190,7 +190,12 @@ final class BackgroundPageTests: XCTestCase {
     tapBack(app)
     onThread(app, "Back returns to thread-1")
     XCTAssertTrue(element(app, "tab-strip").appears(within: 10), "The strip is back")
+    let current = element(app, "tab-current")
+    XCTAssertTrue(current.isSelected)
+    XCTAssertEqual(current.label, first.1)
     shot(app, "background-back-first")
+    element(app, "tab-\(second.0)").tap()
+    XCTAssertTrue(title(app, second).appears(within: 10), "The strip still switches threads")
     app.terminate()
   }
 

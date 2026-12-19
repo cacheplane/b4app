@@ -25,3 +25,7 @@ The iOS 26.5 Simulator recording of the twelve-tab fixture showed a temporary du
 In a Release harness run with `LAYOUT_TAB_FRAMES=1`, the 129 display-link intervals overlapping eight 320 ms switch windows had a 16.7 ms median, a 58.7 ms 95th percentile and a 71.7 ms maximum. Sixteen exceeded 20 ms. These windows start before the model opens the thread and include draft and transcript work.
 
 A separate Release recording showed 19, 19, 18, 18, 17, 18, 19 and 19 changed strip frames in the first 300 ms from visible movement on each switch, roughly 60 frames per second during the animation. To count, use the original video timestamps, crop the 1206 × 144 strip 286 pixels above the bottom of the 1206 × 2622 capture, and scale to 402 × 48 grayscale. Count frames where more than 65 pixels differ from the previous frame by over 30 levels, separating movements at gaps over 220 ms. Capture timing varies. Some early gaps reached 42 ms. Neither measurement establishes uninterrupted 60 fps or physical GPU performance.
+
+### Returning from Background
+
+The hosted iOS 26.4.1 suite and two iOS 26.5 runs reproduced a missing strip when returning to the first tab. The split view reset its preferred column to the sidebar while the thread remained visible. The shell now waits for the sidebar to appear before leaving the tabs. Both Background return tests and all three tab swipe tests passed locally. The first-tab test checks the selected title and switches to another thread after Back.
