@@ -47,9 +47,11 @@ import WorkspaceProtocol
 
   @Test func theWindowMinimumGrowsOnlyWhileOpen() {
     #expect(InspectorState.minimumWindowWidth(isOpen: false, width: 420) == 900)
-    #expect(InspectorState.minimumWindowWidth(isOpen: true, width: 300) == 1_021)
-    #expect(InspectorState.minimumWindowWidth(isOpen: true, width: 260) == 981)
-    #expect(InspectorState.minimumWindowWidth(isOpen: true, width: 420) == 1_141)
+    // 240 + 8 + 480 + the panel + 1: the split view's 8 pt gap after the sidebar counts, or the
+    // content is wider than the window and the toolbar drops the sidebar's buttons.
+    #expect(InspectorState.minimumWindowWidth(isOpen: true, width: 300) == 1_029)
+    #expect(InspectorState.minimumWindowWidth(isOpen: true, width: 260) == 989)
+    #expect(InspectorState.minimumWindowWidth(isOpen: true, width: 420) == 1_149)
   }
 }
 
@@ -126,6 +128,44 @@ import WorkspaceProtocol
       #expect(TaskBadge.plain.accessibilityValue == nil)
       #expect(InspectorButton.help(isOpen: false) == "Show Background")
       #expect(InspectorButton.help(isOpen: true) == "Hide Background")
+    }
+  }
+#endif
+
+#if os(macOS)
+  import AppKit
+
+  /// The palette's "Show Background Tasks" opens the panel in the window it was run over: the key
+  /// window, or the window the key palette panel hangs from; never another window.
+  @Suite @MainActor struct BackgroundRequestWindowTests {
+    private func window() -> NSWindow {
+      NSWindow(
+        contentRect: CGRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled], backing: .buffered,
+        defer: true)
+    }
+
+    @Test func theKeyWindowTakesIt() {
+      let front = window()
+      #expect(BackgroundRequestWindow.takes(front, keyWindow: front))
+    }
+
+    @Test func theWindowUnderTheKeyPaletteTakesIt() {
+      let front = window()
+      let other = window()
+      let palette = PalettePanel(
+        contentRect: CGRect(x: 0, y: 0, width: 600, height: 300), styleMask: [.borderless],
+        backing: .buffered, defer: true)
+      front.addChildWindow(palette, ordered: .above)
+      defer { front.removeChildWindow(palette) }
+      #expect(BackgroundRequestWindow.takes(front, keyWindow: palette))
+      #expect(!BackgroundRequestWindow.takes(other, keyWindow: palette))
+    }
+
+    @Test func noWindowOrNoKeyWindowTakesNothing() {
+      let front = window()
+      #expect(!BackgroundRequestWindow.takes(front, keyWindow: window()))
+      #expect(!BackgroundRequestWindow.takes(front, keyWindow: nil))
+      #expect(!BackgroundRequestWindow.takes(nil, keyWindow: front))
     }
   }
 #endif

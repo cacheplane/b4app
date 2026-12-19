@@ -571,10 +571,15 @@
     @Test func theRestingControlIsThePalettesWidthWhereTheWindowHasRoom() {
       #expect(CommandCenterButton.height == MacPalette.fieldHeight)
       #expect(CommandCenterButton.width(inWindow: 1200) == MacPalette.width)
-      #expect(CommandCenterButton.width(inWindow: 1140) == MacPalette.width)
-      // Narrower windows keep the title bar's own buttons clear.
-      #expect(CommandCenterButton.width(inWindow: 1000) == 460)
-      #expect(CommandCenterButton.width(inWindow: 900) == 360)
+      #expect(CommandCenterButton.width(inWindow: 1140) == 540)
+      // Narrower windows keep the title bar's own buttons clear: centred, its leading edge never
+      // comes before 300, past the detail's Background tasks button (which ends at 296).
+      #expect(CommandCenterButton.width(inWindow: 1000) == 400)
+      #expect(CommandCenterButton.width(inWindow: 900) == 300)
+      for window in stride(from: 900, through: 1400, by: 20) {
+        let width = CommandCenterButton.width(inWindow: CGFloat(window))
+        #expect((CGFloat(window) - width) / 2 >= 300)
+      }
       #expect(CommandCenterButton.width(inWindow: 700) == CommandCenterButton.minWidth)
     }
 

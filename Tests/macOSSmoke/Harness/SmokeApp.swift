@@ -43,12 +43,16 @@ import WorkspaceUI
 
   var body: some Scene {
     WindowGroup {
+      // The root view sets the window's minimum itself (900 by 600, wider while the right panel is
+      // open), as in the shipped app; an outer frame here held it at 900 and hid the panel's minimum.
       WorkspaceRootView(model: model)
-        .frame(minWidth: LLA.Metrics.minimumWindow.width, minHeight: LLA.Metrics.minimumWindow.height)
         .preferredColorScheme(dark ? .dark : .light)
         .background(
-          WindowSetup(size: size, socket: ProcessInfo.processInfo.environment["SMOKE_SOCKET"] ?? "")
-            .allowsHitTesting(false))
+          WindowSetup(
+            size: size, socket: ProcessInfo.processInfo.environment["SMOKE_SOCKET"] ?? "",
+            holdsSize: ProcessInfo.processInfo.environment["SMOKE_HOLD_SIZE"] != "0"
+          )
+          .allowsHitTesting(false))
     }
     .defaultSize(width: size.width, height: size.height)
     .restorationBehavior(.disabled)
@@ -121,16 +125,23 @@ final class SmokeDelegate: NSObject, NSApplicationDelegate {
 private struct WindowSetup: NSViewRepresentable {
   let size: CGSize
   let socket: String
-  func makeNSView(context: Context) -> NSView { SetupView(size: size, socket: socket) }
+  /// Whether the window is put back to `size` after every layout. `SMOKE_HOLD_SIZE=0` sets it once,
+  /// for a journey that watches the app widen its own window (the right panel's minimum).
+  let holdsSize: Bool
+  func makeNSView(context: Context) -> NSView { SetupView(size: size, socket: socket, holdsSize: holdsSize) }
   func updateNSView(_ nsView: NSView, context: Context) {}
 
   final class SetupView: NSView {
     let size: CGSize
     let socket: String
+    let holdsSize: Bool
     private var adjustingSize = false
-    init(size: CGSize, socket: String) {
+    /// Whether the window has been brought to `size` once.
+    private var sized = false
+    init(size: CGSize, socket: String, holdsSize: Bool) {
       self.size = size
       self.socket = socket
+      self.holdsSize = holdsSize
       super.init(frame: .zero)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -154,7 +165,7 @@ private struct WindowSetup: NSViewRepresentable {
     @objc private func reportGeometry() {
       if let window, let screen = window.screen, socket.hasPrefix("/tmp/b4smk-"), !adjustingSize {
         let content = window.contentLayoutRect.size
-        if abs(content.width - size.width) > 1 || abs(content.height - size.height) > 1 {
+        if holdsSize || !sized, abs(content.width - size.width) > 1 || abs(content.height - size.height) > 1 {
           // Full-size content windows count the toolbar in setContentSize; reserve it explicitly.
           adjustingSize = true
           var frame = window.frame
@@ -163,6 +174,7 @@ private struct WindowSetup: NSViewRepresentable {
           window.setFrame(frame, display: true)
           adjustingSize = false
         }
+        sized = true
         let actual = window.contentLayoutRect.size
         let geometry = [
           "contentWidth": actual.width, "contentHeight": actual.height,

@@ -80,6 +80,8 @@ struct WorkspaceShell: View {
     @StateObject private var inspectorStore: InspectorStore
     /// The panel's width while its handle is dragged; nil otherwise. Not stored until the drag ends.
     @State private var inspectorDragWidth: Double?
+    /// This window, so the palette's "Show Background Tasks" opens the panel in the window it was run over.
+    @State private var hostWindow = HostWindow()
   #endif
   @Environment(\.scenePhase) private var scenePhase
   #if os(macOS)
@@ -181,10 +183,14 @@ struct WorkspaceShell: View {
           isOpen: inspector.isOpen, width: CGFloat(inspector.width))
       )
       .onChange(of: inspector) { _, state in state.save(to: model.preferences) }
-      // The palette's "Show Background Tasks": the active window opens its panel on "tasks". The model
-      // has already selected and opened the request's thread, so the panel shows that thread's tasks.
+      // The palette's "Show Background Tasks": the window in front opens its panel on "tasks". The model
+      // has already selected and opened the request's thread, so the panel shows that thread's tasks. The
+      // palette still has the keyboard as the command runs, so this window is the key panel's parent.
+      .background(HostWindowReader(host: hostWindow))
       .onChange(of: model.backgroundRequest) { _, request in
-        guard request != nil, appearsActive else { return }
+        guard request != nil,
+          BackgroundRequestWindow.takes(hostWindow.window, keyWindow: NSApp.keyWindow)
+        else { return }
         inspector.paneId = "tasks"
         inspector.isOpen = true
       }
