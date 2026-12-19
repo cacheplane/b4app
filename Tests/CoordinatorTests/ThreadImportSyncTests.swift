@@ -149,6 +149,29 @@ struct ThreadImportSyncTests {
     try #require(original.count == 1202)
     #expect(original[1001].payload["text"]?.stringValue?.utf8.count == 1_048_577)
     _ = try await coordinator?.hub.pushNow()
+    // Exercise normal draft pushes without an explicit flush or another local write.
+    _ = try await client.request(
+      DraftSave.self, .init(threadId: thread.id, text: "from Mac"), options: mutation())
+    try await wait {
+      try await client.request(DraftRead.self, .init(threadId: thread.id)).draft?.text == "from phone"
+    }
+    _ = try await client.request(
+      DraftSave.self, .init(threadId: thread.id, text: ""), options: mutation())
+    try await wait { FileManager.default.fileExists(atPath: root.path + "/offline") }
+    _ = try await client.request(
+      DraftSave.self, .init(threadId: thread.id, text: "while phone offline"), options: mutation())
+    _ = try await client.request(
+      ThreadUpdate.self, .init(threadId: thread.id, title: "Edited on Mac"), options: mutation())
+    try await wait { try await client.request(HubStatus.self, EmptyParams()).unsyncedChanges == 0 }
+    try Data().write(to: root.appendingPathComponent("mac-edited"), options: .atomic)
+    try await wait { FileManager.default.fileExists(atPath: root.path + "/recovered") }
+    try await wait {
+      try await client.request(DraftRead.self, .init(threadId: thread.id)).draft?.text == "after reopen"
+    }
+    try await wait { try await threads().first?.pinned == true }
+    #expect(try await threads().first?.title == "Edited on Mac")
+    _ = try await client.request(
+      DraftSave.self, .init(threadId: thread.id, text: ""), options: mutation())
     try await wait { try await threads().first?.archived == true }
     #expect(try await threads().first?.title == "Verified on iOS")
     try #require(FileManager.default.fileExists(atPath: file.path))

@@ -11,19 +11,27 @@ extension WorkspaceModel {
     let request = deviceRequest
     loadingDevices = true
     deviceLoadFailed = false
-    accountDevices = nil
+    // Keep the card at its current height during refresh. Its rows are read-only until the reply.
     if stepUpCodeOffer?.isDevice == true { stepUpCodeOffer = nil }
     defer { if request == deviceRequest { loadingDevices = false } }
     do {
       let rows = try await accountCalls().devices()
       guard request == deviceRequest else { return }
-      accountDevices = rows.filter { $0.revokedAt == nil }
+      accountDevices = rows.filter { $0.revokedAt == nil }.sorted {
+        $0.isCurrent == true && $1.isCurrent != true
+      }
     } catch {
-      if request == deviceRequest { deviceLoadFailed = true }
+      guard request == deviceRequest else { return }
+      accountDevices = nil
+      deviceLoadFailed = true
     }
   }
 
   func canRevoke(_ device: AccountDevice) -> Bool {
+    !loadingDevices && showsDeviceRemoval(device)
+  }
+
+  func showsDeviceRemoval(_ device: AccountDevice) -> Bool {
     guard device.isCurrent == false, device.revision?.isEmpty == false,
       let rows = accountDevices, rows.contains(device)
     else { return false }
@@ -45,6 +53,7 @@ extension WorkspaceModel {
       guard generation == accountGeneration, request == deviceRequest, canRevoke(device) else { return }
       try await accountCalls().revokeDevice(.init(deviceId: device.id, revision: revision, stepUp: proof))
       guard generation == accountGeneration else { return }
+      accountDevices?.removeAll { $0.id == device.id }
       deviceOutcome = "Device removed."
     } catch is SignInCanceled {
       return
@@ -109,10 +118,10 @@ struct AccountDevicesView: View {
                   Text(verbatim: device.details).llaMuted().fixedSize(horizontal: false, vertical: true)
                 }.accessibilityElement(children: .combine)
                 Spacer(minLength: 0)
-                if model.canRevoke(device) {
+                if model.showsDeviceRemoval(device) {
                   Button("Remove…") { removing = device }
                     .buttonStyle(.llaSecondary)
-                    .disabled(model.accountSettingsBusy)
+                    .disabled(model.accountSettingsBusy || model.loadingDevices)
                     .accessibilityLabel("Remove \(device.name), \(device.details)")
                     .accessibilityIdentifier("account.device.remove.\(device.id)")
                 }
@@ -129,11 +138,13 @@ struct AccountDevicesView: View {
             Text("Confirm removal of \(device.name) · \(device.id.suffix(8))").llaBody()
             StepUpCodeRow(model: model)
           }
-          if model.loadingDevices {
-            ProgressView("Checking devices…")
-          } else {
+          HStack {
             Button("Refresh devices") { Task { await model.refreshAccountDevices() } }
-              .buttonStyle(.llaSecondary).disabled(model.accountSettingsBusy)
+              .buttonStyle(.llaSecondary)
+              .disabled(model.accountSettingsBusy || model.loadingDevices)
+            if model.loadingDevices {
+              ProgressView().controlSize(.small).accessibilityLabel("Checking devices")
+            }
           }
         }
       }

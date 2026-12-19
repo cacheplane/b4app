@@ -25,6 +25,11 @@ enum Announcement {
       guard let turn = try? event.payload["turn"]?.decode(Turn.self), turn.status == .terminal else {
         return nil
       }
+      if DenseTranscript.isNeverSent(turn),
+        event.payload["sendFailure"]?.stringValue == "native_session_archived"
+      {
+        return Spoken(key: "turn:\(turn.id)", text: ArchivedSendRecovery.explanation)
+      }
       let text = turn.outcome == .completed ? "Turn finished." : TurnNoteRow(turn: turn).text
       return Spoken(key: "turn:\(turn.id)", text: text)
     default:

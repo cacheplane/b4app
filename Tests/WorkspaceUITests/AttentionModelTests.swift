@@ -770,6 +770,183 @@ private struct AttentionDocument: Decodable {
     }
   }
 
+  @Test func leavingAnUneditedComposerCannotOverwriteANewerPhoneDraft() async throws {
+    let transport = ScriptedTransport()
+    let first = thread("t1")
+    let second = thread("t2")
+    transport.set(threads: [first, second])
+    transport.setRead(read(first))
+    transport.setRead(read(second))
+    transport.setDraft(Draft(threadId: first.id, text: "initial"))
+    let model = WorkspaceModel(transportProvider: { transport })
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    await model.openThread(id: first.id)
+    try #require(model.composerText == "initial")
+    // The remote write reached storage, but the UI has not processed its event yet.
+    transport.setDraft(Draft(threadId: first.id, text: "from phone"))
+    await model.persistDraftNow()
+    await model.openThread(id: second.id)
+    await model.openNewThread()
+    #expect(transport.calls(.draftSave).isEmpty)
+    await model.openThread(id: first.id)
+    #expect(model.composerText == "from phone")
+  }
+
+  @Test func anOldSaveCannotAcknowledgeANewerEditOrResendACleanDraft() async throws {
+    let transport = ScriptedTransport()
+    let t = thread("t1")
+    transport.set(threads: [t])
+    transport.setRead(read(t))
+    let model = WorkspaceModel(transportProvider: { transport })
+    model.draftSaveDelay = .seconds(60)
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    await model.openThread(id: t.id)
+    func saved(_ text: String) throws -> ScriptedTransport.Reply {
+      .result(try JSONValue(encoding: DraftSave.Result(draft: Draft(threadId: t.id, text: text))))
+    }
+    transport.script(.draftSave, [.hold, try saved("second")])
+    model.composerText = "first"
+    let first = Task { await model.persistDraftNow() }
+    try await waitUntil("saving the first edit") { transport.heldCount(.draftSave) == 1 }
+    model.composerText = "second"
+    try #require(transport.release(.draftSave, with: try saved("first")))
+    await first.value
+    await model.persistDraftNow()
+    await model.persistDraftNow()
+    #expect(transport.calls(.draftSave).compactMap { $0["text"]?.stringValue } == ["first", "second"])
+  }
+
+  @Test func failedDraftWriteSurvivesAThreadEventAndRetriesOnFlush() async throws {
+    let transport = ScriptedTransport()
+    let t = thread("t1")
+    transport.set(threads: [t])
+    transport.setRead(read(t))
+    let clock = Mutex(Date(timeIntervalSince1970: 1_800_000_000))
+    let model = WorkspaceModel(transportProvider: { transport })
+    model.now = { clock.withLock { $0 } }
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    await model.openThread(id: t.id)
+    let saved = DraftSave.Result(draft: Draft(threadId: t.id, text: "local"))
+    transport.script(
+      .draftSave,
+      [
+        .failure(WorkspaceError(.endpointUnavailable, "offline")),
+        .result(try JSONValue(encoding: saved)),
+      ])
+    model.composerText = "local"
+    await model.persistDraftNow()
+    clock.withLock { $0 = $0.addingTimeInterval(3) }
+    transport.setDraft(Draft(threadId: t.id, text: "older"))
+    let reads = transport.calls(.draftRead).count
+    model.apply(try .threadUpdated(t))
+    // A thread update alone must not schedule a read over locally unsaved text.
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(transport.calls(.draftRead).count == reads)
+    #expect(model.composerText == "local")
+    await model.persistDraftNow()
+    #expect(transport.calls(.draftSave).last?["text"] == "local")
+  }
+
+  @Test func unsavedEditStaysWithItsThreadUntilTheStoreAcceptsIt() async throws {
+    let transport = ScriptedTransport()
+    let first = thread("t1")
+    let other = thread("t2")
+    transport.set(threads: [first, other])
+    transport.setRead(read(first))
+    transport.setRead(read(other))
+    transport.setDraft(Draft(threadId: first.id, text: "stored"))
+    let model = WorkspaceModel(transportProvider: { transport })
+    model.draftSaveDelay = .seconds(60)
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    await model.openThread(id: first.id)
+    transport.script(.draftSave, [.failure(WorkspaceError(.endpointUnavailable, "offline"))])
+    model.composerText = "unsaved"
+    await model.openThread(id: other.id)
+    #expect(model.composerText.isEmpty)
+    await model.openThread(id: first.id)
+    #expect(model.composerText == "unsaved")
+    #expect(transport.calls(.draftSave).count == 1)
+    let result = DraftSave.Result(draft: Draft(threadId: first.id, text: "unsaved"))
+    transport.script(.draftSave, [.result(try JSONValue(encoding: result))])
+    await model.persistDraftNow()
+    #expect(transport.calls(.draftSave).last?["text"] == "unsaved")
+    transport.setDraft(Draft(threadId: first.id, text: "newer"))
+    await model.openThread(id: other.id)
+    await model.openThread(id: first.id)
+    #expect(model.composerText == "newer")
+  }
+
+  @Test func snapshotRecoversAMissedDraftChangeWithoutEchoingIt() async throws {
+    let transport = ScriptedTransport()
+    let t = thread("t1")
+    transport.set(threads: [t])
+    transport.setRead(read(t))
+    transport.setDraft(Draft(threadId: t.id, text: "before disconnect"))
+    let model = WorkspaceModel(transportProvider: { transport })
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    await model.openThread(id: t.id)
+    // No thread.updated will be replayed for a change covered by the new snapshot cursor.
+    transport.setDraft(Draft(threadId: t.id, text: "while away"))
+    try await model.refreshSnapshot()
+    try await waitUntil("composer catches up after the snapshot", timeout: .seconds(5)) {
+      model.composerText == "while away"
+    }
+    await model.persistDraftNow()
+    #expect(transport.calls(.draftSave).isEmpty)
+  }
+
+  @Test func singleRemoteDraftChangeDuringIdleWindowIsNotLost() async throws {
+    let transport = ScriptedTransport()
+    let t = thread("t1")
+    transport.set(threads: [t])
+    transport.setRead(read(t))
+    let model = WorkspaceModel(transportProvider: { transport })
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    await model.openThread(id: "t1")
+    let saved = DraftSave.Result(draft: Draft(threadId: "t1", text: "local"))
+    transport.script(.draftSave, [.result(try JSONValue(encoding: saved))])
+    model.composerText = "local"
+    await model.persistDraftNow()
+    let saves = transport.calls(.draftSave).count
+    #expect(saves == 1)
+    transport.setDraft(Draft(threadId: "t1", text: "remote"))
+    transport.emit(try .threadUpdated(t))
+    #expect(model.composerText == "local")
+    try await waitUntil("single remote edit after typing stops", timeout: .seconds(6)) {
+      model.composerText == "remote"
+    }
+    #expect(transport.calls(.draftSave).count == saves)
+    #expect(model.draftSaveTask == nil)
+  }
+
+  @Test func typingWhileARemoteDraftReadIsInFlightKeepsTheNewText() async throws {
+    let transport = ScriptedTransport()
+    let t = thread("t1")
+    transport.set(threads: [t])
+    transport.setRead(read(t))
+    let model = WorkspaceModel(transportProvider: { transport })
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    await model.openThread(id: "t1")
+    transport.script(.draftRead, [.hold])
+    transport.emit(try .threadUpdated(t))
+    try await waitUntil("draft read started") { transport.heldCount(.draftRead) == 1 }
+    let saved = DraftSave.Result(draft: Draft(threadId: "t1", text: "still typing"))
+    transport.script(.draftSave, [.result(try JSONValue(encoding: saved))])
+    model.composerText = "still typing"
+    let old = DraftRead.Result(draft: Draft(threadId: "t1", text: "earlier edit"))
+    try #require(transport.release(.draftRead, with: .result(try JSONValue(encoding: old))))
+    await model.draftSaveTask?.value
+    #expect(model.composerText == "still typing")
+    #expect(transport.calls(.draftSave).last?["text"] == "still typing")
+  }
+
   @Test func remoteDraftReloadsOnlyWhenIdle() async throws {
     let transport = ScriptedTransport()
     let t = thread("t1")
@@ -788,6 +965,9 @@ private struct AttentionDocument: Decodable {
 
     // Typing happened half a second ago: a draft arriving from elsewhere does not replace it.
     model.composerText = "typing here"
+    let saved = DraftSave.Result(draft: Draft(threadId: "t1", text: "typing here"))
+    transport.script(.draftSave, [.result(try JSONValue(encoding: saved))])
+    await model.persistDraftNow()
     clock.withLock { $0 = $0.addingTimeInterval(0.5) }
     transport.setDraft(Draft(threadId: "t1", text: "from the phone"))
     transport.emit(try .threadUpdated(t))

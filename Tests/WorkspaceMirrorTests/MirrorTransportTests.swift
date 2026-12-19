@@ -19,6 +19,20 @@ private final class WriteCounter: Sendable {
 }
 
 @Suite(.timeLimit(.minutes(1))) struct MirrorTransportTests {
+  @Test func archivedRefusalReachesAReopenedPhoneThread() async throws {
+    let store = try MirrorStore.inMemory()
+    _ = try store.apply(try fixtureAsStored())
+    let payload: JSONValue = ["text": "continue", "sendFailure": "native_session_archived"]
+    _ = try store.apply([
+      change("displayItems", "item-1", "update", column: "payload", value: payload)
+    ])
+    let client = WorkspaceClient(transport: MirrorTransport(store: store, version: "0.2.0"))
+    _ = try await client.ready()
+    let read = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+    #expect(read.items.first { $0.id == "item-1" }?.payload == payload)
+    await client.close()
+  }
+
   @Test func transportAnswersReadsAndRefusesWrites() async throws {
     let store = try MirrorStore.inMemory()
     _ = try store.apply(try fixtureAsStored())
@@ -820,6 +834,11 @@ private final class WriteCounter: Sendable {
     socket.deliver(.event(try itemEvent(.messageStarted, reply)))
     socket.deliver(.event(delta("Hel", native: "native-a", threadId: "thread-new")))
     socket.deliver(.event(delta("lo", native: "native-a", threadId: "thread-new")))
+    // Replies and the transport's event subscription progress independently. Drain through a
+    // marker on another thread so both deltas really precede the first read of the placeholder.
+    socket.deliver(.event(marker()))
+    let beforeRead = try await collect(&events, until: .turnStateChanged)
+    #expect(beforeRead.map(\.kind) == [.turnStateChanged])
     let thread = ConversationThread(
       id: "thread-new", connectionId: "conn-1", nativeThreadId: "native-new",
       nativeScope: "/Users/brian/project",

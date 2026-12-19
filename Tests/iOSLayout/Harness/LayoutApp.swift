@@ -34,6 +34,7 @@ struct LayoutApp: App {
   @State private var sync: FixtureSync
   @State private var connect = ConnectMac(siteDomain: "example.invalid", hasCamera: true, copy: { _ in })
   private let account: MirrorAccount
+  private let accountAPI: FakeHubAPI
   private let store: MirrorStore
   private let relay: MirrorRelay
   private let connection: FakeHubLinkConnection
@@ -69,7 +70,27 @@ struct LayoutApp: App {
           hubSeq: index + 1, deviceId: "mac-1", deviceSeq: change.deviceSeq, wall: change.wall,
           table: change.table, rowId: change.rowId, op: change.op, column: change.column, value: change.value)
       }
-    _ = try! store.apply(Array(rows.prefix(count)))
+    if screen == "archived-refusal" {
+      var thread = rows[1]
+      var turn = rows[2]
+      var item = rows[4]
+      var fields = thread.value!.objectValue!
+      fields["nativeThreadId"] = "01900000-0000-7000-8000-000000000001"
+      thread.value = .object(fields)
+      fields = turn.value!.objectValue!
+      fields["nativeTurnId"] = .null
+      fields["submission"] = "prepared"
+      fields["status"] = "terminal"
+      fields["outcome"] = "failed"
+      turn.value = .object(fields)
+      fields = item.value!.objectValue!
+      fields["nativeItemId"] = .null
+      fields["payload"] = ["text": "Continue my session", "sendFailure": "native_session_archived"]
+      item.value = .object(fields)
+      _ = try! store.apply([rows[0], thread, turn, item])
+    } else {
+      _ = try! store.apply(Array(rows.prefix(count)))
+    }
     // The archived threads close the list while the account's "Show archived" is on.
     if screen == "archived" { _ = try! store.setViewSettings(showArchived: true) }
     if screen != "connect-mac" {
@@ -191,16 +212,20 @@ struct LayoutApp: App {
     completeNotificationSync = {
       transport.publish(try! store.apply(Array(rows.prefix(9))))
     }
+    let api = FakeHubAPI()
+    self.accountAPI = api
     let account = MirrorAccount(
       store: store, secrets: MemorySecretStore(),
       configuration: .init(hubURL: URL(string: "https://example.invalid")!, deviceName: "Fixture iPhone"),
-      memory: MirrorDeviceMemory(url: nil), makeAPI: { _, _ in FakeHubAPI() })
+      memory: MirrorDeviceMemory(url: nil), makeAPI: { _, _ in api })
     self.account = account
     let model = WorkspaceModel(transportProvider: { transport }, accountSource: .host)
     model.accountHost = account
     if ProcessInfo.processInfo.environment["LAYOUT_HOLD_THREAD_OPEN"] == "1" { model.clock = HeldClock() }
     model.accountHasNoMac = screen == "connect-mac"
-    if screen == "detail" || screen == "notification-cold" { model.requestOpenThread("thread-1") }
+    if screen == "detail" || screen == "notification-cold" || screen == "archived-refusal" {
+      model.requestOpenThread("thread-1")
+    }
     _model = State(initialValue: model)
     _sync = State(
       initialValue: FixtureSync(
@@ -342,6 +367,16 @@ struct LayoutApp: App {
     if screen == "new-thread" || screen == "no-ready-detail" {
       _ = await model.settledLink()
       await model.openNewThread()
+    }
+    if screen == "devices" {
+      await accountAPI.setDevices([
+        .init(id: "mac-00000001", name: "Fixture Mac", platform: "macos", revision: "a", isCurrent: false),
+        .init(id: "old-00000002", name: "iPhone", platform: "ios", revision: "b", isCurrent: false),
+        .init(id: "phone-1", name: "iPhone", platform: "ios", revision: "c", isCurrent: true),
+        .init(id: "gone-00000003", name: "Revoked", platform: "ios", revokedAt: Timestamp.now()),
+      ])
+      _ = await model.settledLink()
+      model.openSettings()
     }
     if notice == "account" {
       _ = await model.settledLink()

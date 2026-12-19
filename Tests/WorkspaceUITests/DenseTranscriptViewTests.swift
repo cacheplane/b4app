@@ -248,6 +248,69 @@
       #expect(unknown.text == "Turn failed.")
     }
 
+    @Test func anArchivedRefusalExplainsRecoveryWhenReopened() {
+      var refused = turn(.terminal, .failed)
+      refused.submission = .prepared
+      func measured(_ reason: String) -> CGFloat {
+        let message = item(
+          "u1", role: .user, type: "userMessage",
+          payload: ["text": "continue", "sendFailure": .string(reason)])
+        return height(
+          TranscriptContent(
+            detail: detail([message], turns: [refused]), streams: streams, folds: TranscriptFolds()))
+      }
+      #expect(measured("native_session_archived") > measured("unknown"))
+    }
+
+    @Test func archiveRecoveryOnlyUsesTheMatchingRefusalAndCanonicalID() throws {
+      var refused = turn(.terminal, .failed)
+      refused.submission = .prepared
+      let message = item(
+        "u1", role: .user, type: "userMessage",
+        payload: ["text": "continue", "sendFailure": "native_session_archived", "command": "ignored"])
+      var cached = detail([message], turns: [refused])
+      let id = "01900000-0000-7000-8000-000000000001"
+      cached.thread.nativeThreadId = id
+      let recovery = try #require(ArchivedSendRecovery(turn: refused, detail: cached))
+      #expect(recovery.command == "codex unarchive " + id)
+      #expect(recovery.message == "continue")
+      #expect(TurnNoteRow(turn: refused, recovery: recovery).text.contains("Unarchive"))
+      cached.thread.nativeThreadId = id + " && echo unsafe"
+      #expect(ArchivedSendRecovery(turn: refused, detail: cached)?.command == nil)
+      cached.items[0].turnId = "other"
+      #expect(ArchivedSendRecovery(turn: refused, detail: cached) == nil)
+      cached.items[0] = message
+      var later = turn()
+      later.id = "new"
+      cached.turns.append(later)
+      #expect(ArchivedSendRecovery(turn: refused, detail: cached) == nil)
+      cached.turns.removeLast()
+      refused.submission = .unknown
+      #expect(ArchivedSendRecovery(turn: refused, detail: cached) == nil)
+    }
+
+    @Test func archivedSendCopyActionsStaySeparateAtPhoneWidth() throws {
+      var refused = turn(.terminal, .failed)
+      refused.submission = .prepared
+      let message = item(
+        "u1", role: .user, type: "userMessage",
+        payload: ["text": "my original message", "sendFailure": "native_session_archived"])
+      var cached = detail([message], turns: [refused])
+      let id = "01900000-0000-7000-8000-000000000001"
+      cached.thread.nativeThreadId = id
+      let recovery = try #require(ArchivedSendRecovery(turn: refused, detail: cached))
+      var copied: [String] = []
+      let view = TurnNoteRow(turn: refused, recovery: recovery)
+        .environment(\.copyText) { copied.append($0) }
+      let screen = HostedScreen(view, size: CGSize(width: 288, height: 400))
+      defer { screen.close() }
+      for label in ["Copy command", "Copy message"] {
+        let control = try #require(screen.elements.first { $0.role == .button && $0.label == label })
+        _ = control.object.accessibilityPerformPress?()
+      }
+      #expect(copied == ["codex unarchive " + id, "my original message"])
+    }
+
     @Test func aFailedTurnsNoteIsDrawn() {
       let items = Array(fiveItems().prefix(1))
       #expect(TurnNoteRow(turn: turn(.terminal, .failed)).text == "Turn failed.")

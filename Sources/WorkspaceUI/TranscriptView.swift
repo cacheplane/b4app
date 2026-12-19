@@ -342,7 +342,7 @@ struct TranscriptContent: View {
       }
       .id(entry.id)
     case .note(let turn):
-      TurnNoteRow(turn: turn).id(entry.id)
+      TurnNoteRow(turn: turn, recovery: ArchivedSendRecovery(turn: turn, detail: detail)).id(entry.id)
     case .output(let row):
       AgentOutputRow(row: row).id(entry.id)
     }
@@ -789,13 +789,14 @@ enum Clipboard {
 /// and says "Not sent." in muted text (D-270).
 struct TurnNoteRow: View {
   let turn: Turn
+  var recovery: ArchivedSendRecovery? = nil
 
   /// Failed before the runtime took it: the coordinator marks every turn it hands over `acknowledged`,
   /// or `unknown` when the answer was lost.
   var neverSent: Bool { DenseTranscript.isNeverSent(turn) }
 
   var text: String {
-    if neverSent { return "Not sent." }
+    if neverSent { return recovery == nil ? "Not sent." : ArchivedSendRecovery.explanation }
     switch turn.outcome {
     case .failed: return "Turn failed."
     case .cancelled: return "Turn stopped."
@@ -805,8 +806,14 @@ struct TurnNoteRow: View {
   var isFailure: Bool { turn.outcome == .failed && !neverSent }
 
   var body: some View {
-    Text(text)
-      .font(LLAFont.caption)
-      .foregroundStyle(isFailure ? LLA.Color.danger : LLA.Color.muted)
+    VStack(alignment: .leading, spacing: LLA.Space.xs) {
+      Text(text)
+        .font(LLAFont.caption)
+        .foregroundStyle(isFailure ? LLA.Color.danger : LLA.Color.muted)
+        .fixedSize(horizontal: false, vertical: true)
+      if neverSent, let recovery {
+        ArchivedSendActions(recovery: recovery)
+      }
+    }
   }
 }

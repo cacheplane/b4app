@@ -414,6 +414,33 @@ private struct HubHarness {
     #expect(out.value == .null)
   }
 
+  @Test func draftSaveWakesSyncWithoutAnotherWorkspaceEvent() async throws {
+    let h = try await HubHarness.start()
+    defer { Task { await h.close() } }
+    let seeded = try h.workspace()
+    try h.seedThread(seeded)
+    try seeded.close()
+    _ = try await h.join()
+    let db = h.coordinator.database
+    let thread = try #require(try db.listThreads(.init()).first)
+    try await h.untilSyncQuiet(db)
+    // Let any nudge from the initial join finish. The periodic push is 30 seconds away.
+    try await Task.sleep(for: .milliseconds(500))
+    for text in ["isolated edit", ""] {
+      let before = await h.fake.pushed.count
+      _ = try await h.client.request(
+        DraftSave.self, .init(threadId: thread.id, text: text),
+        options: RequestOptions(operationId: UUID().uuidString, timeout: .seconds(30)))
+      let deadline = ContinuousClock.now + .seconds(5)
+      while try db.unsyncedChangeCount() > 0, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+      }
+      let changes = await h.fake.pushed.dropFirst(before).flatMap { $0 }
+      try #require(changes.contains { $0.table == "drafts" && $0.rowId == thread.id })
+      #expect(try db.unsyncedChangeCount() == 0)
+    }
+  }
+
   @Test func joinPushesTheBacklogAndMarksItSynced() async throws {
     let h = try await HubHarness.start()
     defer { Task { await h.close() } }
