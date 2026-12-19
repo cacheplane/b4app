@@ -566,31 +566,38 @@ private let acme = AuthSession(
     try await ProtocolRuntimeCheck.exercise(rig.accounts.scope())
   }
 
-  @Test func onlyLocalAppAndHelperCanInstallProtocolTransport() async throws {
+  @Test func protocolTransportRequiresMatchingLocalOrBetaMacIdentity() async throws {
     let rig = try await Self.protocolRig()
     defer { Task { await rig.close() } }
     var context = await (try rig.accounts.scope()).sessions.context
-    let app = Flavor.local.macBundleId
-    for suffix in ["", ".coordinator"] {
-      context.configureProtocolExecution(flavor: .local, bundleID: app + suffix, bundleFlavor: "local")
-      #expect(context.protocolTransport != nil)
-      for other in [Flavor.prod, .beta] {
-        // Neither overriding the process flavour nor copying the local plist value suffices.
+    for flavor in Flavor.allCases {
+      for identity in Flavor.allCases {
+        for declared in Flavor.allCases {
+          for suffix in ["", ".coordinator"] {
+            context.configureProtocolExecution(
+              flavor: flavor, accountHubURL: flavor.hubURL.absoluteString,
+              bundleID: identity.macBundleId + suffix, bundleFlavor: declared.rawValue)
+            let allowed = (flavor == .local || flavor == .beta) && flavor == identity && flavor == declared
+            #expect((context.protocolTransport != nil) == allowed)
+          }
+        }
+      }
+      for id in [nil, "com.cacheplane.b4app.ios", flavor.macBundleId + ".agent-workspace"] {
         context.configureProtocolExecution(
-          flavor: .local, bundleID: other.macBundleId + suffix, bundleFlavor: other.rawValue)
-        #expect(context.protocolTransport == nil)
-        context.configureProtocolExecution(
-          flavor: .local, bundleID: other.macBundleId + suffix, bundleFlavor: "local")
-        #expect(context.protocolTransport == nil)
-        context.configureProtocolExecution(flavor: other, bundleID: app + suffix, bundleFlavor: "local")
-        #expect(context.protocolTransport == nil)
-        context.configureProtocolExecution(
-          flavor: .local, bundleID: app + suffix, bundleFlavor: other.rawValue)
+          flavor: flavor, accountHubURL: flavor.hubURL.absoluteString, bundleID: id,
+          bundleFlavor: flavor.rawValue)
         #expect(context.protocolTransport == nil)
       }
+      context.configureProtocolExecution(
+        flavor: flavor, accountHubURL: flavor.hubURL.absoluteString, bundleID: flavor.macBundleId,
+        bundleFlavor: nil)
+      #expect(context.protocolTransport == nil)
     }
-    context.configureProtocolExecution(flavor: .local, bundleID: nil, bundleFlavor: nil)
-    #expect(context.protocolTransport == nil)
+    for hub in [nil, Flavor.prod.hubURL.absoluteString, "https://hub.test.b4.run.invalid"] {
+      context.configureProtocolExecution(
+        flavor: .beta, accountHubURL: hub, bundleID: Flavor.beta.macBundleId, bundleFlavor: "beta")
+      #expect(context.protocolTransport == nil)
+    }
   }
 
   @Test func protocolCoordinatorRequiresObservationAndReconcilesWithoutResending() async throws {

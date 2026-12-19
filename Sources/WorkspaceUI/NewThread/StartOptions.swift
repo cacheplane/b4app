@@ -16,7 +16,7 @@ extension WorkspaceModel {
   /// Catalog profiles do not use the harness status check. The coordinator revalidates
   /// enrollment, credentials, account proof and managed server readiness before access.
   func canUseLocalProtocol(_ connection: Connection) -> Bool {
-    guard localProtocolExecution, !relaysThroughHub, connection.enabled,
+    guard macProtocolExecution, !relaysThroughHub, connection.enabled,
       connection.kind == .agentProtocol, connection.peerProfile == .b4,
       connection.ownerDeviceId == nil, connection.protocolRetiredAt == nil,
       connection.agentId?.isEmpty == false, connection.authMode != nil
