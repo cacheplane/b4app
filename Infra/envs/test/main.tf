@@ -42,7 +42,7 @@ module "hub" {
   region                    = "us-east-2"
   hostname                  = "hub.test.b4.run"
   db_backup_retention_days  = 0
-  scheduled_backups_enabled = false
+  scheduled_backups_enabled = true
   backup_copy_region        = null
   monthly_budget_usd        = 70
   alarm_email               = var.alarm_email

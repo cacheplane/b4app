@@ -290,6 +290,26 @@ run "backup_role_is_bounded" {
   }
 }
 
+run "daily_test_snapshots_without_point_in_time_recovery" {
+  command = apply
+
+  variables {
+    db_backup_retention_days  = 0
+    scheduled_backups_enabled = true
+    backup_copy_region        = null
+  }
+
+  assert {
+    condition     = length(aws_backup_selection.hub) == 1 && one(aws_backup_selection.hub[0].resources) == aws_db_instance.hub.arn && aws_backup_selection.hub[0].plan_id == aws_backup_plan.hub.id
+    error_message = "the existing daily plan must cover only the test database"
+  }
+
+  assert {
+    condition     = aws_db_instance.hub.backup_retention_period == 0 && length(one(aws_backup_plan.hub.rule).copy_action) == 0
+    error_message = "test snapshots must leave RDS automatic retention and cross-region copies disabled"
+  }
+}
+
 run "pause_scheduled_backups" {
   command = plan
 

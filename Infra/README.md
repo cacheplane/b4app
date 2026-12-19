@@ -133,20 +133,19 @@ Each root declares two AWS providers (`aws` in `us-east-2`, and `aws.copy` for t
 | `log_retention_days` | 30 (module default) | 90 |
 | `monthly_budget_usd` | 70 | 80 |
 | `desired_count` | 1 | 2 |
-| `scheduled_backups_enabled` | false | false |
+| `scheduled_backups_enabled` | true | false |
 
 Test runs one task with rolling deployments. To restore two steady tasks,
 set test `desired_count` to 2 and run
 `aws ecs update-service --profile b4hub-test --region us-east-2 --cluster b4hub-test --service b4hub-test-hub --desired-count 2`.
 Terraform ignores changes to the live service count.
 
-The daily AWS Backup plans have no database assignments during the pause.
-Existing recovery points age out after 35 days. The restore drill's fresh
-snapshot checks require resuming first. Set `scheduled_backups_enabled` to
-true in each environment and apply to resume daily snapshots and the
-production cross-region copy. To resume RDS point-in-time recovery, restore
-`db_backup_retention_days` to 7 in test and 14 in production and apply.
-Changing retention from zero causes a database outage.
+The test database is assigned to the daily 06:00 UTC AWS Backup plan. Points
+expire after 35 days. Production's assignment and cross-region copy remain
+paused. Check the backup job's plan ID and rule ID to distinguish a scheduled
+run from an on-demand point. Both hubs still have RDS point-in-time recovery
+disabled. Restoring its former 7-day test or 14-day production window from
+zero causes a database outage and needs a separate maintenance window.
 
 The one required input is `alarm_email`, with no default. CI passes it as `TF_VAR_alarm_email` from the repository variable `B4HUB_ALARM_EMAIL`; by hand, `export TF_VAR_alarm_email=you@example.com`. AWS emails a subscription confirmation to it once per environment; the alarms stay silent until it is confirmed.
 
@@ -447,6 +446,19 @@ Until the sign-in hub is deployed, a Mac joins a hosted hub with a one-time code
 ### 8. Restore drill (monthly)
 
 Prove a backup restores and holds the data. Two parts: a full drill in the test account from its own backups, and a restorability check of production's cross-region copy. Record the date in a `docs/verification/` record.
+
+**Isolated test drill.** For a data recovery check, use A.1–2 with a unique,
+unused test identifier. Verify the point belongs to the test database and is
+complete and encrypted. Verify the restored instance is private, encrypted
+and separate from the source. Skip the shared-service cutover in A.3–4 and
+its reversal. Use a non-serving PostgreSQL client in the test VPC for the
+read-only comparison in A.5. Assume the owner role inside each transaction,
+set the tenant context explicitly and compare ordered changes through each
+restored maximum sequence as in B.3. Keep rows, credentials and tenant IDs
+out of the record. Verify the migration ledger, stop the client, delete only
+the identified scratch instance and confirm removal and test readiness.
+Report application cutover separately if an explicitly scheduled full drill
+is required. Production remains outside the isolated drill.
 
 **A. Full drill in the test account** (the scratch instance is `b4hub-test-drill`, in the test VPC):
 
