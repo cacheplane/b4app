@@ -15,15 +15,15 @@ completes the sent turn and then runs a second turn nobody sent. FAKE_CODEX_TURN
 the first turn/start.
 "background" starts a command and waits for turn/interrupt, which (as in 0.166) leaves the command
 running as a background terminal; "leave" starts one, prints "> vite", and completes the turn with it
-still running and listed. "leave quick" ends it 300 ms after the turn, after one output delta,
+still running and listed. "leave quick" ends it after the first list that names it and one output delta,
 `completed` with exit 0; "leave fail" the same, `failed` with exit 3; "leave clean" `failed` with exit
 -1 (as `clean` ends one); "leave gone" leaves it unlisted at the turn's end.
 "ordinary" runs a command that completes inside its turn. `terminate` of a listed terminal ends it
 with the late `item/completed` 0.166 sends (`failed`, exit 137, the starting turn's id).
 FAKE_CODEX_LIST_FAIL=1 refuses `thread/backgroundTerminals/list` with "thread not found";
 FAKE_CODEX_LIST_FAIL_AFTER=<n> answers the first n lists and refuses every later one the same way.
-FAKE_CODEX_TERMINAL_DIES=<seconds> drops a "leave" turn's terminal from the list that long after the
-turn, with no `item/completed`, as a terminal Codex lost track of.
+FAKE_CODEX_VANISH_AFTER_LIST=1 drops a "leave" terminal after listing it once, with no
+`item/completed`, as a terminal Codex lost track of.
 FAKE_CODEX_TERMINATE_FALSE=1 answers `terminate` `{"terminated": false}`, drops the terminal from the
 list and sends no completion, as for a process already gone; FAKE_CODEX_TERMINATE_FAIL=1 refuses it.
 FAKE_CODEX_IGNORE_EOF=1 keeps running after its stdin closes, until it is terminated.
@@ -36,7 +36,6 @@ Never run in place of the real server for anything the docs call live-tested."""
 import json
 import os
 import sys
-import threading
 import time
 
 if len(sys.argv) > 1 and sys.argv[1] == "--version":
@@ -52,14 +51,9 @@ if pidfile:
         f.write(str(os.getpid()))
 
 
-send_lock = threading.Lock()
-
-
 def send(obj):
-    # Locked: a late command completion is sent from a timer thread.
-    with send_lock:
-        sys.stdout.write(json.dumps(obj) + "\n")
-        sys.stdout.flush()
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
 
 
 def log(text):
@@ -194,6 +188,9 @@ compacting = False
 experimental = False
 # Background terminals by thread: {"itemId", "processId", "command"}, as `thread/backgroundTerminals/list`.
 terminals = {}
+# Scripted exits by item id, consumed once the terminal has appeared in a successful list.
+# None means it disappears without a completion. Turn ids are unique within this server.
+after_list = {}
 # The lists answered so far, for FAKE_CODEX_LIST_FAIL_AFTER.
 lists_answered = 0
 # Sub-agents that outlive their turn, by the agent's current turn id.
@@ -227,26 +224,23 @@ def end_command(thread_id, turn_id, status, exit_code):
                               "item": command_item(turn_id, command, status, exit_code)})
 
 
-def drop_command_later(thread_id, turn_id, delay):
-    """The terminal leaves the list with no late `item/completed` (FAKE_CODEX_TERMINAL_DIES)."""
-    def run():
-        item_id = "exec-%s" % turn_id
-        terminals[thread_id] = [t for t in terminals.get(thread_id, []) if t["itemId"] != item_id]
-    timer = threading.Timer(delay, run)
-    timer.daemon = True
-    timer.start()
-
-
-def end_command_later(thread_id, turn_id, status, exit_code):
-    def run():
+def list_terminals(req_id, thread_id):
+    # A turn ending only makes the command a candidate. Flush the confirming list before
+    # its late frames so that even a slow reader sees the task before its exit.
+    listed = terminals.get(thread_id, [])
+    send({"id": req_id, "result": {"data": listed, "nextCursor": None}})
+    for entry in listed:
+        item_id = entry["itemId"]
+        if item_id not in after_list:
+            continue
+        code = after_list.pop(item_id)
+        if code is None:
+            terminals[thread_id] = [t for t in terminals[thread_id] if t["itemId"] != item_id]
+            continue
+        turn_id = item_id[len("exec-"):]
         notify("item/commandExecution/outputDelta", {"threadId": thread_id, "turnId": turn_id,
-                                                     "itemId": "exec-%s" % turn_id,
-                                                     "delta": "  Local: http://localhost:5173/\n"})
-        end_command(thread_id, turn_id, status, exit_code)
-    timer = threading.Timer(0.3, run)
-    timer.daemon = True
-    timer.start()
-
+                                                     "itemId": item_id, "delta": "  Local: http://localhost:5173/\n"})
+        end_command(thread_id, turn_id, "completed" if code == 0 else "failed", code)
 
 
 def agent_activity(agent, kind):
@@ -708,13 +702,13 @@ while True:
             stream_message(thread_id, turn_id, reply)
         finish_turn(thread_id, turn_id, "completed")
         if "leave quick" in text:
-            end_command_later(thread_id, turn_id, "completed", 0)
+            after_list["exec-" + turn_id] = 0
         elif "leave fail" in text:
-            end_command_later(thread_id, turn_id, "failed", 3)
+            after_list["exec-" + turn_id] = 3
         elif "leave clean" in text:
-            end_command_later(thread_id, turn_id, "failed", -1)
-        elif "leave" in text and os.environ.get("FAKE_CODEX_TERMINAL_DIES"):
-            drop_command_later(thread_id, turn_id, float(os.environ["FAKE_CODEX_TERMINAL_DIES"]))
+            after_list["exec-" + turn_id] = -1
+        elif "leave" in text and os.environ.get("FAKE_CODEX_VANISH_AFTER_LIST") == "1":
+            after_list["exec-" + turn_id] = None
         if "unsent" in text:
             # A turn the runtime starts on its own, with nothing sent for it.
             turn_counter += 1
@@ -810,7 +804,7 @@ while True:
         # FAKE_CODEX_LIST_DELAY=<seconds> holds every list answer back, for a stop during the wait.
         time.sleep(float(os.environ.get("FAKE_CODEX_LIST_DELAY", "0")))
         lists_answered += 1
-        send({"id": req_id, "result": {"data": terminals.get(params["threadId"], []), "nextCursor": None}})
+        list_terminals(req_id, params["threadId"])
     elif method == "thread/backgroundTerminals/terminate" and os.environ.get("FAKE_CODEX_TERMINATE_FAIL") == "1":
         send({"id": req_id, "error": {"code": -32603, "message": "terminate failed"}})
     elif method == "thread/backgroundTerminals/terminate":
