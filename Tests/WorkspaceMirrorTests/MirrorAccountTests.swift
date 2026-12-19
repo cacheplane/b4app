@@ -454,10 +454,16 @@ private struct SlowDeleteHub: HubAPI {
     let rig = try Rig()
     try await rig.signIn()
     let link = try #require(try rig.store.link())
-    try await eventually("the sync's first push") { !(await rig.fake.pushed.isEmpty) }
-    // Another device removed this one, or the account was deleted: every call is now 401.
+    let changed = SyncSignal()
+    let changes = rig.changes
+    rig.account.onChange = {
+      changes.append($0)
+      changed.fire()
+    }
+    await rig.fake.untilPulling()
+    // Revoke while the phone is waiting on the feed, then wait for the account to publish sign-out.
     try await rig.fake.endSession()
-    try await eventually("the sign-out") { rig.account.accountStatus.state == .signedOut }
+    try await changed.until("the sign-out") { rig.account.accountStatus.state == .signedOut }
     #expect(rig.account.accountStatus.reason == .rejectedByHub("Brian's Org"))
     #expect(rig.changes.all.last?.reason == .rejectedByHub("Brian's Org"))
     #expect(try rig.store.link() == nil)

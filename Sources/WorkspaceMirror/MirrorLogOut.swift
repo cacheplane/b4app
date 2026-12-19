@@ -32,18 +32,19 @@ public enum MirrorLogOut {
   /// the phone signed in. `stillCurrent` is asked after the wait: when it answers false (another
   /// account signed in meanwhile), the token is still forgotten but the mirror, now the other
   /// account's, is left alone.
-  @discardableResult
+  @MainActor @discardableResult
   public static func run(
     store: MirrorStore, api: (any HubAPI)?, timeout: Duration = standardTimeout,
     forgetToken: @Sendable () async -> Void,
-    stillCurrent: @Sendable () async -> Bool = { true }
+    stillCurrent: @MainActor @Sendable () -> Bool = { true }
   ) async -> Bool {
     var ended = false
     if let api {
       ended = await Bounded.run(within: timeout) { try await api.endSession() }
     }
     await forgetToken()
-    if await stillCurrent() { try? store.forgetAccount() }
+    // Keep the generation check and the clear together with no intervening sign-in.
+    if stillCurrent() { try? store.forgetAccount() }
     return ended
   }
 }

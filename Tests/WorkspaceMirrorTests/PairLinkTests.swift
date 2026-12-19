@@ -132,7 +132,8 @@ private struct Rig {
 
   init(
     flavor: PhoneFlavor = .prod, mergeRefusal: String?? = nil, refuseToken: Bool = false,
-    unsupportedCheck: Bool = false, holdEndSession: Gate? = nil, endSessionCalled: Gate? = nil
+    unsupportedCheck: Bool = false, holdEndSession: Gate? = nil, endSessionCalled: Gate? = nil,
+    onBatch: @escaping @Sendable (AppliedBatch) async -> Void = { _ in }
   ) throws {
     store = try MirrorStore.inMemory()
     fake = FakeHubAPI(enrollmentCodes: [code: enrolled()])
@@ -143,9 +144,11 @@ private struct Rig {
     account = MirrorAccount(
       store: store, secrets: secrets,
       configuration: MirrorAccount.Configuration(
-        hubURL: flavor.hubURL, deviceName: "Brian's iPhone", syncBackoff: .milliseconds(20),
-        flavor: flavor),
-      memory: memory, makeAPI: { _, _ in hub })
+        hubURL: flavor.hubURL, deviceName: "Brian's iPhone",
+        // Held calls test ordering. Give the shared main actor room to run the competing scan.
+        endSessionTimeout: holdEndSession == nil ? MirrorLogOut.standardTimeout : .seconds(60),
+        syncBackoff: .milliseconds(20), flavor: flavor),
+      memory: memory, makeAPI: { _, _ in hub }, onBatch: onBatch)
     let changes = self.changes
     account.onChange = { changes.append($0) }
   }
@@ -561,21 +564,61 @@ private let withAMac = [
     await rig.account.stopSync()
   }
 
+  @MainActor @Test func pairingWhileLogoutDrainsSyncKeepsTheNewToken() async throws {
+    let applying = Gate()
+    let finish = Gate()
+    defer { finish.open() }
+    let ended = Gate()
+    ended.open()
+    let rig = try Rig(refuseToken: true, holdEndSession: ended) { _ in
+      applying.open()
+      await finish.wait()
+    }
+    await rig.fake.append(Array(try fixtureAsStored().prefix(2)))
+    try await rig.signIn(devices: iPhoneOnly)
+    await applying.wait()
+    let old = try #require(try rig.store.link())
+    let oldRef = try #require(SecretRef(rawValue: old.tokenRef))
+
+    let logout = Task { await rig.account.logOut() }
+    try await eventually("logout draining the old sync") { rig.account.sync == nil }
+    let outcome = try await rig.account.pair(
+      PairLink(hub: PhoneFlavor.prod.hubURL, code: code), deviceName: "Test Phone")
+    guard case .signedIn = outcome else {
+      Issue.record("expected the replacement sign-in")
+      return
+    }
+    finish.open()
+    _ = await logout.value
+    #expect(try await rig.secrets.read(oldRef) == nil)
+    #expect(try rig.store.link()?.deviceId == "dev-paired")
+    #expect(try await rig.token() == "tok-paired")
+    #expect(rig.account.accountStatus.state == .signedIn)
+    #expect(rig.account.sync != nil)
+    await rig.account.stopSync()
+  }
+
   /// Final review I2: a pairing scan while a log-out waits on the hub signs another account in. When
   /// the log-out's wait ends it forgets only the old token; the new account's link, token, and sync
   /// survive, and nothing of the old account remains.
   @MainActor @Test func aScanDuringASlowLogOutKeepsTheNewAccount() async throws {
     let held = Gate()
     // The old session is being ended, so the hub no longer takes its token for a merge.
-    let rig = try Rig(refuseToken: true, holdEndSession: held)
+    let called = Gate()
+    let rig = try Rig(refuseToken: true, holdEndSession: held, endSessionCalled: called)
+    defer { held.open() }
     try await rig.signIn(devices: iPhoneOnly)
     let old = try #require(try rig.store.link())
     let oldRef = try #require(SecretRef(rawValue: old.tokenRef))
     _ = try rig.store.apply(Array(try fixtureAsStored().prefix(4)))
     #expect(try rig.store.thread(id: "thread-1") != nil)
 
-    let logOut = Task { await rig.account.logOut() }
-    try await eventually("the log-out reaches the hub") { rig.log.all.contains("endSession") }
+    let logOut = Task {
+      defer { called.open() }
+      return await rig.account.logOut()
+    }
+    await called.wait()
+    try #require(rig.log.all.contains("endSession"))
     let outcome = try await rig.account.pair(
       PairLink(hub: PhoneFlavor.prod.hubURL, code: code), deviceName: "Brian's iPhone")
     guard case .signedIn(let signedIn) = outcome else {

@@ -134,10 +134,13 @@ import os
 
   /// Stop syncing and wait for the loop to end, so nothing it does lands after this returns.
   public func stopSync() async {
+    let stopping = sync
     let running = syncTask
-    await sync?.stop()
-    sync = nil
-    syncTask = nil
+    await stopping?.stop()
+    if sync === stopping {
+      sync = nil
+      syncTask = nil
+    }
     await running?.value
   }
 
@@ -464,8 +467,7 @@ import os
 
   // MARK: - Logging out
 
-  /// Stop syncing, end the session at the hub (bounded), forget the token, and empty the mirror. Always
-  /// ends signed out.
+  /// End the current session and forget its token. A new sign-in during logout stays signed in.
   public func logOut() async -> AccountStatus.Result {
     await endLink(endingSession: true, reason: nil)
     return accountStatus
@@ -542,9 +544,10 @@ import os
   private func endLink(endingSession: Bool, reason: SignOutReason?) async {
     generation += 1
     let entered = generation
-    await stopSync()
+    // The old loop can still be delivering a batch while a scan replaces this link.
     let link = self.link
     let ref = link.flatMap { SecretRef(rawValue: $0.tokenRef) }
+    await stopSync()
     var api: (any HubAPI)?
     if endingSession, let link, let ref, let base = try? HubURL.validate(link.hubURL) {
       api = makeAPI(base, { [secrets] in try await secrets.read(ref) })

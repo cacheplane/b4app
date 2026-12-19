@@ -22,4 +22,12 @@ The removal dialog promised that local copies would survive. On iOS, B4 clears t
 
 On the recovered phone, Diagnostics initially reported “Last sync never”. After reconnection it still showed an older cursor until manual refresh. A fake hub reproduced a 25-second long poll before the first successful pull could be recorded. The mirror now checks the snapshot cursor immediately, then resumes normal polling. Only a successful pull records success. A hosted view test verifies that opening Diagnostics refreshes a cached report. A held response test checks that leaving an account invalidates an outstanding read.
 
-The mirror and UI suites passed 1,511 tests on rerun. A preview timing check failed in the first concurrent run and passed both alone and in the rerun. Both device layout tests passed on the iOS 26.5 Simulator. Strict Swift lint, documentation checks and whitespace checks passed. The installed clients were unchanged. Apple-only reauthentication and production deployment remain outside this check.
+The initial mirror and UI rerun passed 1,511 tests. A preview timing check failed in the first concurrent run and passed both alone and in the rerun. Both device layout tests passed on the iOS 26.5 Simulator. Strict Swift lint, documentation checks and whitespace checks passed. The installed clients were unchanged. Apple-only reauthentication and production deployment remain outside this check.
+
+### Logout and pairing overlap
+
+The first PR run hit two ten-second deadlines while many tests shared the main actor. The sign-out check now revokes during a parked pull and waits for the account’s status callback. The pairing test waits for the old session’s logout call before scanning. Only the held fixture calls use a longer guard. The app’s logout timeout remains ten seconds.
+
+A separate fixture held a batch callback open, started logout and paired again before that callback returned. Before the fix, the replacement registration remained visible but its credential was gone. Logout had read the current link after waiting for the previous loop. It now captures the departing link first, releases only that loop and checks the account generation immediately before clearing the mirror. The test verifies that the old credential is gone and the new link, credential and sync survive. This overlap was exercised with in-memory accounts and a fake hub.
+
+The preview timing failure recurred in a combined local UI run. CI now runs the session browser tests in the existing discovery group, away from unrelated UI rendering work. The preview deadline is unchanged. Locally the final split passed all 57 discovery tests and all 1,485 remaining mirror and UI tests, including both overlap cases and automatic sign-out.
