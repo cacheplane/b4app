@@ -3,9 +3,9 @@
     "name": "hub",
     "image": "${image}",
     "essential": false,
-    "command": ["serve"],
+    "entryPoint": ["/bin/sleep"],
+    "command": ["infinity"],
     "environment": [
-      { "name": "B4HUB_PORT", "value": "8081" },
       { "name": "B4HUB_LOG", "value": "info" },
 %{ if include_signin_secrets ~}
       { "name": "B4HUB_APPLE_AUDIENCES", "value": "com.cacheplane.b4app.ios,com.cacheplane.b4app.signin" },

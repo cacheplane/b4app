@@ -104,8 +104,7 @@ extension SessionService {
       state = try db.installProtocolRecovery(
         fence, admission: admission, epoch: epoch, coverage: coverage, through: replay.through, page: page,
         segments: segments, prompts: prompts,
-        effectsUncertain: recovery?.run?.effectsUncertain == true
-          || recovery?.activity.contains(where: { $0.effectsUncertain }) == true)
+        effectsUncertain: recovery?.hasUncertainEffects == true)
     } catch {
       // An answer can win while the observer awaits GET. Resubscribe only if the same
       // binding and filters survived and another committed hydration superseded this one.
@@ -342,4 +341,63 @@ extension SessionService {
   static let observeAttempts = 3
   static let observeRetried: Set<AgentProtocolDiagnostic> = [.resyncRequired, .staleGeneration]
   static func observeBackoff(_ attempt: Int) -> Duration { .milliseconds(100 << attempt) }
+}
+
+extension AgentProtocol.Recovery {
+  /// B4 marks open tools uncertain even while parked for consent. A resume writes the
+  /// completion on another run and leaves the parked record in the activity history.
+  var hasUncertainEffects: Bool {
+    if run?.effectsUncertain == true { return true }
+    return activity.contains { item in
+      guard item.effectsUncertain else { return false }
+      guard item.type == "tool", item.state == .open, item.runID != nil,
+        let call = item.toolCallID
+      else { return true }
+      return !awaitsConsent(item, call) && !completedAfterConsent(item, call)
+    }
+  }
+
+  private func awaitsConsent(_ item: AgentProtocol.Activity, _ call: String) -> Bool {
+    guard let run, run.reason == .permission, run.phase == .settled, turn?.state == .waiting,
+      item.runID == run.runID, item.turnID == run.turnID
+    else { return false }
+    return pending.contains { input in
+      let payload = input.data.payload
+      guard input.metadata.status == .waiting, input.runID == run.runID, input.turnID == run.turnID,
+        item.matchesNamespace(input.namespace),
+        payload["type"] == .string("b4.permission"), payload["v"] == .integer(1),
+        payload["request"]?["kind"] == .string("tool"),
+        case .string(let requested) = payload["request"]?["toolCallId"]
+      else { return false }
+      return requested.utf8.elementsEqual(call.utf8)
+    }
+  }
+
+  private func completedAfterConsent(_ item: AgentProtocol.Activity, _ call: String) -> Bool {
+    guard
+      let pause = activity.first(where: {
+        $0.type == "outcome" && $0.state == .interrupted && !$0.effectsUncertain
+          && $0.runID == item.runID && $0.turnID == item.turnID
+          && $0.sourceSeq.rawValue > item.sourceSeq.rawValue && $0.payload["reason"] == .string("permission")
+      })
+    else { return false }
+    return activity.contains { result in
+      result.type == "tool" && result.state == .completed && !result.effectsUncertain
+        && result.turnID == item.turnID && result.runID != nil && result.runID != item.runID
+        && result.sourceSeq.rawValue > pause.sourceSeq.rawValue && item.matchesNamespace(result.namespace)
+        && result.toolCallID?.utf8.elementsEqual(call.utf8) == true
+    }
+  }
+}
+
+private extension AgentProtocol.Activity {
+  var toolCallID: String? {
+    guard !id.isEmpty, case .string(let call) = payload["toolCallId"], call.utf8.elementsEqual(id.utf8)
+    else { return nil }
+    return call
+  }
+
+  func matchesNamespace(_ other: [String]) -> Bool {
+    namespace.elementsEqual(other, by: { $0.utf8.elementsEqual($1.utf8) })
+  }
 }
