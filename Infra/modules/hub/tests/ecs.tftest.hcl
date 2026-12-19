@@ -399,8 +399,7 @@ run "apns_secrets_render" {
   }
 }
 
-# The sign-in hub's serve needs B4HUB_SECRET_KEY, so the admin hub container
-# carries the same gated block as the serving one; off until sign-in merges.
+# Verify the optional sign-in configuration independently of the entrypoint.
 run "admin_signin_secrets_render" {
   command = apply
 
@@ -469,8 +468,7 @@ run "migrate_has_only_two_secrets" {
   }
 }
 
-# The admin hub container runs `b4hub serve` only to stay alive for ECS Exec,
-# so it also needs DATABASE_URL; it is operator-only and never serves traffic.
+# Operator commands keep their existing connections without running a server.
 run "admin_hub_container_secrets" {
   command = apply
 
@@ -480,8 +478,10 @@ run "admin_hub_container_secrets" {
   }
 
   assert {
-    condition     = one([for e in one([for c in jsondecode(aws_ecs_task_definition.admin.container_definitions) : c if c.name == "hub"]).environment : e.value if e.name == "B4HUB_PORT"]) == "8081"
-    error_message = "the admin hub container listens on 8081"
+    condition = alltrue([for c in jsondecode(aws_ecs_task_definition.admin.container_definitions) :
+      c.entryPoint == ["/bin/sleep"] && c.command == ["infinity"] if c.name == "hub"
+    ])
+    error_message = "the admin hub must stay alive for ECS Exec without registering a serving instance"
   }
 
   assert {
