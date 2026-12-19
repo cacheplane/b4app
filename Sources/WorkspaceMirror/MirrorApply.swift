@@ -8,7 +8,16 @@ extension MirrorStore {
   // MARK: - Applying changes
 
   public func apply(_ changes: [StoredChange]) throws -> AppliedBatch {
-    try locked {
+    try locked(invalidates: { id, batch in
+      if batch.touchedThreadIds.contains(id) { return true }
+      // Only these updates have complete thread ownership in the batch.
+      // Inserts can replace existing rows and deletes can cascade.
+      return changes.contains { change in
+        change.op != "update"
+          || !["threads", "drafts", "turns", "runtimeRequests", "backgroundTasks"].contains(change.table)
+          || change.column == "id" || change.column == "threadId"
+      }
+    }) {
       try transaction {
         var state = BatchState()
         try applyChanges(changes, into: &state)

@@ -2,10 +2,10 @@ import Foundation
 import Observation
 import Synchronization
 import Testing
-import WorkspaceMirror
 import WorkspaceProtocol
 import WorkspaceSync
 
+@testable import WorkspaceMirror
 @testable import WorkspaceUI
 
 /// The shared wire fixture as the hub serves it (`hubSeq = index + 1`, from `mac-1`), read in place.
@@ -41,6 +41,67 @@ private func fixtureAsStored(file: StaticString = #filePath) throws -> [StoredCh
     let window = SnapshotWindow(rootView: DiagnosticsView(model: model), untitled: true)
     defer { window.close() }
     try await waitUntil("fresh mirror diagnostics") { model.diagnostics?.sync?.cursor == 42 }
+    await model.disconnect()
+  }
+
+  @Test(arguments: [false, true])
+  func tabTapPreparesBeforeLandingAndRestoresTheLatestDraft(changedDuringSlide: Bool) async throws {
+    let store = try MirrorStore.inMemory()
+    let fixture = try fixtureAsStored()
+    _ = try store.apply(Array(fixture.prefix(8)))
+    var second = try #require(fixture[1].value?.objectValue)
+    second["id"] = "thread-2"
+    second["nativeThreadId"] = "native-thread-2"
+    _ = try store.apply([change("threads", "thread-2", "insert", value: .object(second))])
+    _ = try store.saveDraft(threadId: "thread-1", text: "original")
+    let transport = MirrorTransport(store: store, version: "test")
+    let model = WorkspaceModel(transportProvider: { transport })
+    model.tabsEnabled = true
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    await model.openThread(id: "thread-1")
+    await model.openThread(id: "thread-2")
+    await model.neighbourRefresh?.value
+    model.requestTab("thread-1")
+    let preparation = try #require(model.tabPreparation)
+    try #require(await preparation.task.value != nil)
+    #expect(model.detail?.thread.id == "thread-2")
+    #expect(model.composerText.isEmpty)
+    if changedDuringSlide {
+      _ = try store.saveDraft(threadId: "thread-1", text: "changed")
+    }
+    await model.settleTab("thread-1", dragged: false)
+    #expect(model.detail?.thread.id == "thread-1")
+    #expect(model.detail?.items.count == 4)
+    #expect(model.composerText == (changedDuringSlide ? "changed" : "original"))
+    #expect(model.tabPreparation == nil)
+    await model.disconnect()
+  }
+
+  @Test func backgroundSyncRefreshesTargetsAndPendingSendsWithoutFetchingHistory() async throws {
+    let store = try MirrorStore.inMemory()
+    _ = try store.apply(try fixtureAsStored())
+    let transport = MirrorTransport(store: store, version: "test")
+    let model = WorkspaceModel(transportProvider: { transport }, accountSource: .host)
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    model.refetchDelay = .zero
+    let thread = try #require(try store.thread(id: "thread-1"))
+    let request = try #require(try store.requests(threadId: thread.id).first { $0.state == .pending })
+    let turn = try #require(try store.turns(threadId: thread.id).first)
+    model.pendingSends[thread.id] = PendingSend(
+      id: turn.operationId, threadId: thread.id, text: "hello", tappedAt: Date())
+    store.recordStatements()
+    model.apply(try .threadUpdated(thread))
+    let task = try #require(model.refetchTasks[thread.id])
+    await task.value
+    let queries = store.recordedStatements()
+    #expect(!queries.contains { $0.contains(#"SELECT * FROM "displayItems""#) })
+    #expect(!queries.contains { $0.contains(#"SELECT * FROM "turns""#) && !$0.contains("operationId") })
+    #expect(model.pendingRequestTargets[request.id]?.threadId == thread.id)
+    #expect(model.pendingSends[thread.id]?.state.turnId == turn.id)
+    #expect(model.detail == nil)
+    #expect(transport.overlaidThreadIds.isEmpty)
     await model.disconnect()
   }
 

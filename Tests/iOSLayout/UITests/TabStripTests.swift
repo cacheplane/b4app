@@ -48,6 +48,54 @@ final class TabStripTests: XCTestCase {
     app.descendants(matching: .any).matching(identifier: id).firstMatch
   }
 
+  @MainActor func testLargeTabOpensAtLatestAndCanShowEarlier() {
+    continueAfterFailure = false
+    let app = XCUIApplication()
+    app.launchEnvironment = [
+      "LAYOUT_SCREEN": "tab-alert", "LAYOUT_NOTICE": "healthy", "LAYOUT_TAB_LARGE": "1",
+      "LAYOUT_TABS": "thread-11,thread-12", "LAYOUT_TAB_DRAFTS": "multiline",
+    ]
+    app.launch()
+    XCTAssertTrue(element(app, "fixture.tabs-open").appears(within: 60))
+    element(app, "tab-thread-11").tap()
+    XCTAssertTrue(element(app, "tab-current").wait(for: \.label, toEqual: "Polish", timeout: 10))
+    let latest = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Step 99 in thread 11'"))
+      .firstMatch
+    XCTAssertTrue(latest.appears(within: 10))
+    XCTAssertTrue(latest.isHittable)
+    XCTAssertTrue(app.navigationBars.staticTexts["Polish"].appears(within: 10))
+    let composer = element(app, "composer")
+    XCTAssertEqual(composer.value as? String, "Draft 11\nSecond line\nThird line")
+    let multilineHeight = composer.frame.height
+    XCTAssertTrue(composer.isHittable)
+    XCTAssertTrue(app.buttons["send"].isHittable)
+    // Offscreen pages can have the same transcript identifier. Drag the visible
+    // page and only tap a button in the viewport.
+    let earlier = app.buttons.matching(identifier: "show-earlier")
+    let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.30))
+    let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+    for _ in 0..<6 {
+      if earlier.allElementsBoundByIndex.contains(where: { $0.isHittable }) { break }
+      from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .fast, thenHoldForDuration: 0)
+    }
+    guard let button = earlier.allElementsBoundByIndex.first(where: { $0.isHittable }) else {
+      return XCTFail("Show earlier never reached the viewport")
+    }
+    button.tap()
+    XCTAssertTrue(
+      app.staticTexts.matching(NSPredicate(format: "label == 'Explain step 70.'")).firstMatch.appears(
+        within: 10))
+    element(app, "tab-thread-12").tap()
+    let last = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Step 99 in thread 12'"))
+      .firstMatch
+    XCTAssertTrue(last.appears(within: 10))
+    XCTAssertTrue(last.isHittable)
+    XCTAssertTrue(app.navigationBars.staticTexts["Restore the last draft"].appears(within: 10))
+    XCTAssertEqual(composer.value as? String, "Draft 12")
+    XCTAssertLessThan(composer.frame.height, multilineHeight)
+    XCTAssertTrue(composer.isHittable)
+  }
+
   @MainActor func testNotificationRevealsLeadingAlert() {
     continueAfterFailure = false
     let app = XCUIApplication()

@@ -33,9 +33,12 @@ private func seeded() throws -> WorkspaceDatabase {
   @Test func upsertReplacesByNativeIdAndKeepsSequence() throws {
     let db = try seeded()
     _ = try db.insertTurn(Turn(id: "turn_a", threadId: "t1", operationId: "op-a"))
+    #expect(try !db.hasDisplayItems(threadId: "t1"))
     let started = try db.upsertDisplayItem(
       threadId: "t1", turnId: nil, nativeItemId: "item_1", role: .assistant, type: "agentMessage",
       payload: ["text": ""], provenance: .live)
+    #expect(try db.hasDisplayItems(threadId: "t1"))
+    #expect(try !db.hasDisplayItems(threadId: "other"))
     let user = try db.upsertDisplayItem(
       threadId: "t1", turnId: nil, nativeItemId: nil, role: .user, type: "userMessage",
       payload: ["text": "hi"],

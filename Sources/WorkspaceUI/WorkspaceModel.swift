@@ -203,7 +203,14 @@ public final class WorkspaceModel {
   /// The selected thread's hold lasts only while it is true: going back to the list releases it, and
   /// showing the detail again starts a fresh one from the thread's state now.
   public internal(set) var isDetailColumnShown = true {
-    didSet { if isDetailColumnShown != oldValue { holdSelectedState(restart: true) } }
+    didSet {
+      guard isDetailColumnShown != oldValue else { return }
+      holdSelectedState(restart: true)
+      if isDetailColumnShown, let id = deferredDetailRefresh {
+        deferredDetailRefresh = nil
+        if id == selectedThreadId { scheduleRefetch(threadId: id) }
+      }
+    }
   }
   /// Every environment with its folders, loaded with the threads and refreshed on `environment.changed`.
   public internal(set) var environments: [WorkEnvironment] = [] {
@@ -239,11 +246,66 @@ public final class WorkspaceModel {
   /// the root view moves the iPhone back to the list on a change. A selection cleared for a new thread
   /// asks for nothing.
   public internal(set) var sidebarRequest = 0
+  // A background rename invalidates every observer of the thread list,
+  // including the pager. Publish cosmetic updates together at rest. Anything
+  // affecting attention, membership, read state or the open thread goes through.
+  @ObservationIgnored private var deferredRenames:
+    [String: (before: ConversationThread, after: ConversationThread)] = [:]
+
+  // During a frame-paced tap the pager flushes these after promotion,
+  // including on cancellation or disappearance. Model-only opens and
+  // notifications keep the immediate path.
+  @ObservationIgnored private var holdingTabRenames = false
+
+  func holdTabRenames() { holdingTabRenames = true }
+
+  func releaseTabRenames() {
+    guard holdingTabRenames else { return }
+    holdingTabRenames = false
+    if tabDestination == nil { publishRenames() }
+  }
+
+  private func publishRenames() {
+    guard !deferredRenames.isEmpty else { return }
+    let changes = deferredRenames
+    deferredRenames.removeAll()
+    var next = threads
+    var changed = false
+    for index in next.indices {
+      guard let rename = changes[next[index].id], rename.before == next[index] else { continue }
+      next[index] = rename.after
+      changed = true
+    }
+    if changed { threads = next }
+  }
+
+  /// A tap moves the glass and pager first. Never persist a destination in flight.
+  var tabDestination: String? {
+    didSet {
+      guard oldValue != tabDestination else { return }
+      tabPreparation?.task.cancel()
+      tabPreparation = nil
+      if tabDestination == nil, !holdingTabRenames { publishRenames() }
+      guard let id = tabDestination, let client else { return }
+      tabPreparation = (
+        client, requestTargetRevision(of: id), Task { await client.prepareThread(id: id) }
+      )
+    }
+  }
+  @ObservationIgnored private(set) var tabPreparation:
+    (
+      client: WorkspaceClient, revision: Int, task: Task<PreparedThread?, Never>
+    )?
   /// The iPhone's open threads (`WorkspaceModel+Tabs.swift`); stored on this device on every change,
   /// never synced. Empty and untouched while `tabsEnabled` is false.
   var tabs = ThreadTabs() {
     didSet {
       if tabs != oldValue {
+        if let id = tabDestination,
+          !tabs.onScreen || !tabs.ids.contains(id) || tabs.current != oldValue.current
+        {
+          tabDestination = nil
+        }
         tabs.save(to: preferences)
         neighboursChanged()
       }
@@ -255,6 +317,7 @@ public final class WorkspaceModel {
   var tabsEnabled = false {
     didSet {
       guard tabsEnabled != oldValue else { return }
+      tabDestination = nil
       if tabsEnabled { startTabs() }
       neighboursChanged()
     }
@@ -315,8 +378,8 @@ public final class WorkspaceModel {
       visibleReadTurnId = nil
       if selectedThreadId != oldValue {
         navigationGeneration += 1
-        backgroundPage = nil
-        if let oldValue { hiddenQuestions[oldValue] = nil }
+        if backgroundPage != nil { backgroundPage = nil }
+        if let oldValue, hiddenQuestions[oldValue] != nil { hiddenQuestions[oldValue] = nil }
         holdSelectedState(restart: true)
       }
       if selectedThreadId == nil { leaveTabsToList() }
@@ -576,6 +639,9 @@ public final class WorkspaceModel {
   /// Threads with a `thread.read` already scheduled; further events inside the window join it.
   // internal for tests
   @ObservationIgnored var refetchTasks: [String: Task<Void, Never>] = [:]
+  @ObservationIgnored private var deferredDetailRefresh: String?
+  private enum RefetchPhase { case reading, changedDuringRead }
+  @ObservationIgnored private var refetchPhase: [String: RefetchPhase] = [:]
   /// Suppress duplicate events and refetches during this viewing only. Another device can mark
   /// the very same turn unread before the owner next opens the thread or returns to this window.
   @ObservationIgnored private var visibleReadTurnId: String?
@@ -815,7 +881,8 @@ public final class WorkspaceModel {
     dropSelection(of: id)
   }
 
-  private func stopThreadOpen() {
+  func stopThreadOpen(keepingTabDestination: Bool = false) {
+    if !keepingTabDestination { tabDestination = nil }
     navigationGeneration += 1
     threadOpenTask?.cancel()
     threadOpenTask = nil
@@ -1004,6 +1071,7 @@ public final class WorkspaceModel {
     for id in Set(threads.map(\.id)).union(requestTargetRevisions.keys) where !listedThreadIds.contains(id) {
       requestTargetRevisions[id, default: 0] += 1
     }
+    deferredRenames.removeAll()
     threads = snapshot.threads
     pendingRequestTargets = pendingRequestTargets.filter { listedThreadIds.contains($0.value.threadId) }
     if arrivalsAwaitSnapshot {
@@ -1291,7 +1359,9 @@ public final class WorkspaceModel {
   /// navigation can install the new detail and acknowledge its activity.
   @discardableResult
   func openThread(id: String, from source: OpenSource, whilePresented: (() -> Bool)?) async -> Bool {
-    stopThreadOpen()
+    // During an outgoing draft save, keep the pager on the page it just reached.
+    let landing = source == .tab && tabDestination == id
+    stopThreadOpen(keepingTabDestination: landing)
     let generation = accountGeneration
     let originalClient = client
     let ticket = navigationGeneration
@@ -1316,16 +1386,27 @@ public final class WorkspaceModel {
       }
       guard current(), ticket == navigationGeneration else { return false }
     }
+    guard !landing || tabDestination == id else { return false }
+    var prepared: PreparedThread?
+    if landing, let preparation = tabPreparation, preparation.client === client {
+      // Join a slow read only once the pager is idle. Recheck after suspension,
+      // including Back or a tab that disappeared without another open.
+      let result = await preparation.task.value
+      guard current(), ticket == navigationGeneration, tabDestination == id else { return false }
+      if preparation.revision == requestTargetRevision(of: id) { prepared = result }
+    }
     editingEnvironmentId = nil
     openTab(id, from: source)
     selectedThreadId = id
     let opening = navigationGeneration
     unreadHold.remove(id)
-    let loaded = await loadDetail(id: id, whilePresented: whilePresented)
+    let loaded = await loadDetail(id: id, whilePresented: whilePresented, prepared: prepared)
     guard loaded, current(), opening == navigationGeneration, selectedThreadId == id,
       whilePresented == nil || detail?.thread.id == id
     else { return false }
-    if let at = threads.first(where: { $0.id == id })?.activity?.lastActivityAt {
+    if let at = threads.first(where: { $0.id == id })?.activity?.lastActivityAt,
+      acknowledgedActivity[id] != at
+    {
       acknowledgedActivity[id] = at
     }
     await markReadIfNeeded(threadId: id)
@@ -1365,7 +1446,7 @@ public final class WorkspaceModel {
   private func noteThreadList(asBaseline: Bool = false) {
     acknowledgeOpenThread()
     let states = Dictionary(
-      orderedThreads.map { ($0.id, state(of: $0)) }, uniquingKeysWith: { first, _ in first })
+      filtered(archived: false).map { ($0.id, state(of: $0)) }, uniquingKeysWith: { first, _ in first })
     if asBaseline {
       arrivals.record(states, at: now())
     } else {
@@ -1380,7 +1461,9 @@ public final class WorkspaceModel {
     noteThreadList()
   }
 
-  @discardableResult private func loadDetail(id: String, whilePresented: (() -> Bool)? = nil) async -> Bool {
+  @discardableResult private func loadDetail(
+    id: String, whilePresented: (() -> Bool)? = nil, prepared: PreparedThread? = nil
+  ) async -> Bool {
     guard let client else { return true }
     detailLoading = true
     defer { detailLoading = false }
@@ -1395,8 +1478,14 @@ public final class WorkspaceModel {
     let requestRevision = requestTargetRevisions[id, default: 0]
     let markerAtStart = actionThread(id: id)?.readTurnId
     do {
-      let read = try await client.request(
-        ThreadRead.self, ThreadRead.Params(threadId: id), options: RequestOptions(timeout: .seconds(60)))
+      let ready = prepared?.activate(id: id)
+      let read: ThreadRead.Result
+      if let ready {
+        read = ready.read
+      } else {
+        read = try await client.request(
+          ThreadRead.self, ThreadRead.Params(threadId: id), options: RequestOptions(timeout: .seconds(60)))
+      }
       guard currentRead() else { return true }
       // Deleted while this read was out (a refresh can start just before a delete): stay closed.
       guard !deletedThreadIds.contains(id), read.thread.id == id, read.thread.userDeletedAt == nil else {
@@ -1408,15 +1497,20 @@ public final class WorkspaceModel {
       // overwrite it, and the save already scheduled would then persist the overwrite.
       if detail?.thread.id != id {
         let draft: Draft?
-        if whilePresented != nil {
+        if let ready {
+          draft = ready.draft
+        } else if whilePresented != nil {
           draft = try await client.request(DraftRead.self, DraftRead.Params(threadId: id)).draft
         } else {
           draft = try? await client.request(DraftRead.self, DraftRead.Params(threadId: id)).draft
         }
         guard currentRead(), !deletedThreadIds.contains(id) else { return true }
-        restoringDraft = true
-        composerText = pendingDrafts[id]?.text ?? draft?.text ?? ""
-        restoringDraft = false
+        let text = pendingDrafts[id]?.text ?? draft?.text ?? ""
+        if composerText != text {
+          restoringDraft = true
+          composerText = text
+          restoringDraft = false
+        }
       }
       guard !deletedThreadIds.contains(id), read.thread.id == id, read.thread.userDeletedAt == nil else {
         return true
@@ -1433,12 +1527,9 @@ public final class WorkspaceModel {
       store(thread)
       resolvePendingSends(with: read.turns)
       prunePendingSends()
-      if let active = read.turns.last(where: { $0.status != .terminal }) {
-        activeTurns[id] = active
-      } else {
-        activeTurns[id] = nil
-      }
-      lastError = nil
+      let active = read.turns.last { $0.status != .terminal }
+      if activeTurns[id] != active { activeTurns[id] = active }
+      if lastError != nil || lastFailure != nil { lastError = nil }
     } catch {
       guard currentRead() else { return true }
       if whilePresented != nil { return false }
@@ -1806,6 +1897,7 @@ public final class WorkspaceModel {
   /// Put a fresher copy of a thread into the list (and the open detail), keeping the `activity` and
   /// owner name an event payload may lack.
   func store(_ thread: ConversationThread) {
+    deferredRenames[thread.id] = nil
     if thread.userDeletedAt != nil || deletedThreadIds.contains(thread.id) {
       return forget(threadId: thread.id)
     }
@@ -1817,6 +1909,21 @@ public final class WorkspaceModel {
       fresh.ownerDeviceName = fresh.ownerDeviceName ?? threads[index].ownerDeviceName
       fresh.ownerDeviceId = fresh.ownerDeviceId ?? threads[index].ownerDeviceId
       moved = threads[index].archived != fresh.archived
+      if threads[index] == fresh {
+        if detail?.thread.id == thread.id, detail?.thread != fresh { detail?.thread = fresh }
+        return
+      }
+      if let destination = tabDestination, fresh.id != selectedThreadId, fresh.id != destination,
+        fresh.title != threads[index].title
+      {
+        var renamed = threads[index]
+        renamed.title = fresh.title
+        renamed.updatedAt = fresh.updatedAt
+        if renamed == fresh {
+          deferredRenames[fresh.id] = (threads[index], fresh)
+          return
+        }
+      }
       threads[index] = fresh
     } else {
       threads.append(fresh)
@@ -1845,6 +1952,7 @@ public final class WorkspaceModel {
     taskOverlay = taskOverlay.filter { $0.value.threadId != threadId }
     pendingStops = pendingStops.filter { $0.value != threadId }
     refetchTasks.removeValue(forKey: threadId)?.cancel()
+    refetchPhase[threadId] = nil
     unreadHold.remove(threadId)
     neighbourDetails[threadId] = nil
     if detail?.thread.id == threadId {
@@ -1888,13 +1996,23 @@ public final class WorkspaceModel {
   /// Re-read one thread shortly after an event about it, so its `activity` (and the open thread's
   /// turns and requests) are current. The first event opens a window; the rest join its one read.
   func scheduleRefetch(threadId: String) {
-    guard refetchTasks[threadId] == nil else { return }
+    if refetchTasks[threadId] != nil {
+      // Events before the read starts share it. Events during a read need
+      // one more pass, even if the last update arrived just before it ended.
+      if refetchPhase[threadId] != nil { refetchPhase[threadId] = .changedDuringRead }
+      return
+    }
     let delay = refetchDelay
     refetchTasks[threadId] = Task { [weak self] in
       try? await Task.sleep(for: delay)
       guard !Task.isCancelled, let self else { return }
-      self.refetchTasks[threadId] = nil
+      self.refetchPhase[threadId] = .reading
       await self.refetch(threadId: threadId)
+      guard !Task.isCancelled else { return }
+      self.refetchTasks[threadId] = nil
+      if self.refetchPhase.removeValue(forKey: threadId) == .changedDuringRead {
+        self.scheduleRefetch(threadId: threadId)
+      }
     }
   }
 
@@ -1906,26 +2024,41 @@ public final class WorkspaceModel {
     // A thread that is not the open one is peeked: on the phone an ordinary read would move the relay
     // watch (and the live overlay) off the open thread.
     let markerAtStart = actionThread(id: threadId)?.readTurnId
-    let peek = threadId != selectedThreadId
-    guard let client,
-      let read = try? await client.request(
-        ThreadRead.self, ThreadRead.Params(threadId: threadId, peek: peek),
-        options: RequestOptions(timeout: .seconds(60))
-      ),
-      !Task.isCancelled, generation == accountGeneration,
+    guard let client else { return }
+    let peek = threadId != selectedThreadId || (tabsEnabled && !isDetailColumnShown)
+    if peek && threadId == selectedThreadId { deferredDetailRefresh = threadId }
+    let preview = peek && tabs.onScreen && isDetailColumnShown && neighbourIds.contains(threadId)
+    let read: ThreadRead.Result
+    do {
+      if peek {
+        let scope = ThreadPeek(
+          itemLimit: preview ? Self.previewItemLimit : 0, pendingOperationId: pendingSends[threadId]?.id)
+        read = try await client.peekThread(id: threadId, scope: scope)
+      } else {
+        read = try await client.request(
+          ThreadRead.self, .init(threadId: threadId), options: RequestOptions(timeout: .seconds(60)))
+      }
+    } catch { return }
+    guard !Task.isCancelled, generation == accountGeneration, self.client === client,
       !deletedThreadIds.contains(threadId), read.thread.id == threadId, read.thread.userDeletedAt == nil,
       actionThread(id: threadId) != nil
     else { return }
+    // Navigation started its own load. A late summary must never replace
+    // a live transcript, a newly mounted preview, or the latest request targets.
+    if peek && selectedThreadId == threadId && isDetailColumnShown {
+      if requestTargetRevision(of: threadId) == requestRevision { scheduleRefetch(threadId: threadId) }
+      return
+    }
     let requests = projectRequests(read, revision: requestRevision)
     let thread = mergingReadMarker(read.thread, markerAtStart: markerAtStart)
-    if neighbourIds.contains(threadId) {
+    if preview && neighbourIds.contains(threadId) {
       showNeighbour(
         ThreadDetail(
           thread: thread, turns: read.turns, items: read.items, requests: requests,
           backgroundTasks: ThreadDetail.ordered(read.backgroundTasks)),
         for: threadId, serial: neighbourSerial)
     }
-    if var current = detail, current.thread.id == threadId {
+    if !peek, var current = detail, current.thread.id == threadId, selectedThreadId == threadId {
       current.turns = read.turns
       current.items = read.items
       current.requests = requests
@@ -1941,7 +2074,7 @@ public final class WorkspaceModel {
     }
     resolvePendingSends(with: read.turns)
     store(thread)
-    await markReadIfNeeded(threadId: threadId)
+    if !peek { await markReadIfNeeded(threadId: threadId) }
   }
 
   /// A single change can be the last one the hub sends. Defer the read until typing stops
@@ -2508,6 +2641,8 @@ public final class WorkspaceModel {
     draftSaveTask = nil
     for task in refetchTasks.values { task.cancel() }
     refetchTasks = [:]
+    refetchPhase = [:]
+    deferredDetailRefresh = nil
     visibleReadTurnId = nil
     unreadHold = []
     endRelayState()
@@ -2526,6 +2661,7 @@ public final class WorkspaceModel {
     connections = []
     // Before the rows go, so emptying them prunes nothing into the store first.
     forgetTabs()
+    deferredRenames.removeAll()
     threads = []
     environments = []
     servers = []

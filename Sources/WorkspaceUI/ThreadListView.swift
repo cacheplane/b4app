@@ -93,6 +93,12 @@ struct SidebarErrorBanner: View {
   }
 }
 
+#if os(iOS)
+  extension EnvironmentValues {
+    @Entry var sidebarCovered = false
+  }
+#endif
+
 // MARK: - Rows
 
 /// One list row (`ThreadRowContent`): full-size, the title and the state's mark over the status
@@ -102,6 +108,11 @@ struct SidebarErrorBanner: View {
 struct ThreadRow: View {
   @Bindable var model: WorkspaceModel
   let thread: ConversationThread
+  #if os(iOS)
+    @Environment(\.sidebarCovered) private var covered
+  #else
+    private var covered: Bool { false }
+  #endif
   /// Whether this list draws its quiet rows tiny: the Mac's stacks do (a 20 pt row, 11 pt title, and
   /// 8 pt mark); the phone's list does not. A row's size itself is `model.rowSize(for:)`.
   var quietIsTiny = false
@@ -139,8 +150,10 @@ struct ThreadRow: View {
 
   var body: some View {
     let state = model.state(of: thread)
-    let selected = model.selectedThreadId == thread.id
-    let size = model.rowSize(for: thread)
+    // A collapsed split view retains its List cells. Keep each row's size
+    // and identity without subscribing to live selection behind the pager.
+    let selected = !covered && model.selectedThreadId == thread.id
+    let size = covered ? ThreadRowSize.of(thread, selection: nil) : model.rowSize(for: thread)
     let accessories = model.accessories(for: thread)
     Button {
       // Select before showing the detail, so the detail coming on screen cannot mark the thread that
@@ -154,8 +167,9 @@ struct ThreadRow: View {
       TimelineView(.periodic(from: .now, by: 60)) { _ in
         ThreadRowContent(
           title: thread.title.isEmpty ? "Untitled" : thread.title, state: state, size: size,
-          tiny: size == .quiet && quietIsTiny, status: model.reasonLine(for: thread),
-          accessories: accessories, acknowledged: model.isAcknowledged(thread), quietOpacity: quietOpacity
+          tiny: size == .quiet && quietIsTiny, status: covered ? "" : model.reasonLine(for: thread),
+          accessories: accessories, acknowledged: covered || model.isAcknowledged(thread),
+          quietOpacity: quietOpacity
         )
       }
       .padding(.horizontal, Self.contentInset)
@@ -164,7 +178,7 @@ struct ThreadRow: View {
           .fill(LLA.Color.surfaceRaised.opacity(Self.fillOpacity(selected: selected, hovering: hovering)))
       )
       // On the fill's frame, so the trace follows its rounded edge (x 8–232 on the Mac).
-      .arrivalTrace(model.arrival(for: thread), reduceMotion: reduceMotion)
+      .arrivalTrace(covered ? nil : model.arrival(for: thread), reduceMotion: reduceMotion)
       .contentShape(Rectangle())
       #if os(macOS)
         .onHover { hovering = $0 }
@@ -176,8 +190,10 @@ struct ThreadRow: View {
       .padding(.horizontal, Self.fillInset - Self.sidebarPadding)
     #endif
     .accessibilityIdentifier("thread-row")
-    .accessibilityValue(model.threadState(thread).rawValue)
-    .accessibilityLabel(Self.accessibilityLabel(model: model, thread: thread, accessories: accessories))
+    .accessibilityValue(covered ? "" : model.threadState(thread).rawValue)
+    .accessibilityLabel(
+      covered ? thread.title : Self.accessibilityLabel(model: model, thread: thread, accessories: accessories)
+    )
     .contextMenu {
       Button("Rename…", systemImage: "pencil") {
         newTitle = thread.title
@@ -309,6 +325,8 @@ struct ThreadListView: View {
   @Bindable var model: WorkspaceModel
   /// Whether the stowed threads (Collapsed or Hidden) are shown: per window, never stored.
   @Binding var showsStowed: Bool
+  /// The sidebar already built the layout. A standalone list observes the model directly.
+  var sidebarLayout: ListLayout? = nil
   #if os(macOS)
     @SceneStorage("collapsedEnvironments") private var collapsedRaw = ""
   #endif
@@ -340,19 +358,19 @@ struct ThreadListView: View {
     #if os(macOS)
       VStack(alignment: .leading, spacing: 0) {
         SidebarErrorBanner(model: model)
-        macList(model.listLayout)
+        macList(sidebarLayout ?? model.listLayout)
       }
     #else
       // On the iPhone's single column the thread detail is not on screen, so the list says it.
       SidebarErrorBanner(model: model, detailVisible: sizeClass != .compact)
         .listRowBackground(Color.clear).listRowSeparator(.hidden)
-      FlatThreadRows(model: model, showsStowed: $showsStowed)
+      FlatThreadRows(model: model, showsStowed: $showsStowed, layout: sidebarLayout ?? model.listLayout)
     #endif
   }
 
   #if os(macOS)
     @ViewBuilder private func macList(_ layout: ListLayout) -> some View {
-      if layout.saysNoThreadsYet(hasLiveThreads: !model.orderedThreads.isEmpty) {
+      if layout.saysNoThreadsYet {
         Text("No threads yet.").llaSmallMuted().padding(.horizontal, 10).padding(.vertical, 6)
       }
       switch layout.body {
@@ -454,13 +472,13 @@ struct HiddenWorkingRow: View {
 struct FlatThreadRows: View {
   @Bindable var model: WorkspaceModel
   @Binding var showsStowed: Bool
+  let layout: ListLayout
   @State private var deleting: ConversationThread?
   @SceneStorage("collapsedEnvironments") private var collapsedRaw = ""
 
   var body: some View {
-    let layout = model.listLayout
     let gap = ThreadListView.gap
-    if layout.saysNoThreadsYet(hasLiveThreads: !model.orderedThreads.isEmpty) {
+    if layout.saysNoThreadsYet {
       Text("No threads yet.")
         .llaSmallMuted()
         .listRowSeparator(.hidden)
@@ -580,7 +598,7 @@ struct FlatThreadList: View {
   @Binding var showsStowed: Bool
 
   var body: some View {
-    List { FlatThreadRows(model: model, showsStowed: $showsStowed) }
+    List { FlatThreadRows(model: model, showsStowed: $showsStowed, layout: model.listLayout) }
       .listStyle(.plain)
       .scrollContentBackground(.hidden)
       .environment(\.defaultMinListRowHeight, LLA.Metrics.row)

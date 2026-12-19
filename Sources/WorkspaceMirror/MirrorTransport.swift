@@ -51,7 +51,7 @@ import WorkspaceSync
 /// Presence and the phone's own link reach the model as `host.presence` events (see
 /// `AdapterEvent.hostPresence`): one carrying the whole set of Macs on every presence frame (a Mac
 /// missing from it is dropped), and one with no host whenever the link's phase changes.
-public final class MirrorTransport: WorkspaceTransport {
+public final class MirrorTransport: LocalThreadTransport {
   public let incoming: AsyncStream<Data>
   private let continuation: AsyncStream<Data>.Continuation
   private let store: MirrorStore
@@ -255,6 +255,42 @@ public final class MirrorTransport: WorkspaceTransport {
     WorkspaceError(.endpointUnavailable, "The mirror transport is closed.")
   }
 
+  /// Only ordinary off-screen threads can be prepared without a relay overlay.
+  /// Keep the foreground stream running throughout the read and animation.
+  @concurrent public func prepareThread(id: String) async throws -> PreparedThread? {
+    guard let candidate = store.beginPreparation(for: id),
+      let thread = try store.thread(id: id), thread.userDeletedAt == nil
+    else { return nil }
+    let read = try read(thread, overlay: Overlay())
+    try Task.checkCancellation()
+    let draft = try store.draft(threadId: id)
+    return PreparedThread(threadId: id) { [weak self] in
+      guard let self else { return nil }
+      let activated = self.state.withLockIfAvailable { state in
+        guard !state.closed, state.overlays[id] == nil, state.placeholders[id] == nil,
+          self.store.takePreparation(candidate)
+        else { return false }
+        self.focus(id, state: &state)
+        return true
+      }
+      return activated == true ? (read, draft) : nil
+    }
+  }
+
+  /// A peek never changes the watch. Copy any started thread's overlay
+  /// under the lock, then release it before querying the mirror.
+  @concurrent public func peekThread(id: String, scope: ThreadPeek) async throws -> ThreadRead.Result {
+    try Task.checkCancellation()
+    let (started, overlay) = try state.withLock { state in
+      guard !state.closed else { throw Self.closedError }
+      return (state.placeholders[id].flatMap { $0.expires > now() ? $0.thread : nil }, state.overlays[id])
+    }
+    guard let thread = try store.thread(id: id) ?? started, thread.userDeletedAt == nil else {
+      throw WorkspaceError(.notFound, "Thread does not exist.")
+    }
+    return try read(thread, overlay: overlay, peek: scope)
+  }
+
   /// The threads whose relayed state is held in memory (for tests).
   var overlaidThreadIds: Set<String> { state.withLock { Set($0.overlays.keys) } }
 
@@ -388,19 +424,17 @@ public final class MirrorTransport: WorkspaceTransport {
         let final = item.nativeItemId.flatMap { try? store.item(threadId: threadId, nativeItemId: $0) }?.final
         if !relayed.completed || final == true || item.nativeItemId == nil { overlay.items[item.id] = nil }
       }
-      if !overlay.turns.isEmpty, let turns = try? store.turns(threadId: threadId) {
-        for turn in turns {
-          if let relayed = overlay.turns[turn.id], relayed.updatedAt <= turn.updatedAt {
-            overlay.turns[turn.id] = nil
-          }
+      if let versions = try? store.heldValues(.turn, threadId: threadId, ids: Set(overlay.turns.keys)) {
+        for (id, updatedAt) in versions {
+          if let relayed = overlay.turns[id], relayed.updatedAt <= updatedAt { overlay.turns[id] = nil }
         }
       }
-      if !overlay.requests.isEmpty || !overlay.resolved.isEmpty,
-        let requests = try? store.requests(threadId: threadId, includingDismissed: true)
+      if let states = try? store.heldValues(
+        .request, threadId: threadId, ids: overlay.resolved.union(overlay.requests.keys))
       {
-        for request in requests {
-          overlay.requests[request.id] = nil
-          if request.state != .pending { overlay.resolved.remove(request.id) }
+        for (id, state) in states {
+          overlay.requests[id] = nil
+          if state != "pending" { overlay.resolved.remove(id) }
         }
       }
       state.overlays[threadId] = overlay
@@ -569,13 +603,26 @@ public final class MirrorTransport: WorkspaceTransport {
   }
 
   /// The thread as the mirror holds it, with what relayed events said that the rows do not say yet.
-  private func read(_ thread: ConversationThread, overlay: Overlay?) throws -> ThreadRead.Result {
-    var turns = try store.turns(threadId: thread.id)
-    var items = try store.items(threadId: thread.id)
-    var requests = try store.requests(threadId: thread.id)
+  private func read(
+    _ thread: ConversationThread, overlay: Overlay?, peek: ThreadPeek? = nil
+  ) throws
+    -> ThreadRead.Result
+  {
+    var turns: [Turn]
+    var items: [DisplayItem]
+    var requests: [RuntimeRequest]
+    if let peek {
+      (turns, items, requests) = try store.peekRows(
+        threadId: thread.id, limit: peek.itemLimit, operationId: peek.pendingOperationId)
+    } else {
+      turns = try store.turns(threadId: thread.id)
+      items = try store.items(threadId: thread.id)
+      requests = try store.requests(threadId: thread.id)
+    }
     // A day of ended tasks, as the Mac's `thread.read` answers.
     let endedSince = Timestamp.string(from: wallNow().addingTimeInterval(-24 * 60 * 60))
-    var tasks = try store.backgroundTasks(threadId: thread.id, endedSince: endedSince)
+    var tasks =
+      peek?.itemLimit == 0 ? [] : try store.backgroundTasks(threadId: thread.id, endedSince: endedSince)
     guard let overlay else {
       var result = ThreadRead.Result(
         thread: thread, turns: turns, items: items, requests: requests.filter { $0.state == .pending })
@@ -583,14 +630,18 @@ public final class MirrorTransport: WorkspaceTransport {
       return result
     }
     let finished = Set(turns.filter { $0.status == .terminal }.map(\.id))
+    let summary = peek?.itemLimit == 0
     for turn in overlay.turns.values {
+      if summary && (peek?.pendingOperationId == nil || turn.operationId != peek?.pendingOperationId) {
+        continue
+      }
       if let index = turns.firstIndex(where: { $0.id == turn.id }) {
         if turns[index].updatedAt < turn.updatedAt { turns[index] = turn }
       } else {
         turns.append(turn)
       }
     }
-    for (item, completed) in overlay.items.values {
+    for (item, completed) in overlay.items.values where !summary {
       if let index = items.firstIndex(where: { $0.id == item.id }) {
         let final = items[index].turnId.map(finished.contains) ?? true
         if completed, !final { items[index] = item }
@@ -598,7 +649,15 @@ public final class MirrorTransport: WorkspaceTransport {
         items.append(item)
       }
     }
-    for request in overlay.requests.values where !requests.contains(where: { $0.id == request.id }) {
+    // A resolved row may have landed since the overlay was copied. A peek
+    // reads pending requests only, so check those IDs before reviving any.
+    let stored =
+      peek == nil
+      ? [:]
+      : try store.heldValues(
+        .request, threadId: thread.id, ids: Set(overlay.requests.keys))
+    for request in overlay.requests.values
+    where stored[request.id] == nil && !requests.contains(where: { $0.id == request.id }) {
       // A swiped question is gone here, whether or not its row has arrived.
       if (try? store.isQueuedDismissal(request)) == true { continue }
       requests.append(request)
@@ -606,7 +665,7 @@ public final class MirrorTransport: WorkspaceTransport {
     turns.sort { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
     items.sort { ($0.sequence, $0.id) < ($1.sequence, $1.id) }
     requests.sort { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
-    for task in overlay.tasks.values {
+    for task in overlay.tasks.values where !summary {
       if let index = tasks.firstIndex(where: { $0.id == task.id }) {
         if tasks[index].updatedAt < task.updatedAt { tasks[index] = task }
       } else if task.endedAt.map({ $0 >= endedSince }) ?? true {

@@ -1,4 +1,5 @@
 import CoreGraphics
+import WorkspaceProtocol
 
 extension ThreadTabs.Side {
   /// The tab a horizontal swipe goes to (D-288): the finger moving left brings in the tab on the right,
@@ -11,9 +12,73 @@ extension ThreadTabs.Side {
   }
 }
 
+/// A bounded render plan, separate from the relay watch and selection. The
+/// destination's existing preview remains on screen until its first live
+/// frame. Offscreen pages grow from the bottom, a few rows per frame.
+struct TabPageBuffer {
+  struct Page {
+    var detail: ThreadDetail
+    var limit: Int
+  }
+
+  private(set) var focus: String?
+  private(set) var pages: [String: Page] = [:]
+  private static let batch = 4
+  private(set) var departing: String?
+
+  /// Keep the exact page that slid out. The editor can now change without
+  /// also replacing this page with a fresh, shorter peek from the mirror.
+  mutating func leave(_ detail: ThreadDetail) {
+    let id = detail.thread.id
+    departing = id
+    pages[id] = Page(detail: detail, limit: DenseTranscript.tabPage)
+  }
+
+  /// Read the latest neighbours on every step so a second tap, removal
+  /// or sync update supersedes any work still owed by the previous one.
+  mutating func advance(current: String?, neighbours: [String: ThreadDetail]) -> Bool {
+    if focus != current {
+      // A mounted page gets the latest peek on a later offscreen pass.
+      if let focus, pages[focus] == nil, let outgoing = neighbours[focus] {
+        pages[focus] = Page(detail: outgoing, limit: DenseTranscript.tabPage)
+      }
+      departing = nil
+      focus = current
+      return true
+    }
+    if let departing {
+      // A cancelled landing leaves the original transcript live.
+      pages[departing] = nil
+      self.departing = nil
+      return true
+    }
+    if let id = pages.keys.first(where: { $0 != current && neighbours[$0] == nil }) {
+      pages[id] = nil
+      return true
+    }
+    for (id, detail) in neighbours {
+      if let page = pages[id] {
+        if page.detail != detail {
+          pages[id]?.detail = detail
+          return true
+        }
+        if page.limit < DenseTranscript.tabPage {
+          pages[id]?.limit = min(DenseTranscript.tabPage, page.limit + Self.batch)
+          return true
+        }
+      } else {
+        // Mounting the scroll view and its controls also costs layout.
+        // Start with one message pair, then grow by the usual batch.
+        pages[id] = Page(detail: detail, limit: 2)
+        return true
+      }
+    }
+    return false
+  }
+}
+
 #if os(iOS)
   import SwiftUI
-  import WorkspaceProtocol
 
   /// Whether the thread's draft is being written (the composer has focus), for the pager above it.
   struct ComposerFocusKey: PreferenceKey {
@@ -28,7 +93,7 @@ extension ThreadTabs.Side {
   /// on another page makes it the thread on screen (`openThread(id:from: .tab)`), and the pager follows
   /// the tabs when the thread on screen changes otherwise (the strip, a closed or deleted tab).
   ///
-  /// The container is a paging `ScrollView` (`LazyHStack`, `.scrollPosition(id:)`), so the transcript's
+  /// The container is a paging `ScrollView` (`HStack`, `.scrollPosition(id:)`), so the transcript's
   /// own vertical scroll and a code block's or table's sideways scroll keep their swipes. Back is the
   /// system's only from the first tab (`BackGestureGate`). Under Reduce Motion the same scroll view
   /// takes the swipe, but the pages stay where the screen is and cross-fade instead of sliding. While
@@ -36,23 +101,11 @@ extension ThreadTabs.Side {
   /// strip are the thread on screen's and change when a page settles.
   struct ThreadPager: View {
     let model: WorkspaceModel
-    /// The thread on screen's detail; nil while the page that settled is being read.
-    let live: ThreadDetail?
     @State private var position: String?
-    /// Neighbours as they were last read: a page that just settled shows its snapshot until its live
-    /// detail is read, rather than its title alone.
-    @State private var held: [String: ThreadDetail] = [:]
-    /// The streams of read-only pages: always empty.
-    @State private var still = MessageStreamStore()
+    let previews: TabPreviews
     /// The draft is being written: the pager's own swipe is off, so the composer and keyboard stay.
     let composing: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    init(model: WorkspaceModel, live: ThreadDetail?, composing: Bool = false) {
-      self.model = model
-      self.live = live
-      self.composing = composing
-    }
 
     private var current: String? { model.tabs.current }
 
@@ -64,7 +117,10 @@ extension ThreadTabs.Side {
 
     var body: some View {
       ScrollView(.horizontal) {
-        LazyHStack(spacing: 0) {
+        // Mount the two read-only neighbours before motion starts. A lazy
+        // horizontal stack first measured the incoming page during the slide.
+        // Only the current page and its neighbours can contain transcripts.
+        HStack(spacing: 0) {
           ForEach(model.tabs.ids, id: \.self) { id in
             page(id)
               // Only the page the pager rests on takes touches: under Reduce Motion the others are
@@ -92,12 +148,12 @@ extension ThreadTabs.Side {
       .scrollTargetBehavior(.paging)
       .scrollPosition(id: $position)
       .scrollIndicators(.hidden)
-      .onChange(of: current, initial: true) { _, id in
+      .onChange(of: model.tabDestination ?? current, initial: true) { _, id in
         guard let id, position != id else { return }
         if position == nil {
           position = id
         } else {
-          withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.3)) { position = id }
+          withAnimation(.easeInOut(duration: reduceMotion ? 0.2 : 0.32)) { position = id }
         }
       }
       // A closed or deleted tab can be the one the pager rested on: it rests on the current tab again,
@@ -108,12 +164,27 @@ extension ThreadTabs.Side {
         instant.disablesAnimations = true
         withTransaction(instant) { position = current }
       }
-      .onScrollPhaseChange { _, phase in
-        if phase == .idle { settle() }
+      .onDisappear {
+        previews.disappear()
+        model.tabDestination = nil
       }
-      .onChange(of: model.neighbourDetails) { old, _ in
-        let near = Set(nearIds)
-        held = held.merging(old) { _, read in read }.filter { near.contains($0.key) }
+      .onScrollPhaseChange { old, phase in
+        guard phase == .idle, let position else {
+          previews.cancelLanding()
+          return
+        }
+        let dragged = old == .interacting || old == .decelerating
+        if !dragged, model.tabDestination == position {
+          previews.land(position, model: model)
+        } else {
+          Task { await model.settleTab(position, dragged: dragged) }
+        }
+      }
+      // Recycle offscreen pages independently of the landing. A second
+      // selection replaces any outstanding preview work.
+      .onChange(of: current) { previews.schedule(model) }
+      .onChange(of: model.neighbourDetails, initial: true) { _, _ in
+        previews.schedule(model)
       }
     }
 
@@ -123,37 +194,153 @@ extension ThreadTabs.Side {
       return current
     }
 
-    /// The page a swipe settled on becomes the thread on screen.
-    private func settle() {
-      guard let position, position != model.tabs.current, model.tabs.ids.contains(position) else { return }
-      Task { await model.openThread(id: position, from: .tab) }
-    }
-
-    /// The tab on screen and the one on each side of it.
-    private var nearIds: [String] {
-      guard let current else { return [] }
-      return [current] + model.neighbourIds
-    }
-
     @ViewBuilder private func page(_ id: String) -> some View {
-      if let live, live.thread.id == id {
-        TranscriptView(
-          detail: live, streams: model.streams, pending: model.pendingMessage(for: id),
-          pendingStatus: model.sendStatus(for: id), sent: model.ownSends(in: id),
-          reveal: model.transcriptReveal)
-      } else if nearIds.contains(id), let detail = model.neighbourDetails[id] ?? held[id] {
-        TranscriptView(detail: detail, streams: still)
-          .allowsHitTesting(false)
-          .disabled(true)
-          // A preview; VoiceOver reaches the other tabs through the strip.
-          .accessibilityHidden(true)
+      let selected = id == current
+      // On departure the model keeps the previous detail as a neighbour
+      // until its bounded read returns. Keep the incoming page in place too.
+      let page = previews.buffer.pages[id]
+      let previous = previews.buffer.focus
+      if selected || page != nil || previous == id {
+        let ready = previous == id || page == nil || model.tabDestination == id
+        let leaving = previews.buffer.departing == id
+        let limit = selected || id == resting || id == model.tabDestination ? nil : page?.limit
+        ThreadPage(
+          model: model, id: id, selected: selected && ready && !leaving,
+          preview: previous == id && !selected && !leaving ? model.neighbourDetails[id] : page?.detail,
+          limit: limit == DenseTranscript.tabPage ? nil : limit
+        )
+        .equatable()
       } else {
-        placeholder(id)
+        TabPlaceholder(model: model, id: id)
       }
     }
+  }
 
-    /// A page not built: the thread's state mark and title, centred.
-    private func placeholder(_ id: String) -> some View {
+  private struct ThreadPage: View, Equatable {
+    // Each page observes its own live model. Growing a neighbour changes
+    // the pager's buffer, but none of this page's inputs.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+      lhs.model === rhs.model && lhs.id == rhs.id && lhs.selected == rhs.selected
+        && lhs.limit == rhs.limit && lhs.preview == rhs.preview
+    }
+
+    let model: WorkspaceModel
+    let id: String
+    let selected: Bool
+    let preview: ThreadDetail?
+    let limit: Int?
+    @State private var still = MessageStreamStore()
+
+    var body: some View {
+      let live = selected ? model.detail.flatMap { $0.thread.id == id ? $0 : nil } : nil
+      if let snapshot = live ?? preview ?? model.neighbourDetails[id] {
+        let active = live != nil
+        TranscriptView(
+          detail: snapshot, streams: active ? model.streams : still,
+          pending: active ? model.pendingMessage(for: id) : nil,
+          pendingStatus: active ? model.sendStatus(for: id) : nil,
+          sent: active ? model.ownSends(in: id) : 0, reveal: active ? model.transcriptReveal : nil,
+          folds: TranscriptFolds(initialRows: DenseTranscript.tabPage), previewLimit: limit,
+          settledStreams: still
+        )
+        .allowsHitTesting(active)
+        .accessibilityHidden(!active)
+      } else {
+        TabPlaceholder(model: model, id: id)
+      }
+    }
+  }
+
+  /// Run only until the display has caught up with the latest selection.
+  @MainActor @Observable final class TabPreviews {
+    private(set) var buffer = TabPageBuffer()
+    @ObservationIgnored private var link: CADisplayLink?
+    @ObservationIgnored private weak var model: WorkspaceModel?
+
+    @ObservationIgnored private var landing: (id: String, generation: Int)?
+    private(set) var titleTransfer: (destination: String, previous: String)?
+
+    struct Transfer {
+      let destination: String
+      let previous: ThreadDetail
+      let draft: String
+    }
+
+    private(set) var transfer: Transfer?
+
+    func outgoing(for id: String) -> Transfer? {
+      guard let transfer, transfer.destination == id || transfer.previous.thread.id == id else { return nil }
+      return transfer
+    }
+
+    // The idle callback can be late in a scrolling frame. Commit the
+    // selection on a fresh frame, then update the editor, title and live page
+    // on separate refreshes before recycling offscreen pages.
+    func land(_ id: String, model: WorkspaceModel) {
+      landing = (id, model.navigationGeneration)
+      if let previous = model.detail {
+        buffer.leave(previous)
+        transfer = Transfer(destination: id, previous: previous, draft: model.composerText)
+      }
+      schedule(model)
+    }
+
+    func cancelLanding() { landing = nil }
+
+    func schedule(_ model: WorkspaceModel) {
+      self.model = model
+      guard link == nil else { return }
+      let link = CADisplayLink(target: self, selector: #selector(step))
+      self.link = link
+      link.add(to: .main, forMode: .common)
+    }
+
+    @objc private func step() {
+      guard let model, model.tabs.onScreen else { return stop() }
+      if let landing {
+        self.landing = nil
+        if model.navigationGeneration == landing.generation, model.tabDestination == landing.id {
+          // Start in this display callback. Enqueuing another main-actor
+          // job can put the editor's layout at the end of the frame.
+          model.holdTabRenames()
+          if let previous = model.detail?.thread.title {
+            titleTransfer = (landing.id, previous)
+          }
+          Task.immediate { await model.settleTab(landing.id, dragged: false) }
+          return
+        }
+      }
+      if transfer != nil {
+        transfer = nil
+        return
+      }
+      if titleTransfer != nil {
+        titleTransfer = nil
+        return
+      }
+      if !buffer.advance(current: model.tabs.current, neighbours: model.neighbourDetails) { stop() }
+    }
+
+    func disappear() {
+      stop()
+      buffer = TabPageBuffer()
+    }
+
+    private func stop() {
+      model?.releaseTabRenames()
+      landing = nil
+      if transfer != nil { transfer = nil }
+      if titleTransfer != nil { titleTransfer = nil }
+      link?.invalidate()
+      link = nil
+    }
+  }
+
+  /// Title changes on distant pages should not invalidate the pager.
+  private struct TabPlaceholder: View {
+    let model: WorkspaceModel
+    let id: String
+    var body: some View {
       let thread = model.threads.first { $0.id == id }
       return VStack(spacing: LLA.Space.s) {
         if let thread { ThreadMark(state: Attention.state(of: thread), animated: false) }

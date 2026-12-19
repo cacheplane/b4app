@@ -279,18 +279,22 @@ enum DenseTranscript {
   /// How many rows a thread draws before "Show earlier": the transcript lays out every row it draws.
   static let page = 150
 
+  /// Compact pages also lay out both neighbours. Start with a few screens
+  /// of recent messages. Show earlier still adds a full page.
+  static let tabPage = 12
+
   /// The latest part of a thread's rows, and how many earlier ones it leaves out.
   struct Window: Equatable, Sendable {
     var hidden: Int
     var entries: [Entry]
   }
 
-  /// The last `shown` entries, begun at a user's message when one stands within `page / 5` entries
+  /// The last `shown` entries, begun at a user's message when one stands within a fifth of the window (at most 30 rows)
   /// before the cut, so a turn is not begun in its middle when its start is near.
   static func window(_ entries: [Entry], shown: Int) -> Window {
     guard entries.count > shown, shown > 0 else { return Window(hidden: 0, entries: entries) }
     var start = entries.count - shown
-    let reach = max(start - page / 5, 0)
+    let reach = max(start - min(page, shown) / 5, 0)
     if let turnStart = entries[reach..<start + 1].lastIndex(where: { entry in
       if case .item(let item) = entry { return item.role == .user }
       return false

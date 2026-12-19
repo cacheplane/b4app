@@ -33,6 +33,47 @@
     let model: WorkspaceModel
     let hidden: Bool
     let topPadding: CGFloat
+
+    var body: some View {
+      let threads = Dictionary(model.threads.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+      let current = model.tabs.onScreen ? model.tabs.current : nil
+      let alerts = current.map { model.stripAlerts(threadId: $0) } ?? []
+      let entries = model.tabs.stripEntries.filter { threads[$0.id] != nil }
+      let selection = model.tabs.onScreen ? model.tabDestination ?? current : nil
+      if !hidden, ThreadTabs.showsStrip(entries: entries, alerts: alerts.count) {
+        let tabs = entries.compactMap { threads[$0.id].map(TabLabel.init) }
+        TabTrack(model: model, tabs: tabs, selection: selection, alerts: alerts, topPadding: topPadding)
+          .equatable()
+      }
+    }
+  }
+
+  private struct TabLabel: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let state: ThreadState
+
+    init(_ thread: ConversationThread) {
+      id = thread.id
+      title = thread.title.isEmpty ? "Untitled" : thread.title
+      state = Attention.state(of: thread)
+    }
+  }
+
+  /// The glass has already moved by the time the live thread changes.
+  /// Skip rebuilding the track and all its menus for an identical presentation.
+  private struct TabTrack: View, Equatable {
+    let model: WorkspaceModel
+    let tabs: [TabLabel]
+    let selection: String?
+    let alerts: [StripAlert]
+    let topPadding: CGFloat
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+      lhs.model === rhs.model && lhs.selection == rhs.selection && lhs.tabs == rhs.tabs
+        && lhs.alerts == rhs.alerts && lhs.topPadding == rhs.topPadding
+    }
+
     @Namespace private var glass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var scrolledUnder = ScrolledUnder()
@@ -43,40 +84,33 @@
       var trailing = false
     }
 
-    private var selection: String? { model.tabs.onScreen ? model.tabs.current : nil }
     private var motion: Animation? { reduceMotion ? nil : .smooth(duration: 0.3) }
 
     var body: some View {
-      let threads = Dictionary(model.threads.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-      let alerts = selection.map { model.stripAlerts(threadId: $0) } ?? []
-      let entries = model.tabs.stripEntries.filter { threads[$0.id] != nil }
-      if !hidden, ThreadTabs.showsStrip(entries: entries, alerts: alerts.count) {
-        track(entries, threads: threads, alerts: alerts)
-          .accessibilityElement(children: .contain)
-          .accessibilityLabel("Tabs")
-          .accessibilityIdentifier("tab-strip")
-          .padding(.top, topPadding)
-          .padding(.bottom, 5)
-      }
+      track
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Tabs")
+        .accessibilityIdentifier("tab-strip")
+        .padding(.top, topPadding)
+        .padding(.bottom, 5)
     }
 
-    private func track(
-      _ entries: [ThreadTabs.StripEntry], threads: [String: ConversationThread], alerts: [StripAlert]
-    ) -> some View {
+    private var track: some View {
       ScrollViewReader { proxy in
         ScrollView(.horizontal, showsIndicators: false) {
           HStack(spacing: 3) {
             ForEach(alerts) { alert in
               alertCapsule(alert).id("alert-\(alert.id)")
             }
-            ForEach(entries.map(\.id), id: \.self) { id in
-              if let thread = threads[id] { tab(thread, active: selection == id) }
+            ForEach(tabs) { label in
+              ThreadTabButton(model: model, label: label, active: selection == label.id, glass: glass)
+                .equatable()
             }
           }
           // One continuous surface, with geometry supplied by the selected button.
           // Never morph the title itself or rebuild the glass as selection changes.
           .background {
-            if let selection, threads[selection] != nil {
+            if let selection, tabs.contains(where: { $0.id == selection }) {
               Color.clear
                 .glassEffect(.regular.interactive(), in: .capsule)
                 .matchedGeometryEffect(id: "selection", in: glass, isSource: false)
@@ -118,7 +152,7 @@
             }
           }
         }
-        .onChange(of: entries.map(\.id), initial: true) { _, ids in
+        .onChange(of: tabs.map(\.id), initial: true) { _, ids in
           guard let selection, ids.contains(selection) else { return }
           proxy.scrollTo(selection, anchor: .center)
         }
@@ -142,53 +176,12 @@
       }
     }
 
-    private func tab(_ thread: ConversationThread, active: Bool) -> some View {
-      let state = Attention.state(of: thread)
-      let title = thread.title.isEmpty ? "Untitled" : thread.title
-      return Button {
-        guard !active else { return }
-        Task { await model.openThread(id: thread.id, from: .tab) }
-      } label: {
-        TabFace(title: title, state: state, active: active)
-          .equatable()
-          .geometryGroup()
-          .background {
-            if active {
-              Color.clear.matchedGeometryEffect(id: "selection", in: glass)
-            }
-          }
-          .frame(minHeight: LLA.Metrics.control)
-          .contentShape(Rectangle())
-          .contentShape(.contextMenuPreview, Capsule())
-      }
-      .buttonStyle(.plain)
-      .contextMenu {
-        Button("Open", systemImage: "arrow.up.forward.square") {
-          Task { await model.openThread(id: thread.id, from: .tab) }
-        }
-        Button("Close tab", systemImage: "xmark.square") {
-          Task { await model.closeTab(thread.id) }
-        }
-        Button("Close other tabs", systemImage: "square.on.square") {
-          Task { await model.closeOtherTabs(keeping: thread.id) }
-        }
-      }
-      .accessibilityLabel(title)
-      .accessibilityValue(state.spokenLabel)
-      .accessibilityAddTraits(active ? .isSelected : [])
-      .accessibilityHint("Switches to this tab")
-      // VoiceOver's actions rotor: the long press's menu without the long press.
-      .accessibilityAction(named: "Close tab") { Task { await model.closeTab(thread.id) } }
-      .accessibilityAction(named: "Close other tabs") {
-        Task { await model.closeOtherTabs(keeping: thread.id) }
-      }
-      .accessibilityIdentifier(active ? "tab-current" : "tab-\(thread.id)")
-    }
-
     /// An alert of the thread on screen: an accent capsule whose tap shows what it stands for.
     private func alertCapsule(_ alert: StripAlert) -> some View {
       Button {
-        if alert.id == "question", let id = model.tabs.current { model.showQuestionCard(threadId: id) }
+        if alert.id == "question", model.tabDestination == nil, let id = model.tabs.current {
+          model.showQuestionCard(threadId: id)
+        }
       } label: {
         HStack(spacing: LLA.Space.xs) {
           Image(systemName: "questionmark.circle.fill").accessibilityHidden(true)
@@ -207,6 +200,70 @@
       .accessibilityLabel("Codex asked \(alert.text.lowercased()), show")
       .accessibilityIdentifier("tab-alert-\(alert.id)")
     }
+  }
+
+  private struct ThreadTabButton: View, Equatable {
+    let model: WorkspaceModel
+    let label: TabLabel
+    let active: Bool
+    let glass: Namespace.ID
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+      lhs.model === rhs.model && lhs.label == rhs.label && lhs.active == rhs.active && lhs.glass == rhs.glass
+    }
+
+    private func activate(_ id: String) {
+      if model.tabs.onScreen {
+        model.requestTab(id)
+      } else {
+        // The new-thread composer also has a strip, but no pager to settle.
+        Task { await model.openThread(id: id, from: .tab) }
+      }
+    }
+
+    var body: some View {
+      let state = label.state
+      let title = label.title
+      Button {
+        guard !active else { return }
+        activate(label.id)
+      } label: {
+        TabFace(title: title, state: state, active: active)
+          .equatable()
+          .geometryGroup()
+          .background {
+            if active {
+              Color.clear.matchedGeometryEffect(id: "selection", in: glass)
+            }
+          }
+          .frame(minHeight: LLA.Metrics.control)
+          .contentShape(Rectangle())
+          .contentShape(.contextMenuPreview, Capsule())
+      }
+      .buttonStyle(.plain)
+      .contextMenu {
+        Button("Open", systemImage: "arrow.up.forward.square") {
+          activate(label.id)
+        }
+        Button("Close tab", systemImage: "xmark.square") {
+          Task { await model.closeTab(label.id) }
+        }
+        Button("Close other tabs", systemImage: "square.on.square") {
+          Task { await model.closeOtherTabs(keeping: label.id) }
+        }
+      }
+      .accessibilityLabel(title)
+      .accessibilityValue(state.spokenLabel)
+      .accessibilityAddTraits(active ? .isSelected : [])
+      .accessibilityHint("Switches to this tab")
+      // VoiceOver's actions rotor: the long press's menu without the long press.
+      .accessibilityAction(named: "Close tab") { Task { await model.closeTab(label.id) } }
+      .accessibilityAction(named: "Close other tabs") {
+        Task { await model.closeOtherTabs(keeping: label.id) }
+      }
+      .accessibilityIdentifier(active ? "tab-current" : "tab-\(label.id)")
+    }
+
   }
 
   /// Keep the model and button actions outside the label. Selecting another tab

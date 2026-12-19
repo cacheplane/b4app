@@ -83,7 +83,6 @@ struct WorkspaceShell: View {
     /// This window, so the palette's "Show Background Tasks" opens the panel in the window it was run over.
     @State private var hostWindow = HostWindow()
   #endif
-  @Environment(\.scenePhase) private var scenePhase
   #if os(macOS)
     @Environment(\.appearsActive) private var appearsActive
   #else
@@ -103,18 +102,6 @@ struct WorkspaceShell: View {
       return true
     #else
       return horizontalSizeClass != .compact || compactColumn == .detail || !sidebarVisible
-    #endif
-  }
-
-  private var detailOnScreen: Bool {
-    guard scenePhase == .active, model.selectedThreadId != nil else {
-      return false
-    }
-    #if os(macOS)
-      return appearsActive
-    #else
-      // The Background page covers the transcript, so a reply under it is not read.
-      return model.backgroundPage == nil && detailColumnShown
     #endif
   }
 
@@ -195,12 +182,7 @@ struct WorkspaceShell: View {
         inspector.isOpen = true
       }
     #endif
-    // The column first, so a thread opened from the list holds its state before it is marked read.
-    .onChange(of: detailColumnShown, initial: true) { _, shown in model.isDetailColumnShown = shown }
-    .onChange(of: detailOnScreen, initial: true) { _, onScreen in
-      model.isDetailColumnShown = detailColumnShown
-      model.isDetailOnScreen = onScreen
-    }
+    .modifier(DetailVisibility(model: model, detailColumnShown: detailColumnShown))
     // `initial` so a request made before this view mounted (a cold launch from a notification tap)
     // still moves the iPhone to the thread column.
     .onChange(of: model.detailRequest, initial: true) { _, count in
@@ -303,6 +285,39 @@ struct WorkspaceShell: View {
   #if os(macOS)
     @Environment(\.openSettings) private var openSettings
   #endif
+}
+
+/// Keep observation of the selection in this modifier. Moving between two
+/// visible threads leaves the navigation split view and its environment intact.
+private struct DetailVisibility: ViewModifier {
+  let model: WorkspaceModel
+  let detailColumnShown: Bool
+  @Environment(\.scenePhase) private var scenePhase
+  #if os(macOS)
+    @Environment(\.appearsActive) private var appearsActive
+  #endif
+
+  private var detailOnScreen: Bool {
+    guard scenePhase == .active, model.selectedThreadId != nil else {
+      return false
+    }
+    #if os(macOS)
+      return appearsActive
+    #else
+      // The Background page covers the transcript, so a reply under it is not read.
+      return model.backgroundPage == nil && detailColumnShown
+    #endif
+  }
+
+  func body(content: Content) -> some View {
+    content
+      // The column first, so a thread opened from the list holds its state before it is marked read.
+      .onChange(of: detailColumnShown, initial: true) { _, shown in model.isDetailColumnShown = shown }
+      .onChange(of: detailOnScreen, initial: true) { _, onScreen in
+        model.isDetailColumnShown = detailColumnShown
+        model.isDetailOnScreen = onScreen
+      }
+  }
 }
 
 /// The window's own background in the theme colour on macOS; iOS has no window container.

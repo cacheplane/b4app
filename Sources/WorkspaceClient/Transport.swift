@@ -13,6 +13,42 @@ public protocol WorkspaceTransport: Sendable {
   func close() async
 }
 
+/// A local transport can read ahead without moving its live subscription.
+public protocol LocalThreadTransport: WorkspaceTransport {
+  func prepareThread(id: String) async throws -> PreparedThread?
+  func peekThread(id: String, scope: ThreadPeek) async throws -> ThreadRead.Result
+}
+
+/// A peek can supply a list row and request targets, or a short read-only
+/// preview. Neither result is suitable for installing as the live detail.
+public struct ThreadPeek: Sendable {
+  public let itemLimit: Int
+  public let pendingOperationId: String?
+
+  public init(itemLimit: Int = 0, pendingOperationId: String? = nil) {
+    self.itemLimit = max(0, itemLimit)
+    self.pendingOperationId = pendingOperationId
+  }
+}
+
+/// A speculative read. The transport must revalidate and move the watch together,
+/// without waiting for I/O. A miss uses the ordinary thread and draft requests.
+public struct PreparedThread: Sendable {
+  public typealias Contents = (read: ThreadRead.Result, draft: Draft?)
+  private let threadId: String
+  private let activate: @Sendable () -> Contents?
+
+  public init(threadId: String, activate: @escaping @Sendable () -> Contents?) {
+    self.threadId = threadId
+    self.activate = activate
+  }
+
+  public func activate(id: String) -> Contents? {
+    guard id == threadId else { return nil }
+    return activate()
+  }
+}
+
 /// A transport that cannot connect, used where no coordinator is reachable (for example iOS until a
 /// relay exists). Every send fails with `endpoint_unavailable` and the inbound stream is already finished.
 extension WorkspaceTransport {

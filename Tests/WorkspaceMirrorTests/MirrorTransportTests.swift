@@ -669,6 +669,74 @@ private final class WriteCounter: Sendable {
     await h.relay.stop()
   }
 
+  @Test func boundedPeeksKeepTheTailAndNeverTruncateTheLiveRead() async throws {
+    let store = try MirrorStore.inMemory()
+    _ = try store.apply(try fixtureAsStored())
+    let transport = MirrorTransport(store: store, version: "test")
+    let client = WorkspaceClient(transport: transport)
+    _ = try await client.ready()
+    let summary = try await client.peekThread(id: "thread-1", scope: .init())
+    #expect(summary.items.isEmpty && summary.turns.isEmpty && summary.backgroundTasks.isEmpty)
+    #expect(summary.requests.count == 1)
+    let preview = try await client.peekThread(id: "thread-1", scope: .init(itemLimit: 1))
+    #expect(preview.items.map(\.id) == ["item-4"])
+    #expect(preview.requests == summary.requests)
+    #expect(transport.overlaidThreadIds.isEmpty)
+    let live = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+    #expect(live.items.count == 4)
+    #expect(live.items.last == preview.items.last)
+    #expect(live.turns.last == preview.turns.last)
+    await client.close()
+  }
+
+  @Test func preparingKeepsTheWatchAndActivatingUsesNoSQLiteReads() async throws {
+    let (store, h, socket) = try await relayedMirror()
+    let transport = MirrorTransport(store: store, version: "0.2.0", relay: h.relay)
+    let client = WorkspaceClient(transport: transport)
+    _ = try await client.ready()
+    _ = try await client.request(ThreadRead.self, .init(threadId: "thread-2"))
+    #expect(try await RelayHarness.nextFrame(socket) == .watch(threadId: "thread-2"))
+    let draft = try store.saveDraft(threadId: "thread-1", text: "unsent")
+    let preview = try #require(await client.prepareThread(id: "thread-1"))
+    // A draft flush on departure and a synced rename on the other thread
+    // do not force a second full read of the destination.
+    _ = try store.saveDraft(threadId: "thread-2", text: "leaving")
+    _ = try store.apply([change("threads", "thread-2", "update", column: "title", value: "other")])
+    #expect(preview.activate(id: "thread-2") == nil)
+    #expect(transport.overlaidThreadIds == ["thread-2"])
+    #expect(await h.relay.watched == ["thread-2"])
+    store.recordStatements()
+    let ready = try #require(preview.activate(id: "thread-1"))
+    #expect(store.recordedStatements().isEmpty)
+    #expect(ready.draft == draft)
+    #expect(ready.read.items.count == 4)
+    #expect(try await RelayHarness.nextFrame(socket) == .unwatch(threadId: "thread-2"))
+    #expect(try await RelayHarness.nextFrame(socket) == .watch(threadId: "thread-1"))
+    #expect(transport.overlaidThreadIds == ["thread-1"])
+    let live = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+    #expect(ready.read == live)
+    await client.close()
+    await h.relay.stop()
+  }
+
+  @Test func aSyncOrCloseInvalidatesThePreparedThreadWithoutChangingFocus() async throws {
+    let store = try MirrorStore.inMemory()
+    _ = try store.apply(try fixtureAsStored())
+    let transport = MirrorTransport(store: store, version: "0.2.0")
+    let client = WorkspaceClient(transport: transport)
+    _ = try await client.ready()
+    let before = try #require(await client.prepareThread(id: "thread-1"))
+    _ = try store.apply([
+      change("displayItems", "item-1", "update", column: "payload", value: ["text": "new"])
+    ])
+    #expect(before.activate(id: "thread-1") == nil)
+    #expect(transport.overlaidThreadIds.isEmpty)
+    let after = try #require(await client.prepareThread(id: "thread-1"))
+    await client.close()
+    #expect(after.activate(id: "thread-1") == nil)
+    #expect(transport.overlaidThreadIds.isEmpty)
+  }
+
   @Test func aPeekReadKeepsTheWatchAndTheOverlayOnTheOpenThread() async throws {
     let (store, h, socket) = try await relayedMirror()
     let client = WorkspaceClient(transport: MirrorTransport(store: store, version: "0.2.0", relay: h.relay))
@@ -855,6 +923,11 @@ private final class WriteCounter: Sendable {
     #expect(read.items.map(\.id) == ["item-u", "item-a"])
     #expect(try await RelayHarness.nextFrame(socket) == .watch(threadId: "thread-new"))
 
+    let summary = try await client.peekThread(id: "thread-new", scope: .init())
+    #expect(summary.turns.isEmpty && summary.items.isEmpty)
+    let pending = try await client.peekThread(id: "thread-new", scope: .init(pendingOperationId: "op-s"))
+    #expect(pending.turns == [turn] && pending.items.isEmpty)
+
     // The buffered text reaches the model with the next delta, so nothing streamed is lost.
     socket.deliver(.event(delta("!", native: "native-a", threadId: "thread-new")))
     let first = try await collect(&events, until: .messageDelta)
@@ -865,7 +938,10 @@ private final class WriteCounter: Sendable {
     row["id"] = "thread-new"
     row["nativeThreadId"] = "native-new"
     row["title"] = "From the Mac"
+    store.recordStatements()
     transport.publish(try store.apply([change("threads", "thread-new", "insert", value: .object(row))]))
+    #expect(store.recordedStatements().contains { $0.contains(#""updatedAt" AS value FROM "turns""#) })
+    #expect(!store.recordedStatements().contains { $0.contains(#"SELECT * FROM "turns""#) })
     let updated = try await collect(&events, until: .threadUpdated)
     #expect(updated.last?.threadId == "thread-new")
     now.advance(by: .seconds(180))

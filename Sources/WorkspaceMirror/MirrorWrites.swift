@@ -144,7 +144,7 @@ extension MirrorStore {
   /// they changed. Throws `notFound` when the thread does not exist.
   public func saveDraft(threadId: String, text: String) throws -> Draft {
     let draft = Draft(threadId: threadId, text: text)
-    try locked {
+    try locked(invalidates: { id, _ in id == threadId }) {
       try transaction {
         guard try exists("threads", key: "id", threadId) else {
           throw WorkspaceError(.notFound, "Thread \(threadId) does not exist.")

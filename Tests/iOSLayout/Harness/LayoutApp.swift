@@ -36,6 +36,7 @@ struct LayoutApp: App {
   private let account: MirrorAccount
   private let accountAPI: FakeHubAPI
   private let store: MirrorStore
+  private let tabSync: (@Sendable (Int) -> Void)?
   private let relay: MirrorRelay
   private let connection: FakeHubLinkConnection
   private let completeNotificationSync: () -> Void
@@ -238,6 +239,49 @@ struct LayoutApp: App {
           table: "displayItems", rowId: "item-long-a", op: "insert", column: nil, value: .object(answer)),
       ])
     }
+    let syncDuringTabs = ProcessInfo.processInfo.environment["LAYOUT_TAB_SYNC"] == "1"
+    // Populate the five destinations in the frame probe, leaving ordinary layout tests unchanged.
+    if screen == "tab-alert", ProcessInfo.processInfo.environment["LAYOUT_TAB_LARGE"] == "1" {
+      var batch: [StoredChange] = []
+      for thread in (syncDuringTabs ? 4 : 8)...12 {
+        for index in 0..<100 {
+          let key = "\(thread)-\(index)"
+          for template in [2, 4, 5] {
+            var fields = changes[template].value!.objectValue!
+            let id = template == 2 ? "turn-\(key)" : "item-\(key)-\(template)"
+            fields["id"] = .string(id)
+            fields["threadId"] = .string("thread-\(thread)")
+            if template == 2 {
+              fields["nativeTurnId"] = .string("native-\(id)")
+              fields["operationId"] = .string("op-\(key)")
+            } else {
+              fields["turnId"] = .string("turn-\(key)")
+              fields["nativeItemId"] = .string("native-\(id)")
+              fields["sequence"] = .number(Double(index * 2 + template - 2))
+              let message =
+                template == 4
+                ? "Explain step \(index)."
+                : "**Step \(index)** in thread \(thread). The phone reads the mirror, fetches changes and updates the view.\n\nCheck the latest sequence with `sync status`."
+              fields["payload"] = ["text": .string(message)]
+            }
+            let seq = 5000 + batch.count
+            batch.append(
+              StoredChange(
+                hubSeq: seq, deviceId: "mac-1", deviceSeq: seq, wall: changes[template].wall,
+                table: changes[template].table, rowId: id, op: "insert", column: nil, value: .object(fields)))
+          }
+        }
+      }
+      _ = try! store.apply(batch)
+      if ProcessInfo.processInfo.environment["LAYOUT_TAB_DRAFTS"] == "multiline" {
+        _ = try! store.saveDraft(threadId: "thread-11", text: "Draft 11\nSecond line\nThird line")
+        _ = try! store.saveDraft(threadId: "thread-12", text: "Draft 12")
+      } else if ProcessInfo.processInfo.environment["LAYOUT_TAB_DRAFTS"] == "1" {
+        for index in 8...12 {
+          _ = try! store.saveDraft(threadId: "thread-\(index)", text: "Draft \(index)")
+        }
+      }
+    }
     // The Background screens: thread-1's three background tasks, synced as the Mac pushes them.
     if screen.hasPrefix("background") {
       _ = try! store.apply(
@@ -256,6 +300,23 @@ struct LayoutApp: App {
       url: URL(string: "https://example.invalid")!, token: { "fixture-token" }, connection: connection)
     self.relay = relay
     let transport = MirrorTransport(store: store, version: "layout-fixture", relay: relay)
+    if syncDuringTabs {
+      // These three threads are never the live page or its neighbours.
+      tabSync = { pass in
+        let changes = (4...6).map { id in
+          let seq = 10000 + pass * 10 + id
+          return StoredChange(
+            hubSeq: seq, deviceId: "mac-1", deviceSeq: seq, wall: 1_790_000_000_000 + seq,
+            table: "threads", rowId: "thread-\(id)", op: "update", column: "title",
+            value: .string("Background update \(pass) on \(id)"))
+        }
+        let applied = try! store.apply(changes)
+        precondition(applied.touchedThreadIds.count == changes.count)
+        transport.publish(applied)
+      }
+    } else {
+      tabSync = nil
+    }
     completeNotificationSync = {
       transport.publish(try! store.apply(Array(rows.prefix(9))))
     }
@@ -373,8 +434,14 @@ struct LayoutApp: App {
             .padding()
           }
         }
-        .onChange(of: model.detail?.thread.id, initial: true) { _, id in
-          if notice == "action-error", screen == "detail", id != nil {
+        // Only the action-error fixture needs this dependency. Observing the
+        // selection at the scene root reinstalled the phone environment
+        // on every tab switch, work the actual app never does.
+        .onChange(
+          of: notice == "action-error" && screen == "detail" ? model.detail?.thread.id : nil,
+          initial: true
+        ) { _, id in
+          if id != nil {
             // A successful initial thread read clears errors; inject this fixture afterwards.
             model.lastError = "The requested action could not be completed."
           }
@@ -421,7 +488,7 @@ struct LayoutApp: App {
   private func prepare() async {
     if screen.hasPrefix("background") || screen == "tab-alert" { await openTabs() }
     if screen == "tab-alert", ProcessInfo.processInfo.environment["LAYOUT_TAB_FRAMES"] == "1" {
-      await TabFrameProbe().run(model)
+      await TabFrameProbe().run(model, sync: tabSync)
     }
     if screen == "new-thread" || screen == "no-ready-detail" {
       _ = await model.settledLink()

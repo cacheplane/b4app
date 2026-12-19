@@ -9,7 +9,13 @@ import WorkspaceProtocol
 /// and supplies send or stop as its trailing control.
 struct ComposerView: View {
   @Bindable var model: WorkspaceModel
-  let detail: ThreadDetail
+  // Keep the transcript out of the editor's inputs. A message edit
+  // need not rebuild the glass, pickers, slash completions and send controls.
+  private let thread: ConversationThread
+  private let activeTurn: Turn?
+  private let openWork: Int
+  /// The previous draft is display-only while its title leaves the screen.
+  private let frozenDraft: String?
   @FocusState private var focused: Bool
   /// The `/` completions for this thread.
   @State private var slash: SlashController
@@ -20,13 +26,14 @@ struct ComposerView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
   #endif
 
-  init(model: WorkspaceModel, detail: ThreadDetail) {
+  init(model: WorkspaceModel, detail: ThreadDetail, frozenDraft: String? = nil) {
+    self.frozenDraft = frozenDraft
     self.model = model
-    self.detail = detail
+    thread = detail.thread
+    activeTurn = detail.activeTurn
+    openWork = detail.openWork
     _slash = State(initialValue: SlashController(workspace: model, target: .thread(detail.thread.id)))
   }
-
-  private var activeTurn: Turn? { detail.activeTurn }
 
   /// The iPhone's glass cluster (D-288) in place of the field and the picker row: a compact width only.
   private var glass: Bool {
@@ -58,24 +65,25 @@ struct ComposerView: View {
     (turn.status == .running || turn.status == .waitingForUser) && turn.nativeTurnId != nil
   }
 
-  private var steers: Bool { Self.steers(model.connection(id: detail.thread.connectionId)?.kind) }
+  private var steers: Bool { Self.steers(model.connection(id: thread.connectionId)?.kind) }
 
   /// The active turn takes what is sent now.
   private var sendJoinsTurn: Bool { activeTurn.map { steers && Self.joins($0) } ?? false }
 
   private var canSend: Bool {
-    (activeTurn == nil || sendJoinsTurn) && !model.busy && detail.thread.continuity == .available
-      && model.sendBlockedReason(for: detail.thread) == nil
-      && !model.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    (activeTurn == nil || sendJoinsTurn) && !model.busy
+      && thread.continuity == .available
+      && model.sendBlockedReason(for: thread) == nil
+      && !(frozenDraft ?? model.composerText).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
   /// The phone's Mac is offline or left the hub: the field is off, and its notice is the reason.
-  private var unreachable: String? { model.controlsDisabledReason(for: detail.thread) }
+  private var unreachable: String? { model.controlsDisabledReason(for: thread) }
 
   var body: some View {
     VStack(alignment: .leading, spacing: LLA.Space.s) {
       if let error = model.lastError,
-        !Remediation.coveredByContinuity(model.lastFailure, continuity: detail.thread.continuity)
+        !Remediation.coveredByContinuity(model.lastFailure, continuity: thread.continuity)
       {
         ThreadErrorNotice(error: error, failure: model.lastFailure, remedy: model.remediation) { action in
           Task { await model.perform(action) }
@@ -84,14 +92,14 @@ struct ComposerView: View {
         }
       }
       relayLines
-      if let reason = model.runtimeUnavailableReason(for: detail.thread) {
+      if let reason = model.runtimeUnavailableReason(for: thread) {
         Text(reason)
           .llaCaption()
           .lineLimit(2)
           .padding(.horizontal, Self.textLeading)
           .accessibilityLabel(reason)
           .accessibilityIdentifier(
-            model.connection(id: detail.thread.connectionId)?.kind == .b4
+            model.connection(id: thread.connectionId)?.kind == .b4
               ? "historical-read-only-reason" : "runtime-unavailable-reason")
         if WorkspaceDevice.managesWorkspace {
           Button("Open Connections") { model.openSettings(.connections) }
@@ -104,12 +112,15 @@ struct ComposerView: View {
         // The iPhone (D-288): the field and the picker row's menus in one glass cluster.
         #if os(iOS)
           GlassComposer(
-            text: $model.composerText, placeholder: placeholder, focused: $focused,
-            onSlashKey: { slash.handle($0, text: $model.composerText) { chooseSlash() } },
+            text: frozenDraft.map { .constant($0) } ?? $model.composerText,
+            placeholder: placeholder, focused: $focused,
+            onSlashKey: {
+              frozenDraft == nil && slash.handle($0, text: $model.composerText) { chooseSlash() }
+            },
             onReturn: { if canSend { send() } }, onSwipe: { side in Task { await model.moveTab(side) } },
             fieldDisabled: unreachable != nil
           ) {
-            ComposerPickerMenu(model: model, .thread(detail.thread))
+            ComposerPickerMenu(model: model, .thread(thread))
           } trailing: {
             sendOrStop
           }
@@ -131,16 +142,16 @@ struct ComposerView: View {
         // naming the runtime and permission, on the iPad the picker row.
         #if os(macOS)
           HStack(spacing: LLA.Space.s) {
-            if model.isQuestionCardHidden(threadId: detail.thread.id) {
-              QuestionChip(model: model, threadId: detail.thread.id)
+            if model.isQuestionCardHidden(threadId: thread.id) {
+              QuestionChip(model: model, threadId: thread.id)
             }
-            ComposerSummaryLine(summary: .thread(detail.thread, in: model))
+            ComposerSummaryLine(summary: .thread(thread, in: model))
           }
         #else
-          if model.isQuestionCardHidden(threadId: detail.thread.id) {
-            QuestionChip(model: model, threadId: detail.thread.id)
+          if model.isQuestionCardHidden(threadId: thread.id) {
+            QuestionChip(model: model, threadId: thread.id)
           }
-          ComposerPickerRow(model: model, .thread(detail.thread))
+          ComposerPickerRow(model: model, .thread(thread))
         #endif
       }
     }
@@ -149,8 +160,8 @@ struct ComposerView: View {
     .padding(.bottom, Self.bottomPadding)
     .frame(maxWidth: LLA.Metrics.column)
     .frame(maxWidth: .infinity)
-    .onChange(of: model.composerText) { old, new in slash.textChanged(from: old, to: new) }
-    .onChange(of: detail.thread.id, initial: true) { _, id in slash.target = .thread(id) }
+    .onChange(of: frozenDraft ?? model.composerText) { old, new in slash.textChanged(from: old, to: new) }
+    .onChange(of: thread.id, initial: true) { _, id in slash.target = .thread(id) }
     // The palette closed, or a command finished: writing resumes where it was.
     .task(id: model.composerFocusRequest) {
       // Also on appearing: the request may be older than this view (the palette opened this thread).
@@ -199,7 +210,7 @@ struct ComposerView: View {
   /// instead while its Mac is offline (the field is then off).
   private var placeholder: String {
     if let reason = unreachable { return reason }
-    return model.connection(id: detail.thread.connectionId).map { "Message \($0.label)" } ?? "Message"
+    return model.connection(id: thread.connectionId).map { "Message \($0.label)" } ?? "Message"
   }
 
   // MARK: Send and stop
@@ -213,17 +224,17 @@ struct ComposerView: View {
         .disabled(slash.selected?.isAvailable != true)
         .accessibilityIdentifier("slash-choose")
     } else {
-      switch Self.controls(activeTurn: activeTurn, openWork: detail.openWork, steers: steers) {
+      switch Self.controls(activeTurn: activeTurn, openWork: openWork, steers: steers) {
       case .stop:
         stopButton(
           disabled: activeTurn.map {
             $0.nativeTurnId == nil || $0.status == .stopping || $0.status == .reconciling
-              || !model.canStop(detail.thread)
+              || !model.canStop(thread)
           } ?? true)
       case .sendAndStop:
         HStack(spacing: LLA.Space.s) {
           stopButton(
-            disabled: !model.canStop(detail.thread) || activeTurn.map { $0.nativeTurnId == nil } == true)
+            disabled: !model.canStop(thread) || activeTurn.map { $0.nativeTurnId == nil } == true)
           sendButton
         }
       case .send:
@@ -246,7 +257,10 @@ struct ComposerView: View {
       .accessibilityIdentifier("send")
   }
 
-  private func send() { Task { await model.send() } }
+  private func send() {
+    guard frozenDraft == nil else { return }
+    Task { await model.send() }
+  }
 
   // MARK: Above the field
 
@@ -277,7 +291,7 @@ struct ComposerView: View {
     // Two lines at most on the Mac, whose smallest window must still fit the detail
     // (`DetailMinimumSizeTests`); the phone wraps it whole, for large text.
     let words =
-      model.activeTurnLabel(for: detail.thread) ?? Self.turnNote(for: turn, steers: steers)
+      model.activeTurnLabel(for: thread) ?? Self.turnNote(for: turn, steers: steers)
     let text = Text(words)
       .llaCaption()
       #if os(macOS)
@@ -306,15 +320,15 @@ struct ComposerView: View {
   }
 
   @ViewBuilder private var reconcileButtons: some View {
-    Button("Check again") { Task { await model.reconcileThread(id: detail.thread.id) } }
+    Button("Check again") { Task { await model.reconcileThread(id: thread.id) } }
       .buttonStyle(.llaSecondary)
       .disabled(model.busy)
       .accessibilityIdentifier("check-again")
     Button("Abandon turn", role: .destructive) {
-      Task { await model.abandonTurn(threadId: detail.thread.id) }
+      Task { await model.abandonTurn(threadId: thread.id) }
     }
     .buttonStyle(.llaDanger)
-    .disabled(model.busy || !model.canAbandon(detail.thread))
+    .disabled(model.busy || !model.canAbandon(thread))
     .help("Give up on this turn's unknown outcome so the thread can take a new message. Nothing is re-sent.")
     .accessibilityIdentifier("abandon")
   }
@@ -326,15 +340,15 @@ struct ComposerView: View {
     if let connecting = model.hubLinkNotice {
       relayLine(connecting, danger: false, waiting: true).accessibilityIdentifier("hub-link")
     }
-    if let stop = model.stopStates[detail.thread.id] {
+    if let stop = model.stopStates[thread.id] {
       relayLine(stop.label, danger: stop != .waiting, waiting: stop == .waiting)
         .accessibilityIdentifier("stop-state")
     }
-    if case .refused? = model.pendingSends[detail.thread.id]?.state,
-      let reason = model.sendStatus(for: detail.thread.id)
+    if case .refused? = model.pendingSends[thread.id]?.state,
+      let reason = model.sendStatus(for: thread.id)
     {
       relayLine(reason, danger: true, waiting: false).accessibilityIdentifier("send-refused")
-      if model.canRestartAndSend(threadId: detail.thread.id) {
+      if model.canRestartAndSend(threadId: thread.id) {
         Button("Restart and send") { Task { await model.send(allowRestart: true) } }
           .buttonStyle(.llaLink)
           .disabled(

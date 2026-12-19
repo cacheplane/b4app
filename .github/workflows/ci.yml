@@ -145,6 +145,8 @@ jobs:
   # of `ThreadImport.Params` and `HelloEnvelope`, leaving test objects that named the old symbols.
   # `v7`: D-319 changed ThreadActivity's layout. A restored v6 build reused test objects
   # compiled against the old layout and the Swift test process exited with signal 11.
+  # v8 (D-334): after the thread read changes a restored v7 build compiled the coordinator
+  # but reused its test objects. Both batches including coordinator tests exited with signal 10.
   package:
     name: Package build and tests
     runs-on: macos-26
@@ -164,8 +166,8 @@ jobs:
           path: |
             .build
             ~/Library/Caches/org.swift.swiftpm
-          key: spm-v7-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
-          restore-keys: spm-v7-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-
+          key: spm-v8-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
+          restore-keys: spm-v8-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-
       - name: Format lint
         run: swift format lint --strict --recursive Sources Tests Apps Package.swift
       - name: Cache the pinned PostgreSQL archive
@@ -216,7 +218,7 @@ jobs:
           path: |
             .build
             ~/Library/Caches/org.swift.swiftpm
-          key: spm-v7-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
+          key: spm-v8-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
 
   # The debug iOS and macOS app builds, in one DerivedData, beside the test jobs. The beta builds
   # differ only in Config/Flavor-beta.xcconfig and are built at release, not here (D-244).

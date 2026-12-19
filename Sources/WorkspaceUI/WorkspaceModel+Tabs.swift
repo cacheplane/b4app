@@ -8,6 +8,27 @@ extension WorkspaceModel {
   /// thread), which makes it the owner's tab, or by moving between tabs, which keeps its origin.
   public enum OpenSource: Sendable { case explicit, tab }
 
+  /// Tapping moves the pager over the same read-only pages as a swipe. Don't
+  /// replace the live transcript or write a read mark until the pager lands.
+  public func requestTab(_ id: String) {
+    guard tabsEnabled, tabs.onScreen, tabs.ids.contains(id) else { return }
+    stopThreadOpen()
+    if id != tabs.current { tabDestination = id }
+  }
+
+  /// A newer tap or notification can supersede a programmatic scroll before
+  /// SwiftUI reports idle. A finger drag may instead settle on another page.
+  func settleTab(_ id: String, dragged: Bool) async {
+    guard tabsEnabled, tabs.onScreen, tabs.ids.contains(id), pendingThreadOpen == nil,
+      dragged || tabDestination == id
+    else { return }
+    guard id != tabs.current else {
+      tabDestination = nil
+      return
+    }
+    await openThread(id: id, from: .tab)
+  }
+
   /// Closes a tab. The one on screen gives way to its neighbour, or to the list when it was the last.
   /// A closed tab whose thread still needs the owner stays closed until it stops needing them.
   func closeTab(_ id: String) async {
@@ -86,12 +107,11 @@ extension WorkspaceModel {
       next.close(current)
       tabLostOnScreen = current
     }
-    let needingYou = Attention.ordered(threads)
-      .filter { !$0.archived && [.approve, .reply].contains(Attention.state(of: $0)) }
-      .map(\.id)
+    let alerts = threads.filter { !$0.archived && [.approve, .reply].contains(Attention.state(of: $0)) }
+    let needingYou = Attention.ordered(alerts).map(\.id)
     next.sync(
       needingYou: needingYou, existing: existing, archived: Set(threads.filter(\.archived).map(\.id)))
-    tabs = next
+    if next != tabs { tabs = next }
   }
 
   /// Before loading a thread: an explicit open makes it the owner's tab, a move between tabs keeps it.
