@@ -48,6 +48,18 @@ CADDY_HOSTNAME=localhost
 B4HUB_LOCAL_PORT=$port
 ENV
 
+# Shared runners sometimes exhaust ECR Public's anonymous quota. Only change the scratch
+# overlay for a throttled official PostgreSQL pull. The hub digest and deployed files stay fixed.
+if [[ "${GITHUB_ACTIONS:-}" == true ]] && ! compose pull db >"$work/pull.log" 2>&1; then
+  cat "$work/pull.log" >&2
+  if ! grep -qi 'toomanyrequests' "$work/pull.log" ||
+    [[ "$(compose config --images db)" != public.ecr.aws/docker/library/postgres:17 ]]; then
+    exit 1
+  fi
+  echo "::warning::PostgreSQL pull throttled, using Google's Docker Hub mirror"
+  printf '\n  db:\n    image: mirror.gcr.io/library/postgres:17\n' >> "$work/compose.local.yaml"
+fi
+
 compose up -d --wait --wait-timeout 180
 
 body="$(curl -fsS "http://127.0.0.1:$port/readyz")"
