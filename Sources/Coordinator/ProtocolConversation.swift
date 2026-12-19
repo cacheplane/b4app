@@ -11,6 +11,7 @@ final class ProtocolConversation: Sendable {
 
   private let transport: Transport
   private let current = Mutex<SessionService.RecoveryResult?>(nil)
+  let progress = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
   private let subscription = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
 
   init(_ transport: @escaping Transport) {
@@ -21,6 +22,7 @@ final class ProtocolConversation: Sendable {
 
   func update(_ image: SessionService.RecoveryResult?) {
     current.withLock { $0 = image }
+    if image?.recovery?.turn?.state == .running { progress.continuation.yield(()) }
     if image != nil {
       subscription.continuation.yield(())
       subscription.continuation.finish()
@@ -29,6 +31,7 @@ final class ProtocolConversation: Sendable {
 
   func close() {
     update(nil)
+    progress.continuation.finish()
     subscription.continuation.finish()
   }
 
@@ -136,6 +139,8 @@ extension SessionService {
           if protocolConversations[key]?.owner === conversation { protocolConversations[key] = nil }
         }
         guard !Task.isCancelled else { return }
+        let refresh = Task { await refreshQuietTurns(conversation, thread: thread, coverage: coverage) }
+        defer { refresh.cancel() }
         try? await observeStagedProtocolThread(
           connectionId: connection.id, threadId: thread.id, coverage: coverage, via: conversation.link,
           conversation: conversation)
@@ -159,6 +164,7 @@ extension SessionService {
     guard let id = UUID(uuidString: operationId) else { throw Self.recoveryRefusal }
     let owner = try await observeProtocolConversation(thread)
     guard let image = owner.image else { throw Self.recoveryRefusal }
+    defer { owner.progress.continuation.yield(()) }
     _ = try await stagedProtocolOperation(
       image.thread.projection, id: id, action: .start(message: id, text: text), attempt: .submit,
       via: owner.link)
@@ -173,6 +179,7 @@ extension SessionService {
       let active = try db.activeTurn(threadId: thread.id), let root = active.nativeTurnId
     else { throw Self.recoveryRefusal }
     let owner = try await observeProtocolConversation(thread)
+    defer { owner.progress.continuation.yield(()) }
     guard let current = owner.image else { throw Self.recoveryRefusal }
     let state = current.thread.projection.precondition
     // Target discovery is read-only. Installing another projection here would race the observer
@@ -215,10 +222,45 @@ extension SessionService {
     }
     let owner = try await observeProtocolConversation(thread)
     guard let image = owner.image else { throw Self.recoveryRefusal }
+    defer { owner.progress.continuation.yield(()) }
     _ = try await answerStagedProtocolRequest(
       image.thread, request: params.requestId, decision: decision, via: owner.link)
     guard let saved = try db.runtimeRequest(id: params.requestId) else { throw Self.recoveryRefusal }
     return RequestRespond.Result(request: saved)
+  }
+
+  /// A successful subscription can go quiet before the terminal lifecycle event.
+  /// Only check a locally active turn after a full interval without cursor progress.
+  private func refreshQuietTurns(
+    _ owner: ProtocolConversation, thread: ConversationThread, coverage: ProtocolProjectionCoverage
+  ) async {
+    let key = Data(thread.id.utf8)
+    for await _ in owner.progress.stream {
+      guard let prior = owner.image else { continue }
+      do { try await Task.sleep(for: .seconds(4)) } catch { return }
+      guard !closing, protocolConversations[key]?.owner === owner, let token = protocolObservers[key],
+        let current = owner.image, current.thread.replay.through == prior.thread.replay.through,
+        let active = try? db.activeTurn(threadId: thread.id), active.status != .waitingForUser
+      else { continue }
+      do {
+        let image = try await recoverProtocolImage(
+          connectionId: thread.connectionId, threadId: thread.id, coverage: coverage, via: owner.link,
+          minimum: current.thread.replay.through, expected: current.thread.projection.precondition,
+          observer: token, quietImage: current)
+        guard !Task.isCancelled, protocolObservers[key] == token,
+          owner.image?.thread.replay.through == current.thread.replay.through
+        else { continue }
+        owner.update(image)
+        if image.recovery?.run?.phase == .settled {
+          try await reconcileProtocolReceipts(image, via: owner)
+        }
+      } catch AgentProtocolTransportError.unavailable {
+        owner.progress.continuation.yield(())
+      } catch {
+        // A concurrent observation or account change supersedes this read.
+        continue
+      }
+    }
   }
 
   func reconcileProtocolConversation(_ thread: ConversationThread) async throws {

@@ -71,13 +71,28 @@ enum ProtocolOperationTests {
       try await sessions.turnInterrupt(
         .init(threadId: id), operationId: UUID().uuidString, fromAnotherDevice: true)
     }
+    // A clean EOF is also a lost subscription. Recovery must re-open it without replaying commands.
+    let observations = await peer.observations
+    await peer.disconnect()
+    let reconnectDeadline = ContinuousClock.now + .seconds(3)
+    while await peer.observations == observations && ContinuousClock.now < reconnectDeadline {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(await peer.observations == observations + 1)
     let before = try revision()
     let stopping = try await sessions.turnInterrupt(.init(threadId: id), operationId: UUID().uuidString)
     #expect(stopping.turn.status == .stopping && stopping.turn.outcome == nil)
     #expect(try revision() == before)
-    _ = try await sessions.threadReconcile(.init(threadId: id))
+    // The peer completes normally but never emits the final lifecycle event.
+    // Leave the original subscription open, with no thread read or manual reconcile.
+    let deadline = ContinuousClock.now + .seconds(9)
+    while try scope.database.turn(operationId: operation)?.outcome == nil && ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(25))
+    }
     let completed = try #require(try scope.database.turn(operationId: operation))
     #expect(completed.outcome == .completed)
+    let replies = try scope.database.displayItems(threadId: id).filter { $0.role == .assistant }
+    #expect(replies.map { $0.payload["text"]?.stringValue } == ["complete reply"])
     let creation = UUID().uuidString.lowercased()
     let create = ThreadCreate.Params(connectionId: "recovery")
     let first = try await sessions.threadCreate(create, operationId: creation)
@@ -395,11 +410,17 @@ private actor OperationPeer: ProtocolRecoveryTransport {
   func allowObservation() { mayObserve = true }
   func exposeReceipt() { receiptVisible = true }
 
+  var observations = 0
+  private var disconnectStream: (@Sendable () -> Void)?
+  func disconnect() { disconnectStream?() }
+
   func observe(threadID: String, body: AgentProtocol.Value) async throws -> AgentProtocolClient.Observation {
     guard mayObserve else { throw AgentProtocolTransportError.invalidResponse }
     #expect(body["b4"]?["generation"] == .string(generation))
     #expect(body["channels"] == .array([.string("messages"), .string("input"), .string("lifecycle")]))
     let pair = AsyncThrowingStream<AgentProtocolReceivedEvent, any Error>.makeStream()
+    observations += 1
+    disconnectStream = { pair.continuation.finish() }
     return AgentProtocolClient.Observation(events: pair.stream, cancel: { pair.continuation.finish() })
   }
 
@@ -554,13 +575,17 @@ private actor OperationPeer: ProtocolRecoveryTransport {
       summary = #""turn":null,"run":null"#
     }
     let status = head == .interrupted ? "interrupted" : (head == .busy ? "busy" : "idle")
+    let recovered = observations > 1 && !cancelled.isEmpty && id == creations.first
+    let seq = recovered ? 2 : 1
+    let reply =
+      recovered ? #""messages":[{"id":"reply","role":"assistant","content":"complete reply"}],"# : ""
     let body = """
       {"thread_id":"\(id.uuidString.lowercased())","status":"\(status)",
        "created_at":"2026-11-05T12:00:00Z","updated_at":"2026-11-05T12:00:00Z",
-       "metadata":{"b4":{"v":1,"generation":"\(generation)","throughSeq":1,
-       "eventId":"b4e1.\(generation).1","revision":"r","maintenance":null,"pending":[],"activity":[],
+       \(reply)"metadata":{"b4":{"v":1,"generation":"\(generation)","throughSeq":\(seq),
+       "eventId":"b4e1.\(generation).\(seq)","revision":"r\(seq)","maintenance":null,"pending":[],"activity":[],
        "history":{"anchor":"a","complete":true,"nextBefore":null},
-       "retention":{"replaySeconds":1,"replayBytes":1,"oldestSeq":1,"latestSeq":1,
+       "retention":{"replaySeconds":1,"replayBytes":1,"oldestSeq":1,"latestSeq":\(seq),
        "receiptSecondsAfterSettlement":604800},\(summary)}}}
       """
     return try JSONDecoder().decode(AgentProtocol.Thread.self, from: Data(body.utf8))
