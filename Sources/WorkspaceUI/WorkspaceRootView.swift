@@ -86,6 +86,9 @@ struct WorkspaceShell: View {
     @Environment(\.appearsActive) private var appearsActive
   #else
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    // Popping Background can reset the preferred column to sidebar while the
+    // thread remains visible. Only leave its tabs when the list actually appears.
+    @State private var sidebarVisible = true
   #endif
 
   /// Whether the selected thread is in front of the owner, for read marks: the scene is active and,
@@ -97,7 +100,7 @@ struct WorkspaceShell: View {
     #if os(macOS)
       return true
     #else
-      return horizontalSizeClass != .compact || compactColumn == .detail
+      return horizontalSizeClass != .compact || compactColumn == .detail || !sidebarVisible
     #endif
   }
 
@@ -109,7 +112,7 @@ struct WorkspaceShell: View {
       return appearsActive
     #else
       // The Background page covers the transcript, so a reply under it is not read.
-      return model.backgroundPage == nil && (horizontalSizeClass != .compact || compactColumn == .detail)
+      return model.backgroundPage == nil && detailColumnShown
     #endif
   }
 
@@ -137,6 +140,8 @@ struct WorkspaceShell: View {
           .navigationSplitViewColumnWidth(LLA.Metrics.sidebarWidth)
         #else
           .navigationSplitViewColumnWidth(min: 240, ideal: 290)
+          .onAppear { sidebarVisible = true }
+          .onDisappear { sidebarVisible = false }
         #endif
     } detail: {
       #if os(iOS)
@@ -198,8 +203,8 @@ struct WorkspaceShell: View {
     // The open thread was deleted (here or on another device), or the account ended: the iPhone goes
     // back to the list. A selection cleared for a new thread keeps the detail column, which shows it.
     .onChange(of: model.sidebarRequest) { compactColumn = .sidebar }
-    .onChange(of: compactColumn) { _, column in
-      guard column == .sidebar else { return }
+    .onChange(of: detailColumnShown) { _, shown in
+      guard !shown else { return }
       model.cancelThreadOpen()
       // The page is pushed in the detail column, so it leaves with it: kept, it would hold back the
       // thread's task notifications while the list is in front.

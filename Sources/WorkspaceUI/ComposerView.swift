@@ -116,8 +116,6 @@ struct ComposerView: View {
           .slashCompletions(slash, placement: .above) { chooseSlash() }
           // The pager above does not page while the draft is being written.
           .preference(key: ComposerFocusKey.self, value: focused)
-          // The other open threads, where the picker row was; gone while the draft is being written.
-          if model.tabsEnabled { ThreadTabStrip(model: model, hidden: focused) }
         #endif
       } else {
         ComposerField(

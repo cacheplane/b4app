@@ -48,7 +48,7 @@ import Testing
     sync(&t, needingYou: ["p"], existing: ["a", "p"])
     t.land(on: "p")
     sync(&t, existing: ["a", "p"])
-    #expect(t.ids == ["a", "p"])
+    #expect(t.ids == ["p", "a"])
     t.land(on: "a")
     sync(&t, existing: ["a", "p"])
     #expect(t.ids == ["a"])
@@ -59,7 +59,7 @@ import Testing
     sync(&t, needingYou: ["p"], existing: ["a", "p"])
     t.land(on: "p")
     sync(&t, existing: ["a", "p"])
-    #expect(t.ids == ["a", "p"])
+    #expect(t.ids == ["p", "a"])
     t.leaveToList()
     sync(&t, existing: ["a", "p"])
     #expect(t.ids == ["a"])
@@ -68,10 +68,10 @@ import Testing
   @Test func manyPopInsKeepListOrder() {
     var t = tabs(["a", "z"], current: "a")
     sync(&t, needingYou: ["p1", "p2", "p3"], existing: ["a", "z", "p1", "p2", "p3"])
-    #expect(t.ids == ["a", "p1", "p2", "p3", "z"])
+    #expect(t.ids == ["p1", "p2", "p3", "a", "z"])
   }
 
-  @Test func noCurrentAppendsPopIns() {
+  @Test func noCurrentLeavesAlertsUnselected() {
     var t = ThreadTabs()
     sync(&t, needingYou: ["p"], existing: ["p"])
     #expect(t.ids == ["p"])
@@ -91,13 +91,18 @@ import Testing
     #expect(t.current == nil)
   }
 
-  @Test func othersAndGap() {
-    var t = tabs(["a", "b", "c", "d"], current: "c")
-    #expect(t.others.tabs.map(\.id) == ["a", "b", "d"])
-    #expect(t.others.gap == 2)
-    t.leaveToList()
-    #expect(t.others.tabs.count == 4)
-    #expect(t.others.gap == nil)
+  @Test func alertsMoveToTheFrontWithoutStealingSelection() {
+    var t = tabs(["a", "b", "c"], current: "b")
+    sync(&t, needingYou: ["p", "c"], existing: ["a", "b", "c", "p"])
+    #expect(t.ids == ["p", "c", "a", "b"])
+    #expect(t.current == "b")
+    #expect(t.tabs[1].origin == .opened)
+    t.land(on: "p")
+    #expect(t.isFirst("p"))
+    #expect(t.neighbour(of: "p", .right) == "c")
+    sync(&t, needingYou: ["c", "p"], existing: ["a", "b", "c", "p"])
+    #expect(t.ids == ["c", "p", "a", "b"])
+    #expect(t.current == "p")
   }
 
   @Test func closeCurrentLandsRightElseLeftElseList() {
@@ -147,11 +152,11 @@ import Testing
     sync(&t, needingYou: ["p", "q"], existing: ["a", "p", "q"])
     t.close("p")
     sync(&t, needingYou: ["p", "q"], existing: ["a", "p", "q"])
-    #expect(t.ids == ["a", "q"])
+    #expect(t.ids == ["q", "a"])
     // Once it stops needing the owner it is forgotten, and pops in when it needs them again.
     sync(&t, needingYou: ["q"], existing: ["a", "p", "q"])
     sync(&t, needingYou: ["p", "q"], existing: ["a", "p", "q"])
-    #expect(t.ids == ["a", "p", "q"])
+    #expect(t.ids == ["p", "q", "a"])
   }
 
   @Test func closeOthersKeepsTheOthersClosedAndOpeningBringsOneBack() {
@@ -162,7 +167,7 @@ import Testing
     #expect(t.ids == ["a"])
     t.open("p")
     sync(&t, needingYou: ["p", "q"], existing: ["a", "p", "q"])
-    #expect(t.ids == ["a", "p"])
+    #expect(t.ids == ["p", "a"])
   }
 
   @Test func storedTabsWithoutClosuresStillLoad() throws {

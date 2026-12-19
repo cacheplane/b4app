@@ -62,7 +62,8 @@ struct LayoutApp: App {
     let changes = try! JSONCoding.decoder.decode([SyncChange].self, from: Data(contentsOf: url))
     let count =
       screen == "no-ready-detail" || screen.hasPrefix("notification")
-      ? 0 : screen == "empty" || screen == "connect-mac" ? 1 : screen == "rows" ? 9 : 2
+      ? 0
+      : screen == "empty" || screen == "connect-mac" ? 1 : (screen == "rows" || screen == "tab-alert") ? 9 : 2
     let rows =
       changes
       .enumerated().map { index, change in
@@ -110,21 +111,29 @@ struct LayoutApp: App {
           value: try! JSONValue(encoding: folder)),
       ])
     }
-    // "tabs" (and the Background screens, which use its threads): three threads to open as the
-    // iPhone's tabs; "rows": the same three, the first not quiet.
-    let tabsFixture = screen == "tabs" || screen.hasPrefix("background")
+    // The alert screen adds enough threads to scroll the pending approval off the leading edge.
+    let tabsFixture = screen == "tabs" || screen == "tab-alert" || screen.hasPrefix("background")
     if screen == "scrolling" || tabsFixture || screen == "rows",
       let template = changes[1].value?.objectValue
     {
-      for index in 2...(screen == "scrolling" ? 35 : 3) {
+      let titles = [
+        "Review the parser changes", "Trace the sync path", "Prepare the release notes",
+        "Check the keyboard shortcuts", "Audit the iPhone notification flow", "Update the onboarding copy",
+        "Compare simulator build times", "Improve the status banner", "Investigate slow startup",
+        "Polish", "Restore the last draft",
+      ]
+      let count = screen == "tab-alert" ? titles.count + 1 : screen == "scrolling" ? 35 : 3
+      for index in 2...count {
         let id = "thread-\(index)"
         var value = template
         value["id"] = .string(id)
         value["nativeThreadId"] = .string("native-\(index)")
-        value["title"] = .string(String(format: "Layout thread %02d", index))
+        value["title"] = .string(
+          screen == "tab-alert" ? titles[index - 2] : String(format: "Layout thread %02d", index))
+        let sequence = index + (screen == "tab-alert" ? 10 : 1)
         _ = try! store.apply([
           StoredChange(
-            hubSeq: index + 1, deviceId: "mac-1", deviceSeq: index + 1, wall: changes[1].wall,
+            hubSeq: sequence, deviceId: "mac-1", deviceSeq: sequence, wall: changes[1].wall,
             table: "threads", rowId: id, op: "insert", column: nil, value: .object(value))
         ])
       }
@@ -132,24 +141,62 @@ struct LayoutApp: App {
     // "tabs": the second thread's answer holds a code block wider than the screen, which scrolls
     // sideways under a swipe that would otherwise page between tabs.
     if tabsFixture, var turn = changes[2].value?.objectValue, var item = changes[5].value?.objectValue {
-      turn["id"] = "turn-wide"
-      turn["threadId"] = "thread-2"
-      turn["nativeTurnId"] = "native-turn-wide"
-      turn["operationId"] = "op-wide"
-      item["id"] = "item-wide"
-      item["threadId"] = "thread-2"
-      item["turnId"] = "turn-wide"
-      item["nativeItemId"] = "native-item-wide"
-      item["sequence"] = 1
       let line = "let wide = [" + (1...40).map { "\"value \($0)\"" }.joined(separator: ", ") + "]"
-      item["payload"] = ["text": .string("Here is the list:\n\n```swift\n\(line)\n```\n")]
+      var replies = [(2, "Here is the list:\n\n```swift\n\(line)\n```\n")]
+      if screen == "tab-alert" {
+        replies += [
+          (4, "The beta notes cover the new composer, thread switching and approval alerts."),
+          (5, "The editor and the command palette both use the same shortcut."),
+          (6, "Opening the approval brings its thread to the front. Other tabs stay open."),
+          (7, "The first screen now starts with **Connect your Mac**."),
+          (8, "A cold simulator spent most of its time starting up. The second build reused its cache."),
+          (9, "The banner sits below the navigation bar so Back stays reachable."),
+          (10, "The first snapshot loads before the relay connects."),
+          (11, "Account details and notification preferences now have separate sections."),
+          (12, "The draft stays with its thread when you switch tabs."),
+        ]
+      }
+      for (index, text) in replies {
+        let suffix = index == 2 ? "wide" : "sample-\(index)"
+        let thread = "thread-\(index)"
+        let seq = 2000 + (index - 2) * 2
+        turn["id"] = .string("turn-\(suffix)")
+        turn["threadId"] = .string(thread)
+        turn["nativeTurnId"] = .string("native-turn-\(suffix)")
+        turn["operationId"] = .string("op-\(suffix)")
+        item["id"] = .string("item-\(suffix)")
+        item["threadId"] = .string(thread)
+        item["turnId"] = turn["id"]
+        item["nativeItemId"] = .string("native-item-\(suffix)")
+        item["sequence"] = 1
+        item["payload"] = ["text": .string(text)]
+        _ = try! store.apply([
+          StoredChange(
+            hubSeq: seq, deviceId: "mac-1", deviceSeq: seq, wall: changes[2].wall,
+            table: "turns", rowId: "turn-\(suffix)", op: "insert", column: nil, value: .object(turn)),
+          StoredChange(
+            hubSeq: seq + 1, deviceId: "mac-1", deviceSeq: seq + 1, wall: changes[5].wall,
+            table: "displayItems", rowId: "item-\(suffix)", op: "insert", column: nil, value: .object(item)),
+        ])
+      }
+    }
+    if screen == "tab-alert", var request = changes[8].value?.objectValue {
+      request["id"] = "question-wide"
+      request["nativeRequestId"] = "native-item-wide"
+      request["threadId"] = "thread-2"
+      request["turnId"] = "turn-wide"
+      request["kind"] = "user_question"
+      request["payload"] = [
+        "kind": "user_question", "method": "request_user_input_async", "answerable": true,
+        "request": AsyncQuestions.requestPayload(
+          itemId: "native-item-wide",
+          questions: [["title": "How should the list wrap?", "options": ["Wrap", "Scroll"]]]),
+      ]
       _ = try! store.apply([
         StoredChange(
-          hubSeq: 2000, deviceId: "mac-1", deviceSeq: 2000, wall: changes[2].wall,
-          table: "turns", rowId: "turn-wide", op: "insert", column: nil, value: .object(turn)),
-        StoredChange(
-          hubSeq: 2001, deviceId: "mac-1", deviceSeq: 2001, wall: changes[5].wall,
-          table: "displayItems", rowId: "item-wide", op: "insert", column: nil, value: .object(item)),
+          hubSeq: 2500, deviceId: "mac-1", deviceSeq: 2500, wall: changes[8].wall,
+          table: "runtimeRequests", rowId: "question-wide", op: "insert", column: nil, value: .object(request)
+        )
       ])
     }
     // "tabs": the third thread is a long transcript, so the composer and the strip sit over text when
@@ -289,6 +336,15 @@ struct LayoutApp: App {
             .buttonStyle(.borderedProminent)
             .padding()
           }
+          if screen == "tab-alert", tabsOpened,
+            ProcessInfo.processInfo.environment["LAYOUT_OPEN_ALERT"] == "1"
+          {
+            Button("Open notification") {
+              model.requestOpenThread("thread-1")
+            }
+            .accessibilityIdentifier("fixture.open-notification")
+            .padding(.bottom, 160)
+          }
           if screen == "background-notification" {
             // A failed task's notification, opened as `AppDelegate` opens it, beside a reply's. The
             // reply's stays after the task's is opened, so a test can open it over the page.
@@ -363,7 +419,10 @@ struct LayoutApp: App {
 
   /// The fixture's state that needs a settled link, set up once, after the first hello.
   private func prepare() async {
-    if screen.hasPrefix("background") { await openTabs() }
+    if screen.hasPrefix("background") || screen == "tab-alert" { await openTabs() }
+    if screen == "tab-alert", ProcessInfo.processInfo.environment["LAYOUT_TAB_FRAMES"] == "1" {
+      await TabFrameProbe().run(model)
+    }
     if screen == "new-thread" || screen == "no-ready-detail" {
       _ = await model.settledLink()
       await model.openNewThread()
@@ -398,7 +457,10 @@ extension LayoutApp {
   /// thread-2 and thread-3, then thread-1 again (tabs 1, 2, 3, thread-1 on screen);
   /// `background-notification` stays at the list.
   fileprivate func openTabs() async {
-    let fallback = screen == "background" ? "thread-1,thread-2,thread-3,thread-1" : ""
+    let fallback =
+      screen == "tab-alert"
+      ? (2...12).map { "thread-\($0)" }.joined(separator: ",")
+      : screen == "background" ? "thread-1,thread-2,thread-3,thread-1" : ""
     let ids = (ProcessInfo.processInfo.environment["LAYOUT_TABS"] ?? fallback)
       .split(separator: ",").map(String.init)
     guard !ids.isEmpty else {

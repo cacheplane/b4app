@@ -37,22 +37,17 @@ struct ThreadTabs: Codable, Equatable {
 
   var ids: [String] { tabs.map(\.id) }
 
-  /// The tabs other than the current one, in order, and where the current one sits among them (the
-  /// strip's gap index; nil when no current tab is on screen).
-  var others: (tabs: [Tab], gap: Int?) {
-    guard onScreen, let current, let index = tabs.firstIndex(where: { $0.id == current }) else {
-      return (tabs, nil)
-    }
-    var rest = tabs
-    rest.remove(at: index)
-    return (rest, index)
-  }
-
-  /// One place in the strip: another tab, or the thread on screen (drawn filled, so the owner sees
+  /// One place in the strip: another tab, or the thread on screen (expanded, so the owner sees
   /// where they are; the Codex async questions design, amending D-288).
-  enum StripEntry: Equatable {
+  enum StripEntry: Equatable, Identifiable {
     case tab(String)
     case current(String)
+
+    var id: String {
+      switch self {
+      case .tab(let id), .current(let id): id
+      }
+    }
   }
 
   /// Every tab in order, the one on screen marked; all plain while the list or new-thread composer shows.
@@ -95,10 +90,8 @@ struct ThreadTabs: Codable, Equatable {
   /// The list or new-thread composer is showing; the current tab stays as the anchor.
   mutating func leaveToList() { onScreen = false }
 
-  /// Adds a tab for each thread that needs the owner, as one block right of the current tab (at the end
-  /// with none), in the order given; drops popped-in tabs that no longer need them and archived tabs
-  /// (both unless current and on screen) and tabs whose thread no longer exists. A thread whose tab the
-  /// owner closed stays closed while it goes on needing them.
+  /// Put approvals and replies first, in list order, without changing the selected thread or
+  /// promoting a temporary tab. A dismissed request stays out until it stops needing the owner.
   mutating func sync(needingYou: [String], existing: Set<String>, archived: Set<String>) {
     let needing = Set(needingYou)
     let shown = onScreen ? current : nil
@@ -113,14 +106,14 @@ struct ThreadTabs: Codable, Equatable {
       onScreen = false
     }
     dismissed.formIntersection(needing.intersection(existing))
-    let known = Set(ids).union(dismissed)
-    var added: [Tab] = []
-    for id in needingYou where existing.contains(id) && !archived.contains(id) {
-      if !known.contains(id), !added.contains(where: { $0.id == id }) {
-        added.append(Tab(id: id, origin: .poppedIn))
-      }
+    let alerts = Dictionary(
+      tabs.filter { needing.contains($0.id) }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    var included = dismissed
+    let leading = needingYou.compactMap { id -> Tab? in
+      guard existing.contains(id), !archived.contains(id), included.insert(id).inserted else { return nil }
+      return alerts[id] ?? Tab(id: id, origin: .poppedIn)
     }
-    tabs.insert(contentsOf: added, at: insertionIndex)
+    tabs = leading + tabs.filter { !included.contains($0.id) }
   }
 
   /// Closes `id`; returns the tab to land on when it was the one on screen (the right neighbour, else
