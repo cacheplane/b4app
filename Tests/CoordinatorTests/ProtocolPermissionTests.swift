@@ -239,6 +239,30 @@ enum ProtocolPermissionTests {
     pending["data"]?["payload"]?["request"]?["toolCallId"] = .string("call-2")
     image["pending"] = .array([pending])
     #expect(try warning([tool]))
+    // A resume leaves the open record on the paused run and completes the tool on a new run.
+    let resumed = AgentProtocol.Value.string(UUID().uuidString.lowercased())
+    image["pending"] = .array([])
+    image["turn"]?["state"] = .string("completed")
+    image["turn"]?["currentRunId"] = resumed
+    image["run"]?["runId"] = resumed
+    image["run"]?["reason"] = .string("completed")
+    var pause = tool
+    pause["type"] = .string("outcome")
+    pause["state"] = .string("interrupted")
+    pause["effectsUncertain"] = .bool(false)
+    pause["payload"] = .object(["reason": .string("permission")])
+    pause["sourceSeq"] = .integer(3)
+    var completed = tool
+    completed["runId"] = resumed
+    completed["sourceSeq"] = .integer(4)
+    completed["state"] = .string("completed")
+    completed["effectsUncertain"] = .bool(false)
+    completed["payload"]?["status"] = .string("completed")
+    #expect(try !warning([tool, pause, completed]))
+    #expect(try warning([tool, completed]))
+    #expect(try warning([tool, pause]))
+    completed["turnId"] = resumed
+    #expect(try warning([tool, pause, completed]))
     image["run"]?["effectsUncertain"] = .bool(true)
     #expect(try warning([]))
   }

@@ -344,27 +344,60 @@ extension SessionService {
 }
 
 extension AgentProtocol.Recovery {
-  /// B4 marks open tool activity uncertain even when the tool is parked for consent.
-  /// Preserve independent run warnings and every activity without an exact pending match.
+  /// B4 marks open tools uncertain even while parked for consent. A resume writes the
+  /// completion on another run and leaves the parked record in the activity history.
   var hasUncertainEffects: Bool {
     if run?.effectsUncertain == true { return true }
     return activity.contains { item in
       guard item.effectsUncertain else { return false }
-      guard item.type == "tool", item.state == .open, !item.id.isEmpty,
-        let run, run.reason == .permission, run.phase == .settled, turn?.state == .waiting,
-        item.runID == run.runID, item.turnID == run.turnID,
-        case .string(let call) = item.payload["toolCallId"], call.utf8.elementsEqual(item.id.utf8)
+      guard item.type == "tool", item.state == .open, item.runID != nil,
+        let call = item.toolCallID
       else { return true }
-      return !pending.contains { input in
-        let payload = input.data.payload
-        guard input.metadata.status == .waiting, input.runID == run.runID, input.turnID == run.turnID,
-          input.namespace.elementsEqual(item.namespace, by: { $0.utf8.elementsEqual($1.utf8) }),
-          payload["type"] == .string("b4.permission"), payload["v"] == .integer(1),
-          payload["request"]?["kind"] == .string("tool"),
-          case .string(let requested) = payload["request"]?["toolCallId"]
-        else { return false }
-        return requested.utf8.elementsEqual(call.utf8)
-      }
+      return !awaitsConsent(item, call) && !completedAfterConsent(item, call)
     }
+  }
+
+  private func awaitsConsent(_ item: AgentProtocol.Activity, _ call: String) -> Bool {
+    guard let run, run.reason == .permission, run.phase == .settled, turn?.state == .waiting,
+      item.runID == run.runID, item.turnID == run.turnID
+    else { return false }
+    return pending.contains { input in
+      let payload = input.data.payload
+      guard input.metadata.status == .waiting, input.runID == run.runID, input.turnID == run.turnID,
+        item.matchesNamespace(input.namespace),
+        payload["type"] == .string("b4.permission"), payload["v"] == .integer(1),
+        payload["request"]?["kind"] == .string("tool"),
+        case .string(let requested) = payload["request"]?["toolCallId"]
+      else { return false }
+      return requested.utf8.elementsEqual(call.utf8)
+    }
+  }
+
+  private func completedAfterConsent(_ item: AgentProtocol.Activity, _ call: String) -> Bool {
+    guard
+      let pause = activity.first(where: {
+        $0.type == "outcome" && $0.state == .interrupted && !$0.effectsUncertain
+          && $0.runID == item.runID && $0.turnID == item.turnID
+          && $0.sourceSeq.rawValue > item.sourceSeq.rawValue && $0.payload["reason"] == .string("permission")
+      })
+    else { return false }
+    return activity.contains { result in
+      result.type == "tool" && result.state == .completed && !result.effectsUncertain
+        && result.turnID == item.turnID && result.runID != nil && result.runID != item.runID
+        && result.sourceSeq.rawValue > pause.sourceSeq.rawValue && item.matchesNamespace(result.namespace)
+        && result.toolCallID?.utf8.elementsEqual(call.utf8) == true
+    }
+  }
+}
+
+private extension AgentProtocol.Activity {
+  var toolCallID: String? {
+    guard !id.isEmpty, case .string(let call) = payload["toolCallId"], call.utf8.elementsEqual(id.utf8)
+    else { return nil }
+    return call
+  }
+
+  func matchesNamespace(_ other: [String]) -> Bool {
+    namespace.elementsEqual(other, by: { $0.utf8.elementsEqual($1.utf8) })
   }
 }

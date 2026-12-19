@@ -11,3 +11,9 @@ At minimum 2, the packaged coordinator and a SwiftUI test host used published B4
 An open tool waiting for consent triggered an uncertainty warning before execution. The focused regression reproduced it. After the change a matching pending tool no longer causes that warning. A different namespace, another tool call, an interrupted tool and explicit run uncertainty still do. The permission batch and restart checks also passed.
 
 The new operator entrypoint test failed against the serving template. With the non-serving entrypoint all 32 render and admin shell checks and all 21 mocked ECS module checks passed. The operator task can stay available during a drain without registering a server.
+
+### Installed candidate with a live provider
+
+A private side-by-side installation of the first signed candidate connected to its own signed coordinator. The check drove the coordinator over its local socket with a disposable test hub account, the published 0.15.12 server on loopback and live OpenAI `gpt-5.4-mini`. Three streaming responses completed. The tool waited for approval, ran exactly once, and returned the expected value. Synchronization drained. Restarting the app and coordinator recovered both completed turns without another provider or tool call. This checked the installed processes and projected transcript. Direct interaction with the visible permission card remains a separate UI check.
+
+The check found that a completed call could still display a warning after consent. Both approval and denial leave the old open activity on the permission run and a later completion on the resumed run. The regression covers the ordered pause and matching completion, missing evidence and an unrelated turn. Explicit uncertainty from the run still takes precedence.
