@@ -360,7 +360,9 @@ The hub sends push notifications through Apple when `B4HUB_PUSH_SENDER=apns`. Th
 
 ### 5. Deploy a given digest, or roll back
 
-Rolling back is deploying an older digest: the same workflow, the same migration step. Migrations only move forward, so an older hub must tolerate the newer schema; check before rolling back past a migration.
+The deploy workflow always runs the target digest's migrator before changing the service. Select a rollback digest that includes every applied migration and can serve the resulting schema. For example, after migration 0026, the 0025 migrator in `hub-v0.7.0` fails with `VersionMissing(26)` ([upgrade regression](../Hub/crates/b4hub-db/tests/migrate.rs)). Never delete ledger rows or reverse the migration to force a rollback.
+
+If ECS rolls back a failed deployment automatically, verify the service's running revision, task digests, target health and readiness. Its previous tasks may keep serving without rerunning migrations. Hold devices that depend on 0026 until all serving tasks support it. If no compatible rollback image exists, qualify a forward fix.
 
 1. **Find the digest.** Previously built images:
 

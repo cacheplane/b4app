@@ -16,6 +16,8 @@ The [archived read check](verification/2026-12-18-archived-read-beta.md) used th
 
 The [device recovery beta](verification/2026-12-18-beta-device-recovery.md) used signed Mac 0.1.0 and internal TestFlight 0.1.0 (2612190540, iOS 26.5 SDK), both built at `612645da`.
 
+The [December 19 release check](verification/2026-12-19-p0-release-readiness.md) qualified the notarized Mac beta 0.1.0 ZIP built from `ff26de1a` with Xcode 26.6. Production was still serving hub-v0.7.0 (through migration 0025).
+
 Apply hub migration 0026 and finish rolling out the hub before releasing the clients.
 The list gains optional `revision` and `isCurrent` fields. The new clients keep older lists
 read-only. A Mac can display a legacy code but cannot confirm redemption without a
