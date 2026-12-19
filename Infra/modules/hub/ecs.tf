@@ -134,20 +134,10 @@ resource "aws_ecs_task_definition" "migrate" {
 #   lives (sleep infinity, until admin-shell.sh stops it) on a fresh account,
 #   before the b4hub database and b4hub_app role exist: the operator creates
 #   them from psql first.
-# - hub (not essential): the image's ENTRYPOINT is the binary (`/bin/sh`
-#   exists for ECS Exec), so it runs `b4hub serve` on 8081 only to stay alive
-#   for ECS Exec; the operator execs
-#   `b4hub seed|enroll` in it. serve connects at startup, so before the
-#   database exists and `migrate` has run it exits without stopping the task;
-#   after migrate it stays up. serve needs DATABASE_URL and seed/enroll need
-#   DATABASE_ADMIN_URL, so it gets both. It is operator-only and never
-#   receives traffic.
-#   Infra/scripts/admin-shell.sh registers a new revision of this family
-#   before each run, pinned to the ECR digest the service runs, so the
-#   placeholder image below is only used before the first deploy. Once the
-#   sign-in hub merges, serve also needs B4HUB_WEBAUTHN_RP_ID (set already;
-#   the current hub ignores it) and B4HUB_SECRET_KEY, which the same gated
-#   block as the serving task adds.
+# - hub (not essential): override the image entrypoint with sleep so ECS Exec
+#   can run owner commands without registering another serving instance.
+#   This also works before bootstrap. admin-shell.sh pins the service image
+#   digest when available and stops the task when the operator exits.
 # psql: PGSSLMODE is require, not verify-full: the postgres image
 #   lacks the RDS CA bundle. require still encrypts; the hub itself verifies
 #   the server with the bundle baked into its image.
@@ -183,9 +173,8 @@ resource "aws_ecs_task_definition" "admin" {
     apple_team_id_arn       = aws_secretsmanager_secret.this["apple-team-id"].arn
     apple_key_id_arn        = aws_secretsmanager_secret.this["apple-key-id"].arn
     apple_private_key_arn   = aws_secretsmanager_secret.this["apple-private-key"].arn
-    # Same gate as the serving task: the sign-in hub's `serve` needs
-    # B4HUB_SECRET_KEY, and this container must start for `b4hub seed|enroll`.
-    # admin-shell.sh renders it from Infra/taskdefs/features.env.
+    # The placeholder needs no sign-in secrets. The operator script renders
+    # the deployed configuration from Infra/taskdefs/features.env.
     include_signin_secrets = false
   })
 }

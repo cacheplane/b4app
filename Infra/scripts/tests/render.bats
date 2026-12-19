@@ -196,9 +196,16 @@ render_admin() { # $1 = include_signin_secrets
     ${extra[@]+"${extra[@]}"}
 }
 
+@test "the operator shell stays alive without registering a serving hub" {
+  for signin in 0 1; do
+    run render_admin "$signin"
+    [ "$status" -eq 0 ]
+    jq -e '.containerDefinitions[] | select(.name == "hub") |
+      .entryPoint == ["/bin/sleep"] and .command == ["infinity"]' "$out"
+  done
+}
+
 @test "the admin template's hub container gets the Apple audiences with the sign-in secrets" {
-  # `b4hub serve` refuses to start with the Apple secrets but no B4HUB_APPLE_AUDIENCES,
-  # and the admin task's hub container runs serve to stay alive.
   run render_admin 1
   [ "$status" -eq 0 ]
   [ "$(jq -r '[.containerDefinitions[0].secrets[].name] | join(",")' "$out")" = B4HUB_SECRET_KEY,B4HUB_APPLE_TEAM_ID,B4HUB_APPLE_KEY_ID,B4HUB_APPLE_PRIVATE_KEY,DATABASE_ADMIN_URL,DATABASE_URL ]

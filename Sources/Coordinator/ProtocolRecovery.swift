@@ -104,8 +104,7 @@ extension SessionService {
       state = try db.installProtocolRecovery(
         fence, admission: admission, epoch: epoch, coverage: coverage, through: replay.through, page: page,
         segments: segments, prompts: prompts,
-        effectsUncertain: recovery?.run?.effectsUncertain == true
-          || recovery?.activity.contains(where: { $0.effectsUncertain }) == true)
+        effectsUncertain: recovery?.hasUncertainEffects == true)
     } catch {
       // An answer can win while the observer awaits GET. Resubscribe only if the same
       // binding and filters survived and another committed hydration superseded this one.
@@ -342,4 +341,30 @@ extension SessionService {
   static let observeAttempts = 3
   static let observeRetried: Set<AgentProtocolDiagnostic> = [.resyncRequired, .staleGeneration]
   static func observeBackoff(_ attempt: Int) -> Duration { .milliseconds(100 << attempt) }
+}
+
+extension AgentProtocol.Recovery {
+  /// B4 marks open tool activity uncertain even when the tool is parked for consent.
+  /// Preserve independent run warnings and every activity without an exact pending match.
+  var hasUncertainEffects: Bool {
+    if run?.effectsUncertain == true { return true }
+    return activity.contains { item in
+      guard item.effectsUncertain else { return false }
+      guard item.type == "tool", item.state == .open, !item.id.isEmpty,
+        let run, run.reason == .permission, run.phase == .settled, turn?.state == .waiting,
+        item.runID == run.runID, item.turnID == run.turnID,
+        case .string(let call) = item.payload["toolCallId"], call.utf8.elementsEqual(item.id.utf8)
+      else { return true }
+      return !pending.contains { input in
+        let payload = input.data.payload
+        guard input.metadata.status == .waiting, input.runID == run.runID, input.turnID == run.turnID,
+          input.namespace.elementsEqual(item.namespace, by: { $0.utf8.elementsEqual($1.utf8) }),
+          payload["type"] == .string("b4.permission"), payload["v"] == .integer(1),
+          payload["request"]?["kind"] == .string("tool"),
+          case .string(let requested) = payload["request"]?["toolCallId"]
+        else { return false }
+        return requested.utf8.elementsEqual(call.utf8)
+      }
+    }
+  }
 }

@@ -52,7 +52,7 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
     return try JSONDecoder().decode(Corpus.self, from: Data(contentsOf: url))
   }
 
-  private func fixture(_ name: String) throws -> AgentProtocol.Value {
+  fileprivate func fixture(_ name: String) throws -> AgentProtocol.Value {
     let values = try Self.corpus.get().b4
     return try #require(values.first { $0.name == name }).value
   }
@@ -208,6 +208,41 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
 }
 
 enum ProtocolPermissionTests {
+  @Test static func pendingToolDoesNotImplyUncertainEffects() async throws {
+    var image = try await RecoveryPeer().fixture("recovery")
+    let inputs = try #require(image["pending"])
+    guard case .array(let requests) = inputs else { throw SessionService.recoveryRefusal }
+    var pending = try #require(requests.first)
+    pending["data"]?["payload"]?["request"]?["kind"] = .string("tool")
+    image["pending"] = .array([pending])
+    image["run"]?["effectsUncertain"] = .bool(false)
+    guard case .array(let activity) = image["activity"] else { throw SessionService.recoveryRefusal }
+    var tool = try #require(activity.first)
+    tool["namespace"] = .array([])
+    tool["id"] = .string("call-1")
+    tool["state"] = .string("open")
+    tool["payload"] = .object(["toolCallId": .string("call-1"), "status": .string("running")])
+    func warning(_ activity: [AgentProtocol.Value]) throws -> Bool {
+      var snapshot = image
+      snapshot["activity"] = .array(activity)
+      let recovery = try JSONDecoder().decode(
+        AgentProtocol.Recovery.self, from: JSONEncoder().encode(snapshot))
+      return recovery.hasUncertainEffects
+    }
+    #expect(try !warning([tool]))
+    var other = tool
+    other["namespace"] = .array([.string("worker")])
+    #expect(try warning([tool, other]))
+    other = tool
+    other["state"] = .string("interrupted")
+    #expect(try warning([other]))
+    pending["data"]?["payload"]?["request"]?["toolCallId"] = .string("call-2")
+    image["pending"] = .array([pending])
+    #expect(try warning([tool]))
+    image["run"]?["effectsUncertain"] = .bool(true)
+    #expect(try warning([]))
+  }
+
   static func verifyCoordinator(in scope: AccountScope) async throws {
     let peer = RecoveryPeer(offersAlways: true)
     await peer.holdOpen()
