@@ -276,8 +276,8 @@ private let link = MirrorLink(
     try store.setCursor(500)
     let fixture = try fixtureAsStored()
     let fake = FakeHubAPI(stored: fixture)
-    await fake.setSnapshot(SnapshotResponse(changes: fixture, clocks: [], next: 13))
-    let hub = PrunedHub(base: fake, tip: 13)
+    await fake.setSnapshot(SnapshotResponse(changes: fixture, clocks: [], next: fixture.count))
+    let hub = PrunedHub(base: fake, tip: fixture.count)
     let recorder = BatchRecorder()
     let signal = SyncSignal()
     let sync = MirrorSync(
@@ -288,7 +288,7 @@ private let link = MirrorLink(
       })
     let running = Task { await sync.run() }
 
-    try await signal.until("snapshot applied") { store.cursor == 13 }
+    try await signal.until("snapshot applied") { store.cursor == fixture.count }
     #expect(try store.thread(id: "thread-gone") == nil)
     #expect(try store.items(threadId: "thread-1").count == 4)
     #expect(hub.snapshotCalls == 1)
@@ -299,19 +299,39 @@ private let link = MirrorLink(
     await running.value
   }
 
+  @Test func aRebuiltMirrorHasASyncTimeBeforeWaitingForMoreChanges() async throws {
+    let store = try MirrorStore.inMemory()
+    try store.saveLink(link)
+    let hub = FakeHubAPI(stored: [])
+    await hub.setSnapshot(SnapshotResponse(changes: [], clocks: [], next: 13))
+    let signal = SyncSignal()
+    let probe = ProbedHub(hub, signal)
+    let sync = MirrorSync(store: store, api: probe, onBatch: { _ in }, startFromSnapshot: true)
+    let running = Task { await sync.run() }
+
+    try await signal.until("waiting for more changes") { probe.longPollsInFlight == 1 }
+    #expect(store.cursor == 13)
+    #expect(probe.pullWaits.first == 0)
+    #expect(try store.link()?.lastSyncAt != nil)
+    #expect(await sync.lastSyncAt != nil)
+    await sync.stop()
+    await running.value
+  }
+
   @Test func aRebuiltMirrorStartsFromTheSnapshotNotFromZero() async throws {
     let store = try MirrorStore.inMemory()
     try store.saveLink(link)
     let fixture = try fixtureAsStored()
     let hub = FakeHubAPI(stored: fixture)
     // The snapshot holds less than the feed, so which one was used shows in the rows.
-    await hub.setSnapshot(SnapshotResponse(changes: Array(fixture.prefix(2)), clocks: [], next: 13))
+    await hub.setSnapshot(
+      SnapshotResponse(changes: Array(fixture.prefix(2)), clocks: [], next: fixture.count))
     let signal = SyncSignal()
     let sync = MirrorSync(
       store: store, api: ProbedHub(hub, signal), onBatch: { _ in }, startFromSnapshot: true)
     let running = Task { await sync.run() }
 
-    try await signal.until("snapshot applied") { store.cursor == 13 }
+    try await signal.until("snapshot applied") { store.cursor == fixture.count }
     #expect(try store.thread(id: "thread-1") != nil)
     #expect(try store.turns(threadId: "thread-1").isEmpty)
     await sync.stop()

@@ -314,6 +314,8 @@ public actor MirrorSync {
     let snapshot = try await api.snapshot()
     let batch = try store.applySnapshot(snapshot)
     needsSnapshot = false
+    // Confirm the snapshot cursor immediately so an idle hub can report a successful first sync.
+    moreToPull = true
     await onBatch(batch)
   }
 

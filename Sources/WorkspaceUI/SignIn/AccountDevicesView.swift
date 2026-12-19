@@ -79,6 +79,14 @@ extension WorkspaceModel {
 }
 
 private extension AccountDevice {
+  var removalImpact: String {
+    if platform == "ios" {
+      return
+        "Data may remain visible offline. When B4 signs out, it clears the local copy. Unsynced edits will be lost."
+    }
+    return "Local files may remain on this device."
+  }
+
   var details: String {
     let platformName =
       switch platform {
@@ -167,7 +175,7 @@ struct AccountDevicesView: View {
       Button("Cancel", role: .cancel) {}
     } message: { device in
       Text(
-        "\(device.name)\n\(device.details)\n\nThis ends access until someone signs in again. Synced history stays in your account. Local copies won’t be erased."
+        "\(device.name)\n\(device.details)\n\nAccess ends until the next sign-in. Synced history stays in your account. \(device.removalImpact)"
       )
     }
   }

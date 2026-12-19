@@ -469,10 +469,15 @@ private struct SlowDeleteHub: HubAPI {
     let rig = try Rig()
     try await rig.signIn()
     await rig.account.stopSync()
+    _ = try rig.store.apply(Array(try fixtureAsStored().prefix(4)))
+    _ = try rig.store.saveDraft(threadId: "thread-1", text: "Unsent")
+    try #require(rig.store.outboxCount > 0)
     try await rig.fake.endSession()
     await #expect(throws: WorkspaceError.self) { _ = try await rig.account.identities() }
     #expect(rig.account.accountStatus.state == .signedOut)
     #expect(rig.account.accountStatus.reason == .rejectedByHub("Brian's Org"))
+    #expect(try rig.store.thread(id: "thread-1") == nil)
+    #expect(rig.store.outboxCount == 0)
   }
 
   // MARK: The account's methods
