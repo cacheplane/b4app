@@ -675,6 +675,13 @@ public final class WorkspaceDatabase: Sendable {
 
   // MARK: - Display items
 
+  /// History hydration only needs to know whether the thread has any cached item.
+  public func hasDisplayItems(threadId: String) throws -> Bool {
+    try read {
+      try !$0.execute(#"SELECT 1 FROM "displayItems" WHERE "threadId" = $1 LIMIT 1"#, [threadId]).rows.isEmpty
+    }
+  }
+
   public func displayItems(threadId: String) throws -> [DisplayItem] {
     try read {
       try all(

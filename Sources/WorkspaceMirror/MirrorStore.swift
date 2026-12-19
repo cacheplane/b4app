@@ -1,5 +1,6 @@
 import Foundation
 import SQLite3
+import Synchronization
 import WorkspaceProtocol
 import WorkspaceSync
 
@@ -326,6 +327,76 @@ public final class MirrorStore: @unchecked Sendable {
 
   func threadLocked(id: String) throws -> ConversationThread? {
     try one(ConversationThread.self, "threads", Self.threadWithActivity + #" WHERE t."id" = ?"#, [.text(id)])
+  }
+
+  /// Offscreen refreshes need only outstanding requests and, for an
+  /// unconfirmed send, the turn with its operation ID. A neighbour also
+  /// needs the tail and the turns owning those items (including old turns
+  /// with recent activity). Never decode the rest of the history.
+  func peekRows(
+    threadId: String, limit: Int, operationId: String?
+  ) throws
+    -> (turns: [Turn], items: [DisplayItem], requests: [RuntimeRequest])
+  {
+    try locked {
+      let requests = try all(
+        RuntimeRequest.self, "runtimeRequests",
+        #"SELECT * FROM "runtimeRequests" r WHERE "threadId" = ? AND "state" = 'pending' AND NOT "#
+          + Self.queuedDismissal + #" ORDER BY "createdAt", "id""#, [.text(threadId)])
+      var items: [DisplayItem] = []
+      var turns: [Turn] = []
+      if limit > 0 {
+        items = try all(
+          DisplayItem.self, "displayItems",
+          #"SELECT * FROM "displayItems" WHERE "threadId" = ? ORDER BY "sequence" DESC, "id" DESC LIMIT ?"#,
+          [.text(threadId), .integer(Int64(limit))])
+        items.reverse()
+        let ids = Set(items.compactMap(\.turnId))
+        let marks = Array(repeating: "?", count: ids.count).joined(separator: ",")
+        let owners = ids.isEmpty ? "" : " OR \"id\" IN (\(marks))"
+        turns = try all(
+          Turn.self, "turns",
+          """
+          SELECT * FROM "turns" WHERE "threadId" = ? AND ("id" IN (
+            SELECT "id" FROM "turns" WHERE "threadId" = ? ORDER BY "createdAt" DESC, "id" DESC LIMIT ?
+          )\(owners)) ORDER BY "createdAt", "id"
+          """, [.text(threadId), .text(threadId), .integer(Int64(limit))] + ids.map(Bind.text))
+      }
+      if let operationId, !turns.contains(where: { $0.operationId == operationId }),
+        let pending = try one(
+          Turn.self, "turns", #"SELECT * FROM "turns" WHERE "threadId" = ? AND "operationId" = ? LIMIT 1"#,
+          [.text(threadId), .text(operationId)])
+      {
+        turns.append(pending)
+        turns.sort { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+      }
+      return (turns, items, requests)
+    }
+  }
+
+  /// Catch-up only compares the versions of rows still held by the relay.
+  /// Avoid decoding a thread's turns and historical request payloads on each sync.
+  enum HeldRow { case turn, request }
+
+  func heldValues(_ kind: HeldRow, threadId: String, ids: Set<String>) throws -> [String: String] {
+    guard !ids.isEmpty else { return [:] }
+    let projection =
+      switch kind {
+      case .turn: #""updatedAt" AS value FROM "turns""#
+      case .request: #""state" AS value FROM "runtimeRequests""#
+      }
+    let marks = Array(repeating: "?", count: ids.count).joined(separator: ",")
+    return try locked {
+      let rows = try query(
+        """
+        SELECT "id", \(projection) WHERE "threadId" = ? AND "id" IN (\(marks))
+        """, [.text(threadId)] + ids.map(Bind.text))
+      var values: [String: String] = [:]
+      for row in rows {
+        if case .text(let id) = row["id"], case .text(let value) = row["value"] { values[id] = value }
+      }
+      return values
+    }
   }
 
   public func turns(threadId: String) throws -> [Turn] {
@@ -661,11 +732,52 @@ public final class MirrorStore: @unchecked Sendable {
     var description: String { "SQLite \(code): \(message)" }
   }
 
-  /// Runs `body` on the store's queue; SQLite failures surface as `WorkspaceError(.internalError)`.
-  func locked<T>(_ body: () throws -> T) throws -> T {
+  /// A single candidate, shared with the transport. Replacing or invalidating
+  /// it makes a late activation miss. Never wait on SQLite from the main actor.
+  final class Preparation: Sendable {
+    let threadId: String
+    init(_ threadId: String) { self.threadId = threadId }
+  }
+
+  private let preparation = Mutex<Preparation?>(nil)
+
+  func beginPreparation(for id: String) -> Preparation? {
+    preparation.withLockIfAvailable { current in
+      let next = Preparation(id)
+      current = next
+      return next
+    }
+  }
+
+  func takePreparation(_ candidate: Preparation) -> Bool {
+    preparation.withLockIfAvailable { current in
+      guard current === candidate else { return false }
+      current = nil
+      return true
+    } ?? false
+  }
+
+  /// This connection is the only writer. Invalidate on any write unless
+  /// its owner can prove the prepared thread wasn't affected.
+  func locked<T>(
+    invalidates: (String, T) -> Bool = { _, _ in true }, _ body: () throws -> T
+  ) throws -> T {
     try queue.sync {
       do {
-        return try body()
+        return try preparation.withLock { current in
+          guard let candidate = current else { return try body() }
+          let before = sqlite3_total_changes64(db)
+          do {
+            let result = try body()
+            if before != sqlite3_total_changes64(db), invalidates(candidate.threadId, result) {
+              current = nil
+            }
+            return result
+          } catch {
+            current = nil
+            throw error
+          }
+        }
       } catch let error as SQLiteError {
         throw WorkspaceError(.internalError, "Mirror store: \(error.message)")
       }

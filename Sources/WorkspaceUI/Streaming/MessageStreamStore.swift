@@ -117,6 +117,10 @@ import WorkspaceProtocol
     handedOver = [:]
   }
 
+  /// A page can reuse its preview cache when there is no live text or
+  /// completed document waiting to be picked up by the stored message.
+  var hasReplies: Bool { !streams.isEmpty || !handedOver.isEmpty }
+
   /// The item's stream while the turn runs.
   func stream(for nativeItemId: String) -> MessageStream? { streams[nativeItemId] }
 

@@ -32,6 +32,26 @@ public actor WorkspaceClient {
   private var closeTask: Task<Void, Never>?
   private var sendTasks: [String: Task<Void, Never>] = [:]
 
+  /// Preparation is optional. A miss or error falls through to a normal open.
+  public func prepareThread(id: String) async -> PreparedThread? {
+    guard !closed, !Task.isCancelled, let local = transport as? any LocalThreadTransport else {
+      return nil
+    }
+    return try? await local.prepareThread(id: id)
+  }
+
+  /// Local mirrors can answer without serializing a transcript. Keep the
+  /// existing wire contract for other transports.
+  public func peekThread(id: String, scope: ThreadPeek) async throws -> ThreadRead.Result {
+    try Task.checkCancellation()
+    guard !closed else { throw closeError ?? WorkspaceError(.endpointUnavailable, "Connection closed.") }
+    if let local = transport as? any LocalThreadTransport {
+      return try await local.peekThread(id: id, scope: scope)
+    }
+    return try await request(
+      ThreadRead.self, .init(threadId: id, peek: true), options: RequestOptions(timeout: .seconds(60)))
+  }
+
   public init(transport: any WorkspaceTransport) {
     self.transport = transport
     lifecycleObserver = nil

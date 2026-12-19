@@ -54,6 +54,181 @@ private func onMiddleTab(_ transport: ScriptedTransport) async throws -> Workspa
 
 @MainActor
 @Suite struct NeighbourDetailsTests {
+  @Test func promotingAPageDoesNotReplaceTheOutgoingPreviewInTheSameFrame() {
+    var buffer = TabPageBuffer()
+    let a = ThreadDetail(thread: thread("a"), turns: [], items: [], requests: [])
+    let b = ThreadDetail(thread: thread("b"), turns: [], items: [], requests: [])
+    for _ in 0..<10 {
+      if !buffer.advance(current: "a", neighbours: ["b": b]) { break }
+    }
+    _ = buffer.advance(current: "b", neighbours: ["a": a])
+    var refreshed = b
+    refreshed.thread.title = "Synced while switching"
+    _ = buffer.advance(current: "a", neighbours: ["b": refreshed])
+    #expect(buffer.focus == "a")
+    #expect(buffer.pages["b"]?.detail.thread.title == "b")
+
+    // A later sync supersedes that peek before the offscreen refresh.
+    refreshed.thread.title = "Newest"
+    _ = buffer.advance(current: "a", neighbours: ["b": refreshed])
+    #expect(buffer.pages["b"]?.detail == refreshed)
+  }
+
+  @Test func departureKeepsTheLiveSnapshotUntilPromotionAndReleasesItOnCancellation() {
+    var buffer = TabPageBuffer()
+    let a = ThreadDetail(thread: thread("a"), turns: [], items: [], requests: [])
+    let b = ThreadDetail(thread: thread("b"), turns: [], items: [], requests: [])
+    _ = buffer.advance(current: "a", neighbours: ["b": b])
+    buffer.leave(a)
+    #expect(buffer.departing == "a")
+    _ = buffer.advance(current: "a", neighbours: ["b": b])
+    #expect(buffer.departing == nil)
+    #expect(buffer.pages["a"] == nil)
+
+    buffer.leave(a)
+    var updated = a
+    updated.thread.title = "Updated"
+    _ = buffer.advance(current: "b", neighbours: ["a": updated])
+    #expect(buffer.departing == nil)
+    #expect(buffer.pages["a"]?.detail == a)
+    _ = buffer.advance(current: "b", neighbours: ["a": updated])
+    #expect(buffer.pages["a"]?.detail == updated)
+  }
+
+  @Test func tabPagesPromoteTheDestinationBeforeGrowingItsNewNeighbour() throws {
+    var buffer = TabPageBuffer()
+    let a = ThreadDetail(thread: thread("a"), turns: [], items: [], requests: [])
+    let b = ThreadDetail(thread: thread("b"), turns: [], items: [], requests: [])
+    let c = ThreadDetail(thread: thread("c"), turns: [], items: [], requests: [])
+    for _ in 0..<10 {
+      if !buffer.advance(current: "a", neighbours: ["b": b]) { break }
+    }
+    #expect(buffer.pages["b"]?.limit == DenseTranscript.tabPage)
+    let neighbours = ["a": a, "c": c]
+    let promoted = buffer.advance(current: "b", neighbours: neighbours)
+    #expect(promoted)
+    #expect(buffer.focus == "b")
+    #expect(buffer.pages["a"]?.limit == DenseTranscript.tabPage)
+    #expect(buffer.pages["b"]?.detail == b)
+    #expect(buffer.pages["c"] == nil)
+    let addedNeighbour = buffer.advance(current: "b", neighbours: neighbours)
+    #expect(addedNeighbour)
+    let first = try #require(buffer.pages["c"]?.limit)
+    #expect(first == 2)
+
+    // A second tap and an offscreen deletion outrun the unfinished preview.
+    var changed = b
+    changed.thread.title = "Updated"
+    for _ in 0..<10 {
+      if !buffer.advance(current: "a", neighbours: ["b": changed]) { break }
+    }
+    #expect(buffer.focus == "a")
+    #expect(buffer.pages["c"] == nil)
+    #expect(buffer.pages["b"]?.detail == changed)
+    let advancedAgain = buffer.advance(current: "a", neighbours: ["b": changed])
+    #expect(!advancedAgain)
+  }
+
+  @Test(arguments: [false, true])
+  func aSyncedRenameKeepsTheTabWidthUntilTheSlideEnds(framePaced: Bool) async throws {
+    let model = try await onMiddleTab(transport(["t1", "t2", "t3"]))
+    model.requestTab("t1")
+    var renamed = thread("t3")
+    renamed.title = "A much longer title from another device"
+    model.store(renamed)
+    #expect(model.threads.first { $0.id == renamed.id }?.title == "t3")
+    if framePaced { model.holdTabRenames() }
+    await model.settleTab("t1", dragged: false)
+    if framePaced {
+      #expect(model.detail?.thread.id == "t1")
+      #expect(model.threads.first { $0.id == renamed.id }?.title == "t3")
+      model.releaseTabRenames()
+    }
+    #expect(model.threads.first { $0.id == renamed.id }?.title == renamed.title)
+  }
+
+  @Test func anApprovalSupersedesAQueuedRenameImmediately() async throws {
+    let model = try await onMiddleTab(transport(["t1", "t2", "t3"]))
+    model.requestTab("t1")
+    var other = thread("t3")
+    other.title = "An older name"
+    model.store(other)
+    other.title = "Needs attention"
+    other.activity?.pendingRequests = 1
+    other.activity?.pendingApprovals = 1
+    model.store(other)
+    #expect(model.threads.first { $0.id == other.id } == other)
+    model.requestOpenThread(other.id)
+    #expect(model.threads.first { $0.id == other.id } == other)
+  }
+
+  @Test func onlyTheLastTappedPageBecomesLive() async throws {
+    let transport = transport(["t1", "t2", "t3"])
+    let model = try await onMiddleTab(transport)
+    model.composerText = "draft on t2"
+    let reads = transport.recorded(.threadRead).count
+    let marks = transport.recorded(.threadMarkRead).count
+    model.requestTab("t1")
+    model.requestTab("t3")
+    await model.settleTab("t1", dragged: false)
+    #expect(model.tabDestination == "t3")
+    #expect(model.tabs.current == "t2")
+    #expect(model.detail?.thread.id == "t2")
+    #expect(model.composerText == "draft on t2")
+    #expect(transport.recorded(.threadRead).count == reads)
+    #expect(transport.recorded(.threadMarkRead).count == marks)
+    await model.settleTab("t3", dragged: false)
+    #expect(model.tabDestination == nil)
+    #expect(model.detail?.thread.id == "t3")
+    #expect(model.composerText.isEmpty)
+    #expect(transport.recorded(.draftSave).last?.params["threadId"] == "t2")
+  }
+
+  @Test func returningToTheOriginOrLeavingThePagerCancelsATap() async throws {
+    let model = try await onMiddleTab(transport(["t1", "t2", "t3"]))
+    model.requestTab("t1")
+    model.requestTab("t2")
+    await model.settleTab("t1", dragged: false)
+    #expect(model.tabDestination == nil)
+    #expect(model.tabs.current == "t2")
+    model.requestTab("t3")
+    model.threadLeftScreen()
+    await model.settleTab("t3", dragged: false)
+    #expect(model.tabDestination == nil)
+    #expect(!model.tabs.onScreen)
+    #expect(model.detail?.thread.id == "t2")
+  }
+
+  @Test func backDuringTheDraftSaveCancelsTheLanding() async throws {
+    let transport = transport(["t1", "t2", "t3"])
+    let model = try await onMiddleTab(transport)
+    transport.script(.draftSave, [.hold])
+    model.composerText = "unsent"
+    model.cancelPendingDraftSave()
+    model.requestTab("t1")
+    let landing = Task { await model.settleTab("t1", dragged: false) }
+    try await waitUntil("draft save") { transport.heldCount(.draftSave) == 1 }
+    model.threadLeftScreen()
+    let saved = DraftSave.Result(draft: Draft(threadId: "t2", text: "unsent"))
+    try #require(transport.release(.draftSave, with: .result(try JSONValue(encoding: saved))))
+    await landing.value
+    #expect(!model.tabs.onScreen)
+    #expect(model.tabPreparation == nil)
+    #expect(model.detail?.thread.id == "t2")
+  }
+
+  @Test func notificationSupersedesAnUnsettledTap() async throws {
+    let model = try await onMiddleTab(transport(["t1", "t2", "t3"]))
+    model.requestTab("t1")
+    model.requestOpenThread("t3")
+    #expect(model.tabDestination == nil)
+    await model.settleTab("t1", dragged: false)
+    try await waitUntil("notification opened") { model.pendingThreadOpen == nil }
+    #expect(model.detail?.thread.id == "t3")
+    await model.settleTab("t1", dragged: false)
+    #expect(model.tabs.current == "t3")
+  }
+
   @Test func loadsBothNeighbours() async throws {
     let transport = transport(["t1", "t2", "t3"])
     let model = try await onMiddleTab(transport)
@@ -98,6 +273,46 @@ private func onMiddleTab(_ transport: ScriptedTransport) async throws -> Workspa
     // The background refetch of a thread that is not the open one is a peek too.
     let refetch = try #require(transport.recorded(.threadRead).last)
     #expect(refetch.params["threadId"] == "t3" && refetch.params["peek"] == true)
+  }
+
+  @Test func updatesDuringOneRefreshJoinASingleFollowUp() async throws {
+    let transport = transport(["t1", "t2", "t3"])
+    let model = try await onMiddleTab(transport)
+    model.refetchDelay = .zero
+    transport.script(.threadRead, [.hold, .hold])
+    let baseline = transport.recorded(.threadRead).count
+    model.scheduleRefetch(threadId: "t3")
+    try await waitUntil("first read held") { transport.heldCount(.threadRead) == 1 }
+    for _ in 0..<20 { model.scheduleRefetch(threadId: "t3") }
+    let first = try JSONValue(encoding: read(thread("t3")))
+    try #require(transport.release(.threadRead, with: .result(first)))
+    try await waitUntil("follow-up read held") { transport.heldCount(.threadRead) == 1 }
+    try #require(model.refetchTasks["t3"] != nil)
+    var latest = thread("t3")
+    latest.title = "Latest"
+    let second = try JSONValue(encoding: read(latest))
+    try #require(transport.release(.threadRead, with: .result(second)))
+    try await waitUntil("follow-up applied") { model.refetchTasks["t3"] == nil }
+    #expect(model.neighbourDetails["t3"]?.thread.title == "Latest")
+    #expect(transport.recorded(.threadRead).count == baseline + 2)
+  }
+
+  @Test func aLateBackgroundSummaryCannotReplaceTheNewlyOpenedDetail() async throws {
+    let transport = transport(["t1", "t2", "t3"])
+    let model = try await onMiddleTab(transport)
+    model.refetchDelay = .zero
+    transport.script(.threadRead, [.hold])
+    model.scheduleRefetch(threadId: "t3")
+    try await waitUntil("peek held") { transport.heldCount(.threadRead) == 1 }
+    let item = DisplayItem(
+      id: "new", threadId: "t3", turnId: nil, role: .assistant, type: "agentMessage",
+      payload: ["text": "Latest"], sequence: 1, provenance: .live)
+    transport.setRead(read(thread("t3"), items: [item]))
+    await model.openThread(id: "t3", from: .tab)
+    let old = try JSONValue(encoding: read(thread("t3")))
+    try #require(transport.release(.threadRead, with: .result(old)))
+    await model.refetchTasks["t3"]?.value
+    #expect(model.detail?.items == [item])
   }
 
   @Test func failedReadLeavesNoEntry() async throws {

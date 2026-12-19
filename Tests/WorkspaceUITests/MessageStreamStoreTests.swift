@@ -19,6 +19,20 @@ import WorkspaceProtocol
     #expect(store.text(for: item("m1", text: "")) == "Hello" && store.isStreaming("m1"))
   }
 
+  @Test func aPageUsesTheLiveStoreThroughTheDocumentHandoff() {
+    #expect(!store.hasReplies)
+    store.append("Hello", to: "m1")
+    #expect(store.hasReplies)
+    store.turnFinished()
+    #expect(store.hasReplies)
+    _ = store.document(for: item("m1", text: "Hello"))
+    #expect(store.settledParses == 0)
+    #expect(!store.hasReplies)
+    store.append("Another reply", to: "m2")
+    store.reset()
+    #expect(!store.hasReplies)
+  }
+
   @Test func aCompletionWithTheFullTextHandsOverToTheStoredItem() {
     store.append("Hello", to: "m1")
     store.complete("m1", finalText: "Hello there")

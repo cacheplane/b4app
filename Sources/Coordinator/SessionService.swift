@@ -800,7 +800,7 @@ public actor SessionService {
     if let reconciling = try db.activeTurn(threadId: thread.id), reconciling.status == .reconciling {
       await reconcile(reconciling, thread: thread)
     }
-    if try db.displayItems(threadId: thread.id).isEmpty,
+    if try !db.hasDisplayItems(threadId: thread.id),
       try db.importDirectory(threadId: thread.id) != nil || !db.turns(threadId: thread.id).isEmpty
     {
       thread = (try? await loadHistory(thread)) ?? thread

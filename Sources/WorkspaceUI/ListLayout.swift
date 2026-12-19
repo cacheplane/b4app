@@ -118,6 +118,8 @@ struct ListLayout: Equatable {
   var body: Body
   /// Archived threads, newest first; empty unless `showArchived`.
   var archived: [ConversationThread]
+  /// Count live threads before Hidden leaves the quiet ones out.
+  private let hasLiveThreads: Bool
 
   /// `threads` are every thread the list may show, archived ones included (the connection filter is
   /// applied before). Inside each state a pinned thread comes first, then newest activity
@@ -149,10 +151,11 @@ struct ListLayout: Equatable {
             count: stowed.count, working: working.count, threads: stowed, selected: selected, kept: kept)
         case .hidden: .hidden(working: working, selected: selected, kept: kept)
         }
-      return ListLayout(body: .needsYouFirst(top: top, lower: lower), archived: archived)
+      return ListLayout(
+        body: .needsYouFirst(top: top, lower: lower), archived: archived, hasLiveThreads: !live.isEmpty)
     case .byEnvironment:
       let groups = groups(live, environments: environments)
-      return ListLayout(body: .byEnvironment(groups), archived: archived)
+      return ListLayout(body: .byEnvironment(groups), archived: archived, hasLiveThreads: !live.isEmpty)
     }
   }
 
@@ -221,9 +224,8 @@ struct ListLayout: Equatable {
     old != nil && old == new
   }
 
-  /// Whether the list prints "No threads yet.": no live thread (`hasLiveThreads`, before Hidden leaves
-  /// the quiet ones out) and no archived row drawn.
-  func saysNoThreadsYet(hasLiveThreads: Bool) -> Bool { !hasLiveThreads && archived.isEmpty }
+  /// Print "No threads yet." only when there is no live thread and no archived row drawn.
+  var saysNoThreadsYet: Bool { !hasLiveThreads && archived.isEmpty }
 
   /// The collapsed row's text: "9 more", and ", 2 working" while any of them runs.
   static func collapsedLabel(count: Int, working: Int) -> String {

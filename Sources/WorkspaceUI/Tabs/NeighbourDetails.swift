@@ -10,9 +10,12 @@ import WorkspaceProtocol
 /// so on the phone the relay watch stays on the selected thread. `neighbourDetails` never holds a thread
 /// that is not a neighbour: every change to the tabs prunes it at once (`neighboursChanged`).
 extension WorkspaceModel {
+  // Allow for work items folded into one activity line per turn.
+  static var previewItemLimit: Int { DenseTranscript.tabPage * 4 }
+
   /// The current tab's neighbours, left then right; none while tabs are off.
   var neighbourIds: [String] {
-    guard tabsEnabled, let current = tabs.current else { return [] }
+    guard tabsEnabled, tabs.onScreen, let current = tabs.current else { return [] }
     return [ThreadTabs.Side.left, .right].compactMap { tabs.neighbour(of: current, $0) }
   }
 
@@ -33,6 +36,10 @@ extension WorkspaceModel {
     }
     pruneNeighbours()
     let missing = neighbourIds.filter { neighbourDetails[$0] == nil }
+    // Keep the departing page mounted until its fresh peek arrives.
+    if let detail, missing.contains(detail.thread.id) {
+      neighbourDetails[detail.thread.id] = detail
+    }
     if !missing.isEmpty { readNeighbours(missing) }
   }
 
@@ -52,13 +59,12 @@ extension WorkspaceModel {
     let starts = pending.map {
       (id: $0, serial: beginNeighbourRead(), revision: requestTargetRevision(of: $0))
     }
+    let previewLimit = Self.previewItemLimit
     neighbourRefresh = Task { [weak self] in
       await withTaskGroup(of: (Int, ThreadRead.Result?).self) { group in
         for (index, start) in starts.enumerated() {
           group.addTask {
-            let read = try? await client.request(
-              ThreadRead.self, ThreadRead.Params(threadId: start.id, peek: true),
-              options: RequestOptions(timeout: .seconds(60)))
+            let read = try? await client.peekThread(id: start.id, scope: ThreadPeek(itemLimit: previewLimit))
             return (index, read)
           }
         }

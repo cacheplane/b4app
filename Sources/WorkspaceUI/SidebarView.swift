@@ -16,14 +16,24 @@ struct SidebarView: View {
   /// Whether the threads Collapsed or Hidden stows are shown: per window, never stored. On the Mac it
   /// closes when the pointer leaves the sidebar; on the phone a second tap closes it.
   @State private var showsStowed = false
+  #if os(iOS)
+    // The compact split view keeps its list mounted behind the detail.
+    // Hold the last layout while hidden, preserving scroll position. Read
+    // the latest model as soon as Back starts revealing the list again.
+    @State private var hiddenLayout: ListLayout?
+  #endif
   #if os(macOS)
     @Environment(\.sidebarVisibility) private var visibility
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
   #endif
 
   var body: some View {
-    // Built once per pass: the stow check and the Mac's Hidden row read the same layout.
-    let layout = model.listLayout
+    // The list, the stow check and the Mac's Hidden row share one layout per pass.
+    #if os(iOS)
+      let layout = hiddenLayout ?? model.listLayout
+    #else
+      let layout = model.listLayout
+    #endif
     shown(layout)
       .background(LLA.Color.surface)
       // Another arrangement or mode, or nothing left to stow, closes the stowed rows, so the row never
@@ -43,6 +53,8 @@ struct SidebarView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) { SidebarFooter(model: model) }
         .onHover { inside in if !inside { showsStowed = false } }
       #else
+        .onDisappear { if model.tabsEnabled { hiddenLayout = layout } }
+        .onAppear { hiddenLayout = nil }
         // On "Connect your Mac" too, so the account can still be left from there.
         .toolbar {
           ToolbarItem(placement: .topBarLeading) { ProfileToolbarMenu(model: model) }
@@ -81,7 +93,7 @@ struct SidebarView: View {
         listNotice
         ScrollViewReader { proxy in
           ScrollView {
-            ThreadListView(model: model, showsStowed: $showsStowed)
+            ThreadListView(model: model, showsStowed: $showsStowed, sidebarLayout: layout)
               .padding(.horizontal, 10)
               .padding(.top, LLA.Space.s)
               .padding(.bottom, LLA.Space.l)
@@ -119,7 +131,7 @@ struct SidebarView: View {
     private func content(_ layout: ListLayout) -> some View {
       List {
         Section {
-          ThreadListView(model: model, showsStowed: $showsStowed)
+          ThreadListView(model: model, showsStowed: $showsStowed, sidebarLayout: layout)
         } header: {
           VStack(spacing: 0) {
             statusBanner?()
@@ -129,6 +141,7 @@ struct SidebarView: View {
           .listRowInsets(EdgeInsets())
         }
       }
+      .environment(\.sidebarCovered, hiddenLayout != nil)
       .listStyle(.plain)
       .navigationTitle("Threads")
       .toolbar {

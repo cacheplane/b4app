@@ -52,7 +52,7 @@
 
     var body: some View {
       GlassEffectContainer(spacing: LLA.Space.s) {
-        HStack(alignment: .bottom, spacing: LLA.Space.s) {
+        ComposerLine(control: .leading, spacing: LLA.Space.s) {
           plus
           capsule
         }
@@ -88,7 +88,7 @@
     /// The draft on the leading side, the control at the trailing end, both at the line's bottom so
     /// the control stays by the last line as the draft grows.
     private var capsule: some View {
-      HStack(alignment: .bottom, spacing: LLA.Space.s) {
+      ComposerLine(control: .trailing, spacing: LLA.Space.s) {
         ComposerEditor(
           text: $text, placeholder: placeholder, focused: focused, onSlashKey: onSlashKey, onReturn: onReturn
         )
@@ -107,6 +107,72 @@
         },
         isEnabled: !focused.wrappedValue
       )
+    }
+  }
+
+  /// Both rows have one fixed control group and one flexible child. Give
+  /// the multiline editor its actual width instead of repeatedly measuring
+  /// its text at the minimum and maximum widths of two nested stacks.
+  private struct ComposerLine: Layout {
+    let control: HorizontalEdge
+    let spacing: CGFloat
+    private var flexible: Int { control == .leading ? 1 : 0 }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+      let fixed = subviews[1 - flexible].sizeThatFits(.unspecified)
+      let reserved = fixed.width + spacing
+      let width = proposal.width.flatMap { $0.isFinite ? max(0, $0 - reserved) : nil }
+      let content = subviews[flexible].sizeThatFits(ProposedViewSize(width: width, height: nil))
+      return CGSize(width: reserved + (width ?? content.width), height: max(fixed.height, content.height))
+    }
+
+    func placeSubviews(
+      in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+    ) {
+      let control = subviews[1 - flexible]
+      let width = max(0, bounds.width - spacing - control.sizeThatFits(.unspecified).width)
+      let left = CGPoint(x: bounds.minX, y: bounds.maxY)
+      let right = CGPoint(x: bounds.maxX, y: bounds.maxY)
+      control.place(
+        at: flexible == 0 ? right : left, anchor: flexible == 0 ? .bottomTrailing : .bottomLeading,
+        proposal: .unspecified)
+      subviews[flexible].place(
+        at: flexible == 0 ? left : right, anchor: flexible == 0 ? .bottomLeading : .bottomTrailing,
+        proposal: ProposedViewSize(width: width, height: nil))
+    }
+  }
+
+  /// During a tab handoff the draft still belongs to the departing thread.
+  /// Keep the glass in place without an editor, menu, actions or draft binding.
+  struct LoadingComposer: View {
+    let placeholder: String
+    @ScaledMetric(relativeTo: .callout) private var growth: CGFloat = 1
+
+    var body: some View {
+      let scale = ComposerField<EmptyView>.scale(growth)
+      let line = ComposerView.line * scale
+      GlassEffectContainer(spacing: LLA.Space.s) {
+        HStack(spacing: LLA.Space.s) {
+          Image(systemName: "plus")
+            .font(.system(size: 17 * scale, weight: .semibold))
+            .foregroundStyle(LLA.Color.ink)
+            .frame(width: line, height: line)
+            .glassEffect(.regular, in: .circle)
+          HStack(spacing: LLA.Space.s) {
+            Text(placeholder).font(LLAFont.composer).foregroundStyle(LLA.Color.muted).lineLimit(1)
+            Spacer(minLength: 0)
+            ComposerCircleStyle.face(
+              Image(systemName: "arrow.up"), diameter: ComposerView.control * scale,
+              glyph: 15 * scale, enabled: false)
+          }
+          .padding(.leading, ComposerView.textLeading)
+          .padding(.trailing, ComposerField<EmptyView>.inset * scale)
+          .frame(height: line)
+          .glassEffect(.regular, in: .capsule)
+        }
+      }
+      .allowsHitTesting(false)
+      .accessibilityHidden(true)
     }
   }
 #endif

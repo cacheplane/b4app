@@ -5,7 +5,7 @@ import WorkspaceProtocol
 /// nothing selected the new-thread composer. Until a connection is ready there is nothing to start a
 /// thread on, so the pane asks for one.
 struct ThreadsView: View {
-  @Bindable var model: WorkspaceModel
+  let model: WorkspaceModel
 
   var body: some View {
     switch model.detailPane {
@@ -43,14 +43,15 @@ struct ThreadsView: View {
 }
 
 struct ThreadDetailView: View {
-  @Bindable var model: WorkspaceModel
+  let model: WorkspaceModel
   let thread: ConversationThread
+  #if os(iOS)
+    @State private var previews = TabPreviews()
+  #endif
   @State private var renaming = false
   @State private var deleting: ConversationThread?
   @State private var newTitle = ""
   @Environment(\.dynamicTypeSize) private var typeSize
-  /// The iPhone's draft is being written (`ComposerFocusKey`), so the tab pager holds still.
-  @State private var composing = false
 
   private var connection: Connection? { model.connection(id: thread.connectionId) }
 
@@ -63,43 +64,20 @@ struct ThreadDetailView: View {
         HostNotice(message: notice)
         if notice.kind != .reconnecting { Hairline() }
       }
-      #if os(iOS)
-        let live = model.detail.flatMap { $0.thread.id == thread.id ? $0 : nil }
-      #endif
       if pages {
         #if os(iOS)
-          // The iPhone's tabs as pages; the composer stays put while they slide under it.
-          // The bar is the pager's, so the system's soft scroll edge goes to the pager's sideways
-          // scroll view and never reaches the transcript; `BarScrim` fades the text under the glass.
-          ThreadPager(model: model, live: live, composing: composing)
-            .safeAreaBar(edge: .bottom, spacing: 0) {
-              // Keep the strip and its glass namespace alive while the next draft loads.
-              // Never show the previous thread's controls on the new page.
-              VStack(spacing: 0) {
-                if let live {
-                  bottom(live)
-                } else {
-                  Color.clear.frame(height: LLA.Metrics.control + 2 * LLA.Space.s)
-                }
-                ThreadTabStrip(model: model, hidden: composing)
-                  .padding(.horizontal, LLA.Metrics.margin)
-                  .padding(.bottom, composing ? 0 : LLA.Space.s)
-                  .frame(maxWidth: LLA.Metrics.column)
-              }
-              .background { BarScrim() }
-            }
-            .onPreferenceChange(ComposerFocusKey.self) { composing = $0 }
+          PagedThread(model: model, previews: previews)
         #endif
       } else if let detail = model.detail, detail.thread.id == thread.id {
         #if os(iOS)
           // The transcript scrolls on under the composer, behind the system's soft scroll edge, as in
           // Messages; a rule or a hard cut above the field is not needed.
           transcript(detail)
-            .safeAreaBar(edge: .bottom, spacing: 0) { bottom(detail) }
+            .safeAreaBar(edge: .bottom, spacing: 0) { ThreadDock(model: model, detail: detail) }
         #else
           transcript(detail)
           Hairline()
-          bottom(detail)
+          ThreadDock(model: model, detail: detail)
         #endif
       } else if model.detailLoading {
         ProgressView("Loading thread…").llaSmallMuted().padding(LLA.Space.xxl)
@@ -111,11 +89,13 @@ struct ThreadDetailView: View {
     }
     // The composer's `/` list, over the transcript.
     .slashCompletionsHost()
-    .navigationTitle(thread.title.isEmpty ? "Untitled" : thread.title)
     #if os(iOS)
+      .modifier(ThreadTitle(thread: thread, previews: previews))
       // A pushed detail takes the inline title (HIG, Navigation bars); the header below drops its own
       // copy, so the transcript starts under one title rather than two.
       .navigationBarTitleDisplayMode(.inline)
+    #else
+      .navigationTitle(thread.title.isEmpty ? "Untitled" : thread.title)
     #endif
     .task(id: thread.id) { await model.openShownThread(id: thread.id) }
     .toolbar {
@@ -178,33 +158,6 @@ struct ThreadDetailView: View {
       detail: detail, streams: model.streams, pending: model.pendingMessage(for: thread.id),
       pendingStatus: model.sendStatus(for: thread.id), sent: model.ownSends(in: thread.id),
       reveal: model.transcriptReveal)
-  }
-
-  /// Pending requests, the continuity banner, and the composer, under the transcript.
-  @ViewBuilder private func bottom(_ detail: ThreadDetail) -> some View {
-    ThreadControls(
-      prioritizingRecovery: model.lastError != nil
-        && !Remediation.coveredByContinuity(model.lastFailure, continuity: detail.thread.continuity)
-    ) {
-      if !RuntimeRequestList.docked(detail.requests).isEmpty {
-        RuntimeRequestList(model: model, requests: RuntimeRequestList.docked(detail.requests))
-          // Reserve the recovery row's height when continuity also needs attention. The requests
-          // already scroll; the composer and recovery actions must still fit the smallest window.
-          .frame(
-            maxHeight: thread.continuity == .available
-              ? nil : LLA.Metrics.requestsMaxHeight - LLA.Metrics.control - LLA.Space.l)
-        Hairline()
-      }
-      if thread.continuity != .available {
-        ContinuityBanner(model: model, thread: thread)
-      }
-      // Codex's async questions, raised over the composer until hidden into its bar.
-      if !model.asyncQuestions(threadId: thread.id).isEmpty, !model.isQuestionCardHidden(threadId: thread.id)
-      {
-        AsyncQuestionCard(model: model, threadId: thread.id)
-      }
-      ComposerView(model: model, detail: detail)
-    }
   }
 
   /// Rename, Pin, Archive, Delete: toolbar buttons on the Mac, the overflow menu's items on the phone.
@@ -301,10 +254,114 @@ struct ThreadDetailView: View {
   #endif
 
   @ViewBuilder private var turnBadge: some View {
-    if let turn = model.detail?.activeTurn, model.detail?.thread.id == thread.id {
+    ThreadTurnBadge(model: model, thread: thread)
+  }
+}
+
+private struct ThreadTurnBadge: View {
+  let model: WorkspaceModel
+  let thread: ConversationThread
+  var body: some View {
+    if let live = model.detail, live.thread.id == thread.id, let turn = live.activeTurn {
       TurnStatusBadge(turn: turn, offline: model.activeTurnLabel(for: thread))
     }
   }
+}
+
+#if os(iOS)
+  /// Keep navigation bar layout out of the editor's draft restoration.
+  /// Only the title waits for the page. Commands always use the live ID.
+  private struct ThreadTitle: ViewModifier {
+    let thread: ConversationThread
+    let previews: TabPreviews
+
+    func body(content: Content) -> some View {
+      let title =
+        previews.titleTransfer.flatMap { $0.destination == thread.id ? $0.previous : nil }
+        ?? thread.title
+      content.navigationTitle(title.isEmpty ? "Untitled" : title)
+    }
+  }
+
+  /// The paging surface has a stable identity across navigation title and
+  /// toolbar updates. Only the editor can change whether paging is enabled.
+  private struct PagedThread: View {
+    let model: WorkspaceModel
+    let previews: TabPreviews
+    @State private var composing = false
+
+    var body: some View {
+      ThreadPager(model: model, previews: previews, composing: composing)
+        .safeAreaBar(edge: .bottom, spacing: 0) {
+          VStack(spacing: 0) {
+            PageComposer(model: model, previews: previews)
+            ThreadTabStrip(model: model, hidden: composing)
+              .padding(.horizontal, LLA.Metrics.margin)
+              .padding(.bottom, composing ? 0 : LLA.Space.s)
+              .frame(maxWidth: LLA.Metrics.column)
+          }
+          .background { BarScrim() }
+        }
+        .onPreferenceChange(ComposerFocusKey.self) { composing = $0 }
+    }
+  }
+
+  private struct PageComposer: View {
+    let model: WorkspaceModel
+    let previews: TabPreviews
+
+    var body: some View {
+      if let live = model.detail, model.tabs.current == live.thread.id {
+        let outgoing = previews.outgoing(for: live.thread.id)
+        let waiting = outgoing != nil || model.tabDestination != nil
+        ThreadDock(model: model, detail: outgoing?.previous ?? live, frozenDraft: outgoing?.draft)
+          .allowsHitTesting(!waiting)
+          .accessibilityHidden(waiting)
+      } else {
+        let thread = model.threads.first { $0.id == model.tabs.current }
+        let connection = thread.flatMap { model.connection(id: $0.connectionId) }
+        LoadingComposer(placeholder: connection.map { "Message \($0.label)" } ?? "Message")
+          .padding(.horizontal, LLA.Metrics.margin)
+          .padding(.vertical, LLA.Space.s)
+          .frame(maxWidth: LLA.Metrics.column)
+      }
+    }
+  }
+#endif
+
+private struct ThreadDock: View {
+  let model: WorkspaceModel
+  let detail: ThreadDetail
+  var frozenDraft: String? = nil
+  private var thread: ConversationThread { detail.thread }
+
+  /// Pending requests, the continuity banner, and the composer, under the transcript.
+  var body: some View {
+    ThreadControls(
+      prioritizingRecovery: model.lastError != nil
+        && !Remediation.coveredByContinuity(model.lastFailure, continuity: detail.thread.continuity)
+    ) {
+      if !RuntimeRequestList.docked(detail.requests).isEmpty {
+        RuntimeRequestList(model: model, requests: RuntimeRequestList.docked(detail.requests))
+          // Reserve the recovery row's height when continuity also needs attention. The requests
+          // already scroll; the composer and recovery actions must still fit the smallest window.
+          .frame(
+            maxHeight: thread.continuity == .available
+              ? nil : LLA.Metrics.requestsMaxHeight - LLA.Metrics.control - LLA.Space.l)
+        Hairline()
+      }
+      if thread.continuity != .available {
+        ContinuityBanner(model: model, thread: thread)
+      }
+      // Codex's async questions, raised over the composer until hidden into its bar.
+      if !model.asyncQuestions(threadId: thread.id).isEmpty, !model.isQuestionCardHidden(threadId: thread.id)
+      {
+        AsyncQuestionCard(model: model, threadId: thread.id)
+      }
+      ComposerView(model: model, detail: detail, frozenDraft: frozenDraft)
+    }
+  }
+
 }
 
 /// Reserve the controls' bounded ideal height before the flexible transcript takes the rest.

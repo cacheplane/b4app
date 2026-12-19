@@ -265,10 +265,16 @@ import WorkspaceProtocol
   /// platforms.
   @Test func noThreadsYetIsNotPrintedAboveArchivedRows() throws {
     let archivedOnly = [thread("old", .quiet, at: 1, archived: true)]
-    #expect(!layout(archivedOnly, ViewSettings(showArchived: true)).saysNoThreadsYet(hasLiveThreads: false))
-    #expect(layout(archivedOnly).saysNoThreadsYet(hasLiveThreads: false))
-    #expect(layout([]).saysNoThreadsYet(hasLiveThreads: false))
-    #expect(!layout([thread("q", .quiet, at: 1)]).saysNoThreadsYet(hasLiveThreads: true))
+    #expect(!layout(archivedOnly, ViewSettings(showArchived: true)).saysNoThreadsYet)
+    #expect(layout(archivedOnly).saysNoThreadsYet)
+    #expect(layout([]).saysNoThreadsYet)
+    #expect(!layout([thread("q", .quiet, at: 1)]).saysNoThreadsYet)
+  }
+
+  @Test func hiddenQuietThreadsDoNotMakeTheWorkspaceEmpty() {
+    let hidden = layout([thread("q", .quiet, at: 1)], ViewSettings(quietThreads: .hidden))
+    #expect(hidden.body.drawsNothing)
+    #expect(!hidden.saysNoThreadsYet)
   }
 
   // MARK: By environment

@@ -11,12 +11,18 @@ import WorkspaceProtocol
   private(set) var holds = false
 
   /// How many of the thread's latest rows are drawn; "Show earlier" adds a page.
-  private(set) var shown = DenseTranscript.page
+  private(set) var shown: Int
+  private let initialRows: Int
+
   /// The row that stood first when "Show earlier" was pressed: it is kept at the top of the view as
   /// the earlier rows are drawn above it.
   private(set) var kept: String?
 
-  init(open: Set<String> = []) { self.open = open }
+  init(open: Set<String> = [], initialRows: Int = DenseTranscript.page) {
+    self.open = open
+    self.initialRows = initialRows
+    shown = initialRows
+  }
 
   /// The reader asked for earlier rows: a page more, and the view is theirs until they return to the end.
   func showEarlier(keeping first: String?) {
@@ -57,7 +63,7 @@ import WorkspaceProtocol
 
   func reset() {
     if !open.isEmpty { open = [] }
-    if shown != DenseTranscript.page { shown = DenseTranscript.page }
+    if shown != initialRows { shown = initialRows }
     kept = nil
     release()
   }
@@ -117,6 +123,10 @@ struct TranscriptView: View {
   var sent = 0
   /// A background task's "Show in Transcript": the step to scroll to, once, per `serial`.
   var reveal: TranscriptReveal? = nil
+  let previewLimit: Int?
+  /// Each compact page owns its settled Markdown cache. A role change
+  /// transfers pacing, without invalidating every settled message row.
+  let settledStreams: MessageStreamStore?
   @State private var folds: TranscriptFolds
   /// The viewport just got shorter under a reader at the end, and the view is on its way back there.
   @State private var repinning = false
@@ -125,8 +135,11 @@ struct TranscriptView: View {
   init(
     detail: ThreadDetail, streams: MessageStreamStore, pending: PendingSend? = nil,
     pendingStatus: String? = nil, sent: Int = 0, reveal: TranscriptReveal? = nil,
-    folds: TranscriptFolds = TranscriptFolds()
+    folds: TranscriptFolds = TranscriptFolds(), previewLimit: Int? = nil,
+    settledStreams: MessageStreamStore? = nil
   ) {
+    self.settledStreams = settledStreams
+    self.previewLimit = previewLimit
     self.reveal = reveal
     self.detail = detail
     self.streams = streams
@@ -136,14 +149,39 @@ struct TranscriptView: View {
     _folds = State(initialValue: folds)
   }
 
+  private var rowStreams: MessageStreamStore {
+    guard let settledStreams, !streams.hasReplies else { return streams }
+    return settledStreams
+  }
+
+  private struct Progress: Equatable {
+    let store: ObjectIdentifier
+    let items: Int
+    let ended: Int
+    let lastItem: String?
+  }
+
+  private var progress: Progress {
+    Progress(
+      store: ObjectIdentifier(streams), items: detail.items.count,
+      ended: detail.turns.lazy.filter { $0.status == .terminal }.count, lastItem: detail.items.last?.id)
+  }
+
   var body: some View {
     ScrollViewReader { proxy in
       ScrollView {
         TranscriptContent(
-          detail: detail, streams: streams, pending: pending, pendingStatus: pendingStatus,
-          folds: folds
+          detail: detail, streams: rowStreams, pending: pending, pendingStatus: pendingStatus,
+          folds: folds, previewLimit: previewLimit
         )
-        .background { StreamFollower(streams: streams) { follow(proxy) } }
+        .background {
+          // A mounted page can trade its preview store for the live one.
+          // Transfer pacing ownership without replacing the scroll view.
+          StreamFollower(streams: streams) { follow(proxy) }
+            .onAppear { streams.transcriptAppeared(reduceMotion: reduceMotion) }
+            .onDisappear { streams.transcriptDisappeared() }
+            .id(ObjectIdentifier(streams))
+        }
         .environment(\.holdTranscript) { [folds] in folds.hold() }
       }
       .accessibilityIdentifier("transcript")
@@ -201,11 +239,18 @@ struct TranscriptView: View {
       }
       // A reply is revealed at a reading pace while the thread is on screen; with Reduce Motion on, or
       // off screen, everything received is shown at once.
-      .onAppear { streams.transcriptAppeared(reduceMotion: reduceMotion) }
       .onChange(of: reduceMotion) { _, now in streams.setReduceMotion(now) }
-      .onDisappear { streams.transcriptDisappeared() }
-      .onChange(of: detail.items.count) { _, _ in follow(proxy) }
-      .onChange(of: detail.turns.filter { $0.status == .terminal }.count) { _, _ in follow(proxy) }
+      // Replacing a bounded preview with its full history adds earlier
+      // rows. A matching tail is already pinned by the size-change anchor.
+      .onChange(of: progress) { old, new in
+        if old.store != new.store {
+          let held = folds.holds
+          folds.reset()
+          if held || old.lastItem != new.lastItem { follow(proxy) }
+        } else {
+          follow(proxy)
+        }
+      }
       // The reader sent something: back to the end. Nothing else that adds a turn does this: a turn
       // started from another device, or by the CLI, leaves a reader who scrolled back where they are,
       // with "Jump to latest" to go to it (D-254).
@@ -272,6 +317,7 @@ struct TranscriptContent: View {
   var pending: PendingSend? = nil
   var pendingStatus: String? = nil
   let folds: TranscriptFolds
+  var previewLimit: Int? = nil
   var body: some View {
     // Not a lazy stack. A lazy stack sizes rows it has not laid out by estimate, and with the bottom
     // edge pinned it kept that estimate: a thread whose first reply was several windows tall opened
@@ -290,7 +336,7 @@ struct TranscriptContent: View {
       DenseTranscript.entries(
         items: detail.items, turns: detail.turns, open: folds.open,
         tasks: detail.backgroundTasks),
-      shown: folds.shown)
+      shown: previewLimit ?? folds.shown)
   }
 
   @ViewBuilder private var rows: some View {
@@ -598,7 +644,9 @@ struct TranscriptRow: View {
         // The parser drops blank lines at either end, so nothing is trimmed here.
         MarkdownText(
           document: streams.document(for: item),
-          streaming: item.nativeItemId.map(streams.isStreaming) ?? false)
+          streaming: item.nativeItemId.map(streams.isStreaming) ?? false
+        )
+        .equatable()
         if let note = Self.note(for: item) { Text(note).llaCaption() }
       }
     case .tool:

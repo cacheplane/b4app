@@ -991,6 +991,23 @@ import WorkspaceProtocol
     }
   }
 
+  @Test func aTabStartsSmallAndStillReachesTheEntireThread() {
+    let all = rows(400, usersAt: [370])
+    let folds = TranscriptFolds(initialRows: DenseTranscript.tabPage)
+    let first = DenseTranscript.window(all, shown: folds.shown)
+    #expect(first.entries.count == 12)
+    #expect(first.entries.last?.id == "e399")
+    folds.showEarlier(keeping: first.entries.first?.id)
+    #expect(folds.kept == "e388")
+    #expect(folds.shown == 12 + DenseTranscript.page)
+    folds.reveal(.init(groups: ["turn"], rowId: "e0"), in: all)
+    #expect(DenseTranscript.window(all, shown: folds.shown).hidden == 0)
+    folds.reset()
+    #expect(folds.shown == 12)
+    #expect(!folds.holds)
+    #expect(folds.open.isEmpty)
+  }
+
   @Test func aThreadWithinAPageIsDrawnWhole() {
     let all = rows(DenseTranscript.page)
     #expect(DenseTranscript.window(all, shown: DenseTranscript.page) == .init(hidden: 0, entries: all))

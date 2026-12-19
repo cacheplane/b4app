@@ -109,6 +109,7 @@ final class SlashController {
   }
 
   private func close() {
+    guard state != .closed || !token.isEmpty || selection != nil || failure != nil else { return }
     state = .closed
     token = ""
     selection = nil
