@@ -21,7 +21,8 @@ enum ProtocolRuntimeCheck {
     else { throw Failure.configuration }
     var context = await scope.sessions.context
     context.configureProtocolExecution(
-      flavor: .local, bundleID: "com.cacheplane.b4app.local.coordinator", bundleFlavor: "local")
+      flavor: .local, accountHubURL: nil, bundleID: "com.cacheplane.b4app.local.coordinator",
+      bundleFlavor: "local")
     guard context.protocolTransport != nil else { throw Failure.configuration }
     let sessions = SessionService(context: context)
     let reopened = SessionService(context: context)

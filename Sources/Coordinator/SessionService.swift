@@ -30,15 +30,18 @@ public actor SessionService {
     public var threadDeleteSweep: Duration
     /// The account's background tasks; the projection hands it the adapters' task events.
     public var backgroundTasks: BackgroundTaskService?
-    // Only the local Mac and its coordinator install a live transport.
+    // The coordinator checks its own bundle and the scope's hub independently of the app.
     var protocolTransport: ProtocolConversation.Transport?
     var currentProtocolAccount: (@Sendable () -> AccountRow?)?
 
     mutating func configureProtocolExecution(
-      flavor: Flavor, bundleID: String? = Bundle.main.bundleIdentifier,
+      flavor: Flavor, accountHubURL: String?, bundleID: String? = Bundle.main.bundleIdentifier,
       bundleFlavor: String? = Bundle.main.infoDictionary?["B4AppFlavor"] as? String
     ) {
-      guard flavor.allowsLocalProtocolExecution(bundleID: bundleID, bundleFlavor: bundleFlavor) else {
+      guard
+        flavor.allowsMacProtocolExecution(
+          accountHubURL: accountHubURL, bundleID: bundleID, bundleFlavor: bundleFlavor)
+      else {
         protocolTransport = nil
         return
       }

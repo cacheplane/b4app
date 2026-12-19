@@ -281,11 +281,11 @@ Repeat `--created-id` for multiple threads in the same `CODEX_HOME`. The command
 If the run also created a disposable workspace row, archive it separately with
 `agent-workspace thread update "$app_id" --archive`. Each command affects only its own history.
 
-### Agent Protocol on the local Mac
+### Agent Protocol on Mac
 
-Use the local Mac build. Joined accounts require a local hub with minimum client protocol 2. In Connections, add an agent with the B4 profile, choose authentication explicitly, and select the exact agent from the catalog. Open a new thread and choose that agent in the runtime menu. For a managed project, choose its environment first. An attached or remote server uses no workspace folder.
+Use the local Mac build or sign in to the test hub with the Mac beta build. Joined accounts require a verified hub minimum of 2. In Connections, add an agent with the B4 profile, choose authentication explicitly, and select the exact agent from the catalog. Open a new thread and choose that agent in the runtime menu. For a managed project, choose its environment first. An attached or remote server uses no workspace folder.
 
-Beta, production and phone relay execution stay off. Older B4 conversations remain readable. For an isolated test without an installed app, see the [coordinator check](Tests/B4Runtime/README.md#coordinator-qualification).
+Production and phone relay execution stay off. Older B4 conversations remain readable. For an isolated test without an installed app, see the [coordinator check](Tests/B4Runtime/README.md#coordinator-qualification).
 
 ### Agent Protocol live check
 

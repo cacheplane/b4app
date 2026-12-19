@@ -434,7 +434,9 @@ public final class WorkspaceModel {
   public internal(set) var onboardingFailure: String?
   /// The flavour's site, Apple flag, and badge; the app sets it (`WorkspaceUI` cannot read `Flavor`).
   public var signInConfiguration: SignInConfiguration = .local
-  public var localProtocolExecution = false
+  /// Re-evaluate the app's rollout policy when the signed-in account changes.
+  public var allowsProtocolExecution: (String?) -> Bool = { _ in false }
+  var macProtocolExecution: Bool { allowsProtocolExecution(accountStatus?.account?.hubURL) }
   /// A fresh connection to the coordinator for commands that must not queue behind others on the
   /// main one (`account.logout`). Nil sends them on the main connection.
   @ObservationIgnored public var sideTransportProvider: TransportProvider?

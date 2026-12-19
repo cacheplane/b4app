@@ -886,7 +886,7 @@ enum Phone {
 
   // MARK: The Mac
 
-  @Test func localProtocolComposerOffersOnlyOwnedB4AndClearsHarnessChoices() async throws {
+  @Test func macProtocolComposerOffersOnlyOwnedB4AndClearsHarnessChoices() async throws {
     let transport = ScriptedTransport()
     var attached = HistoricalActionFixture.staged(owner: nil)
     attached.peerProfile = .b4
@@ -909,7 +909,15 @@ enum Phone {
     let thread = HistoricalActionFixture.read(attached).thread
     #expect(model.conversationReadyConnections.isEmpty)
     #expect(model.runtimeUnavailableReason(for: thread) != nil)
-    model.localProtocolExecution = true
+    let beta = "https://hub.test.b4.run"
+    model.allowsProtocolExecution = { $0 == beta }
+    model.accountStatus = .init(
+      state: .signedIn, account: .init(id: "test", displayName: "Test", orgName: "Test", hubURL: beta))
+    #expect(model.runtimeUnavailableReason(for: thread) == nil)
+    model.accountStatus?.account?.hubURL = "https://hub.b4.run"
+    #expect(model.conversationReadyConnections.isEmpty)
+    #expect(model.runtimeUnavailableReason(for: thread) != nil)
+    model.accountStatus?.account?.hubURL = beta
     #expect(model.runtimeUnavailableReason(for: thread) == nil)
     #expect(model.startConnectionsWithoutEnvironment.map(\.id) == [attached.id])
     #expect(model.startConnections(for: Phone.p1).map(\.id) == [managed.id])

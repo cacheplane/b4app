@@ -1,4 +1,5 @@
 import Foundation
+import WorkspaceProtocol
 
 /// A build flavour: which hub the app talks to and which names it owns, so that a production app, a
 /// beta app and a local development build can run side by side on one Mac (sign-in plan, Task 1).
@@ -70,16 +71,26 @@ public enum Flavor: String, Sendable, CaseIterable {
     }
   }
 
-  /// An environment override or the unbundled fallback cannot opt a process in.
-  public var allowsLocalProtocolExecution: Bool {
-    allowsLocalProtocolExecution(
-      bundleID: Bundle.main.bundleIdentifier,
+  /// A flavour override alone cannot enable a bundle. Beta is limited to accounts on the test hub.
+  public func allowsMacProtocolExecution(accountHubURL: String?) -> Bool {
+    allowsMacProtocolExecution(
+      accountHubURL: accountHubURL, bundleID: Bundle.main.bundleIdentifier,
       bundleFlavor: Bundle.main.infoDictionary?["B4AppFlavor"] as? String)
   }
 
-  package func allowsLocalProtocolExecution(bundleID: String?, bundleFlavor: String?) -> Bool {
-    self == .local && bundleFlavor == Flavor.local.rawValue
-      && (bundleID == macBundleId || bundleID == macBundleId + ".coordinator")
+  package func allowsMacProtocolExecution(
+    accountHubURL: String?, bundleID: String?, bundleFlavor: String?
+  ) -> Bool {
+    guard bundleFlavor == rawValue,
+      bundleID == macBundleId || bundleID == macBundleId + ".coordinator"
+    else { return false }
+    switch self {
+    case .prod: return false
+    case .local: return true
+    case .beta:
+      guard let accountHubURL else { return false }
+      return (try? HubURL.canonical(accountHubURL)) == hubURL.absoluteString
+    }
   }
 
   public var hubURL: URL {
