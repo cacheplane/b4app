@@ -591,6 +591,29 @@ private struct AttentionDocument: Decodable {
     try await waitUntil("ended") { !model.streams.isStreaming("i1") }
   }
 
+  @Test(arguments: [true, false])
+  func archivedReplyIsReadOnlyWhenTheDetailIsInFront(onScreen: Bool) async throws {
+    let transport = ScriptedTransport()
+    let archived = thread(
+      "t1", archived: true, readTurnId: "u0",
+      activity: activity(turn: "u1", status: .terminal, outcome: .completed, at: 2))
+    transport.set(threads: [archived])
+    transport.setRead(read(archived, turns: [turn("u0", in: "t1", at: 1), turn("u1", in: "t1", at: 2)]))
+    let model = try await connected(transport, onScreen: onScreen)
+    await model.openThread(id: "t1")
+    #expect(model.detail?.thread.archived == true)
+    if !onScreen {
+      #expect(transport.calls(.threadMarkRead).isEmpty)
+      #expect(model.threads.first?.readTurnId == "u0")
+      model.isDetailOnScreen = true
+    }
+    try await waitUntil("archived reply marked read") {
+      model.threads.first?.readTurnId == "u1" && transport.calls(.threadMarkRead).count == 1
+    }
+    #expect(transport.calls(.threadMarkRead).first?["turnId"]?.stringValue == "u1")
+    #expect(model.threads.first?.archived == true)
+  }
+
   @Test func aReplyArrivingWhileTheThreadIsNotOnScreenStaysUnreadUntilItIs() async throws {
     let transport = ScriptedTransport()
     let running = thread("t1", readTurnId: "u0", activity: activity(turn: "u1", status: .running, at: 2))

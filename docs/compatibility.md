@@ -10,6 +10,8 @@ The follow-up from `81c40a8f` used the signed Mac beta 0.1.0 and internal TestFl
 0.1.0 (2612181858), with the iOS 26.5 SDK.
 The reliability pass at `19086e25` installed the signed Mac beta 0.1.0 and
 qualified iOS 0.1.0 (2612182213, iOS 26.5 SDK) for internal TestFlight.
+The [merged beta checks](verification/2026-12-18-merged-beta-recovery.md) used the signed Mac
+beta 0.1.0 and internal TestFlight 0.1.0 (2612190010, iOS 26.5 SDK) from `9dc8cea8`.
 
 Apply hub migration 0026 and finish rolling out the hub before releasing the clients.
 The list gains optional `revision` and `isCurrent` fields. The new clients keep older lists
