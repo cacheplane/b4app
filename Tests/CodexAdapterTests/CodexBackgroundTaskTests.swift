@@ -228,6 +228,27 @@ private func isTaskEvent(_ event: AdapterEvent) -> Bool {
       await collector.events.compactMap(\.backgroundTaskReport).first { $0.phase == .ended })
   }
 
+  /// Delay discovery past the old 300 ms completion timer. The task must be handed over
+  /// before the turn finishes, with the late frames attributed to that same task.
+  @Test(arguments: ["leave quick", "leave fail", "leave clean"])
+  func aSlowListStillConfirmsTheTerminalBeforeItsLateFrames(text: String) async throws {
+    let adapter = makeAdapter(["FAKE_CODEX_LIST_DELAY": "0.5"])
+    let collector = EventCollector(adapter.events())
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
+    let receipt = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: text))
+    let turnId = try #require(receipt.nativeTurnId)
+    let itemId = "exec-\(turnId)"
+    let first = try await collector.waitFor { $0.kind == .backgroundTaskSnapshot }
+    try #require(first.payload["nativeIds"] == .array([.string(itemId)]))
+    _ = try await ended(collector)
+    let reports = await collector.events.compactMap(\.backgroundTaskReport)
+    #expect(reports.map(\.phase) == [.started, .updated, .ended])
+    #expect(reports.allSatisfy { $0.nativeId == itemId })
+    let late = await afterTheTurn(collector, turnId: turnId)
+    #expect(late.compactMap { $0.backgroundTaskReport?.phase } == [.updated, .ended])
+    await adapter.dispose()
+  }
+
   @Test func aLateCompletionEndsTheTaskAndIsNotAToolEvent() async throws {
     let adapter = makeAdapter()
     let collector = EventCollector(adapter.events())
@@ -359,7 +380,11 @@ private func isTaskEvent(_ event: AdapterEvent) -> Bool {
     let adapter = await pollingAdapter(["FAKE_CODEX_PARAMS": file.path])
     let collector = EventCollector(adapter.events())
     let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
-    _ = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "leave quick"))
+    let receipt = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "leave"))
+    let turnId = try #require(receipt.nativeTurnId)
+    // Exercise a real poll before ending the terminal, even when completion could arrive immediately.
+    try await eventually("a poll after discovery") { await snapshots(collector).count >= 2 }
+    try await adapter.stopBackgroundTask(ref, nativeId: "exec-\(turnId)", stopHandle: "p-\(turnId)")
     _ = try await ended(collector)
     // Counted from the ended report: at most the one list already asked when the end arrived (recorded
     // late under load), and none after it.
@@ -373,10 +398,13 @@ private func isTaskEvent(_ event: AdapterEvent) -> Bool {
   }
 
   @Test func aTerminalThatVanishesIsReportedAbsent() async throws {
-    let adapter = await pollingAdapter(["FAKE_CODEX_TERMINAL_DIES": "0.2"])
+    let adapter = await pollingAdapter(["FAKE_CODEX_VANISH_AFTER_LIST": "1", "FAKE_CODEX_LIST_DELAY": "0.5"])
     let collector = EventCollector(adapter.events())
     let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
-    _ = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "leave"))
+    let receipt = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "leave"))
+    let turnId = try #require(receipt.nativeTurnId)
+    let first = try await collector.waitFor { $0.kind == .backgroundTaskSnapshot }
+    #expect(first.payload["nativeIds"] == .array([.string("exec-\(turnId)")]))
     let absent = try await collector.waitFor {
       $0.kind == .backgroundTaskSnapshot && $0.payload["nativeIds"] == []
     }
@@ -528,7 +556,7 @@ private func isTaskEvent(_ event: AdapterEvent) -> Bool {
   /// and the exit is not a forced exit with tasks.
   @Test func disposeDoesNotWaitForAVanishedTerminal() async throws {
     let adapter = await pollingAdapter([
-      "FAKE_CODEX_TERMINAL_DIES": "0.2", "FAKE_CODEX_IGNORE_EOF": "1", "B4APP_CODEX_SHUTDOWN_GRACE": "8",
+      "FAKE_CODEX_VANISH_AFTER_LIST": "1", "FAKE_CODEX_IGNORE_EOF": "1", "B4APP_CODEX_SHUTDOWN_GRACE": "8",
     ])
     let collector = EventCollector(adapter.events())
     let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
@@ -587,10 +615,8 @@ private func isTaskEvent(_ event: AdapterEvent) -> Bool {
     let file = paramsFile()
     defer { try? FileManager.default.removeItem(at: file) }
     let (adapter, collector, ref, turnId) = try await leftTerminal([
-      "FAKE_CODEX_PARAMS": file.path, "FAKE_CODEX_TERMINAL_DIES": "0",
+      "FAKE_CODEX_PARAMS": file.path, "FAKE_CODEX_VANISH_AFTER_LIST": "1",
     ])
-    // The terminal has left the list.
-    try await Task.sleep(for: .milliseconds(100))
     let before = await snapshots(collector).count
     try await adapter.stopBackgroundTask(ref, nativeId: "exec-\(turnId)", stopHandle: "p-\(turnId)")
     #expect(try recorded("thread/backgroundTerminals/terminate", in: file).isEmpty)

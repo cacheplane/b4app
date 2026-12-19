@@ -89,7 +89,8 @@ import WorkspaceStorage
     // A long grace, fired by hand once a reported snapshot leaves the row out: never a short real timer.
     var timing = BackgroundTaskService.Timing()
     timing.snapshotGrace = .seconds(600)
-    let run = try await pollingRun("leave", environment: ["FAKE_CODEX_TERMINAL_DIES": "0.2"], timing: timing)
+    let run = try await pollingRun(
+      "leave", environment: ["FAKE_CODEX_VANISH_AFTER_LIST": "1"], timing: timing)
     try await eventually("the task is a row") { try await !tasks(run).isEmpty }
     let row = try #require(try await tasks(run).first)
     #expect(row.isOpen)
