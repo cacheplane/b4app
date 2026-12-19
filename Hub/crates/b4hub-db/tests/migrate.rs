@@ -550,7 +550,7 @@ async fn migrate_to_0017(pool: &PgPool) {
 
 /// Applies every migration whose file name sorts before `first_excluded` (a version prefix such as
 /// `0020`) to `pool`, as the ledger of a hub from before that migration.
-async fn migrate_before(pool: &PgPool, first_excluded: &str) {
+async fn migrate_before(pool: &PgPool, first_excluded: &str) -> sqlx::migrate::Migrator {
     use sqlx::migrate::Migrator;
 
     struct Scratch(std::path::PathBuf);
@@ -572,12 +572,118 @@ async fn migrate_before(pool: &PgPool, first_excluded: &str) {
             std::fs::copy(&path, scratch.0.join(&name)).unwrap();
         }
     }
-    Migrator::new(scratch.0.as_path())
+    let migrator = Migrator::new(scratch.0.as_path()).await.unwrap();
+    migrator.run(pool).await.unwrap();
+    migrator
+}
+
+/// A rolling update can leave a 0025 server issuing tokens after 0026 was applied.
+#[sqlx::test(migrations = false)]
+async fn device_lifecycle_upgrade_protects_existing_registrations(pool: PgPool) {
+    use b4hub_db::accounts::{issue_session, DeviceSpec, Principal};
+    use b4hub_db::devices::{self, Platform, SessionKey};
+
+    let previous = migrate_before(&pool, "0026").await;
+    let db = Db { pool: pool.clone() };
+    let owner = orgs::seed(
+        &db,
+        "upgrade",
+        "Upgrade",
+        "tester",
+        "Tester",
+        "test@example.test",
+    )
+    .await
+    .unwrap();
+    let user = Principal {
+        org_id: owner.org_id,
+        user_id: owner.user_id,
+    };
+    let phone = || DeviceSpec {
+        name: "Phone".into(),
+        platform: Platform::Ios,
+    };
+    let first = issue_session(&db, user, phone(), None).await.unwrap();
+    let second = issue_session(&db, user, phone(), None).await.unwrap();
+    let code = devices::create_enrollment_code(
+        &db,
+        user.org_id,
+        user.user_id,
+        std::time::Duration::from_secs(300),
+    )
+    .await
+    .unwrap();
+
+    let (_, app) = common::migrated(&pool).await;
+    let list = || devices::list(&app, user.org_id, user.user_id);
+    let before = list().await.unwrap();
+    assert_eq!(before.len(), 2);
+    let revision =
+        |rows: &[devices::DeviceSummary], id| rows.iter().find(|r| r.id == id).unwrap().revision;
+    let stale = revision(&before, first.device_id);
+    let sibling = revision(&before, second.device_id);
+    assert_ne!(stale, sibling);
+    let caller = devices::authenticate(&app, &second.token)
         .await
         .unwrap()
-        .run(pool)
+        .unwrap();
+    assert_eq!(caller.device_id, second.device_id);
+    assert_eq!(
+        devices::authenticate(&app, &first.token)
+            .await
+            .unwrap()
+            .unwrap()
+            .device_id,
+        first.device_id
+    );
+
+    // Replay 0025's token replacement through the tenant role. It knows nothing about revisions.
+    let mut tx = app.tenant_tx(user.org_id).await.unwrap();
+    sqlx::query("DELETE FROM device_tokens WHERE device_id = $1")
+        .bind(first.device_id)
+        .execute(&mut *tx)
         .await
         .unwrap();
+    sqlx::query(
+        "INSERT INTO device_tokens (id, org_id, device_id, token_hash) \
+         VALUES (gen_random_uuid(), $1, $2, $3)",
+    )
+    .bind(user.org_id)
+    .bind(first.device_id)
+    .bind(&b4hub_core::tokens::hash_token("legacy")[..])
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert!(devices::authenticate(&app, &first.token)
+        .await
+        .unwrap()
+        .is_none());
+    let after = list().await.unwrap();
+    assert_ne!(revision(&after, first.device_id), stale);
+    assert_eq!(revision(&after, second.device_id), sibling);
+    let key = SessionKey::of(&second.token);
+    assert_eq!(
+        devices::revoke_other(&app, caller, key, first.device_id, stale)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        devices::authenticate(&app, "legacy")
+            .await
+            .unwrap()
+            .unwrap()
+            .device_id,
+        first.device_id
+    );
+    devices::redeem(&app, &code, "Mac", "macos").await.unwrap();
+
+    // Re-running the older migration job is different from keeping an old server running.
+    assert!(matches!(
+        previous.run(&pool).await,
+        Err(sqlx::migrate::MigrateError::VersionMissing(26))
+    ));
 }
 
 async fn count(pool: &PgPool, sql: &str) -> i64 {
