@@ -2586,3 +2586,73 @@ async fn no_secret_in_logs(pool: PgPool) {
         "an Apple ID is in the log:\n{text}"
     );
 }
+
+#[sqlx::test(migrations = false)]
+async fn apple_only_phone_removes_one_mac(pool: PgPool) {
+    check_apple_only_removal(pool, false).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn apple_only_mac_removes_one_phone(pool: PgPool) {
+    check_apple_only_removal(pool, true).await;
+}
+
+async fn check_apple_only_removal(pool: PgPool, web: bool) {
+    let setup = setup(&pool, Signup::Open).await;
+    let hub = &setup.hub;
+    let sub = "001.recovery";
+    let (from, to) = if web {
+        ("macos", "ios")
+    } else {
+        ("ios", "macos")
+    };
+    let actor = native_on(&setup, sub, EC_KID, None, device("Current", from)).await;
+    let other = native_on(&setup, sub, EC_KID, None, device("Other", to)).await;
+    let sibling = native_on(&setup, sub, EC_KID, None, device("Other", to)).await;
+    let caller = token_of(&actor.body);
+    assert_eq!(kinds(hub, caller).await, ["apple"]);
+    let rows = hub.get("/v1/devices", Some(caller)).await.body;
+    let target = rows["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == other.body["deviceId"])
+        .unwrap();
+    let body = json!({"deviceId":target["id"],"revision":target["revision"]});
+    let route = "/v1/devices/revoke";
+    let denied = hub.stepped("POST", route, Some(&body), caller, None).await;
+    assert_eq!(denied.code(), "step_up_required");
+    assert_eq!(denied.body["error"]["details"]["methods"], json!(["apple"]));
+    let proof = if web {
+        let (verifier, hash) = new_verifier();
+        let (ceremony, nonce) = begin_web(hub, STEP_UP, Some(caller), &hash, "b4app").await;
+        let location = location(&apple_posts(&setup, &ceremony, &nonce, sub, None).await);
+        let exchange = json!({"handoff":handoff_in(&location,"b4app"),"verifier":verifier});
+        authed(hub, "POST", STEP_UP_HANDOFF, Some(&exchange), caller).await
+    } else {
+        native_step_up(&setup, caller, sub).await
+    };
+    assert_eq!(proof.status, StatusCode::OK);
+    let grant = proof.body["stepUp"].as_str().unwrap();
+    let removed = hub
+        .stepped("POST", route, Some(&body), caller, Some(grant))
+        .await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        hub.stepped("POST", route, Some(&body), caller, Some(grant))
+            .await
+            .code(),
+        "step_up_required"
+    );
+    assert_eq!(
+        hub.get("/v1/me", Some(token_of(&other.body))).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        hub.get("/v1/me", Some(token_of(&sibling.body)))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(kinds(hub, caller).await, ["apple"]);
+}
