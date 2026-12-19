@@ -143,6 +143,10 @@ public enum LLA {
     #endif
     /// The Mac sidebar column's fixed width.
     public static let sidebarWidth: CGFloat = 240
+    /// What the Mac's split view puts between the sidebar column and the detail (macOS 26): the detail
+    /// starts at 248 beside the 240 pt sidebar. A window minimum that left it out was 8 pt short, and
+    /// the toolbar moved the sidebar's buttons out of the bar.
+    public static let sidebarGap: CGFloat = 8
     /// The box a thread's state mark is drawn in, at the default text size (`ThreadMark`).
     public static let mark: CGFloat = 12
     /// A tiny thread row (the Mac's quiet rows): an 11 pt line in a 20 pt row.

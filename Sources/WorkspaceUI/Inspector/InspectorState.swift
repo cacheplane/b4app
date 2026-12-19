@@ -48,17 +48,18 @@ struct InspectorState: Codable, Equatable {
     return min(max(width, widthRange.lowerBound), widthRange.upperBound)
   }
 
-  /// 900 closed; open, the sidebar (240) + detailFloor (480) + the panel's width + its 1 pt rule, never
-  /// under 900.
+  /// 900 closed; open, the sidebar (240) and the split view's gap after it (8) + detailFloor (480) +
+  /// the panel's width + its 1 pt rule, never under 900.
   static func minimumWindowWidth(isOpen: Bool, width: CGFloat) -> CGFloat {
     let closed = LLA.Metrics.minimumWindow.width
     guard isOpen else { return closed }
-    return max(
-      closed, LLA.Metrics.sidebarWidth + detailFloor + clamp(width) + LLA.Metrics.panelRule)
+    let sidebar = LLA.Metrics.sidebarWidth + LLA.Metrics.sidebarGap
+    return max(closed, sidebar + detailFloor + clamp(width) + LLA.Metrics.panelRule)
   }
 }
 
 #if os(macOS)
+  import AppKit
   import SwiftUI
 
   /// One window's `InspectorState`, held by `WorkspaceShell` as a `StateObject`, whose autoclosure runs
@@ -68,6 +69,45 @@ struct InspectorState: Codable, Equatable {
 
     init(preferences: any LocalPreferences) {
       state = InspectorState.load(from: preferences)
+    }
+  }
+
+  /// Which window takes the palette's "Show Background Tasks": the one in front, that is the key
+  /// window or the window a key panel hangs from. The palette is a child panel that takes the keyboard
+  /// and never becomes main, and the command runs while it is still up, so its window is not key then.
+  /// Gated on SwiftUI's `appearsActive` instead, the request was dropped and the panel stayed shut
+  /// (`docs/verification/2026-12-19-background-tasks-mac-window-checks.md`).
+  enum BackgroundRequestWindow {
+    static func takes(_ window: NSWindow?, keyWindow: NSWindow?) -> Bool {
+      guard let window, let keyWindow else { return false }
+      return keyWindow === window || keyWindow.parent === window
+    }
+  }
+
+  /// The window a view is in, for checks AppKit answers and SwiftUI does not. Weak, so it never holds
+  /// a closed window.
+  @MainActor final class HostWindow {
+    weak var window: NSWindow?
+  }
+
+  /// Keeps `HostWindow` pointed at the window this view is in.
+  struct HostWindowReader: NSViewRepresentable {
+    let host: HostWindow
+
+    func makeNSView(context: Context) -> NSView { Reader(host: host) }
+    func updateNSView(_ view: NSView, context: Context) { host.window = view.window }
+
+    final class Reader: NSView {
+      let host: HostWindow
+      init(host: HostWindow) {
+        self.host = host
+        super.init(frame: .zero)
+      }
+      required init?(coder: NSCoder) { nil }
+      override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        host.window = window
+      }
     }
   }
 

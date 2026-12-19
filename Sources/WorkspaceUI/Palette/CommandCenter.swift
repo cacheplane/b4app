@@ -26,8 +26,10 @@
     /// As wide as the palette when the window has the room, and never narrower than this.
     static let minWidth: CGFloat = 280
     static let height = MacPalette.fieldHeight
-    /// What the title bar keeps for its own buttons, on the two sides together.
-    static let reserved: CGFloat = 540
+    /// What the title bar keeps for its own buttons, on the two sides together: the button is centred,
+    /// and on the leading side the sidebar (240) and the detail's Background tasks button run to 296.
+    /// 300 a side keeps the button clear at every width and leaves it the palette's width at 1200.
+    static let reserved: CGFloat = 600
 
     /// The width for a window `window` wide: the palette's, or what its title bar has room for.
     static func width(inWindow window: CGFloat) -> CGFloat {
