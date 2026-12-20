@@ -9,7 +9,7 @@ npm test --prefix Tests/B4Runtime
 
 Requires Node.js 24 or newer. The tests exercise model routing and streaming, tool calls and provider requests, continuation after stopping and restarting the same project/thread, strict failure for an unmatched fixture, and the UI fixture owner's lifecycle. They use a private temporary project and SQLite database, loopback-only aimock, and a dummy OpenAI credential; no paid provider is called and no owner app or project is used.
 
-The runtime and owner tests use the Agent Protocol. They subscribe to `/threads/{thread_id}/stream` before submitting `run.start` for `/chat#agent`, then check the lifecycle event against `/runs/{run_id}`. The first text delta must arrive while the thread is busy. For a refused tool, the stream reports the reason and `/threads/{thread_id}/history` records the matching tool message with a denied step.
+The runtime and owner tests use the Agent Protocol. They subscribe to `/threads/{thread_id}/stream` before submitting `run.start` for `/chat#agent`, then check the lifecycle event against `/runs/{run_id}`. The first text delta must arrive while the thread is busy. A separate test requests Stop on the first nonempty delta and checks for a partial reply, a settled `user_stop` and exactly one provider request. For a refused tool, the stream reports the reason and `/threads/{thread_id}/history` records the matching tool message with a denied step.
 
 The trial writes synthetic diagnostics under `.build/B4Runtime/`, uploaded by CI for seven days. Runtime checks alone do not verify UI promotion or an installed app.
 

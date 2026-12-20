@@ -94,6 +94,27 @@ test('real B4 settles a tool its permissions refuse as denied, on the stream and
   fixture.assertProviderRequests();
 });
 
+async function interrupt(client, runId) {
+  const accepted = await fetch(`${client.url}/runs/${runId}/cancel?action=interrupt&wait=false`, {
+    method: 'POST', signal: AbortSignal.timeout(10_000),
+  });
+  assert.equal(accepted.status, 204);
+}
+
+test('Stop interrupts streaming text before the full reply arrives', { timeout: 60_000 }, async (t) => {
+  const { fixture, client, thread } = await setup(t);
+  let partial = '';
+  // The slower UI fixture leaves the model streaming after its first delta.
+  for await (const event of client.send(thread.thread_id, 'smoke-ui-stream', 'interrupted')) {
+    if (!isTextDelta(event) || !event.params.data.delta.text) continue;
+    if (!partial) await interrupt(client, event.b4.runId);
+    partial += event.params.data.delta.text;
+  }
+  const full = 'Streaming fixture reply arrives in several pieces.';
+  assert.ok(partial.length > 0 && partial.length < full.length && full.startsWith(partial));
+  assert.equal(fixture.assertProviderRequests().length, 1);
+});
+
 test('Stop drains the tool and a fresh turn after restart does not repeat it', { timeout: 90_000 }, async (t) => {
   const { fixture, client, thread } = await setup(t);
   const path = `/threads/${thread.thread_id}`;
@@ -109,10 +130,7 @@ test('Stop drains the tool and a fresh turn after restart does not repeat it', {
     const active = await client.request(path);
     assert.equal(active.status, 'busy');
     const runId = active.metadata.b4.run.runId;
-    const accepted = await fetch(`${client.url}/runs/${runId}/cancel?action=interrupt&wait=false`, {
-      method: 'POST', signal: AbortSignal.timeout(10_000),
-    });
-    assert.equal(accepted.status, 204);
+    await interrupt(client, runId);
     assert.equal((await client.request(path)).status, 'busy');
     return runId;
   }
