@@ -42,7 +42,7 @@ extension SessionService {
     connectionId: String, threadId: String, coverage: ProtocolProjectionCoverage,
     via link: StagedProtocolLink, minimum: UInt64 = 0, expected: ProtocolProjectionPrecondition? = nil,
     observer: UUID? = nil,
-    genericInterrupt: String? = nil
+    genericInterrupt: String? = nil, quietImage: RecoveryResult? = nil
   ) async throws -> RecoveryResult {
     let profile = try await recoveryProfile(connectionId: connectionId, threadId: threadId)
     let admission = profile.admission
@@ -52,7 +52,13 @@ extension SessionService {
       native.uuidString.lowercased() == fence.owner.nativeThreadId
     else { throw Self.recoveryRefusal }
     let peer = try operationTransport(profile, link)
-    guard let image = try? await peer.thread(id: native), image.threadID == native, !closing,
+    let image: AgentProtocol.Thread
+    do {
+      image = try await peer.thread(id: native)
+    } catch AgentProtocolTransportError.unavailable(let code) where observer != nil {
+      throw AgentProtocolTransportError.unavailable(code: code)
+    } catch { throw Self.recoveryRefusal }
+    guard image.threadID == native, !closing,
       !Task.isCancelled, link.online(), observer == nil || protocolObservers[Data(threadId.utf8)] == observer
     else { throw Self.recoveryRefusal }
     let recovery: AgentProtocol.Recovery?
@@ -63,6 +69,15 @@ extension SessionService {
           AgentProtocol.B4Thread.self, from: JSONEncoder().encode(image)
         ).recovery, current.throughSeq.rawValue >= minimum
       else { throw Self.recoveryRefusal }
+      // Long tools can leave the stream silent for minutes. Avoid rewriting and
+      // republishing the same running image on every liveness check.
+      if let quietImage, let prior = quietImage.recovery, current.turn?.state == .running,
+        current.generation == prior.generation, current.throughSeq == prior.throughSeq,
+        current.revision.utf8.elementsEqual(prior.revision.utf8)
+      {
+        try db.requireRecovery(quietImage.thread.projection.precondition, admission: admission)
+        return quietImage
+      }
       epoch = .b4(current.generation.rawValue.uuidString.lowercased())
       recovery = current
     } else {
@@ -294,6 +309,9 @@ extension SessionService {
         guard !closing, protocolObservers[key] == token else { throw Self.recoveryRefusal }
         protocolObserverCancellations[key] = stream.cancel
         conversation?.update(image)
+        if attempt > 0, let conversation, image.recovery?.run?.phase == .settled {
+          try? await reconcileProtocolReceipts(image, via: conversation)
+        }
         for try await event in stream.events {
           try Task.checkCancellation()
           guard let minimum = try replay.next(event.frame, after: current.replay.through) else { continue }
@@ -318,7 +336,16 @@ extension SessionService {
             }
           }
         }
+        // A passive subscription has no successful end while its owner is still open.
+        if conversation != nil, retry, !closing, !Task.isCancelled, protocolObservers[key] == token {
+          throw AgentProtocolTransportError.unavailable(code: nil)
+        }
         return
+      } catch AgentProtocolTransportError.unavailable where retry && conversation != nil {
+        guard !closing, !Task.isCancelled, protocolObservers[key] == token,
+          case .b4 = expected?.epoch
+        else { throw Self.recoveryRefusal }
+        try await Task.sleep(for: Self.observeBackoff(attempt))
       } catch let failure as AgentProtocolRESTFailure
         where retry && Self.observeRetried.contains(failure.diagnostic)
       {
@@ -353,7 +380,7 @@ extension AgentProtocol.Recovery {
       guard item.type == "tool", item.state == .open, item.runID != nil,
         let call = item.toolCallID
       else { return true }
-      return !awaitsConsent(item, call) && !completedAfterConsent(item, call)
+      return !awaitsConsent(item, call) && !resumedAfterConsent(item, call)
     }
   }
 
@@ -373,7 +400,7 @@ extension AgentProtocol.Recovery {
     }
   }
 
-  private func completedAfterConsent(_ item: AgentProtocol.Activity, _ call: String) -> Bool {
+  private func resumedAfterConsent(_ item: AgentProtocol.Activity, _ call: String) -> Bool {
     guard
       let pause = activity.first(where: {
         $0.type == "outcome" && $0.state == .interrupted && !$0.effectsUncertain
@@ -381,6 +408,15 @@ extension AgentProtocol.Recovery {
           && $0.sourceSeq.rawValue > item.sourceSeq.rawValue && $0.payload["reason"] == .string("permission")
       })
     else { return false }
+    // On a direct resume the paused record is still open until the successor
+    // publishes the tool result. Check any new tool activity independently.
+    if let run, let turn, run.previousRunID == item.runID, run.runID != item.runID,
+      run.turnID == item.turnID, turn.turnID == run.turnID, turn.currentRunID == run.runID,
+      turn.state == .running, run.status == .pending, run.phase != .settled,
+      run.reason == nil, run.continuation == .none, turn.continuation == .none
+    {
+      return true
+    }
     return activity.contains { result in
       result.type == "tool" && result.state == .completed && !result.effectsUncertain
         && result.turnID == item.turnID && result.runID != nil && result.runID != item.runID

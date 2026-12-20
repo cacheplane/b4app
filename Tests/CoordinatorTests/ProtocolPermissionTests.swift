@@ -261,6 +261,24 @@ enum ProtocolPermissionTests {
     #expect(try !warning([tool, pause, completed]))
     #expect(try warning([tool, completed]))
     #expect(try warning([tool, pause]))
+    // Between the decision and the result only the original permission pause is on record.
+    let finished = image
+    image["run"]?["previousRunId"] = tool["runId"]
+    image["run"]?["phase"] = .string("running")
+    image["run"]?["status"] = .string("pending")
+    image["run"]?["reason"] = nil
+    image["run"]?["continuation"] = .string("none")
+    image["turn"]?["state"] = .string("running")
+    image["turn"]?["continuation"] = .string("none")
+    image["turn"]?["reason"] = nil
+    #expect(try !warning([tool, pause]))
+    var executing = tool
+    executing["runId"] = resumed
+    executing["sourceSeq"] = .integer(4)
+    #expect(try warning([tool, pause, executing]))
+    image["run"]?["previousRunId"] = .string(UUID().uuidString.lowercased())
+    #expect(try warning([tool, pause]))
+    image = finished
     completed["turnId"] = resumed
     #expect(try warning([tool, pause, completed]))
     image["run"]?["effectsUncertain"] = .bool(true)
