@@ -32,7 +32,8 @@ extension SessionService {
     .unsupportedCapability, "This protocol operation is unavailable. Recheck the account and connection.")
 
   func operationTransport(
-    _ staged: StagedProtocolProfile, _ link: StagedProtocolLink, stopDeadline: TimeInterval? = nil
+    _ staged: StagedProtocolProfile, _ link: StagedProtocolLink, observing: Bool = false,
+    stopDeadline: TimeInterval? = nil
   ) throws -> any ProtocolOperationTransport {
     guard !closing, link.online(), !Task.isCancelled else { throw Self.operationRefusal }
     try staged.admission.requireAccount()
@@ -51,7 +52,10 @@ extension SessionService {
       }
     case nil: throw Self.operationRefusal
     }
-    let timeout = stopDeadline.map { $0 - ProcessInfo.processInfo.systemUptime } ?? 15
+    // B4 sends a heartbeat every 15 seconds. Allow a missed heartbeat plus jitter
+    // on passive subscriptions only. Keep Stop bound to its original deadline.
+    let idle: TimeInterval = observing && profile.peerProfile == .b4 ? 35 : 15
+    let timeout = stopDeadline.map { $0 - ProcessInfo.processInfo.systemUptime } ?? idle
     guard timeout > 0 else { throw Self.operationRefusal }
     return link.transport(
       try AgentProtocolClient(
