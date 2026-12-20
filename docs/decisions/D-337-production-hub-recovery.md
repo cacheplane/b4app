@@ -1,0 +1,5 @@
+## 2026-12-20 (production recovery before the Hub upgrade)
+
+- **D-337 Prepare production recovery behind the production environment approval.** Amends D-326 and retains D-335 for test. Target 14 days of RDS point-in-time recovery and assign the production database to the existing daily plan with 35-day retention and a copy in us-west-2. Preserve the keys, vaults and database deletion protection. Check the live schedule and recovery window separately. A successful plan, applied retention request or on-demand snapshot alone cannot establish recovery.
+  - The admin shell checks the rendered definition or fallback before using it. Both containers must be idle. An older revision that starts a server would register with the relay during a drill.
+  - [Runbook](../../Infra/README.md#production-recovery-before-a-hub-release). Review the current plan and coordinate the RDS outage. Verify the scheduled source, its matching regional copy and isolated restores with read-only data comparison. Keep the production protocol minimum at 1. Applying infrastructure, accessing production data, migrating to 0026 and releasing the Hub remain separately gated.

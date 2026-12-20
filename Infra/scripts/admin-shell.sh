@@ -15,7 +15,7 @@
 # that image (rendered from Infra/taskdefs/hub-admin.json.tpl, resolved the
 # same way deploy.sh resolves its revisions). Before the first deploy the
 # service still runs Terraform's placeholder; then the family's latest ACTIVE
-# revision runs instead, with a warning that it is the placeholder image.
+# revision may run only if it also keeps both containers idle.
 #
 # Run it with the owner's own credentials (the Identity Center profile, for
 # example AWS_PROFILE=b4hub-test); no CI role may start this task. That role
@@ -97,6 +97,18 @@ case "$env_name" in
   prod) hostname=hub.b4.run ;;
 esac
 
+# A stale family revision may still launch a server and register it with
+# the relay. Check the actual launch commands before using either definition.
+require_idle_containers() {
+  jq -e '
+    (.taskDefinition // .).containerDefinitions | sort_by(.name) |
+    map([.name, (.entryPoint // []), .command]) == [
+      ["hub", ["/bin/sleep"], ["infinity"]],
+      ["psql", [], ["sleep", "infinity"]]
+    ]
+  ' >/dev/null || die "expected a non-serving admin definition for $family; check the template and Terraform revision"
+}
+
 # The family's latest ACTIVE revision: the fallback, and the source of the
 # roles and psql image Terraform gave the family.
 admin_td="$(task_definition "$family")"
@@ -142,10 +154,12 @@ if [[ "$service_image" =~ $ECR_DIGEST_REF ]]; then
     --var "db_admin_url_secret_arn=$db_admin_url_arn" \
     --var "db_url_secret_arn=$db_url_arn" \
     ${signin_vars[@]+"${signin_vars[@]}"}
+  require_idle_containers < "$work/admin.json"
   taskdef="$(register "$work/admin.json")"
   rm -rf "$work"
   work=""
 else
+  require_idle_containers <<< "$admin_td"
   echo "::warning::$service runs no deployed image yet (got '${service_image:-${service_td:-nothing}}'), so the admin task runs $taskdef, the placeholder image. Expected only before the first deploy."
 fi
 security_group="$(aws ec2 describe-security-groups \

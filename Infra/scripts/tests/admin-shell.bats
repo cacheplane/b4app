@@ -34,8 +34,13 @@ case "${1:-} ${2:-}" in
     case "$td" in
       b4hub-*-hub-admin)
         env="${td#b4hub-}"; env="${env%%-*}"
-        printf '{"taskDefinition":{"taskDefinitionArn":"arn:aws:ecs:us-east-2:%s:task-definition/%s:3","executionRoleArn":"arn:aws:iam::%s:role/b4hub-%s-task-exec","taskRoleArn":"arn:aws:iam::%s:role/b4hub-%s-admin-task","containerDefinitions":[{"name":"hub","image":"ghcr.io/cacheplane/b4hub:main"},{"name":"psql","image":"public.ecr.aws/docker/library/postgres:17"}]}}\n' \
-          "$acct" "$td" "$acct" "$env" "$acct" "$env" ;;
+        if [ "${STUB_SERVING_ADMIN:-0}" = 1 ]; then
+          startup='"command":["serve"]'
+        else
+          startup='"entryPoint":["/bin/sleep"],"command":["infinity"]'
+        fi
+        printf '{"taskDefinition":{"taskDefinitionArn":"arn:aws:ecs:us-east-2:%s:task-definition/%s:3","executionRoleArn":"arn:aws:iam::%s:role/b4hub-%s-task-exec","taskRoleArn":"arn:aws:iam::%s:role/b4hub-%s-admin-task","containerDefinitions":[{"name":"hub","image":"ghcr.io/cacheplane/b4hub:main",%s},{"name":"psql","image":"public.ecr.aws/docker/library/postgres:17","command":["sleep","infinity"]}]}}\n' \
+          "$acct" "$td" "$acct" "$env" "$acct" "$env" "$startup" ;;
       arn:aws:ecs:*:task-definition/b4hub-*-hub:*)
         printf '{"taskDefinition":{"taskDefinitionArn":"%s","containerDefinitions":[{"name":"hub","image":"%s"}]}}\n' \
           "$td" "${STUB_SERVICE_IMAGE:-ghcr.io/cacheplane/b4hub:main}" ;;
@@ -161,6 +166,24 @@ STUB
   logged 'aws ecs run-task --cluster b4hub-test --task-definition arn:aws:ecs:us-east-2:123456789012:task-definition/b4hub-test-hub-admin:3'
   output_has "::warning::"
   output_has "placeholder image"
+}
+
+@test "refuse a serving admin revision before a fallback can join the relay" {
+  export STUB_SERVING_ADMIN=1
+  run "$script" prod psql
+  [ "$status" -ne 0 ]
+  output_has "non-serving"
+  not_logged 'aws ecs run-task'
+}
+
+@test "a pinned service regenerates the safe template despite a legacy admin revision" {
+  export STUB_SERVING_ADMIN=1 STUB_SERVICE_IMAGE="$deployed"
+  run "$script" test psql
+  [ "$status" -eq 0 ]
+  jq -e '.containerDefinitions[] | select(.name == "hub") |
+    .entryPoint == ["/bin/sleep"] and .command == ["infinity"]' \
+    "$BATS_TEST_TMPDIR/registered-b4hub-test-hub-admin.json"
+  logged 'aws ecs run-task .*hub-admin:4'
 }
 
 @test "the psql container is the default" {

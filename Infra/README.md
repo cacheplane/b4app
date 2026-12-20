@@ -128,26 +128,23 @@ Each root declares two AWS providers (`aws` in `us-east-2`, and `aws.copy` for t
 | Setting | test | prod |
 | --- | --- | --- |
 | `hostname` | `hub.test.b4.run` | `hub.b4.run` |
-| `db_backup_retention_days` | 7 | 0 |
+| `db_backup_retention_days` | 7 | 14 |
 | `backup_copy_region` | none | `us-west-2` |
 | `log_retention_days` | 30 (module default) | 90 |
 | `monthly_budget_usd` | 70 | 80 |
 | `desired_count` | 1 | 2 |
-| `scheduled_backups_enabled` | true | false |
+| `scheduled_backups_enabled` | true | true |
 
 Test runs one task with rolling deployments. To restore two steady tasks,
 set test `desired_count` to 2 and run
 `aws ecs update-service --profile b4hub-test --region us-east-2 --cluster b4hub-test --service b4hub-test-hub --desired-count 2`.
 Terraform ignores changes to the live service count.
 
-The test database is assigned to the daily 06:00 UTC AWS Backup plan. Points
-expire after 35 days. Production's assignment and cross-region copy remain
-paused. Check the backup job's plan ID and rule ID to distinguish a scheduled
-run from an on-demand point. Test has seven days of RDS point-in-time recovery.
-Production retention remains zero. Changing RDS retention across zero
-causes an outage. Reserve a separate maintenance window for each database.
-Terraform defers the change. Verify the live value, pending changes and
-restore window even after an apply succeeds.
+These are Terraform targets. Production needs a reviewed apply, a database
+maintenance window and the [recovery checks](#production-recovery-before-a-hub-release).
+Merging alone does not establish the live values. The AWS Backup rule runs
+daily at 06:00 UTC with 35-day expiry for the original and for the production
+copy. RDS automatic backups use a separate window at 05:00–06:00 UTC.
 
 The one required input is `alarm_email`, with no default. CI passes it as `TF_VAR_alarm_email` from the repository variable `B4HUB_ALARM_EMAIL`; by hand, `export TF_VAR_alarm_email=you@example.com`. AWS emails a subscription confirmation to it once per environment; the alarms stay silent until it is confirmed.
 
@@ -444,6 +441,67 @@ For operator enrollment, run `b4hub enroll` in the admin task's `hub` container.
 
    then `curl -fsS https://hub.b4.run/readyz` (`hub.test.b4.run` for test).
 3. Per secret: a changed `database-url` password also needs the role's password changed, which `b4hub migrate` does from that URL, so dispatch a deploy of the current digest ([runbook 5](#5-deploy-a-given-digest-or-roll-back)) instead of only forcing a rollout. **`b4hub/secret-key` cannot be rotated** until the hub gains a re-encrypt command: it encrypts stored Apple refresh tokens, and a new key makes them unreadable. Apple's key is rotated in the developer portal: create the new key, set `apple-key-id` and `apple-private-key`, roll, then revoke the old one.
+
+### Production recovery before a Hub release
+
+1. **Check the plan before approval.** Confirm the commit and production
+   account. Retire obsolete approvals without applying them. Review the
+   current plan again if the base, environment or drift changed. For the
+   recovery rollout the only expected differences are adding the database
+   selection, updating retention in place from 0 to 14 days and replacing
+   the admin task definition if still on the serving template. Stop on
+   changes to the service, database identity, deletion protection, keys,
+   vaults, or unrelated settings. In particular never replace a copy vault
+   as part of this change.
+2. **Reserve the outage.** Confirm an available encrypted pre-change snapshot
+   and no unrelated pending modifications. If necessary take and verify a
+   fresh on-demand point first. [Crossing zero interrupts service](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_WorkingWithAutomatedBackups.BackupRetention.html).
+   The root keeps `apply_immediately = false`. Confirm the live maintenance
+   window (normally Sunday 09:00–10:00 UTC) before authorizing the current
+   production apply. Check pending and actual retention afterward. Never
+   force all pending changes just to accelerate recovery.
+3. **Verify operator access.** Inspect the active `b4hub-prod-hub-admin`
+   definition. Require the Hub entry point `/bin/sleep` with `infinity`
+   and the PostgreSQL client command `sleep infinity`. Use the checked
+   `admin-shell.sh` from this revision for operator work. Verify no extra
+   serving instance registers and no administrative task remains afterward.
+   Confirm both serving tasks, target health, relay, readiness and
+   minimum protocol 1 before continuing.
+4. **Verify scheduled recovery.** With Python 3 and boto3 in an authenticated
+   operator environment, run `python3 Infra/scripts/hub_recovery.py prod YYYY-MM-DD`
+   for the completed UTC schedule date. Use `test` for the test account.
+   The command uses the named B4 profile and reads only metadata. It checks
+   the assignment, actual plan and rule IDs, available encrypted RDS snapshot
+   and matching regional copy in production. It also checks live RDS retention
+   and a nonempty restore window. The point must be under 36 hours old.
+   The script holds if the latest restorable time trails the clock by over
+   15 minutes. This is an operator check, not a guaranteed recovery objective.
+   A missing or failed check holds the release. Investigate the relevant
+   backup job, copy job or RDS events and rerun after remediation.
+5. **Verify restoration.** After separate authorization, use a unique
+   private temporary target for the point-in-time drill below with the
+   production profile, source and network. Also perform B.1–3 on the
+   verified regional copy. Keep service endpoints and secrets unchanged.
+   For both comparisons verify the source and scratch resource IDs, network,
+   encryption and distinct endpoints. In the non-serving PostgreSQL container
+   set `SCRATCH` to the restored host, keep `PGHOST` on the source, and run
+   the contents of [compare-recovery.sh](scripts/compare-recovery.sh) with
+   Bash and argument `prod-before-0026` (or `prod-after-0026` once both
+   databases include the migration). Use `test` for the test floor of 2.
+   Supply the script on standard input or through a temporary client task
+   definition. Keep credentials in the existing secret references. The check
+   sets a read-only transaction and owner role, compares the migration
+   ledger and protocol floor, then checks the tenant set and ordered changes
+   through the restored maximum per tenant. A tenant created during the drill
+   or a concurrent prune can invalidate the comparison. Reconcile differences
+   and repeat on a quiet window. Keep only aggregate counts and timing.
+6. **Close the gate.** Stop the comparison client. Remove only matched
+   drill resources, including the return snapshot, and verify cleanup.
+   Recheck the source and both production instances. Record the scheduled
+   recovery point and copy, restore times, comparison and cleanup. If any
+   check fails, preserve source recovery points and hold the release. Do
+   not undo retention by crossing zero again. The [Hub release and migration](#5-deploy-a-given-digest-or-roll-back)
+   still require their own approval and a compatible rollback plan.
 
 ### 8. Restore drill (monthly)
 

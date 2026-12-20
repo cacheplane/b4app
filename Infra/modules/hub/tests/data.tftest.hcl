@@ -348,3 +348,29 @@ run "test_recovery_window_and_daily_snapshots" {
     error_message = "test retains the daily snapshot without a cross-region copy"
   }
 }
+
+run "production_recovery_keeps_deletion_protection" {
+  command = apply
+
+  variables {
+    environment               = "prod"
+    db_backup_retention_days  = 14
+    scheduled_backups_enabled = true
+    backup_copy_region        = "us-west-2"
+  }
+
+  assert {
+    condition     = aws_db_instance.hub.backup_retention_period == 14 && !aws_db_instance.hub.apply_immediately && aws_db_instance.hub.deletion_protection && !aws_db_instance.hub.skip_final_snapshot
+    error_message = "production enables two weeks of recovery at maintenance and keeps its deletion safeguards"
+  }
+
+  assert {
+    condition     = aws_backup_selection.hub[0].plan_id == aws_backup_plan.hub.id && one(aws_backup_selection.hub[0].resources) == aws_db_instance.hub.arn && aws_backup_selection.hub[0].iam_role_arn == aws_iam_role.backup.arn
+    error_message = "the plan selects only the production database using the bounded backup role"
+  }
+
+  assert {
+    condition     = one(one(aws_backup_plan.hub.rule).copy_action).destination_vault_arn == aws_backup_vault.copy[0].arn && one(one(one(aws_backup_plan.hub.rule).copy_action).lifecycle).delete_after == 35
+    error_message = "the production selection keeps the existing 35-day regional copy policy"
+  }
+}

@@ -41,8 +41,8 @@ module "hub" {
   environment               = "prod"
   region                    = "us-east-2"
   hostname                  = "hub.b4.run"
-  db_backup_retention_days  = 0
-  scheduled_backups_enabled = false
+  db_backup_retention_days  = 14
+  scheduled_backups_enabled = true
   backup_copy_region        = "us-west-2"
   log_retention_days        = 90
   monthly_budget_usd        = 80
