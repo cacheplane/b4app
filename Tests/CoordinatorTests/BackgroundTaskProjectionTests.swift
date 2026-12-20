@@ -322,6 +322,68 @@ private func storedRow(
     #expect(row.endReason == "runtimeStopped")
   }
 
+  /// An in-flight next() can return a disconnect after the coordinator cancels its pump.
+  /// Hold disposal until the pump exits so the disconnect would win the first terminal write.
+  @Test(arguments: [false, true])
+  func shutdownOwnsDisconnectReturnedAfterCancellation(perThread: Bool) async throws {
+    let reading = Gate()
+    let disposing = Gate()
+    let finish = Gate()
+    let h = try await Harness.start(adapterFactory: { connection, _, _, _ in
+      let events = AsyncStream<AdapterEvent>(unfolding: {
+        guard !Task.isCancelled else { return nil }
+        reading.open()
+        await disposing.wait()
+        guard Task.isCancelled else {
+          Issue.record("Adapter disposed before its pump was cancelled")
+          return nil
+        }
+        return AdapterEvent(
+          kind: .connectionChanged, connectionId: connection.id,
+          nativeIds: perThread ? ["threadId": "native"] : [:],
+          payload: ["transport": "disconnected", "status": "offline"])
+      })
+      return CurrentCoordinatorFixtureAdapter(
+        state: CurrentCoordinatorFixtureState(), stream: events,
+        onDispose: {
+          disposing.open()
+          await finish.wait()
+        })
+    })
+    let scope = h.coordinator.scope
+    let db = scope.database
+    let connection = try db.insertConnection(
+      Connection(id: "c1", kind: .codex, label: "Fixture", target: "/fixture", status: .ready))
+    let thread = try db.insertThread(
+      ConversationThread(
+        id: "t1", connectionId: connection.id, nativeThreadId: "native", title: "Test", context: "/tmp"))
+    let row = try storedRow(db, thread: thread, nativeId: "b1", endedHoursAgo: nil)
+    _ = try await scope.sessions.adapter(for: connection)
+    let pump = try #require(await scope.sessions.pumps[connection.id])
+
+    // Release every wait on failure, including if shutdown starts joining the pump before disposal.
+    let watchdog = Task {
+      do { try await Task.sleep(for: .seconds(60)) } catch { return }
+      Issue.record("Shutdown did not complete the pending read")
+      reading.open()
+      disposing.open()
+      finish.open()
+    }
+    defer { watchdog.cancel() }
+
+    await reading.wait()
+    let shutdown = Task { await scope.sessions.shutdown() }
+    await pump.value
+    finish.open()
+    await shutdown.value
+
+    let ended = try #require(try db.backgroundTask(id: row.id))
+    #expect(ended.state == .stopped)
+    #expect(ended.endReason == "runtimeStopped")
+    #expect(try db.connection(id: connection.id)?.status == .ready)
+    await h.stop()
+  }
+
   @Test func deletingAThreadStopsItsTasks() async throws {
     let r = try await TaskRig.make()
     let (_, launched) = try await r.launch()

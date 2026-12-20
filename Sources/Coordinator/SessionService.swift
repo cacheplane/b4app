@@ -291,7 +291,9 @@ public actor SessionService {
     let connectionId = connection.id
     pumps[connectionId] = Task { [weak self] in
       for await event in adapter.events() {
-        guard let self else { return }
+        // An in-flight next() can still return a buffered event after cancellation.
+        // A disconnect from dispose() must not mark tasks lost before shutdown classifies the exit.
+        guard let self, !Task.isCancelled else { return }
         await self.environment(event)
       }
     }

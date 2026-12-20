@@ -162,6 +162,8 @@ actor CurrentCoordinatorFixtureState {
 
 struct CurrentCoordinatorFixtureAdapter: AgentAdapter {
   let state: CurrentCoordinatorFixtureState
+  var stream: AsyncStream<AdapterEvent> = AsyncStream { $0.finish() }
+  var onDispose: @Sendable () async -> Void = {}
   var kind: ConnectionKind { .codex }
   func inspectConnection() async throws -> ConnectionInspection { await state.inspect() }
   func createSession(_ input: NewSessionInput) async throws -> NativeSessionRef {
@@ -182,6 +184,6 @@ struct CurrentCoordinatorFixtureAdapter: AgentAdapter {
   func reconcile(_ ref: NativeSessionRef, turn: ActiveTurnRef?) async throws -> ReconcileResult {
     ReconcileResult(snapshot: nil, activeTurnOutcome: await state.reconcile(turn))
   }
-  func events() -> AsyncStream<AdapterEvent> { AsyncStream { $0.finish() } }
-  func dispose() async {}
+  func events() -> AsyncStream<AdapterEvent> { stream }
+  func dispose() async { await onDispose() }
 }
