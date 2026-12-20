@@ -38,6 +38,13 @@ enum ProtocolOperationTests {
     let started = try await start()
     #expect(started.thread.id == id && started.thread.nativeThreadId == id)
     #expect(started.turn.submission == .unknown)
+    do {
+      _ = try await sessions.turnInterrupt(.init(threadId: id), operationId: UUID().uuidString)
+      Issue.record("Stop requires an acknowledged turn")
+    } catch let error as WorkspaceError {
+      #expect(error.details == ["reason": "stop_unacknowledged"])
+    }
+    #expect(await peer.cancelled.isEmpty)
     let sent = try await sessions.turnSend(.init(threadId: id, text: "hello"), operationId: operation)
     #expect(sent.turn.id == started.turn.id)
     await #expect(throws: WorkspaceError.self) {
@@ -54,6 +61,8 @@ enum ProtocolOperationTests {
     }
     #expect(try scope.database.thread(id: other) == nil)
     await peer.exposeReceipt()
+    // The durable receipt can arrive before the observer sees the running segment.
+    await peer.setHead(.empty)
     _ = await sessions.reconcileAll(reason: "reconnect")
     let active = try #require(try scope.database.activeTurn(threadId: id))
     #expect(active.nativeTurnId == peer.runID && active.submission == .acknowledged)
@@ -71,6 +80,20 @@ enum ProtocolOperationTests {
       try await sessions.turnInterrupt(
         .init(threadId: id), operationId: UUID().uuidString, fromAnotherDevice: true)
     }
+    for (head, reason) in [
+      (OperationPeer.Head.unreadable, "stop_snapshot_unavailable"),
+      (.stale, "stop_snapshot_invalid"), (.empty, "stop_target_changed"),
+    ] {
+      await peer.setHead(head)
+      do {
+        _ = try await sessions.turnInterrupt(.init(threadId: id), operationId: UUID().uuidString)
+        Issue.record("Stop must refuse an unverified target")
+      } catch let error as WorkspaceError {
+        #expect(error.details == ["reason": .string(reason)])
+      }
+    }
+    #expect(await peer.cancelled.isEmpty)
+    await peer.setHead(.running)
     // A clean EOF is also a lost subscription. Recovery must re-open it without replaying commands.
     let observations = await peer.observations
     await peer.disconnect()
@@ -79,8 +102,14 @@ enum ProtocolOperationTests {
       try await Task.sleep(for: .milliseconds(20))
     }
     #expect(await peer.observations == observations + 1)
+    // A long stream can starve thread snapshots while exact Run control is still available.
+    await peer.setHead(.unreadable)
+    let reads = await peer.threadReads
     let before = try revision()
     let stopping = try await sessions.turnInterrupt(.init(threadId: id), operationId: UUID().uuidString)
+    #expect(await peer.threadReads == reads)
+    #expect(await peer.cancelled.map { $0.uuidString.lowercased() } == [peer.runID])
+    await peer.setHead(.running)
     #expect(stopping.turn.status == .stopping && stopping.turn.outcome == nil)
     #expect(try revision() == before)
     // The peer completes normally but never emits the final lifecycle event.

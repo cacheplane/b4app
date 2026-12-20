@@ -174,36 +174,96 @@ extension SessionService {
     return TurnSend.Result(turn: turn)
   }
 
+  /// Only the account-bound conversation can supply a validated target to the receipt writer.
+  struct StopTarget {
+    let thread: UUID
+    let image: AgentProtocol.Recovery
+    let deadline: TimeInterval
+
+    fileprivate init(thread: UUID, image: AgentProtocol.Recovery, deadline: TimeInterval) {
+      self.thread = thread
+      self.image = image
+      self.deadline = deadline
+    }
+  }
+
   func stopProtocolTurn(_ thread: ConversationThread, operationId: String?) async throws -> TurnSend.Result {
-    guard let operationId, let id = UUID(uuidString: operationId),
-      let active = try db.activeTurn(threadId: thread.id), let root = active.nativeTurnId
-    else { throw Self.recoveryRefusal }
-    let owner = try await observeProtocolConversation(thread)
+    // Leave time to persist and return within the Mac's 30-second mutation deadline.
+    let deadline = ProcessInfo.processInfo.systemUptime + 25
+    guard let operationId, let id = UUID(uuidString: operationId) else { throw Self.recoveryRefusal }
+    guard let active = try db.activeTurn(threadId: thread.id) else {
+      throw WorkspaceError(
+        .notFound, "No turn is active on this thread.", details: ["reason": "stop_inactive"])
+    }
+    guard let root = active.nativeTurnId else {
+      throw WorkspaceError(
+        .cancellationUnconfirmed,
+        "The runtime hasn't acknowledged this turn yet. Try Stop again in a moment.",
+        details: ["reason": "stop_unacknowledged"])
+    }
+    let unavailable = WorkspaceError(
+      .protocolInvalid, "Reconnect to this thread before trying Stop again.",
+      details: ["reason": "stop_observer_unavailable"])
+    let owner: ProtocolConversation
+    do {
+      owner = try await observeProtocolConversation(thread)
+    } catch let error as WorkspaceError where error == Self.recoveryRefusal {
+      throw unavailable
+    }
     defer { owner.progress.continuation.yield(()) }
-    guard let current = owner.image else { throw Self.recoveryRefusal }
+    guard let current = owner.image else { throw unavailable }
     let state = current.thread.projection.precondition
-    // Target discovery is read-only. Installing another projection here would race the observer
-    // when a tool starts, even when both reads describe the same Run.
     guard case .b4(let epoch) = state.epoch, let generation = UUID(uuidString: epoch),
       let native = UUID(uuidString: state.owner.nativeThreadId),
       let profile = stagedProtocolProfiles[Data(thread.connectionId.utf8)]
-    else { throw Self.recoveryRefusal }
+    else { throw unavailable }
     let link = owner.link
-    _ = try db.protocolRecoveryFence(
+    let fence = try db.protocolRecoveryFence(
       profile: profile.profile, threadId: thread.id, admission: current.thread.projection.admission,
       expected: state)
-    let peer = try operationTransport(profile, link)
-    guard let snapshot = try? await peer.thread(id: native), snapshot.threadID == native,
-      let image = try? Self.recovery(snapshot, generation: generation),
+
+    // A full transcript read can time out during streaming. Use the live observer's exact
+    // running segment. A new acknowledgement or permission continuation can precede observation.
+    let image: AgentProtocol.Recovery
+    if let observed = current.recovery, observed.turn?.turnID.rawValue.uuidString.lowercased() == root,
+      observed.turn?.state == .running, fence.revision == state.revision
+    {
+      image = observed
+    } else {
+      let peer = try operationTransport(profile, link)
+      let snapshot: AgentProtocol.Thread
+      do { snapshot = try await peer.thread(id: native) } catch {
+        throw WorkspaceError(
+          .cancellationUnconfirmed,
+          "Couldn't check the current run. Refresh this thread before trying Stop again.",
+          details: ["reason": "stop_snapshot_unavailable"])
+      }
+      guard snapshot.threadID == native, let fresh = try? Self.recovery(snapshot, generation: generation),
+        let latest = owner.image, fresh.throughSeq.rawValue >= latest.thread.replay.through
+      else {
+        throw WorkspaceError(
+          .protocolInvalid, "Couldn't verify the current thread. Refresh it before trying Stop again.",
+          details: ["reason": "stop_snapshot_invalid"])
+      }
+      image = fresh
+    }
+    guard try db.activeTurn(threadId: thread.id)?.id == active.id,
+      image.generation.rawValue == generation, image.maintenance == nil,
       let turn = image.turn, turn.turnID.rawValue.uuidString.lowercased() == root,
       let run = image.run, run.runID == turn.currentRunID, run.turnID == turn.turnID,
       turn.state == .running || turn.state == .waiting
-    else { throw Self.recoveryRefusal }
+    else {
+      throw WorkspaceError(
+        .protocolInvalid, "The active run changed or finished. Refresh this thread.",
+        details: ["reason": "stop_target_changed"])
+    }
     let result = try await stagedProtocolOperation(
       current.thread.projection, id: id, action: .stop(run: run.runID.rawValue), attempt: .submit,
-      via: link)
+      via: link, stopTarget: StopTarget(thread: native, image: image, deadline: deadline))
     guard result.status == .stopping, let saved = try db.turn(id: active.id) else {
-      throw WorkspaceError(.cancellationUnconfirmed, "Refresh this thread to check whether the turn stopped.")
+      throw WorkspaceError(
+        .cancellationUnconfirmed, "Refresh this thread to check whether the turn stopped.",
+        details: ["reason": "stop_unconfirmed"])
     }
     return TurnSend.Result(turn: saved)
   }

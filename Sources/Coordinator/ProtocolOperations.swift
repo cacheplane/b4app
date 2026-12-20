@@ -32,7 +32,7 @@ extension SessionService {
     .unsupportedCapability, "This protocol operation is unavailable. Recheck the account and connection.")
 
   func operationTransport(
-    _ staged: StagedProtocolProfile, _ link: StagedProtocolLink
+    _ staged: StagedProtocolProfile, _ link: StagedProtocolLink, stopDeadline: TimeInterval? = nil
   ) throws -> any ProtocolOperationTransport {
     guard !closing, link.online(), !Task.isCancelled else { throw Self.operationRefusal }
     try staged.admission.requireAccount()
@@ -51,11 +51,13 @@ extension SessionService {
       }
     case nil: throw Self.operationRefusal
     }
+    let timeout = stopDeadline.map { $0 - ProcessInfo.processInfo.systemUptime } ?? 15
+    guard timeout > 0 else { throw Self.operationRefusal }
     return link.transport(
       try AgentProtocolClient(
         baseURL: profile.target, authentication: authentication,
         decodingPolicy: profile.peerProfile == .b4 ? .negotiatedB4V1 : .generic,
-        secretStore: context.secretStore))
+        secretStore: context.secretStore, timeout: timeout))
   }
 
   /// Supply the same creation UUID on explicit retry. No mutable metadata is sent or merged.
@@ -195,7 +197,7 @@ extension SessionService {
 
   func stagedProtocolOperation(
     _ prepared: StagedProtocolProjection, id: UUID, action: AgentProtocol.Action,
-    attempt: ProtocolAttempt, via link: StagedProtocolLink
+    attempt: ProtocolAttempt, via link: StagedProtocolLink, stopTarget: StopTarget? = nil
   ) async throws -> ProtocolOperationState {
     let state = prepared.precondition
     let owner = state.owner
@@ -241,7 +243,7 @@ extension SessionService {
           (link.receiptSeconds ?? 0) >= 604_800
         else { throw Self.operationRefusal }
       }
-      return try operationTransport(staged, link)
+      return try operationTransport(staged, link, stopDeadline: stopTarget?.deadline)
     }
     func commit(_ resolution: ProtocolResolution) async throws -> ProtocolOperationState {
       guard !closing else { throw Self.operationRefusal }
@@ -257,9 +259,18 @@ extension SessionService {
     ) async throws -> ProtocolOperationState {
       let peer = try transport()
       if let generation {
-        guard let snapshot = try? await peer.thread(id: thread), snapshot.threadID == thread,
-          let recovery = try? Self.recovery(snapshot, generation: generation)
-        else { return saved }
+        let recovery: AgentProtocol.Recovery
+        if cancel, let stopTarget {
+          guard stopTarget.thread == thread, stopTarget.image.generation.rawValue == generation else {
+            return saved
+          }
+          recovery = stopTarget.image
+        } else {
+          guard let snapshot = try? await peer.thread(id: thread), snapshot.threadID == thread,
+            let fresh = try? Self.recovery(snapshot, generation: generation)
+          else { return saved }
+          recovery = fresh
+        }
         let followsTurn: Bool
         if case .start = action { followsTurn = true } else { followsTurn = false }
         guard let turn = recovery.turn, let summary = recovery.run,
