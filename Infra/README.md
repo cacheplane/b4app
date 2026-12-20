@@ -128,7 +128,7 @@ Each root declares two AWS providers (`aws` in `us-east-2`, and `aws.copy` for t
 | Setting | test | prod |
 | --- | --- | --- |
 | `hostname` | `hub.test.b4.run` | `hub.b4.run` |
-| `db_backup_retention_days` | 0 | 0 |
+| `db_backup_retention_days` | 7 | 0 |
 | `backup_copy_region` | none | `us-west-2` |
 | `log_retention_days` | 30 (module default) | 90 |
 | `monthly_budget_usd` | 70 | 80 |
@@ -143,9 +143,11 @@ Terraform ignores changes to the live service count.
 The test database is assigned to the daily 06:00 UTC AWS Backup plan. Points
 expire after 35 days. Production's assignment and cross-region copy remain
 paused. Check the backup job's plan ID and rule ID to distinguish a scheduled
-run from an on-demand point. Both hubs still have RDS point-in-time recovery
-disabled. Restoring its former 7-day test or 14-day production window from
-zero causes a database outage and needs a separate maintenance window.
+run from an on-demand point. Test has seven days of RDS point-in-time recovery.
+Production retention remains zero. Changing RDS retention across zero
+causes an outage. Reserve a separate maintenance window for each database.
+Terraform defers the change. Verify the live value, pending changes and
+restore window even after an apply succeeds.
 
 The one required input is `alarm_email`, with no default. CI passes it as `TF_VAR_alarm_email` from the repository variable `B4HUB_ALARM_EMAIL`; by hand, `export TF_VAR_alarm_email=you@example.com`. AWS emails a subscription confirmation to it once per environment; the alarms stay silent until it is confirmed.
 
@@ -459,6 +461,23 @@ out of the record. Verify the migration ledger, stop the client, delete only
 the identified scratch instance and confirm removal and test readiness.
 Report application cutover separately if an explicitly scheduled full drill
 is required. Production remains outside the isolated drill.
+
+**Isolated point-in-time drill.** In the test profile, read the source
+instance and its automated backups by resource ID. Require active,
+encrypted backups and a nonempty restore window. Pick an explicit UTC
+time strictly inside that window, after the first snapshot. Record the
+chosen time and how far the latest restorable time trails the clock.
+Use `aws rds restore-db-instance-to-point-in-time` with that time, the
+source identifier, a unique unused target identifier, the source subnet
+group and database security group, `--no-publicly-accessible` and
+`--no-multi-az`. Give the target a unique drill tag.
+Verify the returned resource ID, tag, encryption key, network and distinct
+endpoint before running the isolated comparison above. Record elapsed
+time to availability and to successful comparison. Before deleting,
+match the target's resource ID and tag again. Skip its final snapshot and
+delete its automated backups. Confirm no temporary instance, snapshots,
+retained backups, or comparison tasks remain. Check the source restore
+window and Hub readiness again.
 
 **A. Full drill in the test account** (the scratch instance is `b4hub-test-drill`, in the test VPC):
 

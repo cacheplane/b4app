@@ -323,3 +323,28 @@ run "pause_scheduled_backups" {
     error_message = "pausing removes the database assignment while keeping the copy vault and RDS recovery window"
   }
 }
+
+run "test_recovery_window_and_daily_snapshots" {
+  command = apply
+
+  variables {
+    db_backup_retention_days  = 7
+    scheduled_backups_enabled = true
+    backup_copy_region        = null
+  }
+
+  assert {
+    condition     = aws_db_instance.hub.backup_retention_period == 7 && !aws_db_instance.hub.apply_immediately
+    error_message = "keep seven days of test recovery without forcing a restart on every apply"
+  }
+
+  assert {
+    condition     = aws_db_instance.hub.backup_window == "05:00-06:00" && one(aws_backup_plan.hub.rule).schedule == "cron(0 6 * * ? *)" && aws_db_instance.hub.maintenance_window == "sun:09:00-sun:10:00"
+    error_message = "keep the automated backup, daily snapshot and Sunday maintenance windows separate"
+  }
+
+  assert {
+    condition     = one(aws_backup_selection.hub[0].resources) == aws_db_instance.hub.arn && length(one(aws_backup_plan.hub.rule).copy_action) == 0
+    error_message = "test retains the daily snapshot without a cross-region copy"
+  }
+}

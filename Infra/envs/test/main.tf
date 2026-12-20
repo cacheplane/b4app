@@ -41,7 +41,7 @@ module "hub" {
   environment               = "test"
   region                    = "us-east-2"
   hostname                  = "hub.test.b4.run"
-  db_backup_retention_days  = 0
+  db_backup_retention_days  = 7
   scheduled_backups_enabled = true
   backup_copy_region        = null
   monthly_budget_usd        = 70
