@@ -55,3 +55,29 @@ struct TabStripFocus: Equatable, Sendable {
     return active ? 0.65 : 0.55
   }
 }
+
+/// A finger that came down off the strip, read until it shows what it is. A tap, or a drag up or down,
+/// means the owner turned to something else, and the strip rests. A sideways drag may be a swipe
+/// between tabs (the pager's or the capsule's), whose landing brings the strip into focus: resting it
+/// first made it dim and brighten within one swipe, so a sideways drag says nothing.
+struct OffStripTouch: Equatable, Sendable {
+  /// How far the finger moves before its direction counts.
+  static let slop: Double = 10
+
+  /// Nothing about this touch is decided yet.
+  private(set) var isOpen = true
+
+  /// The finger is (`dx`, `dy`) from where it came down. True when this move shows the owner turned
+  /// away: the first move past the slop, and more up or down than sideways.
+  mutating func moved(dx: Double, dy: Double) -> Bool {
+    guard isOpen, max(abs(dx), abs(dy)) > Self.slop else { return false }
+    isOpen = false
+    return abs(dy) >= abs(dx)
+  }
+
+  /// The finger lifted. True when it never moved past the slop: a tap, or a press, somewhere else.
+  mutating func lifted() -> Bool {
+    defer { isOpen = false }
+    return isOpen
+  }
+}

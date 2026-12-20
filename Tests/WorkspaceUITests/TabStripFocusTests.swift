@@ -85,4 +85,35 @@ import Testing
     #expect(selected < 1)
     #expect(other < selected)
   }
+
+  /// What each move of one touch said, then what its lift said.
+  private func read(_ moves: [(dx: Double, dy: Double)]) -> (moves: [Bool], lift: Bool) {
+    var touch = OffStripTouch()
+    var said: [Bool] = []
+    for move in moves { said.append(touch.moved(dx: move.dx, dy: move.dy)) }
+    return (said, touch.lifted())
+  }
+
+  @Test func aTapElsewhereTurnsAwayWhenItLifts() {
+    let tap = read([(3, -4)])
+    #expect(tap.moves == [false])
+    #expect(tap.lift)
+  }
+
+  @Test func aDragUpOrDownTurnsAwayOnceItPassesTheSlop() {
+    let scroll = read([(1, 8), (2, 14), (2, 60)])
+    #expect(scroll.moves == [false, true, false])
+    #expect(!scroll.lift)
+  }
+
+  @Test func aSidewaysDragSaysNothing() {
+    let swipe = read([(-12, 3), (-40, 90)])
+    #expect(swipe.moves == [false, false])
+    #expect(!swipe.lift)
+  }
+
+  @Test func theFirstMovePastTheSlopDecides() {
+    #expect(read([(9, -11)]).moves == [true])
+    #expect(read([(11, -9), (11, -200)]).moves == [false, false])
+  }
 }
