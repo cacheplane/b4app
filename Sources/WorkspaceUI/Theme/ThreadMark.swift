@@ -89,6 +89,15 @@ public struct ThreadMark: View {
   /// A line weight on screen, as drawn in the group before the disc scale.
   private func line(_ weight: CGFloat) -> CGFloat { weight / metrics.discScale }
 
+  /// The disc's circle with the figure's outline subtracted (non-zero rule: the figure is a union of
+  /// overlapping subpaths), in the 12-unit box.
+  private func disc(figure: MarkFigure, line: CGFloat) -> some View {
+    let box = CGRect(x: 0, y: 0, width: 12, height: 12)
+    let circle = Path(ellipseIn: box.insetBy(dx: 0.75, dy: 0.75))
+    return circle.subtracting(figure.path(in: box, line: line))
+      .frame(width: 12, height: 12)
+  }
+
   public var body: some View {
     let metrics = metrics
     let scale = metrics.discScale
@@ -106,13 +115,10 @@ public struct ThreadMark: View {
               .scaleEffect(moved ? 1.6 : 1.0)
               .opacity(moved ? 0 : 1)
           }
-          ZStack {
-            Circle().fill(LLA.Color.ink).frame(width: diameter, height: diameter)
-            figure(discFigure, line: line(metrics.figureLine))
-              .foregroundStyle(Color.black)
-              .blendMode(.destinationOut)
-          }
-          .compositingGroup()
+          // One filled path with the figure already cut out: no blend mode, so a widget's accented
+          // or vibrant rendering cannot lose the hole.
+          disc(figure: discFigure, line: line(metrics.figureLine))
+            .foregroundStyle(LLA.Color.ink)
         }
       case .finished:
         ZStack {
