@@ -16,20 +16,27 @@ extension ThreadState {
 }
 
 /// A thread's state as one mark in a 12 pt box that grows with the text. The shape carries the state
-/// and colour only reinforces it: approve is a dot in a ring, pulsing until the thread is opened
-/// (`acknowledged`); reply a large dot; failed a danger disc with a small cross cut in it (a cross by itself read as a
-/// button that closes the row); finished a small dot; working a
-/// faint ring with a lime arc that orbits; quiet nothing (the box keeps its place). Under Reduce
-/// Motion, or with `animated` off (the widget), nothing moves: the working mark is a still ring and arc.
+/// and colour only reinforces it. Approve, reply and failed are an ink disc with a figure cut out of it (a
+/// hole, never a painted colour): two bars, a question mark, an exclamation mark. Approve pulses a ring out
+/// of its disc until the thread is opened (`acknowledged`). Finished is an outline with a check; working a
+/// faint ring, the same size as the discs, with a lime arc that orbits; quiet nothing (the box keeps its
+/// place). The Mac draws its discs at 9 pt and the phone at 10.5 (`MarkMetrics`). Under Reduce Motion, or
+/// with `animated` off (the widget), nothing moves: the working mark is a still ring and arc.
 public struct ThreadMark: View {
   let state: ThreadState
   let acknowledged: Bool
   let animated: Bool
   let tiny: Bool
+  let box: CGFloat?
 
   /// `tiny` draws in the 8 pt box of a tiny row (`LLA.Metrics.markTiny`); the shapes keep their
-  /// proportions.
-  public init(state: ThreadState, acknowledged: Bool = false, animated: Bool = true, tiny: Bool = false) {
+  /// proportions. `box` is the side of the box in points, for a surface that draws the family larger
+  /// (a connection's 16 pt icon); `nil` is 12, or 8 when `tiny`.
+  public init(
+    state: ThreadState, acknowledged: Bool = false, animated: Bool = true, tiny: Bool = false,
+    box: CGFloat? = nil
+  ) {
+    self.box = box
     self.state = state
     self.acknowledged = acknowledged
     self.animated = animated
@@ -42,7 +49,11 @@ public struct ThreadMark: View {
   /// 12 pt at the default size (8 when tiny); every measurement below is in a 12 by 12 box scaled to it.
   @ScaledMetric(relativeTo: .body) private var regularSize: CGFloat = LLA.Metrics.mark
   @ScaledMetric(relativeTo: .body) private var tinySize: CGFloat = LLA.Metrics.markTiny
-  private var size: CGFloat { tiny ? tinySize : regularSize }
+  @ScaledMetric(relativeTo: .body) private var boxSize: CGFloat = 12
+  private var size: CGFloat {
+    if let box { return boxSize * box / 12 }
+    return tiny ? tinySize : regularSize
+  }
 
   /// When the mark moves: the pulse and the orbit are its only motion.
   public enum Motion {
@@ -66,42 +77,68 @@ public struct ThreadMark: View {
     return .none
   }
 
+  /// The family's numbers: the tiny box draws the phone's, since it scales the 10.5 pt geometry down.
+  private var metrics: MarkMetrics { tiny ? .phone : .current }
+
+  /// A figure's outline in the 12-unit box, to fill with the default rule.
+  private func figure(_ figure: MarkFigure, line: CGFloat) -> some View {
+    figure.path(in: CGRect(x: 0, y: 0, width: 12, height: 12), line: line)
+      .frame(width: 12, height: 12)
+  }
+
+  /// A line weight on screen, as drawn in the group before the disc scale.
+  private func line(_ weight: CGFloat) -> CGFloat { weight / metrics.discScale }
+
   public var body: some View {
-    let u = size / 12
+    let metrics = metrics
+    let scale = metrics.discScale
+    // Line weights are on screen; the group is drawn in 12-unit box coordinates and scaled by the disc
+    // scale about its centre, then by the box's own scale.
+    let diameter: CGFloat = 10.5
+    let width = line(metrics.workingLine)
     ZStack {
       switch state {
-      case .approve:
-        if movement == .pulse {
-          Circle().stroke(LLA.Color.ink, lineWidth: 1.5 * u)
-            .frame(width: 9.5 * u, height: 9.5 * u)
-            .scaleEffect(moved ? 1.3 : 0.5)
-            .opacity(moved ? 0 : 1)
+      case .approve, .reply, .failed:
+        ZStack {
+          if movement == .pulse {
+            Circle().strokeBorder(LLA.Color.ink, lineWidth: line(metrics.ringLine))
+              .frame(width: diameter, height: diameter)
+              .scaleEffect(moved ? 1.6 : 1.0)
+              .opacity(moved ? 0 : 1)
+          }
+          ZStack {
+            Circle().fill(LLA.Color.ink).frame(width: diameter, height: diameter)
+            figure(discFigure, line: line(metrics.figureLine))
+              .foregroundStyle(Color.black)
+              .blendMode(.destinationOut)
+          }
+          .compositingGroup()
         }
-        Circle().stroke(LLA.Color.ink, lineWidth: 1.5 * u).frame(width: 9.5 * u, height: 9.5 * u)
-        Circle().fill(LLA.Color.ink).frame(width: 4.5 * u, height: 4.5 * u)
-      case .reply:
-        Circle().fill(LLA.Color.ink).frame(width: 8 * u, height: 8 * u)
-      case .failed:
-        Circle().fill(LLA.Color.danger).frame(width: 10.5 * u, height: 10.5 * u)
-        Cross()
-          .stroke(LLA.Color.bg, style: StrokeStyle(lineWidth: 1.5 * u, lineCap: .round))
       case .finished:
-        Circle().fill(LLA.Color.ink).frame(width: 5 * u, height: 5 * u)
+        ZStack {
+          Circle().strokeBorder(LLA.Color.ink, lineWidth: line(metrics.ringLine))
+            .frame(width: diameter, height: diameter)
+          figure(.check, line: line(metrics.figureLine)).foregroundStyle(LLA.Color.ink)
+        }
       case .working:
-        Circle().stroke(LLA.Color.ink.opacity(0.22), lineWidth: 1.5 * u)
-          .frame(width: 6.5 * u, height: 6.5 * u)
-        Circle()
-          .stroke(
-            LLA.Color.working,
-            style: StrokeStyle(lineWidth: 1.75 * u, lineCap: .round, dash: [6.4 * u, 14 * u])
-          )
-          .frame(width: 6.5 * u, height: 6.5 * u)
-          // The dash starts at three o'clock; a still arc starts at twelve.
-          .rotationEffect(.degrees(movement == .orbit && moved ? 270 : -90))
+        ZStack {
+          Circle().strokeBorder(LLA.Color.ink.opacity(0.22), lineWidth: width)
+            .frame(width: diameter, height: diameter)
+          Circle()
+            .trim(from: 0, to: 0.25)
+            .stroke(
+              LLA.Color.working, style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round)
+            )
+            .frame(width: diameter - width, height: diameter - width)
+            // The trim starts at three o'clock; a still arc starts at twelve.
+            .rotationEffect(.degrees(movement == .orbit && moved ? 270 : -90))
+        }
       case .quiet:
         Color.clear
       }
     }
+    .frame(width: 12, height: 12)
+    .scaleEffect(scale * size / 12)
     .frame(width: size, height: size)
     // Keyed by the motion, not by the state: a row keeps its identity when its state changes in place,
     // and Reduce Motion can change while it is on screen. Each change resets the phase first, so a mark
@@ -124,20 +161,12 @@ public struct ThreadMark: View {
     .accessibilityHidden(state == .quiet)
   }
 
-  /// The cross in the failed disc, from (4.1, 4.1) to (7.9, 7.9) and (7.9, 4.1) to (4.1, 7.9) in the
-  /// 12 pt box.
-  private struct Cross: Shape {
-    func path(in rect: CGRect) -> Path {
-      let u = rect.width / 12
-      func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-        CGPoint(x: rect.minX + x * u, y: rect.minY + y * u)
-      }
-      var path = Path()
-      path.move(to: point(4.1, 4.1))
-      path.addLine(to: point(7.9, 7.9))
-      path.move(to: point(7.9, 4.1))
-      path.addLine(to: point(4.1, 7.9))
-      return path
+  /// The figure cut out of this state's disc.
+  private var discFigure: MarkFigure {
+    switch state {
+    case .approve: return .pause
+    case .reply: return .question
+    default: return .bang
     }
   }
 }
