@@ -396,7 +396,8 @@
     case held
     /// The last finger that came down on the strip left it.
     case released
-    /// Anywhere else in the strip's window: the transcript, the composer, the bars.
+    /// A tap or a drag up or down anywhere else in the strip's window: the transcript, the composer,
+    /// the bars. A sideways drag there is not reported.
     case elsewhere
   }
 
@@ -438,19 +439,45 @@
       var changed: ((StripTouch) -> Void)?
       private var tracking = false
       private var held = false
+      /// The first finger, while it is off the strip and has not yet shown what it is.
+      private var away: (touch: UITouch, start: CGPoint, reading: OffStripTouch)?
 
-      /// Only the first finger of a touch says where the owner turned.
+      /// Only the first finger of a touch says where the owner turned. On the strip it says so at
+      /// once; off it, only once it is a tap or a drag up or down (`OffStripTouch`).
       override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         guard !tracking, let touch = touches.first, let field else { return }
         tracking = true
         guard let root = field.window?.rootViewController?.view, touch.view?.isDescendant(of: root) == true
         else { return }
         held = field.bounds.contains(touch.location(in: field))
-        changed?(held ? .held : .elsewhere)
+        if held {
+          changed?(.held)
+        } else {
+          away = (touch, touch.location(in: nil), OffStripTouch())
+        }
       }
 
-      override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { finish(touches, event) }
-      override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { finish(touches, event) }
+      override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard var reading = away, touches.contains(reading.touch) else { return }
+        let point = reading.touch.location(in: nil)
+        let turned = reading.reading.moved(dx: point.x - reading.start.x, dy: point.y - reading.start.y)
+        away = reading.reading.isOpen ? reading : nil
+        if turned { changed?(.elsewhere) }
+      }
+
+      override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        if var reading = away, touches.contains(reading.touch) {
+          away = nil
+          if reading.reading.lifted() { changed?(.elsewhere) }
+        }
+        finish(touches, event)
+      }
+
+      /// A touch the system took away says nothing.
+      override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        if let reading = away, touches.contains(reading.touch) { away = nil }
+        finish(touches, event)
+      }
 
       /// The last finger left: fail, so UIKit resets the recogniser for the next touch.
       private func finish(_ touches: Set<UITouch>, _ event: UIEvent) {
@@ -461,6 +488,7 @@
       override func reset() {
         super.reset()
         tracking = false
+        away = nil
         guard held else { return }
         held = false
         changed?(.released)
