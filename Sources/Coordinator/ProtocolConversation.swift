@@ -10,33 +10,53 @@ final class ProtocolConversation: Sendable {
   typealias Transport = @Sendable (AgentProtocolClient) -> any ProtocolRecoveryTransport
 
   private let transport: Transport
-  private let current = Mutex<SessionService.RecoveryResult?>(nil)
+  private struct Subscription {
+    var image: SessionService.RecoveryResult?
+    var closed = false
+    var waiters: [AsyncStream<Void>.Continuation] = []
+  }
+
+  private let subscription = Mutex(Subscription())
   let progress = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-  private let subscription = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
 
   init(_ transport: @escaping Transport) {
     self.transport = transport
   }
 
-  var image: SessionService.RecoveryResult? { current.withLock { $0 } }
+  var image: SessionService.RecoveryResult? { subscription.withLock { $0.image } }
 
   func update(_ image: SessionService.RecoveryResult?) {
-    current.withLock { $0 = image }
+    setImage(image, closing: false)
     if image?.recovery?.turn?.state == .running { progress.continuation.yield(()) }
-    if image != nil {
-      subscription.continuation.yield(())
-      subscription.continuation.finish()
+  }
+
+  private func setImage(_ image: SessionService.RecoveryResult?, closing: Bool) {
+    let waiting = subscription.withLock { state -> [AsyncStream<Void>.Continuation] in
+      guard !state.closed else { return [] }
+      state.image = image
+      state.closed = closing
+      guard closing || image != nil else { return [] }
+      defer { state.waiters.removeAll() }
+      return state.waiters
     }
+    for waiter in waiting { waiter.finish() }
   }
 
   func close() {
-    update(nil)
+    setImage(nil, closing: true)
     progress.continuation.finish()
-    subscription.continuation.finish()
   }
 
+  /// A lost subscription clears the image during bounded recovery. Give each caller its
+  /// own cancellation scope and wake it on either a verified replacement or final close.
   func waitForSubscription() async {
-    for await _ in subscription.stream { break }
+    let stream = subscription.withLock { state -> AsyncStream<Void>? in
+      guard state.image == nil, !state.closed else { return nil }
+      let pair = AsyncStream<Void>.makeStream()
+      state.waiters.append(pair.continuation)
+      return pair.stream
+    }
+    if let stream { for await _ in stream {} }
   }
 
   var link: StagedProtocolLink {
@@ -146,8 +166,8 @@ extension SessionService {
           conversation: conversation)
       }
       protocolConversations[key] = (conversation, task)
-      await conversation.waitForSubscription()
     }
+    if owner.image == nil { await owner.waitForSubscription() }
     guard !closing, !Task.isCancelled, protocolConversations[key]?.owner === owner,
       let state = owner.image?.thread.projection,
       state.precondition.owner.connectionId == connection.id,

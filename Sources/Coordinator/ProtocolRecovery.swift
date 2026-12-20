@@ -208,7 +208,7 @@ extension SessionService {
   }
 
   func recoveryTransport(
-    _ current: RecoveredProtocolThread, _ link: StagedProtocolLink
+    _ current: RecoveredProtocolThread, _ link: StagedProtocolLink, observing: Bool = false
   ) throws -> any ProtocolRecoveryTransport {
     let prepared = current.projection
     let owner = prepared.precondition.owner
@@ -216,7 +216,9 @@ extension SessionService {
       let staged = stagedProtocolProfiles[Data(owner.connectionId.utf8)]
     else { throw Self.recoveryRefusal }
     try db.requireRecovery(prepared.precondition, admission: prepared.admission)
-    guard let peer = try operationTransport(staged, link) as? any ProtocolRecoveryTransport else {
+    guard
+      let peer = try operationTransport(staged, link, observing: observing) as? any ProtocolRecoveryTransport
+    else {
       throw Self.recoveryRefusal
     }
     return peer
@@ -298,7 +300,7 @@ extension SessionService {
         var current = image.thread
         expected = current.projection.precondition
         let replay = current.replay
-        let peer = try recoveryTransport(current, link)
+        let peer = try recoveryTransport(current, link, observing: true)
         let stream = try await peer.observe(
           threadID: current.projection.precondition.owner.nativeThreadId, body: replay.body)
         defer {

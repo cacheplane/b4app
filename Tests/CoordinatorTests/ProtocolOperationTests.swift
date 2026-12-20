@@ -96,11 +96,17 @@ enum ProtocolOperationTests {
     await peer.setHead(.running)
     // A clean EOF is also a lost subscription. Recovery must re-open it without replaying commands.
     let observations = await peer.observations
+    let owner = try await sessions.observeProtocolConversation(started.thread)
     await peer.disconnect()
     let reconnectDeadline = ContinuousClock.now + .seconds(3)
-    while await peer.observations == observations && ContinuousClock.now < reconnectDeadline {
-      try await Task.sleep(for: .milliseconds(20))
+    while owner.image != nil && ContinuousClock.now < reconnectDeadline {
+      if await peer.observations != observations { break }
+      try await Task.sleep(for: .milliseconds(5))
     }
+    // A Send during reconnection must wait for the same observer, then consult its receipt.
+    let recovered = try await sessions.turnSend(.init(threadId: id, text: "hello"), operationId: operation)
+    #expect(recovered.turn.id == started.turn.id)
+    #expect(await peer.commands.count == 1)
     #expect(await peer.observations == observations + 1)
     // A long stream can starve thread snapshots while exact Run control is still available.
     await peer.setHead(.unreadable)
