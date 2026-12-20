@@ -77,7 +77,15 @@
     @Namespace private var glass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var scrolledUnder = ScrolledUnder()
+    /// Read only by the faces, the glass and the timer, so a wake during a switch rebuilds no menu.
+    @State private var attention = TabStripAttention()
     private static let fade: CGFloat = 18
+
+    /// The tabs that need the owner: one joining them brings the strip back into focus.
+    private var needing: Set<String> {
+      Set(tabs.filter { [.approve, .reply].contains($0.state) }.map(\.id)).union(
+        alerts.map { "alert-\($0.id)" })
+    }
 
     private struct ScrolledUnder: Equatable {
       var leading = false
@@ -88,11 +96,23 @@
 
     var body: some View {
       track
+        .environment(attention)
+        .background { RestTimer(attention: attention) }
+        .onChange(of: selection) { attention.wake(reduceMotion) }
+        .onChange(of: needing) { old, new in
+          if !new.isSubset(of: old) { attention.wake(reduceMotion) }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Tabs")
         .accessibilityIdentifier("tab-strip")
         .padding(.top, topPadding)
         .padding(.bottom, 5)
+        // Behind the padded strip, so its whole area counts as the strip.
+        .background {
+          TouchWatch { [attention, reduceMotion] touch in attention.touched(touch, reduceMotion) }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
     }
 
     private var track: some View {
@@ -105,14 +125,14 @@
             ForEach(tabs) { label in
               ThreadTabButton(model: model, label: label, active: selection == label.id, glass: glass)
                 .equatable()
+                .modifier(Recedes(active: selection == label.id))
             }
           }
           // One continuous surface, with geometry supplied by the selected button.
           // Never morph the title itself or rebuild the glass as selection changes.
           .background {
             if let selection, tabs.contains(where: { $0.id == selection }) {
-              Color.clear
-                .glassEffect(.regular.interactive(), in: .capsule)
+              SelectionGlass()
                 .matchedGeometryEffect(id: "selection", in: glass, isSource: false)
                 .allowsHitTesting(false)
             }
@@ -293,6 +313,161 @@
         minWidth: active ? 150 : 80, maxWidth: active ? max(150, selectedWidth) : max(80, compactWidth)
       )
       .frame(height: max(35, pillHeight))
+    }
+  }
+
+  /// The strip's focus (`TabStripFocus`) for the views that draw it. The faces and the glass read it
+  /// from the environment, so coming into focus or going to rest re-evaluates only them.
+  @MainActor @Observable private final class TabStripAttention {
+    private(set) var focus = TabStripFocus()
+
+    /// Increase Contrast keeps the strip in focus: nothing there dims.
+    func isFocused(_ contrast: ColorSchemeContrast) -> Bool { focus.isFocused || contrast == .increased }
+
+    func wake(_ reduceMotion: Bool) {
+      withAnimation(Self.waking(reduceMotion)) { focus.wake() }
+    }
+
+    func touched(_ touch: StripTouch, _ reduceMotion: Bool) {
+      switch touch {
+      case .held: withAnimation(Self.waking(reduceMotion)) { focus.hold() }
+      case .released: withAnimation(Self.waking(reduceMotion)) { focus.release() }
+      case .elsewhere:
+        guard focus.isFocused else { return }
+        withAnimation(reduceMotion ? .linear(duration: 0.15) : .easeOut(duration: 0.25)) { focus.turnAway() }
+      }
+    }
+
+    func rest(after interaction: Int, _ reduceMotion: Bool) {
+      withAnimation(reduceMotion ? .linear(duration: 0.2) : .easeInOut(duration: 0.6)) {
+        focus.rest(after: interaction)
+      }
+    }
+
+    /// Quick, so the strip is bright by the time a finger that came down on it moves.
+    private static func waking(_ reduceMotion: Bool) -> Animation {
+      reduceMotion ? .linear(duration: 0.15) : .easeOut(duration: 0.15)
+    }
+  }
+
+  /// Sends the strip to rest when the linger after its last interaction runs out.
+  private struct RestTimer: View {
+    let attention: TabStripAttention
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+      let focus = attention.focus
+      Color.clear
+        .task(id: focus.interaction) {
+          guard focus.waits else { return }
+          do { try await Task.sleep(for: TabStripFocus.linger) } catch { return }
+          attention.rest(after: focus.interaction, reduceMotion)
+        }
+        .accessibilityHidden(true)
+    }
+  }
+
+  /// Dims a tab at rest, from outside its button: a change of focus never re-evaluates the button,
+  /// its label or its menu, which dropped a tap on an open menu's item when it did.
+  private struct Recedes: ViewModifier {
+    let active: Bool
+    @Environment(TabStripAttention.self) private var attention
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+      content.opacity(TabStripFocus.opacity(active: active, focused: attention.isFocused(contrast)))
+    }
+  }
+
+  /// The glass under the selected tab. At rest it is gone, leaving the brighter title.
+  private struct SelectionGlass: View {
+    @Environment(TabStripAttention.self) private var attention
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+      Color.clear.glassEffect(
+        attention.isFocused(contrast) ? .regular.interactive() : .identity, in: .capsule)
+    }
+  }
+
+  /// Where a finger came down, for the strip's focus.
+  private enum StripTouch {
+    /// On the strip.
+    case held
+    /// The last finger that came down on the strip left it.
+    case released
+    /// Anywhere else in the strip's window: the transcript, the composer, the bars.
+    case elsewhere
+  }
+
+  /// Reports every finger that comes down on the app's own views in the strip's window, on the strip
+  /// or off it. Its recogniser sits on the window and never recognises anything, so scrolling, taps
+  /// and long presses there are untouched. A touch on what UIKit puts over the app (a tab's own
+  /// long-press menu, a sheet) or in another window (the keyboard) says nothing.
+  private struct TouchWatch: UIViewRepresentable {
+    let changed: (StripTouch) -> Void
+
+    func makeUIView(context: Context) -> Field {
+      let field = Field()
+      field.isUserInteractionEnabled = false
+      field.recognizer.cancelsTouchesInView = false
+      field.recognizer.delaysTouchesBegan = false
+      field.recognizer.delaysTouchesEnded = false
+      field.recognizer.field = field
+      field.recognizer.changed = changed
+      return field
+    }
+
+    func updateUIView(_ field: Field, context: Context) {
+      field.recognizer.changed = changed
+    }
+
+    /// The strip's own area. It moves its recogniser to whichever window holds it.
+    final class Field: UIView {
+      let recognizer = Recognizer()
+
+      override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        recognizer.view?.removeGestureRecognizer(recognizer)
+        newWindow?.addGestureRecognizer(recognizer)
+      }
+    }
+
+    final class Recognizer: UIGestureRecognizer {
+      weak var field: Field?
+      var changed: ((StripTouch) -> Void)?
+      private var tracking = false
+      private var held = false
+
+      /// Only the first finger of a touch says where the owner turned.
+      override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard !tracking, let touch = touches.first, let field else { return }
+        tracking = true
+        guard let root = field.window?.rootViewController?.view, touch.view?.isDescendant(of: root) == true
+        else { return }
+        held = field.bounds.contains(touch.location(in: field))
+        changed?(held ? .held : .elsewhere)
+      }
+
+      override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { finish(touches, event) }
+      override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { finish(touches, event) }
+
+      /// The last finger left: fail, so UIKit resets the recogniser for the next touch.
+      private func finish(_ touches: Set<UITouch>, _ event: UIEvent) {
+        let left = event.touches(for: self)?.subtracting(touches) ?? []
+        if left.allSatisfy({ $0.phase == .ended || $0.phase == .cancelled }) { state = .failed }
+      }
+
+      override func reset() {
+        super.reset()
+        tracking = false
+        guard held else { return }
+        held = false
+        changed?(.released)
+      }
+
+      override func canPrevent(_ other: UIGestureRecognizer) -> Bool { false }
+      override func canBePrevented(by other: UIGestureRecognizer) -> Bool { false }
     }
   }
 

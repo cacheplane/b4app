@@ -212,6 +212,12 @@ final class TabStripTests: XCTestCase {
       forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)))
     XCTAssertTrue(strip.appears(within: 10), "The strip is back once the keyboard is down")
 
+    // A tap on the thread does the same, with nothing to drag.
+    editor.tap()
+    XCTAssertTrue(strip.disappears(within: 10), "The strip goes again while the keyboard is up")
+    app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+    XCTAssertTrue(strip.appears(within: 10), "A tap on the thread puts the keyboard away")
+
     // Close other tabs keeps only the pressed tab, on screen: the strip keeps just that tab.
     element(app, "tab-\(third.0)").press(forDuration: 1)
     let closeOthers = app.buttons["Close other tabs"]
