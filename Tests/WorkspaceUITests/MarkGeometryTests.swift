@@ -9,6 +9,49 @@ import Testing
     abs(a - b) <= tolerance
   }
 
+  @Test func aRowsMarkTakesItsDrawing() {
+    typealias Mark = DenseTranscript.StepRow.Mark
+    let expected: [(Mark, StepMarkDrawing)] = [
+      (.done, .check), (.running, .working), (.waiting, .pause), (.failed, .bang),
+      (.declined, .slashedCircle), (.unfinished, .bar), (.none, .none),
+    ]
+    for (mark, drawing) in expected { #expect(StepMarkDrawing(mark) == drawing, "\(mark)") }
+  }
+
+  @Test func aPlanStepsMarkTakesItsDrawing() {
+    let expected: [(TaskStepMark, StepMarkDrawing)] = [
+      (.done, .check), (.running, .working), (.pending, .pendingRing), (.unfinished, .bar),
+      (.unknown, .unknownRing),
+    ]
+    for (mark, drawing) in expected { #expect(StepMarkDrawing(mark) == drawing, "\(mark)") }
+  }
+
+  @Test func theStepDrawingsAreTheSpecs() throws {
+    let line: CGFloat = 1.1
+    let check = try #require(StepMarkDrawing.check.path(in: box, line: line))
+    for point in [CGPoint(x: 2.9, y: 6.3), CGPoint(x: 5, y: 8.4), CGPoint(x: 9.1, y: 3.8)] {
+      #expect(check.contains(point))
+    }
+    let pause = try #require(StepMarkDrawing.pause.path(in: box, line: line)).boundingRect
+    #expect(
+      close(pause.width, 2 * (line + 0.15) + 1.7) && close(pause.height, 5.2)
+        && close(pause.midX, 6) && close(pause.midY, 6))
+    let bar = try #require(StepMarkDrawing.bar.path(in: box, line: line)).boundingRect
+    #expect(close(bar.width, 7) && close(bar.height, line) && close(bar.midY, 6))
+    let bang = try #require(StepMarkDrawing.bang.path(in: box, line: line))
+    #expect(
+      bang.contains(CGPoint(x: 6, y: 4)) && bang.contains(CGPoint(x: 6, y: 9.4))
+        && !bang.contains(CGPoint(x: 6, y: 8)))
+    let slashed = try #require(StepMarkDrawing.slashedCircle.path(in: box, line: line))
+    #expect(
+      slashed.contains(CGPoint(x: 6, y: 2)) && slashed.contains(CGPoint(x: 6, y: 6))
+        && !slashed.contains(CGPoint(x: 4.5, y: 4.5)))
+    let pending = try #require(StepMarkDrawing.pendingRing.path(in: box, line: line)).boundingRect
+    #expect(close(pending.width, 8))
+    #expect(StepMarkDrawing.working.path(in: box, line: line) == nil)
+    #expect(StepMarkDrawing.none.path(in: box, line: line) == nil)
+  }
+
   @Test func theNumbersAreTheSpecs() {
     #expect(
       MarkMetrics.mac

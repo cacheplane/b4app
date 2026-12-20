@@ -11,6 +11,14 @@ import WorkspaceProtocol
 
 /// An opened turn's rows, decided without SwiftUI: one row per step, in sequence order.
 @Suite struct StepRowTests {
+  @Test func onlyAFailedStepsTitleIsInk() {
+    typealias Mark = DenseTranscript.StepRow.Mark
+    #expect(StepRowView.titleIsInk(.failed))
+    for mark in [Mark.done, .running, .waiting, .declined, .unfinished, .none] {
+      #expect(!StepRowView.titleIsInk(mark), "\(mark)")
+    }
+  }
+
   // MARK: fixtures
 
   private static let began = "2026-11-18T10:00:00.000Z"
