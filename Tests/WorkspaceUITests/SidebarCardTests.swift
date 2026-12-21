@@ -455,6 +455,21 @@
       await model.disconnect()
     }
 
+    /// While the list holds the answers the answer buttons are disabled, whatever the model says, and
+    /// Open, Review and Answer are not.
+    @Test func aHeldCardDisablesItsAnswersAndNotTheButtonsThatOpen() async throws {
+      let model = try await ListFixture.model()
+      let answers: [CardButton] = [
+        .allowOnce(requestId: "r1"), .deny(requestId: "r1"),
+        .choice(requestId: "r1", questionId: "q", label: "Yes"),
+      ]
+      for button in answers { #expect(SidebarCard.disables(button, model: model, held: true), "\(button)") }
+      for button in [CardButton.open, .review, .answer] {
+        #expect(!SidebarCard.disables(button, model: model, held: true), "\(button)")
+      }
+      await model.disconnect()
+    }
+
     /// A refusal adds its words, 6 pt under the buttons: given to the card, or from the model's answer
     /// state for the card's request. A waiting answer on the Mac draws no words.
     @Test func aRefusalIsDrawnUnderTheButtons() async throws {

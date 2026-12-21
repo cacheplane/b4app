@@ -23,6 +23,8 @@ struct SidebarCard: View {
   /// A fixed frame to draw the edge with, in place of the live one: for a picture of a card at one
   /// moment. The app never sets it.
   private let edge: CalloutEdgeFrame?
+  /// Whether the list holds the answer buttons because it has just changed (`AnswerHold`).
+  private let answersHeld: Bool
   /// The answer button the owner pressed, which shows its progress while the answer is on its way. A
   /// caller may give one, for a picture of a card at one moment; the app never does.
   @State private var pressed: CardButton?
@@ -31,7 +33,8 @@ struct SidebarCard: View {
 
   init(
     model: WorkspaceModel, thread: ConversationThread, project: String?, content: CardContent? = nil,
-    refusal: ControlState? = nil, pressed: CardButton? = nil, edge: CalloutEdgeFrame? = nil
+    refusal: ControlState? = nil, pressed: CardButton? = nil, edge: CalloutEdgeFrame? = nil,
+    answersHeld: Bool = false
   ) {
     self.model = model
     self.thread = thread
@@ -40,6 +43,7 @@ struct SidebarCard: View {
     self.refusal = refusal
     _pressed = State(initialValue: pressed)
     self.edge = edge
+    self.answersHeld = answersHeld
   }
 
   static let radius: CGFloat = 10
@@ -88,13 +92,15 @@ struct SidebarCard: View {
     model.dismissCard(thread)
   }
 
-  /// Whether `button` is an answer that cannot be pressed now: the model is busy, or its request's
-  /// answer is on its way. Open, Review and Answer only open the thread and are never disabled.
-  static func disables(_ button: CardButton, model: WorkspaceModel) -> Bool {
+  /// Whether `button` is an answer that cannot be pressed now: the list holds the answers because it
+  /// has just changed (`held`), the model is busy, or its request's answer is on its way. Open, Review
+  /// and Answer only open the thread and are never disabled. The drawn button, a click and the card's
+  /// accessibility action all go by this one rule.
+  static func disables(_ button: CardButton, model: WorkspaceModel, held: Bool = false) -> Bool {
     switch button {
     case .open, .review, .answer: false
     case .allowOnce(let id), .deny(let id), .choice(let id, _, _):
-      model.busy || model.answerStates[id] == .waiting
+      held || model.busy || model.answerStates[id] == .waiting
     }
   }
 
@@ -297,7 +303,7 @@ struct SidebarCard: View {
   }
 
   private func button(_ button: CardButton) -> some View {
-    let disabled = Self.disables(button, model: model)
+    let disabled = Self.disables(button, model: model, held: answersHeld)
     return Button {
       press(button)
     } label: {
@@ -307,13 +313,14 @@ struct SidebarCard: View {
     .disabled(disabled)
   }
 
-  /// Open, Review and Answer open the thread; an answer goes to the model, unless one is on its way.
+  /// Open, Review and Answer open the thread; an answer goes to the model, unless it is disabled. A
+  /// click and the card's accessibility action both come through here.
   private func press(_ button: CardButton) {
     switch button {
     case .open, .review, .answer:
       open()
     case .allowOnce, .deny, .choice:
-      guard !Self.disables(button, model: model) else { return }
+      guard !Self.disables(button, model: model, held: answersHeld) else { return }
       pressed = button
       Task {
         await model.answerFromList(button)

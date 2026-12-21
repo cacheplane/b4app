@@ -165,8 +165,9 @@
     }
 
     /// A model whose one thread waits on a command approval, with its brief read.
-    private static func briefed() async throws -> (WorkspaceModel, ConversationThread) {
-      let transport = ScriptedTransport()
+    private static func briefed(
+      _ transport: ScriptedTransport = ScriptedTransport()
+    ) async throws -> (WorkspaceModel, ConversationThread) {
       let thread = ListFixture.approving
       let request = RuntimeRequest(
         id: "r1", nativeRequestId: "n-r1", threadId: thread.id, adapterGeneration: 1, kind: .commandApproval,
@@ -255,6 +256,142 @@
       #expect(card > fallback.fittingSize.height)
       #expect(Self.height(model, layout) == card)
       await model.disconnect()
+    }
+
+    // MARK: The answer hold
+
+    private static func watched(
+      _ identities: [String], _ contents: [String: CardContent] = [:], refusals: [String: String] = [:]
+    ) -> SidebarList.Motion {
+      SidebarList.Motion(identities: identities, contents: contents, refusals: refusals)
+    }
+
+    private static func approval(_ requestId: String) -> CardContent {
+      CardContent(
+        ask: "Wants to run a command.", chip: "ls -la", directory: "/tmp",
+        buttons: [.allowOnce(requestId: requestId), .deny(requestId: requestId)], requestId: requestId)
+    }
+
+    /// Any change to what the list draws holds the answer buttons for one second, and drawing the same
+    /// again does not start the second again: a brief replacing the fallback, the next request taking a
+    /// card's place, a card or a row leaving (so the items under it slide up), a new order, a refusal.
+    @Test func anyChangeToTheListHoldsTheAnswersForOneSecond() {
+      #expect(AnswerHold.interval == 1)
+      let start = Date(timeIntervalSince1970: 1_800_000_000)
+      let fallback = CardContent.fallback(reason: "Waiting for your approval")
+      var hold = AnswerHold()
+      #expect(!hold.holds(now: start))
+      let first = Self.watched(
+        ["row-x", "card-a", "card-b"], ["card-a": fallback, "card-b": Self.approval("r1")])
+      hold.note(first, now: start)
+      #expect(hold.holds(now: start))
+      #expect(hold.holds(now: start.addingTimeInterval(0.999)))
+      #expect(!hold.holds(now: start.addingTimeInterval(1)))
+      hold.note(first, now: start.addingTimeInterval(5))
+      #expect(!hold.holds(now: start.addingTimeInterval(5)))
+
+      let changes: [(String, SidebarList.Motion)] = [
+        (
+          "a brief replaces the fallback",
+          Self.watched(
+            ["row-x", "card-a", "card-b"], ["card-a": Self.approval("r0"), "card-b": Self.approval("r1")])
+        ),
+        (
+          "the next request takes a card's place",
+          Self.watched(
+            ["row-x", "card-a", "card-b"], ["card-a": Self.approval("r2"), "card-b": Self.approval("r1")])
+        ),
+        ("a card leaves", Self.watched(["row-x", "card-b"], ["card-b": Self.approval("r1")])),
+        ("a row above leaves", Self.watched(["card-b"], ["card-b": Self.approval("r1")])),
+        (
+          "a card arrives",
+          Self.watched(["card-c", "card-b"], ["card-c": fallback, "card-b": Self.approval("r1")])
+        ),
+        (
+          "the order changes",
+          Self.watched(["card-b", "card-c"], ["card-c": fallback, "card-b": Self.approval("r1")])
+        ),
+        (
+          "a refusal appears",
+          Self.watched(
+            ["card-b", "card-c"], ["card-c": fallback, "card-b": Self.approval("r1")],
+            refusals: ["card-b": "The runtime refused the answer."])
+        ),
+      ]
+      var at = start.addingTimeInterval(10)
+      for (what, change) in changes {
+        #expect(!hold.holds(now: at), "\(what)")
+        hold.note(change, now: at)
+        #expect(hold.changedAt == at, "\(what)")
+        #expect(hold.holds(now: at), "\(what)")
+        #expect(hold.holds(now: at.addingTimeInterval(0.999)), "\(what)")
+        #expect(!hold.holds(now: at.addingTimeInterval(1)), "\(what)")
+        // A second change inside the second starts it again.
+        at = at.addingTimeInterval(0.5)
+        hold.note(first, now: at)
+        #expect(hold.holds(now: at.addingTimeInterval(0.999)), "\(what)")
+        at = at.addingTimeInterval(10)
+      }
+    }
+
+    /// Performs the hosted card's named accessibility action.
+    private static func perform(_ name: String, in screen: HostedScreen) throws -> Bool {
+      let card = try #require(screen.element("thread-card"))
+      let action = try #require(card.customActions.first { $0.name == name })
+      if let handler = action.handler { return handler() }
+      guard let target = action.target as? NSObject, let selector = action.selector else { return false }
+      target.perform(selector, with: action)
+      return true
+    }
+
+    /// Whether the model started an answer, once what a press started has had its turn.
+    private static func answerStarted(_ model: WorkspaceModel, _ transport: ScriptedTransport) async -> Bool {
+      for _ in 0..<200 where model.answerStates["r1"] == nil { await Task.yield() }
+      return model.answerStates["r1"] != nil || !transport.recorded(.requestRespond).isEmpty
+    }
+
+    /// The card's accessibility action goes through the same guard as a click: while the list holds the
+    /// answers, Allow once sends nothing; once it does not, the same action sends the answer.
+    @Test func aHeldCardsAccessibilityActionSendsNothing() async throws {
+      let transport = ScriptedTransport()
+      transport.script(.requestRespond, [.hold])
+      let (model, thread) = try await Self.briefed(transport)
+      let content = model.cardContent(for: thread)
+      #expect(content.buttons == [.allowOnce(requestId: "r1"), .deny(requestId: "r1")])
+      for held in [true, false] {
+        let screen = HostedScreen(
+          SidebarCard(
+            model: model, thread: thread, project: nil, content: content, edge: .rest, answersHeld: held
+          )
+          .padding(.horizontal, ThreadRow.sidebarPadding).frame(width: LLA.Metrics.sidebarWidth),
+          size: CGSize(width: 240, height: 200))
+        defer { screen.close() }
+        try await screen.until("the card") { screen.has("thread-card") }
+        #expect(try Self.perform("Allow once", in: screen))
+        #expect(await Self.answerStarted(model, transport) == !held, "held \(held)")
+      }
+      #expect(transport.recorded(.requestRespond).count == 1)
+      await model.disconnect()
+    }
+
+    /// The list holds its cards' answers from the pass that draws a change: with a long interval the
+    /// card's Allow once sends nothing, and with none it sends the answer.
+    @Test func theListHoldsItsCardsAnswers() async throws {
+      for (interval, held) in [(3600.0, true), (0.0, false)] {
+        let transport = ScriptedTransport()
+        transport.script(.requestRespond, [.hold])
+        let (model, _) = try await Self.briefed(transport)
+        let layout = model.sidebarLayout(filter: nil, collapsed: [])
+        let screen = HostedScreen(
+          SidebarList(model: model, layout: layout, collapsed: .constant([]), holdInterval: interval)
+            .padding(.horizontal, ThreadRow.sidebarPadding).frame(width: LLA.Metrics.sidebarWidth),
+          size: CGSize(width: 240, height: 300))
+        defer { screen.close() }
+        try await screen.until("the card") { screen.has("thread-card") }
+        #expect(try Self.perform("Allow once", in: screen))
+        #expect(await Self.answerStarted(model, transport) == !held, "interval \(interval)")
+        await model.disconnect()
+      }
     }
 
     /// The layout's cards, each measured as the sidebar draws it, and the 6 pt between them.

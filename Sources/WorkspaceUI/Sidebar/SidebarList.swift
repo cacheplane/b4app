@@ -17,11 +17,26 @@ struct SidebarList: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   /// Whether changes animate: off until the list has drawn the connected model's threads once.
   @State private var animates = false
+  /// When the list last changed, which holds the cards' answer buttons. Kept outside the view's state:
+  /// it is noted while the list is drawn, in the same pass as the change it holds for.
+  @State private var hold: HoldBox
+  /// The change whose hold has run out: set only to draw the list again with its buttons live.
+  @State private var holdEnded: Date?
 
-  init(model: WorkspaceModel, layout: SidebarLayout, collapsed: Binding<Set<String>>) {
+  /// `holdInterval` is how long a change holds the answer buttons; only a test gives another.
+  init(
+    model: WorkspaceModel, layout: SidebarLayout, collapsed: Binding<Set<String>>,
+    holdInterval: TimeInterval = AnswerHold.interval
+  ) {
     self.model = model
     self.layout = layout
     _collapsed = collapsed
+    _hold = State(initialValue: HoldBox(AnswerHold(interval: holdInterval)))
+  }
+
+  private final class HoldBox {
+    var value: AnswerHold
+    init(_ value: AnswerHold) { self.value = value }
   }
 
   /// Above a heading, unless it is the list's first item.
@@ -84,9 +99,12 @@ struct SidebarList: View {
   var body: some View {
     let items = layout.items
     let contents = Self.contents(model: model, items: items)
+    let motion = Self.motion(
+      items, contents: contents, refusals: Self.refusals(model: model, contents: contents))
+    let held = answersHeld(for: motion)
     VStack(alignment: .leading, spacing: 0) {
       ForEach(Array(items.enumerated()), id: \.element.identity) { index, item in
-        self.item(item, content: contents[item.identity])
+        self.item(item, content: contents[item.identity], held: held)
           .padding(.top, Self.space(above: item, after: index > 0 ? items[index - 1] : nil))
           // Always the real transition: an item keeps the transition it appeared with, so one given none
           // while the list did not animate yet (every row of the first load) vanished at once the first
@@ -95,10 +113,7 @@ struct SidebarList: View {
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
-    .animation(
-      animates ? SidebarMotion.animation(reduceMotion: reduceMotion) : nil,
-      value: Self.motion(items, contents: contents, refusals: Self.refusals(model: model, contents: contents))
-    )
+    .animation(animates ? SidebarMotion.animation(reduceMotion: reduceMotion) : nil, value: motion)
     // Until the list animates, nothing in it does: the fades carry their own animation, and this keeps
     // the threads' first load from fading in.
     .transaction { if !animates { $0.disablesAnimations = true } }
@@ -112,12 +127,30 @@ struct SidebarList: View {
       await Task.yield()
       animates = true
     }
+    // Draws the list again when the hold runs out, so the answer buttons come back.
+    .task(id: hold.value.changedAt) {
+      while let until = hold.value.until, Date.now < until {
+        try? await Task.sleep(for: .seconds(until.timeIntervalSinceNow))
+        if Task.isCancelled { return }
+      }
+      holdEnded = hold.value.changedAt
+    }
   }
 
-  @ViewBuilder private func item(_ item: SidebarLayout.Item, content: CardContent?) -> some View {
+  /// Notes what this pass draws and says whether the cards' answer buttons are held: decided in the
+  /// pass that draws a change, so a changed card is never drawn with live answers.
+  private func answersHeld(for motion: Motion) -> Bool {
+    // Read so that the hold running out draws the list again.
+    _ = holdEnded
+    let now = Date.now
+    hold.value.note(motion, now: now)
+    return hold.value.holds(now: now)
+  }
+
+  @ViewBuilder private func item(_ item: SidebarLayout.Item, content: CardContent?, held: Bool) -> some View {
     switch item {
     case .card(let thread, let project):
-      SidebarCard(model: model, thread: thread, project: project, content: content)
+      SidebarCard(model: model, thread: thread, project: project, content: content, answersHeld: held)
     case .row(let thread, _):
       SidebarRow(model: model, thread: thread)
     case .gap(_, let height):
@@ -155,4 +188,33 @@ struct SidebarList: View {
       }
     }
   }
+}
+
+/// Holds every card's answer buttons (Allow once, Deny, a choice) for `interval` after anything the
+/// list draws changes: which items it has, their order, what a card says or a card's refusal, all that
+/// `SidebarList.Motion` watches. So a press can land only on a request that has been on the card, in
+/// its place, for that long: not on the request that took an answered one's place, not on a choice
+/// that replaced the fallback's Open, and not on the card that slid under the pointer when the one
+/// above it left. Open, Review and Answer only open the thread and are never held.
+struct AnswerHold {
+  /// How long a change holds the answer buttons.
+  static let interval: TimeInterval = 1
+
+  var interval: TimeInterval = AnswerHold.interval
+  /// What the list drew last, and when that first differed from what it drew before.
+  private(set) var watched: SidebarList.Motion?
+  private(set) var changedAt: Date?
+
+  /// Notes what the list draws now. A difference from what it drew before starts the interval again;
+  /// drawing the same again does not.
+  mutating func note(_ motion: SidebarList.Motion, now: Date) {
+    guard motion != watched else { return }
+    watched = motion
+    changedAt = now
+  }
+
+  /// When the hold ends, once the list has drawn anything.
+  var until: Date? { changedAt?.addingTimeInterval(interval) }
+
+  func holds(now: Date) -> Bool { until.map { now < $0 } ?? false }
 }
