@@ -220,8 +220,11 @@ final class HistoricalCacheSmokeTests: XCTestCase {
   }
 
   @MainActor private func select(_ title: String, draft: String, app: XCUIApplication) throws {
-    let row = app.buttons.matching(identifier: "thread-row").matching(
-      NSPredicate(format: "label CONTAINS %@", title)
+    // A thread that needs the owner (the historical one waits on an approval) is a card, not a row.
+    let row = app.buttons.matching(
+      NSPredicate(
+        format: "(identifier == %@ OR identifier == %@) AND label CONTAINS %@", "thread-row", "thread-card",
+        title)
     ).firstMatch
     try requireElement(row, in: app, timeout: 30)
     row.click()
