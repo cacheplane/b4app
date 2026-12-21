@@ -465,8 +465,9 @@ struct FlatThreadList: View {
 
 /// A "By environment" group's heading (decision 9): the name at 12 pt, weight 500, muted, where thread
 /// titles start; no count and no rule. A 28 pt row on the Mac, 44 on the phone. Activating it collapses
-/// or expands the group. A collapsed group shows its most urgent thread's mark in the marks' column,
-/// acknowledged only when every thread in that state is. On the Mac, under the pointer, the name turns
+/// or expands the group. On the phone a collapsed group shows its most urgent thread's mark in the
+/// marks' column, acknowledged (not pulsing) only when every thread in that state is; on the Mac it shows
+/// the roll-up's mark, which never pulses, and its time. On the Mac, under the pointer, the name turns
 /// ink, a chevron appears beside it, and a new-thread button takes the mark's column; on the phone a
 /// long press offers "New thread here". Either opens the composer in the group's environment, or with
 /// no folder under "No folder".

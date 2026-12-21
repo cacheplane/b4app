@@ -755,7 +755,7 @@ private final class BackgroundWindow: NSWindow {
   }
 
   /// Full-size rows in each of the six states with that state's status, a title and a status that both
-  /// truncate, a running and a failed accessory, then three tiny quiet rows, on the Mac's 240 pt
+  /// truncate, a running and a failed accessory, then three quiet rows, on the Mac's 240 pt
   /// sidebar; and the same rows at an accessibility text size on the phone's 390 pt width, where the
   /// lines wrap, the status takes two lines and the accessories a third.
   @Test func twoLineRows() async throws {
@@ -789,7 +789,7 @@ private final class BackgroundWindow: NSWindow {
           accessories: [failed, running], metrics: metrics)
         ForEach(0..<3) { index in
           ThreadRowContent(
-            title: "Quiet thread \(index + 1)", state: .quiet, size: .quiet, tiny: true, metrics: metrics)
+            title: "Quiet thread \(index + 1)", state: .quiet, size: .quiet, metrics: metrics)
         }
       }
       .padding(.horizontal, ThreadRow.fillInset + ThreadRow.contentInset)

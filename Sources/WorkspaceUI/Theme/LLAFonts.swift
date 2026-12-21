@@ -188,9 +188,6 @@ public enum LLAFont {
   public static var row: Font { sans(scale.row, relativeTo: scale.rowStyle) }
   public static var rowMedium: Font { sans(scale.row, weight: .medium, relativeTo: scale.rowStyle) }
   public static var rowStrong: Font { sans(scale.row, weight: .semibold, relativeTo: scale.rowStyle) }
-  /// A tiny thread row's title (the Mac's quiet rows), 11 pt on every platform.
-  public static var rowTiny: Font { sans(11, relativeTo: .caption2) }
-  public static var rowTinyMedium: Font { sans(11, weight: .medium, relativeTo: .caption2) }
   /// A background task tile's clock, outcome, command and URL.
   public static var tileTime: Font { mono(24, weight: .semibold, relativeTo: .title2) }
   public static var tileOutcome: Font { sans(17, weight: .semibold, relativeTo: .headline) }

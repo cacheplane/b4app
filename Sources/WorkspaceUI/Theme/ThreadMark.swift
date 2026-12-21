@@ -29,7 +29,7 @@ public struct ThreadMark: View {
   let tiny: Bool
   let ink: Color
 
-  /// `tiny` draws in the 8 pt box of a tiny row (`LLA.Metrics.markTiny`); the shapes keep their
+  /// `tiny` draws in the 8 pt box of the phone's tab strip (`LLA.Metrics.markTiny`); the shapes keep their
   /// proportions. `box` is the side of the box in points, for a surface that draws the family larger
   /// (a connection's 16 pt icon); `nil` is 12, or 8 when `tiny`. `ink` is what the mark draws in ink,
   /// for a mark on an ink fill (the Mac sidebar's pressed tile); the working arc keeps its lime.

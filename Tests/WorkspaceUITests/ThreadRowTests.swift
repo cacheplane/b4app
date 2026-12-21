@@ -100,7 +100,7 @@ import WorkspaceProtocol
     #expect(phone.statusSize >= 11 && phone.accessoryText >= 11)
     #expect(ThreadRowMetrics.current == .mac)  // this target runs on the Mac
     // The quiet rows are unchanged.
-    #expect(LLA.Metrics.threadRowTiny == 20 && LLA.Metrics.threadRow == 28)
+    #expect(LLA.Metrics.threadRow == 28)
   }
 
   private static func thread(in state: ThreadState) -> ConversationThread {
@@ -187,7 +187,6 @@ import WorkspaceProtocol
     }
 
     @Test func aQuietRowIsOneLine() {
-      #expect(Self.height(ThreadRowContent(title: "Quiet", state: .quiet, size: .quiet, tiny: true)) == 20)
       #expect(Self.height(ThreadRowContent(title: "Quiet", state: .quiet, size: .quiet)) == 28)
     }
 
