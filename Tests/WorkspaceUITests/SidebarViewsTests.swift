@@ -124,8 +124,8 @@
       #expect(SidebarMotion.removalFade(reduceMotion: false) == .easeOut(duration: 0.24))
     }
 
-    /// Needs you first over the fixture: three cards (drawn as rows for now), 8 pt, the finished row,
-    /// 14 pt, two working rows, 14 pt, three quiet rows; rows 1 pt apart.
+    /// Needs you first over the fixture: three cards 6 pt apart, 8 pt, the finished row, 14 pt, two
+    /// working rows, 14 pt, three quiet rows; rows 1 pt apart.
     @Test func theListDrawsItsRowsAndGaps() async throws {
       let model = try await ListFixture.model(extra: [ListFixture.approving])
       let layout = model.sidebarLayout(filter: nil, collapsed: [])
@@ -134,8 +134,8 @@
           "card-approving", "card-asks", "card-failed", "gap-cards", "row-unread", "gap-working",
           "row-pinned", "row-busy", "gap-quiet", "row-quiet", "row-copy", "row-loose",
         ])
-      let rows: CGFloat = 9 * SidebarRow.height + 5 * LLA.Metrics.rowGap
-      #expect(Self.height(model, layout) == rows + 8 + 14 + 14)
+      let rows: CGFloat = 6 * SidebarRow.height + 3 * LLA.Metrics.rowGap
+      #expect(Self.height(model, layout) == Self.cardsHeight(model, layout) + 8 + rows + 14 + 14)
       // Filtered to the working threads: two rows.
       let working = model.sidebarLayout(filter: .working, collapsed: [])
       #expect(Self.height(model, working) == 2 * SidebarRow.height + LLA.Metrics.rowGap)
@@ -157,11 +157,25 @@
           "heading-\(ListFixture.marketing)", "row-busy", "row-copy",
           "heading-\(ListLayout.Group.noFolderId)", "row-loose",
         ])
-      let cards = 2 * SidebarRow.height + LLA.Metrics.rowGap
+      let cards = Self.cardsHeight(model, layout)
       let headings = 3 * EnvironmentHeading.height + 6 + 6
       let rows = 3 * SidebarRow.height + LLA.Metrics.rowGap
       #expect(Self.height(model, layout) == cards + 8 + 6 + headings + rows)
       await model.disconnect()
+    }
+
+    /// The layout's cards, each measured as the sidebar draws it, and the 6 pt between them.
+    private static func cardsHeight(_ model: WorkspaceModel, _ layout: SidebarLayout) -> CGFloat {
+      var heights: [CGFloat] = []
+      for case .card(let thread, let project) in layout.items {
+        let host = NSHostingView(
+          rootView: SidebarCard(model: model, thread: thread, project: project)
+            .padding(.horizontal, ThreadRow.sidebarPadding)
+            .frame(width: LLA.Metrics.sidebarWidth))
+        host.layoutSubtreeIfNeeded()
+        heights.append(host.fittingSize.height)
+      }
+      return heights.reduce(0, +) + CGFloat(max(heights.count - 1, 0)) * SidebarCard.gap
     }
 
     private static func height(_ model: WorkspaceModel, _ layout: SidebarLayout) -> CGFloat {
@@ -177,64 +191,6 @@
 
     @Test func theMacMenuHasNoQuietThreadsPicker() {
       #expect(!ViewOptions.showsQuietThreads)
-    }
-  }
-
-  /// Test helper. Renders a view with `ImageRenderer` at 4x in a colour scheme and reads its pixels.
-  @MainActor enum SidebarPixels {
-    /// A colour as 8-bit sRGB components.
-    struct RGB: Equatable, CustomStringConvertible {
-      var red: Int
-      var green: Int
-      var blue: Int
-
-      init(red: Int, green: Int, blue: Int) {
-        self.red = red
-        self.green = green
-        self.blue = blue
-      }
-
-      /// The palette pair's value in `scheme`.
-      init(_ pair: LLA.Dynamic, _ scheme: ColorScheme) {
-        let hex = scheme == .dark ? pair.dark : pair.light
-        self.init(red: Int(hex >> 16 & 0xFF), green: Int(hex >> 8 & 0xFF), blue: Int(hex & 0xFF))
-      }
-
-      var description: String { String(format: "#%02X%02X%02X", red, green, blue) }
-    }
-
-    private static let scale: CGFloat = 4
-
-    private static func bitmap<V: View>(_ view: V, scheme: ColorScheme) -> NSBitmapImageRep? {
-      let renderer = ImageRenderer(content: view.environment(\.colorScheme, scheme))
-      renderer.scale = scale
-      guard let image = renderer.cgImage else { return nil }
-      return NSBitmapImageRep(cgImage: image)
-    }
-
-    /// The opaque colour at `point`, in the view's own points from its top-left; nil where nothing
-    /// opaque is drawn. The renderer draws in sRGB; `colorAt` tags the components as calibrated RGB
-    /// without converting them, so they are read as they are.
-    static func rgb<V: View>(of view: V, at point: CGPoint, scheme: ColorScheme) -> RGB? {
-      guard let rep = bitmap(view, scheme: scheme),
-        let colour = rep.colorAt(x: Int(point.x * scale), y: Int(point.y * scale)),
-        colour.alphaComponent > 0.99
-      else { return nil }
-      return RGB(
-        red: Int((colour.redComponent * 255).rounded()), green: Int((colour.greenComponent * 255).rounded()),
-        blue: Int((colour.blueComponent * 255).rounded()))
-    }
-
-    /// The most opaque pixel's alpha (0 to 1) inside `rect`, in the view's own points.
-    static func maxAlpha<V: View>(of view: V, in rect: CGRect) -> CGFloat {
-      guard let rep = bitmap(view, scheme: .light) else { return 0 }
-      var most: CGFloat = 0
-      for x in Int(rect.minX * scale)..<Int(rect.maxX * scale) {
-        for y in Int(rect.minY * scale)..<Int(rect.maxY * scale) {
-          most = max(most, rep.colorAt(x: x, y: y)?.alphaComponent ?? 0)
-        }
-      }
-      return most
     }
   }
 #endif

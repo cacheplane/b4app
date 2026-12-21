@@ -5,9 +5,10 @@ import WorkspaceProtocol
 /// the gaps between sections: one stack keyed by each item's identity, so what enters or leaves eases
 /// (`SidebarMotion`) and a thread that changes state leaves its old place and enters its new one. Under
 /// Reduce Motion no change animates the layout, so no row slides: what leaves goes at once and what
-/// enters fades in. Rows are 1 pt apart, a heading has 6 pt above it, and the empty line 22. The first
-/// drawing of a window, and the threads' first load, are not animated and fade nothing in. A plain stack, not `List`: a List drew nothing in the
-/// macOS 26 split-view sidebar (see `SidebarView`).
+/// enters fades in. Cards are 6 pt apart and rows 1 pt, a heading has 6 pt above it, and the empty line
+/// 22. The first drawing of a window, and the threads' first load, are not animated and fade nothing
+/// in. A plain stack, not `List`: a List drew nothing in the macOS 26 split-view sidebar (see
+/// `SidebarView`).
 struct SidebarList: View {
   @Bindable var model: WorkspaceModel
   let layout: SidebarLayout
@@ -28,14 +29,21 @@ struct SidebarList: View {
   /// Above the empty line.
   static let emptySpace: CGFloat = 22
 
-  /// The space above `item`, after `previous`: 1 pt between two rows (a card is drawn as a row for now),
-  /// 6 pt above a heading, 22 above the empty line, nothing at the top, after a gap or under a heading.
+  /// The space above `item`, after `previous`: 6 pt between two cards, 1 pt between two rows (or a row
+  /// and a card), 6 pt above a heading, 22 above the empty line, nothing at the top, after a gap or
+  /// under a heading.
   static func space(above item: SidebarLayout.Item, after previous: SidebarLayout.Item?) -> CGFloat {
     switch item {
     case .empty: return emptySpace
     case .gap: return 0
     case .heading: return previous == nil ? 0 : headingSpace
-    case .card, .row:
+    case .card:
+      switch previous {
+      case .card?: return SidebarCard.gap
+      case .row?: return LLA.Metrics.rowGap
+      case .gap?, .heading?, .empty?, nil: return 0
+      }
+    case .row:
       switch previous {
       case .card?, .row?: return LLA.Metrics.rowGap
       case .gap?, .heading?, .empty?, nil: return 0
@@ -71,9 +79,8 @@ struct SidebarList: View {
 
   @ViewBuilder private func item(_ item: SidebarLayout.Item) -> some View {
     switch item {
-    case .card(let thread, _):
-      // Drawn as a row until cards have their own view.
-      SidebarRow(model: model, thread: thread)
+    case .card(let thread, let project):
+      SidebarCard(model: model, thread: thread, project: project)
     case .row(let thread, _):
       SidebarRow(model: model, thread: thread)
     case .gap(_, let height):
