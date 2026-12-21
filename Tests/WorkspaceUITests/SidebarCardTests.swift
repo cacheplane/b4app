@@ -522,7 +522,8 @@
     }
 
     /// A refusal adds its words, 6 pt under the buttons: given to the card, or from the model's answer
-    /// state for the card's request. A waiting answer on the Mac draws no words.
+    /// state for the card's request. A waiting answer on the Mac draws no words. The words take up to
+    /// four lines, so a refusal's advice is not cut where it starts.
     @Test func aRefusalIsDrawnUnderTheButtons() async throws {
       let model = try await ListFixture.model()
       let thread = try #require(model.threads.first { $0.id == "asks" })
@@ -532,15 +533,67 @@
             model: model, thread: thread, project: nil, content: Self.command(), refusal: refusal, edge: .rest
           ))
       }
+      func lines(_ words: String) -> CGFloat {
+        let text = Text(words).font(LLAFont.sans(SidebarCard.detailSize, relativeTo: .caption2))
+          .lineHeight(.exact(points: SidebarCard.detailLine)).fixedSize(horizontal: false, vertical: true)
+        return Self.fitted(text, width: Self.textWidth).height / SidebarCard.detailLine
+      }
       let plain = card()
       let line = SidebarCard.refusalSpacing + SidebarCard.detailLine
+      #expect(SidebarCard.refusalLines == 4)
       #expect(card(.failed("The runtime refused the answer.")) - plain == line)
       #expect(card(.notConfirmed) - plain > line)
+      // A real refusal, with its advice: whole, in the three or four lines it takes.
+      let advice =
+        "A turn is still reconciling on this thread. Wait for it to finish or stop it first. [protocol_invalid]"
+      #expect((3...4).contains(lines(advice)))
+      #expect(
+        card(.failed(advice)) - plain == SidebarCard.refusalSpacing + lines(advice) * SidebarCard.detailLine)
+      // Longer than four lines stops at four.
+      let long = String(repeating: "The runtime refused the answer and said why at length. ", count: 6)
+      #expect(lines(long) > 4)
+      #expect(card(.failed(long)) - plain == SidebarCard.refusalSpacing + 4 * SidebarCard.detailLine)
       model.answerStates["r1"] = .waiting
       #expect(card() == plain)
       model.answerStates["r1"] = .failed("The runtime refused the answer.")
       #expect(card() - plain == line)
       await model.disconnect()
+    }
+
+    /// A question whose choices are on the card is drawn whole; any other ask stops at three lines.
+    @Test func aQuestionWithItsChoicesIsDrawnWhole() async throws {
+      let model = try await ListFixture.model()
+      let thread = try #require(model.threads.first { $0.id == "asks" })
+      let question =
+        "Should the migration keep the old column for one more release, or drop it now and rebuild the mirror?"
+      #expect(question.count <= CardContent.choiceQuestionLimit)
+      let choices = ["Keep it", "Drop it"].map {
+        CardButton.choice(requestId: "r1", questionId: "q", label: $0)
+      }
+      func card(whole: Bool) -> CGFloat {
+        var content = CardContent(ask: question, buttons: choices, requestId: "r1")
+        content.askWhole = whole
+        return Self.height(
+          SidebarCard(model: model, thread: thread, project: nil, content: content, edge: .rest))
+      }
+      let text = Text(question).font(LLAFont.sans(11.5, relativeTo: .caption))
+        .lineHeight(.exact(points: SidebarCard.askLine)).fixedSize(horizontal: false, vertical: true)
+      let lines = Self.fitted(text, width: Self.textWidth).height / SidebarCard.askLine
+      #expect(lines > 3)
+      let rest =
+        2 * SidebarCard.padding + SidebarCard.headerHeight + SidebarCard.askSpacing
+        + SidebarCard.buttonsSpacing + SidebarCard.buttonHeight
+      #expect(card(whole: true) == rest + lines * SidebarCard.askLine)
+      #expect(card(whole: false) == rest + 3 * SidebarCard.askLine)
+      await model.disconnect()
+    }
+
+    /// The refusal's full words are in the card's label, however many lines the card draws.
+    @Test func theCardSpeaksARefusalInFull() {
+      let long = String(repeating: "The runtime refused the answer and said why at length. ", count: 6)
+      let label = SidebarCard.accessibilityLabel(
+        "Thread", reason: "Waiting for your approval", content: Self.command(), refusal: .failed(long))
+      #expect(label.hasSuffix(long))
     }
 
     @Test func theCardSpeaksItsCommandAndOffersItsButtonsAsActions() async throws {

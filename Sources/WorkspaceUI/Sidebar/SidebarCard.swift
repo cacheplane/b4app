@@ -4,7 +4,8 @@ import WorkspaceProtocol
 /// A thread that needs the owner, as a card in the Mac sidebar's list. On a continuous radius-10 fill
 /// spanning x 8 to 232: the project's name under "By environment", the header (mark, title on one line,
 /// the waiting time in ink, and a × that hides the card until the thread has newer activity), the ask
-/// in up to three muted lines under the title, then what `CardContent` adds: the command in a chip, the
+/// in up to three muted lines under the title (whole for a question whose choices are on the card),
+/// then what `CardContent` adds: the command in a chip, the
 /// directory it runs in, "and N more", the buttons, and a refused answer's words. The card only draws
 /// what its content decided; an answer button forwards to `answerFromList`. The fill is `bg` in light,
 /// with two faint shadows on the shape only; in dark it is `surfaceRaised` with no shadow. `calloutEdge`
@@ -58,7 +59,8 @@ struct SidebarCard: View {
   /// The project's line, above the header, and the space under it.
   static let projectLine: CGFloat = 14
   static let projectSpacing: CGFloat = 2
-  /// The ask: 11.5 pt on a 16 pt line, at most three lines, under the header.
+  /// The ask: 11.5 pt on a 16 pt line, under the header, at most three lines unless the content says
+  /// to draw it whole.
   static let askLine: CGFloat = 16
   static let askLines = 3
   static let askSpacing: CGFloat = 2
@@ -80,9 +82,10 @@ struct SidebarCard: View {
   /// A secondary button's fill in dark, ink at this opacity: there the card is `surfaceRaised` itself,
   /// so the capsule is raised from it this way. In light it is `surfaceRaised`.
   static let secondaryFillDark: Double = 0.1
-  /// A refusal's words: under the buttons, at most two lines.
+  /// A refusal's words: under the buttons, at most four lines, with all of them in its tooltip and
+  /// in what the card speaks.
   static let refusalSpacing: CGFloat = 6
-  static let refusalLines = 2
+  static let refusalLines = 4
   /// The ×'s square.
   static let dismissSide: CGFloat = 14
   /// The selected card's header tint, of ink.
@@ -200,7 +203,7 @@ struct SidebarCard: View {
             .font(LLAFont.sans(11.5, relativeTo: .caption))
             .lineHeight(.exact(points: Self.askLine))
             .foregroundStyle(LLA.Color.muted)
-            .lineLimit(Self.askLines)
+            .lineLimit(content.askWhole ? nil : Self.askLines)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, Self.askSpacing)
@@ -321,6 +324,7 @@ struct SidebarCard: View {
           .lineLimit(Self.refusalLines)
           .fixedSize(horizontal: false, vertical: true)
           .padding(.top, Self.refusalSpacing)
+          .help(refusal.label)
       }
     }
   }

@@ -207,6 +207,70 @@ import WorkspaceProtocol
     #expect(make([asked]).buttons == [.answer])
   }
 
+  /// A question's choices are on the card only when the card shows the whole decision: a question of
+  /// at most 120 characters with no line break, and options with no descriptions (the card draws
+  /// none). Then the ask is drawn whole, with no line limit.
+  @Test(arguments: [
+    ("short", true), ("120 characters", true), ("121 characters", false), ("a line break", false),
+    ("a carriage return", false), ("an empty question", false), ("a described option", false),
+    ("every option described", false), ("a blank description", true), ("a label with a line break", false),
+  ])
+  func aQuestionsChoicesNeedTheWholeDecisionOnTheCard(_ variant: String, _ offered: Bool) {
+    var fields: [String: JSONValue] = [:]
+    switch variant {
+    case "120 characters": fields["question"] = .string(String(repeating: "q", count: 120))
+    case "121 characters": fields["question"] = .string(String(repeating: "q", count: 121))
+    case "a line break": fields["question"] = "Deploy now?\nThis also drops the old table."
+    case "a carriage return": fields["question"] = "Deploy now?\rThis also drops the old table."
+    case "an empty question": fields["question"] = ""
+    case "a described option":
+      fields["options"] = [
+        ["label": "Yes", "description": ""], ["label": "No", "description": "Keeps the old table."],
+      ]
+    case "every option described":
+      fields["options"] = [
+        ["label": "red", "description": "warm"], ["label": "blue", "description": "cool"],
+      ]
+    case "a blank description": fields["options"] = [["label": "Yes"], ["label": "No", "description": ""]]
+    case "a label with a line break": fields["options"] = options(["Yes", "No\nreally"])
+    default: break
+    }
+    let content = make([question(fields)])
+    #expect(CardContent.choiceQuestionLimit == 120)
+    #expect((content.buttons != [.answer]) == offered, "\(variant)")
+    #expect(content.buttons.count == (offered ? 2 : 1), "\(variant)")
+    #expect(content.askWhole == offered, "\(variant)")
+  }
+
+  @Test(arguments: [
+    ("Ship it?", true), (String(repeating: "q", count: 120), true),
+    (String(repeating: "q", count: 121), false),
+    ("Ship it?\nIt drops the table.", false),
+  ])
+  func anAsyncQuestionsChoicesFollowTheSameRule(_ title: String, _ offered: Bool) {
+    let asked = request(
+      .userQuestion,
+      details: AsyncQuestions.requestPayload(
+        itemId: "item", questions: [["title": .string(title), "options": ["Yes", "No"]]]))
+    let content = make([asked])
+    #expect(content.ask == title)
+    #expect((content.buttons != [.answer]) == offered)
+    #expect(content.askWhole == offered)
+  }
+
+  /// Only a question with its choices on the card is drawn whole: every other ask keeps three lines.
+  @Test func onlyAQuestionWithChoicesIsDrawnWhole() throws {
+    let requests = try fixture()
+    for index in 0..<5 { #expect(!make([requests[index]]).askWhole, "\(index)") }
+    #expect(make([requests[5]]).askWhole)
+    #expect(make([requests[6]]).askWhole)
+    #expect(!make([requests[5]], canAnswer: false).askWhole)
+    #expect(!make([requests[5]], runtime: .historical).askWhole)
+    #expect(!make(nil).askWhole)
+    #expect(!make([]).askWhole)
+    #expect(!make(requests, state: .failed).askWhole)
+  }
+
   @Test func theLabelBudgetIsTwentyForTwoAndSixteenForThree() {
     let twenty = make([
       question(["options": options([String(repeating: "a", count: 10), String(repeating: "b", count: 10)])])

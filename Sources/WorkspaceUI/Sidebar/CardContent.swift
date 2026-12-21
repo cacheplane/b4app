@@ -4,8 +4,10 @@ import WorkspaceProtocol
 /// What a card says and offers: a pure function of the thread's state and its brief, the requests it
 /// waits on.
 struct CardContent: Hashable {
-  /// What the thread asks of the owner, up to three lines.
+  /// What the thread asks of the owner, in up to three lines unless `askWhole`.
   var ask: String
+  /// The ask is drawn whole, with no line limit: a question whose choices are on the card.
+  var askWhole = false
   /// The command a command approval would run, in a chip under the ask.
   var chip: String?
   /// The command as the chip's own lines, when the chip can draw all of it (`chipWrap`): the card draws
@@ -76,6 +78,9 @@ enum CardRuntime: Equatable {
 }
 
 extension CardContent {
+  /// The longest question, in characters, whose choices are offered on the card.
+  static let choiceQuestionLimit = 120
+
   /// The chip's width in characters, and its most lines.
   static let chipColumns = 24
   static let chipLineLimit = 2
@@ -171,8 +176,10 @@ extension CardContent {
       let questions = AsyncQuestions.isAsync(request.payload) ? asyncQuestions(request) : questions(request)
       content.ask = nonEmpty(questions.first?.text) ?? "Has a question for you."
       if runtime == .harness && deniable {
-        if questions.count == 1, let only = questions.first, let labels = only.shortChoices {
+        if questions.count == 1, let only = questions.first, let labels = only.cardChoices {
           content.buttons = labels.map { .choice(requestId: id, questionId: only.id, label: $0) }
+          // A choice answers the question, so the card shows all of it.
+          content.askWhole = true
         } else {
           content.buttons = [.answer]
         }
@@ -198,10 +205,17 @@ extension CardContent {
     var text: String
     var options: [String]
     var plain: Bool
+    /// An option says more than its label, which is all a button draws.
+    var described = false
 
-    /// The option labels, when the question is a plain pick of two or three short ones.
-    var shortChoices: [String]? {
-      guard plain, (2...3).contains(options.count), !options.contains(where: \.isEmpty) else { return nil }
+    /// The option labels, when a press on one answers a decision the card shows in full: a plain pick
+    /// of two or three short labels with nothing more to them, for a question of one line's worth of
+    /// words (no line break, at most `choiceQuestionLimit` characters), which the card draws whole.
+    var cardChoices: [String]? {
+      guard plain, !described, (2...3).contains(options.count),
+        !options.contains(where: { $0.isEmpty || $0.contains(where: \.isNewline) }),
+        !text.isEmpty, !text.contains(where: \.isNewline), text.count <= CardContent.choiceQuestionLimit
+      else { return nil }
       let characters = options.reduce(0) { $0 + $1.count }
       return characters <= (options.count == 2 ? 20 : 16) ? options : nil
     }
@@ -219,9 +233,12 @@ extension CardContent {
       let plain =
         !RequestChoices.isMultiSelect(question) && question["isOther"]?.boolValue != true
         && question["isSecret"]?.boolValue != true
+      let described = (question["options"]?.arrayValue ?? []).contains {
+        !($0["description"]?.stringValue ?? "").isEmpty
+      }
       return Question(
         id: question["id"]?.stringValue ?? "", text: question["question"]?.stringValue ?? "",
-        options: options, plain: plain)
+        options: options, plain: plain, described: described)
     }
   }
 }
