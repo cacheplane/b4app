@@ -106,34 +106,7 @@ struct ThreadRowContent: View {
 
   /// The kept accessories, lowest priority first, each exactly its computed width.
   private func run(_ items: [ThreadAccessory]) -> some View {
-    HStack(spacing: metrics.accessorySpacing * scale) {
-      ForEach(items) { item in
-        HStack(spacing: metrics.accessoryInnerGap * scale) {
-          Image(systemName: item.symbol)
-            .font(.system(size: metrics.accessoryGlyph * scale))
-            .foregroundStyle(Self.tint(item.tint))
-            .frame(width: metrics.accessoryGlyph * scale, height: metrics.accessoryGlyph * scale)
-          if !item.text.isEmpty {
-            Text(item.text)
-              .font(LLAFont.rowAccessory)
-              .foregroundStyle(LLA.Color.muted)
-              .lineLimit(1)
-              .fixedSize()
-          }
-        }
-        .frame(
-          width: ThreadAccessoryLayout.width(of: item, metrics: metrics, scale: scale), alignment: .trailing)
-      }
-    }
-    .layoutPriority(1)
-  }
-
-  private static func tint(_ tint: ThreadAccessory.Tint) -> Color {
-    switch tint {
-    case .running: LLA.Color.workingGlyph
-    case .danger: LLA.Color.danger
-    case .muted: LLA.Color.muted
-    }
+    ThreadAccessoryRun(items: items, metrics: metrics, scale: scale)
   }
 
   // MARK: Quiet

@@ -96,8 +96,8 @@ import WorkspaceProtocol
   }
 
   /// A tiny row's mark is drawn in an 8 pt box, a regular one in 12, in every state (quiet keeps its
-  /// empty box). Measured on the drawn mark; the tiny row's 20 pt height is measured on the drawn list
-  /// by `ThreadListHeightTests`.
+  /// empty box). Measured on the drawn mark; the tiny row's 20 pt height is measured on the drawn row by
+  /// `ThreadRowTests`.
   @Test func tinyRowsDrawEightPointMarks() {
     for state in ThreadState.allCases {
       let tiny = NSHostingView(rootView: ThreadMark(state: state, animated: false, tiny: true)).fittingSize
@@ -112,7 +112,6 @@ import WorkspaceProtocol
   /// or none after a heading) replaces it above a list's first row, never adds to it.
   @Test func rowsHaveAHairlineGapThatASectionGapReplaces() {
     #expect(LLA.Metrics.rowGap == 1)
-    #expect(ThreadRows.spacing == LLA.Metrics.rowGap)
     #expect(ThreadListView.gapAbove(isFirst: false, sectionGap: 0) == 1)
     #expect(ThreadListView.gapAbove(isFirst: false, sectionGap: 24) == 1)
     #expect(ThreadListView.gapAbove(isFirst: true, sectionGap: 24) == 24)

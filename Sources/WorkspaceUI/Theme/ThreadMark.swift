@@ -27,18 +27,21 @@ public struct ThreadMark: View {
   let acknowledged: Bool
   let animated: Bool
   let tiny: Bool
+  let ink: Color
 
   /// `tiny` draws in the 8 pt box of a tiny row (`LLA.Metrics.markTiny`); the shapes keep their
   /// proportions. `box` is the side of the box in points, for a surface that draws the family larger
-  /// (a connection's 16 pt icon); `nil` is 12, or 8 when `tiny`.
+  /// (a connection's 16 pt icon); `nil` is 12, or 8 when `tiny`. `ink` is what the mark draws in ink,
+  /// for a mark on an ink fill (the Mac sidebar's pressed tile); the working arc keeps its lime.
   public init(
     state: ThreadState, acknowledged: Bool = false, animated: Bool = true, tiny: Bool = false,
-    box: CGFloat? = nil
+    box: CGFloat? = nil, ink: Color = LLA.Color.ink
   ) {
     self.state = state
     self.acknowledged = acknowledged
     self.animated = animated
     self.tiny = tiny
+    self.ink = ink
     _size = ScaledMetric(
       wrappedValue: box ?? (tiny ? LLA.Metrics.markTiny : LLA.Metrics.mark), relativeTo: .body)
   }
@@ -105,7 +108,7 @@ public struct ThreadMark: View {
       case .approve, .reply, .failed:
         ZStack {
           if movement == .pulse {
-            Circle().strokeBorder(LLA.Color.ink, lineWidth: line(metrics.ringLine))
+            Circle().strokeBorder(ink, lineWidth: line(metrics.ringLine))
               .frame(width: diameter, height: diameter)
               .scaleEffect(moved ? 1.6 : 1.0)
               .opacity(moved ? 0 : 1)
@@ -113,17 +116,17 @@ public struct ThreadMark: View {
           // One filled path with the figure already cut out: no blend mode, so a widget's accented
           // or vibrant rendering cannot lose the hole.
           disc(figure: discFigure, line: line(metrics.figureLine))
-            .foregroundStyle(LLA.Color.ink)
+            .foregroundStyle(ink)
         }
       case .finished:
         ZStack {
-          Circle().strokeBorder(LLA.Color.ink, lineWidth: line(metrics.ringLine))
+          Circle().strokeBorder(ink, lineWidth: line(metrics.ringLine))
             .frame(width: diameter, height: diameter)
-          figure(.check, line: line(metrics.figureLine)).foregroundStyle(LLA.Color.ink)
+          figure(.check, line: line(metrics.figureLine)).foregroundStyle(ink)
         }
       case .working:
         ZStack {
-          Circle().strokeBorder(LLA.Color.ink.opacity(0.22), lineWidth: width)
+          Circle().strokeBorder(ink.opacity(0.22), lineWidth: width)
             .frame(width: diameter, height: diameter)
           Circle()
             .trim(from: 0, to: 0.25)

@@ -1,0 +1,112 @@
+import SwiftUI
+import WorkspaceProtocol
+
+/// The Mac sidebar's list, drawn from `SidebarLayout`, which already decided the items, their order and
+/// the gaps between sections: one stack keyed by each item's identity, so what enters or leaves eases
+/// (`SidebarMotion`) and a thread that changes state leaves its old place and enters its new one. Rows
+/// are 1 pt apart, a heading has 6 pt above it, and the empty line 22. The first drawing of a window,
+/// and the threads' first load, are not animated. A plain stack, not `List`: a List drew nothing in the
+/// macOS 26 split-view sidebar (see `SidebarView`).
+struct SidebarList: View {
+  @Bindable var model: WorkspaceModel
+  let layout: SidebarLayout
+  /// The collapsed projects' group ids: the window's own, stored on this device.
+  @Binding var collapsed: Set<String>
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  /// Whether changes animate: off until the list has drawn the connected model's threads once.
+  @State private var animates = false
+
+  init(model: WorkspaceModel, layout: SidebarLayout, collapsed: Binding<Set<String>>) {
+    self.model = model
+    self.layout = layout
+    _collapsed = collapsed
+  }
+
+  /// Above a heading, unless it is the list's first item.
+  static let headingSpace: CGFloat = 6
+  /// Above the empty line.
+  static let emptySpace: CGFloat = 22
+
+  /// The space above `item`, after `previous`: 1 pt between two rows (a card is drawn as a row for now),
+  /// 6 pt above a heading, 22 above the empty line, nothing at the top, after a gap or under a heading.
+  static func space(above item: SidebarLayout.Item, after previous: SidebarLayout.Item?) -> CGFloat {
+    switch item {
+    case .empty: return emptySpace
+    case .gap: return 0
+    case .heading: return previous == nil ? 0 : headingSpace
+    case .card, .row:
+      switch previous {
+      case .card?, .row?: return LLA.Metrics.rowGap
+      case .gap?, .heading?, .empty?, nil: return 0
+      }
+    }
+  }
+
+  var body: some View {
+    let items = layout.items
+    VStack(alignment: .leading, spacing: 0) {
+      ForEach(Array(items.enumerated()), id: \.element.identity) { index, item in
+        self.item(item)
+          .padding(.top, Self.space(above: item, after: index > 0 ? items[index - 1] : nil))
+          .transition(SidebarMotion.transition(reduceMotion: reduceMotion))
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .animation(
+      animates ? SidebarMotion.animation(reduceMotion: reduceMotion) : nil, value: items.map(\.identity)
+    )
+    // Animation starts once the connected model's threads have been drawn, after this pass; it stops
+    // while the link is down, so a reconnect's reload does not ease in either.
+    .task(id: model.link == .ready) {
+      guard model.link == .ready else {
+        animates = false
+        return
+      }
+      await Task.yield()
+      animates = true
+    }
+  }
+
+  @ViewBuilder private func item(_ item: SidebarLayout.Item) -> some View {
+    switch item {
+    case .card(let thread, _):
+      // Drawn as a row until cards have their own view.
+      SidebarRow(model: model, thread: thread)
+    case .row(let thread, _):
+      SidebarRow(model: model, thread: thread)
+    case .gap(_, let height):
+      Color.clear.frame(height: height).accessibilityHidden(true)
+    case .heading(let group, let isCollapsed, let rollup):
+      heading(group, isCollapsed: isCollapsed, rollup: rollup)
+    case .empty(let text):
+      Text(text)
+        .font(LLAFont.sans(12, relativeTo: .caption))
+        .foregroundStyle(LLA.Color.subtle)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+    }
+  }
+
+  /// A project's heading; clicking it collapses or opens the project. Its context menu opens the
+  /// environment's composer or form (D-212).
+  private func heading(
+    _ group: ListLayout.Group, isCollapsed: Bool, rollup: SidebarLayout.Rollup?
+  )
+    -> some View
+  {
+    EnvironmentHeading(model: model, group: group, isCollapsed: isCollapsed, rollup: rollup) {
+      if isCollapsed { collapsed.remove(group.id) } else { collapsed.insert(group.id) }
+    }
+    .contextMenu {
+      if let id = group.environmentId {
+        Button("New Thread Here", systemImage: "square.and.pencil") {
+          Task { await model.openNewThread(in: group) }
+        }
+        .disabled(model.newThreadEntryReason != nil)
+        Button("Edit Environment\u{2026}", systemImage: "slider.horizontal.3") {
+          model.openEnvironmentForm(id: id)
+        }
+      }
+    }
+  }
+}
