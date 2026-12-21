@@ -764,6 +764,7 @@ One row per checklist item above, in order (280 items). The state is the highest
 | No-folder starts | "No folder" place, default, `folder_gone`, group | Fixture-tested | `NewThreadDraftTests`; `docs/verification/2026-11-15-the-dense-composer-on-screen.md` |
 | Marks and rows (D-204) | Six thread states replace four bands | Fixture-tested | `AttentionTests`, `attention.json` |
 | Marks and rows (D-204) | One mark per state, row, trace, top bar | Fixture-tested | `ThreadMarkTests`, `ThreadRowTests`; `docs/verification/2026-11-11-marks-and-rows.md` |
+| Status marks and step glyphs (D-339, amends D-204, D-217, D-081, D-255) | Disc marks with cut-out figures, step marks, eight step glyphs on step rows, in tasks, connections and the turn badge | Fixture-tested | `ThreadMarkTests.theFigureInADiscIsAHole`, `StepGlyphTests`, `MarkGeometryTests`; `docs/verification/2026-12-20-status-marks-and-step-glyphs.md`; Mac and widget not run, pulse not seen moving |
 | iPhone and composer shape | Detail minimum height bounded (D-047) | Fixture-tested | `DetailMinimumSizeTests`; `docs/verification/2026-10-31-blank-window-on-a-pending-claude-request.md` |
 | iPhone and composer shape | iPhone draws at iOS sizes (D-060) | Fixture-tested | `ThemeTests.phoneTypeScaleMeetsTheHIG` |
 | iPhone and composer shape | Composer is one rounded field (D-061) | Fixture-tested | `ThemeTests.composerChoosesLineOrBox`; `docs/verification/2026-11-01-composer.md` |
