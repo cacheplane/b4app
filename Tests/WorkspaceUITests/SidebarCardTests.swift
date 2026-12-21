@@ -508,6 +508,95 @@
       await model.disconnect()
     }
 
+    /// A click on an answer button the card holds does nothing: it does not fall through to the card,
+    /// whose own click opens the thread. A click on the same button when it is live starts the answer,
+    /// and a click on the card's title opens the thread.
+    @Test func aClickOnAHeldAnswerDoesNotOpenTheThread() async throws {
+      let model = try await ListFixture.model()
+      let thread = try #require(model.threads.first { $0.id == "asks" })
+      Self.route(["r1"], of: thread, in: model)
+      func screen(held: Bool) -> HostedScreen {
+        let card = SidebarCard(
+          model: model, thread: thread, project: nil, content: Self.command(), edge: .rest, answersHeld: held)
+        return HostedScreen(Self.inColumn(card), size: CGSize(width: 240, height: Self.height(card)))
+      }
+      // The first button: its leading edge is the title's, and its line is the card's last.
+      let button = CGPoint(
+        x: ThreadRow.sidebarPadding + SidebarCard.padding + SidebarCard.indent + 20,
+        y: Self.height(
+          SidebarCard(model: model, thread: thread, project: nil, content: Self.command(), edge: .rest))
+          - SidebarCard.padding - SidebarCard.buttonHeight / 2)
+      let title = CGPoint(x: button.x, y: SidebarCard.padding + SidebarCard.headerHeight / 2)
+
+      let held = screen(held: true)
+      try await held.until("the card") { held.has("thread-card") }
+      held.click(at: button)
+      // Long enough for a click that got through to have opened the thread or started an answer.
+      var turns = 0
+      try await held.until("the click to settle") {
+        turns += 1
+        return turns > 40
+      }
+      #expect(model.selectedThreadId == nil)
+      #expect(model.answerStates["r1"] == nil)
+      held.close()
+
+      // The same for a button disabled while its own answer is on its way, with its spinner.
+      model.answerStates["r1"] = .waiting
+      let waiting = HostedScreen(
+        Self.inColumn(
+          SidebarCard(
+            model: model, thread: thread, project: nil, content: Self.command(),
+            pressed: .allowOnce(requestId: "r1"), edge: .rest)),
+        size: CGSize(width: 240, height: button.y + SidebarCard.padding + SidebarCard.buttonHeight / 2))
+      try await waiting.until("the card") { waiting.has("thread-card") }
+      waiting.click(at: button)
+      turns = 0
+      try await waiting.until("the click to settle") {
+        turns += 1
+        return turns > 40
+      }
+      #expect(model.selectedThreadId == nil)
+      waiting.close()
+      model.answerStates["r1"] = nil
+
+      let live = screen(held: false)
+      try await live.until("the card") { live.has("thread-card") }
+      live.click(at: button)
+      try await live.until("the answer") { model.answerStates["r1"] != nil }
+      #expect(model.selectedThreadId == nil)
+      live.click(at: title)
+      try await live.until("the thread") { model.selectedThreadId == thread.id }
+      live.close()
+      await model.disconnect()
+    }
+
+    /// A card on its way out is drawn again with no content when the list is (the list holds content
+    /// only for the cards it has now). It keeps the face it had: it never falls back to the list's
+    /// status words and Open while it leaves.
+    @Test func aCardGivenNoContentKeepsTheFaceItHad() async throws {
+      let model = try await ListFixture.model()
+      let thread = try #require(model.threads.first { $0.id == "asks" })
+      let given = FaceGiven()
+      let host = NSHostingView(
+        rootView: FaceProbe(model: model, thread: thread, given: given, content: Self.command())
+          .padding(.horizontal, ThreadRow.sidebarPadding).frame(width: LLA.Metrics.sidebarWidth))
+      func height() -> CGFloat {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        host.layoutSubtreeIfNeeded()
+        return host.fittingSize.height
+      }
+      let fallback = Self.height(SidebarCard(model: model, thread: thread, project: nil, edge: .rest))
+      let face = height()
+      #expect(face > fallback)
+      given.content = false
+      #expect(height() == face)
+      // A card that never had content draws the fallback, as before.
+      given.content = true
+      #expect(height() == face)
+      await model.disconnect()
+    }
+
     /// A card's content is one value the card can key a view by, so a change of content replaces the
     /// view that draws it: equal contents are the same key, and any difference is another.
     @Test func aCardsContentIsItsViewsKey() {
@@ -635,6 +724,24 @@
         #expect(ids.isDisjoint(with: ["allow-once", "allow-wider", "deny"]), "\(ids)")
       }
       await model.disconnect()
+    }
+  }
+
+  /// Whether `FaceProbe` gives its card content.
+  @MainActor @Observable private final class FaceGiven {
+    var content = true
+  }
+
+  /// A card drawn with content or, when `given` says so, with none, as the list draws one that left.
+  private struct FaceProbe: View {
+    let model: WorkspaceModel
+    let thread: ConversationThread
+    let given: FaceGiven
+    let content: CardContent
+
+    var body: some View {
+      SidebarCard(
+        model: model, thread: thread, project: nil, content: given.content ? content : nil, edge: .rest)
     }
   }
 #endif

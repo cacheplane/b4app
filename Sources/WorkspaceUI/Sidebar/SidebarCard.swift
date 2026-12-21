@@ -16,7 +16,7 @@ struct SidebarCard: View {
   @Bindable var model: WorkspaceModel
   let thread: ConversationThread
   let project: String?
-  /// What the card says, when a caller has it; otherwise the list's own words.
+  /// What the card says, when a caller has it; otherwise what it last said, or the list's own words.
   private let content: CardContent?
   /// A refused answer's state to draw in place of the model's: for a picture of a card at one moment.
   /// The app never sets it.
@@ -29,6 +29,9 @@ struct SidebarCard: View {
   /// The answer button the owner pressed, which shows its progress while the answer is on its way. A
   /// caller may give one, for a picture of a card at one moment; the app never does.
   @State private var pressed: CardButton?
+  /// The content the card last drew. Kept outside the view's state: it is noted while the card is
+  /// drawn and never draws it again.
+  @State private var face = Face()
   @Environment(\.showDetail) private var showDetail
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -174,9 +177,22 @@ struct SidebarCard: View {
     CardCapsule(button: button, progress: progress)
   }
 
+  /// What a card was last given to say. The list gives none to a card whose thread no longer needs the
+  /// owner (`SidebarList.contents`), which is about to leave or is leaving; it keeps this one.
+  private final class Face {
+    var content: CardContent?
+  }
+
+  /// What the card draws: what it is given (noted for when it is given nothing), else what it was
+  /// last given, else the list's own words.
+  private func shownContent(reason: String) -> CardContent {
+    if let content { face.content = content }
+    return content ?? face.content ?? .fallback(reason: reason)
+  }
+
   var body: some View {
     let reason = model.reasonLine(for: thread)
-    let content = content ?? .fallback(reason: reason)
+    let content = shownContent(reason: reason)
     let refusal = refusal ?? content.requestId.flatMap { Self.refusal(model.shownAnswerState(requestId: $0)) }
     let label = Self.accessibilityLabel(
       ThreadRow.accessibilityLabel(model: model, thread: thread), reason: reason, content: content,
@@ -216,6 +232,10 @@ struct SidebarCard: View {
       .padding(Self.padding)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
+    // The card's content moves as one with the card: new content, which has no earlier place of its
+    // own to move from, would otherwise sit where the card is going while its header is still on the
+    // way there.
+    .geometryGroup()
     // Before the fill, so the fill, its shadows and the edge stay whole: while the card's height eases
     // its content already sits at its new place, and is not drawn past the card's shape.
     .clipShape(RoundedRectangle(cornerRadius: Self.radius, style: .continuous))
@@ -338,6 +358,10 @@ struct SidebarCard: View {
     }
     .buttonStyle(.plain)
     .disabled(disabled)
+    // A click on a disabled answer stops here. Under the button is the card, whose own click opens the
+    // thread: a second press on an answer that is on its way, or a press on one the list holds, would
+    // open it.
+    .gesture(TapGesture(), including: disabled ? .all : .subviews)
   }
 
   /// Open, Review and Answer open the thread; an answer goes to the model, unless it is disabled. A

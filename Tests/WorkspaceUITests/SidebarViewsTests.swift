@@ -190,6 +190,37 @@
       return (model, try #require(model.threads.first { $0.id == thread.id }))
     }
 
+    /// The list can be drawn once more from a layout made before its threads moved on. A card in it
+    /// whose thread no longer needs the owner is on its way out: it is given no content, so it leaves
+    /// with the face it had and never as the fallback's words and Open. A card whose thread still
+    /// needs the owner is given its content, a fallback included.
+    @Test func aCardWhoseThreadMovedOnIsGivenNoContent() async throws {
+      let (model, thread) = try await Self.briefed()
+      let items = model.sidebarLayout(filter: nil, collapsed: []).items
+      let identity = try #require(
+        items.first { $0.id == SidebarLayout.Item.card(thread, project: nil).id }?.identity)
+      #expect(SidebarList.contents(model: model, items: items)[identity]?.chip == "npm test")
+
+      // Still blocked, its brief gone: the fallback.
+      model.briefs = [:]
+      #expect(SidebarList.contents(model: model, items: items)[identity]?.buttons == [.open])
+
+      // The thread finished; the items are the ones laid out before it did.
+      var finished = thread
+      finished.activity?.pendingRequests = 0
+      finished.activity?.pendingApprovals = 0
+      finished.activity?.latestTurnStatus = .terminal
+      finished.activity?.latestTurnOutcome = .completed
+      model.threads = [finished]
+      #expect(!Attention.needsOwner(finished))
+      #expect(SidebarList.contents(model: model, items: items)[identity] == nil)
+
+      // A thread the model no longer lists at all.
+      model.threads = []
+      #expect(SidebarList.contents(model: model, items: items)[identity] == nil)
+      await model.disconnect()
+    }
+
     /// A card whose content changes (the fallback, then its brief's command) changes the value the
     /// list's animation watches, so its neighbours move with the list's easing.
     @Test func theListEasesWhenACardsContentChanges() async throws {
