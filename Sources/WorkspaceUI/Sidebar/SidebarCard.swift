@@ -1,44 +1,6 @@
 import SwiftUI
 import WorkspaceProtocol
 
-/// What a card says and offers. A thread's brief will fill it; until then it is `fallback`, the list's
-/// own words and Open.
-struct CardContent: Equatable {
-  /// What the thread asks of the owner, up to three lines.
-  var ask: String
-  /// The command a command approval would run, in a chip under the ask.
-  var chip: String?
-  /// The directory the command would run in, under the chip.
-  var directory: String?
-  /// How many more requests wait after this one ("and N more").
-  var more: Int
-  var buttons: [CardButton]
-
-  /// The status phrase the list already has for the thread, with a single Open.
-  static func fallback(reason: String) -> CardContent {
-    CardContent(ask: reason, chip: nil, directory: nil, more: 0, buttons: [.open])
-  }
-}
-
-/// A button on a card.
-enum CardButton: Equatable {
-  /// Selects and opens the thread, as clicking the card does.
-  case open
-
-  var title: String {
-    switch self {
-    case .open: "Open"
-    }
-  }
-
-  /// Drawn in ink with the card's own fill as its text.
-  var isPrimary: Bool {
-    switch self {
-    case .open: true
-    }
-  }
-}
-
 /// A thread that needs the owner, as a card in the Mac sidebar's list. On a continuous radius-10 fill
 /// spanning x 8 to 232: the project's name under "By environment", the header (mark, title on one line,
 /// the waiting time in ink, and a × that hides the card until the thread has newer activity), the ask
@@ -204,9 +166,8 @@ struct SidebarCard: View {
 
   private func button(_ button: CardButton) -> some View {
     Button {
-      switch button {
-      case .open: open()
-      }
+      // Every button opens the thread until the answering buttons are wired.
+      open()
     } label: {
       Text(button.title)
         .font(LLAFont.sans(11.5, weight: .medium, relativeTo: .caption))
