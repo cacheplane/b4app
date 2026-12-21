@@ -810,6 +810,16 @@ public actor SessionService {
     return try readResult(thread)
   }
 
+  /// A thread's pending requests, oldest first. A plain read: it reconciles nothing, loads no history
+  /// and marks nothing read.
+  public func threadBrief(_ params: ThreadBrief.Params) throws -> ThreadBrief.Result {
+    guard let thread = try db.thread(id: params.threadId), thread.userDeletedAt == nil else {
+      throw WorkspaceError(.notFound, "Thread \(params.threadId) does not exist.")
+    }
+    return ThreadBrief.Result(
+      threadId: thread.id, requests: try db.pendingRuntimeRequests(threadId: thread.id))
+  }
+
   /// Deliberate reconciliation (spec 10.1.4, 10.3): identity check, unresolved turn, native history
   /// merged without duplicates (D-031), continuity recorded. Nothing is re-sent.
   public func threadReconcile(_ params: ThreadReconcile.Params) async throws -> ThreadRead.Result {

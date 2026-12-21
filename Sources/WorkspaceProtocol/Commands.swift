@@ -20,6 +20,7 @@ public enum Method: String, Codable, Sendable, CaseIterable {
   case threadDiscover = "thread.discover"
   case threadImport = "thread.import"
   case threadRead = "thread.read"
+  case threadBrief = "thread.brief"
   case threadUpdate = "thread.update"
   case threadReconcile = "thread.reconcile"
   case turnSend = "turn.send"
@@ -111,7 +112,7 @@ public enum Method: String, Codable, Sendable, CaseIterable {
       .threadList,
       .draftRead,
       .eventsSnapshot,
-      .eventsReplay, .threadRead, .serverList, .serverStatus, .serverLogs, .workspaceActiveWork,
+      .eventsReplay, .threadRead, .threadBrief, .serverList, .serverStatus, .serverLogs, .workspaceActiveWork,
       .databaseStatus, .hubStatus, .environmentList, .turnLookup, .hubPair, .hubPairStatus, .settingsRead,
       .usageRead, .accountStatus, .accountPasskeyBegin, .accountAppleStart, .accountIdentities,
       .accountDevices,
@@ -529,6 +530,25 @@ public enum ThreadRead: WorkspaceCommand {
     }
   }
   public static let method = Method.threadRead
+}
+
+/// A thread's pending runtime requests and nothing else: no reconciliation, no history, nothing marked
+/// read. The sidebar reads it to say what a blocked thread is asking.
+public enum ThreadBrief: WorkspaceCommand {
+  public struct Params: Codable, Sendable, Equatable {
+    public var threadId: String
+    public init(threadId: String) { self.threadId = threadId }
+  }
+  public struct Result: Codable, Sendable, Equatable {
+    public var threadId: String
+    /// The thread's pending requests, oldest first, Codex's async questions included.
+    public var requests: [RuntimeRequest]
+    public init(threadId: String, requests: [RuntimeRequest]) {
+      self.threadId = threadId
+      self.requests = requests
+    }
+  }
+  public static let method = Method.threadBrief
 }
 
 /// Local title, pin, archive, model, and permission changes; nil leaves a field as it is. Never

@@ -1,0 +1,182 @@
+{
+  "threadId": "thread-brief",
+  "requests": [
+    {
+      "id": "req-command-short",
+      "nativeRequestId": "n-1",
+      "threadId": "thread-brief",
+      "turnId": "turn-1",
+      "adapterGeneration": 1,
+      "kind": "command_approval",
+      "state": "pending",
+      "payload": {
+        "kind": "command_approval",
+        "method": "item/commandExecution/requestApproval",
+        "answerable": true,
+        "request": {
+          "itemId": "item-1",
+          "command": "npm test",
+          "cwd": "/Users/dev/app",
+          "reason": "Run the unit tests",
+          "allowScope": "session"
+        }
+      },
+      "createdAt": "2026-12-21T09:00:01.000Z",
+      "updatedAt": "2026-12-21T09:00:01.000Z"
+    },
+    {
+      "id": "req-command-long",
+      "nativeRequestId": "n-2",
+      "threadId": "thread-brief",
+      "turnId": "turn-1",
+      "adapterGeneration": 1,
+      "kind": "command_approval",
+      "state": "pending",
+      "payload": {
+        "kind": "command_approval",
+        "method": "item/commandExecution/requestApproval",
+        "answerable": true,
+        "request": {
+          "itemId": "item-2",
+          "command": "swift build --configuration release --product agent-workspace && ./.build/release/agent-workspace doctor --json --verbos",
+          "cwd": "/Users/dev/app",
+          "allowScope": "session"
+        }
+      },
+      "createdAt": "2026-12-21T09:00:02.000Z",
+      "updatedAt": "2026-12-21T09:00:02.000Z"
+    },
+    {
+      "id": "req-file-path",
+      "nativeRequestId": "n-3",
+      "threadId": "thread-brief",
+      "turnId": "turn-1",
+      "adapterGeneration": 1,
+      "kind": "file_change_approval",
+      "state": "pending",
+      "payload": {
+        "kind": "file_change_approval",
+        "method": "can_use_tool",
+        "answerable": true,
+        "request": {
+          "toolName": "Edit",
+          "path": "Sources/App/Main.swift"
+        }
+      },
+      "createdAt": "2026-12-21T09:00:03.000Z",
+      "updatedAt": "2026-12-21T09:00:03.000Z"
+    },
+    {
+      "id": "req-file-changes",
+      "nativeRequestId": "n-4",
+      "threadId": "thread-brief",
+      "turnId": "turn-1",
+      "adapterGeneration": 1,
+      "kind": "file_change_approval",
+      "state": "pending",
+      "payload": {
+        "kind": "file_change_approval",
+        "method": "applyPatchApproval",
+        "answerable": true,
+        "request": {
+          "callId": "call-4",
+          "fileChanges": {
+            "a.swift": {},
+            "b.swift": {},
+            "c.swift": {}
+          },
+          "allowScope": "session"
+        }
+      },
+      "createdAt": "2026-12-21T09:00:04.000Z",
+      "updatedAt": "2026-12-21T09:00:04.000Z"
+    },
+    {
+      "id": "req-tool",
+      "nativeRequestId": "n-5",
+      "threadId": "thread-brief",
+      "turnId": "turn-1",
+      "adapterGeneration": 1,
+      "kind": "tool_permission",
+      "state": "pending",
+      "payload": {
+        "kind": "tool_permission",
+        "method": "can_use_tool",
+        "answerable": true,
+        "request": {
+          "toolName": "WebFetch",
+          "toolUseId": "toolu-5"
+        }
+      },
+      "createdAt": "2026-12-21T09:00:05.000Z",
+      "updatedAt": "2026-12-21T09:00:05.000Z"
+    },
+    {
+      "id": "req-question",
+      "nativeRequestId": "n-6",
+      "threadId": "thread-brief",
+      "turnId": "turn-1",
+      "adapterGeneration": 1,
+      "kind": "user_question",
+      "state": "pending",
+      "payload": {
+        "kind": "user_question",
+        "method": "item/tool/requestUserInput",
+        "answerable": true,
+        "request": {
+          "itemId": "item-6",
+          "questions": [
+            {
+              "id": "q0",
+              "header": "Environment",
+              "question": "Which environment?",
+              "options": [
+                {
+                  "label": "Staging",
+                  "description": ""
+                },
+                {
+                  "label": "Production",
+                  "description": ""
+                }
+              ],
+              "isOther": false
+            }
+          ]
+        }
+      },
+      "createdAt": "2026-12-21T09:00:06.000Z",
+      "updatedAt": "2026-12-21T09:00:06.000Z"
+    },
+    {
+      "id": "req-async",
+      "nativeRequestId": "item-7",
+      "threadId": "thread-brief",
+      "turnId": "turn-1",
+      "adapterGeneration": 1,
+      "kind": "user_question",
+      "state": "pending",
+      "payload": {
+        "kind": "user_question",
+        "method": "request_user_input_async",
+        "answerable": true,
+        "request": {
+          "async": true,
+          "itemId": "item-7",
+          "questions": [
+            {
+              "id": "q0",
+              "title": "Ship it?",
+              "options": [
+                "Yes",
+                "No"
+              ]
+            }
+          ]
+        }
+      },
+      "createdAt": "2026-12-21T09:00:07.000Z",
+      "updatedAt": "2026-12-21T09:00:07.000Z"
+    }
+  ]
+}

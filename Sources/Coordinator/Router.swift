@@ -100,7 +100,7 @@ public actor Router {
     case .connectionList, .connectionCatalog, .threadList, .draftRead, .draftSave, .eventsSnapshot,
       .connectionAdd,
       .connectionInspect, .connectionLogin, .threadCreate, .threadPreview, .threadDiscover, .threadImport,
-      .threadRead,
+      .threadRead, .threadBrief,
       .threadUpdate,
       .threadReconcile,
       .turnSend, .turnInterrupt, .turnAbandon, .requestRespond, .credentialAdd, .serverAdd, .serverList,
@@ -310,6 +310,9 @@ public actor Router {
       return try JSONValue(encoding: result)
     case .threadRead:
       return try JSONValue(encoding: try await sessions.threadRead(try command.params(for: ThreadRead.self)))
+    case .threadBrief:
+      return try JSONValue(
+        encoding: try await sessions.threadBrief(try command.params(for: ThreadBrief.self)))
     case .threadUpdate:
       return try JSONValue(
         encoding: try await sessions.threadUpdate(try command.params(for: ThreadUpdate.self)))

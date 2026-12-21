@@ -181,3 +181,46 @@ private func parse(_ json: String) throws -> ParsedCommand { try parseCommand(Da
     }
   }
 }
+
+@Suite struct ThreadBriefCommandTests {
+  @Test func threadBriefIsAReadAndItsTypesRoundTrip() throws {
+    let command = try parseCommand(
+      Data(
+        #"{"protocolVersion":1,"kind":"command","requestId":"r","method":"thread.brief","params":{"threadId":"t"}}"#
+          .utf8))
+    #expect(try command.params(for: ThreadBrief.self) == ThreadBrief.Params(threadId: "t"))
+    #expect(!Method.threadBrief.isMutation)
+    let params = ThreadBrief.Params(threadId: "t")
+    #expect(
+      try JSONCoding.decoder.decode(ThreadBrief.Params.self, from: JSONCoding.encoder.encode(params))
+        == params)
+    let result = ThreadBrief.Result(
+      threadId: "t",
+      requests: [
+        RuntimeRequest(
+          id: "r1", nativeRequestId: "n1", threadId: "t", adapterGeneration: 1, kind: .toolPermission,
+          payload: ["request": ["toolName": "WebFetch"]], createdAt: "2026-12-21T09:00:00.000Z",
+          updatedAt: "2026-12-21T09:00:00.000Z")
+      ])
+    #expect(
+      try JSONCoding.decoder.decode(ThreadBrief.Result.self, from: JSONCoding.encoder.encode(result))
+        == result)
+  }
+
+  @Test func theSharedBriefFixtureDecodesInOrder() throws {
+    let url = URL(fileURLWithPath: "\(#filePath)")
+      .deletingLastPathComponent().deletingLastPathComponent()
+      .appendingPathComponent("Fixtures/sidebar/brief.json")
+    let brief = try JSONCoding.decoder.decode(ThreadBrief.Result.self, from: Data(contentsOf: url))
+    #expect(brief.requests.count == 7)
+    #expect(
+      brief.requests.map(\.kind) == [
+        .commandApproval, .commandApproval, .fileChangeApproval, .fileChangeApproval, .toolPermission,
+        .userQuestion, .userQuestion,
+      ])
+    #expect(brief.requests.allSatisfy { $0.state == .pending && $0.threadId == brief.threadId })
+    #expect(brief.requests.map(\.createdAt) == brief.requests.map(\.createdAt).sorted())
+    #expect(brief.requests[1].payload["request"]?["command"]?.stringValue?.count == 120)
+    #expect(brief.requests[6].payload["request"]?["async"]?.boolValue == true)
+  }
+}
