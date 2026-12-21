@@ -44,10 +44,7 @@ private func seed(_ db: WorkspaceDatabase) throws -> (thread: ConversationThread
       changes.filter { $0.op == "insert" }.map(\.table).sorted() == [
         "connections", "displayItems", "displayItems", "drafts", "threads", "turns", "viewSettings",
       ])
-    #expect(
-      changes.filter { $0.table == "viewSettings" && $0.op == "update" }.compactMap(\.column).sorted() == [
-        "quietThreads", "updatedAt",
-      ])
+    try expectViewSettingsUpdate(source, column: "quietThreads", value: "hidden")
     let titleUpdates = changes.filter { $0.op == "update" && $0.table == "threads" && $0.column == "title" }
     #expect(titleUpdates.map { $0.value?.stringValue } == ["Renamed"])
     #expect(
