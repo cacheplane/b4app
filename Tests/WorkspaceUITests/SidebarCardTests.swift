@@ -488,6 +488,39 @@
       await model.disconnect()
     }
 
+    /// The card's content is clipped to its shape, and its fill, shadows and edge are not: in light the
+    /// shadow is drawn just outside both sides of the shape, and the fill reaches both sides of it.
+    @Test func theClipLeavesTheFillAndTheShadowsWhole() async throws {
+      let model = try await ListFixture.model()
+      let thread = try #require(model.threads.first { $0.id == "asks" })
+      let card = SidebarCard(model: model, thread: thread, project: nil, content: Self.command(), edge: .rest)
+      let middle = Self.height(card) / 2
+      let drawn = Self.inColumn(card)
+      for x in [6.5, 232.25] as [CGFloat] {
+        let shadow = SidebarPixels.maxAlpha(
+          of: drawn, in: CGRect(x: x, y: middle - 4, width: 1.25, height: 8), scheme: .light)
+        #expect(shadow > 0, "\(x)")
+        #expect(shadow < 0.5, "\(x)")
+      }
+      let fill = SidebarPixels.RGB(LLA.Palette.bg, .light)
+      #expect(SidebarPixels.rgb(of: drawn, at: CGPoint(x: 9.5, y: middle), scheme: .light) == fill)
+      #expect(SidebarPixels.rgb(of: drawn, at: CGPoint(x: 230.5, y: middle), scheme: .light) == fill)
+      await model.disconnect()
+    }
+
+    /// A card's content is one value the card can key a view by, so a change of content replaces the
+    /// view that draws it: equal contents are the same key, and any difference is another.
+    @Test func aCardsContentIsItsViewsKey() {
+      let one = Self.command()
+      #expect(one.hashValue == Self.command().hashValue)
+      let others = [
+        Self.command(ask: "Run them?"), Self.command(chip: "npm run build"), Self.command(directory: "/tmp"),
+        Self.command(more: 1), Self.command(buttons: [.review, .deny(requestId: "r1")]),
+        Self.command(buttons: [.allowOnce(requestId: "r2"), .deny(requestId: "r2")]),
+      ]
+      #expect(Set(others + [one]).count == others.count + 1)
+    }
+
     /// A refusal adds its words, 6 pt under the buttons: given to the card, or from the model's answer
     /// state for the card's request. A waiting answer on the Mac draws no words.
     @Test func aRefusalIsDrawnUnderTheButtons() async throws {

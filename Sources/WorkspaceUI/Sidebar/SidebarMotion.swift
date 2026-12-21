@@ -40,6 +40,15 @@ enum SidebarMotion {
     return AnyTransition.modifier(active: Reveal(fraction: 0), identity: Reveal(fraction: 1))
       .combined(with: fade)
   }
+
+  /// A card's content changing in place (the fallback giving way to the brief, one request to the
+  /// next): the new content fades in as an entering item does and the old goes at once, so the two are
+  /// never drawn over each other. Under Reduce Motion it changes at once.
+  static func contentTransition(reduceMotion: Bool) -> AnyTransition {
+    reduceMotion
+      ? .identity
+      : .asymmetric(insertion: .opacity.animation(insertionFade(reduceMotion: false)), removal: .identity)
+  }
 }
 
 /// Shows the top `fraction` of its content and takes only that much height. While it is partly open

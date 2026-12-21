@@ -30,6 +30,7 @@ struct SidebarCard: View {
   @State private var pressed: CardButton?
   @Environment(\.showDetail) private var showDetail
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   init(
     model: WorkspaceModel, thread: ConversationThread, project: String?, content: CardContent? = nil,
@@ -192,21 +193,29 @@ struct SidebarCard: View {
             .padding(.bottom, Self.projectSpacing)
         }
         header(selected: selected)
-        Text(content.ask)
-          .font(LLAFont.sans(11.5, relativeTo: .caption))
-          .lineHeight(.exact(points: Self.askLine))
-          .foregroundStyle(LLA.Color.muted)
-          .lineLimit(Self.askLines)
-          .fixedSize(horizontal: false, vertical: true)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.leading, Self.indent)
-          .padding(.top, Self.askSpacing)
-        details(content, refusal: refusal)
-          .padding(.leading, Self.indent)
+        // The ask and what is under it are one view per content: when the content changes the whole
+        // of it is replaced, so no word or button of the old one turns into one of the new.
+        VStack(alignment: .leading, spacing: 0) {
+          Text(content.ask)
+            .font(LLAFont.sans(11.5, relativeTo: .caption))
+            .lineHeight(.exact(points: Self.askLine))
+            .foregroundStyle(LLA.Color.muted)
+            .lineLimit(Self.askLines)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, Self.askSpacing)
+          details(content, refusal: refusal)
+        }
+        .padding(.leading, Self.indent)
+        .id(content)
+        .transition(SidebarMotion.contentTransition(reduceMotion: reduceMotion))
       }
       .padding(Self.padding)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
+    // Before the fill, so the fill, its shadows and the edge stay whole: while the card's height eases
+    // its content already sits at its new place, and is not drawn past the card's shape.
+    .clipShape(RoundedRectangle(cornerRadius: Self.radius, style: .continuous))
     .background { surface }
     // On the card's own frame and shape: the arrival's laps, then the attention line and shadow that hold
     // and breathe until the owner opens the thread.

@@ -3,7 +3,7 @@ import WorkspaceProtocol
 
 /// What a card says and offers: a pure function of the thread's state and its brief, the requests it
 /// waits on.
-struct CardContent: Equatable {
+struct CardContent: Hashable {
   /// What the thread asks of the owner, up to three lines.
   var ask: String
   /// The command a command approval would run, in a chip under the ask.
@@ -38,7 +38,7 @@ struct CardContent: Equatable {
 }
 
 /// A button on a card.
-enum CardButton: Equatable {
+enum CardButton: Hashable {
   /// Each of these selects and opens the thread, as clicking the card does.
   case open, review, answer
   case allowOnce(requestId: String)
