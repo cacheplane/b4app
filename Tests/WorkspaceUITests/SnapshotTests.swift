@@ -661,6 +661,86 @@ private final class BackgroundWindow: NSWindow {
     await model.disconnect()
   }
 
+  /// The Mac sidebar's cards with their asks, in one 240 pt column, for the records: a short command
+  /// with Allow once and Deny; a command too long for the chip's two lines, with Review and Deny; a file
+  /// change; a question with two choices; a command whose answer was refused, with "and 2 more"; and a
+  /// failure. Each card is given its content and a fixed edge frame (the first at the hold, the others
+  /// at rest), so the pictures never depend on a brief read or the clock.
+  @Test func theMacSidebarsCardsShowTheirAsks() async throws {
+    func approval(_ id: String, _ title: String, at minute: Int) -> ConversationThread {
+      var thread = ListFixture.thread(
+        id, title, environment: ListFixture.b4app, turn: "t-\(id)", status: .waitingForUser, pending: 1,
+        at: minute)
+      thread.activity?.pendingApprovals = 1
+      return thread
+    }
+    let threads = [
+      approval("build", "Build the release", at: 58),
+      approval("lint", "Lint what still says TODO", at: 56),
+      approval("edit", "Tidy the sidebar card", at: 52),
+      ListFixture.thread(
+        "column", "Plan the schema migration", environment: ListFixture.b4app, turn: "t-column",
+        status: .waitingForUser, pending: 1, at: 49),
+      approval("tests", "Run the sidebar tests", at: 44),
+      ListFixture.thread(
+        "broke", "Rebuild the mirror index", environment: ListFixture.b4app, turn: "t-broke",
+        status: .terminal, outcome: .failed, at: 31),
+    ]
+    let model = try await ListFixture.model(extra: threads)
+    let long = "rg --files-with-matches 'TODO' Sources | xargs swift format lint --strict"
+    #expect(CardContent.chipLines("npm run build") == 1)
+    #expect(CardContent.chipLines("swift test --filter Sidebar") == 2)
+    #expect(CardContent.chipLines(long) > 2)
+    let cards: [(String, CardContent, ControlState?)] = [
+      (
+        "build",
+        CardContent(
+          ask: "Wants to run a command.", chip: "npm run build", directory: "/Users/brian/repos/b4app",
+          buttons: [.allowOnce(requestId: "r1"), .deny(requestId: "r1")], requestId: "r1"), nil
+      ),
+      (
+        "lint",
+        CardContent(
+          ask: "Lint the files that still mention TODO before the release branch is cut.", chip: long,
+          directory: "/Users/brian/repos/b4app/Sources/WorkspaceUI",
+          buttons: [.review, .deny(requestId: "r2")], requestId: "r2"), nil
+      ),
+      (
+        "edit",
+        CardContent(
+          ask: "Wants to change Sources/WorkspaceUI/Sidebar/SidebarCard.swift",
+          buttons: [.review, .deny(requestId: "r3")], requestId: "r3"), nil
+      ),
+      (
+        "column",
+        CardContent(
+          ask: "Should the migration keep the old column for a release?",
+          buttons: [
+            .choice(requestId: "r4", questionId: "q1", label: "Keep it"),
+            .choice(requestId: "r4", questionId: "q1", label: "Drop it"),
+          ], requestId: "r4"), nil
+      ),
+      (
+        "tests",
+        CardContent(
+          ask: "Wants to run a command.", chip: "swift test --filter Sidebar",
+          directory: "/Users/brian/repos/b4app", more: 2,
+          buttons: [.allowOnce(requestId: "r5"), .deny(requestId: "r5")], requestId: "r5"),
+        .failed("This request was already answered.")
+      ),
+      ("broke", CardContent(ask: "The turn failed.", buttons: [.open]), nil),
+    ]
+    let shown = try cards.map { id, content, refusal in
+      (try #require(model.threads.first { $0.id == id }), content, refusal)
+    }
+    try await render(
+      "theMacSidebarsCardsShowTheirAsks", size: CGSize(width: LLA.Metrics.sidebarWidth, height: 900)
+    ) {
+      CardsColumn(model: model, cards: shown)
+    }
+    await model.disconnect()
+  }
+
   /// The iPhone list (new-thread composer spec, "The iPhone"; mockup screen 1): the header's avatar,
   /// filter, and search, the threads, and the "New thread" field at the bottom; then the same with a
   /// notice above the field. The header is the iOS navigation bar, which macOS cannot draw, so a row of
@@ -1499,6 +1579,34 @@ private final class BackgroundWindow: NSWindow {
     try #require(link == .ready, "the model did not connect: \(model.linkMessage ?? "no message")")
     try #require(model.environments.count == 3)
     return model
+  }
+}
+
+/// A column of cards, each given its content and refusal, the first at the hold of its edge and the
+/// others at rest, with the list's spacing between cards.
+private struct CardsColumn: View {
+  let model: WorkspaceModel
+  let cards: [(ConversationThread, CardContent, ControlState?)]
+  @Environment(\.colorScheme) private var colorScheme
+
+  private var hold: CalloutEdgeFrame {
+    CalloutEdgeFrame(
+      offset: 0, line: colorScheme == .dark ? CalloutEdgeFrame.lineDark : CalloutEdgeFrame.lineLight,
+      shadow: 1, light: 0, head: 0)
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: SidebarCard.gap) {
+      ForEach(Array(cards.enumerated()), id: \.offset) { index, card in
+        SidebarCard(
+          model: model, thread: card.0, project: nil, content: card.1, refusal: card.2,
+          edge: index == 0 ? hold : .rest)
+      }
+      Spacer(minLength: 0)
+    }
+    .padding(.top, LLA.Space.s)
+    .padding(.horizontal, ThreadRow.sidebarPadding)
+    .frame(width: LLA.Metrics.sidebarWidth, alignment: .leading)
   }
 }
 
