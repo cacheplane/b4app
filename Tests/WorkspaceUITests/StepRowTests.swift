@@ -332,6 +332,31 @@ import WorkspaceProtocol
       #expect(fitting.width <= 320)
     }
 
+    private func fittingWidth<V: View>(of view: V, at size: DynamicTypeSize = .large) -> CGFloat {
+      NSHostingController(
+        rootView: view.fixedSize(horizontal: true, vertical: false).environment(\.dynamicTypeSize, size)
+      )
+      .sizeThatFits(in: CGSize(width: 10_000, height: 10_000)).width
+    }
+
+    @Test func aStepRowsTitleStartsAfterItsMarkAndGlyph() {
+      // Measured before the glyph existed (the row's mark, then its title): X
+      let oldWidth: CGFloat = 56
+      #expect(fittingWidth(of: view(command("ls"))) == oldWidth + LLA.Metrics.mark + LLA.Space.s)
+    }
+
+    @Test func atAnAccessibilitySizeTheGlyphStaysWithTheTitle() {
+      let long = command(String(repeating: "swift test --filter Something ", count: 10))
+      func stacked(at size: DynamicTypeSize) -> CGFloat {
+        height(view(long).environment(\.dynamicTypeSize, size), width: 320)
+      }
+      #expect(stacked(at: .accessibility2) > stacked(at: .large))
+      let fitting = NSHostingController(
+        rootView: view(long).environment(\.dynamicTypeSize, .accessibility2)
+      ).sizeThatFits(in: CGSize(width: 320, height: CGFloat.greatestFiniteMagnitude))
+      #expect(fitting.width <= 320)
+    }
+
     @Test func openedAStepDrawsItsOutputUnderIt() {
       let row = command("swift build")
       #expect(height(view(row, open: true), width: 600) > height(view(row), width: 600))

@@ -76,6 +76,7 @@ struct StepRowView: View {
     return layout {
       HStack(alignment: stacked ? .firstTextBaseline : .center, spacing: LLA.Space.s) {
         mark
+        if let glyph = StepGlyph.of(row) { StepGlyphView(glyph) }
         title
         noteText
       }
@@ -147,7 +148,6 @@ struct StepRowView: View {
   /// line up.
   private var mark: some View {
     StepMarkView(StepMarkDrawing(row.mark))
-      .frame(width: LLA.Metrics.mark, height: LLA.Metrics.mark)
       .accessibilityHidden(true)
   }
 

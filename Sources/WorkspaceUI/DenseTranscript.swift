@@ -163,7 +163,7 @@ enum DenseTranscript {
   ]
 
   /// Claude Code tools that keep a plan, a task list or the conversation, rather than act.
-  private static let workingToolNames: Set<String> = [
+  static let workingToolNames: Set<String> = [
     "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "ExitPlanMode", "AskUserQuestion",
   ]
 
