@@ -42,18 +42,30 @@ enum SidebarMotion {
   }
 }
 
-/// Shows the top `fraction` of its content and takes only that much height. Clipped only while it is
-/// partly open, so an item at rest draws past its frame as it always has (a row's arrival slide).
-private struct Reveal: ViewModifier {
+/// Shows the top `fraction` of its content and takes only that much height. While it is partly open
+/// only the bottom is cut, where the reveal has reached; sideways and above, the clip reaches out to the
+/// sidebar's gutter, so a card's or a row's fill (2 pt past the item's frame on each side), its edge,
+/// its corners and its shadows are whole while it opens or closes.
+///
+/// Every item keeps this layout and clip at rest too: `AnyTransition.modifier` applies its identity
+/// modifier for the item's whole life, and a modifier that came or went at the transition's end would
+/// change the view's structure and rebuild it (restarting a working mark's turn). At rest the clip
+/// reaches to the gutter sideways and `restReach` above and below, the most anything drawn outside
+/// the item needs: a row's 12 pt arrival slide and a card's shadows.
+struct Reveal: ViewModifier {
   var fraction: CGFloat
+
+  /// How far past an item at rest its drawing can reach.
+  static let restReach: CGFloat = 24
 
   func body(content: Content) -> some View {
     RevealLayout(fraction: fraction) { content }.clipShape(RevealClip(fraction: fraction))
   }
 }
 
-/// The item's own frame while it opens or closes; fully open, a frame far larger than any item.
-/// Animatable, so it clips for the whole of the opening and not only from its last frame.
+/// The item's frame, reaching out to the gutter sideways and `Reveal.restReach` above, and cut at its
+/// bottom while it opens or closes; fully open, `Reveal.restReach` below it too. Animatable, so
+/// it cuts the bottom for the whole of the opening and not only from its last frame.
 private struct RevealClip: Shape {
   var fraction: CGFloat
 
@@ -63,7 +75,13 @@ private struct RevealClip: Shape {
   }
 
   func path(in rect: CGRect) -> Path {
-    Path(fraction >= 1 ? rect.insetBy(dx: -10_000, dy: -10_000) : rect)
+    let side = ThreadRow.sidebarPadding
+    let reach = Reveal.restReach
+    let below = fraction >= 1 ? reach : 0
+    return Path(
+      CGRect(
+        x: rect.minX - side, y: rect.minY - reach, width: rect.width + 2 * side,
+        height: rect.height + reach + below))
   }
 }
 

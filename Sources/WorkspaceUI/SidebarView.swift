@@ -98,13 +98,15 @@ struct SidebarView: View {
         listNotice
         SidebarTiles(counts: layout.counts, filter: $filter)
           .padding(.top, LLA.Space.s)
-          .padding(.bottom, Self.tilesGap)
         ScrollView {
           VStack(alignment: .leading, spacing: 0) {
             SidebarErrorBanner(model: model)
             SidebarList(model: model, layout: layout, collapsed: collapsed)
           }
           .padding(.horizontal, ThreadRow.sidebarPadding)
+          // The gap under the tiles is inside the scroll view, so the first card's upper shadow and glow
+          // are drawn whole rather than cut at the scroll view's top edge.
+          .padding(.top, Self.tilesGap)
           .padding(.bottom, LLA.Space.l)
           .frame(maxWidth: .infinity, alignment: .leading)
         }

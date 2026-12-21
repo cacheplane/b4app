@@ -42,9 +42,10 @@ enum CardButton: Equatable {
 /// A thread that needs the owner, as a card in the Mac sidebar's list. On a continuous radius-10 fill
 /// spanning x 8 to 232: the project's name under "By environment", the header (mark, title on one line,
 /// the waiting time in ink, and a × that hides the card until the thread has newer activity), the ask
-/// in up to three muted lines under the title, then the buttons. The fill is `bg` in light, with an
-/// inset 10% black line and two faint shadows on the shape only; in dark it is `surfaceRaised` with a
-/// 10% white line and no shadow; over them `calloutEdge` draws the edge that asks for attention. The
+/// in up to three muted lines under the title, then the buttons. The fill is `bg` in light, with two
+/// faint shadows on the shape only; in dark it is `surfaceRaised` with no shadow. `calloutEdge` draws
+/// the inset edge line (10% black in light, 10% white in dark, at rest) and the edge that asks for
+/// attention. The
 /// selected thread's card tints its header line with ink. Clicking
 /// the card selects and opens the thread, as a row does; it speaks as one element.
 struct SidebarCard: View {
@@ -58,7 +59,6 @@ struct SidebarCard: View {
   private let edge: CalloutEdgeFrame?
   @Environment(\.showDetail) private var showDetail
   @Environment(\.colorScheme) private var colorScheme
-  @Environment(\.pixelLength) private var pixelLength
 
   init(
     model: WorkspaceModel, thread: ConversationThread, project: String?, content: CardContent? = nil,
@@ -100,7 +100,9 @@ struct SidebarCard: View {
   }
 
   var body: some View {
-    let content = content ?? .fallback(reason: model.reasonLine(for: thread))
+    let reason = model.reasonLine(for: thread)
+    let content = content ?? .fallback(reason: reason)
+    let label = ThreadRow.accessibilityLabel(model: model, thread: thread)
     let selected = model.selectedThreadId == thread.id
     // The time is relative to `model.now()`, which nothing announces, so the card is read again every
     // minute.
@@ -151,7 +153,8 @@ struct SidebarCard: View {
     .accessibilityElement(children: .ignore)
     .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     .accessibilityIdentifier("thread-card")
-    .accessibilityLabel("\(ThreadRow.accessibilityLabel(model: model, thread: thread)), \(content.ask)")
+    // The row's label already speaks the status phrase; the ask follows only when it says more.
+    .accessibilityLabel(content.ask == reason ? label : "\(label), \(content.ask)")
     .accessibilityAction { open() }
     // The outer modifier's action is listed first: Open, then Hide card.
     .accessibilityAction(named: "Hide card") { Self.hide(thread, model: model) }
@@ -217,17 +220,14 @@ struct SidebarCard: View {
     .buttonStyle(.plain)
   }
 
-  /// The fill, its inset edge and, in light, the two shadows, all on the card's shape.
-  @ViewBuilder private var surface: some View {
-    let shape = RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
+  /// The fill and, in light, the two shadows, on the card's shape. The edge line, at rest and while
+  /// the card asks, is `calloutEdge`'s, so it is one line.
+  private var surface: some View {
     let dark = colorScheme == .dark
-    ZStack {
-      shape
-        .fill(dark ? LLA.Color.surfaceRaised : LLA.Color.bg)
-        .shadow(color: dark ? .clear : .black.opacity(0.06), radius: 0.5, y: 0.5)
-        .shadow(color: dark ? .clear : .black.opacity(0.04), radius: 4, y: 2)
-      shape.strokeBorder(dark ? Color.white.opacity(0.1) : Color.black.opacity(0.1), lineWidth: pixelLength)
-    }
+    return RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
+      .fill(dark ? LLA.Color.surfaceRaised : LLA.Color.bg)
+      .shadow(color: dark ? .clear : .black.opacity(0.06), radius: 0.5, y: 0.5)
+      .shadow(color: dark ? .clear : .black.opacity(0.04), radius: 4, y: 2)
   }
 
   private func open() {

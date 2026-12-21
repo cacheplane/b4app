@@ -169,7 +169,7 @@
       var heights: [CGFloat] = []
       for case .card(let thread, let project) in layout.items {
         let host = NSHostingView(
-          rootView: SidebarCard(model: model, thread: thread, project: project)
+          rootView: SidebarCard(model: model, thread: thread, project: project, edge: .rest)
             .padding(.horizontal, ThreadRow.sidebarPadding)
             .frame(width: LLA.Metrics.sidebarWidth))
         host.layoutSubtreeIfNeeded()

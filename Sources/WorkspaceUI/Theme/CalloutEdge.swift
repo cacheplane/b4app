@@ -66,7 +66,8 @@ struct CalloutEdgeFrame: Equatable {
       let wave = 0.5 - 0.5 * cos(2 * .pi * clock / Self.breathPeriod)
       breath = 1 - Self.breathDepth * ease * wave
     }
-    let shown = min(max(sinceShown, 0) / Self.lineIn, 1)
+    // Under Reduce Motion the line and shadow are at strength from the first frame.
+    let shown = reduceMotion ? 1 : min(max(sinceShown, 0) / Self.lineIn, 1)
     line = (dark ? Self.lineDark : Self.lineLight) * shown * breath * strength
     let settling: Double
     if let arrivalElapsed, laps, !reduceMotion {
@@ -90,19 +91,41 @@ enum CalloutEdge {
   /// How long an arrival is drawn every frame: through its laps and its shadow settling.
   static let travel: TimeInterval = CalloutEdgeFrame.settleFrom + CalloutEdgeFrame.settleOver
 
-  /// Every frame while something travels (an arrival under 3.7 s old, or a release under way); twelve
-  /// a second while the card asks and breathes; otherwise, and whenever the window is not visible,
-  /// still.
+  /// Every frame only while something travels: the arrival's 0.5 s slide (whether or not the card
+  /// asks), a lapping arrival's 3.7 s unless a release has already finished, a release under way, or the
+  /// line coming up; never an arrival under Reduce Motion, where nothing slides or laps. Twelve a second
+  /// while the card asks and breathes; otherwise, and whenever the window is not visible, still.
   static func cadence(
-    arrivalElapsed: TimeInterval?, laps: Bool, asksForAttention: Bool,
+    sinceShown: TimeInterval, arrivalElapsed: TimeInterval?, laps: Bool, asksForAttention: Bool,
     sinceAcknowledged: TimeInterval?, reduceMotion: Bool, visible: Bool
   ) -> Cadence {
     guard visible else { return .still }
-    if let arrivalElapsed, arrivalElapsed < travel { return .everyFrame }
+    let released = sinceAcknowledged.map { $0 >= CalloutEdgeFrame.release } ?? false
+    if let arrivalElapsed, !reduceMotion {
+      if arrivalElapsed < ArrivalTraceFrame.slideDuration { return .everyFrame }
+      if laps && arrivalElapsed < travel && !released { return .everyFrame }
+    }
     if let sinceAcknowledged, sinceAcknowledged < CalloutEdgeFrame.release { return .everyFrame }
-    if asksForAttention && !reduceMotion { return .twelveASecond }
-    return .still
+    guard asksForAttention && !reduceMotion else { return .still }
+    return sinceShown < CalloutEdgeFrame.lineIn ? .everyFrame : .twelveASecond
   }
+
+  /// The next moment after `now` at which a phase ends, so the cadence can change: the line in, the
+  /// arrival's slide, its travel, the release.
+  static func nextChange(after now: Date, shownAt: Date, arrival: Arrival?, acknowledgedAt: Date?) -> Date? {
+    [
+      shownAt.addingTimeInterval(CalloutEdgeFrame.lineIn),
+      arrival?.at.addingTimeInterval(ArrivalTraceFrame.slideDuration),
+      arrival?.at.addingTimeInterval(CalloutEdge.travel),
+      acknowledgedAt?.addingTimeInterval(CalloutEdgeFrame.release),
+    ]
+    .compactMap { $0 }
+    .filter { $0 > now }
+    .min()
+  }
+
+  /// The card's edge line at rest: black 10% in light, white 10% in dark.
+  static func restLine(dark: Bool) -> Color { dark ? Color.white.opacity(0.1) : Color.black.opacity(0.1) }
 
   /// The attention shadow at full strength: in light, black 10% with radius 5, 2 pt down; in dark,
   /// white 8% with radius 4.5.
@@ -114,8 +137,9 @@ enum CalloutEdge {
 extension View {
   /// A card's edge, live: its arrival's laps, the hold and the breath while it asks for attention, and
   /// the release when it stops. Apply it to the view that draws the card's fill on its own frame; the
-  /// shape is a continuous rounded rectangle of `radius`. The card's own rest edge and shadows are
-  /// left as they are; this draws on top of them.
+  /// shape is a continuous rounded rectangle of `radius`. It draws the card's one edge line, the rest
+  /// line giving way to the attention line as it comes up; the card's own shadows are left as they
+  /// are, and the attention shadow adds to them.
   func calloutEdge(arrival: Arrival?, asksForAttention: Bool, radius: CGFloat) -> some View {
     modifier(CalloutEdgeModifier(arrival: arrival, asksForAttention: asksForAttention, radius: radius))
   }
@@ -126,8 +150,10 @@ extension View {
   }
 }
 
-/// Draws one frame on the card's shape: the attention shadow under the card, the attention line (one
-/// device pixel, inset) and the travelling light over it, and the arrival's slide.
+/// Draws one frame on the card's shape: the attention shadow under the card, the edge line (one device
+/// pixel, inset) and the travelling light over it, and the arrival's slide. The edge is one line: the
+/// rest line fades out as the attention line comes up, so at the hold it is ink at the attention
+/// line's strength over the fill, never the two stacked.
 private struct CalloutEdgeDrawing: ViewModifier {
   let frame: CalloutEdgeFrame
   let radius: CGFloat
@@ -136,7 +162,10 @@ private struct CalloutEdgeDrawing: ViewModifier {
 
   func body(content: Content) -> some View {
     let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-    let shadow = CalloutEdge.shadow(dark: colorScheme == .dark)
+    let dark = colorScheme == .dark
+    let shadow = CalloutEdge.shadow(dark: dark)
+    let full = dark ? CalloutEdgeFrame.lineDark : CalloutEdgeFrame.lineLight
+    let attention = min(max(frame.line / full, 0), 1)
     content
       // Flattened, so the shadow is the card's outline alone (cast by its opaque fill), never one per
       // line of text.
@@ -146,6 +175,7 @@ private struct CalloutEdgeDrawing: ViewModifier {
       )
       .overlay {
         ZStack {
+          shape.strokeBorder(CalloutEdge.restLine(dark: dark).opacity(1 - attention), lineWidth: pixelLength)
           shape.strokeBorder(LLA.Color.ink.opacity(frame.line), lineWidth: pixelLength)
           if frame.light > 0 {
             TravellingLight(cornerRadius: radius, head: frame.head).opacity(frame.light)
@@ -186,7 +216,8 @@ private struct CalloutEdgeModifier: ViewModifier {
   func body(content: Content) -> some View {
     let now = max(Date(), settledAt)
     let cadence = CalloutEdge.cadence(
-      arrivalElapsed: arrivalElapsed(at: now), laps: arrival?.laps ?? false,
+      sinceShown: now.timeIntervalSince(shownAt), arrivalElapsed: arrivalElapsed(at: now),
+      laps: arrival?.laps ?? false,
       asksForAttention: asksForAttention, sinceAcknowledged: acknowledgedAt.map { now.timeIntervalSince($0) },
       reduceMotion: reduceMotion, visible: visible)
     TimelineView(
@@ -231,16 +262,8 @@ private struct CalloutEdgeModifier: ViewModifier {
       clock: date.timeIntervalSinceReferenceDate, dark: colorScheme == .dark, reduceMotion: reduceMotion)
   }
 
-  /// The next moment after `now` at which a phase ends: the line in, the arrival's travel, the release.
   private func nextChange(after now: Date) -> Date? {
-    [
-      shownAt.addingTimeInterval(CalloutEdgeFrame.lineIn),
-      arrival?.at.addingTimeInterval(CalloutEdge.travel),
-      acknowledgedAt?.addingTimeInterval(CalloutEdgeFrame.release),
-    ]
-    .compactMap { $0 }
-    .filter { $0 > now }
-    .min()
+    CalloutEdge.nextChange(after: now, shownAt: shownAt, arrival: arrival, acknowledgedAt: acknowledgedAt)
   }
 }
 

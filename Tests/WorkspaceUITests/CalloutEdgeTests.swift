@@ -127,7 +127,8 @@ import Testing
       #expect(Self.near(edge.head, 0), "arrival \(elapsed)")
     }
     for clock in [0.0, 1.5, 3, 4.5, 9] {
-      for sinceShown in [0.5, 2, 11, 20, 300] {
+      // At strength from the first frame: the line does not fade up either.
+      for sinceShown in [0, 0.1, 0.5, 2, 11, 20, 300] {
         let edge = Self.frame(sinceShown: sinceShown, clock: clock, reduceMotion: true)
         #expect(Self.near(edge.line, 0.32), "shown \(sinceShown), clock \(clock)")
         #expect(Self.near(edge.shadow, 1), "shown \(sinceShown), clock \(clock)")
@@ -140,12 +141,12 @@ import Testing
 
   @Test func theCadenceIsEveryFrameOnlyWhileSomethingTravels() {
     func cadence(
-      arrival: TimeInterval? = nil, laps: Bool = true, asking: Bool = true,
+      shown: TimeInterval = 20, arrival: TimeInterval? = nil, laps: Bool = true, asking: Bool = true,
       acknowledged: TimeInterval? = nil, reduceMotion: Bool = false, visible: Bool = true
     ) -> CalloutEdge.Cadence {
       CalloutEdge.cadence(
-        arrivalElapsed: arrival, laps: laps, asksForAttention: asking, sinceAcknowledged: acknowledged,
-        reduceMotion: reduceMotion, visible: visible)
+        sinceShown: shown, arrivalElapsed: arrival, laps: laps, asksForAttention: asking,
+        sinceAcknowledged: acknowledged, reduceMotion: reduceMotion, visible: visible)
     }
     #expect(cadence(arrival: 1) == .everyFrame)
     #expect(cadence(arrival: 3.6) == .everyFrame)
@@ -155,10 +156,50 @@ import Testing
     #expect(cadence(asking: false, acknowledged: 0.2) == .everyFrame)
     #expect(cadence(asking: false, acknowledged: 1) == .still)
     #expect(cadence(asking: false, acknowledged: 0.45) == .still)
+    // (a) The arrival's slide plays whether or not the card asks: every frame for its 0.5 s.
+    #expect(cadence(arrival: 0.2, laps: false, asking: false, acknowledged: 5) == .everyFrame)
+    #expect(cadence(arrival: 0.6, laps: false, asking: false, acknowledged: 5) == .still)
+    // (b) A lap is every frame only while it has something to draw: once a release has finished it is
+    // still, even inside its 3.7 s.
+    #expect(cadence(arrival: 2, asking: false, acknowledged: 0.2) == .everyFrame)
+    #expect(cadence(arrival: 2, asking: false, acknowledged: 0.5) == .still)
+    #expect(cadence(arrival: 2, laps: false) == .twelveASecond)
+    // (c) A release, under Reduce Motion too: it is opacity, not motion.
+    #expect(cadence(asking: false, acknowledged: 0.2, reduceMotion: true) == .everyFrame)
+    // (d) While the line comes up, with motion on.
+    #expect(cadence(shown: 0.2) == .everyFrame)
+    #expect(cadence(shown: 0.5) == .twelveASecond)
+    #expect(cadence(shown: 0.2, asking: false, acknowledged: 5) == .still)
+    #expect(cadence(shown: 0.2, reduceMotion: true) == .still)
+    // Never every frame for an arrival under Reduce Motion.
+    for arrival in [0.1, 0.4, 1, 3.6] {
+      #expect(cadence(shown: arrival, arrival: arrival, reduceMotion: true) == .still, "\(arrival)")
+    }
     // A window that is not visible draws nothing new, whatever else holds.
     #expect(cadence(arrival: 1, visible: false) == .still)
     #expect(cadence(visible: false) == .still)
     #expect(cadence(asking: false, acknowledged: 0.2, visible: false) == .still)
+    #expect(cadence(shown: 0.2, visible: false) == .still)
+  }
+
+  /// Every moment the cadence can change is one the live edge wakes for: the line's end, the slide's,
+  /// the lap's and the release's.
+  @Test func theEdgeWakesAtEveryChangeOfCadence() {
+    let shown = Date(timeIntervalSince1970: 1_000)
+    let arrival = Arrival(threadId: "t", at: shown.addingTimeInterval(0.2), laps: true)
+    let acknowledged = shown.addingTimeInterval(1)
+    func next(after seconds: TimeInterval) -> TimeInterval? {
+      CalloutEdge.nextChange(
+        after: shown.addingTimeInterval(seconds), shownAt: shown, arrival: arrival,
+        acknowledgedAt: acknowledged
+      )
+      .map { ($0.timeIntervalSince(shown) * 1000).rounded() / 1000 }
+    }
+    #expect(next(after: 0) == 0.5)
+    #expect(next(after: 0.6) == 0.7)
+    #expect(next(after: 0.8) == 1.45)
+    #expect(next(after: 1.5) == 3.9)
+    #expect(next(after: 4) == nil)
   }
 
   /// The values `ArrivalTrackerTests` pins, so sharing the light's drawing changed nothing on a row.
