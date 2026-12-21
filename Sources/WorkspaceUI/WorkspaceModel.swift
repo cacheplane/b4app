@@ -381,6 +381,7 @@ public final class WorkspaceModel {
         if backgroundPage != nil { backgroundPage = nil }
         if let oldValue, hiddenQuestions[oldValue] != nil { hiddenQuestions[oldValue] = nil }
         holdSelectedState(restart: true)
+        holdSelectedCard()
       }
       if selectedThreadId == nil { leaveTabsToList() }
     }
@@ -442,6 +443,13 @@ public final class WorkspaceModel {
   /// on screen: an approve mark stops pulsing until the thread has new activity. In memory only, never
   /// synced or stored.
   private var acknowledgedActivity: [String: String] = [:]
+  /// Thread id to the last activity time its card was hidden at (`dismissCard`); the card comes back
+  /// when the thread has newer activity. In memory only, never synced or stored.
+  var dismissedCards: [String: String] = [:]
+  /// The selected thread, when it was a card at the moment it was selected: the sidebar keeps it a card
+  /// while it is selected, even once opening it has read a failure, and releases it when the selection
+  /// moves (`holdSelectedCard`).
+  private(set) var heldCardThreadId: String?
   /// Which listed threads have just entered the top list, fed on every change to the list
   /// (`noteThreadList`). Observed, so a row redraws when its thread arrives.
   private var arrivals = ArrivalTracker()
@@ -695,6 +703,19 @@ public final class WorkspaceModel {
       hold = thread.archived ? nil : min(hold ?? state(of: thread), state(of: thread))
     }
     if hold != selectionHold { selectionHold = hold }
+  }
+
+  /// Called when the selection changes: the new selection is held as a card when it is one just then,
+  /// else nothing is held.
+  private func holdSelectedCard() {
+    var held: String?
+    if let id = selectedThreadId, let thread = threads.first(where: { $0.id == id }),
+      SidebarLayout.isCard(
+        thread, dismissed: Set(threads.filter(isCardDismissed).map(\.id)), heldCard: nil)
+    {
+      held = id
+    }
+    if held != heldCardThreadId { heldCardThreadId = held }
   }
 
   public func state(of thread: ConversationThread) -> ThreadState { Attention.state(of: thread) }
