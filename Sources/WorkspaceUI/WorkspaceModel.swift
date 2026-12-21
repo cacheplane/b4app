@@ -533,7 +533,7 @@ public final class WorkspaceModel {
   /// Every issued read and event advances the token: an older reply cannot restore removed targets.
   @ObservationIgnored private var requestTargetRevisions: [String: Int] = [:]
   /// Each blocked thread's pending requests, for its sidebar card (`WorkspaceModel+Briefs.swift`).
-  internal(set) var briefs: [String: StoredBrief] = [:]
+  var briefs: [String: StoredBrief] = [:]
   /// Per thread, bumped where one of its requests opens, resolves or expires, or an answer retires one.
   @ObservationIgnored var briefEpochs: [String: Int] = [:]
   /// The key each brief read in flight was sent at.

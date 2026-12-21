@@ -85,7 +85,7 @@ extension WorkspaceModel {
   }
 
   /// Drops the draft of a question no longer open in the thread on screen (a refused answer keeps it).
-  private func dropDraftIfEnded(_ requestId: String) {
+  func dropDraftIfEnded(_ requestId: String) {
     let open = detail?.requests.contains { $0.id == requestId && $0.state == .pending } == true
     if !open { questionDrafts[requestId] = nil }
   }

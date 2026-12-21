@@ -341,6 +341,43 @@ import WorkspaceProtocol
     #expect(make([live], runtime: .prompt(supported: true), canAnswer: false).buttons == [.open])
   }
 
+  /// An elicitation and a request of a kind this app does not know are worded by the request's own
+  /// detail and offer Open, whatever else is true of them.
+  @Test(arguments: [RuntimeRequestKind.elicitation, .unknown])
+  func aRequestTheCardCannotWordOffersOpen(_ kind: RuntimeRequestKind) {
+    let plain = make([request(kind, details: ["command": "ls", "questions": []])])
+    #expect(plain.ask == "Needs your attention.")
+    #expect(plain.buttons == [.open])
+    #expect(plain.requestId == "r")
+    #expect(plain.chip == nil)
+    #expect(!plain.askWhole)
+    let detailed = make([request(kind, details: [:], extra: ["detail": "Wants your sign-in"])])
+    #expect(detailed.ask == "Wants your sign-in")
+    #expect(detailed.buttons == [.open])
+    #expect(make([request(kind, details: [:])], canAnswer: false).buttons == [.open])
+  }
+
+  /// Under an agent-protocol prompt a question is the prompt's own row: its detail as the ask, never
+  /// the question's words or its choices as buttons.
+  @Test func aQuestionUnderAPromptIsThePromptsRow() {
+    let asked = question([:])
+    for runtime in [CardRuntime.prompt(supported: true), .prompt(supported: false)] {
+      let content = make([asked], runtime: runtime)
+      #expect(content.ask == "Needs your attention.", "\(runtime)")
+      #expect(content.buttons == [.open], "\(runtime)")
+      #expect(!content.askWhole, "\(runtime)")
+    }
+    var detailed = asked
+    var payload = detailed.payload.objectValue ?? [:]
+    payload["detail"] = "The agent has a question"
+    payload["allowedDecisions"] = ["once", "deny"]
+    detailed.payload = .object(payload)
+    let content = make([detailed], runtime: .prompt(supported: true))
+    #expect(content.ask == "The agent has a question")
+    // Its choices are a tool permission's alone, so a question lists none.
+    #expect(content.buttons == [.open])
+  }
+
   @Test func theButtonsTitlesAndWeights() {
     let cases: [(CardButton, String, Bool)] = [
       (.open, "Open", true), (.review, "Review", true), (.answer, "Answer", true),

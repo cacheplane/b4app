@@ -329,6 +329,67 @@ private func drain(until condition: () -> Bool = { false }) async {
     await model.disconnect()
   }
 
+  /// A read that starts after its thread stopped wanting a brief sends nothing and leaves no mark: a
+  /// mark left behind kept the thread from being read when it was blocked again at the same key.
+  @Test func aReadThatSendsNothingLeavesNoMark() async throws {
+    let transport = ScriptedTransport()
+    let r1 = request("r1", in: "ap")
+    transport.set(connections: [codex], threads: [working("ap")])
+    transport.script(.threadBrief, [try brief("ap", [r1])])
+    let model = try await connected(transport)
+    let key = BriefKey(lastActivityAt: minutes(2), epoch: 0)
+    // As `refreshBriefs` leaves it for a read whose thread then stopped being blocked.
+    model.briefReads["ap"] = key
+    await model.readBrief(threadId: "ap")
+    #expect(model.briefReads["ap"] == nil)
+    #expect(transport.recorded(.threadBrief).isEmpty)
+
+    transport.emit(try .threadUpdated(approving("ap")))
+    try await waitUntil("brief stored") { model.brief(for: "ap")?.requests == [r1] }
+    #expect(briefCalls(transport) == ["ap"])
+    await model.disconnect()
+  }
+
+  /// A read still out when a new connection takes over is dropped when it returns, and the thread is
+  /// read again through the new connection: the mark it held kept the new link's own refresh from
+  /// reading it.
+  @Test func aReadThatOutlivesItsConnectionIsReadAgainOnTheNewOne() async throws {
+    let transport = ScriptedTransport()
+    let r1 = request("r1", in: "ap")
+    transport.set(connections: [codex], threads: [approving("ap")])
+    transport.script(.threadBrief, [.hold])
+    let model = try await connected(transport)
+    try await waitUntil("brief read held") { transport.heldCount(.threadBrief) == 1 }
+
+    let next = ScriptedTransport()
+    next.script(.threadBrief, [try brief("ap", [r1])])
+    model.client = WorkspaceClient(transport: next)
+    model.refreshBriefs()
+    #expect(transport.release(.threadBrief, with: try brief("ap", [request("r9", in: "ap")])))
+    try await waitUntil("read again on the new connection", timeout: .seconds(20)) {
+      model.brief(for: "ap")?.requests == [r1]
+    }
+    #expect(next.calls(.threadBrief).count == 1)
+    #expect(model.pendingRequestTargets["r9"] == nil)
+    #expect(model.briefReads["ap"] == nil)
+    await model.disconnect()
+  }
+
+  /// Each wanted thread is judged once per refresh, by its own row: with many blocked threads a
+  /// refresh reads each one once.
+  @Test func aRefreshReadsEachBlockedThreadOnce() async throws {
+    let transport = ScriptedTransport()
+    let ids = (0..<40).map { "t\($0)" }
+    transport.set(connections: [codex], threads: ids.map { approving($0) } + [working("wo"), quiet("qu")])
+    transport.script(.threadBrief, try ids.map { try brief($0, [request("r-\($0)", in: $0)]) })
+    let model = try await connected(transport)
+    try await waitUntil("every brief stored") { ids.allSatisfy { model.brief(for: $0) != nil } }
+    model.refreshBriefs()
+    await drain()
+    #expect(briefCalls(transport).sorted() == ids.sorted())
+    await model.disconnect()
+  }
+
   @Test func thePhoneNeverReadsBriefs() async throws {
     let transport = ScriptedTransport()
     transport.set(connections: [codex], threads: [approving("ap")])

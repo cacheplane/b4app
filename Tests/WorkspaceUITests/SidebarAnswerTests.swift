@@ -476,6 +476,7 @@ private func connected(_ transport: ScriptedTransport) async throws -> Workspace
     #expect(transport.recorded(.requestRespond).count == 1)
     #expect(model.answerStates["r1"] == nil)
     #expect(model.lastError == nil)
+    #expect(model.lastFailure == nil)
     await model.disconnect()
   }
 
@@ -543,6 +544,69 @@ private func connected(_ transport: ScriptedTransport) async throws -> Workspace
     let thread = try listed(model, "ap")
     #expect(model.runtimeUnavailableReason(for: thread) != nil)
     #expect(model.cardContent(for: thread).buttons == [.open])
+    await model.disconnect()
+  }
+
+  /// How a thread's connection takes an answer: Codex and Claude as a harness, B4 as historical, and
+  /// an agent-protocol connection (or a `protocol.prompt.` request on any other) as a prompt, which is
+  /// supported only for a B4 peer's own prompt.
+  @Test func theConnectionDecidesHowACardsRequestIsAnswered() async throws {
+    let transport = ScriptedTransport()
+    let connections = [
+      codex, Connection(id: "cl", kind: .claude, label: "Claude", target: "", status: .ready),
+      Connection(id: "b4", kind: .b4, label: "B4", target: "", status: .ready),
+      Connection(
+        id: "peer", kind: .agentProtocol, label: "Peer", target: "", peerProfile: .b4, status: .ready),
+      Connection(
+        id: "other", kind: .agentProtocol, label: "Other", target: "", peerProfile: .agentProtocol,
+        status: .ready),
+    ]
+    let ids = ["c1", "cl", "b4", "peer", "other", "gone"]
+    transport.set(connections: connections, threads: ids.map { blocked("t-\($0)", connectionId: $0) })
+    transport.script(.threadBrief, ids.map { _ in .hold })
+    let model = try await connected(transport)
+    func runtime(_ connectionId: String, _ requestId: String?) throws -> CardRuntime {
+      let thread = try listed(model, "t-\(connectionId)")
+      return model.cardRuntime(thread, shown: requestId.map { approval($0, in: thread.id) })
+    }
+    let prompt = "protocol.prompt.p1"
+    #expect(try runtime("c1", "r1") == .harness)
+    #expect(try runtime("c1", nil) == .harness)
+    #expect(try runtime("cl", "r1") == .harness)
+    #expect(try runtime("gone", "r1") == .harness)
+    #expect(try runtime("b4", "r1") == .historical)
+    #expect(try runtime("b4", prompt) == .historical)
+    #expect(try runtime("peer", prompt) == .prompt(supported: true))
+    #expect(try runtime("peer", "r1") == .prompt(supported: false))
+    #expect(try runtime("peer", nil) == .prompt(supported: false))
+    #expect(try runtime("other", prompt) == .prompt(supported: false))
+    #expect(try runtime("c1", prompt) == .prompt(supported: false))
+    #expect(try runtime("gone", prompt) == .prompt(supported: false))
+    await model.disconnect()
+  }
+
+  /// A choice from the card ends the question, so what the owner had chosen and typed for it in the
+  /// thread goes, as after the thread's own card answers it. A refused choice keeps it.
+  @Test func aChoiceFromACardDropsTheQuestionsDraft() async throws {
+    let transport = ScriptedTransport()
+    let r1 = asyncQuestion("r1", in: "qa")
+    let a = CardButton.choice(requestId: "r1", questionId: "q0", label: "A")
+    transport.script(
+      .requestRespond, [.failure(WorkspaceError(.internalError, "Refused.")), try answered(r1)])
+    let model = try await ready(
+      transport, r1, thread: blocked("qa", approvals: 0), laterBriefs: [try brief("qa", [])])
+    var draft = model.questionDraft(r1)
+    draft.typed["q0"] = "Neither, use C"
+    model.setQuestionDraft(draft, requestId: "r1")
+
+    await model.answerFromList(a)
+    #expect(model.answerStates["r1"] != nil)
+    #expect(model.questionDrafts["r1"] == draft)
+
+    await model.answerFromList(a)
+    #expect(transport.recorded(.requestRespond).count == 2)
+    #expect(model.answerStates["r1"] == nil)
+    #expect(model.questionDrafts["r1"] == nil)
     await model.disconnect()
   }
 

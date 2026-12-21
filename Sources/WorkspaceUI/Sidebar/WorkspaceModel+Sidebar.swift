@@ -50,9 +50,10 @@ extension WorkspaceModel {
 
   /// How the shown request's connection takes an answer, decided as the thread's own request card
   /// decides it.
-  private func cardRuntime(_ thread: ConversationThread, shown: RuntimeRequest?) -> CardRuntime {
+  func cardRuntime(_ thread: ConversationThread, shown: RuntimeRequest?) -> CardRuntime {
     let connection = connection(id: thread.connectionId)
     if connection?.kind == .b4 { return .historical }
+    // The connection's kind is asked by itself: with no request to show, the prompt rule has nothing to read.
     guard
       connection?.kind == .agentProtocol
         || shown.map({ RequestChoices.isProtocolPrompt($0, connection: connection) }) == true
@@ -71,6 +72,10 @@ extension WorkspaceModel {
     case .deny(let requestId): await respond(requestId: requestId, decision: .deny)
     case .choice(let requestId, let questionId, let label):
       await answer(requestId: requestId, answers: [questionId: [label]])
+      // The answer ended the question (its routing identity is retired), so what the owner had chosen
+      // and typed for it in the thread goes, as after the thread's own card. A refused answer, or one
+      // that was not sent, keeps it.
+      if pendingRequestTargets[requestId] == nil { dropDraftIfEnded(requestId) }
     }
   }
 

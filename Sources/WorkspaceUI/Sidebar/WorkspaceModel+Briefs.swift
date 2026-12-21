@@ -58,19 +58,23 @@ extension WorkspaceModel {
   /// Drops briefs no thread wants and starts a read for each wanted thread whose key changed.
   func refreshBriefs() {
     guard !relaysThroughHub, link == .ready else { return }
-    var wanted: [(id: String, key: BriefKey)] = []
-    for thread in threads where briefThread(thread.id) != nil {
-      wanted.append((thread.id, briefKey(of: thread)))
+    var wanted: [(thread: ConversationThread, key: BriefKey)] = []
+    for thread in threads
+    where !deletedThreadIds.contains(thread.id) && Self.wantsBrief(thread, state: state(of: thread)) {
+      wanted.append((thread, briefKey(of: thread)))
     }
-    let wantedIds = Set(wanted.map(\.id))
+    let wantedIds = Set(wanted.map(\.thread.id))
     if briefs.keys.contains(where: { !wantedIds.contains($0) }) {
       briefs = briefs.filter { wantedIds.contains($0.key) }
     }
     briefFailures = briefFailures.filter { wantedIds.contains($0.key) }
-    for (id, key) in wanted where briefReads[id] != key && briefFailures[id] != key {
-      guard let thread = briefThread(id), !briefIsCurrent(for: thread, key: key) else { continue }
+    for (thread, key) in wanted
+    where briefReads[thread.id] != key && briefFailures[thread.id] != key
+      && !briefIsCurrent(for: thread, key: key)
+    {
       // Marked now, so a second refresh before the read starts sends nothing more.
-      briefReads[id] = key
+      briefReads[thread.id] = key
+      let id = thread.id
       Task { await readBrief(threadId: id) }
     }
   }
@@ -79,7 +83,12 @@ extension WorkspaceModel {
   /// the sidebar's own read, so it never shows as busy or as a failure. A reply is kept only while
   /// nothing about the thread's requests has moved since it was asked for.
   func readBrief(threadId id: String) async {
-    guard !relaysThroughHub, let client, let thread = briefThread(id) else { return }
+    guard !relaysThroughHub, let client, let thread = briefThread(id) else {
+      // Nothing is sent, so nothing is in flight: a mark left here would keep the thread from being
+      // read when it wants a brief again at the same key.
+      briefReads[id] = nil
+      return
+    }
     let key = briefKey(of: thread)
     let generation = accountGeneration
     let revision = requestTargetRevision(of: id)
@@ -93,7 +102,12 @@ extension WorkspaceModel {
     // A read of an account that left says nothing about this one, nor may it clear this one's reads.
     guard generation == accountGeneration else { return }
     if briefReads[id] == key { briefReads[id] = nil }
-    guard self.client === client, let current = briefThread(id) else { return }
+    guard self.client === client, let current = briefThread(id) else {
+      // Another connection took over while this read was out, and its own refresh passed this thread
+      // by for the mark the read held: read again through the connection there is now.
+      refreshBriefs()
+      return
+    }
     guard briefKey(of: current) == key, requestTargetRevision(of: id) == revision else {
       refreshBriefs()
       return
