@@ -93,15 +93,23 @@ struct SidebarCard: View {
   }
 
   /// Whether `button` is an answer that cannot be pressed now: the list holds the answers because it
-  /// has just changed (`held`), the model is busy, or its request's answer is on its way. Open, Review
-  /// and Answer only open the thread and are never disabled. The drawn button, a click and the card's
+  /// has just changed (`held`), or the model cannot take the request's answer (it is busy, the answer
+  /// is on its way, or the request was answered and the card has not left yet). Open, Review and
+  /// Answer only open the thread and are never disabled. The drawn button, a click and the card's
   /// accessibility action all go by this one rule.
   static func disables(_ button: CardButton, model: WorkspaceModel, held: Bool = false) -> Bool {
     switch button {
     case .open, .review, .answer: false
     case .allowOnce(let id), .deny(let id), .choice(let id, _, _):
-      held || model.busy || model.answerStates[id] == .waiting
+      held || !model.canRespond(requestId: id)
     }
+  }
+
+  /// Whether `button` draws its progress: it is the one the owner pressed and its request cannot be
+  /// answered now, because the answer is on its way or was taken and the card has not left yet. A
+  /// refused answer can be given again, so its button draws none; nor does the list's hold alone.
+  static func showsProgress(_ button: CardButton, pressed: CardButton?, model: WorkspaceModel) -> Bool {
+    pressed == button && disables(button, model: model)
   }
 
   /// What the card speaks: the row's label, the ask when it says more than the row's status phrase,
@@ -227,6 +235,12 @@ struct SidebarCard: View {
       }
     }
     .threadRowActions(model: model, thread: thread)
+    // The pressed button is forgotten once it can be pressed again, and when the card shows another
+    // request, so its progress never comes back with a later wait that is not its own.
+    .onChange(of: pressed.map { Self.disables($0, model: model) } ?? false) { _, waiting in
+      if !waiting { pressed = nil }
+    }
+    .onChange(of: content.requestId) { pressed = nil }
   }
 
   /// The mark, the title, the time and the ×; the selected card tints this line.
@@ -307,7 +321,7 @@ struct SidebarCard: View {
     return Button {
       press(button)
     } label: {
-      Self.capsule(button, progress: disabled && pressed == button)
+      Self.capsule(button, progress: Self.showsProgress(button, pressed: pressed, model: model))
     }
     .buttonStyle(.plain)
     .disabled(disabled)
@@ -324,7 +338,9 @@ struct SidebarCard: View {
       pressed = button
       Task {
         await model.answerFromList(button)
-        if pressed == button { pressed = nil }
+        // Refused, or nothing was sent: the button can be pressed again. An answer that was taken
+        // keeps its progress until the card leaves or the next request takes its place.
+        if pressed == button, !Self.disables(button, model: model) { pressed = nil }
       }
     }
   }

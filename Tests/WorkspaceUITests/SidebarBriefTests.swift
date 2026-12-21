@@ -209,6 +209,43 @@ private func drain(until condition: () -> Bool = { false }) async {
     await model.disconnect()
   }
 
+  /// An empty reply while the thread's row still counts a pending request means the row is behind:
+  /// the stored brief stays, marked stale and with no request left to answer, and is not read again
+  /// until the row moves. A row that then counts none, at the same activity, is read once more.
+  @Test func anEmptyReplyWhileTheRowStillCountsARequestKeepsTheBrief() async throws {
+    let transport = ScriptedTransport()
+    let r1 = request("r1", in: "ap")
+    transport.set(connections: [codex], threads: [approving("ap")])
+    transport.script(.threadBrief, [try brief("ap", [r1]), try brief("ap", []), try brief("ap", [])])
+    let model = try await connected(transport)
+    try await waitUntil("first brief") { model.brief(for: "ap")?.requests == [r1] }
+    #expect(model.brief(for: "ap")?.stale == false)
+    #expect(model.canAnswer(r1))
+
+    transport.emit(try event(.runtimeRequestResolved, resolved(r1)))
+    try await waitUntil("second read taken") {
+      model.brief(for: "ap")?.key.epoch == 1 && model.briefReads["ap"] == nil
+    }
+    #expect(model.brief(for: "ap")?.requests == [r1])
+    #expect(model.brief(for: "ap")?.stale == true)
+    #expect(model.pendingRequestTargets["r1"] == nil)
+    #expect(!model.canAnswer(r1))
+    model.refreshBriefs()
+    await drain()
+    #expect(briefCalls(transport).count == 2)
+
+    // The row catches up at the same activity time, still waiting for the owner, with no request.
+    var caughtUp = approving("ap")
+    caughtUp.activity = ThreadActivity(
+      latestTurnId: "u-ap", latestTurnStatus: .waitingForUser, latestTurnOutcome: nil, pendingRequests: 0,
+      pendingApprovals: 0, lastActivityAt: minutes(2))
+    transport.emit(try .threadUpdated(caughtUp))
+    try await waitUntil("third read stored") { model.brief(for: "ap")?.requests == [] }
+    #expect(model.brief(for: "ap")?.stale == false)
+    #expect(briefCalls(transport).count == 3)
+    await model.disconnect()
+  }
+
   @Test func aThreadThatStopsBeingBlockedDropsItsBrief() async throws {
     let transport = ScriptedTransport()
     transport.set(connections: [codex], threads: [approving("ap")])

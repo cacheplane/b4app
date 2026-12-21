@@ -322,9 +322,16 @@ extension WorkspaceModel {
   }
 
   /// As `canAnswer`, but true while the model is busy or this request's answer is on its way: what
-  /// decides which buttons a card has, so they do not change while they are disabled.
+  /// decides which buttons a card has, so they do not change while they are disabled. Also true for a
+  /// request the model no longer has a routing identity for when its thread's brief is stale and its
+  /// runtime is available: the request was answered, here or elsewhere, and the thread's row has not
+  /// caught up, so the card keeps the buttons it had, which `canRespond` disables, in place of Open.
   func canAnswerFromList(_ request: RuntimeRequest) -> Bool {
-    canAnswer(request, whileSending: true)
+    if canAnswer(request, whileSending: true) { return true }
+    guard request.state == .pending, pendingRequestTargets[request.id] == nil,
+      brief(for: request.threadId)?.stale == true, let thread = actionThread(id: request.threadId)
+    else { return false }
+    return runtimeUnavailableReason(for: thread) == nil && controlsDisabledReason(for: thread) == nil
   }
 
   private func canAnswer(_ request: RuntimeRequest, whileSending: Bool) -> Bool {

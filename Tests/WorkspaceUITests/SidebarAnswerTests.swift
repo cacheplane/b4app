@@ -115,23 +115,238 @@ private func connected(_ transport: ScriptedTransport) async throws -> Workspace
     return model
   }
 
+  /// The card's face for `threadId` now, as the list would draw it.
+  private func face(_ model: WorkspaceModel, _ threadId: String) throws -> CardContent {
+    model.cardContent(for: try listed(model, threadId))
+  }
+
   @Test func allowOnceFromACardSendsTheThreadsOwnAnswer() async throws {
     let transport = ScriptedTransport()
     let r1 = approval("r1", in: "ap")
+    let buttons: [CardButton] = [.allowOnce(requestId: "r1"), .deny(requestId: "r1")]
     transport.script(.requestRespond, [try answered(r1)])
     let model = try await ready(transport, r1, laterBriefs: [try brief("ap", [])])
-    let content = model.cardContent(for: try listed(model, "ap"))
+    let content = try face(model, "ap")
     #expect(content.requestId == "r1")
-    #expect(content.buttons == [.allowOnce(requestId: "r1"), .deny(requestId: "r1")])
+    #expect(content.buttons == buttons)
+    #expect(!SidebarCard.disables(.allowOnce(requestId: "r1"), model: model))
 
     await model.answerFromList(.allowOnce(requestId: "r1"))
     let sent = transport.calls(.requestRespond)
     #expect(sent.count == 1)
     #expect(sent.first?["requestId"] == "r1")
     #expect(sent.first?["decision"] == "allow_once")
-    try await waitUntil("brief read again") { model.brief(for: "ap")?.requests == [] }
-    #expect(model.cardContent(for: try listed(model, "ap")).requestId == nil)
     #expect(model.answerStates["r1"] == nil)
+    // The brief is read again and comes back empty while the thread's row still counts the request:
+    // the card keeps the request it showed, with its buttons disabled, and never offers Open.
+    try await waitUntil("brief read again") { model.brief(for: "ap")?.key.epoch == 1 }
+    let after = try face(model, "ap")
+    #expect(after.requestId == "r1")
+    #expect(after.buttons == buttons)
+    #expect(after.chip == "ls -la")
+    #expect(model.brief(for: "ap")?.stale == true)
+    #expect(!model.canRespond(requestId: "r1"))
+    for button in buttons { #expect(SidebarCard.disables(button, model: model)) }
+    #expect(transport.calls(.threadBrief).count == 2)
+
+    // The row catches up: the thread is working, its brief goes and so does its card.
+    transport.emit(try .threadUpdated(working("ap")))
+    try await waitUntil("brief dropped") { model.brief(for: "ap") == nil }
+    #expect(model.sidebarLayout(filter: nil, collapsed: []).items.map(\.id) == ["row-ap"])
+    #expect(transport.calls(.requestRespond).count == 1)
+    await model.disconnect()
+  }
+
+  /// The real ordering after Allow once, with the thread's own re-read running: the resolved event
+  /// and the answer's reply (either first), the brief's re-read coming back empty while the row still
+  /// counts the request, then the row's update. On the way the card always shows the request it was
+  /// answered for, its buttons disabled, and never Open.
+  @Test(arguments: [true, false])
+  func afterAnAnswerTheCardKeepsItsFaceUntilTheRowMovesOn(eventFirst: Bool) async throws {
+    let transport = ScriptedTransport()
+    let r1 = approval("r1", in: "ap")
+    let buttons: [CardButton] = [.allowOnce(requestId: "r1"), .deny(requestId: "r1")]
+    transport.script(.requestRespond, [.hold])
+    transport.script(.threadRead, [.hold])
+    let model = try await ready(
+      transport, r1, laterBriefs: [.hold] + (try (0..<6).map { _ in try brief("ap", []) }))
+    model.refetchDelay = .milliseconds(20)
+    func held(_ step: String) throws {
+      let content = try face(model, "ap")
+      #expect(content.buttons == buttons, "\(step)")
+      #expect(content.requestId == "r1", "\(step)")
+      #expect(content.chip == "ls -la", "\(step)")
+      for button in buttons { #expect(SidebarCard.disables(button, model: model), "\(step)") }
+    }
+    let resolvedEvent = AdapterEvent(
+      kind: .runtimeRequestResolved, connectionId: "c1", threadId: "ap", adapterGeneration: 1,
+      payload: ["runtimeRequest": try JSONValue(encoding: resolved(r1))])
+
+    let press = Task { await model.answerFromList(.allowOnce(requestId: "r1")) }
+    try await waitUntil("answer sent") { transport.heldCount(.requestRespond) == 1 }
+    try held("the answer is out")
+    if eventFirst {
+      transport.emit(resolvedEvent)
+      try await waitUntil("the row's re-read is out") { transport.heldCount(.threadRead) == 1 }
+      try held("the event came")
+      #expect(transport.release(.requestRespond, with: try answered(r1)))
+      await press.value
+      try held("the reply came")
+    } else {
+      #expect(transport.release(.requestRespond, with: try answered(r1)))
+      await press.value
+      try held("the reply came")
+      transport.emit(resolvedEvent)
+      try await waitUntil("the row's re-read is out") { transport.heldCount(.threadRead) == 1 }
+      try held("the event came")
+    }
+    #expect(model.pendingRequestTargets["r1"] == nil)
+
+    // The brief's re-read comes back empty; the row still counts one pending request.
+    try await waitUntil("brief read again") { transport.heldCount(.threadBrief) == 1 }
+    #expect(transport.release(.threadBrief, with: try brief("ap", [])))
+    try await waitUntil("the empty brief is taken") {
+      model.brief(for: "ap")?.key.epoch == model.briefEpochs["ap"] && model.briefReads["ap"] == nil
+    }
+    try held("the brief came back empty")
+    #expect(try listed(model, "ap").activity?.pendingRequests == 1)
+
+    // The row's update: the thread is working, so it has no card.
+    #expect(
+      transport.release(
+        .threadRead,
+        with: .result(
+          try JSONValue(
+            encoding: ThreadRead.Result(thread: working("ap"), turns: [], items: [], requests: []))
+        )))
+    try await waitUntil("brief dropped") { model.brief(for: "ap") == nil }
+    #expect(model.sidebarLayout(filter: nil, collapsed: []).items.map(\.id) == ["row-ap"])
+    #expect(transport.calls(.requestRespond).count == 1)
+    await model.disconnect()
+  }
+
+  /// Two requests, the first answered from the card: until the next brief arrives the card keeps the
+  /// first with its buttons disabled, then shows the second, which can be answered.
+  @Test func afterAnAnswerTheCardKeepsItsFaceUntilTheNextRequestTakesItsPlace() async throws {
+    let transport = ScriptedTransport()
+    let r1 = approval("r1", in: "ap")
+    var r2 = approval("r2", in: "ap")
+    r2.createdAt = minutes(2)
+    transport.set(connections: [codex], threads: [blocked("ap")])
+    transport.script(.threadBrief, [try brief("ap", [r1, r2]), .hold])
+    transport.script(.requestRespond, [.hold])
+    let model = try await connected(transport)
+    try await waitUntil("brief stored") { model.brief(for: "ap")?.requests == [r1, r2] }
+    let first: [CardButton] = [.allowOnce(requestId: "r1"), .deny(requestId: "r1")]
+    func held(_ step: String) throws {
+      let content = try face(model, "ap")
+      #expect(content.buttons == first, "\(step)")
+      #expect(content.requestId == "r1", "\(step)")
+      #expect(content.more == 1, "\(step)")
+      for button in first { #expect(SidebarCard.disables(button, model: model), "\(step)") }
+    }
+
+    let press = Task { await model.answerFromList(.allowOnce(requestId: "r1")) }
+    try await waitUntil("answer sent") { transport.heldCount(.requestRespond) == 1 }
+    try held("the answer is out")
+    transport.emit(
+      AdapterEvent(
+        kind: .runtimeRequestResolved, connectionId: "c1", threadId: "ap", adapterGeneration: 1,
+        payload: ["runtimeRequest": try JSONValue(encoding: resolved(r1))]))
+    try await waitUntil("brief read again") { transport.heldCount(.threadBrief) == 1 }
+    try held("the event came")
+    #expect(transport.release(.requestRespond, with: try answered(r1)))
+    await press.value
+    try held("the reply came")
+
+    #expect(transport.release(.threadBrief, with: try brief("ap", [r2])))
+    try await waitUntil("next brief") { model.brief(for: "ap")?.requests == [r2] }
+    let next = try face(model, "ap")
+    #expect(next.requestId == "r2")
+    #expect(next.more == 0)
+    #expect(next.buttons == [.allowOnce(requestId: "r2"), .deny(requestId: "r2")])
+    #expect(model.brief(for: "ap")?.stale == false)
+    #expect(model.canRespond(requestId: "r2"))
+    #expect(!SidebarCard.disables(.allowOnce(requestId: "r2"), model: model))
+    #expect(transport.calls(.requestRespond).count == 1)
+    await model.disconnect()
+  }
+
+  /// A request answered somewhere else while its card shows it: the card keeps its face with the
+  /// buttons disabled, and a press sends nothing.
+  @Test func aRequestAnsweredElsewhereLeavesItsCardsButtonsDisabled() async throws {
+    let transport = ScriptedTransport()
+    let r1 = approval("r1", in: "ap")
+    let model = try await ready(transport, r1, laterBriefs: [.hold])
+    transport.emit(
+      AdapterEvent(
+        kind: .runtimeRequestResolved, connectionId: "c1", threadId: "ap", adapterGeneration: 1,
+        payload: ["runtimeRequest": try JSONValue(encoding: resolved(r1))]))
+    try await waitUntil("brief read again") { transport.heldCount(.threadBrief) == 1 }
+    let content = try face(model, "ap")
+    #expect(content.buttons == [.allowOnce(requestId: "r1"), .deny(requestId: "r1")])
+    #expect(SidebarCard.disables(.allowOnce(requestId: "r1"), model: model))
+    await model.answerFromList(.allowOnce(requestId: "r1"))
+    #expect(transport.recorded(.requestRespond).isEmpty)
+    await model.disconnect()
+  }
+
+  /// The pressed button draws its progress while its request cannot be answered (the answer is out,
+  /// or it was taken and the card has not left yet), and not once it can be again, as after a refusal.
+  @Test func thePressedButtonShowsProgressUntilItCanBePressedAgain() async throws {
+    let transport = ScriptedTransport()
+    let r1 = approval("r1", in: "ap")
+    let allow = CardButton.allowOnce(requestId: "r1")
+    transport.script(.requestRespond, [.hold, .failure(WorkspaceError(.internalError, "Refused."))])
+    let model = try await ready(transport, r1, laterBriefs: [try brief("ap", [])])
+    #expect(!SidebarCard.showsProgress(allow, pressed: allow, model: model))
+    #expect(!SidebarCard.showsProgress(allow, pressed: nil, model: model))
+
+    let press = Task { await model.answerFromList(allow) }
+    try await waitUntil("answer sent") { transport.heldCount(.requestRespond) == 1 }
+    #expect(SidebarCard.showsProgress(allow, pressed: allow, model: model))
+    #expect(!SidebarCard.showsProgress(.deny(requestId: "r1"), pressed: allow, model: model))
+    #expect(!SidebarCard.showsProgress(.open, pressed: .open, model: model))
+    #expect(transport.release(.requestRespond, with: try answered(r1)))
+    await press.value
+    // Taken: the card has not left, and the progress stays.
+    #expect(SidebarCard.showsProgress(allow, pressed: allow, model: model))
+    await model.disconnect()
+
+    // A refusal brings the buttons back, with no progress.
+    let other = ScriptedTransport()
+    other.script(.requestRespond, [.failure(WorkspaceError(.internalError, "Refused."))])
+    let refused = try await ready(other, r1)
+    await refused.answerFromList(allow)
+    #expect(refused.answerStates["r1"] != nil)
+    #expect(!SidebarCard.showsProgress(allow, pressed: allow, model: refused))
+    await refused.disconnect()
+  }
+
+  /// A card's buttons for a request the model has no routing identity for: Open, unless the thread's
+  /// brief is stale, where they stay as they were and are disabled. A thread with no runtime gets Open
+  /// either way.
+  @Test func aStaleBriefKeepsTheButtonsOfARequestThatCanNoLongerBeAnswered() async throws {
+    let transport = ScriptedTransport()
+    let r1 = approval("r1", in: "ap")
+    let gone = approval("r2", in: "old")
+    transport.set(connections: [codex], threads: [blocked("ap"), blocked("old", connectionId: "gone")])
+    transport.script(.threadBrief, [.hold, .hold, .hold, .hold])
+    let model = try await connected(transport)
+    let key = BriefKey(lastActivityAt: minutes(2), epoch: 0)
+    model.briefs["ap"] = StoredBrief(requests: [r1], key: key)
+    model.briefs["old"] = StoredBrief(requests: [gone], key: key)
+    #expect(try face(model, "ap").buttons == [.open])
+    #expect(!model.canAnswerFromList(r1))
+
+    model.bumpBriefEpoch("ap")
+    model.bumpBriefEpoch("old")
+    #expect(model.brief(for: "ap")?.stale == true)
+    #expect(model.canAnswerFromList(r1))
+    #expect(!model.canAnswer(r1))
+    #expect(try face(model, "ap").buttons == [.allowOnce(requestId: "r1"), .deny(requestId: "r1")])
+    #expect(SidebarCard.disables(.allowOnce(requestId: "r1"), model: model))
+    #expect(try face(model, "old").buttons == [.open])
     await model.disconnect()
   }
 

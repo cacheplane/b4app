@@ -13,6 +13,10 @@ struct BriefKey: Equatable {
 struct StoredBrief: Equatable {
   var requests: [RuntimeRequest]
   var key: BriefKey
+  /// A request of the thread opened, resolved or expired, or an answer retired one, since these were
+  /// read: a request here that can no longer be answered was probably answered. Its card keeps its
+  /// buttons, disabled, until the thread leaves the blocked state or the next read replaces them.
+  var stale = false
 }
 
 extension WorkspaceModel {
@@ -37,8 +41,18 @@ extension WorkspaceModel {
   }
 
   /// A request of the thread opened, resolved or expired, or an answer retired one: its brief is old.
+  /// Marking the stored brief is a write the views see, which the routing table's changes are not, so
+  /// the thread's card is drawn again.
   func bumpBriefEpoch(_ threadId: String) {
     briefEpochs[threadId, default: 0] += 1
+    if briefs[threadId]?.stale == false { briefs[threadId]?.stale = true }
+  }
+
+  /// Whether the stored brief answers for the thread at `key`: read at that key, unless it is a stale
+  /// one kept while the row was behind and the row now counts no pending request.
+  private func briefIsCurrent(for thread: ConversationThread, key: BriefKey) -> Bool {
+    guard let stored = briefs[thread.id], stored.key == key else { return false }
+    return !(stored.stale && (thread.activity?.pendingRequests ?? 0) == 0)
   }
 
   /// Drops briefs no thread wants and starts a read for each wanted thread whose key changed.
@@ -53,8 +67,8 @@ extension WorkspaceModel {
       briefs = briefs.filter { wantedIds.contains($0.key) }
     }
     briefFailures = briefFailures.filter { wantedIds.contains($0.key) }
-    for (id, key) in wanted
-    where briefs[id]?.key != key && briefReads[id] != key && briefFailures[id] != key {
+    for (id, key) in wanted where briefReads[id] != key && briefFailures[id] != key {
+      guard let thread = briefThread(id), !briefIsCurrent(for: thread, key: key) else { continue }
       // Marked now, so a second refresh before the read starts sends nothing more.
       briefReads[id] = key
       Task { await readBrief(threadId: id) }
@@ -92,6 +106,17 @@ extension WorkspaceModel {
     let pending = reply.requests.filter { $0.threadId == id && $0.state == .pending }
     recordRequestTargets(of: id, from: pending)
     briefFailures[id] = nil
+    // No request is pending while the thread's row still counts one: the row is behind, its own
+    // re-read follows the request's event. The card keeps the requests it showed, none of which can be
+    // answered now, until the row moves; then the brief is dropped or read again.
+    if pending.isEmpty, (current.activity?.pendingRequests ?? 0) > 0, var kept = briefs[id],
+      !kept.requests.isEmpty
+    {
+      kept.key = key
+      kept.stale = true
+      if briefs[id] != kept { briefs[id] = kept }
+      return
+    }
     let stored = StoredBrief(requests: pending, key: key)
     if briefs[id] != stored { briefs[id] = stored }
   }

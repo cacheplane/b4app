@@ -248,6 +248,18 @@
       CardContent(ask: ask, chip: chip, directory: directory, more: more, buttons: buttons, requestId: "r1")
     }
 
+    /// Gives the model a routing identity for each request id, as a brief's read does, so a card
+    /// drawn with these requests has live answer buttons.
+    private static func route(_ ids: [String], of thread: ConversationThread, in model: WorkspaceModel) {
+      let pending = ids.map {
+        RuntimeRequest(
+          id: $0, nativeRequestId: "n-\($0)", threadId: thread.id, adapterGeneration: 1,
+          kind: .commandApproval, state: .pending, payload: ["answerable": true],
+          createdAt: ListFixture.stamp(50), updatedAt: ListFixture.stamp(50))
+      }
+      model.recordRequestTargets(of: thread.id, from: pending)
+    }
+
     @Test func aCommandCardDrawsTheChipAndTheDirectory() async throws {
       let model = try await ListFixture.model()
       let thread = try #require(model.threads.first { $0.id == "asks" })
@@ -411,6 +423,7 @@
       let model = try await ListFixture.model()
       let thread = try #require(model.threads.first { $0.id == "asks" })
       #expect(SidebarCard.secondaryFillDark == 0.1)
+      Self.route(["r1"], of: thread, in: model)
       let content = CardContent(ask: "Change files", buttons: [.deny(requestId: "r1")], requestId: "r1")
       let card = SidebarCard(model: model, thread: thread, project: nil, content: content, edge: .rest)
       let y = Self.height(card) - SidebarCard.padding - SidebarCard.buttonHeight / 2
@@ -430,10 +443,13 @@
       await model.disconnect()
     }
 
-    /// While the request's answer is on its way the answer buttons are disabled and Open is not; the
-    /// pressed button draws a progress indicator before its title.
+    /// An answer button is disabled unless its request can be answered now: while the request's answer
+    /// is on its way, while the model is busy, and for a request the model cannot route. Open, Review
+    /// and Answer never are. The pressed button draws a progress indicator before its title.
     @Test func aWaitingAnswerDisablesTheButtonsAndShowsProgress() async throws {
       let model = try await ListFixture.model()
+      let thread = try #require(model.threads.first { $0.id == "asks" })
+      Self.route(["r1", "r2"], of: thread, in: model)
       let answers: [CardButton] = [
         .allowOnce(requestId: "r1"), .deny(requestId: "r1"),
         .choice(requestId: "r1", questionId: "q", label: "Yes"),
@@ -441,6 +457,8 @@
       for button in answers + [.open, .review, .answer] {
         #expect(!SidebarCard.disables(button, model: model), "\(button)")
       }
+      // A request the model has no routing identity for cannot be answered.
+      #expect(SidebarCard.disables(.allowOnce(requestId: "r9"), model: model))
       model.answerStates["r1"] = .waiting
       for button in answers { #expect(SidebarCard.disables(button, model: model), "\(button)") }
       for button in [CardButton.open, .review, .answer] {
