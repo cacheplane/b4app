@@ -18,7 +18,7 @@ The [device recovery beta](verification/2026-12-18-beta-device-recovery.md) used
 
 The [December 19 release check](verification/2026-12-19-p0-release-readiness.md) qualified the notarized Mac beta 0.1.0 ZIP built from `ff26de1a` with Xcode 26.6. Production was still serving hub-v0.7.0 (through migration 0025).
 
-Apply hub migration 0026 and finish rolling out the hub before releasing the clients.
+[Hub v0.8.0](verification/2026-12-21-hub-080-production.md) is live on both production instances with migration 0026 and Helm chart 0.6.5. Production deployed at minimum client protocol 1 and moved to minimum 2 in a separate maintenance window. Self-hosted deployments should complete this migration and rollout before updating clients.
 The list gains optional `revision` and `isCurrent` fields. The new clients keep older lists
 read-only. A Mac can display a legacy code but cannot confirm redemption without a
 `pairingId`. A mixed deployment can miss a receipt when an old instance handles redemption.
