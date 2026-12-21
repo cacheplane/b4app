@@ -49,4 +49,15 @@ import WorkspaceProtocol
     #expect(ThreadMark.Motion.orbits(state: .working, reduceMotion: true) == false)
     #expect(ThreadMark.Motion.orbits(state: .working, reduceMotion: false))
   }
+
+  @Test func aStoppedTaskIsNotMarkedFinished() {
+    func tile(_ status: String) -> BackgroundTaskTileModel {
+      BackgroundTaskTileModel(
+        task: BackgroundTaskFixture.task("a", status: status, endedAt: PhoneFixture.at(60)))
+    }
+    #expect(tile("stopped").mark == .stopped)
+    #expect(tile("completed").mark == .finished)
+    #expect(tile("stopped").outcome == "Stopped")
+    #expect(!tile("stopped").outcomeIsDanger)
+  }
 }

@@ -1,5 +1,6 @@
 import SwiftUI
 import Testing
+import WorkspaceProtocol
 
 @testable import WorkspaceUI
 
@@ -104,5 +105,20 @@ import Testing
       let large = figure.path(in: big, line: 1.1).boundingRect
       #expect(close(large.width, small.width * 3, 0.1), "\(figure)")
     }
+  }
+
+  @Test func aConnectionTakesTheFamilysDrawings() {
+    #expect(LLAStatus.ok.threadState == .finished)
+    #expect(LLAStatus.attention.threadState == .failed)
+    #expect(LLAStatus.busy.threadState == .working)
+    #expect(LLAStatus.idle.threadState == nil)
+  }
+
+  @Test func theTurnBadgeShowsTheWorkingMarkOnlyWhileAnAgentWorks() {
+    for status in [TurnStatus.submitting, .running, .stopping] {
+      #expect(TurnStatusBadge.showsWorkingMark(status: status, offline: false), "\(status)")
+      #expect(!TurnStatusBadge.showsWorkingMark(status: status, offline: true), "\(status)")
+    }
+    #expect(!TurnStatusBadge.showsWorkingMark(status: .waitingForUser, offline: false))
   }
 }

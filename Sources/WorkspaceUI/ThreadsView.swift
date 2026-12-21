@@ -428,8 +428,8 @@ struct TurnStatusBadge: View {
 
   var body: some View {
     HStack(spacing: 6) {
-      if offline == nil, turn.status == .running || turn.status == .submitting || turn.status == .stopping {
-        ProgressView().controlSize(.mini)
+      if Self.showsWorkingMark(status: turn.status, offline: offline != nil) {
+        ThreadMark(state: .working).accessibilityHidden(true)
       }
       Text(text).lineLimit(1).fixedSize()
     }
@@ -439,6 +439,12 @@ struct TurnStatusBadge: View {
     .padding(.vertical, 4)
     .background(Capsule().fill(LLA.Color.surface))
     .accessibilityIdentifier("turn-status")
+  }
+
+  /// The working mark stands before the words while a turn is submitting, running or stopping on a
+  /// reachable Mac.
+  static func showsWorkingMark(status: TurnStatus, offline: Bool) -> Bool {
+    !offline && (status == .running || status == .submitting || status == .stopping)
   }
 
   private var text: String {
