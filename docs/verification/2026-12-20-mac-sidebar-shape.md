@@ -34,7 +34,7 @@ Not looked at yet at the time of writing. The design's gate asks for the Mac app
 
 ### What was not checked
 
-- The running Mac app (above), the hairline and the list's easing in motion, Reduce Motion in a running app, a second window with a different filter.
+- The running Mac app (above), the hairline and the list's easing in motion, Reduce Motion in a running app, a second window with a different filter, and that a card hidden in one window is hidden in the other (the code shares one model, `dismissedCards`; no window was opened).
 - That the Mac's list reads cleanly with a long project name or many cards; the captures hold three.
 - The iPhone's list by eye. Its 37 layout tests pass and none was changed, which is what guards it.
 - The timing checks (`B4APP_TIMING=1`) and CI itself (runner, merge queue).
