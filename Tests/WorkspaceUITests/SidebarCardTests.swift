@@ -167,6 +167,8 @@
     /// Half open, as it enters or leaves the list: the card keeps its fill at x 8 and x 232 (its sides
     /// reach 2 pt past its frame), and only its bottom is cut where the reveal has reached.
     @Test func aCardPartWayOpenKeepsItsSides() async throws {
+      // The reveal's clip reaches to the sidebar's gutter sideways.
+      #expect(Reveal.sideReach == ThreadRow.sidebarPadding)
       let model = try await ListFixture.model()
       let thread = try #require(model.threads.first { $0.id == "asks" })
       let full = Self.height(SidebarCard(model: model, thread: thread, project: nil, edge: .rest))
