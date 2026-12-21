@@ -688,9 +688,9 @@ private final class BackgroundWindow: NSWindow {
     ]
     let model = try await ListFixture.model(extra: threads)
     let long = "rg --files-with-matches 'TODO' Sources | xargs swift format lint --strict"
-    #expect(CardContent.chipLines("npm run build") == 1)
-    #expect(CardContent.chipLines("swift test --filter Sidebar") == 2)
-    #expect(CardContent.chipLines(long) > 2)
+    #expect(CardContent.chipWrap("npm run build") == ["npm run build"])
+    #expect(CardContent.chipWrap("swift test --filter Sidebar") == ["swift test --filter", "Sidebar"])
+    #expect(CardContent.chipWrap(long) == nil)
     let cards: [(String, CardContent, ControlState?)] = [
       (
         "build",

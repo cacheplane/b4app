@@ -256,7 +256,7 @@
       }
       let with = card(Self.command())
       let without = card(Self.command(chip: nil, directory: nil))
-      let chip = Self.fitted(SidebarCard.chip("npm test"), width: Self.textWidth).height
+      let chip = Self.fitted(SidebarCard.chip("npm test", lines: ["npm test"]), width: Self.textWidth).height
       #expect(chip == 2 * SidebarCard.chipPadding.height + SidebarCard.detailLine)
       #expect(
         with - without == SidebarCard.chipSpacing + chip + SidebarCard.directorySpacing
@@ -264,21 +264,70 @@
       await model.disconnect()
     }
 
-    /// What `chipLines` counts as two lines is drawn whole in the card's two: the height with the
-    /// chip's limit equals the height with none.
-    @Test func aCommandThatFitsTheRuleIsDrawnUncut() {
+    /// A full line of the chip, 24 characters of the mono face, fits the chip in the sidebar's fixed
+    /// column: drawn at the card's text width it is as wide as with no limit, on one line.
+    @Test func aFullChipLineFitsTheChip() {
+      let lines = [
+        String(repeating: "W", count: CardContent.chipColumns),
+        String(repeating: "@", count: CardContent.chipColumns),
+        String(repeating: "i", count: CardContent.chipColumns),
+        "/Users/dev/app/node_modu", "swift test --filter Side",
+      ]
+      for line in lines {
+        #expect(line.count == CardContent.chipColumns)
+        let free = Self.fitted(SidebarCard.chip(line, lines: [line]))
+        let inCard = Self.fitted(SidebarCard.chip(line, lines: [line]), width: Self.textWidth)
+        #expect(free.width <= Self.textWidth, "\(line): \(free.width)")
+        #expect(inCard.height == 2 * SidebarCard.chipPadding.height + SidebarCard.detailLine, "\(line)")
+      }
+    }
+
+    /// Whatever `CardContent.of` offers Allow once for is drawn whole: the chip draws the rule's own
+    /// lines, at most two of at most 24 characters, which together are the command. Any other command
+    /// gets Review, and its chip is cut at two lines.
+    @Test func aCommandOfferedAllowOnceIsDrawnUncut() {
       let commands = [
-        String(repeating: "a", count: 2 * CardContent.chipColumns),
+        "npm test", String(repeating: "a", count: 2 * CardContent.chipColumns),
         String(repeating: "a", count: CardContent.chipColumns - 1) + " "
           + String(repeating: "b", count: CardContent.chipColumns),
+        "/Users/dev/app/node_modules/.bin/eslint --fix",
+        "./scripts/" + String(repeating: "a", count: 35) + ".sh",
+        "aaaa-" + String(repeating: "b", count: 26),
+        "a\t\t\t\t\t\tb\t\t\t\t\t\tc\t\t\t\t\t\td",
+        "echo " + String(repeating: "\u{4F60}\u{597D}", count: 10),
+        "ls\u{00A0}-la\u{00A0}" + String(repeating: "b", count: 40),
+        "rg --files-with-matches 'TODO' Sources | xargs swift format lint --strict",
       ]
+      var offered = 0
       for command in commands {
-        #expect(CardContent.chipLines(command) == 2)
-        let limited = Self.fitted(SidebarCard.chip(command), width: Self.textWidth).height
-        let whole = Self.fitted(SidebarCard.chip(command, lineLimit: nil), width: Self.textWidth).height
-        #expect(limited == whole, "\(command)")
-        #expect(limited == 2 * SidebarCard.chipPadding.height + 2 * SidebarCard.detailLine, "\(command)")
+        let request = RuntimeRequest(
+          id: "r", nativeRequestId: "n", threadId: "t", adapterGeneration: 1, kind: .commandApproval,
+          payload: ["answerable": true, "request": ["command": .string(command)]],
+          createdAt: "2026-12-21T09:00:00.000Z", updatedAt: "2026-12-21T09:00:00.000Z")
+        let content = CardContent.of(
+          state: .approve, reason: "", requests: [request], runtime: .harness, canAnswer: true, now: Date())
+        let name = command.debugDescription
+        let drawn = Self.fitted(SidebarCard.chip(command, lines: content.chipLines), width: Self.textWidth)
+        guard content.buttons.first == .allowOnce(requestId: "r") else {
+          #expect(content.buttons == [.review, .deny(requestId: "r")], "\(name)")
+          #expect(content.chipLines == nil, "\(name)")
+          #expect(
+            drawn.height <= 2 * SidebarCard.chipPadding.height + 2 * SidebarCard.detailLine, "\(name)")
+          continue
+        }
+        offered += 1
+        let lines = content.chipLines ?? []
+        #expect((1...CardContent.chipLineLimit).contains(lines.count), "\(name)")
+        #expect(lines.allSatisfy { $0.count <= CardContent.chipColumns }, "\(name)")
+        #expect(lines.joined().filter { $0 != " " } == command.filter { $0 != " " }, "\(name)")
+        #expect(
+          drawn.height == 2 * SidebarCard.chipPadding.height + CGFloat(lines.count) * SidebarCard.detailLine,
+          "\(name)")
+        #expect(Self.fitted(SidebarCard.chip(command, lines: lines)).width <= Self.textWidth, "\(name)")
       }
+      // The first six are printable ASCII in at most two lines; the tabs, the CJK, the no-break spaces
+      // and the long one are not.
+      #expect(offered == 6)
     }
 
     /// Two paths with different heads and one long tail draw the same line; with their tails cut they

@@ -92,14 +92,57 @@ import WorkspaceProtocol
     #expect(make([command]).buttons == [.review, .deny(requestId: "r")])
   }
 
-  @Test func chipLinesWrapsAtTwentyFourColumns() {
-    #expect(CardContent.chipLines("") == 1)
-    #expect(CardContent.chipLines(String(repeating: "a", count: 24)) == 1)
-    #expect(CardContent.chipLines(String(repeating: "a", count: 25)) == 2)
-    #expect(CardContent.chipLines(String(repeating: "a", count: 48)) == 2)
-    #expect(CardContent.chipLines(String(repeating: "a", count: 49)) == 3)
+  /// The chip's own lines: words wrapped greedily at 24 columns, a longer word on its own line and
+  /// broken every 24; nil for more than two lines and for anything but printable ASCII with single
+  /// spaces inside.
+  @Test func chipWrapGivesTheChipsOwnLines() {
+    let a24 = String(repeating: "a", count: 24)
+    let b24 = String(repeating: "b", count: 24)
+    #expect(CardContent.chipColumns == 24)
+    #expect(CardContent.chipLineLimit == 2)
+    #expect(CardContent.chipWrap("") == nil)
+    #expect(CardContent.chipWrap("npm test") == ["npm test"])
+    #expect(CardContent.chipWrap(a24) == [a24])
+    #expect(CardContent.chipWrap(a24 + "a") == [a24, "a"])
+    #expect(CardContent.chipWrap(a24 + b24) == [a24, b24])
+    #expect(CardContent.chipWrap(a24 + b24 + "c") == nil)
+    #expect(CardContent.chipWrap(String(a24.dropLast()) + " " + b24) == [String(a24.dropLast()), b24])
+    #expect(CardContent.chipWrap("swift test --filter Sidebar") == ["swift test --filter", "Sidebar"])
     #expect(
-      CardContent.chipLines(String(repeating: "a", count: 23) + " " + String(repeating: "b", count: 24)) == 2)
+      CardContent.chipWrap("/Users/dev/app/node_modules/.bin/eslint --fix")
+        == ["/Users/dev/app/node_modu", "les/.bin/eslint --fix"])
+    #expect(CardContent.chipWrap("ls " + b24 + "b") == nil)
+    #expect(CardContent.chipWrap("a b c d e f g h i j k l m n o p q r s t u v w x y z") == nil)
+    for odd in [
+      "ls\npwd", "ls\r", "a\tb", "ls\u{00A0}-la", "echo \u{4F60}", "ls  -la", " ls", "ls ", "ls\u{7F}",
+    ] {
+      #expect(CardContent.chipWrap(odd) == nil, "\(odd.debugDescription)")
+    }
+  }
+
+  /// Allow once is offered only for a command the chip draws whole: printable ASCII with single
+  /// spaces between its words, in at most two lines of 24 columns. Anything else is reviewed in the
+  /// thread.
+  @Test(arguments: [
+    ("a\tb", false), ("a\t\t\t\t\t\tb\t\t\t\t\t\tc\t\t\t\t\t\td", false), ("ls\u{00A0}-la", false),
+    ("echo \u{4F60}\u{597D}", false), ("caf\u{00E9}", false), ("ls  -la", false), (" ls", false),
+    ("ls ", false), ("ls\u{7F}", false), ("ls\u{1B}[2K", false), ("rm -rf build\u{202E}", false),
+    ("ls -la", true), ("/Users/dev/app/node_modules/.bin/eslint --fix", true),
+    ("./scripts/" + String(repeating: "a", count: 35) + ".sh", true),
+    ("aaaa-" + String(repeating: "b", count: 26), true),
+    (String(repeating: "a", count: 48), true), (String(repeating: "a", count: 49), false),
+    (String(repeating: "a", count: 23) + " " + String(repeating: "b", count: 24), true),
+    (String(repeating: "a", count: 24) + " " + String(repeating: "b", count: 24), true),
+    (String(repeating: "a", count: 24) + " " + String(repeating: "b", count: 25), false),
+    ("ls " + String(repeating: "b", count: 40), false),
+  ])
+  func allowOnceIsOnlyForACommandTheChipDrawsWhole(_ command: String, _ whole: Bool) {
+    let content = make([request(.commandApproval, details: ["command": .string(command)])])
+    #expect(content.chip == command)
+    let offered: [CardButton] =
+      whole ? [.allowOnce(requestId: "r"), .deny(requestId: "r")] : [.review, .deny(requestId: "r")]
+    #expect(content.buttons == offered, "\(command.debugDescription)")
+    #expect((content.chipLines != nil) == whole, "\(command.debugDescription)")
   }
 
   @Test func aFileChangeNamesThePathOrCountsTheFiles() throws {

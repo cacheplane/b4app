@@ -61,11 +61,10 @@ struct SidebarCard: View {
   /// refusal's, all 10.5 pt.
   static let detailLine: CGFloat = 14
   static let detailSize: CGFloat = 10.5
-  /// The chip: under the ask, its padding, its corners and its most lines.
+  /// The chip: under the ask, its padding and its corners.
   static let chipSpacing: CGFloat = 4
   static let chipPadding = CGSize(width: 6, height: 4)
   static let chipRadius: CGFloat = 6
-  static let chipLines = 2
   /// Above the directory, and above "and N more".
   static let directorySpacing: CGFloat = 3
   static let moreSpacing: CGFloat = 2
@@ -117,17 +116,27 @@ struct SidebarCard: View {
 
   private static func more(_ count: Int) -> String { "and \(count) more" }
 
-  /// The command, as given, in the mono face on `surface`: at most `lineLimit` lines.
-  static func chip(_ command: String, lineLimit: Int? = chipLines) -> some View {
-    Text(command)
-      .font(LLAFont.mono(detailSize, relativeTo: .caption2))
-      .lineHeight(.exact(points: detailLine))
-      .foregroundStyle(LLA.Color.ink)
-      .lineLimit(lineLimit)
-      .fixedSize(horizontal: false, vertical: true)
-      .padding(.horizontal, chipPadding.width)
-      .padding(.vertical, chipPadding.height)
-      .background(RoundedRectangle(cornerRadius: chipRadius, style: .continuous).fill(LLA.Color.surface))
+  /// The command in the mono face on `surface`. With `lines` (the content's own, for a command the
+  /// chip shows whole) each is drawn on its own line as given, so nothing wraps differently from the
+  /// rule that offered Allow once. Without, the command wraps and is cut at the chip's most lines.
+  static func chip(_ command: String, lines: [String]?) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      if let lines {
+        ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+          Text(line).lineLimit(1)
+        }
+      } else {
+        Text(command)
+          .lineLimit(CardContent.chipLineLimit)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .font(LLAFont.mono(detailSize, relativeTo: .caption2))
+    .lineHeight(.exact(points: detailLine))
+    .foregroundStyle(LLA.Color.ink)
+    .padding(.horizontal, chipPadding.width)
+    .padding(.vertical, chipPadding.height)
+    .background(RoundedRectangle(cornerRadius: chipRadius, style: .continuous).fill(LLA.Color.surface))
   }
 
   /// "in " and the path on one line, the path cut at its head so its last folders stay.
@@ -258,7 +267,7 @@ struct SidebarCard: View {
   private func details(_ content: CardContent, refusal: ControlState?) -> some View {
     VStack(alignment: .leading, spacing: 0) {
       if let chip = content.chip {
-        Self.chip(chip).padding(.top, Self.chipSpacing)
+        Self.chip(chip, lines: content.chipLines).padding(.top, Self.chipSpacing)
       }
       if let directory = content.directory {
         Self.directory(directory).padding(.top, Self.directorySpacing)

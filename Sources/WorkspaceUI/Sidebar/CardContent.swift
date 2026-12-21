@@ -8,6 +8,9 @@ struct CardContent: Equatable {
   var ask: String
   /// The command a command approval would run, in a chip under the ask.
   var chip: String?
+  /// The command as the chip's own lines, when the chip can draw all of it (`chipWrap`): the card draws
+  /// exactly these. Nil for a command the chip cuts, which is never offered Allow once.
+  var chipLines: [String]? { chip.flatMap(Self.chipWrap) }
   /// The directory the command would run in, under the chip.
   var directory: String?
   /// How many more requests wait after this one ("and N more").
@@ -73,24 +76,37 @@ enum CardRuntime: Equatable {
 }
 
 extension CardContent {
-  /// The width of the command chip, in characters.
+  /// The chip's width in characters, and its most lines.
   static let chipColumns = 24
+  static let chipLineLimit = 2
 
-  /// How many lines the chip takes: words wrapped greedily at `chipColumns`, a longer word broken.
-  static func chipLines(_ command: String) -> Int {
-    var lines = 1
-    var used = 0
-    for word in command.split(whereSeparator: \.isWhitespace) {
-      let length = word.count
-      if used > 0 && used + 1 + length <= chipColumns {
-        used += 1 + length
-      } else {
-        if used > 0 { lines += 1 }
-        lines += (length - 1) / chipColumns
-        used = (length - 1) % chipColumns + 1
+  /// The command as the lines the chip draws it in, or nil when the chip cannot show all of it. Every
+  /// character must be printable ASCII, so each takes one column of the mono face and none is invisible
+  /// or reorders the line, with single spaces between words and none at either end, so no space is lost
+  /// where a line ends. Words are wrapped greedily at `chipColumns`; a longer word starts its own line
+  /// and is broken every `chipColumns` characters. More than `chipLineLimit` lines is nil.
+  static func chipWrap(_ command: String) -> [String]? {
+    guard !command.isEmpty, command.unicodeScalars.allSatisfy({ (0x20...0x7E).contains($0.value) }),
+      !command.hasPrefix(" "), !command.hasSuffix(" "), !command.contains("  ")
+    else { return nil }
+    var lines: [String] = []
+    var line = ""
+    for word in command.split(separator: " ") {
+      if !line.isEmpty, line.count + 1 + word.count <= chipColumns {
+        line += " " + word
+        continue
       }
+      if !line.isEmpty { lines.append(line) }
+      var rest = word
+      while rest.count > chipColumns {
+        lines.append(String(rest.prefix(chipColumns)))
+        rest = rest.dropFirst(chipColumns)
+      }
+      line = String(rest)
+      // The line being filled is one more.
+      if lines.count >= chipLineLimit { return nil }
     }
-    return lines
+    return lines + [line]
   }
 
   /// The request a card shows: the oldest that is not an async question, else the oldest async question.
@@ -133,9 +149,10 @@ extension CardContent {
       content.chip = command
       content.directory = nonEmpty(details?["cwd"]?.stringValue)
       if runtime == .harness && deniable {
-        let short = command.map { !$0.contains(where: \.isNewline) && chipLines($0) <= 2 } ?? false
+        // Allow once only for a command the chip draws whole.
         content.buttons =
-          short ? [.allowOnce(requestId: id), .deny(requestId: id)] : [.review, .deny(requestId: id)]
+          content.chipLines != nil
+          ? [.allowOnce(requestId: id), .deny(requestId: id)] : [.review, .deny(requestId: id)]
       }
     case .fileChangeApproval:
       if let path = nonEmpty(details?["path"]?.stringValue) {
