@@ -183,7 +183,8 @@ extension SessionService {
 
   /// Explicit read-only reconciliation by durable ID. This path cannot create or resend a command.
   func checkStagedProtocolOperation(
-    _ prepared: StagedProtocolProjection, id: UUID, via link: StagedProtocolLink
+    _ prepared: StagedProtocolProjection, id: UUID, via link: StagedProtocolLink,
+    stopTarget: StopTarget? = nil
   ) async throws -> ProtocolOperationState {
     guard !closing, prepared.session == ObjectIdentifier(self) else { throw Self.operationRefusal }
     let stored = try db.protocolInquiry(prepared.precondition, id: id, admission: prepared.admission)
@@ -196,7 +197,8 @@ extension SessionService {
     case (.stop, nil): action = .stop(run: target)
     default: throw Self.operationRefusal
     }
-    return try await stagedProtocolOperation(prepared, id: id, action: action, attempt: .check, via: link)
+    return try await stagedProtocolOperation(
+      prepared, id: id, action: action, attempt: .check, via: link, stopTarget: stopTarget)
   }
 
   func stagedProtocolOperation(
@@ -264,7 +266,9 @@ extension SessionService {
       let peer = try transport()
       if let generation {
         let recovery: AgentProtocol.Recovery
-        if cancel, let stopTarget {
+        // Reuse Stop's validated image and deadline when checking a reply that finished first.
+        // Replaying an existing Stop still needs a fresh read of its outcome.
+        if let stopTarget, cancel || attempt == .check {
           guard stopTarget.thread == thread, stopTarget.image.generation.rawValue == generation else {
             return saved
           }

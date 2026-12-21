@@ -8,7 +8,7 @@ import WorkspaceProtocol
 
 /// A single linked account exercises both the A5 event writer and A6 receipt writer.
 enum ProtocolOperationTests {
-  static func verifyCoordinator(in scope: AccountScope) async throws {
+  static func verifyCoordinator(in scope: AccountScope, finishFirst: Bool) async throws {
     let peer = OperationPeer()
     let id = UUID().uuidString.lowercased()
     let operation = peer.token.uuidString.lowercased()
@@ -67,6 +67,20 @@ enum ProtocolOperationTests {
     let active = try #require(try scope.database.activeTurn(threadId: id))
     #expect(active.nativeTurnId == peer.runID && active.submission == .acknowledged)
     let profile = try await sessions.recoveryProfile(connectionId: "recovery", threadId: id)
+    if finishFirst {
+      // The remote reply wins while the local observer still shows this turn as running.
+      await peer.setHead(.completed)
+      let reads = await peer.threadReads
+      let target = TurnInterrupt.Params(threadId: id, expectedTurnId: active.id)
+      for _ in 0..<2 {
+        let result = try await sessions.turnInterrupt(target, operationId: UUID().uuidString)
+        #expect(result.turn.id == active.id && result.turn.outcome == .completed)
+      }
+      #expect(try scope.database.activeTurn(threadId: id) == nil)
+      #expect(await peer.threadReads == reads + 1)
+      #expect(await peer.cancelled.isEmpty)
+      return
+    }
     func revision() throws -> String? {
       try scope.database.protocolRecoveryFence(
         profile: profile.profile, threadId: id, admission: profile.admission
@@ -112,6 +126,12 @@ enum ProtocolOperationTests {
     await peer.setHead(.unreadable)
     let reads = await peer.threadReads
     let before = try revision()
+    let stale = TurnInterrupt.Params(threadId: id, expectedTurnId: "previous-turn")
+    await #expect(throws: WorkspaceError.self) {
+      try await sessions.turnInterrupt(
+        stale, operationId: UUID().uuidString)
+    }
+    #expect(await peer.cancelled.isEmpty)
     let stopping = try await sessions.turnInterrupt(.init(threadId: id), operationId: UUID().uuidString)
     #expect(await peer.threadReads == reads)
     #expect(await peer.cancelled.map { $0.uuidString.lowercased() } == [peer.runID])
@@ -463,7 +483,7 @@ private actor OperationPeer: ProtocolRecoveryTransport {
     throw AgentProtocolTransportError.invalidResponse
   }
 
-  enum Head { case empty, busy, interrupted, running, waiting, unreadable, stale }
+  enum Head { case empty, busy, interrupted, running, waiting, unreadable, stale, completed }
   var head = Head.empty
   var threadReads = 0
 
@@ -571,9 +591,10 @@ private actor OperationPeer: ProtocolRecoveryTransport {
   private func runData() throws -> Data {
     let native = try #require(creations.first).uuidString.lowercased()
     let operation = token.uuidString.lowercased()
-    let status = cancelled.isEmpty ? "pending" : "success"
-    let phase = cancelled.isEmpty ? "running" : "settled"
-    let reason = cancelled.isEmpty ? "" : #","reason":"completed""#
+    let running = cancelled.isEmpty && head != .completed
+    let status = running ? "pending" : "success"
+    let phase = running ? "running" : "settled"
+    let reason = running ? "" : #","reason":"completed""#
     let body = """
       {"run_id":"\(current)","thread_id":"\(native)","status":"\(status)",
        "created_at":"2026-11-05T12:00:00Z","updated_at":"2026-11-05T12:00:00Z",
@@ -592,9 +613,9 @@ private actor OperationPeer: ProtocolRecoveryTransport {
     guard head != .unreadable else { throw AgentProtocolTransportError.invalidResponse }
     let generation = head == .stale ? UUID().uuidString.lowercased() : self.generation
     let summary: String
-    if head == .running || head == .waiting {
+    if head == .running || head == .waiting || head == .completed {
       let waiting = head == .waiting
-      let running = !waiting && cancelled.isEmpty
+      let running = head == .running && cancelled.isEmpty
       let status = waiting ? "interrupted" : (running ? "pending" : "success")
       let phase = running ? "running" : "settled"
       let state = waiting ? "waiting" : (running ? "running" : "completed")

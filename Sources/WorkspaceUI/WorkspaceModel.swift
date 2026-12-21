@@ -2177,10 +2177,26 @@ public final class WorkspaceModel {
       await relayStop(threadId: detail.thread.id)
       return
     }
-    _ = await perform {
+    let threadId = detail.thread.id
+    let generation = accountGeneration
+    let target: String?
+    if connection(id: detail.thread.connectionId)?.kind == .agentProtocol {
+      guard let active = detail.activeTurn else { return }
+      target = active.id
+    } else {
+      target = nil
+    }
+    let result = await perform {
       try await $0.request(
-        TurnInterrupt.self, TurnInterrupt.Params(threadId: detail.thread.id), options: Self.mutation()
+        TurnInterrupt.self, TurnInterrupt.Params(threadId: threadId, expectedTurnId: target),
+        options: Self.mutation()
       ).turn
+    }
+    // Completion can beat Stop. Refresh the actual outcome without retrying the interruption.
+    if let target, let result, result.id == target, result.status == .terminal,
+      generation == accountGeneration, selectedThreadId == threadId, self.detail?.activeTurn?.id == target
+    {
+      await loadDetail(id: threadId)
     }
   }
 
