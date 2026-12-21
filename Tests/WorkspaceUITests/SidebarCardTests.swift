@@ -227,5 +227,218 @@
       }
       await model.disconnect()
     }
+
+    // MARK: The brief
+
+    /// The width the text under the header has in the sidebar's fixed 240 pt column: the card's fill
+    /// from x 8 to 232, less its padding and the indent under the title.
+    private static let textWidth =
+      LLA.Metrics.sidebarWidth - 2 * ThreadRow.fillInset - 2 * SidebarCard.padding - SidebarCard.indent
+
+    private static func fitted<V: View>(_ view: V, width: CGFloat? = nil) -> CGSize {
+      let host = NSHostingView(rootView: view.frame(width: width, alignment: .leading))
+      host.layoutSubtreeIfNeeded()
+      return host.fittingSize
+    }
+
+    private static func command(
+      ask: String = "Run the tests?", chip: String? = "npm test", directory: String? = "/Users/dev/app",
+      more: Int = 0, buttons: [CardButton] = [.allowOnce(requestId: "r1"), .deny(requestId: "r1")]
+    ) -> CardContent {
+      CardContent(ask: ask, chip: chip, directory: directory, more: more, buttons: buttons, requestId: "r1")
+    }
+
+    @Test func aCommandCardDrawsTheChipAndTheDirectory() async throws {
+      let model = try await ListFixture.model()
+      let thread = try #require(model.threads.first { $0.id == "asks" })
+      func card(_ content: CardContent) -> CGFloat {
+        Self.height(SidebarCard(model: model, thread: thread, project: nil, content: content, edge: .rest))
+      }
+      let with = card(Self.command())
+      let without = card(Self.command(chip: nil, directory: nil))
+      let chip = Self.fitted(SidebarCard.chip("npm test"), width: Self.textWidth).height
+      #expect(chip == 2 * SidebarCard.chipPadding.height + SidebarCard.detailLine)
+      #expect(
+        with - without == SidebarCard.chipSpacing + chip + SidebarCard.directorySpacing
+          + SidebarCard.detailLine)
+      await model.disconnect()
+    }
+
+    /// What `chipLines` counts as two lines is drawn whole in the card's two: the height with the
+    /// chip's limit equals the height with none.
+    @Test func aCommandThatFitsTheRuleIsDrawnUncut() {
+      let commands = [
+        String(repeating: "a", count: 2 * CardContent.chipColumns),
+        String(repeating: "a", count: CardContent.chipColumns - 1) + " "
+          + String(repeating: "b", count: CardContent.chipColumns),
+      ]
+      for command in commands {
+        #expect(CardContent.chipLines(command) == 2)
+        let limited = Self.fitted(SidebarCard.chip(command), width: Self.textWidth).height
+        let whole = Self.fitted(SidebarCard.chip(command, lineLimit: nil), width: Self.textWidth).height
+        #expect(limited == whole, "\(command)")
+        #expect(limited == 2 * SidebarCard.chipPadding.height + 2 * SidebarCard.detailLine, "\(command)")
+      }
+    }
+
+    /// Two paths with different heads and one long tail draw the same line; with their tails cut they
+    /// would not.
+    @Test func theDirectoryIsCutAtItsHead() {
+      let tail = "/" + String(repeating: "folder/", count: 30) + "end"
+      func drawn(_ head: String) -> [SidebarPixels.RGB] {
+        SidebarPixels.opaqueColours(
+          of: SidebarCard.directory(String(repeating: head, count: 40) + tail)
+            .frame(width: Self.textWidth, alignment: .leading).background(Color.white),
+          scheme: .light)
+      }
+      let x = drawn("x")
+      #expect(!x.isEmpty)
+      #expect(x == drawn("y"))
+      #expect(
+        Self.fitted(SidebarCard.directory(tail), width: Self.textWidth).height == SidebarCard.detailLine)
+    }
+
+    @Test func andNMoreAddsOneLine() async throws {
+      let model = try await ListFixture.model()
+      let thread = try #require(model.threads.first { $0.id == "asks" })
+      func card(_ more: Int) -> CGFloat {
+        Self.height(
+          SidebarCard(
+            model: model, thread: thread, project: nil, content: Self.command(more: more), edge: .rest))
+      }
+      #expect(card(2) - card(0) == SidebarCard.moreSpacing + SidebarCard.detailLine)
+      await model.disconnect()
+    }
+
+    /// Each set of choices fits the card's width in one row, and the card is as tall as with one button.
+    @Test func twoAndThreeChoicesFitOnOneRow() async throws {
+      let model = try await ListFixture.model()
+      let thread = try #require(model.threads.first { $0.id == "asks" })
+      let one = Self.height(
+        SidebarCard(
+          model: model, thread: thread, project: nil, content: CardContent(ask: "Pick one", buttons: [.open]),
+          edge: .rest))
+      for labels in [["Staging", "Production"], ["Yes", "No", "Maybe later"]] {
+        let buttons = labels.map { CardButton.choice(requestId: "r1", questionId: "q0", label: $0) }
+        let widths = buttons.map { Self.fitted(SidebarCard.capsule($0, progress: false)).width }
+        let row = widths.reduce(0, +) + CGFloat(buttons.count - 1) * SidebarCard.buttonGap
+        #expect(row <= Self.textWidth, "\(labels): \(row)")
+        let content = CardContent(ask: "Pick one", buttons: buttons, requestId: "r1")
+        #expect(
+          Self.height(SidebarCard(model: model, thread: thread, project: nil, content: content, edge: .rest))
+            == one, "\(labels)")
+      }
+      await model.disconnect()
+    }
+
+    /// Deny is a secondary capsule: no pixel near `danger` in either appearance, and its fill is
+    /// `surfaceRaised`.
+    @Test func denyIsNotDrawnInTheDangerColour() async throws {
+      let model = try await ListFixture.model()
+      let thread = try #require(model.threads.first { $0.id == "asks" })
+      #expect(!CardButton.deny(requestId: "r1").isPrimary)
+      for scheme in [ColorScheme.light, .dark] {
+        let danger = SidebarPixels.RGB(LLA.Palette.danger, scheme)
+        let colours = SidebarPixels.opaqueColours(
+          of: Self.inColumn(
+            SidebarCard(model: model, thread: thread, project: nil, content: Self.command(), edge: .rest)),
+          scheme: scheme)
+        #expect(!colours.isEmpty)
+        #expect(!colours.contains { $0.distance(to: danger) <= 24 }, "\(scheme)")
+        let deny = SidebarCard.capsule(.deny(requestId: "r1"), progress: false)
+        #expect(
+          SidebarPixels.rgb(of: deny, at: CGPoint(x: 3, y: SidebarCard.buttonHeight / 2), scheme: scheme)
+            == SidebarPixels.RGB(LLA.Palette.surfaceRaised, scheme), "\(scheme)")
+      }
+      await model.disconnect()
+    }
+
+    /// While the request's answer is on its way the answer buttons are disabled and Open is not; the
+    /// pressed button draws a progress indicator before its title.
+    @Test func aWaitingAnswerDisablesTheButtonsAndShowsProgress() async throws {
+      let model = try await ListFixture.model()
+      let answers: [CardButton] = [
+        .allowOnce(requestId: "r1"), .deny(requestId: "r1"),
+        .choice(requestId: "r1", questionId: "q", label: "Yes"),
+      ]
+      for button in answers + [.open, .review, .answer] {
+        #expect(!SidebarCard.disables(button, model: model), "\(button)")
+      }
+      model.answerStates["r1"] = .waiting
+      for button in answers { #expect(SidebarCard.disables(button, model: model), "\(button)") }
+      for button in [CardButton.open, .review, .answer] {
+        #expect(!SidebarCard.disables(button, model: model), "\(button)")
+      }
+      // Another request's answer leaves these alone.
+      #expect(!SidebarCard.disables(.allowOnce(requestId: "r2"), model: model))
+      let still = Self.fitted(SidebarCard.capsule(.allowOnce(requestId: "r1"), progress: false))
+      let busy = Self.fitted(SidebarCard.capsule(.allowOnce(requestId: "r1"), progress: true))
+      #expect(busy.width > still.width)
+      #expect(busy.height == SidebarCard.buttonHeight)
+      await model.disconnect()
+    }
+
+    /// A refusal adds its words, 6 pt under the buttons: given to the card, or from the model's answer
+    /// state for the card's request. A waiting answer on the Mac draws no words.
+    @Test func aRefusalIsDrawnUnderTheButtons() async throws {
+      let model = try await ListFixture.model()
+      let thread = try #require(model.threads.first { $0.id == "asks" })
+      func card(_ refusal: ControlState? = nil) -> CGFloat {
+        Self.height(
+          SidebarCard(
+            model: model, thread: thread, project: nil, content: Self.command(), refusal: refusal, edge: .rest
+          ))
+      }
+      let plain = card()
+      let line = SidebarCard.refusalSpacing + SidebarCard.detailLine
+      #expect(card(.failed("The runtime refused the answer.")) - plain == line)
+      #expect(card(.notConfirmed) - plain > line)
+      model.answerStates["r1"] = .waiting
+      #expect(card() == plain)
+      model.answerStates["r1"] = .failed("The runtime refused the answer.")
+      #expect(card() - plain == line)
+      await model.disconnect()
+    }
+
+    @Test func theCardSpeaksItsCommandAndOffersItsButtonsAsActions() async throws {
+      let model = try await ListFixture.model()
+      let thread = try #require(model.threads.first { $0.id == "asks" })
+      let screen = HostedScreen(
+        Self.inColumn(
+          SidebarCard(
+            model: model, thread: thread, project: nil, content: Self.command(more: 2),
+            refusal: .failed("Refused."), edge: .rest)),
+        size: CGSize(width: 240, height: 220))
+      defer { screen.close() }
+      try await screen.until("the card") { screen.has("thread-card") }
+      let card = try #require(screen.element("thread-card"))
+      let label = ThreadRow.accessibilityLabel(model: model, thread: thread)
+      #expect(card.label == "\(label), Run the tests?, npm test, in /Users/dev/app, and 2 more, Refused.")
+      #expect(card.customActions.map(\.name) == ["Allow once", "Deny", "Hide card"])
+      #expect(card.children.isEmpty)
+      await model.disconnect()
+    }
+
+    @Test func noCardButtonUsesTheThreadCardsIdentifiers() async throws {
+      let model = try await ListFixture.model()
+      let thread = try #require(model.threads.first { $0.id == "asks" })
+      let contents = [
+        Self.command(),
+        CardContent(ask: "Change files", buttons: [.review, .deny(requestId: "r1")], requestId: "r1"),
+        CardContent(
+          ask: "Pick", buttons: [.choice(requestId: "r1", questionId: "q", label: "Yes")], requestId: "r1"),
+      ]
+      for content in contents {
+        let screen = HostedScreen(
+          Self.inColumn(
+            SidebarCard(model: model, thread: thread, project: nil, content: content, edge: .rest)),
+          size: CGSize(width: 240, height: 200))
+        defer { screen.close() }
+        try await screen.until("the card") { screen.has("thread-card") }
+        let ids = Set(screen.elements.compactMap(\.identifier))
+        #expect(ids.isDisjoint(with: ["allow-once", "allow-wider", "deny"]), "\(ids)")
+      }
+      await model.disconnect()
+    }
   }
 #endif

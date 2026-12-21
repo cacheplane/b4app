@@ -164,14 +164,88 @@
       await model.disconnect()
     }
 
+    /// A model whose one thread waits on a command approval, with its brief read.
+    private static func briefed() async throws -> (WorkspaceModel, ConversationThread) {
+      let transport = ScriptedTransport()
+      let thread = ListFixture.approving
+      let request = RuntimeRequest(
+        id: "r1", nativeRequestId: "n-r1", threadId: thread.id, adapterGeneration: 1, kind: .commandApproval,
+        state: .pending,
+        payload: ["answerable": true, "request": ["command": "npm test", "cwd": "/Users/dev/app"]],
+        createdAt: ListFixture.stamp(50), updatedAt: ListFixture.stamp(50))
+      transport.set(
+        connections: [Connection(id: "c1", kind: .codex, label: "Codex", target: "codex", status: .ready)],
+        threads: [thread])
+      transport.script(
+        .threadBrief,
+        [.result(try JSONValue(encoding: ThreadBrief.Result(threadId: thread.id, requests: [request])))])
+      let model = WorkspaceModel(transportProvider: { transport })
+      let now = Date(timeIntervalSince1970: ListFixture.base + 60 * 60)
+      model.now = { now }
+      model.connect()
+      let link = await model.settledLink()
+      try #require(link == .ready)
+      try await waitUntil("brief stored") { model.brief(for: thread.id)?.requests == [request] }
+      return (model, try #require(model.threads.first { $0.id == thread.id }))
+    }
+
+    /// A card whose content changes (the fallback, then its brief's command) changes the value the
+    /// list's animation watches, so its neighbours move with the list's easing.
+    @Test func theListEasesWhenACardsContentChanges() async throws {
+      let (model, thread) = try await Self.briefed()
+      let items = model.sidebarLayout(filter: nil, collapsed: []).items
+      let brief = model.cardContent(for: thread)
+      #expect(brief.chip == "npm test")
+      let fallback = CardContent.fallback(reason: model.reasonLine(for: thread))
+      #expect(
+        SidebarList.motion(items, contents: ["card-\(thread.id)": fallback])
+          != SidebarList.motion(items, contents: ["card-\(thread.id)": brief]))
+      #expect(
+        SidebarList.motion(items, contents: ["card-\(thread.id)": brief])
+          == SidebarList.motion(items, contents: ["card-\(thread.id)": brief]))
+      await model.disconnect()
+    }
+
+    /// Each card gets the model's content for its thread, and the list draws it: the list is as tall as
+    /// the card drawn with that content.
+    @Test func theListGivesEachCardItsModelsContent() async throws {
+      let (model, thread) = try await Self.briefed()
+      let layout = model.sidebarLayout(filter: nil, collapsed: [])
+      #expect(layout.items.map(\.id) == ["card-\(thread.id)"])
+      let contents = SidebarList.contents(model: model, items: layout.items)
+      #expect(contents == ["card-\(thread.id)": model.cardContent(for: thread)])
+      let host = NSHostingView(
+        rootView: SidebarCard(
+          model: model, thread: thread, project: nil, content: model.cardContent(for: thread), edge: .rest
+        )
+        .padding(.horizontal, ThreadRow.sidebarPadding)
+        .frame(width: LLA.Metrics.sidebarWidth))
+      host.layoutSubtreeIfNeeded()
+      let card = host.fittingSize.height
+      let fallback = NSHostingView(
+        rootView: SidebarCard(
+          model: model, thread: thread, project: nil,
+          content: .fallback(reason: model.reasonLine(for: thread)), edge: .rest
+        )
+        .padding(.horizontal, ThreadRow.sidebarPadding)
+        .frame(width: LLA.Metrics.sidebarWidth))
+      fallback.layoutSubtreeIfNeeded()
+      #expect(card > fallback.fittingSize.height)
+      #expect(Self.height(model, layout) == card)
+      await model.disconnect()
+    }
+
     /// The layout's cards, each measured as the sidebar draws it, and the 6 pt between them.
     private static func cardsHeight(_ model: WorkspaceModel, _ layout: SidebarLayout) -> CGFloat {
       var heights: [CGFloat] = []
       for case .card(let thread, let project) in layout.items {
         let host = NSHostingView(
-          rootView: SidebarCard(model: model, thread: thread, project: project, edge: .rest)
-            .padding(.horizontal, ThreadRow.sidebarPadding)
-            .frame(width: LLA.Metrics.sidebarWidth))
+          rootView: SidebarCard(
+            model: model, thread: thread, project: project, content: model.cardContent(for: thread),
+            edge: .rest
+          )
+          .padding(.horizontal, ThreadRow.sidebarPadding)
+          .frame(width: LLA.Metrics.sidebarWidth))
         host.layoutSubtreeIfNeeded()
         heights.append(host.fittingSize.height)
       }

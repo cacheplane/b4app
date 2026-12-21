@@ -51,12 +51,32 @@ struct SidebarList: View {
     }
   }
 
+  /// What the list's animation watches: the items, and what each card says, so a card that grows or
+  /// shrinks moves the items under it with the list's easing.
+  struct Motion: Equatable {
+    var identities: [String]
+    var contents: [String: CardContent]
+  }
+
+  static func motion(_ items: [SidebarLayout.Item], contents: [String: CardContent]) -> Motion {
+    Motion(identities: items.map(\.identity), contents: contents)
+  }
+
+  /// Each card's content, by the card's identity, read once for the pass.
+  static func contents(model: WorkspaceModel, items: [SidebarLayout.Item]) -> [String: CardContent] {
+    var contents: [String: CardContent] = [:]
+    for item in items {
+      if case .card(let thread, _) = item { contents[item.identity] = model.cardContent(for: thread) }
+    }
+    return contents
+  }
+
   var body: some View {
     let items = layout.items
-    let identities = items.map(\.identity)
+    let contents = Self.contents(model: model, items: items)
     VStack(alignment: .leading, spacing: 0) {
       ForEach(Array(items.enumerated()), id: \.element.identity) { index, item in
-        self.item(item)
+        self.item(item, content: contents[item.identity])
           .padding(.top, Self.space(above: item, after: index > 0 ? items[index - 1] : nil))
           // Always the real transition: an item keeps the transition it appeared with, so one given none
           // while the list did not animate yet (every row of the first load) vanished at once the first
@@ -65,7 +85,10 @@ struct SidebarList: View {
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
-    .animation(animates ? SidebarMotion.animation(reduceMotion: reduceMotion) : nil, value: identities)
+    .animation(
+      animates ? SidebarMotion.animation(reduceMotion: reduceMotion) : nil,
+      value: Self.motion(items, contents: contents)
+    )
     // Until the list animates, nothing in it does: the fades carry their own animation, and this keeps
     // the threads' first load from fading in.
     .transaction { if !animates { $0.disablesAnimations = true } }
@@ -81,10 +104,10 @@ struct SidebarList: View {
     }
   }
 
-  @ViewBuilder private func item(_ item: SidebarLayout.Item) -> some View {
+  @ViewBuilder private func item(_ item: SidebarLayout.Item, content: CardContent?) -> some View {
     switch item {
     case .card(let thread, let project):
-      SidebarCard(model: model, thread: thread, project: project)
+      SidebarCard(model: model, thread: thread, project: project, content: content)
     case .row(let thread, _):
       SidebarRow(model: model, thread: thread)
     case .gap(_, let height):
