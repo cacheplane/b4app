@@ -663,9 +663,10 @@ private final class BackgroundWindow: NSWindow {
 
   /// The Mac sidebar's cards with their asks, in one 240 pt column, for the records: a short command
   /// with Allow once and Deny; a command too long for the chip's two lines, with Review and Deny; a file
-  /// change; a question with two choices; a command whose answer was refused, with "and 2 more"; and a
-  /// failure. Each card is given its content and a fixed edge frame (the first at the hold, the others
-  /// at rest), so the pictures never depend on a brief read or the clock.
+  /// change; a question drawn whole with two choices; a command whose answer was refused, with "and 2
+  /// more" and the refusal's words whole; and a failure. Each card is given its content and a fixed
+  /// edge frame (the first at the hold, the others at rest), and each request a routing identity, as a
+  /// brief's read gives it, so the pictures never depend on a brief read or the clock.
   @Test func theMacSidebarsCardsShowTheirAsks() async throws {
     func approval(_ id: String, _ title: String, at minute: Int) -> ConversationThread {
       var thread = ListFixture.thread(
@@ -691,18 +692,25 @@ private final class BackgroundWindow: NSWindow {
     #expect(CardContent.chipWrap("npm run build") == ["npm run build"])
     #expect(CardContent.chipWrap("swift test --filter Sidebar") == ["swift test --filter", "Sidebar"])
     #expect(CardContent.chipWrap(long) == nil)
+    // A question of four lines, which only a card with its choices draws whole, and a refusal with its
+    // advice, which takes four lines.
+    let question =
+      "Should the migration keep the old column for one more release, or drop it now and rebuild the mirror?"
+    #expect(question.count <= CardContent.choiceQuestionLimit)
+    let refusal =
+      "A turn is still reconciling on this thread. Wait for it to finish or stop it first. [protocol_invalid]"
     let cards: [(String, CardContent, ControlState?)] = [
       (
         "build",
         CardContent(
-          ask: "Wants to run a command.", chip: "npm run build", directory: "/Users/brian/repos/b4app",
+          ask: "Wants to run a command.", chip: "npm run build", directory: "/Users/dev/app",
           buttons: [.allowOnce(requestId: "r1"), .deny(requestId: "r1")], requestId: "r1"), nil
       ),
       (
         "lint",
         CardContent(
           ask: "Lint the files that still mention TODO before the release branch is cut.", chip: long,
-          directory: "/Users/brian/repos/b4app/Sources/WorkspaceUI",
+          directory: "/Users/dev/app/Sources/WorkspaceUI",
           buttons: [.review, .deny(requestId: "r2")], requestId: "r2"), nil
       ),
       (
@@ -714,7 +722,7 @@ private final class BackgroundWindow: NSWindow {
       (
         "column",
         CardContent(
-          ask: "Should the migration keep the old column for a release?",
+          ask: question, askWhole: true,
           buttons: [
             .choice(requestId: "r4", questionId: "q1", label: "Keep it"),
             .choice(requestId: "r4", questionId: "q1", label: "Drop it"),
@@ -724,14 +732,23 @@ private final class BackgroundWindow: NSWindow {
         "tests",
         CardContent(
           ask: "Wants to run a command.", chip: "swift test --filter Sidebar",
-          directory: "/Users/brian/repos/b4app", more: 2,
+          directory: "/Users/dev/app", more: 2,
           buttons: [.allowOnce(requestId: "r5"), .deny(requestId: "r5")], requestId: "r5"),
-        .failed("This request was already answered.")
+        .failed(refusal)
       ),
       ("broke", CardContent(ask: "The turn failed.", buttons: [.open]), nil),
     ]
     let shown = try cards.map { id, content, refusal in
       (try #require(model.threads.first { $0.id == id }), content, refusal)
+    }
+    for (thread, content, _) in shown {
+      guard let id = content.requestId else { continue }
+      let pending = RuntimeRequest(
+        id: id, nativeRequestId: "n-\(id)", threadId: thread.id, adapterGeneration: 1, kind: .commandApproval,
+        state: .pending, payload: ["answerable": true], createdAt: ListFixture.stamp(50),
+        updatedAt: ListFixture.stamp(50))
+      model.recordRequestTargets(of: thread.id, from: [pending])
+      #expect(model.canRespond(requestId: id))
     }
     try await render(
       "theMacSidebarsCardsShowTheirAsks", size: CGSize(width: LLA.Metrics.sidebarWidth, height: 900)

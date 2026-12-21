@@ -22,10 +22,11 @@ struct CardContent: Hashable {
   var requestId: String?
 
   init(
-    ask: String, chip: String? = nil, directory: String? = nil, more: Int = 0, buttons: [CardButton],
-    requestId: String? = nil
+    ask: String, askWhole: Bool = false, chip: String? = nil, directory: String? = nil, more: Int = 0,
+    buttons: [CardButton], requestId: String? = nil
   ) {
     self.ask = ask
+    self.askWhole = askWhole
     self.chip = chip
     self.directory = directory
     self.more = more
