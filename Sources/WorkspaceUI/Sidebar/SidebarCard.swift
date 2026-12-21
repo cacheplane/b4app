@@ -44,7 +44,8 @@ enum CardButton: Equatable {
 /// the waiting time in ink, and a × that hides the card until the thread has newer activity), the ask
 /// in up to three muted lines under the title, then the buttons. The fill is `bg` in light, with an
 /// inset 10% black line and two faint shadows on the shape only; in dark it is `surfaceRaised` with a
-/// 10% white line and no shadow. The selected thread's card tints its header line with ink. Clicking
+/// 10% white line and no shadow; over them `calloutEdge` draws the edge that asks for attention. The
+/// selected thread's card tints its header line with ink. Clicking
 /// the card selects and opens the thread, as a row does; it speaks as one element.
 struct SidebarCard: View {
   @Bindable var model: WorkspaceModel
@@ -127,6 +128,12 @@ struct SidebarCard: View {
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .background { surface }
+    // On the card's own frame and shape: the arrival's laps, then the attention line and shadow that hold
+    // and breathe until the owner opens the thread.
+    .calloutEdge(
+      arrival: model.arrival(for: thread), asksForAttention: model.cardAsksForAttention(thread),
+      radius: Self.radius
+    )
     .contentShape(RoundedRectangle(cornerRadius: Self.radius, style: .continuous))
     .onTapGesture(perform: open)
     #if os(macOS)

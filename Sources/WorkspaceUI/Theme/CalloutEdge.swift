@@ -1,0 +1,295 @@
+import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#endif
+
+/// A card's edge at one moment: a pure function of time. When its thread arrives, a point of light laps
+/// the edge twice; the attention line and shadow then hold, and from 8 s they breathe, 18% deep on a 6 s
+/// cycle that every card shares, until the owner opens the thread and the edge eases back to rest.
+struct CalloutEdgeFrame: Equatable {
+  /// The arrival's slide, points below its place.
+  var offset: CGFloat
+  /// The attention line's opacity, 0 to `lineLight` or `lineDark`.
+  var line: Double
+  /// The attention shadow's strength, 0 to 1.
+  var shadow: Double
+  /// The travelling light's strength, 0 to 1.
+  var light: Double
+  /// Laps the light has travelled, 0 to 2.
+  var head: Double
+
+  /// The attention line's ink, in light and in dark.
+  static let lineLight = 0.32
+  static let lineDark = 0.37
+  /// The breath begins 8 s after the card came on screen and eases in over 6 s.
+  static let breathStart: TimeInterval = 8
+  static let breathEase: TimeInterval = 6
+  /// One breath, and how far the line and shadow dim at its low point.
+  static let breathPeriod: TimeInterval = 6
+  static let breathDepth = 0.18
+  /// How long the edge takes to ease back to rest once the card stops asking.
+  static let release: TimeInterval = 0.45
+  /// How long the line and shadow take to come up on a card that did not lap.
+  static let lineIn: TimeInterval = 0.5
+  /// A lapping card's shadow comes up as the second lap ends: from 2.9 s over 0.8 s.
+  static let settleFrom: TimeInterval = 2.9
+  static let settleOver: TimeInterval = 0.8
+
+  /// A card at rest: what a card draws once it no longer asks.
+  static let rest = CalloutEdgeFrame(offset: 0, line: 0, shadow: 0, light: 0, head: 0)
+
+  init(offset: CGFloat, line: Double, shadow: Double, light: Double, head: Double) {
+    self.offset = offset
+    self.line = line
+    self.shadow = shadow
+    self.light = light
+    self.head = head
+  }
+
+  /// - sinceShown: seconds since this card came on screen.
+  /// - arrivalElapsed: seconds since the thread's arrival, nil when it did not arrive (first load, a
+  ///   filter change, a card brought back) or its arrival is over.
+  /// - laps: whether this arrival's light laps (only one does at a time).
+  /// - sinceAcknowledged: nil while the card asks for attention; else seconds since it stopped.
+  /// - clock: seconds on the one clock every card breathes on.
+  init(
+    sinceShown: TimeInterval, arrivalElapsed: TimeInterval?, laps: Bool,
+    sinceAcknowledged: TimeInterval?, clock: TimeInterval, dark: Bool, reduceMotion: Bool
+  ) {
+    let strength = sinceAcknowledged.map { min(max(1 - $0 / Self.release, 0), 1) } ?? 1
+    let breath: Double
+    if reduceMotion {
+      breath = 1
+    } else {
+      let ease = min(max((sinceShown - Self.breathStart) / Self.breathEase, 0), 1)
+      let wave = 0.5 - 0.5 * cos(2 * .pi * clock / Self.breathPeriod)
+      breath = 1 - Self.breathDepth * ease * wave
+    }
+    let shown = min(max(sinceShown, 0) / Self.lineIn, 1)
+    line = (dark ? Self.lineDark : Self.lineLight) * shown * breath * strength
+    let settling: Double
+    if let arrivalElapsed, laps, !reduceMotion {
+      settling = min(max((arrivalElapsed - Self.settleFrom) / Self.settleOver, 0), 1)
+    } else {
+      settling = shown
+    }
+    shadow = settling * breath * strength
+    let trace =
+      arrivalElapsed.map { ArrivalTraceFrame(elapsed: $0, laps: laps, reduceMotion: reduceMotion) } ?? .rest
+    offset = trace.offset
+    light = trace.light * strength
+    head = trace.head
+  }
+}
+
+enum CalloutEdge {
+  /// How often a card's edge is drawn anew.
+  enum Cadence: Equatable { case everyFrame, twelveASecond, still }
+
+  /// How long an arrival is drawn every frame: through its laps and its shadow settling.
+  static let travel: TimeInterval = CalloutEdgeFrame.settleFrom + CalloutEdgeFrame.settleOver
+
+  /// Every frame while something travels (an arrival under 3.7 s old, or a release under way); twelve
+  /// a second while the card asks and breathes; otherwise, and whenever the window is not visible,
+  /// still.
+  static func cadence(
+    arrivalElapsed: TimeInterval?, laps: Bool, asksForAttention: Bool,
+    sinceAcknowledged: TimeInterval?, reduceMotion: Bool, visible: Bool
+  ) -> Cadence {
+    guard visible else { return .still }
+    if let arrivalElapsed, arrivalElapsed < travel { return .everyFrame }
+    if let sinceAcknowledged, sinceAcknowledged < CalloutEdgeFrame.release { return .everyFrame }
+    if asksForAttention && !reduceMotion { return .twelveASecond }
+    return .still
+  }
+
+  /// The attention shadow at full strength: in light, black 10% with radius 5, 2 pt down; in dark,
+  /// white 8% with radius 4.5.
+  static func shadow(dark: Bool) -> (color: Color, opacity: Double, radius: CGFloat, y: CGFloat) {
+    dark ? (.white, 0.08, 4.5, 0) : (.black, 0.10, 5, 2)
+  }
+}
+
+extension View {
+  /// A card's edge, live: its arrival's laps, the hold and the breath while it asks for attention, and
+  /// the release when it stops. Apply it to the view that draws the card's fill on its own frame; the
+  /// shape is a continuous rounded rectangle of `radius`. The card's own rest edge and shadows are
+  /// left as they are; this draws on top of them.
+  func calloutEdge(arrival: Arrival?, asksForAttention: Bool, radius: CGFloat) -> some View {
+    modifier(CalloutEdgeModifier(arrival: arrival, asksForAttention: asksForAttention, radius: radius))
+  }
+
+  /// A card's edge at one given moment, with no clock.
+  func calloutEdge(frame: CalloutEdgeFrame, radius: CGFloat) -> some View {
+    modifier(CalloutEdgeDrawing(frame: frame, radius: radius))
+  }
+}
+
+/// Draws one frame on the card's shape: the attention shadow under the card, the attention line (one
+/// device pixel, inset) and the travelling light over it, and the arrival's slide.
+private struct CalloutEdgeDrawing: ViewModifier {
+  let frame: CalloutEdgeFrame
+  let radius: CGFloat
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.pixelLength) private var pixelLength
+
+  func body(content: Content) -> some View {
+    let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+    let shadow = CalloutEdge.shadow(dark: colorScheme == .dark)
+    content
+      // Flattened, so the shadow is the card's outline alone (cast by its opaque fill), never one per
+      // line of text.
+      .compositingGroup()
+      .shadow(
+        color: shadow.color.opacity(shadow.opacity * frame.shadow), radius: shadow.radius, y: shadow.y
+      )
+      .overlay {
+        ZStack {
+          shape.strokeBorder(LLA.Color.ink.opacity(frame.line), lineWidth: pixelLength)
+          if frame.light > 0 {
+            TravellingLight(cornerRadius: radius, head: frame.head).opacity(frame.light)
+          }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+      }
+      .offset(y: frame.offset)
+  }
+}
+
+/// Keeps when the card came on screen and when it stopped asking, and draws the frame for the time a
+/// `TimelineView` gives, at the cadence the moment needs. One timeline throughout, paused when still,
+/// so a change of cadence never rebuilds the card.
+private struct CalloutEdgeModifier: ViewModifier {
+  let arrival: Arrival?
+  let asksForAttention: Bool
+  let radius: CGFloat
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.colorScheme) private var colorScheme
+  @State private var shownAt = Date()
+  /// When the card stopped asking; long ago for a card that came on screen not asking, so it draws at
+  /// rest.
+  @State private var acknowledgedAt: Date?
+  @State private var visible = true
+  /// The last moment one of the edge's phases ended (the line in, the lap, the release): a paused
+  /// timeline draws no earlier than this, so a card that goes still shows where the phase ended.
+  @State private var settledAt = Date.distantPast
+
+  init(arrival: Arrival?, asksForAttention: Bool, radius: CGFloat) {
+    self.arrival = arrival
+    self.asksForAttention = asksForAttention
+    self.radius = radius
+    _acknowledgedAt = State(initialValue: asksForAttention ? nil : .distantPast)
+  }
+
+  func body(content: Content) -> some View {
+    let now = max(Date(), settledAt)
+    let cadence = CalloutEdge.cadence(
+      arrivalElapsed: arrivalElapsed(at: now), laps: arrival?.laps ?? false,
+      asksForAttention: asksForAttention, sinceAcknowledged: acknowledgedAt.map { now.timeIntervalSince($0) },
+      reduceMotion: reduceMotion, visible: visible)
+    TimelineView(
+      .animation(minimumInterval: cadence == .twelveASecond ? 1.0 / 12 : nil, paused: cadence == .still)
+    ) { context in
+      content.calloutEdge(frame: frame(at: max(context.date, settledAt)), radius: radius)
+    }
+    // Wakes once at the next phase's end, so the cadence is read again; no timer otherwise.
+    .task(id: nextChange(after: now)) {
+      guard let deadline = nextChange(after: now) else { return }
+      try? await Task.sleep(for: .seconds(max(deadline.timeIntervalSinceNow, 0)))
+      guard !Task.isCancelled else { return }
+      settledAt = deadline
+    }
+    .onChange(of: asksForAttention) { _, asks in
+      if asks {
+        // Asking again: the line comes up anew.
+        acknowledgedAt = nil
+        shownAt = Date()
+      } else {
+        acknowledgedAt = Date()
+      }
+    }
+    #if os(macOS)
+      .background {
+        WindowVisibility(visible: $visible).frame(width: 0, height: 0).accessibilityHidden(true)
+      }
+    #endif
+  }
+
+  /// Seconds since the arrival, while it lasts.
+  private func arrivalElapsed(at date: Date) -> TimeInterval? {
+    guard let arrival else { return nil }
+    let elapsed = date.timeIntervalSince(arrival.at)
+    return elapsed < Arrival.lifetime ? elapsed : nil
+  }
+
+  private func frame(at date: Date) -> CalloutEdgeFrame {
+    CalloutEdgeFrame(
+      sinceShown: date.timeIntervalSince(shownAt), arrivalElapsed: arrivalElapsed(at: date),
+      laps: arrival?.laps ?? false, sinceAcknowledged: acknowledgedAt.map { date.timeIntervalSince($0) },
+      clock: date.timeIntervalSinceReferenceDate, dark: colorScheme == .dark, reduceMotion: reduceMotion)
+  }
+
+  /// The next moment after `now` at which a phase ends: the line in, the arrival's travel, the release.
+  private func nextChange(after now: Date) -> Date? {
+    [
+      shownAt.addingTimeInterval(CalloutEdgeFrame.lineIn),
+      arrival?.at.addingTimeInterval(CalloutEdge.travel),
+      acknowledgedAt?.addingTimeInterval(CalloutEdgeFrame.release),
+    ]
+    .compactMap { $0 }
+    .filter { $0 > now }
+    .min()
+  }
+}
+
+#if os(macOS)
+  /// Whether the window this view is in can be seen: AppKit's occlusion state, which turns off while
+  /// the window is minimised, its app hidden, it is wholly covered by other windows, on another Space,
+  /// or the display sleeps. Told by notification, never polled.
+  private struct WindowVisibility: NSViewRepresentable {
+    @Binding var visible: Bool
+
+    func makeNSView(context: Context) -> Observer { Observer(report: report) }
+    func updateNSView(_ view: Observer, context: Context) { view.report = report }
+
+    private var report: (Bool) -> Void {
+      let binding = $visible
+      return { if binding.wrappedValue != $0 { binding.wrappedValue = $0 } }
+    }
+
+    final class Observer: NSView {
+      var report: (Bool) -> Void
+
+      init(report: @escaping (Bool) -> Void) {
+        self.report = report
+        super.init(frame: .zero)
+      }
+      required init?(coder: NSCoder) { nil }
+
+      override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if let window {
+          NotificationCenter.default.removeObserver(
+            self, name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        }
+      }
+
+      override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else { return }
+        NotificationCenter.default.addObserver(
+          self, selector: #selector(occlusionChanged), name: NSWindow.didChangeOcclusionStateNotification,
+          object: window)
+        occlusionChanged()
+      }
+
+      @objc private func occlusionChanged() {
+        let visible = window?.occlusionState.contains(.visible) ?? true
+        // After the update that moved the view, never during it.
+        DispatchQueue.main.async { [report] in report(visible) }
+      }
+    }
+  }
+#endif

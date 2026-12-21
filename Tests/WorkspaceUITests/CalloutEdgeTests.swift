@@ -1,0 +1,180 @@
+import Foundation
+import Testing
+
+@testable import WorkspaceUI
+
+/// A card's edge as a pure function of time: the arrival's laps, the hold, the breath and the release.
+@MainActor struct CalloutEdgeTests {
+  private static func frame(
+    sinceShown: TimeInterval, arrivalElapsed: TimeInterval? = nil, laps: Bool = true,
+    sinceAcknowledged: TimeInterval? = nil, clock: TimeInterval = 0, dark: Bool = false,
+    reduceMotion: Bool = false
+  ) -> CalloutEdgeFrame {
+    CalloutEdgeFrame(
+      sinceShown: sinceShown, arrivalElapsed: arrivalElapsed, laps: laps,
+      sinceAcknowledged: sinceAcknowledged, clock: clock, dark: dark, reduceMotion: reduceMotion)
+  }
+
+  private static func near(_ a: Double, _ b: Double) -> Bool { abs(a - b) < 1e-9 }
+  private static func near(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(Double(a - b)) < 1e-9 }
+
+  @Test func aCardThatDidNotArriveGoesStraightToTheHold() {
+    let edge = Self.frame(sinceShown: 2)
+    #expect(Self.near(edge.offset, 0))
+    #expect(Self.near(edge.light, 0))
+    #expect(Self.near(edge.head, 0))
+    #expect(Self.near(edge.line, 0.32))
+    #expect(Self.near(edge.shadow, 1))
+  }
+
+  @Test func theLineFadesUpOverHalfASecond() {
+    #expect(Self.near(Self.frame(sinceShown: 0).line, 0))
+    #expect(Self.near(Self.frame(sinceShown: 0.25).line, 0.16))
+    #expect(Self.near(Self.frame(sinceShown: 0.5).line, 0.32))
+  }
+
+  @Test func anArrivalLapsTwiceThenHolds() {
+    let halfway = Self.frame(sinceShown: 1.75, arrivalElapsed: 1.75)
+    #expect(Self.near(halfway.head, 1))
+    #expect(Self.near(halfway.light, 1))
+    let lapped = Self.frame(sinceShown: 3.5, arrivalElapsed: 3.5)
+    #expect(Self.near(lapped.head, 2))
+    #expect(Self.near(lapped.light, 0))
+    let held = Self.frame(sinceShown: 5, arrivalElapsed: 5)
+    #expect(Self.near(held.light, 0))
+    #expect(Self.near(held.line, 0.32))
+    #expect(Self.near(held.shadow, 1))
+    #expect(Self.near(held.offset, 0))
+  }
+
+  @Test func theShadowSettlesAsTheLapEnds() {
+    #expect(Self.near(Self.frame(sinceShown: 1, arrivalElapsed: 1).shadow, 0))
+    #expect(Self.near(Self.frame(sinceShown: 2.9, arrivalElapsed: 2.9).shadow, 0))
+    #expect(Self.near(Self.frame(sinceShown: 3.3, arrivalElapsed: 3.3).shadow, 0.5))
+    #expect(Self.near(Self.frame(sinceShown: 3.7, arrivalElapsed: 3.7).shadow, 1))
+  }
+
+  @Test func aSecondArrivalSlidesInWithoutALap() {
+    for sinceShown in [0.1, 0.25, 2.0] {
+      let edge = Self.frame(sinceShown: sinceShown, arrivalElapsed: 0.1, laps: false)
+      #expect(edge.offset > 0)
+      #expect(Self.near(edge.light, 0))
+      #expect(Self.near(edge.head, 0))
+      #expect(Self.near(edge.shadow, min(sinceShown / 0.5, 1)), "sinceShown \(sinceShown)")
+    }
+  }
+
+  @Test func nothingBreathesBeforeEightSeconds() {
+    for clock in [0.0, 1.5, 3, 4.5, 1000.25] {
+      let edge = Self.frame(sinceShown: 7.9, clock: clock)
+      #expect(Self.near(edge.line, 0.32), "clock \(clock)")
+      #expect(Self.near(edge.shadow, 1), "clock \(clock)")
+    }
+  }
+
+  @Test func theBreathIsEighteenPercentDeepEverySixSeconds() {
+    #expect(Self.near(Self.frame(sinceShown: 20, clock: 3).line, 0.32 * 0.82))
+    #expect(Self.near(Self.frame(sinceShown: 20, clock: 3).shadow, 0.82))
+    #expect(Self.near(Self.frame(sinceShown: 20, clock: 0).line, 0.32))
+    #expect(Self.near(Self.frame(sinceShown: 20, clock: 6).line, 0.32))
+    #expect(Self.near(Self.frame(sinceShown: 20, clock: 9).line, 0.32 * 0.82))
+    #expect(Self.near(Self.frame(sinceShown: 20, clock: 1.5).line, 0.32 * (1 - 0.18 * 0.5)))
+  }
+
+  @Test func theBreathEasesInOverSixSeconds() {
+    #expect(Self.near(Self.frame(sinceShown: 8, clock: 3).line, 0.32))
+    #expect(Self.near(Self.frame(sinceShown: 11, clock: 3).line, 0.32 * (1 - 0.18 * 0.5)))
+    #expect(Self.near(Self.frame(sinceShown: 14, clock: 3).line, 0.32 * 0.82))
+  }
+
+  @Test func everyCardBreathesOnOneClock() {
+    for clock in [0.0, 1, 2.5, 3, 4.75, 123_456.5] {
+      let early = Self.frame(sinceShown: 20, clock: clock)
+      let late = Self.frame(sinceShown: 300, clock: clock)
+      #expect(Self.near(early.line, late.line), "clock \(clock)")
+      #expect(Self.near(early.shadow, late.shadow), "clock \(clock)")
+    }
+  }
+
+  @Test func theDarkLineIsThirtySevenPercent() {
+    #expect(Self.near(Self.frame(sinceShown: 2, dark: true).line, 0.37))
+    #expect(Self.near(Self.frame(sinceShown: 0.25, dark: true).line, 0.185))
+    #expect(Self.near(Self.frame(sinceShown: 20, clock: 3, dark: true).line, 0.37 * 0.82))
+    #expect(CalloutEdgeFrame.lineLight == 0.32)
+    #expect(CalloutEdgeFrame.lineDark == 0.37)
+  }
+
+  @Test func openingTheThreadReleasesInUnderHalfASecond() {
+    let halfway = Self.frame(sinceShown: 2, sinceAcknowledged: 0.225)
+    #expect(Self.near(halfway.line, 0.16))
+    #expect(Self.near(halfway.shadow, 0.5))
+    let released = Self.frame(sinceShown: 2, sinceAcknowledged: 0.45)
+    #expect(Self.near(released.line, 0))
+    #expect(Self.near(released.shadow, 0))
+    let later = Self.frame(sinceShown: 2, sinceAcknowledged: 60)
+    #expect(Self.near(later.line, 0))
+    #expect(Self.near(later.shadow, 0))
+    // Mid-lap, the light fades with the line.
+    let lapping = Self.frame(sinceShown: 1.75, arrivalElapsed: 1.75, sinceAcknowledged: 0.225)
+    #expect(Self.near(lapping.light, 0.5))
+  }
+
+  @Test func underReduceMotionNothingMoves() {
+    for elapsed in [0.0, 0.1, 0.25, 1.75, 3.3, 5, 9.5] {
+      let edge = Self.frame(sinceShown: elapsed, arrivalElapsed: elapsed, reduceMotion: true)
+      #expect(Self.near(edge.offset, 0), "arrival \(elapsed)")
+      #expect(Self.near(edge.light, 0), "arrival \(elapsed)")
+      #expect(Self.near(edge.head, 0), "arrival \(elapsed)")
+    }
+    for clock in [0.0, 1.5, 3, 4.5, 9] {
+      for sinceShown in [0.5, 2, 11, 20, 300] {
+        let edge = Self.frame(sinceShown: sinceShown, clock: clock, reduceMotion: true)
+        #expect(Self.near(edge.line, 0.32), "shown \(sinceShown), clock \(clock)")
+        #expect(Self.near(edge.shadow, 1), "shown \(sinceShown), clock \(clock)")
+      }
+      // A lapping arrival does not hold the shadow back either.
+      let arriving = Self.frame(sinceShown: 1, arrivalElapsed: 1, clock: clock, reduceMotion: true)
+      #expect(Self.near(arriving.shadow, 1), "clock \(clock)")
+    }
+  }
+
+  @Test func theCadenceIsEveryFrameOnlyWhileSomethingTravels() {
+    func cadence(
+      arrival: TimeInterval? = nil, laps: Bool = true, asking: Bool = true,
+      acknowledged: TimeInterval? = nil, reduceMotion: Bool = false, visible: Bool = true
+    ) -> CalloutEdge.Cadence {
+      CalloutEdge.cadence(
+        arrivalElapsed: arrival, laps: laps, asksForAttention: asking, sinceAcknowledged: acknowledged,
+        reduceMotion: reduceMotion, visible: visible)
+    }
+    #expect(cadence(arrival: 1) == .everyFrame)
+    #expect(cadence(arrival: 3.6) == .everyFrame)
+    #expect(cadence(arrival: 3.7) == .twelveASecond)
+    #expect(cadence() == .twelveASecond)
+    #expect(cadence(reduceMotion: true) == .still)
+    #expect(cadence(asking: false, acknowledged: 0.2) == .everyFrame)
+    #expect(cadence(asking: false, acknowledged: 1) == .still)
+    #expect(cadence(asking: false, acknowledged: 0.45) == .still)
+    // A window that is not visible draws nothing new, whatever else holds.
+    #expect(cadence(arrival: 1, visible: false) == .still)
+    #expect(cadence(visible: false) == .still)
+    #expect(cadence(asking: false, acknowledged: 0.2, visible: false) == .still)
+  }
+
+  /// The values `ArrivalTrackerTests` pins, so sharing the light's drawing changed nothing on a row.
+  @Test func aRowsArrivalTraceIsUnchanged() {
+    func at(_ t: TimeInterval) -> ArrivalTraceFrame {
+      ArrivalTraceFrame(elapsed: t, laps: true, reduceMotion: false)
+    }
+    #expect(at(0) == ArrivalTraceFrame(offset: 12, hairline: 0, light: 0, head: 0))
+    #expect(at(1.75) == ArrivalTraceFrame(offset: 0, hairline: 1, light: 1, head: 1))
+    #expect(at(3.5) == ArrivalTraceFrame(offset: 0, hairline: 1, light: 0, head: 2))
+    let nine = at(9)
+    #expect(Self.near(nine.offset, 0))
+    #expect(Self.near(nine.hairline, 1 / 1.5))
+    #expect(Self.near(nine.light, 0))
+    #expect(Self.near(nine.head, 2))
+    #expect(at(10) == .rest)
+    #expect(ArrivalTraceFrame.segment == 0.12)
+  }
+}
