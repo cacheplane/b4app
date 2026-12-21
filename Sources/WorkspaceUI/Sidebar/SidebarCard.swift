@@ -73,6 +73,9 @@ struct SidebarCard: View {
   static let buttonsSpacing: CGFloat = 8
   static let buttonGap: CGFloat = 4
   static let buttonHeight: CGFloat = 24
+  /// A secondary button's fill in dark, ink at this opacity: there the card is `surfaceRaised` itself,
+  /// so the capsule is raised from it this way. In light it is `surfaceRaised`.
+  static let secondaryFillDark: Double = 0.1
   /// A refusal's words: under the buttons, at most two lines.
   static let refusalSpacing: CGFloat = 6
   static let refusalLines = 2
@@ -311,7 +314,7 @@ struct SidebarCard: View {
   }
 
   /// A state that refuses an answer; a waiting one draws no words.
-  private static func refusal(_ state: ControlState?) -> ControlState? {
+  static func refusal(_ state: ControlState?) -> ControlState? {
     state == .waiting ? nil : state
   }
 
@@ -346,8 +349,10 @@ private struct EdgeChoice: ViewModifier {
   }
 }
 
-/// A card's button: a 24 pt capsule, ink with the card's fill as its text for the primary one,
-/// `surfaceRaised` with ink text otherwise. Its spinner takes the appearance that shows on its fill.
+/// A card's button: a 24 pt capsule, ink with the card's fill as its text for the primary one. A
+/// secondary one has ink text on `surfaceRaised` in light, and in dark, where the card is
+/// `surfaceRaised`, on ink at `SidebarCard.secondaryFillDark`, so it reads as raised from the card. Its
+/// spinner takes the appearance that shows on its fill.
 private struct CardCapsule: View {
   let button: CardButton
   let progress: Bool
@@ -370,7 +375,13 @@ private struct CardCapsule: View {
     }
     .padding(.horizontal, 10)
     .frame(height: SidebarCard.buttonHeight)
-    .background(Capsule().fill(button.isPrimary ? LLA.Color.ink : LLA.Color.surfaceRaised))
+    .background(Capsule().fill(fill))
     .contentShape(Capsule())
+  }
+
+  private var fill: Color {
+    if button.isPrimary { return LLA.Color.ink }
+    return colorScheme == .dark
+      ? LLA.Color.ink.opacity(SidebarCard.secondaryFillDark) : LLA.Color.surfaceRaised
   }
 }

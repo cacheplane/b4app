@@ -331,7 +331,7 @@
       await model.disconnect()
     }
 
-    /// Deny is a secondary capsule: no pixel near `danger` in either appearance, and its fill is
+    /// Deny is a secondary capsule: no pixel near `danger` in either appearance, and in light its fill is
     /// `surfaceRaised`.
     @Test func denyIsNotDrawnInTheDangerColour() async throws {
       let model = try await ListFixture.model()
@@ -346,9 +346,37 @@
         #expect(!colours.isEmpty)
         #expect(!colours.contains { $0.distance(to: danger) <= 24 }, "\(scheme)")
         let deny = SidebarCard.capsule(.deny(requestId: "r1"), progress: false)
-        #expect(
-          SidebarPixels.rgb(of: deny, at: CGPoint(x: 3, y: SidebarCard.buttonHeight / 2), scheme: scheme)
-            == SidebarPixels.RGB(LLA.Palette.surfaceRaised, scheme), "\(scheme)")
+        if scheme == .light {
+          #expect(
+            SidebarPixels.rgb(of: deny, at: CGPoint(x: 3, y: SidebarCard.buttonHeight / 2), scheme: scheme)
+              == SidebarPixels.RGB(LLA.Palette.surfaceRaised, scheme))
+        }
+      }
+      await model.disconnect()
+    }
+
+    /// A secondary capsule reads as raised from the card in both appearances: its fill, sampled inside
+    /// its leading end, differs from the card's fill beside it on the same line. In light it is
+    /// `surfaceRaised` on a `bg` card; in dark ink at 10% on a `surfaceRaised` card.
+    @Test func aSecondaryCapsuleStandsOffTheCard() async throws {
+      let model = try await ListFixture.model()
+      let thread = try #require(model.threads.first { $0.id == "asks" })
+      #expect(SidebarCard.secondaryFillDark == 0.1)
+      let content = CardContent(ask: "Change files", buttons: [.deny(requestId: "r1")], requestId: "r1")
+      let card = SidebarCard(model: model, thread: thread, project: nil, content: content, edge: .rest)
+      let y = Self.height(card) - SidebarCard.padding - SidebarCard.buttonHeight / 2
+      // The button row starts at the card's x 8, its padding and the indent.
+      let start = ThreadRow.fillInset + SidebarCard.padding + SidebarCard.indent
+      for (scheme, cardFill) in [(ColorScheme.light, LLA.Palette.bg), (.dark, LLA.Palette.surfaceRaised)] {
+        let drawn = Self.inColumn(card)
+        let capsule = try #require(
+          SidebarPixels.rgb(of: drawn, at: CGPoint(x: start + 4, y: y), scheme: scheme))
+        let beside = try #require(SidebarPixels.rgb(of: drawn, at: CGPoint(x: 200, y: y), scheme: scheme))
+        #expect(beside == SidebarPixels.RGB(cardFill, scheme), "\(scheme)")
+        #expect(capsule.distance(to: beside) >= 8, "\(scheme): capsule \(capsule), card \(beside)")
+        if scheme == .light {
+          #expect(capsule == SidebarPixels.RGB(LLA.Palette.surfaceRaised, .light))
+        }
       }
       await model.disconnect()
     }

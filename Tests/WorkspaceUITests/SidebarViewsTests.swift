@@ -206,6 +206,28 @@
       await model.disconnect()
     }
 
+    /// A refusal appearing on a card, or clearing, changes the value the list's animation watches; a
+    /// waiting answer, which draws no words on the Mac, does not.
+    @Test func theListEasesWhenACardsRefusalChanges() async throws {
+      let (model, thread) = try await Self.briefed()
+      let items = model.sidebarLayout(filter: nil, collapsed: [])
+      let contents = SidebarList.contents(model: model, items: items.items)
+      func watched() -> SidebarList.Motion {
+        SidebarList.motion(
+          items.items, contents: contents, refusals: SidebarList.refusals(model: model, contents: contents))
+      }
+      let plain = watched()
+      #expect(plain.refusals.isEmpty)
+      model.answerStates["r1"] = .waiting
+      #expect(watched() == plain)
+      model.answerStates["r1"] = .failed("The runtime refused the answer.")
+      #expect(watched() != plain)
+      #expect(watched().refusals == ["card-\(thread.id)": "The runtime refused the answer."])
+      model.answerStates["r1"] = nil
+      #expect(watched() == plain)
+      await model.disconnect()
+    }
+
     /// Each card gets the model's content for its thread, and the list draws it: the list is as tall as
     /// the card drawn with that content.
     @Test func theListGivesEachCardItsModelsContent() async throws {

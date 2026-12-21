@@ -51,15 +51,25 @@ struct SidebarList: View {
     }
   }
 
-  /// What the list's animation watches: the items, and what each card says, so a card that grows or
-  /// shrinks moves the items under it with the list's easing.
+  /// What the list's animation watches: the items, what each card says and each card's refused
+  /// answer's words, so a card that grows or shrinks moves the items under it with the list's easing.
   struct Motion: Equatable {
     var identities: [String]
     var contents: [String: CardContent]
+    var refusals: [String: String]
   }
 
-  static func motion(_ items: [SidebarLayout.Item], contents: [String: CardContent]) -> Motion {
-    Motion(identities: items.map(\.identity), contents: contents)
+  static func motion(
+    _ items: [SidebarLayout.Item], contents: [String: CardContent], refusals: [String: String] = [:]
+  ) -> Motion {
+    Motion(identities: items.map(\.identity), contents: contents, refusals: refusals)
+  }
+
+  /// The words of each card's refused answer, by the card's identity, as the card draws them.
+  static func refusals(model: WorkspaceModel, contents: [String: CardContent]) -> [String: String] {
+    contents.compactMapValues { content in
+      content.requestId.flatMap { SidebarCard.refusal(model.shownAnswerState(requestId: $0))?.label }
+    }
   }
 
   /// Each card's content, by the card's identity, read once for the pass.
@@ -87,7 +97,7 @@ struct SidebarList: View {
     .frame(maxWidth: .infinity, alignment: .leading)
     .animation(
       animates ? SidebarMotion.animation(reduceMotion: reduceMotion) : nil,
-      value: Self.motion(items, contents: contents)
+      value: Self.motion(items, contents: contents, refusals: Self.refusals(model: model, contents: contents))
     )
     // Until the list animates, nothing in it does: the fades carry their own animation, and this keeps
     // the threads' first load from fading in.
