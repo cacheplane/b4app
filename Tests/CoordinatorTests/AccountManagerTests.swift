@@ -566,7 +566,7 @@ private let acme = AuthSession(
     try await ProtocolRuntimeCheck.exercise(rig.accounts.scope())
   }
 
-  @Test func protocolTransportRequiresMatchingLocalOrBetaMacIdentity() async throws {
+  @Test func protocolTransportRequiresMatchingMacIdentityAndHub() async throws {
     let rig = try await Self.protocolRig()
     defer { Task { await rig.close() } }
     var context = await (try rig.accounts.scope()).sessions.context
@@ -577,7 +577,7 @@ private let acme = AuthSession(
             context.configureProtocolExecution(
               flavor: flavor, accountHubURL: flavor.hubURL.absoluteString,
               bundleID: identity.macBundleId + suffix, bundleFlavor: declared.rawValue)
-            let allowed = (flavor == .local || flavor == .beta) && flavor == identity && flavor == declared
+            let allowed = flavor == identity && flavor == declared
             #expect((context.protocolTransport != nil) == allowed)
           }
         }
@@ -593,10 +593,16 @@ private let acme = AuthSession(
         bundleFlavor: nil)
       #expect(context.protocolTransport == nil)
     }
-    for hub in [nil, Flavor.prod.hubURL.absoluteString, "https://hub.test.b4.run.invalid"] {
-      context.configureProtocolExecution(
-        flavor: .beta, accountHubURL: hub, bundleID: Flavor.beta.macBundleId, bundleFlavor: "beta")
-      #expect(context.protocolTransport == nil)
+    for flavor in [Flavor.beta, .prod] {
+      let other: Flavor = flavor == .prod ? .beta : .prod
+      for hub in [nil, other.hubURL.absoluteString, flavor.hubURL.absoluteString + ".invalid"] {
+        for suffix in ["", ".coordinator"] {
+          context.configureProtocolExecution(
+            flavor: flavor, accountHubURL: hub, bundleID: flavor.macBundleId + suffix,
+            bundleFlavor: flavor.rawValue)
+          #expect(context.protocolTransport == nil)
+        }
+      }
     }
   }
 
