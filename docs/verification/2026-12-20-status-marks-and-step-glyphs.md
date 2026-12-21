@@ -42,7 +42,7 @@ The layout harness (`com.cacheplane.b4app.layout-harness`) ran on this checkout'
 
 - The Mac app was not run: a local build opens the owner's real data, so the Mac look rests on the captures.
 - The Home Screen widget was built but not looked at on a Home Screen.
-- Reduce Motion and Bold Text were not switched on in a running app. Reduce Motion is covered only by `ThreadMarkTests`' still-mark tests.
+- Reduce Motion and Bold Text were not switched on in a running app. Reduce Motion is covered only by tests: `ThreadMarkTests`' rules that nothing moves under it, and the still working mark's resting arc.
 - The pulse was seen in still frames and not watched moving.
 - The reply, failed, finished and working marks were not seen on the iPhone in a running app, only in Mac renders and through the shared drawing code.
 - No real iPhone was used.
@@ -51,3 +51,5 @@ The layout harness (`com.cacheplane.b4app.layout-harness`) ran on this checkout'
 - The single-process `swift test` run had 21 failures, described above, and was not made to pass; the same tests passed in CI's three processes.
 
 A whole-branch review found two faults after this record was first written: the sub-agents glyph had a small notch where each of its three dots met its line (the dots wound the opposite way from the stroked lines and cancelled where they overlapped), and the idle connection ring was drawn at the 16 pt box instead of the family's diameter. Both are fixed: a dot is now a stroked outline, a pixel test checks each of the three junctions is solid (it failed before the fix with alpha 0.0 at all three), and the idle ring is drawn at the family's diameter and line scaled to the icon's box. The two captures were re-taken from `SnapshotTests`. After the fixes, `swift test --filter WorkspaceUITests` ran 1266 tests in 119 suites and all passed, `SnapshotTests` ran 25 tests in 2 suites and all passed, and `swift format lint --strict` exited 0.
+
+The whole gate was then run again at `1dc7b5a6`, the commit with those fixes. `swift test` in CI's three processes ran 867, 57 and 2,626 tests, 3,550 in all, and every one passed (one more than before: the fixes added two tests and removed one that could not fail). `swift format lint --strict --recursive Sources Tests Apps Package.swift` exited 0. `./Scripts/generate-project.sh` and both `xcodebuild build` commands succeeded, the iOS build again compiling the widget. `./Scripts/test-ios-layout.sh` passed 37 of 37. The re-taken captures were looked at enlarged: the sub-agents glyph's dots join their lines, and the idle ring is the size of the marks beside it. The running iPhone harness was not looked at again after the fixes, and everything in the list of what was not checked above still stands.
