@@ -102,7 +102,7 @@ struct AsyncQuestionForm: View {
           .accessibilityIdentifier("async-question-dismiss")
       }
       .padding(.top, LLA.Space.xs)
-      if let state = model.answerStates[request.id] {
+      if let state = model.shownAnswerState(requestId: request.id) {
         Text(state.label).font(LLAFont.caption)
           .foregroundStyle(state == .waiting ? LLA.Color.muted : LLA.Color.danger)
           .fixedSize(horizontal: false, vertical: true)

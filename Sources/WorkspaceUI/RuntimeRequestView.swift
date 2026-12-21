@@ -202,11 +202,11 @@ struct RuntimeRequestCard: View {
     answerState
   }
 
-  /// The answer's progress and refusal: on the phone "Waiting for your Mac…", then "Not confirmed: …" or
-  /// the reason; on the Mac the same waiting line, then the refusal. The buttons stay while the request
+  /// The answer's progress and refusal (`shownAnswerState`): on the phone "Waiting for your Mac…", then
+  /// "Not confirmed: …" or the reason; on the Mac only the refusal. The buttons stay while the request
   /// is still pending; sync, or on the Mac the reply, resolves the card.
   @ViewBuilder private var answerState: some View {
-    if let state = model.answerStates[request.id] {
+    if let state = model.shownAnswerState(requestId: request.id) {
       HStack(spacing: LLA.Space.xs) {
         if state == .waiting { ProgressView().controlSize(.mini).accessibilityHidden(true) }
         Text(state.label)

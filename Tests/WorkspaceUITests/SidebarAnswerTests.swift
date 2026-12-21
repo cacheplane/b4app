@@ -259,6 +259,28 @@ private func connected(_ transport: ScriptedTransport) async throws -> Workspace
     await model.disconnect()
   }
 
+  /// The Mac's own card draws no words while a local answer is out (its buttons are only disabled),
+  /// and draws a refusal's words under the request.
+  @Test func onTheMacAWaitingAnswerHasNoWordsAndARefusalHasItsOwn() async throws {
+    let transport = ScriptedTransport()
+    let r1 = approval("r1", in: "ap")
+    let refusal = WorkspaceError(.internalError, "The runtime refused the answer.")
+    transport.script(.requestRespond, [.hold])
+    let model = try await ready(transport, r1)
+
+    let press = Task { await model.respond(requestId: "r1", decision: .allowOnce) }
+    try await waitUntil("answer sent") { transport.heldCount(.requestRespond) == 1 }
+    #expect(model.answerStates["r1"] == .waiting)
+    #expect(model.shownAnswerState(requestId: "r1") == nil)
+    #expect(!model.canAnswer(r1))
+
+    #expect(transport.release(.requestRespond, with: .failure(refusal)))
+    await press.value
+    #expect(model.shownAnswerState(requestId: "r1") == .failed(WorkspaceModel.describe(refusal)))
+    #expect(model.shownAnswerState(requestId: "r1")?.label == WorkspaceModel.describe(refusal))
+    await model.disconnect()
+  }
+
   @Test func answeringFromACardStartsNoArrival() async throws {
     let transport = ScriptedTransport()
     let r1 = approval("r1", in: "ap")

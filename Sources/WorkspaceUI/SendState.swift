@@ -308,6 +308,14 @@ extension WorkspaceModel {
       && controlsDisabledReason(for: thread) == nil && stopStates[thread.id] != .waiting
   }
 
+  /// The answer state a request's card draws under it, if any. On the phone every state, its
+  /// "Waiting for your Mac…" included; on the Mac only a refusal, since a waiting local answer only
+  /// disables the buttons.
+  func shownAnswerState(requestId: String) -> ControlState? {
+    guard let state = answerStates[requestId] else { return nil }
+    return state == .waiting && !relaysThroughHub ? nil : state
+  }
+
   /// An approval's buttons use the request's own thread, even across selection changes.
   public func canAnswer(_ request: RuntimeRequest) -> Bool {
     canAnswer(request, whileSending: false)
