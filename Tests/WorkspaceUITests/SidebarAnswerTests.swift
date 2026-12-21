@@ -216,14 +216,37 @@ private func connected(_ transport: ScriptedTransport) async throws -> Workspace
     transport.script(.requestRespond, [.failure(refusal)])
     let model = try await ready(transport, r1)
     let before = model.cardContent(for: try listed(model, "ap")).buttons
+    #expect(model.lastError == nil)
 
     await model.answerFromList(.deny(requestId: "r1"))
     #expect(transport.calls(.requestRespond).first?["decision"] == "deny")
     #expect(model.answerStates["r1"] == .failed(WorkspaceModel.describe(refusal)))
     #expect(model.lastError == nil)
-    #expect(model.lastFailure?.code == .internalError)
+    #expect(model.lastFailure == nil)
     #expect(model.cardContent(for: try listed(model, "ap")).buttons == before)
     #expect(model.canAnswer(r1))
+    await model.disconnect()
+  }
+
+  /// The window's notice takes its words from `lastError` and its fix from `lastFailure`: a refused
+  /// answer leaves both on the earlier failure they described.
+  @Test func aRefusedAnswerLeavesAnEarlierFailureAsItWas() async throws {
+    let transport = ScriptedTransport()
+    let r1 = approval("r1", in: "ap")
+    transport.script(
+      .requestRespond, [.failure(WorkspaceError(.unsupportedCapability, "The runtime refused the answer."))])
+    let model = try await ready(transport, r1)
+    // An earlier failure on the window, both fields set together by `perform`.
+    transport.script(.workspaceStopLocalWork, [.failure(WorkspaceError(.internalError, "Stop failed."))])
+    _ = await model.stopLocalWork()
+    let (error, failure) = (model.lastError, model.lastFailure)
+    try #require(error != nil && failure?.code == .internalError)
+
+    await model.answerFromList(.allowOnce(requestId: "r1"))
+    #expect(transport.recorded(.requestRespond).count == 1)
+    #expect(model.answerStates["r1"] != nil)
+    #expect(model.lastError == error)
+    #expect(model.lastFailure == failure)
     await model.disconnect()
   }
 

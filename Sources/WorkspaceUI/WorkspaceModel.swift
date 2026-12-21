@@ -2294,8 +2294,10 @@ public final class WorkspaceModel {
   }
 
   /// The Mac's answer. Its progress and refusal are kept on the request (`answerStates`), which the
-  /// thread's card and the list's card both draw; a refusal leaves the window's error line alone, and
-  /// a request another surface answered first (`staleRuntimeRequest`) says nothing.
+  /// thread's card and the list's card both draw. A refusal writes neither `lastError` nor
+  /// `lastFailure`: the window's notice takes its words from one and its fix from the other, so both
+  /// stay on whatever failure they described. A request another surface answered first
+  /// (`staleRuntimeRequest`) says nothing.
   private func localRespond(_ params: RequestRespond.Params) async {
     let id = params.requestId
     guard let client else {
@@ -2315,13 +2317,11 @@ public final class WorkspaceModel {
       lastError = nil
       settle(answered, context: context)
     } catch {
-      let failure = WorkspaceError.from(error)
-      guard generation == accountGeneration, failure.code != .staleRuntimeRequest else {
+      guard generation == accountGeneration, WorkspaceError.from(error).code != .staleRuntimeRequest else {
         answerStates[id] = nil
         return
       }
       answerStates[id] = .failed(Self.describe(error))
-      lastFailure = failure
     }
   }
 
