@@ -31,8 +31,10 @@ import WorkspaceProtocol
     status: TurnStatus?, outcome: TurnOutcome? = nil, pending: Int = 0, approvals: Int = 0,
     read: Bool = false, activityAt: Date?
   ) -> ConversationThread {
+    // Created a day before its activity, so a row shows which of the two times it reads.
     var t = ConversationThread(
-      id: "t", connectionId: "c", nativeThreadId: "n", createdAt: Timestamp.string(from: t0))
+      id: "t", connectionId: "c", nativeThreadId: "n",
+      createdAt: Timestamp.string(from: t0.addingTimeInterval(-86_400)))
     if let activityAt {
       t.activity = ThreadActivity(
         latestTurnId: status == nil ? nil : "turn", latestTurnStatus: status, latestTurnOutcome: outcome,
@@ -64,6 +66,6 @@ import WorkspaceProtocol
 
   @Test func aThreadWithoutActivityUsesItsCreation() {
     let bare = thread(status: nil, activityAt: nil)
-    #expect(SidebarTime.text(for: bare, now: t0.addingTimeInterval(3 * 86_400)) == "3d")
+    #expect(SidebarTime.text(for: bare, now: t0.addingTimeInterval(3 * 86_400)) == "4d")
   }
 }

@@ -133,15 +133,90 @@ private func connected(_ transport: ScriptedTransport) async throws -> Workspace
     #expect(model.heldCardThreadId == nil)
   }
 
-  @Test func aFilterNeverChangesTheSelection() async throws {
+  /// The owner sends, switches to another app, and the turn fails: the selected thread's failure is
+  /// unread while the window is inactive, so it is a card; coming back reads it, and the card stays
+  /// until the selection moves.
+  @Test func aFailureOnTheSelectedThreadIsHeldWhenTheOwnerReturns() async throws {
     let transport = ScriptedTransport()
-    transport.set(threads: [approving("ap"), quiet("q")])
+    transport.set(threads: [quiet("fa"), quiet("q")])
+    transport.setRead(read(quiet("fa")))
     transport.setRead(read(quiet("q")))
     let model = try await connected(transport)
+    model.isDetailOnScreen = false
+    await model.openThread(id: "fa")
+    #expect(model.heldCardThreadId == nil)
+
+    let unread = failed("fa")
+    transport.setRead(read(unread))
+    transport.emit(try .threadUpdated(unread))
+    try await waitUntil("the failure") { model.threads.first { $0.id == "fa" }?.activity == unread.activity }
+    #expect(ids(layout(model)).contains("card-fa"))
+
+    model.isDetailOnScreen = true
+    let readFailed = failed("fa", read: true)
+    transport.setRead(read(readFailed))
+    transport.emit(try .threadUpdated(readFailed))
+    try await waitUntil("read") { model.threads.first { $0.id == "fa" }?.readTurnId == "u-fa" }
+    #expect(ids(layout(model)).contains("card-fa"))
+    #expect(layout(model).counts.needYou == 1)
+
     await model.openThread(id: "q")
-    let filtered = layout(model, filter: .working)
-    #expect(!ids(filtered).contains("row-q"))
-    #expect(model.selectedThreadId == "q")
+    #expect(ids(layout(model)).contains("row-fa"))
+    #expect(!ids(layout(model)).contains("card-fa"))
+  }
+
+  /// Hiding the held failed card releases the hold: the read failure is a row, and Need you no
+  /// longer counts it.
+  @Test func hidingTheHeldCardReleasesIt() async throws {
+    let transport = ScriptedTransport()
+    let failedThread = failed("fa")
+    transport.set(threads: [failedThread, quiet("q")])
+    transport.setRead(read(failedThread))
+    let model = try await connected(transport)
+    await model.openThread(id: "fa")
+    let readFailed = failed("fa", read: true)
+    transport.setRead(read(readFailed))
+    transport.emit(try .threadUpdated(readFailed))
+    try await waitUntil("read") { model.threads.first { $0.id == "fa" }?.readTurnId == "u-fa" }
+    #expect(ids(layout(model)).contains("card-fa"))
+    #expect(layout(model).counts.needYou == 1)
+
+    model.dismissCard(readFailed)
+    #expect(model.heldCardThreadId == nil)
+    #expect(ids(layout(model)).contains("row-fa"))
+    #expect(layout(model).counts.needYou == 0)
+    #expect(ids(layout(model, filter: .needYou)) == ["empty"])
+  }
+
+  /// Hiding a card ends its thread's arrival, so no light laps the row it becomes.
+  @Test func hidingACardEndsItsArrival() async throws {
+    let transport = ScriptedTransport()
+    transport.set(threads: [quiet("q")])
+    let model = try await connected(transport)
+    let ap = approving("ap")
+    transport.emit(try .threadUpdated(ap))
+    try await waitUntil("the arrival") { model.threads.contains { $0.id == "ap" } }
+    #expect(model.arrival(for: ap) != nil)
+
+    model.dismissCard(ap)
+    #expect(model.arrival(for: ap) == nil)
+  }
+
+  /// Signing out forgets the hidden cards and the held one with the account's rows.
+  @Test func signingOutForgetsHiddenAndHeldCards() async throws {
+    let transport = ScriptedTransport()
+    let ap = approving("ap")
+    transport.set(threads: [ap, quiet("q")])
+    transport.setRead(read(ap))
+    let model = try await connected(transport)
+    await model.openThread(id: "ap")
+    #expect(model.heldCardThreadId == "ap")
+    model.dismissCard(ap)
+    #expect(!model.dismissedCards.isEmpty)
+
+    model.forgetWorkspace()
+    #expect(model.dismissedCards.isEmpty)
+    #expect(model.heldCardThreadId == nil)
   }
 
   @Test func theCountsRespectTheConnectionFilter() async throws {

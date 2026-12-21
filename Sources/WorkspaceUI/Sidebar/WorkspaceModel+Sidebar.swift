@@ -11,16 +11,22 @@ extension WorkspaceModel {
         threads: threads.filter { connectionFilter == nil || $0.connectionId == connectionFilter },
         environments: environments, arrangement: viewSettings.arrangement,
         showArchived: viewSettings.showArchived, filter: filter,
-        dismissed: Set(threads.filter(isCardDismissed).map(\.id)), heldCard: heldCardThreadId,
+        dismissed: dismissedCardIds, heldCard: heldCardThreadId,
         selection: listSelection, collapsed: collapsed))
   }
 
-  /// Hides the thread's card until the thread has newer activity. A thread with no activity never
-  /// needs the owner, so it has no card to hide and this does nothing.
+  /// Hides the thread's card until the thread has newer activity, releases the card hold if it is the
+  /// held one, and ends its arrival, so the row it becomes neither counts as needing the owner nor laps.
+  /// A thread with no activity never needs the owner, so it has no card to hide and this does nothing.
   func dismissCard(_ thread: ConversationThread) {
     guard let at = thread.activity?.lastActivityAt else { return }
     dismissedCards[thread.id] = at
+    releaseHeldCard(thread.id)
+    endArrival(thread.id)
   }
+
+  /// The threads whose card the owner hid at their current activity.
+  var dismissedCardIds: Set<String> { Set(threads.filter(isCardDismissed).map(\.id)) }
 
   /// Whether the card was hidden at the thread's current last activity.
   func isCardDismissed(_ thread: ConversationThread) -> Bool {

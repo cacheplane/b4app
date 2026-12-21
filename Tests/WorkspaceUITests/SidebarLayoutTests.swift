@@ -173,6 +173,29 @@ import WorkspaceProtocol
       ids(input([thread("old", .quiet, archived: true)], showArchived: true)) == ["row-old"])
   }
 
+  /// Cards followed only by the archived block: one 24 pt gap before it, and no 8 pt gap after the
+  /// cards.
+  @Test func cardsThenOnlyArchivedRowsHaveOneGap() {
+    let threads = [thread("a", .approve, at: 5), thread("old", .quiet, at: 1, archived: true)]
+    let built = SidebarLayout.build(input(threads, showArchived: true))
+    #expect(built.items.map(\.id) == ["card-a", "gap-archived", "row-old"])
+    #expect(built.items[1] == .gap(id: "gap-archived", height: 24))
+  }
+
+  /// Under "By environment" a row is ranked by its real state, so the selected row's hold changes
+  /// neither its place nor its identity.
+  @Test func byProjectTheSelectedRowIsRankedByItsRealState() {
+    let threads = [
+      thread("s", .quiet, at: 1, environment: "pa"), thread("q", .quiet, at: 2, environment: "pa"),
+    ]
+    let held = ListLayout.Selection(threadId: "s", held: .finished)
+    let built = SidebarLayout.build(
+      input(threads, arrangement: .byEnvironment, environments: projects, selection: held))
+    let row = built.items.first { $0.id == "row-s" }
+    #expect(row?.identity == "row-s-quiet")
+    #expect(built == SidebarLayout.build(input(threads, arrangement: .byEnvironment, environments: projects)))
+  }
+
   @Test func byProjectDrawsCardsThenHeadingsInNameOrder() {
     let threads = [
       thread("a", .approve, at: 9, environment: "pz"),
