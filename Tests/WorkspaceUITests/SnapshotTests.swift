@@ -624,6 +624,43 @@ private final class BackgroundWindow: NSWindow {
     }
   }
 
+  /// The Mac sidebar's shape in three columns of 240 pt, for the records: "Needs you first" with three
+  /// cards (an approval, a reply, an unread failure; the first drawn at the hold of its edge, the others
+  /// at rest), a dismissed card's row, a finished row, two working rows and four quiet ones; the same
+  /// threads "By environment" with b4app collapsed; and the first again with the Working tile pressed.
+  /// The cards take fixed edge frames, so the pictures never depend on the clock.
+  @Test func theMacSidebarShowsItsShape() async throws {
+    let transport = ScriptedTransport()
+    var approvalHidden = ListFixture.thread(
+      "hidden", "Approve the schema change", environment: ListFixture.b4app, turn: "t12",
+      status: .waitingForUser, pending: 1, at: 53)
+    approvalHidden.activity?.pendingApprovals = 1
+    let quiet = ListFixture.thread(
+      "quiet2", "Sync conflict notes", environment: ListFixture.marketing, connection: "c2", turn: "t13",
+      status: .terminal, outcome: .completed, read: "t13", at: 15)
+    let model = try await ListFixture.model(
+      transport, extra: [ListFixture.approving, approvalHidden, quiet])
+    model.account = WorkspaceAccount(username: "blove", displayName: "Brian Love")
+    model.dismissCard(try #require(model.threads.first { $0.id == "hidden" }))
+    let everything = model.sidebarLayout(filter: nil, collapsed: [])
+    let working = model.sidebarLayout(filter: .working, collapsed: [])
+    #expect(everything.counts == SidebarLayout.Counts(needYou: 4, working: 2, finished: 1))
+    transport.emit(try .viewSettingsChanged(ViewSettings(arrangement: .byEnvironment)))
+    try await waitUntil("by environment") { model.viewSettings.arrangement == .byEnvironment }
+    let grouped = model.sidebarLayout(filter: nil, collapsed: [ListFixture.b4app])
+    let size = CGSize(width: 3 * LLA.Metrics.sidebarWidth + 2, height: 760)
+    try await render("theMacSidebarShowsItsShape", size: size) {
+      HStack(alignment: .top, spacing: 0) {
+        ShapeColumn(model: model, layout: everything, filter: nil)
+        Rectangle().fill(LLA.Color.subtle.opacity(0.3)).frame(width: 1)
+        ShapeColumn(model: model, layout: grouped, filter: nil)
+        Rectangle().fill(LLA.Color.subtle.opacity(0.3)).frame(width: 1)
+        ShapeColumn(model: model, layout: working, filter: .working)
+      }
+    }
+    await model.disconnect()
+  }
+
   /// The iPhone list (new-thread composer spec, "The iPhone"; mockup screen 1): the header's avatar,
   /// filter, and search, the threads, and the "New thread" field at the bottom; then the same with a
   /// notice above the field. The header is the iOS navigation bar, which macOS cannot draw, so a row of
@@ -1462,5 +1499,54 @@ private final class BackgroundWindow: NSWindow {
     try #require(link == .ready, "the model did not connect: \(model.linkMessage ?? "no message")")
     try #require(model.environments.count == 3)
     return model
+  }
+}
+
+/// One sidebar column as the capture draws it: the tiles, then the layout's items with the spacing the
+/// list gives them, the first card at the hold of its edge and the others at rest.
+private struct ShapeColumn: View {
+  let model: WorkspaceModel
+  let layout: SidebarLayout
+  let filter: SidebarFilter?
+  @Environment(\.colorScheme) private var colorScheme
+
+  private var hold: CalloutEdgeFrame {
+    CalloutEdgeFrame(
+      offset: 0, line: colorScheme == .dark ? CalloutEdgeFrame.lineDark : CalloutEdgeFrame.lineLight,
+      shadow: 1, light: 0, head: 0)
+  }
+
+  var body: some View {
+    let items = layout.items
+    let firstCard = items.first { if case .card = $0 { true } else { false } }?.id
+    VStack(alignment: .leading, spacing: 0) {
+      SidebarTiles(counts: layout.counts, filter: .constant(filter))
+        .padding(.top, LLA.Space.s)
+        .padding(.bottom, SidebarView.tilesGap)
+      VStack(alignment: .leading, spacing: 0) {
+        ForEach(Array(items.enumerated()), id: \.element.identity) { index, item in
+          view(item, holds: item.id == firstCard)
+            .padding(.top, SidebarList.space(above: item, after: index > 0 ? items[index - 1] : nil))
+        }
+      }
+      .padding(.horizontal, ThreadRow.sidebarPadding)
+      Spacer(minLength: 0)
+    }
+    .frame(width: LLA.Metrics.sidebarWidth, alignment: .leading)
+  }
+
+  @ViewBuilder private func view(_ item: SidebarLayout.Item, holds: Bool) -> some View {
+    switch item {
+    case .card(let thread, let project):
+      SidebarCard(model: model, thread: thread, project: project, edge: holds ? hold : .rest)
+    case .row(let thread, _):
+      SidebarRow(model: model, thread: thread)
+    case .gap(_, let height):
+      Color.clear.frame(height: height)
+    case .heading(let group, let isCollapsed, let rollup):
+      EnvironmentHeading(model: model, group: group, isCollapsed: isCollapsed, rollup: rollup) {}
+    case .empty(let text):
+      Text(text).font(LLAFont.sans(12, relativeTo: .caption)).foregroundStyle(LLA.Color.subtle)
+    }
   }
 }

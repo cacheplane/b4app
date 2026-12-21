@@ -53,15 +53,22 @@ struct SidebarCard: View {
   let project: String?
   /// What the card says, when a caller has it; otherwise the list's own words.
   private let content: CardContent?
+  /// A fixed frame to draw the edge with, in place of the live one: for a picture of a card at one
+  /// moment. The app never sets it.
+  private let edge: CalloutEdgeFrame?
   @Environment(\.showDetail) private var showDetail
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.pixelLength) private var pixelLength
 
-  init(model: WorkspaceModel, thread: ConversationThread, project: String?, content: CardContent? = nil) {
+  init(
+    model: WorkspaceModel, thread: ConversationThread, project: String?, content: CardContent? = nil,
+    edge: CalloutEdgeFrame? = nil
+  ) {
     self.model = model
     self.thread = thread
     self.project = project
     self.content = content
+    self.edge = edge
   }
 
   static let radius: CGFloat = 10
@@ -130,9 +137,10 @@ struct SidebarCard: View {
     .background { surface }
     // On the card's own frame and shape: the arrival's laps, then the attention line and shadow that hold
     // and breathe until the owner opens the thread.
-    .calloutEdge(
-      arrival: model.arrival(for: thread), asksForAttention: model.cardAsksForAttention(thread),
-      radius: Self.radius
+    .modifier(
+      EdgeChoice(
+        edge: edge, arrival: model.arrival(for: thread), asksForAttention: model.cardAsksForAttention(thread),
+        radius: Self.radius)
     )
     .contentShape(RoundedRectangle(cornerRadius: Self.radius, style: .continuous))
     .onTapGesture(perform: open)
@@ -228,5 +236,21 @@ struct SidebarCard: View {
     model.selectedThreadId = thread.id
     showDetail()
     Task { await model.openThread(id: thread.id) }
+  }
+}
+
+/// The card's edge: the live one, or a fixed frame when a caller gave one.
+private struct EdgeChoice: ViewModifier {
+  let edge: CalloutEdgeFrame?
+  let arrival: Arrival?
+  let asksForAttention: Bool
+  let radius: CGFloat
+
+  @ViewBuilder func body(content: Content) -> some View {
+    if let edge {
+      content.calloutEdge(frame: edge, radius: radius)
+    } else {
+      content.calloutEdge(arrival: arrival, asksForAttention: asksForAttention, radius: radius)
+    }
   }
 }
