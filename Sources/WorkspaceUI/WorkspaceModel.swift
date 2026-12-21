@@ -119,6 +119,11 @@ public final class WorkspaceModel {
       #if os(macOS)
         if link != .ready { importBrowser?.disconnect() } else { importBrowser?.sourceChanged() }
       #endif
+      // The threads came in while connecting, when no brief is read; a new connection retries failures.
+      if link == .ready, oldValue != .ready {
+        briefFailures = [:]
+        refreshBriefs()
+      }
     }
   }
   public private(set) var linkMessage: String?
@@ -135,6 +140,7 @@ public final class WorkspaceModel {
     didSet {
       holdSelectedState()
       holdSelectedCard()
+      refreshBriefs()
       syncTabs()
       #if os(macOS)
         importBrowser?.sourceChanged()
@@ -526,6 +532,14 @@ public final class WorkspaceModel {
   @ObservationIgnored var pendingRequestTargets: [String: PendingRequestTarget] = [:]
   /// Every issued read and event advances the token: an older reply cannot restore removed targets.
   @ObservationIgnored private var requestTargetRevisions: [String: Int] = [:]
+  /// Each blocked thread's pending requests, for its sidebar card (`WorkspaceModel+Briefs.swift`).
+  internal(set) var briefs: [String: StoredBrief] = [:]
+  /// Per thread, bumped where one of its requests opens, resolves or expires, or an answer retires one.
+  @ObservationIgnored var briefEpochs: [String: Int] = [:]
+  /// The key each brief read in flight was sent at.
+  @ObservationIgnored var briefReads: [String: BriefKey] = [:]
+  /// The key a brief read failed at: not read again until the key changes or the model reconciles.
+  @ObservationIgnored var briefFailures: [String: BriefKey] = [:]
   /// The registration offered after "No passkey for …", until Create account or Cancel.
   @ObservationIgnored var pendingRegistration: PendingRegistration?
   /// The passkey this device made at sign-up, renamed once onboarding names the account.
@@ -2205,6 +2219,8 @@ public final class WorkspaceModel {
   /// unresolved turn. Nothing is re-sent.
   public func reconcileAfter(_ reason: String) async {
     guard showsStore else { return }
+    briefFailures = [:]
+    defer { refreshBriefs() }
     try? await refreshSnapshot()
     guard let client else { return }
     _ = try? await client.request(
@@ -2343,6 +2359,7 @@ public final class WorkspaceModel {
     else { return }
     requestTargetRevisions[target.threadId, default: 0] += 1
     pendingRequestTargets[context.requestId] = nil
+    bumpBriefEpoch(target.threadId)
     if detail?.thread.id == target.threadId, detail?.thread.connectionId == context.connectionId,
       detail?.thread.nativeScope == context.threadNativeScope
     {
@@ -2351,6 +2368,7 @@ public final class WorkspaceModel {
           && $0.nativeRequestId == target.nativeRequestId && $0.adapterGeneration == target.adapterGeneration
       }
     }
+    refreshBriefs()
   }
 
   // MARK: - Internals
@@ -2505,7 +2523,11 @@ public final class WorkspaceModel {
         }
       }
     case .runtimeRequestOpened, .runtimeRequestResolved, .runtimeRequestExpired:
-      if applyRequestTarget(event) { applyToDetail(event) }
+      if applyRequestTarget(event) {
+        applyToDetail(event)
+        if let threadId = event.threadId { bumpBriefEpoch(threadId) }
+        refreshBriefs()
+      }
       if let threadId = event.threadId { scheduleRefetch(threadId: threadId) }
     default:
       applyToDetail(event)
@@ -2520,12 +2542,18 @@ public final class WorkspaceModel {
       if let detail, detail.thread.id == id { return detail.requests }
       return requestsStillTargeted(read)
     }
-    pendingRequestTargets = pendingRequestTargets.filter { $0.value.threadId != id }
-    for request in read.requests where request.threadId == id && request.state == .pending {
-      pendingRequestTargets[request.id] = PendingRequestTarget(
-        threadId: id, nativeRequestId: request.nativeRequestId, adapterGeneration: request.adapterGeneration)
-    }
+    recordRequestTargets(of: id, from: read.requests)
     return read.requests
+  }
+
+  /// A current read's pending requests of the thread replace the thread's request targets.
+  func recordRequestTargets(of threadId: String, from requests: [RuntimeRequest]) {
+    pendingRequestTargets = pendingRequestTargets.filter { $0.value.threadId != threadId }
+    for request in requests where request.threadId == threadId && request.state == .pending {
+      pendingRequestTargets[request.id] = PendingRequestTarget(
+        threadId: threadId, nativeRequestId: request.nativeRequestId,
+        adapterGeneration: request.adapterGeneration)
+    }
   }
 
   /// A read's pending requests that this client still knows as pending (a request event came while the
@@ -2667,6 +2695,7 @@ public final class WorkspaceModel {
     accountGeneration += 1
     pendingRequestTargets = [:]
     requestTargetRevisions = [:]
+    forgetBriefs()
     ownSendCounts = [:]
     remoteDraftTask?.cancel()
     remoteDraftTask = nil
