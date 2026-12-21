@@ -231,11 +231,7 @@ struct SidebarCard: View {
   }
 
   private func open() {
-    // Select before showing the detail, so the detail coming on screen cannot mark the thread that was
-    // open before (still loaded until `openThread` replaces it) read.
-    model.selectedThreadId = thread.id
-    showDetail()
-    Task { await model.openThread(id: thread.id) }
+    model.openFromSidebar(thread, showDetail: showDetail)
   }
 }
 

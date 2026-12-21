@@ -37,4 +37,18 @@ extension WorkspaceModel {
   /// Whether the card's hairline still asks: until the thread has been opened since its latest
   /// activity (`isAcknowledged`).
   func cardAsksForAttention(_ thread: ConversationThread) -> Bool { !isAcknowledged(thread) }
+
+  /// Selects and opens the thread, as clicking its row or card (or a card's Open) does: after the
+  /// click's own update, never in it. SwiftUI applies a button's press ending with no animation inside
+  /// that button, so a list change made in the same pass (the held card turning back into a row as the
+  /// selection moves) moved the clicked row without the list's easing, ahead of its neighbours. Selects
+  /// before showing the detail, so the detail coming on screen cannot mark the thread that was open
+  /// before (still loaded until `openThread` replaces it) read.
+  func openFromSidebar(_ thread: ConversationThread, showDetail: @escaping @MainActor () -> Void) {
+    Task {
+      selectedThreadId = thread.id
+      showDetail()
+      await openThread(id: thread.id)
+    }
+  }
 }

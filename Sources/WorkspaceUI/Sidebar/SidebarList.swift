@@ -7,7 +7,7 @@ import WorkspaceProtocol
 /// Reduce Motion no change animates the layout, so no row slides: what leaves goes at once and what
 /// enters fades in. Cards are 6 pt apart and rows 1 pt, a heading has 6 pt above it, and the empty line
 /// 22. The first drawing of a window, and the threads' first load, are not animated and fade nothing
-/// in. A plain stack, not `List`: a List drew nothing in the macOS 26 split-view sidebar (see
+/// in; what they drew still eases out when it leaves. A plain stack, not `List`: a List drew nothing in the macOS 26 split-view sidebar (see
 /// `SidebarView`).
 struct SidebarList: View {
   @Bindable var model: WorkspaceModel
@@ -58,13 +58,17 @@ struct SidebarList: View {
       ForEach(Array(items.enumerated()), id: \.element.identity) { index, item in
         self.item(item)
           .padding(.top, Self.space(above: item, after: index > 0 ? items[index - 1] : nil))
-          // The fades carry their own animation, so before the list animates there is no transition
-          // at all: the threads' first load does not fade in either.
-          .transition(animates ? SidebarMotion.transition(reduceMotion: reduceMotion) : .identity)
+          // Always the real transition: an item keeps the transition it appeared with, so one given none
+          // while the list did not animate yet (every row of the first load) vanished at once the first
+          // time it left, beside neighbours that faded.
+          .transition(SidebarMotion.transition(reduceMotion: reduceMotion))
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .animation(animates ? SidebarMotion.animation(reduceMotion: reduceMotion) : nil, value: identities)
+    // Until the list animates, nothing in it does: the fades carry their own animation, and this keeps
+    // the threads' first load from fading in.
+    .transaction { if !animates { $0.disablesAnimations = true } }
     // Animation starts once the connected model's threads have been drawn, after this pass; it stops
     // while the link is down, so a reconnect's reload does not ease in either.
     .task(id: model.link == .ready) {

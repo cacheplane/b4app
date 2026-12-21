@@ -219,6 +219,26 @@ private func connected(_ transport: ScriptedTransport) async throws -> Workspace
     #expect(model.heldCardThreadId == nil)
   }
 
+  /// A click on a row or a card selects after the click's own update, never in it: inside the clicked
+  /// button that update carries no animation, so a list change made in it (the held card turning back
+  /// into a row) would move the clicked row without the list's easing.
+  @Test func openingFromTheSidebarSelectsAfterTheClick() async throws {
+    let transport = ScriptedTransport()
+    transport.set(threads: [failed("fa"), quiet("q")])
+    transport.setRead(read(failed("fa")))
+    transport.setRead(read(quiet("q")))
+    let model = try await connected(transport)
+    await model.openThread(id: "fa")
+    #expect(model.heldCardThreadId == "fa")
+    var shown = 0
+    model.openFromSidebar(quiet("q")) { shown += 1 }
+    #expect(model.selectedThreadId == "fa")
+    #expect(model.heldCardThreadId == "fa")
+    try await waitUntil("selected") { model.selectedThreadId == "q" }
+    #expect(shown == 1)
+    #expect(model.heldCardThreadId == nil)
+  }
+
   @Test func theCountsRespectTheConnectionFilter() async throws {
     let transport = ScriptedTransport()
     transport.set(threads: [approving("a1"), approving("a2", connection: "c2"), quiet("q")])
