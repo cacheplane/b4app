@@ -2,39 +2,43 @@ import SwiftUI
 
 /// How things enter and leave the Mac sidebar's list: a card, a row, a heading, a gap or the empty
 /// line grows from nothing (or shrinks to it) over 0.32 s while it fades over 0.24 s, both ease-out.
-/// Under Reduce Motion that item only fades, over 0.2 s, and nothing grows. The list never animates
-/// its first drawing (`SidebarList`).
+/// Under Reduce Motion nothing moves: every change lands at once, so no row slides and nothing grows;
+/// an item that enters fades in over 0.2 s and one that leaves goes at once. A thread that changes
+/// state leaves its old place at once and fades in at its new one. The list never animates its first
+/// drawing (`SidebarList`).
 enum SidebarMotion {
   static let height: TimeInterval = 0.32
   static let opacity: TimeInterval = 0.24
   static let reduced: TimeInterval = 0.2
 
   /// The list's animation for a change of its items: the height's, which also moves the items around
-  /// the one entering or leaving.
-  ///
-  /// Under Reduce Motion the items should not move. A change that only adds items gets a zero-length
-  /// animation: the items after the new one jump to their places at once, and the new one fades in on
-  /// its transition's own 0.2 s. A change that `removes` anything needs 0.2 s: a leaving item is drawn
-  /// only for as long as its change animates (with none it vanishes at once, measured in
-  /// `SidebarViewsTests`). It keeps its space while it fades, so the items after it hold and then
-  /// jump; items after one that enters in the same change slide over that 0.2 s.
-  static func animation(reduceMotion: Bool, removes: Bool = true) -> Animation {
-    guard reduceMotion else { return .easeOut(duration: height) }
-    return removes ? .easeOut(duration: reduced) : .linear(duration: 0)
+  /// the one entering or leaving. Under Reduce Motion a zero-length one, so every item jumps to its
+  /// place. (It is not nil: an entering item's fade runs only in an animated change.)
+  static func animation(reduceMotion: Bool) -> Animation {
+    reduceMotion ? .linear(duration: 0) : .easeOut(duration: height)
   }
 
-  /// An item's way in and out: its height opens from the top while it fades in on its own, shorter
-  /// clock; under Reduce Motion a fade alone, with its own 0.2 s, so it fades even in a zero-length
-  /// change.
+  /// An entering item's fade: 0.24 s, or 0.2 s under Reduce Motion.
+  static func insertionFade(reduceMotion: Bool) -> Animation {
+    .easeOut(duration: reduceMotion ? reduced : opacity)
+  }
+
+  /// A leaving item's fade: 0.24 s, or none under Reduce Motion, where it goes at once. A leaving item
+  /// is drawn only while its change animates, and a change long enough for it to fade would slide the
+  /// items around it.
+  static func removalFade(reduceMotion: Bool) -> Animation? {
+    reduceMotion ? nil : .easeOut(duration: opacity)
+  }
+
+  /// An item's way in and out: its height opens from the top (or closes) while it fades on its own,
+  /// shorter clock; under Reduce Motion it fades in only, and nothing grows.
   static func transition(reduceMotion: Bool) -> AnyTransition {
-    if reduceMotion { return .opacity.animation(.easeOut(duration: reduced)) }
+    let fade = AnyTransition.asymmetric(
+      insertion: .opacity.animation(insertionFade(reduceMotion: reduceMotion)),
+      removal: removalFade(reduceMotion: reduceMotion).map { .opacity.animation($0) } ?? .identity)
+    if reduceMotion { return fade }
     return AnyTransition.modifier(active: Reveal(fraction: 0), identity: Reveal(fraction: 1))
-      .combined(with: .opacity.animation(.easeOut(duration: opacity)))
-  }
-
-  /// Whether going from `old` to `new` (the items' identities) takes any item away.
-  static func removes(from old: [String], to new: [String]) -> Bool {
-    !Set(old).isSubset(of: Set(new))
+      .combined(with: fade)
   }
 }
 

@@ -3,9 +3,10 @@ import WorkspaceProtocol
 
 /// The Mac sidebar's list, drawn from `SidebarLayout`, which already decided the items, their order and
 /// the gaps between sections: one stack keyed by each item's identity, so what enters or leaves eases
-/// (`SidebarMotion`) and a thread that changes state leaves its old place and enters its new one. Rows
-/// are 1 pt apart, a heading has 6 pt above it, and the empty line 22. The first drawing of a window,
-/// and the threads' first load, are not animated. A plain stack, not `List`: a List drew nothing in the
+/// (`SidebarMotion`) and a thread that changes state leaves its old place and enters its new one. Under
+/// Reduce Motion no change animates the layout, so no row slides: what leaves goes at once and what
+/// enters fades in. Rows are 1 pt apart, a heading has 6 pt above it, and the empty line 22. The first
+/// drawing of a window, and the threads' first load, are not animated and fade nothing in. A plain stack, not `List`: a List drew nothing in the
 /// macOS 26 split-view sidebar (see `SidebarView`).
 struct SidebarList: View {
   @Bindable var model: WorkspaceModel
@@ -15,8 +16,6 @@ struct SidebarList: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   /// Whether changes animate: off until the list has drawn the connected model's threads once.
   @State private var animates = false
-  /// The identities drawn before the change in progress, to tell whether it takes anything away.
-  @State private var drawn: [String] = []
 
   init(model: WorkspaceModel, layout: SidebarLayout, collapsed: Binding<Set<String>>) {
     self.model = model
@@ -57,8 +56,7 @@ struct SidebarList: View {
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
-    .animation(animation(to: identities), value: identities)
-    .onChange(of: identities, initial: true) { _, new in drawn = new }
+    .animation(animates ? SidebarMotion.animation(reduceMotion: reduceMotion) : nil, value: identities)
     // Animation starts once the connected model's threads have been drawn, after this pass; it stops
     // while the link is down, so a reconnect's reload does not ease in either.
     .task(id: model.link == .ready) {
@@ -69,14 +67,6 @@ struct SidebarList: View {
       await Task.yield()
       animates = true
     }
-  }
-
-  /// The change's animation, none before the list animates. Read while `drawn` still holds the
-  /// identities from before the change.
-  private func animation(to identities: [String]) -> Animation? {
-    guard animates else { return nil }
-    return SidebarMotion.animation(
-      reduceMotion: reduceMotion, removes: SidebarMotion.removes(from: drawn, to: identities))
   }
 
   @ViewBuilder private func item(_ item: SidebarLayout.Item) -> some View {
