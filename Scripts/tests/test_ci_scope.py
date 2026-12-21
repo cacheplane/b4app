@@ -2,6 +2,8 @@
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
+import textwrap
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -49,6 +51,31 @@ class WorkflowTests(unittest.TestCase):
         starts = [text.index(f"\n  {name}:\n") for name in names]
         self.assertEqual(starts, sorted(starts))
         self.jobs = {name: text[start:end] for name, start, end in zip(names, starts, starts[1:] + [len(text)])}
+
+    def shellcheck_step(self):
+        return self.jobs["lint"].split("      - name: Install shellcheck", 1)[1].split("      - name:", 1)[0]
+
+    def test_shellcheck_install_does_not_depend_on_runner_package_feeds(self):
+        install = self.shellcheck_step()
+        self.assertNotRegex(install, r"\bapt(-get)?\s+(update|install)\b")
+        self.assertRegex(install, r"releases/download/v(\d+\.\d+\.\d+)/shellcheck-v\1\.linux\.x86_64\.tar\.xz")
+        self.assertIn('>> "$GITHUB_PATH"', install)
+
+    def test_shellcheck_bad_download_stops_before_extraction(self):
+        script = textwrap.dedent(self.shellcheck_step().split("        run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "path"
+            # Run the workflow shell offline. Any attempt to extract an unverified archive is a failure.
+            stubs = """
+                curl() { echo corrupt > "$RUNNER_TEMP/shellcheck.tar.xz"; }
+                tar() { touch "$RUNNER_TEMP/extracted"; }
+            """
+            result = subprocess.run(["bash", "-e", "-c", stubs + script], capture_output=True, text=True,
+                                    env={"RUNNER_TEMP": temp, "GITHUB_PATH": str(path), "PATH": "/usr/bin:/bin:/sbin"})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("FAILED", result.stdout + result.stderr)
+            self.assertFalse((Path(temp) / "extracted").exists())
+            self.assertFalse(path.exists())
 
     def test_every_macos_job_runs_unless_the_scope_said_false(self):
         macos = [name for name, job in self.jobs.items() if "runs-on: macos-26" in job]
