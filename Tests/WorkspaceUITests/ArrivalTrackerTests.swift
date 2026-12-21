@@ -31,6 +31,24 @@ import WorkspaceProtocol
     #expect(tracker.arrival(for: "b", at: at) == nil)
   }
 
+  /// Ending one thread's arrival leaves the others, and the thread is not traced again until it
+  /// leaves the top list and comes back.
+  @Test func endingAnArrivalForgetsOnlyThatThread() {
+    var tracker = tracker(["a": .working, "b": .working])
+    let at = t0.addingTimeInterval(5)
+    _ = tracker.update(["a": .finished, "b": .reply], at: at)
+    #expect(tracker.arrival(for: "a", at: at) != nil)
+    tracker.end("a")
+    #expect(tracker.arrival(for: "a", at: at) == nil)
+    #expect(tracker.arrival(for: "b", at: at) != nil)
+    #expect(tracker.update(["a": .finished, "b": .reply], at: at.addingTimeInterval(1)).isEmpty)
+    let back = at.addingTimeInterval(4)
+    _ = tracker.update(["a": .working, "b": .reply], at: back)
+    #expect(
+      tracker.update(["a": .approve, "b": .reply], at: back) == [Arrival(threadId: "a", at: back, laps: true)]
+    )
+  }
+
   @Test func movingWithinTheTopListIsNotAnArrival() {
     var tracker = tracker(["a": .finished, "b": .reply])
     let at = t0.addingTimeInterval(5)

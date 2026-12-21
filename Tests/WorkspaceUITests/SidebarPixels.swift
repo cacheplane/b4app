@@ -1,0 +1,86 @@
+#if os(macOS)
+  import AppKit
+  import SwiftUI
+
+  @testable import WorkspaceUI
+
+  /// Test helper. Renders a view with `ImageRenderer` at 4x in a colour scheme and reads its pixels.
+  @MainActor enum SidebarPixels {
+    /// A colour as 8-bit sRGB components.
+    struct RGB: Equatable, CustomStringConvertible {
+      var red: Int
+      var green: Int
+      var blue: Int
+
+      init(red: Int, green: Int, blue: Int) {
+        self.red = red
+        self.green = green
+        self.blue = blue
+      }
+
+      /// The palette pair's value in `scheme`.
+      init(_ pair: LLA.Dynamic, _ scheme: ColorScheme) {
+        let hex = scheme == .dark ? pair.dark : pair.light
+        self.init(red: Int(hex >> 16 & 0xFF), green: Int(hex >> 8 & 0xFF), blue: Int(hex & 0xFF))
+      }
+
+      var description: String { String(format: "#%02X%02X%02X", red, green, blue) }
+
+      /// The largest difference in any one component.
+      func distance(to other: RGB) -> Int {
+        max(abs(red - other.red), abs(green - other.green), abs(blue - other.blue))
+      }
+    }
+
+    private static let scale: CGFloat = 4
+
+    private static func bitmap<V: View>(_ view: V, scheme: ColorScheme) -> NSBitmapImageRep? {
+      let renderer = ImageRenderer(content: view.environment(\.colorScheme, scheme))
+      renderer.scale = scale
+      guard let image = renderer.cgImage else { return nil }
+      return NSBitmapImageRep(cgImage: image)
+    }
+
+    private static func rgb(_ colour: NSColor) -> RGB {
+      RGB(
+        red: Int((colour.redComponent * 255).rounded()), green: Int((colour.greenComponent * 255).rounded()),
+        blue: Int((colour.blueComponent * 255).rounded()))
+    }
+
+    /// The opaque colour at `point`, in the view's own points from its top-left; nil where nothing
+    /// opaque is drawn. The renderer draws in sRGB; `colorAt` tags the components as calibrated RGB
+    /// without converting them, so they are read as they are.
+    static func rgb<V: View>(of view: V, at point: CGPoint, scheme: ColorScheme) -> RGB? {
+      guard let rep = bitmap(view, scheme: scheme),
+        let colour = rep.colorAt(x: Int(point.x * scale), y: Int(point.y * scale)),
+        colour.alphaComponent > 0.99
+      else { return nil }
+      return rgb(colour)
+    }
+
+    /// Every opaque pixel's colour.
+    static func opaqueColours<V: View>(of view: V, scheme: ColorScheme) -> [RGB] {
+      guard let rep = bitmap(view, scheme: scheme) else { return [] }
+      var colours: [RGB] = []
+      for x in 0..<rep.pixelsWide {
+        for y in 0..<rep.pixelsHigh {
+          guard let colour = rep.colorAt(x: x, y: y), colour.alphaComponent > 0.99 else { continue }
+          colours.append(rgb(colour))
+        }
+      }
+      return colours
+    }
+
+    /// The most opaque pixel's alpha (0 to 1) inside `rect`, in the view's own points.
+    static func maxAlpha<V: View>(of view: V, in rect: CGRect, scheme: ColorScheme = .light) -> CGFloat {
+      guard let rep = bitmap(view, scheme: scheme) else { return 0 }
+      var most: CGFloat = 0
+      for x in Int(rect.minX * scale)..<Int(rect.maxX * scale) {
+        for y in Int(rect.minY * scale)..<Int(rect.maxY * scale) {
+          most = max(most, rep.colorAt(x: x, y: y)?.alphaComponent ?? 0)
+        }
+      }
+      return most
+    }
+  }
+#endif

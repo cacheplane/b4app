@@ -65,6 +65,47 @@ enum ThreadAccessoryLayout {
   }
 }
 
+/// Accessories drawn side by side, lowest priority first, each exactly its computed width: a glyph in
+/// its tint and, for a non-empty text, the text in muted mono. A full row's second line draws them, and
+/// the Mac sidebar's row before its time.
+struct ThreadAccessoryRun: View {
+  let items: [ThreadAccessory]
+  var metrics: ThreadRowMetrics = .current
+  /// Dynamic Type's scale; 1 on the Mac.
+  var scale: CGFloat = 1
+
+  var body: some View {
+    HStack(spacing: metrics.accessorySpacing * scale) {
+      ForEach(items) { item in
+        HStack(spacing: metrics.accessoryInnerGap * scale) {
+          Image(systemName: item.symbol)
+            .font(.system(size: metrics.accessoryGlyph * scale))
+            .foregroundStyle(Self.tint(item.tint))
+            .frame(width: metrics.accessoryGlyph * scale, height: metrics.accessoryGlyph * scale)
+          if !item.text.isEmpty {
+            Text(item.text)
+              .font(LLAFont.rowAccessory)
+              .foregroundStyle(LLA.Color.muted)
+              .lineLimit(1)
+              .fixedSize()
+          }
+        }
+        .frame(
+          width: ThreadAccessoryLayout.width(of: item, metrics: metrics, scale: scale), alignment: .trailing)
+      }
+    }
+    .layoutPriority(1)
+  }
+
+  private static func tint(_ tint: ThreadAccessory.Tint) -> Color {
+    switch tint {
+    case .running: LLA.Color.workingGlyph
+    case .danger: LLA.Color.danger
+    case .muted: LLA.Color.muted
+    }
+  }
+}
+
 extension WorkspaceModel {
   /// What a thread's row carries in its accessories slot, any order: the background tasks' marker, by
   /// `TaskBadge`. One id for the failure and the count, so a change swaps the marker in place.

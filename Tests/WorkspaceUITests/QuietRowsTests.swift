@@ -5,7 +5,7 @@ import WorkspaceProtocol
 @testable import WorkspaceUI
 
 /// Settings has no Display page; and the view-options menu's three ways of drawing the threads that
-/// do not need the owner. Which rows are tiny is measured by `ThreadListHeightTests`.
+/// do not need the owner (the phone's; the Mac's menu leaves them out, `SidebarViewsTests`).
 @Suite @MainActor struct QuietRowsTests {
   @Test func settingsHasNoDisplayPage() {
     #if os(macOS)

@@ -95,9 +95,8 @@ import WorkspaceProtocol
       StowedThreadsRow.accessibilityLabel("2 working") == "2 working, Show threads that don't need you")
   }
 
-  /// A tiny row's mark is drawn in an 8 pt box, a regular one in 12, in every state (quiet keeps its
-  /// empty box). Measured on the drawn mark; the tiny row's 20 pt height is measured on the drawn list
-  /// by `ThreadListHeightTests`.
+  /// A tiny mark (the tab strip's) is drawn in an 8 pt box, a regular one in 12, in every state (quiet
+  /// keeps its empty box). Measured on the drawn mark.
   @Test func tinyRowsDrawEightPointMarks() {
     for state in ThreadState.allCases {
       let tiny = NSHostingView(rootView: ThreadMark(state: state, animated: false, tiny: true)).fittingSize
@@ -112,7 +111,6 @@ import WorkspaceProtocol
   /// or none after a heading) replaces it above a list's first row, never adds to it.
   @Test func rowsHaveAHairlineGapThatASectionGapReplaces() {
     #expect(LLA.Metrics.rowGap == 1)
-    #expect(ThreadRows.spacing == LLA.Metrics.rowGap)
     #expect(ThreadListView.gapAbove(isFirst: false, sectionGap: 0) == 1)
     #expect(ThreadListView.gapAbove(isFirst: false, sectionGap: 24) == 1)
     #expect(ThreadListView.gapAbove(isFirst: true, sectionGap: 24) == 24)
@@ -123,7 +121,6 @@ import WorkspaceProtocol
     #else
       #expect(LLA.Metrics.threadRow == 44)
     #endif
-    #expect(LLA.Metrics.threadRowTiny == 20)
   }
 
   @Test func environmentNameIsTheDisplayNameAndNilForOther() async throws {

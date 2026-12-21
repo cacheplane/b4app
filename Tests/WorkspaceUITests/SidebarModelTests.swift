@@ -1,0 +1,285 @@
+import Foundation
+import Testing
+import WorkspaceClient
+import WorkspaceProtocol
+
+@testable import WorkspaceUI
+
+private func minutes(_ n: Int) -> String {
+  Timestamp.string(from: Date(timeIntervalSince1970: 1_793_000_000 + Double(n) * 60))
+}
+
+private func thread(
+  _ id: String, connection: String = "c1", readTurnId: String? = nil, activity: ThreadActivity? = nil
+) -> ConversationThread {
+  ConversationThread(
+    id: id, connectionId: connection, nativeThreadId: "n-\(id)", title: id, pinned: false,
+    archived: false, createdAt: minutes(0), updatedAt: minutes(0), environmentId: nil,
+    readTurnId: readTurnId, activity: activity)
+}
+
+private func approving(_ id: String, at: Int = 2, connection: String = "c1") -> ConversationThread {
+  thread(
+    id, connection: connection,
+    activity: ThreadActivity(
+      latestTurnId: nil, latestTurnStatus: nil, latestTurnOutcome: nil, pendingRequests: 1,
+      pendingApprovals: 1, lastActivityAt: minutes(at)))
+}
+
+private func quiet(_ id: String) -> ConversationThread {
+  thread(
+    id, readTurnId: "u-\(id)",
+    activity: ThreadActivity(
+      latestTurnId: "u-\(id)", latestTurnStatus: .terminal, latestTurnOutcome: .completed,
+      pendingRequests: 0, pendingApprovals: 0, lastActivityAt: minutes(1)))
+}
+
+private func failed(_ id: String, read: Bool = false) -> ConversationThread {
+  thread(
+    id, readTurnId: read ? "u-\(id)" : nil,
+    activity: ThreadActivity(
+      latestTurnId: "u-\(id)", latestTurnStatus: .terminal, latestTurnOutcome: .failed,
+      pendingRequests: 0, pendingApprovals: 0, lastActivityAt: minutes(3)))
+}
+
+private func read(_ thread: ConversationThread) -> ThreadRead.Result {
+  ThreadRead.Result(thread: thread, turns: [], items: [], requests: [])
+}
+
+@MainActor
+private func connected(_ transport: ScriptedTransport) async throws -> WorkspaceModel {
+  let model = WorkspaceModel(transportProvider: { transport })
+  model.now = { Date(timeIntervalSince1970: 1_793_000_000 + 600) }
+  model.isDetailOnScreen = true
+  model.connect()
+  let link = await model.settledLink()
+  try #require(link == .ready, "the model did not connect: \(model.linkMessage ?? "no message")")
+  return model
+}
+
+@Suite(.serialized) @MainActor struct SidebarModelTests {
+  private func ids(_ layout: SidebarLayout) -> [String] { layout.items.map(\.id) }
+
+  private func layout(_ model: WorkspaceModel, filter: SidebarFilter? = nil) -> SidebarLayout {
+    model.sidebarLayout(filter: filter, collapsed: [])
+  }
+
+  @Test func aDismissedCardBecomesARow() async throws {
+    let transport = ScriptedTransport()
+    let ap = approving("ap")
+    transport.set(threads: [ap, quiet("q")])
+    let model = try await connected(transport)
+    #expect(ids(layout(model)).contains("card-ap"))
+    #expect(!model.isCardDismissed(ap))
+
+    model.dismissCard(ap)
+    #expect(model.isCardDismissed(ap))
+    #expect(ids(layout(model)).contains("row-ap"))
+    #expect(!ids(layout(model)).contains("card-ap"))
+  }
+
+  @Test func aDismissedCardReturnsOnNewActivity() async throws {
+    let transport = ScriptedTransport()
+    let ap = approving("ap")
+    transport.set(threads: [ap])
+    let model = try await connected(transport)
+    model.dismissCard(ap)
+    #expect(ids(layout(model)).contains("row-ap"))
+
+    let later = approving("ap", at: 5)
+    transport.setRead(read(later))
+    transport.emit(try .threadUpdated(later))
+    try await waitUntil("new activity") {
+      model.threads.first?.activity?.lastActivityAt == later.activity?.lastActivityAt
+    }
+    #expect(!model.isCardDismissed(later))
+    #expect(ids(layout(model)).contains("card-ap"))
+  }
+
+  @Test func aFailedCardIsHeldWhileSelectedThenBecomesARow() async throws {
+    let transport = ScriptedTransport()
+    let failedThread = failed("fa")
+    transport.set(threads: [failedThread, quiet("q")])
+    transport.setRead(read(failedThread))
+    transport.setRead(read(quiet("q")))
+    let model = try await connected(transport)
+    #expect(ids(layout(model)).contains("card-fa"))
+
+    await model.openThread(id: "fa")
+    #expect(model.heldCardThreadId == "fa")
+    let readFailed = failed("fa", read: true)
+    transport.setRead(read(readFailed))
+    transport.emit(try .threadUpdated(readFailed))
+    try await waitUntil("read") { model.threads.first { $0.id == "fa" }?.readTurnId == "u-fa" }
+    #expect(ids(layout(model)).contains("card-fa"))
+
+    await model.openThread(id: "q")
+    #expect(model.heldCardThreadId == nil)
+    #expect(ids(layout(model)).contains("row-fa"))
+    #expect(!ids(layout(model)).contains("card-fa"))
+  }
+
+  @Test func selectingARowHoldsNoCard() async throws {
+    let transport = ScriptedTransport()
+    transport.set(threads: [approving("ap"), quiet("q")])
+    transport.setRead(read(quiet("q")))
+    transport.setRead(read(approving("ap")))
+    let model = try await connected(transport)
+    await model.openThread(id: "q")
+    #expect(model.heldCardThreadId == nil)
+    await model.openThread(id: "ap")
+    #expect(model.heldCardThreadId == "ap")
+    await model.openThread(id: "q")
+    #expect(model.heldCardThreadId == nil)
+  }
+
+  /// The owner sends, switches to another app, and the turn fails: the selected thread's failure is
+  /// unread while the window is inactive, so it is a card; coming back reads it, and the card stays
+  /// until the selection moves.
+  @Test func aFailureOnTheSelectedThreadIsHeldWhenTheOwnerReturns() async throws {
+    let transport = ScriptedTransport()
+    transport.set(threads: [quiet("fa"), quiet("q")])
+    transport.setRead(read(quiet("fa")))
+    transport.setRead(read(quiet("q")))
+    let model = try await connected(transport)
+    model.isDetailOnScreen = false
+    await model.openThread(id: "fa")
+    #expect(model.heldCardThreadId == nil)
+
+    let unread = failed("fa")
+    transport.setRead(read(unread))
+    transport.emit(try .threadUpdated(unread))
+    try await waitUntil("the failure") { model.threads.first { $0.id == "fa" }?.activity == unread.activity }
+    #expect(ids(layout(model)).contains("card-fa"))
+
+    model.isDetailOnScreen = true
+    let readFailed = failed("fa", read: true)
+    transport.setRead(read(readFailed))
+    transport.emit(try .threadUpdated(readFailed))
+    try await waitUntil("read") { model.threads.first { $0.id == "fa" }?.readTurnId == "u-fa" }
+    #expect(ids(layout(model)).contains("card-fa"))
+    #expect(layout(model).counts.needYou == 1)
+
+    await model.openThread(id: "q")
+    #expect(ids(layout(model)).contains("row-fa"))
+    #expect(!ids(layout(model)).contains("card-fa"))
+  }
+
+  /// Hiding the held failed card releases the hold: the read failure is a row, and Need you no
+  /// longer counts it.
+  @Test func hidingTheHeldCardReleasesIt() async throws {
+    let transport = ScriptedTransport()
+    let failedThread = failed("fa")
+    transport.set(threads: [failedThread, quiet("q")])
+    transport.setRead(read(failedThread))
+    let model = try await connected(transport)
+    await model.openThread(id: "fa")
+    let readFailed = failed("fa", read: true)
+    transport.setRead(read(readFailed))
+    transport.emit(try .threadUpdated(readFailed))
+    try await waitUntil("read") { model.threads.first { $0.id == "fa" }?.readTurnId == "u-fa" }
+    #expect(ids(layout(model)).contains("card-fa"))
+    #expect(layout(model).counts.needYou == 1)
+
+    model.dismissCard(readFailed)
+    #expect(model.heldCardThreadId == nil)
+    #expect(ids(layout(model)).contains("row-fa"))
+    #expect(layout(model).counts.needYou == 0)
+    #expect(ids(layout(model, filter: .needYou)) == ["empty"])
+  }
+
+  /// Hiding a card ends its thread's arrival, so no light laps the row it becomes.
+  @Test func hidingACardEndsItsArrival() async throws {
+    let transport = ScriptedTransport()
+    transport.set(threads: [quiet("q")])
+    let model = try await connected(transport)
+    let ap = approving("ap")
+    transport.emit(try .threadUpdated(ap))
+    try await waitUntil("the arrival") { model.threads.contains { $0.id == "ap" } }
+    #expect(model.arrival(for: ap) != nil)
+
+    model.dismissCard(ap)
+    #expect(model.arrival(for: ap) == nil)
+  }
+
+  /// Signing out forgets the hidden cards and the held one with the account's rows.
+  @Test func signingOutForgetsHiddenAndHeldCards() async throws {
+    let transport = ScriptedTransport()
+    let ap = approving("ap")
+    transport.set(threads: [ap, quiet("q")])
+    transport.setRead(read(ap))
+    let model = try await connected(transport)
+    await model.openThread(id: "ap")
+    #expect(model.heldCardThreadId == "ap")
+    model.dismissCard(ap)
+    #expect(!model.dismissedCards.isEmpty)
+
+    model.forgetWorkspace()
+    #expect(model.dismissedCards.isEmpty)
+    #expect(model.heldCardThreadId == nil)
+  }
+
+  /// A click on a row or a card selects after the click's own update, never in it: inside the clicked
+  /// button that update carries no animation, so a list change made in it (the held card turning back
+  /// into a row) would move the clicked row without the list's easing.
+  @Test func openingFromTheSidebarSelectsAfterTheClick() async throws {
+    let transport = ScriptedTransport()
+    transport.set(threads: [failed("fa"), quiet("q")])
+    transport.setRead(read(failed("fa")))
+    transport.setRead(read(quiet("q")))
+    let model = try await connected(transport)
+    await model.openThread(id: "fa")
+    #expect(model.heldCardThreadId == "fa")
+    var shown = 0
+    model.openFromSidebar(quiet("q")) { shown += 1 }
+    #expect(model.selectedThreadId == "fa")
+    #expect(model.heldCardThreadId == "fa")
+    try await waitUntil("selected") { model.selectedThreadId == "q" }
+    #expect(shown == 1)
+    #expect(model.heldCardThreadId == nil)
+  }
+
+  @Test func theCountsRespectTheConnectionFilter() async throws {
+    let transport = ScriptedTransport()
+    transport.set(threads: [approving("a1"), approving("a2", connection: "c2"), quiet("q")])
+    let model = try await connected(transport)
+    #expect(layout(model).counts.needYou == 2)
+    model.connectionFilter = "c1"
+    #expect(layout(model).counts.needYou == 1)
+    #expect(!ids(layout(model)).contains("card-a2"))
+  }
+
+  @Test func theLayoutIgnoresTheQuietThreadsSetting() async throws {
+    let transport = ScriptedTransport()
+    transport.set(threads: [approving("ap"), quiet("q")])
+    let model = try await connected(transport)
+    let shown = layout(model)
+    for setting in [ViewSettings.QuietThreads.collapsed, .hidden] {
+      transport.emit(try .viewSettingsChanged(ViewSettings(quietThreads: setting)))
+      try await waitUntil("setting") { model.viewSettings.quietThreads == setting }
+      #expect(layout(model) == shown)
+    }
+  }
+
+  @Test func aCardAsksForAttentionUntilItsThreadIsOpened() async throws {
+    let transport = ScriptedTransport()
+    let ap = approving("ap")
+    transport.set(threads: [ap, quiet("q")])
+    transport.setRead(read(ap))
+    transport.setRead(read(quiet("q")))
+    let model = try await connected(transport)
+    #expect(model.cardAsksForAttention(ap))
+    await model.openThread(id: "ap")
+    #expect(!model.cardAsksForAttention(ap))
+    await model.openThread(id: "q")
+    #expect(!model.cardAsksForAttention(ap))
+
+    let later = approving("ap", at: 5)
+    transport.setRead(read(later))
+    transport.emit(try .threadUpdated(later))
+    try await waitUntil("new activity") {
+      model.threads.first { $0.id == "ap" }?.activity?.lastActivityAt == later.activity?.lastActivityAt
+    }
+    #expect(model.cardAsksForAttention(later))
+  }
+}

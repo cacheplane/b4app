@@ -63,6 +63,12 @@ public struct ArrivalTracker: Equatable, Sendable {
     self.states = states
   }
 
+  /// Ends the thread's arrival now, as the owner's own action (hiding its card): its trace stops, and
+  /// it is not traced again until it leaves the top list and comes back.
+  public mutating func end(_ threadId: String) {
+    arrivals[threadId] = nil
+  }
+
   /// The thread's arrival while it lasts (10 s from its `at`).
   public func arrival(for threadId: String, at now: Date) -> Arrival? {
     arrivals[threadId].flatMap { $0.isLive(at: now) ? $0 : nil }

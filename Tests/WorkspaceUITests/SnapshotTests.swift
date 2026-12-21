@@ -470,8 +470,11 @@ private final class BackgroundWindow: NSWindow {
     #expect(model.listLayout.archived.isEmpty)
     try await render("macSidebarGroupsByEnvironment-collapsed", size: size) {
       ScrollView {
-        EnvironmentGroupsView(model: model, groups: groups, collapsed: .constant([ListFixture.b4app]))
-          .padding(.horizontal, 10).padding(.top, LLA.Space.s)
+        SidebarList(
+          model: model, layout: model.sidebarLayout(filter: nil, collapsed: [ListFixture.b4app]),
+          collapsed: .constant([ListFixture.b4app])
+        )
+        .padding(.horizontal, ThreadRow.sidebarPadding).padding(.top, LLA.Space.s)
       }
     }
     transport.emit(try .viewSettingsChanged(ViewSettings(arrangement: .byEnvironment, showArchived: true)))
@@ -499,7 +502,7 @@ private final class BackgroundWindow: NSWindow {
     try await render(
       "macSidebarShowsAFailedEnvironmentAction", size: CGSize(width: LLA.Metrics.sidebarWidth, height: 420)
     ) {
-      ScrollView { ThreadListView(model: model, showsStowed: .constant(false)).padding(.horizontal, 10) }
+      SidebarView(model: model)
     }
   }
 
@@ -534,64 +537,37 @@ private final class BackgroundWindow: NSWindow {
     }
   }
 
-  /// "Needs you first" with each way of drawing the threads that do not need you: Shown, Collapsed (closed,
-  /// then open), and Hidden (closed, then open: its row above the profile footer, the working threads it
-  /// opens last in the scrolling list); then Hidden with nothing but quiet threads, which draws an empty
-  /// list. Then the phone's list with Collapsed open and with Hidden.
+  /// The phone's "Needs you first" with each way of drawing the threads that do not need you: Shown,
+  /// Collapsed (closed, then open, then with a quiet thread selected) and Hidden; then Hidden with nothing
+  /// but quiet threads, which draws an empty list. The Mac's list does not read the setting.
   @Test func quietThreadsInEachMode() async throws {
     let transport = ScriptedTransport()
     let model = try await ListFixture.model(transport, extra: [ListFixture.approving])
     model.account = WorkspaceAccount(username: "blove", displayName: "Brian Love")
-    let size = CGSize(width: LLA.Metrics.sidebarWidth, height: 520)
+    let size = CGSize(width: 390, height: 760)
     func show(_ mode: ViewSettings.QuietThreads) async throws {
       transport.emit(try .viewSettingsChanged(ViewSettings(quietThreads: mode)))
       try await waitUntil("\(mode)") { model.viewSettings.quietThreads == mode }
     }
     for mode in ViewSettings.QuietThreads.allCases {
       try await show(mode)
-      try await render("macQuietThreads-\(mode.rawValue)", size: size) { SidebarView(model: model) }
-    }
-    try await show(.collapsed)
-    try await render("macQuietThreads-collapsed-open", size: size) {
-      ScrollView {
-        ThreadListView(model: model, showsStowed: .constant(true))
-          .padding(.horizontal, 10).padding(.top, LLA.Space.s)
+      try await render("iosQuietThreads-mode-\(mode.rawValue)", size: size) {
+        FlatThreadList(model: model, showsStowed: .constant(false))
       }
     }
-    try await render("iosQuietThreads-collapsed-open", size: CGSize(width: 390, height: 760)) {
+    try await show(.collapsed)
+    try await render("iosQuietThreads-collapsed-open", size: size) {
       FlatThreadList(model: model, showsStowed: .constant(true))
     }
     // The open thread is never stowed: a quiet thread selected is an ordinary row where the lower list
-    // starts, above "N more", which no longer counts it; opened, it is not repeated.
+    // starts, above "N more", which no longer counts it.
     model.selectedThreadId = "quiet"
-    try await render("macQuietThreads-collapsed-selected", size: size) { SidebarView(model: model) }
-    try await render("macQuietThreads-collapsed-selected-open", size: size) {
-      ScrollView {
-        ThreadListView(model: model, showsStowed: .constant(true))
-          .padding(.horizontal, 10).padding(.top, LLA.Space.s)
-      }
-    }
-    try await render("iosQuietThreads-collapsed-selected", size: CGSize(width: 390, height: 760)) {
+    try await render("iosQuietThreads-collapsed-selected", size: size) {
       FlatThreadList(model: model, showsStowed: .constant(false))
     }
     model.selectedThreadId = nil
     try await show(.hidden)
-    guard case .needsYouFirst(_, .hidden(let working, _, _)) = model.listLayout.body else {
-      Issue.record("Hidden: \(model.listLayout.body)")
-      return
-    }
-    try await render("macQuietThreads-hidden-open", size: size) {
-      VStack(spacing: 0) {
-        // The opened working threads are the scrolling list's last rows; the row stays pinned below.
-        ScrollView {
-          ThreadListView(model: model, showsStowed: .constant(true))
-            .padding(.horizontal, 10).padding(.top, LLA.Space.s)
-        }
-        HiddenWorkingRow(working: working.count, open: .constant(true))
-          .padding(.horizontal, 10).padding(.vertical, LLA.Space.xs)
-      }
-    }
-    try await render("iosQuietThreads-hidden", size: CGSize(width: 390, height: 760)) {
+    try await render("iosQuietThreads-hidden", size: size) {
       FlatThreadList(model: model, showsStowed: .constant(false))
     }
 
@@ -607,14 +583,14 @@ private final class BackgroundWindow: NSWindow {
       model.threads.contains { $0.id == "busy" && model.state(of: $0) == .quiet }
     }
     #expect(model.listLayout.body.drawsNothing)
-    try await render("macQuietThreads-hidden-onlyQuiet", size: size) { SidebarView(model: model) }
+    try await render("iosQuietThreads-hidden-onlyQuiet", size: size) {
+      FlatThreadList(model: model, showsStowed: .constant(false))
+    }
   }
 
-  /// The Mac's sidebar, rendered at Shown, Collapsed opened with a quiet thread selected, Hidden opened,
-  /// and "By environment", with the rows each place holds and the size each thread's state gives it
-  /// (`model.rowSize(for:)`: full-size two lines, or a tiny quiet row). The drawn heights themselves
-  /// are measured by `ThreadListHeightTests`.
-  @Test func sidebarDrawsQuietRowsTight() async throws {
+  /// The Mac's sidebar with the tiles and the list: everything, then each tile pressed in turn, then
+  /// "By environment" with b4app collapsed, and with "Show archived" on.
+  @Test func macSidebarTilesAndList() async throws {
     let transport = ScriptedTransport()
     var archived = ListFixture.thread(
       "old", "Old spike", environment: ListFixture.docs, turn: "t10", status: .terminal, outcome: .completed,
@@ -622,66 +598,67 @@ private final class BackgroundWindow: NSWindow {
     archived.archived = true
     let model = try await ListFixture.model(transport, extra: [ListFixture.approving, archived])
     model.account = WorkspaceAccount(username: "blove", displayName: "Brian Love")
-    func show(_ settings: ViewSettings) async throws {
-      transport.emit(try .viewSettingsChanged(settings))
-      try await waitUntil("\(settings)") { model.viewSettings == settings }
+    let size = CGSize(width: LLA.Metrics.sidebarWidth, height: 640)
+    func list(_ filter: SidebarFilter?, collapsed: Set<String> = []) -> some View {
+      VStack(spacing: LLA.Space.m) {
+        SidebarTiles(
+          counts: model.sidebarLayout(filter: filter, collapsed: collapsed).counts, filter: .constant(filter))
+        ScrollView {
+          SidebarList(
+            model: model, layout: model.sidebarLayout(filter: filter, collapsed: collapsed),
+            collapsed: .constant(collapsed)
+          )
+          .padding(.horizontal, ThreadRow.sidebarPadding)
+        }
+      }
+      .padding(.top, LLA.Space.s)
     }
-    func rowSize(_ id: String) -> ThreadRowSize? {
-      model.threads.first { $0.id == id }.map(model.rowSize(for:))
+    try await render("macSidebar-all", size: size) { SidebarView(model: model) }
+    for filter in SidebarFilter.allCases {
+      try await render("macSidebar-\(filter.rawValue)", size: size) { list(filter) }
     }
-    func list(open: Bool) -> some View {
-      ScrollView {
-        ThreadListView(model: model, showsStowed: .constant(open))
-          .padding(.horizontal, 10).padding(.top, LLA.Space.s)
+    transport.emit(try .viewSettingsChanged(ViewSettings(arrangement: .byEnvironment, showArchived: true)))
+    try await waitUntil("by environment") { model.viewSettings.arrangement == .byEnvironment }
+    try await render("macSidebar-byEnvironment-collapsed", size: size) {
+      list(nil, collapsed: [ListFixture.b4app])
+    }
+  }
+
+  /// The Mac sidebar's shape in three columns of 240 pt, for the records: "Needs you first" with three
+  /// cards (an approval, a reply, an unread failure; the first drawn at the hold of its edge, the others
+  /// at rest), a dismissed card's row, a finished row, two working rows and four quiet ones; the same
+  /// threads "By environment" with b4app collapsed; and the first again with the Working tile pressed.
+  /// The cards take fixed edge frames, so the pictures never depend on the clock.
+  @Test func theMacSidebarShowsItsShape() async throws {
+    let transport = ScriptedTransport()
+    var approvalHidden = ListFixture.thread(
+      "hidden", "Approve the schema change", environment: ListFixture.b4app, turn: "t12",
+      status: .waitingForUser, pending: 1, at: 53)
+    approvalHidden.activity?.pendingApprovals = 1
+    let quiet = ListFixture.thread(
+      "quiet2", "Sync conflict notes", environment: ListFixture.marketing, connection: "c2", turn: "t13",
+      status: .terminal, outcome: .completed, read: "t13", at: 15)
+    let model = try await ListFixture.model(
+      transport, extra: [ListFixture.approving, approvalHidden, quiet])
+    model.account = WorkspaceAccount(username: "blove", displayName: "Brian Love")
+    model.dismissCard(try #require(model.threads.first { $0.id == "hidden" }))
+    let everything = model.sidebarLayout(filter: nil, collapsed: [])
+    let working = model.sidebarLayout(filter: .working, collapsed: [])
+    #expect(everything.counts == SidebarLayout.Counts(needYou: 4, working: 2, finished: 1))
+    transport.emit(try .viewSettingsChanged(ViewSettings(arrangement: .byEnvironment)))
+    try await waitUntil("by environment") { model.viewSettings.arrangement == .byEnvironment }
+    let grouped = model.sidebarLayout(filter: nil, collapsed: [ListFixture.b4app])
+    let size = CGSize(width: 3 * LLA.Metrics.sidebarWidth + 2, height: 760)
+    try await render("theMacSidebarShowsItsShape", size: size) {
+      HStack(alignment: .top, spacing: 0) {
+        ShapeColumn(model: model, layout: everything, filter: nil)
+        Rectangle().fill(LLA.Color.subtle.opacity(0.3)).frame(width: 1)
+        ShapeColumn(model: model, layout: grouped, filter: nil)
+        Rectangle().fill(LLA.Color.subtle.opacity(0.3)).frame(width: 1)
+        ShapeColumn(model: model, layout: working, filter: .working)
       }
     }
-    let size = CGSize(width: LLA.Metrics.sidebarWidth, height: 640)
-
-    try await show(ViewSettings(showArchived: true))
-    try await render("macSidebar-shown", size: size) { SidebarView(model: model) }
-    guard case .needsYouFirst(let top, .rows(let lower)) = model.listLayout.body else {
-      Issue.record("Shown: \(model.listLayout.body)")
-      return
-    }
-    #expect(top.map(\.id) == ["approving", "asks", "failed", "unread"])
-    #expect(lower.map(\.id) == ["pinned", "busy", "quiet", "copy", "loose"])
-    #expect(model.listLayout.archived.map(\.id) == ["old"])
-    // Full-size by state wherever drawn (`pinned` is working); quiet rows tiny, the archived one too.
-    for id in ["approving", "asks", "failed", "unread", "busy", "pinned"] {
-      #expect(rowSize(id) == .full, "\(id)")
-    }
-    for id in ["quiet", "copy", "loose", "old"] { #expect(rowSize(id) == .quiet, "\(id)") }
-
-    // Collapsed opened, a quiet thread selected: kept out of the stow and still quiet; the opened rows
-    // keep their sizes.
-    try await show(ViewSettings(quietThreads: .collapsed, showArchived: true))
-    model.selectedThreadId = "quiet"
-    try await render("macSidebar-collapsed-open", size: size) { list(open: true) }
-    guard case .needsYouFirst(_, .collapsed(_, _, let stowed, let selected, _)) = model.listLayout.body else {
-      Issue.record("Collapsed: \(model.listLayout.body)")
-      return
-    }
-    #expect(selected?.id == "quiet")
-    #expect(stowed.map(\.id) == ["pinned", "busy", "copy", "loose"])
-    #expect(rowSize("quiet") == .quiet)
-    #expect(stowed.map { rowSize($0.id) } == [.full, .full, .quiet, .quiet])
-
-    // Hidden opened: the selected quiet row, tiny, and the working rows it opens, full-size.
-    try await show(ViewSettings(quietThreads: .hidden, showArchived: true))
-    try await render("macSidebar-hidden-open", size: size) { list(open: true) }
-    guard case .needsYouFirst(_, .hidden(let working, let hiddenSelected, _)) = model.listLayout.body else {
-      Issue.record("Hidden: \(model.listLayout.body)")
-      return
-    }
-    #expect(hiddenSelected?.id == "quiet")
-    #expect(working.map(\.id) == ["pinned", "busy"])
-    #expect(working.map { rowSize($0.id) } == [.full, .full])
-    #expect(rowSize("quiet") == .quiet)
-    model.selectedThreadId = nil
-
-    // By environment, rendered only; `ThreadListHeightTests` measures that its rows are sized by state.
-    try await show(ViewSettings(arrangement: .byEnvironment))
-    try await render("macSidebar-byEnvironment", size: size) { list(open: false) }
+    await model.disconnect()
   }
 
   /// The iPhone list (new-thread composer spec, "The iPhone"; mockup screen 1): the header's avatar,
@@ -778,7 +755,7 @@ private final class BackgroundWindow: NSWindow {
   }
 
   /// Full-size rows in each of the six states with that state's status, a title and a status that both
-  /// truncate, a running and a failed accessory, then three tiny quiet rows, on the Mac's 240 pt
+  /// truncate, a running and a failed accessory, then three quiet rows, on the Mac's 240 pt
   /// sidebar; and the same rows at an accessibility text size on the phone's 390 pt width, where the
   /// lines wrap, the status takes two lines and the accessories a third.
   @Test func twoLineRows() async throws {
@@ -812,7 +789,7 @@ private final class BackgroundWindow: NSWindow {
           accessories: [failed, running], metrics: metrics)
         ForEach(0..<3) { index in
           ThreadRowContent(
-            title: "Quiet thread \(index + 1)", state: .quiet, size: .quiet, tiny: true, metrics: metrics)
+            title: "Quiet thread \(index + 1)", state: .quiet, size: .quiet, metrics: metrics)
         }
       }
       .padding(.horizontal, ThreadRow.fillInset + ThreadRow.contentInset)
@@ -1383,8 +1360,9 @@ private final class BackgroundWindow: NSWindow {
     #endif
   }
 
-  /// The Mac's sidebar with a quiet thread carrying two running tasks and another with a failed one: both
-  /// full-size, "2" in lime and "failed" in danger; then Collapsed, where both are kept out of the stow.
+  /// The Mac's sidebar with a quiet thread carrying two running tasks and another with a failed one: "2"
+  /// in lime and "failed" in danger before each row's time; then the phone's Collapsed, where both are
+  /// full-size and kept out of the stow.
   @Test func rowsWithTaskAccessories() async throws {
     let transport = ScriptedTransport()
     var failedOne = taskThread(running: 1, failed: 1)
@@ -1406,11 +1384,8 @@ private final class BackgroundWindow: NSWindow {
       return
     }
     #expect(Set(lower.kept.map(\.id)) == ["tasks", "tasks-failed"])
-    try await render("taskRows-collapsed", size: size) {
-      ScrollView {
-        ThreadListView(model: model, showsStowed: .constant(false))
-          .padding(.horizontal, 10).padding(.top, LLA.Space.s)
-      }
+    try await render("iosTaskRows-collapsed", size: CGSize(width: 390, height: 760)) {
+      FlatThreadList(model: model, showsStowed: .constant(false))
     }
     await model.disconnect()
   }
@@ -1524,5 +1499,54 @@ private final class BackgroundWindow: NSWindow {
     try #require(link == .ready, "the model did not connect: \(model.linkMessage ?? "no message")")
     try #require(model.environments.count == 3)
     return model
+  }
+}
+
+/// One sidebar column as the capture draws it: the tiles, then the layout's items with the spacing the
+/// list gives them, the first card at the hold of its edge and the others at rest.
+private struct ShapeColumn: View {
+  let model: WorkspaceModel
+  let layout: SidebarLayout
+  let filter: SidebarFilter?
+  @Environment(\.colorScheme) private var colorScheme
+
+  private var hold: CalloutEdgeFrame {
+    CalloutEdgeFrame(
+      offset: 0, line: colorScheme == .dark ? CalloutEdgeFrame.lineDark : CalloutEdgeFrame.lineLight,
+      shadow: 1, light: 0, head: 0)
+  }
+
+  var body: some View {
+    let items = layout.items
+    let firstCard = items.first { if case .card = $0 { true } else { false } }?.id
+    VStack(alignment: .leading, spacing: 0) {
+      SidebarTiles(counts: layout.counts, filter: .constant(filter))
+        .padding(.top, LLA.Space.s)
+        .padding(.bottom, SidebarView.tilesGap)
+      VStack(alignment: .leading, spacing: 0) {
+        ForEach(Array(items.enumerated()), id: \.element.identity) { index, item in
+          view(item, holds: item.id == firstCard)
+            .padding(.top, SidebarList.space(above: item, after: index > 0 ? items[index - 1] : nil))
+        }
+      }
+      .padding(.horizontal, ThreadRow.sidebarPadding)
+      Spacer(minLength: 0)
+    }
+    .frame(width: LLA.Metrics.sidebarWidth, alignment: .leading)
+  }
+
+  @ViewBuilder private func view(_ item: SidebarLayout.Item, holds: Bool) -> some View {
+    switch item {
+    case .card(let thread, let project):
+      SidebarCard(model: model, thread: thread, project: project, edge: holds ? hold : .rest)
+    case .row(let thread, _):
+      SidebarRow(model: model, thread: thread)
+    case .gap(_, let height):
+      Color.clear.frame(height: height)
+    case .heading(let group, let isCollapsed, let rollup):
+      EnvironmentHeading(model: model, group: group, isCollapsed: isCollapsed, rollup: rollup) {}
+    case .empty(let text):
+      Text(text).font(LLAFont.sans(12, relativeTo: .caption)).foregroundStyle(LLA.Color.subtle)
+    }
   }
 }

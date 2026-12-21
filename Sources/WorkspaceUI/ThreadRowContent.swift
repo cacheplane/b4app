@@ -2,7 +2,7 @@ import SwiftUI
 import WorkspaceProtocol
 
 /// What a thread row draws inside its fill, from plain values: `full` is the title and the mark over
-/// the status and the accessories; `quiet` is the title and the mark on one line (`tiny` on the Mac).
+/// the status and the accessories; `quiet` is the title and the mark on one line.
 /// It sets no accessibility label: `ThreadRow`'s label on the button covers it.
 struct ThreadRowContent: View {
   /// Already "Untitled" when empty.
@@ -10,8 +10,6 @@ struct ThreadRowContent: View {
   /// The real state: the mark, the title's weight, colour and shimmer.
   var state: ThreadState
   var size: ThreadRowSize
-  /// Quiet rows only: the Mac's 20 pt row, 11 pt title and 8 pt mark.
-  var tiny: Bool
   var status: String
   var accessories: [ThreadAccessory]
   var acknowledged: Bool
@@ -28,14 +26,13 @@ struct ThreadRowContent: View {
   @State private var lineWidth: CGFloat = 0
 
   init(
-    title: String, state: ThreadState, size: ThreadRowSize, tiny: Bool = false, status: String = "",
+    title: String, state: ThreadState, size: ThreadRowSize, status: String = "",
     accessories: [ThreadAccessory] = [], acknowledged: Bool = false, quietOpacity: Double = 1,
     metrics: ThreadRowMetrics = .current
   ) {
     self.title = title
     self.state = state
     self.size = size
-    self.tiny = tiny
     self.status = status
     self.accessories = accessories
     self.acknowledged = acknowledged
@@ -106,34 +103,7 @@ struct ThreadRowContent: View {
 
   /// The kept accessories, lowest priority first, each exactly its computed width.
   private func run(_ items: [ThreadAccessory]) -> some View {
-    HStack(spacing: metrics.accessorySpacing * scale) {
-      ForEach(items) { item in
-        HStack(spacing: metrics.accessoryInnerGap * scale) {
-          Image(systemName: item.symbol)
-            .font(.system(size: metrics.accessoryGlyph * scale))
-            .foregroundStyle(Self.tint(item.tint))
-            .frame(width: metrics.accessoryGlyph * scale, height: metrics.accessoryGlyph * scale)
-          if !item.text.isEmpty {
-            Text(item.text)
-              .font(LLAFont.rowAccessory)
-              .foregroundStyle(LLA.Color.muted)
-              .lineLimit(1)
-              .fixedSize()
-          }
-        }
-        .frame(
-          width: ThreadAccessoryLayout.width(of: item, metrics: metrics, scale: scale), alignment: .trailing)
-      }
-    }
-    .layoutPriority(1)
-  }
-
-  private static func tint(_ tint: ThreadAccessory.Tint) -> Color {
-    switch tint {
-    case .running: LLA.Color.workingGlyph
-    case .danger: LLA.Color.danger
-    case .muted: LLA.Color.muted
-    }
+    ThreadAccessoryRun(items: items, metrics: metrics, scale: scale)
   }
 
   // MARK: Quiet
@@ -141,15 +111,12 @@ struct ThreadRowContent: View {
   private var quiet: some View {
     HStack(spacing: metrics.columnGap) {
       titleText.frame(maxWidth: .infinity, alignment: .leading)
-      // A tiny row's 8 pt mark is centred in the full mark's 12 pt column, so every mark in the list
-      // shares one column.
-      ThreadMark(state: state, acknowledged: acknowledged, tiny: tiny)
-        .frame(width: tiny ? LLA.Metrics.mark : nil)
+      ThreadMark(state: state, acknowledged: acknowledged)
     }
     #if os(iOS)
       .padding(.vertical, 6)
     #endif
-    .frame(minHeight: tiny ? LLA.Metrics.threadRowTiny : LLA.Metrics.threadRow)
+    .frame(minHeight: LLA.Metrics.threadRow)
   }
 
   // MARK: The title
@@ -166,8 +133,7 @@ struct ThreadRowContent: View {
   }
 
   private func titleFont(medium: Bool) -> Font {
-    if tiny { return medium ? LLAFont.rowTinyMedium : LLAFont.rowTiny }
-    return medium ? LLAFont.rowMedium : LLAFont.row
+    medium ? LLAFont.rowMedium : LLAFont.row
   }
 }
 

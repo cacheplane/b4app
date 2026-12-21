@@ -134,6 +134,7 @@ public final class WorkspaceModel {
   public internal(set) var threads: [ConversationThread] = [] {
     didSet {
       holdSelectedState()
+      holdSelectedCard()
       syncTabs()
       #if os(macOS)
         importBrowser?.sourceChanged()
@@ -381,6 +382,7 @@ public final class WorkspaceModel {
         if backgroundPage != nil { backgroundPage = nil }
         if let oldValue, hiddenQuestions[oldValue] != nil { hiddenQuestions[oldValue] = nil }
         holdSelectedState(restart: true)
+        holdSelectedCard(restart: true)
       }
       if selectedThreadId == nil { leaveTabsToList() }
     }
@@ -442,6 +444,13 @@ public final class WorkspaceModel {
   /// on screen: an approve mark stops pulsing until the thread has new activity. In memory only, never
   /// synced or stored.
   private var acknowledgedActivity: [String: String] = [:]
+  /// Thread id to the last activity time its card was hidden at (`dismissCard`); the card comes back
+  /// when the thread has newer activity. In memory only, never synced or stored.
+  var dismissedCards: [String: String] = [:]
+  /// The selected thread, once it has been a card while selected: the sidebar keeps it a card while it
+  /// stays selected, even once opening it (or coming back to the window) has read a failure, and
+  /// releases it when the selection moves or the owner hides the card (`holdSelectedCard`).
+  private(set) var heldCardThreadId: String?
   /// Which listed threads have just entered the top list, fed on every change to the list
   /// (`noteThreadList`). Observed, so a row redraws when its thread arrives.
   private var arrivals = ArrivalTracker()
@@ -695,6 +704,31 @@ public final class WorkspaceModel {
       hold = thread.archived ? nil : min(hold ?? state(of: thread), state(of: thread))
     }
     if hold != selectionHold { selectionHold = hold }
+  }
+
+  /// Takes the card hold whenever the selected thread is a card, on a new selection and on every change
+  /// to the list; `restart` (a new selection, or none) releases the old hold first. Only a change of
+  /// selection or hiding the card (`releaseHeldCard`) releases it, so a failure that lands on the
+  /// selected thread while the window is inactive keeps its card once the owner comes back and reads it.
+  private func holdSelectedCard(restart: Bool = false) {
+    var held = restart ? nil : heldCardThreadId
+    if held == nil, let id = selectedThreadId, let thread = threads.first(where: { $0.id == id }),
+      SidebarLayout.isCard(thread, dismissed: dismissedCardIds, heldCard: nil)
+    {
+      held = id
+    }
+    if held != heldCardThreadId { heldCardThreadId = held }
+  }
+
+  /// Releases the card hold on the thread, if it holds that one: the owner hid its card.
+  func releaseHeldCard(_ threadId: String) {
+    if heldCardThreadId == threadId { heldCardThreadId = nil }
+  }
+
+  /// Ends the thread's arrival now: hiding its card is the owner's own action, so no light laps the row
+  /// it becomes.
+  func endArrival(_ threadId: String) {
+    arrivals.end(threadId)
   }
 
   public func state(of thread: ConversationThread) -> ThreadState { Attention.state(of: thread) }
@@ -2658,6 +2692,7 @@ public final class WorkspaceModel {
     pendingStops = [:]
     tasksSeenSent = [:]
     backgroundPage = nil
+    dismissedCards = [:]
     connections = []
     // Before the rows go, so emptying them prunes nothing into the store first.
     forgetTabs()

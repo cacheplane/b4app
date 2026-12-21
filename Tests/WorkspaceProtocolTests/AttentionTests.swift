@@ -374,6 +374,50 @@ struct AttentionFixture {
     #expect(!Attention.countsTowardBadge(waiting))
   }
 
+  // MARK: - Who needs the owner
+
+  @Test func approveAndReplyNeedTheOwner() {
+    let approve = thread(pending: 1, approvals: 1)
+    #expect(Attention.state(of: approve) == .approve)
+    #expect(Attention.needsOwner(approve))
+    let asking = thread(pending: 1)
+    #expect(Attention.state(of: asking) == .reply)
+    #expect(Attention.needsOwner(asking))
+    let waiting = thread(status: .waitingForUser)
+    #expect(Attention.state(of: waiting) == .reply)
+    #expect(Attention.needsOwner(waiting))
+  }
+
+  @Test func anUnreadFailureNeedsTheOwner() {
+    let failed = thread(status: .terminal, outcome: .failed)
+    #expect(Attention.state(of: failed) == .failed)
+    #expect(Attention.needsOwner(failed))
+  }
+
+  @Test func aReadFailureDoesNot() {
+    let failed = thread(status: .terminal, outcome: .failed, read: true)
+    #expect(Attention.state(of: failed) == .failed)
+    #expect(!Attention.needsOwner(failed))
+  }
+
+  @Test func finishedWorkingAndQuietDoNot() {
+    let finished = thread(status: .terminal, outcome: .completed)
+    #expect(Attention.state(of: finished) == .finished)
+    #expect(!Attention.needsOwner(finished))
+    let working = thread(status: .running)
+    #expect(Attention.state(of: working) == .working)
+    #expect(!Attention.needsOwner(working))
+    let quiet = thread(status: .terminal, outcome: .completed, read: true)
+    #expect(Attention.state(of: quiet) == .quiet)
+    #expect(!Attention.needsOwner(quiet))
+  }
+
+  @Test func aThreadWithoutActivityDoesNot() {
+    var bare = thread()
+    bare.activity = nil
+    #expect(!Attention.needsOwner(bare))
+  }
+
   @Test func theNewFieldsAreOptionalOnTheWire() throws {
     let json = Data(
       #"{"id":"t","connectionId":"c","nativeThreadId":"n","nativeScope":"","title":"","pinned":false,"archived":false,"continuity":"available","createdAt":"x","updatedAt":"x"}"#

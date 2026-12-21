@@ -119,8 +119,6 @@ private struct ArrivalTraceModifier: ViewModifier {
 /// The hairline and the point of light on the row's fill shape.
 struct ArrivalTraceEdge: View {
   let frame: ArrivalTraceFrame
-  /// How many steps the light's fade is drawn in.
-  static let slices = 16
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: LLA.Radius.input, style: .continuous)
@@ -129,25 +127,39 @@ struct ArrivalTraceEdge: View {
         shape.strokeBorder(LLA.Color.ink.opacity(0.3 * frame.hairline), lineWidth: 0.5)
       }
       if frame.light > 0 {
-        // A short stroke travelling along the edge: `slices` abutting stretches (trimmed by length, so
-        // the speed is constant), from nearly clear at the tail to full ink at the head. Each stretch
-        // is split where it crosses the path's start, so the segment wraps without a jump or a gap.
-        let edge = shape.inset(by: 0.5)
-        let slice = ArrivalTraceFrame.segment / Double(Self.slices)
-        ZStack {
-          ForEach(0..<Self.slices, id: \.self) { index in
-            let end = frame.head - slice * Double(Self.slices - 1 - index)
-            let pieces = end > 0 ? ArrivalTraceFrame.pieces(head: end, length: slice) : []
-            ForEach(pieces.indices, id: \.self) { piece in
-              edge.trim(from: pieces[piece].from, to: pieces[piece].to)
-                .stroke(LLA.Color.ink.opacity(Double(index + 1) / Double(Self.slices)), lineWidth: 1)
-            }
-          }
-        }
-        .opacity(frame.light)
+        TravellingLight(cornerRadius: LLA.Radius.input, head: frame.head)
+          .opacity(frame.light)
       }
     }
     .allowsHitTesting(false)
     .accessibilityHidden(true)
+  }
+}
+
+/// The point of light on the edge of a continuous rounded rectangle of `cornerRadius`, its leading end
+/// `head` laps along the perimeter: a row's arrival and a card's edge draw it alike. Full strength; the
+/// caller fades it.
+struct TravellingLight: View {
+  let cornerRadius: CGFloat
+  let head: Double
+  /// How many steps the light's fade is drawn in.
+  static let slices = 16
+
+  var body: some View {
+    // A short stroke travelling along the edge: `slices` abutting stretches (trimmed by length, so the
+    // speed is constant), from nearly clear at the tail to full ink at the head. Each stretch is split
+    // where it crosses the path's start, so the segment wraps without a jump or a gap.
+    let edge = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).inset(by: 0.5)
+    let slice = ArrivalTraceFrame.segment / Double(Self.slices)
+    ZStack {
+      ForEach(0..<Self.slices, id: \.self) { index in
+        let end = head - slice * Double(Self.slices - 1 - index)
+        let pieces = end > 0 ? ArrivalTraceFrame.pieces(head: end, length: slice) : []
+        ForEach(pieces.indices, id: \.self) { piece in
+          edge.trim(from: pieces[piece].from, to: pieces[piece].to)
+            .stroke(LLA.Color.ink.opacity(Double(index + 1) / Double(Self.slices)), lineWidth: 1)
+        }
+      }
+    }
   }
 }

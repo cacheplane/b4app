@@ -149,8 +149,6 @@ public enum LLA {
     public static let sidebarGap: CGFloat = 8
     /// The box a thread's state mark is drawn in, at the default text size (`ThreadMark`).
     public static let mark: CGFloat = 12
-    /// A tiny thread row (the Mac's quiet rows): an 11 pt line in a 20 pt row.
-    public static let threadRowTiny: CGFloat = 20
     /// The space between consecutive rows in the sidebar's lists: a hairline of space, not a drawn
     /// line. A section gap above a list's first row replaces it (D-208, the owner's changes).
     public static let rowGap: CGFloat = 1
@@ -170,7 +168,7 @@ public enum LLA {
     /// The Mac's right panel: the rule between it and the detail, and the drag area over that rule.
     public static let panelRule: CGFloat = 1
     public static let panelHandle: CGFloat = 8
-    /// A tiny row's mark box.
+    /// A tiny mark's box: the phone's tab strip draws its marks in it.
     public static let markTiny: CGFloat = 8
     /// Reading column for transcripts and long copy.
     public static let column: CGFloat = 720

@@ -177,7 +177,7 @@ struct ListLayout: Equatable {
   /// environment or with one not in `environments` (not loaded yet, or deleted). Groups are ordered by
   /// name ignoring case, then id, so the order never moves with thread states; `live` is already in
   /// state order, which each group keeps. An environment without live threads has no group.
-  private static func groups(_ live: [ConversationThread], environments: [WorkEnvironment]) -> [Group] {
+  static func groups(_ live: [ConversationThread], environments: [WorkEnvironment]) -> [Group] {
     let names = Dictionary(
       environments.map { ($0.id, $0.displayName) }, uniquingKeysWith: { first, _ in first })
     var members: [String: [ConversationThread]] = [:]
@@ -238,7 +238,7 @@ struct ListLayout: Equatable {
   }
 
   /// Newest activity first (creation for a thread without any), ties by id.
-  private static func newestFirst(_ threads: [ConversationThread]) -> [ConversationThread] {
+  static func newestFirst(_ threads: [ConversationThread]) -> [ConversationThread] {
     threads.sorted { lhs, rhs in
       let l = lhs.activity?.lastActivityAt ?? lhs.createdAt
       let r = rhs.activity?.lastActivityAt ?? rhs.createdAt

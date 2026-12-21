@@ -13,63 +13,62 @@ struct SidebarView: View {
   /// The phone's "Connect your Mac", which takes the list's place while the account has no Mac.
   @Environment(\.connectMacContent) private var connectMacContent
   @Environment(\.workspaceStatusBanner) private var statusBanner
-  /// Whether the threads Collapsed or Hidden stows are shown: per window, never stored. On the Mac it
-  /// closes when the pointer leaves the sidebar; on the phone a second tap closes it.
-  @State private var showsStowed = false
   #if os(iOS)
+    /// Whether the threads Collapsed or Hidden stows are shown: per window, never stored; a second tap
+    /// closes it.
+    @State private var showsStowed = false
     // The compact split view keeps its list mounted behind the detail.
     // Hold the last layout while hidden, preserving scroll position. Read
     // the latest model as soon as Back starts revealing the list again.
     @State private var hiddenLayout: ListLayout?
-  #endif
-  #if os(macOS)
+  #else
     @Environment(\.sidebarVisibility) private var visibility
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The pressed tile: per window, never stored, so a new window and a relaunch show everything.
+    @State private var filter: SidebarFilter?
+    /// The collapsed projects (`CollapsedEnvironments`): per window, on this device.
+    @SceneStorage("collapsedEnvironments") private var collapsedRaw = ""
   #endif
 
   var body: some View {
-    // The list, the stow check and the Mac's Hidden row share one layout per pass.
     #if os(iOS)
+      // The list and the stow check share one layout per pass.
       let layout = hiddenLayout ?? model.listLayout
-    #else
-      let layout = model.listLayout
-    #endif
-    shown(layout)
-      .background(LLA.Color.surface)
-      // Another arrangement or mode, or nothing left to stow, closes the stowed rows, so the row never
-      // comes back already open.
-      .onChange(of: layout.stowing) { old, new in
-        if !ListLayout.keepsStowedOpen(from: old, to: new) { showsStowed = false }
-      }
-      #if os(macOS)
-        .overlay {
-          // A click anywhere else in the sidebar closes the profile menu.
-          if model.showProfileMenu {
-            Color.clear.contentShape(Rectangle())
-            .onTapGesture { model.showProfileMenu = false }
-            .accessibilityHidden(true)
-          }
+      shown { content(layout) }
+        .background(LLA.Color.surface)
+        // Another arrangement or mode, or nothing left to stow, closes the stowed rows, so the row never
+        // comes back already open.
+        .onChange(of: layout.stowing) { old, new in
+          if !ListLayout.keepsStowedOpen(from: old, to: new) { showsStowed = false }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { SidebarFooter(model: model) }
-        .onHover { inside in if !inside { showsStowed = false } }
-      #else
         .onDisappear { if model.tabsEnabled { hiddenLayout = layout } }
         .onAppear { hiddenLayout = nil }
         // On "Connect your Mac" too, so the account can still be left from there.
         .toolbar {
           ToolbarItem(placement: .topBarLeading) { ProfileToolbarMenu(model: model) }
-          .sharedBackgroundVisibility(.hidden)
+            .sharedBackgroundVisibility(.hidden)
         }
-      #endif
+    #else
+      shown { content }
+        .background(LLA.Color.surface)
+        .overlay {
+          // A click anywhere else in the sidebar closes the profile menu.
+          if model.showProfileMenu {
+            Color.clear.contentShape(Rectangle())
+              .onTapGesture { model.showProfileMenu = false }
+              .accessibilityHidden(true)
+          }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { SidebarFooter(model: model) }
+    #endif
   }
 
   /// The list, or the phone's "Connect your Mac" in its place while the account has no Mac.
-  @ViewBuilder private func shown(_ layout: ListLayout) -> some View {
+  @ViewBuilder private func shown<Content: View>(@ViewBuilder _ list: () -> Content) -> some View {
     if model.showsConnectMac, let connectMacContent {
       connectMacContent()
         .safeAreaInset(edge: .top, spacing: 0) { statusBanner?() }
     } else {
-      content(layout)
+      list()
     }
   }
 
@@ -88,33 +87,28 @@ struct SidebarView: View {
   #if os(macOS)
     // A scroll view and stacks rather than `List`: inside the split view's sidebar column a List drew
     // nothing on macOS 26 (seen in the app and reproduced by `SnapshotTests` in root mode).
-    private func content(_ layout: ListLayout) -> some View {
-      VStack(alignment: .leading, spacing: 0) {
+    /// The notices, the three count tiles, then the list, which scrolls as one: the error line, the cards,
+    /// then the rows in the chosen arrangement (`SidebarLayout`).
+    private var content: some View {
+      let collapsed = Binding(
+        get: { CollapsedEnvironments.parse(collapsedRaw) },
+        set: { collapsedRaw = CollapsedEnvironments.encode($0) })
+      let layout = model.sidebarLayout(filter: filter, collapsed: collapsed.wrappedValue)
+      return VStack(alignment: .leading, spacing: 0) {
         listNotice
-        ScrollViewReader { proxy in
-          ScrollView {
-            ThreadListView(model: model, showsStowed: $showsStowed, sidebarLayout: layout)
-              .padding(.horizontal, 10)
-              .padding(.top, LLA.Space.s)
-              .padding(.bottom, LLA.Space.l)
-              .frame(maxWidth: .infinity, alignment: .leading)
+        SidebarTiles(counts: layout.counts, filter: $filter)
+          .padding(.top, LLA.Space.s)
+        ScrollView {
+          VStack(alignment: .leading, spacing: 0) {
+            SidebarErrorBanner(model: model)
+            SidebarList(model: model, layout: layout, collapsed: collapsed)
           }
-          // Hidden's opened rows are the list's last rows, maybe below the fold: as they open, the first
-          // scrolls into view (animated unless Reduce Motion is on). Nothing scrolls as they close.
-          .onChange(of: showsStowed) { _, open in
-            guard open, let target = ThreadListView.hiddenOpenedScrollTarget(layout) else { return }
-            // On the next turn of the run loop, once the opened rows are laid out.
-            Task { @MainActor in
-              withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo(target) }
-            }
-          }
-        }
-        // Hidden's row: pinned to the bottom of the scrolling area, just above the profile footer. The
-        // working threads it opens are the scrolling list's last rows (`ThreadListView`).
-        if case .needsYouFirst(_, .hidden(let working, _, _)) = layout.body, !working.isEmpty {
-          HiddenWorkingRow(working: working.count, open: $showsStowed)
-            .padding(.horizontal, 10)
-            .padding(.vertical, LLA.Space.xs)
+          .padding(.horizontal, ThreadRow.sidebarPadding)
+          // The gap under the tiles is inside the scroll view, so the first card's upper shadow and glow
+          // are drawn whole rather than cut at the scroll view's top edge.
+          .padding(.top, Self.tilesGap)
+          .padding(.bottom, LLA.Space.l)
+          .frame(maxWidth: .infinity, alignment: .leading)
         }
       }
       // The top bar: a flexible space after the traffic lights, then view options, search, and new
@@ -124,6 +118,9 @@ struct SidebarView: View {
         TopBarItems(model: model, buttons: TopBarButton.sidebar(visibility))
       }
     }
+
+    /// Between the tiles and the list.
+    static let tilesGap: CGFloat = 12
   #else
     // The phone uses a List: rows need swipe actions, and the split view collapses to one column there.
     // The filters and search are in the navigation bar; the search button opens the Search sheet, so
@@ -234,6 +231,14 @@ enum ViewOptions {
   static let quietThreads = ViewSettings.QuietThreads.allCases
   /// The heading of the three ways of drawing the threads that do not need the owner.
   static let quietThreadsTitle = "Threads that don\u{2019}t need you"
+  /// Whether the menu offers them: the phone's list reads the setting; the Mac's list does not.
+  static var showsQuietThreads: Bool {
+    #if os(macOS)
+      false
+    #else
+      true
+    #endif
+  }
 
   static func title(_ arrangement: ViewSettings.Arrangement) -> String {
     switch arrangement {
@@ -270,11 +275,11 @@ enum ViewOptions {
 }
 
 /// The list's view options, a menu behind a toolbar button on both platforms (decision 11): Arrange,
-/// "Threads that don't need you", "Show archived", and the connection filter. On the Mac it is the top
-/// bar's view-options button (`TopBarButton.viewOptions`), with an "Edit Environment" submenu last that
-/// opens an environment's form (D-212), the way to one under "Needs you first"; on the iPhone the
-/// navigation bar's button, which keeps Edit Environment at its foot. The items check the stored values;
-/// choosing one writes it for every device.
+/// "Threads that don't need you" (the phone's only), "Show archived", and the connection filter. On
+/// the Mac it is the top bar's view-options button (`TopBarButton.viewOptions`), with an "Edit
+/// Environment" submenu last that opens an environment's form (D-212), the way to one under "Needs you
+/// first"; on the iPhone the navigation bar's button, which keeps Edit Environment at its foot. The items
+/// check the stored values; choosing one writes it for every device.
 struct MoreMenu: View {
   @Bindable var model: WorkspaceModel
 
@@ -284,11 +289,13 @@ struct MoreMenu: View {
         ForEach(ViewOptions.arrangements, id: \.self) { Text(ViewOptions.title($0)).tag($0) }
       }
       .pickerStyle(.inline)
-      Picker(ViewOptions.quietThreadsTitle, selection: quietThreads) {
-        ForEach(ViewOptions.quietThreads, id: \.self) { Text(ViewOptions.title($0)).tag($0) }
+      if ViewOptions.showsQuietThreads {
+        Picker(ViewOptions.quietThreadsTitle, selection: quietThreads) {
+          ForEach(ViewOptions.quietThreads, id: \.self) { Text(ViewOptions.title($0)).tag($0) }
+        }
+        .pickerStyle(.inline)
+        .disabled(ViewOptions.quietThreadsDisabled(model.viewSettings))
       }
-      .pickerStyle(.inline)
-      .disabled(ViewOptions.quietThreadsDisabled(model.viewSettings))
       Divider()
       Toggle("Show archived", isOn: showArchived)
       connectionPicker

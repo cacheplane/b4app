@@ -104,7 +104,7 @@ struct SidebarErrorBanner: View {
 /// One list row (`ThreadRowContent`): full-size, the title and the state's mark over the status
 /// (why the thread sits where it does) and the accessories; quiet, the title and the mark on one line.
 /// The pin, the runtime and which connection runs it are spoken, not shown (decision 10). The context
-/// menu holds the organization actions; archiving never stops a turn (spec 3.3).
+/// menu holds the organization actions (`threadRowActions`).
 struct ThreadRow: View {
   @Bindable var model: WorkspaceModel
   let thread: ConversationThread
@@ -113,12 +113,6 @@ struct ThreadRow: View {
   #else
     private var covered: Bool { false }
   #endif
-  /// Whether this list draws its quiet rows tiny: the Mac's stacks do (a 20 pt row, 11 pt title, and
-  /// 8 pt mark); the phone's list does not. A row's size itself is `model.rowSize(for:)`.
-  var quietIsTiny = false
-  @State private var renaming = false
-  @State private var newTitle = ""
-  @State private var deleting: ConversationThread?
   @Environment(\.showDetail) private var showDetail
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   /// The pointer is over the row (the Mac only).
@@ -167,7 +161,7 @@ struct ThreadRow: View {
       TimelineView(.periodic(from: .now, by: 60)) { _ in
         ThreadRowContent(
           title: thread.title.isEmpty ? "Untitled" : thread.title, state: state, size: size,
-          tiny: size == .quiet && quietIsTiny, status: covered ? "" : model.reasonLine(for: thread),
+          status: covered ? "" : model.reasonLine(for: thread),
           accessories: accessories, acknowledged: covered || model.isAcknowledged(thread),
           quietOpacity: quietOpacity
         )
@@ -194,36 +188,7 @@ struct ThreadRow: View {
     .accessibilityLabel(
       covered ? thread.title : Self.accessibilityLabel(model: model, thread: thread, accessories: accessories)
     )
-    .contextMenu {
-      Button("Rename…", systemImage: "pencil") {
-        newTitle = thread.title
-        renaming = true
-      }
-      Button(thread.pinned ? "Unpin" : "Pin", systemImage: thread.pinned ? "pin.slash" : "pin") {
-        Task { await model.updateThread(id: thread.id, pinned: !thread.pinned) }
-      }
-      if model.canMarkUnread(thread) {
-        Button("Mark as Unread", systemImage: "circle.fill") {
-          Task { await model.markUnread(id: thread.id) }
-        }
-      }
-      Button(
-        thread.archived ? "Unarchive" : "Archive",
-        systemImage: thread.archived ? "tray.and.arrow.up" : "archivebox"
-      ) {
-        Task { await model.updateThread(id: thread.id, archived: !thread.archived) }
-      }
-      Divider()
-      Button("Delete…", systemImage: "trash", role: .destructive) { deleting = thread }
-    }
-    .deleteThreadAlert(model: model, thread: $deleting)
-    .alert("Rename thread", isPresented: $renaming) {
-      TextField("Title", text: $newTitle)
-      Button("Rename") { Task { await model.updateThread(id: thread.id, title: newTitle) } }
-      Button("Cancel", role: .cancel) {}
-    } message: {
-      Text("The title is local to this app; the runtime's own history is not changed.")
-    }
+    .threadRowActions(model: model, thread: thread)
   }
 
   /// A quiet title's fade, by the age of the thread's last activity (or its creation, without any).
@@ -314,22 +279,18 @@ struct StowedThreadsRow: View {
 
 // MARK: - The list
 
-/// The thread list for the sidebar, drawn from `ListLayout` on both platforms: under "Needs you first"
-/// the top list, a 24 pt gap, then the lower list as `quietThreads` draws it; under "By environment"
-/// a heading per group with its threads beneath, 8 pt between groups. The archived block follows a
-/// 24 pt gap while "Show archived" is on. Hidden's row is the sidebar's on the Mac
-/// (`HiddenWorkingRow`, pinned above the profile footer, the rows it opens last in this list) and the
-/// list's last row on the phone. Consecutive rows are `LLA.Metrics.rowGap` apart; a section gap above a
-/// list's first row replaces that gap (`gapAbove`).
+/// The phone's thread list for the sidebar, drawn from `ListLayout`: the error line, then
+/// `FlatThreadRows`. Under "Needs you first" the top list, a 24 pt gap, then the lower list as
+/// `quietThreads` draws it; under "By environment" a heading per group with its threads beneath, 8 pt
+/// between groups. The archived block follows a 24 pt gap while "Show archived" is on, and Hidden's row
+/// is the list's last. Consecutive rows are `LLA.Metrics.rowGap` apart; a section gap above a list's
+/// first row replaces that gap (`gapAbove`). The Mac draws `SidebarList` instead.
 struct ThreadListView: View {
   @Bindable var model: WorkspaceModel
   /// Whether the stowed threads (Collapsed or Hidden) are shown: per window, never stored.
   @Binding var showsStowed: Bool
   /// The sidebar already built the layout. A standalone list observes the model directly.
   var sidebarLayout: ListLayout? = nil
-  #if os(macOS)
-    @SceneStorage("collapsedEnvironments") private var collapsedRaw = ""
-  #endif
 
   #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -344,124 +305,19 @@ struct ThreadListView: View {
     isFirst ? sectionGap : LLA.Metrics.rowGap
   }
 
-  /// A working row's scroll id among the rows Hidden's row opens.
-  static func hiddenOpenedId(_ thread: ConversationThread) -> String { "hidden-opened-\(thread.id)" }
-
-  /// The scroll id of the first working row Hidden's row opens, which the sidebar brings into view as
-  /// they open; nil unless Hidden stows something.
-  static func hiddenOpenedScrollTarget(_ layout: ListLayout) -> String? {
-    guard case .needsYouFirst(_, .hidden(let working, _, _)) = layout.body else { return nil }
-    return working.first.map(hiddenOpenedId)
+  var body: some View {
+    SidebarErrorBanner(model: model, detailVisible: detailVisible)
+      .listRowBackground(Color.clear).listRowSeparator(.hidden)
+    FlatThreadRows(model: model, showsStowed: $showsStowed, layout: sidebarLayout ?? model.listLayout)
   }
 
-  var body: some View {
-    #if os(macOS)
-      VStack(alignment: .leading, spacing: 0) {
-        SidebarErrorBanner(model: model)
-        macList(sidebarLayout ?? model.listLayout)
-      }
+  /// On the iPhone's single column the thread detail is not on screen, so the list says the error.
+  private var detailVisible: Bool {
+    #if os(iOS)
+      sizeClass != .compact
     #else
-      // On the iPhone's single column the thread detail is not on screen, so the list says it.
-      SidebarErrorBanner(model: model, detailVisible: sizeClass != .compact)
-        .listRowBackground(Color.clear).listRowSeparator(.hidden)
-      FlatThreadRows(model: model, showsStowed: $showsStowed, layout: sidebarLayout ?? model.listLayout)
+      true
     #endif
-  }
-
-  #if os(macOS)
-    @ViewBuilder private func macList(_ layout: ListLayout) -> some View {
-      if layout.saysNoThreadsYet {
-        Text("No threads yet.").llaSmallMuted().padding(.horizontal, 10).padding(.vertical, 6)
-      }
-      switch layout.body {
-      case .needsYouFirst(let top, let lower):
-        ThreadRows(model: model, threads: top)
-        // Under Hidden only the selected row, if any, is drawn here: Hidden's row is the sidebar's, and
-        // the rows it opens come last. Nothing drawn, no gap.
-        if lower.drawsInList { macLower(lower).padding(.top, top.isEmpty ? 0 : Self.gap) }
-      case .byEnvironment(let groups):
-        EnvironmentGroupsView(
-          model: model, groups: groups,
-          collapsed: Binding(
-            get: { CollapsedEnvironments.parse(collapsedRaw) },
-            set: { collapsedRaw = CollapsedEnvironments.encode($0) }))
-      }
-      if !layout.archived.isEmpty {
-        ThreadRows(model: model, threads: layout.archived)
-          .padding(.top, layout.body.drawsAboveArchive ? Self.gap : 0)
-      }
-      // The working threads Hidden's row opens: the scrolling list's last rows, so many of them scroll.
-      // The first carries a scroll id, so the sidebar brings it into view as they open.
-      if showsStowed, case .needsYouFirst(_, .hidden(let working, _, _)) = layout.body, !working.isEmpty {
-        VStack(spacing: ThreadRows.spacing) {
-          ForEach(working) {
-            ThreadRow(model: model, thread: $0, quietIsTiny: true).id(Self.hiddenOpenedId($0))
-          }
-        }
-        .padding(.top, layout.body.drawsAboveArchive || !layout.archived.isEmpty ? Self.gap : 0)
-      }
-    }
-
-    @ViewBuilder private func macLower(_ lower: ListLayout.Lower) -> some View {
-      switch lower {
-      case .rows(let threads):
-        ThreadRows(model: model, threads: threads)
-      case .collapsed(let count, let working, let threads, let selected, let kept):
-        // The selected thread first, as an ordinary row; then the row standing for the rest (absent with
-        // nothing else stowed) and, opened, the rest beneath it.
-        VStack(spacing: ThreadRows.spacing) {
-          if let selected { ThreadRow(model: model, thread: selected, quietIsTiny: true) }
-          ForEach(kept) { ThreadRow(model: model, thread: $0, quietIsTiny: true) }
-          if count > 0 {
-            StowedThreadsRow(
-              text: ListLayout.collapsedLabel(count: count, working: working), working: working > 0,
-              open: showsStowed
-            ) { showsStowed.toggle() }
-            .accessibilityIdentifier("collapsed-threads")
-            if showsStowed { ThreadRows(model: model, threads: threads) }
-          }
-        }
-      case .hidden(_, let selected, let kept):
-        // Only the selected row and the kept ones: `macList` draws Hidden's opened rows last, and the
-        // sidebar draws its row.
-        VStack(spacing: ThreadRows.spacing) {
-          if let selected { ThreadRow(model: model, thread: selected, quietIsTiny: true) }
-          ForEach(kept) { ThreadRow(model: model, thread: $0, quietIsTiny: true) }
-        }
-      }
-    }
-  #endif
-}
-
-/// Thread rows with a hairline of space between one row's fill and the next (the Mac's stacks, which
-/// draw their quiet rows tiny).
-struct ThreadRows: View {
-  @Bindable var model: WorkspaceModel
-  let threads: [ConversationThread]
-
-  /// Between consecutive rows; nesting stacks use it too, so a stack's last row and the next stack's
-  /// first are as far apart as any two rows.
-  static let spacing = LLA.Metrics.rowGap
-
-  var body: some View {
-    VStack(spacing: Self.spacing) {
-      ForEach(threads) { ThreadRow(model: model, thread: $0, quietIsTiny: true) }
-    }
-  }
-}
-
-/// The Mac's Hidden row, "2 working" with the orbit, while agents run, pinned above the profile footer
-/// outside the list's scroll view; activating it shows those threads as the scrolling list's last rows
-/// (`ThreadListView`).
-struct HiddenWorkingRow: View {
-  let working: Int
-  @Binding var open: Bool
-
-  var body: some View {
-    if let text = ListLayout.hiddenLabel(working: working) {
-      StowedThreadsRow(text: text, working: true, open: open) { open.toggle() }
-        .accessibilityIdentifier("hidden-working")
-    }
   }
 }
 
@@ -609,8 +465,9 @@ struct FlatThreadList: View {
 
 /// A "By environment" group's heading (decision 9): the name at 12 pt, weight 500, muted, where thread
 /// titles start; no count and no rule. A 28 pt row on the Mac, 44 on the phone. Activating it collapses
-/// or expands the group. A collapsed group shows its most urgent thread's mark in the marks' column,
-/// acknowledged only when every thread in that state is. On the Mac, under the pointer, the name turns
+/// or expands the group. On the phone a collapsed group shows its most urgent thread's mark in the
+/// marks' column, acknowledged (not pulsing) only when every thread in that state is; on the Mac it shows
+/// the roll-up's mark, which never pulses, and its time. On the Mac, under the pointer, the name turns
 /// ink, a chevron appears beside it, and a new-thread button takes the mark's column; on the phone a
 /// long press offers "New thread here". Either opens the composer in the group's environment, or with
 /// no folder under "No folder".
@@ -618,6 +475,9 @@ struct EnvironmentHeading: View {
   @Bindable var model: WorkspaceModel
   let group: ListLayout.Group
   let isCollapsed: Bool
+  /// The Mac's roll-up (`SidebarLayout`): while collapsed, its thread's mark, and that thread's time
+  /// before it when it needs the owner, in place of the group's most urgent mark. The phone passes none.
+  var rollup: SidebarLayout.Rollup? = nil
   let toggle: () -> Void
   #if os(macOS)
     @State private var hovering = false
@@ -662,7 +522,7 @@ struct EnvironmentHeading: View {
             .foregroundStyle(LLA.Color.ink)
         }
         Spacer(minLength: LLA.Space.s)
-        mark.opacity(highlighted && takesMarkColumn ? 0 : 1)
+        trailing.opacity(highlighted && takesMarkColumn ? 0 : 1)
       }
       .padding(.horizontal, ThreadRow.contentInset)
       .frame(minHeight: Self.height)
@@ -705,6 +565,25 @@ struct EnvironmentHeading: View {
   private var takesMarkColumn: Bool {
     Self.hoverTakesMarkColumn(
       hasEditButton: group.environmentId != nil, newThreadEnabled: model.newThreadEntryReason == nil)
+  }
+
+  /// The heading's trailing edge: the roll-up while collapsed and given one, else `mark`.
+  @ViewBuilder private var trailing: some View {
+    if isCollapsed, let rollup {
+      HStack(spacing: LLA.Space.s) {
+        if rollup.needsOwner {
+          // The time is relative, so it is read again every minute, as the rows' are.
+          TimelineView(.periodic(from: .now, by: 60)) { _ in
+            if let time = SidebarTime.text(for: rollup.thread, now: model.now()) {
+              Text(time).font(SidebarRow.timeFont).foregroundStyle(LLA.Color.ink).lineLimit(1)
+            }
+          }
+        }
+        ThreadMark(state: rollup.state, acknowledged: true)
+      }
+    } else {
+      mark
+    }
   }
 
   /// A collapsed group's most urgent mark; quiet, or an expanded group, draws nothing and keeps the
@@ -756,41 +635,3 @@ struct EnvironmentHeading: View {
     }
   #endif
 }
-
-#if os(macOS)
-  /// The Mac's "By environment": each group's heading, then its threads unless it is collapsed, 8 pt
-  /// between groups. Plain stacks, not `List`: a List drew nothing in the macOS 26 split-view sidebar
-  /// (see `SidebarView`). A heading's hover buttons and context menu open the environment form (D-212).
-  struct EnvironmentGroupsView: View {
-    @Bindable var model: WorkspaceModel
-    let groups: [ListLayout.Group]
-    @Binding var collapsed: Set<String>
-
-    var body: some View {
-      VStack(alignment: .leading, spacing: 0) {
-        ForEach(groups) { group in
-          let isCollapsed = collapsed.contains(group.id)
-          VStack(alignment: .leading, spacing: 0) {
-            EnvironmentHeading(model: model, group: group, isCollapsed: isCollapsed) {
-              if isCollapsed { collapsed.remove(group.id) } else { collapsed.insert(group.id) }
-            }
-            .contextMenu {
-              if let id = group.environmentId {
-                Button("New Thread Here", systemImage: "square.and.pencil") {
-                  Task { await model.openNewThread(in: group) }
-                }
-                .disabled(model.newThreadEntryReason != nil)
-                Button("Edit Environment\u{2026}", systemImage: "slider.horizontal.3") {
-                  model.openEnvironmentForm(id: id)
-                }
-              }
-            }
-            if !isCollapsed { ThreadRows(model: model, threads: group.threads) }
-          }
-          .padding(.top, group.id == groups.first?.id ? 0 : EnvironmentHeading.groupGap)
-        }
-      }
-    }
-  }
-
-#endif
