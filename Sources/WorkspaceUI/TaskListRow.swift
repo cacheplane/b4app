@@ -74,8 +74,8 @@ struct TaskListRow: View {
       }
       ForEach(Array(display.steps.enumerated()), id: \.offset) { _, step in
         HStack(alignment: .firstTextBaseline, spacing: LLA.Space.s) {
-          TaskStepMarkView(mark: step.mark)
-            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + LLA.Metrics.mark / 3 }
+          StepMarkView(StepMarkDrawing(step.mark))
+            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + $0.height / 3 }
             .accessibilityHidden(true)
           Text(step.text)
             .font(LLAFont.small)
@@ -91,31 +91,5 @@ struct TaskListRow: View {
     .frame(maxWidth: .infinity, alignment: .leading)
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("task-list")
-  }
-}
-
-/// A step's mark in the 12 pt box the thread marks use: a check, the working mark, an open circle, a
-/// dash for a step its turn left unfinished, a dotted circle for one whose state is not known.
-private struct TaskStepMarkView: View {
-  let mark: TaskStepMark
-
-  var body: some View {
-    Group {
-      switch mark {
-      case .done:
-        Image(systemName: "checkmark").font(.system(size: 9, weight: .semibold)).foregroundStyle(
-          LLA.Color.muted)
-      case .running:
-        ThreadMark(state: .working)
-      case .pending:
-        Circle().strokeBorder(LLA.Color.muted, lineWidth: 1).frame(width: 8, height: 8)
-      case .unfinished:
-        Capsule().fill(LLA.Color.muted).frame(width: 8, height: 1.5)
-      case .unknown:
-        Circle().strokeBorder(LLA.Color.muted, style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
-          .frame(width: 8, height: 8)
-      }
-    }
-    .frame(width: LLA.Metrics.mark, height: LLA.Metrics.mark)
   }
 }

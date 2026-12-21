@@ -1,8 +1,10 @@
 import SwiftUI
+import WorkspaceProtocol
 
-/// A connection's or a B4 project's state as one 16 pt icon: an ink check (connected), a cobalt spinner
-/// (checking), a danger "!" (needs you), or a ghost ring (not checked). The words are the accessibility
-/// label and the hover help, never visible text (settings connections design).
+/// A connection's or a B4 project's state as one 16 pt icon of the thread marks' family: the finished
+/// mark (connected), the working mark (checking), the failed "!" (needs you), or a ghost ring (not
+/// checked), the family's diameter in the icon's box. The words are the accessibility label and the
+/// hover help, never visible text (settings connections design).
 struct LLAStatusIcon: View {
   let status: LLAStatus
   /// The hover help when it says more than the label (a failure's reason).
@@ -19,41 +21,23 @@ struct LLAStatusIcon: View {
   }
 
   @ViewBuilder private var glyph: some View {
-    switch status {
-    case .ok:
-      Image(systemName: "checkmark.circle.fill")
-        .resizable()
-        .symbolRenderingMode(.palette)
-        .foregroundStyle(LLA.Color.bg, LLA.Color.ink)
-    case .attention:
-      Image(systemName: "exclamationmark.circle.fill")
-        .resizable()
-        .symbolRenderingMode(.palette)
-        .foregroundStyle(LLA.Color.bg, LLA.Color.danger)
-    case .idle:
-      Circle().strokeBorder(LLA.Color.ghost, lineWidth: size / 10)
-    case .busy:
-      LLASpinner(lineWidth: size / 9)
+    if let state = status.threadState {
+      ThreadMark(state: state, box: 16)
+    } else {
+      MarkRing(box: size, line: MarkMetrics.current.ringLine, color: LLA.Color.ghost)
     }
   }
 }
 
-/// An indeterminate ring in the accent: a raised track and a quarter arc turning once a second. Drawn
-/// rather than `ProgressView`, whose size and tint differ by platform.
-struct LLASpinner: View {
-  var lineWidth: CGFloat = 2
-  @State private var turning = false
-
-  var body: some View {
-    ZStack {
-      Circle().stroke(LLA.Color.surfaceRaised, lineWidth: lineWidth)
-      Circle()
-        .trim(from: 0, to: 0.25)
-        .stroke(LLA.Color.accent, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-        .rotationEffect(.degrees(turning ? 360 : 0))
-        .animation(.linear(duration: 1).repeatForever(autoreverses: false), value: turning)
+extension LLAStatus {
+  /// The family's drawing for a connection: connected is finished, needs attention is failed, checking
+  /// is working; `nil` is the ghost ring (not checked).
+  var threadState: ThreadState? {
+    switch self {
+    case .ok: return .finished
+    case .attention: return .failed
+    case .busy: return .working
+    case .idle: return nil
     }
-    .padding(lineWidth / 2)
-    .onAppear { turning = true }
   }
 }

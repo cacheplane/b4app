@@ -4,7 +4,7 @@ import WorkspaceProtocol
 /// What one background task's tile says: its mark, Stop control, words and clock. A pure value; the tile
 /// view draws it.
 struct BackgroundTaskTileModel: Equatable {
-  enum Mark: Equatable { case running, stopping, danger, finished }
+  enum Mark: Equatable { case running, stopping, danger, finished, stopped }
   enum StopControl: Equatable { case button, spinner, hidden }
 
   let mark: Mark
@@ -29,7 +29,7 @@ struct BackgroundTaskTileModel: Equatable {
     case .failed: (mark, stop, outcome) = (.danger, .hidden, "Failed")
     case .lost: (mark, stop, outcome) = (.danger, .hidden, "Lost")
     case .completed: (mark, stop, outcome) = (.finished, .hidden, "Completed")
-    case .stopped: (mark, stop, outcome) = (.finished, .hidden, "Stopped")
+    case .stopped: (mark, stop, outcome) = (.stopped, .hidden, "Stopped")
     }
     outcomeIsDanger = mark == .danger
     isOpen = task.isOpen

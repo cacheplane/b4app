@@ -60,4 +60,61 @@ import WorkspaceProtocol
     #expect(model.state(of: approving) == .approve)
     return (model, approving)
   }
+
+  /// A point of the 10.5 pt disc's coordinates, where the platform draws it in the 12 pt box.
+  private func onDisc(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+    let s = MarkMetrics.current.discScale
+    return CGPoint(x: 6 + (x - 6) * s, y: 6 + (y - 6) * s)
+  }
+
+  @Test func theFigureInADiscIsAHole() {
+    let approve = ThreadMark(state: .approve, acknowledged: true, animated: false)
+    #expect(MarkPixels.alpha(of: approve, at: onDisc(4.75, 6)) < 0.1)  // inside the left bar
+    #expect(MarkPixels.alpha(of: approve, at: onDisc(6, 6)) > 0.9)  // the disc between the bars
+    #expect(MarkPixels.alpha(of: approve, at: onDisc(6, 2)) > 0.9)  // the disc above them
+    #expect(MarkPixels.alpha(of: approve, at: CGPoint(x: 0.5, y: 0.5)) < 0.1)
+    let failed = ThreadMark(state: .failed, animated: false)
+    #expect(MarkPixels.alpha(of: failed, at: onDisc(6, 5)) < 0.1)  // the stem of the "!"
+    let reply = ThreadMark(state: .reply, animated: false)
+    #expect(MarkPixels.alpha(of: reply, at: onDisc(6, 8.8)) < 0.1)  // the dot of the "?"
+  }
+
+  @Test func finishedIsARingNotADisc() {
+    let finished = ThreadMark(state: .finished, animated: false)
+    #expect(MarkPixels.alpha(of: finished, at: onDisc(6, 1.3)) > 0.5)  // on the ring, at the top
+    #expect(MarkPixels.alpha(of: finished, at: onDisc(6, 3)) < 0.1)  // inside it, above the check
+  }
+
+  @Test func everyDiscMarkHasOneDiameter() {
+    let radius = MarkMetrics.current.disc / 2
+    for state in [ThreadState.approve, .reply, .failed, .finished, .working] {
+      let mark = ThreadMark(state: state, acknowledged: true, animated: false)
+      #expect(MarkPixels.alpha(of: mark, at: CGPoint(x: 6 - radius + 0.3, y: 6)) > 0.15, "\(state)")
+      #expect(MarkPixels.alpha(of: mark, at: CGPoint(x: 6 - radius - 0.5, y: 6)) < 0.1, "\(state)")
+    }
+  }
+
+  @Test func aStillWorkingMarkRestsItsArcFromTwelve() {
+    // With `animated: false` the lime quarter runs from twelve o'clock to three; the rest is the 22% track.
+    let metrics = MarkMetrics.current
+    let r = metrics.disc / 2 - metrics.workingLine / 2
+    let d = r * 0.7071
+    let mark = ThreadMark(state: .working, animated: false)
+    #expect(MarkPixels.alpha(of: mark, at: CGPoint(x: 6 + d, y: 6 - d)) > 0.9)  // half past one: the arc
+    #expect(MarkPixels.alpha(of: mark, at: CGPoint(x: 6 - d, y: 6 + d)) < 0.4)  // half past seven: the track
+  }
+
+  @Test func theTinyFiguresStayOpen() {
+    // The tiny box draws the 10.5 pt geometry scaled by 8/12.
+    let u: CGFloat = 8.0 / 12.0
+    let approve = ThreadMark(state: .approve, acknowledged: true, animated: false, tiny: true)
+    #expect(MarkPixels.alpha(of: approve, at: CGPoint(x: 4.75 * u, y: 6 * u)) < 0.3)
+    #expect(MarkPixels.alpha(of: approve, at: CGPoint(x: 6 * u, y: 6 * u)) > 0.7)
+  }
+
+  @Test func aLargerBoxScalesTheWholeMark() {
+    let mark = ThreadMark(state: .failed, animated: false, box: 16)
+    let s = MarkMetrics.current.discScale * 16 / 12
+    #expect(MarkPixels.alpha(of: mark, at: CGPoint(x: 8, y: 8 - 4 * s)) > 0.9)  // the disc, above the "!"
+  }
 }

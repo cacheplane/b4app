@@ -46,7 +46,7 @@ import WorkspaceProtocol
     #expect(pair("failed") == (.danger, .hidden))
     #expect(pair("lost") == (.danger, .hidden))
     #expect(pair("completed") == (.finished, .hidden))
-    #expect(pair("stopped") == (.finished, .hidden))
+    #expect(pair("stopped") == (.stopped, .hidden))
   }
 
   @Test func anUnknownStatusIsRunningUntilItEnds() {

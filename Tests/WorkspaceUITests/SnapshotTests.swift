@@ -729,7 +729,8 @@ private final class BackgroundWindow: NSWindow {
 
   /// A row in each of the six states (finished selected), a long title that truncates before the mark,
   /// then each mark on its own: approve acknowledged and not, and the working mark still and orbiting
-  /// (a still render shows one phase of each).
+  /// (a still render shows one phase of each); then, still, the tiny thread marks, every step mark but
+  /// none, every step glyph, and the connection icon in each of its four states.
   @Test func rowShowsEachStateMark() async throws {
     let long = ListFixture.thread(
       "long", "Approve the hub migration and then rerun the whole retention suite",
@@ -741,7 +742,7 @@ private final class BackgroundWindow: NSWindow {
     }
     #expect(rows.prefix(6).map { model.state(of: $0) } == ThreadState.allCases)
     model.selectedThreadId = "unread"
-    try await render("rowShowsEachStateMark", size: CGSize(width: LLA.Metrics.sidebarWidth, height: 520)) {
+    try await render("rowShowsEachStateMark", size: CGSize(width: LLA.Metrics.sidebarWidth, height: 640)) {
       VStack(alignment: .leading, spacing: 0) {
         ForEach(rows) { ThreadRow(model: model, thread: $0) }
         Hairline().padding(.vertical, LLA.Space.m)
@@ -753,6 +754,24 @@ private final class BackgroundWindow: NSWindow {
           ForEach(ThreadState.allCases, id: \.rawValue) { ThreadMark(state: $0) }
         }
         .environment(\.dynamicTypeSize, .accessibility2)
+        HStack(spacing: LLA.Space.l) {
+          ForEach(ThreadState.allCases, id: \.rawValue) { ThreadMark(state: $0, animated: false, tiny: true) }
+        }
+        .padding(.top, LLA.Space.m)
+        HStack(spacing: LLA.Space.l) {
+          ForEach(StepMarkDrawing.allCases.filter { $0 != .none }, id: \.self) {
+            StepMarkView($0, animated: false)
+          }
+        }
+        .padding(.top, LLA.Space.m)
+        HStack(spacing: LLA.Space.l) {
+          ForEach(StepGlyph.allCases, id: \.rawValue) { StepGlyphView($0) }
+        }
+        .padding(.top, LLA.Space.m)
+        HStack(spacing: LLA.Space.l) {
+          ForEach([LLAStatus.ok, .busy, .attention, .idle], id: \.label) { LLAStatusIcon(status: $0) }
+        }
+        .padding(.top, LLA.Space.m)
       }
       .padding(10)
     }

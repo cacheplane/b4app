@@ -11,6 +11,14 @@ import WorkspaceProtocol
 
 /// An opened turn's rows, decided without SwiftUI: one row per step, in sequence order.
 @Suite struct StepRowTests {
+  @Test func onlyAFailedStepsTitleIsInk() {
+    typealias Mark = DenseTranscript.StepRow.Mark
+    #expect(StepRowView.titleIsInk(.failed))
+    for mark in [Mark.done, .running, .waiting, .declined, .unfinished, .none] {
+      #expect(!StepRowView.titleIsInk(mark), "\(mark)")
+    }
+  }
+
   // MARK: fixtures
 
   private static let began = "2026-11-18T10:00:00.000Z"
@@ -320,6 +328,32 @@ import WorkspaceProtocol
       #expect(stacked(long) > stacked(command("ls")) * 2)
       let fitting = NSHostingController(
         rootView: view(long).environment(\.dynamicTypeSize, .accessibility5)
+      ).sizeThatFits(in: CGSize(width: 320, height: CGFloat.greatestFiniteMagnitude))
+      #expect(fitting.width <= 320)
+    }
+
+    private func fittingWidth<V: View>(of view: V, at size: DynamicTypeSize = .large) -> CGFloat {
+      NSHostingController(
+        rootView: view.fixedSize(horizontal: true, vertical: false).environment(\.dynamicTypeSize, size)
+      )
+      .sizeThatFits(in: CGSize(width: 10_000, height: 10_000)).width
+    }
+
+    @Test func aStepRowsTitleStartsAfterItsMarkAndGlyph() {
+      // Measured before the glyph existed: the width of the `command("ls")` row at the default text
+      // size, its 12 pt mark, the 8 pt gap and its title, came to 56 pt.
+      let oldWidth: CGFloat = 56
+      #expect(fittingWidth(of: view(command("ls"))) == oldWidth + LLA.Metrics.mark + LLA.Space.s)
+    }
+
+    @Test func atAnAccessibilitySizeTheGlyphStaysWithTheTitle() {
+      let long = command(String(repeating: "swift test --filter Something ", count: 10))
+      func stacked(at size: DynamicTypeSize) -> CGFloat {
+        height(view(long).environment(\.dynamicTypeSize, size), width: 320)
+      }
+      #expect(stacked(at: .accessibility2) > stacked(at: .large))
+      let fitting = NSHostingController(
+        rootView: view(long).environment(\.dynamicTypeSize, .accessibility2)
       ).sizeThatFits(in: CGSize(width: 320, height: CGFloat.greatestFiniteMagnitude))
       #expect(fitting.width <= 320)
     }
