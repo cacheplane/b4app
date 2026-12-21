@@ -152,4 +152,16 @@ public enum Attention {
     case .working, .quiet: return false
     }
   }
+
+  /// Whether the thread needs the owner: a pending approval or question, a turn waiting for the owner
+  /// (reply, with or without a request), or a failure whose turn the owner has not read. It differs
+  /// from `countsTowardBadge` in counting a reply with no request and in leaving out finished.
+  public static func needsOwner(_ thread: ConversationThread) -> Bool {
+    guard let activity = thread.activity else { return false }
+    switch state(of: thread) {
+    case .approve, .reply: return true
+    case .failed: return activity.latestTurnId != thread.readTurnId
+    case .finished, .working, .quiet: return false
+    }
+  }
 }
