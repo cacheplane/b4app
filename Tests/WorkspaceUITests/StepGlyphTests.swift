@@ -47,6 +47,24 @@ import WorkspaceProtocol
     #expect(glyph(type: "toolUse", name: nil) == .tool)
   }
 
+  @Test func aStepOfTheCollabAgentTypeTakesTheAgentsGlyph() {
+    // A row of kind `.step` (not `.agent`) reaches the type-based branch of `StepGlyph.of`.
+    let item = DisplayItem(
+      id: "i1", threadId: "th", turnId: "t1", role: .tool, type: "collabAgentToolCall",
+      payload: .object(["tool": .string("wait")]), sequence: 1, provenance: .live)
+    let row = DenseTranscript.stepRow(item, in: .terminal)
+    #expect(row.kind == .step)
+    #expect(StepGlyph.of(row) == .agents)
+  }
+
+  @Test func theAgentsDotsJoinTheirLinesWithoutANotch() {
+    // Each dot overlaps the end cap of the line it sits on; the overlap must be solid, not a hole.
+    let view = StepGlyphView(.agents, color: .black)
+    for point in [CGPoint(x: 3.4, y: 3.8), CGPoint(x: 3.4, y: 8.2), CGPoint(x: 8.6, y: 3.8)] {
+      #expect(MarkPixels.alpha(of: view, at: point) > 0.9, "\(point)")
+    }
+  }
+
   @Test func aMessageAndAPlanRowTakeNone() {
     #expect(glyph(type: "agentMessage", kind: .message) == nil)
     #expect(glyph(type: TaskList.itemType, kind: .plan) == nil)

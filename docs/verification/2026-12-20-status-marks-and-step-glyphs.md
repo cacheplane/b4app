@@ -29,7 +29,7 @@ I looked at `rowShowsEachStateMark` in light and dark (kept as `docs/screenshots
 
 The captures also showed four things that were not changed here:
 
-- `LLAStatusIcon`'s idle ring fills the 16 pt box, while the family's marks in that box are 12 pt across on the Mac (14 on the iPhone), so idle reads as a larger circle in the same column. It goes to the whole-branch review.
+- `LLAStatusIcon`'s idle ring filled the 16 pt box, while the family's marks in that box are 12 pt across on the Mac (14 on the iPhone), so idle read as a larger circle in the same column. The whole-branch review found it, and it is fixed.
 - The words "1 failed" on an activity line and "Failed" and "Lost" on a tile are still in the danger colour.
 - `LLAStatusIcon` has no `animated` parameter, so the busy icon in a capture is drawn at whatever phase its arc has, and that one icon can differ between runs.
 - The row of marks rendered at `.accessibility2` is the same size as the default row, since a still render does not apply the scaled metric. It was so before this work.
@@ -49,3 +49,5 @@ The layout harness (`com.cacheplane.b4app.layout-harness`) ran on this checkout'
 - No live runtime was used, so no Codex thread was created and none needed archiving.
 - The `B4APP_TIMING=1` parser timing tests, the live Codex and Claude tests and the hub's `cargo` tests were not run; no hub code changed.
 - The single-process `swift test` run had 21 failures, described above, and was not made to pass; the same tests passed in CI's three processes.
+
+A whole-branch review found two faults after this record was first written: the sub-agents glyph had a small notch where each of its three dots met its line (the dots wound the opposite way from the stroked lines and cancelled where they overlapped), and the idle connection ring was drawn at the 16 pt box instead of the family's diameter. Both are fixed: a dot is now a stroked outline, a pixel test checks each of the three junctions is solid (it failed before the fix with alpha 0.0 at all three), and the idle ring is drawn at the family's diameter and line scaled to the icon's box. The two captures were re-taken from `SnapshotTests`. After the fixes, `swift test --filter WorkspaceUITests` ran 1266 tests in 119 suites and all passed, `SnapshotTests` ran 25 tests in 2 suites and all passed, and `swift format lint --strict` exited 0.

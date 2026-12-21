@@ -27,7 +27,6 @@ public struct ThreadMark: View {
   let acknowledged: Bool
   let animated: Bool
   let tiny: Bool
-  let box: CGFloat?
 
   /// `tiny` draws in the 8 pt box of a tiny row (`LLA.Metrics.markTiny`); the shapes keep their
   /// proportions. `box` is the side of the box in points, for a surface that draws the family larger
@@ -36,24 +35,20 @@ public struct ThreadMark: View {
     state: ThreadState, acknowledged: Bool = false, animated: Bool = true, tiny: Bool = false,
     box: CGFloat? = nil
   ) {
-    self.box = box
     self.state = state
     self.acknowledged = acknowledged
     self.animated = animated
     self.tiny = tiny
+    _size = ScaledMetric(
+      wrappedValue: box ?? (tiny ? LLA.Metrics.markTiny : LLA.Metrics.mark), relativeTo: .body)
   }
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   /// The phase of the one motion this mark has: the pulse ring spread out, or the arc turned once.
   @State private var moved = false
-  /// 12 pt at the default size (8 when tiny); every measurement below is in a 12 by 12 box scaled to it.
-  @ScaledMetric(relativeTo: .body) private var regularSize: CGFloat = LLA.Metrics.mark
-  @ScaledMetric(relativeTo: .body) private var tinySize: CGFloat = LLA.Metrics.markTiny
-  @ScaledMetric(relativeTo: .body) private var boxSize: CGFloat = 12
-  private var size: CGFloat {
-    if let box { return boxSize * box / 12 }
-    return tiny ? tinySize : regularSize
-  }
+  /// The box's side: 12 pt at the default size (8 when tiny, `box` when given), growing with the text.
+  /// Every measurement below is in a 12 by 12 box scaled to it.
+  @ScaledMetric private var size: CGFloat
 
   /// When the mark moves: the pulse and the orbit are its only motion.
   public enum Motion {
@@ -89,8 +84,8 @@ public struct ThreadMark: View {
   /// A line weight on screen, as drawn in the group before the disc scale.
   private func line(_ weight: CGFloat) -> CGFloat { weight / metrics.discScale }
 
-  /// The disc's circle with the figure's outline subtracted (non-zero rule: the figure is a union of
-  /// overlapping subpaths), in the 12-unit box.
+  /// The disc's circle with the figure's outline subtracted, in the 12-unit box. The figure's pieces are
+  /// stroked outlines that wind alike (`MarkPath`), so they cover what they overlap once.
   private func disc(figure: MarkFigure, line: CGFloat) -> some View {
     let box = CGRect(x: 0, y: 0, width: 12, height: 12)
     let circle = Path(ellipseIn: box.insetBy(dx: 0.75, dy: 0.75))
@@ -172,7 +167,7 @@ public struct ThreadMark: View {
     switch state {
     case .approve: return .pause
     case .reply: return .question
-    default: return .bang
+    case .failed, .finished, .working, .quiet: return .bang
     }
   }
 }

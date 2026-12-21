@@ -2,8 +2,9 @@ import SwiftUI
 import WorkspaceProtocol
 
 /// A connection's or a B4 project's state as one 16 pt icon of the thread marks' family: the finished
-/// mark (connected), the working mark (checking), the failed "!" (needs you), or a ghost ring (not checked). The words are the accessibility
-/// label and the hover help, never visible text (settings connections design).
+/// mark (connected), the working mark (checking), the failed "!" (needs you), or a ghost ring (not
+/// checked), the family's diameter in the icon's box. The words are the accessibility label and the
+/// hover help, never visible text (settings connections design).
 struct LLAStatusIcon: View {
   let status: LLAStatus
   /// The hover help when it says more than the label (a failure's reason).
@@ -23,7 +24,7 @@ struct LLAStatusIcon: View {
     if let state = status.threadState {
       ThreadMark(state: state, box: 16)
     } else {
-      Circle().strokeBorder(LLA.Color.ghost, lineWidth: size / 10)
+      MarkRing(box: size, line: MarkMetrics.current.ringLine, color: LLA.Color.ghost)
     }
   }
 }

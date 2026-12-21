@@ -38,48 +38,29 @@ enum StepMarkDrawing: Equatable, Sendable, CaseIterable {
       tick.move(to: CGPoint(x: 2.9, y: 6.3))
       tick.addLine(to: CGPoint(x: 5, y: 8.4))
       tick.addLine(to: CGPoint(x: 9.1, y: 3.8))
-      path.addPath(Self.stroked(tick, line))
+      path.addPath(MarkPath.stroked(tick, line))
     case .pause:
       // Round-capped lines, not `addRoundedRect`, whose stored shape answers `contains` wrongly for
       // two bars in one path.
       let width = line + 0.15
       for x in [6 - (width / 2 + 0.85), 6 + (width / 2 + 0.85)] {
-        path.addPath(Self.stroked(Self.line(from: (x, 3.4 + width / 2), to: (x, 8.6 - width / 2)), width))
+        path.addPath(
+          MarkPath.stroked(MarkPath.line(from: (x, 3.4 + width / 2), to: (x, 8.6 - width / 2)), width))
       }
     case .bang:
       let width = line + 0.25
-      path.addPath(Self.stroked(Self.line(from: (6, 2.5), to: (6, 6.8)), width))
-      path.addPath(Self.dot(at: CGPoint(x: 6, y: 9.4), radius: 0.6 * width))
+      path.addPath(MarkPath.stroked(MarkPath.line(from: (6, 2.5), to: (6, 6.8)), width))
+      path.addPath(MarkPath.dot(at: CGPoint(x: 6, y: 9.4), radius: 0.6 * width))
     case .slashedCircle:
       let width = line - 0.15
-      path.addPath(Self.stroked(Path(ellipseIn: CGRect(x: 2, y: 2, width: 8, height: 8)), width))
-      path.addPath(Self.stroked(Self.line(from: (3.25, 8.75), to: (8.75, 3.25)), width))
+      path.addPath(MarkPath.stroked(Path(ellipseIn: CGRect(x: 2, y: 2, width: 8, height: 8)), width))
+      path.addPath(MarkPath.stroked(MarkPath.line(from: (3.25, 8.75), to: (8.75, 3.25)), width))
     case .bar:
-      path.addPath(Self.stroked(Self.line(from: (2.5 + line / 2, 6), to: (9.5 - line / 2, 6)), line))
+      path.addPath(MarkPath.stroked(MarkPath.line(from: (2.5 + line / 2, 6), to: (9.5 - line / 2, 6)), line))
     case .pendingRing:
-      path.addPath(Self.stroked(Path(ellipseIn: CGRect(x: 2.5, y: 2.5, width: 7, height: 7)), 1))
+      path.addPath(MarkPath.stroked(Path(ellipseIn: CGRect(x: 2.5, y: 2.5, width: 7, height: 7)), 1))
     }
-    let scale = rect.width / 12
-    return path.applying(
-      CGAffineTransform(scaleX: scale, y: scale).concatenating(
-        CGAffineTransform(translationX: rect.minX, y: rect.minY)))
-  }
-
-  private static func line(from a: (CGFloat, CGFloat), to b: (CGFloat, CGFloat)) -> Path {
-    var path = Path()
-    path.move(to: CGPoint(x: a.0, y: a.1))
-    path.addLine(to: CGPoint(x: b.0, y: b.1))
-    return path
-  }
-
-  private static func stroked(_ path: Path, _ width: CGFloat) -> Path {
-    path.strokedPath(StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round))
-  }
-
-  private static func dot(at center: CGPoint, radius: CGFloat) -> Path {
-    Path(
-      ellipseIn: CGRect(
-        x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+    return MarkPath.scaled(path, to: rect)
   }
 }
 

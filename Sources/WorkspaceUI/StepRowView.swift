@@ -5,6 +5,8 @@ import WorkspaceProtocol
 /// line, which a step opens to its output and a thought to its text. An interim message is drawn as its
 /// text and a plan as its row. At accessibility sizes the title wraps and the time goes under it.
 struct StepRowView: View {
+  /// The mark's side, growing with the text as the mark does, so an opened output starts under the glyph.
+  @ScaledMetric(relativeTo: .body) private var markSize: CGFloat = LLA.Metrics.mark
   let row: DenseTranscript.StepRow
   let streams: MessageStreamStore
   let open: Bool
@@ -39,7 +41,7 @@ struct StepRowView: View {
         header
         if open && row.opens {
           output
-            .padding(.leading, LLA.Metrics.mark + LLA.Space.s)
+            .padding(.leading, markSize + LLA.Space.s)
             .padding(.bottom, LLA.Space.s)
         }
       }
@@ -170,11 +172,12 @@ struct StepRowView: View {
 /// and at its level. With no result, what the call recorded instead: its whole detail.
 struct AgentOutputRow: View {
   let row: DenseTranscript.StepRow
+  @ScaledMetric(relativeTo: .body) private var markSize: CGFloat = LLA.Metrics.mark
 
   var body: some View {
     let detail = ToolEvidence.detail(of: row.item)
     StepOutput(detail: detail, resultOnly: detail.output != .none)
-      .padding(.leading, LLA.Metrics.mark + LLA.Space.s)
+      .padding(.leading, markSize + LLA.Space.s)
       .padding(.vertical, LLA.Space.s)
       .stepIndent(row.depth)
   }

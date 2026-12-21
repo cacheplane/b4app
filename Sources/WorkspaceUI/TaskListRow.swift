@@ -75,7 +75,7 @@ struct TaskListRow: View {
       ForEach(Array(display.steps.enumerated()), id: \.offset) { _, step in
         HStack(alignment: .firstTextBaseline, spacing: LLA.Space.s) {
           StepMarkView(StepMarkDrawing(step.mark))
-            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + LLA.Metrics.mark / 3 }
+            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + $0.height / 3 }
             .accessibilityHidden(true)
           Text(step.text)
             .font(LLAFont.small)

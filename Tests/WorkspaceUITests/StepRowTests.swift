@@ -340,7 +340,8 @@ import WorkspaceProtocol
     }
 
     @Test func aStepRowsTitleStartsAfterItsMarkAndGlyph() {
-      // Measured before the glyph existed (the row's mark, then its title): X
+      // Measured before the glyph existed: the width of the `command("ls")` row at the default text
+      // size, its 12 pt mark, the 8 pt gap and its title, came to 56 pt.
       let oldWidth: CGFloat = 56
       #expect(fittingWidth(of: view(command("ls"))) == oldWidth + LLA.Metrics.mark + LLA.Space.s)
     }

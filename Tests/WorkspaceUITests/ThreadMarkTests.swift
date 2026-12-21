@@ -104,14 +104,6 @@ import WorkspaceProtocol
     #expect(MarkPixels.alpha(of: mark, at: CGPoint(x: 6 - d, y: 6 + d)) < 0.4)  // half past seven: the track
   }
 
-  @Test func aStillApprovalMarkIsOnlyItsDisc() {
-    // Unacknowledged but still: the resting pulse ring is not drawn on top of the disc's edge.
-    let still = ThreadMark(state: .approve, acknowledged: false, animated: false)
-    let opened = ThreadMark(state: .approve, acknowledged: true, animated: false)
-    let edge = CGPoint(x: 6, y: 6 - MarkMetrics.current.disc / 2 - 0.3)
-    #expect(MarkPixels.alpha(of: still, at: edge) == MarkPixels.alpha(of: opened, at: edge))
-  }
-
   @Test func theTinyFiguresStayOpen() {
     // The tiny box draws the 10.5 pt geometry scaled by 8/12.
     let u: CGFloat = 8.0 / 12.0

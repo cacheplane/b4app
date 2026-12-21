@@ -38,12 +38,12 @@ enum StepGlyph: String, CaseIterable, Sendable {
     var path = Path()
     switch self {
     case .command:
-      path.addPath(Self.stroked(Self.poly([(2.4, 3.5), (5.3, 6), (2.4, 8.5)]), line + 0.1))
-      path.addPath(Self.stroked(Self.poly([(6.6, 8.9), (9.8, 8.9)]), line + 0.1))
+      path.addPath(MarkPath.stroked(MarkPath.poly([(2.4, 3.5), (5.3, 6), (2.4, 8.5)]), line + 0.1))
+      path.addPath(MarkPath.stroked(MarkPath.poly([(6.6, 8.9), (9.8, 8.9)]), line + 0.1))
     case .edit:
       path.addPath(
-        Self.stroked(
-          Self.poly([(8.3, 2.2), (9.8, 3.7), (4.3, 9.2), (2.3, 9.7), (2.8, 7.7)], closed: true), line))
+        MarkPath.stroked(
+          MarkPath.poly([(8.3, 2.2), (9.8, 3.7), (4.3, 9.2), (2.3, 9.7), (2.8, 7.7)], closed: true), line))
     case .read:
       var page = Path()
       page.move(to: CGPoint(x: 3.3, y: 1.8))
@@ -56,22 +56,22 @@ enum StepGlyph: String, CaseIterable, Sendable {
       page.addLine(to: CGPoint(x: 2.7, y: 2.4))
       page.addQuadCurve(to: CGPoint(x: 3.3, y: 1.8), control: CGPoint(x: 2.7, y: 1.8))
       page.closeSubpath()
-      path.addPath(Self.stroked(page, line))
-      path.addPath(Self.stroked(Self.poly([(4.5, 6), (7.5, 6)]), line))
-      path.addPath(Self.stroked(Self.poly([(4.5, 7.9), (7.5, 7.9)]), line))
+      path.addPath(MarkPath.stroked(page, line))
+      path.addPath(MarkPath.stroked(MarkPath.poly([(4.5, 6), (7.5, 6)]), line))
+      path.addPath(MarkPath.stroked(MarkPath.poly([(4.5, 7.9), (7.5, 7.9)]), line))
     case .web:
-      path.addPath(Self.stroked(Self.ellipse(radiusX: 4.3, radiusY: 4.3), line))
-      path.addPath(Self.stroked(Self.ellipse(radiusX: 1.9, radiusY: 4.3), line))
-      path.addPath(Self.stroked(Self.poly([(1.8, 6), (10.2, 6)]), line))
+      path.addPath(MarkPath.stroked(Self.ellipse(radiusX: 4.3, radiusY: 4.3), line))
+      path.addPath(MarkPath.stroked(Self.ellipse(radiusX: 1.9, radiusY: 4.3), line))
+      path.addPath(MarkPath.stroked(MarkPath.poly([(1.8, 6), (10.2, 6)]), line))
     case .tool:
       path.addPath(
-        Self.stroked(
-          Self.poly([(6, 1.6), (9.8, 3.8), (9.8, 8.2), (6, 10.4), (2.2, 8.2), (2.2, 3.8)], closed: true),
+        MarkPath.stroked(
+          MarkPath.poly([(6, 1.6), (9.8, 3.8), (9.8, 8.2), (6, 10.4), (2.2, 8.2), (2.2, 3.8)], closed: true),
           line))
-      path.addPath(Self.stroked(Self.poly([(9.8, 3.8), (6, 6), (6, 10.4)]), line))
-      path.addPath(Self.stroked(Self.poly([(6, 6), (2.2, 3.8)]), line))
+      path.addPath(MarkPath.stroked(MarkPath.poly([(9.8, 3.8), (6, 6), (6, 10.4)]), line))
+      path.addPath(MarkPath.stroked(MarkPath.poly([(6, 6), (2.2, 3.8)]), line))
     case .agents:
-      path.addPath(Self.stroked(Self.poly([(3.4, 4), (3.4, 8)]), line))
+      path.addPath(MarkPath.stroked(MarkPath.poly([(3.4, 4), (3.4, 8)]), line))
       var branch = Path()
       branch.move(to: CGPoint(x: 3.4, y: 6.2))
       branch.addLine(to: CGPoint(x: 6.6, y: 6.2))
@@ -79,15 +79,15 @@ enum StepGlyph: String, CaseIterable, Sendable {
         center: CGPoint(x: 6.6, y: 4.2), radius: 2, startAngle: .degrees(90), endAngle: .degrees(0),
         clockwise: true)
       branch.addLine(to: CGPoint(x: 8.6, y: 4.0))
-      path.addPath(Self.stroked(branch, line))
+      path.addPath(MarkPath.stroked(branch, line))
       for (x, y) in [(3.4, 2.9), (3.4, 9.1), (8.6, 2.9)] {
-        path.addPath(Self.dot(at: CGPoint(x: x, y: y), radius: 1.1))
+        path.addPath(MarkPath.dot(at: CGPoint(x: x, y: y), radius: 1.1))
       }
     case .plan:
-      path.addPath(Self.stroked(Self.poly([(2.2, 3.5), (3.1, 4.4), (4.6, 2.7)]), line))
-      path.addPath(Self.stroked(Self.poly([(6.4, 3.7), (9.8, 3.7)]), line))
-      path.addPath(Self.stroked(Self.poly([(2.2, 7.9), (3.1, 8.8), (4.6, 7.1)]), line))
-      path.addPath(Self.stroked(Self.poly([(6.4, 8.1), (9.8, 8.1)]), line))
+      path.addPath(MarkPath.stroked(MarkPath.poly([(2.2, 3.5), (3.1, 4.4), (4.6, 2.7)]), line))
+      path.addPath(MarkPath.stroked(MarkPath.poly([(6.4, 3.7), (9.8, 3.7)]), line))
+      path.addPath(MarkPath.stroked(MarkPath.poly([(2.2, 7.9), (3.1, 8.8), (4.6, 7.1)]), line))
+      path.addPath(MarkPath.stroked(MarkPath.poly([(6.4, 8.1), (9.8, 8.1)]), line))
     case .think:
       var star = Path()
       star.move(to: CGPoint(x: 6, y: 1.6))
@@ -100,36 +100,13 @@ enum StepGlyph: String, CaseIterable, Sendable {
       star.addCurve(
         to: CGPoint(x: 6, y: 1.6), control1: CGPoint(x: 4.1, y: 5.55), control2: CGPoint(x: 5.55, y: 4.1))
       star.closeSubpath()
-      path.addPath(Self.stroked(star, line))
+      path.addPath(MarkPath.stroked(star, line))
     }
-    let scale = rect.width / 12
-    return path.applying(
-      CGAffineTransform(scaleX: scale, y: scale).concatenating(
-        CGAffineTransform(translationX: rect.minX, y: rect.minY)))
-  }
-
-  private static func poly(_ points: [(CGFloat, CGFloat)], closed: Bool = false) -> Path {
-    var path = Path()
-    for (index, point) in points.enumerated() {
-      let at = CGPoint(x: point.0, y: point.1)
-      if index == 0 { path.move(to: at) } else { path.addLine(to: at) }
-    }
-    if closed { path.closeSubpath() }
-    return path
+    return MarkPath.scaled(path, to: rect)
   }
 
   private static func ellipse(radiusX: CGFloat, radiusY: CGFloat) -> Path {
     Path(ellipseIn: CGRect(x: 6 - radiusX, y: 6 - radiusY, width: radiusX * 2, height: radiusY * 2))
-  }
-
-  private static func stroked(_ path: Path, _ width: CGFloat) -> Path {
-    path.strokedPath(StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round))
-  }
-
-  private static func dot(at center: CGPoint, radius: CGFloat) -> Path {
-    Path(
-      ellipseIn: CGRect(
-        x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
   }
 }
 

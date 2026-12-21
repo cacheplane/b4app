@@ -19,11 +19,7 @@ struct BackgroundTaskMark: View {
     case .running:
       ThreadMark(state: .working, animated: animated)
     case .stopping:
-      let metrics = MarkMetrics.current
-      Circle()
-        .strokeBorder(LLA.Color.ink.opacity(0.22), lineWidth: metrics.workingLine * size / 12)
-        .frame(width: metrics.disc * size / 12, height: metrics.disc * size / 12)
-        .frame(width: size, height: size)
+      MarkRing(box: size, line: MarkMetrics.current.workingLine, color: LLA.Color.ink.opacity(0.22))
     case .danger:
       ThreadMark(state: .failed, animated: false)
     case .finished:
