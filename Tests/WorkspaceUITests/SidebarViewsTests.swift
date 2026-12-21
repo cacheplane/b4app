@@ -112,6 +112,82 @@
       #expect(SidebarMotion.reduced == 0.2)
     }
 
+    /// Under Reduce Motion a change that only adds items has a zero-length animation, so nothing slides;
+    /// one that takes an item away has 0.2 s, the leaving item's fade. Without Reduce Motion, 0.32 s.
+    @Test func underReduceMotionTheListMovesNothing() {
+      #expect(SidebarMotion.animation(reduceMotion: true, removes: false) == .linear(duration: 0))
+      #expect(SidebarMotion.animation(reduceMotion: true, removes: true) == .easeOut(duration: 0.2))
+      for removes in [false, true] {
+        #expect(SidebarMotion.animation(reduceMotion: false, removes: removes) == .easeOut(duration: 0.32))
+      }
+      #expect(!SidebarMotion.removes(from: ["a", "b"], to: ["a", "x", "b"]))
+      #expect(SidebarMotion.removes(from: ["a", "b"], to: ["a"]))
+      #expect(SidebarMotion.removes(from: ["a", "row-b-quiet"], to: ["a", "row-b-finished"]))
+      #expect(!SidebarMotion.removes(from: [], to: ["a"]))
+    }
+
+    /// Under Reduce Motion, in a hosted window: three 30 pt bands on white, gray, black (the item) and
+    /// gray, with the list's motion. Taken away, the black band fades in place while the band after it
+    /// holds, then that band jumps up. Brought back, the band after it jumps down at once while the
+    /// black band fades in. Nothing slides.
+    @Test func underReduceMotionOnlyTheItemFadesAndNothingSlides() {
+      let probe = FadeProbe()
+      let window = SnapshotWindow(
+        rootView: FadeProbeView(probe: probe), untitled: true, size: CGSize(width: 100, height: 200))
+      defer { window.window.close() }
+      RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+      let gray = Self.darkness(window, at: 85)
+      #expect(gray > 0.2 && gray < 0.5, "the bottom band is gray: \(gray)")
+      #expect(Self.darkness(window, at: 45) > 0.95)
+
+      func held(_ bottom: CGFloat) -> Bool { abs(bottom - gray) < 0.02 }
+      func fading(_ middle: CGFloat) -> Bool { middle > gray + 0.05 && middle < 0.95 }
+
+      // Taken away: some frame shows the item part-faded with the band after it still in place; at the
+      // end that band has moved up.
+      probe.shown = false
+      let leaving = Self.frames(window) { abs($0.middle - gray) < 0.02 && $0.bottom < 0.02 }
+      #expect(leaving.contains { fading($0.middle) && held($0.bottom) }, "\(leaving)")
+      #expect(abs((leaving.last?.middle ?? 0) - gray) < 0.02 && (leaving.last?.bottom ?? 1) < 0.02)
+
+      // Brought back: in every frame where the item shows at all, the band after it is already in its
+      // place (it jumped, it did not slide); some frame shows the item part-faded; at the end it is whole.
+      probe.shown = true
+      let entering = Self.frames(window) { $0.middle > 0.95 }
+      #expect(entering.filter { $0.middle > gray + 0.05 }.allSatisfy { held($0.bottom) }, "\(entering)")
+      #expect(entering.contains { fading($0.middle) }, "\(entering)")
+      #expect((entering.last?.middle ?? 0) > 0.95)
+    }
+
+    /// The middle and bottom bands' darkness, frame by frame, until `settled` holds or 3 s pass. The run
+    /// loop is turned between frames, so the window's update lands even while other suites keep the
+    /// main thread busy.
+    private static func frames(
+      _ window: SnapshotWindow<FadeProbeView>, until settled: ((middle: CGFloat, bottom: CGFloat)) -> Bool
+    ) -> [(middle: CGFloat, bottom: CGFloat)] {
+      var frames: [(middle: CGFloat, bottom: CGFloat)] = []
+      let deadline = Date().addingTimeInterval(3)
+      while Date() < deadline {
+        let frame = (middle: darkness(window, at: 45), bottom: darkness(window, at: 85))
+        frames.append(frame)
+        if frames.count > 1 && settled(frame) { break }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.004))
+      }
+      return frames
+    }
+
+    /// How dark (0 white, 1 black) the window draws the point at x 50, `y` from the top.
+    private static func darkness(_ window: SnapshotWindow<FadeProbeView>, at y: CGFloat) -> CGFloat {
+      let host = window.host
+      host.layoutSubtreeIfNeeded()
+      window.window.displayIfNeeded()
+      guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return 0 }
+      host.cacheDisplay(in: host.bounds, to: rep)
+      let scale = CGFloat(rep.pixelsWide) / host.bounds.width
+      let colour = rep.colorAt(x: Int(50 * scale), y: Int(y * scale))?.usingColorSpace(.deviceGray)
+      return 1 - (colour?.whiteComponent ?? 1)
+    }
+
     /// Needs you first over the fixture: three cards (drawn as rows for now), 8 pt, the finished row,
     /// 14 pt, two working rows, 14 pt, three quiet rows; rows 1 pt apart.
     @Test func theListDrawsItsRowsAndGaps() async throws {
@@ -165,6 +241,30 @@
 
     @Test func theMacMenuHasNoQuietThreadsPicker() {
       #expect(!ViewOptions.showsQuietThreads)
+    }
+  }
+
+  @Observable @MainActor final class FadeProbe {
+    var shown = true
+  }
+
+  /// Three 30 pt bands under the list's Reduce Motion motion; the middle one comes and goes.
+  struct FadeProbeView: View {
+    let probe: FadeProbe
+
+    var body: some View {
+      let bands: [(id: String, colour: Color)] =
+        [("top", .gray)] + (probe.shown ? [("item", .black)] : []) + [("bottom", .gray)]
+      VStack(spacing: 0) {
+        ForEach(Array(bands.enumerated()), id: \.element.id) { index, band in
+          band.colour.frame(height: 30)
+            .transition(SidebarMotion.transition(reduceMotion: true))
+        }
+      }
+      // As `SidebarList` decides it: hiding the band takes it away, showing it only adds.
+      .animation(SidebarMotion.animation(reduceMotion: true, removes: !probe.shown), value: probe.shown)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+      .background(Color.white)
     }
   }
 

@@ -2,8 +2,8 @@ import SwiftUI
 
 /// How things enter and leave the Mac sidebar's list: a card, a row, a heading, a gap or the empty
 /// line grows from nothing (or shrinks to it) over 0.32 s while it fades over 0.24 s, both ease-out.
-/// Under Reduce Motion they cross-fade over 0.2 s and nothing grows. The list never animates its
-/// first drawing (`SidebarList`).
+/// Under Reduce Motion that item only fades, over 0.2 s, and nothing grows. The list never animates
+/// its first drawing (`SidebarList`).
 enum SidebarMotion {
   static let height: TimeInterval = 0.32
   static let opacity: TimeInterval = 0.24
@@ -11,16 +11,30 @@ enum SidebarMotion {
 
   /// The list's animation for a change of its items: the height's, which also moves the items around
   /// the one entering or leaving.
-  static func animation(reduceMotion: Bool) -> Animation {
-    .easeOut(duration: reduceMotion ? reduced : height)
+  ///
+  /// Under Reduce Motion the items should not move. A change that only adds items gets a zero-length
+  /// animation: the items after the new one jump to their places at once, and the new one fades in on
+  /// its transition's own 0.2 s. A change that `removes` anything needs 0.2 s: a leaving item is drawn
+  /// only for as long as its change animates (with none it vanishes at once, measured in
+  /// `SidebarViewsTests`). It keeps its space while it fades, so the items after it hold and then
+  /// jump; items after one that enters in the same change slide over that 0.2 s.
+  static func animation(reduceMotion: Bool, removes: Bool = true) -> Animation {
+    guard reduceMotion else { return .easeOut(duration: height) }
+    return removes ? .easeOut(duration: reduced) : .linear(duration: 0)
   }
 
   /// An item's way in and out: its height opens from the top while it fades in on its own, shorter
-  /// clock; under Reduce Motion a fade alone.
+  /// clock; under Reduce Motion a fade alone, with its own 0.2 s, so it fades even in a zero-length
+  /// change.
   static func transition(reduceMotion: Bool) -> AnyTransition {
-    if reduceMotion { return .opacity }
+    if reduceMotion { return .opacity.animation(.easeOut(duration: reduced)) }
     return AnyTransition.modifier(active: Reveal(fraction: 0), identity: Reveal(fraction: 1))
       .combined(with: .opacity.animation(.easeOut(duration: opacity)))
+  }
+
+  /// Whether going from `old` to `new` (the items' identities) takes any item away.
+  static func removes(from old: [String], to new: [String]) -> Bool {
+    !Set(old).isSubset(of: Set(new))
   }
 }
 

@@ -15,6 +15,8 @@ struct SidebarList: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   /// Whether changes animate: off until the list has drawn the connected model's threads once.
   @State private var animates = false
+  /// The identities drawn before the change in progress, to tell whether it takes anything away.
+  @State private var drawn: [String] = []
 
   init(model: WorkspaceModel, layout: SidebarLayout, collapsed: Binding<Set<String>>) {
     self.model = model
@@ -44,17 +46,19 @@ struct SidebarList: View {
 
   var body: some View {
     let items = layout.items
+    let identities = items.map(\.identity)
     VStack(alignment: .leading, spacing: 0) {
       ForEach(Array(items.enumerated()), id: \.element.identity) { index, item in
         self.item(item)
           .padding(.top, Self.space(above: item, after: index > 0 ? items[index - 1] : nil))
-          .transition(SidebarMotion.transition(reduceMotion: reduceMotion))
+          // The fades carry their own animation, so before the list animates there is no transition
+          // at all: the threads' first load does not fade in either.
+          .transition(animates ? SidebarMotion.transition(reduceMotion: reduceMotion) : .identity)
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
-    .animation(
-      animates ? SidebarMotion.animation(reduceMotion: reduceMotion) : nil, value: items.map(\.identity)
-    )
+    .animation(animation(to: identities), value: identities)
+    .onChange(of: identities, initial: true) { _, new in drawn = new }
     // Animation starts once the connected model's threads have been drawn, after this pass; it stops
     // while the link is down, so a reconnect's reload does not ease in either.
     .task(id: model.link == .ready) {
@@ -65,6 +69,14 @@ struct SidebarList: View {
       await Task.yield()
       animates = true
     }
+  }
+
+  /// The change's animation, none before the list animates. Read while `drawn` still holds the
+  /// identities from before the change.
+  private func animation(to identities: [String]) -> Animation? {
+    guard animates else { return nil }
+    return SidebarMotion.animation(
+      reduceMotion: reduceMotion, removes: SidebarMotion.removes(from: drawn, to: identities))
   }
 
   @ViewBuilder private func item(_ item: SidebarLayout.Item) -> some View {
