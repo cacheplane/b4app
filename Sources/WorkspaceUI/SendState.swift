@@ -310,18 +310,31 @@ extension WorkspaceModel {
 
   /// An approval's buttons use the request's own thread, even across selection changes.
   public func canAnswer(_ request: RuntimeRequest) -> Bool {
+    canAnswer(request, whileSending: false)
+  }
+
+  /// As `canAnswer`, but true while the model is busy or this request's answer is on its way: what
+  /// decides which buttons a card has, so they do not change while they are disabled.
+  func canAnswerFromList(_ request: RuntimeRequest) -> Bool {
+    canAnswer(request, whileSending: true)
+  }
+
+  private func canAnswer(_ request: RuntimeRequest, whileSending: Bool) -> Bool {
     guard request.state == .pending, let target = pendingRequestTargets[request.id],
       target.threadId == request.threadId, target.nativeRequestId == request.nativeRequestId,
       target.adapterGeneration == request.adapterGeneration
     else { return false }
-    return canRespond(requestId: request.id)
+    return canRespond(requestId: request.id, whileSending: whileSending)
   }
 
   /// Resolve only an identity learned from an authoritative read or request event. No selected
   /// thread fallback: a captured id may belong to a different, historical conversation.
-  func canRespond(requestId: String) -> Bool {
-    guard !busy, answerStates[requestId] != .waiting,
-      let target = pendingRequestTargets[requestId], let thread = actionThread(id: target.threadId)
+  /// `whileSending` leaves out the model being busy and this request's own answer being on its way.
+  func canRespond(requestId: String, whileSending: Bool = false) -> Bool {
+    if !whileSending {
+      guard !busy, answerStates[requestId] != .waiting else { return false }
+    }
+    guard let target = pendingRequestTargets[requestId], let thread = actionThread(id: target.threadId)
     else { return false }
     return runtimeUnavailableReason(for: thread) == nil && controlsDisabledReason(for: thread) == nil
   }

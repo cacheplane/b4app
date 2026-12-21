@@ -598,7 +598,8 @@ public final class WorkspaceModel {
   public internal(set) var isStartingThread = false
   /// The new-thread composer's draft, once made (`newThreadDraft`).
   @ObservationIgnored var newThreadDraftStorage: NewThreadDraft?
-  /// The phone's Stop by thread id, and its answers by request id, while they wait or after they failed.
+  /// The phone's Stop by thread id, and the answers by request id (the phone's and the Mac's), while
+  /// they wait or after they failed.
   public internal(set) var stopStates: [String: ControlState] = [:]
   public internal(set) var answerStates: [String: ControlState] = [:]
   /// One line under the background view's header after a refused Stop, by thread; the next Stop there
@@ -2270,50 +2271,58 @@ public final class WorkspaceModel {
   }
 
   public func respond(requestId: String, decision: RuntimeDecision) async {
-    guard canRespond(requestId: requestId) else { return }
-    if relaysThroughHub {
-      await relayRespond(RequestRespond.Params(requestId: requestId, decision: decision))
-      return
-    }
-    let context = requestReplyContext(requestId: requestId)
-    let answered = await perform {
-      try await $0.request(
-        RequestRespond.self, RequestRespond.Params(requestId: requestId, decision: decision),
-        options: Self.mutation()
-      ).request
-    }
-    settle(answered, context: context)
+    await answerRequest(RequestRespond.Params(requestId: requestId, decision: decision))
   }
 
   public func answer(requestId: String, answers: [String: [String]]) async {
-    guard canRespond(requestId: requestId) else { return }
-    if relaysThroughHub {
-      await relayRespond(RequestRespond.Params(requestId: requestId, answers: answers))
-      return
-    }
-    let context = requestReplyContext(requestId: requestId)
-    let answered = await perform {
-      try await $0.request(
-        RequestRespond.self, RequestRespond.Params(requestId: requestId, answers: answers),
-        options: Self.mutation()
-      ).request
-    }
-    settle(answered, context: context)
+    await answerRequest(RequestRespond.Params(requestId: requestId, answers: answers))
   }
 
   /// Decline a request: for a Codex async question, Dismiss (nothing is sent to Codex).
   public func decline(requestId: String) async {
-    guard canRespond(requestId: requestId) else { return }
-    let params = RequestRespond.Params(requestId: requestId, decline: true)
+    await answerRequest(RequestRespond.Params(requestId: requestId, decline: true))
+  }
+
+  /// One answer to a runtime request: through the hub on the phone, else straight to the coordinator.
+  private func answerRequest(_ params: RequestRespond.Params) async {
+    guard canRespond(requestId: params.requestId) else { return }
     if relaysThroughHub {
       await relayRespond(params)
       return
     }
-    let context = requestReplyContext(requestId: requestId)
-    let answered = await perform {
-      try await $0.request(RequestRespond.self, params, options: Self.mutation()).request
+    await localRespond(params)
+  }
+
+  /// The Mac's answer. Its progress and refusal are kept on the request (`answerStates`), which the
+  /// thread's card and the list's card both draw; a refusal leaves the window's error line alone, and
+  /// a request another surface answered first (`staleRuntimeRequest`) says nothing.
+  private func localRespond(_ params: RequestRespond.Params) async {
+    let id = params.requestId
+    guard let client else {
+      lastError = "Coordinator is not connected."
+      return
     }
-    settle(answered, context: context)
+    let context = requestReplyContext(requestId: id)
+    let generation = accountGeneration
+    answerStates[id] = .waiting
+    busy = true
+    defer { busy = false }
+    do {
+      let answered = try await client.request(RequestRespond.self, params, options: Self.mutation()).request
+      answerStates[id] = nil
+      // A reply for an account that has left says nothing about this one.
+      guard generation == accountGeneration else { return }
+      lastError = nil
+      settle(answered, context: context)
+    } catch {
+      let failure = WorkspaceError.from(error)
+      guard generation == accountGeneration, failure.code != .staleRuntimeRequest else {
+        answerStates[id] = nil
+        return
+      }
+      answerStates[id] = .failed(Self.describe(error))
+      lastFailure = failure
+    }
   }
 
   /// Transient routing identity for this local call, without retaining the request's payload.
