@@ -71,7 +71,7 @@ public enum Flavor: String, Sendable, CaseIterable {
     }
   }
 
-  /// A flavour override alone cannot enable a bundle. Beta is limited to accounts on the test hub.
+  /// Require the matching Mac bundle and, for hosted builds, its own account hub.
   public func allowsMacProtocolExecution(accountHubURL: String?) -> Bool {
     allowsMacProtocolExecution(
       accountHubURL: accountHubURL, bundleID: Bundle.main.bundleIdentifier,
@@ -85,9 +85,8 @@ public enum Flavor: String, Sendable, CaseIterable {
       bundleID == macBundleId || bundleID == macBundleId + ".coordinator"
     else { return false }
     switch self {
-    case .prod: return false
     case .local: return true
-    case .beta:
+    case .beta, .prod:
       guard let accountHubURL else { return false }
       return (try? HubURL.canonical(accountHubURL)) == hubURL.absoluteString
     }

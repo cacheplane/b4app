@@ -1,0 +1,5 @@
+## 2026-12-21 (B4 conversations on production Mac)
+
+- **D-340 Enable Agent Protocol execution for production Mac accounts on the production Hub (amends D-330).** The Mac app and coordinator each require the resolved flavour, declared bundle flavour and Mac bundle identity to agree. A hosted build admits only the canonical Hub URL for its own flavour. Production requires `https://hub.b4.run`, beta requires `https://hub.test.b4.run`, and the local path is unchanged.
+- The account-bound protocol-2 observation, endpoint authentication, current credential proof, profile enrollment and replay checks remain mandatory. The phone continues to mirror public state. Generic peers, phone execution and historical B4 execution remain unavailable.
+- The [production minimum change](../verification/2026-12-21-production-hub-protocol.md) preceded Mac activation. A release of the Hub alone cannot enable a Mac build. The owner authorized the protocol minimum change and the Mac gate separately from app distribution.
