@@ -141,3 +141,15 @@ CI's "Package build and tests" at a7e50f8b passed its first, second and fourth p
 | CI's third process, on this Mac | Test run with 2931 tests in 285 suites passed after 69.059 seconds. |
 | `swift format lint --strict` over every tracked Swift file | nothing printed |
 
+### CI's second run of that test: not a race, 2026-12-22
+
+The reading above was wrong. At 806e5199 the same test waited a minute on CI for lines 1 and 2 and the footer to reach their places and they never did: after the open popover grew, its new height and line 3 were reported and the other lines were reported where they had been. (Two attempts before it never got a macOS runner; the third ran.) It was not reproduced on this Mac, with Reduce Motion forced on in the hosted popover or without. The cause is not known. What is known: the popover is the only view here that changes under a zero-length animation and has its frames read in place; a test that reads the buttons after the title grows, with no animation, passed in the same CI runs; and in the running app on this Mac the footer and buttons were seen below line 3 when it arrived.
+
+The test now compares two popovers at rest, one opened before the brief and one opened with it, and still checks that the open one grows by the line. What the open popover's lines report after it grows is printed when it differs from the popover opened with the brief, and is not asserted. Whether CI's report is only what accessibility says there or is also what is drawn is not known; it has to be read from CI's log of this run.
+
+| Command | Last result line |
+| --- | --- |
+| `swift test --filter SidebarPopoverTests`, Reduce Motion forced on in the hosted popover, the earlier test | Test run with 26 tests in 1 suite passed |
+| CI's third process, on this Mac, with the new test | Test run with 2931 tests in 285 suites passed after 68.678 seconds. |
+| `swift format lint --strict` over every tracked Swift file | nothing printed |
+
