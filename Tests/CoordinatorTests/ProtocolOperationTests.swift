@@ -71,9 +71,9 @@ enum ProtocolOperationTests {
       // The remote reply wins while the local observer still shows this turn as running.
       await peer.setHead(.completed)
       let reads = await peer.threadReads
-      let target = TargetedTurnInterrupt.Params(threadId: id, expectedTurnId: active.id)
+      let target = TurnInterrupt.Params(threadId: id, expectedTurnId: active.id)
       for _ in 0..<2 {
-        let result = try await sessions.interruptDisplayedTurn(target, operationId: UUID().uuidString)
+        let result = try await sessions.turnInterrupt(target, operationId: UUID().uuidString)
         #expect(result.turn.id == active.id && result.turn.outcome == .completed)
       }
       #expect(try scope.database.activeTurn(threadId: id) == nil)
@@ -126,9 +126,10 @@ enum ProtocolOperationTests {
     await peer.setHead(.unreadable)
     let reads = await peer.threadReads
     let before = try revision()
-    let stale = TargetedTurnInterrupt.Params(threadId: id, expectedTurnId: "previous-turn")
+    let stale = TurnInterrupt.Params(threadId: id, expectedTurnId: "previous-turn")
     await #expect(throws: WorkspaceError.self) {
-      try await sessions.interruptDisplayedTurn(stale, operationId: UUID().uuidString)
+      try await sessions.turnInterrupt(
+        stale, operationId: UUID().uuidString)
     }
     #expect(await peer.cancelled.isEmpty)
     let stopping = try await sessions.turnInterrupt(.init(threadId: id), operationId: UUID().uuidString)

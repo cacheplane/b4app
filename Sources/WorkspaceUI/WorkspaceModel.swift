@@ -2179,21 +2179,21 @@ public final class WorkspaceModel {
     }
     let threadId = detail.thread.id
     let generation = accountGeneration
-    guard connection(id: detail.thread.connectionId)?.kind == .agentProtocol else {
-      _ = await perform {
-        try await $0.request(TurnInterrupt.self, .init(threadId: threadId), options: Self.mutation()).turn
-      }
-      return
+    let target: String?
+    if connection(id: detail.thread.connectionId)?.kind == .agentProtocol {
+      guard let active = detail.activeTurn else { return }
+      target = active.id
+    } else {
+      target = nil
     }
-    guard let target = detail.activeTurn?.id else { return }
     let result = await perform {
       try await $0.request(
-        TargetedTurnInterrupt.self, .init(threadId: threadId, expectedTurnId: target),
+        TurnInterrupt.self, TurnInterrupt.Params(threadId: threadId, expectedTurnId: target),
         options: Self.mutation()
       ).turn
     }
     // Completion can beat Stop. Refresh the actual outcome without retrying the interruption.
-    if let result, result.id == target, result.status == .terminal,
+    if let target, let result, result.id == target, result.status == .terminal,
       generation == accountGeneration, selectedThreadId == threadId, self.detail?.activeTurn?.id == target
     {
       await loadDetail(id: threadId)
