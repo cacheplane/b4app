@@ -181,6 +181,26 @@ private let withAMac = [
 ]
 
 @Suite struct PairLinkTests {
+  @Test func protocolRelayRequiresThePairedBetaApp() {
+    for flavor in PhoneFlavor.allCases {
+      for declared in PhoneFlavor.allCases {
+        for hub in PhoneFlavor.allCases {
+          let allowed = flavor.allowsProtocolRelay(
+            accountHubURL: hub.hubURL.absoluteString, bundleID: "com.cacheplane.b4app.ios",
+            bundleFlavor: declared.rawValue)
+          #expect(allowed == (flavor == .beta && declared == .beta && hub == .beta))
+        }
+      }
+    }
+    #expect(
+      !PhoneFlavor.beta.allowsProtocolRelay(
+        accountHubURL: nil, bundleID: "com.cacheplane.b4app.ios", bundleFlavor: "beta"))
+    #expect(
+      !PhoneFlavor.beta.allowsProtocolRelay(
+        accountHubURL: PhoneFlavor.beta.hubURL.absoluteString, bundleID: "com.cacheplane.b4app.ios.widget",
+        bundleFlavor: "beta"))
+  }
+
   // MARK: The link
 
   @Test func makeAndParseRoundTrip() throws {

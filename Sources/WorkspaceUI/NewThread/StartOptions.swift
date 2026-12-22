@@ -28,13 +28,29 @@ extension WorkspaceModel {
     }
   }
 
+  /// The mirror never holds the endpoint, local server ID or authentication mode.
+  /// Only the owning Mac can admit the profile and access the adapter.
+  func canUseProtocol(_ connection: Connection) -> Bool {
+    guard relaysThroughHub else { return canUseLocalProtocol(connection) }
+    guard allowsProtocolRelay(), connection.enabled, connection.kind == .agentProtocol,
+      connection.peerProfile == .b4, connection.protocolRetiredAt == nil,
+      connection.protocolRetiredReason == nil, connection.agentId?.isEmpty == false,
+      connection.ownerDeviceId?.isEmpty == false
+    else { return false }
+    switch connection.b4Mode {
+    case .managedLocal: return connection.environmentId != nil
+    case .attachedLocal, .remote: return connection.environmentId == nil
+    case nil: return false
+    }
+  }
+
   /// The environments a thread can be started in, the one with the newest thread activity first. The Mac
   /// offers every environment; the phone those whose owning Mac is known.
   var startEnvironments: [WorkEnvironment] {
     relaysThroughHub ? filterEnvironments.filter { $0.ownerDeviceId != nil } : filterEnvironments
   }
 
-  /// The phone offers only harness connections of the Mac that owns the environment.
+  /// Only connections of the Mac that owns the environment may start in it.
   public func startConnections(for environment: WorkEnvironment) -> [Connection] {
     let owner = environment.ownerDeviceId
     if relaysThroughHub, owner == nil { return [] }
@@ -50,7 +66,9 @@ extension WorkspaceModel {
 
   /// Folderless B4 agents are also available from an environment's runtime menu.
   public var remoteB4Connections: [Connection] {
-    conversationReadyConnections.filter(\.isStandaloneAgent)
+    conversationReadyConnections.filter {
+      $0.isStandaloneAgent && (!relaysThroughHub || $0.ownerDeviceId == primaryHostId)
+    }
   }
 
   /// The connections a start with no environment may use. On the Mac, a ready Codex or Claude connection
@@ -61,7 +79,7 @@ extension WorkspaceModel {
     let harness = conversationReadyConnections.filter { $0.kind == .codex || $0.kind == .claude }
     guard relaysThroughHub else { return harness + remoteB4Connections }
     guard let primary = primaryHostId else { return [] }
-    return harness.filter { $0.ownerDeviceId == primary }
+    return (harness + remoteB4Connections).filter { $0.ownerDeviceId == primary }
   }
 
   /// How a connection reads in the sheet: a B4 connection by its route's name, as the Mac titles its

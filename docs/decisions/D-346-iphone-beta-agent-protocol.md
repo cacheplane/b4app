@@ -1,0 +1,5 @@
+## 2026-12-22 (iPhone beta Agent Protocol relay)
+
+- **D-346 Allow the iPhone beta to run B4 conversations through a beta Mac on the test Hub (amends D-340).** The phone checks its resolved and declared flavour, app identifier and current pairing. The Mac checks its own bundle identity, flavour and account Hub independently. Production and local Mac execution stay as in D-340. Neither accepts Agent Protocol commands over the relay.
+  - The phone uses public mirrored profile fields and requires a matching Mac owner. It sends the same start, message, approval and interrupt commands through the existing relay. The Mac retains endpoint authentication, enrollment, protocol minimum, recovery and receipt checks. A relayed interrupt must identify the displayed turn. A stale interrupt cannot stop its successor.
+  - A new approval may move the open page while the phone is away. After reordering, restore the page by thread ID. When a tapped page is already at the scroll position, settle the selection without waiting for further scroll motion. Group protocol actions and captions vertically so disabled controls remain readable.

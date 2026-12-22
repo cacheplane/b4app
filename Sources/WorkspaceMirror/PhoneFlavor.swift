@@ -1,4 +1,5 @@
 import Foundation
+import WorkspaceProtocol
 
 /// The iPhone's build flavour (sign-in plan, Task 1): which hub it signs in at, and which names its
 /// storage owns. The values are `Flavor`'s (`WorkspacePlatform`, which the phone does not link); a test
@@ -22,6 +23,18 @@ public enum PhoneFlavor: String, Sendable, CaseIterable {
   /// The flavour of this app, resolved once.
   public static let current = resolve(
     environment: ProcessInfo.processInfo.environment, info: Bundle.main.infoDictionary ?? [:])
+
+  /// Beta and production share an app ID. Require the declared build and the current
+  /// pairing as well as the resolved flavour, even when the environment overrides it.
+  public func allowsProtocolRelay(
+    accountHubURL: String?, bundleID: String? = Bundle.main.bundleIdentifier,
+    bundleFlavor: String? = Bundle.main.infoDictionary?["B4AppFlavor"] as? String
+  ) -> Bool {
+    guard self == .beta, bundleFlavor == rawValue, bundleID == "com.cacheplane.b4app.ios",
+      let accountHubURL
+    else { return false }
+    return (try? HubURL.canonical(accountHubURL)) == hubURL.absoluteString
+  }
 
   public var hubURL: URL {
     switch self {

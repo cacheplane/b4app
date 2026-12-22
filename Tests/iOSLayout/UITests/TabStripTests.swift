@@ -48,6 +48,30 @@ final class TabStripTests: XCTestCase {
     app.descendants(matching: .any).matching(identifier: id).firstMatch
   }
 
+  @MainActor func testArchivedPageAndNewProtocolApprovalStayAligned() {
+    continueAfterFailure = false
+    let app = XCUIApplication()
+    app.launchEnvironment = ["LAYOUT_SCREEN": "protocol-tabs", "LAYOUT_NOTICE": "healthy"]
+    app.launch()
+    defer { app.terminate() }
+    let title = app.navigationBars.staticTexts[first.1]
+    XCTAssertTrue(title.appears(within: 60))
+    element(app, "fixture.finish-sync").tap()
+    let tab = element(app, "tab-thread-2")
+    XCTAssertTrue(tab.appears(within: 10))
+    XCTAssertTrue(title.exists)
+    tab.tap()
+    XCTAssertTrue(app.navigationBars.staticTexts["Review maple"].appears(within: 10))
+    let deny = element(app, "deny")
+    let warning = app.staticTexts["Saved request. Your Mac must verify access before you can respond."]
+    let help = app.staticTexts["Declining answers this request. Stop ends the whole turn."]
+    XCTAssertTrue(warning.appears(within: 10))
+    XCTAssertTrue(deny.exists && !deny.isEnabled)
+    XCTAssertTrue(help.exists)
+    XCTAssertLessThanOrEqual(deny.frame.maxY, warning.frame.minY)
+    XCTAssertLessThanOrEqual(warning.frame.maxY, help.frame.minY)
+  }
+
   @MainActor func testLargeTabOpensAtLatestAndCanShowEarlier() {
     continueAfterFailure = false
     let app = XCUIApplication()
