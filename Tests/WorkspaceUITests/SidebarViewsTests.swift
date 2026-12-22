@@ -289,6 +289,33 @@
       await model.disconnect()
     }
 
+    /// A card's project line, drawn only under "By environment", is part of what the list watches:
+    /// with the same cards in the same order, changing the arrangement still moves each card's buttons
+    /// and every card under it, so it eases with the list and starts the answers' hold again.
+    @Test func aCardsProjectLineIsPartOfWhatTheListWatches() async throws {
+      let (model, thread) = try await Self.briefed()
+      let identity = "card-\(thread.id)"
+      let contents = [identity: model.cardContent(for: thread)]
+      let plain = SidebarList.motion([.card(thread, project: nil)], contents: contents)
+      let named = SidebarList.motion([.card(thread, project: "app")], contents: contents)
+      #expect(plain.projects.isEmpty)
+      #expect(named.projects == [identity: "app"])
+      #expect(plain.identities == named.identities)
+      #expect(plain != named)
+      #expect(named != SidebarList.motion([.card(thread, project: "site")], contents: contents))
+      #expect(named == SidebarList.motion([.card(thread, project: "app")], contents: contents))
+
+      let start = Date(timeIntervalSince1970: 1_800_000_000)
+      var hold = AnswerHold()
+      hold.note(plain, now: start)
+      let later = start.addingTimeInterval(5)
+      #expect(!hold.holds(now: later))
+      hold.note(named, now: later)
+      #expect(hold.holds(now: later))
+      #expect(!hold.holds(now: later.addingTimeInterval(1)))
+      await model.disconnect()
+    }
+
     // MARK: The answer hold
 
     private static func watched(

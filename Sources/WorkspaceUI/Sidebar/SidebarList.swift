@@ -66,18 +66,28 @@ struct SidebarList: View {
     }
   }
 
-  /// What the list's animation watches: the items, what each card says and each card's refused
-  /// answer's words, so a card that grows or shrinks moves the items under it with the list's easing.
+  /// What the list's animation watches: the items, what each card says, each card's refused answer's
+  /// words and each card's project line, so a card that grows or shrinks moves the items under it with
+  /// the list's easing.
   struct Motion: Equatable {
     var identities: [String]
     var contents: [String: CardContent]
     var refusals: [String: String]
+    /// The project a card names, by the card's identity: the line is drawn only under "By
+    /// environment", so changing the arrangement moves a card's buttons and every item under it even
+    /// when the same cards stay in the same order.
+    var projects: [String: String] = [:]
   }
 
   static func motion(
     _ items: [SidebarLayout.Item], contents: [String: CardContent], refusals: [String: String] = [:]
   ) -> Motion {
-    Motion(identities: items.map(\.identity), contents: contents, refusals: refusals)
+    var projects: [String: String] = [:]
+    for item in items {
+      if case .card(_, let project?) = item { projects[item.identity] = project }
+    }
+    return Motion(
+      identities: items.map(\.identity), contents: contents, refusals: refusals, projects: projects)
   }
 
   /// The words of each card's refused answer, by the card's identity, as the card draws them.
@@ -201,8 +211,8 @@ struct SidebarList: View {
 }
 
 /// Holds every card's answer buttons (Allow once, Deny, a choice) for `interval` after anything the
-/// list draws changes: which items it has, their order, what a card says or a card's refusal, all that
-/// `SidebarList.Motion` watches. So a press can land only on a request that has been on the card, in
+/// list draws changes: which items it has, their order, what a card says, a card's refusal or a card's
+/// project line, all that `SidebarList.Motion` watches. So a press can land only on a request that has been on the card, in
 /// its place, for that long: not on the request that took an answered one's place, not on a choice
 /// that replaced the fallback's Open, and not on the card that slid under the pointer when the one
 /// above it left. Open, Review and Answer only open the thread and are never held.
