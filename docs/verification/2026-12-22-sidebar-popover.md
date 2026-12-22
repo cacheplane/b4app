@@ -1,0 +1,78 @@
+## 2026-12-22: The Mac sidebar's popover, and the cards' answer guards
+
+Checked on 2026-12-21 on a Mac running macOS 26.5, in this branch's worktree, at b277190e, the commit that adds the capture test (the last product code commit is bae80474). The commit that adds these records changes no code. The decisions are D-344 (the popover: 9cd28966, b704b773, 77b3bea4, 8f16bbba, 08153330 and bae80474) and D-343 (the cards' answer guards: 1757874a, 156d4fab and 89223b4b). D-343's fix had only its focused run before this, `swift test --filter 'Sidebar|CardContent|SnapshotTests'`, 188 tests in 15 suites passed; this gate is its gate. The tests ran against the fixture runtimes and a local PostgreSQL under `.build/postgres`; no live provider, hub or iPhone was involved.
+
+### The gate
+
+| Command | Result |
+| --- | --- |
+| `./Scripts/generate-project.sh` | project written |
+| `xcodebuild build -project B4App.xcodeproj -scheme B4App-macOS -destination 'platform=macOS'` | BUILD SUCCEEDED |
+| `xcodebuild build -project B4App.xcodeproj -scheme B4App-iOS -destination 'generic/platform=iOS Simulator'` | BUILD SUCCEEDED |
+| `swift format lint --strict` over every tracked Swift file | nothing printed |
+| process 1: `SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=8 swift test --skip-build --filter '^(WorkspaceStorageTests\|CoordinatorTests)\.' --skip "$discovery"` | 882 tests in 114 suites passed |
+| process 2: `SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=4 swift test --skip-build --filter "$discovery"` | 57 tests in 7 suites passed |
+| process 3: `swift test --skip-build --skip "^(WorkspaceStorageTests\|CoordinatorTests)\.\|$discovery"` | 2914 tests in 285 suites passed, on a fresh build; it crashed on the first one (below) |
+| process 4: `B4APP_TIMING=1 swift test --skip-build --filter 'ParserTimingTests\|CodeColouringTimingTests'` | 13 tests in 2 suites passed |
+| `./Scripts/test-ios-layout.sh` | 37 tests passed, none failed or skipped |
+| `Scripts/docs-index.sh --check` | well formed |
+
+**Process 3 crashed on the first build.** On the incremental build, processes 1, 2 and 4 passed and process 3 ended with signal 5 in `MirrorTransportTests.unservedCommandsSayDoneOnTheMac`, inside Foundation's JSON encoder, while the test encoded a command's parameters. Run alone once it crashed the same way, and so did process 3 run again. That test's object file was a day older than the `WorkspaceProtocol` module it was linked with, whose types had changed since, so it was taken for a stale build. This package's own build products were moved aside (the dependencies stayed), everything was built again from the same sources, and the test then passed alone and all four processes passed; those are the results in the table. No source was changed. CI has not run this commit.
+
+`CodexSessionPreviewTests.noResume`, which has timed out before, passed in both runs (2.8 s and 2.4 s). The Mac smoke suite was not run: UI automation needs the owner's authentication on this Mac. Its harness app and host were built for the look below, with the look's own uncommitted driver in them.
+
+`$discovery` is CI's pattern from the "Test" step of `.github/workflows/ci.yml`. The four processes are that step's four, one after another, after `swift build --build-tests`, against one PostgreSQL cluster that `B4APP_TEST_POSTGRES_DIR` kept running (started by one test, stopped afterwards).
+
+### The captures
+
+`ListSnapshotTests.theMacSidebarsPopoversShowTheirThreads` (in `Tests/WorkspaceUITests/SnapshotTests.swift`) draws five popovers in one column, each with its arrow where a row's centre puts it: `docs/screenshots/sidebar-popover-light.png` and `-dark.png` (`B4APP_SNAPSHOT_DIR=<dir> swift test --filter theMacSidebarsPopoversShowTheirThreads`). The briefs are stored as a read would store them, on a fixed clock, and `popoverContent` words them. Both files were looked at at full size:
+
+- *Build the release* (its card hidden): "Waiting 4 min", "Wants to run a command.", the chip `npm run build`, "in /Users/dev/app", "b4app · Codex", Allow once and Deny.
+- *Run the sidebar tests:* the working mark, "Working for 6 min", "swift test --filter Sidebar", no button.
+- *Rebuild the mirror index:* "Failed 29 min ago", "The turn failed.", Archive.
+- *Plan the schema migration and the order its steps run in:* the title on two lines, "Replied 15 min ago", an excerpt of four lines ending in "…", Archive.
+- *Draft the release notes:* no mark, "Last active 1 hr ago" at the leading edge, "No messages yet", "Marketing site · Codex", Archive.
+
+These two files are drawn with `ImageRenderer`, not with the window capture the other list pictures use: the first captures, made that way, had the popover's shadow above it. A small probe showed that `cacheDisplay` on a hosting view draws a SwiftUI shadow on the opposite side from the one its layer has. The shadow falls below the popover in these files and in the captures of the running app's window. In dark the fill is the background's own, so the popover stands off it by its line alone, as the design's numbers give.
+
+### The running Mac app
+
+The built `WorkspaceSmokeHost` on a fresh scratch root (its data and runtime directories inside it, `B4APP_DATA_DIR` and `B4APP_RUNTIME_DIR` set there for the app too) with the fake Codex, one fake process per connection, and `WorkspaceSmokeHarness.app`, the real `WorkspaceRootView`, at 1100 by 852: light, dark, dark with Reduce Motion, and light again. **The pointer was synthesized inside the app:** moves were sent to the views' tracking areas and clicks through the window's `sendEvent`. No real mouse was used. The captures are the app drawing its own window (`cacheDisplay`), so the sidebar is drawn without its glass. When a popover opened and closed was read from the model's peek count, logged with the time. Everything was stopped and the root removed afterwards; no real Codex thread was made.
+
+**The popover.** Seen in light and in dark unless said:
+
+| Looked for | Seen |
+| --- | --- |
+| Resting opens it after half a second | Yes. 0.51 to 0.56 s from the pointer's move to the popover, with nothing else running. |
+| A pass across the list without resting | Yes: every row crossed, about 0.12 s each, and none opened. |
+| Row to row with one open | Yes: it moved within 0.03 s with the new row's words. Light, single captures during the move: it was between the two rows, whole, its arrow with it, and then beside the new row. |
+| Crossing into the popover, then leaving both | Yes: open for a second with the pointer in it; closed 0.16 to 0.18 s after the pointer left. |
+| A click on the row, a scroll, losing key | Yes, each closed it at once. Losing key was another window of the app taking key; in light also the app being deactivated. No other app was brought forward. |
+| A window that is not key | Light: resting on a row opened none. |
+| The selected thread's row | Yes: none opened, after a click and after leaving and coming back. |
+| A working thread | Yes: "Working for 1 min" (5 min later on), "sleep 60", no button. |
+| A finished thread | Yes: "Replied 1 min ago" and the excerpt on four lines. Light, frame by frame: it opened with lines 1, 2 and 4 and Archive, then grew and the excerpt faded in. Archive moves down by the excerpt's height when it arrives. |
+| A failed thread already read, and a quiet one | Light: "Failed 7 min ago", "The turn failed."; and "Last active 7 min ago" with no mark. |
+| Archive | Yes: the popover closed at once; the row stayed for about half a second, then faded while the rows under it eased up. |
+| A dismissed card's row | Yes: ask, chip, directory, Allow once and Deny, dimmed for the first second. Light: a press on Allow once during that second did nothing (the request was still pending); a press after it was answered, and the fake replied "Command completed." The pressed button showed its spinner. |
+| The answered row leaves and the popover closes | **No.** See finding 2. |
+| Near the window's bottom edge | Light, at 652 pt high: a popover that would pass the edge moved up to stand 8 pt inside it, its arrow still at its row's centre. |
+| With the right panel open | Light, at the narrowest window that allows (1029 pt): the popover ends well short of the panel, so nothing was seen over it. |
+| Two windows, one closed with its popover open | Light: the peek count went to none as the window closed, and the other window's popover then opened and closed as usual (count one, then none). |
+| A row that slides under a resting pointer in a scroll | Light: with no pointer event after the scroll, none opened in 1.5 s; a move of 1 pt then opened it after the usual rest. What a real mouse is sent after a scroll was not seen. |
+| A right-click during the half-second rest | **The popover opens behind the menu.** See finding 1. |
+| Reduce Motion | Dark only, by replacing the answer `NSWorkspace` gives inside the harness's process; no system setting was changed. The working mark was still. The popover was at the new row in the first capture after a move (about 0.05 s), its words were there at full strength, and an archived row went at once. |
+
+**The answer guards (D-343).** Seen in light and in dark:
+
+- A command with a word longer than 24 characters (`/Users/dev/app/node_modules/.bin/eslint --fix`): its card offers Review and Deny (light), and so does its row's popover (dark). The popover is wider, so there the whole command happens to fit its two lines and the button is still Review.
+- An error banner appearing above the list moved the cards down 66 pt; Allow once, Deny and a question's choices were dimmed in the first capture after it and live again a second later. Open and Review stayed live. The banner was set in the model, not caused by a real failure; the dark run was the Reduce Motion one.
+
+**What the look found.** Nothing was fixed here.
+
+1. **A popover can open behind its row's context menu.** Rest the pointer on a plain row and open its menu within half a second. The menu opened 0.27 s after the pointer arrived, and the popover opened beside the row 0.29 s later, while the menu was up; it was still there when the menu went. Nothing in `PopoverHover` hears about the menu, and the window stays key under it. A popover already open when the menu opens stays open too. The menu was opened with a control-click: a right-button event made in the app carries button number 0 and is taken for a click, so a real right button was not seen. Light only.
+2. **After an answer the popover stays, and Archive can take Allow once's place.** The plan expected the answered row to leave and the popover to close. The thread is still a plain row (a finished one), so the popover stays with it and changes to "Replied just now", "Command completed." and Archive; it closes at the pointer's next move, if that is outside it. In dark the row moved two places down the list, the popover followed it, and Archive stood on the spot where Allow once had been pressed. Archive is never held, so a second press there would archive the thread. That second press was not made. To see it: hide the cards of three threads that need the owner, answer the newest from its popover and leave the pointer where it is.
+3. **A notice leaving the sidebar's footer moves the cards with their answers live.** With the list scrolled to its end and a two-line notice in the footer, taking the notice away moved every card down 42 pt at once, and Allow once was never dimmed. The notice arriving moved nothing: the list keeps its place and its last rows go under the footer. The hold does not watch the footer. Light only; this was there before this branch.
+4. **Not settled: a half-moved popover in some captures.** Captures taken in the same pass as a move, or in a run of captures with no pause between them, showed the popover's surface at the new place with its words at the old one or over one another. Single captures from 0.05 s after the move were whole every time (five of five). It may be only how the capture meets a view that is being updated; whether the screen ever shows such a frame is not known.
+
+**Not seen:** the feel of the open, move and close with a real mouse; the arrow and shadow over the real sidebar's glass; VoiceOver's speech, "Show details" and the row's actions (tests read the accessibility tree); a refused answer in a popover; Unarchive; signing out with a popover open; Reduce Motion in light.
