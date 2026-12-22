@@ -1519,6 +1519,11 @@ import WorkspaceProtocol
     #expect(DenseTranscript.doing(turn: turn(), items: []) == nil)
   }
 
+  /// An ended turn with open work and no items has no line, so nothing says what it is doing.
+  @Test func anEndedTurnWithOpenWorkAndNoItemsIsDoingNothing() {
+    #expect(DenseTranscript.doing(turn: turn(openWork: 1), items: []) == nil)
+  }
+
   private func launching(_ id: String, task: String?, status: String = "completed") -> DisplayItem {
     var launch = command(id, status: status, command: "npm run dev")
     if let task {

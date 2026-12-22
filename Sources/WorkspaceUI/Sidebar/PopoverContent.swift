@@ -40,7 +40,7 @@ struct PopoverContent: Equatable {
     /// A thread that needs the owner: the card's own ask, chip, directory and "and N more".
     case ask(CardContent)
     case words(String)
-    /// Not read yet, or the read failed: line 3 is not drawn.
+    /// Not read yet, the read failed, or the last reply is not one to quote: line 3 is not drawn.
     case none
   }
 
@@ -73,6 +73,11 @@ struct PopoverContent: Equatable {
   }
 
   static func of(_ input: Input) -> PopoverContent {
+    var input = input
+    // Details read before the thread's latest turn say nothing of it.
+    if let read = input.details?.turn?.id, let latest = input.thread.activity?.latestTurnId, read != latest {
+      input.details = nil
+    }
     let footer = [input.project, input.agent].compactMap { $0 }.joined(separator: " · ")
     return PopoverContent(
       state: input.state, statusLine: statusLine(input),
@@ -112,7 +117,11 @@ struct PopoverContent: Equatable {
       let doing = details.turn.flatMap { DenseTranscript.doing(turn: $0, items: details.steps) }
       return .words(doing ?? "Working")
     case .finished, .quiet:
-      return .words(details.excerpt ?? "No messages yet")
+      if let excerpt = details.excerpt { return .words(excerpt) }
+      // A reply the excerpt's screen refused comes as none too, so only a thread with no turn and no
+      // messages is said to have none.
+      let isEmpty = details.turn == nil && input.thread.activity?.hasMessagesWithoutTurn != true
+      return isEmpty ? .words("No messages yet") : .none
     // Approve and reply always need the owner, and failed is answered above.
     case .approve, .reply, .failed:
       return .none

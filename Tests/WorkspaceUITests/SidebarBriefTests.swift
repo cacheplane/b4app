@@ -502,25 +502,30 @@ private func drain(until condition: () -> Bool = { false }) async {
     await model.disconnect()
   }
 
-  /// A plain read already out does not stand in for the detailed one, and its reply arriving last
-  /// takes nothing away from it.
+  /// A plain read already out does not stand in for the detailed one, and its reply arriving last, a
+  /// failure or the requests, takes nothing away from it.
   @Test func aPlainReplyArrivingLateKeepsTheDetails() async throws {
-    let transport = ScriptedTransport()
     let r1 = request("r1", in: "ap")
-    transport.set(connections: [codex], threads: [approving("ap")])
-    transport.script(.threadBrief, [.hold, try detailed("ap", [r1], excerpt: "Ready.")])
-    let model = try await connected(transport)
-    try await waitUntil("plain read held") { transport.heldCount(.threadBrief) == 1 }
+    let late: [ScriptedTransport.Reply] = [
+      .failure(WorkspaceError(.internalError, "no brief")), try brief("ap", [r1]),
+    ]
+    for reply in late {
+      let transport = ScriptedTransport()
+      transport.set(connections: [codex], threads: [approving("ap")])
+      transport.script(.threadBrief, [.hold, try detailed("ap", [r1], excerpt: "Ready.")])
+      let model = try await connected(transport)
+      try await waitUntil("plain read held") { transport.heldCount(.threadBrief) == 1 }
 
-    model.beginPeek("ap")
-    try await waitUntil("details stored") { model.brief(for: "ap")?.details?.excerpt == "Ready." }
-    let stored = model.brief(for: "ap")
-    #expect(transport.release(.threadBrief, with: .failure(WorkspaceError(.internalError, "no brief"))))
-    await drain()
-    #expect(model.brief(for: "ap") == stored)
-    #expect(model.briefFailures["ap"] == nil)
-    #expect(detailsAsked(transport) == [false, true])
-    await model.disconnect()
+      model.beginPeek("ap")
+      try await waitUntil("details stored") { model.brief(for: "ap")?.details?.excerpt == "Ready." }
+      let stored = model.brief(for: "ap")
+      #expect(transport.release(.threadBrief, with: reply))
+      await drain()
+      #expect(model.brief(for: "ap") == stored)
+      #expect(model.briefFailures["ap"] == nil)
+      #expect(detailsAsked(transport) == [false, true])
+      await model.disconnect()
+    }
   }
 
   @Test func aPeeksReplyAfterThePeekEndedIsDropped() async throws {
@@ -541,7 +546,8 @@ private func drain(until condition: () -> Bool = { false }) async {
     await model.disconnect()
   }
 
-  /// The same for a blocked thread keeps the reply: its card wants the requests.
+  /// A blocked thread keeps a detailed reply that arrives after its peek ended: its card wants the
+  /// requests in it.
   @Test func aBlockedThreadKeepsAReplyThatOutlivedItsPeek() async throws {
     let transport = ScriptedTransport()
     let r1 = request("r1", in: "ap")

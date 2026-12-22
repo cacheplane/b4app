@@ -834,11 +834,11 @@ private final class BackgroundWindow: NSWindow {
           provenance: .live)
       ])
     store(threads[2])
-    store(
-      threads[3],
-      excerpt: "The migration keeps the old column for one more release. First the hub adds the new one and "
-        + "writes both, then the phone reads the new one, and the old one goes once no device that is still "
-        + "in use reads it. The mirror is rebuilt only on the phone, the next time it opens.")
+    let reply =
+      "The migration keeps the old column for one more release. First the hub adds the new one and "
+      + "writes both, then the phone reads the new one, and the old one goes once no device that is still "
+      + "in use reads it. The mirror is rebuilt only on the phone, the next time it opens."
+    store(threads[3], excerpt: reply)
     store(threads[4])
 
     let bodies = threads.map { model.popoverContent(for: $0).body }
@@ -849,6 +849,7 @@ private final class BackgroundWindow: NSWindow {
     #expect(card.buttons == [.allowOnce(requestId: "r1"), .deny(requestId: "r1")])
     #expect(bodies[1] == .words("swift test --filter Sidebar"))
     #expect(bodies[2] == .words("The turn failed."))
+    #expect(bodies[3] == .words(reply))
     #expect(bodies[4] == .words("No messages yet"))
     #expect(
       threads.map { model.popoverContent(for: $0).actions }.dropFirst() == [

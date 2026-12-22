@@ -164,9 +164,45 @@ import WorkspaceProtocol
   @Test func aThreadAtRestShowsItsLastReply() {
     for state in [ThreadState.finished, .quiet] {
       #expect(content(state, details: details(excerpt: "Done.")).body == .words("Done."), "\(state)")
-      #expect(content(state, details: details()).body == .words("No messages yet"), "\(state)")
       #expect(content(state).body == .none, "\(state)")
     }
+  }
+
+  /// "No messages yet" is only for a thread with no turn and no messages: a reply that is not quoted (it
+  /// failed the excerpt's screen) is still a reply, so nothing is said of it.
+  @Test func aThreadAtRestWithNoExcerptSaysSoOnlyWhenItHasNoMessages() {
+    var imported = thread()
+    imported.activity?.hasMessagesWithoutTurn = true
+    var bare = thread()
+    bare.activity = nil
+    for state in [ThreadState.finished, .quiet] {
+      #expect(content(state, details: details()).body == .words("No messages yet"), "\(state)")
+      #expect(content(state, thread: bare, details: details()).body == .words("No messages yet"), "\(state)")
+      #expect(content(state, details: details(turn: turn(.terminal))).body == .none, "\(state)")
+      #expect(content(state, thread: imported, details: details()).body == .none, "\(state)")
+      #expect(
+        content(state, thread: imported, details: details(excerpt: "Done.")).body == .words("Done."),
+        "\(state)")
+    }
+  }
+
+  /// Details read before the thread's latest turn say nothing of it: neither its start nor its words.
+  /// With either turn not known they stand.
+  @Test func detailsOfAnEarlierTurnAreIgnored() {
+    var moved = thread()
+    moved.activity?.latestTurnId = "t2"
+    let old = details(turn: turn(), steps: [command("swift test")], excerpt: "Done.")
+    #expect(content(.working, thread: moved, details: old).statusLine == "Working")
+    #expect(content(.working, thread: moved, details: old).body == .none)
+    #expect(content(.finished, thread: moved, details: old).body == .none)
+
+    var same = thread()
+    same.activity?.latestTurnId = "t1"
+    for thread in [same, thread()] {
+      #expect(content(.working, thread: thread, details: old).statusLine == "Working for 6 min")
+      #expect(content(.working, thread: thread, details: old).body == .words("swift test"))
+    }
+    #expect(content(.quiet, thread: moved, details: details(excerpt: "Done.")).body == .words("Done."))
   }
 
   // MARK: footer
@@ -185,6 +221,12 @@ import WorkspaceProtocol
     for state in [ThreadState.failed, .finished, .quiet] {
       #expect(content(state).actions == .archive, "\(state)")
       #expect(content(state, thread: thread(archived: true)).actions == .unarchive, "\(state)")
+    }
+    // Archived changes nothing while the thread works or needs the owner.
+    #expect(content(.working, thread: thread(archived: true)).actions == .none)
+    for state in [ThreadState.approve, .reply, .failed] {
+      let asks = content(state, thread: thread(archived: true), needsOwner: true, card: card)
+      #expect(asks.actions == .card(card.buttons), "\(state)")
     }
   }
 }
