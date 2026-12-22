@@ -539,6 +539,10 @@
       }
       #expect(model.selectedThreadId == nil)
       #expect(model.answerStates["r1"] == nil)
+      // The card itself still takes a click after its button took one.
+      held.click(at: title)
+      try await held.until("the thread, after a held click") { model.selectedThreadId == thread.id }
+      model.selectedThreadId = nil
       held.close()
 
       // The same for a button disabled while its own answer is on its way, with its spinner.
@@ -557,6 +561,9 @@
         return turns > 40
       }
       #expect(model.selectedThreadId == nil)
+      waiting.click(at: title)
+      try await waiting.until("the thread, after a waiting click") { model.selectedThreadId == thread.id }
+      model.selectedThreadId = nil
       waiting.close()
       model.answerStates["r1"] = nil
 
@@ -568,6 +575,45 @@
       live.click(at: title)
       try await live.until("the thread") { model.selectedThreadId == thread.id }
       live.close()
+
+      // Between the directory and the buttons is the card: a click there opens the thread, held or not.
+      for held in [true, false] {
+        model.selectedThreadId = nil
+        let card = screen(held: held)
+        try await card.until("the card") { card.has("thread-card") }
+        card.click(at: CGPoint(x: button.x, y: button.y - SidebarCard.buttonHeight / 2 - 4))
+        try await card.until("the thread, held \(held)") { model.selectedThreadId == thread.id }
+        card.close()
+      }
+      await model.disconnect()
+    }
+
+    /// A click on the card's words opens the thread after the card's content has been replaced, as it
+    /// does before: the new content is as much the card as the old.
+    @Test func aClickOnReplacedContentOpensTheThread() async throws {
+      let model = try await ListFixture.model()
+      let thread = try #require(model.threads.first { $0.id == "asks" })
+      Self.route(["r1"], of: thread, in: model)
+      let shown = ShownContent(.fallback(reason: "Waiting for your approval"))
+      let screen = HostedScreen(
+        ContentProbe(model: model, thread: thread, shown: shown)
+          .padding(.horizontal, ThreadRow.sidebarPadding).frame(width: LLA.Metrics.sidebarWidth),
+        size: CGSize(width: 240, height: 200))
+      defer { screen.close() }
+      try await screen.until("the card") { screen.has("thread-card") }
+      shown.content = Self.command()
+      try await screen.until("the command") { screen.label("thread-card")?.contains("npm test") == true }
+      // The ask's line, under the header.
+      let ask = CGPoint(
+        x: ThreadRow.sidebarPadding + SidebarCard.padding + SidebarCard.indent + 20,
+        y: SidebarCard.padding + SidebarCard.headerHeight + SidebarCard.askSpacing + SidebarCard.askLine / 2)
+      var turns = 0
+      try await screen.until("the new content to settle") {
+        turns += 1
+        return turns > 60
+      }
+      screen.click(at: ask)
+      try await screen.until("the thread") { model.selectedThreadId == thread.id }
       await model.disconnect()
     }
 
@@ -724,6 +770,24 @@
         #expect(ids.isDisjoint(with: ["allow-once", "allow-wider", "deny"]), "\(ids)")
       }
       await model.disconnect()
+    }
+  }
+
+  /// The content `ContentProbe` gives its card.
+  @MainActor @Observable private final class ShownContent {
+    var content: CardContent
+    init(_ content: CardContent) { self.content = content }
+  }
+
+  /// A card whose content a test changes while it is on screen.
+  private struct ContentProbe: View {
+    let model: WorkspaceModel
+    let thread: ConversationThread
+    let shown: ShownContent
+
+    var body: some View {
+      SidebarCard(model: model, thread: thread, project: nil, content: shown.content, edge: .rest)
+        .animation(.easeOut(duration: 0.05), value: shown.content)
     }
   }
 
