@@ -224,6 +224,31 @@ nonisolated struct HistoricalActionCase: Sendable {
 }
 
 @MainActor @Suite(.serialized) struct AgentProtocolHistoricalActionTests {
+  @Test func macStopRefreshesTheFinishedTurn() async throws {
+    let transport = ScriptedTransport()
+    var connection = HistoricalActionFixture.staged(owner: nil)
+    connection.peerProfile = .b4
+    connection.b4Mode = .attachedLocal
+    let running = HistoricalActionFixture.read(connection, status: .running)
+    let completed = HistoricalActionFixture.read(connection, active: false)
+    let model = try await Phone.macModel(transport, threads: [running.thread], connections: [connection])
+    defer { Task { await model.disconnect() } }
+    model.allowsProtocolExecution = { _ in true }
+    transport.setRead(running)
+    await model.openThread(id: running.thread.id)
+    let turn = try #require(model.detail?.activeTurn)
+    model.composerText = "next message"
+    transport.setRead(completed)
+    transport.script(.turnInterrupt, [PhoneFixture.sent(try #require(completed.turns.first))])
+    await model.stop()
+    let calls = transport.recorded(.turnInterrupt)
+    #expect(calls.count == 1)
+    #expect(calls.first?.params["expectedTurnId"] == .string(turn.id))
+    #expect(model.detail?.turns.last?.outcome == .completed)
+    #expect(model.detail?.activeTurn == nil)
+    #expect(model.lastError == nil && model.composerText == "next message")
+  }
+
   @Test(arguments: HistoricalActionFixture.unavailableIds)
   func historicalAndStagedControlsAreUnavailableWithoutAHostFailure(id: String) async throws {
     try await HistoricalActionFixture.withModel(phone: true, selected: id) { model, _, _ in

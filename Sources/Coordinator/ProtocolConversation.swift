@@ -207,14 +207,25 @@ extension SessionService {
     }
   }
 
-  func stopProtocolTurn(_ thread: ConversationThread, operationId: String?) async throws -> TurnSend.Result {
+  func stopProtocolTurn(
+    _ thread: ConversationThread, expectedTurnId: String?, operationId: String?
+  ) async throws -> TurnSend.Result {
     // Leave time to persist and return within the Mac's 30-second mutation deadline.
     let deadline = ProcessInfo.processInfo.systemUptime + 25
     guard let operationId, let id = UUID(uuidString: operationId) else { throw Self.recoveryRefusal }
+    let changed = WorkspaceError(
+      .protocolInvalid, "The active run changed or finished. Refresh this thread.",
+      details: ["reason": "stop_target_changed"])
     guard let active = try db.activeTurn(threadId: thread.id) else {
+      if let expectedTurnId, let saved = try db.turn(id: expectedTurnId),
+        saved.threadId == thread.id, saved.status == .terminal
+      {
+        return TurnSend.Result(turn: saved)
+      }
       throw WorkspaceError(
         .notFound, "No turn is active on this thread.", details: ["reason": "stop_inactive"])
     }
+    guard expectedTurnId == nil || expectedTurnId == active.id else { throw changed }
     guard let root = active.nativeTurnId else {
       throw WorkspaceError(
         .cancellationUnconfirmed,
@@ -267,19 +278,28 @@ extension SessionService {
       }
       image = fresh
     }
+    let target = StopTarget(thread: native, image: image, deadline: deadline)
     guard try db.activeTurn(threadId: thread.id)?.id == active.id,
       image.generation.rawValue == generation, image.maintenance == nil,
       let turn = image.turn, turn.turnID.rawValue.uuidString.lowercased() == root,
       let run = image.run, run.runID == turn.currentRunID, run.turnID == turn.turnID,
       turn.state == .running || turn.state == .waiting
     else {
-      throw WorkspaceError(
-        .protocolInvalid, "The active run changed or finished. Refresh this thread.",
-        details: ["reason": "stop_target_changed"])
+      // The observer may have committed the end during the read. If only the peer saw it,
+      // reconcile the original submission through its receipt. Never cancel a successor.
+      if image.maintenance == nil, image.turn?.turnID.rawValue.uuidString.lowercased() == root,
+        image.turn?.state == .completed, let submission = UUID(uuidString: active.operationId),
+        try db.activeTurn(threadId: thread.id)?.id == active.id
+      {
+        _ = try await checkStagedProtocolOperation(
+          current.thread.projection, id: submission, via: link, stopTarget: target)
+      }
+      guard let saved = try db.turn(id: active.id), saved.status == .terminal else { throw changed }
+      return TurnSend.Result(turn: saved)
     }
     let result = try await stagedProtocolOperation(
       current.thread.projection, id: id, action: .stop(run: run.runID.rawValue), attempt: .submit,
-      via: link, stopTarget: StopTarget(thread: native, image: image, deadline: deadline))
+      via: link, stopTarget: target)
     guard result.status == .stopping, let saved = try db.turn(id: active.id) else {
       throw WorkspaceError(
         .cancellationUnconfirmed, "Refresh this thread to check whether the turn stopped.",

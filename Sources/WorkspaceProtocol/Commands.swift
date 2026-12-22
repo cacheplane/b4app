@@ -624,7 +624,13 @@ public enum BackgroundTaskStop: WorkspaceCommand {
 public enum TurnInterrupt: WorkspaceCommand {
   public struct Params: Codable, Sendable, Equatable {
     public var threadId: String
+    /// The local turn shown by the Mac's Agent Protocol composer at the time of Stop.
+    public var expectedTurnId: String?
     public init(threadId: String) { self.threadId = threadId }
+    public init(threadId: String, expectedTurnId: String?) {
+      self.threadId = threadId
+      self.expectedTurnId = expectedTurnId
+    }
   }
   public typealias Result = TurnSend.Result
   public static let method = Method.turnInterrupt

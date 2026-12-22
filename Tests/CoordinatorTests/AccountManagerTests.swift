@@ -606,10 +606,11 @@ private let acme = AuthSession(
     }
   }
 
-  @Test func protocolCoordinatorRequiresObservationAndReconcilesWithoutResending() async throws {
+  @Test(arguments: [false, true])
+  func protocolCoordinatorRequiresObservationAndReconcilesWithoutResending(finishFirst: Bool) async throws {
     let rig = try await Self.protocolRig()
     defer { Task { await rig.close() } }
-    try await ProtocolOperationTests.verifyCoordinator(in: rig.accounts.scope())
+    try await ProtocolOperationTests.verifyCoordinator(in: rig.accounts.scope(), finishFirst: finishFirst)
   }
 
   @Test func protocolCoordinatorCollectsTheWholePermissionBatch() async throws {
