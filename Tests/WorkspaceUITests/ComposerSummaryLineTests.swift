@@ -327,6 +327,18 @@
       }
     }
 
+    /// Scrolls the window's first scroll view down by `points`.
+    func scroll(by points: CGFloat) throws {
+      func find(_ view: NSView) -> NSScrollView? {
+        (view as? NSScrollView) ?? view.subviews.lazy.compactMap(find).first
+      }
+      let scroll = try #require(find(window.host))
+      var origin = scroll.contentView.bounds.origin
+      origin.y += points
+      scroll.contentView.scroll(to: origin)
+      scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
     private var entered: Set<ObjectIdentifier> = []
 
     /// The pointer moved to `point`, in the hosted view's points from its top-left corner: each tracking

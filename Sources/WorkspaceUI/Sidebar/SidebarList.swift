@@ -161,20 +161,28 @@ struct SidebarList: View {
     }
     .redraws(atEndOf: hold, ended: $holdEnded)
     .onChange(of: held, initial: true) { _, held in peek?.listHeld = held }
-    // A popover closes once its row is gone or a card, or its thread is selected.
-    .onChange(of: PopoverRows(items, selected: model.selectedThreadId), initial: true) { _, rows in
-      peek?.hover.rowsChanged(rows.threadIds, selected: rows.selected)
+    // A popover closes once its row is gone or a card, or its thread is selected or no longer needs the
+    // owner.
+    .onChange(
+      of: PopoverRows(items, selected: model.selectedThreadId, heldCard: model.heldCardThreadId),
+      initial: true
+    ) { _, rows in
+      peek?.hover.rowsChanged(rows.threadIds, selected: rows.selected, needingOwner: rows.needingOwner)
     }
-    .onDisappear { peek?.hover.rowsChanged([], selected: nil) }
+    .onDisappear { peek?.hover.rowsChanged([], selected: nil, needingOwner: []) }
   }
 
-  /// The rows that can have a popover, never a card, and the selection.
+  /// The rows that can have a popover, never a card, which of them need the owner, and the selection.
   private struct PopoverRows: Equatable {
     var threadIds: Set<String> = []
+    var needingOwner: Set<String> = []
     var selected: String?
 
-    init(_ items: [SidebarLayout.Item], selected: String?) {
-      for case .row(let thread, _) in items { threadIds.insert(thread.id) }
+    init(_ items: [SidebarLayout.Item], selected: String?, heldCard: String?) {
+      for case .row(let thread, _) in items {
+        threadIds.insert(thread.id)
+        if SidebarLayout.needsOwner(thread, heldCard: heldCard) { needingOwner.insert(thread.id) }
+      }
       self.selected = selected
     }
   }
@@ -251,9 +259,10 @@ struct AnswerHold {
   enum Watched: Equatable {
     /// The list, and what is drawn above it.
     case list(SidebarList.Motion, above: SidebarList.Above)
-    /// A popover, or a row that offers the popover's actions: whose it is, what it asks and what it
-    /// offers.
-    case popover(threadId: String, body: PopoverContent.Body, actions: PopoverContent.Actions)
+    /// A popover, or a row that offers the popover's actions: whose it is, what it asks, what it offers
+    /// and the words of its refused answer.
+    case popover(
+      threadId: String, body: PopoverContent.Body, actions: PopoverContent.Actions, refusal: String?)
   }
 
   var interval: TimeInterval = AnswerHold.interval

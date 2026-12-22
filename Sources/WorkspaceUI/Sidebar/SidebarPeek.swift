@@ -1,6 +1,10 @@
 import SwiftUI
 import WorkspaceProtocol
 
+#if os(macOS)
+  import AppKit
+#endif
+
 /// One window's popover: which row's is open, and where that row is.
 @MainActor @Observable final class SidebarPeek {
   var hover = PopoverHover()
@@ -23,6 +27,9 @@ import WorkspaceProtocol
     isKey = key
     if !key { hover.dismiss() }
   }
+
+  /// A menu opened, a row's own among them: a popover neither opens nor stays behind it.
+  func menuOpened() { hover.dismiss() }
 
   /// Tells the model which thread the popover shows now, nil for none: one `beginPeek` when it starts
   /// showing a thread and one `endPeek` when it stops. A sign-out in between already cleared the
@@ -91,7 +98,8 @@ nonisolated enum PopoverPlacement {
         if let shown {
           let origin = proxy.frame(in: .global).origin
           PopoverStand(row: shown.row.offsetBy(dx: -origin.x, dy: -origin.y)) {
-            // What a popover says changes at once when it moves to another row; only its place eases.
+            // Only the popover's place eases when it moves to another row. Its words are the new row's at
+            // once, but for what the thread says, which fades in as on any change (`SidebarPopover`).
             SidebarPopover(model: model, thread: shown.thread, answersHeld: peek.listHeld) {
               peek.hover.dismiss()
             }
@@ -107,6 +115,9 @@ nonisolated enum PopoverPlacement {
       .ignoresSafeArea()
       .onChange(of: shown?.thread.id, initial: true) { _, id in peek.show(id, in: model) }
       .onChange(of: activeState, initial: true) { _, state in peek.windowIsKey(state == .key) }
+      .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
+        peek.menuOpened()
+      }
       .onDisappear { peek.close(in: model) }
       .task(id: peek.hover.deadline) {
         while let deadline = peek.hover.deadline {

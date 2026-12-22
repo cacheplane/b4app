@@ -20,6 +20,8 @@ struct PopoverHover: Equatable {
   /// nothing until the pointer has left it and entered again.
   private var pointerRow: String?
   private var pointerInPopover = false
+  /// The rows whose thread needed the owner when the rows last changed.
+  private var needingOwner: Set<String> = []
 
   /// When `tick` next has something to do, if it does.
   var deadline: Date? {
@@ -54,7 +56,7 @@ struct PopoverHover: Equatable {
     }
   }
 
-  /// A row was clicked, the list scrolled, or the window stopped being key.
+  /// A row was clicked, the list scrolled, a menu opened, or the window stopped being key.
   mutating func dismiss() {
     shown = nil
     pending = nil
@@ -73,12 +75,17 @@ struct PopoverHover: Equatable {
     }
   }
 
-  /// The rows the list draws now, and the selection: closes a popover whose row is gone or selected.
-  mutating func rowsChanged(_ threadIds: Set<String>, selected: String?) {
+  /// The rows the list draws now, the selection, and which of the rows need the owner: closes a popover
+  /// whose row is gone or selected, and one whose thread has stopped needing the owner. Its answers are
+  /// done with, and what it would offer next must not take the place of the button just pressed.
+  mutating func rowsChanged(_ threadIds: Set<String>, selected: String?, needingOwner: Set<String>) {
     func mayShow(_ threadId: String) -> Bool {
       threadIds.contains(threadId) && threadId != selected
     }
-    if let shown, !mayShow(shown) { dismiss() }
+    if let shown, !mayShow(shown) || (self.needingOwner.contains(shown) && !needingOwner.contains(shown)) {
+      dismiss()
+    }
+    self.needingOwner = needingOwner
     if case .open(let threadId, _) = pending, !mayShow(threadId) { pending = nil }
     // A row that is gone may never send its leave.
     if let row = pointerRow, !threadIds.contains(row) { pointerRow = nil }

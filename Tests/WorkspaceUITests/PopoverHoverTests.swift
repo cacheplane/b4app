@@ -186,7 +186,7 @@ import Testing
     #expect(hover.shown == nil)
 
     hover = openOnA()
-    hover.rowsChanged(["A", "B"], selected: "A")
+    hover.rowsChanged(["A", "B"], selected: "A", needingOwner: [])
     #expect(hover.shown == nil)
   }
 
@@ -194,7 +194,7 @@ import Testing
     for (rows, selected) in [(["A", "B"], "A"), (["B"], nil)] as [(Set<String>, String?)] {
       var hover = PopoverHover()
       hover.rowHover("A", inside: true, selected: nil, now: start)
-      hover.rowsChanged(rows, selected: selected)
+      hover.rowsChanged(rows, selected: selected, needingOwner: [])
       #expect(hover.deadline == nil)
       hover.tick(now: at(1))
       #expect(hover.shown == nil)
@@ -221,7 +221,7 @@ import Testing
 
   @Test func aRowThatIsGoneClosesItsPopover() {
     var hover = openOnA()
-    hover.rowsChanged(["B"], selected: nil)
+    hover.rowsChanged(["B"], selected: nil, needingOwner: [])
     #expect(hover.shown == nil)
     #expect(hover.deadline == nil)
   }
@@ -229,8 +229,65 @@ import Testing
   @Test func rowsThatStillHoldItChangeNothing() {
     var hover = openOnA()
     let before = hover
-    hover.rowsChanged(["A"], selected: "B")
+    hover.rowsChanged(["A"], selected: "B", needingOwner: [])
     #expect(hover == before)
+  }
+
+  // MARK: A thread that stops needing the owner
+
+  /// The popover answered its request: it closes rather than offer something else in the same place, and
+  /// the pointer still on its row opens nothing until it has left and come back.
+  @Test func aThreadThatStopsNeedingTheOwnerClosesItsPopover() {
+    var hover = PopoverHover()
+    hover.rowsChanged(["A", "B"], selected: nil, needingOwner: ["A", "B"])
+    hover.rowHover("A", inside: true, selected: nil, now: start)
+    hover.tick(now: at(0.5))
+    #expect(hover.shown == "A")
+    hover.rowsChanged(["A", "B"], selected: nil, needingOwner: ["B"])
+    #expect(hover.shown == nil)
+    #expect(hover.deadline == nil)
+
+    hover.rowHover("A", inside: true, selected: nil, now: at(1))
+    hover.tick(now: at(5))
+    #expect(hover.shown == nil)
+    hover.rowHover("A", inside: false, selected: nil, now: at(6))
+    hover.rowHover("A", inside: true, selected: nil, now: at(7))
+    hover.tick(now: at(7.5))
+    #expect(hover.shown == "A")
+  }
+
+  /// Another request on the same row, or another thread that is done, leaves the popover open.
+  @Test func aThreadThatStillNeedsTheOwnerKeepsItsPopover() {
+    var hover = PopoverHover()
+    hover.rowsChanged(["A", "B"], selected: nil, needingOwner: ["A", "B"])
+    hover.toggle("A", selected: nil)
+    hover.rowsChanged(["A", "B", "C"], selected: nil, needingOwner: ["A", "B"])
+    hover.rowsChanged(["A", "B", "C"], selected: nil, needingOwner: ["A"])
+    #expect(hover.shown == "A")
+  }
+
+  /// A thread that never needed the owner while it was shown is not closed by the rule, nor is one that
+  /// begins to: only one that then stops.
+  @Test func aThreadThatNeverNeededTheOwnerIsNotClosed() {
+    var hover = PopoverHover()
+    hover.rowsChanged(["A", "B"], selected: nil, needingOwner: ["B"])
+    hover.toggle("A", selected: nil)
+    hover.rowsChanged(["A", "B"], selected: nil, needingOwner: [])
+    #expect(hover.shown == "A")
+    hover.rowsChanged(["A", "B"], selected: nil, needingOwner: ["A"])
+    #expect(hover.shown == "A")
+    hover.rowsChanged(["A", "B"], selected: nil, needingOwner: [])
+    #expect(hover.shown == nil)
+  }
+
+  /// What counts is the thread shown now, not the one the popover came from.
+  @Test func movingToAThreadThatNeedsNothingIsNotClosedByTheOneItLeft() {
+    var hover = PopoverHover()
+    hover.rowsChanged(["A", "B"], selected: nil, needingOwner: ["A"])
+    hover.toggle("A", selected: nil)
+    hover.rowHover("B", inside: true, selected: nil, now: start)
+    hover.rowsChanged(["A", "B"], selected: nil, needingOwner: [])
+    #expect(hover.shown == "B")
   }
 
   // MARK: Show details
@@ -295,8 +352,8 @@ import Testing
   /// Its leave was never sent; the next enter counts as a new one.
   @Test func aRowThatGoesAndComesBackUnderThePointerOpensAfterTheUsualRest() {
     var hover = openOnA()
-    hover.rowsChanged(["B"], selected: nil)
-    hover.rowsChanged(["A", "B"], selected: nil)
+    hover.rowsChanged(["B"], selected: nil, needingOwner: [])
+    hover.rowsChanged(["A", "B"], selected: nil, needingOwner: [])
     #expect(hover.shown == nil)
     hover.rowHover("A", inside: true, selected: nil, now: at(2))
     #expect(hover.shown == nil)

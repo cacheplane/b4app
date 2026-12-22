@@ -138,9 +138,17 @@ struct SidebarRow: View {
     return ThreadRow.accessibilityLabel(model: model, thread: thread, accessories: accessories)
   }
 
+  /// The words of the refused answer to the request the popover shows, which the row speaks.
+  private func refusal(in content: PopoverContent) -> String? {
+    guard case .ask(let card) = content.body, let id = card.requestId else { return nil }
+    return SidebarCard.refusal(model.shownAnswerState(requestId: id))?.label
+  }
+
   /// What the popover's buttons do, noting what they answer for the hold.
   private func popoverActions(_ content: PopoverContent) -> [(title: String, run: () -> Void)] {
-    hold.note(.popover(threadId: thread.id, body: content.body, actions: content.actions))
+    hold.note(
+      .popover(
+        threadId: thread.id, body: content.body, actions: content.actions, refusal: refusal(in: content)))
     switch content.actions {
     case .card(let buttons):
       return buttons.map { button in

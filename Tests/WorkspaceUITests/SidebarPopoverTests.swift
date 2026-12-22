@@ -2,6 +2,7 @@
   import AppKit
   import Foundation
   import SwiftUI
+  import Synchronization
   import Testing
   import WorkspaceProtocol
 
@@ -12,9 +13,10 @@
   @Suite(.serialized) @MainActor struct SidebarPopoverTests {
     private static func popover(
       _ model: WorkspaceModel, _ thread: ConversationThread, held: Bool = false, interval: TimeInterval = 0,
-      close: @escaping () -> Void = {}
+      tick: TimeInterval = 60, close: @escaping () -> Void = {}
     ) -> SidebarPopover {
-      SidebarPopover(model: model, thread: thread, answersHeld: held, holdInterval: interval, close: close)
+      SidebarPopover(
+        model: model, thread: thread, answersHeld: held, holdInterval: interval, tick: tick, close: close)
     }
 
     private static func size<V: View>(_ view: V) -> CGSize {
@@ -83,7 +85,7 @@
 
     private static func isEnabled(_ title: String, in screen: HostedScreen) throws -> Bool {
       let button = try #require(screen.elements.first { $0.role == .button && $0.label == title })
-      return try #require(button.object.isAccessibilityEnabled?())
+      return try #require(button.object.isAccessibilityEnabled?() as Bool?)
     }
 
     /// Lets what a press started have its turn.
@@ -359,9 +361,13 @@
       let card = CardContent(
         ask: "Wants to run a command.", buttons: [.allowOnce(requestId: "r1")], requestId: "r1")
       var hold = AnswerHold()
-      func note(_ id: String, _ body: PopoverContent.Body, _ actions: PopoverContent.Actions, at: Double) {
+      func note(
+        _ id: String, _ body: PopoverContent.Body, _ actions: PopoverContent.Actions, refusal: String? = nil,
+        at: Double
+      ) {
         hold.note(
-          .popover(threadId: id, body: body, actions: actions), now: start.addingTimeInterval(at))
+          .popover(threadId: id, body: body, actions: actions, refusal: refusal),
+          now: start.addingTimeInterval(at))
       }
       note("a", .ask(card), .card(card.buttons), at: 0)
       note("a", .ask(card), .card(card.buttons), at: 10)
@@ -371,6 +377,49 @@
       note("b", .ask(card), .card([.open]), at: 30)
       #expect(hold.holds(now: start.addingTimeInterval(30.9)))
       #expect(!hold.holds(now: start.addingTimeInterval(31)))
+      note("b", .ask(card), .card([.open]), refusal: "Refused.", at: 40)
+      #expect(hold.holds(now: start.addingTimeInterval(40.9)))
+      #expect(!hold.holds(now: start.addingTimeInterval(41)))
+    }
+
+    /// A refusal arriving changes what the popover says, so its answers are held from the pass that draws
+    /// it, as a card's are.
+    @Test func aRefusalArrivingHoldsThePopoversAnswers() async throws {
+      let (model, thread) = try await Self.dismissed()
+      Self.store(model, thread, requests: [Self.approval("r1")])
+      let screen = Self.screen(Self.popover(model, thread, interval: 0.6))
+      defer { screen.close() }
+      try await screen.until("the first hold's end") {
+        (try? Self.isEnabled("Allow once", in: screen)) == true
+      }
+      let words = "The runtime refused the answer."
+      model.answerStates["r1"] = .failed(words)
+      try screen.layout("the refusal") { Self.draws(words, in: screen) }
+      #expect(try !Self.isEnabled("Allow once", in: screen))
+      #expect(try !Self.isEnabled("Deny", in: screen))
+      try await screen.until("the hold's end") { (try? Self.isEnabled("Allow once", in: screen)) == true }
+      await model.disconnect()
+    }
+
+    /// The status line is read again as time passes, with nothing else having changed, and its new words
+    /// hold nothing.
+    @Test func theStatusLineTicksAndHoldsNothing() async throws {
+      let (model, thread) = try await Self.dismissed()
+      Self.store(model, thread, requests: [Self.approval("r1")])
+      let clock = PopoverClock(model.now())
+      model.now = { clock.now }
+      let screen = Self.screen(Self.popover(model, thread, interval: 0.6, tick: 0.05))
+      defer { screen.close() }
+      try await screen.until("the first hold's end") {
+        (try? Self.isEnabled("Allow once", in: screen)) == true
+      }
+      #expect(Self.draws("Waiting 4 min", in: screen))
+      clock.advance(by: 180)
+      let late = Date.now.addingTimeInterval(5)
+      try await screen.until("a tick") { Self.draws("Waiting 7 min", in: screen) || Date.now > late }
+      #expect(Self.draws("Waiting 7 min", in: screen))
+      #expect(try Self.isEnabled("Allow once", in: screen))
+      await model.disconnect()
     }
 
     @Test func aRefusalIsDrawnInThePopover() async throws {
@@ -539,6 +588,49 @@
       #expect(peek.hover.shown == nil)
     }
 
+    /// A menu opening ends a rest, and closes an open popover; the row under the resting pointer opens
+    /// nothing until the pointer has left it and come back.
+    @Test func aMenuOpeningEndsTheRestAndClosesThePopover() {
+      let peek = SidebarPeek()
+      func later() { peek.hover.tick(now: .now.addingTimeInterval(10)) }
+      peek.rowHover("a", inside: true, selected: nil)
+      peek.menuOpened()
+      #expect(peek.hover.deadline == nil)
+      later()
+      #expect(peek.hover.shown == nil)
+
+      peek.rowHover("a", inside: false, selected: nil)
+      peek.rowHover("a", inside: true, selected: nil)
+      later()
+      #expect(peek.hover.shown == "a")
+      peek.menuOpened()
+      #expect(peek.hover.shown == nil)
+      peek.rowHover("a", inside: true, selected: nil)
+      later()
+      #expect(peek.hover.shown == nil)
+      peek.rowHover("a", inside: false, selected: nil)
+      peek.rowHover("a", inside: true, selected: nil)
+      later()
+      #expect(peek.hover.shown == "a")
+    }
+
+    /// The layer hears of any menu that opens, by the notification AppKit posts for it.
+    @Test func theLayerHearsAMenuOpen() async throws {
+      let model = try await ListFixture.model()
+      let peek = SidebarPeek()
+      peek.rowFrames = ["unread": CGRect(x: 8, y: 100, width: 224, height: 30)]
+      let screen = HostedScreen(Window(model: model, peek: peek) {}, size: CGSize(width: 900, height: 600))
+      defer { screen.close() }
+      peek.hover.toggle("unread", selected: nil)
+      try await screen.until("the popover") { screen.has("thread-popover") }
+      NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: NSMenu())
+      #expect(peek.hover.shown == nil)
+      let drawn = Date.now.addingTimeInterval(0.2)
+      try await screen.until("a few passes") { Date.now > drawn }
+      #expect(!screen.has("thread-popover"))
+      await model.disconnect()
+    }
+
     /// The layer's clock closes a popover the pointer has left.
     @Test func theLayerTicksAtTheDeadline() async throws {
       let model = try await ListFixture.model()
@@ -555,6 +647,15 @@
       #expect(peek.hover.deadline == nil)
       await model.disconnect()
     }
+  }
+
+  /// A clock a test moves. The model's `now` reads it, so moving it announces nothing, as real time does
+  /// not.
+  private nonisolated final class PopoverClock: Sendable {
+    private let time: Mutex<Date>
+    init(_ start: Date) { time = Mutex(start) }
+    var now: Date { time.withLock { $0 } }
+    func advance(by seconds: TimeInterval) { time.withLock { $0.addTimeInterval(seconds) } }
   }
 
   /// Whether `LayerProbe` draws its layer.

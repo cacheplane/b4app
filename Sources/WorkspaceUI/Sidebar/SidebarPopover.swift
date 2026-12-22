@@ -15,6 +15,8 @@ struct SidebarPopover: View {
   @State private var hold: AnswerHoldBox
   /// The change whose hold has run out: set only to draw the popover again with its buttons live.
   @State private var holdEnded: Date?
+  /// How often the status line's time is read again.
+  private let tick: TimeInterval
   @Environment(\.showDetail) private var showDetail
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -25,14 +27,16 @@ struct SidebarPopover: View {
       model: model, thread: thread, answersHeld: answersHeld, holdInterval: AnswerHold.interval, close: close)
   }
 
-  /// `holdInterval` is how long a change holds the answer buttons; only a test gives another.
+  /// `holdInterval` is how long a change holds the answer buttons, and `tick` how often the time is read;
+  /// only a test gives others.
   init(
     model: WorkspaceModel, thread: ConversationThread, answersHeld: Bool, holdInterval: TimeInterval,
-    close: @escaping () -> Void
+    tick: TimeInterval = 60, close: @escaping () -> Void
   ) {
     self.model = model
     self.thread = thread
     self.answersHeld = answersHeld
+    self.tick = tick
     self.close = close
     _hold = State(initialValue: AnswerHoldBox(interval: holdInterval))
   }
@@ -56,34 +60,37 @@ struct SidebarPopover: View {
 
   var body: some View {
     let content = model.popoverContent(for: thread)
-    let held = isHeld(for: content)
     let requestId = requestId(of: content)
-    VStack(alignment: .leading, spacing: 0) {
-      HStack(spacing: Self.markSpacing) {
-        if content.state != .quiet { ThreadMark(state: content.state, acknowledged: true) }
-        small(content.statusLine)
+    let refusal = requestId.flatMap { SidebarCard.refusal(model.shownAnswerState(requestId: $0)) }
+    let held = isHeld(for: content, refusal: refusal)
+    // The status line's time is relative to `model.now()`, which nothing announces, so it is read again
+    // every minute.
+    TimelineView(.periodic(from: .now, by: tick)) { _ in
+      VStack(alignment: .leading, spacing: 0) {
+        HStack(spacing: Self.markSpacing) {
+          if content.state != .quiet { ThreadMark(state: content.state, acknowledged: true) }
+          small(model.popoverContent(for: thread).statusLine)
+        }
+        .frame(height: Self.smallLine)
+        Text(content.title)
+          .font(LLAFont.sans(13, weight: .semibold, relativeTo: .body))
+          .lineHeight(.exact(points: Self.titleLine))
+          .foregroundStyle(LLA.Color.ink)
+          .lineLimit(Self.titleLines)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.top, Self.titleSpacing)
+        // One view per body, so new words fade in and never turn into one another.
+        said(content.body)
+          .id(content.body)
+          .transition(SidebarMotion.contentTransition(reduceMotion: reduceMotion))
+        if let footer = content.footer { small(footer).padding(.top, Self.footerSpacing) }
+        buttons(content.actions, held: held)
+        if let refusal { CardRefusal(refusal: refusal) }
       }
-      .frame(height: Self.smallLine)
-      Text(content.title)
-        .font(LLAFont.sans(13, weight: .semibold, relativeTo: .body))
-        .lineHeight(.exact(points: Self.titleLine))
-        .foregroundStyle(LLA.Color.ink)
-        .lineLimit(Self.titleLines)
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.top, Self.titleSpacing)
-      // One view per body, so new words fade in and never turn into one another.
-      said(content.body)
-        .id(content.body)
-        .transition(SidebarMotion.contentTransition(reduceMotion: reduceMotion))
-      if let footer = content.footer { small(footer).padding(.top, Self.footerSpacing) }
-      buttons(content.actions, held: held)
-      if let refusal = requestId.flatMap({ SidebarCard.refusal(model.shownAnswerState(requestId: $0)) }) {
-        CardRefusal(refusal: refusal)
-      }
+      // Zero-length: the popover takes its new height at once while the words fade on their own clock. (A
+      // transition runs only in an animated change.)
+      .animation(.linear(duration: 0), value: content.body)
     }
-    // Zero-length: the popover takes its new height at once while the words fade on their own clock. (A
-    // transition runs only in an animated change.)
-    .animation(.linear(duration: 0), value: content.body)
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(.horizontal, Self.padding.width)
     .padding(.vertical, Self.padding.height)
@@ -98,12 +105,14 @@ struct SidebarPopover: View {
     .redraws(atEndOf: hold, ended: $holdEnded)
   }
 
-  /// Notes what this pass draws and says whether the answers are held. The status line is not noted: a
-  /// minute passing moves nothing.
-  private func isHeld(for content: PopoverContent) -> Bool {
+  /// Notes what this pass draws, a refusal's words among it, and says whether the answers are held. The
+  /// status line is not noted: a minute passing changes its words and moves nothing.
+  private func isHeld(for content: PopoverContent, refusal: ControlState?) -> Bool {
     // Read so that the hold running out draws the popover again.
     _ = holdEnded
-    hold.note(.popover(threadId: thread.id, body: content.body, actions: content.actions))
+    hold.note(
+      .popover(
+        threadId: thread.id, body: content.body, actions: content.actions, refusal: refusal?.label))
     return answersHeld || hold.holds
   }
 
