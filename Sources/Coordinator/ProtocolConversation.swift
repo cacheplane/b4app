@@ -207,6 +207,16 @@ extension SessionService {
     }
   }
 
+  func interruptDisplayedTurn(
+    _ params: TargetedTurnInterrupt.Params, operationId: String?
+  ) async throws -> TurnSend.Result {
+    guard let thread = try protocolConversationThread(params.threadId) else {
+      throw Self.protocolUnavailableError
+    }
+    return try await stopProtocolTurn(
+      thread, expectedTurnId: params.expectedTurnId, operationId: operationId)
+  }
+
   func stopProtocolTurn(
     _ thread: ConversationThread, expectedTurnId: String?, operationId: String?
   ) async throws -> TurnSend.Result {

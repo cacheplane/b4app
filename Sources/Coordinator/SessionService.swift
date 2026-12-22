@@ -1612,7 +1612,7 @@ public actor SessionService {
     if let thread = try protocolConversationThread(params.threadId) {
       guard !fromAnotherDevice else { throw Self.protocolUnavailableError }
       return try await stopProtocolTurn(
-        thread, expectedTurnId: params.expectedTurnId, operationId: operationId)
+        thread, expectedTurnId: nil, operationId: operationId)
     }
     let (thread, _, adapter) = try threadContext(id: params.threadId)
     let active = try db.activeTurn(threadId: thread.id)

@@ -345,6 +345,11 @@ public actor Router {
           try command.params(for: ThreadStart.self), operationId: command.envelope.operationId ?? "",
           fromAnotherDevice: false))
     case .turnInterrupt:
+      if command.params["expectedTurnId"] != nil {
+        return try JSONValue(
+          encoding: try await sessions.interruptDisplayedTurn(
+            try command.params(for: TargetedTurnInterrupt.self), operationId: command.envelope.operationId))
+      }
       return try JSONValue(
         encoding: try await sessions.turnInterrupt(
           try command.params(for: TurnInterrupt.self), operationId: command.envelope.operationId))
