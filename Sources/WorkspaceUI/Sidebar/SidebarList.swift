@@ -113,8 +113,8 @@ struct SidebarList: View {
 
   /// Each card's content, by the card's identity, read once for the pass. The list can be drawn once
   /// more from a layout made before the model's threads moved on. A card in it whose thread no longer
-  /// needs the owner is about to leave: it is given none, so it goes with the face it has (its brief
-  /// is already dropped, and its content read now would be the fallback's words and Open).
+  /// needs the owner, or was archived, is about to leave: it is given none, so it goes with the face it
+  /// has (its brief is already dropped, and its content read now would be the fallback's words and Open).
   static func contents(model: WorkspaceModel, items: [SidebarLayout.Item]) -> [String: CardContent] {
     var contents: [String: CardContent] = [:]
     var listed: [String: ConversationThread]?
@@ -123,7 +123,8 @@ struct SidebarList: View {
       let threads =
         listed ?? Dictionary(model.threads.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
       listed = threads
-      guard let now = threads[thread.id], SidebarLayout.needsOwner(now, heldCard: model.heldCardThreadId)
+      guard let now = threads[thread.id], !now.archived,
+        SidebarLayout.needsOwner(now, heldCard: model.heldCardThreadId)
       else { continue }
       contents[item.identity] = model.cardContent(for: now)
     }

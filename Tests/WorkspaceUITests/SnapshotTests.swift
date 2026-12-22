@@ -693,7 +693,7 @@ private final class BackgroundWindow: NSWindow {
     #expect(CardContent.chipWrap("swift test --filter Sidebar") == ["swift test --filter", "Sidebar"])
     #expect(CardContent.chipWrap(long) == nil)
     // A question of four lines, which only a card with its choices draws whole, and a refusal with its
-    // advice, which takes four lines.
+    // advice, which takes three lines.
     let question =
       "Should the migration keep the old column for one more release, or drop it now and rebuild the mirror?"
     #expect(question.count <= CardContent.choiceQuestionLimit)

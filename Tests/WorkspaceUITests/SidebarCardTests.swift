@@ -632,12 +632,18 @@
         host.layoutSubtreeIfNeeded()
         return host.fittingSize.height
       }
+      // A card that never had content draws the fallback.
       let fallback = Self.height(SidebarCard(model: model, thread: thread, project: nil, edge: .rest))
+      #expect(
+        fallback
+          == Self.height(
+            SidebarCard(
+              model: model, thread: thread, project: nil,
+              content: .fallback(reason: model.reasonLine(for: thread)), edge: .rest)))
       let face = height()
       #expect(face > fallback)
       given.content = false
       #expect(height() == face)
-      // A card that never had content draws the fallback, as before.
       given.content = true
       #expect(height() == face)
       await model.disconnect()

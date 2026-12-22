@@ -221,6 +221,21 @@
       await model.disconnect()
     }
 
+    /// A thread the owner archives while it still waits on him leaves the cards too: its card is given no
+    /// content, so it keeps its face and does not take the fallback and Open as it leaves.
+    @Test func anArchivedThreadsCardIsGivenNoContent() async throws {
+      let (model, thread) = try await Self.briefed()
+      let items = model.sidebarLayout(filter: nil, collapsed: []).items
+      #expect(SidebarList.contents(model: model, items: items).count == 1)
+      var archived = thread
+      archived.archived = true
+      #expect(Attention.needsOwner(archived))
+      model.threads = [archived]
+      model.briefs = [:]
+      #expect(SidebarList.contents(model: model, items: items).isEmpty)
+      await model.disconnect()
+    }
+
     /// A card whose content changes (the fallback, then its brief's command) changes the value the
     /// list's animation watches, so its neighbours move with the list's easing.
     @Test func theListEasesWhenACardsContentChanges() async throws {
