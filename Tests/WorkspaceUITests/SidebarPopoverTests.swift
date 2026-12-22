@@ -292,12 +292,21 @@
       let line = SidebarPopover.bodySpacing + SidebarPopover.bodyLine
       #expect(Self.height(model, thread) == before + line)
       try await screen.until("line 3") { frame("The tests pass now.") != nil }
-      let grown = try #require(screen.frame("thread-popover"))
-      // The hosted popover is centred in its window; its lines are measured from its own edges, y up.
-      #expect(try #require(frame("Replied 3 min ago")).maxY - grown.maxY == status.maxY - popover.maxY)
-      #expect(try #require(frame(thread.title)).maxY - grown.maxY == title.maxY - popover.maxY)
-      #expect(try #require(frame(footer)).minY - grown.minY == foot.minY - popover.minY)
-      #expect(grown.height == popover.height + line)
+      // The hosted popover is centred in its window, so growing moves its lines there, and a change's
+      // new size is laid out a pass before its lines reach their places: they are read once they have.
+      // Its lines are measured from its own edges, y up.
+      func top(_ words: String, _ was: CGRect) -> Bool {
+        guard let now = frame(words), let grown = screen.frame("thread-popover") else { return false }
+        return now.maxY - grown.maxY == was.maxY - popover.maxY
+      }
+      func bottom(_ words: String, _ was: CGRect) -> Bool {
+        guard let now = frame(words), let grown = screen.frame("thread-popover") else { return false }
+        return now.minY - grown.minY == was.minY - popover.minY
+      }
+      try await screen.until("lines 1 and 2 and the footer in their places") {
+        top("Replied 3 min ago", status) && top(thread.title, title) && bottom(footer, foot)
+      }
+      #expect(try #require(screen.frame("thread-popover")).height == popover.height + line)
       await model.disconnect()
     }
 
@@ -449,12 +458,12 @@
       let index = try #require(model.threads.firstIndex { $0.id == thread.id })
       model.threads[index].title = title
       try screen.layout("the new title") { Self.draws(title, in: screen) }
-      #expect(try #require(allow()).minY != before.minY)
       #expect(try !Self.isEnabled("Allow once", in: screen))
       #expect(try !Self.isEnabled("Deny", in: screen))
       try Self.press("Allow once", in: screen)
       await Self.settle()
       #expect(model.answerStates["r1"] == nil)
+      try screen.layout("the buttons in their new place") { allow().map { $0.minY != before.minY } ?? false }
       try await screen.until("the hold's end") { (try? Self.isEnabled("Allow once", in: screen)) == true }
       await model.disconnect()
     }

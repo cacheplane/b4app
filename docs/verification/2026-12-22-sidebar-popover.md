@@ -131,3 +131,13 @@ The pull request's review found that a thread renamed elsewhere while its popove
 
 The four pictures are unchanged. The full gate above was not run again for this change, and it was not looked at in the running app.
 
+### CI's first full run: one layout test raced, 2026-12-22
+
+CI's "Package build and tests" at a7e50f8b passed its first, second and fourth processes (882, 57 and 13 tests) and failed the third with one test, `SidebarPopoverTests.lineThreeIsAbsentUntilTheBriefArrives` (2,931 tests, 3 issues). The test read the popover's lines the moment line 3 appeared; the popover's new height had been laid out and lines 1 and 2 and the footer had not reached their places (the test hosts the popover centred, so growing moves them there; in the app its top stays put). The failure was not reproduced on this Mac in eight runs of the suite and three of the UI test target under CPU load, so the cause is read from the log and the code, not seen. The test now waits for the lines to reach their places and fails if they never do; the new title test waits for its buttons the same way. No product code changed.
+
+| Command | Last result line |
+| --- | --- |
+| `swift test --filter SidebarPopoverTests` | Test run with 26 tests in 1 suite passed |
+| CI's third process, on this Mac | Test run with 2931 tests in 285 suites passed after 69.059 seconds. |
+| `swift format lint --strict` over every tracked Swift file | nothing printed |
+
