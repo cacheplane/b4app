@@ -564,37 +564,62 @@ private let withAMac = [
     await rig.account.stopSync()
   }
 
-  @MainActor @Test func pairingWhileLogoutDrainsSyncKeepsTheNewToken() async throws {
-    let applying = Gate()
+  @MainActor @Test(.timeLimit(.minutes(2)), arguments: [false, true])
+  func pairingWhileLogoutDrainsSyncKeepsTheNewToken(refuseToken: Bool) async throws {
+    enum BatchEvent { case applying, cancelled }
+    let (events, signal) = AsyncStream.makeStream(of: BatchEvent.self)
+    var batches = events.makeAsyncIterator()
     let finish = Gate()
     defer { finish.open() }
     let ended = Gate()
     ended.open()
-    let rig = try Rig(refuseToken: true, holdEndSession: ended) { _ in
-      applying.open()
-      await finish.wait()
+    let rig = try Rig(refuseToken: refuseToken, holdEndSession: ended) { _ in
+      await withTaskCancellationHandler {
+        signal.yield(.applying)
+        await finish.wait()
+      } onCancel: {
+        signal.yield(.cancelled)
+      }
     }
     await rig.fake.append(Array(try fixtureAsStored().prefix(2)))
     try await rig.signIn(devices: iPhoneOnly)
-    await applying.wait()
+    let first = await batches.next()
+    try #require(first == .applying)
+    let original = try #require(rig.account.sync)
     let old = try #require(try rig.store.link())
     let oldRef = try #require(SecretRef(rawValue: old.tokenRef))
 
-    let logout = Task { await rig.account.logOut() }
-    try await eventually("logout draining the old sync") { rig.account.sync == nil }
+    let logout = Task {
+      defer { signal.finish() }
+      return await rig.account.logOut()
+    }
+    // Cancellation runs inside MirrorSync.stop(). The main actor detaches the loop only
+    // after stop returns. Pairing any earlier can join the same held batch and deadlock.
+    let second = await batches.next()
+    try #require(second == .cancelled)
+    while rig.account.sync === original {
+      try Task.checkCancellation()
+      await Task.yield()
+    }
+    try #require(rig.account.sync == nil)
+    try #require(!rig.log.all.contains("endSession"))
     let outcome = try await rig.account.pair(
       PairLink(hub: PhoneFlavor.prod.hubURL, code: code), deviceName: "Test Phone")
     guard case .signedIn = outcome else {
       Issue.record("expected the replacement sign-in")
       return
     }
+    let replacement = try #require(rig.account.sync)
+    #expect(rig.log.all == (refuseToken ? ["enroll+merge", "enroll"] : ["enroll+merge"]))
     finish.open()
-    _ = await logout.value
+    let status = await logout.value
+    #expect(rig.log.all.contains("endSession answered"))
+    #expect(status.state == .signedIn)
     #expect(try await rig.secrets.read(oldRef) == nil)
     #expect(try rig.store.link()?.deviceId == "dev-paired")
     #expect(try await rig.token() == "tok-paired")
     #expect(rig.account.accountStatus.state == .signedIn)
-    #expect(rig.account.sync != nil)
+    #expect(rig.account.sync === replacement)
     await rig.account.stopSync()
   }
 
@@ -790,28 +815,19 @@ private let withAMac = [
       ].phoneOnly)
   }
 
-  @MainActor @Test func theAccountSaysWhetherItHasAMacOnceTheSyncAsks() async throws {
+  @MainActor @Test(.timeLimit(.minutes(2)))
+  func theAccountSaysWhetherItHasAMacOnceTheSyncAsks() async throws {
     let rig = try Rig()
     #expect(!rig.account.hasNoMac)
-    let told = Mutex(0)
-    rig.account.onDevices = { told.withLock { $0 += 1 } }
+    let (reads, signal) = AsyncStream.makeStream(of: Void.self)
+    rig.account.onDevices = { signal.yield(()) }
     try await rig.signIn(devices: iPhoneOnly)
     // The first sync turn reads the devices before its long-poll, and says so.
-    try await eventually("the devices to be read") { told.withLock { $0 } > 0 }
+    var devices = reads.makeAsyncIterator()
+    try #require(await devices.next() != nil)
     #expect(rig.account.hasNoMac)
     // Signed out, nothing is known.
     _ = await rig.account.logOut()
     #expect(!rig.account.hasNoMac)
-  }
-}
-
-private func eventually(_ what: String, _ condition: () async throws -> Bool) async throws {
-  let deadline = ContinuousClock.now + .seconds(10)
-  while try await !condition() {
-    guard ContinuousClock.now < deadline else {
-      Issue.record("timed out waiting for \(what)")
-      return
-    }
-    try await Task.sleep(for: .milliseconds(10))
   }
 }
