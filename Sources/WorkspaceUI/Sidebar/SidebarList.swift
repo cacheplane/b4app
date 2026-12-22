@@ -262,10 +262,19 @@ struct AnswerHold {
   enum Watched: Equatable {
     /// The list, and what is drawn around it.
     case list(SidebarList.Motion, around: SidebarList.Around)
-    /// A popover, or a row that offers the popover's actions: whose it is, what it asks, what it offers
-    /// and the words of its refused answer.
+    /// A popover, or a row that offers the popover's actions: whose it is and everything in it that can
+    /// move its buttons, which is its title (one line or two), what it asks, its footer, what it offers
+    /// and the words of its refused answer. The status line is one line of fixed height and is not here.
     case popover(
-      threadId: String, body: PopoverContent.Body, actions: PopoverContent.Actions, refusal: String?)
+      threadId: String, title: String, body: PopoverContent.Body, footer: String?,
+      actions: PopoverContent.Actions, refusal: String?)
+
+    /// What a popover's content gives the hold.
+    static func popover(threadId: String, content: PopoverContent, refusal: String?) -> Watched {
+      .popover(
+        threadId: threadId, title: content.title, body: content.body, footer: content.footer,
+        actions: content.actions, refusal: refusal)
+    }
   }
 
   var interval: TimeInterval = AnswerHold.interval

@@ -146,9 +146,7 @@ struct SidebarRow: View {
 
   /// What the popover's buttons do, noting what they answer for the hold.
   private func popoverActions(_ content: PopoverContent) -> [(title: String, run: () -> Void)] {
-    hold.note(
-      .popover(
-        threadId: thread.id, body: content.body, actions: content.actions, refusal: refusal(in: content)))
+    hold.note(.popover(threadId: thread.id, content: content, refusal: refusal(in: content)))
     switch content.actions {
     case .card(let buttons):
       return buttons.map { button in

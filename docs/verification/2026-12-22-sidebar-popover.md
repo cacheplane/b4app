@@ -118,3 +118,16 @@ Run at 696dbc2e, the commit after the fixes, on a build of every test target mad
 | `./Scripts/test-ios-layout.sh` | 37 of 37 passed |
 
 `MirrorTransportTests.unservedCommandsSayDoneOnTheMac`, which stopped the third process on the first gate's incremental build, passed in this run. The Mac smoke suite was not run, for the reason above.
+
+### After the pull request's review: the title in the popover's hold, 2026-12-21
+
+The pull request's review found that a thread renamed elsewhere while its popover is open, its title growing from one line to two, moved the answer buttons without holding them. The popover's hold, and the row's, now watch the title and the footer too.
+
+| Command | Last result line |
+| --- | --- |
+| `swift test --filter aTitleGrowingToTwoLinesHoldsThePopoversAnswers`, with the title left out of the hold | failed with 3 issues: Allow once and Deny were live after the buttons moved, and the press answered |
+| `swift test --filter 'Sidebar\|CardContent\|PopoverContent\|PopoverHover\|SnapshotTests\|DenseTranscript'`, with the fix | Test run with 458 tests in 21 suites passed |
+| `swift format lint --strict` over every tracked Swift file | nothing printed |
+
+The four pictures are unchanged. The full gate above was not run again for this change, and it was not looked at in the running app.
+

@@ -26,7 +26,7 @@
     3. *A Codex async question's message may be the excerpt:* it is the last thing the agent said.
     4. *A step's name can lag.* A popover held open on a working thread reads its details again only when the thread's latest turn or its requests change.
     5. *The popover's top stays put when its height changes,* except where the window's bottom margin forces it up.
-    6. *The popover's own answer hold watches the thread, the body, the buttons and a refusal's words,* not the status line, so a minute passing holds nothing. The hold is `AnswerHold.interval` after it opens, moves or changes, and also whenever the list's own hold is on; Archive, Open, Review and Answer are never held.
+    6. *The popover's own answer hold watches the thread, the title, the body, the footer, the buttons and a refusal's words,* which is everything that can move its buttons, not the status line, so a minute passing holds nothing. (The title and the footer were added after the pull request's review: a thread renamed elsewhere, its title growing from one line to two, moved the buttons with their answers live.) The hold is `AnswerHold.interval` after it opens, moves or changes, and also whenever the list's own hold is on; Archive, Open, Review and Answer are never held.
     7. *A plain row whose thread needs the owner speaks its card's label* (the thread, the ask, the command, the directory, "and N more" and any refusal), because the row carries the answers as VoiceOver actions. Every other row speaks as before. A refusal is in the label but is not announced when it arrives.
     8. *Popovers open only in the key window,* and "Show details" is not offered on the selected thread's row.
   - **From the look in the running app** (the gate record has how to see each).

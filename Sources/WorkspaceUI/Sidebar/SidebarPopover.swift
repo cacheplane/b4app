@@ -105,14 +105,13 @@ struct SidebarPopover: View {
     .redraws(atEndOf: hold, ended: $holdEnded)
   }
 
-  /// Notes what this pass draws, a refusal's words among it, and says whether the answers are held. The
-  /// status line is not noted: a minute passing changes its words and moves nothing.
+  /// Notes what this pass draws, the title, the footer and a refusal's words among it, and says whether
+  /// the answers are held. The status line is not noted: a minute passing changes its words and moves
+  /// nothing.
   private func isHeld(for content: PopoverContent, refusal: ControlState?) -> Bool {
     // Read so that the hold running out draws the popover again.
     _ = holdEnded
-    hold.note(
-      .popover(
-        threadId: thread.id, body: content.body, actions: content.actions, refusal: refusal?.label))
+    hold.note(.popover(threadId: thread.id, content: content, refusal: refusal?.label))
     return answersHeld || hold.holds
   }
 

@@ -354,19 +354,22 @@
       await model.disconnect()
     }
 
-    /// The hold notes whose popover it is, what it asks and what it offers: the same requests under
-    /// another thread start it again, and the status line's minute does not.
-    @Test func thePopoversHoldNotesTheThreadTheBodyAndTheActions() {
+    /// The hold notes whose popover it is and everything in it that can move its buttons: the title, what
+    /// it asks, the footer, what it offers and a refusal. The same requests under another thread start it
+    /// again, and the status line's minute does not.
+    @Test func thePopoversHoldNotesTheThreadAndWhatCanMoveItsButtons() {
       let start = Date(timeIntervalSince1970: 1_800_000_000)
       let card = CardContent(
         ask: "Wants to run a command.", buttons: [.allowOnce(requestId: "r1")], requestId: "r1")
       var hold = AnswerHold()
       func note(
-        _ id: String, _ body: PopoverContent.Body, _ actions: PopoverContent.Actions, refusal: String? = nil,
+        _ id: String, title: String = "Build the release", _ body: PopoverContent.Body,
+        footer: String? = "app \u{B7} Codex", _ actions: PopoverContent.Actions, refusal: String? = nil,
         at: Double
       ) {
         hold.note(
-          .popover(threadId: id, body: body, actions: actions, refusal: refusal),
+          .popover(
+            threadId: id, title: title, body: body, footer: footer, actions: actions, refusal: refusal),
           now: start.addingTimeInterval(at))
       }
       note("a", .ask(card), .card(card.buttons), at: 0)
@@ -380,6 +383,19 @@
       note("b", .ask(card), .card([.open]), refusal: "Refused.", at: 40)
       #expect(hold.holds(now: start.addingTimeInterval(40.9)))
       #expect(!hold.holds(now: start.addingTimeInterval(41)))
+      // A title that grows to a second line, and a footer that comes or goes, move the buttons too.
+      note("b", .ask(card), .card([.open]), refusal: "Refused.", at: 50)
+      #expect(!hold.holds(now: start.addingTimeInterval(50)))
+      note(
+        "b", title: "Build the release and publish it to every channel", .ask(card), .card([.open]),
+        refusal: "Refused.", at: 60)
+      #expect(hold.holds(now: start.addingTimeInterval(60.9)))
+      #expect(!hold.holds(now: start.addingTimeInterval(61)))
+      note(
+        "b", title: "Build the release and publish it to every channel", .ask(card), footer: nil,
+        .card([.open]), refusal: "Refused.", at: 70)
+      #expect(hold.holds(now: start.addingTimeInterval(70.9)))
+      #expect(!hold.holds(now: start.addingTimeInterval(71)))
     }
 
     /// A refusal arriving changes what the popover says, so its answers are held from the pass that draws
@@ -397,6 +413,48 @@
       try screen.layout("the refusal") { Self.draws(words, in: screen) }
       #expect(try !Self.isEnabled("Allow once", in: screen))
       #expect(try !Self.isEnabled("Deny", in: screen))
+      try await screen.until("the hold's end") { (try? Self.isEnabled("Allow once", in: screen)) == true }
+      await model.disconnect()
+    }
+
+    /// The popover as the window's layer draws it: the thread read from the model on each pass.
+    private struct LivePopover: View {
+      let model: WorkspaceModel
+      let threadId: String
+      let interval: TimeInterval
+
+      var body: some View {
+        if let thread = model.threads.first(where: { $0.id == threadId }) {
+          SidebarPopover(model: model, thread: thread, answersHeld: false, holdInterval: interval) {}
+        }
+      }
+    }
+
+    /// A thread renamed elsewhere while its popover is open: a title that grows from one line to two moves
+    /// the buttons down, so its answers are held from the pass that draws the new title.
+    @Test func aTitleGrowingToTwoLinesHoldsThePopoversAnswers() async throws {
+      let (model, thread) = try await Self.dismissed()
+      Self.store(model, thread, requests: [Self.approval("r1")])
+      let screen = HostedScreen(
+        LivePopover(model: model, threadId: thread.id, interval: 0.6), size: CGSize(width: 300, height: 360))
+      defer { screen.close() }
+      try await screen.until("the first hold's end") {
+        (try? Self.isEnabled("Allow once", in: screen)) == true
+      }
+      func allow() -> CGRect? {
+        screen.elements.first { $0.role == .button && $0.label == "Allow once" }?.frame
+      }
+      let before = try #require(allow())
+      let title = String(repeating: "Hub retention question ", count: 3)
+      let index = try #require(model.threads.firstIndex { $0.id == thread.id })
+      model.threads[index].title = title
+      try screen.layout("the new title") { Self.draws(title, in: screen) }
+      #expect(try #require(allow()).minY != before.minY)
+      #expect(try !Self.isEnabled("Allow once", in: screen))
+      #expect(try !Self.isEnabled("Deny", in: screen))
+      try Self.press("Allow once", in: screen)
+      await Self.settle()
+      #expect(model.answerStates["r1"] == nil)
       try await screen.until("the hold's end") { (try? Self.isEnabled("Allow once", in: screen)) == true }
       await model.disconnect()
     }
