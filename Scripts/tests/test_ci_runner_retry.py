@@ -1,11 +1,14 @@
 """CI re-runs a run's jobs only when GitHub never gave them a runner, and nothing else failed."""
+import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from ci_runner_retry import GATES, classify, decide  # noqa: E402
+from ci_runner_retry import GATES, classify, decide, main  # noqa: E402
 
 CI = Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml"
 LOST = [{"annotation_level": "failure",
@@ -23,7 +26,7 @@ def job(id, name, conclusion="success", runner="GitHub Actions 1"):
 def ci_jobs(**changes):
     """The jobs of one CI attempt on a pull request, all passed unless `changes` says otherwise."""
     names = ["Change scope", "Workflow and shell lint", "Hub (Rust)", "B4 runtime integration (aimock)",
-             "Package build and tests", "App builds", "iOS layout tests", "macOS recovery smoke tests",
+             "Package build and tests", "App builds", "iOS layout tests",
              "macOS and iOS app builds", "iOS navigation and banner regression tests"]
     jobs = []
     for id, name in enumerate(names, 1):
@@ -44,13 +47,12 @@ def notes(jobs, **by_name):
 
 class RetryTests(unittest.TestCase):
     def test_two_lost_jobs_and_nothing_else_are_re_run(self):
-        # Run 50154793939, attempt 1 (pull request #346).
         jobs = ci_jobs(**{"Package build and tests": ("cancelled", ""),
-                          "macOS recovery smoke tests": ("cancelled", "")})
+                          "App builds": ("cancelled", "")})
         decision = decide(run(), jobs, notes(jobs, **{"Package build and tests": LOST,
-                                                      "macOS recovery smoke tests": LOST}), SHA)
+                                                      "App builds": LOST}), SHA)
         self.assertEqual(decision["action"], "rerun")
-        self.assertEqual(decision["lost"], ["Package build and tests", "macOS recovery smoke tests"])
+        self.assertEqual(decision["lost"], ["Package build and tests", "App builds"])
 
     def test_a_gate_that_failed_only_for_a_lost_job_is_re_run_with_it(self):
         # Run 50127827716 on main: LAYOUT was `abandoned`.
@@ -92,10 +94,30 @@ class RetryTests(unittest.TestCase):
         decision = decide(run(conclusion="cancelled"), jobs, notes(jobs), SHA)
         self.assertEqual((decision["action"], decision["reason"]), ("none", "no job lost its runner"))
 
-    def test_only_the_first_attempt_is_re_run(self):
-        jobs = ci_jobs(**{"App builds": ("cancelled", "")})
-        decision = decide(run(attempt=2), jobs, notes(jobs, **{"App builds": LOST}), SHA)
-        self.assertEqual(decision["action"], "none")
+    def test_only_repeated_capacity_loss_earns_a_second_retry(self):
+        jobs = ci_jobs(**{"App builds": ("cancelled", ""), "macOS and iOS app builds": ("failure", "x")})
+        annotations = notes(jobs, **{"App builds": LOST})
+        first = (jobs, annotations)
+        for event in ("push", "pull_request"):
+            self.assertEqual(decide(run(event, attempt=2), jobs, annotations, SHA, first)["action"], "rerun")
+            self.assertEqual(decide(run(event, attempt=3), jobs, annotations, SHA, first)["action"], "none")
+        for history in (None, (jobs, {}), (ci_jobs(), {}),
+                        (ci_jobs(**{"Package build and tests": ("failure", "x"),
+                                    "App builds": ("cancelled", "")}), annotations)):
+            self.assertEqual(decide(run(attempt=2), jobs, annotations, SHA, history)["action"], "none")
+        for head in (None, "b" * 40):
+            self.assertEqual(decide(run(attempt=2), jobs, annotations, head, first)["action"], "none")
+        group = run("merge_group", attempt=2, branch="gh-readonly-queue/main/pr-395-abcd")
+        self.assertEqual(decide(group, jobs, annotations, None, first)["action"], "none")
+
+    def test_only_remaining_lost_jobs_are_eligible(self):
+        both = ci_jobs(**{"App builds": ("cancelled", ""), "Package build and tests": ("cancelled", "")})
+        one = ci_jobs(**{"Package build and tests": ("cancelled", "")})
+        annotations = notes(both, **{"App builds": LOST, "Package build and tests": LOST})
+        self.assertEqual(decide(run(attempt=2), one, annotations, SHA, (both, annotations))["action"], "rerun")
+        self.assertEqual(decide(run(attempt=2), both, annotations, SHA, (one, annotations))["action"], "none")
+        failed = ci_jobs(**{"App builds": ("failure", "x"), "Package build and tests": ("cancelled", "")})
+        self.assertEqual(decide(run(attempt=2), failed, annotations, SHA, (both, annotations))["action"], "none")
 
     def test_a_run_its_branch_has_left_is_not_re_run(self):
         jobs = ci_jobs(**{"App builds": ("cancelled", ""), "macOS and iOS app builds": ("failure", "x")})
@@ -121,6 +143,45 @@ class RetryTests(unittest.TestCase):
         unfinished = run()
         unfinished["status"] = "in_progress"
         self.assertEqual(decide(unfinished, ci_jobs(), {}, SHA)["action"], "none")
+
+    def test_workflow_rechecks_attempt_and_history_before_writing(self):
+        workflow = (CI.parent / "ci-runner-retry.yml").read_text()
+        self.assertIn('run_attempt == 2', workflow)
+        self.assertIn('--expected-attempt "$ATTEMPT"', workflow)
+        self.assertIn('persist-credentials: false', workflow)
+        jobs = ci_jobs(**{"App builds": ("cancelled", ""), "macOS and iOS app builds": ("failure", "x")})
+        writes = []
+
+        def gh(command, **kwargs):
+            if command[1] == "run":
+                writes.append(command)
+                return subprocess.CompletedProcess(command, 0, "")
+            path = command[2]
+            if path.endswith("/jobs?per_page=100"):
+                selected = first if "/attempts/1/" in path else jobs
+                data = {"jobs": selected, "total_count": len(jobs)}
+            elif path.endswith("/annotations"):
+                data = LOST
+            elif "/git/ref/" in path:
+                data = {"object": {"sha": SHA}}
+            else:
+                self.assertEqual(path, "repos/o/r/actions/runs/1")
+                data = run(attempt=2)
+            return subprocess.CompletedProcess(command, 0, json.dumps(data))
+
+        args = ["1", "--repo", "o/r", "--apply", "--expected-attempt"]
+        with patch("ci_runner_retry.subprocess.run", side_effect=gh), patch("builtins.print"):
+            first = jobs
+            main(args + ["1"])  # delayed event for an earlier attempt
+            first = ci_jobs(**{"Package build and tests": ("failure", "x")})
+            main(args + ["2"])
+            self.assertEqual(writes, [])
+            first = jobs[:-1]
+            with self.assertRaisesRegex(RuntimeError, "Incomplete job list"):
+                main(args + ["2"])
+            first = jobs
+            main(args + ["2"])
+            self.assertEqual(writes, [["gh", "run", "rerun", "1", "--failed", "--repo", "o/r"]])
 
     def test_the_gates_match_ci_yml(self):
         # A gate is a job that runs `if: always()` and checks jobs other than the scope job.

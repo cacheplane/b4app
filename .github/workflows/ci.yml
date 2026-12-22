@@ -228,21 +228,29 @@ jobs:
             ~/Library/Caches/org.swift.swiftpm
           key: spm-v9-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
 
-  # The debug iOS and macOS app builds, in one DerivedData, beside the test jobs. The beta builds
-  # differ only in Config/Flavor-beta.xcconfig and are built at release, not here (D-244).
+  # Share one Mac and one package checkout across the debug builds and recovery suite.
+  # Separate DerivedData keeps each project's incremental state independent. Both together
+  # took less time than the layout suite in the sampled runs. Beta builds stay in release.
   app-builds:
     name: App builds
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 35
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.apple != 'false' }}
     outputs:
       ios-app: ${{ steps.ios-app.outcome }}
       macos-app: ${{ steps.macos-app.outcome }}
+      smoke: ${{ steps.smoke.outcome }}
     steps:
       - uses: actions/checkout@v5
       - name: Select Xcode 26.6
         run: sudo xcode-select -s /Applications/Xcode_26.6.app
+      - name: Set up Node.js 24.20.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.20.0
+          cache: npm
+          cache-dependency-path: Tests/B4Runtime/package-lock.json
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Cache SwiftPM (xcodebuild)
@@ -251,6 +259,11 @@ jobs:
           path: .spm
           key: spm-xcode-${{ runner.os }}-${{ hashFiles('Package.resolved') }}
           restore-keys: spm-xcode-${{ runner.os }}-
+      - name: Cache the pinned PostgreSQL archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build/postgres-dl
+          key: postgres-dl-${{ hashFiles('Scripts/fetch-postgres.sh') }}
       - name: File times from content
         run: python3 Scripts/restore_mtimes.py
       - name: Restore DerivedData
@@ -262,6 +275,15 @@ jobs:
             .build/AppDerivedData/ModuleCache.noindex
           key: dd-apps-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
           restore-keys: dd-apps-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-
+      - name: Restore smoke DerivedData
+        if: github.event_name != 'push'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .build/macOSSmoke/DerivedData/Build
+            .build/macOSSmoke/DerivedData/ModuleCache.noindex
+          key: dd-macos-smoke-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
+          restore-keys: dd-macos-smoke-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-
       - name: Generate project
         run: ./Scripts/generate-project.sh
       - name: Build iOS app (simulator)
@@ -275,6 +297,19 @@ jobs:
         run: >
           xcodebuild build -project B4App.xcodeproj -scheme B4App-macOS -destination 'platform=macOS'
           -clonedSourcePackagesDirPath .spm -derivedDataPath .build/AppDerivedData CODE_SIGNING_ALLOWED=NO -showBuildTimingSummary
+      - name: macOS recovery smoke tests
+        id: smoke
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        # The virtual desktop is 1024 points wide; keep both journeys fully on-screen.
+        run: ./Scripts/test-macos-smoke.sh B4APP_SMOKE_DESKTOP_WIDTH=1000 -clonedSourcePackagesDirPath .spm
+      - name: Save macOS screenshots and test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-smoke-results
+          path: .build/macOSSmoke/Results-*.xcresult
+          retention-days: 7
       - name: Save DerivedData
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -283,8 +318,16 @@ jobs:
             .build/AppDerivedData/Build
             .build/AppDerivedData/ModuleCache.noindex
           key: dd-apps-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
+      - name: Save smoke DerivedData
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .build/macOSSmoke/DerivedData/Build
+            .build/macOSSmoke/DerivedData/ModuleCache.noindex
+          key: dd-macos-smoke-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
 
-  # The required check for the two app builds. It always runs and reads the build steps' own
+  # The required check for the builds and recovery tests. It always runs and reads the build steps' own
   # outcomes: a build that failed, was cancelled or never ran fails it, and the one skip it accepts is
   # the scope job's explicit "false".
   apps:
@@ -299,20 +342,23 @@ jobs:
         env:
           APPLE: ${{ needs.scope.outputs.apple }}
           JOBS: ${{ needs.app-builds.result }}
+          SMOKE: ${{ needs.app-builds.outputs.smoke }}
           IOS: ${{ needs.app-builds.outputs.ios-app }}
           MACOS: ${{ needs.app-builds.outputs.macos-app }}
         run: |
-          echo "scope: apple=$APPLE; job: $JOBS; iOS build: $IOS; macOS build: $MACOS"
+          echo "scope: apple=$APPLE; job: $JOBS; iOS build: $IOS; macOS build: $MACOS; recovery: $SMOKE"
           if [ "$APPLE" = false ] && [ "$JOBS" = skipped ]; then
             echo "This change touches nothing the apps are built from."
             exit 0
           fi
           # `abandoned`: GitHub never gave the job a runner. Still a failure (nothing was built);
-          # the "CI runner retry" workflow re-runs it once when nothing else failed (D-320).
+          # the "CI runner retry" workflow handles confirmed runner losses (D-320).
           if [ "$JOBS" = abandoned ]; then
             echo "::error::App builds never got a runner (abandoned); nothing was built."
             exit 1
           fi
+          test "$JOBS" = success
+          test "$SMOKE" = success
           test "$IOS" = success
           test "$MACOS" = success
 
@@ -437,71 +483,12 @@ jobs:
             exit 0
           fi
           # `abandoned`: GitHub never gave the job a runner. Still a failure (nothing was tested);
-          # the "CI runner retry" workflow re-runs it once when nothing else failed (D-320).
+          # the "CI runner retry" workflow handles confirmed runner losses (D-320).
           if [ "$LAYOUT" = abandoned ]; then
             echo "::error::iOS layout tests never got a runner (abandoned); nothing was tested."
             exit 1
           fi
           test "$LAYOUT" = success
-
-  macos-smoke:
-    name: macOS recovery smoke tests
-    runs-on: macos-26
-    timeout-minutes: 20
-    needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.apple != 'false' }}
-    steps:
-      - uses: actions/checkout@v5
-      - name: Select Xcode 26.6
-        run: sudo xcode-select -s /Applications/Xcode_26.6.app
-      - name: Set up Node.js 24.20.0
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.20.0
-          cache: npm
-          cache-dependency-path: Tests/B4Runtime/package-lock.json
-      - name: Install XcodeGen
-        run: brew install xcodegen
-      - name: Cache SwiftPM (xcodebuild)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .spm
-          key: spm-xcode-${{ runner.os }}-${{ hashFiles('Package.resolved') }}
-          restore-keys: spm-xcode-${{ runner.os }}-
-      - name: Cache the pinned PostgreSQL archive
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .build/postgres-dl
-          key: postgres-dl-${{ hashFiles('Scripts/fetch-postgres.sh') }}
-      - name: File times from content
-        run: python3 Scripts/restore_mtimes.py
-      - name: Restore DerivedData
-        if: github.event_name != 'push'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            .build/macOSSmoke/DerivedData/Build
-            .build/macOSSmoke/DerivedData/ModuleCache.noindex
-          key: dd-macos-smoke-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
-          restore-keys: dd-macos-smoke-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-
-      - name: macOS recovery smoke tests
-        # The virtual desktop is 1024 points wide; keep both journeys fully on-screen.
-        run: ./Scripts/test-macos-smoke.sh B4APP_SMOKE_DESKTOP_WIDTH=1000 -clonedSourcePackagesDirPath .spm
-      - name: Save macOS screenshots and test results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: macos-smoke-results
-          path: .build/macOSSmoke/Results-*.xcresult
-          retention-days: 7
-      - name: Save DerivedData
-        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            .build/macOSSmoke/DerivedData/Build
-            .build/macOSSmoke/DerivedData/ModuleCache.noindex
-          key: dd-macos-smoke-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
 
   hub:
     name: Hub (Rust)

@@ -47,7 +47,7 @@ class WorkflowTests(unittest.TestCase):
     def setUp(self):
         text = (Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml").read_text()
         names = ["scope", "b4-runtime", "lint", "package", "app-builds", "apps", "ios-layout",
-                 "ios-layout-result", "macos-smoke", "hub"]
+                 "ios-layout-result", "hub"]
         starts = [text.index(f"\n  {name}:\n") for name in names]
         self.assertEqual(starts, sorted(starts))
         self.jobs = {name: text[start:end] for name, start, end in zip(names, starts, starts[1:] + [len(text)])}
@@ -79,7 +79,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_every_macos_job_runs_unless_the_scope_said_false(self):
         macos = [name for name, job in self.jobs.items() if "runs-on: macos-26" in job]
-        self.assertEqual(macos, ["package", "app-builds", "ios-layout", "macos-smoke"])
+        self.assertEqual(macos, ["package", "app-builds", "ios-layout"])
         for name in macos:
             self.assertIn("    needs: scope\n    if: ${{ !cancelled() && needs.scope.outputs.apple != 'false' }}\n",
                           self.jobs[name], name)
@@ -109,13 +109,29 @@ class WorkflowTests(unittest.TestCase):
         for name, job in self.jobs.items():
             self.assertNotIn("-Beta", job, name)
 
+    def test_smoke_and_both_builds_share_setup_and_keep_their_own_caches(self):
+        builds = self.jobs["app-builds"]
+        for step in ("actions/checkout@", "brew install xcodegen", "Scripts/restore_mtimes.py",
+                     "path: .spm", "Scripts/test-macos-smoke.sh", "B4APP_SMOKE_DESKTOP_WIDTH=1000",
+                     "macos-smoke-results", "Tests/B4Runtime/package-lock.json", "path: .build/postgres-dl"):
+            self.assertEqual(builds.count(step), 1, step)
+        for path in ("AppDerivedData", "macOSSmoke/DerivedData"):
+            self.assertEqual(builds.count(f".build/{path}/Build"), 2)
+        for key in ("dd-apps-", "dd-macos-smoke-"):
+            self.assertEqual(builds.count("key: " + key), 2)
+        self.assertEqual(builds.count("if: success() && github.event_name == 'push'"), 2)
+        self.assertIn("smoke: ${{ steps.smoke.outcome }}", builds)
+        self.assertIn("SMOKE: ${{ needs.app-builds.outputs.smoke }}", self.jobs["apps"])
+        self.assertIn("id: smoke\n        if: ${{ !cancelled() }}", builds)
+        self.assertIn("if: always()\n        uses: actions/upload-artifact@", builds)
+
     def test_a_push_to_main_is_never_cancelled_by_the_next(self):
         # Main's runs save the build caches at their end; a later merge must not cancel them first.
         text = (Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml").read_text()
         self.assertIn("  cancel-in-progress: ${{ github.event_name != 'push' }}\n", text)
 
     def test_build_caches_are_saved_from_main_only(self):
-        for name in ["package", "app-builds", "ios-layout", "macos-smoke"]:
+        for name in ["package", "app-builds", "ios-layout"]:
             job = self.jobs[name]
             self.assertIn("python3 Scripts/restore_mtimes.py", job, name)
             self.assertIn("uses: actions/cache/restore@", job, name)
@@ -152,11 +168,11 @@ class CombiningCheckTests(unittest.TestCase):
         return result.returncode == 0
 
     def test_the_app_builds_check(self):
-        good = dict(APPLE="true", JOBS="success", IOS="success", MACOS="success")
+        good = dict(APPLE="true", JOBS="success", IOS="success", MACOS="success", SMOKE="success")
         self.assertTrue(self.passes("apps", **good))
         self.assertTrue(self.passes("apps", APPLE="false", JOBS="skipped", IOS="", MACOS=""))
         for change in (
-            [{key: value} for key in ("IOS", "MACOS") for value in ("failure", "cancelled", "skipped", "")]
+            [{key: value} for key in ("IOS", "MACOS", "SMOKE", "JOBS") for value in ("failure", "cancelled", "abandoned", "skipped", "")]
             + [{"APPLE": "true", "JOBS": "skipped", "IOS": "", "MACOS": ""},
                {"APPLE": "", "JOBS": "skipped", "IOS": "", "MACOS": ""},
                {"APPLE": "false", "JOBS": "cancelled", "IOS": "", "MACOS": ""}]

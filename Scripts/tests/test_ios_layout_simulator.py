@@ -257,7 +257,7 @@ class SimulatorWorkflowTests(unittest.TestCase):
         self.assertNotIn('matrix', job)
         self.assertNotIn('B4APP_LAYOUT_SHARD', job)
         self.assertNotIn('B4APP_LAYOUT_EXPECTED', job)
-        result = workflow[workflow.index('\n  ios-layout-result:'):workflow.index('\n  macos-smoke:')]
+        result = workflow[workflow.index('\n  ios-layout-result:'):workflow.index('\n  hub:')]
         # The name the branch protection requires, on a job that cannot be skipped.
         self.assertIn('name: iOS navigation and banner regression tests\n', result)
         self.assertIn('needs: [scope, ios-layout]\n', result)

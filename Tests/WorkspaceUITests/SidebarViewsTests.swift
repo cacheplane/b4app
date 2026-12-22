@@ -834,6 +834,15 @@
       return model.answerStates["r1"] != nil || !transport.recorded(.requestRespond).isEmpty
     }
 
+    /// The model marks the answer waiting before the client sends it. ScriptedTransport wakes
+    /// waitUntil when the call reaches its log, even if that happens on a later actor turn.
+    private static func expectOneAnswer(_ transport: ScriptedTransport) async throws {
+      try await waitUntil("the sidebar answer to reach the transport") {
+        !transport.recorded(.requestRespond).isEmpty
+      }
+      #expect(transport.recorded(.requestRespond).count == 1)
+    }
+
     /// The card's accessibility action goes through the same guard as a click: while the list holds the
     /// answers, Allow once sends nothing; once it does not, the same action sends the answer.
     @Test func aHeldCardsAccessibilityActionSendsNothing() async throws {
@@ -852,9 +861,12 @@
         defer { screen.close() }
         try await screen.until("the card") { screen.has("thread-card") }
         #expect(try Self.perform("Allow once", in: screen))
-        #expect(await Self.answerStarted(model, transport) == !held, "held \(held)")
+        if held {
+          #expect(await !Self.answerStarted(model, transport))
+        } else {
+          try await Self.expectOneAnswer(transport)
+        }
       }
-      #expect(transport.recorded(.requestRespond).count == 1)
       await model.disconnect()
     }
 
@@ -927,8 +939,7 @@
         _ = try? Self.perform("Allow once", in: screen)
         return model.answerStates["r1"] != nil
       }
-      for _ in 0..<200 where transport.recorded(.requestRespond).isEmpty { await Task.yield() }
-      #expect(transport.recorded(.requestRespond).count == 1)
+      try await Self.expectOneAnswer(transport)
       await model.disconnect()
     }
 
