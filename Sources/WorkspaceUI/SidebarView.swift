@@ -101,7 +101,7 @@ struct SidebarView: View {
         ScrollView {
           VStack(alignment: .leading, spacing: 0) {
             SidebarErrorBanner(model: model)
-            SidebarList(model: model, layout: layout, collapsed: collapsed)
+            SidebarList(model: model, layout: layout, collapsed: collapsed, above: aboveTheList)
           }
           .padding(.horizontal, ThreadRow.sidebarPadding)
           // The gap under the tiles is inside the scroll view, so the first card's upper shadow and glow
@@ -117,6 +117,14 @@ struct SidebarView: View {
         ToolbarSpacer(.flexible)
         TopBarItems(model: model, buttons: TopBarButton.sidebar(visibility))
       }
+    }
+
+    /// The words of what `content` draws above the list and can change its place: the two notices and
+    /// the error banner. The tiles are not in it: their text is one line each, so their height never
+    /// changes with their counts or the pressed one. A new view above the list belongs here too.
+    private var aboveTheList: SidebarList.Above {
+      SidebarList.Above(
+        accountNotice: model.accountNotice, listNotice: model.listNotice, error: model.sidebarError())
     }
 
     /// Between the tiles and the list.

@@ -392,6 +392,39 @@
       }
     }
 
+    /// The views above the list are part of what the hold watches: with the list itself unchanged, a
+    /// notice or the error banner appearing, changing its words or going each hold the answers for a
+    /// second, and drawing the same again does not.
+    @Test func aChangeAboveTheListHoldsTheAnswersForOneSecond() {
+      let list = Self.watched(["card-a"], ["card-a": Self.approval("r1")])
+      let offline = HostNoticeMessage(kind: .offline, text: "Studio is offline")
+      let leftHub = HostNoticeMessage(kind: .leftHub, text: "Studio left")
+      let changes: [(String, SidebarList.Above)] = [
+        ("the account's notice appears", .init(accountNotice: "One session was left open.")),
+        ("its words change", .init(accountNotice: "Two sessions were left open.")),
+        ("it goes", .init()),
+        ("the Mac's notice appears", .init(listNotice: offline)),
+        ("its words change", .init(listNotice: leftHub)),
+        ("it goes", .init()),
+        ("the error banner appears", .init(error: "Could not archive.")),
+        ("its words change", .init(error: "Could not rename.")),
+        ("it goes", .init()),
+      ]
+      var at = Date(timeIntervalSince1970: 1_800_000_000)
+      var hold = AnswerHold()
+      hold.note(list, now: at)
+      for (what, above) in changes {
+        at = at.addingTimeInterval(10)
+        #expect(!hold.holds(now: at), "\(what)")
+        hold.note(list, above: above, now: at)
+        #expect(hold.changedAt == at, "\(what)")
+        #expect(hold.holds(now: at.addingTimeInterval(0.999)), "\(what)")
+        hold.note(list, above: above, now: at.addingTimeInterval(0.5))
+        #expect(hold.changedAt == at, "\(what)")
+        #expect(!hold.holds(now: at.addingTimeInterval(1)), "\(what)")
+      }
+    }
+
     /// Performs the hosted card's named accessibility action.
     private static func perform(_ name: String, in screen: HostedScreen) throws -> Bool {
       let card = try #require(screen.element("thread-card"))
@@ -450,6 +483,60 @@
         #expect(await Self.answerStarted(model, transport) == !held, "interval \(interval)")
         await model.disconnect()
       }
+    }
+
+    /// What the sidebar draws above its list while the cards can be answered. The notice about the Mac
+    /// is not here: while it shows no card offers an answer to press.
+    enum AboveTheList: String, CaseIterable {
+      case accountNotice, errorBanner
+
+      @MainActor func show(in model: WorkspaceModel) {
+        switch self {
+        case .accountNotice: model.accountNotice = "That session was left open there."
+        case .errorBanner: model.lastError = "The environment could not be saved."
+        }
+      }
+
+      var identifier: String {
+        switch self {
+        case .accountNotice: "account-notice"
+        case .errorBanner: "sidebar-error"
+        }
+      }
+    }
+
+    /// Through the real sidebar: a notice or the error banner appearing above the list moves every card,
+    /// so the pass that draws it holds a card whose Allow once was live. The press lands in that same
+    /// pass, before anything else runs, and sends nothing; once the hold has run out it sends the answer.
+    @Test(arguments: AboveTheList.allCases)
+    func aViewAppearingAboveTheListHoldsTheAnswers(_ above: AboveTheList) async throws {
+      let transport = ScriptedTransport()
+      transport.script(.requestRespond, [.hold])
+      let (model, _) = try await Self.briefed(transport)
+      let screen = HostedScreen(
+        SidebarView(model: model).frame(width: LLA.Metrics.sidebarWidth),
+        size: CGSize(width: 240, height: 500))
+      defer { screen.close() }
+      try await screen.until("the card") { screen.has("thread-card") }
+      let before = try #require(screen.frame("thread-card"))
+      // The first drawing's own hold runs out, and the list is drawn again with its answers live.
+      let live = Date.now.addingTimeInterval(AnswerHold.interval + 0.5)
+      try await screen.until("the first hold's end") { Date.now > live }
+
+      above.show(in: model)
+      try screen.layout("the view above the list") { screen.has(above.identifier) }
+      #expect(try Self.perform("Allow once", in: screen))
+      #expect(await !Self.answerStarted(model, transport))
+      // Screen coordinates: y grows upward, so a card pushed down has a smaller y.
+      #expect(try #require(screen.frame("thread-card")).maxY < before.maxY)
+
+      try await screen.until("the answers are live again") {
+        _ = try? Self.perform("Allow once", in: screen)
+        return model.answerStates["r1"] != nil
+      }
+      for _ in 0..<200 where transport.recorded(.requestRespond).isEmpty { await Task.yield() }
+      #expect(transport.recorded(.requestRespond).count == 1)
+      await model.disconnect()
     }
 
     /// The layout's cards, each measured as the sidebar draws it, and the 6 pt between them.

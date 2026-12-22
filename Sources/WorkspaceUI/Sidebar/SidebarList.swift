@@ -12,24 +12,29 @@ import WorkspaceProtocol
 struct SidebarList: View {
   @Bindable var model: WorkspaceModel
   let layout: SidebarLayout
+  /// What the sidebar draws above the list, which moves every card when it changes.
+  let above: Above
   /// The collapsed projects' group ids: the window's own, stored on this device.
   @Binding var collapsed: Set<String>
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   /// Whether changes animate: off until the list has drawn the connected model's threads once.
   @State private var animates = false
-  /// When the list last changed, which holds the cards' answer buttons. Kept outside the view's state:
-  /// it is noted while the list is drawn, in the same pass as the change it holds for.
+  /// When the list, or what is above it, last changed, which holds the cards' answer buttons. Kept
+  /// outside the view's state: it is noted while the list is drawn, in the same pass as the change it
+  /// holds for.
   @State private var hold: HoldBox
   /// The change whose hold has run out: set only to draw the list again with its buttons live.
   @State private var holdEnded: Date?
 
-  /// `holdInterval` is how long a change holds the answer buttons; only a test gives another.
+  /// `above` is what the caller draws above the list, nothing for a list on its own. `holdInterval` is
+  /// how long a change holds the answer buttons; only a test gives another.
   init(
-    model: WorkspaceModel, layout: SidebarLayout, collapsed: Binding<Set<String>>,
+    model: WorkspaceModel, layout: SidebarLayout, collapsed: Binding<Set<String>>, above: Above = Above(),
     holdInterval: TimeInterval = AnswerHold.interval
   ) {
     self.model = model
     self.layout = layout
+    self.above = above
     _collapsed = collapsed
     _hold = State(initialValue: HoldBox(AnswerHold(interval: holdInterval)))
   }
@@ -77,6 +82,15 @@ struct SidebarList: View {
     /// environment", so changing the arrangement moves a card's buttons and every item under it even
     /// when the same cards stay in the same order.
     var projects: [String: String] = [:]
+  }
+
+  /// The words of the views the sidebar draws above the list, nil for one that is not drawn: each
+  /// appearing, changing its words or going moves the whole list. They do not animate, so this is
+  /// watched by the answers' hold (`AnswerHold`) and not by the list's animation (`Motion`).
+  struct Above: Equatable {
+    var accountNotice: String?
+    var listNotice: HostNoticeMessage?
+    var error: String?
   }
 
   static func motion(
@@ -163,7 +177,7 @@ struct SidebarList: View {
     // Read so that the hold running out draws the list again.
     _ = holdEnded
     let now = Date.now
-    hold.value.note(motion, now: now)
+    hold.value.note(motion, above: above, now: now)
     return hold.value.holds(now: now)
   }
 
@@ -212,24 +226,35 @@ struct SidebarList: View {
 
 /// Holds every card's answer buttons (Allow once, Deny, a choice) for `interval` after anything the
 /// list draws changes: which items it has, their order, what a card says, a card's refusal or a card's
-/// project line, all that `SidebarList.Motion` watches. So a press can land only on a request that has been on the card, in
-/// its place, for that long: not on the request that took an answered one's place, not on a choice
-/// that replaced the fallback's Open, and not on the card that slid under the pointer when the one
-/// above it left. Open, Review and Answer only open the thread and are never held.
+/// project line, all that `SidebarList.Motion` watches; or after a view above the list appears, changes
+/// its words or goes (`SidebarList.Above`). So a press can land only on a request that has been on the
+/// card, in its place, for that long: not on the request that took an answered one's place, not on a
+/// choice that replaced the fallback's Open, and not on the card that slid under the pointer when the
+/// one above it left or a notice above the list came or went. Open, Review and Answer only open the
+/// thread and are never held.
 struct AnswerHold {
   /// How long a change holds the answer buttons.
   static let interval: TimeInterval = 1
 
+  /// What the hold watches: the list, and what is drawn above it.
+  struct Watched: Equatable {
+    var list: SidebarList.Motion
+    var above: SidebarList.Above
+  }
+
   var interval: TimeInterval = AnswerHold.interval
-  /// What the list drew last, and when that first differed from what it drew before.
-  private(set) var watched: SidebarList.Motion?
+  /// What was drawn last, and when that first differed from what was drawn before.
+  private(set) var watched: Watched?
   private(set) var changedAt: Date?
 
-  /// Notes what the list draws now. A difference from what it drew before starts the interval again;
-  /// drawing the same again does not.
-  mutating func note(_ motion: SidebarList.Motion, now: Date) {
-    guard motion != watched else { return }
-    watched = motion
+  /// Notes what the list draws now, and what is above it. A difference from what was drawn before
+  /// starts the interval again; drawing the same again does not.
+  mutating func note(
+    _ list: SidebarList.Motion, above: SidebarList.Above = SidebarList.Above(), now: Date
+  ) {
+    let drawn = Watched(list: list, above: above)
+    guard drawn != watched else { return }
+    watched = drawn
     changedAt = now
   }
 
