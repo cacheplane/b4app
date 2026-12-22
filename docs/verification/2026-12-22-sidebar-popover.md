@@ -79,7 +79,7 @@ The built `WorkspaceSmokeHost` on a fresh scratch root (its data and runtime dir
 
 ### After the review: the fixes, 2026-12-21
 
-The branch's review asked for fixes, made in 1f66507d (what a popover says), 1e0cf32c (when it closes, its minute and its refusal's hold) and 3c9feb33 (the footer's notices in the hold). The gate above was run before them and was not run again in full. Run at 3c9feb33 unless said:
+The branch's review asked for fixes, made in 1f66507d (what a popover says), 1e0cf32c (when it closes, its minute and its refusal's hold) and 3c9feb33 (the footer's notices in the hold). The gate above was run before them; the focused runs here are at 3c9feb33 unless said, and the full gate was run again afterwards ("The gate again, at the branch's head", below):
 
 | Command | Last result line |
 | --- | --- |
@@ -98,4 +98,23 @@ The new tests of changed behaviour were seen failing first, for the missing beha
 - **A context menu.** Opened 0.3 s into the rest, no popover opened in the 2.2 s the menu was up or after it. Opened with a popover already open, the popover went as the menu came and did not come back under the resting pointer. In light, leaving the row and coming back opened it again. The menu was opened with a control-click, as before.
 - **The footer's notice** (dark only). With the list scrolled past its end and a two-line notice in the footer, taking the notice away moved the cards down; Allow once and Deny were dimmed in the first capture after it and live again in the one taken 2.5 s after it. Open stayed live.
 
-**Not seen in this look:** a real right button or mouse; another request following on the same row while its popover is open, a refusal in a popover, and the status line's minute passing (tests only); a reply that fails the screen; the iPhone's layout tests, the four gate processes and the Mac smoke suite were not run again. Everything was stopped and the root removed; the owner's own processes were the same before and after.
+**Not seen in this look:** a real right button or mouse; another request following on the same row while its popover is open, a refusal in a popover, and the status line's minute passing (tests only); a reply that fails the screen; the Mac smoke suite was not run again (the iPhone's layout tests and the four gate processes were, below). Everything was stopped and the root removed; the owner's own processes were the same before and after.
+
+### The gate again, at the branch's head, 2026-12-21
+
+Run at 696dbc2e, the commit after the fixes, on a build of every test target made for the run. The test database was a throwaway cluster, stopped afterwards.
+
+| Command | Last result line |
+| --- | --- |
+| `swift build --build-tests` | exit 0 |
+| CI's first process (`WorkspaceStorageTests`, `CoordinatorTests`, at most 8 at once) | Test run with 882 tests in 114 suites passed after 111.482 seconds. |
+| CI's second process (session discovery and preview, at most 4 at once) | Test run with 57 tests in 7 suites passed after 18.417 seconds. |
+| CI's third process (everything else) | Test run with 2930 tests in 285 suites passed after 69.980 seconds. |
+| CI's fourth process (`B4APP_TIMING=1`, the parser's and the colouring's timing) | Test run with 13 tests in 2 suites passed after 12.749 seconds. |
+| `swift format lint --strict` over every tracked Swift file | nothing printed |
+| `Scripts/docs-index.sh --check` | exit 0 |
+| `./Scripts/generate-project.sh`, then `xcodebuild build` of `B4App-macOS` | BUILD SUCCEEDED |
+| `xcodebuild build` of `B4App-iOS` for the Simulator | BUILD SUCCEEDED |
+| `./Scripts/test-ios-layout.sh` | 37 of 37 passed |
+
+`MirrorTransportTests.unservedCommandsSayDoneOnTheMac`, which stopped the third process on the first gate's incremental build, passed in this run. The Mac smoke suite was not run, for the reason above.
