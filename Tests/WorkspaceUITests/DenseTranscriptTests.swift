@@ -1477,6 +1477,53 @@ import WorkspaceProtocol
     #expect(try #require(row("b1", in: result)).mark == .unfinished)
   }
 
+  // MARK: what a turn is doing
+
+  /// `doing` for the items, after checking that it is the transcript's own line for the same input.
+  private func doing(_ items: [DisplayItem], _ turn: Turn) throws -> String? {
+    let doing = DenseTranscript.doing(turn: turn, items: numbered(items))
+    #expect(doing == (try #require(line(entries(items, turns: [turn])))).text)
+    return doing
+  }
+
+  @Test func aRunningTurnIsDoingItsNewestStep() throws {
+    let steps = [
+      command("c1", status: "inProgress"), command("c2", status: "inProgress", command: "swift test"),
+    ]
+    #expect(try doing(steps, turn("t1", .running, nil)) == "swift test")
+  }
+
+  @Test func aTurnWithNothingToNameSaysItsState() throws {
+    #expect(try doing([], turn("t1", .running, nil)) == "Working")
+    let steps = [command("c1", status: "inProgress")]
+    #expect(try doing(steps, turn("t1", .waitingForUser, nil)) == "Waiting for you")
+    #expect(try doing(steps, turn("t1", .stopping, nil)) == "Stopping")
+  }
+
+  @Test func anEndedTurnIsDoingWhatItsOpenAgentIs() throws {
+    let steps = [agent("a1", status: "inProgress", agent: true)]
+    #expect(try doing(steps, turn(openWork: 1)) == "Agent: find the slow query")
+  }
+
+  /// The command is newer than the agent, but the ended turn left it unfinished.
+  @Test func anEndedTurnIsNotDoingAStepItLeftOpen() throws {
+    let steps = [
+      agent("a1", status: "inProgress", agent: true),
+      command("c1", status: "inProgress", command: "swift test"),
+    ]
+    #expect(try doing(steps, turn(openWork: 1)) == "Agent: find the slow query")
+  }
+
+  @Test func aCompletedTurnIsDoingNothing() {
+    #expect(DenseTranscript.doing(turn: turn(), items: numbered([command("c1")])) == nil)
+    #expect(DenseTranscript.doing(turn: turn(), items: []) == nil)
+  }
+
+  /// An ended turn with open work and no items has no line, so nothing says what it is doing.
+  @Test func anEndedTurnWithOpenWorkAndNoItemsIsDoingNothing() {
+    #expect(DenseTranscript.doing(turn: turn(openWork: 1), items: []) == nil)
+  }
+
   private func launching(_ id: String, task: String?, status: String = "completed") -> DisplayItem {
     var launch = command(id, status: status, command: "npm run dev")
     if let task {

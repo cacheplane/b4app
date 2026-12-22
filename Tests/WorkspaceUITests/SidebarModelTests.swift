@@ -282,4 +282,76 @@ private func connected(_ transport: ScriptedTransport) async throws -> Workspace
     }
     #expect(model.cardAsksForAttention(later))
   }
+
+  // MARK: - The popover
+
+  /// A card the owner hid is a row whose popover says and offers what the card did, and names the
+  /// thread's project and agent.
+  @Test func thePopoverOfAThreadThatNeedsTheOwnerCarriesItsCard() async throws {
+    let transport = ScriptedTransport()
+    var ap = approving("ap")
+    ap.environmentId = "p1"
+    let request = RuntimeRequest(
+      id: "r1", nativeRequestId: "n-r1", threadId: "ap", adapterGeneration: 1, kind: .commandApproval,
+      state: .pending, payload: ["answerable": true, "request": ["command": "swift test"]],
+      createdAt: minutes(1), updatedAt: minutes(1))
+    transport.set(
+      connections: [Connection(id: "c1", kind: .codex, label: "Codex", target: "", status: .ready)],
+      threads: [ap, quiet("q")], environments: [WorkEnvironment(id: "p1", name: "hub")])
+    transport.script(
+      .threadBrief,
+      [.result(try JSONValue(encoding: ThreadBrief.Result(threadId: "ap", requests: [request])))])
+    let model = try await connected(transport)
+    try await waitUntil("brief stored") { model.brief(for: "ap") != nil }
+    try await waitUntil("projects") { !model.environments.isEmpty }
+    model.dismissCard(ap)
+    #expect(ids(layout(model)).contains("row-ap"))
+
+    let card = model.cardContent(for: ap)
+    #expect(card.buttons == [.allowOnce(requestId: "r1"), .deny(requestId: "r1")])
+    let content = model.popoverContent(for: ap)
+    #expect(content.state == .approve)
+    #expect(content.body == .ask(card))
+    #expect(content.actions == .card(card.buttons))
+    #expect(content.statusLine == "Waiting 8 min")
+    #expect(content.footer == "hub · Codex")
+
+    let other = model.popoverContent(for: quiet("q"))
+    #expect(other.footer == "Codex")
+    #expect(other.actions == .archive)
+  }
+
+  /// The held failed card is one by the list's own rule, so its popover agrees with it.
+  @Test func thePopoverOfTheHeldFailureCarriesItsCard() async throws {
+    let transport = ScriptedTransport()
+    let readFailed = failed("fa", read: true)
+    transport.set(threads: [failed("fa")])
+    transport.setRead(read(failed("fa")))
+    let model = try await connected(transport)
+    #expect(model.popoverContent(for: readFailed).actions == .archive)
+    await model.openThread(id: "fa")
+    try #require(model.heldCardThreadId == "fa")
+    let card = model.cardContent(for: readFailed)
+    #expect(model.popoverContent(for: readFailed).body == .ask(card))
+    #expect(model.popoverContent(for: readFailed).actions == .card(card.buttons))
+  }
+
+  @Test func archivingFromThePopoverArchivesTheThread() async throws {
+    let transport = ScriptedTransport()
+    var archived = quiet("q")
+    archived.archived = true
+    transport.set(threads: [quiet("q")])
+    transport.script(
+      .threadUpdate,
+      try [archived, quiet("q")].map {
+        .result(try JSONValue(encoding: ThreadUpdate.Result(thread: $0)))
+      })
+    let model = try await connected(transport)
+    await model.archiveFromList(quiet("q"), archived: true)
+    await model.archiveFromList(archived, archived: false)
+    let sent = transport.calls(.threadUpdate)
+    #expect(sent.map { $0["threadId"]?.stringValue } == ["q", "q"])
+    #expect(sent.map { $0["archived"]?.boolValue } == [true, false])
+    #expect(model.lastError == nil)
+  }
 }

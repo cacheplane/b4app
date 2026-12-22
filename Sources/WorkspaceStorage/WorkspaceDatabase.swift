@@ -588,6 +588,18 @@ public final class WorkspaceDatabase: Sendable {
     }
   }
 
+  /// The thread's newest turn, by the order the thread list's activity uses.
+  public func latestTurn(threadId: String) throws -> Turn? {
+    try read {
+      try one(
+        $0, Turn.self,
+        """
+        SELECT * FROM "turns" WHERE "threadId" = $1
+        ORDER BY "createdAt" COLLATE "C" DESC, "id" COLLATE "C" DESC LIMIT 1
+        """, [threadId])
+    }
+  }
+
   /// The one non-terminal turn of a thread, if any (spec 10.1: at most one active turn per session).
   public func activeTurn(threadId: String) throws -> Turn? {
     try read {
@@ -687,6 +699,36 @@ public final class WorkspaceDatabase: Sendable {
       try all(
         $0, DisplayItem.self, "SELECT * FROM \"displayItems\" WHERE \"threadId\" = $1 ORDER BY \"sequence\"",
         [threadId])
+    }
+  }
+
+  /// One turn's items, in display order. The turn's thread narrows the scan through the
+  /// `("threadId", "sequence")` key; only the turn's own rows are returned.
+  public func displayItems(turnId: String) throws -> [DisplayItem] {
+    try read {
+      try all(
+        $0, DisplayItem.self,
+        """
+        SELECT * FROM "displayItems"
+        WHERE "threadId" = (SELECT "threadId" FROM "turns" WHERE "id" = $1) AND "turnId" = $1
+        ORDER BY "sequence"
+        """, [turnId])
+    }
+  }
+
+  /// The text of the thread's last reply: its last assistant message that is not blank and is not a
+  /// sub-agent's.
+  public func latestReplyText(threadId: String) throws -> String? {
+    try read {
+      try $0.execute(
+        """
+        SELECT "payload"->>'text' AS "text" FROM "displayItems"
+        WHERE "threadId" = $1 AND "role" = 'assistant' AND "type" = 'agentMessage'
+          AND "payload"->>'parentNativeItemId' IS NULL
+          AND "payload"->>'text' ~ '[^[:space:]]'
+        ORDER BY "sequence" DESC LIMIT 1
+        """, [threadId]
+      ).rows.first?.text("text")
     }
   }
 

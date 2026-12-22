@@ -18,12 +18,15 @@ public struct WorkspaceRootView: View {
   #if os(macOS)
     /// The least width the shell asks for: wider while its right panel is open.
     @State private var minimumWidth = MinimumWindowWidthKey.defaultValue
+    /// This window's popover beside its thread list.
+    @State private var peek = SidebarPeek()
   #endif
 
   public var body: some View {
     RootScreenView(model: model)
       .task { model.connect() }
       #if os(macOS)
+        .environment(peek)
         .modifier(ImportPresenter(model: model))
         .onPreferenceChange(MinimumWindowWidthKey.self) { minimumWidth = $0 }
         // The window's content minimum: the scene's content-minimum sizing widens a window too narrow
@@ -78,6 +81,7 @@ struct WorkspaceShell: View {
     /// first appears (`StateObject` builds it once, not on every `init`), and stored on every change, so
     /// a new window opens as the last-changed one was left.
     @StateObject private var inspectorStore: InspectorStore
+    @Environment(SidebarPeek.self) private var peek: SidebarPeek?
     /// The panel's width while its handle is dragged; nil otherwise. Not stored until the drag ends.
     @State private var inspectorDragWidth: Double?
     /// This window, so the palette's "Show Background Tasks" opens the panel in the window it was run over.
@@ -162,6 +166,13 @@ struct WorkspaceShell: View {
           .safeAreaInset(edge: .top, spacing: 0) { statusBanner?() }
       #endif
     }
+    #if os(macOS)
+      // Over both columns: a row's popover stands beside the sidebar, above the detail.
+      .overlay {
+        if let peek { SidebarPopoverLayer(model: model, peek: peek) }
+      }
+      .onChange(of: columnVisibility) { peek?.hover.dismiss() }
+    #endif
     .environment(\.showDetail, showDetail)
     #if os(macOS)
       .preference(

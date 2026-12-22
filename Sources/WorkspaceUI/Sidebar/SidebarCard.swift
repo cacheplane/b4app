@@ -119,6 +119,21 @@ struct SidebarCard: View {
     pressed == button && disables(button, model: model)
   }
 
+  /// What `thread` speaks while it shows, or can answer, `content`: the card's label, and a plain row's
+  /// for a thread that needs the owner. `refusal` stands in for the model's.
+  static func accessibilityLabel(
+    model: WorkspaceModel, thread: ConversationThread, content: CardContent, refusal: ControlState? = nil
+  ) -> String {
+    accessibilityLabel(
+      ThreadRow.accessibilityLabel(model: model, thread: thread), reason: model.reasonLine(for: thread),
+      content: content, refusal: refusal ?? Self.refusal(of: content, model: model))
+  }
+
+  /// The refusal of the answer to the request `content` shows.
+  private static func refusal(of content: CardContent, model: WorkspaceModel) -> ControlState? {
+    content.requestId.flatMap { refusal(model.shownAnswerState(requestId: $0)) }
+  }
+
   /// What the card speaks: the row's label, the ask when it says more than the row's status phrase,
   /// the command and its directory, "and N more", then a refusal.
   static func accessibilityLabel(
@@ -135,7 +150,7 @@ struct SidebarCard: View {
     return parts.joined(separator: ", ")
   }
 
-  private static func more(_ count: Int) -> String { "and \(count) more" }
+  fileprivate static func more(_ count: Int) -> String { "and \(count) more" }
 
   /// The command in the mono face on `surface`. With `lines` (the content's own, for a command the
   /// chip shows whole) each is drawn on its own line as given, so nothing wraps differently from the
@@ -174,7 +189,22 @@ struct SidebarCard: View {
 
   /// A button's 24 pt capsule; `progress` puts a small spinner before the title.
   static func capsule(_ button: CardButton, progress: Bool) -> some View {
-    CardCapsule(button: button, progress: progress)
+    CardCapsule(title: button.title, isPrimary: button.isPrimary, progress: progress)
+  }
+
+  /// Sends `button`'s answer to the model, unless it is disabled, and keeps it in `pressed` while the
+  /// answer is on its way. The card's, the popover's and their accessibility actions' one way to answer.
+  static func answer(
+    _ button: CardButton, model: WorkspaceModel, held: Bool, pressed: Binding<CardButton?>
+  ) {
+    guard !disables(button, model: model, held: held) else { return }
+    pressed.wrappedValue = button
+    Task {
+      await model.answerFromList(button)
+      // Refused, or nothing was sent: the button can be pressed again. An answer that was taken
+      // keeps its progress until the card leaves or the next request takes its place.
+      if pressed.wrappedValue == button, !disables(button, model: model) { pressed.wrappedValue = nil }
+    }
   }
 
   /// What a card was last given to say. The list gives none to a card whose thread no longer needs the
@@ -193,10 +223,8 @@ struct SidebarCard: View {
   var body: some View {
     let reason = model.reasonLine(for: thread)
     let content = shownContent(reason: reason)
-    let refusal = refusal ?? content.requestId.flatMap { Self.refusal(model.shownAnswerState(requestId: $0)) }
-    let label = Self.accessibilityLabel(
-      ThreadRow.accessibilityLabel(model: model, thread: thread), reason: reason, content: content,
-      refusal: refusal)
+    let refusal = refusal ?? Self.refusal(of: content, model: model)
+    let label = Self.accessibilityLabel(model: model, thread: thread, content: content, refusal: refusal)
     let selected = model.selectedThreadId == thread.id
     // The time is relative to `model.now()`, which nothing announces, so the card is read again every
     // minute.
@@ -267,12 +295,7 @@ struct SidebarCard: View {
       }
     }
     .threadRowActions(model: model, thread: thread)
-    // The pressed button is forgotten once it can be pressed again, and when the card shows another
-    // request, so its progress never comes back with a later wait that is not its own.
-    .onChange(of: pressed.map { Self.disables($0, model: model) } ?? false) { _, waiting in
-      if !waiting { pressed = nil }
-    }
-    .onChange(of: content.requestId) { pressed = nil }
+    .forgetsPress($pressed, requestId: content.requestId, model: model)
   }
 
   /// The mark, the title, the time and the ×; the selected card tints this line.
@@ -318,68 +341,21 @@ struct SidebarCard: View {
   /// Everything under the ask, each part only when the content has it.
   private func details(_ content: CardContent, refusal: ControlState?) -> some View {
     VStack(alignment: .leading, spacing: 0) {
-      if let chip = content.chip {
-        Self.chip(chip, lines: content.chipLines).padding(.top, Self.chipSpacing)
-      }
-      if let directory = content.directory {
-        Self.directory(directory).padding(.top, Self.directorySpacing)
-      }
-      if content.more > 0 {
-        Text(Self.more(content.more))
-          .font(LLAFont.sans(Self.detailSize, relativeTo: .caption2))
-          .lineHeight(.exact(points: Self.detailLine))
-          .foregroundStyle(LLA.Color.subtle)
-          .lineLimit(1)
-          .padding(.top, Self.moreSpacing)
-      }
-      HStack(spacing: Self.buttonGap) {
-        ForEach(Array(content.buttons.enumerated()), id: \.offset) { _, button in self.button(button) }
-      }
+      CardDetails(content: content, chipSpacing: Self.chipSpacing)
+      CardButtons(
+        model: model, buttons: content.buttons, gap: Self.buttonGap, held: answersHeld, pressed: pressed,
+        press: press
+      )
       .padding(.top, Self.buttonsSpacing)
-      if let refusal {
-        Text(refusal.label)
-          .font(LLAFont.sans(Self.detailSize, relativeTo: .caption2))
-          .lineHeight(.exact(points: Self.detailLine))
-          .foregroundStyle(LLA.Color.muted)
-          .lineLimit(Self.refusalLines)
-          .fixedSize(horizontal: false, vertical: true)
-          .padding(.top, Self.refusalSpacing)
-          .help(refusal.label)
-      }
+      if let refusal { CardRefusal(refusal: refusal) }
     }
-  }
-
-  private func button(_ button: CardButton) -> some View {
-    let disabled = Self.disables(button, model: model, held: answersHeld)
-    return Button {
-      press(button)
-    } label: {
-      Self.capsule(button, progress: Self.showsProgress(button, pressed: pressed, model: model))
-    }
-    .buttonStyle(.plain)
-    .disabled(disabled)
-    // A click on a disabled answer stops here. Under the button is the card, whose own click opens the
-    // thread: a second press on an answer that is on its way, or a press on one the list holds, would
-    // open it.
-    .gesture(TapGesture(), including: disabled ? .all : .subviews)
   }
 
   /// Open, Review and Answer open the thread; an answer goes to the model, unless it is disabled. A
   /// click and the card's accessibility action both come through here.
   private func press(_ button: CardButton) {
-    switch button {
-    case .open, .review, .answer:
-      open()
-    case .allowOnce, .deny, .choice:
-      guard !Self.disables(button, model: model, held: answersHeld) else { return }
-      pressed = button
-      Task {
-        await model.answerFromList(button)
-        // Refused, or nothing was sent: the button can be pressed again. An answer that was taken
-        // keeps its progress until the card leaves or the next request takes its place.
-        if pressed == button, !Self.disables(button, model: model) { pressed = nil }
-      }
-    }
+    guard button.answers else { return open() }
+    Self.answer(button, model: model, held: answersHeld, pressed: $pressed)
   }
 
   /// A state that refuses an answer; a waiting one draws no words.
@@ -418,13 +394,102 @@ private struct EdgeChoice: ViewModifier {
   }
 }
 
+/// What a request adds under its ask, on a card and in a popover: the command in a chip, `chipSpacing`
+/// under the ask, its directory, and "and N more".
+struct CardDetails: View {
+  let content: CardContent
+  let chipSpacing: CGFloat
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      if let chip = content.chip {
+        SidebarCard.chip(chip, lines: content.chipLines).padding(.top, chipSpacing)
+      }
+      if let directory = content.directory {
+        SidebarCard.directory(directory).padding(.top, SidebarCard.directorySpacing)
+      }
+      if content.more > 0 {
+        Text(SidebarCard.more(content.more))
+          .font(LLAFont.sans(SidebarCard.detailSize, relativeTo: .caption2))
+          .lineHeight(.exact(points: SidebarCard.detailLine))
+          .foregroundStyle(LLA.Color.subtle)
+          .lineLimit(1)
+          .padding(.top, SidebarCard.moreSpacing)
+      }
+    }
+  }
+}
+
+/// A `CardContent`'s buttons in one row, on a card and in a popover; `held` disables the answers.
+struct CardButtons: View {
+  let model: WorkspaceModel
+  let buttons: [CardButton]
+  let gap: CGFloat
+  let held: Bool
+  let pressed: CardButton?
+  let press: (CardButton) -> Void
+
+  var body: some View {
+    HStack(spacing: gap) {
+      ForEach(Array(buttons.enumerated()), id: \.offset) { _, button in self.button(button) }
+    }
+  }
+
+  private func button(_ button: CardButton) -> some View {
+    let disabled = SidebarCard.disables(button, model: model, held: held)
+    return Button {
+      press(button)
+    } label: {
+      SidebarCard.capsule(
+        button, progress: SidebarCard.showsProgress(button, pressed: pressed, model: model))
+    }
+    .buttonStyle(.plain)
+    .disabled(disabled)
+    // A click on a disabled answer stops here. Under a card's button is the card, whose own click opens
+    // the thread: a second press on an answer that is on its way, or a press on one the list holds,
+    // would open it.
+    .gesture(TapGesture(), including: disabled ? .all : .subviews)
+  }
+}
+
+/// A refused answer's words under the buttons, whole in its tooltip.
+struct CardRefusal: View {
+  let refusal: ControlState
+
+  var body: some View {
+    Text(refusal.label)
+      .font(LLAFont.sans(SidebarCard.detailSize, relativeTo: .caption2))
+      .lineHeight(.exact(points: SidebarCard.detailLine))
+      .foregroundStyle(LLA.Color.muted)
+      .lineLimit(SidebarCard.refusalLines)
+      .fixedSize(horizontal: false, vertical: true)
+      .padding(.top, SidebarCard.refusalSpacing)
+      .help(refusal.label)
+      .accessibilityLabel(refusal.label)
+  }
+}
+
+extension View {
+  /// Forgets the pressed button once it can be pressed again, and when another request is shown, so its
+  /// progress never comes back with a later wait that is not its own.
+  func forgetsPress(
+    _ pressed: Binding<CardButton?>, requestId: String?, model: WorkspaceModel
+  ) -> some View {
+    onChange(of: pressed.wrappedValue.map { SidebarCard.disables($0, model: model) } ?? false) { _, waiting in
+      if !waiting { pressed.wrappedValue = nil }
+    }
+    .onChange(of: requestId) { pressed.wrappedValue = nil }
+  }
+}
+
 /// A card's button: a 24 pt capsule, ink with the card's fill as its text for the primary one. A
 /// secondary one has ink text on `surfaceRaised` in light, and in dark, where the card is
 /// `surfaceRaised`, on ink at `SidebarCard.secondaryFillDark`, so it reads as raised from the card. Its
 /// spinner takes the appearance that shows on its fill.
-private struct CardCapsule: View {
-  let button: CardButton
-  let progress: Bool
+struct CardCapsule: View {
+  let title: String
+  let isPrimary: Bool
+  var progress = false
   @Environment(\.colorScheme) private var colorScheme
 
   var body: some View {
@@ -433,13 +498,13 @@ private struct CardCapsule: View {
         ProgressView()
           .controlSize(.mini)
           .environment(
-            \.colorScheme, button.isPrimary ? (colorScheme == .dark ? .light : .dark) : colorScheme
+            \.colorScheme, isPrimary ? (colorScheme == .dark ? .light : .dark) : colorScheme
           )
           .accessibilityHidden(true)
       }
-      Text(button.title)
+      Text(title)
         .font(LLAFont.sans(11.5, weight: .medium, relativeTo: .caption))
-        .foregroundStyle(button.isPrimary ? LLA.Color.bg : LLA.Color.ink)
+        .foregroundStyle(isPrimary ? LLA.Color.bg : LLA.Color.ink)
         .lineLimit(1)
     }
     .padding(.horizontal, 10)
@@ -449,7 +514,7 @@ private struct CardCapsule: View {
   }
 
   private var fill: Color {
-    if button.isPrimary { return LLA.Color.ink }
+    if isPrimary { return LLA.Color.ink }
     return colorScheme == .dark
       ? LLA.Color.ink.opacity(SidebarCard.secondaryFillDark) : LLA.Color.surfaceRaised
   }

@@ -532,14 +532,19 @@ public final class WorkspaceModel {
   @ObservationIgnored var pendingRequestTargets: [String: PendingRequestTarget] = [:]
   /// Every issued read and event advances the token: an older reply cannot restore removed targets.
   @ObservationIgnored private var requestTargetRevisions: [String: Int] = [:]
-  /// Each blocked thread's pending requests, for its sidebar card (`WorkspaceModel+Briefs.swift`).
+  /// Each blocked thread's pending requests, for its sidebar card, and what a popover reads of the
+  /// thread it shows (`WorkspaceModel+Briefs.swift`).
   var briefs: [String: StoredBrief] = [:]
   /// Per thread, bumped where one of its requests opens, resolves or expires, or an answer retires one.
   @ObservationIgnored var briefEpochs: [String: Int] = [:]
   /// The key each brief read in flight was sent at.
   @ObservationIgnored var briefReads: [String: BriefKey] = [:]
+  /// The threads whose read in `briefReads` asked for details.
+  @ObservationIgnored var detailedBriefReads: Set<String> = []
   /// The key a brief read failed at: not read again until the key changes or the model reconciles.
   @ObservationIgnored var briefFailures: [String: BriefKey] = [:]
+  /// How many popovers show each thread; a thread none shows has no entry.
+  @ObservationIgnored var peeks: [String: Int] = [:]
   /// The registration offered after "No passkey for …", until Create account or Cancel.
   @ObservationIgnored var pendingRegistration: PendingRegistration?
   /// The passkey this device made at sign-up, renamed once onboarding names the account.

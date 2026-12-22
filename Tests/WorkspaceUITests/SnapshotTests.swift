@@ -345,6 +345,23 @@ private final class BackgroundWindow: NSWindow {
     }
   }
 
+  /// As `render`, with no window: for a view whose shadow falls to one side, which `cacheDisplay` draws
+  /// on the opposite side from the one the screen shows.
+  private func renderPicture<V: View>(
+    _ name: String, size: CGSize, @ViewBuilder _ content: () -> V
+  ) throws {
+    let view = content().frame(width: size.width, height: size.height).tint(LLA.Color.accent)
+    for (scheme, suffix) in [(ColorScheme.light, "light"), (.dark, "dark")] {
+      let renderer = ImageRenderer(content: view.environment(\.colorScheme, scheme))
+      renderer.scale = 2
+      let image = try #require(renderer.cgImage)
+      guard let directory else { continue }
+      try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+      let png = try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+      try png.write(to: URL(fileURLWithPath: "\(directory)/\(name)-\(suffix).png"))
+    }
+  }
+
   /// B4 project cards from fixed server rows: one running with an agent to connect, one starting, one
   /// that failed (settings connections design, card option A).
   @Test func b4ProjectCards() async throws {
@@ -693,7 +710,7 @@ private final class BackgroundWindow: NSWindow {
     #expect(CardContent.chipWrap("swift test --filter Sidebar") == ["swift test --filter", "Sidebar"])
     #expect(CardContent.chipWrap(long) == nil)
     // A question of four lines, which only a card with its choices draws whole, and a refusal with its
-    // advice, which takes four lines.
+    // advice, which takes three lines.
     let question =
       "Should the migration keep the old column for one more release, or drop it now and rebuild the mirror?"
     #expect(question.count <= CardContent.choiceQuestionLimit)
@@ -754,6 +771,92 @@ private final class BackgroundWindow: NSWindow {
       "theMacSidebarsCardsShowTheirAsks", size: CGSize(width: LLA.Metrics.sidebarWidth, height: 900)
     ) {
       CardsColumn(model: model, cards: shown)
+    }
+    await model.disconnect()
+  }
+
+  /// The popovers of the Mac sidebar's rows, in one column, for the records: a thread that needs the
+  /// owner and whose card was hidden, with its command, directory, Allow once and Deny; a working thread
+  /// naming its step, with no button; a failed thread already read; a finished one whose excerpt takes
+  /// the four lines; and a quiet one with nothing to quote. The model's own `popoverContent` words them,
+  /// from briefs stored as a read would store them, so the pictures never depend on a read or the clock.
+  @Test func theMacSidebarsPopoversShowTheirThreads() async throws {
+    var release = ListFixture.thread(
+      "release", "Build the release", environment: ListFixture.b4app, turn: "t-release",
+      status: .waitingForUser, pending: 1, at: 56)
+    release.activity?.pendingApprovals = 1
+    let threads = [
+      release,
+      ListFixture.thread(
+        "suite", "Run the sidebar tests", environment: ListFixture.b4app, turn: "t-suite", status: .running,
+        at: 58),
+      ListFixture.thread(
+        "index", "Rebuild the mirror index", environment: ListFixture.b4app, turn: "t-index",
+        status: .terminal, outcome: .failed, read: "t-index", at: 31),
+      ListFixture.thread(
+        "schema", "Plan the schema migration and the order its steps run in", environment: ListFixture.b4app,
+        turn: "t-schema", status: .terminal, outcome: .completed, at: 45),
+      ListFixture.thread("notes", "Draft the release notes", environment: ListFixture.marketing, at: 0),
+    ]
+    let transport = ScriptedTransport()
+    // The blocked thread's own read never answers, so it cannot replace the brief stored below.
+    transport.script(.threadBrief, [.hold, .hold])
+    let model = try await ListFixture.model(transport, extra: threads)
+    model.dismissCard(release)
+
+    func store(
+      _ thread: ConversationThread, requests: [RuntimeRequest] = [], turn: Turn? = nil,
+      steps: [DisplayItem] = [], excerpt: String? = nil
+    ) {
+      model.recordRequestTargets(of: thread.id, from: requests)
+      model.briefs[thread.id] = StoredBrief(
+        requests: requests, key: BriefKey(lastActivityAt: thread.activity?.lastActivityAt, epoch: 0),
+        details: BriefDetails(turn: turn, steps: steps, excerpt: excerpt))
+    }
+    store(
+      release,
+      requests: [
+        RuntimeRequest(
+          id: "r1", nativeRequestId: "n-r1", threadId: "release", adapterGeneration: 1,
+          kind: .commandApproval, state: .pending,
+          payload: ["answerable": true, "request": ["command": "npm run build", "cwd": "/Users/dev/app"]],
+          createdAt: ListFixture.stamp(56), updatedAt: ListFixture.stamp(56))
+      ])
+    store(
+      threads[1],
+      turn: Turn(
+        id: "t-suite", threadId: "suite", operationId: "op-suite", status: .running,
+        submission: .acknowledged, createdAt: ListFixture.stamp(54), updatedAt: ListFixture.stamp(58)),
+      steps: [
+        DisplayItem(
+          id: "step", threadId: "suite", turnId: "t-suite", role: .tool, type: "commandExecution",
+          payload: ["command": "swift test --filter Sidebar", "status": "inProgress"], sequence: 1,
+          provenance: .live)
+      ])
+    store(threads[2])
+    let reply =
+      "The migration keeps the old column for one more release. First the hub adds the new one and "
+      + "writes both, then the phone reads the new one, and the old one goes once no device that is still "
+      + "in use reads it. The mirror is rebuilt only on the phone, the next time it opens."
+    store(threads[3], excerpt: reply)
+    store(threads[4])
+
+    let bodies = threads.map { model.popoverContent(for: $0).body }
+    guard case .ask(let card) = bodies[0] else {
+      Issue.record("a hidden card's row does not ask: \(bodies[0])")
+      return
+    }
+    #expect(card.buttons == [.allowOnce(requestId: "r1"), .deny(requestId: "r1")])
+    #expect(bodies[1] == .words("swift test --filter Sidebar"))
+    #expect(bodies[2] == .words("The turn failed."))
+    #expect(bodies[3] == .words(reply))
+    #expect(bodies[4] == .words("No messages yet"))
+    #expect(
+      threads.map { model.popoverContent(for: $0).actions }.dropFirst() == [
+        .none, .archive, .archive, .archive,
+      ])
+    try renderPicture("sidebar-popover", size: CGSize(width: 312, height: 928)) {
+      PopoversColumn(model: model, threads: threads)
     }
     await model.disconnect()
   }
@@ -1624,6 +1727,28 @@ private struct CardsColumn: View {
     .padding(.top, LLA.Space.s)
     .padding(.horizontal, ThreadRow.sidebarPadding)
     .frame(width: LLA.Metrics.sidebarWidth, alignment: .leading)
+  }
+}
+
+/// A column of popovers on the detail's background, each with its arrow where a row's centre puts it.
+private struct PopoversColumn: View {
+  let model: WorkspaceModel
+  let threads: [ConversationThread]
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 28) {
+      ForEach(threads) { thread in
+        SidebarPopover(model: model, thread: thread, answersHeld: false, holdInterval: 0, close: {})
+          .overlay(alignment: .topLeading) {
+            PopoverArrow().offset(
+              x: -PopoverChrome.arrowSide / 2,
+              y: PopoverPlacement.rise + (SidebarRow.height - PopoverChrome.arrowSide) / 2)
+          }
+      }
+    }
+    .padding(28)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .background(LLA.Color.bg)
   }
 }
 

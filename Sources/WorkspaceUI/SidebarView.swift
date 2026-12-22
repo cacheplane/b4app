@@ -23,6 +23,7 @@ struct SidebarView: View {
     @State private var hiddenLayout: ListLayout?
   #else
     @Environment(\.sidebarVisibility) private var visibility
+    @Environment(SidebarPeek.self) private var peek: SidebarPeek?
     /// The pressed tile: per window, never stored, so a new window and a relaunch show everything.
     @State private var filter: SidebarFilter?
     /// The collapsed projects (`CollapsedEnvironments`): per window, on this device.
@@ -101,7 +102,7 @@ struct SidebarView: View {
         ScrollView {
           VStack(alignment: .leading, spacing: 0) {
             SidebarErrorBanner(model: model)
-            SidebarList(model: model, layout: layout, collapsed: collapsed)
+            SidebarList(model: model, layout: layout, collapsed: collapsed, around: aroundTheList)
           }
           .padding(.horizontal, ThreadRow.sidebarPadding)
           // The gap under the tiles is inside the scroll view, so the first card's upper shadow and glow
@@ -110,6 +111,10 @@ struct SidebarView: View {
           .padding(.bottom, LLA.Space.l)
           .frame(maxWidth: .infinity, alignment: .leading)
         }
+        // A scroll takes the rows from under the pointer, and closes a row's popover.
+        .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y }) { _, _ in
+          peek?.hover.dismiss()
+        }
       }
       // The top bar: a flexible space after the traffic lights, then view options, search, and new
       // thread; the system's sidebar toggle follows.
@@ -117,6 +122,16 @@ struct SidebarView: View {
         ToolbarSpacer(.flexible)
         TopBarItems(model: model, buttons: TopBarButton.sidebar(visibility))
       }
+    }
+
+    /// The words of what the sidebar draws around the list and can change its place: the two notices and
+    /// the error banner above it, and the footer's notices below. The tiles are not in it: their text is
+    /// one line each, so their height never changes with their counts or the pressed one. A new view above
+    /// the list belongs here too.
+    private var aroundTheList: SidebarList.Around {
+      SidebarList.Around(
+        accountNotice: model.accountNotice, listNotice: model.listNotice, error: model.sidebarError(),
+        footer: AccountNotices.shown(in: model))
     }
 
     /// Between the tiles and the list.

@@ -9,7 +9,8 @@ struct BriefKey: Equatable {
   var epoch: Int
 }
 
-/// A blocked thread's pending requests, oldest first, as `thread.brief` returned them.
+/// A thread's pending requests, oldest first, as `thread.brief` returned them, and its details when they
+/// were asked for.
 struct StoredBrief: Equatable {
   var requests: [RuntimeRequest]
   var key: BriefKey
@@ -17,22 +18,47 @@ struct StoredBrief: Equatable {
   /// read: a request here that can no longer be answered was probably answered. Its card keeps its
   /// buttons, disabled, until the thread leaves the blocked state or the next read replaces them.
   var stale = false
+  /// What a detailed read returned; nil for a brief read without details.
+  var details: BriefDetails?
 }
 
 extension WorkspaceModel {
   /// A thread whose state is approve or reply, not archived and not deleted.
-  static func wantsBrief(_ thread: ConversationThread, state: ThreadState) -> Bool {
+  static func isBlocked(_ thread: ConversationThread, state: ThreadState) -> Bool {
     (state == .approve || state == .reply) && !thread.archived && thread.userDeletedAt == nil
   }
+
+  /// A blocked thread wants a brief for its card, and one a popover shows wants it in any state, archived
+  /// or not. A deleted thread never does.
+  private func wantsBrief(_ thread: ConversationThread) -> Bool {
+    guard !deletedThreadIds.contains(thread.id), thread.userDeletedAt == nil else { return false }
+    return isPeeked(thread.id) || Self.isBlocked(thread, state: state(of: thread))
+  }
+
+  /// A popover began showing the thread: counts it, and reads its brief with details unless a current
+  /// detailed one is stored. Does nothing while relaying through the hub.
+  func beginPeek(_ threadId: String) {
+    guard !relaysThroughHub else { return }
+    peeks[threadId, default: 0] += 1
+    briefFailures[threadId] = nil
+    refreshBriefs()
+  }
+
+  /// The popover stopped showing it. At a count of zero the thread's brief is dropped unless the thread
+  /// is blocked.
+  func endPeek(_ threadId: String) {
+    guard let count = peeks[threadId] else { return }
+    peeks[threadId] = count > 1 ? count - 1 : nil
+    if briefs[threadId] != nil, briefThread(threadId) == nil { briefs[threadId] = nil }
+  }
+
+  func isPeeked(_ threadId: String) -> Bool { peeks[threadId] != nil }
 
   func brief(for threadId: String) -> StoredBrief? { briefs[threadId] }
 
   /// The listed thread that wants a brief now, by id.
   private func briefThread(_ threadId: String) -> ConversationThread? {
-    guard !deletedThreadIds.contains(threadId),
-      let thread = threads.first(where: { $0.id == threadId }),
-      Self.wantsBrief(thread, state: state(of: thread))
-    else { return nil }
+    guard let thread = threads.first(where: { $0.id == threadId }), wantsBrief(thread) else { return nil }
     return thread
   }
 
@@ -55,12 +81,32 @@ extension WorkspaceModel {
     return !(stored.stale && (thread.activity?.pendingRequests ?? 0) == 0)
   }
 
-  /// Drops briefs no thread wants and starts a read for each wanted thread whose key changed.
+  /// Whether a read already out at `key` will bring what the thread wants: a peeked thread wants details,
+  /// so a plain read does not do for it.
+  private func briefReadIsOut(for threadId: String, key: BriefKey) -> Bool {
+    briefReads[threadId] == key && (!isPeeked(threadId) || detailedBriefReads.contains(threadId))
+  }
+
+  private func markBriefRead(_ threadId: String, key: BriefKey, detailed: Bool) {
+    briefReads[threadId] = key
+    if detailed {
+      detailedBriefReads.insert(threadId)
+    } else {
+      detailedBriefReads.remove(threadId)
+    }
+  }
+
+  private func clearBriefRead(_ threadId: String) {
+    briefReads[threadId] = nil
+    detailedBriefReads.remove(threadId)
+  }
+
+  /// Drops briefs no thread wants and starts a read for each wanted thread whose key changed, or which
+  /// is peeked and has no details.
   func refreshBriefs() {
     guard !relaysThroughHub, link == .ready else { return }
     var wanted: [(thread: ConversationThread, key: BriefKey)] = []
-    for thread in threads
-    where !deletedThreadIds.contains(thread.id) && Self.wantsBrief(thread, state: state(of: thread)) {
+    for thread in threads where wantsBrief(thread) {
       wanted.append((thread, briefKey(of: thread)))
     }
     let wantedIds = Set(wanted.map(\.thread.id))
@@ -69,39 +115,43 @@ extension WorkspaceModel {
     }
     briefFailures = briefFailures.filter { wantedIds.contains($0.key) }
     for (thread, key) in wanted
-    where briefReads[thread.id] != key && briefFailures[thread.id] != key
-      && !briefIsCurrent(for: thread, key: key)
+    where !briefReadIsOut(for: thread.id, key: key) && briefFailures[thread.id] != key
+      && !(briefIsCurrent(for: thread, key: key)
+        && (!isPeeked(thread.id) || briefs[thread.id]?.details != nil))
     {
       // Marked now, so a second refresh before the read starts sends nothing more.
-      briefReads[thread.id] = key
+      markBriefRead(thread.id, key: key, detailed: isPeeked(thread.id))
       let id = thread.id
       Task { await readBrief(threadId: id) }
     }
   }
 
-  /// Reads the thread's pending requests with `thread.brief`, straight through the client: a brief is
-  /// the sidebar's own read, so it never shows as busy or as a failure. A reply is kept only while
-  /// nothing about the thread's requests has moved since it was asked for.
+  /// Reads the thread's pending requests, and its details while it is peeked, with `thread.brief`,
+  /// straight through the client: a brief is the sidebar's own read, so it never shows as busy or as a
+  /// failure. A reply is kept only while the thread wants a brief and nothing about its requests has
+  /// moved since it was asked for.
   func readBrief(threadId id: String) async {
     guard !relaysThroughHub, let client, let thread = briefThread(id) else {
       // Nothing is sent, so nothing is in flight: a mark left here would keep the thread from being
       // read when it wants a brief again at the same key.
-      briefReads[id] = nil
+      clearBriefRead(id)
       return
     }
     let key = briefKey(of: thread)
     let generation = accountGeneration
     let revision = requestTargetRevision(of: id)
-    briefReads[id] = key
+    let detailed = isPeeked(id)
+    markBriefRead(id, key: key, detailed: detailed)
     let reply: ThreadBrief.Result?
     do {
-      reply = try await client.request(ThreadBrief.self, ThreadBrief.Params(threadId: id))
+      reply = try await client.request(
+        ThreadBrief.self, ThreadBrief.Params(threadId: id, details: detailed ? true : nil))
     } catch {
       reply = nil
     }
     // A read of an account that left says nothing about this one, nor may it clear this one's reads.
     guard generation == accountGeneration else { return }
-    if briefReads[id] == key { briefReads[id] = nil }
+    if briefReads[id] == key, detailedBriefReads.contains(id) == detailed { clearBriefRead(id) }
     guard self.client === client, let current = briefThread(id) else {
       // Another connection took over while this read was out, and its own refresh passed this thread
       // by for the mark the read held: read again through the connection there is now.
@@ -112,11 +162,17 @@ extension WorkspaceModel {
       refreshBriefs()
       return
     }
+    let isCurrent = briefIsCurrent(for: current, key: key)
+    // A detailed read sent after this plain one has answered at the same key: this adds nothing to it.
+    if !detailed, isCurrent, briefs[id]?.details != nil { return }
     guard let reply, reply.threadId == id else {
       briefFailures[id] = key
-      briefs[id] = nil
+      // Only the details of a current brief could not be read: its requests still stand.
+      if !isCurrent { briefs[id] = nil }
       return
     }
+    let details =
+      detailed ? BriefDetails(turn: reply.turn, steps: reply.steps ?? [], excerpt: reply.excerpt) : nil
     let pending = reply.requests.filter { $0.threadId == id && $0.state == .pending }
     recordRequestTargets(of: id, from: pending)
     briefFailures[id] = nil
@@ -128,10 +184,11 @@ extension WorkspaceModel {
     {
       kept.key = key
       kept.stale = true
+      kept.details = details
       if briefs[id] != kept { briefs[id] = kept }
       return
     }
-    let stored = StoredBrief(requests: pending, key: key)
+    let stored = StoredBrief(requests: pending, key: key, details: details)
     if briefs[id] != stored { briefs[id] = stored }
   }
 
@@ -140,6 +197,8 @@ extension WorkspaceModel {
     briefs = [:]
     briefEpochs = [:]
     briefReads = [:]
+    detailedBriefReads = []
     briefFailures = [:]
+    peeks = [:]
   }
 }

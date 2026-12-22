@@ -117,31 +117,60 @@ extension WorkspaceModel {
 
 /// The account's notices (the coordinator is unreachable, the host's note, a failed log-out, a version
 /// mismatch), each clamped to three lines (D-047). The Mac shows them above the profile button; the
-/// iPhone above the list's "New thread" field.
+/// iPhone above the list's "New thread" field. Draws `shown(in:)`, which the Mac's sidebar also watches
+/// to hold its cards' answers (`SidebarList.Around`), so a new notice goes there.
 struct AccountNotices: View {
   @Bindable var model: WorkspaceModel
 
-  var body: some View {
+  /// One notice as it is drawn: its words and its action's, which decide its height.
+  struct Notice: Equatable, Identifiable {
+    enum Kind: String {
+      case link = "link-note"
+      case host = "host-note"
+      case logOutFailure = "logout-failure"
+      case version = "version-note"
+    }
+    var kind: Kind
+    var text: String
+    var actionTitle: String?
+    var id: String { kind.rawValue }
+  }
+
+  /// The notices drawn now, in order.
+  static func shown(in model: WorkspaceModel) -> [Notice] {
+    var notices: [Notice] = []
     if model.link == .unavailable {
-      NoticeLine(
-        "\(model.linkStatusText): \(model.linkMessage ?? "")", id: "link-note", actionTitle: "Retry"
-      ) { model.connect() }
+      notices.append(
+        Notice(
+          kind: .link, text: "\(model.linkStatusText): \(model.linkMessage ?? "")", actionTitle: "Retry"))
     }
     if let note = model.hostNote {
-      NoticeLine(note, id: "host-note", actionTitle: model.hostActionTitle) {
-        if let action = model.hostAction { Task { await action() } }
-      }
+      notices.append(Notice(kind: .host, text: note, actionTitle: model.hostActionTitle))
     }
     if let failure = model.logOutFailure {
-      NoticeLine(failure, id: "logout-failure", actionTitle: "OK") { model.dismissLogOutFailure() }
+      notices.append(Notice(kind: .logOutFailure, text: failure, actionTitle: "OK"))
     }
     if let mismatch = model.versionMismatch {
-      NoticeLine(
-        mismatch, id: "version-note",
-        actionTitle: model.restartCoordinator == nil ? nil : "Restart coordinator"
-      ) {
-        if let restart = model.restartCoordinator { Task { await restart() } }
-      }
+      notices.append(
+        Notice(
+          kind: .version, text: mismatch,
+          actionTitle: model.restartCoordinator == nil ? nil : "Restart coordinator"))
+    }
+    return notices
+  }
+
+  var body: some View {
+    ForEach(Self.shown(in: model)) { notice in
+      NoticeLine(notice.text, id: notice.id, actionTitle: notice.actionTitle) { act(on: notice.kind) }
+    }
+  }
+
+  private func act(on kind: Notice.Kind) {
+    switch kind {
+    case .link: model.connect()
+    case .host: if let action = model.hostAction { Task { await action() } }
+    case .logOutFailure: model.dismissLogOutFailure()
+    case .version: if let restart = model.restartCoordinator { Task { await restart() } }
     }
   }
 }
