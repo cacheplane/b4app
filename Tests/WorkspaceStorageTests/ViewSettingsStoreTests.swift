@@ -35,6 +35,33 @@ private func viewChanges(_ db: WorkspaceDatabase) throws -> [ChangeRecord] {
   try db.changes(after: 0).filter { $0.table == "viewSettings" }
 }
 
+private let initialViewTime = "2020-01-01T00:00:00.000Z"
+
+private func seedViewSettings(_ db: WorkspaceDatabase) throws {
+  _ = try db.write { c in
+    try c.execute(
+      #"INSERT INTO "viewSettings" ("id", "arrangement", "updatedAt") VALUES ('view', 'byEnvironment', $1)"#,
+      [initialViewTime])
+  }
+}
+
+/// The trigger logs only distinct values. Two writes can share the same millisecond.
+func expectViewSettingsUpdate(_ db: WorkspaceDatabase, column: String, value: JSONValue) throws {
+  let changes = try viewChanges(db)
+  let insert = try #require(changes.first)
+  #expect(insert.op == "insert")
+  let before = try #require(insert.value?["updatedAt"]?.stringValue)
+  let row = try #require(try storedRow(db))
+  let after = try #require(row["updatedAt"] ?? nil)
+
+  let updates = changes.dropFirst()
+  #expect(updates.allSatisfy { $0.op == "update" && $0.rowId == "view" })
+  #expect(updates.filter { $0.column == column }.map(\.value) == [value])
+  let timestamps = updates.filter { $0.column == "updatedAt" }.map(\.value)
+  #expect(timestamps == (before == after ? [] : [.string(after)]))
+  #expect(updates.count == 1 + timestamps.count)
+}
+
 @Suite struct ViewSettingsStoreTests {
   @Test func readingWithNoRowGivesDefaultsAndWritesNothing() throws {
     let db = try WorkspaceDatabase.temporary()
@@ -69,15 +96,11 @@ private func viewChanges(_ db: WorkspaceDatabase) throws -> [ChangeRecord] {
 
     let second = try db.setViewSettings(showArchived: true)
     #expect(second == ViewSettings(arrangement: .byEnvironment, showArchived: true))
-    let updates = try viewChanges(db).dropFirst()
-    #expect(updates.allSatisfy { $0.op == "update" && $0.rowId == "view" })
-    #expect(Set(updates.compactMap(\.column)) == ["showArchived", "updatedAt"])
-    #expect(updates.count == 2)
-    #expect(updates.first { $0.column == "showArchived" }?.value == .bool(true))
+    try expectViewSettingsUpdate(db, column: "showArchived", value: .bool(true))
     #expect(try db.viewSettings() == second)
     #expect(try storedRow(db)?["quietThreads"] == .some(nil))
     // The later write clocks its own column.
-    let archived = try #require(updates.first { $0.column == "showArchived" })
+    let archived = try #require(try viewChanges(db).first { $0.column == "showArchived" })
     #expect(try db.columnClock(table: "viewSettings", rowId: "view", column: "showArchived") == archived.hlc)
     #expect(try db.columnClock(table: "viewSettings", rowId: "view", column: "quietThreads") == nil)
 
@@ -85,6 +108,24 @@ private func viewChanges(_ db: WorkspaceDatabase) throws -> [ChangeRecord] {
     let target = try WorkspaceDatabase.temporary()
     #expect(try target.replay(try db.changes(after: 0)) == viewChanges(db).count)
     #expect(try storedRow(target) == storedRow(db))
+  }
+
+  // Exercise both timestamp outcomes without relying on the wall clock between statements.
+  @Test(arguments: [initialViewTime, "2020-01-01T00:00:00.001Z"])
+  func viewSettingsReplayWithinAndAcrossMilliseconds(updatedAt: String) throws {
+    let source = try WorkspaceDatabase.temporary()
+    try seedViewSettings(source)
+    _ = try source.write { c in
+      try c.execute(
+        #"UPDATE "viewSettings" SET "quietThreads" = 'hidden', "updatedAt" = $1 WHERE "id" = 'view'"#,
+        [updatedAt])
+    }
+    try expectViewSettingsUpdate(source, column: "quietThreads", value: "hidden")
+    let target = try WorkspaceDatabase.temporary()
+    let changes = try source.changes(after: 0)
+    #expect(try target.replay(changes) == changes.count)
+    #expect(try storedRow(target) == storedRow(source))
+    #expect(try target.changes(after: 0).isEmpty)
   }
 
   @Test func aRemoteChangeToOneColumnKeepsTheOthers() throws {
@@ -324,10 +365,9 @@ private func viewChanges(_ db: WorkspaceDatabase) throws -> [ChangeRecord] {
   /// same (`MirrorViewSettingsTests`).
   @Test func anEqualValueSetStampsOnlyUpdatedAt() throws {
     let db = try WorkspaceDatabase.temporary()
-    let first = try db.setViewSettings(arrangement: .byEnvironment)
+    try seedViewSettings(db)
     let before = try viewChanges(db).count
-    usleep(2000)  // `updatedAt` is in milliseconds: let it move.
-    #expect(try db.setViewSettings(arrangement: .byEnvironment) == first)
+    #expect(try db.setViewSettings(arrangement: .byEnvironment) == ViewSettings(arrangement: .byEnvironment))
     let logged = try viewChanges(db).dropFirst(before)
     #expect(logged.map(\.column) == ["updatedAt"])
     #expect(logged.allSatisfy { $0.op == "update" })

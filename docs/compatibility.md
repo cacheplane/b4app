@@ -380,6 +380,7 @@ Read from `.github/workflows/hub-chart.yml`, `ci.yml`, `Infra/`, and `Hub/chart/
 | PostgreSQL in the self-hosting examples | 17 (`public.ecr.aws/docker/library/postgres:17` in `Hub/deploy/compose/compose.yaml`; `ghcr.io/cloudnative-pg/postgresql:17` in the CNPG example) | Compose first boot ran locally; the CNPG cluster ran in kind on GitHub |
 | bats | 1.14.0 (sha256-checked tarball) | `ci.yml` lint job; `bats Infra/scripts/tests` runs 39 tests against stubs |
 | actionlint | 1.7.12 (sha256-checked) | `ci.yml` lint job |
+| ShellCheck | 0.11.0 (SHA-256 checked Linux x86-64 archive) | `ci.yml` lint job |
 | `quay.io/curl/curl` | 8.22.0 (digest-pinned; the same image as Docker Hub's `curlimages/curl`) | `hub-chart.yml` install job probe |
 | cargo-chef | 0.1.78 | See the Hub (M8a) table |
 

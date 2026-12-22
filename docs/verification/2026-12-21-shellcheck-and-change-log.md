@@ -1,0 +1,9 @@
+## 2026-12-21: ShellCheck installation and view settings change log
+
+The [main lint job](https://github.com/cacheplane/b4app/actions/runs/50874656070/job/157030250182) exited 100 while updating the runner's package indexes. An unrelated Microsoft Ubuntu feed returned HTTP 403 before ShellCheck could install. CI now downloads the upstream Linux x86-64 release of ShellCheck 0.11.0, verifies SHA-256 before extraction and adds the binary directory to the job path. The archive matched the published digest. The workflow test rejected the original package update. A corrupt download failed checksum verification before extraction or path changes.
+
+The [merge-group package job](https://github.com/cacheplane/b4app/actions/runs/50694896039/job/156430454966) expected two columns when a second view settings write changed only `quietThreads`. The store formats timestamps to milliseconds. Its PostgreSQL trigger records only distinct values. A fixed equal timestamp reproduced the failed assertion. Advancing it one millisecond yielded both columns.
+
+The tests now compare the timestamp in the insert with the stored value after the update. They require exactly one setting change with its expected value and a timestamp change exactly when the value differs. Both fixed cases replay into an equal stored row without creating outbound changes. A fixed initial timestamp also replaces the sleep in the equal-value test. Storage and sync behavior are unchanged.
+
+Local checks passed on PostgreSQL 17.11 with the CI parallelism cap of eight. All 239 storage tests passed. The workflow and script checks passed with actionlint 1.7.12, ShellCheck 0.11.0, the release tag checks, 64 Python tests and 113 Bats tests. The Linux binary was extracted locally and the Mac lint pass used the native build of the same version.
