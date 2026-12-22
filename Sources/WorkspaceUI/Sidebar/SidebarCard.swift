@@ -119,6 +119,21 @@ struct SidebarCard: View {
     pressed == button && disables(button, model: model)
   }
 
+  /// What `thread` speaks while it shows, or can answer, `content`: the card's label, and a plain row's
+  /// for a thread that needs the owner. `refusal` stands in for the model's.
+  static func accessibilityLabel(
+    model: WorkspaceModel, thread: ConversationThread, content: CardContent, refusal: ControlState? = nil
+  ) -> String {
+    accessibilityLabel(
+      ThreadRow.accessibilityLabel(model: model, thread: thread), reason: model.reasonLine(for: thread),
+      content: content, refusal: refusal ?? Self.refusal(of: content, model: model))
+  }
+
+  /// The refusal of the answer to the request `content` shows.
+  private static func refusal(of content: CardContent, model: WorkspaceModel) -> ControlState? {
+    content.requestId.flatMap { refusal(model.shownAnswerState(requestId: $0)) }
+  }
+
   /// What the card speaks: the row's label, the ask when it says more than the row's status phrase,
   /// the command and its directory, "and N more", then a refusal.
   static func accessibilityLabel(
@@ -208,10 +223,8 @@ struct SidebarCard: View {
   var body: some View {
     let reason = model.reasonLine(for: thread)
     let content = shownContent(reason: reason)
-    let refusal = refusal ?? content.requestId.flatMap { Self.refusal(model.shownAnswerState(requestId: $0)) }
-    let label = Self.accessibilityLabel(
-      ThreadRow.accessibilityLabel(model: model, thread: thread), reason: reason, content: content,
-      refusal: refusal)
+    let refusal = refusal ?? Self.refusal(of: content, model: model)
+    let label = Self.accessibilityLabel(model: model, thread: thread, content: content, refusal: refusal)
     let selected = model.selectedThreadId == thread.id
     // The time is relative to `model.now()`, which nothing announces, so the card is read again every
     // minute.

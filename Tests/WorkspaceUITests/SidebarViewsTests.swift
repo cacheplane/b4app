@@ -178,6 +178,62 @@
       await model.disconnect()
     }
 
+    /// The row answers, so it first says what it would answer, in its card's words. With no need of the
+    /// owner it speaks as it always has, whatever brief is still kept.
+    @Test func aRowThatNeedsTheOwnerSpeaksItsCardsLabel() async throws {
+      let (model, thread) = try await Self.briefed()
+      let first = try #require(model.brief(for: thread.id)?.requests.first)
+      let requests = ["r1", "r2", "r3"].map { id in
+        var request = first
+        request.id = id
+        return request
+      }
+      model.briefs[thread.id]?.requests = requests
+      func label<V: View>(_ view: V, _ id: String) async throws -> String? {
+        let screen = HostedScreen(view.frame(width: 240), size: CGSize(width: 240, height: 200))
+        defer { screen.close() }
+        try await screen.until("the view") { screen.has(id) }
+        return screen.label(id)
+      }
+      let plain = ThreadRow.accessibilityLabel(model: model, thread: thread)
+      let row = try await label(SidebarRow(model: model, thread: thread), "thread-row")
+      #expect(row == "\(plain), Wants to run a command., npm test, in /Users/dev/app, and 2 more")
+      let card = SidebarCard(
+        model: model, thread: thread, project: nil, content: model.cardContent(for: thread))
+      #expect(try await label(card, "thread-card") == row)
+
+      var quiet = thread
+      quiet.activity = nil
+      #expect(
+        try await label(SidebarRow(model: model, thread: quiet), "thread-row")
+          == ThreadRow.accessibilityLabel(model: model, thread: quiet))
+      await model.disconnect()
+    }
+
+    /// The row draws no refusal, so it speaks it: the one place it is said without the popover.
+    @Test func aRowSpeaksARefusalOfItsAnswer() async throws {
+      let transport = ScriptedTransport()
+      let words = "The runtime refused the answer."
+      transport.script(.requestRespond, [.failure(WorkspaceError(.unsupportedCapability, words))])
+      let (model, thread) = try await Self.briefed(transport)
+      let screen = HostedScreen(
+        Self.inColumn(SidebarRow(model: model, thread: thread, holdInterval: 0)),
+        size: CGSize(width: 240, height: 30))
+      defer { screen.close() }
+      try await screen.until("the row") { screen.has("thread-row") }
+      #expect(screen.label("thread-row")?.contains(words) == false)
+      #expect(try Self.perform("Allow once", in: screen, on: "thread-row"))
+      try await waitUntil("the refusal") {
+        SidebarCard.refusal(model.shownAnswerState(requestId: "r1")) != nil
+      }
+      let drawn = Date.now.addingTimeInterval(0.3)
+      try await screen.until("a few passes") { Date.now > drawn }
+      let label = try #require(screen.label("thread-row"))
+      #expect(label.contains(words), "\(label)")
+      #expect(label.contains("npm test"), "\(label)")
+      await model.disconnect()
+    }
+
     @Test func aRowSpeaksItsPopoversActions() async throws {
       let transport = ScriptedTransport()
       transport.script(.requestRespond, [.hold])

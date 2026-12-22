@@ -7,7 +7,8 @@ import WorkspaceProtocol
 /// medium, and the time in ink, while the thread needs the owner (`Attention.needsOwner`). It selects,
 /// opens, speaks and offers its actions as `ThreadRow` does; the status phrase is spoken, not drawn. It
 /// reports the pointer, its click and its place for the window's popover, and offers "Show details" and
-/// what the popover's buttons do as its accessibility actions.
+/// what the popover's buttons do as its accessibility actions. While those answer the thread's request
+/// it speaks its card's label, so what they answer, and a refusal, is heard.
 struct SidebarRow: View {
   @Bindable var model: WorkspaceModel
   let thread: ConversationThread
@@ -59,7 +60,8 @@ struct SidebarRow: View {
     let needsOwner = Attention.needsOwner(thread)
     let selected = model.selectedThreadId == thread.id
     let accessories = model.accessories(for: thread)
-    let actions = popoverActions
+    let content = model.popoverContent(for: thread)
+    let actions = popoverActions(content)
     Button {
       open()
     } label: {
@@ -109,7 +111,7 @@ struct SidebarRow: View {
     #endif
     .accessibilityIdentifier("thread-row")
     .accessibilityValue(model.threadState(thread).rawValue)
-    .accessibilityLabel(ThreadRow.accessibilityLabel(model: model, thread: thread, accessories: accessories))
+    .accessibilityLabel(spokenLabel(content, accessories: accessories))
     // Listed last to first, so given in reverse; the outer modifier's action is listed before them.
     .accessibilityActions {
       ForEach(Array(actions.enumerated()).reversed(), id: \.offset) { _, action in
@@ -128,9 +130,16 @@ struct SidebarRow: View {
     model.openFromSidebar(thread, showDetail: showDetail)
   }
 
+  /// The card's label for a thread that needs the owner, else the thread's own.
+  private func spokenLabel(_ content: PopoverContent, accessories: [ThreadAccessory]) -> String {
+    if case .ask(let card) = content.body {
+      return SidebarCard.accessibilityLabel(model: model, thread: thread, content: card)
+    }
+    return ThreadRow.accessibilityLabel(model: model, thread: thread, accessories: accessories)
+  }
+
   /// What the popover's buttons do, noting what they answer for the hold.
-  private var popoverActions: [(title: String, run: () -> Void)] {
-    let content = model.popoverContent(for: thread)
+  private func popoverActions(_ content: PopoverContent) -> [(title: String, run: () -> Void)] {
     hold.note(.popover(threadId: thread.id, body: content.body, actions: content.actions))
     switch content.actions {
     case .card(let buttons):
