@@ -8,7 +8,19 @@ The interface follows the LiveLoveApp visual system (`docs/superpowers/specs/202
 
 Status: M6 (packaging). Codex and B4 conversations are live-verified from the CLI (Codex also from the macOS app); Claude Code conversations use the same transcript, approvals, stop, and resume through the CLI's stream-json protocol and are fixture-verified end to end, awaiting a signed-in Mac for the live inference check. B4 attaches a running local server or a remote HTTPS endpoint at one `agent()` route, or registers a local project and runs its server itself (`b4 start` or `b4 dev` on loopback) with the GUI and the CLI sharing one owned registration. Threads can be renamed, pinned, archived, and searched, keep their drafts across restarts, show their state in the sidebar, and say plainly when a native session is gone or belongs to another account; unknown outcomes stay unknown until a runtime answers or you abandon the turn; two harness turns never write one directory at once; Quit asks before stopping local work; wake and reconnect reconcile instead of guessing. See `docs/milestones.md`.
 
-## Prerequisites
+## Install on Mac
+
+On an Apple silicon Mac with macOS Tahoe 26 or later, [download the notarized ZIP](https://github.com/cacheplane/b4app/releases/latest/download/Agent-Workspace.zip), extract Agent Workspace and move it to Applications. Or use Homebrew to install the app and link its CLI.
+
+```sh
+brew tap cacheplane/tap
+brew trust --cask cacheplane/tap/agent-workspace
+brew install --cask cacheplane/tap/agent-workspace
+```
+
+The trust command applies only to this cask. Skip it on older Homebrew versions without `brew trust`. Open Agent Workspace from Applications.
+
+## Prerequisites for building from source
 
 - macOS 26 on Apple Silicon with Xcode 26.6 (Swift 6.3)
 - XcodeGen for the app projects: `brew install xcodegen`
