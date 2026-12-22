@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Re-run a CI run's jobs that GitHub never gave a runner, once, and only when nothing else failed.
+"""Re-run a CI run's jobs that GitHub never gave a runner, up to twice, and only when nothing else failed.
 
     Scripts/ci_runner_retry.py 50154793939            # read-only: prints what it would do, as JSON
     Scripts/ci_runner_retry.py 50154793939 --attempt 1   # read-only, as attempt 1 ended
@@ -10,7 +10,8 @@ cancelled with "The job was not acquired by Runner of type hosted even after mul
 job has no runner and no steps, and a job that `needs` it sees its result as `abandoned`. That is a
 runner loss; nothing was tested. A run is re-run (`gh run rerun --failed`) only when all of these hold:
 
-  * it is the run's first attempt (MAX_ATTEMPT), so a loss on the re-run, or a hand re-run, stays red;
+  * this is attempt 1 or 2. On attempt 2, the first attempt must have had only runner losses
+    and their failed gates, and every runner loss must be a repeat of one of those losses;
   * at least one job is a runner loss: cancelled or failed, no runner, and the "not acquired"
     annotation (a run cancelled by a newer push leaves runnerless jobs without that annotation);
   * every other job that did not pass is a gate (GATES) failing only because a job it checks was lost.
@@ -30,7 +31,7 @@ import re
 import subprocess
 import sys
 
-MAX_ATTEMPT = 1
+MAX_ATTEMPT = 2
 NOT_ACQUIRED = "was not acquired by Runner"
 PASSED = {"success", "skipped", "neutral"}
 # The aggregate jobs in .github/workflows/ci.yml that fail when a job they check did not succeed,
@@ -70,8 +71,9 @@ def classify(jobs, annotations):
     return lost, gates, other
 
 
-def decide(run, jobs, annotations, branch_head):
+def decide(run, jobs, annotations, branch_head, previous=None):
     """What to do with a completed CI run: {"action": "rerun" | "comment" | "none", "reason": ...}.
+    `previous` is the first attempt’s (jobs, annotations) for a second retry.
     `branch_head` is the sha its branch points at now (None when it is gone or not looked up)."""
     def answer(action, reason, **extra):
         return {"run": run["id"], "attempt": run["run_attempt"], "event": run["event"],
@@ -80,7 +82,7 @@ def decide(run, jobs, annotations, branch_head):
     if run.get("status") != "completed":
         return answer("none", "the run has not finished")
     if run["run_attempt"] > MAX_ATTEMPT:
-        return answer("none", f"attempt {run['run_attempt']}: only attempt {MAX_ATTEMPT} is re-run")
+        return answer("none", "automatic retry limit reached")
     if run.get("conclusion") not in ("failure", "cancelled"):
         return answer("none", f"the run's conclusion is {run.get('conclusion')}")
     lost, gates, other = classify(jobs, annotations)
@@ -90,6 +92,12 @@ def decide(run, jobs, annotations, branch_head):
         return answer("none", "no job lost its runner", **names)
     if other:
         return answer("none", "a job that is not a runner loss did not pass", **names)
+    if run["run_attempt"] == 2:
+        if run["event"] == "merge_group" or previous is None:
+            return answer("none", "no eligible first attempt", **names)
+        original, _, failures = classify(*previous)
+        if failures or not set(names["lost"]).issubset({job["name"] for job in original}):
+            return answer("none", "only repeated runner losses can be retried twice", **names)
     if run["event"] == "merge_group":
         match = re.search(r"/pr-(\d+)-", run.get("head_branch") or "")
         if not match:
@@ -121,6 +129,8 @@ def main(argv=None):
     parser.add_argument("--apply", action="store_true", help="re-run or comment, not only say so")
     parser.add_argument("--attempt", type=int,
                         help="judge this earlier attempt instead of the latest (read-only)")
+    parser.add_argument("--expected-attempt", type=int,
+                        help="ignore a delayed workflow event if the run has already advanced")
     args = parser.parse_args(argv)
 
     def gh(*command, data=None):
@@ -134,12 +144,24 @@ def main(argv=None):
         parser.error("--attempt only reads")
     path = f"repos/{repo}/actions/runs/{args.run}" + (f"/attempts/{args.attempt}" if args.attempt else "")
     run = json.loads(gh("api", path))
-    jobs = json.loads(gh("api", f"repos/{repo}/actions/runs/{args.run}/attempts/{run['run_attempt']}"
-                                "/jobs?per_page=100"))["jobs"]
-    # Only a runnerless job can be a loss, so only those need their annotations read.
-    annotations = {job["id"]: json.loads(gh("api", f"repos/{repo}/check-runs/{job['id']}/annotations"))
-                   for job in jobs
-                   if job.get("conclusion") in ("cancelled", "failure") and not job.get("runner_name")}
+    attempt = run["run_attempt"]
+    if args.expected_attempt is not None and args.expected_attempt != attempt:
+        print(f"Ignoring attempt {args.expected_attempt}. Run {args.run} is on attempt {attempt}.")
+        return 0
+
+    def evidence(number):
+        path = f"repos/{repo}/actions/runs/{args.run}/attempts/{number}/jobs?per_page=100"
+        page = json.loads(gh("api", path))
+        jobs = page["jobs"]
+        if len(jobs) != page["total_count"]:
+            raise RuntimeError("Incomplete job list. Cannot classify runner losses.")
+        annotations = {job["id"]: json.loads(gh("api", f"repos/{repo}/check-runs/{job['id']}/annotations"))
+                       for job in jobs
+                       if job.get("conclusion") in ("cancelled", "failure") and not job.get("runner_name")}
+        return jobs, annotations
+
+    jobs, annotations = evidence(attempt)
+    previous = evidence(1) if attempt == 2 and run["event"] in ("push", "pull_request") else None
     branch_head = None
     if run["event"] in ("push", "pull_request") and run.get("head_branch"):
         try:
@@ -147,7 +169,7 @@ def main(argv=None):
                 "object"]["sha"]
         except subprocess.CalledProcessError:
             branch_head = None  # the branch was deleted: nothing to re-run it for
-    decision = decide(run, jobs, annotations, branch_head)
+    decision = decide(run, jobs, annotations, branch_head, previous)
     print(json.dumps(decision, indent=2))
     if not args.apply:
         return 0
