@@ -327,6 +327,43 @@
       }
     }
 
+    private var entered: Set<ObjectIdentifier> = []
+
+    /// The pointer moved to `point`, in the hosted view's points from its top-left corner: each tracking
+    /// area's owner is sent the enter, leave and move it would be. An event names its area by its address.
+    func move(to point: CGPoint) {
+      let inWindow = CGPoint(x: point.x, y: window.host.bounds.height - point.y)
+      let time = ProcessInfo.processInfo.systemUptime
+      let number = window.window.windowNumber
+      for area in window.host.trackingAreas {
+        let owner = area.owner as? NSResponder
+        let rect = area.options.contains(.inVisibleRect) ? window.host.visibleRect : area.rect
+        let inside = rect.contains(window.host.convert(inWindow, from: nil))
+        if inside != entered.contains(ObjectIdentifier(area)),
+          let event = NSEvent.enterExitEvent(
+            with: inside ? .mouseEntered : .mouseExited, location: inWindow, modifierFlags: [],
+            timestamp: time, windowNumber: number, context: nil, eventNumber: 0,
+            trackingNumber: Int(bitPattern: Unmanaged.passUnretained(area).toOpaque()),
+            userData: nil)
+        {
+          if inside {
+            entered.insert(ObjectIdentifier(area))
+            owner?.mouseEntered(with: event)
+          } else {
+            entered.remove(ObjectIdentifier(area))
+            owner?.mouseExited(with: event)
+          }
+        }
+        if inside, area.options.contains(.mouseMoved),
+          let event = NSEvent.mouseEvent(
+            with: .mouseMoved, location: inWindow, modifierFlags: [], timestamp: time, windowNumber: number,
+            context: nil, eventNumber: 0, clickCount: 0, pressure: 0)
+        {
+          owner?.mouseMoved(with: event)
+        }
+      }
+    }
+
     /// Whether any AppKit control is drawn in the window's views.
     var hasControlView: Bool {
       func any(_ view: NSView) -> Bool { view is NSControl || view.subviews.contains(where: any) }

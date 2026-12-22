@@ -48,6 +48,14 @@ enum CardButton: Hashable {
   case deny(requestId: String)
   case choice(requestId: String, questionId: String, label: String)
 
+  /// Whether it answers its request; the others only open the thread.
+  var answers: Bool {
+    switch self {
+    case .open, .review, .answer: false
+    case .allowOnce, .deny, .choice: true
+    }
+  }
+
   var title: String {
     switch self {
     case .open: "Open"

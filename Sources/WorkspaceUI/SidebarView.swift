@@ -23,6 +23,7 @@ struct SidebarView: View {
     @State private var hiddenLayout: ListLayout?
   #else
     @Environment(\.sidebarVisibility) private var visibility
+    @Environment(SidebarPeek.self) private var peek: SidebarPeek?
     /// The pressed tile: per window, never stored, so a new window and a relaunch show everything.
     @State private var filter: SidebarFilter?
     /// The collapsed projects (`CollapsedEnvironments`): per window, on this device.
@@ -109,6 +110,10 @@ struct SidebarView: View {
           .padding(.top, Self.tilesGap)
           .padding(.bottom, LLA.Space.l)
           .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        // A scroll takes the rows from under the pointer, and closes a row's popover.
+        .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y }) { _, _ in
+          peek?.hover.dismiss()
         }
       }
       // The top bar: a flexible space after the traffic lights, then view options, search, and new

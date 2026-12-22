@@ -270,14 +270,38 @@ import Testing
     #expect(hover.shown == "A")
   }
 
-  /// The popover moves under a pointer that stays in it, and no new entry is sent.
-  @Test func showDetailsKeepsAPointerThatIsInThePopover() {
+  /// The one popover moves away from a pointer that was in it, and that place's leave comes after: the
+  /// popover "Show details" just opened stays.
+  @Test func showDetailsOutlivesTheLeaveOfThePlaceItMovedFrom() {
     var hover = openOnA()
     hover.popoverHover(inside: true, now: at(1))
     hover.rowHover("A", inside: false, selected: nil, now: at(1))
     hover.toggle("B", selected: nil)
-    hover.popoverHover(inside: false, now: at(2))
-    hover.tick(now: at(2.2))
+    hover.popoverHover(inside: false, now: at(1.01))
+    #expect(hover.deadline == nil)
+    hover.tick(now: at(2))
+    #expect(hover.shown == "B")
+  }
+
+  @Test func showDetailsDuringTheCloseDelayStaysOpen() {
+    var hover = openOnA()
+    hover.rowHover("A", inside: false, selected: nil, now: at(1))
+    hover.toggle("B", selected: nil)
+    #expect(hover.deadline == nil)
+    hover.tick(now: at(2))
+    #expect(hover.shown == "B")
+  }
+
+  /// Its leave was never sent; the next enter counts as a new one.
+  @Test func aRowThatGoesAndComesBackUnderThePointerOpensAfterTheUsualRest() {
+    var hover = openOnA()
+    hover.rowsChanged(["B"], selected: nil)
+    hover.rowsChanged(["A", "B"], selected: nil)
     #expect(hover.shown == nil)
+    hover.rowHover("A", inside: true, selected: nil, now: at(2))
+    #expect(hover.shown == nil)
+    #expect(hover.deadline == at(2.5))
+    hover.tick(now: at(2.5))
+    #expect(hover.shown == "A")
   }
 }

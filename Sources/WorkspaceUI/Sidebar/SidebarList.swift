@@ -22,9 +22,11 @@ struct SidebarList: View {
   /// When the list, or what is above it, last changed, which holds the cards' answer buttons. Kept
   /// outside the view's state: it is noted while the list is drawn, in the same pass as the change it
   /// holds for.
-  @State private var hold: HoldBox
+  @State private var hold: AnswerHoldBox
   /// The change whose hold has run out: set only to draw the list again with its buttons live.
   @State private var holdEnded: Date?
+  /// The window's popover; nil for a list drawn without one.
+  @Environment(SidebarPeek.self) private var peek: SidebarPeek?
 
   /// `above` is what the caller draws above the list, nothing for a list on its own. `holdInterval` is
   /// how long a change holds the answer buttons; only a test gives another.
@@ -36,12 +38,7 @@ struct SidebarList: View {
     self.layout = layout
     self.above = above
     _collapsed = collapsed
-    _hold = State(initialValue: HoldBox(AnswerHold(interval: holdInterval)))
-  }
-
-  private final class HoldBox {
-    var value: AnswerHold
-    init(_ value: AnswerHold) { self.value = value }
+    _hold = State(initialValue: AnswerHoldBox(interval: holdInterval))
   }
 
   /// Above a heading, unless it is the list's first item.
@@ -162,13 +159,23 @@ struct SidebarList: View {
       await Task.yield()
       animates = true
     }
-    // Draws the list again when the hold runs out, so the answer buttons come back.
-    .task(id: hold.value.changedAt) {
-      while let until = hold.value.until, Date.now < until {
-        try? await Task.sleep(for: .seconds(until.timeIntervalSinceNow))
-        if Task.isCancelled { return }
-      }
-      holdEnded = hold.value.changedAt
+    .redraws(atEndOf: hold, ended: $holdEnded)
+    .onChange(of: held, initial: true) { _, held in peek?.listHeld = held }
+    // A popover closes once its row is gone or a card, or its thread is selected.
+    .onChange(of: PopoverRows(items, selected: model.selectedThreadId), initial: true) { _, rows in
+      peek?.hover.rowsChanged(rows.threadIds, selected: rows.selected)
+    }
+    .onDisappear { peek?.hover.rowsChanged([], selected: nil) }
+  }
+
+  /// The rows that can have a popover, never a card, and the selection.
+  private struct PopoverRows: Equatable {
+    var threadIds: Set<String> = []
+    var selected: String?
+
+    init(_ items: [SidebarLayout.Item], selected: String?) {
+      for case .row(let thread, _) in items { threadIds.insert(thread.id) }
+      self.selected = selected
     }
   }
 
@@ -177,9 +184,8 @@ struct SidebarList: View {
   private func answersHeld(for motion: Motion) -> Bool {
     // Read so that the hold running out draws the list again.
     _ = holdEnded
-    let now = Date.now
-    hold.value.note(motion, above: above, now: now)
-    return hold.value.holds(now: now)
+    hold.note(.list(motion, above: above))
+    return hold.holds
   }
 
   @ViewBuilder private func item(_ item: SidebarLayout.Item, content: CardContent?, held: Bool) -> some View {
@@ -187,7 +193,11 @@ struct SidebarList: View {
     case .card(let thread, let project):
       SidebarCard(model: model, thread: thread, project: project, content: content, answersHeld: held)
     case .row(let thread, _):
-      SidebarRow(model: model, thread: thread)
+      SidebarRow(
+        model: model, thread: thread, answersHeld: held,
+        onHover: { peek?.rowHover(thread.id, inside: $0, selected: model.selectedThreadId) },
+        onDetails: { peek?.hover.toggle(thread.id, selected: model.selectedThreadId) },
+        onClick: { peek?.hover.dismiss() }, onFrame: { peek?.rowFrames[thread.id] = $0 })
     case .gap(_, let height):
       Color.clear.frame(height: height).accessibilityHidden(true)
     case .heading(let group, let isCollapsed, let rollup):
@@ -237,10 +247,13 @@ struct AnswerHold {
   /// How long a change holds the answer buttons.
   static let interval: TimeInterval = 1
 
-  /// What the hold watches: the list, and what is drawn above it.
-  struct Watched: Equatable {
-    var list: SidebarList.Motion
-    var above: SidebarList.Above
+  /// What a hold watches.
+  enum Watched: Equatable {
+    /// The list, and what is drawn above it.
+    case list(SidebarList.Motion, above: SidebarList.Above)
+    /// A popover, or a row that offers the popover's actions: whose it is, what it asks and what it
+    /// offers.
+    case popover(threadId: String, body: PopoverContent.Body, actions: PopoverContent.Actions)
   }
 
   var interval: TimeInterval = AnswerHold.interval
@@ -253,7 +266,10 @@ struct AnswerHold {
   mutating func note(
     _ list: SidebarList.Motion, above: SidebarList.Above = SidebarList.Above(), now: Date
   ) {
-    let drawn = Watched(list: list, above: above)
+    note(.list(list, above: above), now: now)
+  }
+
+  mutating func note(_ drawn: Watched, now: Date) {
     guard drawn != watched else { return }
     watched = drawn
     changedAt = now
@@ -263,4 +279,30 @@ struct AnswerHold {
   var until: Date? { changedAt?.addingTimeInterval(interval) }
 
   func holds(now: Date) -> Bool { until.map { now < $0 } ?? false }
+}
+
+/// A view's hold, kept outside its state: it is noted while the view is drawn, in the same pass as the
+/// change it holds for, so a change is never drawn with live answers.
+final class AnswerHoldBox {
+  private(set) var value: AnswerHold
+
+  init(interval: TimeInterval) { value = AnswerHold(interval: interval) }
+
+  func note(_ drawn: AnswerHold.Watched) { value.note(drawn, now: .now) }
+
+  var holds: Bool { value.holds(now: .now) }
+}
+
+extension View {
+  /// Sets `ended` when the hold runs out, so the view that reads it is drawn again and its answer
+  /// buttons come back.
+  func redraws(atEndOf hold: AnswerHoldBox, ended: Binding<Date?>) -> some View {
+    task(id: hold.value.changedAt) {
+      while let until = hold.value.until, Date.now < until {
+        try? await Task.sleep(for: .seconds(until.timeIntervalSinceNow))
+        if Task.isCancelled { return }
+      }
+      ended.wrappedValue = hold.value.changedAt
+    }
+  }
 }

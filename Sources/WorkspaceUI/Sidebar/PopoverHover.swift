@@ -68,6 +68,8 @@ struct PopoverHover: Equatable {
     } else if threadId != selected {
       shown = threadId
       pending = nil
+      // The popover moves away from a pointer that was in it, whose leave must not close it.
+      pointerInPopover = false
     }
   }
 

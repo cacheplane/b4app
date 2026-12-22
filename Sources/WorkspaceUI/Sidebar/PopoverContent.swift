@@ -36,7 +36,7 @@ enum LongAge {
 
 /// What a row's popover says and offers: a pure function of the thread, its state and its brief.
 struct PopoverContent: Equatable {
-  enum Body: Equatable {
+  enum Body: Hashable {
     /// A thread that needs the owner: the card's own ask, chip, directory and "and N more".
     case ask(CardContent)
     case words(String)

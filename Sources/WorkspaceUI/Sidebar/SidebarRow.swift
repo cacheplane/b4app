@@ -5,7 +5,9 @@ import WorkspaceProtocol
 /// `mark (12 pt slot) · 8 · title · 8 · task marker · time`. The mark never pulses and the title
 /// neither shimmers nor fades, so the working mark's turn is the list's only motion. The title is
 /// medium, and the time in ink, while the thread needs the owner (`Attention.needsOwner`). It selects,
-/// opens, speaks and offers its actions as `ThreadRow` does; the status phrase is spoken, not drawn.
+/// opens, speaks and offers its actions as `ThreadRow` does; the status phrase is spoken, not drawn. It
+/// reports the pointer, its click and its place for the window's popover, and offers "Show details" and
+/// what the popover's buttons do as its accessibility actions.
 struct SidebarRow: View {
   @Bindable var model: WorkspaceModel
   let thread: ConversationThread
@@ -13,10 +15,32 @@ struct SidebarRow: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   /// The pointer is over the row.
   @State private var hovering = false
+  /// Holds the answers among the row's accessibility actions after what they answer changes.
+  @State private var hold: AnswerHoldBox
+  @State private var pressed: CardButton?
+  /// Whether the list holds its answers because it has just changed.
+  private let answersHeld: Bool
+  private let onHover: (Bool) -> Void
+  private let onDetails: () -> Void
+  private let onClick: () -> Void
+  /// Given the fill's frame in the window's (global) space.
+  private let onFrame: (CGRect) -> Void
 
-  init(model: WorkspaceModel, thread: ConversationThread) {
+  /// `holdInterval` is how long a change holds the answers; only a test gives another.
+  init(
+    model: WorkspaceModel, thread: ConversationThread, answersHeld: Bool = false,
+    holdInterval: TimeInterval = AnswerHold.interval, onHover: @escaping (Bool) -> Void = { _ in },
+    onDetails: @escaping () -> Void = {}, onClick: @escaping () -> Void = {},
+    onFrame: @escaping (CGRect) -> Void = { _ in }
+  ) {
     self.model = model
     self.thread = thread
+    self.answersHeld = answersHeld
+    self.onHover = onHover
+    self.onDetails = onDetails
+    self.onClick = onClick
+    self.onFrame = onFrame
+    _hold = State(initialValue: AnswerHoldBox(interval: holdInterval))
   }
 
   static let height: CGFloat = 30
@@ -35,8 +59,9 @@ struct SidebarRow: View {
     let needsOwner = Attention.needsOwner(thread)
     let selected = model.selectedThreadId == thread.id
     let accessories = model.accessories(for: thread)
+    let actions = popoverActions
     Button {
-      model.openFromSidebar(thread, showDetail: showDetail)
+      open()
     } label: {
       // The time is relative to `model.now()`, which nothing announces, so the line is read again every
       // minute.
@@ -71,7 +96,11 @@ struct SidebarRow: View {
       // On the fill's frame, so the trace follows its rounded edge (x 8–232).
       .arrivalTrace(model.arrival(for: thread), reduceMotion: reduceMotion)
       .contentShape(Rectangle())
-      .onHover { hovering = $0 }
+      .onHover { inside in
+        hovering = inside
+        onHover(inside)
+      }
+      .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }, action: onFrame)
     }
     .buttonStyle(.llaRow)
     #if os(macOS)
@@ -81,6 +110,47 @@ struct SidebarRow: View {
     .accessibilityIdentifier("thread-row")
     .accessibilityValue(model.threadState(thread).rawValue)
     .accessibilityLabel(ThreadRow.accessibilityLabel(model: model, thread: thread, accessories: accessories))
+    // Listed last to first, so given in reverse; the outer modifier's action is listed before them.
+    .accessibilityActions {
+      ForEach(Array(actions.enumerated()).reversed(), id: \.offset) { _, action in
+        Button(action.title, action: action.run)
+      }
+    }
+    .accessibilityActions {
+      // The selected thread has no popover: it is open beside the list.
+      if !selected { Button("Show details", action: onDetails) }
+    }
     .threadRowActions(model: model, thread: thread)
+  }
+
+  private func open() {
+    onClick()
+    model.openFromSidebar(thread, showDetail: showDetail)
+  }
+
+  /// What the popover's buttons do, noting what they answer for the hold.
+  private var popoverActions: [(title: String, run: () -> Void)] {
+    let content = model.popoverContent(for: thread)
+    hold.note(.popover(threadId: thread.id, body: content.body, actions: content.actions))
+    switch content.actions {
+    case .card(let buttons):
+      return buttons.map { button in
+        (
+          button.title,
+          {
+            guard button.answers else { return open() }
+            SidebarCard.answer(
+              button, model: model, held: answersHeld || hold.holds, pressed: $pressed)
+          }
+        )
+      }
+    case .archive: return [("Archive", { archive(true) })]
+    case .unarchive: return [("Unarchive", { archive(false) })]
+    case .none: return []
+    }
+  }
+
+  private func archive(_ archived: Bool) {
+    Task { await model.archiveFromList(thread, archived: archived) }
   }
 }
