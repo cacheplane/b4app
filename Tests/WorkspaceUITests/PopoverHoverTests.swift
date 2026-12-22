@@ -1,0 +1,283 @@
+import Foundation
+import Testing
+
+@testable import WorkspaceUI
+
+@Suite @MainActor struct PopoverHoverTests {
+  private let start = Date(timeIntervalSince1970: 1_800_000_000)
+
+  private func at(_ seconds: TimeInterval) -> Date { start.addingTimeInterval(seconds) }
+
+  /// A's popover, opened by the pointer that entered its row at `start` and is still on it.
+  private func openOnA() -> PopoverHover {
+    var hover = PopoverHover()
+    hover.rowHover("A", inside: true, selected: nil, now: start)
+    hover.tick(now: at(0.5))
+    return hover
+  }
+
+  // MARK: Opening
+
+  @Test func restingOnARowForHalfASecondOpensItsPopover() {
+    var hover = PopoverHover()
+    #expect(hover.deadline == nil)
+    hover.rowHover("A", inside: true, selected: nil, now: start)
+    #expect(hover.deadline == at(0.5))
+    hover.tick(now: at(0.49))
+    #expect(hover.shown == nil)
+    #expect(hover.deadline == at(0.5))
+    hover.tick(now: at(0.5))
+    #expect(hover.shown == "A")
+    #expect(hover.deadline == nil)
+  }
+
+  @Test func leavingBeforeHalfASecondOpensNothing() {
+    var hover = PopoverHover()
+    hover.rowHover("A", inside: true, selected: nil, now: start)
+    hover.rowHover("A", inside: false, selected: nil, now: at(0.4))
+    #expect(hover.deadline == nil)
+    hover.tick(now: at(1))
+    #expect(hover.shown == nil)
+  }
+
+  @Test func movingToAnotherRowBeforeOpeningStartsTheRestAgain() {
+    var hover = PopoverHover()
+    hover.rowHover("A", inside: true, selected: nil, now: start)
+    hover.rowHover("B", inside: true, selected: nil, now: at(0.4))
+    hover.rowHover("A", inside: false, selected: nil, now: at(0.4))
+    #expect(hover.deadline == at(0.4).addingTimeInterval(0.5))
+    hover.tick(now: at(0.6))
+    #expect(hover.shown == nil)
+    hover.tick(now: at(1))
+    #expect(hover.shown == "B")
+  }
+
+  // MARK: Moving
+
+  @Test func movingToAnotherRowWhileOpenMovesItAtOnce() {
+    var hover = openOnA()
+    hover.rowHover("B", inside: true, selected: nil, now: at(1))
+    #expect(hover.shown == "B")
+    #expect(hover.deadline == nil)
+  }
+
+  @Test func movingToAnotherRowWithinTheCloseDelayMovesIt() {
+    var hover = openOnA()
+    hover.rowHover("A", inside: false, selected: nil, now: at(1))
+    hover.rowHover("B", inside: true, selected: nil, now: at(1.1))
+    #expect(hover.shown == "B")
+    hover.tick(now: at(2))
+    #expect(hover.shown == "B")
+  }
+
+  @Test func aLateLeaveOfTheRowBeforeChangesNothing() {
+    var hover = openOnA()
+    hover.rowHover("B", inside: true, selected: nil, now: at(1))
+    let before = hover
+    hover.rowHover("A", inside: false, selected: nil, now: at(1.01))
+    #expect(hover == before)
+  }
+
+  // MARK: Closing
+
+  @Test func thePointerMayCrossToThePopover() {
+    var hover = openOnA()
+    hover.rowHover("A", inside: false, selected: nil, now: at(1))
+    hover.popoverHover(inside: true, now: at(1.1))
+    #expect(hover.deadline == nil)
+    hover.tick(now: at(2))
+    #expect(hover.shown == "A")
+    hover.popoverHover(inside: false, now: at(3))
+    hover.tick(now: at(3.14))
+    #expect(hover.shown == "A")
+    hover.tick(now: at(3).addingTimeInterval(0.15))
+    #expect(hover.shown == nil)
+  }
+
+  /// The row and the popover are separate views, so either's event may come first.
+  @Test func enteringOneBeforeLeavingTheOtherKeepsItOpen() {
+    var hover = openOnA()
+    hover.popoverHover(inside: true, now: at(1))
+    hover.rowHover("A", inside: false, selected: nil, now: at(1))
+    hover.tick(now: at(2))
+    #expect(hover.shown == "A")
+    hover.rowHover("A", inside: true, selected: nil, now: at(3))
+    hover.popoverHover(inside: false, now: at(3))
+    hover.tick(now: at(4))
+    #expect(hover.shown == "A")
+  }
+
+  @Test func leavingBothClosesAfterTheDelay() {
+    var hover = openOnA()
+    hover.rowHover("A", inside: false, selected: nil, now: at(1))
+    #expect(hover.deadline == at(1).addingTimeInterval(0.15))
+    hover.tick(now: at(1.14))
+    #expect(hover.shown == "A")
+    hover.tick(now: at(1).addingTimeInterval(0.15))
+    #expect(hover.shown == nil)
+    #expect(hover.deadline == nil)
+  }
+
+  @Test func enteringTheRowAgainWithinTheDelayKeepsItOpen() {
+    var hover = openOnA()
+    hover.rowHover("A", inside: false, selected: nil, now: at(1))
+    hover.rowHover("A", inside: true, selected: nil, now: at(1.1))
+    #expect(hover.deadline == nil)
+    hover.tick(now: at(2))
+    #expect(hover.shown == "A")
+  }
+
+  // MARK: Dismissing
+
+  @Test func aClickAScrollOrLosingKeyClosesAtOnce() {
+    var hover = openOnA()
+    hover.dismiss()
+    #expect(hover.shown == nil)
+    #expect(hover.deadline == nil)
+
+    // The pointer is still on the row: another enter without a leave opens nothing.
+    hover.rowHover("A", inside: true, selected: nil, now: at(1))
+    hover.tick(now: at(5))
+    #expect(hover.shown == nil)
+
+    hover.rowHover("A", inside: false, selected: nil, now: at(6))
+    hover.rowHover("A", inside: true, selected: nil, now: at(7))
+    hover.tick(now: at(7.5))
+    #expect(hover.shown == "A")
+  }
+
+  @Test func dismissingBeforeItOpensOpensNothing() {
+    var hover = PopoverHover()
+    hover.rowHover("A", inside: true, selected: nil, now: start)
+    hover.dismiss()
+    #expect(hover.deadline == nil)
+    hover.tick(now: at(1))
+    #expect(hover.shown == nil)
+  }
+
+  @Test func anotherRowAfterADismissRestsAsUsual() {
+    var hover = openOnA()
+    hover.dismiss()
+    hover.rowHover("B", inside: true, selected: nil, now: at(1))
+    #expect(hover.shown == nil)
+    hover.tick(now: at(1.5))
+    #expect(hover.shown == "B")
+  }
+
+  /// A popover that closed under the pointer sends its leave late, or not at all.
+  @Test func aPopoverDismissedUnderThePointerLeavesNothingBehind() {
+    var hover = openOnA()
+    hover.rowHover("A", inside: false, selected: nil, now: at(1))
+    hover.popoverHover(inside: true, now: at(1.1))
+    hover.dismiss()
+    hover.popoverHover(inside: false, now: at(1.2))
+    #expect(hover == PopoverHover())
+  }
+
+  // MARK: The selection and the rows
+
+  @Test func aSelectedThreadNeverHasAPopover() {
+    var hover = PopoverHover()
+    hover.rowHover("A", inside: true, selected: "A", now: start)
+    #expect(hover.deadline == nil)
+    hover.tick(now: at(1))
+    #expect(hover.shown == nil)
+    hover.toggle("A", selected: "A")
+    #expect(hover.shown == nil)
+
+    hover = openOnA()
+    hover.rowsChanged(["A", "B"], selected: "A")
+    #expect(hover.shown == nil)
+  }
+
+  @Test func aRestingRowThatIsSelectedOrGoneOpensNothing() {
+    for (rows, selected) in [(["A", "B"], "A"), (["B"], nil)] as [(Set<String>, String?)] {
+      var hover = PopoverHover()
+      hover.rowHover("A", inside: true, selected: nil, now: start)
+      hover.rowsChanged(rows, selected: selected)
+      #expect(hover.deadline == nil)
+      hover.tick(now: at(1))
+      #expect(hover.shown == nil)
+    }
+  }
+
+  @Test func movingToTheSelectedRowClosesByTheUsualDelay() {
+    var hover = openOnA()
+    hover.rowHover("S", inside: true, selected: "S", now: at(1))
+    hover.rowHover("A", inside: false, selected: "S", now: at(1.05))
+    #expect(hover.shown == "A")
+    #expect(hover.deadline == at(1).addingTimeInterval(0.15))
+    hover.tick(now: at(1.2))
+    #expect(hover.shown == nil)
+  }
+
+  /// The delay counts from the leave, not from the entry of the selected row after it.
+  @Test func enteringTheSelectedRowDoesNotPutTheCloseOff() {
+    var hover = openOnA()
+    hover.rowHover("A", inside: false, selected: "S", now: at(1))
+    hover.rowHover("S", inside: true, selected: "S", now: at(1.1))
+    #expect(hover.deadline == at(1).addingTimeInterval(0.15))
+  }
+
+  @Test func aRowThatIsGoneClosesItsPopover() {
+    var hover = openOnA()
+    hover.rowsChanged(["B"], selected: nil)
+    #expect(hover.shown == nil)
+    #expect(hover.deadline == nil)
+  }
+
+  @Test func rowsThatStillHoldItChangeNothing() {
+    var hover = openOnA()
+    let before = hover
+    hover.rowsChanged(["A"], selected: "B")
+    #expect(hover == before)
+  }
+
+  // MARK: Show details
+
+  @Test func showDetailsOpensWithoutThePointer() {
+    var hover = PopoverHover()
+    hover.toggle("A", selected: nil)
+    #expect(hover.shown == "A")
+    #expect(hover.deadline == nil)
+    hover.tick(now: at(1000))
+    #expect(hover.shown == "A")
+    hover.toggle("A", selected: nil)
+    #expect(hover.shown == nil)
+
+    hover.toggle("A", selected: nil)
+    hover.toggle("B", selected: nil)
+    #expect(hover.shown == "B")
+
+    hover.toggle("A", selected: nil)
+    hover.rowHover("A", inside: true, selected: nil, now: at(2000))
+    hover.rowHover("A", inside: false, selected: nil, now: at(2001))
+    hover.tick(now: at(2001.14))
+    #expect(hover.shown == "A")
+    hover.tick(now: at(2001).addingTimeInterval(0.15))
+    #expect(hover.shown == nil)
+  }
+
+  @Test func aPointerThatNeverReachedShownDetailsDoesNotCloseThem() {
+    var hover = PopoverHover()
+    hover.rowHover("B", inside: true, selected: nil, now: start)
+    hover.toggle("A", selected: "S")
+    hover.rowHover("B", inside: false, selected: "S", now: at(0.1))
+    hover.rowHover("S", inside: true, selected: "S", now: at(0.2))
+    hover.rowHover("S", inside: false, selected: "S", now: at(0.3))
+    #expect(hover.deadline == nil)
+    hover.tick(now: at(100))
+    #expect(hover.shown == "A")
+  }
+
+  /// The popover moves under a pointer that stays in it, and no new entry is sent.
+  @Test func showDetailsKeepsAPointerThatIsInThePopover() {
+    var hover = openOnA()
+    hover.popoverHover(inside: true, now: at(1))
+    hover.rowHover("A", inside: false, selected: nil, now: at(1))
+    hover.toggle("B", selected: nil)
+    hover.popoverHover(inside: false, now: at(2))
+    hover.tick(now: at(2.2))
+    #expect(hover.shown == nil)
+  }
+}
