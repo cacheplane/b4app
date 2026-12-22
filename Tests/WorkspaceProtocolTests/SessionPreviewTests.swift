@@ -52,3 +52,30 @@ struct SessionPreviewTests {
     #expect(PreviewText.pair("test", String(repeating: "a", count: 500) + " password: mock") == .unavailable)
   }
 }
+
+struct PreviewTextTests {
+  @Test func aReplyExcerptIsWholeUpToItsLimitThenCutWithAnEllipsis() {
+    #expect(PreviewText.replyLimit == 280)
+    let whole = String(repeating: "x", count: 280)
+    #expect(PreviewText.replyExcerpt(whole) == whole)
+    let cut = PreviewText.replyExcerpt(whole + "x")
+    #expect(cut == String(repeating: "x", count: 279) + "…")
+    #expect(cut?.count == 280)
+    // The limit counts characters, not bytes, and no space is left before the ellipsis.
+    let family = String(repeating: "👩‍👩‍👦", count: 280)
+    #expect(PreviewText.replyExcerpt(family) == family)
+    let spaced = String(repeating: "x", count: 278) + " more words"
+    #expect(PreviewText.replyExcerpt(spaced) == String(repeating: "x", count: 278) + "…")
+  }
+
+  @Test func aReplyExcerptIsCleanedAndScreened() {
+    #expect(PreviewText.replyExcerpt("  Done.\n\n- one \t two\r\nthree ") == "Done. - one two three")
+    for value in [
+      "token: abc123defgh", #"{"a":1}"#, "   ", "",
+      // Screened before it is cut, so a secret past the limit still refuses the reply.
+      String(repeating: "a", count: 500) + " password: mock",
+    ] {
+      #expect(PreviewText.replyExcerpt(value) == nil)
+    }
+  }
+}

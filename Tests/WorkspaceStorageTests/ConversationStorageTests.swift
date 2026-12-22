@@ -105,6 +105,79 @@ private func seeded() throws -> WorkspaceDatabase {
   }
 }
 
+/// The reads behind a detailed `thread.brief`.
+@Suite struct ThreadBriefStorageTests {
+  /// Thread t1 with an older turn (its own reply) and a newer one (a sub-agent call, the call's child,
+  /// the child's message, then the reply), and thread t2 with a later turn and reply of its own.
+  private func twoTurns() throws -> WorkspaceDatabase {
+    let db = try seeded()
+    _ = try db.insertThread(
+      ConversationThread(
+        id: "t2", connectionId: "c1", nativeThreadId: "thr_2", nativeScope: "me", title: "Two"))
+    // The newer turn is inserted first: `createdAt` decides, not the insert order.
+    for (id, thread, at) in [
+      ("new", "t1", "2026-12-21T09:05:00.000Z"), ("old", "t1", "2026-12-21T09:00:00.000Z"),
+      ("other", "t2", "2026-12-21T09:10:00.000Z"),
+    ] {
+      _ = try db.insertTurn(
+        Turn(id: id, threadId: thread, operationId: "op-\(id)", createdAt: at, updatedAt: at))
+    }
+    try add(db, "old", "u1", .user, "userMessage", ["text": "first"])
+    try add(db, "old", "r1", .assistant, "agentMessage", ["text": "First reply"])
+    try add(db, "new", "u2", .user, "userMessage", ["text": "second"])
+    try add(db, "new", "call", .tool, "toolUse", ["agent": true, "status": "inProgress"])
+    try add(db, "new", "child", .tool, "toolUse", ["status": "inProgress", "parentNativeItemId": "call"])
+    try add(db, "new", "r2", .assistant, "agentMessage", ["text": "Second reply"])
+    try add(
+      db, "new", "said", .assistant, "agentMessage",
+      ["text": "The agent's own words", "parentNativeItemId": "call"])
+    try add(db, "other", "r3", .assistant, "agentMessage", ["text": "Another thread"], thread: "t2")
+    return db
+  }
+
+  private func add(
+    _ db: WorkspaceDatabase, _ turn: String, _ native: String, _ role: DisplayItemRole, _ type: String,
+    _ payload: JSONValue, thread: String = "t1"
+  ) throws {
+    _ = try db.upsertDisplayItem(
+      threadId: thread, turnId: turn, nativeItemId: native, role: role, type: type, payload: payload,
+      provenance: .live)
+  }
+
+  @Test func theLatestTurnIsTheThreadsNewest() throws {
+    let db = try twoTurns()
+    defer { try? db.close() }
+    #expect(try db.latestTurn(threadId: "t1")?.id == "new")
+    #expect(try db.latestTurn(threadId: "t2")?.id == "other")
+    #expect(try db.latestTurn(threadId: "none") == nil)
+  }
+
+  @Test func aTurnsItemsAreItsOwnInSequenceOrder() throws {
+    let db = try twoTurns()
+    defer { try? db.close() }
+    let items = try db.displayItems(turnId: "new")
+    #expect(items.map(\.nativeItemId) == ["u2", "call", "child", "r2", "said"])
+    #expect(items.map(\.sequence) == [2, 3, 4, 5, 6])
+    #expect(try db.displayItems(turnId: "old").map(\.nativeItemId) == ["u1", "r1"])
+    #expect(try db.displayItems(turnId: "none").isEmpty)
+  }
+
+  @Test func theLatestReplyIsTheLastReadableOneOfTheThreadsOwn() throws {
+    let db = try twoTurns()
+    defer { try? db.close() }
+    #expect(try db.latestReplyText(threadId: "t1") == "Second reply")
+    // None of these is a reply: blank text, no text, another type, the owner's words.
+    try add(db, "new", "blank", .assistant, "agentMessage", ["text": " \n\t "])
+    try add(db, "new", "none", .assistant, "agentMessage", [:])
+    try add(db, "new", "thought", .assistant, "reasoning", ["text": "Thinking"])
+    try add(db, "new", "u3", .user, "userMessage", ["text": "third"])
+    #expect(try db.latestReplyText(threadId: "t1") == "Second reply")
+    try add(db, "new", "r4", .assistant, "agentMessage", ["text": "  Third\nreply "])
+    #expect(try db.latestReplyText(threadId: "t1") == "  Third\nreply ")
+    #expect(try db.latestReplyText(threadId: "none") == nil)
+  }
+}
+
 @Suite struct SnapshotMergeTests {
   @Test func canonicalHistoryIdsReuseMessagesWithinAcknowledgedNativeTurns() throws {
     let db = try seeded()

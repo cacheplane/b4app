@@ -532,20 +532,41 @@ public enum ThreadRead: WorkspaceCommand {
   public static let method = Method.threadRead
 }
 
-/// A thread's pending runtime requests and nothing else: no reconciliation, no history, nothing marked
-/// read. The sidebar reads it to say what a blocked thread is asking.
+/// A thread's pending runtime requests and, with `details`, what its latest turn is doing and the
+/// opening of its last reply: no reconciliation, no history, nothing marked read. The sidebar reads it
+/// to say what a thread is asking or doing.
 public enum ThreadBrief: WorkspaceCommand {
   public struct Params: Codable, Sendable, Equatable {
     public var threadId: String
-    public init(threadId: String) { self.threadId = threadId }
+    /// Whether to fill the result's `turn`, `steps` and `excerpt`; absent means false.
+    public var details: Bool?
+    public init(threadId: String, details: Bool? = nil) {
+      self.threadId = threadId
+      self.details = details
+    }
   }
+  /// `turn`, `steps` and `excerpt` are nil unless details were asked for.
   public struct Result: Codable, Sendable, Equatable {
     public var threadId: String
     /// The thread's pending requests, oldest first, Codex's async questions included.
     public var requests: [RuntimeRequest]
-    public init(threadId: String, requests: [RuntimeRequest]) {
+    /// The thread's latest turn.
+    public var turn: Turn?
+    /// While that turn is running or has open work: its items whose status is "inProgress", every item
+    /// under one of them and every item above one of them (by `parentNativeItemId`), in sequence order.
+    /// Empty once it has ended.
+    public var steps: [DisplayItem]?
+    /// The latest reply's text, cleaned, screened and cut to `PreviewText.replyLimit` characters.
+    public var excerpt: String?
+    public init(
+      threadId: String, requests: [RuntimeRequest], turn: Turn? = nil, steps: [DisplayItem]? = nil,
+      excerpt: String? = nil
+    ) {
       self.threadId = threadId
       self.requests = requests
+      self.turn = turn
+      self.steps = steps
+      self.excerpt = excerpt
     }
   }
   public static let method = Method.threadBrief
