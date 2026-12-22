@@ -119,6 +119,11 @@ public final class WorkspaceModel {
       #if os(macOS)
         if link != .ready { importBrowser?.disconnect() } else { importBrowser?.sourceChanged() }
       #endif
+      // The threads came in while connecting, when no brief is read; a new connection retries failures.
+      if link == .ready, oldValue != .ready {
+        briefFailures = [:]
+        refreshBriefs()
+      }
     }
   }
   public private(set) var linkMessage: String?
@@ -135,6 +140,7 @@ public final class WorkspaceModel {
     didSet {
       holdSelectedState()
       holdSelectedCard()
+      refreshBriefs()
       syncTabs()
       #if os(macOS)
         importBrowser?.sourceChanged()
@@ -526,6 +532,14 @@ public final class WorkspaceModel {
   @ObservationIgnored var pendingRequestTargets: [String: PendingRequestTarget] = [:]
   /// Every issued read and event advances the token: an older reply cannot restore removed targets.
   @ObservationIgnored private var requestTargetRevisions: [String: Int] = [:]
+  /// Each blocked thread's pending requests, for its sidebar card (`WorkspaceModel+Briefs.swift`).
+  var briefs: [String: StoredBrief] = [:]
+  /// Per thread, bumped where one of its requests opens, resolves or expires, or an answer retires one.
+  @ObservationIgnored var briefEpochs: [String: Int] = [:]
+  /// The key each brief read in flight was sent at.
+  @ObservationIgnored var briefReads: [String: BriefKey] = [:]
+  /// The key a brief read failed at: not read again until the key changes or the model reconciles.
+  @ObservationIgnored var briefFailures: [String: BriefKey] = [:]
   /// The registration offered after "No passkey for …", until Create account or Cancel.
   @ObservationIgnored var pendingRegistration: PendingRegistration?
   /// The passkey this device made at sign-up, renamed once onboarding names the account.
@@ -584,7 +598,8 @@ public final class WorkspaceModel {
   public internal(set) var isStartingThread = false
   /// The new-thread composer's draft, once made (`newThreadDraft`).
   @ObservationIgnored var newThreadDraftStorage: NewThreadDraft?
-  /// The phone's Stop by thread id, and its answers by request id, while they wait or after they failed.
+  /// The phone's Stop by thread id, and the answers by request id (the phone's and the Mac's), while
+  /// they wait or after they failed.
   public internal(set) var stopStates: [String: ControlState] = [:]
   public internal(set) var answerStates: [String: ControlState] = [:]
   /// One line under the background view's header after a refused Stop, by thread; the next Stop there
@@ -2221,6 +2236,8 @@ public final class WorkspaceModel {
   /// unresolved turn. Nothing is re-sent.
   public func reconcileAfter(_ reason: String) async {
     guard showsStore else { return }
+    briefFailures = [:]
+    defer { refreshBriefs() }
     try? await refreshSnapshot()
     guard let client else { return }
     _ = try? await client.request(
@@ -2270,50 +2287,58 @@ public final class WorkspaceModel {
   }
 
   public func respond(requestId: String, decision: RuntimeDecision) async {
-    guard canRespond(requestId: requestId) else { return }
-    if relaysThroughHub {
-      await relayRespond(RequestRespond.Params(requestId: requestId, decision: decision))
-      return
-    }
-    let context = requestReplyContext(requestId: requestId)
-    let answered = await perform {
-      try await $0.request(
-        RequestRespond.self, RequestRespond.Params(requestId: requestId, decision: decision),
-        options: Self.mutation()
-      ).request
-    }
-    settle(answered, context: context)
+    await answerRequest(RequestRespond.Params(requestId: requestId, decision: decision))
   }
 
   public func answer(requestId: String, answers: [String: [String]]) async {
-    guard canRespond(requestId: requestId) else { return }
-    if relaysThroughHub {
-      await relayRespond(RequestRespond.Params(requestId: requestId, answers: answers))
-      return
-    }
-    let context = requestReplyContext(requestId: requestId)
-    let answered = await perform {
-      try await $0.request(
-        RequestRespond.self, RequestRespond.Params(requestId: requestId, answers: answers),
-        options: Self.mutation()
-      ).request
-    }
-    settle(answered, context: context)
+    await answerRequest(RequestRespond.Params(requestId: requestId, answers: answers))
   }
 
   /// Decline a request: for a Codex async question, Dismiss (nothing is sent to Codex).
   public func decline(requestId: String) async {
-    guard canRespond(requestId: requestId) else { return }
-    let params = RequestRespond.Params(requestId: requestId, decline: true)
+    await answerRequest(RequestRespond.Params(requestId: requestId, decline: true))
+  }
+
+  /// One answer to a runtime request: through the hub on the phone, else straight to the coordinator.
+  private func answerRequest(_ params: RequestRespond.Params) async {
+    guard canRespond(requestId: params.requestId) else { return }
     if relaysThroughHub {
       await relayRespond(params)
       return
     }
-    let context = requestReplyContext(requestId: requestId)
-    let answered = await perform {
-      try await $0.request(RequestRespond.self, params, options: Self.mutation()).request
+    await localRespond(params)
+  }
+
+  /// The Mac's answer. Its progress and refusal are kept on the request (`answerStates`), which the
+  /// thread's card and the list's card both draw. A refusal writes neither `lastError` nor
+  /// `lastFailure`: the window's notice takes its words from one and its fix from the other, so both
+  /// stay on whatever failure they described. A request another surface answered first
+  /// (`staleRuntimeRequest`) says nothing.
+  private func localRespond(_ params: RequestRespond.Params) async {
+    let id = params.requestId
+    guard let client else {
+      lastError = "Coordinator is not connected."
+      return
     }
-    settle(answered, context: context)
+    let context = requestReplyContext(requestId: id)
+    let generation = accountGeneration
+    answerStates[id] = .waiting
+    busy = true
+    defer { busy = false }
+    do {
+      let answered = try await client.request(RequestRespond.self, params, options: Self.mutation()).request
+      answerStates[id] = nil
+      // A reply for an account that has left says nothing about this one.
+      guard generation == accountGeneration else { return }
+      lastError = nil
+      settle(answered, context: context)
+    } catch {
+      guard generation == accountGeneration, WorkspaceError.from(error).code != .staleRuntimeRequest else {
+        answerStates[id] = nil
+        return
+      }
+      answerStates[id] = .failed(Self.describe(error))
+    }
   }
 
   /// Transient routing identity for this local call, without retaining the request's payload.
@@ -2359,6 +2384,7 @@ public final class WorkspaceModel {
     else { return }
     requestTargetRevisions[target.threadId, default: 0] += 1
     pendingRequestTargets[context.requestId] = nil
+    bumpBriefEpoch(target.threadId)
     if detail?.thread.id == target.threadId, detail?.thread.connectionId == context.connectionId,
       detail?.thread.nativeScope == context.threadNativeScope
     {
@@ -2367,6 +2393,7 @@ public final class WorkspaceModel {
           && $0.nativeRequestId == target.nativeRequestId && $0.adapterGeneration == target.adapterGeneration
       }
     }
+    refreshBriefs()
   }
 
   // MARK: - Internals
@@ -2521,7 +2548,11 @@ public final class WorkspaceModel {
         }
       }
     case .runtimeRequestOpened, .runtimeRequestResolved, .runtimeRequestExpired:
-      if applyRequestTarget(event) { applyToDetail(event) }
+      if applyRequestTarget(event) {
+        applyToDetail(event)
+        if let threadId = event.threadId { bumpBriefEpoch(threadId) }
+        refreshBriefs()
+      }
       if let threadId = event.threadId { scheduleRefetch(threadId: threadId) }
     default:
       applyToDetail(event)
@@ -2536,12 +2567,18 @@ public final class WorkspaceModel {
       if let detail, detail.thread.id == id { return detail.requests }
       return requestsStillTargeted(read)
     }
-    pendingRequestTargets = pendingRequestTargets.filter { $0.value.threadId != id }
-    for request in read.requests where request.threadId == id && request.state == .pending {
-      pendingRequestTargets[request.id] = PendingRequestTarget(
-        threadId: id, nativeRequestId: request.nativeRequestId, adapterGeneration: request.adapterGeneration)
-    }
+    recordRequestTargets(of: id, from: read.requests)
     return read.requests
+  }
+
+  /// A current read's pending requests of the thread replace the thread's request targets.
+  func recordRequestTargets(of threadId: String, from requests: [RuntimeRequest]) {
+    pendingRequestTargets = pendingRequestTargets.filter { $0.value.threadId != threadId }
+    for request in requests where request.threadId == threadId && request.state == .pending {
+      pendingRequestTargets[request.id] = PendingRequestTarget(
+        threadId: threadId, nativeRequestId: request.nativeRequestId,
+        adapterGeneration: request.adapterGeneration)
+    }
   }
 
   /// A read's pending requests that this client still knows as pending (a request event came while the
@@ -2683,6 +2720,7 @@ public final class WorkspaceModel {
     accountGeneration += 1
     pendingRequestTargets = [:]
     requestTargetRevisions = [:]
+    forgetBriefs()
     ownSendCounts = [:]
     remoteDraftTask?.cancel()
     remoteDraftTask = nil

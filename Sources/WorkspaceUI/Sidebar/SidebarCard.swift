@@ -1,74 +1,54 @@
 import SwiftUI
 import WorkspaceProtocol
 
-/// What a card says and offers. A thread's brief will fill it; until then it is `fallback`, the list's
-/// own words and Open.
-struct CardContent: Equatable {
-  /// What the thread asks of the owner, up to three lines.
-  var ask: String
-  /// The command a command approval would run, in a chip under the ask.
-  var chip: String?
-  /// The directory the command would run in, under the chip.
-  var directory: String?
-  /// How many more requests wait after this one ("and N more").
-  var more: Int
-  var buttons: [CardButton]
-
-  /// The status phrase the list already has for the thread, with a single Open.
-  static func fallback(reason: String) -> CardContent {
-    CardContent(ask: reason, chip: nil, directory: nil, more: 0, buttons: [.open])
-  }
-}
-
-/// A button on a card.
-enum CardButton: Equatable {
-  /// Selects and opens the thread, as clicking the card does.
-  case open
-
-  var title: String {
-    switch self {
-    case .open: "Open"
-    }
-  }
-
-  /// Drawn in ink with the card's own fill as its text.
-  var isPrimary: Bool {
-    switch self {
-    case .open: true
-    }
-  }
-}
-
 /// A thread that needs the owner, as a card in the Mac sidebar's list. On a continuous radius-10 fill
 /// spanning x 8 to 232: the project's name under "By environment", the header (mark, title on one line,
 /// the waiting time in ink, and a × that hides the card until the thread has newer activity), the ask
-/// in up to three muted lines under the title, then the buttons. The fill is `bg` in light, with two
-/// faint shadows on the shape only; in dark it is `surfaceRaised` with no shadow. `calloutEdge` draws
-/// the inset edge line (10% black in light, 10% white in dark, at rest) and the edge that asks for
-/// attention. The
-/// selected thread's card tints its header line with ink. Clicking
+/// in up to three muted lines under the title (whole for a question whose choices are on the card),
+/// then what `CardContent` adds: the command in a chip, the
+/// directory it runs in, "and N more", the buttons, and a refused answer's words. The card only draws
+/// what its content decided; an answer button forwards to `answerFromList`. The fill is `bg` in light,
+/// with two faint shadows on the shape only; in dark it is `surfaceRaised` with no shadow. `calloutEdge`
+/// draws the inset edge line (10% black in light, 10% white in dark, at rest) and the edge that asks
+/// for attention. The selected thread's card tints its header line with ink. Clicking
 /// the card selects and opens the thread, as a row does; it speaks as one element.
 struct SidebarCard: View {
   @Bindable var model: WorkspaceModel
   let thread: ConversationThread
   let project: String?
-  /// What the card says, when a caller has it; otherwise the list's own words.
+  /// What the card says, when a caller has it; otherwise what it last said, or the list's own words.
   private let content: CardContent?
+  /// A refused answer's state to draw in place of the model's: for a picture of a card at one moment.
+  /// The app never sets it.
+  private let refusal: ControlState?
   /// A fixed frame to draw the edge with, in place of the live one: for a picture of a card at one
   /// moment. The app never sets it.
   private let edge: CalloutEdgeFrame?
+  /// Whether the list holds the answer buttons because it has just changed (`AnswerHold`).
+  private let answersHeld: Bool
+  /// The answer button the owner pressed, which shows its progress while the answer is on its way. A
+  /// caller may give one, for a picture of a card at one moment; the app never does.
+  @State private var pressed: CardButton?
+  /// The content the card last drew. Kept outside the view's state: it is noted while the card is
+  /// drawn and never draws it again.
+  @State private var face = Face()
   @Environment(\.showDetail) private var showDetail
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   init(
     model: WorkspaceModel, thread: ConversationThread, project: String?, content: CardContent? = nil,
-    edge: CalloutEdgeFrame? = nil
+    refusal: ControlState? = nil, pressed: CardButton? = nil, edge: CalloutEdgeFrame? = nil,
+    answersHeld: Bool = false
   ) {
     self.model = model
     self.thread = thread
     self.project = project
     self.content = content
+    self.refusal = refusal
+    _pressed = State(initialValue: pressed)
     self.edge = edge
+    self.answersHeld = answersHeld
   }
 
   static let radius: CGFloat = 10
@@ -82,13 +62,33 @@ struct SidebarCard: View {
   /// The project's line, above the header, and the space under it.
   static let projectLine: CGFloat = 14
   static let projectSpacing: CGFloat = 2
-  /// The ask: 11.5 pt on a 16 pt line, at most three lines, under the header.
+  /// The ask: 11.5 pt on a 16 pt line, under the header, at most three lines unless the content says
+  /// to draw it whole.
   static let askLine: CGFloat = 16
   static let askLines = 3
   static let askSpacing: CGFloat = 2
-  /// Above the buttons, and their capsule's height.
+  /// The lines under the ask other than the ask itself: the chip's, the directory's, "and N more" and a
+  /// refusal's, all 10.5 pt.
+  static let detailLine: CGFloat = 14
+  static let detailSize: CGFloat = 10.5
+  /// The chip: under the ask, its padding and its corners.
+  static let chipSpacing: CGFloat = 4
+  static let chipPadding = CGSize(width: 6, height: 4)
+  static let chipRadius: CGFloat = 6
+  /// Above the directory, and above "and N more".
+  static let directorySpacing: CGFloat = 3
+  static let moreSpacing: CGFloat = 2
+  /// Above the buttons, between them, and their capsule's height.
   static let buttonsSpacing: CGFloat = 8
+  static let buttonGap: CGFloat = 4
   static let buttonHeight: CGFloat = 24
+  /// A secondary button's fill in dark, ink at this opacity: there the card is `surfaceRaised` itself,
+  /// so the capsule is raised from it this way. In light it is `surfaceRaised`.
+  static let secondaryFillDark: Double = 0.1
+  /// A refusal's words: under the buttons, at most four lines, with all of them in its tooltip and
+  /// in what the card speaks.
+  static let refusalSpacing: CGFloat = 6
+  static let refusalLines = 4
   /// The ×'s square.
   static let dismissSide: CGFloat = 14
   /// The selected card's header tint, of ink.
@@ -99,10 +99,104 @@ struct SidebarCard: View {
     model.dismissCard(thread)
   }
 
+  /// Whether `button` is an answer that cannot be pressed now: the list holds the answers because it
+  /// has just changed (`held`), or the model cannot take the request's answer (it is busy, the answer
+  /// is on its way, or the request was answered and the card has not left yet). Open, Review and
+  /// Answer only open the thread and are never disabled. The drawn button, a click and the card's
+  /// accessibility action all go by this one rule.
+  static func disables(_ button: CardButton, model: WorkspaceModel, held: Bool = false) -> Bool {
+    switch button {
+    case .open, .review, .answer: false
+    case .allowOnce(let id), .deny(let id), .choice(let id, _, _):
+      held || !model.canRespond(requestId: id)
+    }
+  }
+
+  /// Whether `button` draws its progress: it is the one the owner pressed and its request cannot be
+  /// answered now, because the answer is on its way or was taken and the card has not left yet. A
+  /// refused answer can be given again, so its button draws none; nor does the list's hold alone.
+  static func showsProgress(_ button: CardButton, pressed: CardButton?, model: WorkspaceModel) -> Bool {
+    pressed == button && disables(button, model: model)
+  }
+
+  /// What the card speaks: the row's label, the ask when it says more than the row's status phrase,
+  /// the command and its directory, "and N more", then a refusal.
+  static func accessibilityLabel(
+    _ label: String, reason: String, content: CardContent, refusal: ControlState?
+  ) -> String {
+    var parts = [label]
+    if content.ask != reason { parts.append(content.ask) }
+    if let chip = content.chip {
+      parts.append(chip)
+      if let directory = content.directory { parts.append("in " + directory) }
+    }
+    if content.more > 0 { parts.append(Self.more(content.more)) }
+    if let refusal { parts.append(refusal.label) }
+    return parts.joined(separator: ", ")
+  }
+
+  private static func more(_ count: Int) -> String { "and \(count) more" }
+
+  /// The command in the mono face on `surface`. With `lines` (the content's own, for a command the
+  /// chip shows whole) each is drawn on its own line as given, so nothing wraps differently from the
+  /// rule that offered Allow once. Without, the command wraps and is cut at the chip's most lines.
+  static func chip(_ command: String, lines: [String]?) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      if let lines {
+        ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+          Text(line).lineLimit(1)
+        }
+      } else {
+        Text(command)
+          .lineLimit(CardContent.chipLineLimit)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .font(LLAFont.mono(detailSize, relativeTo: .caption2))
+    .lineHeight(.exact(points: detailLine))
+    .foregroundStyle(LLA.Color.ink)
+    .padding(.horizontal, chipPadding.width)
+    .padding(.vertical, chipPadding.height)
+    .background(RoundedRectangle(cornerRadius: chipRadius, style: .continuous).fill(LLA.Color.surface))
+  }
+
+  /// "in " and the path on one line, the path cut at its head so its last folders stay.
+  static func directory(_ path: String) -> some View {
+    HStack(spacing: 0) {
+      Text("in ").fixedSize()
+      Text(path).truncationMode(.head)
+    }
+    .font(LLAFont.sans(detailSize, relativeTo: .caption2))
+    .lineHeight(.exact(points: detailLine))
+    .foregroundStyle(LLA.Color.subtle)
+    .lineLimit(1)
+  }
+
+  /// A button's 24 pt capsule; `progress` puts a small spinner before the title.
+  static func capsule(_ button: CardButton, progress: Bool) -> some View {
+    CardCapsule(button: button, progress: progress)
+  }
+
+  /// What a card was last given to say. The list gives none to a card whose thread no longer needs the
+  /// owner (`SidebarList.contents`), which is about to leave or is leaving; it keeps this one.
+  private final class Face {
+    var content: CardContent?
+  }
+
+  /// What the card draws: what it is given (noted for when it is given nothing), else what it was
+  /// last given, else the list's own words.
+  private func shownContent(reason: String) -> CardContent {
+    if let content { face.content = content }
+    return content ?? face.content ?? .fallback(reason: reason)
+  }
+
   var body: some View {
     let reason = model.reasonLine(for: thread)
-    let content = content ?? .fallback(reason: reason)
-    let label = ThreadRow.accessibilityLabel(model: model, thread: thread)
+    let content = shownContent(reason: reason)
+    let refusal = refusal ?? content.requestId.flatMap { Self.refusal(model.shownAnswerState(requestId: $0)) }
+    let label = Self.accessibilityLabel(
+      ThreadRow.accessibilityLabel(model: model, thread: thread), reason: reason, content: content,
+      refusal: refusal)
     let selected = model.selectedThreadId == thread.id
     // The time is relative to `model.now()`, which nothing announces, so the card is read again every
     // minute.
@@ -118,24 +212,33 @@ struct SidebarCard: View {
             .padding(.bottom, Self.projectSpacing)
         }
         header(selected: selected)
-        Text(content.ask)
-          .font(LLAFont.sans(11.5, relativeTo: .caption))
-          .lineHeight(.exact(points: Self.askLine))
-          .foregroundStyle(LLA.Color.muted)
-          .lineLimit(Self.askLines)
-          .fixedSize(horizontal: false, vertical: true)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.leading, Self.indent)
-          .padding(.top, Self.askSpacing)
-        HStack(spacing: LLA.Space.xs) {
-          ForEach(content.buttons, id: \.title) { button($0) }
+        // The ask and what is under it are one view per content: when the content changes the whole
+        // of it is replaced, so no word or button of the old one turns into one of the new.
+        VStack(alignment: .leading, spacing: 0) {
+          Text(content.ask)
+            .font(LLAFont.sans(11.5, relativeTo: .caption))
+            .lineHeight(.exact(points: Self.askLine))
+            .foregroundStyle(LLA.Color.muted)
+            .lineLimit(content.askWhole ? nil : Self.askLines)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, Self.askSpacing)
+          details(content, refusal: refusal)
         }
         .padding(.leading, Self.indent)
-        .padding(.top, Self.buttonsSpacing)
+        .id(content)
+        .transition(SidebarMotion.contentTransition(reduceMotion: reduceMotion))
       }
       .padding(Self.padding)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
+    // The card's content moves as one with the card: new content, which has no earlier place of its
+    // own to move from, would otherwise sit where the card is going while its header is still on the
+    // way there.
+    .geometryGroup()
+    // Before the fill, so the fill, its shadows and the edge stay whole: while the card's height eases
+    // its content already sits at its new place, and is not drawn past the card's shape.
+    .clipShape(RoundedRectangle(cornerRadius: Self.radius, style: .continuous))
     .background { surface }
     // On the card's own frame and shape: the arrival's laps, then the attention line and shadow that hold
     // and breathe until the owner opens the thread.
@@ -153,13 +256,23 @@ struct SidebarCard: View {
     .accessibilityElement(children: .ignore)
     .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     .accessibilityIdentifier("thread-card")
-    // The row's label already speaks the status phrase; the ask follows only when it says more.
-    .accessibilityLabel(content.ask == reason ? label : "\(label), \(content.ask)")
+    .accessibilityLabel(label)
     .accessibilityAction { open() }
-    // The outer modifier's action is listed first: Open, then Hide card.
+    // The outer modifier's actions are listed first: the buttons, then Hide card.
     .accessibilityAction(named: "Hide card") { Self.hide(thread, model: model) }
-    .accessibilityAction(named: "Open") { open() }
+    // Listed last to first, so given in reverse to read in the buttons' order.
+    .accessibilityActions {
+      ForEach(Array(content.buttons.enumerated()).reversed(), id: \.offset) { _, button in
+        Button(button.title) { press(button) }
+      }
+    }
     .threadRowActions(model: model, thread: thread)
+    // The pressed button is forgotten once it can be pressed again, and when the card shows another
+    // request, so its progress never comes back with a later wait that is not its own.
+    .onChange(of: pressed.map { Self.disables($0, model: model) } ?? false) { _, waiting in
+      if !waiting { pressed = nil }
+    }
+    .onChange(of: content.requestId) { pressed = nil }
   }
 
   /// The mark, the title, the time and the ×; the selected card tints this line.
@@ -202,22 +315,76 @@ struct SidebarCard: View {
     }
   }
 
-  private func button(_ button: CardButton) -> some View {
-    Button {
-      switch button {
-      case .open: open()
+  /// Everything under the ask, each part only when the content has it.
+  private func details(_ content: CardContent, refusal: ControlState?) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      if let chip = content.chip {
+        Self.chip(chip, lines: content.chipLines).padding(.top, Self.chipSpacing)
       }
+      if let directory = content.directory {
+        Self.directory(directory).padding(.top, Self.directorySpacing)
+      }
+      if content.more > 0 {
+        Text(Self.more(content.more))
+          .font(LLAFont.sans(Self.detailSize, relativeTo: .caption2))
+          .lineHeight(.exact(points: Self.detailLine))
+          .foregroundStyle(LLA.Color.subtle)
+          .lineLimit(1)
+          .padding(.top, Self.moreSpacing)
+      }
+      HStack(spacing: Self.buttonGap) {
+        ForEach(Array(content.buttons.enumerated()), id: \.offset) { _, button in self.button(button) }
+      }
+      .padding(.top, Self.buttonsSpacing)
+      if let refusal {
+        Text(refusal.label)
+          .font(LLAFont.sans(Self.detailSize, relativeTo: .caption2))
+          .lineHeight(.exact(points: Self.detailLine))
+          .foregroundStyle(LLA.Color.muted)
+          .lineLimit(Self.refusalLines)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.top, Self.refusalSpacing)
+          .help(refusal.label)
+      }
+    }
+  }
+
+  private func button(_ button: CardButton) -> some View {
+    let disabled = Self.disables(button, model: model, held: answersHeld)
+    return Button {
+      press(button)
     } label: {
-      Text(button.title)
-        .font(LLAFont.sans(11.5, weight: .medium, relativeTo: .caption))
-        .foregroundStyle(button.isPrimary ? LLA.Color.bg : LLA.Color.ink)
-        .lineLimit(1)
-        .padding(.horizontal, 10)
-        .frame(height: Self.buttonHeight)
-        .background(Capsule().fill(button.isPrimary ? LLA.Color.ink : LLA.Color.surfaceRaised))
-        .contentShape(Capsule())
+      Self.capsule(button, progress: Self.showsProgress(button, pressed: pressed, model: model))
     }
     .buttonStyle(.plain)
+    .disabled(disabled)
+    // A click on a disabled answer stops here. Under the button is the card, whose own click opens the
+    // thread: a second press on an answer that is on its way, or a press on one the list holds, would
+    // open it.
+    .gesture(TapGesture(), including: disabled ? .all : .subviews)
+  }
+
+  /// Open, Review and Answer open the thread; an answer goes to the model, unless it is disabled. A
+  /// click and the card's accessibility action both come through here.
+  private func press(_ button: CardButton) {
+    switch button {
+    case .open, .review, .answer:
+      open()
+    case .allowOnce, .deny, .choice:
+      guard !Self.disables(button, model: model, held: answersHeld) else { return }
+      pressed = button
+      Task {
+        await model.answerFromList(button)
+        // Refused, or nothing was sent: the button can be pressed again. An answer that was taken
+        // keeps its progress until the card leaves or the next request takes its place.
+        if pressed == button, !Self.disables(button, model: model) { pressed = nil }
+      }
+    }
+  }
+
+  /// A state that refuses an answer; a waiting one draws no words.
+  static func refusal(_ state: ControlState?) -> ControlState? {
+    state == .waiting ? nil : state
   }
 
   /// The fill and, in light, the two shadows, on the card's shape. The edge line, at rest and while
@@ -248,5 +415,42 @@ private struct EdgeChoice: ViewModifier {
     } else {
       content.calloutEdge(arrival: arrival, asksForAttention: asksForAttention, radius: radius)
     }
+  }
+}
+
+/// A card's button: a 24 pt capsule, ink with the card's fill as its text for the primary one. A
+/// secondary one has ink text on `surfaceRaised` in light, and in dark, where the card is
+/// `surfaceRaised`, on ink at `SidebarCard.secondaryFillDark`, so it reads as raised from the card. Its
+/// spinner takes the appearance that shows on its fill.
+private struct CardCapsule: View {
+  let button: CardButton
+  let progress: Bool
+  @Environment(\.colorScheme) private var colorScheme
+
+  var body: some View {
+    HStack(spacing: LLA.Space.xs) {
+      if progress {
+        ProgressView()
+          .controlSize(.mini)
+          .environment(
+            \.colorScheme, button.isPrimary ? (colorScheme == .dark ? .light : .dark) : colorScheme
+          )
+          .accessibilityHidden(true)
+      }
+      Text(button.title)
+        .font(LLAFont.sans(11.5, weight: .medium, relativeTo: .caption))
+        .foregroundStyle(button.isPrimary ? LLA.Color.bg : LLA.Color.ink)
+        .lineLimit(1)
+    }
+    .padding(.horizontal, 10)
+    .frame(height: SidebarCard.buttonHeight)
+    .background(Capsule().fill(fill))
+    .contentShape(Capsule())
+  }
+
+  private var fill: Color {
+    if button.isPrimary { return LLA.Color.ink }
+    return colorScheme == .dark
+      ? LLA.Color.ink.opacity(SidebarCard.secondaryFillDark) : LLA.Color.surfaceRaised
   }
 }

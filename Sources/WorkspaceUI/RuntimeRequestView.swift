@@ -82,7 +82,7 @@ struct RuntimeRequestCard: View {
             }
             .disabled(true)
           }
-        } else if connection?.kind == .agentProtocol || request.id.hasPrefix("protocol.prompt.") {
+        } else if RequestChoices.isProtocolPrompt(request, connection: connection) {
           protocolPrompt
         } else if request.kind == .userQuestion {
           questions
@@ -111,9 +111,7 @@ struct RuntimeRequestCard: View {
       Text(detail).llaCode().textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
     }
     TimelineView(.periodic(from: .now, by: 1)) { context in
-      let supported =
-        connection?.kind == .agentProtocol && connection?.peerProfile == .b4
-        && request.id.hasPrefix("protocol.prompt.")
+      let supported = RequestChoices.protocolPromptSupported(request, connection: connection)
       let choices = supported ? RequestChoices.protocolChoices(request, now: context.date) : []
       if choices.isEmpty {
         Text("This request cannot be answered here. No response was sent.").llaCaption()
@@ -204,10 +202,11 @@ struct RuntimeRequestCard: View {
     answerState
   }
 
-  /// The phone's answer: "Waiting for your Mac…", then "Not confirmed: …" or the reason. The buttons
-  /// stay while the request is still pending; sync resolves the card.
+  /// The answer's progress and refusal (`shownAnswerState`): on the phone "Waiting for your Mac…", then
+  /// "Not confirmed: …" or the reason; on the Mac only the refusal. The buttons stay while the request
+  /// is still pending; sync, or on the Mac the reply, resolves the card.
   @ViewBuilder private var answerState: some View {
-    if let state = model.answerStates[request.id] {
+    if let state = model.shownAnswerState(requestId: request.id) {
       HStack(spacing: LLA.Space.xs) {
         if state == .waiting { ProgressView().controlSize(.mini).accessibilityHidden(true) }
         Text(state.label)

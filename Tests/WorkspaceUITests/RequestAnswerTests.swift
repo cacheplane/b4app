@@ -65,21 +65,31 @@ import WorkspaceProtocol
     await model.disconnect()
   }
 
-  /// A refused answer, and a reply that says the request is still pending, keep the card.
+  /// A refused answer, and a reply that says the request is still pending, keep the card. The refusal
+  /// is the request's own (`answerStates`): the window's `lastError` and `lastFailure` stay as they were.
   @Test func aRequestThatWasNotAnsweredStays() async throws {
     let transport = ScriptedTransport()
+    let refusal = WorkspaceError(.unsupportedCapability, "Nothing wider here.")
     transport.script(
       .requestRespond,
       [
-        .failure(WorkspaceError(.unsupportedCapability, "Nothing wider here.")),
+        .failure(refusal),
         .result(try JSONValue(encoding: RequestRespond.Result(request: request(.pending)))),
       ])
     let model = try await model(transport)
+    // An earlier failure on the window, both fields set together by `perform`.
+    transport.script(.workspaceStopLocalWork, [.failure(WorkspaceError(.internalError, "Stop failed."))])
+    _ = await model.stopLocalWork()
+    let (error, failure) = (model.lastError, model.lastFailure)
+    try #require(error != nil && failure?.code == .internalError)
     await model.respond(requestId: "r1", decision: .allowAlways)
     #expect(model.detail?.requests.map(\.id) == ["r1"])
-    #expect(model.lastFailure?.code == .unsupportedCapability)
+    #expect(model.answerStates["r1"] == .failed(WorkspaceModel.describe(refusal)))
+    #expect(model.lastError == error)
+    #expect(model.lastFailure == failure)
     #expect(model.canAnswer(request(.pending)))
     await model.respond(requestId: "r1", decision: .allowOnce)
+    #expect(model.answerStates["r1"] == nil)
     #expect(model.detail?.requests.map(\.id) == ["r1"])
     #expect(model.canAnswer(request(.pending)))
     #expect(transport.recorded(.requestRespond).count == 2)

@@ -312,6 +312,21 @@
       }
     }
 
+    /// A click as the window server sends it: a press and a release at `point`, in the hosted view's
+    /// points from its top-left corner.
+    func click(at point: CGPoint) {
+      let inWindow = CGPoint(x: point.x, y: window.host.bounds.height - point.y)
+      for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+        if let event = NSEvent.mouseEvent(
+          with: type, location: inWindow, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+          windowNumber: window.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+          pressure: type == .leftMouseDown ? 1 : 0)
+        {
+          window.window.sendEvent(event)
+        }
+      }
+    }
+
     /// Whether any AppKit control is drawn in the window's views.
     var hasControlView: Bool {
       func any(_ view: NSView) -> Bool { view is NSControl || view.subviews.contains(where: any) }

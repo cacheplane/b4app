@@ -37,6 +37,19 @@ struct RequestChoices: Equatable {
     }
   }
 
+  /// The request is drawn as an agent-protocol prompt rather than a harness request (a B4 connection's
+  /// historical request is neither).
+  static func isProtocolPrompt(_ request: RuntimeRequest, connection: Connection?) -> Bool {
+    connection?.kind != .b4
+      && (connection?.kind == .agentProtocol || request.id.hasPrefix("protocol.prompt."))
+  }
+
+  /// An agent-protocol prompt can be answered here: a B4 peer's `protocol.prompt.` request.
+  static func protocolPromptSupported(_ request: RuntimeRequest, connection: Connection?) -> Bool {
+    connection?.kind == .agentProtocol && connection?.peerProfile == .b4
+      && request.id.hasPrefix("protocol.prompt.")
+  }
+
   /// A protocol request supplies its complete allowlist. A cached or unsupported schema
   /// cannot inherit the choices of a harness request.
   static func protocolChoices(_ request: RuntimeRequest, now: Date = Date()) -> [Choice] {

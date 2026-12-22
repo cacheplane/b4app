@@ -887,6 +887,8 @@ enum PhoneFixture {
     let task = Task { await model.respond(requestId: "r1", decision: .allowOnce) }
     try await waitUntil("waiting") { transport.heldCount(.requestRespond) == 1 }
     #expect(model.answerStates["r1"]?.label == "Waiting for your Mac…")
+    // The phone's request card still draws its waiting line.
+    #expect(model.shownAnswerState(requestId: "r1")?.label == "Waiting for your Mac…")
     #expect(!model.canAnswer(request))
     try #require(
       transport.release(

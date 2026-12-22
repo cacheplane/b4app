@@ -1,0 +1,433 @@
+import Foundation
+import Testing
+import WorkspaceClient
+import WorkspaceProtocol
+
+@testable import WorkspaceUI
+
+private func minutes(_ n: Int) -> String {
+  Timestamp.string(from: Date(timeIntervalSince1970: 1_793_000_000 + Double(n) * 60))
+}
+
+private let codex = Connection(id: "c1", kind: .codex, label: "Codex", target: "", status: .ready)
+
+private func thread(
+  _ id: String, readTurnId: String? = nil, archived: Bool = false, activity: ThreadActivity? = nil
+) -> ConversationThread {
+  ConversationThread(
+    id: id, connectionId: "c1", nativeThreadId: "n-\(id)", title: id, pinned: false,
+    archived: archived, createdAt: minutes(0), updatedAt: minutes(0), environmentId: nil,
+    readTurnId: readTurnId, activity: activity)
+}
+
+private func approving(_ id: String, at: Int = 2, archived: Bool = false) -> ConversationThread {
+  thread(
+    id, archived: archived,
+    activity: ThreadActivity(
+      latestTurnId: nil, latestTurnStatus: nil, latestTurnOutcome: nil, pendingRequests: 1,
+      pendingApprovals: 1, lastActivityAt: minutes(at)))
+}
+
+private func turnActivity(
+  _ id: String, status: TurnStatus, outcome: TurnOutcome?, at: Int = 1
+) -> ThreadActivity {
+  ThreadActivity(
+    latestTurnId: "u-\(id)", latestTurnStatus: status, latestTurnOutcome: outcome, pendingRequests: 0,
+    pendingApprovals: 0, lastActivityAt: minutes(at))
+}
+
+private func working(_ id: String) -> ConversationThread {
+  thread(id, activity: turnActivity(id, status: .running, outcome: nil))
+}
+
+private func finished(_ id: String) -> ConversationThread {
+  thread(id, activity: turnActivity(id, status: .terminal, outcome: .completed))
+}
+
+private func quiet(_ id: String) -> ConversationThread {
+  thread(id, readTurnId: "u-\(id)", activity: turnActivity(id, status: .terminal, outcome: .completed))
+}
+
+private func failed(_ id: String) -> ConversationThread {
+  thread(id, activity: turnActivity(id, status: .terminal, outcome: .failed))
+}
+
+private func request(_ id: String, in threadId: String, at: Int = 1) -> RuntimeRequest {
+  RuntimeRequest(
+    id: id, nativeRequestId: "n-\(id)", threadId: threadId, adapterGeneration: 1, kind: .commandApproval,
+    state: .pending, payload: ["answerable": true], createdAt: minutes(at), updatedAt: minutes(at))
+}
+
+private func resolved(_ request: RuntimeRequest) -> RuntimeRequest {
+  var copy = request
+  copy.state = .resolved
+  return copy
+}
+
+private func brief(_ threadId: String, _ requests: [RuntimeRequest]) throws -> ScriptedTransport.Reply {
+  .result(try JSONValue(encoding: ThreadBrief.Result(threadId: threadId, requests: requests)))
+}
+
+private func event(_ kind: EventKind, _ request: RuntimeRequest) throws -> AdapterEvent {
+  AdapterEvent(
+    kind: kind, connectionId: "c1", threadId: request.threadId, adapterGeneration: request.adapterGeneration,
+    payload: ["runtimeRequest": try JSONValue(encoding: request)])
+}
+
+@MainActor
+private func connected(
+  _ transport: ScriptedTransport, accountSource: AccountSource = .coordinator
+) async throws -> WorkspaceModel {
+  let model = WorkspaceModel(transportProvider: { transport }, accountSource: accountSource)
+  model.now = { Date(timeIntervalSince1970: 1_793_000_000 + 600) }
+  model.isDetailOnScreen = true
+  // An event's follow-up `thread.read` would move the request revision under a brief read.
+  model.refetchDelay = .seconds(3600)
+  model.connect()
+  let link = await model.settledLink()
+  try #require(link == .ready, "the model did not connect: \(model.linkMessage ?? "no message")")
+  return model
+}
+
+/// Lets the main actor run what a reply resumed, for state no observer sees: until `condition` holds,
+/// or a fixed number of turns when there is nothing to wait for (a reply that must change nothing).
+@MainActor
+private func drain(until condition: () -> Bool = { false }) async {
+  for _ in 0..<1000 where !condition() { await Task.yield() }
+}
+
+@Suite(.serialized) @MainActor struct SidebarBriefTests {
+  private func briefCalls(_ transport: ScriptedTransport) -> [String] {
+    transport.calls(.threadBrief).compactMap { $0["threadId"]?.stringValue }
+  }
+
+  @Test func aBlockedThreadGetsABrief() async throws {
+    let transport = ScriptedTransport()
+    let r1 = request("r1", in: "ap")
+    transport.set(connections: [codex], threads: [approving("ap")])
+    transport.script(.threadBrief, [try brief("ap", [r1])])
+    let model = try await connected(transport)
+    try await waitUntil("brief stored") { model.brief(for: "ap") != nil }
+    #expect(briefCalls(transport) == ["ap"])
+    #expect(model.brief(for: "ap")?.requests == [r1])
+    await model.disconnect()
+  }
+
+  @Test func onlyBlockedThreadsAreRead() async throws {
+    let transport = ScriptedTransport()
+    var deleted = approving("gone")
+    deleted.userDeletedAt = minutes(3)
+    transport.set(
+      connections: [codex],
+      threads: [
+        working("wo"), finished("fi"), quiet("qu"), failed("fa"), approving("ar", archived: true), deleted,
+      ])
+    let model = try await connected(transport)
+    // A blocked thread arriving afterwards is read, so the silence above is not just a slow start.
+    transport.script(.threadBrief, [try brief("ap", [])])
+    transport.emit(try .threadUpdated(approving("ap")))
+    try await waitUntil("brief stored") { model.brief(for: "ap") != nil }
+    #expect(briefCalls(transport) == ["ap"])
+    await model.disconnect()
+  }
+
+  @Test func aBriefMakesItsRequestsAnswerable() async throws {
+    let transport = ScriptedTransport()
+    let r1 = request("r1", in: "ap")
+    transport.set(connections: [codex], threads: [approving("ap")])
+    transport.script(.threadBrief, [.hold])
+    transport.script(
+      .requestRespond, [.result(try JSONValue(encoding: RequestRespond.Result(request: resolved(r1))))])
+    let model = try await connected(transport)
+    try await waitUntil("brief read sent") { transport.heldCount(.threadBrief) == 1 }
+    #expect(!model.canAnswer(r1))
+
+    #expect(transport.release(.threadBrief, with: try brief("ap", [r1])))
+    try await waitUntil("brief stored") { model.brief(for: "ap") != nil }
+    #expect(model.canAnswer(r1))
+    await model.respond(requestId: "r1", decision: .allowOnce)
+    let sent = transport.calls(.requestRespond)
+    #expect(sent.count == 1)
+    #expect(sent.first?["requestId"]?.stringValue == "r1")
+    #expect(transport.recorded(.threadRead).isEmpty)
+    await model.disconnect()
+  }
+
+  @Test func aRequestEventReadsTheBriefAgain() async throws {
+    let transport = ScriptedTransport()
+    let r1 = request("r1", in: "ap")
+    let r2 = request("r2", in: "ap", at: 2)
+    transport.set(connections: [codex], threads: [approving("ap")])
+    transport.script(.threadBrief, [try brief("ap", [r1]), try brief("ap", [r1, r2])])
+    let model = try await connected(transport)
+    try await waitUntil("first brief") { model.brief(for: "ap")?.requests == [r1] }
+
+    transport.emit(try event(.runtimeRequestOpened, r2))
+    try await waitUntil("second brief") { model.brief(for: "ap")?.requests == [r1, r2] }
+    #expect(briefCalls(transport) == ["ap", "ap"])
+    await model.disconnect()
+  }
+
+  @Test func aBriefReadOvertakenByARequestEventIsDropped() async throws {
+    let transport = ScriptedTransport()
+    let r1 = request("r1", in: "ap")
+    transport.set(connections: [codex], threads: [approving("ap")])
+    transport.script(.threadBrief, [.hold, try brief("ap", [])])
+    let model = try await connected(transport)
+    try await waitUntil("brief read held") { transport.heldCount(.threadBrief) == 1 }
+
+    transport.emit(try event(.runtimeRequestResolved, resolved(r1)))
+    try await waitUntil("a second read") { briefCalls(transport).count == 2 }
+    try await waitUntil("second brief stored") { model.brief(for: "ap")?.requests == [] }
+
+    #expect(transport.release(.threadBrief, with: try brief("ap", [r1])))
+    // The late reply is dropped: nothing it carried is stored, and no read follows it.
+    await drain()
+    #expect(model.brief(for: "ap")?.requests == [])
+    #expect(model.pendingRequestTargets["r1"] == nil)
+    #expect(!model.canAnswer(r1))
+    #expect(briefCalls(transport).count == 2)
+    await model.disconnect()
+  }
+
+  @Test func answeringTheFirstRequestShowsTheNext() async throws {
+    let transport = ScriptedTransport()
+    let r1 = request("r1", in: "ap")
+    let r2 = request("r2", in: "ap", at: 2)
+    transport.set(connections: [codex], threads: [approving("ap")])
+    transport.script(.threadBrief, [try brief("ap", [r1, r2]), try brief("ap", [r2])])
+    transport.script(
+      .requestRespond, [.result(try JSONValue(encoding: RequestRespond.Result(request: resolved(r1))))])
+    let model = try await connected(transport)
+    try await waitUntil("first brief") { model.brief(for: "ap")?.requests == [r1, r2] }
+
+    await model.respond(requestId: "r1", decision: .allowOnce)
+    try await waitUntil("next brief") { model.brief(for: "ap")?.requests == [r2] }
+    #expect(briefCalls(transport).count == 2)
+    #expect(!model.canAnswer(r1))
+    #expect(model.canAnswer(r2))
+    await model.disconnect()
+  }
+
+  /// An empty reply while the thread's row still counts a pending request means the row is behind:
+  /// the stored brief stays, marked stale and with no request left to answer, and is not read again
+  /// until the row moves. A row that then counts none, at the same activity, is read once more.
+  @Test func anEmptyReplyWhileTheRowStillCountsARequestKeepsTheBrief() async throws {
+    let transport = ScriptedTransport()
+    let r1 = request("r1", in: "ap")
+    transport.set(connections: [codex], threads: [approving("ap")])
+    transport.script(.threadBrief, [try brief("ap", [r1]), try brief("ap", []), try brief("ap", [])])
+    let model = try await connected(transport)
+    try await waitUntil("first brief") { model.brief(for: "ap")?.requests == [r1] }
+    #expect(model.brief(for: "ap")?.stale == false)
+    #expect(model.canAnswer(r1))
+
+    transport.emit(try event(.runtimeRequestResolved, resolved(r1)))
+    try await waitUntil("second read taken") {
+      model.brief(for: "ap")?.key.epoch == 1 && model.briefReads["ap"] == nil
+    }
+    #expect(model.brief(for: "ap")?.requests == [r1])
+    #expect(model.brief(for: "ap")?.stale == true)
+    #expect(model.pendingRequestTargets["r1"] == nil)
+    #expect(!model.canAnswer(r1))
+    model.refreshBriefs()
+    await drain()
+    #expect(briefCalls(transport).count == 2)
+
+    // The row catches up at the same activity time, still waiting for the owner, with no request.
+    var caughtUp = approving("ap")
+    caughtUp.activity = ThreadActivity(
+      latestTurnId: "u-ap", latestTurnStatus: .waitingForUser, latestTurnOutcome: nil, pendingRequests: 0,
+      pendingApprovals: 0, lastActivityAt: minutes(2))
+    transport.emit(try .threadUpdated(caughtUp))
+    try await waitUntil("third read stored") { model.brief(for: "ap")?.requests == [] }
+    #expect(model.brief(for: "ap")?.stale == false)
+    #expect(briefCalls(transport).count == 3)
+    await model.disconnect()
+  }
+
+  @Test func aThreadThatStopsBeingBlockedDropsItsBrief() async throws {
+    let transport = ScriptedTransport()
+    transport.set(connections: [codex], threads: [approving("ap")])
+    transport.script(.threadBrief, [try brief("ap", [request("r1", in: "ap")])])
+    let model = try await connected(transport)
+    try await waitUntil("brief stored") { model.brief(for: "ap") != nil }
+
+    transport.emit(try .threadUpdated(quiet("ap")))
+    try await waitUntil("brief dropped") { model.brief(for: "ap") == nil }
+    #expect(briefCalls(transport).count == 1)
+    await model.disconnect()
+  }
+
+  @Test func newActivityInABlockedThreadReadsAgain() async throws {
+    let transport = ScriptedTransport()
+    let r1 = request("r1", in: "ap")
+    let r2 = request("r2", in: "ap", at: 5)
+    transport.set(connections: [codex], threads: [approving("ap")])
+    transport.script(.threadBrief, [try brief("ap", [r1]), try brief("ap", [r2])])
+    let model = try await connected(transport)
+    try await waitUntil("first brief") { model.brief(for: "ap")?.requests == [r1] }
+
+    let later = approving("ap", at: 5)
+    transport.emit(try .threadUpdated(later))
+    try await waitUntil("second brief") { model.brief(for: "ap")?.requests == [r2] }
+    #expect(model.brief(for: "ap")?.key.lastActivityAt == later.activity?.lastActivityAt)
+    #expect(briefCalls(transport).count == 2)
+    await model.disconnect()
+  }
+
+  @Test func aFailedReadIsNotRepeatedUntilSomethingChanges() async throws {
+    let transport = ScriptedTransport()
+    let r1 = request("r1", in: "ap")
+    transport.set(connections: [codex], threads: [approving("ap")])
+    transport.script(
+      .threadBrief, [.failure(WorkspaceError(.internalError, "no brief")), try brief("ap", [r1])])
+    let model = try await connected(transport)
+    try await waitUntil("brief read sent") { transport.recorded(.threadBrief).count == 1 }
+    await drain { model.briefFailures["ap"] != nil }
+    try #require(model.briefFailures["ap"] != nil)
+    #expect(model.brief(for: "ap") == nil)
+    #expect(model.lastError == nil)
+    #expect(!model.busy)
+
+    var renamed = approving("ap")
+    renamed.title = "renamed"
+    transport.emit(try .threadUpdated(renamed))
+    try await waitUntil("rename shown") { model.threads.first?.title == "renamed" }
+    #expect(briefCalls(transport).count == 1)
+
+    transport.emit(try event(.runtimeRequestOpened, r1))
+    try await waitUntil("brief after the event") { model.brief(for: "ap")?.requests == [r1] }
+    #expect(briefCalls(transport).count == 2)
+    await model.disconnect()
+  }
+
+  @Test func aBriefReadNeverRestoresTheOpenThreadsSettledCard() async throws {
+    let transport = ScriptedTransport()
+    let r1 = request("r1", in: "ap")
+    let ap = approving("ap")
+    transport.set(connections: [codex], threads: [ap])
+    transport.setRead(ThreadRead.Result(thread: ap, turns: [], items: [], requests: [r1]))
+    transport.script(.threadBrief, [.hold, try brief("ap", [])])
+    transport.script(
+      .requestRespond, [.result(try JSONValue(encoding: RequestRespond.Result(request: resolved(r1))))])
+    let model = try await connected(transport)
+    try await waitUntil("brief read held") { transport.heldCount(.threadBrief) == 1 }
+    await model.openThread(id: "ap")
+    try #require(model.detail?.requests == [r1])
+
+    await model.respond(requestId: "r1", decision: .allowOnce)
+    #expect(model.detail?.requests.isEmpty == true)
+    try await waitUntil("brief after the answer") { model.brief(for: "ap")?.requests == [] }
+
+    // The reply taken before the answer arrives last.
+    #expect(transport.release(.threadBrief, with: try brief("ap", [r1])))
+    await drain()
+    #expect(model.detail?.requests.isEmpty == true)
+    #expect(!model.canAnswer(r1))
+    #expect(model.brief(for: "ap")?.requests == [])
+    await model.disconnect()
+  }
+
+  /// A read that starts after its thread stopped wanting a brief sends nothing and leaves no mark: a
+  /// mark left behind kept the thread from being read when it was blocked again at the same key.
+  @Test func aReadThatSendsNothingLeavesNoMark() async throws {
+    let transport = ScriptedTransport()
+    let r1 = request("r1", in: "ap")
+    transport.set(connections: [codex], threads: [working("ap")])
+    transport.script(.threadBrief, [try brief("ap", [r1])])
+    let model = try await connected(transport)
+    let key = BriefKey(lastActivityAt: minutes(2), epoch: 0)
+    // As `refreshBriefs` leaves it for a read whose thread then stopped being blocked.
+    model.briefReads["ap"] = key
+    await model.readBrief(threadId: "ap")
+    #expect(model.briefReads["ap"] == nil)
+    #expect(transport.recorded(.threadBrief).isEmpty)
+
+    transport.emit(try .threadUpdated(approving("ap")))
+    try await waitUntil("brief stored") { model.brief(for: "ap")?.requests == [r1] }
+    #expect(briefCalls(transport) == ["ap"])
+    await model.disconnect()
+  }
+
+  /// A read still out when a new connection takes over is dropped when it returns, and the thread is
+  /// read again through the new connection: the mark it held kept the new link's own refresh from
+  /// reading it.
+  @Test func aReadThatOutlivesItsConnectionIsReadAgainOnTheNewOne() async throws {
+    let transport = ScriptedTransport()
+    let r1 = request("r1", in: "ap")
+    transport.set(connections: [codex], threads: [approving("ap")])
+    transport.script(.threadBrief, [.hold])
+    let model = try await connected(transport)
+    try await waitUntil("brief read held") { transport.heldCount(.threadBrief) == 1 }
+
+    let next = ScriptedTransport()
+    next.script(.threadBrief, [try brief("ap", [r1])])
+    model.client = WorkspaceClient(transport: next)
+    model.refreshBriefs()
+    #expect(transport.release(.threadBrief, with: try brief("ap", [request("r9", in: "ap")])))
+    try await waitUntil("read again on the new connection", timeout: .seconds(20)) {
+      model.brief(for: "ap")?.requests == [r1]
+    }
+    #expect(next.calls(.threadBrief).count == 1)
+    #expect(model.pendingRequestTargets["r9"] == nil)
+    #expect(model.briefReads["ap"] == nil)
+    await model.disconnect()
+  }
+
+  /// Each wanted thread is judged once per refresh, by its own row: with many blocked threads a
+  /// refresh reads each one once.
+  @Test func aRefreshReadsEachBlockedThreadOnce() async throws {
+    let transport = ScriptedTransport()
+    let ids = (0..<40).map { "t\($0)" }
+    transport.set(connections: [codex], threads: ids.map { approving($0) } + [working("wo"), quiet("qu")])
+    transport.script(.threadBrief, try ids.map { try brief($0, [request("r-\($0)", in: $0)]) })
+    let model = try await connected(transport)
+    try await waitUntil("every brief stored") { ids.allSatisfy { model.brief(for: $0) != nil } }
+    model.refreshBriefs()
+    await drain()
+    #expect(briefCalls(transport).sorted() == ids.sorted())
+    await model.disconnect()
+  }
+
+  @Test func thePhoneNeverReadsBriefs() async throws {
+    let transport = ScriptedTransport()
+    transport.set(connections: [codex], threads: [approving("ap")])
+    let model = try await connected(transport, accountSource: .host)
+    #expect(model.relaysThroughHub)
+    model.refreshBriefs()
+    transport.emit(try .threadUpdated(approving("ap", at: 5)))
+    try await waitUntil("update shown") {
+      model.threads.first?.activity?.lastActivityAt == minutes(5)
+    }
+    #expect(transport.recorded(.threadBrief).isEmpty)
+    #expect(model.brief(for: "ap") == nil)
+    await model.disconnect()
+  }
+
+  @Test func signingOutForgetsBriefs() async throws {
+    let transport = ScriptedTransport()
+    transport.set(connections: [codex], threads: [approving("ap")])
+    transport.script(.threadBrief, [try brief("ap", [request("r1", in: "ap")]), .hold])
+    let model = try await connected(transport)
+    try await waitUntil("brief stored") { model.brief(for: "ap") != nil }
+    transport.emit(try event(.runtimeRequestOpened, request("r2", in: "ap", at: 2)))
+    try await waitUntil("second read held") { transport.heldCount(.threadBrief) == 1 }
+    model.briefFailures["other"] = BriefKey(lastActivityAt: nil, epoch: 0)
+    #expect(model.briefReads["ap"] != nil)
+    #expect(model.briefEpochs["ap"] != nil)
+
+    model.forgetWorkspace()
+    #expect(model.briefs.isEmpty)
+    #expect(model.briefEpochs.isEmpty)
+    #expect(model.briefReads.isEmpty)
+    #expect(model.briefFailures.isEmpty)
+
+    // The read sent under the account that left is dropped when its answer comes.
+    #expect(transport.release(.threadBrief, with: try brief("ap", [request("r9", in: "ap")])))
+    await drain()
+    #expect(model.briefs.isEmpty)
+    #expect(model.pendingRequestTargets.isEmpty)
+    await model.disconnect()
+  }
+}

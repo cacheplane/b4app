@@ -308,20 +308,48 @@ extension WorkspaceModel {
       && controlsDisabledReason(for: thread) == nil && stopStates[thread.id] != .waiting
   }
 
+  /// The answer state a request's card draws under it, if any. On the phone every state, its
+  /// "Waiting for your Mac…" included; on the Mac only a refusal, since a waiting local answer only
+  /// disables the buttons.
+  func shownAnswerState(requestId: String) -> ControlState? {
+    guard let state = answerStates[requestId] else { return nil }
+    return state == .waiting && !relaysThroughHub ? nil : state
+  }
+
   /// An approval's buttons use the request's own thread, even across selection changes.
   public func canAnswer(_ request: RuntimeRequest) -> Bool {
+    canAnswer(request, whileSending: false)
+  }
+
+  /// As `canAnswer`, but true while the model is busy or this request's answer is on its way: what
+  /// decides which buttons a card has, so they do not change while they are disabled. Also true for a
+  /// request the model no longer has a routing identity for when its thread's brief is stale and its
+  /// runtime is available: the request was answered, here or elsewhere, and the thread's row has not
+  /// caught up, so the card keeps the buttons it had, which `canRespond` disables, in place of Open.
+  func canAnswerFromList(_ request: RuntimeRequest) -> Bool {
+    if canAnswer(request, whileSending: true) { return true }
+    guard request.state == .pending, pendingRequestTargets[request.id] == nil,
+      brief(for: request.threadId)?.stale == true, let thread = actionThread(id: request.threadId)
+    else { return false }
+    return runtimeUnavailableReason(for: thread) == nil && controlsDisabledReason(for: thread) == nil
+  }
+
+  private func canAnswer(_ request: RuntimeRequest, whileSending: Bool) -> Bool {
     guard request.state == .pending, let target = pendingRequestTargets[request.id],
       target.threadId == request.threadId, target.nativeRequestId == request.nativeRequestId,
       target.adapterGeneration == request.adapterGeneration
     else { return false }
-    return canRespond(requestId: request.id)
+    return canRespond(requestId: request.id, whileSending: whileSending)
   }
 
   /// Resolve only an identity learned from an authoritative read or request event. No selected
   /// thread fallback: a captured id may belong to a different, historical conversation.
-  func canRespond(requestId: String) -> Bool {
-    guard !busy, answerStates[requestId] != .waiting,
-      let target = pendingRequestTargets[requestId], let thread = actionThread(id: target.threadId)
+  /// `whileSending` leaves out the model being busy and this request's own answer being on its way.
+  func canRespond(requestId: String, whileSending: Bool = false) -> Bool {
+    if !whileSending {
+      guard !busy, answerStates[requestId] != .waiting else { return false }
+    }
+    guard let target = pendingRequestTargets[requestId], let thread = actionThread(id: target.threadId)
     else { return false }
     return runtimeUnavailableReason(for: thread) == nil && controlsDisabledReason(for: thread) == nil
   }

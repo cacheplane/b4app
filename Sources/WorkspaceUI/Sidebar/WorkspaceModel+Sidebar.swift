@@ -38,6 +38,47 @@ extension WorkspaceModel {
   /// activity (`isAcknowledged`).
   func cardAsksForAttention(_ thread: ConversationThread) -> Bool { !isAcknowledged(thread) }
 
+  /// What the thread's card says and offers now.
+  func cardContent(for thread: ConversationThread) -> CardContent {
+    let requests = brief(for: thread.id)?.requests
+    let shown = requests.flatMap(CardContent.shown(in:))
+    return CardContent.of(
+      state: state(of: thread), reason: reasonLine(for: thread), requests: requests,
+      runtime: cardRuntime(thread, shown: shown), canAnswer: shown.map(canAnswerFromList) ?? false,
+      now: now())
+  }
+
+  /// How the shown request's connection takes an answer, decided as the thread's own request card
+  /// decides it.
+  func cardRuntime(_ thread: ConversationThread, shown: RuntimeRequest?) -> CardRuntime {
+    let connection = connection(id: thread.connectionId)
+    if connection?.kind == .b4 { return .historical }
+    // The connection's kind is asked by itself: with no request to show, the prompt rule has nothing to read.
+    guard
+      connection?.kind == .agentProtocol
+        || shown.map({ RequestChoices.isProtocolPrompt($0, connection: connection) }) == true
+    else { return .harness }
+    return .prompt(
+      supported: shown.map { RequestChoices.protocolPromptSupported($0, connection: connection) } ?? false)
+  }
+
+  /// Sends a card's answer. `.open`, `.review` and `.answer` do nothing here. An answer is the owner's
+  /// own action and starts no arrival; a choice on an async question is sent as a message by the
+  /// coordinator, as from the thread's card.
+  func answerFromList(_ button: CardButton) async {
+    switch button {
+    case .open, .review, .answer: return
+    case .allowOnce(let requestId): await respond(requestId: requestId, decision: .allowOnce)
+    case .deny(let requestId): await respond(requestId: requestId, decision: .deny)
+    case .choice(let requestId, let questionId, let label):
+      await answer(requestId: requestId, answers: [questionId: [label]])
+      // The answer ended the question (its routing identity is retired), so what the owner had chosen
+      // and typed for it in the thread goes, as after the thread's own card. A refused answer, or one
+      // that was not sent, keeps it.
+      if pendingRequestTargets[requestId] == nil { dropDraftIfEnded(requestId) }
+    }
+  }
+
   /// Selects and opens the thread, as clicking its row or card (or a card's Open) does: after the
   /// click's own update, never in it. SwiftUI applies a button's press ending with no animation inside
   /// that button, so a list change made in the same pass (the held card turning back into a row as the
