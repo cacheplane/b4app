@@ -413,6 +413,7 @@ This is the last of three plans. The branch also carries a fix to two of the car
   - Archive from the popover closes it and the row eases out;
   - a dismissed card's row: its popover answers with Allow once, the buttons held for the first second; the answered row leaves and the popover closes;
   - the two answer guards fixed before this plan: a command with a word longer than 24 characters offers Review; an error banner appearing above the list holds the cards' answers;
+  - whether a notice in the sidebar's footer, below the list, coming or going while the list is scrolled to its end moves the cards (the answers' hold does not watch the footer): say what was seen, and do not change it here;
   - Reduce Motion (if the harness can set it without changing a system setting; otherwise say it was not seen).
 
 - [ ] **Step 3: The gate.** `./Scripts/generate-project.sh`; both `xcodebuild` builds from AGENTS.md; the tracked-files lint; CI's three `swift test` processes exactly as `.github/workflows/ci.yml`'s Test step runs them (with `B4APP_TEST_POSTGRES_DIR` under `$TMPDIR`, and the cluster stopped afterwards); `./Scripts/test-ios-layout.sh`; `Scripts/docs-index.sh --check`. Keep each command's last result line.
