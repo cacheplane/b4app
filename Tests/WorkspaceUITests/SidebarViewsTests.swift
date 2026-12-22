@@ -3,6 +3,7 @@
   import Foundation
   import SwiftUI
   import Testing
+  import WorkspaceMirror
   import WorkspaceProtocol
 
   @testable import WorkspaceUI
@@ -64,6 +65,331 @@
           screen.label("thread-row") == ThreadRow.accessibilityLabel(model: model, thread: thread), "\(id)")
         #expect(screen.value("thread-row") == model.threadState(thread).rawValue, "\(id)")
       }
+      await model.disconnect()
+    }
+
+    /// The pointer as the window sends it, through the tracking areas SwiftUI asks for.
+    @Test func aRowReportsItsHover() async throws {
+      let model = try await ListFixture.model()
+      let thread = try #require(model.threads.first { $0.id == "unread" })
+      var hovers: [Bool] = []
+      var frame: CGRect?
+      let row = SidebarRow(
+        model: model, thread: thread, onHover: { hovers.append($0) }, onFrame: { frame = $0 })
+      let screen = HostedScreen(
+        Self.inColumn(row).frame(height: 100, alignment: .top), size: CGSize(width: 240, height: 100))
+      defer { screen.close() }
+      try await screen.until("the row's frame") { frame != nil }
+      #expect(frame == CGRect(x: 8, y: 0, width: 224, height: 30))
+      screen.move(to: CGPoint(x: 100, y: 15))
+      try await screen.until("the enter") { hovers == [true] }
+      screen.move(to: CGPoint(x: 100, y: 80))
+      try await screen.until("the leave") { hovers == [true, false] }
+      await model.disconnect()
+    }
+
+    /// A row that goes from under a pointer at rest reports a leave, so nothing waits for one.
+    @Test func aRowThatGoesUnderThePointerReportsALeave() async throws {
+      let model = try await ListFixture.model()
+      let thread = try #require(model.threads.first { $0.id == "unread" })
+      var hovers: [Bool] = []
+      let shown = RowShown()
+      let screen = HostedScreen(
+        RowProbe(model: model, thread: thread, shown: shown) { hovers.append($0) },
+        size: CGSize(width: 240, height: 100))
+      defer { screen.close() }
+      try await screen.until("the row") { screen.has("thread-row") }
+      screen.move(to: CGPoint(x: 100, y: 15))
+      try await screen.until("the enter") { hovers == [true] }
+      shown.row = false
+      try await screen.until("the leave") { hovers.last == false }
+      await model.disconnect()
+    }
+
+    @Test func aRowThatLeftTheListClosesItsPopover() async throws {
+      let model = try await ListFixture.model()
+      let peek = SidebarPeek()
+      let screen = HostedScreen(
+        ListProbe(model: model, peek: peek), size: CGSize(width: 240, height: 500))
+      defer { screen.close() }
+      try await screen.until("the rows") { peek.rowFrames["quiet"] != nil }
+
+      peek.hover.toggle("quiet", selected: nil)
+      // Its thread is selected.
+      model.selectedThreadId = "quiet"
+      try await screen.until("the selection to close it") { peek.hover.shown == nil }
+      // Another selection leaves another row's open.
+      peek.hover.toggle("copy", selected: "quiet")
+      model.selectedThreadId = "loose"
+      let later = Date.now.addingTimeInterval(0.1)
+      try await screen.until("a few passes") { Date.now > later }
+      #expect(peek.hover.shown == "copy")
+
+      // Its thread becomes a card.
+      let index = try #require(model.threads.firstIndex { $0.id == "copy" })
+      model.threads[index].activity?.pendingRequests = 1
+      try await screen.until("the card to close it") { peek.hover.shown == nil }
+
+      // Its row is archived.
+      peek.hover.toggle("quiet", selected: "loose")
+      let quiet = try #require(model.threads.firstIndex { $0.id == "quiet" })
+      model.threads[quiet].archived = true
+      try await screen.until("the archive to close it") { peek.hover.shown == nil }
+      await model.disconnect()
+    }
+
+    /// A shown thread that changes state leaves its old place and enters its new one: its popover stays
+    /// and its row's place is the new row's once the list has settled.
+    @Test func aRowThatMovesTakesItsPopoverAlong() async throws {
+      let model = try await ListFixture.model()
+      let peek = SidebarPeek()
+      let screen = HostedScreen(
+        ListProbe(model: model, peek: peek), size: CGSize(width: 240, height: 500))
+      defer { screen.close() }
+      try await screen.until("the rows") { peek.rowFrames["busy"] != nil }
+      let before = try #require(peek.rowFrames["busy"])
+      peek.hover.toggle("busy", selected: nil)
+      let index = try #require(model.threads.firstIndex { $0.id == "busy" })
+      model.threads[index].activity?.latestTurnStatus = .terminal
+      model.threads[index].activity?.latestTurnOutcome = .completed
+      let settled = Date.now.addingTimeInterval(0.8)
+      try await screen.until("the list to settle") { Date.now > settled }
+      #expect(peek.hover.shown == "busy")
+      let rows = screen.elements.filter { $0.identifier == "thread-row" }
+      let title = try #require(model.threads.first { $0.id == "busy" }?.title)
+      let row = try #require(rows.first { $0.label?.hasPrefix(title) == true }?.frame)
+      let window = try #require(screen.elements.first?.frame)
+      let frame = try #require(peek.rowFrames["busy"])
+      #expect(frame.minY != before.minY)
+      #expect(abs(window.maxY - row.maxY - frame.minY) < 0.5, "row \(row), reported \(frame)")
+      await model.disconnect()
+    }
+
+    /// The hosted list tells the popover when it holds its answers.
+    @Test func theListsHoldReachesThePopover() async throws {
+      let model = try await ListFixture.model()
+      let peek = SidebarPeek()
+      let screen = HostedScreen(
+        ListProbe(model: model, peek: peek, holdInterval: 0.3), size: CGSize(width: 240, height: 500))
+      defer { screen.close() }
+      try await screen.until("the hold's end") { !peek.listHeld && peek.rowFrames["quiet"] != nil }
+      model.dismissCard(try #require(model.threads.first { $0.id == "asks" }))
+      try screen.layout("the change's hold") { peek.listHeld }
+      try await screen.until("its end") { !peek.listHeld }
+      await model.disconnect()
+    }
+
+    /// The row answers, so it first says what it would answer, in its card's words. With no need of the
+    /// owner it speaks as it always has, whatever brief is still kept.
+    @Test func aRowThatNeedsTheOwnerSpeaksItsCardsLabel() async throws {
+      let (model, thread) = try await Self.briefed()
+      let first = try #require(model.brief(for: thread.id)?.requests.first)
+      let requests = ["r1", "r2", "r3"].map { id in
+        var request = first
+        request.id = id
+        return request
+      }
+      model.briefs[thread.id]?.requests = requests
+      func label<V: View>(_ view: V, _ id: String) async throws -> String? {
+        let screen = HostedScreen(view.frame(width: 240), size: CGSize(width: 240, height: 200))
+        defer { screen.close() }
+        try await screen.until("the view") { screen.has(id) }
+        return screen.label(id)
+      }
+      let plain = ThreadRow.accessibilityLabel(model: model, thread: thread)
+      let row = try await label(SidebarRow(model: model, thread: thread), "thread-row")
+      #expect(row == "\(plain), Wants to run a command., npm test, in /Users/dev/app, and 2 more")
+      let card = SidebarCard(
+        model: model, thread: thread, project: nil, content: model.cardContent(for: thread))
+      #expect(try await label(card, "thread-card") == row)
+
+      var quiet = thread
+      quiet.activity = nil
+      #expect(
+        try await label(SidebarRow(model: model, thread: quiet), "thread-row")
+          == ThreadRow.accessibilityLabel(model: model, thread: quiet))
+      await model.disconnect()
+    }
+
+    /// The row draws no refusal, so it speaks it: the one place it is said without the popover.
+    @Test func aRowSpeaksARefusalOfItsAnswer() async throws {
+      let transport = ScriptedTransport()
+      let words = "The runtime refused the answer."
+      transport.script(.requestRespond, [.failure(WorkspaceError(.unsupportedCapability, words))])
+      let (model, thread) = try await Self.briefed(transport)
+      let screen = HostedScreen(
+        Self.inColumn(SidebarRow(model: model, thread: thread, holdInterval: 0)),
+        size: CGSize(width: 240, height: 30))
+      defer { screen.close() }
+      try await screen.until("the row") { screen.has("thread-row") }
+      #expect(screen.label("thread-row")?.contains(words) == false)
+      #expect(try Self.perform("Allow once", in: screen, on: "thread-row"))
+      try await waitUntil("the refusal") {
+        SidebarCard.refusal(model.shownAnswerState(requestId: "r1")) != nil
+      }
+      let drawn = Date.now.addingTimeInterval(0.3)
+      try await screen.until("a few passes") { Date.now > drawn }
+      let label = try #require(screen.label("thread-row"))
+      #expect(label.contains(words), "\(label)")
+      #expect(label.contains("npm test"), "\(label)")
+      await model.disconnect()
+    }
+
+    @Test func aRowSpeaksItsPopoversActions() async throws {
+      let transport = ScriptedTransport()
+      transport.script(.requestRespond, [.hold])
+      let (model, thread) = try await Self.briefed(transport)
+      var details = 0
+      func hosted(
+        _ thread: ConversationThread, held: Bool = false, interval: TimeInterval = 0
+      ) async throws -> HostedScreen {
+        let screen = HostedScreen(
+          Self.inColumn(
+            SidebarRow(
+              model: model, thread: thread, answersHeld: held, holdInterval: interval,
+              onDetails: { details += 1 })),
+          size: CGSize(width: 240, height: 30))
+        try await screen.until("the row") { screen.has("thread-row") }
+        return screen
+      }
+      func names(_ screen: HostedScreen) -> [String] {
+        screen.element("thread-row")?.customActions.map(\.name) ?? []
+      }
+
+      let needs = try await hosted(thread)
+      #expect(names(needs) == ["Show details", "Allow once", "Deny"])
+      #expect(try Self.perform("Show details", in: needs, on: "thread-row"))
+      #expect(details == 1)
+      needs.close()
+      // The list's hold, then the row's own.
+      for (held, interval) in [(true, 0.0), (false, 3600.0)] {
+        let screen = try await hosted(thread, held: held, interval: interval)
+        #expect(try Self.perform("Allow once", in: screen, on: "thread-row"))
+        #expect(await !Self.answerStarted(model, transport), "\(held) \(interval)")
+        screen.close()
+      }
+      let live = try await hosted(thread)
+      #expect(try Self.perform("Allow once", in: live, on: "thread-row"))
+      #expect(await Self.answerStarted(model, transport))
+      live.close()
+
+      var quiet = thread
+      quiet.activity = nil
+      let other = try await hosted(quiet)
+      #expect(names(other) == ["Show details", "Archive"])
+      #expect(try Self.perform("Archive", in: other, on: "thread-row"))
+      for _ in 0..<200 where transport.calls(.threadUpdate).isEmpty { await Task.yield() }
+      #expect(transport.calls(.threadUpdate).first?["archived"]?.boolValue == true)
+      other.close()
+      // The selected thread has no popover to show.
+      model.selectedThreadId = thread.id
+      let selected = try await hosted(quiet)
+      #expect(names(selected) == ["Archive"])
+      selected.close()
+      await model.disconnect()
+    }
+
+    /// The click itself closes the popover, before the thread it opens is selected.
+    @Test func clickingARowDismissesItsPopover() async throws {
+      let model = try await ListFixture.model()
+      let peek = SidebarPeek()
+      let screen = HostedScreen(WindowProbe(model: model, peek: peek), size: WindowProbe.size)
+      defer { screen.close() }
+      try await screen.until("the rows") { peek.rowFrames["unread"] != nil }
+      let row = try #require(peek.rowFrames["unread"])
+      peek.hover.toggle("unread", selected: nil)
+      try await screen.until("the popover") { screen.has("thread-popover") }
+      screen.click(at: CGPoint(x: row.midX, y: row.midY))
+      #expect(peek.hover.shown == nil)
+      #expect(model.selectedThreadId == nil)
+      try await screen.until("the thread") { model.selectedThreadId == "unread" }
+      #expect(!screen.has("thread-popover"))
+      await model.disconnect()
+    }
+
+    /// The list's rows reach the window's popover: the pointer resting on one opens it, and a row's "Show
+    /// details" opens its own.
+    @Test func aListsRowsReachTheWindowsPopover() async throws {
+      let model = try await ListFixture.model()
+      let peek = SidebarPeek()
+      let screen = HostedScreen(WindowProbe(model: model, peek: peek), size: WindowProbe.size)
+      defer { screen.close() }
+      try await screen.until("the rows") { peek.rowFrames["quiet"] != nil }
+      let row = try #require(peek.rowFrames["unread"])
+      screen.move(to: CGPoint(x: row.midX, y: row.midY))
+      #expect(peek.hover.shown == nil)
+      #expect(peek.hover.deadline != nil)
+      try await screen.until("the popover") { screen.has("thread-popover") }
+      #expect(peek.hover.shown == "unread")
+
+      let title = try #require(model.threads.first { $0.id == "quiet" }?.title)
+      let quiet = try #require(
+        screen.elements.first { $0.identifier == "thread-row" && $0.label?.hasPrefix(title) == true })
+      let details = try #require(quiet.customActions.first { $0.name == "Show details" })
+      #expect(try Self.perform(details))
+      #expect(peek.hover.shown == "quiet")
+      await model.disconnect()
+    }
+
+    /// A scroll of the sidebar takes the rows from under the pointer and closes the popover.
+    @Test func scrollingTheSidebarClosesThePopover() async throws {
+      let model = try await ListFixture.model()
+      let peek = SidebarPeek()
+      let screen = HostedScreen(
+        SidebarView(model: model).frame(width: LLA.Metrics.sidebarWidth).environment(peek),
+        size: CGSize(width: 240, height: 320))
+      defer { screen.close() }
+      try await screen.until("the rows") { peek.rowFrames["unread"] != nil }
+      peek.hover.toggle("unread", selected: nil)
+      let drawn = Date.now.addingTimeInterval(0.3)
+      try await screen.until("a few passes") { Date.now > drawn }
+      #expect(peek.hover.shown == "unread")
+      try screen.scroll(by: 40)
+      let late = Date.now.addingTimeInterval(5)
+      try await screen.until("the close") { peek.hover.shown == nil || Date.now > late }
+      #expect(peek.hover.shown == nil)
+      await model.disconnect()
+    }
+
+    /// Allow once pressed in a popover: the popover stays while its row still counts the request, and is
+    /// gone in the pass that draws the thread as done, so Archive never stands where Allow once was.
+    @Test func anAnsweredPopoverClosesOnceItsThreadIsDone() async throws {
+      let transport = ScriptedTransport()
+      transport.script(.requestRespond, [.hold])
+      let (model, thread) = try await Self.briefed(transport)
+      model.dismissCard(thread)
+      let peek = SidebarPeek()
+      let screen = HostedScreen(
+        WindowProbe(model: model, peek: peek, holdInterval: 0), size: WindowProbe.size)
+      defer { screen.close() }
+      try await screen.until("the row") { peek.rowFrames[thread.id] != nil }
+      peek.hover.toggle(thread.id, selected: nil)
+      func button(_ title: String) -> HostedScreen.Element? {
+        screen.elements.first { $0.role == .button && $0.label == title }
+      }
+      func allows() -> Bool { (button("Allow once")?.object.isAccessibilityEnabled?() as Bool?) == true }
+      try await screen.until("Allow once live") { allows() }
+      _ = button("Allow once")?.object.accessibilityPerformPress?()
+      #expect(await Self.answerStarted(model, transport))
+      try await screen.until("the answer on its way") { !allows() }
+      #expect(peek.hover.shown == thread.id)
+
+      let index = try #require(model.threads.firstIndex { $0.id == thread.id })
+      var done = model.threads[index]
+      done.activity?.pendingRequests = 0
+      done.activity?.pendingApprovals = 0
+      done.activity?.latestTurnStatus = .terminal
+      done.activity?.latestTurnOutcome = .completed
+      model.threads[index] = done
+      var offeredArchive = false
+      let late = Date.now.addingTimeInterval(2)
+      try await screen.until("the popover to go") {
+        if button("Archive") != nil { offeredArchive = true }
+        return !screen.has("thread-popover") || Date.now > late
+      }
+      #expect(!screen.has("thread-popover"))
+      #expect(!offeredArchive)
+      #expect(screen.has("thread-row"))
       await model.disconnect()
     }
 
@@ -218,6 +544,21 @@
       // A thread the model no longer lists at all.
       model.threads = []
       #expect(SidebarList.contents(model: model, items: items)[identity] == nil)
+      await model.disconnect()
+    }
+
+    /// A thread the owner archives while it still waits on him leaves the cards too: its card is given no
+    /// content, so it keeps its face and does not take the fallback and Open as it leaves.
+    @Test func anArchivedThreadsCardIsGivenNoContent() async throws {
+      let (model, thread) = try await Self.briefed()
+      let items = model.sidebarLayout(filter: nil, collapsed: []).items
+      #expect(SidebarList.contents(model: model, items: items).count == 1)
+      var archived = thread
+      archived.archived = true
+      #expect(Attention.needsOwner(archived))
+      model.threads = [archived]
+      model.briefs = [:]
+      #expect(SidebarList.contents(model: model, items: items).isEmpty)
       await model.disconnect()
     }
 
@@ -392,10 +733,95 @@
       }
     }
 
-    /// Performs the hosted card's named accessibility action.
-    private static func perform(_ name: String, in screen: HostedScreen) throws -> Bool {
-      let card = try #require(screen.element("thread-card"))
-      let action = try #require(card.customActions.first { $0.name == name })
+    /// The views around the list are part of what the hold watches: with the list itself unchanged, a
+    /// notice above it or in the footer, or the error banner, appearing, changing its words or going each
+    /// hold the answers for a second, and drawing the same again does not.
+    @Test func aChangeAroundTheListHoldsTheAnswersForOneSecond() {
+      let list = Self.watched(["card-a"], ["card-a": Self.approval("r1")])
+      let offline = HostNoticeMessage(kind: .offline, text: "Studio is offline")
+      let leftHub = HostNoticeMessage(kind: .leftHub, text: "Studio left")
+      let changes: [(String, SidebarList.Around)] = [
+        ("the account's notice appears", .init(accountNotice: "One session was left open.")),
+        ("its words change", .init(accountNotice: "Two sessions were left open.")),
+        ("it goes", .init()),
+        ("the Mac's notice appears", .init(listNotice: offline)),
+        ("its words change", .init(listNotice: leftHub)),
+        ("it goes", .init()),
+        ("the error banner appears", .init(error: "Could not archive.")),
+        ("its words change", .init(error: "Could not rename.")),
+        ("it goes", .init()),
+        (
+          "a notice in the footer appears",
+          .init(footer: [.init(kind: .host, text: "The background agent is off.")])
+        ),
+        ("its words change", .init(footer: [.init(kind: .host, text: "The background agent is on.")])),
+        (
+          "it gains an action",
+          .init(footer: [.init(kind: .host, text: "The background agent is on.", actionTitle: "Open")])
+        ),
+        ("it goes", .init()),
+      ]
+      var at = Date(timeIntervalSince1970: 1_800_000_000)
+      var hold = AnswerHold()
+      hold.note(list, now: at)
+      for (what, around) in changes {
+        at = at.addingTimeInterval(10)
+        #expect(!hold.holds(now: at), "\(what)")
+        hold.note(list, around: around, now: at)
+        #expect(hold.changedAt == at, "\(what)")
+        #expect(hold.holds(now: at.addingTimeInterval(0.999)), "\(what)")
+        hold.note(list, around: around, now: at.addingTimeInterval(0.5))
+        #expect(hold.changedAt == at, "\(what)")
+        #expect(!hold.holds(now: at.addingTimeInterval(1)), "\(what)")
+      }
+    }
+
+    /// The footer draws its notices from this one list, which is also what the hold watches: the link's
+    /// line, the host's note, a failed log-out and a version mismatch, each with its action's words.
+    @Test func theFootersNoticesAreOneList() async throws {
+      let store = try MirrorStore.inMemory()
+      let transport = MirrorTransport(store: store, version: "0.2.0")
+      let model = WorkspaceModel(transportProvider: { transport })
+      model.connect()
+      try #require(await model.settledLink() == .ready)
+      await model.refreshDiagnostics()
+      #expect(AccountNotices.shown(in: model).isEmpty)
+      model.hostNote = "The background agent is off."
+      #expect(
+        AccountNotices.shown(in: model) == [.init(kind: .host, text: "The background agent is off.")])
+      model.hostActionTitle = "Open Login Items"
+      model.logOutFailure = "The hub could not be reached."
+      model.expectedCoordinatorVersion = "0.3.0"
+      let mismatch = try #require(model.versionMismatch)
+      #expect(
+        AccountNotices.shown(in: model) == [
+          .init(kind: .host, text: "The background agent is off.", actionTitle: "Open Login Items"),
+          .init(kind: .logOutFailure, text: "The hub could not be reached.", actionTitle: "OK"),
+          .init(kind: .version, text: mismatch),
+        ])
+      model.restartCoordinator = {}
+      #expect(AccountNotices.shown(in: model).last?.actionTitle == "Restart coordinator")
+
+      let offline = WorkspaceModel(
+        transportProvider: { throw WorkspaceError(.endpointUnavailable, "offline") })
+      offline.connect()
+      _ = await offline.settledLink()
+      let link = try #require(AccountNotices.shown(in: offline).first)
+      #expect(link.id == "link-note")
+      #expect(link.text.hasPrefix("Coordinator unavailable: "))
+      #expect(link.actionTitle == "Retry")
+      await model.disconnect()
+    }
+
+    /// Performs the hosted card's (or row's) named accessibility action.
+    private static func perform(
+      _ name: String, in screen: HostedScreen, on id: String = "thread-card"
+    ) throws -> Bool {
+      let card = try #require(screen.element(id))
+      return try perform(try #require(card.customActions.first { $0.name == name }))
+    }
+
+    private static func perform(_ action: NSAccessibilityCustomAction) throws -> Bool {
       if let handler = action.handler { return handler() }
       guard let target = action.target as? NSObject, let selector = action.selector else { return false }
       target.perform(selector, with: action)
@@ -452,6 +878,87 @@
       }
     }
 
+    /// What the sidebar draws above its list while the cards can be answered. The notice about the Mac
+    /// is not here: while it shows no card offers an answer to press.
+    enum AboveTheList: String, CaseIterable {
+      case accountNotice, errorBanner
+
+      @MainActor func show(in model: WorkspaceModel) {
+        switch self {
+        case .accountNotice: model.accountNotice = "That session was left open there."
+        case .errorBanner: model.lastError = "The environment could not be saved."
+        }
+      }
+
+      var identifier: String {
+        switch self {
+        case .accountNotice: "account-notice"
+        case .errorBanner: "sidebar-error"
+        }
+      }
+    }
+
+    /// Through the real sidebar: a notice or the error banner appearing above the list moves every card,
+    /// so the pass that draws it holds a card whose Allow once was live. The press lands in that same
+    /// pass, before anything else runs, and sends nothing; once the hold has run out it sends the answer.
+    @Test(arguments: AboveTheList.allCases)
+    func aViewAppearingAboveTheListHoldsTheAnswers(_ above: AboveTheList) async throws {
+      let transport = ScriptedTransport()
+      transport.script(.requestRespond, [.hold])
+      let (model, _) = try await Self.briefed(transport)
+      let screen = HostedScreen(
+        SidebarView(model: model).frame(width: LLA.Metrics.sidebarWidth),
+        size: CGSize(width: 240, height: 500))
+      defer { screen.close() }
+      try await screen.until("the card") { screen.has("thread-card") }
+      let before = try #require(screen.frame("thread-card"))
+      // The first drawing's own hold runs out, and the list is drawn again with its answers live.
+      let live = Date.now.addingTimeInterval(AnswerHold.interval + 0.5)
+      try await screen.until("the first hold's end") { Date.now > live }
+
+      above.show(in: model)
+      try screen.layout("the view above the list") { screen.has(above.identifier) }
+      #expect(try Self.perform("Allow once", in: screen))
+      #expect(await !Self.answerStarted(model, transport))
+      // Screen coordinates: y grows upward, so a card pushed down has a smaller y.
+      #expect(try #require(screen.frame("thread-card")).maxY < before.maxY)
+
+      try await screen.until("the answers are live again") {
+        _ = try? Self.perform("Allow once", in: screen)
+        return model.answerStates["r1"] != nil
+      }
+      for _ in 0..<200 where transport.recorded(.requestRespond).isEmpty { await Task.yield() }
+      #expect(transport.recorded(.requestRespond).count == 1)
+      await model.disconnect()
+    }
+
+    /// Through the real sidebar: a notice coming to the footer or leaving it can move the cards (the list
+    /// scrolled to its end moves with the footer's height), so the pass that draws either holds a card
+    /// whose Allow once was live.
+    @Test func aNoticeComingOrLeavingTheFooterHoldsTheAnswers() async throws {
+      let transport = ScriptedTransport()
+      transport.script(.requestRespond, [.hold])
+      let (model, _) = try await Self.briefed(transport)
+      let screen = HostedScreen(
+        SidebarView(model: model).frame(width: LLA.Metrics.sidebarWidth),
+        size: CGSize(width: 240, height: 500))
+      defer { screen.close() }
+      try await screen.until("the card") { screen.has("thread-card") }
+      for note in ["The background agent is off.", nil] {
+        let live = Date.now.addingTimeInterval(AnswerHold.interval + 0.5)
+        try await screen.until("the hold's end") { Date.now > live }
+        model.hostNote = note
+        try screen.layout("the footer's change") { screen.has("host-note") == (note != nil) }
+        #expect(try Self.perform("Allow once", in: screen))
+        #expect(await !Self.answerStarted(model, transport), "\(note ?? "gone")")
+      }
+      try await screen.until("the answers are live again") {
+        _ = try? Self.perform("Allow once", in: screen)
+        return model.answerStates["r1"] != nil
+      }
+      await model.disconnect()
+    }
+
     /// The layout's cards, each measured as the sidebar draws it, and the 6 pt between them.
     private static func cardsHeight(_ model: WorkspaceModel, _ layout: SidebarLayout) -> CGFloat {
       var heights: [CGFloat] = []
@@ -482,6 +989,58 @@
 
     @Test func theMacMenuHasNoQuietThreadsPicker() {
       #expect(!ViewOptions.showsQuietThreads)
+    }
+  }
+
+  /// Whether `RowProbe` draws its row.
+  @MainActor @Observable private final class RowShown {
+    var row = true
+  }
+
+  private struct RowProbe: View {
+    let model: WorkspaceModel
+    let thread: ConversationThread
+    let shown: RowShown
+    let onHover: (Bool) -> Void
+
+    var body: some View {
+      VStack(spacing: 0) {
+        if shown.row { SidebarRow(model: model, thread: thread, onHover: onHover) }
+        Spacer(minLength: 0)
+      }
+      .padding(.horizontal, ThreadRow.sidebarPadding).frame(width: LLA.Metrics.sidebarWidth)
+    }
+  }
+
+  /// The list at a window's leading edge with the popover's layer over both, as in a key window.
+  private struct WindowProbe: View {
+    static let size = CGSize(width: 700, height: 500)
+    let model: WorkspaceModel
+    let peek: SidebarPeek
+    var holdInterval = AnswerHold.interval
+
+    var body: some View {
+      ListProbe(model: model, peek: peek, holdInterval: holdInterval)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay { SidebarPopoverLayer(model: model, peek: peek) }
+        .environment(\.controlActiveState, .key)
+    }
+  }
+
+  /// The list drawn from its model as the sidebar draws it, with a window's popover to report to.
+  private struct ListProbe: View {
+    let model: WorkspaceModel
+    let peek: SidebarPeek
+    var holdInterval = AnswerHold.interval
+
+    var body: some View {
+      SidebarList(
+        model: model, layout: model.sidebarLayout(filter: nil, collapsed: []), collapsed: .constant([]),
+        holdInterval: holdInterval
+      )
+      .padding(.horizontal, ThreadRow.sidebarPadding).frame(width: LLA.Metrics.sidebarWidth)
+      .frame(maxHeight: .infinity, alignment: .top)
+      .environment(peek)
     }
   }
 #endif

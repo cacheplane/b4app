@@ -48,6 +48,14 @@ enum CardButton: Hashable {
   case deny(requestId: String)
   case choice(requestId: String, questionId: String, label: String)
 
+  /// Whether it answers its request; the others only open the thread.
+  var answers: Bool {
+    switch self {
+    case .open, .review, .answer: false
+    case .allowOnce, .deny, .choice: true
+    }
+  }
+
   var title: String {
     switch self {
     case .open: "Open"
@@ -89,8 +97,9 @@ extension CardContent {
   /// The command as the lines the chip draws it in, or nil when the chip cannot show all of it. Every
   /// character must be printable ASCII, so each takes one column of the mono face and none is invisible
   /// or reorders the line, with single spaces between words and none at either end, so no space is lost
-  /// where a line ends. Words are wrapped greedily at `chipColumns`; a longer word starts its own line
-  /// and is broken every `chipColumns` characters. More than `chipLineLimit` lines is nil.
+  /// where a line ends. Words are wrapped greedily at `chipColumns` and never broken: every line break
+  /// stands for exactly one space, so the command is its lines joined by one space and no other command
+  /// draws the same. A word longer than `chipColumns`, or more than `chipLineLimit` lines, is nil.
   static func chipWrap(_ command: String) -> [String]? {
     guard !command.isEmpty, command.unicodeScalars.allSatisfy({ (0x20...0x7E).contains($0.value) }),
       !command.hasPrefix(" "), !command.hasSuffix(" "), !command.contains("  ")
@@ -98,21 +107,18 @@ extension CardContent {
     var lines: [String] = []
     var line = ""
     for word in command.split(separator: " ") {
-      if !line.isEmpty, line.count + 1 + word.count <= chipColumns {
+      guard word.count <= chipColumns else { return nil }
+      if line.isEmpty {
+        line = String(word)
+      } else if line.count + 1 + word.count <= chipColumns {
         line += " " + word
-        continue
+      } else {
+        lines.append(line)
+        line = String(word)
       }
-      if !line.isEmpty { lines.append(line) }
-      var rest = word
-      while rest.count > chipColumns {
-        lines.append(String(rest.prefix(chipColumns)))
-        rest = rest.dropFirst(chipColumns)
-      }
-      line = String(rest)
-      // The line being filled is one more.
-      if lines.count >= chipLineLimit { return nil }
     }
-    return lines + [line]
+    lines.append(line)
+    return lines.count <= chipLineLimit ? lines : nil
   }
 
   /// The request a card shows: the oldest that is not an async question, else the oldest async question.

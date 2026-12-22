@@ -1,0 +1,73 @@
+{
+  "threadId": "thread-brief",
+  "requests": [],
+  "turn": {
+    "id": "turn-2",
+    "threadId": "thread-brief",
+    "operationId": "op-2",
+    "nativeTurnId": "native-turn-2",
+    "status": "running",
+    "submission": "acknowledged",
+    "openWork": 1,
+    "createdAt": "2026-12-21T09:05:00.000Z",
+    "updatedAt": "2026-12-21T09:05:04.000Z"
+  },
+  "steps": [
+    {
+      "id": "step-command",
+      "threadId": "thread-brief",
+      "turnId": "turn-2",
+      "nativeItemId": "exec-1",
+      "role": "tool",
+      "type": "commandExecution",
+      "payload": {
+        "id": "exec-1",
+        "type": "commandExecution",
+        "command": "swift build",
+        "cwd": "/Users/dev/app",
+        "status": "inProgress"
+      },
+      "sequence": 7,
+      "provenance": "live",
+      "createdAt": "2026-12-21T09:05:01.000Z"
+    },
+    {
+      "id": "step-agent",
+      "threadId": "thread-brief",
+      "turnId": "turn-2",
+      "nativeItemId": "agent:thr-worker",
+      "role": "tool",
+      "type": "subAgent",
+      "payload": {
+        "id": "agent:thr-worker",
+        "type": "subAgent",
+        "agent": true,
+        "title": "worker",
+        "status": "inProgress"
+      },
+      "sequence": 8,
+      "provenance": "live",
+      "createdAt": "2026-12-21T09:05:02.000Z"
+    },
+    {
+      "id": "step-child",
+      "threadId": "thread-brief",
+      "turnId": "turn-2",
+      "nativeItemId": "exec-child",
+      "role": "tool",
+      "type": "commandExecution",
+      "payload": {
+        "id": "exec-child",
+        "type": "commandExecution",
+        "command": "npm test",
+        "cwd": "/Users/dev/app",
+        "status": "inProgress",
+        "parentNativeItemId": "agent:thr-worker"
+      },
+      "sequence": 9,
+      "provenance": "live",
+      "createdAt": "2026-12-21T09:05:03.000Z"
+    }
+  ],
+  "excerpt": "The tests pass. I will check the build next."
+}

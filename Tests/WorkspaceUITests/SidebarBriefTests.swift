@@ -68,6 +68,16 @@ private func brief(_ threadId: String, _ requests: [RuntimeRequest]) throws -> S
   .result(try JSONValue(encoding: ThreadBrief.Result(threadId: threadId, requests: requests)))
 }
 
+private func detailed(
+  _ threadId: String, _ requests: [RuntimeRequest] = [], turn: Turn? = nil, steps: [DisplayItem]? = [],
+  excerpt: String? = nil
+) throws -> ScriptedTransport.Reply {
+  .result(
+    try JSONValue(
+      encoding: ThreadBrief.Result(
+        threadId: threadId, requests: requests, turn: turn, steps: steps, excerpt: excerpt)))
+}
+
 private func event(_ kind: EventKind, _ request: RuntimeRequest) throws -> AdapterEvent {
   AdapterEvent(
     kind: kind, connectionId: "c1", threadId: request.threadId, adapterGeneration: request.adapterGeneration,
@@ -99,6 +109,15 @@ private func drain(until condition: () -> Bool = { false }) async {
 @Suite(.serialized) @MainActor struct SidebarBriefTests {
   private func briefCalls(_ transport: ScriptedTransport) -> [String] {
     transport.calls(.threadBrief).compactMap { $0["threadId"]?.stringValue }
+  }
+
+  private func listed(_ model: WorkspaceModel, _ id: String) throws -> ConversationThread {
+    try #require(model.threads.first { $0.id == id })
+  }
+
+  /// Whether each brief read asked for details, in the order sent.
+  private func detailsAsked(_ transport: ScriptedTransport) -> [Bool] {
+    transport.calls(.threadBrief).map { $0["details"]?.boolValue ?? false }
   }
 
   @Test func aBlockedThreadGetsABrief() async throws {
@@ -428,6 +447,255 @@ private func drain(until condition: () -> Bool = { false }) async {
     await drain()
     #expect(model.briefs.isEmpty)
     #expect(model.pendingRequestTargets.isEmpty)
+    await model.disconnect()
+  }
+
+  // MARK: - Peeks
+
+  @Test func aPeekReadsADetailedBrief() async throws {
+    let transport = ScriptedTransport()
+    let turn = Turn(
+      id: "u-fi", threadId: "fi", operationId: "o1", status: .terminal, outcome: .completed,
+      createdAt: minutes(0), updatedAt: minutes(1))
+    let step = DisplayItem(
+      id: "i1", threadId: "fi", turnId: "u-fi", role: .tool, type: "commandExecution",
+      payload: ["command": "swift test"], sequence: 1, provenance: .live, createdAt: minutes(0))
+    transport.set(connections: [codex], threads: [finished("fi")])
+    transport.script(
+      .threadBrief, [try detailed("fi", turn: turn, steps: [step], excerpt: "The tests pass now.")])
+    let model = try await connected(transport)
+    #expect(model.brief(for: "fi") == nil)
+    #expect(model.popoverContent(for: try listed(model, "fi")).body == .none)
+    #expect(transport.recorded(.threadBrief).isEmpty)
+
+    model.beginPeek("fi")
+    #expect(model.isPeeked("fi"))
+    try await waitUntil("brief stored") { model.brief(for: "fi") != nil }
+    #expect(briefCalls(transport) == ["fi"])
+    #expect(detailsAsked(transport) == [true])
+    #expect(
+      model.brief(for: "fi")?.details
+        == BriefDetails(turn: turn, steps: [step], excerpt: "The tests pass now."))
+    #expect(model.popoverContent(for: try listed(model, "fi")).body == .words("The tests pass now."))
+    await model.disconnect()
+  }
+
+  @Test func aPeekOfABlockedThreadReadsItsDetails() async throws {
+    let transport = ScriptedTransport()
+    let r1 = request("r1", in: "ap")
+    transport.set(connections: [codex], threads: [approving("ap")])
+    transport.script(.threadBrief, [try brief("ap", [r1]), try detailed("ap", [r1], excerpt: "Ready.")])
+    let model = try await connected(transport)
+    try await waitUntil("plain brief") { model.brief(for: "ap")?.requests == [r1] }
+    #expect(model.brief(for: "ap")?.details == nil)
+
+    model.beginPeek("ap")
+    #expect(model.brief(for: "ap")?.requests == [r1])
+    try await waitUntil("details stored") { model.brief(for: "ap")?.details?.excerpt == "Ready." }
+    #expect(detailsAsked(transport) == [false, true])
+    #expect(model.brief(for: "ap")?.requests == [r1])
+    #expect(model.canAnswer(r1))
+    let target = try #require(model.pendingRequestTargets["r1"])
+    #expect(target.threadId == "ap")
+    #expect(target.nativeRequestId == r1.nativeRequestId)
+    #expect(target.adapterGeneration == r1.adapterGeneration)
+    await model.disconnect()
+  }
+
+  /// A plain read already out does not stand in for the detailed one, and its reply arriving last, a
+  /// failure or the requests, takes nothing away from it.
+  @Test func aPlainReplyArrivingLateKeepsTheDetails() async throws {
+    let r1 = request("r1", in: "ap")
+    let late: [ScriptedTransport.Reply] = [
+      .failure(WorkspaceError(.internalError, "no brief")), try brief("ap", [r1]),
+    ]
+    for reply in late {
+      let transport = ScriptedTransport()
+      transport.set(connections: [codex], threads: [approving("ap")])
+      transport.script(.threadBrief, [.hold, try detailed("ap", [r1], excerpt: "Ready.")])
+      let model = try await connected(transport)
+      try await waitUntil("plain read held") { transport.heldCount(.threadBrief) == 1 }
+
+      model.beginPeek("ap")
+      try await waitUntil("details stored") { model.brief(for: "ap")?.details?.excerpt == "Ready." }
+      let stored = model.brief(for: "ap")
+      #expect(transport.release(.threadBrief, with: reply))
+      await drain()
+      #expect(model.brief(for: "ap") == stored)
+      #expect(model.briefFailures["ap"] == nil)
+      #expect(detailsAsked(transport) == [false, true])
+      await model.disconnect()
+    }
+  }
+
+  @Test func aPeeksReplyAfterThePeekEndedIsDropped() async throws {
+    let transport = ScriptedTransport()
+    transport.set(connections: [codex], threads: [finished("fi")])
+    transport.script(.threadBrief, [.hold])
+    let model = try await connected(transport)
+    model.beginPeek("fi")
+    try await waitUntil("read held") { transport.heldCount(.threadBrief) == 1 }
+    model.endPeek("fi")
+    #expect(!model.isPeeked("fi"))
+
+    #expect(transport.release(.threadBrief, with: try detailed("fi", excerpt: "Late.")))
+    await drain { model.briefReads["fi"] == nil }
+    #expect(model.briefReads["fi"] == nil)
+    #expect(model.briefs["fi"] == nil)
+    #expect(briefCalls(transport) == ["fi"])
+    await model.disconnect()
+  }
+
+  /// A blocked thread keeps a detailed reply that arrives after its peek ended: its card wants the
+  /// requests in it.
+  @Test func aBlockedThreadKeepsAReplyThatOutlivedItsPeek() async throws {
+    let transport = ScriptedTransport()
+    let r1 = request("r1", in: "ap")
+    transport.set(connections: [codex], threads: [approving("ap")])
+    transport.script(.threadBrief, [try brief("ap", []), .hold])
+    let model = try await connected(transport)
+    try await waitUntil("plain brief") { model.brief(for: "ap") != nil }
+    model.beginPeek("ap")
+    try await waitUntil("read held") { transport.heldCount(.threadBrief) == 1 }
+    model.endPeek("ap")
+    #expect(transport.release(.threadBrief, with: try detailed("ap", [r1])))
+    try await waitUntil("requests kept") { model.brief(for: "ap")?.requests == [r1] }
+    #expect(model.canAnswer(r1))
+    await model.disconnect()
+  }
+
+  @Test func peeksAreCounted() async throws {
+    let transport = ScriptedTransport()
+    transport.set(connections: [codex], threads: [finished("fi")])
+    transport.script(.threadBrief, [try detailed("fi", excerpt: "Done.")])
+    let model = try await connected(transport)
+    model.beginPeek("fi")
+    model.beginPeek("fi")
+    try await waitUntil("brief stored") { model.brief(for: "fi") != nil }
+    model.endPeek("fi")
+    #expect(model.isPeeked("fi"))
+    #expect(model.brief(for: "fi") != nil)
+    model.endPeek("fi")
+    #expect(!model.isPeeked("fi"))
+    #expect(model.brief(for: "fi") == nil)
+
+    // One end too many is not owed to the next peek.
+    model.endPeek("fi")
+    transport.script(.threadBrief, [try detailed("fi", excerpt: "Again.")])
+    model.beginPeek("fi")
+    #expect(model.isPeeked("fi"))
+    try await waitUntil("read again") { model.brief(for: "fi")?.details?.excerpt == "Again." }
+    #expect(briefCalls(transport) == ["fi", "fi"])
+    await model.disconnect()
+  }
+
+  @Test func endingAPeekKeepsABlockedThreadsBrief() async throws {
+    let transport = ScriptedTransport()
+    let r1 = request("r1", in: "ap")
+    transport.set(connections: [codex], threads: [approving("ap")])
+    transport.script(.threadBrief, [try brief("ap", [r1]), try detailed("ap", [r1], excerpt: "Ready.")])
+    let model = try await connected(transport)
+    try await waitUntil("plain brief") { model.brief(for: "ap") != nil }
+    model.beginPeek("ap")
+    try await waitUntil("details stored") { model.brief(for: "ap")?.details != nil }
+    model.endPeek("ap")
+    #expect(model.brief(for: "ap")?.requests == [r1])
+
+    // The details are still current, so the next peek sends nothing.
+    model.beginPeek("ap")
+    await drain()
+    #expect(briefCalls(transport).count == 2)
+    await model.disconnect()
+  }
+
+  @Test func aFailedPeekIsReadAgainOnTheNextPeek() async throws {
+    let transport = ScriptedTransport()
+    transport.set(connections: [codex], threads: [finished("fi")])
+    transport.script(
+      .threadBrief,
+      [.failure(WorkspaceError(.internalError, "no brief")), try detailed("fi", excerpt: "Done.")])
+    let model = try await connected(transport)
+    model.beginPeek("fi")
+    try await waitUntil("read sent") { transport.recorded(.threadBrief).count == 1 }
+    await drain { model.briefFailures["fi"] != nil }
+    try #require(model.briefFailures["fi"] != nil)
+    #expect(model.lastError == nil)
+    model.refreshBriefs()
+    await drain()
+    #expect(briefCalls(transport).count == 1)
+
+    model.endPeek("fi")
+    model.beginPeek("fi")
+    try await waitUntil("read again") { model.brief(for: "fi")?.details?.excerpt == "Done." }
+    #expect(briefCalls(transport).count == 2)
+    await model.disconnect()
+  }
+
+  /// A failed read of the details leaves a blocked thread's current requests, and their buttons, alone.
+  @Test func aFailedPeekKeepsABlockedThreadsRequests() async throws {
+    let transport = ScriptedTransport()
+    let r1 = request("r1", in: "ap")
+    transport.set(connections: [codex], threads: [approving("ap")])
+    transport.script(
+      .threadBrief, [try brief("ap", [r1]), .failure(WorkspaceError(.internalError, "no brief"))])
+    let model = try await connected(transport)
+    try await waitUntil("plain brief") { model.brief(for: "ap") != nil }
+    model.beginPeek("ap")
+    try await waitUntil("read sent") { transport.recorded(.threadBrief).count == 2 }
+    await drain { model.briefFailures["ap"] != nil }
+    try #require(model.briefFailures["ap"] != nil)
+    #expect(model.brief(for: "ap")?.requests == [r1])
+    #expect(model.canAnswer(r1))
+    await model.disconnect()
+  }
+
+  @Test func aPeekSendsNothingWhileRelaying() async throws {
+    let transport = ScriptedTransport()
+    transport.set(connections: [codex], threads: [finished("fi")])
+    let model = try await connected(transport, accountSource: .host)
+    #expect(model.relaysThroughHub)
+    model.beginPeek("fi")
+    #expect(!model.isPeeked("fi"))
+    await drain()
+    #expect(transport.recorded(.threadBrief).isEmpty)
+    #expect(model.brief(for: "fi") == nil)
+    await model.disconnect()
+  }
+
+  @Test func refreshBriefsKeepsAPeekedThreadsBrief() async throws {
+    let transport = ScriptedTransport()
+    transport.set(connections: [codex], threads: [quiet("qu")])
+    transport.script(.threadBrief, [try detailed("qu", excerpt: "Done.")])
+    let model = try await connected(transport)
+    model.beginPeek("qu")
+    try await waitUntil("brief stored") { model.brief(for: "qu") != nil }
+    model.refreshBriefs()
+    await drain()
+    #expect(model.brief(for: "qu") != nil)
+    #expect(briefCalls(transport) == ["qu"])
+
+    model.endPeek("qu")
+    model.refreshBriefs()
+    #expect(model.brief(for: "qu") == nil)
+    await drain()
+    #expect(briefCalls(transport) == ["qu"])
+    await model.disconnect()
+  }
+
+  @Test func signingOutForgetsPeeks() async throws {
+    let transport = ScriptedTransport()
+    transport.set(connections: [codex], threads: [finished("fi")])
+    transport.script(.threadBrief, [.hold])
+    let model = try await connected(transport)
+    model.beginPeek("fi")
+    try await waitUntil("read held") { transport.heldCount(.threadBrief) == 1 }
+    model.forgetWorkspace()
+    #expect(!model.isPeeked("fi"))
+    model.endPeek("fi")
+    #expect(!model.isPeeked("fi"))
+    #expect(transport.release(.threadBrief, with: try detailed("fi", excerpt: "Late.")))
+    await drain()
+    #expect(model.briefs.isEmpty)
     await model.disconnect()
   }
 }

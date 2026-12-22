@@ -207,11 +207,42 @@ private func parse(_ json: String) throws -> ParsedCommand { try parseCommand(Da
         == result)
   }
 
-  @Test func theSharedBriefFixtureDecodesInOrder() throws {
+  private func fixture(_ name: String) throws -> ThreadBrief.Result {
     let url = URL(fileURLWithPath: "\(#filePath)")
       .deletingLastPathComponent().deletingLastPathComponent()
-      .appendingPathComponent("Fixtures/sidebar/brief.json")
-    let brief = try JSONCoding.decoder.decode(ThreadBrief.Result.self, from: Data(contentsOf: url))
+      .appendingPathComponent("Fixtures/sidebar/\(name)")
+    return try JSONCoding.decoder.decode(ThreadBrief.Result.self, from: Data(contentsOf: url))
+  }
+
+  @Test func detailsAreAskedForAndAbsentOtherwise() throws {
+    let plain = try JSONValue(encoding: ThreadBrief.Params(threadId: "t"))
+    #expect(plain == ["threadId": "t"])
+    let detailed = try JSONValue(encoding: ThreadBrief.Params(threadId: "t", details: true))
+    #expect(detailed == ["threadId": "t", "details": true])
+    #expect(try detailed.decode(ThreadBrief.Params.self).details == true)
+  }
+
+  @Test func theSharedDetailedBriefFixtureDecodes() throws {
+    let brief = try fixture("brief-details.json")
+    #expect(brief.requests.isEmpty)
+    #expect(brief.turn?.id == "turn-2")
+    #expect(brief.turn?.status == .running)
+    let steps = try #require(brief.steps)
+    #expect(steps.map(\.type) == ["commandExecution", "subAgent", "commandExecution"])
+    #expect(steps.map(\.sequence) == steps.map(\.sequence).sorted())
+    #expect(steps.allSatisfy { $0.turnId == brief.turn?.id && $0.threadId == brief.threadId })
+    #expect(steps[1].payload["agent"]?.boolValue == true)
+    #expect(steps[2].payload["parentNativeItemId"]?.stringValue == steps[1].nativeItemId)
+    #expect(brief.excerpt == "The tests pass. I will check the build next.")
+    #expect(
+      try JSONCoding.decoder.decode(ThreadBrief.Result.self, from: JSONCoding.encoder.encode(brief)) == brief)
+  }
+
+  @Test func theSharedBriefFixtureDecodesInOrder() throws {
+    let brief = try fixture("brief.json")
+    #expect(brief.turn == nil)
+    #expect(brief.steps == nil)
+    #expect(brief.excerpt == nil)
     #expect(brief.requests.count == 7)
     #expect(
       brief.requests.map(\.kind) == [

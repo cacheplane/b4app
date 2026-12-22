@@ -467,6 +467,17 @@ enum DenseTranscript {
       duration: state == .ended ? duration(of: turn) : nil)
   }
 
+  /// What the turn's activity line says the turn is doing ("Working", a step's name, "Waiting for
+  /// you", "Stopping"), from the same code that draws the line; nil for a turn whose line has ended, and
+  /// for one that has no line (an ended turn with open work and no items).
+  static func doing(turn: Turn, items: [DisplayItem]) -> String? {
+    for case .line(let line) in entries(items: items, turns: [turn], open: [])
+    where line.group == turn.id && line.state != .ended {
+      return line.text
+    }
+    return nil
+  }
+
   /// How long a terminal turn took: `updatedAt` less `createdAt`. `updatedAt` is when the turn ended
   /// because `SessionService` does not touch a terminal turn but for a second `turnFinished`, the one way
   /// a duration reads long. A turn whose outcome is unknown, or a history group, has none.

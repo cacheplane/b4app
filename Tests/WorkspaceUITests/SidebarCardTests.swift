@@ -295,8 +295,8 @@
     }
 
     /// Whatever `CardContent.of` offers Allow once for is drawn whole: the chip draws the rule's own
-    /// lines, at most two of at most 24 characters, which together are the command. Any other command
-    /// gets Review, and its chip is cut at two lines.
+    /// lines, at most two of at most 24 characters, which joined by one space are the command. Any other
+    /// command gets Review, and its chip is cut at two lines.
     @Test func aCommandOfferedAllowOnceIsDrawnUncut() {
       let commands = [
         "npm test", String(repeating: "a", count: 2 * CardContent.chipColumns),
@@ -331,15 +331,15 @@
         let lines = content.chipLines ?? []
         #expect((1...CardContent.chipLineLimit).contains(lines.count), "\(name)")
         #expect(lines.allSatisfy { $0.count <= CardContent.chipColumns }, "\(name)")
-        #expect(lines.joined().filter { $0 != " " } == command.filter { $0 != " " }, "\(name)")
+        #expect(lines.joined(separator: " ") == command, "\(name)")
         #expect(
           drawn.height == 2 * SidebarCard.chipPadding.height + CGFloat(lines.count) * SidebarCard.detailLine,
           "\(name)")
         #expect(Self.fitted(SidebarCard.chip(command, lines: lines)).width <= Self.textWidth, "\(name)")
       }
-      // The first six are printable ASCII in at most two lines; the tabs, the CJK, the no-break spaces
-      // and the long one are not.
-      #expect(offered == 6)
+      // "npm test" and the words of 23 and 24 characters; the others have a word longer than a line, a
+      // character that is not printable ASCII, or a third line.
+      #expect(offered == 2)
     }
 
     /// Two paths with different heads and one long tail draw the same line; with their tails cut they
@@ -632,12 +632,18 @@
         host.layoutSubtreeIfNeeded()
         return host.fittingSize.height
       }
+      // A card that never had content draws the fallback.
       let fallback = Self.height(SidebarCard(model: model, thread: thread, project: nil, edge: .rest))
+      #expect(
+        fallback
+          == Self.height(
+            SidebarCard(
+              model: model, thread: thread, project: nil,
+              content: .fallback(reason: model.reasonLine(for: thread)), edge: .rest)))
       let face = height()
       #expect(face > fallback)
       given.content = false
       #expect(height() == face)
-      // A card that never had content draws the fallback, as before.
       given.content = true
       #expect(height() == face)
       await model.disconnect()
