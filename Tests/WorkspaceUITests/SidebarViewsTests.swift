@@ -3,6 +3,7 @@
   import Foundation
   import SwiftUI
   import Testing
+  import WorkspaceMirror
   import WorkspaceProtocol
 
   @testable import WorkspaceUI
@@ -732,14 +733,14 @@
       }
     }
 
-    /// The views above the list are part of what the hold watches: with the list itself unchanged, a
-    /// notice or the error banner appearing, changing its words or going each hold the answers for a
-    /// second, and drawing the same again does not.
-    @Test func aChangeAboveTheListHoldsTheAnswersForOneSecond() {
+    /// The views around the list are part of what the hold watches: with the list itself unchanged, a
+    /// notice above it or in the footer, or the error banner, appearing, changing its words or going each
+    /// hold the answers for a second, and drawing the same again does not.
+    @Test func aChangeAroundTheListHoldsTheAnswersForOneSecond() {
       let list = Self.watched(["card-a"], ["card-a": Self.approval("r1")])
       let offline = HostNoticeMessage(kind: .offline, text: "Studio is offline")
       let leftHub = HostNoticeMessage(kind: .leftHub, text: "Studio left")
-      let changes: [(String, SidebarList.Above)] = [
+      let changes: [(String, SidebarList.Around)] = [
         ("the account's notice appears", .init(accountNotice: "One session was left open.")),
         ("its words change", .init(accountNotice: "Two sessions were left open.")),
         ("it goes", .init()),
@@ -749,20 +750,67 @@
         ("the error banner appears", .init(error: "Could not archive.")),
         ("its words change", .init(error: "Could not rename.")),
         ("it goes", .init()),
+        (
+          "a notice in the footer appears",
+          .init(footer: [.init(kind: .host, text: "The background agent is off.")])
+        ),
+        ("its words change", .init(footer: [.init(kind: .host, text: "The background agent is on.")])),
+        (
+          "it gains an action",
+          .init(footer: [.init(kind: .host, text: "The background agent is on.", actionTitle: "Open")])
+        ),
+        ("it goes", .init()),
       ]
       var at = Date(timeIntervalSince1970: 1_800_000_000)
       var hold = AnswerHold()
       hold.note(list, now: at)
-      for (what, above) in changes {
+      for (what, around) in changes {
         at = at.addingTimeInterval(10)
         #expect(!hold.holds(now: at), "\(what)")
-        hold.note(list, above: above, now: at)
+        hold.note(list, around: around, now: at)
         #expect(hold.changedAt == at, "\(what)")
         #expect(hold.holds(now: at.addingTimeInterval(0.999)), "\(what)")
-        hold.note(list, above: above, now: at.addingTimeInterval(0.5))
+        hold.note(list, around: around, now: at.addingTimeInterval(0.5))
         #expect(hold.changedAt == at, "\(what)")
         #expect(!hold.holds(now: at.addingTimeInterval(1)), "\(what)")
       }
+    }
+
+    /// The footer draws its notices from this one list, which is also what the hold watches: the link's
+    /// line, the host's note, a failed log-out and a version mismatch, each with its action's words.
+    @Test func theFootersNoticesAreOneList() async throws {
+      let store = try MirrorStore.inMemory()
+      let transport = MirrorTransport(store: store, version: "0.2.0")
+      let model = WorkspaceModel(transportProvider: { transport })
+      model.connect()
+      try #require(await model.settledLink() == .ready)
+      await model.refreshDiagnostics()
+      #expect(AccountNotices.shown(in: model).isEmpty)
+      model.hostNote = "The background agent is off."
+      #expect(
+        AccountNotices.shown(in: model) == [.init(kind: .host, text: "The background agent is off.")])
+      model.hostActionTitle = "Open Login Items"
+      model.logOutFailure = "The hub could not be reached."
+      model.expectedCoordinatorVersion = "0.3.0"
+      let mismatch = try #require(model.versionMismatch)
+      #expect(
+        AccountNotices.shown(in: model) == [
+          .init(kind: .host, text: "The background agent is off.", actionTitle: "Open Login Items"),
+          .init(kind: .logOutFailure, text: "The hub could not be reached.", actionTitle: "OK"),
+          .init(kind: .version, text: mismatch),
+        ])
+      model.restartCoordinator = {}
+      #expect(AccountNotices.shown(in: model).last?.actionTitle == "Restart coordinator")
+
+      let offline = WorkspaceModel(
+        transportProvider: { throw WorkspaceError(.endpointUnavailable, "offline") })
+      offline.connect()
+      _ = await offline.settledLink()
+      let link = try #require(AccountNotices.shown(in: offline).first)
+      #expect(link.id == "link-note")
+      #expect(link.text.hasPrefix("Coordinator unavailable: "))
+      #expect(link.actionTitle == "Retry")
+      await model.disconnect()
     }
 
     /// Performs the hosted card's (or row's) named accessibility action.
@@ -881,6 +929,33 @@
       }
       for _ in 0..<200 where transport.recorded(.requestRespond).isEmpty { await Task.yield() }
       #expect(transport.recorded(.requestRespond).count == 1)
+      await model.disconnect()
+    }
+
+    /// Through the real sidebar: a notice coming to the footer or leaving it can move the cards (the list
+    /// scrolled to its end moves with the footer's height), so the pass that draws either holds a card
+    /// whose Allow once was live.
+    @Test func aNoticeComingOrLeavingTheFooterHoldsTheAnswers() async throws {
+      let transport = ScriptedTransport()
+      transport.script(.requestRespond, [.hold])
+      let (model, _) = try await Self.briefed(transport)
+      let screen = HostedScreen(
+        SidebarView(model: model).frame(width: LLA.Metrics.sidebarWidth),
+        size: CGSize(width: 240, height: 500))
+      defer { screen.close() }
+      try await screen.until("the card") { screen.has("thread-card") }
+      for note in ["The background agent is off.", nil] {
+        let live = Date.now.addingTimeInterval(AnswerHold.interval + 0.5)
+        try await screen.until("the hold's end") { Date.now > live }
+        model.hostNote = note
+        try screen.layout("the footer's change") { screen.has("host-note") == (note != nil) }
+        #expect(try Self.perform("Allow once", in: screen))
+        #expect(await !Self.answerStarted(model, transport), "\(note ?? "gone")")
+      }
+      try await screen.until("the answers are live again") {
+        _ = try? Self.perform("Allow once", in: screen)
+        return model.answerStates["r1"] != nil
+      }
       await model.disconnect()
     }
 
