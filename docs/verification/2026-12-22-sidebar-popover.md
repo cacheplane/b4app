@@ -33,11 +33,11 @@ Checked on 2026-12-21 on a Mac running macOS 26.5, in this branch's worktree, at
 - *Plan the schema migration and the order its steps run in:* the title on two lines, "Replied 15 min ago", an excerpt of four lines ending in "…", Archive.
 - *Draft the release notes:* no mark, "Last active 1 hr ago" at the leading edge, "No messages yet", "Marketing site · Codex", Archive.
 
-These two files are drawn with `ImageRenderer`, not with the window capture the other list pictures use: the first captures, made that way, had the popover's shadow above it. A small probe showed that `cacheDisplay` on a hosting view draws a SwiftUI shadow on the opposite side from the one its layer has. The shadow falls below the popover in these files and in the captures of the running app's window. In dark the fill is the background's own, so the popover stands off it by its line alone, as the design's numbers give.
+These two files are drawn with `ImageRenderer`, not with the window capture the other list pictures use: the first captures, made that way, had the popover's shadow above it. A small probe showed that `cacheDisplay` on a hosting view draws a SwiftUI shadow on the opposite side from the one its layer has. The shadow falls below the popover in these files and in the captures of the running app's window. The earlier plans' committed card captures (`docs/screenshots/sidebar-cards-light.png`, `sidebar-shape-light.png` and their dark ones) use that same `cacheDisplay` path, so their cards' shadows may be on the wrong side too; that was not checked and they were not changed. In dark the fill is the background's own, so the popover stands off it by its line alone, as the design's numbers give.
 
 ### The running Mac app
 
-The built `WorkspaceSmokeHost` on a fresh scratch root (its data and runtime directories inside it, `B4APP_DATA_DIR` and `B4APP_RUNTIME_DIR` set there for the app too) with the fake Codex, one fake process per connection, and `WorkspaceSmokeHarness.app`, the real `WorkspaceRootView`, at 1100 by 852: light, dark, dark with Reduce Motion, and light again. **The pointer was synthesized inside the app:** moves were sent to the views' tracking areas and clicks through the window's `sendEvent`. No real mouse was used. The captures are the app drawing its own window (`cacheDisplay`), so the sidebar is drawn without its glass. When a popover opened and closed was read from the model's peek count, logged with the time. Everything was stopped and the root removed afterwards; no real Codex thread was made.
+The built `WorkspaceSmokeHost` on a fresh scratch root (its data and runtime directories inside it, `B4APP_DATA_DIR` and `B4APP_RUNTIME_DIR` set there for the app too) with the fake Codex, one fake process per connection, and `WorkspaceSmokeHarness.app`, the real `WorkspaceRootView`, at 1100 by 852: light, dark, dark with Reduce Motion, and light again. **The pointer was synthesized inside the app:** moves were sent to the views' tracking areas and clicks through the window's `sendEvent`. No real mouse was used. The captures are the app drawing its own window (`cacheDisplay`), so the sidebar is drawn without its glass. When a popover opened and closed was read from the model's peek count, logged with the time. Everything was stopped and the root removed afterwards; no real Codex thread was made. Some of the burst frames behind the frame-by-frame observations below were lost when the harness was launched again; those observations rest on what was seen at the time and on the logs.
 
 **The popover.** Seen in light and in dark unless said:
 
@@ -68,7 +68,7 @@ The built `WorkspaceSmokeHost` on a fresh scratch root (its data and runtime dir
 - A command with a word longer than 24 characters (`/Users/dev/app/node_modules/.bin/eslint --fix`): its card offers Review and Deny (light), and so does its row's popover (dark). The popover is wider, so there the whole command happens to fit its two lines and the button is still Review.
 - An error banner appearing above the list moved the cards down 66 pt; Allow once, Deny and a question's choices were dimmed in the first capture after it and live again a second later. Open and Review stayed live. The banner was set in the model, not caused by a real failure; the dark run was the Reduce Motion one.
 
-**What the look found.** Nothing was fixed here.
+**What the look found.** Nothing was fixed at the time; findings 1 to 3 were fixed after the review ("After the review", below).
 
 1. **A popover can open behind its row's context menu.** Rest the pointer on a plain row and open its menu within half a second. The menu opened 0.27 s after the pointer arrived, and the popover opened beside the row 0.29 s later, while the menu was up; it was still there when the menu went. Nothing in `PopoverHover` hears about the menu, and the window stays key under it. A popover already open when the menu opens stays open too. The menu was opened with a control-click: a right-button event made in the app carries button number 0 and is taken for a click, so a real right button was not seen. Light only.
 2. **After an answer the popover stays, and Archive can take Allow once's place.** The plan expected the answered row to leave and the popover to close. The thread is still a plain row (a finished one), so the popover stays with it and changes to "Replied just now", "Command completed." and Archive; it closes at the pointer's next move, if that is outside it. In dark the row moved two places down the list, the popover followed it, and Archive stood on the spot where Allow once had been pressed. Archive is never held, so a second press there would archive the thread. That second press was not made. To see it: hide the cards of three threads that need the owner, answer the newest from its popover and leave the pointer where it is.
@@ -76,3 +76,26 @@ The built `WorkspaceSmokeHost` on a fresh scratch root (its data and runtime dir
 4. **Not settled: a half-moved popover in some captures.** Captures taken in the same pass as a move, or in a run of captures with no pause between them, showed the popover's surface at the new place with its words at the old one or over one another. Single captures from 0.05 s after the move were whole every time (five of five). It may be only how the capture meets a view that is being updated; whether the screen ever shows such a frame is not known.
 
 **Not seen:** the feel of the open, move and close with a real mouse; the arrow and shadow over the real sidebar's glass; VoiceOver's speech, "Show details" and the row's actions (tests read the accessibility tree); a refused answer in a popover; Unarchive; signing out with a popover open; Reduce Motion in light.
+
+### After the review: the fixes, 2026-12-21
+
+The branch's review asked for fixes, made in 1f66507d (what a popover says), 1e0cf32c (when it closes, its minute and its refusal's hold) and 3c9feb33 (the footer's notices in the hold). The gate above was run before them and was not run again in full. Run at 3c9feb33 unless said:
+
+| Command | Last result line |
+| --- | --- |
+| `swift test --filter 'Sidebar\|CardContent\|PopoverContent\|PopoverHover\|SnapshotTests\|DenseTranscript'` | 457 tests in 21 suites passed |
+| `swift test --filter 'DetailMinimumSize\|HostPresence\|NewThreadDock\|ProfileMenu\|AccountNotice'` (before the commits, same code) | 16 tests in 4 suites passed |
+| `xcodebuild build -quiet -project B4App.xcodeproj -scheme B4App-iOS -destination 'generic/platform=iOS Simulator'` (before the commits, same code; the phone draws the same account notices) | exit 0 |
+| `B4APP_SNAPSHOT_DIR=<dir> swift test --filter 'theMacSidebarsPopovers\|theMacSidebarsCards'` (before the commits, same code) | 2 tests in 1 suite passed; the four pictures are byte for byte the committed ones |
+| `swift format lint --strict` over every tracked Swift file | nothing printed |
+| `Scripts/docs-index.sh --check` | well formed |
+
+The new tests of changed behaviour were seen failing first, for the missing behaviour. The new tests of wiring that already worked (a row's hover, click and "Show details", the sidebar's scroll) were seen failing with that wiring taken out.
+
+**Looked at again in the running app,** the same harness built from the fixed code on a new scratch root with the fake Codex, in light and in dark, with the pointer synthesized as before:
+
+- **Allow once in a popover.** The popover kept its place with Allow once showing its progress and Deny dimmed, for about a second, and was gone in the capture after the thread's row changed to finished; the peek ended in the same millisecond as that change was logged. Archive was in none of the captures. With the same spot pressed again and again through the change (100 presses in light, 60 in dark), the thread was answered once and not archived.
+- **A context menu.** Opened 0.3 s into the rest, no popover opened in the 2.2 s the menu was up or after it. Opened with a popover already open, the popover went as the menu came and did not come back under the resting pointer. In light, leaving the row and coming back opened it again. The menu was opened with a control-click, as before.
+- **The footer's notice** (dark only). With the list scrolled past its end and a two-line notice in the footer, taking the notice away moved the cards down; Allow once and Deny were dimmed in the first capture after it and live again in the one taken 2.5 s after it. Open stayed live.
+
+**Not seen in this look:** a real right button or mouse; another request following on the same row while its popover is open, a refusal in a popover, and the status line's minute passing (tests only); a reply that fails the screen; the iPhone's layout tests, the four gate processes and the Mac smoke suite were not run again. Everything was stopped and the root removed; the owner's own processes were the same before and after.
