@@ -153,3 +153,17 @@ The test now compares two popovers at rest, one opened before the brief and one 
 | CI's third process, on this Mac, with the new test | Test run with 2931 tests in 285 suites passed after 68.678 seconds. |
 | `swift format lint --strict` over every tracked Swift file | nothing printed |
 
+### CI's third run of that test: the cause, 2026-12-22
+
+At 014b0cb0 the test printed its numbers on CI: the popover opened with its brief had line 1 at 11.5 pt from its top where the one without had 12.0, line 2 at 28.5 for 29.0, and the footer at 46.5 from its bottom for 46.0. The open popover grown in place reported the same as the one opened with the brief, so nothing was left behind and both readings above were wrong. The cause is the test's host, not the popover: the test centred the popover in a 360 pt window, growing by 21 pt put its edges on a half point, and CI's display is one pixel a point, where a line's frame is rounded to the pixel and the popover's own is not. This Mac's display is two pixels a point, where a half point is a whole pixel. The same effect was seen here by standing the popover a quarter point down: its lines were then reported at 11.75, 28.75 and 46.25.
+
+The test now hangs the popover from the window's top, as the app hangs it from its place, and reads the one open popover before and after its brief, as it did at first.
+
+| Command | Last result line |
+| --- | --- |
+| `swift test --filter lineThreeIsAbsentUntilTheBriefArrives`, the popover a quarter point down | printed status 11.75, title 28.75, footer 46.25, before and after |
+| `swift test --filter SidebarPopoverTests` | Test run with 26 tests in 1 suite passed |
+| `swift format lint --strict` over every tracked Swift file | nothing printed |
+
+In the same CI run "App builds", the iOS and macOS builds' gate, the hub, lint and the recovery smoke tests passed, and the test job's other three processes passed (882, 57 and 13 tests).
+

@@ -271,9 +271,8 @@
       await model.disconnect()
     }
 
-    /// Where a popover's lines stand, measured from its own edges (y up; the hosted popover is centred in
-    /// its window).
-    private struct Lines: Equatable, CustomStringConvertible {
+    /// Where a popover's lines stand, measured from its own edges (y up).
+    private struct Lines: Equatable {
       var height: CGFloat
       /// Lines 1 and 2, from the popover's top to theirs.
       var status: CGFloat
@@ -291,8 +290,6 @@
         self.title = popover.maxY - two.maxY
         self.footer = foot.minY - popover.minY
       }
-
-      var description: String { "height \(height), status \(status), title \(title), footer \(footer)" }
     }
 
     /// Until the brief arrives the popover is shorter by line 3 and its gap: lines 1 and 2 are where they
@@ -303,40 +300,30 @@
       #expect(model.popoverContent(for: thread).body == .none)
       let before = Self.height(model, thread)
       let footer = try #require(model.popoverContent(for: thread).footer)
-      func lines(in screen: HostedScreen) -> Lines? {
+      // The popover hangs from the window's top, as it hangs from its place in the app. Centred, growing
+      // by an odd number of points would put its edges on a half point, which a display at one pixel a
+      // point rounds, and its lines would then be reported half a point from where they were.
+      let screen = HostedScreen(
+        Self.popover(model, thread).frame(maxHeight: .infinity, alignment: .top),
+        size: CGSize(width: 300, height: 360))
+      defer { screen.close() }
+      func lines() -> Lines? {
         Lines(in: screen, status: "Replied 3 min ago", title: thread.title, footer: footer)
       }
-      let screen = Self.screen(Self.popover(model, thread))
-      defer { screen.close() }
-      try await screen.until("the popover") { lines(in: screen) != nil }
-      let short = try #require(lines(in: screen))
+      try await screen.until("the popover") { lines() != nil }
+      let short = try #require(lines())
 
-      // The open popover grows by the line when its brief arrives.
       Self.store(model, thread, excerpt: "The tests pass now.")
       let line = SidebarPopover.bodySpacing + SidebarPopover.bodyLine
       #expect(Self.height(model, thread) == before + line)
       try await screen.until("line 3") {
         screen.elements.contains { $0.label == "The tests pass now." }
-          && lines(in: screen)?.height == short.height + line
+          && lines()?.height == short.height + line
       }
-      // Its lines are compared in a popover opened with the brief: on CI's runners the open popover's
-      // own lines were reported where they had been for a minute after it grew, which this Mac has
-      // never shown, so what the open one reports is printed when it differs and is not asserted.
-      let opened = Self.screen(Self.popover(model, thread))
-      defer { opened.close() }
-      try await opened.until("the popover with its brief") {
-        opened.elements.contains { $0.label == "The tests pass now." } && lines(in: opened) != nil
-      }
-      let long = try #require(lines(in: opened))
-      #expect(long.height == short.height + line)
+      let long = try #require(lines())
       #expect(long.status == short.status)
       #expect(long.title == short.title)
       #expect(long.footer == short.footer)
-      if let inPlace = lines(in: screen), inPlace != long {
-        print(
-          "lineThreeIsAbsentUntilTheBriefArrives: grown in place [\(inPlace)], opened with it [\(long)],",
-          "before [\(short)]")
-      }
       await model.disconnect()
     }
 
