@@ -4,7 +4,7 @@
 
 **Goal:** Every plain row in the Mac's sidebar has a popover that says what its thread is asking, doing or last said, with the card's buttons or Archive, opened by resting the pointer on the row for half a second.
 
-**Architecture:** `thread.brief` gains optional details (the thread's latest turn, the items its activity line needs, an excerpt of the last reply), returned only when asked for. The model reads a detailed brief for a thread while a popover shows it ("peeked") and keeps it in the brief store beside the blocked threads' briefs. A pure function turns a thread, its state and its brief into `PopoverContent`; a pure state machine, `PopoverHover`, decides which row's popover is open from pointer events and time. One view draws the content, and one popover per window is attached beside the hovered row.
+**Architecture:** `thread.brief` gains optional details (the thread's latest turn, the items its activity line needs, an excerpt of the last reply), returned only when asked for. The model reads a detailed brief for a thread while a popover shows it ("peeked") and keeps it in the brief store beside the blocked threads' briefs. A pure function turns a thread, its state and its brief into `PopoverContent`; a pure state machine, `PopoverHover`, decides which row's popover is open from pointer events and time. One view draws the content, and one drawn popover per window is laid over the window beside the hovered row, with the approved mockup's own fill, arrow and shadow.
 
 **Tech Stack:** Swift 6, SwiftUI, Swift Testing. The package compiles with default MainActor isolation, so tests that call `WorkspaceUI` code are `@MainActor`. Coordinator tests run against the fake Codex and a local PostgreSQL under `.build/postgres`.
 
@@ -22,6 +22,7 @@ This is the last of three plans. The branch also carries a fix to two of the car
 - **A press is guarded as on a card.** The popover's answer buttons (Allow once, Deny, a choice) are held disabled for `AnswerHold.interval` after the popover opens, moves to another row or changes what it says, and whenever the list's own hold is on. Archive, Open, Review and Answer are never held.
 - **It never opens by itself**, never for the selected thread, never for a card, and never covers the list.
 - **Numbers, exactly** (from the approved mockup): content 256 pt wide, padding 12 top and bottom, 14 at the sides. Line 1: the state's mark and the status line, 11 pt on a 14 pt line, `subtle`, 6 pt apart. A quiet thread has no mark, and its status line starts at the leading edge. Title: 13 pt semibold on a 17 pt line, up to two lines, 3 pt under line 1. Body: 12 pt on a 17 pt line, `muted`, up to four lines, 4 pt under the title. Chip and directory as on the card, 8 pt under the body. Footer: 11 pt on a 14 pt line, `subtle`, 8 pt above it. Buttons: the card's capsules, 6 pt apart, 10 pt above them. The popover's arrow points at the row's vertical centre.
+- **Chrome, exactly** (the mockup's; the owner chose it over the system popover): fill `LLA.Color.bg`, continuous radius 12, its leading edge 10 pt from the sidebar's trailing edge, its top 7 pt above the row's top, so the arrow (a 10 pt square turned 45 degrees, half outside the leading edge, the popover's fill) sits at the row's vertical centre. Light: a 0.5 pt line of black 12%, a shadow of black 6% (blur 2, y 1) and one of black 14% (blur 28, y 10). Dark: a 0.5 pt line of white 16% and a shadow of black 55% (blur 28, y 10). Blur is CSS's; SwiftUI's shadow radius is half of it. The arrow carries the line on its two outer sides. The popover is kept 8 pt inside the window: where it would pass the bottom it moves up and the arrow stays at the row's centre. Moving to another row eases its top over 0.16 s; under Reduce Motion it moves at once. Its top never moves when its height changes.
 - **Timing, exactly:** opens after the pointer has rested on one row for 0.5 s; closes 0.15 s after the pointer has left both the row and the popover.
 - **Easing:** line 3 fades in over the list's opacity time (`SidebarMotion`); under Reduce Motion it appears at once.
 - `LLA.Color` values only; no danger colour.
@@ -37,7 +38,7 @@ This is the last of three plans. The branch also carries a fix to two of the car
 3. **A reply that fails the screen reads as "No messages yet"**, as a thread with no reply does: the coordinator returns no excerpt for it and says nothing more.
 4. **An archived thread's popover offers Unarchive** where another offers Archive.
 5. **The pointer may cross the gap** between the row and the popover: the popover closes 0.15 s after the pointer left both, not at once.
-6. **The mechanism is the system popover**, one per window, attached beside the hovered row with its arrow on the trailing edge, so the system draws the arrow, the fill and the shadow. Task 5 proves it in the running app first; if it cannot meet the listed behaviours it is replaced by a drawn, non-activating panel with the mockup's own chrome.
+6. **The mechanism is a drawn overlay**, one per window, laid over the window's content from `WorkspaceRootView`, so it can stand over the detail column without a second window and never takes key status. (The owner chose the mockup's drawn chrome over the system popover.) Task 5 first proves in the running app that the overlay draws above the detail column; if it cannot, it becomes a borderless, non-activating child panel hosting the same view.
 7. **VoiceOver's "Show details"** opens the popover without the pointer; it stays until the action is used again, the row is clicked, the list scrolls or the window stops being key.
 8. **The mockup's "↩ Open" hint is not drawn**: the sidebar takes no keyboard focus (the spec's non-goal).
 
@@ -61,8 +62,9 @@ This is the last of three plans. The branch also carries a fix to two of the car
 | `Sources/WorkspaceUI/DenseTranscript.swift` (modify) | `doing(turn:items:)`: the activity line's words for one turn |
 | `Sources/WorkspaceUI/Sidebar/WorkspaceModel+Briefs.swift`, `WorkspaceModel+Sidebar.swift`, `WorkspaceModel.swift` (modify) | peeks, detailed briefs, `popoverContent(for:)` |
 | `Sources/WorkspaceUI/Sidebar/PopoverHover.swift` (new) | which row's popover is open, from events and time |
-| `Sources/WorkspaceUI/Sidebar/SidebarPopover.swift` (new) | the popover's content view |
-| `Sources/WorkspaceUI/Sidebar/SidebarRow.swift`, `SidebarList.swift`, `Sources/WorkspaceUI/SidebarView.swift` (modify) | hover reporting, the one popover, the row's accessibility actions |
+| `Sources/WorkspaceUI/Sidebar/SidebarPopover.swift` (new) | the popover's content view and its chrome |
+| `Sources/WorkspaceUI/Sidebar/SidebarPeek.swift` (new) | one window's popover state (`SidebarPeek`), where it stands (`PopoverPlacement`) and the layer that draws it (`SidebarPopoverLayer`) |
+| `Sources/WorkspaceUI/Sidebar/SidebarRow.swift`, `SidebarList.swift`, `Sources/WorkspaceUI/SidebarView.swift`, `Sources/WorkspaceUI/WorkspaceRootView.swift` (modify) | hover reporting, the one popover's layer, the row's accessibility actions |
 
 ---
 
@@ -341,8 +343,8 @@ This is the last of three plans. The branch also carries a fix to two of the car
 ### Task 5: The popover on screen
 
 **Files:**
-- Create: `Sources/WorkspaceUI/Sidebar/SidebarPopover.swift`
-- Modify: `Sources/WorkspaceUI/Sidebar/SidebarRow.swift`, `Sources/WorkspaceUI/Sidebar/SidebarList.swift`, `Sources/WorkspaceUI/SidebarView.swift`, `Sources/WorkspaceUI/Sidebar/SidebarCard.swift` (only to share the chip, the directory line, "and N more", the capsules and the refusal with the popover)
+- Create: `Sources/WorkspaceUI/Sidebar/SidebarPopover.swift`, `Sources/WorkspaceUI/Sidebar/SidebarPeek.swift`
+- Modify: `Sources/WorkspaceUI/Sidebar/SidebarRow.swift`, `Sources/WorkspaceUI/Sidebar/SidebarList.swift`, `Sources/WorkspaceUI/SidebarView.swift`, `Sources/WorkspaceUI/WorkspaceRootView.swift`, `Sources/WorkspaceUI/Sidebar/SidebarCard.swift` (only to share the chip, the directory line, "and N more", the capsules and the refusal with the popover)
 - Test: `Tests/WorkspaceUITests/SidebarPopoverTests.swift` (new), `Tests/WorkspaceUITests/SidebarViewsTests.swift`
 
 **Interfaces:**
@@ -355,21 +357,40 @@ This is the last of three plans. The branch also carries a fix to two of the car
     init(model: WorkspaceModel, thread: ConversationThread, answersHeld: Bool, close: @escaping () -> Void)
     static let width: CGFloat = 256
   }
+
+  /// One window's popover: which row's is open, and where that row is.
+  @MainActor @Observable final class SidebarPeek {
+    var hover = PopoverHover()
+    /// The rows' fills in the window's (global) space, by thread id, as the rows report them.
+    var rowFrames: [String: CGRect] = [:]
+  }
+
+  enum PopoverPlacement {
+    static let gap: CGFloat = 18        // from the row's fill (x 232) to the popover (x 250)
+    static let rise: CGFloat = 7        // the popover's top above the row's top
+    static let margin: CGFloat = 8      // kept inside the window
+    /// The popover's top-left corner and the arrow's centre below its top, in the layer's space.
+    static func place(row: CGRect, height: CGFloat, bounds: CGRect) -> (origin: CGPoint, arrow: CGFloat)
+  }
+
+  /// Draws the window's one popover over its content. Applied once, in `WorkspaceRootView`.
+  struct SidebarPopoverLayer: View { init(model: WorkspaceModel, peek: SidebarPeek) }
   ```
+  `WorkspaceRootView` owns one `SidebarPeek` per window (`@State`) and puts it in the environment; on iOS no layer is added and no row reports to it.
   `SidebarRow` gains `onHover: (Bool) -> Void` and `onDetails: () -> Void` parameters (defaults that do nothing), and reports its click to the list.
 
-- [ ] **Step 1: Prove the mechanism in the running app, before writing the rest.** Build the smoke harness app as the earlier looks did (scratch `B4APP_DATA_DIR` and `B4APP_RUNTIME_DIR` under `$TMPDIR`, the fake Codex; never the owner's data), attach one SwiftUI `.popover(item:attachmentAnchor:arrowEdge:)` to the list with `arrowEdge: .trailing` and the hovered row's frame as its anchor, showing a placeholder, and check all of:
-  1. it opens beside the sidebar, over the detail column, its arrow at the row's vertical centre, and never over the list;
-  2. opening it by hover does not take key status from the window (the window's title bar and the selected row stay drawn as active);
-  3. the pointer can travel from the row into the popover and press a button there;
-  4. with it open, hovering another row moves it there without closing and reopening;
-  5. a button in it can be pressed, and after the press the window is still key;
-  6. it follows the app's appearance in light and dark.
+- [ ] **Step 1: Prove the mechanism in the running app, before writing the rest.** Build the smoke harness app as the earlier looks did (scratch `B4APP_DATA_DIR` and `B4APP_RUNTIME_DIR` under `$TMPDIR`, the fake Codex; never the owner's data). Add an `.overlay(alignment: .topLeading)` to the split view in `WorkspaceRootView` that draws a 256 by 120 pt placeholder with a shadow at the position of a hovered sidebar row (the row reports its frame in the global space into an object in the environment), and check all of:
+  1. the placeholder and its shadow are drawn above the detail column's content (a thread's transcript, the empty state and the right panel), in light and dark;
+  2. it stands at x 250, beside the row, and follows the row when the list scrolls or the window resizes;
+  3. the pointer over the placeholder is reported to it (`onHover`), and a button in it can be pressed;
+  4. clicks beside it reach the detail column as before.
 
-  If any of these fails and cannot be fixed within the system popover, replace the mechanism with a drawn panel: a borderless, non-activating child window of the sidebar's window, hosting `SidebarPopover` on `LLA.Color.bg` with radius 12, a 10 pt arrow on its leading edge, and the mockup's shadow (light: a 0.5 pt line of black 12%, black 6% radius 2 y 1, black 14% radius 28 y 10; dark: a 0.5 pt line of white 16%, black 55% radius 28 y 10), placed 10 pt from the sidebar's edge with its top 7 pt above the row's, kept inside the window, moving to a new row over 0.16 s. Say in the report which mechanism stands, and what was seen for each of the six.
+  If the overlay cannot draw above the detail column, host `SidebarPopoverLayer`'s popover in a borderless, non-activating child panel of the window instead, placed by the same `PopoverPlacement`. Say in the report which stands and what was seen for each of the four.
 
 - [ ] **Step 2: Write the failing tests** (hosted as `SidebarCardTests` hosts a card):
   - `thePopoverIs256Wide`, and its paddings and the gaps between its lines are the constraint's numbers (measure the hosted view as `SidebarCardTests` measures a card).
+  - `PopoverPlacement`: a row at y 100 to 130 with its fill ending at x 232 gives an origin of (250, 93) and an arrow at 22; a row near the bottom of the bounds moves the popover up to end 8 pt above the bottom, with the arrow still at the row's centre; a taller popover with the same row has the same origin (its top never moves); a row above the bounds' top keeps the popover 8 pt below it.
+  - `thePopoversChromeIsTheMockups`: fill, radius 12 and, per appearance, the line's and each shadow's colour, opacity, radius and offset are the constraint's numbers (as constants the view draws from).
   - `thePopoverDrawsItsContent`: for a finished thread with an excerpt, the status line, the title, the excerpt, "hub · Codex" and Archive are there; for a working thread there is no button; for an archived thread the button reads Unarchive.
   - `aThreadThatNeedsTheOwnerDrawsItsCardsAskAndButtons`: a dismissed card's row: the chip's lines are the card's (`CardContent.chipLines`), the directory and "and 2 more" are drawn, and the buttons are the card's.
   - `lineThreeIsAbsentUntilTheBriefArrives`: with `.none` the popover is shorter by the body's height and gap, and lines 1, 2 and 4 are in the same places.
@@ -382,7 +403,8 @@ This is the last of three plans. The branch also carries a fix to two of the car
 
 - [ ] **Step 4: Implement**
   - `SidebarPopover` draws `model.popoverContent(for: thread)`. It shares the card's drawing of a `CardContent` by moving those pieces of `SidebarCard` into views both use; the card must draw exactly as before (`SidebarCardTests` and the two captures unchanged).
-  - `SidebarView` owns one `PopoverHover` per window (`@State`). `SidebarList` passes each row's hover, click and "Show details" to it, calls `rowsChanged` when its items or the selection change, and `dismiss()` when the list scrolls (`onScrollGeometryChange` on the sidebar's scroll view) and when the window stops being key (`controlActiveState`). A task keyed on `hover.deadline` sleeps until it and calls `tick`.
+  - The window's `SidebarPeek` holds the one `PopoverHover`. `SidebarList` passes each row's hover, click and "Show details" to it, calls `rowsChanged` when its items or the selection change, and `dismiss()` when the list scrolls (`onScrollGeometryChange` on the sidebar's scroll view) and when the window stops being key (`controlActiveState`). Each row reports its fill's frame in the global space. A task keyed on `hover.deadline` sleeps until it and calls `tick`.
+  - `SidebarPopoverLayer` draws `hover.shown`'s thread at `PopoverPlacement.place`, reports the pointer over the popover to `hover`, and is hit-tested only where the popover is.
   - The one popover shows `hover.shown`'s thread. Showing a thread calls `model.beginPeek`, and ceasing to show it `model.endPeek`, exactly once each, including when the window closes.
   - The popover's own hold: an `AnswerHold` that notes the pair (thread id, `PopoverContent`); its answers are disabled while it holds or while the list's hold is on.
   - A click on the row dismisses the popover and opens the thread as before. Open, Review and Answer in the popover open the thread and dismiss it.
@@ -419,7 +441,7 @@ This is the last of three plans. The branch also carries a fix to two of the car
 - [ ] **Step 3: The gate.** `./Scripts/generate-project.sh`; both `xcodebuild` builds from AGENTS.md; the tracked-files lint; CI's three `swift test` processes exactly as `.github/workflows/ci.yml`'s Test step runs them (with `B4APP_TEST_POSTGRES_DIR` under `$TMPDIR`, and the cluster stopped afterwards); `./Scripts/test-ios-layout.sh`; `Scripts/docs-index.sh --check`. Keep each command's last result line.
 
 - [ ] **Step 4: The records.**
-  - `docs/decisions/D-NNN-sidebar-popover.md` (`Scripts/docs-index.sh --next` for the number, which may change when the pull request opens): the popover, the brief's details, the calls in "Calls made here that the owner has not seen", and the mechanism that stands. It amends D-342 (never edit D-342's file).
+  - `docs/decisions/D-NNN-sidebar-popover.md` (`Scripts/docs-index.sh --next` for the number, which may change when the pull request opens): the popover, the brief's details, the calls in "Calls made here that the owner has not seen", the owner's choice of the mockup's drawn chrome over the system popover, the mechanism that stands, and the popover's shadow as the exception to D-036 the design names. It amends D-342 (never edit D-342's file).
   - `docs/verification/2026-12-22-sidebar-popover.md`: the gate's result lines, the look's findings, and what was not seen. It also covers the answer-guard fix on this branch.
   - `docs/milestones.md`: one line for the popover, with implemented and fixture-tested as they stand.
   - `AGENTS.md`'s "The Mac's list" paragraph: the popover's files and rules; drop the sentence that says the popover is the design's third plan.
