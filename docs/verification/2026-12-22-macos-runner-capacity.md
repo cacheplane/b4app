@@ -34,3 +34,20 @@ The latter's third attempt hit the cap. In [51015122159](https://github.com/cach
 the classifier distinguished a real package failure from an unassigned app job.
 No historical runs were restarted. The retry workflow runs from the default
 branch, so replay does not demonstrate a live automatic second retry.
+
+### Queue follow-up
+
+The [first hosted combined job](https://github.com/cacheplane/b4app/actions/runs/51106293763/job/157831092560)
+passed both builds, the smoke suite and artifact upload in 406 seconds. On that
+PR revision, the first attempt lost all three Macs. After the automatic retry
+lost the package and layout jobs, running the new script locally with
+`--expected-attempt 2 --apply` retried only those failures and their gate.
+The package job needed one further manual retry after another unassigned runner.
+
+A [subsequent queue run](https://github.com/cacheplane/b4app/actions/runs/51133327044/job/157912308796)
+on the updated base hit a sidebar test failure. The model sets the answer to
+waiting before the transport records it. Delaying the scripted transport by
+500 ms reproduced the zero count in the accessibility test. Waiting for its
+call log notification passed with the same delay. The temporary delay was
+removed. Both sidebar checks that count the answer now wait for the call and
+still require exactly one.
