@@ -48,6 +48,23 @@ extension WorkspaceModel {
       now: now())
   }
 
+  /// What the thread's popover says and offers now. Whether the thread needs the owner is the list's own
+  /// rule, so a row and its popover agree.
+  func popoverContent(for thread: ConversationThread) -> PopoverContent {
+    let needsOwner = SidebarLayout.needsOwner(thread, heldCard: heldCardThreadId)
+    return PopoverContent.of(
+      PopoverContent.Input(
+        thread: thread, state: state(of: thread), needsOwner: needsOwner,
+        card: needsOwner ? cardContent(for: thread) : nil, details: brief(for: thread.id)?.details,
+        project: environments.first { $0.id == thread.environmentId }?.displayName,
+        agent: connection(id: thread.connectionId)?.label, now: now()))
+  }
+
+  /// The popover's Archive and Unarchive.
+  func archiveFromList(_ thread: ConversationThread, archived: Bool) async {
+    await updateThread(id: thread.id, archived: archived)
+  }
+
   /// How the shown request's connection takes an answer, decided as the thread's own request card
   /// decides it.
   func cardRuntime(_ thread: ConversationThread, shown: RuntimeRequest?) -> CardRuntime {
