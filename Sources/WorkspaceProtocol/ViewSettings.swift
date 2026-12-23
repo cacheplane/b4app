@@ -6,44 +6,34 @@ import Foundation
 /// here (and stays in the row, since a write names only the fields it changes).
 public struct ViewSettings: Codable, Sendable, Equatable {
   public enum Arrangement: String, Codable, Sendable, CaseIterable { case needsYouFirst, byEnvironment }
-  /// Where the threads that do not need you go.
-  public enum QuietThreads: String, Codable, Sendable, CaseIterable { case shown, collapsed, hidden }
 
   /// Default `.needsYouFirst`.
   public var arrangement: Arrangement
-  /// Where the threads that do not need you go; default `.shown`.
-  public var quietThreads: QuietThreads
   /// Default false.
   public var showArchived: Bool
 
   /// The id of the one row.
   public static let rowId = "view"
 
-  public init(
-    arrangement: Arrangement = .needsYouFirst, quietThreads: QuietThreads = .shown,
-    showArchived: Bool = false
-  ) {
+  public init(arrangement: Arrangement = .needsYouFirst, showArchived: Bool = false) {
     self.arrangement = arrangement
-    self.quietThreads = quietThreads
     self.showArchived = showArchived
   }
 
-  /// The stored text values read leniently: nil or unknown is the default. The old `quietThreads`
-  /// values `small` and `tiny` read as `.shown`. A stored `density` column is read by nothing.
-  public init(arrangement: String?, quietThreads: String?, showArchived: Bool?) {
+  /// The stored values read leniently: nil or unknown is the default. The row's retired columns
+  /// (`SyncColumns` names them) are read by nothing.
+  public init(arrangement: String?, showArchived: Bool?) {
     self.init(
       arrangement: arrangement.flatMap(Arrangement.init(rawValue:)) ?? .needsYouFirst,
-      quietThreads: quietThreads.flatMap(QuietThreads.init(rawValue:)) ?? .shown,
       showArchived: showArchived ?? false)
   }
 
-  private enum CodingKeys: String, CodingKey { case arrangement, quietThreads, showArchived }
+  private enum CodingKeys: String, CodingKey { case arrangement, showArchived }
 
   public init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     self.init(
       arrangement: (try? container.decodeIfPresent(String.self, forKey: .arrangement)) ?? nil,
-      quietThreads: (try? container.decodeIfPresent(String.self, forKey: .quietThreads)) ?? nil,
       showArchived: (try? container.decodeIfPresent(Bool.self, forKey: .showArchived)) ?? nil)
   }
 }

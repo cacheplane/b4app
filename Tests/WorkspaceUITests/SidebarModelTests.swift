@@ -119,6 +119,43 @@ private func connected(_ transport: ScriptedTransport) async throws -> Workspace
     #expect(!ids(layout(model)).contains("card-fa"))
   }
 
+  /// At a compact width the thread covers the list, so no card can leave from under the finger: the
+  /// failure the owner opened is a row when the list is back.
+  @Test func aCompactWidthHoldsNoCard() async throws {
+    let transport = ScriptedTransport()
+    transport.set(threads: [failed("fa"), quiet("q")])
+    transport.setRead(read(failed("fa")))
+    let model = try await connected(transport)
+    model.tabsEnabled = true
+    await model.openThread(id: "fa")
+    #expect(model.heldCardThreadId == nil)
+
+    let readFailed = failed("fa", read: true)
+    transport.setRead(read(readFailed))
+    transport.emit(try .threadUpdated(readFailed))
+    try await waitUntil("read") { model.threads.first { $0.id == "fa" }?.readTurnId == "u-fa" }
+    #expect(model.heldCardThreadId == nil)
+    #expect(ids(layout(model)).contains("row-fa"))
+    #expect(!ids(layout(model)).contains("card-fa"))
+  }
+
+  /// An iPad that goes back to showing both columns holds the selected card again, and one that turns
+  /// compact lets it go.
+  @Test func leavingACompactWidthHoldsAgain() async throws {
+    let transport = ScriptedTransport()
+    transport.set(threads: [failed("fa"), quiet("q")])
+    transport.setRead(read(failed("fa")))
+    let model = try await connected(transport)
+    model.tabsEnabled = true
+    await model.openThread(id: "fa")
+    try #require(model.heldCardThreadId == nil)
+
+    model.tabsEnabled = false
+    #expect(model.heldCardThreadId == "fa")
+    model.tabsEnabled = true
+    #expect(model.heldCardThreadId == nil)
+  }
+
   @Test func selectingARowHoldsNoCard() async throws {
     let transport = ScriptedTransport()
     transport.set(threads: [approving("ap"), quiet("q")])
@@ -247,18 +284,6 @@ private func connected(_ transport: ScriptedTransport) async throws -> Workspace
     model.connectionFilter = "c1"
     #expect(layout(model).counts.needYou == 1)
     #expect(!ids(layout(model)).contains("card-a2"))
-  }
-
-  @Test func theLayoutIgnoresTheQuietThreadsSetting() async throws {
-    let transport = ScriptedTransport()
-    transport.set(threads: [approving("ap"), quiet("q")])
-    let model = try await connected(transport)
-    let shown = layout(model)
-    for setting in [ViewSettings.QuietThreads.collapsed, .hidden] {
-      transport.emit(try .viewSettingsChanged(ViewSettings(quietThreads: setting)))
-      try await waitUntil("setting") { model.viewSettings.quietThreads == setting }
-      #expect(layout(model) == shown)
-    }
   }
 
   @Test func aCardAsksForAttentionUntilItsThreadIsOpened() async throws {

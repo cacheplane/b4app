@@ -320,10 +320,12 @@ public final class WorkspaceModel {
   }
   /// Set by the iOS root view while the width is compact (the iPhone, and an iPad at compact width);
   /// false on the Mac and at a regular width, where every tab path does nothing. Turning it on reads
-  /// the stored tabs (`startTabs`).
+  /// the stored tabs (`startTabs`) and releases the held card; turning it off holds the selected card
+  /// again (`holdSelectedCard`).
   var tabsEnabled = false {
     didSet {
       guard tabsEnabled != oldValue else { return }
+      holdSelectedCard(restart: true)
       tabDestination = nil
       if tabsEnabled { startTabs() }
       neighboursChanged()
@@ -455,14 +457,16 @@ public final class WorkspaceModel {
   var dismissedCards: [String: String] = [:]
   /// The selected thread, once it has been a card while selected: the sidebar keeps it a card while it
   /// stays selected, even once opening it (or coming back to the window) has read a failure, and
-  /// releases it when the selection moves or the owner hides the card (`holdSelectedCard`).
+  /// releases it when the selection moves or the owner hides the card (`holdSelectedCard`). Always nil
+  /// at a compact width.
   private(set) var heldCardThreadId: String?
   /// Which listed threads have just entered the top list, fed on every change to the list
   /// (`noteThreadList`). Observed, so a row redraws when its thread arrives.
   private var arrivals = ArrivalTracker()
-  /// Set when the account's rows are forgotten: the next snapshot is a new list, not a change to one,
-  /// so it starts the tracker afresh (decision 9: nothing traces when the list is rebuilt after sign-in).
-  @ObservationIgnored private var arrivalsAwaitSnapshot = false
+  /// Set at launch and when the account's rows are forgotten: the next snapshot is a new list, not a
+  /// change to one, so it starts the tracker afresh (decision 9: nothing traces when the list is rebuilt
+  /// after sign-in), even when the settings shown just before it recorded a list with no threads.
+  @ObservationIgnored private var arrivalsAwaitSnapshot = true
   /// This device's small choices (the last model and permission a new thread used); `UserDefaults`
   /// in the apps, which pass it to `init`, and in memory otherwise, so a test never shares the test
   /// runner's defaults with another. Never synced.
@@ -701,14 +705,7 @@ public final class WorkspaceModel {
   /// quiet, pinned first and then newest activity first inside each (`Attention.ordered`).
   public var orderedThreads: [ConversationThread] { Attention.ordered(filtered(archived: false)) }
 
-  /// What the list draws: the threads under the connection filter, arranged by the view settings.
-  var listLayout: ListLayout {
-    ListLayout.build(
-      threads: threads.filter { connectionFilter == nil || $0.connectionId == connectionFilter },
-      environments: environments, settings: viewSettings, selection: listSelection)
-  }
-
-  /// The selected thread and its hold, as the list ranks and sizes rows by them.
+  /// The selected thread and its hold, as the list ranks rows by them.
   var listSelection: ListLayout.Selection? {
     selectedThreadId.map { ListLayout.Selection(threadId: $0, held: selectionHold) }
   }
@@ -728,12 +725,15 @@ public final class WorkspaceModel {
   }
 
   /// Takes the card hold whenever the selected thread is a card, on a new selection and on every change
-  /// to the list; `restart` (a new selection, or none) releases the old hold first. Only a change of
-  /// selection or hiding the card (`releaseHeldCard`) releases it, so a failure that lands on the
-  /// selected thread while the window is inactive keeps its card once the owner comes back and reads it.
+  /// to the list; `restart` (a new selection, or none, or a change of width) releases the old hold first.
+  /// Only a change of selection, hiding the card (`releaseHeldCard`) or turning compact releases it, so a
+  /// failure that lands on the selected thread while the window is inactive keeps its card once the owner
+  /// comes back and reads it. At a compact width (`tabsEnabled`) nothing is held: the thread covers the
+  /// list, so its card cannot leave from under the finger.
   private func holdSelectedCard(restart: Bool = false) {
     var held = restart ? nil : heldCardThreadId
-    if held == nil, let id = selectedThreadId, let thread = threads.first(where: { $0.id == id }),
+    if held == nil, !tabsEnabled, let id = selectedThreadId,
+      let thread = threads.first(where: { $0.id == id }),
       SidebarLayout.isCard(thread, dismissed: dismissedCardIds, heldCard: nil)
     {
       held = id
@@ -1493,8 +1493,6 @@ public final class WorkspaceModel {
   }
 
   /// Feeds the tracker the states of the list as it now shows (`orderedThreads`, under the filters).
-  /// Stowed threads (Collapsed, Hidden) are in it: one that starts needing the owner arrives in the top
-  /// list, and one that only moves between the stowed set and the lower list changes no state.
   /// Called once per change to `threads`. `asBaseline` records the list without tracing anything: the
   /// owner's own action (Mark as Unread, a mark-read rollback, unarchiving) or a change to which
   /// threads the filter shows is not an arrival, and another thread's live trace goes on.
@@ -1701,10 +1699,6 @@ public final class WorkspaceModel {
     await setViewSetting(\.arrangement, arrangement, ViewSettingsSet.Params(arrangement: arrangement))
   }
 
-  public func setQuietThreads(_ quietThreads: ViewSettings.QuietThreads) async {
-    await setViewSetting(\.quietThreads, quietThreads, ViewSettingsSet.Params(quietThreads: quietThreads))
-  }
-
   public func setShowArchived(_ showArchived: Bool) async {
     await setViewSetting(\.showArchived, showArchived, ViewSettingsSet.Params(showArchived: showArchived))
   }
@@ -1771,12 +1765,9 @@ public final class WorkspaceModel {
   /// the arrival tracker starts afresh from it, as on a filter change.
   private func showViewSettings(_ settings: ViewSettings) {
     viewSettingsChanges += 1
-    let old = viewSettings
-    guard settings != old else { return }
+    guard settings != viewSettings else { return }
     viewSettings = settings
-    if settings.arrangement != old.arrangement || settings.showArchived != old.showArchived {
-      rebaseArrivals()
-    }
+    rebaseArrivals()
   }
 
   // MARK: - Environments

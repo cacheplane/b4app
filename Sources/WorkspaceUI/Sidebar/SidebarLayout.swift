@@ -1,7 +1,7 @@
 import Foundation
 import WorkspaceProtocol
 
-/// The three filters the Mac sidebar's tiles apply to its list.
+/// The three filters the count tiles apply to the thread list.
 enum SidebarFilter: String, CaseIterable, Sendable {
   case needYou, working, finished
 
@@ -42,7 +42,7 @@ enum SidebarFilter: String, CaseIterable, Sendable {
   }
 }
 
-/// What the Mac sidebar draws, as one flat list of items from the threads and the settings: the cards
+/// What the sidebar draws, as one flat list of items from the threads and the settings: the cards
 /// for the threads that need the owner, then the rows in their sections or under their project
 /// headings, the gaps between them, and the counts the tiles show. The views only draw it.
 struct SidebarLayout: Equatable {
@@ -110,14 +110,12 @@ struct SidebarLayout: Equatable {
     var selection: ListLayout.Selection?
     /// Group ids.
     var collapsed: Set<String>
+    /// Whose gaps the list has.
+    var metrics: SidebarMetrics = .current
   }
 
   var counts: Counts
   var items: [Item]
-
-  static let cardsGap: CGFloat = 8
-  static let sectionGap: CGFloat = 14
-  static let archivedGap: CGFloat = 24
 
   /// Whether the thread needs the owner here: by `Attention.needsOwner`, or it is the held card and
   /// failed, a failure the owner is reading.
@@ -166,7 +164,7 @@ struct SidebarLayout: Equatable {
       body += top.map { .row($0, rank: rank($0)) }
       var above = hasCards || !top.isEmpty
       for (id, section) in [("gap-working", working), ("gap-quiet", quiet)] where !section.isEmpty {
-        if above { body.append(.gap(id: id, height: sectionGap)) }
+        if above { body.append(.gap(id: id, height: input.metrics.sectionGap)) }
         body += section.map { .row($0, rank: rank($0)) }
         above = true
       }
@@ -180,13 +178,13 @@ struct SidebarLayout: Equatable {
         if !collapsed { body += group.threads.map { .row($0, rank: Attention.state(of: $0)) } }
       }
     }
-    if hasCards && !body.isEmpty { items.append(.gap(id: "gap-cards", height: cardsGap)) }
+    if hasCards && !body.isEmpty { items.append(.gap(id: "gap-cards", height: input.metrics.cardsGap)) }
     items += body
 
     if input.showArchived && input.filter == nil {
       let archived = ListLayout.newestFirst(input.threads.filter(\.archived))
       if !archived.isEmpty {
-        if !items.isEmpty { items.append(.gap(id: "gap-archived", height: archivedGap)) }
+        if !items.isEmpty { items.append(.gap(id: "gap-archived", height: input.metrics.archivedGap)) }
         items += archived.map { .row($0, rank: Attention.state(of: $0)) }
       }
     }

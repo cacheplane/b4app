@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 
 @testable import WorkspaceUI
@@ -200,6 +201,220 @@ import Testing
     #expect(next(after: 0.8) == 1.45)
     #expect(next(after: 1.5) == 3.9)
     #expect(next(after: 4) == nil)
+  }
+
+  // MARK: While the list is covered or the app is away
+
+  private static let start = Date(timeIntervalSince1970: 1_000)
+  private static func at(_ seconds: TimeInterval) -> Date { start.addingTimeInterval(seconds) }
+  private static let covered = ListPresence(covered: true)
+  private static let inactive = ListPresence(active: false)
+
+  @Test func theMacsPresenceIsAlwaysInFront() {
+    let presence = ListPresence()
+    #expect(presence.inFront)
+    #expect(presence.since == nil)
+    #expect(EnvironmentValues().listPresence == presence)
+    let arrival = Arrival(threadId: "t", at: Self.start, laps: true)
+    #expect(arrival.shown(by: presence) == arrival)
+  }
+
+  /// A thread closing or the app coming back each bring the list back, and the time is the later one's:
+  /// one of them alone, with the other still away, does not.
+  @Test func theListIsBackOnlyWhenBothAre() {
+    var presence = ListPresence()
+    presence.update(covered: true, now: Self.at(1))
+    #expect(presence == ListPresence(covered: true))
+    presence.update(active: false, now: Self.at(2))
+    presence.update(covered: false, now: Self.at(3))
+    #expect(presence == ListPresence(active: false))
+    presence.update(active: true, now: Self.at(4))
+    #expect(presence == ListPresence(since: Self.at(4)))
+    presence.update(covered: false, active: true, now: Self.at(5))
+    #expect(presence == ListPresence(since: Self.at(4)), "Saying the same again is not a return")
+    presence.update(covered: true, now: Self.at(6))
+    #expect(presence == ListPresence(covered: true, since: Self.at(4)), "Leaving keeps the last return")
+    presence.update(covered: false, now: Self.at(7))
+    #expect(presence == ListPresence(since: Self.at(7)))
+  }
+
+  /// A window widened with a thread open puts the list beside it: the list is back, held no longer.
+  @Test func aWiderWindowUncoversTheList() {
+    var presence = ListPresence()
+    presence.update(covered: true, now: Self.at(1))
+    presence.update(compact: true, now: Self.at(2))
+    #expect(presence == ListPresence(covered: true), "A narrow window's thread still covers it")
+    presence.update(compact: false, now: Self.at(3))
+    #expect(presence == ListPresence(since: Self.at(3)))
+    presence.update(compact: false, now: Self.at(4))
+    #expect(presence == ListPresence(since: Self.at(3)), "A list already in front does not come back")
+  }
+
+  @Test func anArrivalWhileAwayDoesNotLap() {
+    let arrival = Arrival(threadId: "t", at: Self.start, laps: true)
+    #expect(arrival.shown(by: ListPresence(since: Self.at(1))) == nil)
+    #expect(arrival.shown(by: ListPresence(since: Self.start)) == arrival)
+    #expect(arrival.shown(by: ListPresence(since: Self.at(-1))) == arrival)
+    for away in [Self.covered, Self.inactive, ListPresence(covered: true, active: false)] {
+      #expect(!away.inFront)
+      #expect(arrival.shown(by: away) == nil)
+      var back = away
+      back.since = Self.at(-1)
+      #expect(arrival.shown(by: back) == nil)
+    }
+  }
+
+  @Test func aReleaseWhileAwayIsNotDrawn() {
+    let now = Self.start
+    #expect(CalloutEdge.releasedAt(now, presence: ListPresence(), wasInFront: true) == now)
+    #expect(CalloutEdge.releasedAt(now, presence: ListPresence(since: Self.at(-60)), wasInFront: true) == now)
+    #expect(CalloutEdge.releasedAt(now, presence: ListPresence(), wasInFront: false) == .distantPast)
+    #expect(CalloutEdge.releasedAt(now, presence: Self.covered, wasInFront: true) == .distantPast)
+    #expect(CalloutEdge.releasedAt(now, presence: Self.inactive, wasInFront: true) == .distantPast)
+    let since = now.timeIntervalSince(.distantPast)
+    #expect(Self.frame(sinceShown: 20, sinceAcknowledged: since, clock: 1) == .rest)
+  }
+
+  @Test func nothingIsRedrawnWhileTheListIsAway() {
+    for presence in [Self.covered, Self.inactive] {
+      func cadence(
+        shown: TimeInterval = 20, arrival: TimeInterval? = nil, asking: Bool = true,
+        acknowledged: TimeInterval? = nil
+      ) -> CalloutEdge.Cadence {
+        CalloutEdge.cadence(
+          sinceShown: shown, arrivalElapsed: arrival, laps: true, asksForAttention: asking,
+          sinceAcknowledged: acknowledged, reduceMotion: false, visible: presence.inFront)
+      }
+      #expect(cadence(shown: 1, arrival: 1) == .still)
+      #expect(cadence() == .still)
+      #expect(cadence(shown: 0.2) == .still)
+      #expect(cadence(asking: false, acknowledged: 0.2) == .still)
+    }
+  }
+
+  /// The edge's times after `steps`, each what one update of the card brings and when.
+  private static func times(
+    from first: CalloutEdgeTimes.Watched, _ steps: [(TimeInterval, CalloutEdgeTimes.Watched)]
+  ) -> CalloutEdgeTimes {
+    var times = CalloutEdgeTimes(first, now: start)
+    var last = first
+    for (seconds, next) in steps {
+      times.note(next, after: last, now: at(seconds))
+      last = next
+    }
+    return times
+  }
+
+  private static func watched(_ asks: Bool, _ presence: ListPresence) -> CalloutEdgeTimes.Watched {
+    CalloutEdgeTimes.Watched(asks: asks, presence: presence)
+  }
+
+  /// A card whose thread was opened from somewhere else while the list was away is at rest when the list
+  /// returns, however the two changes reach the card.
+  @Test func aCardOpenedElsewhereIsAtRestWhenTheListReturns() {
+    let front = ListPresence()
+    for away in [Self.covered, Self.inactive] {
+      let back = ListPresence(since: Self.at(60))
+      let orders: [(String, [(TimeInterval, CalloutEdgeTimes.Watched)])] = [
+        ("together", [(30, Self.watched(true, away)), (60, Self.watched(false, back))]),
+        (
+          "the thread first",
+          [(30, Self.watched(true, away)), (40, Self.watched(false, away)), (60, Self.watched(false, back))]
+        ),
+        (
+          "the list first",
+          [
+            (30, Self.watched(true, away)), (60, Self.watched(true, back)),
+            (60.02, Self.watched(false, back)),
+          ]
+        ),
+        ("away and back unseen", [(60, Self.watched(false, back))]),
+        ("away with it", [(30, Self.watched(false, away)), (60, Self.watched(false, back))]),
+      ]
+      for (name, steps) in orders {
+        let times = Self.times(from: Self.watched(true, front), steps)
+        #expect(times.acknowledgedAt == .distantPast, "\(name)")
+        #expect(times.shownAt == Self.start, "\(name)")
+      }
+    }
+  }
+
+  /// Opening a card in front of the owner is released as it always was, and the list leaving during the
+  /// release ends it.
+  @Test func aCardOpenedInFrontIsReleased() {
+    let front = ListPresence()
+    let opened = Self.times(from: Self.watched(true, front), [(30, Self.watched(false, front))])
+    #expect(opened.acknowledgedAt == Self.at(30))
+    #expect(opened.shownAt == Self.start)
+    let covered = Self.times(
+      from: Self.watched(true, front),
+      [(30, Self.watched(false, front)), (30.2, Self.watched(false, Self.covered))])
+    #expect(covered.acknowledgedAt == .distantPast)
+    // Long after the list came back it is the owner's own opening again.
+    let back = ListPresence(since: Self.at(60))
+    let later = Self.times(
+      from: Self.watched(true, front),
+      [
+        (30, Self.watched(true, Self.covered)), (60, Self.watched(true, back)),
+        (62, Self.watched(false, back)),
+      ])
+    #expect(later.acknowledgedAt == Self.at(62))
+  }
+
+  /// A card seen before the list left goes on where it was: no new line, hold or lap.
+  @Test func aCardStillAskingWhenTheListReturnsGoesOn() {
+    let back = ListPresence(since: Self.at(60))
+    let times = Self.times(
+      from: Self.watched(true, ListPresence()),
+      [(30, Self.watched(true, Self.covered)), (60, Self.watched(true, back))])
+    #expect(times.acknowledgedAt == nil)
+    #expect(times.shownAt == Self.start)
+  }
+
+  /// A card that began asking while the list was away begins when the list returns, at the hold rather
+  /// than already breathing.
+  @Test func aCardThatBeganAskingWhileAwayBeginsWhenTheListReturns() {
+    let back = ListPresence(since: Self.at(60))
+    // It came on screen while the app was away.
+    let new = Self.times(from: Self.watched(true, Self.inactive), [(60, Self.watched(true, back))])
+    #expect(new.shownAt == Self.at(60))
+    #expect(new.acknowledgedAt == nil)
+    // It was there, at rest, and asked while the app was away, or in the update the list returned.
+    let front = Self.watched(false, ListPresence())
+    let asked = Self.times(
+      from: front,
+      [
+        (30, Self.watched(false, Self.inactive)), (40, Self.watched(true, Self.inactive)),
+        (60, Self.watched(true, back)),
+      ])
+    #expect(asked.shownAt == Self.at(60))
+    #expect(asked.acknowledgedAt == nil)
+    let together = Self.times(
+      from: front, [(30, Self.watched(false, Self.covered)), (60, Self.watched(true, back))])
+    #expect(together.shownAt == Self.at(60))
+    #expect(together.acknowledgedAt == nil)
+    // Away once more, it has been seen and goes on.
+    let again = Self.times(
+      from: Self.watched(true, Self.inactive),
+      [
+        (60, Self.watched(true, back)), (70, Self.watched(true, Self.inactive)),
+        (80, Self.watched(true, ListPresence(since: Self.at(80)))),
+      ])
+    #expect(again.shownAt == Self.at(60))
+  }
+
+  /// The Mac's card, whose list never leaves: only what it asks moves its times.
+  @Test func theMacsTimesFollowTheCardAlone() {
+    let front = ListPresence()
+    let first = Self.times(from: Self.watched(true, front), [])
+    #expect(first.shownAt == Self.start)
+    #expect(first.acknowledgedAt == nil)
+    let atRest = Self.times(from: Self.watched(false, front), [])
+    #expect(atRest.acknowledgedAt == .distantPast)
+    let again = Self.times(
+      from: Self.watched(true, front), [(5, Self.watched(false, front)), (9, Self.watched(true, front))])
+    #expect(again.acknowledgedAt == nil)
+    #expect(again.shownAt == Self.at(9))
   }
 
   /// The values `ArrivalTrackerTests` pins, so sharing the light's drawing changed nothing on a row.

@@ -2,9 +2,10 @@ import Foundation
 import WorkspaceProtocol
 
 extension WorkspaceModel {
-  /// What the Mac sidebar draws: the threads under the connection filter, arranged by the view
-  /// settings, with the cards the owner hid left as rows and the held failed card kept. The quiet
-  /// threads setting plays no part; the tiles' `filter` narrows the list and never the selection.
+  /// What the sidebar draws: the threads under the connection filter, arranged by the view
+  /// settings, with the cards the owner hid left as rows and the held failed card kept (none is held at
+  /// a compact width), and this platform's gaps. The tiles' `filter` narrows the list and never the
+  /// selection.
   func sidebarLayout(filter: SidebarFilter?, collapsed: Set<String>) -> SidebarLayout {
     SidebarLayout.build(
       SidebarLayout.Input(
@@ -107,6 +108,40 @@ extension WorkspaceModel {
       selectedThreadId = thread.id
       showDetail()
       await openThread(id: thread.id)
+    }
+  }
+
+  /// The display name of the environment a thread belongs to; nil for "No folder".
+  func environmentName(for thread: ConversationThread) -> String? {
+    guard let id = thread.environmentId else { return nil }
+    return environments.first { $0.id == id }?.displayName
+  }
+
+  /// A read reply exists to un-read only when the thread has a latest turn, it ended, and it was read:
+  /// quiet, or failed and read (a failure stays failed once read, but un-reading it puts it back in
+  /// the badge).
+  func canMarkUnread(_ thread: ConversationThread) -> Bool {
+    guard let latest = thread.activity?.latestTurnId else { return false }
+    let state = state(of: thread)
+    return state == .quiet || (state == .failed && thread.readTurnId == latest)
+  }
+
+  /// Environments for menus (the phone's "Edit Environment", the composer's places): the one with the
+  /// newest thread activity first, environments without threads last by name.
+  var filterEnvironments: [WorkEnvironment] {
+    var newest: [String: String] = [:]
+    for thread in threads {
+      guard let id = thread.environmentId else { continue }
+      let at = thread.activity?.lastActivityAt ?? thread.createdAt
+      if at > (newest[id] ?? "") { newest[id] = at }
+    }
+    return environments.sorted { lhs, rhs in
+      switch (newest[lhs.id], newest[rhs.id]) {
+      case (let l?, let r?) where l != r: return l > r
+      case (_?, nil): return true
+      case (nil, _?): return false
+      default: return (lhs.displayName, lhs.id) < (rhs.displayName, rhs.id)
+      }
     }
   }
 }

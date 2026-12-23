@@ -12,7 +12,7 @@
   @Suite(.serialized) @MainActor struct SidebarCardTests {
     /// A card as the sidebar draws it: the column's 10 pt padding around it, 240 pt wide.
     private static func inColumn(_ card: SidebarCard) -> some View {
-      card.padding(.horizontal, ThreadRow.sidebarPadding).frame(width: LLA.Metrics.sidebarWidth)
+      card.padding(.horizontal, SidebarRow.sidebarPadding).frame(width: LLA.Metrics.sidebarWidth)
     }
 
     private static func height(_ card: SidebarCard) -> CGFloat {
@@ -106,7 +106,7 @@
       let ask = "Run the migration against staging?"
       for id in ["approving", "asks", "failed"] {
         let thread = try #require(model.threads.first { $0.id == id })
-        let label = ThreadRow.accessibilityLabel(model: model, thread: thread)
+        let label = SidebarRow.accessibilityLabel(model: model, thread: thread)
         for content in [nil, CardContent.fallback(reason: ask)] {
           let screen = HostedScreen(
             Self.inColumn(
@@ -168,13 +168,13 @@
     /// reach 2 pt past its frame), and only its bottom is cut where the reveal has reached.
     @Test func aCardPartWayOpenKeepsItsSides() async throws {
       // The reveal's clip reaches to the sidebar's gutter sideways.
-      #expect(Reveal.sideReach == ThreadRow.sidebarPadding)
+      #expect(Reveal.sideReach == SidebarRow.sidebarPadding)
       let model = try await ListFixture.model()
       let thread = try #require(model.threads.first { $0.id == "asks" })
       let full = Self.height(SidebarCard(model: model, thread: thread, project: nil, edge: .rest))
       let opening = SidebarCard(model: model, thread: thread, project: nil, edge: .rest)
         .modifier(Reveal(fraction: 0.5))
-        .padding(.horizontal, ThreadRow.sidebarPadding)
+        .padding(.horizontal, SidebarRow.sidebarPadding)
         .frame(width: LLA.Metrics.sidebarWidth, height: full, alignment: .top)
       let y = full / 4
       for (scheme, fill) in [(ColorScheme.light, LLA.Palette.bg), (.dark, LLA.Palette.surfaceRaised)] {
@@ -230,10 +230,13 @@
 
     // MARK: The brief
 
+    /// The card's fill starts at x 8: the sidebar's padding, less what the fill reaches past it.
+    private static let fillStart = SidebarRow.sidebarPadding + SidebarMetrics.mac.fillPadding
+
     /// The width the text under the header has in the sidebar's fixed 240 pt column: the card's fill
     /// from x 8 to 232, less its padding and the indent under the title.
     private static let textWidth =
-      LLA.Metrics.sidebarWidth - 2 * ThreadRow.fillInset - 2 * SidebarCard.padding - SidebarCard.indent
+      LLA.Metrics.sidebarWidth - 2 * fillStart - 2 * SidebarCard.padding - SidebarCard.indent
 
     private static func fitted<V: View>(_ view: V, width: CGFloat? = nil) -> CGSize {
       let host = NSHostingView(rootView: view.frame(width: width, alignment: .leading))
@@ -428,7 +431,7 @@
       let card = SidebarCard(model: model, thread: thread, project: nil, content: content, edge: .rest)
       let y = Self.height(card) - SidebarCard.padding - SidebarCard.buttonHeight / 2
       // The button row starts at the card's x 8, its padding and the indent.
-      let start = ThreadRow.fillInset + SidebarCard.padding + SidebarCard.indent
+      let start = Self.fillStart + SidebarCard.padding + SidebarCard.indent
       for (scheme, cardFill) in [(ColorScheme.light, LLA.Palette.bg), (.dark, LLA.Palette.surfaceRaised)] {
         let drawn = Self.inColumn(card)
         let capsule = try #require(
@@ -522,7 +525,7 @@
       }
       // The first button: its leading edge is the title's, and its line is the card's last.
       let button = CGPoint(
-        x: ThreadRow.sidebarPadding + SidebarCard.padding + SidebarCard.indent + 20,
+        x: SidebarRow.sidebarPadding + SidebarCard.padding + SidebarCard.indent + 20,
         y: Self.height(
           SidebarCard(model: model, thread: thread, project: nil, content: Self.command(), edge: .rest))
           - SidebarCard.padding - SidebarCard.buttonHeight / 2)
@@ -597,7 +600,7 @@
       let shown = ShownContent(.fallback(reason: "Waiting for your approval"))
       let screen = HostedScreen(
         ContentProbe(model: model, thread: thread, shown: shown)
-          .padding(.horizontal, ThreadRow.sidebarPadding).frame(width: LLA.Metrics.sidebarWidth),
+          .padding(.horizontal, SidebarRow.sidebarPadding).frame(width: LLA.Metrics.sidebarWidth),
         size: CGSize(width: 240, height: 200))
       defer { screen.close() }
       try await screen.until("the card") { screen.has("thread-card") }
@@ -605,7 +608,7 @@
       try await screen.until("the command") { screen.label("thread-card")?.contains("npm test") == true }
       // The ask's line, under the header.
       let ask = CGPoint(
-        x: ThreadRow.sidebarPadding + SidebarCard.padding + SidebarCard.indent + 20,
+        x: SidebarRow.sidebarPadding + SidebarCard.padding + SidebarCard.indent + 20,
         y: SidebarCard.padding + SidebarCard.headerHeight + SidebarCard.askSpacing + SidebarCard.askLine / 2)
       var turns = 0
       try await screen.until("the new content to settle") {
@@ -626,7 +629,7 @@
       let given = FaceGiven()
       let host = NSHostingView(
         rootView: FaceProbe(model: model, thread: thread, given: given, content: Self.command())
-          .padding(.horizontal, ThreadRow.sidebarPadding).frame(width: LLA.Metrics.sidebarWidth))
+          .padding(.horizontal, SidebarRow.sidebarPadding).frame(width: LLA.Metrics.sidebarWidth))
       func height() -> CGFloat {
         RunLoop.main.run(until: Date().addingTimeInterval(0.02))
         host.layoutSubtreeIfNeeded()
@@ -749,7 +752,7 @@
       defer { screen.close() }
       try await screen.until("the card") { screen.has("thread-card") }
       let card = try #require(screen.element("thread-card"))
-      let label = ThreadRow.accessibilityLabel(model: model, thread: thread)
+      let label = SidebarRow.accessibilityLabel(model: model, thread: thread)
       #expect(card.label == "\(label), Run the tests?, npm test, in /Users/dev/app, and 2 more, Refused.")
       #expect(card.customActions.map(\.name) == ["Allow once", "Deny", "Hide card"])
       #expect(card.children.isEmpty)

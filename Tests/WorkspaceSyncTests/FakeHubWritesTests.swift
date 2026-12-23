@@ -52,7 +52,7 @@ import WorkspaceProtocol
       SyncChange(
         deviceSeq: 8, wall: 8, table: "viewSettings", rowId: "view", op: "insert", value: .object([:])),
       SyncChange(
-        deviceSeq: 9, wall: 9, table: "viewSettings", rowId: "view", op: "update", column: "quietThreads",
+        deviceSeq: 9, wall: 9, table: "viewSettings", rowId: "view", op: "update", column: "showArchived",
         value: "x"),
     ]
 

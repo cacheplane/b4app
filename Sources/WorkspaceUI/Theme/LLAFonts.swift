@@ -195,16 +195,10 @@ public enum LLAFont {
   public static var tileURL: Font { mono(11, relativeTo: .caption2) }
   /// The task badge's running count.
   public static var badgeCount: Font { mono(11, weight: .semibold, relativeTo: .caption2) }
-  /// A full-size row's status line.
-  static var rowStatus: Font {
-    let metrics = ThreadRowMetrics.current
-    return sans(metrics.statusSize, relativeTo: metrics.statusStyle)
-  }
-
-  /// A full-size row's accessories (the diff, the counts).
+  /// A row's accessories (the background tasks' marker).
   static var rowAccessory: Font {
-    let metrics = ThreadRowMetrics.current
-    return mono(metrics.accessoryText, relativeTo: metrics.accessoryStyle)
+    let metrics = ThreadAccessoryMetrics.current
+    return mono(metrics.text, relativeTo: metrics.style)
   }
 
   /// The composer's draft text: body on the Mac, a step under body on the phone (16 pt, `.callout`),

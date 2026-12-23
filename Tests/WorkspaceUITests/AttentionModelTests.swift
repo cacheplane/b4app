@@ -466,13 +466,14 @@ private struct AttentionDocument: Decodable {
     #expect(try await byEnvironment(transport).map(\.title) == ["b4app"])
   }
 
-  /// The connected model's groups under "By environment".
+  /// The connected model's groups under "By environment", with every card hidden, so a thread that needs
+  /// the owner is a row in its group too.
   private func byEnvironment(_ transport: ScriptedTransport) async throws -> [ListLayout.Group] {
     let model = try await connected(transport)
     transport.emit(try .viewSettingsChanged(ViewSettings(arrangement: .byEnvironment)))
     try await waitUntil("by environment") { model.viewSettings.arrangement == .byEnvironment }
-    guard case .byEnvironment(let groups) = model.listLayout.body else { return [] }
-    return groups
+    for thread in model.threads { model.dismissCard(thread) }
+    return model.sidebarLayout(filter: nil, collapsed: []).groups
   }
 
   @Test func theListIsEveryUnarchivedThreadAndTheArchiveIsApart() async throws {
@@ -488,7 +489,10 @@ private struct AttentionDocument: Decodable {
     let model = try await connected(transport)
     #expect(model.orderedThreads.map(\.id) == ["in-a", "in-b", "loose"])
     // The archive is drawn only while "Show archived" is on.
-    #expect(model.listLayout.archived.isEmpty)
+    #expect(
+      model.sidebarLayout(filter: nil, collapsed: []).items.map(\.id) == [
+        "row-in-a", "row-in-b", "row-loose",
+      ])
   }
 
   @Test func openingAnUnreadThreadMarksItRead() async throws {
@@ -1407,41 +1411,41 @@ private struct AttentionDocument: Decodable {
     await shown.setShowArchived(true)
     #expect(!liveArrival(shown))
 
-    // How quiet threads are drawn changes no list: the trace goes on.
+    // Settings that change neither (another device's older build set a `quietThreads`, which nothing here
+    // reads) change no list: the trace goes on.
     let third = ScriptedTransport()
-    let quiet = try await modelWithALiveTrace(third, others: [])
-    third.emit(try .viewSettingsChanged(ViewSettings(quietThreads: .hidden)))
-    try await waitUntil("quiet hidden") { quiet.viewSettings.quietThreads == .hidden }
-    #expect(liveArrival(quiet))
+    let same = try await modelWithALiveTrace(third, others: [])
+    third.emit(
+      AdapterEvent(
+        kind: .viewSettingsChanged, connectionId: "",
+        payload: [
+          "settings": ["arrangement": "needsYouFirst", "quietThreads": "hidden", "showArchived": false]
+        ]))
+    // Events are applied in order: once this one shows, the settings were taken in.
+    var renamed = try #require(same.threads.first { $0.id == "live" })
+    renamed.title = "Renamed"
+    third.emit(try .threadUpdated(renamed))
+    try await waitUntil("the event after it") { same.threads.contains { $0.title == "Renamed" } }
+    #expect(same.viewSettings == ViewSettings())
+    #expect(liveArrival(same))
   }
 
-  @Test func aStowedThreadThatStartsNeedingYouArrivesInTheTopList() async throws {
+  @Test func aWorkingThreadThatStartsNeedingYouArrivesAsACard() async throws {
     let transport = ScriptedTransport()
     let running = thread("w", activity: activity(turn: "u1", status: .running, at: 2))
     let quiet = thread("q", readTurnId: "u2", activity: activity(turn: "u2", status: .terminal, at: 1))
     transport.set(threads: [running, quiet])
     let model = try await connected(transport)
-    transport.emit(try .viewSettingsChanged(ViewSettings(quietThreads: .collapsed)))
-    try await waitUntil("collapsed") { model.viewSettings.quietThreads == .collapsed }
-    #expect(
-      model.listLayout.body
-        == .needsYouFirst(top: [], lower: .collapsed(count: 2, working: 1, threads: [running, quiet])))
-    // Opening or closing the stowed rows, or drawing them another way, moves no thread into the top list.
-    transport.emit(try .viewSettingsChanged(ViewSettings(quietThreads: .hidden)))
-    try await waitUntil("hidden") { model.viewSettings.quietThreads == .hidden }
+    func ids() -> [String] { model.sidebarLayout(filter: nil, collapsed: []).items.map(\.id) }
+    #expect(ids() == ["row-w", "gap-quiet", "row-q"])
     #expect(model.threads.allSatisfy { model.arrival(for: $0) == nil })
 
-    // The stowed working thread asks for an approval: it is in the top list at once, and it arrived.
+    // The working thread asks for an approval: it is a card at once, and it arrived.
     var asks = running
     asks.activity = activity(pending: 1, approvals: 1, at: 3)
     transport.emit(try .threadUpdated(asks))
     try await waitUntil("asks") { model.threads.contains { $0.id == "w" && model.state(of: $0) == .approve } }
-    guard case .needsYouFirst(let top, let lower) = model.listLayout.body else {
-      Issue.record("needs you first: \(model.listLayout.body)")
-      return
-    }
-    #expect(top.map(\.id) == ["w"])
-    #expect(lower == .hidden(working: []))
+    #expect(ids() == ["card-w", "gap-cards", "gap-quiet", "row-q"])
     #expect(model.arrival(for: asks)?.laps == true)
   }
 
@@ -1470,9 +1474,23 @@ private struct AttentionDocument: Decodable {
     return try await connected(transport)
   }
 
+  /// The threads the list draws first, in its order: the cards, then the rows ranked approve, reply,
+  /// failed or finished.
   private func topList(_ model: WorkspaceModel) -> [String] {
-    guard case .needsYouFirst(let top, _) = model.listLayout.body else { return [] }
-    return top.map(\.id)
+    model.sidebarLayout(filter: nil, collapsed: []).items.compactMap { item in
+      switch item {
+      case .card(let thread, _): thread.id
+      case .row(let thread, let rank) where rank.isTopList: thread.id
+      default: nil
+      }
+    }
+  }
+
+  /// The working and quiet rows under them.
+  private func lowerList(_ model: WorkspaceModel) -> [String] {
+    model.sidebarLayout(filter: nil, collapsed: []).items.compactMap { item in
+      if case .row(let thread, let rank) = item, !rank.isTopList { thread.id } else { nil }
+    }
   }
 
   @Test func aFinishedThreadOpenedAndReadKeepsItsSlotUntilTheSelectionMoves() async throws {
@@ -1496,11 +1514,7 @@ private struct AttentionDocument: Decodable {
     // itself or any row that shifted.
     await model.openThread(id: "q")
     #expect(topList(model) == ["a", "f"])
-    guard case .needsYouFirst(_, .rows(let lower)) = model.listLayout.body else {
-      Issue.record("Shown: \(model.listLayout.body)")
-      return
-    }
-    #expect(lower.map(\.id) == ["q", "t1"])
+    #expect(lowerList(model) == ["q", "t1"])
     #expect(model.threads.allSatisfy { model.arrival(for: $0) == nil })
   }
 
@@ -1519,11 +1533,7 @@ private struct AttentionDocument: Decodable {
     model.isDetailOnScreen = false
     #expect(model.selectedThreadId == "t1")
     #expect(topList(model) == ["a", "f"])
-    guard case .needsYouFirst(_, .rows(let lower)) = model.listLayout.body else {
-      Issue.record("Shown: \(model.listLayout.body)")
-      return
-    }
-    #expect(lower.map(\.id) == ["q", "t1"])
+    #expect(lowerList(model) == ["q", "t1"])
     #expect(model.threads.allSatisfy { model.arrival(for: $0) == nil })
 
     // Reopened: a fresh hold from its state now (quiet), not the finished one it had.
@@ -1558,7 +1568,7 @@ private struct AttentionDocument: Decodable {
     model.selectedThreadId = "t1"
     #expect(topList(model) == ["a", "f"])
 
-    // A row selects before it opens (`ThreadRow`); the open that follows keeps the same hold.
+    // A row selects before it opens (`openFromSidebar`); the open that follows keeps the same hold.
     model.selectedThreadId = "f"
     await model.openThread(id: "f")
     #expect(model.state(of: try #require(model.threads.first { $0.id == "f" })) == .quiet)
@@ -1580,35 +1590,6 @@ private struct AttentionDocument: Decodable {
     #expect(model.threads.isEmpty)
   }
 
-  @Test func aHeldThreadUnderCollapsedIsNotStowedUntilReleased() async throws {
-    let transport = ScriptedTransport()
-    let model = try await modelWithAFinishedThread(transport)
-    transport.emit(try .viewSettingsChanged(ViewSettings(quietThreads: .collapsed)))
-    try await waitUntil("collapsed") { model.viewSettings.quietThreads == .collapsed }
-    await model.openThread(id: "t1")
-    guard
-      case .needsYouFirst(let top, .collapsed(let count, _, let stowed, let selected, _)) = model.listLayout
-        .body
-    else {
-      Issue.record("Collapsed: \(model.listLayout.body)")
-      return
-    }
-    #expect(top.map(\.id) == ["a", "t1", "f"])
-    #expect(count == 1)
-    #expect(stowed.map(\.id) == ["q"])
-    #expect(selected == nil)
-
-    model.selectedThreadId = nil
-    guard case .needsYouFirst(let after, .collapsed(let count, _, let stowed, nil, _)) = model.listLayout.body
-    else {
-      Issue.record("Collapsed, released: \(model.listLayout.body)")
-      return
-    }
-    #expect(after.map(\.id) == ["a", "f"])
-    #expect(count == 2)
-    #expect(stowed.map(\.id) == ["q", "t1"])
-  }
-
   @Test func aHeldThreadThatAsksAgainMovesUpWithinTheTopList() async throws {
     let transport = ScriptedTransport()
     let model = try await modelWithAFinishedThread(transport)
@@ -1624,31 +1605,35 @@ private struct AttentionDocument: Decodable {
     }
     #expect(topList(model) == ["t1", "a", "f"])
 
-    // The approval answered, it is quiet again; the hold is now approve, so it stays first.
+    // The approval answered, it is quiet again and no longer a card; the hold is now approve, so it leads
+    // the rows under the cards.
     var answered = asks
     answered.activity = activity(turn: "u1", status: .terminal, at: 7)
     transport.emit(try .threadUpdated(answered))
     try await waitUntil("answered") {
       model.threads.contains { $0.id == "t1" && model.state(of: $0) == .quiet }
     }
-    #expect(topList(model) == ["t1", "a", "f"])
+    #expect(topList(model) == ["a", "t1", "f"])
   }
 
-  @Test func underByEnvironmentAHeldThreadKeepsItsPlaceInItsGroup() async throws {
+  /// By environment the hold plays no part, on any platform (D-347, which departs from D-208): a finished
+  /// thread that was opened and read takes its real place in its group at once.
+  @Test func underByEnvironmentTheSelectedThreadTakesItsRealPlace() async throws {
     let transport = ScriptedTransport()
     let model = try await modelWithAFinishedThread(
       transport, environment: "pa", environments: [environment("pa", "Alpha")])
     transport.emit(try .viewSettingsChanged(ViewSettings(arrangement: .byEnvironment)))
     try await waitUntil("by environment") { model.viewSettings.arrangement == .byEnvironment }
     func order() -> [String] {
-      guard case .byEnvironment(let groups) = model.listLayout.body else { return [] }
-      return groups.flatMap(\.threads).map(\.id)
+      model.sidebarLayout(filter: nil, collapsed: []).groups.flatMap(\.threads).map(\.id)
     }
-    #expect(order() == ["a", "t1", "f", "q"])
+    // "a" asks for an approval, so it is a card and in no group.
+    #expect(order() == ["t1", "f", "q"])
     await model.openThread(id: "t1")
-    #expect(order() == ["a", "t1", "f", "q"])
+    #expect(model.selectionHold == .finished)
+    #expect(order() == ["f", "q", "t1"])
     model.selectedThreadId = nil
-    #expect(order() == ["a", "f", "q", "t1"])
+    #expect(order() == ["f", "q", "t1"])
   }
 
   private func liveArrival(_ model: WorkspaceModel) -> Bool {
@@ -1732,7 +1717,7 @@ private struct AttentionDocument: Decodable {
     transport.emit(try .viewSettingsChanged(ViewSettings(arrangement: .byEnvironment)))
     try await waitUntil("by environment") { model.viewSettings.arrangement == .byEnvironment }
     func groups() -> [String: [String]] {
-      guard case .byEnvironment(let groups) = model.listLayout.body else { return [:] }
+      let groups = model.sidebarLayout(filter: nil, collapsed: []).groups
       return Dictionary(uniqueKeysWithValues: groups.map { ($0.title, $0.threads.map(\.id)) })
     }
     #expect(groups()["Alpha"] == ["t1"])

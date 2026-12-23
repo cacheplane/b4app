@@ -73,21 +73,26 @@ extension ButtonStyle where Self == LLAButtonStyle {
 
 /// A row's press (sidebar, thread, menu, and search rows): the row's rounded shape fills
 /// `surfaceRaised` while it is held, so a tap answers at once and nothing moves. A row draws its own
-/// selected fill above this one.
+/// selected fill above this one. `inset` is how far inside the row's sides its shape is, for a row whose
+/// target is wider than its fill.
 public struct LLARowButtonStyle: ButtonStyle {
-  public init() {}
+  let inset: CGFloat
+
+  public init(inset: CGFloat = 0) { self.inset = inset }
 
   public func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .background(
         RoundedRectangle(cornerRadius: LLA.Radius.input, style: .continuous)
           .fill(configuration.isPressed ? LLA.Color.surfaceRaised : .clear)
+          .padding(.horizontal, inset)
       )
   }
 }
 
 extension ButtonStyle where Self == LLARowButtonStyle {
   public static var llaRow: LLARowButtonStyle { LLARowButtonStyle() }
+  public static func llaRow(inset: CGFloat) -> LLARowButtonStyle { LLARowButtonStyle(inset: inset) }
 }
 
 /// A bordered panel: 1 pt rule, radius 16, no shadow.

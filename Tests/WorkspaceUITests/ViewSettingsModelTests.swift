@@ -8,8 +8,7 @@ import WorkspaceProtocol
 /// followed through `viewSettings.changed`, written optimistically with only the field that changed,
 /// and forgotten when the account ends.
 @Suite @MainActor struct ViewSettingsModelTests {
-  private static let stored = ViewSettings(
-    arrangement: .byEnvironment, quietThreads: .hidden, showArchived: true)
+  private static let stored = ViewSettings(arrangement: .byEnvironment, showArchived: true)
 
   private static func reply(_ settings: ViewSettings) throws -> ScriptedTransport.Reply {
     .result(try JSONValue(encoding: settings))
@@ -71,6 +70,22 @@ import WorkspaceProtocol
     await model.disconnect()
   }
 
+  /// The first list is not a change to one, whatever the settings: they are shown before its threads, over
+  /// an empty list, and a thread already waiting there must not arrive at every launch.
+  @Test func theFirstListTracesNothingUnderStoredSettings() async throws {
+    let transport = ScriptedTransport()
+    var waiting = Self.thread("t1")
+    waiting.activity = ThreadActivity(
+      pendingRequests: 1, pendingApprovals: 1, lastActivityAt: "2026-11-11T10:00:00Z")
+    transport.set(threads: [waiting])
+    transport.script(.viewSettingsGet, [try Self.reply(Self.stored)])
+    let model = try await Self.connected(transport)
+    let shown = try #require(model.threads.first)
+    #expect(model.state(of: shown) == .approve)
+    #expect(model.arrival(for: shown) == nil)
+    await model.disconnect()
+  }
+
   /// The settings are read after the snapshot answers, never before: a change from another device made
   /// before the snapshot's sequence is not replayed as an event, so a read sent earlier could show the
   /// settings from before it for good.
@@ -100,57 +115,50 @@ import WorkspaceProtocol
     let transport = ScriptedTransport()
     let model = try await Self.connected(transport)
     transport.script(.viewSettingsSet, [.hold])
-    let write = Task { await model.setQuietThreads(.collapsed) }
+    let write = Task { await model.setArrangement(.byEnvironment) }
     try await waitUntil("the set is out") { transport.heldCount(.viewSettingsSet) == 1 }
     // Shown before the answer.
-    #expect(model.viewSettings.quietThreads == .collapsed)
+    #expect(model.viewSettings.arrangement == .byEnvironment)
     let call = try #require(transport.recorded(.viewSettingsSet).first)
-    #expect(call.params == ["quietThreads": "collapsed"])
+    #expect(call.params == ["arrangement": "byEnvironment"])
     #expect(call.operationId != nil)
     #expect(
-      transport.release(.viewSettingsSet, with: try Self.reply(ViewSettings(quietThreads: .collapsed))))
+      transport.release(.viewSettingsSet, with: try Self.reply(ViewSettings(arrangement: .byEnvironment))))
     await write.value
-    #expect(model.viewSettings == ViewSettings(quietThreads: .collapsed))
+    #expect(model.viewSettings == ViewSettings(arrangement: .byEnvironment))
 
-    // The other two setters send only their own field too.
+    // The other setter sends only its own field too.
     transport.script(
       .viewSettingsSet,
-      [
-        try Self.reply(ViewSettings(arrangement: .byEnvironment, quietThreads: .collapsed)),
-        try Self.reply(
-          ViewSettings(arrangement: .byEnvironment, quietThreads: .collapsed, showArchived: true)),
-      ])
-    await model.setArrangement(.byEnvironment)
+      [try Self.reply(ViewSettings(arrangement: .byEnvironment, showArchived: true))])
     await model.setShowArchived(true)
     #expect(
       transport.recorded(.viewSettingsSet).map(\.params) == [
-        ["quietThreads": "collapsed"], ["arrangement": "byEnvironment"], ["showArchived": true],
+        ["arrangement": "byEnvironment"], ["showArchived": true],
       ])
-    #expect(
-      model.viewSettings
-        == ViewSettings(arrangement: .byEnvironment, quietThreads: .collapsed, showArchived: true))
+    #expect(model.viewSettings == ViewSettings(arrangement: .byEnvironment, showArchived: true))
     await model.disconnect()
   }
 
   @Test func aRefusedSetPutsTheOldValueBack() async throws {
     let transport = ScriptedTransport()
-    transport.script(.viewSettingsGet, [try Self.reply(ViewSettings(quietThreads: .collapsed))])
+    transport.script(.viewSettingsGet, [try Self.reply(ViewSettings(showArchived: true))])
     let model = try await Self.connected(transport)
     transport.script(.viewSettingsSet, [.failure(WorkspaceError(.endpointUnavailable, "The Mac is away."))])
     await model.setArrangement(.byEnvironment)
-    #expect(model.viewSettings == ViewSettings(quietThreads: .collapsed))
+    #expect(model.viewSettings == ViewSettings(showArchived: true))
     // The sidebar's error line says why.
     #expect(model.lastError?.contains("The Mac is away.") == true)
 
     // A refusal puts back only its own field: a change from elsewhere meanwhile stays.
     transport.script(.viewSettingsSet, [.hold])
-    let write = Task { await model.setShowArchived(true) }
+    let write = Task { await model.setShowArchived(false) }
     try await waitUntil("the set is out") { transport.heldCount(.viewSettingsSet) == 1 }
-    transport.emit(try .viewSettingsChanged(ViewSettings(quietThreads: .hidden, showArchived: true)))
-    try await waitUntil("the change") { model.viewSettings.quietThreads == .hidden }
+    transport.emit(try .viewSettingsChanged(ViewSettings(arrangement: .byEnvironment, showArchived: false)))
+    try await waitUntil("the change") { model.viewSettings.arrangement == .byEnvironment }
     transport.release(.viewSettingsSet, with: .failure(WorkspaceError(.internalError, "refused")))
     await write.value
-    #expect(model.viewSettings == ViewSettings(quietThreads: .hidden, showArchived: false))
+    #expect(model.viewSettings == ViewSettings(arrangement: .byEnvironment, showArchived: true))
     await model.disconnect()
   }
 
@@ -160,17 +168,17 @@ import WorkspaceProtocol
     transport.script(.viewSettingsSet, [.hold, .hold])
     let first = Task { await model.setArrangement(.byEnvironment) }
     try await waitUntil("the first set is out") { transport.heldCount(.viewSettingsSet) == 1 }
-    let second = Task { await model.setQuietThreads(.hidden) }
+    let second = Task { await model.setShowArchived(true) }
     try await waitUntil("the second set is out") { transport.heldCount(.viewSettingsSet) == 2 }
-    // The first answer was made before the second set: it still carries the old quietThreads.
+    // The first answer was made before the second set: it still carries the old showArchived.
     transport.release(.viewSettingsSet, with: try Self.reply(ViewSettings(arrangement: .byEnvironment)))
     await first.value
-    #expect(model.viewSettings == ViewSettings(arrangement: .byEnvironment, quietThreads: .hidden))
+    #expect(model.viewSettings == ViewSettings(arrangement: .byEnvironment, showArchived: true))
     transport.release(
-      .viewSettingsSet, with: try Self.reply(ViewSettings(arrangement: .byEnvironment, quietThreads: .hidden))
+      .viewSettingsSet, with: try Self.reply(ViewSettings(arrangement: .byEnvironment, showArchived: true))
     )
     await second.value
-    #expect(model.viewSettings == ViewSettings(arrangement: .byEnvironment, quietThreads: .hidden))
+    #expect(model.viewSettings == ViewSettings(arrangement: .byEnvironment, showArchived: true))
     await model.disconnect()
   }
 
@@ -180,12 +188,12 @@ import WorkspaceProtocol
     transport.script(.viewSettingsSet, [.hold])
     let write = Task { await model.setShowArchived(true) }
     try await waitUntil("the set is out") { transport.heldCount(.viewSettingsSet) == 1 }
-    transport.emit(try .viewSettingsChanged(ViewSettings(quietThreads: .collapsed, showArchived: true)))
-    try await waitUntil("the change") { model.viewSettings.quietThreads == .collapsed }
+    transport.emit(try .viewSettingsChanged(ViewSettings(arrangement: .byEnvironment, showArchived: true)))
+    try await waitUntil("the change") { model.viewSettings.arrangement == .byEnvironment }
     // The answer was made before the other device's change.
     transport.release(.viewSettingsSet, with: try Self.reply(ViewSettings(showArchived: true)))
     await write.value
-    #expect(model.viewSettings == ViewSettings(quietThreads: .collapsed, showArchived: true))
+    #expect(model.viewSettings == ViewSettings(arrangement: .byEnvironment, showArchived: true))
     await model.disconnect()
   }
 
@@ -193,21 +201,22 @@ import WorkspaceProtocol
     let transport = ScriptedTransport()
     let model = try await Self.connected(transport)
     // The overtaken read is made again, and that one sees what the store now holds: the two newer
-    // values, and a field neither of them touched.
-    let current = ViewSettings(arrangement: .byEnvironment, quietThreads: .collapsed)
-    let reread = ViewSettings(
-      arrangement: .byEnvironment, quietThreads: .collapsed, showArchived: true)
-    transport.script(.viewSettingsGet, [.hold, try Self.reply(reread)])
+    // values. (`aReadOvertakenByASetIsReadAgain` has a field nothing newer touched.)
+    let current = ViewSettings(arrangement: .byEnvironment, showArchived: true)
+    let onConnect = transport.recorded(.viewSettingsGet).count
+    transport.script(.viewSettingsGet, [.hold, try Self.reply(current)])
     let read = Task { await model.refreshViewSettings() }
     try await waitUntil("the read is out") { transport.heldCount(.viewSettingsGet) == 1 }
     transport.script(.viewSettingsSet, [try Self.reply(ViewSettings(arrangement: .byEnvironment))])
     await model.setArrangement(.byEnvironment)
     transport.emit(try .viewSettingsChanged(current))
-    try await waitUntil("the change") { model.viewSettings.quietThreads == .collapsed }
+    try await waitUntil("the change") { model.viewSettings.showArchived }
     // The read's row is from before both.
     transport.release(.viewSettingsGet, with: try Self.reply(ViewSettings()))
     await read.value
-    #expect(model.viewSettings == reread)
+    #expect(model.viewSettings == current)
+    // The overtaken read and the one made again.
+    #expect(transport.recorded(.viewSettingsGet).count == onConnect + 2)
     await model.disconnect()
   }
 
@@ -234,50 +243,53 @@ import WorkspaceProtocol
     let transport = ScriptedTransport()
     let model = try await Self.connected(transport)
     transport.script(.viewSettingsSet, [.hold])
-    let set = Task { await model.setQuietThreads(.collapsed) }
+    let set = Task { await model.setArrangement(.byEnvironment) }
     try await waitUntil("the set is out") { transport.heldCount(.viewSettingsSet) == 1 }
     // The store's row from before the set, then the row after it.
     transport.script(
       .viewSettingsGet,
       [
-        try Self.reply(Self.stored),
-        try Self.reply(ViewSettings(quietThreads: .collapsed, showArchived: true)),
+        try Self.reply(ViewSettings(showArchived: true)),
+        try Self.reply(ViewSettings(arrangement: .byEnvironment, showArchived: true)),
       ])
     await model.refreshViewSettings()
-    #expect(model.viewSettings == ViewSettings(quietThreads: .collapsed))
-    transport.release(.viewSettingsSet, with: try Self.reply(ViewSettings(quietThreads: .collapsed)))
+    #expect(model.viewSettings == ViewSettings(arrangement: .byEnvironment))
+    transport.release(.viewSettingsSet, with: try Self.reply(ViewSettings(arrangement: .byEnvironment)))
     await set.value
-    #expect(model.viewSettings == ViewSettings(quietThreads: .collapsed, showArchived: true))
+    #expect(model.viewSettings == ViewSettings(arrangement: .byEnvironment, showArchived: true))
     await model.disconnect()
   }
 
   /// A set still out when its account ends neither holds back the next account's read nor undoes it
-  /// when it finally answers.
+  /// when it finally fails.
   @Test func aSetLeftOutByAnEndedAccountDoesNotHoldTheNextRead() async throws {
     let transport = ScriptedTransport()
     let model = try await Self.connected(transport)
     transport.script(.viewSettingsSet, [.hold])
-    let set = Task { await model.setQuietThreads(.collapsed) }
+    let set = Task { await model.setArrangement(.byEnvironment) }
     try await waitUntil("the set is out") { transport.heldCount(.viewSettingsSet) == 1 }
     model.forgetWorkspace()
-    transport.script(.viewSettingsGet, [try Self.reply(Self.stored)])
+    // The next account has the very value the set asked for, so only the account tells the two apart:
+    // taken for this account's, the refusal would put the old arrangement back over it.
+    let next = ViewSettings(arrangement: .byEnvironment, showArchived: true)
+    transport.script(.viewSettingsGet, [try Self.reply(next)])
     await model.refreshViewSettings()
-    #expect(model.viewSettings == Self.stored)
-    transport.release(.viewSettingsSet, with: try Self.reply(ViewSettings(quietThreads: .collapsed)))
+    #expect(model.viewSettings == next)
+    transport.release(.viewSettingsSet, with: .failure(WorkspaceError(.internalError, "refused")))
     await set.value
-    #expect(model.viewSettings == Self.stored)
+    #expect(model.viewSettings == next)
     await model.disconnect()
   }
 
   @Test func thePhoneReadsTheStoredValuesAndSendsNothing() async throws {
-    let stored = ViewSettings(quietThreads: .collapsed)
+    let stored = ViewSettings(arrangement: .byEnvironment)
     let transport = ScriptedTransport()
     transport.script(.viewSettingsGet, [try Self.reply(stored)])
     let phone = try await Self.connected(transport, phone: true)
     #expect(phone.viewSettings == stored)
-    transport.emit(try .viewSettingsChanged(ViewSettings(quietThreads: .collapsed, showArchived: true)))
+    transport.emit(try .viewSettingsChanged(ViewSettings(arrangement: .byEnvironment, showArchived: true)))
     try await waitUntil("the change") { phone.viewSettings.showArchived }
-    #expect(phone.viewSettings.quietThreads == .collapsed)
+    #expect(phone.viewSettings.arrangement == .byEnvironment)
     // Reading alone never writes.
     #expect(transport.recorded(.viewSettingsSet).isEmpty)
     await phone.disconnect()
@@ -286,20 +298,16 @@ import WorkspaceProtocol
   @Test func choosingOnThePhoneStoresTheValue() async throws {
     let transport = ScriptedTransport()
     let phone = try await Self.connected(transport, phone: true)
-    transport.script(.viewSettingsSet, [try Self.reply(ViewSettings(quietThreads: .collapsed))])
-    await phone.setQuietThreads(.collapsed)
-    #expect(transport.recorded(.viewSettingsSet).map(\.params) == [["quietThreads": "collapsed"]])
-    #expect(phone.viewSettings.quietThreads == .collapsed)
+    transport.script(.viewSettingsSet, [try Self.reply(ViewSettings(arrangement: .byEnvironment))])
+    await phone.setArrangement(.byEnvironment)
+    #expect(transport.recorded(.viewSettingsSet).map(\.params) == [["arrangement": "byEnvironment"]])
+    #expect(phone.viewSettings.arrangement == .byEnvironment)
     await phone.disconnect()
   }
 
-  @Test func quietThreadsIsDisabledByEnvironment() {
-    #expect(!ViewOptions.quietThreadsDisabled(ViewSettings()))
-    #expect(!ViewOptions.quietThreadsDisabled(ViewSettings(quietThreads: .hidden)))
-    #expect(ViewOptions.quietThreadsDisabled(ViewSettings(arrangement: .byEnvironment)))
-    #expect(ViewOptions.title(.needsYouFirst) == "Needs you first")
-    #expect(ViewOptions.title(.byEnvironment) == "By environment")
-    #expect(ViewOptions.quietThreads.map(ViewOptions.title) == ["Shown", "Collapsed", "Hidden"])
+  @Test func theMenuOffersTheTwoArrangements() {
+    #expect(ViewOptions.arrangements == [.needsYouFirst, .byEnvironment])
+    #expect(ViewOptions.arrangements.map(ViewOptions.title) == ["Needs you first", "By environment"])
   }
 
   @Test func signingOutForgetsTheSettings() async throws {

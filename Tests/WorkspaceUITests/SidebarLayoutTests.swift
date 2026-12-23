@@ -182,6 +182,19 @@ import WorkspaceProtocol
     #expect(built.items[1] == .gap(id: "gap-archived", height: 24))
   }
 
+  @Test func thePhonesGapsAreItsOwn() {
+    var phone = input(
+      [
+        thread("a", .approve), thread("d", .finished), thread("w", .working), thread("q", .quiet),
+        thread("old", .quiet, archived: true),
+      ], showArchived: true)
+    phone.metrics = .phone
+    let gaps = SidebarLayout.build(phone).items.compactMap { item -> CGFloat? in
+      if case .gap(_, let height) = item { height } else { nil }
+    }
+    #expect(gaps == [16, 16, 16, 24])
+  }
+
   /// Under "By environment" a row is ranked by its real state, so the selected row's hold changes
   /// neither its place nor its identity.
   @Test func byProjectTheSelectedRowIsRankedByItsRealState() {

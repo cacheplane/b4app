@@ -30,13 +30,26 @@ final class TabStripTests: XCTestCase {
     add(attachment)
   }
 
-  /// Opens a thread from the list and waits for its title.
+  /// Opens a thread from the list, scrolling to its row first, and waits for its title.
   @MainActor private func open(_ app: XCUIApplication, _ thread: (String, String)) {
     let row = app.buttons.matching(identifier: "thread-row")
       .matching(NSPredicate(format: "label CONTAINS %@", thread.1)).firstMatch
     XCTAssertTrue(row.appears(within: 60), "The list shows \(thread.1)")
+    // At the largest text the stacked counts leave room for two rows, and a list has rows ready beyond the
+    // screen, which a tap would send to the bar or the "New thread" field drawn over them.
+    let bar = app.navigationBars.firstMatch
+    let field = app.buttons["new-thread-dock"]
+    for _ in 0..<6 {
+      if row.frame.midY > field.frame.minY {
+        app.swipeUp(velocity: .slow)
+      } else if row.frame.midY < bar.frame.maxY {
+        app.swipeDown(velocity: .slow)
+      } else {
+        break
+      }
+    }
     row.tap()
-    XCTAssertTrue(app.navigationBars.staticTexts[thread.1].appears(within: 30))
+    XCTAssertTrue(app.navigationBars.staticTexts[thread.1].appears(within: 30), "\(thread.1) did not open")
   }
 
   @MainActor private func back(_ app: XCUIApplication) {

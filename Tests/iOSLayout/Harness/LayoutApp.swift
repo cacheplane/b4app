@@ -5,6 +5,7 @@ import WorkspaceProtocol
 import WorkspaceSecrets
 import WorkspaceSync
 import WorkspaceUI
+import notify
 
 // This target is a fixture app only. It renders the shipped shell and banner over an in-memory
 // mirror, with a fake relay; it never opens the owner's mirror, Keychain, hub, or installed app.
@@ -37,6 +38,7 @@ struct LayoutApp: App {
   private let accountAPI: FakeHubAPI
   private let store: MirrorStore
   private let tabSync: (@Sendable (Int) -> Void)?
+  private let raiseApproval: () -> Void
   private let relay: MirrorRelay
   private let connection: FakeHubLinkConnection
   private let completeNotificationSync: () -> Void
@@ -64,7 +66,7 @@ struct LayoutApp: App {
     let count =
       screen == "no-ready-detail" || screen.hasPrefix("notification")
       ? 0
-      : screen == "empty" || screen == "connect-mac" ? 1 : (screen == "rows" || screen == "tab-alert") ? 9 : 2
+      : screen == "empty" || screen == "connect-mac" || screen == "states" ? 1 : screen == "tab-alert" ? 9 : 2
     let rows =
       changes
       .enumerated().map { index, change in
@@ -121,9 +123,16 @@ struct LayoutApp: App {
           value: try! JSONValue(encoding: folder)),
       ])
     }
+    if screen == "states" { _ = try! store.apply(Self.states(from: changes)) }
+    // The list's arrangement, an account setting; "Needs you first" without it.
+    if let arrangement = ProcessInfo.processInfo.environment["LAYOUT_ARRANGEMENT"]
+      .flatMap(ViewSettings.Arrangement.init(rawValue:))
+    {
+      _ = try! store.setViewSettings(arrangement: arrangement)
+    }
     // The alert screen adds enough threads to scroll the pending approval off the leading edge.
     let tabsFixture = screen == "tabs" || screen == "tab-alert" || screen.hasPrefix("background")
-    if screen == "scrolling" || tabsFixture || screen == "rows",
+    if screen == "scrolling" || tabsFixture,
       let template = changes[1].value?.objectValue
     {
       let titles = [
@@ -325,6 +334,9 @@ struct LayoutApp: App {
       }
     } else {
       tabSync = nil
+    }
+    raiseApproval = {
+      transport.publish(try! store.apply([Self.approval(thread: "thread-5", seq: 1200, from: changes)]))
     }
     completeNotificationSync = {
       guard screen == "protocol-tabs" else {
@@ -535,6 +547,21 @@ struct LayoutApp: App {
       _ = await model.settledLink()
       await model.openNewThread()
     }
+    // "Draft the release notes" stops working and asks for an approval when a test says so, by a Darwin
+    // notification: an alert over the list would take a button's tap.
+    if screen == "states" {
+      var token: Int32 = 0
+      notify_register_dispatch("com.cacheplane.b4app.layout.raise-approval", &token, .main) { _ in
+        raiseApproval()
+      }
+    }
+    // A card arriving on the "states" screen, for a recording of its hairline.
+    if screen == "states",
+      let delay = ProcessInfo.processInfo.environment["LAYOUT_ARRIVE_AFTER"].flatMap(Double.init)
+    {
+      try? await Task.sleep(for: .seconds(delay))
+      raiseApproval()
+    }
     if screen == "devices" {
       await accountAPI.setDevices([
         .init(id: "mac-00000001", name: "Fixture Mac", platform: "macos", revision: "a", isCurrent: false),
@@ -637,6 +664,93 @@ extension LayoutApp {
       return row
     }
     return (try? JSONValue(encoding: BackgroundTaskStop.Result(tasks: stopping))) ?? .object([:])
+  }
+}
+
+extension LayoutApp {
+  /// The "states" screen: one thread in each state, half of them in "Layout environment" and half with no
+  /// folder, made from the fixture's rows and timed from now.
+  fileprivate static func states(from changes: [SyncChange], now: Date = Date()) -> [StoredChange] {
+    let threads:
+      [(title: String, minutes: Double, inEnvironment: Bool, turn: String, outcome: String?, read: Bool)] = [
+        ("Fix the login bug", 2, true, "running", nil, false),
+        ("Plan the schema migration", 11, false, "running", nil, false),
+        ("Restore the backup job", 34, true, "terminal", "failed", false),
+        ("Tidy the settings page", 72, true, "terminal", "completed", false),
+        ("Draft the release notes", 5, true, "running", nil, false),
+        ("Audit the notification flow", 8700, false, "terminal", "completed", true),
+      ]
+    var rows: [StoredChange] = []
+    func add(_ template: Int, _ id: String, _ fields: [String: JSONValue]) {
+      var value = changes[template].value!.objectValue!
+      value["id"] = .string(id)
+      value.merge(fields) { _, new in new }
+      let seq = 1100 + rows.count
+      rows.append(
+        StoredChange(
+          hubSeq: seq, deviceId: "mac-1", deviceSeq: seq, wall: changes[template].wall,
+          table: changes[template].table, rowId: id, op: "insert", column: nil, value: .object(value)))
+    }
+    for (index, state) in threads.enumerated() {
+      let number = index + 1
+      let thread = "thread-\(number)"
+      let turn = "state-turn-\(number)"
+      let at = JSONValue.string(Timestamp.string(from: now.addingTimeInterval(-60 * state.minutes)))
+      let times: [String: JSONValue] = ["createdAt": at, "updatedAt": at]
+      let owner: [String: JSONValue] = ["threadId": .string(thread), "turnId": .string(turn)]
+      add(
+        1, thread,
+        times.merging([
+          "title": .string(state.title), "nativeThreadId": .string("native-\(thread)"),
+          "environmentId": state.inEnvironment ? "project-1" : .null,
+          "readTurnId": state.read ? .string(turn) : .null,
+        ]) { _, new in new })
+      add(
+        2, turn,
+        times.merging([
+          "threadId": .string(thread), "operationId": .string("op-\(turn)"),
+          "nativeTurnId": .string("native-\(turn)"), "status": .string(state.turn),
+          "outcome": state.outcome.map(JSONValue.string) ?? .null,
+        ]) { _, new in new })
+      add(
+        4, "state-item-\(number)",
+        owner.merging([
+          "nativeItemId": .string("native-item-\(number)"), "createdAt": at,
+          "payload": ["text": .string("\(state.title), please.")],
+        ]) { _, new in new })
+      if number == 2 {
+        add(
+          8, "state-question",
+          owner.merging(times) { $1 }.merging([
+            "nativeRequestId": "native-question", "kind": "user_question",
+            "payload": [
+              "kind": "user_question", "method": "request_user_input_async", "answerable": true,
+              "request": AsyncQuestions.requestPayload(
+                itemId: "native-question",
+                questions: [["title": "Keep the old column?", "options": ["Keep it", "Drop it"]]]),
+            ],
+          ]) { _, new in new })
+      }
+    }
+    let asked = now.addingTimeInterval(-60 * threads[0].minutes)
+    return rows + [approval(thread: "thread-1", at: asked, seq: 1100 + rows.count, from: changes)]
+  }
+
+  /// An approval on one of the "states" screen's threads.
+  fileprivate static func approval(
+    thread: String, at: Date = Date(), seq: Int, from changes: [SyncChange]
+  ) -> StoredChange {
+    var value = changes[8].value!.objectValue!
+    let id = "state-approval-\(thread)"
+    value["id"] = .string(id)
+    value["nativeRequestId"] = .string("native-\(id)")
+    value["threadId"] = .string(thread)
+    value["turnId"] = .string(thread.replacing("thread-", with: "state-turn-"))
+    value["createdAt"] = .string(Timestamp.string(from: at))
+    value["updatedAt"] = value["createdAt"]
+    return StoredChange(
+      hubSeq: seq, deviceId: "mac-1", deviceSeq: seq, wall: changes[8].wall, table: "runtimeRequests",
+      rowId: id, op: "insert", column: nil, value: .object(value))
   }
 }
 

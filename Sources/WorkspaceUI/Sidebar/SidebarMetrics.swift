@@ -1,0 +1,130 @@
+import SwiftUI
+
+/// The thread list's numbers: its gaps, tiles, cards, rows and headings, in points at the default text
+/// size. Both platforms draw the same `SidebarLayout`, each at its own sizes; `current` is this
+/// platform's. The views read them from the environment (`\.sidebarMetrics`), so a test on the Mac can
+/// draw the phone's. On the phone the text, the lines it is set on and the marks all grow by the body
+/// style's factor, so they keep their proportions; spaces do not grow.
+struct SidebarMetrics: Equatable, Sendable {
+  // MARK: Gaps
+
+  /// Between the cards and what follows them.
+  var cardsGap: CGFloat
+  /// Between two sections of rows.
+  var sectionGap: CGFloat
+  /// Before the archived rows.
+  var archivedGap: CGFloat
+  /// Between two rows.
+  var rowGap: CGFloat
+  /// Above a heading, unless it is the list's first item.
+  var headingSpace: CGFloat
+  /// Above the empty line, and its text's size.
+  var emptySpace: CGFloat
+  var emptySize: CGFloat
+
+  // MARK: Tiles
+
+  /// From the list's sides to the tiles, between two tiles, and between the tiles and the list.
+  var tilesSide: CGFloat
+  var tilesSpacing: CGFloat
+  var tilesGap: CGFloat
+  var tileRadius: CGFloat
+  var tilePadding: EdgeInsets
+  /// The height of the line with the mark leading and the count trailing; nil where the count follows
+  /// the mark, on a line as tall as its text.
+  var tileLine: CGFloat?
+  /// The count's and the label's text sizes, and how small each is drawn when it does not fit, as a
+  /// share of its size, before it is cut.
+  var tileCount: CGFloat
+  var tileCountScale: CGFloat
+  var tileLabel: CGFloat
+  var tileLabelScale: CGFloat
+
+  // MARK: Columns
+
+  /// From the list's content edge to a card's or a row's fill. Negative on the Mac, where the fill
+  /// reaches past the padding the sidebar puts around the list (`SidebarRow.sidebarPadding`); the
+  /// phone's list has no padding of its own.
+  var fillPadding: CGFloat
+  /// From a row's fill to its mark and its time.
+  var contentInset: CGFloat
+  /// The width a mark is centred in, and the space from it to the title, which is also the space between
+  /// the title, the task marker and the time.
+  var markSlot: CGFloat
+  var markGap: CGFloat
+
+  // MARK: Cards
+
+  var cardRadius: CGFloat
+  var cardPadding: CGFloat
+  /// Between two cards.
+  var cardGap: CGFloat
+  /// The height of the line with the mark, the title and the time.
+  var headerLine: CGFloat
+  /// The ask's text size and line height, and the space above it.
+  var askSize: CGFloat
+  var askLine: CGFloat
+  var askSpacing: CGFloat
+  /// The project line's text size and line height, and the space under it.
+  var projectSize: CGFloat
+  var projectLine: CGFloat
+  var projectSpacing: CGFloat
+  /// Above the buttons, then a button's height and text size.
+  var buttonsSpacing: CGFloat
+  var buttonHeight: CGFloat
+  var buttonSize: CGFloat
+  /// Whether the buttons fill the width under the title, rather than hugging their words.
+  var buttonsFill: Bool
+  /// Whether the card draws the × that hides it.
+  var hidesByButton: Bool
+
+  // MARK: Rows and headings
+
+  var rowHeight: CGFloat
+  /// A title's and a time's text sizes, in rows and cards alike.
+  var titleSize: CGFloat
+  var timeSize: CGFloat
+  var headingHeight: CGFloat
+  var headingSize: CGFloat
+  /// From a heading's name to its chevron.
+  var chevronGap: CGFloat
+  /// Whether a heading always draws its chevron, rather than only under the pointer.
+  var chevronStays: Bool
+
+  static let mac = SidebarMetrics(
+    cardsGap: 8, sectionGap: 14, archivedGap: 24, rowGap: 1, headingSpace: 6, emptySpace: 22, emptySize: 12,
+    tilesSide: 12, tilesSpacing: 6, tilesGap: 12, tileRadius: 10,
+    tilePadding: EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10), tileLine: nil, tileCount: 18,
+    tileCountScale: 1, tileLabel: 10.5, tileLabelScale: 1,
+    fillPadding: -2, contentInset: 8, markSlot: 12, markGap: 8,
+    cardRadius: 10, cardPadding: 11, cardGap: 6, headerLine: 18, askSize: 11.5, askLine: 16, askSpacing: 2,
+    projectSize: 10.5, projectLine: 14, projectSpacing: 2, buttonsSpacing: 8, buttonHeight: 24,
+    buttonSize: 11.5, buttonsFill: false, hidesByButton: true,
+    rowHeight: 30, titleSize: 13, timeSize: 10.5, headingHeight: 28, headingSize: 12, chevronGap: 4,
+    chevronStays: false)
+
+  static let phone = SidebarMetrics(
+    cardsGap: 16, sectionGap: 16, archivedGap: 24, rowGap: 0, headingSpace: 0, emptySpace: 44, emptySize: 14,
+    tilesSide: 16, tilesSpacing: 8, tilesGap: 14, tileRadius: 14,
+    tilePadding: EdgeInsets(top: 10, leading: 12, bottom: 9, trailing: 12), tileLine: 26, tileCount: 22,
+    tileCountScale: 0.7, tileLabel: 12.5, tileLabelScale: 0.7,
+    fillPadding: 16, contentInset: 12, markSlot: 14, markGap: 9,
+    cardRadius: 18, cardPadding: 12, cardGap: 10, headerLine: 22, askSize: 15, askLine: 20, askSpacing: 4,
+    projectSize: 12.5, projectLine: 16, projectSpacing: 3, buttonsSpacing: 12, buttonHeight: 44,
+    buttonSize: 15, buttonsFill: true, hidesByButton: false,
+    rowHeight: 44, titleSize: 17, timeSize: 12.5, headingHeight: 44, headingSize: 14, chevronGap: 6,
+    chevronStays: true)
+
+  static var current: SidebarMetrics {
+    #if os(iOS)
+      .phone
+    #else
+      .mac
+    #endif
+  }
+}
+
+extension EnvironmentValues {
+  /// The numbers the thread list draws by.
+  @Entry var sidebarMetrics: SidebarMetrics = .current
+}

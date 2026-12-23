@@ -133,9 +133,9 @@ public enum SyncColumns {
     ],
     "environments": ["name"],
     "drafts": ["threadId", "text", "updatedAt"],
-    // `density` stays: the Mac's 0015 trigger lists it and the lists must be equal
-    // (`OrganisationSchemaTests`); no build reads or sets it since D-298, and a value from an older
-    // device merges as inert data.
+    // `density` and `quietThreads` stay: the Mac's 0015 trigger lists them and the lists must be equal
+    // (`OrganisationSchemaTests`). Nothing reads or sets `density` since D-298, nor `quietThreads`
+    // since D-347; a value from an older device merges as inert data.
     "viewSettings": ["id", "arrangement", "quietThreads", "showArchived", "updatedAt", "density"],
   ]
 

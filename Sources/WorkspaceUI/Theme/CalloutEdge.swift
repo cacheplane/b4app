@@ -4,6 +4,48 @@ import SwiftUI
   import AppKit
 #endif
 
+/// Whether the thread list is in front of the owner. The iPhone's list stays mounted under an open thread,
+/// so its cards and rows have to be told. The view that owns the list sets it, whole, in one change; the
+/// Mac leaves it as it is here, always in front, and goes by its window's visibility.
+struct ListPresence: Equatable {
+  /// A thread covers the list.
+  var covered = false
+  /// The app is in front.
+  var active = true
+  /// When the list last came back in front; nil until it has been away.
+  var since: Date? = nil
+
+  var inFront: Bool { active && !covered }
+
+  /// Notes that a thread covers the list, or no longer does, or that the app came in front or left, and
+  /// when that brings the list back, `now` as the time it did.
+  mutating func update(covered: Bool? = nil, active: Bool? = nil, now: Date) {
+    let wasInFront = inFront
+    self.covered = covered ?? self.covered
+    self.active = active ?? self.active
+    if inFront, !wasInFront { since = now }
+  }
+
+  /// Notes a change of width. A thread covers the list only at a compact one; wider, it is beside it.
+  mutating func update(compact: Bool, now: Date) {
+    if !compact { update(covered: false, now: now) }
+  }
+}
+
+extension EnvironmentValues {
+  @Entry var listPresence = ListPresence()
+}
+
+extension Arrival {
+  /// The arrival to draw: nil while the list is not in front, and for one that happened before the list
+  /// came back, whose card starts at the hold instead of lapping late.
+  func shown(by presence: ListPresence) -> Arrival? {
+    guard presence.inFront else { return nil }
+    if let since = presence.since, at < since { return nil }
+    return self
+  }
+}
+
 /// A card's edge at one moment: a pure function of time. When its thread arrives, a point of light laps
 /// the edge twice; the attention line and shadow then hold, and from 8 s they breathe, 18% deep on a 6 s
 /// cycle that every card shares, until the owner opens the thread and the edge eases back to rest.
@@ -94,7 +136,7 @@ enum CalloutEdge {
   /// Every frame only while something travels: the arrival's 0.5 s slide (whether or not the card
   /// asks), a lapping arrival's 3.7 s unless a release has already finished, a release under way, or the
   /// line coming up; never an arrival under Reduce Motion, where nothing slides or laps. Twelve a second
-  /// while the card asks and breathes; otherwise, and whenever the window is not visible, still.
+  /// while the card asks and breathes; otherwise, and whenever the card cannot be seen, still.
   static func cadence(
     sinceShown: TimeInterval, arrivalElapsed: TimeInterval?, laps: Bool, asksForAttention: Bool,
     sinceAcknowledged: TimeInterval?, reduceMotion: Bool, visible: Bool
@@ -124,6 +166,20 @@ enum CalloutEdge {
     .min()
   }
 
+  /// When the release of a card that stopped asking at `now` began: `now`, drawn from there, or long ago,
+  /// at rest with no release drawn, when the list was or is not in front. A thread opened while the list
+  /// was away can reach the card just after the list's return does, so what stops within a release's
+  /// length of the return is taken to have stopped while it was away. A card pressed that soon after the
+  /// return cannot be told apart from one: it goes to rest at once too, since a release drawn for a
+  /// thread the owner did not just open is the worse mistake.
+  static func releasedAt(_ now: Date, presence: ListPresence, wasInFront: Bool) -> Date {
+    guard wasInFront, presence.inFront else { return .distantPast }
+    if let since = presence.since, now >= since, now < since.addingTimeInterval(CalloutEdgeFrame.release) {
+      return .distantPast
+    }
+    return now
+  }
+
   /// The card's edge line at rest: black 10% in light, white 10% in dark.
   static func restLine(dark: Bool) -> Color { dark ? Color.white.opacity(0.1) : Color.black.opacity(0.1) }
 
@@ -134,14 +190,67 @@ enum CalloutEdge {
   }
 }
 
+/// When a card's edge began and when it stopped asking, from what the card asks and whether its list is in
+/// front. A pure value: the two can change in one update or in two, in either order, and it ends the same.
+struct CalloutEdgeTimes: Equatable {
+  /// What moves the times, watched as one value so a change of both is seen as one.
+  struct Watched: Equatable {
+    var asks: Bool
+    var presence: ListPresence
+  }
+
+  /// When the line began to come up: the hold and the breath count from it.
+  private(set) var shownAt: Date
+  /// When the card stopped asking, nil while it asks; long ago for a card that came on screen not asking
+  /// or stopped while its list was away, so it draws at rest.
+  private(set) var acknowledgedAt: Date?
+  /// The line began while the list was away, so it begins again when the list comes back.
+  private var unseen: Bool
+
+  init(_ first: Watched, now: Date) {
+    shownAt = now
+    acknowledgedAt = first.asks ? nil : .distantPast
+    unseen = !first.presence.inFront
+  }
+
+  mutating func note(_ new: Watched, after old: Watched, now: Date) {
+    // A return is told by `since` too: the list can go and come back between two updates.
+    let stayed =
+      old.presence.inFront && new.presence.inFront && old.presence.since == new.presence.since
+    if new.asks != old.asks {
+      if new.asks {
+        // Asking again: the line comes up anew.
+        acknowledgedAt = nil
+        shownAt = now
+        unseen = !new.presence.inFront
+      } else {
+        acknowledgedAt = CalloutEdge.releasedAt(now, presence: new.presence, wasInFront: stayed)
+      }
+    } else if !new.asks, !stayed {
+      // The list left during a release, which is not taken up when it comes back.
+      acknowledgedAt = .distantPast
+    }
+    if unseen, new.presence.inFront {
+      shownAt = now
+      unseen = false
+    }
+  }
+}
+
 extension View {
   /// A card's edge, live: its arrival's laps, the hold and the breath while it asks for attention, and
   /// the release when it stops. Apply it to the view that draws the card's fill on its own frame; the
   /// shape is a continuous rounded rectangle of `radius`. It draws the card's one edge line, the rest
   /// line giving way to the attention line as it comes up; the card's own shadows are left as they
-  /// are, and the attention shadow adds to them.
-  func calloutEdge(arrival: Arrival?, asksForAttention: Bool, radius: CGFloat) -> some View {
-    modifier(CalloutEdgeModifier(arrival: arrival, asksForAttention: asksForAttention, radius: radius))
+  /// are, and the attention shadow adds to them. While `presence` is not in front, the window is not
+  /// visible (the Mac) or the card's row is off screen (iOS), nothing is redrawn.
+  func calloutEdge(
+    arrival: Arrival?, asksForAttention: Bool, radius: CGFloat, presence: ListPresence = ListPresence()
+  ) -> some View {
+    modifier(
+      CalloutEdgeModifier(
+        arrival: arrival, watched: CalloutEdgeTimes.Watched(asks: asksForAttention, presence: presence),
+        radius: radius))
   }
 
   /// A card's edge at one given moment, with no clock.
@@ -193,33 +302,39 @@ private struct CalloutEdgeDrawing: ViewModifier {
 /// so a change of cadence never rebuilds the card.
 private struct CalloutEdgeModifier: ViewModifier {
   let arrival: Arrival?
-  let asksForAttention: Bool
+  let watched: CalloutEdgeTimes.Watched
   let radius: CGFloat
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.colorScheme) private var colorScheme
-  @State private var shownAt = Date()
-  /// When the card stopped asking; long ago for a card that came on screen not asking, so it draws at
-  /// rest.
-  @State private var acknowledgedAt: Date?
-  @State private var visible = true
-  /// The last moment one of the edge's phases ended (the line in, the lap, the release): a paused
-  /// timeline draws no earlier than this, so a card that goes still shows where the phase ended.
+  @State private var times: CalloutEdgeTimes
+  /// Whether the card can be seen, its list apart: the Mac's window, or iOS's row on screen. It only stops
+  /// the drawing; the times go on, so a row that comes back is where it would have been.
+  /// On iOS nothing is on screen until its row says so: a list makes the next row before it is scrolled to.
+  #if os(macOS)
+    @State private var visible = true
+  #else
+    @State private var visible = false
+  #endif
+  /// The last moment one of the edge's phases ended (the line in, the lap, the release), or iOS's row came
+  /// back on screen: a paused timeline draws no earlier than this, so a card that goes still shows where
+  /// the phase ended.
   @State private var settledAt = Date.distantPast
 
-  init(arrival: Arrival?, asksForAttention: Bool, radius: CGFloat) {
+  init(arrival: Arrival?, watched: CalloutEdgeTimes.Watched, radius: CGFloat) {
     self.arrival = arrival
-    self.asksForAttention = asksForAttention
+    self.watched = watched
     self.radius = radius
-    _acknowledgedAt = State(initialValue: asksForAttention ? nil : .distantPast)
+    _times = State(initialValue: CalloutEdgeTimes(watched, now: Date()))
   }
 
   func body(content: Content) -> some View {
     let now = max(Date(), settledAt)
     let cadence = CalloutEdge.cadence(
-      sinceShown: now.timeIntervalSince(shownAt), arrivalElapsed: arrivalElapsed(at: now),
+      sinceShown: now.timeIntervalSince(times.shownAt), arrivalElapsed: arrivalElapsed(at: now),
       laps: arrival?.laps ?? false,
-      asksForAttention: asksForAttention, sinceAcknowledged: acknowledgedAt.map { now.timeIntervalSince($0) },
-      reduceMotion: reduceMotion, visible: visible)
+      asksForAttention: watched.asks,
+      sinceAcknowledged: times.acknowledgedAt.map { now.timeIntervalSince($0) },
+      reduceMotion: reduceMotion, visible: visible && watched.presence.inFront)
     TimelineView(
       .animation(minimumInterval: cadence == .twelveASecond ? 1.0 / 12 : nil, paused: cadence == .still)
     ) { context in
@@ -230,21 +345,23 @@ private struct CalloutEdgeModifier: ViewModifier {
       guard let deadline = nextChange(after: now) else { return }
       try? await Task.sleep(for: .seconds(max(deadline.timeIntervalSinceNow, 0)))
       guard !Task.isCancelled else { return }
-      settledAt = deadline
+      // Never back: a row that came on screen since has moved it on to then.
+      settledAt = max(settledAt, deadline)
     }
-    .onChange(of: asksForAttention) { _, asks in
-      if asks {
-        // Asking again: the line comes up anew.
-        acknowledgedAt = nil
-        shownAt = Date()
-      } else {
-        acknowledgedAt = Date()
-      }
-    }
+    .onChange(of: watched) { old, new in times.note(new, after: old, now: Date()) }
     #if os(macOS)
       .background {
         WindowVisibility(visible: $visible).frame(width: 0, height: 0).accessibilityHidden(true)
       }
+    #else
+      // A row's own: it fires when the row is scrolled away and when a thread is pushed over the list.
+      // A phase can have ended meanwhile, with the task that wakes for it stopped too: the edge draws no
+      // earlier than now.
+      .onAppear {
+        visible = true
+        settledAt = Date()
+      }
+      .onDisappear { visible = false }
     #endif
   }
 
@@ -257,13 +374,17 @@ private struct CalloutEdgeModifier: ViewModifier {
 
   private func frame(at date: Date) -> CalloutEdgeFrame {
     CalloutEdgeFrame(
-      sinceShown: date.timeIntervalSince(shownAt), arrivalElapsed: arrivalElapsed(at: date),
-      laps: arrival?.laps ?? false, sinceAcknowledged: acknowledgedAt.map { date.timeIntervalSince($0) },
+      sinceShown: date.timeIntervalSince(times.shownAt), arrivalElapsed: arrivalElapsed(at: date),
+      laps: arrival?.laps ?? false,
+      sinceAcknowledged: times.acknowledgedAt.map { date.timeIntervalSince($0) },
       clock: date.timeIntervalSinceReferenceDate, dark: colorScheme == .dark, reduceMotion: reduceMotion)
   }
 
+  /// None while the list is not in front, where nothing is redrawn.
   private func nextChange(after now: Date) -> Date? {
-    CalloutEdge.nextChange(after: now, shownAt: shownAt, arrival: arrival, acknowledgedAt: acknowledgedAt)
+    guard watched.presence.inFront else { return nil }
+    return CalloutEdge.nextChange(
+      after: now, shownAt: times.shownAt, arrival: arrival, acknowledgedAt: times.acknowledgedAt)
   }
 }
 

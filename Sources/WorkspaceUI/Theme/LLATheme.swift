@@ -128,16 +128,12 @@ public enum LLA {
       public static let control: CGFloat = 30
       /// The least height of a tappable row. The Mac draws rows at their content height.
       public static let row: CGFloat = 0
-      /// A thread row: one 16 pt line in a 28 pt row, `rowGap` between rows.
-      public static let threadRow: CGFloat = 28
       /// Side margin of a page, the transcript, and the composer.
       public static let margin: CGFloat = Space.xl
     #else
       /// Apple's minimum hit target on iPhone, 44 by 44 pt (HIG, Accessibility; D-060).
       public static let control: CGFloat = 44
       public static let row: CGFloat = 44
-      /// A thread row's least height; Dynamic Type grows it.
-      public static let threadRow: CGFloat = 44
       /// The iPhone's system layout margin, 16 pt, so pages line up with lists and the navigation bar.
       public static let margin: CGFloat = Space.l
     #endif
@@ -149,9 +145,6 @@ public enum LLA {
     public static let sidebarGap: CGFloat = 8
     /// The box a thread's state mark is drawn in, at the default text size (`ThreadMark`).
     public static let mark: CGFloat = 12
-    /// The space between consecutive rows in the sidebar's lists: a hairline of space, not a drawn
-    /// line. A section gap above a list's first row replaces it (D-208, the owner's changes).
-    public static let rowGap: CGFloat = 1
     /// A background task tile's least side, the gap between tiles, and the padding inside one.
     public static let tileMin: CGFloat = 128
     public static let tileGap: CGFloat = 8

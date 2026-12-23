@@ -43,11 +43,10 @@ private func clock(_ db: WorkspaceDatabase, _ table: String, _ rowId: String, _ 
   try #require(try db.columnClock(table: table, rowId: rowId, column: column).flatMap(HLC.init(rawValue:)))
 }
 
-/// The view row's stored `density` text (nil for NULL or no row).
-private func storedDensity(_ db: WorkspaceDatabase) throws -> String? {
+/// The view row's stored text in `column` (nil for NULL or no row), for the columns nothing reads.
+private func storedView(_ db: WorkspaceDatabase, _ column: String) throws -> String? {
   try db.read {
-    try $0.execute("SELECT \"density\" FROM \"viewSettings\" WHERE \"id\" = 'view'").rows.first?.text(
-      "density")
+    try $0.execute("SELECT * FROM \"viewSettings\" WHERE \"id\" = 'view'").rows.first?.text(column)
   }
 }
 
@@ -325,7 +324,7 @@ private func storedDensity(_ db: WorkspaceDatabase) throws -> String? {
         remote(
           phone, stamp(at, phone), "viewSettings", "view", "insert",
           value: [
-            "id": "view", "arrangement": "byEnvironment", "quietThreads": "tiny", "showArchived": true,
+            "id": "view", "arrangement": "byEnvironment", "quietThreads": "tiny", "showArchived": false,
             "updatedAt": "2026-11-11T12:00:00.000Z",
           ]),
         remote(
@@ -337,9 +336,8 @@ private func storedDensity(_ db: WorkspaceDatabase) throws -> String? {
       ], ownDeviceId: mac, macDeviceIds: [mac], cursor: 1)
     #expect(created.applied == 1 && created.skipped == 2 && created.touchedViewSettings)
     #expect(created.touchedThreadIds.isEmpty && created.touchedDraftThreadIds.isEmpty)
-    #expect(
-      try db.viewSettings()
-        == ViewSettings(arrangement: .byEnvironment, showArchived: true))
+    #expect(try db.viewSettings() == ViewSettings(arrangement: .byEnvironment))
+    #expect(try storedView(db, "quietThreads") == "tiny")
     #expect(
       try db.columnClock(table: "viewSettings", rowId: "view", column: "showArchived") == stamp(at, phone))
     // Nothing is recorded, so nothing echoes back to the hub.
@@ -352,13 +350,14 @@ private func storedDensity(_ db: WorkspaceDatabase) throws -> String? {
       [
         remote(
           phone, stamp(at + 5_000, phone), "viewSettings", "view", "insert",
-          value: ["id": "view", "arrangement": "byEnvironment", "quietThreads": "hidden"])
+          value: [
+            "id": "view", "arrangement": "byEnvironment", "quietThreads": "hidden", "showArchived": true,
+          ])
       ], ownDeviceId: mac, macDeviceIds: [mac], cursor: 2)
     #expect(merged.applied == 1)
-    #expect(
-      try db.viewSettings()
-        == ViewSettings(arrangement: .needsYouFirst, quietThreads: .hidden, showArchived: true))
-    #expect(try storedDensity(db) == nil)
+    #expect(try db.viewSettings() == ViewSettings(arrangement: .needsYouFirst, showArchived: true))
+    #expect(try storedView(db, "quietThreads") == "hidden")
+    #expect(try storedView(db, "density") == nil)
 
     // A bad value for the boolean is skipped without failing the batch.
     let bad = try db.applyRemote(
@@ -431,7 +430,7 @@ private func storedDensity(_ db: WorkspaceDatabase) throws -> String? {
     #expect(try db.viewSettings() == ViewSettings())
     #expect(
       try db.columnClock(table: "viewSettings", rowId: "view", column: "density") == stamp(at + 1, phone))
-    #expect(try storedDensity(db) == "normal")
+    #expect(try storedView(db, "density") == "normal")
     #expect(try db.changes(after: 0).allSatisfy { $0.table != "viewSettings" })
   }
 
@@ -443,9 +442,10 @@ private func storedDensity(_ db: WorkspaceDatabase) throws -> String? {
       [
         remote(
           oldMac, stamp(at, oldMac), "viewSettings", "view", "insert",
-          value: ["id": "view", "arrangement": "byEnvironment"]),
+          value: ["id": "view", "arrangement": "needsYouFirst"]),
         remote(
-          oldMac, stamp(at + 1, oldMac), "viewSettings", "view", column: "quietThreads", value: "hidden"),
+          oldMac, stamp(at + 1, oldMac), "viewSettings", "view", column: "arrangement",
+          value: "byEnvironment"),
         // Attributed to a phone but stamped with the other Mac's clock (a snapshot's shape).
         remote(phone, stamp(at + 2, oldMac), "viewSettings", "view", column: "showArchived", value: true),
         remote(oldMac, stamp(at + 3, oldMac), "threads", "t1", column: "title", value: "Old Mac"),
@@ -455,9 +455,7 @@ private func storedDensity(_ db: WorkspaceDatabase) throws -> String? {
       ], ownDeviceId: mac, macDeviceIds: [oldMac], cursor: 1)
     #expect(applied.applied == 3 && applied.skipped == 2 && applied.touchedViewSettings)
     #expect(applied.touchedThreadIds.isEmpty && applied.touchedDraftThreadIds.isEmpty)
-    #expect(
-      try db.viewSettings()
-        == ViewSettings(arrangement: .byEnvironment, quietThreads: .hidden, showArchived: true))
+    #expect(try db.viewSettings() == ViewSettings(arrangement: .byEnvironment, showArchived: true))
     #expect(try db.thread(id: "t1")?.title == "First")
     #expect(try db.draft(threadId: "t1") == nil)
     // Nothing is recorded, so nothing echoes back to the hub.
@@ -483,14 +481,14 @@ private func storedDensity(_ db: WorkspaceDatabase) throws -> String? {
     let db = try WorkspaceDatabase.temporary()
     try seed(db)
     _ = try db.setViewSettings(arrangement: .byEnvironment)
-    _ = try db.setViewSettings(quietThreads: .collapsed)
+    _ = try db.setViewSettings(showArchived: true)
     let settings = try db.viewSettings()
     let logged = try db.changes(after: 0).filter { $0.table == "viewSettings" }
     // The second write logs `updatedAt` too unless both writes fell in the same millisecond.
     #expect(logged.first?.op == "insert")
-    #expect(logged.dropFirst().map(\.column).contains("quietThreads"))
+    #expect(logged.dropFirst().map(\.column).contains("showArchived"))
     #expect(logged.dropFirst().allSatisfy { $0.op == "update" })
-    let clocks = try ["id", "arrangement", "quietThreads", "updatedAt"].map {
+    let clocks = try ["id", "arrangement", "showArchived", "updatedAt"].map {
       try db.columnClock(table: "viewSettings", rowId: "view", column: $0)
     }
     let echoed = try db.applyRemote(
@@ -500,7 +498,7 @@ private func storedDensity(_ db: WorkspaceDatabase) throws -> String? {
     #expect(echoed.applied == 0 && echoed.skipped == logged.count && !echoed.touchedViewSettings)
     #expect(try db.viewSettings() == settings)
     #expect(
-      try ["id", "arrangement", "quietThreads", "updatedAt"].map {
+      try ["id", "arrangement", "showArchived", "updatedAt"].map {
         try db.columnClock(table: "viewSettings", rowId: "view", column: $0)
       } == clocks)
     #expect(try db.changes(after: 0).count(where: { $0.table == "viewSettings" }) == logged.count)
@@ -511,17 +509,17 @@ private func storedDensity(_ db: WorkspaceDatabase) throws -> String? {
     try seed(db)
     let at = stamp(epochMillis() + 1_000, phone)
     let applied = try db.applyRemote(
-      [remote(phone, at, "viewSettings", "view", column: "quietThreads", value: "collapsed")],
+      [remote(phone, at, "viewSettings", "view", column: "showArchived", value: true)],
       ownDeviceId: mac, macDeviceIds: [mac], cursor: 1)
     #expect(applied.applied == 1 && applied.touchedViewSettings)
-    #expect(try db.viewSettings() == ViewSettings(quietThreads: .collapsed))
-    #expect(try db.columnClock(table: "viewSettings", rowId: "view", column: "quietThreads") == at)
+    #expect(try db.viewSettings() == ViewSettings(showArchived: true))
+    #expect(try db.columnClock(table: "viewSettings", rowId: "view", column: "showArchived") == at)
     // Only the written column has a clock: a local edit of another column is not held back by it.
     #expect(try db.columnClock(table: "viewSettings", rowId: "view", column: "arrangement") == nil)
   }
 
   /// The hub's log can still end in an old `tiny` that no migration rewrote; a pulled replacement of it
-  /// writes no density, and keeps one that is stored.
+  /// is stored, though nothing reads it, writes no density, and keeps one that is stored.
   @Test func aPulledSidebarChangeWritesNoDensity() throws {
     let db = try WorkspaceDatabase.temporary()
     try seed(db)
@@ -535,8 +533,9 @@ private func storedDensity(_ db: WorkspaceDatabase) throws -> String? {
           phone, stamp(at + 1, phone), "viewSettings", "view", column: "quietThreads", value: "collapsed"),
       ], ownDeviceId: mac, macDeviceIds: [mac], cursor: 1)
     #expect(applied.applied == 2 && applied.touchedViewSettings)
-    #expect(try db.viewSettings() == ViewSettings(quietThreads: .collapsed))
-    #expect(try storedDensity(db) == nil)
+    #expect(try db.viewSettings() == ViewSettings())
+    #expect(try storedView(db, "quietThreads") == "collapsed")
+    #expect(try storedView(db, "density") == nil)
     #expect(try db.columnClock(table: "viewSettings", rowId: "view", column: "density") == nil)
 
     let newer = try WorkspaceDatabase.temporary()
@@ -554,12 +553,12 @@ private func storedDensity(_ db: WorkspaceDatabase) throws -> String? {
           value: "collapsed")
       ],
       ownDeviceId: mac, macDeviceIds: [mac], cursor: 1)
-    #expect(try storedDensity(newer) == "huge")
-    #expect(try newer.viewSettings() == ViewSettings(quietThreads: .collapsed))
+    #expect(try storedView(newer, "density") == "huge")
+    #expect(try storedView(newer, "quietThreads") == "collapsed")
   }
 
   /// Two devices create the view row offline with different settings: the Mac sets `arrangement`, the
-  /// phone sets `quietThreads` (its insert body naming the others as null, which is "not set"). In
+  /// phone sets `showArchived` (its insert body naming the others as null, which is "not set"). In
   /// either clock order, and whether the Mac writes before or after it pulls, both settings survive, and
   /// the Mac's own insert carries only what it set, so it claims no clock for the phone's setting.
   @Test(arguments: ["macFirstPhoneOlder", "macFirstPhoneNewer", "phoneFirst"])
@@ -572,7 +571,7 @@ private func storedDensity(_ db: WorkspaceDatabase) throws -> String? {
           remote(
             phone, stamp(millis, phone), "viewSettings", "view", "insert",
             value: [
-              "id": "view", "arrangement": .null, "quietThreads": "hidden", "showArchived": .null,
+              "id": "view", "arrangement": .null, "quietThreads": .null, "showArchived": true,
               "updatedAt": "2026-11-11T12:00:00.000Z",
             ])
         ], ownDeviceId: mac, macDeviceIds: [mac], cursor: 1)
@@ -586,15 +585,15 @@ private func storedDensity(_ db: WorkspaceDatabase) throws -> String? {
       let phoneMillis = order == "macFirstPhoneOlder" ? local.millis - 5_000 : local.millis + 5_000
       #expect(try phoneInsert(at: phoneMillis).applied == 1)
       let insert = try #require(try db.changes(after: 0).first { $0.table == "viewSettings" })
-      #expect(insert.op == "insert" && insert.value?["quietThreads"] == nil)
+      #expect(insert.op == "insert" && insert.value?["showArchived"] == nil)
     }
-    #expect(try db.viewSettings() == ViewSettings(arrangement: .byEnvironment, quietThreads: .hidden))
+    #expect(try db.viewSettings() == ViewSettings(arrangement: .byEnvironment, showArchived: true))
 
     // An update to null is still a write, unlike a null in an insert body.
     let cleared = try db.applyRemote(
       [
         remote(
-          phone, stamp(epochMillis() + 60_000, phone), "viewSettings", "view", column: "quietThreads",
+          phone, stamp(epochMillis() + 60_000, phone), "viewSettings", "view", column: "showArchived",
           value: .null)
       ], ownDeviceId: mac, macDeviceIds: [mac], cursor: 2)
     #expect(cleared.applied == 1)

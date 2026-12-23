@@ -70,8 +70,8 @@ private func settingsEvent(_ events: AsyncStream<EventEnvelope>) async throws ->
 
   @Test func settingOnThePhoneQueuesOneOutboxChangePerColumn() throws {
     let store = try linkedStore()
-    let first = try store.setViewSettings(quietThreads: .collapsed)
-    #expect(first == ViewSettings(quietThreads: .collapsed))
+    let first = try store.setViewSettings(showArchived: true)
+    #expect(first == ViewSettings(showArchived: true))
     #expect(try store.viewSettings() == first)
 
     // The row is missing, so the first write is one insert of the key and what it set.
@@ -80,26 +80,28 @@ private func settingsEvent(_ events: AsyncStream<EventEnvelope>) async throws ->
     #expect(insert.op == "insert" && insert.table == "viewSettings" && insert.rowId == "view")
     #expect(insert.column == nil)
     let row = try #require(insert.value?.objectValue)
-    #expect(Set(row.keys) == ["id", "quietThreads", "updatedAt"])
-    #expect(row["id"] == "view" && row["quietThreads"] == "collapsed")
-    for column in ["id", "quietThreads", "updatedAt"] {
+    #expect(Set(row.keys) == ["id", "showArchived", "updatedAt"])
+    #expect(row["id"] == "view" && row["showArchived"] == .bool(true))
+    #expect(try stored(store, "showArchived") == "1")
+    for column in ["id", "showArchived", "updatedAt"] {
       #expect(try store.columnClock(table: "viewSettings", rowId: "view", column: column) == insert.hlc)
     }
-    for column in ["arrangement", "showArchived"] {
+    for column in ["arrangement", "quietThreads", "density"] {
       #expect(try store.columnClock(table: "viewSettings", rowId: "view", column: column) == nil)
+      #expect(try stored(store, column) == nil)
     }
 
     // Then one update per changed column, all at one clock.
-    let second = try store.setViewSettings(arrangement: .byEnvironment, showArchived: true)
-    #expect(second == ViewSettings(arrangement: .byEnvironment, quietThreads: .collapsed, showArchived: true))
+    let second = try store.setViewSettings(arrangement: .byEnvironment, showArchived: false)
+    #expect(second == ViewSettings(arrangement: .byEnvironment, showArchived: false))
     let updates = Array(try store.outbox(limit: 10).dropFirst())
     #expect(updates.allSatisfy { $0.op == "update" && $0.table == "viewSettings" && $0.rowId == "view" })
     #expect(updates.compactMap(\.column).filter { $0 != "updatedAt" } == ["arrangement", "showArchived"])
     #expect(updates.filter { $0.column == "updatedAt" }.count <= 1)
     #expect(updates.first { $0.column == "arrangement" }?.value == "byEnvironment")
-    #expect(updates.first { $0.column == "showArchived" }?.value == .bool(true))
+    #expect(updates.first { $0.column == "showArchived" }?.value == .bool(false))
     #expect(Set(updates.map(\.hlc)).count == 1)
-    #expect(try stored(store, "showArchived") == "1")
+    #expect(try stored(store, "showArchived") == "0")
 
     // A write of an equal value stamps `updatedAt` only, as the Mac's does (D-208's follow-up). The
     // outbox folds it into an `updatedAt` update still queued, so the queued value is what is checked.
@@ -127,18 +129,28 @@ private func settingsEvent(_ events: AsyncStream<EventEnvelope>) async throws ->
     _ = try await client.ready()
     let events = await client.events()
 
-    // The shared fixture: an insert of the row, then an update of `quietThreads`.
+    // The shared fixture: an insert of the row, then an update of `quietThreads`, which is stored and
+    // read by nothing.
     let batch = try store.apply(Array(try fixtureAsStored().filter { $0.table == "viewSettings" }))
     #expect(batch.touchedViewSettings)
     #expect(batch.skipped == 0)
-    #expect(try store.viewSettings() == ViewSettings(quietThreads: .collapsed))
+    #expect(try stored(store, "quietThreads") == "collapsed")
+    #expect(try store.viewSettings() == ViewSettings())
     transport.publish(batch)
-    #expect(try await settingsEvent(events) == ViewSettings(quietThreads: .collapsed))
+    #expect(try await settingsEvent(events) == ViewSettings())
+
+    let changed = try store.apply([
+      pulled("update", column: "showArchived", value: true, hlc: macClock.next().rawValue)
+    ])
+    #expect(changed.touchedViewSettings)
+    #expect(try store.viewSettings() == ViewSettings(showArchived: true))
+    transport.publish(changed)
+    #expect(try await settingsEvent(events) == ViewSettings(showArchived: true))
     #expect(store.outboxCount == 0)
 
     // A pulled update to null is an update: the field reads as its default again.
     let cleared = try store.apply([
-      pulled("update", column: "quietThreads", value: .null, hlc: macClock.next().rawValue)
+      pulled("update", column: "showArchived", value: .null, hlc: macClock.next().rawValue)
     ])
     #expect(cleared.touchedViewSettings)
     #expect(try store.viewSettings() == ViewSettings())
@@ -156,7 +168,7 @@ private func settingsEvent(_ events: AsyncStream<EventEnvelope>) async throws ->
     #expect(batch.touchedViewSettings && batch.skipped == 0)
     #expect(try store.viewSettings() == ViewSettings(arrangement: .byEnvironment))
     #expect(try store.columnClock(table: "viewSettings", rowId: "view", column: "arrangement") == hlc)
-    #expect(try store.columnClock(table: "viewSettings", rowId: "view", column: "quietThreads") == nil)
+    #expect(try store.columnClock(table: "viewSettings", rowId: "view", column: "showArchived") == nil)
 
     // Only the one row, and never its key.
     let other = try store.apply([
@@ -169,22 +181,46 @@ private func settingsEvent(_ events: AsyncStream<EventEnvelope>) async throws ->
     #expect(try store.rowCount("viewSettings") == 1)
   }
 
-  @Test func tinyFromTheMacReadsAsShownAndStaysTinyInTheMirror() async throws {
+  /// A `quietThreads` an older build wrote, whichever value, is stored as it came and read by nothing.
+  @Test(arguments: ["tiny", "hidden"])
+  func aPulledQuietThreadsIsStoredAndReadByNothing(_ value: String) async throws {
     let store = try MirrorStore.inMemory()
     _ = try store.apply([
-      pulled("update", column: "quietThreads", value: "tiny", hlc: macClock.next().rawValue)
+      pulled("update", column: "quietThreads", value: .string(value), hlc: macClock.next().rawValue)
     ])
-    let settings = try store.viewSettings()
-    #expect(settings == ViewSettings())
-    #expect(try stored(store, "quietThreads") == "tiny")
+    #expect(try store.viewSettings() == ViewSettings())
+    #expect(try stored(store, "quietThreads") == value)
 
     let client = WorkspaceClient(transport: MirrorTransport(store: store, version: "0.2.0"))
     _ = try await client.ready()
     #expect(try await client.request(ViewSettingsGet.self, EmptyParams()) == ViewSettings())
-    // Reading the old value writes nothing back.
+    // Reading the settings writes nothing back.
     #expect(store.outboxCount == 0)
-    #expect(try stored(store, "quietThreads") == "tiny")
+    #expect(try stored(store, "quietThreads") == value)
     await client.close()
+  }
+
+  /// Nothing here reads or sets `quietThreads` now, but an older build on another device may: a pulled
+  /// value lands in its column, stays there, clocked, through a set of another field, and is never
+  /// queued for pushing back.
+  @Test func settingAnotherFieldLeavesTheStoredColumn() throws {
+    let store = try linkedStore()
+    let at = macClock.next().rawValue
+    let batch = try store.apply([
+      pulled(
+        "insert", value: ["id": "view", "arrangement": "byEnvironment", "quietThreads": "hidden"], hlc: at)
+    ])
+    #expect(batch.touchedViewSettings && batch.skipped == 0)
+    #expect(try stored(store, "quietThreads") == "hidden")
+    #expect(try store.viewSettings() == ViewSettings(arrangement: .byEnvironment))
+
+    let set = try store.setViewSettings(showArchived: true)
+    #expect(set == ViewSettings(arrangement: .byEnvironment, showArchived: true))
+    #expect(try stored(store, "quietThreads") == "hidden")
+    #expect(try store.columnClock(table: "viewSettings", rowId: "view", column: "quietThreads") == at)
+    let queued = try store.outbox(limit: 10)
+    #expect(queued.allSatisfy { $0.op == "update" })
+    #expect(Set(queued.compactMap(\.column)) == ["showArchived", "updatedAt"])
   }
 
   @Test func changingShowArchivedOnThePhoneLeavesTinyStored() async throws {
@@ -207,7 +243,7 @@ private func settingsEvent(_ events: AsyncStream<EventEnvelope>) async throws ->
 
     let result = try await client.request(
       ViewSettingsSet.self, .init(showArchived: true), options: options())
-    // An unknown arrangement reads as the default; the stored tiny is answered as shown.
+    // An unknown arrangement reads as the default; the stored tiny is not read.
     #expect(result == ViewSettings(showArchived: true))
     #expect(try await settingsEvent(events) == result)
     #expect(writes.withLock { $0 } == 1)
@@ -216,6 +252,7 @@ private func settingsEvent(_ events: AsyncStream<EventEnvelope>) async throws ->
     #expect(queued.allSatisfy { $0.op == "update" })
     #expect(queued.compactMap(\.column).filter { $0 != "updatedAt" } == ["showArchived"])
     #expect(try stored(store, "quietThreads") == "tiny")
+    #expect(try stored(store, "density") == nil)
     #expect(try stored(store, "arrangement") == "grid")
 
     // A write that changes nothing announces nothing: the next event is the next real change.
@@ -225,18 +262,6 @@ private func settingsEvent(_ events: AsyncStream<EventEnvelope>) async throws ->
     #expect(try await settingsEvent(events) == changed)
     #expect(changed == ViewSettings(arrangement: .byEnvironment, showArchived: true))
     await client.close()
-  }
-
-  /// Replacing a stored `tiny` writes the new value and nothing else.
-  @Test func replacingTinyWritesNoDensity() throws {
-    let store = try linkedStore()
-    _ = try store.apply([
-      pulled("update", column: "quietThreads", value: "tiny", hlc: macClock.next().rawValue)
-    ])
-    #expect(try store.setViewSettings(quietThreads: .hidden) == ViewSettings(quietThreads: .hidden))
-    #expect(try stored(store, "density") == nil)
-    let queued = try store.outbox(limit: 10)
-    #expect(queued.compactMap(\.column).filter { $0 != "updatedAt" } == ["quietThreads"])
   }
 
   /// A density a device pulled is stored, still clocked and merged, and read by nothing.
@@ -250,15 +275,6 @@ private func settingsEvent(_ events: AsyncStream<EventEnvelope>) async throws ->
     #expect(try store.setViewSettings(showArchived: true) == ViewSettings(showArchived: true))
     #expect(try stored(store, "density") == "dense")
     #expect(!(try store.outbox(limit: 10)).contains { $0.column == "density" })
-  }
-
-  /// A first write of `quietThreads` on a missing row implies nothing: the insert carries only it.
-  @Test func aFirstQuietThreadsWriteInsertsNoDensity() throws {
-    let store = try linkedStore()
-    _ = try store.setViewSettings(quietThreads: .hidden)
-    let insert = try #require(try store.outbox(limit: 10).first)
-    #expect(Set(try #require(insert.value?.objectValue).keys) == ["id", "quietThreads", "updatedAt"])
-    #expect(try stored(store, "density") == nil)
   }
 
   @Test func anUnavailableMirrorRefusesViewSettingsWrites() async throws {
@@ -298,7 +314,7 @@ private func settingsEvent(_ events: AsyncStream<EventEnvelope>) async throws ->
     switch order {
     case .phoneFirst:
       // Offline: the phone has never seen the Mac's row.
-      _ = try store.setViewSettings(quietThreads: .hidden)
+      _ = try store.setViewSettings(showArchived: true)
       let phoneHLC = try store.outbox(limit: 1).first?.hlc ?? ""
       let phone = try #require(HLC(rawValue: phoneHLC))
       macHLC =
@@ -308,20 +324,20 @@ private func settingsEvent(_ events: AsyncStream<EventEnvelope>) async throws ->
       let now = UInt64(Date().timeIntervalSince1970 * 1000)
       macHLC = HLC(millis: macIsNewer ? now + 10_000 : now - 10_000, counter: 0, deviceId: macId).rawValue
       _ = try store.apply([macInsert(macHLC)])
-      _ = try store.setViewSettings(quietThreads: .hidden)
+      _ = try store.setViewSettings(showArchived: true)
     }
 
-    #expect(try store.viewSettings() == ViewSettings(arrangement: .byEnvironment, quietThreads: .hidden))
+    #expect(try store.viewSettings() == ViewSettings(arrangement: .byEnvironment, showArchived: true))
     #expect(try store.columnClock(table: "viewSettings", rowId: "view", column: "arrangement") == macHLC)
-    #expect(try store.columnClock(table: "viewSettings", rowId: "view", column: "showArchived") == nil)
+    #expect(try store.columnClock(table: "viewSettings", rowId: "view", column: "quietThreads") == nil)
     let own = try #require(try store.outbox(limit: 10).first)
-    #expect(try store.columnClock(table: "viewSettings", rowId: "view", column: "quietThreads") == own.hlc)
+    #expect(try store.columnClock(table: "viewSettings", rowId: "view", column: "showArchived") == own.hlc)
     if order == .phoneFirst {
       #expect(own.op == "insert")
       let keys = Set(try #require(own.value?.objectValue).keys)
-      #expect(!keys.contains("arrangement") && !keys.contains("showArchived"))
+      #expect(!keys.contains("arrangement") && !keys.contains("quietThreads"))
     } else {
-      #expect(own.op == "update" && own.column == "quietThreads")
+      #expect(own.op == "update" && own.column == "showArchived")
     }
 
     // The phone's own change coming back from the hub, and a snapshot that replays the unsent edit
@@ -339,6 +355,6 @@ private func settingsEvent(_ events: AsyncStream<EventEnvelope>) async throws ->
           ColumnClock(table: "viewSettings", rowId: "view", column: "arrangement", hlc: macHLC),
           ColumnClock(table: "viewSettings", rowId: "view", column: "updatedAt", hlc: macHLC),
         ], next: 900))
-    #expect(try store.viewSettings() == ViewSettings(arrangement: .byEnvironment, quietThreads: .hidden))
+    #expect(try store.viewSettings() == ViewSettings(arrangement: .byEnvironment, showArchived: true))
   }
 }

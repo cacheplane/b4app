@@ -185,15 +185,14 @@ extension MirrorStore {
   /// the given fields is queued, and claims no clock for a field it does not set, so it never overrides
   /// another device's first write of that field; otherwise an update per changed field, and of
   /// `updatedAt`, even when no field changed, as the Mac's store does (D-208's follow-up). A write
-  /// that names no field queues nothing. A stored `density` is never read or written.
+  /// that names no field queues nothing. The row's retired columns (`SyncColumns` names them) are never
+  /// read or written.
   @discardableResult
   public func setViewSettings(
-    arrangement: ViewSettings.Arrangement? = nil, quietThreads: ViewSettings.QuietThreads? = nil,
-    showArchived: Bool? = nil
+    arrangement: ViewSettings.Arrangement? = nil, showArchived: Bool? = nil
   ) throws -> ViewSettings {
     var fields: [(column: String, value: JSONValue)] = []
     if let arrangement { fields.append(("arrangement", .string(arrangement.rawValue))) }
-    if let quietThreads { fields.append(("quietThreads", .string(quietThreads.rawValue))) }
     if let showArchived { fields.append(("showArchived", .bool(showArchived))) }
     let rowId = ViewSettings.rowId
     return try locked {

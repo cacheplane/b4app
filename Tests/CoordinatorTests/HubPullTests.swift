@@ -180,7 +180,7 @@ private actor EventRecorder {
         value: ["threadId": "t1", "text": "from the phone", "updatedAt": .string(Timestamp.now())],
         hlc: phoneClock())
       let last = await h.append(
-        "viewSettings", "view", column: "quietThreads", value: "hidden", hlc: phoneClock())
+        "viewSettings", "view", column: "showArchived", value: true, hlc: phoneClock())
 
       try await h.waitFor("the cursor to pass the phone's edits") { try h.db.hubLink()?.cursor == last }
       let thread = try #require(try h.db.thread(id: "t1"))
@@ -189,7 +189,7 @@ private actor EventRecorder {
       #expect(thread.updatedAt == before.updatedAt)
       #expect(try h.db.environment(id: "p1")?.name == "Phone environment")
       #expect(try h.db.draft(threadId: "t1")?.text == "from the phone")
-      #expect(try h.db.viewSettings() == ViewSettings(quietThreads: .hidden))
+      #expect(try h.db.viewSettings() == ViewSettings(showArchived: true))
       try await h.waitFor("thread.updated, environment.changed, and viewSettings.changed") {
         let threads = await recorder.threadUpdates("t1")
         let environments = await recorder.environmentChanges("p1")
@@ -198,7 +198,7 @@ private actor EventRecorder {
       }
       #expect(
         try await recorder.viewSettingsChanges().last?.event.payload["settings"]?.decode(ViewSettings.self)
-          == ViewSettings(quietThreads: .hidden))
+          == ViewSettings(showArchived: true))
       let published = await recorder.threadUpdates("t1").last
       #expect(published?.event.payload["thread"]?["title"] == .string("Phone title"))
       // Applying a pull records nothing, so there is nothing to push back.
@@ -367,12 +367,10 @@ private actor EventRecorder {
             StoredChange(
               hubSeq: 0, deviceId: "dev-old-mac", deviceSeq: 0, wall: 0, table: "viewSettings", rowId: "view",
               op: "insert",
-              value: [
-                "id": "view", "arrangement": "byEnvironment", "quietThreads": "tiny", "showArchived": true,
-              ],
+              value: ["id": "view", "arrangement": "needsYouFirst", "showArchived": true],
               hlc: otherMac)
           ],
-          clocks: [ColumnClock(table: "viewSettings", rowId: "view", column: "quietThreads", hlc: otherMac)],
+          clocks: [ColumnClock(table: "viewSettings", rowId: "view", column: "arrangement", hlc: otherMac)],
           next: 500))
       await h.fake.setFailNext(
         HubError(kind: "request_error", code: "resync_required", message: "Pruned.", status: 410))
@@ -382,13 +380,13 @@ private actor EventRecorder {
       }
       #expect(
         try h.db.viewSettings()
-          == ViewSettings(arrangement: .byEnvironment, showArchived: true))
+          == ViewSettings(arrangement: .needsYouFirst, showArchived: true))
       // One event for the feed's insert and one for the snapshot; none for the echo.
       let published = await recorder.viewSettingsChanges()
       #expect(published.count == 2)
       #expect(
         try published.last?.event.payload["settings"]?.decode(ViewSettings.self)
-          == ViewSettings(arrangement: .byEnvironment, showArchived: true))
+          == ViewSettings(arrangement: .needsYouFirst, showArchived: true))
     }
   }
 
@@ -410,12 +408,12 @@ private actor EventRecorder {
           value: ["threadId": "t1", "text": "", "updatedAt": "u"], hlc: mac),
         StoredChange(
           hubSeq: 0, deviceId: "dev-phone", deviceSeq: 0, wall: 0, table: "viewSettings", rowId: "view",
-          op: "insert", value: ["id": "view", "arrangement": "byEnvironment", "quietThreads": "tiny"],
+          op: "insert", value: ["id": "view", "arrangement": "byEnvironment", "showArchived": true],
           hlc: phone),
       ],
       clocks: [
         ColumnClock(table: "viewSettings", rowId: "view", column: "id", hlc: phone),
-        ColumnClock(table: "viewSettings", rowId: "view", column: "quietThreads", hlc: phone),
+        ColumnClock(table: "viewSettings", rowId: "view", column: "showArchived", hlc: phone),
         ColumnClock(table: "threads", rowId: "t1", column: "title", hlc: phone),
         ColumnClock(table: "threads", rowId: "t1", column: "pinned", hlc: mac),
         ColumnClock(table: "drafts", rowId: "t1", column: "threadId", hlc: mac),
@@ -438,7 +436,7 @@ private actor EventRecorder {
         // The view row column by column too, its key left out; `arrangement` has no clock.
         RemoteChange(
           deviceId: "dev-phone", hlc: phone, table: "viewSettings", rowId: "view", op: "update",
-          column: "quietThreads", value: "tiny"),
+          column: "showArchived", value: true),
       ])
   }
 

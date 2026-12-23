@@ -1,19 +1,28 @@
 import SwiftUI
 import WorkspaceProtocol
 
-/// A thread as one line in the Mac sidebar's list, 30 pt tall inside the rows' radius-8 fill:
-/// `mark (12 pt slot) · 8 · title · 8 · task marker · time`. The mark never pulses and the title
-/// neither shimmers nor fades, so the working mark's turn is the list's only motion. The title is
-/// medium, and the time in ink, while the thread needs the owner (`Attention.needsOwner`). It selects,
-/// opens, speaks and offers its actions as `ThreadRow` does; the status phrase is spoken, not drawn. It
-/// reports the pointer, its click and its place for the window's popover, and offers "Show details" and
-/// what the popover's buttons do as its accessibility actions. While those answer the thread's request
-/// it speaks its card's label, so what they answer, and a refusal, is heard.
+/// A thread as one line in the thread list, inside the rows' radius-8 fill: `mark · title · task marker
+/// · time`, at the environment's `sidebarMetrics` (30 pt tall on the Mac, 44 on the phone). At
+/// accessibility text sizes the title wraps to three lines, with the rest on its first. The mark never
+/// pulses and the title neither shimmers nor fades, so the working mark's turn is the row's only motion.
+/// The title is medium, and the time in ink, while the thread needs the owner (`Attention.needsOwner`).
+/// It opens its thread and offers the thread's actions (`threadRowActions`); its pin, state, status phrase
+/// and connection are spoken, not drawn. It reports the pointer, its click and its place for the window's
+/// popover. The popover is the Mac's, so there alone the row offers "Show details" and what the popover's
+/// buttons do as its accessibility actions, and while those answer the thread's request it speaks its
+/// card's label, so what they answer, and a refusal, is heard. While a thread covers the list it reads
+/// neither the selection nor the open thread, which change as the thread's pager moves: its frames depend
+/// on it.
 struct SidebarRow: View {
   @Bindable var model: WorkspaceModel
   let thread: ConversationThread
   @Environment(\.showDetail) private var showDetail
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.sidebarMetrics) private var metrics
+  @Environment(\.listPresence) private var presence
+  @Environment(\.dynamicTypeSize) private var typeSize
+  /// What the task marker's text has grown by; 1 on the Mac.
+  @ScaledMetric(relativeTo: ThreadAccessoryMetrics.current.style) private var accessoryScale: CGFloat = 1
   /// The pointer is over the row.
   @State private var hovering = false
   /// Holds the answers among the row's accessibility actions after what they answer changes.
@@ -44,12 +53,21 @@ struct SidebarRow: View {
     _hold = State(initialValue: AnswerHoldBox(interval: holdInterval))
   }
 
-  static let height: CGFloat = 30
-  /// The gap between the mark's slot, the title, the task marker and the time.
-  static let spacing: CGFloat = LLA.Space.s
-  /// The title's size, and the time's mono size (a heading's roll-up uses it too).
-  static let titleSize: CGFloat = 13
-  static var timeFont: Font { LLAFont.mono(10.5, relativeTo: .caption2) }
+  /// The Mac's, by name, for its tests; the row draws by `metrics`.
+  static let height = SidebarMetrics.mac.rowHeight
+
+  #if os(macOS)
+    /// The horizontal padding the sidebar puts around the list (`SidebarView`); the row's fill reaches
+    /// past it (`SidebarMetrics.fillPadding`), to span x 8–232 of the 240 pt column.
+    static let sidebarPadding: CGFloat = 10
+    /// The mark's and the time's inset inside the fill.
+    static let contentInset = SidebarMetrics.mac.contentInset
+  #endif
+
+  /// The fill's strength, of `surfaceRaised`: full when selected, 60% under the pointer, else none.
+  static func fillOpacity(selected: Bool, hovering: Bool) -> Double {
+    selected ? 1 : hovering ? 0.6 : 0
+  }
 
   static func titleWeight(needsOwner: Bool) -> Font.Weight { needsOwner ? .medium : .regular }
 
@@ -58,71 +76,109 @@ struct SidebarRow: View {
   var body: some View {
     let state = model.state(of: thread)
     let needsOwner = Attention.needsOwner(thread)
-    let selected = model.selectedThreadId == thread.id
+    let covered = presence.covered
+    let selected = !covered && model.selectedThreadId == thread.id
     let accessories = model.accessories(for: thread)
-    let content = model.popoverContent(for: thread)
-    let actions = popoverActions(content)
+    let large = typeSize.isAccessibilitySize
+    #if os(macOS)
+      let content = covered ? nil : model.popoverContent(for: thread)
+      let actions = content.map(popoverActions) ?? []
+      let label = content.map { spokenLabel($0, accessories: accessories) } ?? thread.title
+    #else
+      let label =
+        covered
+        ? thread.title : Self.accessibilityLabel(model: model, thread: thread, accessories: accessories)
+    #endif
     Button {
       open()
     } label: {
       // The time is relative to `model.now()`, which nothing announces, so the line is read again every
       // minute.
       TimelineView(.periodic(from: .now, by: 60)) { _ in
-        HStack(spacing: Self.spacing) {
-          ThreadMark(state: state, acknowledged: true)
+        HStack(alignment: large ? .top : .center, spacing: metrics.markGap) {
+          MarkSlot { ThreadMark(state: state, acknowledged: true) }.onTitleLine()
           Text(thread.title.isEmpty ? "Untitled" : thread.title)
-            .font(
-              LLAFont.sans(
-                Self.titleSize, weight: Self.titleWeight(needsOwner: needsOwner), relativeTo: .body)
-            )
+            .font(LLAFont.sans(metrics.titleSize, weight: Self.titleWeight(needsOwner: needsOwner)))
             .foregroundStyle(LLA.Color.ink)
-            .lineLimit(1)
+            .lineLimit(large ? 3 : 1)
             .frame(maxWidth: .infinity, alignment: .leading)
-          if !accessories.isEmpty { ThreadAccessoryRun(items: accessories) }
+          if !accessories.isEmpty {
+            ThreadAccessoryRun(items: accessories, scale: accessoryScale).onTitleLine()
+          }
           if let time = SidebarTime.text(for: thread, now: model.now()) {
-            Text(time)
-              .font(Self.timeFont)
-              .foregroundStyle(Self.timeIsInk(needsOwner: needsOwner) ? LLA.Color.ink : LLA.Color.subtle)
-              .lineLimit(1)
-              .fixedSize()
+            ListTime(text: time, ink: Self.timeIsInk(needsOwner: needsOwner)).onTitleLine()
           }
         }
       }
-      .padding(.horizontal, ThreadRow.contentInset)
-      .frame(minHeight: Self.height)
+      // One line is centred in the row's height; wrapped, the title keeps the space that leaves around it.
+      .padding(.vertical, large ? (metrics.rowHeight - metrics.headerLine) / 2 : 0)
+      .padding(.horizontal, metrics.contentInset)
+      .frame(minHeight: metrics.rowHeight)
       .background(
         RoundedRectangle(cornerRadius: LLA.Radius.input, style: .continuous)
           .fill(
-            LLA.Color.surfaceRaised.opacity(ThreadRow.fillOpacity(selected: selected, hovering: hovering)))
+            LLA.Color.surfaceRaised.opacity(Self.fillOpacity(selected: selected, hovering: hovering)))
       )
-      // On the fill's frame, so the trace follows its rounded edge (x 8–232).
-      .arrivalTrace(model.arrival(for: thread), reduceMotion: reduceMotion)
+      // On the fill's frame, so the trace follows its rounded edge.
+      .arrivalTrace(
+        covered ? nil : model.arrival(for: thread)?.shown(by: presence), reduceMotion: reduceMotion
+      )
+      .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }, action: onFrame)
+      // The phone's inset is inside the button, so its target is as wide as the list; the Mac's reach is
+      // outside it, so the pressed fill spans what the selection does.
+      .padding(.horizontal, max(metrics.fillPadding, 0))
       .contentShape(Rectangle())
       .onHover { inside in
         hovering = inside
         onHover(inside)
       }
-      .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }, action: onFrame)
     }
-    .buttonStyle(.llaRow)
-    #if os(macOS)
-      // Outside the button, so the pressed fill spans the same 8–232 as the selection.
-      .padding(.horizontal, ThreadRow.fillInset - ThreadRow.sidebarPadding)
-    #endif
+    .buttonStyle(.llaRow(inset: max(metrics.fillPadding, 0)))
+    .padding(.horizontal, min(metrics.fillPadding, 0))
     .accessibilityIdentifier("thread-row")
-    .accessibilityValue(model.threadState(thread).rawValue)
-    .accessibilityLabel(spokenLabel(content, accessories: accessories))
-    // Listed last to first, so given in reverse; the outer modifier's action is listed before them.
-    .accessibilityActions {
-      ForEach(Array(actions.enumerated()).reversed(), id: \.offset) { _, action in
-        Button(action.title, action: action.run)
+    .accessibilityValue(covered ? "" : model.threadState(thread).rawValue)
+    .accessibilityLabel(label)
+    #if os(macOS)
+      // Listed last to first, so given in reverse; the outer modifier's action is listed before them.
+      .accessibilityActions {
+        ForEach(Array(actions.enumerated()).reversed(), id: \.offset) { _, action in
+          Button(action.title, action: action.run)
+        }
       }
+      .accessibilityActions {
+        // The selected thread has no popover: it is open beside the list.
+        if !selected { Button("Show details", action: onDetails) }
+      }
+    #endif
+    .threadRowActions(model: model, thread: thread, swipes: true)
+  }
+
+  /// What the row says: whether it is pinned, the title, the state its mark draws, the reason it sits
+  /// where it does, every accessory (highest priority first), the connection, and the connection's
+  /// trouble when it is offline or errored. The state is left out where the reason already starts with
+  /// it ("Failed 3 min. ago").
+  static func accessibilityLabel(
+    model: WorkspaceModel, thread: ConversationThread, accessories: [ThreadAccessory]
+  ) -> String {
+    var parts = thread.pinned ? ["Pinned"] : []
+    parts.append(thread.title.isEmpty ? "Untitled" : thread.title)
+    let spoken = model.state(of: thread).spokenLabel
+    let reason = model.reasonLine(for: thread)
+    if !reason.hasPrefix(spoken) { parts.append(spoken) }
+    parts.append(reason)
+    let ordered = accessories.sorted {
+      $0.priority != $1.priority ? $0.priority > $1.priority : $0.id < $1.id
     }
-    .accessibilityActions {
-      // The selected thread has no popover: it is open beside the list.
-      if !selected { Button("Show details", action: onDetails) }
-    }
-    .threadRowActions(model: model, thread: thread)
+    parts.append(contentsOf: ordered.map(\.spokenLabel))
+    parts.append(model.connection(id: thread.connectionId)?.label ?? "Unknown connection")
+    let state = model.threadState(thread)
+    if [.reconnecting, .error, .unknown, .stopping].contains(state) { parts.append(state.label) }
+    return parts.joined(separator: ", ")
+  }
+
+  /// The label with the thread's own accessories (`model.accessories(for:)`).
+  static func accessibilityLabel(model: WorkspaceModel, thread: ConversationThread) -> String {
+    accessibilityLabel(model: model, thread: thread, accessories: model.accessories(for: thread))
   }
 
   private func open() {
@@ -130,42 +186,86 @@ struct SidebarRow: View {
     model.openFromSidebar(thread, showDetail: showDetail)
   }
 
-  /// The card's label for a thread that needs the owner, else the thread's own.
-  private func spokenLabel(_ content: PopoverContent, accessories: [ThreadAccessory]) -> String {
-    if case .ask(let card) = content.body {
-      return SidebarCard.accessibilityLabel(model: model, thread: thread, content: card)
-    }
-    return ThreadRow.accessibilityLabel(model: model, thread: thread, accessories: accessories)
-  }
-
-  /// The words of the refused answer to the request the popover shows, which the row speaks.
-  private func refusal(in content: PopoverContent) -> String? {
-    guard case .ask(let card) = content.body, let id = card.requestId else { return nil }
-    return SidebarCard.refusal(model.shownAnswerState(requestId: id))?.label
-  }
-
-  /// What the popover's buttons do, noting what they answer for the hold.
-  private func popoverActions(_ content: PopoverContent) -> [(title: String, run: () -> Void)] {
-    hold.note(.popover(threadId: thread.id, content: content, refusal: refusal(in: content)))
-    switch content.actions {
-    case .card(let buttons):
-      return buttons.map { button in
-        (
-          button.title,
-          {
-            guard button.answers else { return open() }
-            SidebarCard.answer(
-              button, model: model, held: answersHeld || hold.holds, pressed: $pressed)
-          }
-        )
+  #if os(macOS)
+    /// The card's label for a thread that needs the owner, else the thread's own.
+    private func spokenLabel(_ content: PopoverContent, accessories: [ThreadAccessory]) -> String {
+      if case .ask(let card) = content.body {
+        return SidebarCard.accessibilityLabel(model: model, thread: thread, content: card)
       }
-    case .archive: return [("Archive", { archive(true) })]
-    case .unarchive: return [("Unarchive", { archive(false) })]
-    case .none: return []
+      return Self.accessibilityLabel(model: model, thread: thread, accessories: accessories)
     }
-  }
 
-  private func archive(_ archived: Bool) {
-    Task { await model.archiveFromList(thread, archived: archived) }
+    /// The words of the refused answer to the request the popover shows, which the row speaks.
+    private func refusal(in content: PopoverContent) -> String? {
+      guard case .ask(let card) = content.body, let id = card.requestId else { return nil }
+      return SidebarCard.refusal(model.shownAnswerState(requestId: id))?.label
+    }
+
+    /// What the popover's buttons do, noting what they answer for the hold.
+    private func popoverActions(_ content: PopoverContent) -> [(title: String, run: () -> Void)] {
+      hold.note(.popover(threadId: thread.id, content: content, refusal: refusal(in: content)))
+      switch content.actions {
+      case .card(let buttons):
+        return buttons.map { button in
+          (
+            button.title,
+            {
+              guard button.answers else { return open() }
+              SidebarCard.answer(
+                button, model: model, held: answersHeld || hold.holds, pressed: $pressed)
+            }
+          )
+        }
+      case .archive: return [("Archive", { archive(true) })]
+      case .unarchive: return [("Unarchive", { archive(false) })]
+      case .none: return []
+      }
+    }
+
+    private func archive(_ archived: Bool) {
+      Task { await model.archiveFromList(thread, archived: archived) }
+    }
+  #endif
+}
+
+/// A mark centred in the marks' column (`SidebarMetrics.markSlot`), which grows with the text as the
+/// mark does. Tiles, cards and rows put their marks in one, so they line up and titles start together.
+struct MarkSlot<Mark: View>: View {
+  @ViewBuilder let mark: Mark
+  @Environment(\.sidebarMetrics) private var metrics
+  @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
+
+  var body: some View { mark.frame(width: metrics.markSlot * scale) }
+}
+
+/// A thread's compact time in mono, never cut: in a card, a row and a heading's roll-up.
+struct ListTime: View {
+  let text: String
+  /// In ink, for a thread that needs the owner, rather than `subtle`.
+  let ink: Bool
+  @Environment(\.sidebarMetrics) private var metrics
+
+  var body: some View {
+    Text(text)
+      .font(LLAFont.mono(metrics.timeSize))
+      .foregroundStyle(ink ? LLA.Color.ink : LLA.Color.subtle)
+      .lineLimit(1)
+      .fixedSize()
+  }
+}
+
+extension View {
+  /// Centres what stands beside a title on the title's first line at accessibility text sizes, where the
+  /// title can take three. At the other sizes the title is one line and the line centres it.
+  func onTitleLine() -> some View { modifier(TitleLine()) }
+}
+
+private struct TitleLine: ViewModifier {
+  @Environment(\.sidebarMetrics) private var metrics
+  @Environment(\.dynamicTypeSize) private var typeSize
+  @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
+
+  func body(content: Content) -> some View {
+    content.frame(height: typeSize.isAccessibilitySize ? metrics.headerLine * scale : nil)
   }
 }

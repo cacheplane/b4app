@@ -1,55 +1,77 @@
 import SwiftUI
 import WorkspaceProtocol
 
-/// The sidebar on both platforms. On the Mac, view options, search, and new thread are icon buttons in
-/// the sidebar's top bar (`TopBarButton`), the threads fill the column, and the profile button is at
-/// the bottom. On the iPhone the profile menu leads the navigation bar,
-/// the view-options menu and a search button (for the Search sheet) trail it, and a "New thread"
-/// field sits at the bottom (D-053; the new-thread composer spec, "The iPhone"), so the list starts
-/// at the top. No surfaces: Connections, B4 projects, and Diagnostics live in Settings, reached from the
-/// profile menu.
+/// The sidebar on both platforms: the count tiles and the list under them, from one `SidebarLayout`. On
+/// the Mac, view options, search, and new thread are icon buttons in the sidebar's top bar
+/// (`TopBarButton`), and the profile button is at the bottom. On the iPhone the profile menu leads the
+/// navigation bar, the view-options menu and a search button (for the Search sheet) trail it, no title is
+/// drawn, and a "New thread" field sits at the bottom (D-053; the new-thread composer spec, "The iPhone").
+/// No surfaces: Connections, B4 projects, and Diagnostics live in Settings, reached from the profile menu.
 struct SidebarView: View {
   @Bindable var model: WorkspaceModel
   /// The phone's "Connect your Mac", which takes the list's place while the account has no Mac.
   @Environment(\.connectMacContent) private var connectMacContent
   @Environment(\.workspaceStatusBanner) private var statusBanner
+  /// The pressed tile: per window, never stored, so a new window and a relaunch show everything.
+  @State private var filter: SidebarFilter?
+  /// The collapsed projects (`CollapsedEnvironments`): per window, on this device.
+  @SceneStorage("collapsedEnvironments") private var collapsedRaw = ""
   #if os(iOS)
-    /// Whether the threads Collapsed or Hidden stows are shown: per window, never stored; a second tap
-    /// closes it.
-    @State private var showsStowed = false
+    @Environment(\.scenePhase) private var scenePhase
     // The compact split view keeps its list mounted behind the detail.
-    // Hold the last layout while hidden, preserving scroll position. Read
-    // the latest model as soon as Back starts revealing the list again.
-    @State private var hiddenLayout: ListLayout?
+    // Hold what the list last drew while hidden, preserving scroll position. Read
+    // the latest model as soon as Back starts revealing the list again, or a wider window shows both.
+    @State private var hiddenList: PhoneThreadList.Shown?
+    /// Whether the list is in front, for its cards and rows. The list is held only while it is covered.
+    @State private var presence = ListPresence()
+    /// The thread being renamed or deleted: here, since its row or card leaves when its state changes.
+    @State private var alerts = ThreadAlerts()
   #else
     @Environment(\.sidebarVisibility) private var visibility
     @Environment(SidebarPeek.self) private var peek: SidebarPeek?
-    /// The pressed tile: per window, never stored, so a new window and a relaunch show everything.
-    @State private var filter: SidebarFilter?
-    /// The collapsed projects (`CollapsedEnvironments`): per window, on this device.
-    @SceneStorage("collapsedEnvironments") private var collapsedRaw = ""
   #endif
+
+  private var collapsed: Binding<Set<String>> {
+    Binding(
+      get: { CollapsedEnvironments.parse(collapsedRaw) },
+      set: { collapsedRaw = CollapsedEnvironments.encode($0) })
+  }
+
+  /// What the threads and the settings give to draw now.
+  private var currentLayout: SidebarLayout {
+    model.sidebarLayout(filter: filter, collapsed: collapsed.wrappedValue)
+  }
 
   var body: some View {
     #if os(iOS)
-      // The list and the stow check share one layout per pass.
-      let layout = hiddenLayout ?? model.listLayout
-      shown { content(layout) }
+      let list =
+        (presence.covered ? hiddenList : nil) ?? PhoneThreadList.Shown(model: model, layout: currentLayout)
+      shown { content(list) }
         .background(LLA.Color.surface)
-        // Another arrangement or mode, or nothing left to stow, closes the stowed rows, so the row never
-        // comes back already open.
-        .onChange(of: layout.stowing) { old, new in
-          if !ListLayout.keepsStowedOpen(from: old, to: new) { showsStowed = false }
+        .onDisappear {
+          guard model.tabsEnabled else { return }
+          hiddenList = list
+          presence.update(covered: true, now: model.now())
         }
-        .onDisappear { if model.tabsEnabled { hiddenLayout = layout } }
-        .onAppear { hiddenLayout = nil }
+        .onAppear {
+          hiddenList = nil
+          presence.update(covered: false, now: model.now())
+        }
+        // Not left to `onAppear`: a list beside its thread is never held.
+        .onChange(of: model.tabsEnabled) { _, compact in
+          presence.update(compact: compact, now: model.now())
+          if !presence.covered { hiddenList = nil }
+        }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+          presence.update(active: phase == .active, now: model.now())
+        }
         // On "Connect your Mac" too, so the account can still be left from there.
         .toolbar {
           ToolbarItem(placement: .topBarLeading) { ProfileToolbarMenu(model: model) }
             .sharedBackgroundVisibility(.hidden)
         }
     #else
-      shown { content }
+      shown { content(currentLayout) }
         .background(LLA.Color.surface)
         .overlay {
           // A click anywhere else in the sidebar closes the profile menu.
@@ -90,12 +112,8 @@ struct SidebarView: View {
     // nothing on macOS 26 (seen in the app and reproduced by `SnapshotTests` in root mode).
     /// The notices, the three count tiles, then the list, which scrolls as one: the error line, the cards,
     /// then the rows in the chosen arrangement (`SidebarLayout`).
-    private var content: some View {
-      let collapsed = Binding(
-        get: { CollapsedEnvironments.parse(collapsedRaw) },
-        set: { collapsedRaw = CollapsedEnvironments.encode($0) })
-      let layout = model.sidebarLayout(filter: filter, collapsed: collapsed.wrappedValue)
-      return VStack(alignment: .leading, spacing: 0) {
+    private func content(_ layout: SidebarLayout) -> some View {
+      VStack(alignment: .leading, spacing: 0) {
         listNotice
         SidebarTiles(counts: layout.counts, filter: $filter)
           .padding(.top, LLA.Space.s)
@@ -104,10 +122,10 @@ struct SidebarView: View {
             SidebarErrorBanner(model: model)
             SidebarList(model: model, layout: layout, collapsed: collapsed, around: aroundTheList)
           }
-          .padding(.horizontal, ThreadRow.sidebarPadding)
+          .padding(.horizontal, SidebarRow.sidebarPadding)
           // The gap under the tiles is inside the scroll view, so the first card's upper shadow and glow
           // are drawn whole rather than cut at the scroll view's top edge.
-          .padding(.top, Self.tilesGap)
+          .padding(.top, SidebarMetrics.mac.tilesGap)
           .padding(.bottom, LLA.Space.l)
           .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -133,17 +151,14 @@ struct SidebarView: View {
         accountNotice: model.accountNotice, listNotice: model.listNotice, error: model.sidebarError(),
         footer: AccountNotices.shown(in: model))
     }
-
-    /// Between the tiles and the list.
-    static let tilesGap: CGFloat = 12
   #else
     // The phone uses a List: rows need swipe actions, and the split view collapses to one column there.
-    // The filters and search are in the navigation bar; the search button opens the Search sheet, so
+    // The view options and search are in the navigation bar; the search button opens the Search sheet, so
     // no field sits above the list. New thread is the field at the bottom.
-    private func content(_ layout: ListLayout) -> some View {
+    private func content(_ list: PhoneThreadList.Shown) -> some View {
       List {
         Section {
-          ThreadListView(model: model, showsStowed: $showsStowed, sidebarLayout: layout)
+          PhoneThreadList(model: model, shown: list, filter: $filter, collapsed: collapsed)
         } header: {
           VStack(spacing: 0) {
             statusBanner?()
@@ -152,11 +167,25 @@ struct SidebarView: View {
           .textCase(nil)
           .listRowInsets(EdgeInsets())
         }
+        // Without the system's 22 pt over a section, so the counts start under the bar or the notices.
+        .listSectionMargins(.top, 0)
       }
-      .environment(\.sidebarCovered, hiddenLayout != nil)
+      .easesPhoneList(list, linkReady: model.link == .ready)
+      .environment(\.listPresence, presence)
+      .threadAlerts(alerts, model: model)
+      .environment(alerts)
       .listStyle(.plain)
-      .navigationTitle("Threads")
+      // The screen's name, for VoiceOver and for Back, is never drawn: the bar's middle holds a clear
+      // point that speaks it, where an inline title would be.
+      .navigationTitle(Self.title)
+      .navigationBarTitleDisplayMode(.inline)
       .toolbar {
+        ToolbarItem(placement: .principal) {
+          Color.clear.frame(width: 1, height: 1)
+            .accessibilityElement()
+            .accessibilityLabel(Self.title)
+            .accessibilityAddTraits(.isHeader)
+        }
         ToolbarItemGroup(placement: .topBarTrailing) {
           MoreMenu(model: model)
           Button("Search", systemImage: "magnifyingglass") { model.presentPalette(.find) }
@@ -164,13 +193,14 @@ struct SidebarView: View {
         }
       }
       .scrollContentBackground(.hidden)
-      // Rows are exactly their 44 pt target: no untappable band above and below each one.
-      .environment(\.defaultMinListRowHeight, LLA.Metrics.row)
-      // Plain-list section headers pin below the navigation bar. A top safe-area inset/bar
-      // suppresses the large title while a notice is present, even when attached to the List itself.
+      // Every row gives its own height, and the gaps between sections are rows shorter than a thread's.
+      .environment(\.defaultMinListRowHeight, 1)
+      // Plain-list section headers pin below the navigation bar.
       .environment(\.defaultMinListHeaderHeight, 0)
       .safeAreaInset(edge: .bottom, spacing: 0) { NewThreadDock(model: model) }
     }
+
+    private static let title = "Threads"
   #endif
 }
 
@@ -243,37 +273,12 @@ struct SidebarActionRow: View {
 /// The view-options menu's words and rules, apart from the view so they can be tested (decision 11).
 enum ViewOptions {
   static let arrangements = ViewSettings.Arrangement.allCases
-  static let quietThreads = ViewSettings.QuietThreads.allCases
-  /// The heading of the three ways of drawing the threads that do not need the owner.
-  static let quietThreadsTitle = "Threads that don\u{2019}t need you"
-  /// Whether the menu offers them: the phone's list reads the setting; the Mac's list does not.
-  static var showsQuietThreads: Bool {
-    #if os(macOS)
-      false
-    #else
-      true
-    #endif
-  }
 
   static func title(_ arrangement: ViewSettings.Arrangement) -> String {
     switch arrangement {
     case .needsYouFirst: return "Needs you first"
     case .byEnvironment: return "By environment"
     }
-  }
-
-  static func title(_ quietThreads: ViewSettings.QuietThreads) -> String {
-    switch quietThreads {
-    case .shown: return "Shown"
-    case .collapsed: return "Collapsed"
-    case .hidden: return "Hidden"
-    }
-  }
-
-  /// "By environment" draws every thread in its environment's group, so how quiet threads are drawn does
-  /// not apply and its items are disabled.
-  static func quietThreadsDisabled(_ settings: ViewSettings) -> Bool {
-    settings.arrangement == .byEnvironment
   }
 
   /// The Mac's "Environments" submenu: every environment, with threads or not, by display name ignoring
@@ -290,11 +295,11 @@ enum ViewOptions {
 }
 
 /// The list's view options, a menu behind a toolbar button on both platforms (decision 11): Arrange,
-/// "Threads that don't need you" (the phone's only), "Show archived", and the connection filter. On
-/// the Mac it is the top bar's view-options button (`TopBarButton.viewOptions`), with an "Edit
-/// Environment" submenu last that opens an environment's form (D-212), the way to one under "Needs you
-/// first"; on the iPhone the navigation bar's button, which keeps Edit Environment at its foot. The items
-/// check the stored values; choosing one writes it for every device.
+/// "Show archived", and the connection filter. On the Mac it is the top bar's view-options button
+/// (`TopBarButton.viewOptions`), with an "Edit Environment" submenu last that opens an environment's form
+/// (D-212), the way to one under "Needs you first"; on the iPhone the navigation bar's button, which keeps
+/// Edit Environment at its foot. The items check the stored values; choosing one writes it for every
+/// device.
 struct MoreMenu: View {
   @Bindable var model: WorkspaceModel
 
@@ -304,13 +309,6 @@ struct MoreMenu: View {
         ForEach(ViewOptions.arrangements, id: \.self) { Text(ViewOptions.title($0)).tag($0) }
       }
       .pickerStyle(.inline)
-      if ViewOptions.showsQuietThreads {
-        Picker(ViewOptions.quietThreadsTitle, selection: quietThreads) {
-          ForEach(ViewOptions.quietThreads, id: \.self) { Text(ViewOptions.title($0)).tag($0) }
-        }
-        .pickerStyle(.inline)
-        .disabled(ViewOptions.quietThreadsDisabled(model.viewSettings))
-      }
       Divider()
       Toggle("Show archived", isOn: showArchived)
       connectionPicker
@@ -346,12 +344,6 @@ struct MoreMenu: View {
     Binding(
       get: { model.viewSettings.arrangement },
       set: { value in Task { await model.setArrangement(value) } })
-  }
-
-  private var quietThreads: Binding<ViewSettings.QuietThreads> {
-    Binding(
-      get: { model.viewSettings.quietThreads },
-      set: { value in Task { await model.setQuietThreads(value) } })
   }
 
   private var showArchived: Binding<Bool> {
