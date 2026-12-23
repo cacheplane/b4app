@@ -47,7 +47,7 @@ public actor SessionService {
         protocolTransport = nil
         return
       }
-      allowsProtocolRelay = flavor == .beta
+      allowsProtocolRelay = flavor == .beta || flavor == .prod
       protocolTransport = { $0 }
     }
 

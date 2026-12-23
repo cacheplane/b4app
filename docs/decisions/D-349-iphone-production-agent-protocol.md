@@ -1,0 +1,5 @@
+## 2026-12-23 (iPhone production Agent Protocol relay)
+
+- **D-349 Allow a production iPhone to operate B4 conversations on its paired production Mac (amends D-346 and D-340).** The production app and beta share an iOS bundle ID. The phone therefore checks the app identifier, declared and resolved flavour, and canonical Hub of the current pairing. Production requires `https://hub.b4.run`. Beta still requires the test Hub. Local builds cannot use this relay.
+  - The Mac independently verifies its bundle, flavour and account Hub before admitting relayed commands. The existing account, enrollment, credential, protocol minimum and turn checks still apply. Authentication and execution stay on the owning Mac. Older production coordinators refuse these commands, so upgrade the Mac first.
+  - TestFlight can distribute either flavour. Confirm the archived build's flavour and verify the paired Hub on the device. A notification accepted by APNs still needs a separate device check for presentation and navigation.

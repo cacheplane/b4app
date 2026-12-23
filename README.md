@@ -297,7 +297,7 @@ If the run also created a disposable workspace row, archive it separately with
 
 Use the local Mac build or sign in to the test hub with the Mac beta build. Joined accounts require a verified hub minimum of 2. In Connections, add an agent with the B4 profile, choose authentication explicitly, and select the exact agent from the catalog. Open a new thread and choose that agent in the runtime menu. For a managed project, choose its environment first. An attached or remote server uses no workspace folder.
 
-Production Mac execution is available on the production Hub. The iPhone beta can start, send, answer and stop B4 conversations through a matching Mac beta on the test Hub. Production phone execution stays off. Older B4 conversations remain readable. For an isolated test without an installed app, see the [coordinator check](Tests/B4Runtime/README.md#coordinator-qualification).
+On the production Hub, an iPhone can start, send, answer and stop B4 conversations through its paired production Mac. Upgrade the Mac first. The beta pair uses the test Hub. Older B4 conversations remain readable. For an isolated test without an installed app, see the [coordinator check](Tests/B4Runtime/README.md#coordinator-qualification).
 
 ### Agent Protocol live check
 

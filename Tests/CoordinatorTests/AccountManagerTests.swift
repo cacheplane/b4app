@@ -579,7 +579,7 @@ private let acme = AuthSession(
               bundleID: identity.macBundleId + suffix, bundleFlavor: declared.rawValue)
             let allowed = flavor == identity && flavor == declared
             #expect((context.protocolTransport != nil) == allowed)
-            #expect(context.allowsProtocolRelay == (allowed && flavor == .beta))
+            #expect(context.allowsProtocolRelay == (allowed && flavor != .local))
           }
         }
       }

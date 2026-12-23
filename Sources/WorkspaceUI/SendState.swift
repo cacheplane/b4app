@@ -282,7 +282,7 @@ extension WorkspaceModel {
       if relaysThroughHub && thread.ownerDeviceId != connection.ownerDeviceId {
         return "This conversation’s Mac could not be verified."
       }
-      return canUseProtocol(connection) ? nil : "This protocol connection is not active yet."
+      return canUseProtocol(connection) ? nil : "Connection inactive."
     case .codex, .claude: return nil
     }
   }
