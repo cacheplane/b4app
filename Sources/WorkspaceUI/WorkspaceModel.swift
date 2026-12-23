@@ -518,6 +518,7 @@ public final class WorkspaceModel {
   public var signInConfiguration: SignInConfiguration = .local
   /// Re-evaluate the app's rollout policy when the signed-in account changes.
   public var allowsProtocolExecution: (String?) -> Bool = { _ in false }
+  public var allowsProtocolRelay: () -> Bool = { false }
   var macProtocolExecution: Bool { allowsProtocolExecution(accountStatus?.account?.hubURL) }
   /// A fresh connection to the coordinator for commands that must not queue behind others on the
   /// main one (`account.logout`). Nil sends them on the main connection.
@@ -821,7 +822,7 @@ public final class WorkspaceModel {
   /// Connections that can start a thread right now.
   public var conversationReadyConnections: [Connection] {
     connections.filter {
-      ($0.enabled && $0.status == .ready && $0.kind.usesHarnessControls) || canUseLocalProtocol($0)
+      ($0.enabled && $0.status == .ready && $0.kind.usesHarnessControls) || canUseProtocol($0)
     }
   }
 

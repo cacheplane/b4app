@@ -60,6 +60,40 @@ import WorkspaceProtocol
     }
   }
 
+  @Test func phoneRelayRequiresMatchingOwnershipAndStopsOnlyTheDisplayedTurn() async throws {
+    let transport = ScriptedTransport()
+    let thread = PhoneFixture.thread()
+    let agent = Connection(
+      id: "c1", kind: .agentProtocol, label: "Chat", target: "", b4Mode: .managedLocal,
+      environmentId: "p1", peerProfile: .b4, agentId: "/chat#agent", ownerDeviceId: "mac-1")
+    var remote = agent
+    remote.id = "remote"
+    remote.b4Mode = .remote
+    remote.environmentId = nil
+    let environment = PhoneFixture.environment
+    transport.set(connections: [agent, remote], threads: [thread], environments: [environment])
+    let turn = PhoneFixture.turn("active", operationId: "op")
+    transport.setRead(.init(thread: thread, turns: [turn], items: [], requests: []))
+    let model = WorkspaceModel(transportProvider: { transport }, accountSource: .host)
+    model.connect()
+    try #require(await model.settledLink() == .ready)
+    await model.openThread(id: thread.id)
+    #expect(model.runtimeUnavailableReason(for: thread) != nil)
+    #expect(model.startConnections(for: environment).isEmpty)
+    model.allowsProtocolRelay = { true }
+    model.apply(PhoneFixture.presence(online: true))
+    #expect(model.startConnections(for: environment) == [agent])
+    #expect(model.startConnectionsWithoutEnvironment == [remote])
+    #expect(model.runtimeUnavailableReason(for: thread) == nil)
+    #expect(model.runtimeUnavailableReason(for: PhoneFixture.thread(owner: "another")) != nil)
+    #expect(!model.canUseProtocol(HistoricalActionFixture.staged()))
+    await model.stop()
+    #expect(transport.calls(.turnInterrupt).first?["expectedTurnId"] == "active")
+    model.allowsProtocolRelay = { false }
+    #expect(!model.canStop(thread))
+    await model.disconnect()
+  }
+
   @Test func historicalDeleteCopyDoesNotPromiseUpstreamDeletionOrInterruption() async throws {
     try await withModel(phone: false) { model, _ in
       for id in ["historical-local", "historical-remote", "staged-protocol"] {

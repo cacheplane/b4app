@@ -19,14 +19,23 @@ enum ProtocolOperationTests {
     #expect(try scope.database.thread(id: id) == nil)
 
     var context = await scope.sessions.context
+    // Exercise the same observation, receipt and cancellation rules through both paths.
+    let relay = !finishFirst
+    if relay {
+      context.configureProtocolExecution(
+        flavor: .beta, accountHubURL: "https://hub.test.b4.run",
+        bundleID: "com.cacheplane.b4app.beta.coordinator", bundleFlavor: "beta")
+    }
     context.protocolTransport = { _ in peer }
     let sessions = SessionService(context: context)
     defer { Task { await sessions.shutdown() } }
     func start() async throws -> ThreadStart.Result {
-      try await sessions.threadStart(params, operationId: operation, fromAnotherDevice: false)
+      try await sessions.threadStart(params, operationId: operation, fromAnotherDevice: relay)
     }
-    await #expect(throws: WorkspaceError.self) {
-      try await sessions.threadStart(params, operationId: operation, fromAnotherDevice: true)
+    if !relay {
+      await #expect(throws: WorkspaceError.self) {
+        try await sessions.threadStart(params, operationId: operation, fromAnotherDevice: true)
+      }
     }
     #expect(await peer.creations.isEmpty)
     // First create loses its reply. The next one succeeds but subscription is refused.
@@ -68,6 +77,15 @@ enum ProtocolOperationTests {
     #expect(active.nativeTurnId == peer.runID && active.submission == .acknowledged)
     let profile = try await sessions.recoveryProfile(connectionId: "recovery", threadId: id)
     if finishFirst {
+      await #expect(throws: WorkspaceError.self) {
+        try await sessions.turnSend(
+          .init(threadId: id, text: "hello"), operationId: operation, fromAnotherDevice: true)
+      }
+      await #expect(throws: WorkspaceError.self) {
+        try await sessions.turnInterrupt(
+          .init(threadId: id, expectedTurnId: active.id), operationId: UUID().uuidString,
+          fromAnotherDevice: true)
+      }
       // The remote reply wins while the local observer still shows this turn as running.
       await peer.setHead(.completed)
       let reads = await peer.threadReads
@@ -86,10 +104,10 @@ enum ProtocolOperationTests {
         profile: profile.profile, threadId: id, admission: profile.admission
       ).revision
     }
-    await #expect(throws: WorkspaceError.self) {
-      try await sessions.turnSend(
-        .init(threadId: id, text: "hello"), operationId: operation, fromAnotherDevice: true)
-    }
+    let replay = try await sessions.turnSend(
+      .init(threadId: id, text: "hello"), operationId: operation, fromAnotherDevice: true)
+    #expect(replay.turn.id == active.id)
+    #expect(await peer.commands.count == 1)
     await #expect(throws: WorkspaceError.self) {
       try await sessions.turnInterrupt(
         .init(threadId: id), operationId: UUID().uuidString, fromAnotherDevice: true)
@@ -129,10 +147,11 @@ enum ProtocolOperationTests {
     let stale = TurnInterrupt.Params(threadId: id, expectedTurnId: "previous-turn")
     await #expect(throws: WorkspaceError.self) {
       try await sessions.turnInterrupt(
-        stale, operationId: UUID().uuidString)
+        stale, operationId: UUID().uuidString, fromAnotherDevice: true)
     }
     #expect(await peer.cancelled.isEmpty)
-    let stopping = try await sessions.turnInterrupt(.init(threadId: id), operationId: UUID().uuidString)
+    let stopping = try await sessions.turnInterrupt(
+      .init(threadId: id, expectedTurnId: active.id), operationId: UUID().uuidString, fromAnotherDevice: true)
     #expect(await peer.threadReads == reads)
     #expect(await peer.cancelled.map { $0.uuidString.lowercased() } == [peer.runID])
     await peer.setHead(.running)

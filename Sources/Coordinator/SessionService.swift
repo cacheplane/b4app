@@ -32,6 +32,7 @@ public actor SessionService {
     public var backgroundTasks: BackgroundTaskService?
     // The coordinator checks its own bundle and the scope's hub independently of the app.
     var protocolTransport: ProtocolConversation.Transport?
+    private(set) var allowsProtocolRelay = false
     var currentProtocolAccount: (@Sendable () -> AccountRow?)?
 
     mutating func configureProtocolExecution(
@@ -42,9 +43,11 @@ public actor SessionService {
         flavor.allowsMacProtocolExecution(
           accountHubURL: accountHubURL, bundleID: bundleID, bundleFlavor: bundleFlavor)
       else {
+        allowsProtocolRelay = false
         protocolTransport = nil
         return
       }
+      allowsProtocolRelay = flavor == .beta
       protocolTransport = { $0 }
     }
 
@@ -1111,7 +1114,7 @@ public actor SessionService {
     if context.protocolTransport != nil, let connection = try db.connection(id: params.connectionId),
       connection.kind == .agentProtocol
     {
-      guard !fromAnotherDevice else { throw Self.protocolUnavailableError }
+      guard !fromAnotherDevice || context.allowsProtocolRelay else { throw Self.protocolUnavailableError }
       return try await startProtocolConversation(params, connection: connection, operationId: operationId)
     }
     // A retry of a start that already made its turn gets that answer, whatever changed since (the
@@ -1227,7 +1230,8 @@ public actor SessionService {
   public func turnSend(
     _ params: TurnSend.Params, operationId: String, fromAnotherDevice: Bool = false
   ) async throws -> TurnSend.Result {
-    if fromAnotherDevice, try protocolConversationThread(params.threadId) != nil {
+    if fromAnotherDevice, !context.allowsProtocolRelay, try protocolConversationThread(params.threadId) != nil
+    {
       throw Self.protocolUnavailableError
     }
     // Any message from the owner answers the thread's open async questions (the owner's rule: only
@@ -1669,7 +1673,9 @@ public actor SessionService {
     _ params: TurnInterrupt.Params, operationId: String? = nil, fromAnotherDevice: Bool = false
   ) async throws -> TurnSend.Result {
     if let thread = try protocolConversationThread(params.threadId) {
-      guard !fromAnotherDevice else { throw Self.protocolUnavailableError }
+      // A delayed relay must never stop the turn after the one displayed on the phone.
+      guard !fromAnotherDevice || (context.allowsProtocolRelay && params.expectedTurnId != nil)
+      else { throw Self.protocolUnavailableError }
       return try await stopProtocolTurn(
         thread, expectedTurnId: params.expectedTurnId, operationId: operationId)
     }
@@ -1855,7 +1861,7 @@ public actor SessionService {
     // Agent Protocol revalidates the agent policy and each proposal's choices before claiming
     // the batch. Other adapters advertise a wider decision through request.allowScope (D-248).
     if let thread = try protocolConversationThread(request.threadId) {
-      guard !fromAnotherDevice else { throw Self.protocolUnavailableError }
+      guard !fromAnotherDevice || context.allowsProtocolRelay else { throw Self.protocolUnavailableError }
       return try await respondToProtocolPrompt(thread, params: params)
     }
     if params.decision == .allowAlways, AllowScope(requestPayload: request.payload) == nil {

@@ -73,7 +73,16 @@ struct LayoutApp: App {
           hubSeq: index + 1, deviceId: "mac-1", deviceSeq: change.deviceSeq, wall: change.wall,
           table: change.table, rowId: change.rowId, op: change.op, column: change.column, value: change.value)
       }
-    if screen == "archived-refusal" {
+    if screen == "protocol-tabs" {
+      var profile = rows[0]
+      var fields = profile.value!.objectValue!
+      fields["kind"] = "agentProtocol"
+      fields["peerProfile"] = "b4"
+      fields["b4Mode"] = "managed_local"
+      fields["agentId"] = "/chat#agent"
+      profile.value = .object(fields)
+      _ = try! store.apply([profile, rows[1]])
+    } else if screen == "archived-refusal" {
       var thread = rows[1]
       var turn = rows[2]
       var item = rows[4]
@@ -329,7 +338,37 @@ struct LayoutApp: App {
       transport.publish(try! store.apply([Self.approval(thread: "thread-5", seq: 1200, from: changes)]))
     }
     completeNotificationSync = {
-      transport.publish(try! store.apply(Array(rows.prefix(9))))
+      guard screen == "protocol-tabs" else {
+        transport.publish(try! store.apply(Array(rows.prefix(9))))
+        return
+      }
+      let archive = StoredChange(
+        hubSeq: 5000, deviceId: "mac-1", deviceSeq: 5000, wall: 1_790_000_000_000,
+        table: "threads", rowId: "thread-1", op: "update", column: "archived", value: true)
+      var next = rows[1]
+      next.hubSeq = 5001
+      next.deviceSeq = 5001
+      next.rowId = "thread-2"
+      var fields = next.value!.objectValue!
+      fields["id"] = "thread-2"
+      fields["nativeThreadId"] = "native-2"
+      fields["title"] = "Review maple"
+      next.value = .object(fields)
+      var prompt = rows[8]
+      prompt.hubSeq = 5002
+      prompt.deviceSeq = 5002
+      prompt.rowId = "protocol.prompt.maple"
+      fields = prompt.value!.objectValue!
+      fields["id"] = .string(prompt.rowId)
+      fields["threadId"] = "thread-2"
+      fields["turnId"] = .null
+      fields["kind"] = "tool_permission"
+      fields["payload"] = [
+        "kind": "tool", "detail": "Verify maple", "allowedDecisions": ["once", "always", "deny"],
+        "allowAlways": true,
+      ]
+      prompt.value = .object(fields)
+      transport.publish(try! store.apply([archive, next, prompt]))
     }
     let api = FakeHubAPI()
     self.accountAPI = api
@@ -342,7 +381,9 @@ struct LayoutApp: App {
     model.accountHost = account
     if ProcessInfo.processInfo.environment["LAYOUT_HOLD_THREAD_OPEN"] == "1" { model.clock = HeldClock() }
     model.accountHasNoMac = screen == "connect-mac"
-    if screen == "detail" || screen == "notification-cold" || screen == "archived-refusal" {
+    if screen == "protocol-tabs" || screen == "detail" || screen == "notification-cold"
+      || screen == "archived-refusal"
+    {
       model.requestOpenThread("thread-1")
     }
     _model = State(initialValue: model)
@@ -393,7 +434,7 @@ struct LayoutApp: App {
           \._accessibilityReduceMotion, ProcessInfo.processInfo.environment["LAYOUT_REDUCE_MOTION"] == "1"
         )
         .overlay(alignment: .bottomTrailing) {
-          if screen.hasPrefix("notification"), !notificationSynced {
+          if screen.hasPrefix("notification") || screen == "protocol-tabs", !notificationSynced {
             VStack {
               if screen == "notification-warm" {
                 Button("Open notification") { model.requestOpenThread("thread-1") }

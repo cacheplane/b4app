@@ -116,6 +116,12 @@ struct TabPageBuffer {
     }
 
     var body: some View {
+      ScrollViewReader { proxy in
+        pager(proxy)
+      }
+    }
+
+    private func pager(_ proxy: ScrollViewProxy) -> some View {
       ScrollView(.horizontal) {
         // Mount the two read-only neighbours before motion starts. A lazy
         // horizontal stack first measured the incoming page during the slide.
@@ -149,20 +155,34 @@ struct TabPageBuffer {
       .scrollPosition(id: $position)
       .scrollIndicators(.hidden)
       .onChange(of: model.tabDestination ?? current, initial: true) { _, id in
-        guard let id, position != id else { return }
+        guard let id else { return }
+        // A reordered page can already be at the requested offset. There is then
+        // no scroll or idle callback to commit the tap.
+        if position == id {
+          if model.tabDestination == id, current != id { previews.land(id, model: model) }
+          return
+        }
         if position == nil {
           position = id
         } else {
           withAnimation(.easeInOut(duration: reduceMotion ? 0.2 : 0.32)) { position = id }
         }
       }
-      // A closed or deleted tab can be the one the pager rested on: it rests on the current tab again,
-      // without a slide, so a page always takes touches.
-      .onChange(of: model.tabs.ids) { _, ids in
-        guard let current, position.map({ !ids.contains($0) }) ?? true else { return }
+      // Approval tabs can move ahead of the visible page while the app is
+      // suspended. Restore the selected ID even if the old offset still names
+      // a valid neighbour. Writing an unchanged scroll binding alone does nothing.
+      .onChange(of: model.tabs.ids) { old, ids in
+        let target = model.tabDestination.flatMap { ids.contains($0) ? $0 : nil } ?? current
+        guard let target, let index = ids.firstIndex(of: target),
+          old.firstIndex(of: target) != index || position.map({ !ids.contains($0) }) ?? true
+        else { return }
         var instant = Transaction()
         instant.disablesAnimations = true
-        withTransaction(instant) { position = current }
+        withTransaction(instant) {
+          position = target
+          proxy.scrollTo(target, anchor: .center)
+        }
+        if model.tabDestination == target, current != target { previews.land(target, model: model) }
       }
       .onDisappear {
         previews.disappear()

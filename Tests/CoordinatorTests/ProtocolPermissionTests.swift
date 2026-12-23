@@ -290,6 +290,9 @@ enum ProtocolPermissionTests {
     await peer.holdOpen()
     try insertThread("batch", in: scope, peer)
     var context = await scope.sessions.context
+    context.configureProtocolExecution(
+      flavor: .beta, accountHubURL: "https://hub.test.b4.run",
+      bundleID: "com.cacheplane.b4app.beta.coordinator", bundleFlavor: "beta")
     context.protocolTransport = { _ in peer }
     let sessions = SessionService(context: context)
     defer { Task { await sessions.shutdown() } }
@@ -298,15 +301,16 @@ enum ProtocolPermissionTests {
     let one = try #require(requests.first { $0.payload["allowAlways"]?.boolValue == true })
     let two = try #require(requests.first { $0.payload["allowAlways"]?.boolValue == false })
     await #expect(throws: WorkspaceError.self) {
-      try await sessions.requestRespond(
+      try await scope.sessions.requestRespond(
         .init(requestId: one.id, decision: .deny), fromAnotherDevice: true)
     }
     await #expect(throws: WorkspaceError.self) {
-      try await sessions.requestRespond(.init(requestId: two.id, decision: .allowAlways))
+      try await sessions.requestRespond(
+        .init(requestId: two.id, decision: .allowAlways), fromAnotherDevice: true)
     }
     _ = try await sessions.requestRespond(.init(requestId: one.id, decision: .allowAlways))
     #expect(await peer.commands == 0)
-    _ = try await sessions.requestRespond(.init(requestId: two.id, decision: .deny))
+    _ = try await sessions.requestRespond(.init(requestId: two.id, decision: .deny), fromAnotherDevice: true)
     #expect(await peer.commands == 1)
     #expect(try scope.database.pendingRuntimeRequests(threadId: "batch").count == 2)
     _ = try await sessions.threadReconcile(.init(threadId: "batch"))

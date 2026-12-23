@@ -113,20 +113,23 @@ struct RuntimeRequestCard: View {
     TimelineView(.periodic(from: .now, by: 1)) { context in
       let supported = RequestChoices.protocolPromptSupported(request, connection: connection)
       let choices = supported ? RequestChoices.protocolChoices(request, now: context.date) : []
-      if choices.isEmpty {
-        Text("This request cannot be answered here. No response was sent.").llaCaption()
-      } else {
-        ViewThatFits(in: .horizontal) {
-          HStack { ForEach(choices) { choiceButton($0) } }
-          VStack(alignment: .leading) { ForEach(choices) { choiceButton($0) } }
+      VStack(alignment: .leading, spacing: LLA.Space.s) {
+        if choices.isEmpty {
+          Text("This request cannot be answered here. No response was sent.").llaCaption()
+        } else {
+          ViewThatFits(in: .horizontal) {
+            HStack { ForEach(choices) { choiceButton($0) } }
+            VStack(alignment: .leading) { ForEach(choices) { choiceButton($0) } }
+          }
+          .disabled(!model.canAnswer(request))
+          if !model.canAnswer(request) {
+            Text("Saved request. Your Mac must verify access before you can respond.").llaCaption()
+          }
+          Text("Declining answers this request. Stop ends the whole turn.").llaCaption()
+          answerState
         }
-        .disabled(!model.canAnswer(request))
-        if !model.canAnswer(request) {
-          Text("Saved request. Your Mac must verify access before you can respond.").llaCaption()
-        }
-        Text("Declining answers this request. Stop ends the whole turn.").llaCaption()
-        answerState
       }
+      .fixedSize(horizontal: false, vertical: true)
     }
   }
 
