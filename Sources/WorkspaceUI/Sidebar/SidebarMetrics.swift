@@ -33,9 +33,10 @@ struct SidebarMetrics: Equatable, Sendable {
   /// The height of the line with the mark leading and the count trailing; nil where the count follows
   /// the mark, on a line as tall as its text.
   var tileLine: CGFloat?
-  /// The count's and the label's text sizes, and how small a label that does not fit is drawn, as a
+  /// The count's and the label's text sizes, and how small each is drawn when it does not fit, as a
   /// share of its size, before it is cut.
   var tileCount: CGFloat
+  var tileCountScale: CGFloat
   var tileLabel: CGFloat
   var tileLabelScale: CGFloat
 
@@ -94,7 +95,7 @@ struct SidebarMetrics: Equatable, Sendable {
     cardsGap: 8, sectionGap: 14, archivedGap: 24, rowGap: 1, headingSpace: 6, emptySpace: 22, emptySize: 12,
     tilesSide: 12, tilesSpacing: 6, tilesGap: 12, tileRadius: 10,
     tilePadding: EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10), tileLine: nil, tileCount: 18,
-    tileLabel: 10.5, tileLabelScale: 1,
+    tileCountScale: 1, tileLabel: 10.5, tileLabelScale: 1,
     fillPadding: -2, contentInset: 8, markSlot: 12, markGap: 8,
     cardRadius: 10, cardPadding: 11, cardGap: 6, headerLine: 18, askSize: 11.5, askLine: 16, askSpacing: 2,
     projectSize: 10.5, projectLine: 14, projectSpacing: 2, buttonsSpacing: 8, buttonHeight: 24,
@@ -106,7 +107,7 @@ struct SidebarMetrics: Equatable, Sendable {
     cardsGap: 16, sectionGap: 16, archivedGap: 24, rowGap: 0, headingSpace: 0, emptySpace: 44, emptySize: 14,
     tilesSide: 16, tilesSpacing: 8, tilesGap: 14, tileRadius: 14,
     tilePadding: EdgeInsets(top: 10, leading: 12, bottom: 9, trailing: 12), tileLine: 26, tileCount: 22,
-    tileLabel: 12.5, tileLabelScale: 0.8,
+    tileCountScale: 0.7, tileLabel: 12.5, tileLabelScale: 0.7,
     fillPadding: 16, contentInset: 12, markSlot: 14, markGap: 9,
     cardRadius: 18, cardPadding: 12, cardGap: 10, headerLine: 22, askSize: 15, askLine: 20, askSpacing: 4,
     projectSize: 12.5, projectLine: 16, projectSpacing: 3, buttonsSpacing: 12, buttonHeight: 44,

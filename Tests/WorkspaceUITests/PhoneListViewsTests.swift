@@ -195,6 +195,32 @@
       await model.disconnect()
     }
 
+    /// The wide button's ends are semicircles: its edge is where a 22 pt circle's is. A continuous capsule
+    /// differs in the first point under its top, where it is flatter and starts over a point further in.
+    @Test func theOpenButtonsEndsAreRound() async throws {
+      let model = try await ListFixture.model()
+      let card = Self.card(model, try Self.thread("asks", in: model))
+      let top: CGFloat = 126 - 12 - 44
+      for depth: CGFloat in [0.25, 0.5, 1, 2] {
+        let y = top + depth
+        let drawn = try #require(Self.ink(card, x: 30...370, y: y...y + 0.25))
+        let rise = 22 - (depth + 0.125)
+        let inset = 22 - (22 * 22 - rise * rise).squareRoot()
+        #expect(abs(drawn.lowerBound - (51 + inset)) <= 0.6, "\(depth) pt down, leading")
+        #expect(abs(drawn.upperBound - (362 - inset)) <= 0.6, "\(depth) pt down, trailing")
+      }
+      await model.disconnect()
+    }
+
+    /// A button grows by what its line of text grows, and is never under its height at the default size.
+    @Test func aButtonsHeightNeverGoesUnderItsTarget() {
+      // xSmall's body is 14 pt, from 17.
+      #expect(CardCapsule.height(metrics: .phone, scale: 14 / 17) == 44)
+      #expect(CardCapsule.height(metrics: .phone, scale: 1) == 44)
+      #expect(CardCapsule.height(metrics: .phone, scale: 2) == 64)
+      #expect(CardCapsule.height(metrics: .mac, scale: 1) == 24)
+    }
+
     /// The selected row's fill is 16 pt from each side while the row itself is as wide as the screen.
     @Test func aPhoneRowsFillIsInsetAndItsTargetIsNot() async throws {
       let model = try await ListFixture.model()
@@ -247,23 +273,40 @@
       #expect(at(16 + 3, 3) != fill && at(16 + 5, 5) == fill)
     }
 
-    /// The narrowest column the list is drawn in, an iPad's 240 pt: "Finished" and "Working" shrink and are
-    /// whole. "Need you", the widest, would need 0.76 of its size, under the least a label shrinks to.
+    /// The narrowest column the list is drawn in, an iPad's 240 pt: every label and a two-digit count
+    /// shrink as they need to and are whole, the count one text size up too.
     @Test func theTilesLabelsFitTheNarrowestColumn() throws {
       let metrics = Self.phone
       let fills = 240 - 2 * metrics.tilesSide - 2 * metrics.tilesSpacing
       let room = fills / 3 - metrics.tilePadding.leading - metrics.tilePadding.trailing
       #expect(room == 40)
-      #expect(metrics.tileLabelScale == 0.8)
-      let tiles = SidebarTiles(counts: .init(needYou: 2, working: 0, finished: 12), filter: .constant(nil))
-      for (index, filter) in [(1, SidebarFilter.working), (2, .finished)] {
+      let counts = SidebarLayout.Counts(needYou: 28, working: 28, finished: 28)
+      // What is read is above the baseline, where a cut word's ellipsis draws nothing, so a cut one is
+      // narrower than the least a whole one shrinks to.
+      let least: CGFloat = 0.7
+      let tiles = SidebarTiles(counts: counts, filter: .constant(nil))
+      for (index, filter) in SidebarFilter.allCases.enumerated() {
         let label = Text(filter.title).font(LLAFont.sans(metrics.tileLabel)).fixedSize()
-        #expect(Self.fitted(label).width * metrics.tileLabelScale <= room, "\(filter)")
+        #expect(Self.fitted(label).width * least <= room, "\(filter)")
         let start = 16 + CGFloat(index) * (64 + 8)
-        // Above the baseline: a cut label ends in an ellipsis, which draws nothing there, so it is narrower.
         let words = try #require(Self.ink(tiles, x: start + 4...start + 60, y: 38...46, width: 240))
         let whole = try Self.inkWidth(filter.title, LLAFont.sans(metrics.tileLabel))
-        #expect(words.upperBound - words.lowerBound >= whole * metrics.tileLabelScale - 1, "\(filter)")
+        #expect(words.upperBound - words.lowerBound >= whole * least - 1, "\(filter)")
+      }
+      // The Mac does not scale text, so xLarge (the body at 19 pt, from 17) is drawn by numbers that much
+      // larger.
+      for growth: CGFloat in [1, 19 / 17] {
+        var grown = metrics
+        grown.tileCount *= growth
+        grown.markSlot *= growth
+        let tiles = tiles.environment(\.sidebarMetrics, grown)
+        let whole = try Self.inkWidth("28", LLAFont.sans(grown.tileCount, weight: .semibold))
+        for index in 0..<3 {
+          let start = 16 + CGFloat(index) * (64 + 8)
+          let count = try #require(
+            Self.ink(tiles, x: start + 12 + grown.markSlot...start + 60, y: 12...23, width: 240))
+          #expect(count.upperBound - count.lowerBound >= whole * least - 1, "\(growth), tile \(index)")
+        }
       }
     }
 
@@ -352,6 +395,31 @@
       #expect(Self.ink(heading(collapsed: false), x: 320...390, y: 0...44) == nil)
       let mark = try #require(Self.ink(heading(collapsed: true), x: 320...390, y: 0...44))
       #expect(abs(mark.upperBound - 362) <= 2)
+      await model.disconnect()
+    }
+
+    /// A collapsed project whose roll-up needs the owner: its time at 12.5 pt, 8 pt before the mark, and
+    /// a long project name is cut before either.
+    @Test func aPhoneHeadingsRollupShowsItsTime() async throws {
+      let model = try await ListFixture.model()
+      let thread = try Self.thread("asks", in: model)
+      let rollup = SidebarLayout.Rollup(thread: thread, state: .reply, needsOwner: true)
+      let time = try #require(SidebarTime.text(for: thread, now: model.now()))
+      let width = try Self.inkWidth(time, LLAFont.mono(12.5))
+      for title in ["Docs", String(repeating: "Marketing site ", count: 8)] {
+        let group = ListLayout.Group(id: "p", title: title, environmentId: "p", threads: [thread])
+        let heading = EnvironmentHeading(model: model, group: group, isCollapsed: true, rollup: rollup) {}
+        #expect(Self.height(heading) == 44)
+        let mark = try #require(Self.ink(heading, x: 346...370, y: 0...44), "\(title)")
+        #expect(abs(mark.upperBound - 362) <= 2, "\(title)")
+        // The mark's 12 pt box starts at x 350.
+        let drawn = try #require(Self.ink(heading, x: 322...346, y: 0...44), "\(title)")
+        #expect(abs(drawn.upperBound - 342) <= 1.5, "\(title)")
+        #expect(abs(drawn.upperBound - drawn.lowerBound - width) <= 0.75, "\(title)")
+        // The chevron stays too, and nothing touches the time.
+        #expect(Self.ink(heading, x: 318...325, y: 0...44) == nil, "\(title)")
+        if title != "Docs" { #expect(Self.ink(heading, x: 295...318, y: 0...44) != nil) }
+      }
       await model.disconnect()
     }
 

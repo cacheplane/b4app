@@ -75,6 +75,7 @@ struct SidebarTiles: View {
       .monospacedDigit()
       .foregroundStyle(on ? LLA.Color.surface : count == 0 ? LLA.Color.subtle : LLA.Color.ink)
       .lineLimit(1)
+      .minimumScaleFactor(metrics.tileCountScale)
     let label = Text(tile.title)
       .font(LLAFont.sans(metrics.tileLabel))
       .foregroundStyle(on ? LLA.Color.surface : LLA.Color.muted)
@@ -93,7 +94,8 @@ struct SidebarTiles: View {
           HStack(spacing: 0) {
             mark
             Spacer(minLength: 0)
-            number
+            // At its own height, which is a little over the line's: only a narrow tile shrinks it.
+            number.fixedSize(horizontal: false, vertical: true)
           }
           .frame(height: line * scale)
         } else {

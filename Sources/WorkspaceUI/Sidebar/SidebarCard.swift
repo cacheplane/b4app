@@ -514,9 +514,18 @@ struct CardCapsule: View {
     }
     .padding(.horizontal, 10)
     .frame(maxWidth: metrics.buttonsFill ? .infinity : nil)
-    .frame(height: metrics.buttonHeight + metrics.askLine * (scale - 1))
-    .background(Capsule().fill(fill))
-    .contentShape(Capsule())
+    .frame(height: Self.height(metrics: metrics, scale: scale))
+    .background(shape.fill(fill))
+    .contentShape(shape)
+  }
+
+  /// Round ends where the button fills its width: at that height a continuous capsule's are flattened.
+  private var shape: Capsule { Capsule(style: metrics.buttonsFill ? .circular : .continuous) }
+
+  /// Taller by what a line of its text grows at a text `scale`, and never under its height at the
+  /// default size, which on the phone is the least a thumb needs.
+  static func height(metrics: SidebarMetrics, scale: CGFloat) -> CGFloat {
+    metrics.buttonHeight + metrics.askLine * max(scale - 1, 0)
   }
 
   private var fill: Color {
