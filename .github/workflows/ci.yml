@@ -16,8 +16,8 @@ concurrency:
 jobs:
   # Whether this change needs the macOS jobs. A pull request that touches only Hub/, Infra/, docs/ or
   # a root Markdown file does not: nothing those jobs build or test reads them (Scripts/ci_scope.py).
-  # GitHub runs five macOS jobs at once for the whole organisation, so a run that needs none leaves
-  # the runners to the runs that do. A push to main always runs everything, and so does any change
+  # PRs and main use three Macs in parallel. Each merge group runs the same steps on one Mac.
+  # A push to main always runs everything, and so does any change
   # this job is not sure about: the jobs below skip only on an explicit "false". A merge group is
   # judged on its whole change from main (every pull request queued so far), from git's own diff.
   scope:
@@ -156,18 +156,24 @@ jobs:
   # v9: TurnInterrupt.Params gained the expected turn ID. Restored v8 builds reused callers
   # compiled with the old layout, and the test process exited with signal 5.
   package:
-    name: Package build and tests
+    name: Swift package tests
     runs-on: macos-26
     timeout-minutes: 45
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.apple != 'false' }}
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.scope.outputs.apple != 'false' }}
+    outputs:
+      swift-tests: ${{ steps.swift-tests.outcome }}
     steps:
-      - uses: actions/checkout@v5
-      - name: Select Xcode 26.6
+      - &checkout-mac
+        uses: actions/checkout@v5
+      - &select-xcode
+        name: Select Xcode 26.6
         run: sudo xcode-select -s /Applications/Xcode_26.6.app
-      - name: File times from content
+      - &file-times
+        name: File times from content
         run: python3 Scripts/restore_mtimes.py
-      - name: Restore the SwiftPM build
+      - &restore-swift
+        name: Restore the SwiftPM build
         if: github.event_name != 'push'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -176,23 +182,29 @@ jobs:
             ~/Library/Caches/org.swift.swiftpm
           key: spm-v9-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
           restore-keys: spm-v9-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-
-      - name: Format lint
+      - &format-lint
+        name: Format lint
         run: swift format lint --strict --recursive Sources Tests Apps Package.swift
-      - name: Cache the pinned PostgreSQL archive
+      - &postgres-cache
+        name: Cache the pinned PostgreSQL archive
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build/postgres-dl
           key: postgres-dl-${{ hashFiles('Scripts/fetch-postgres.sh') }}
-      - name: Fetch PostgreSQL (the tests boot a private cluster from it)
+      - &fetch-postgres
+        name: Fetch PostgreSQL (the tests boot a private cluster from it)
         run: ./Scripts/fetch-postgres.sh
-      - name: Build
+      - &swift-build
+        name: Build
         run: swift build
       # The storage and coordinator tests wait on PostgreSQL synchronously, from Swift's cooperative
       # threads (one per core). In one process with everything else they held all of the runner's
       # threads for the first minute (CI's samples: every thread in libpq, most in CREATE DATABASE),
       # so no other test ran and those that wait on a clock (MirrorSyncTests) timed out. They run in
       # a process of their own, then the rest, both on one cluster that a single test starts first.
-      - name: Start the tests' PostgreSQL
+      - &start-postgres
+        name: Start the tests' PostgreSQL
+        id: start-db
         env:
           B4APP_TEST_POSTGRES_DIR: ${{ runner.temp }}/pg
         run: swift test --filter 'AccountRegistryTests/aLedgerIsCreatedOnlyWhenMissing'
@@ -203,7 +215,9 @@ jobs:
       # the median test took 91 s and the slowest 245 s (past its 120 s limit on one queue run), and
       # their connections reached the cluster's limit. At 8 that process finished sooner (3.9 min
       # against 4.6) and its slowest test took 90 s (#270).
-      - name: Test
+      - &swift-tests
+        name: Test
+        id: swift-tests
         env:
           B4APP_TEST_POSTGRES_DIR: ${{ runner.temp }}/pg
         run: |
@@ -236,37 +250,35 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 35
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.apple != 'false' }}
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.scope.outputs.apple != 'false' }}
     outputs:
       ios-app: ${{ steps.ios-app.outcome }}
       macos-app: ${{ steps.macos-app.outcome }}
       smoke: ${{ steps.smoke.outcome }}
     steps:
-      - uses: actions/checkout@v5
-      - name: Select Xcode 26.6
-        run: sudo xcode-select -s /Applications/Xcode_26.6.app
-      - name: Set up Node.js 24.20.0
+      - *checkout-mac
+      - *select-xcode
+      - &setup-node
+        name: Set up Node.js 24.20.0
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.20.0
           cache: npm
           cache-dependency-path: Tests/B4Runtime/package-lock.json
-      - name: Install XcodeGen
+      - &install-xcodegen
+        name: Install XcodeGen
         run: brew install xcodegen
-      - name: Cache SwiftPM (xcodebuild)
+      - &xcode-deps
+        name: Cache SwiftPM (xcodebuild)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .spm
           key: spm-xcode-${{ runner.os }}-${{ hashFiles('Package.resolved') }}
           restore-keys: spm-xcode-${{ runner.os }}-
-      - name: Cache the pinned PostgreSQL archive
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .build/postgres-dl
-          key: postgres-dl-${{ hashFiles('Scripts/fetch-postgres.sh') }}
-      - name: File times from content
-        run: python3 Scripts/restore_mtimes.py
-      - name: Restore DerivedData
+      - *postgres-cache
+      - *file-times
+      - &restore-apps
+        name: Restore DerivedData
         if: github.event_name != 'push'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -275,7 +287,8 @@ jobs:
             .build/AppDerivedData/ModuleCache.noindex
           key: dd-apps-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
           restore-keys: dd-apps-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-
-      - name: Restore smoke DerivedData
+      - &restore-smoke
+        name: Restore smoke DerivedData
         if: github.event_name != 'push'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -284,26 +297,31 @@ jobs:
             .build/macOSSmoke/DerivedData/ModuleCache.noindex
           key: dd-macos-smoke-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
           restore-keys: dd-macos-smoke-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-
-      - name: Generate project
+      - &generate-project
+        name: Generate project
         run: ./Scripts/generate-project.sh
-      - name: Build iOS app (simulator)
+      - &build-ios
+        name: Build iOS app (simulator)
         id: ios-app
         run: >
           xcodebuild build -project B4App.xcodeproj -scheme B4App-iOS -destination 'generic/platform=iOS Simulator'
           -clonedSourcePackagesDirPath .spm -derivedDataPath .build/AppDerivedData CODE_SIGNING_ALLOWED=NO -showBuildTimingSummary
-      - name: Build macOS app
+      - &build-mac
+        name: Build macOS app
         id: macos-app
         if: ${{ !cancelled() }}
         run: >
           xcodebuild build -project B4App.xcodeproj -scheme B4App-macOS -destination 'platform=macOS'
           -clonedSourcePackagesDirPath .spm -derivedDataPath .build/AppDerivedData CODE_SIGNING_ALLOWED=NO -showBuildTimingSummary
-      - name: macOS recovery smoke tests
+      - &smoke
+        name: macOS recovery smoke tests
         id: smoke
         if: ${{ !cancelled() }}
         timeout-minutes: 20
         # The virtual desktop is 1024 points wide; keep both journeys fully on-screen.
         run: ./Scripts/test-macos-smoke.sh B4APP_SMOKE_DESKTOP_WIDTH=1000 -clonedSourcePackagesDirPath .spm
-      - name: Save macOS screenshots and test results
+      - &upload-smoke
+        name: Save macOS screenshots and test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -327,41 +345,6 @@ jobs:
             .build/macOSSmoke/DerivedData/ModuleCache.noindex
           key: dd-macos-smoke-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
 
-  # The required check for the builds and recovery tests. It always runs and reads the build steps' own
-  # outcomes: a build that failed, was cancelled or never ran fails it, and the one skip it accepts is
-  # the scope job's explicit "false".
-  apps:
-    name: macOS and iOS app builds
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    needs: [scope, app-builds]
-    if: always()
-    permissions: {}
-    steps:
-      - name: Every app build passed
-        env:
-          APPLE: ${{ needs.scope.outputs.apple }}
-          JOBS: ${{ needs.app-builds.result }}
-          SMOKE: ${{ needs.app-builds.outputs.smoke }}
-          IOS: ${{ needs.app-builds.outputs.ios-app }}
-          MACOS: ${{ needs.app-builds.outputs.macos-app }}
-        run: |
-          echo "scope: apple=$APPLE; job: $JOBS; iOS build: $IOS; macOS build: $MACOS; recovery: $SMOKE"
-          if [ "$APPLE" = false ] && [ "$JOBS" = skipped ]; then
-            echo "This change touches nothing the apps are built from."
-            exit 0
-          fi
-          # `abandoned`: GitHub never gave the job a runner. Still a failure (nothing was built);
-          # the "CI runner retry" workflow handles confirmed runner losses (D-320).
-          if [ "$JOBS" = abandoned ]; then
-            echo "::error::App builds never got a runner (abandoned); nothing was built."
-            exit 1
-          fi
-          test "$JOBS" = success
-          test "$SMOKE" = success
-          test "$IOS" = success
-          test "$MACOS" = success
-
   # The fixture app builds from the package, not from the app builds, so it runs beside them.
   # "ios-layout-result" below reports it under the name the branch protection requires.
   # A hosted run took 30 minutes including setup and artifact upload even with all 32 tests passing.
@@ -370,22 +353,17 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 45
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.apple != 'false' }}
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.scope.outputs.apple != 'false' }}
+    outputs:
+      layout-tests: ${{ steps.layout-tests.outcome }}
     steps:
-      - uses: actions/checkout@v5
-      - name: Select Xcode 26.6
-        run: sudo xcode-select -s /Applications/Xcode_26.6.app
-      - name: Install XcodeGen
-        run: brew install xcodegen
-      - name: Cache SwiftPM (xcodebuild)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .spm
-          key: spm-xcode-${{ runner.os }}-${{ hashFiles('Package.resolved') }}
-          restore-keys: spm-xcode-${{ runner.os }}-
-      - name: File times from content
-        run: python3 Scripts/restore_mtimes.py
-      - name: Restore DerivedData
+      - *checkout-mac
+      - *select-xcode
+      - *install-xcodegen
+      - *xcode-deps
+      - *file-times
+      - &restore-layout
+        name: Restore DerivedData
         if: github.event_name != 'push'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -394,25 +372,30 @@ jobs:
             .build/DerivedData/ModuleCache.noindex
           key: dd-ios-layout-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
           restore-keys: dd-ios-layout-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-
-      - name: Begin iOS Simulator boot
+      - &boot-simulator
+        name: Begin iOS Simulator boot
         id: simulator
         # The listing may take 5 minutes on a cold runner and the boot call 1.
         timeout-minutes: 7
         run: python3 Scripts/prepare_ios_layout_simulator.py --github-output "$GITHUB_OUTPUT"
       # Builds while the Simulator boots, for no device, so it never waits on the boot; the boot and
       # the build each take two to three minutes on a hosted runner.
-      - name: Build the layout tests
+      - &build-layout
+        name: Build the layout tests
         env:
           B4APP_LAYOUT_DERIVED_DATA: .build/DerivedData
         run: ./Scripts/test-ios-layout.sh --build-only -clonedSourcePackagesDirPath .spm
       # A context menu's symbols are looked up in the runtime's SF Symbols catalogs on the app's main
       # thread about 0.15 s into a long press; on a fresh runner's disk those reads took 1 to 8 s and
       # the press came as a tap. Read whole once, the catalogs are cached before any test (D-324).
-      - name: Read the Simulator's symbol catalogs
+      - &warm-symbols
+        name: Read the Simulator's symbol catalogs
         env:
           B4APP_LAYOUT_SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
         run: python3 Scripts/read_symbol_catalogs.py "$B4APP_LAYOUT_SIMULATOR_UDID"
-      - name: iOS navigation and banner regression tests
+      - &layout-tests
+        name: iOS navigation and banner regression tests
+        id: layout-tests
         env:
           B4APP_LAYOUT_SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
           B4APP_LAYOUT_DESTINATION: ${{ steps.simulator.outputs.destination }}
@@ -434,7 +417,8 @@ jobs:
           # stays in the result bundle and the fixture trace.
           ./Scripts/test-ios-layout.sh --without-building -clonedSourcePackagesDirPath .spm \
             -retry-tests-on-failure -test-iterations 2
-      - name: Collect the fixture app's trace
+      - &layout-trace
+        name: Collect the fixture app's trace
         # The fixture app's own account of the run (Tests/iOSLayout/Harness/FixtureTrace.swift): when
         # its main thread stalled and when each touch reached it, to read a failed gesture test by.
         if: always() && steps.simulator.outputs.udid != ''
@@ -443,7 +427,8 @@ jobs:
         run: |
           xcrun simctl spawn "$B4APP_LAYOUT_SIMULATOR_UDID" log show --last 30m --style compact \
             --predicate 'eventMessage CONTAINS "LAYOUT-TRACE"' > .build/iOSLayout/layout-trace.log || true
-      - name: Save iOS layout screenshots and test results
+      - &upload-layout
+        name: Save iOS layout screenshots and test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -461,34 +446,122 @@ jobs:
             .build/DerivedData/ModuleCache.noindex
           key: dd-ios-layout-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
 
-  # The required check. It always runs, so a cancelled or skipped layout job fails it instead of
-  # leaving it skipped, which the branch protection would take for a pass. The one skip it accepts is
-  # the scope job's: a change that touches nothing these tests read.
+  # A queue entry loses the entire run if even one Mac never starts. Reuse the
+  # parallel jobs' steps in order, sharing setup and leaving cache publication to main.
+  queue-mac:
+    name: Queue Mac
+    runs-on: macos-26
+    # Leave 30 minutes of the queue's 120 for acquisition, scope and reporting.
+    timeout-minutes: 90
+    needs: scope
+    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.scope.outputs.apple != 'false' }}
+    outputs:
+      swift-tests: ${{ steps.swift-tests.outcome }}
+      ios-app: ${{ steps.ios-app.outcome }}
+      macos-app: ${{ steps.macos-app.outcome }}
+      smoke: ${{ steps.smoke.outcome }}
+      layout-tests: ${{ steps.layout-tests.outcome }}
+    steps:
+      - *checkout-mac
+      - *select-xcode
+      - *file-times
+      - *restore-swift
+      - *format-lint
+      - *postgres-cache
+      - *fetch-postgres
+      - *swift-build
+      - *start-postgres
+      - *swift-tests
+      - name: Stop the package database before UI testing
+        if: always() && steps.start-db.outcome == 'success'
+        run: .build/postgres/bin/pg_ctl -D "$RUNNER_TEMP/pg/data" -m fast -w stop
+      - *setup-node
+      - *install-xcodegen
+      - *xcode-deps
+      - *restore-apps
+      - *restore-smoke
+      - *generate-project
+      - *build-ios
+      - *build-mac
+      - *smoke
+      - *upload-smoke
+      - *restore-layout
+      - *boot-simulator
+      - *build-layout
+      - *warm-symbols
+      - *layout-tests
+      - *layout-trace
+      - *upload-layout
+
+  # Branch protection requires these three names on both routes. Check the
+  # selected worker and its step outcomes, including cases where it never ran.
+  package-result:
+    name: Package build and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [scope, package, queue-mac]
+    if: always()
+    permissions: {}
+    steps:
+      - name: Verify execution
+        env:
+          APPLE: ${{ needs.scope.outputs.apple }}
+          PARALLEL: ${{ needs.package.result }}
+          PARALLEL_STEPS: "${{ needs.package.outputs.swift-tests }}"
+          QUEUE: ${{ needs.queue-mac.result }}
+          QUEUE_STEPS: "${{ needs.queue-mac.outputs.swift-tests }}"
+          EXPECTED: "success"
+        run: &apple-gate |
+          set -euo pipefail
+          echo "scope=$APPLE parallel=$PARALLEL ($PARALLEL_STEPS) queue=$QUEUE ($QUEUE_STEPS)"
+          if [[ "$APPLE" == false ]]; then
+            test "$PARALLEL" = skipped
+            test "$QUEUE" = skipped
+          elif [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
+            test "$PARALLEL" = skipped
+            test "$QUEUE" = success
+            test "$QUEUE_STEPS" = "$EXPECTED"
+          else
+            test "$QUEUE" = skipped
+            test "$PARALLEL" = success
+            test "$PARALLEL_STEPS" = "$EXPECTED"
+          fi
+
+  apps:
+    name: macOS and iOS app builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [scope, app-builds, queue-mac]
+    if: always()
+    permissions: {}
+    steps:
+      - name: Verify execution
+        env:
+          APPLE: ${{ needs.scope.outputs.apple }}
+          PARALLEL: ${{ needs.app-builds.result }}
+          PARALLEL_STEPS: "${{ needs.app-builds.outputs.ios-app }} ${{ needs.app-builds.outputs.macos-app }} ${{ needs.app-builds.outputs.smoke }}"
+          QUEUE: ${{ needs.queue-mac.result }}
+          QUEUE_STEPS: "${{ needs.queue-mac.outputs.ios-app }} ${{ needs.queue-mac.outputs.macos-app }} ${{ needs.queue-mac.outputs.smoke }}"
+          EXPECTED: "success success success"
+        run: *apple-gate
+
   ios-layout-result:
     name: iOS navigation and banner regression tests
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [scope, ios-layout]
+    needs: [scope, ios-layout, queue-mac]
     if: always()
     permissions: {}
     steps:
-      - name: The layout job passed
+      - name: Verify execution
         env:
           APPLE: ${{ needs.scope.outputs.apple }}
-          LAYOUT: ${{ needs.ios-layout.result }}
-        run: |
-          echo "scope: apple=$APPLE; iOS layout job: $LAYOUT"
-          if [ "$APPLE" = false ] && [ "$LAYOUT" = skipped ]; then
-            echo "This change touches nothing the layout tests read."
-            exit 0
-          fi
-          # `abandoned`: GitHub never gave the job a runner. Still a failure (nothing was tested);
-          # the "CI runner retry" workflow handles confirmed runner losses (D-320).
-          if [ "$LAYOUT" = abandoned ]; then
-            echo "::error::iOS layout tests never got a runner (abandoned); nothing was tested."
-            exit 1
-          fi
-          test "$LAYOUT" = success
+          PARALLEL: ${{ needs.ios-layout.result }}
+          PARALLEL_STEPS: "${{ needs.ios-layout.outputs.layout-tests }}"
+          QUEUE: ${{ needs.queue-mac.result }}
+          QUEUE_STEPS: "${{ needs.queue-mac.outputs.layout-tests }}"
+          EXPECTED: "success"
+        run: *apple-gate
 
   hub:
     name: Hub (Rust)

@@ -46,7 +46,7 @@ class ReadSymbolCatalogsTests(unittest.TestCase):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
         build = workflow.index('./Scripts/test-ios-layout.sh --build-only -clonedSourcePackagesDirPath .spm')
         read = workflow.index('python3 Scripts/read_symbol_catalogs.py "$B4APP_LAYOUT_SIMULATOR_UDID"')
-        tests = workflow.index('      - name: iOS navigation and banner regression tests\n')
+        tests = workflow.index('        name: iOS navigation and banner regression tests\n')
         self.assertLess(build, read)
         self.assertLess(read, tests)
         self.assertTrue(textwrap.dedent(workflow).count('read_symbol_catalogs.py') == 1)

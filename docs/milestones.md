@@ -875,6 +875,7 @@ One row per checklist item above as audited, in order (280 items at the audit; 2
 | CI test performance follow-up | Validate the combined prototype in hosted CI | Superseded | `docs/verification/2026-11-05-ios-journey-consolidation.md`; D-244 |
 | CI test performance follow-up | Consolidate the iOS journeys | Superseded | PR #142; replaced by D-244 (#220) |
 | CI test performance follow-up | Accept the consolidation as a speedup | Superseded | `docs/verification/2026-11-17-ci-under-ten-minutes.md`; D-244 |
+| CI and test infrastructure | Single hosted Mac per merge group (D-348) | Fixture-tested | [Routing, retries and timing baseline](verification/2026-12-23-queue-mac.md) |
 | CI and test infrastructure | Three Macs per full run and bounded retries for repeated runner losses (D-345) | Fixture-tested | `docs/verification/2026-12-22-macos-runner-capacity.md` |
 | CI and test infrastructure | Main merges through a merge queue (D-242) | Implemented only | `merge_group` in `ci.yml`; PR #216 |
 | CI and test infrastructure | Three iPhone journeys, five macOS smoke tests (D-244) | Fixture-tested | `docs/verification/2026-11-17-ci-under-ten-minutes.md`; PR #220 |

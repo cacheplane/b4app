@@ -26,8 +26,10 @@ def job(id, name, conclusion="success", runner="GitHub Actions 1"):
 def ci_jobs(**changes):
     """The jobs of one CI attempt on a pull request, all passed unless `changes` says otherwise."""
     names = ["Change scope", "Workflow and shell lint", "Hub (Rust)", "B4 runtime integration (aimock)",
-             "Package build and tests", "App builds", "iOS layout tests",
+             "Swift package tests", "App builds", "iOS layout tests", "Queue Mac",
+             "Package build and tests",
              "macOS and iOS app builds", "iOS navigation and banner regression tests"]
+    changes.setdefault("Queue Mac", ("skipped", ""))
     jobs = []
     for id, name in enumerate(names, 1):
         conclusion, runner = changes.get(name, ("success", "GitHub Actions 1"))
@@ -47,12 +49,12 @@ def notes(jobs, **by_name):
 
 class RetryTests(unittest.TestCase):
     def test_two_lost_jobs_and_nothing_else_are_re_run(self):
-        jobs = ci_jobs(**{"Package build and tests": ("cancelled", ""),
+        jobs = ci_jobs(**{"Swift package tests": ("cancelled", ""),
                           "App builds": ("cancelled", "")})
-        decision = decide(run(), jobs, notes(jobs, **{"Package build and tests": LOST,
+        decision = decide(run(), jobs, notes(jobs, **{"Swift package tests": LOST,
                                                       "App builds": LOST}), SHA)
         self.assertEqual(decision["action"], "rerun")
-        self.assertEqual(decision["lost"], ["Package build and tests", "App builds"])
+        self.assertEqual(decision["lost"], ["Swift package tests", "App builds"])
 
     def test_a_gate_that_failed_only_for_a_lost_job_is_re_run_with_it(self):
         # Run 50127827716 on main: LAYOUT was `abandoned`.
@@ -76,21 +78,21 @@ class RetryTests(unittest.TestCase):
                                              "iOS navigation and banner regression tests (failure)"])
 
     def test_a_failed_test_job_is_never_re_run(self):
-        jobs = ci_jobs(**{"Package build and tests": ("failure", "GitHub Actions 2")})
+        jobs = ci_jobs(**{"Swift package tests": ("failure", "GitHub Actions 2")})
         self.assertEqual(decide(run(), jobs, notes(jobs), SHA)["action"], "none")
 
     def test_a_gate_whose_job_passed_is_a_real_failure(self):
         jobs = ci_jobs(**{"App builds": ("cancelled", ""), "macOS and iOS app builds": ("failure", "x")})
         lost, gates, other = classify(jobs, notes(jobs, **{"App builds": LOST}))
         self.assertEqual([j["name"] for j in gates], ["macOS and iOS app builds"])
-        jobs = ci_jobs(**{"Package build and tests": ("cancelled", ""),
+        jobs = ci_jobs(**{"Swift package tests": ("cancelled", ""),
                           "macOS and iOS app builds": ("failure", "x")})
-        lost, gates, other = classify(jobs, notes(jobs, **{"Package build and tests": LOST}))
+        lost, gates, other = classify(jobs, notes(jobs, **{"Swift package tests": LOST}))
         self.assertEqual([j["name"] for j in other], ["macOS and iOS app builds"])
 
     def test_a_runnerless_job_without_the_annotation_is_not_a_loss(self):
         # A newer push cancels the older run before its macOS jobs get runners.
-        jobs = ci_jobs(**{"Package build and tests": ("cancelled", "")})
+        jobs = ci_jobs(**{"Swift package tests": ("cancelled", "")})
         decision = decide(run(conclusion="cancelled"), jobs, notes(jobs), SHA)
         self.assertEqual((decision["action"], decision["reason"]), ("none", "no job lost its runner"))
 
@@ -102,7 +104,7 @@ class RetryTests(unittest.TestCase):
             self.assertEqual(decide(run(event, attempt=2), jobs, annotations, SHA, first)["action"], "rerun")
             self.assertEqual(decide(run(event, attempt=3), jobs, annotations, SHA, first)["action"], "none")
         for history in (None, (jobs, {}), (ci_jobs(), {}),
-                        (ci_jobs(**{"Package build and tests": ("failure", "x"),
+                        (ci_jobs(**{"Swift package tests": ("failure", "x"),
                                     "App builds": ("cancelled", "")}), annotations)):
             self.assertEqual(decide(run(attempt=2), jobs, annotations, SHA, history)["action"], "none")
         for head in (None, "b" * 40):
@@ -111,12 +113,12 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(decide(group, jobs, annotations, None, first)["action"], "none")
 
     def test_only_remaining_lost_jobs_are_eligible(self):
-        both = ci_jobs(**{"App builds": ("cancelled", ""), "Package build and tests": ("cancelled", "")})
-        one = ci_jobs(**{"Package build and tests": ("cancelled", "")})
-        annotations = notes(both, **{"App builds": LOST, "Package build and tests": LOST})
+        both = ci_jobs(**{"App builds": ("cancelled", ""), "Swift package tests": ("cancelled", "")})
+        one = ci_jobs(**{"Swift package tests": ("cancelled", "")})
+        annotations = notes(both, **{"App builds": LOST, "Swift package tests": LOST})
         self.assertEqual(decide(run(attempt=2), one, annotations, SHA, (both, annotations))["action"], "rerun")
         self.assertEqual(decide(run(attempt=2), both, annotations, SHA, (one, annotations))["action"], "none")
-        failed = ci_jobs(**{"App builds": ("failure", "x"), "Package build and tests": ("cancelled", "")})
+        failed = ci_jobs(**{"App builds": ("failure", "x"), "Swift package tests": ("cancelled", "")})
         self.assertEqual(decide(run(attempt=2), failed, annotations, SHA, (both, annotations))["action"], "none")
 
     def test_a_run_its_branch_has_left_is_not_re_run(self):
@@ -132,11 +134,21 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(decide(forked, jobs, notes(jobs, **{"App builds": LOST}), SHA)["action"], "none")
 
     def test_a_merge_group_that_lost_runners_comments_on_its_pull_request(self):
-        # Run 49920607491: #340 left the queue.
-        jobs = ci_jobs(**{"Package build and tests": ("cancelled", "")})
+        jobs = ci_jobs(**{"Queue Mac": ("cancelled", ""),
+                          **{name: ("skipped", "") for name in ("Swift package tests", "App builds", "iOS layout tests")},
+                          **{name: ("failure", "linux") for name in GATES}})
         group = run("merge_group", branch="gh-readonly-queue/main/pr-340-68b770abfeac3110fab0468cc6b651343fb08d31")
-        decision = decide(group, jobs, notes(jobs, **{"Package build and tests": LOST}), None)
+        decision = decide(group, jobs, notes(jobs, **{"Queue Mac": LOST}), None)
         self.assertEqual((decision["action"], decision["pull_request"]), ("comment", 340))
+        self.assertEqual(set(decision["gates"]), set(GATES))
+        self.assertEqual(decide(group, jobs, {}, None)["action"], "none")
+
+    def test_package_gate_is_retried_only_for_a_lost_package_runner(self):
+        jobs = ci_jobs(**{"Swift package tests": ("cancelled", ""),
+                          "Package build and tests": ("failure", "linux")})
+        decision = decide(run(), jobs, notes(jobs, **{"Swift package tests": LOST}), SHA)
+        self.assertEqual(decision["action"], "rerun")
+        self.assertEqual(decision["gates"], ["Package build and tests"])
 
     def test_a_passed_or_unfinished_run_is_left_alone(self):
         self.assertEqual(decide(run(conclusion="success"), ci_jobs(), {}, SHA)["action"], "none")
@@ -173,7 +185,7 @@ class RetryTests(unittest.TestCase):
         with patch("ci_runner_retry.subprocess.run", side_effect=gh), patch("builtins.print"):
             first = jobs
             main(args + ["1"])  # delayed event for an earlier attempt
-            first = ci_jobs(**{"Package build and tests": ("failure", "x")})
+            first = ci_jobs(**{"Swift package tests": ("failure", "x")})
             main(args + ["2"])
             self.assertEqual(writes, [])
             first = jobs[:-1]
