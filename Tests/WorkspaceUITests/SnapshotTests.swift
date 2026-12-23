@@ -722,6 +722,95 @@ private final class BackgroundWindow: NSWindow {
     await model.disconnect()
   }
 
+  /// The iPhone's cards with their asks, by the phone's numbers, for the records: 390 pt wide, and at 240,
+  /// an iPad's narrowest column, each with the chip columns that width has. A command with "and 2 more"; one
+  /// too long for the chip, with Review; a question with two choices; one with three, which stack in the
+  /// narrow column; an answer on its way, with its pressed button; and a refused one.
+  @Test func thePhonesCardsShowTheirAnswers() async throws {
+    struct Shown {
+      var title: String
+      var ask: String
+      var command: String?
+      var more = 0
+      var choices: [String] = []
+      var state: ControlState?
+    }
+    let shown = [
+      Shown(
+        title: "Build the release", ask: "Run the login tests.",
+        command: "swift test --filter Login", more: 2),
+      Shown(
+        title: "Lint what still says TODO", ask: "Wants to run a command.",
+        command: "rg --files-with-matches 'TODO' Sources | xargs swift format lint --strict"),
+      Shown(
+        title: "Plan the schema migration",
+        ask: "Keep the old column for one more release, or drop it now?", choices: ["Keep it", "Drop it"]),
+      Shown(
+        title: "Deploy the site", ask: "When should the new pages go out?",
+        choices: ["Today", "Later", "Never!"]),
+      Shown(
+        title: "Fix the login bug", ask: "Wants to run a command.", command: "npm run test -- auth",
+        state: .waiting),
+      Shown(
+        title: "Tidy the sidebar card", ask: "Wants to run a command.", command: "npm test",
+        state: .failed("The agent is not running.")),
+    ]
+    let threads = shown.enumerated().map { index, item in
+      var thread = ListFixture.thread(
+        "ask\(index)", item.title, environment: ListFixture.b4app, turn: "t-ask\(index)",
+        status: .waitingForUser, pending: 1, at: 58 - 3 * index)
+      thread.activity?.pendingApprovals = item.command == nil ? 0 : 1
+      return thread
+    }
+    let model = try await ListFixture.model(extra: threads)
+    func content(_ index: Int, columns: Int) -> CardContent {
+      let (item, id) = (shown[index], "r\(index)")
+      let choices = item.choices.map { CardButton.choice(requestId: id, questionId: "q", label: $0) }
+      let content = CardContent(
+        ask: item.ask, askWhole: !choices.isEmpty, chip: item.command, columns: columns,
+        directory: item.command.map { _ in "/Users/dev/app" }, more: item.more, buttons: choices,
+        requestId: id)
+      guard choices.isEmpty else { return content }
+      var command = content
+      command.buttons = [
+        content.chipLines == nil ? .review : .allowOnce(requestId: id), .deny(requestId: id),
+      ]
+      return command
+    }
+    for (index, thread) in threads.enumerated() {
+      let pending = RuntimeRequest(
+        id: "r\(index)", nativeRequestId: "n-\(index)", threadId: thread.id, adapterGeneration: 1,
+        kind: .commandApproval, state: .pending, payload: ["answerable": true],
+        createdAt: ListFixture.stamp(50), updatedAt: ListFixture.stamp(50))
+      model.recordRequestTargets(of: thread.id, from: [pending])
+      model.answerStates["r\(index)"] = shown[index].state
+    }
+    for (width, height) in [(390, 1160), (240, 1620)] as [(CGFloat, CGFloat)] {
+      let columns = SidebarMetrics.phone.chipColumns(rowWidth: width, scale: 1)
+      #expect(content(0, columns: columns).chipLines?.count == (width == 390 ? 1 : 2))
+      #expect(content(1, columns: columns).buttons.first == .review)
+      try await render(
+        "phone-card-answers-\(Int(width))", size: CGSize(width: width, height: height),
+        window: CGSize(width: 1200, height: 1660)
+      ) {
+        VStack(spacing: SidebarMetrics.phone.cardGap) {
+          ForEach(Array(threads.enumerated()), id: \.offset) { index, thread in
+            let content = content(index, columns: columns)
+            SidebarCard(
+              // The state is given, since only a phone's model says that an answer waits.
+              model: model, thread: thread, project: nil, content: content, refusal: shown[index].state,
+              pressed: shown[index].state == .waiting ? content.buttons.first : nil, edge: .rest)
+          }
+          Spacer(minLength: 0)
+        }
+        .padding(.top, LLA.Space.l)
+        .background(LLA.Color.bg)
+        .environment(\.sidebarMetrics, .phone)
+      }
+    }
+    await model.disconnect()
+  }
+
   /// The popovers of the Mac sidebar's rows, in one column, for the records: a thread that needs the
   /// owner and whose card was hidden, with its command, directory, Allow once and Deny; a working thread
   /// naming its step, with no button; a failed thread already read; a finished one whose excerpt takes

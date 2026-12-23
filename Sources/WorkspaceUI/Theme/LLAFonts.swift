@@ -168,11 +168,35 @@ public enum LLAFont {
   )
     -> Font
   {
-    guard LLAFonts.register() else { return .system(size: size, weight: weight, design: .monospaced) }
-    let name =
-      (heavy.contains(weight) || boldText) && LLAFonts.isAvailable(LLAFonts.monoSemiBold)
+    guard let face = monoFace(weight: weight) else {
+      return .system(size: size, weight: weight, design: .monospaced)
+    }
+    return .custom(face, size: size, relativeTo: style)
+  }
+
+  /// The bundled mono face for a weight, or nil when registration failed and the system font stands in.
+  private static func monoFace(weight: Font.Weight) -> String? {
+    guard LLAFonts.register() else { return nil }
+    return (heavy.contains(weight) || boldText) && LLAFonts.isAvailable(LLAFonts.monoSemiBold)
       ? LLAFonts.monoSemiBold : LLAFonts.monoRegular
-    return .custom(name, size: size, relativeTo: style)
+  }
+
+  /// The width of one column, any printable ASCII character, in the face `mono(_:)` uses, drawn at `size`.
+  static func monoAdvance(_ size: CGFloat) -> CGFloat {
+    let font: CTFont
+    if let face = monoFace(weight: .regular) {
+      font = CTFontCreateWithName(face as CFString, size, nil)
+    } else {
+      #if os(iOS)
+        font = UIFont.monospacedSystemFont(ofSize: size, weight: .regular) as CTFont
+      #else
+        font = NSFont.monospacedSystemFont(ofSize: size, weight: .regular) as CTFont
+      #endif
+    }
+    var character = UniChar(UInt8(ascii: "0"))
+    var glyph = CGGlyph()
+    CTFontGetGlyphsForCharacters(font, &character, &glyph, 1)
+    return CTFontGetAdvancesForGlyphs(font, .horizontal, &glyph, nil, 1)
   }
 
   public static var display: Font { sans(scale.display, weight: .semibold, relativeTo: .title) }

@@ -224,7 +224,7 @@
       #expect(screen.label("thread-row")?.contains(words) == false)
       #expect(try Self.perform("Allow once", in: screen, on: "thread-row"))
       try await waitUntil("the refusal") {
-        SidebarCard.refusal(model.shownAnswerState(requestId: "r1")) != nil
+        model.shownAnswerState(requestId: "r1") != nil
       }
       let drawn = Date.now.addingTimeInterval(0.3)
       try await screen.until("a few passes") { Date.now > drawn }

@@ -10,9 +10,11 @@ struct CardContent: Hashable {
   var askWhole = false
   /// The command a command approval would run, in a chip under the ask.
   var chip: String?
+  /// The columns the chip wraps the command at.
+  var columns: Int
   /// The command as the chip's own lines, when the chip can draw all of it (`chipWrap`): the card draws
   /// exactly these. Nil for a command the chip cuts, which is never offered Allow once.
-  var chipLines: [String]? { chip.flatMap(Self.chipWrap) }
+  var chipLines: [String]? { chip.flatMap { Self.chipWrap($0, columns: columns) } }
   /// The directory the command would run in, under the chip.
   var directory: String?
   /// How many more requests wait after this one ("and N more").
@@ -22,12 +24,13 @@ struct CardContent: Hashable {
   var requestId: String?
 
   init(
-    ask: String, askWhole: Bool = false, chip: String? = nil, directory: String? = nil, more: Int = 0,
-    buttons: [CardButton], requestId: String? = nil
+    ask: String, askWhole: Bool = false, chip: String? = nil, columns: Int = chipColumns,
+    directory: String? = nil, more: Int = 0, buttons: [CardButton], requestId: String? = nil
   ) {
     self.ask = ask
     self.askWhole = askWhole
     self.chip = chip
+    self.columns = columns
     self.directory = directory
     self.more = more
     self.buttons = buttons
@@ -98,27 +101,29 @@ extension CardContent {
   /// The longest question, in characters, whose choices are offered on the card.
   static let choiceQuestionLimit = 120
 
-  /// The chip's width in characters, and its most lines.
+  /// The chip's width in characters on the Mac, the most it has on the phone, where the card's width
+  /// decides (`SidebarMetrics.chipColumns`), and its most lines.
   static let chipColumns = 24
+  static let phoneChipColumns = 32
   static let chipLineLimit = 2
 
   /// The command as the lines the chip draws it in, or nil when the chip cannot show all of it. Every
   /// character must be printable ASCII, so each takes one column of the mono face and none is invisible
   /// or reorders the line, with single spaces between words and none at either end, so no space is lost
-  /// where a line ends. Words are wrapped greedily at `chipColumns` and never broken: every line break
+  /// where a line ends. Words are wrapped greedily at `columns` and never broken: every line break
   /// stands for exactly one space, so the command is its lines joined by one space and no other command
-  /// draws the same. A word longer than `chipColumns`, or more than `chipLineLimit` lines, is nil.
-  static func chipWrap(_ command: String) -> [String]? {
+  /// draws the same. A word longer than `columns`, or more than `chipLineLimit` lines, is nil.
+  static func chipWrap(_ command: String, columns: Int = chipColumns) -> [String]? {
     guard !command.isEmpty, command.unicodeScalars.allSatisfy({ (0x20...0x7E).contains($0.value) }),
       !command.hasPrefix(" "), !command.hasSuffix(" "), !command.contains("  ")
     else { return nil }
     var lines: [String] = []
     var line = ""
     for word in command.split(separator: " ") {
-      guard word.count <= chipColumns else { return nil }
+      guard word.count <= columns else { return nil }
       if line.isEmpty {
         line = String(word)
-      } else if line.count + 1 + word.count <= chipColumns {
+      } else if line.count + 1 + word.count <= columns {
         line += " " + word
       } else {
         lines.append(line)
@@ -134,9 +139,10 @@ extension CardContent {
     requests.first { !AsyncQuestions.isAsync($0.payload) } ?? requests.first
   }
 
+  /// `columns` is what the chip has room for where the card is drawn.
   static func of(
     state: ThreadState, reason: String, requests: [RuntimeRequest]?, runtime: CardRuntime,
-    canAnswer: Bool, now: Date
+    canAnswer: Bool, now: Date, columns: Int = chipColumns
   ) -> CardContent {
     if state == .failed { return CardContent(ask: "The turn failed.", buttons: [.open]) }
     guard let requests else { return .fallback(reason: reason) }
@@ -167,6 +173,7 @@ extension CardContent {
       let command = nonEmpty(details?["command"]?.stringValue)
       content.ask = nonEmpty(details?["reason"]?.stringValue) ?? "Wants to run a command."
       content.chip = command
+      content.columns = columns
       content.directory = nonEmpty(details?["cwd"]?.stringValue)
       if runtime == .harness && deniable {
         // Allow once only for a command the chip draws whole.

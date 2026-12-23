@@ -198,7 +198,7 @@ struct SidebarRow: View {
     /// The words of the refused answer to the request the popover shows, which the row speaks.
     private func refusal(in content: PopoverContent) -> String? {
       guard case .ask(let card) = content.body, let id = card.requestId else { return nil }
-      return SidebarCard.refusal(model.shownAnswerState(requestId: id))?.label
+      return model.shownAnswerState(requestId: id)?.label
     }
 
     /// What the popover's buttons do, noting what they answer for the hold.
@@ -233,7 +233,7 @@ struct SidebarRow: View {
 struct MarkSlot<Mark: View>: View {
   @ViewBuilder let mark: Mark
   @Environment(\.sidebarMetrics) private var metrics
-  @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
+  @BodyScale() private var scale: CGFloat
 
   var body: some View { mark.frame(width: metrics.markSlot * scale) }
 }
@@ -263,7 +263,7 @@ extension View {
 private struct TitleLine: ViewModifier {
   @Environment(\.sidebarMetrics) private var metrics
   @Environment(\.dynamicTypeSize) private var typeSize
-  @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
+  @BodyScale() private var scale: CGFloat
 
   func body(content: Content) -> some View {
     content.frame(height: typeSize.isAccessibilitySize ? metrics.headerLine * scale : nil)

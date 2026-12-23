@@ -61,7 +61,7 @@ struct SidebarPopover: View {
   var body: some View {
     let content = model.popoverContent(for: thread)
     let requestId = requestId(of: content)
-    let refusal = requestId.flatMap { SidebarCard.refusal(model.shownAnswerState(requestId: $0)) }
+    let refusal = requestId.flatMap { model.shownAnswerState(requestId: $0) }
     let held = isHeld(for: content, refusal: refusal)
     // The status line's time is relative to `model.now()`, which nothing announces, so it is read again
     // every minute.
@@ -101,7 +101,8 @@ struct SidebarPopover: View {
     .onTapGesture {}
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("thread-popover")
-    .forgetsPress($pressed, requestId: requestId, model: model)
+    .forgetsPress(
+      $pressed, awaitsAnswer: SidebarCard.awaitsAnswer(pressed, model: model), requestId: requestId)
     .redraws(atEndOf: hold, ended: $holdEnded)
   }
 
@@ -155,7 +156,8 @@ struct SidebarPopover: View {
     switch actions {
     case .card(let buttons):
       CardButtons(
-        model: model, buttons: buttons, gap: Self.buttonGap, held: held, pressed: pressed, press: press
+        buttons: SidebarCard.drawn(buttons, model: model, held: held, pressed: pressed),
+        gap: Self.buttonGap, press: press
       )
       .padding(.top, Self.buttonsSpacing)
     case .archive: archiveButton("Archive", archived: true)

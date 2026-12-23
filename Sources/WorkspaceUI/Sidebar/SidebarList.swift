@@ -66,8 +66,8 @@ struct SidebarList: View {
     }
   }
 
-  /// What the list's animation watches: the items, what each card says, each card's refused answer's
-  /// words and each card's project line, so a card that grows or shrinks moves the items under it with
+  /// What the list's animation watches: the items, what each card says, the words of each card's answer
+  /// and each card's project line, so a card that grows or shrinks moves the items under it with
   /// the list's easing.
   struct Motion: Equatable {
     var identities: [String]
@@ -102,10 +102,11 @@ struct SidebarList: View {
       identities: items.map(\.identity), contents: contents, refusals: refusals, projects: projects)
   }
 
-  /// The words of each card's refused answer, by the card's identity, as the card draws them.
+  /// The words under each card's buttons, by the card's identity, as the card draws them: a refused
+  /// answer's, and on the phone a waiting one's.
   static func refusals(model: WorkspaceModel, contents: [String: CardContent]) -> [String: String] {
     contents.compactMapValues { content in
-      content.requestId.flatMap { SidebarCard.refusal(model.shownAnswerState(requestId: $0))?.label }
+      content.requestId.flatMap { model.shownAnswerState(requestId: $0)?.label }
     }
   }
 
@@ -113,7 +114,10 @@ struct SidebarList: View {
   /// more from a layout made before the model's threads moved on. A card in it whose thread no longer
   /// needs the owner, or was archived, is about to leave: it is given none, so it goes with the face it
   /// has (its brief is already dropped, and its content read now would be the fallback's words and Open).
-  static func contents(model: WorkspaceModel, items: [SidebarLayout.Item]) -> [String: CardContent] {
+  /// `columns` is what the cards' chips have room for.
+  static func contents(
+    model: WorkspaceModel, items: [SidebarLayout.Item], columns: Int = CardContent.chipColumns
+  ) -> [String: CardContent] {
     var contents: [String: CardContent] = [:]
     var listed: [String: ConversationThread]?
     for item in items {
@@ -124,7 +128,7 @@ struct SidebarList: View {
       guard let now = threads[thread.id], !now.archived,
         SidebarLayout.needsOwner(now, heldCard: model.heldCardThreadId)
       else { continue }
-      contents[item.identity] = model.cardContent(for: now)
+      contents[item.identity] = model.cardContent(for: now, columns: columns)
     }
     return contents
   }

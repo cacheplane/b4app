@@ -69,11 +69,29 @@ struct SidebarMetrics: Equatable, Sendable {
   var projectSize: CGFloat
   var projectLine: CGFloat
   var projectSpacing: CGFloat
+  /// The chip's text size and line height, the space above it, its padding (at the sides, and above and
+  /// below) and its corners.
+  var chipSize: CGFloat
+  var chipLine: CGFloat
+  var chipSpacing: CGFloat
+  var chipPadding: CGSize
+  var chipRadius: CGFloat
+  /// The text size and line height of the lines under the ask other than the chip's: the directory, "and
+  /// N more" and a refusal's.
+  var detailSize: CGFloat
+  var detailLine: CGFloat
+  /// Above the directory, above "and N more", and above a refusal's words.
+  var directorySpacing: CGFloat
+  var moreSpacing: CGFloat
+  var refusalSpacing: CGFloat
+  /// Between two buttons.
+  var buttonGap: CGFloat
   /// Above the buttons, then a button's height and text size.
   var buttonsSpacing: CGFloat
   var buttonHeight: CGFloat
   var buttonSize: CGFloat
-  /// Whether the buttons fill the width under the title, rather than hugging their words.
+  /// Whether the buttons fill the width under the title, stacked where a label would be cut
+  /// (`CardButtonRow`), rather than hugging their words.
   var buttonsFill: Bool
   /// Whether the card draws the × that hides it.
   var hidesByButton: Bool
@@ -98,8 +116,11 @@ struct SidebarMetrics: Equatable, Sendable {
     tileCountScale: 1, tileLabel: 10.5, tileLabelScale: 1,
     fillPadding: -2, contentInset: 8, markSlot: 12, markGap: 8,
     cardRadius: 10, cardPadding: 11, cardGap: 6, headerLine: 18, askSize: 11.5, askLine: 16, askSpacing: 2,
-    projectSize: 10.5, projectLine: 14, projectSpacing: 2, buttonsSpacing: 8, buttonHeight: 24,
-    buttonSize: 11.5, buttonsFill: false, hidesByButton: true,
+    projectSize: 10.5, projectLine: 14, projectSpacing: 2,
+    chipSize: 10.5, chipLine: 14, chipSpacing: 4, chipPadding: CGSize(width: 6, height: 4), chipRadius: 6,
+    detailSize: 10.5, detailLine: 14, directorySpacing: 3, moreSpacing: 2, refusalSpacing: 6,
+    buttonGap: 4, buttonsSpacing: 8, buttonHeight: 24, buttonSize: 11.5, buttonsFill: false,
+    hidesByButton: true,
     rowHeight: 30, titleSize: 13, timeSize: 10.5, headingHeight: 28, headingSize: 12, chevronGap: 4,
     chevronStays: false)
 
@@ -110,8 +131,11 @@ struct SidebarMetrics: Equatable, Sendable {
     tileCountScale: 0.7, tileLabel: 12.5, tileLabelScale: 0.7,
     fillPadding: 16, contentInset: 12, markSlot: 14, markGap: 9,
     cardRadius: 18, cardPadding: 12, cardGap: 10, headerLine: 22, askSize: 15, askLine: 20, askSpacing: 4,
-    projectSize: 12.5, projectLine: 16, projectSpacing: 3, buttonsSpacing: 12, buttonHeight: 44,
-    buttonSize: 15, buttonsFill: true, hidesByButton: false,
+    projectSize: 12.5, projectLine: 16, projectSpacing: 3,
+    chipSize: 13, chipLine: 18, chipSpacing: 8, chipPadding: CGSize(width: 8, height: 6), chipRadius: 8,
+    detailSize: 12.5, detailLine: 16, directorySpacing: 4, moreSpacing: 3, refusalSpacing: 8,
+    buttonGap: 8, buttonsSpacing: 12, buttonHeight: 44, buttonSize: 15, buttonsFill: true,
+    hidesByButton: false,
     rowHeight: 44, titleSize: 17, timeSize: 12.5, headingHeight: 44, headingSize: 14, chevronGap: 6,
     chevronStays: true)
 
@@ -122,6 +146,29 @@ struct SidebarMetrics: Equatable, Sendable {
       .mac
     #endif
   }
+
+  /// The columns of the mono face that a card's chip has room for in a list `rowWidth` wide, with text
+  /// grown by `scale` (`BodyScale`, never a rounded one): the whole characters that fit under the title
+  /// less the chip's padding, and never more than `CardContent.phoneChipColumns`. Text is drawn at a
+  /// whole point size, so the next one up is what is measured: a line of this many is never cut.
+  func chipColumns(rowWidth: CGFloat, scale: CGFloat) -> Int {
+    let sides = 2 * (fillPadding + cardPadding + chipPadding.width)
+    let room = (rowWidth - sides - markSlot * scale - markGap).rounded(.down)
+    guard room > 0 else { return 0 }
+    let column = LLAFont.monoAdvance((chipSize * scale).rounded(.up))
+    return Int(min(room / column, CGFloat(CardContent.phoneChipColumns)))
+  }
+}
+
+/// What the body style's text has grown by at the current text size; 1 on the Mac and at the phone's
+/// default size. A `ScaledMetric` is rounded to a pixel, so one of 1 is out by up to a sixth: at the size
+/// after the default it still says 1. One of 100 is as good as exact.
+@propertyWrapper struct BodyScale: DynamicProperty {
+  @ScaledMetric(relativeTo: .body) private var hundred: CGFloat = 100
+
+  init() {}
+
+  var wrappedValue: CGFloat { hundred / 100 }
 }
 
 extension EnvironmentValues {

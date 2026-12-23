@@ -39,14 +39,16 @@ extension WorkspaceModel {
   /// activity (`isAcknowledged`).
   func cardAsksForAttention(_ thread: ConversationThread) -> Bool { !isAcknowledged(thread) }
 
-  /// What the thread's card says and offers now.
-  func cardContent(for thread: ConversationThread) -> CardContent {
+  /// What the thread's card says and offers now, with a chip of `columns`.
+  func cardContent(
+    for thread: ConversationThread, columns: Int = CardContent.chipColumns
+  ) -> CardContent {
     let requests = brief(for: thread.id)?.requests
     let shown = requests.flatMap(CardContent.shown(in:))
     return CardContent.of(
       state: state(of: thread), reason: reasonLine(for: thread), requests: requests,
       runtime: cardRuntime(thread, shown: shown), canAnswer: shown.map(canAnswerFromList) ?? false,
-      now: now())
+      now: now(), columns: columns)
   }
 
   /// What the thread's popover says and offers now. Whether the thread needs the owner is the list's own

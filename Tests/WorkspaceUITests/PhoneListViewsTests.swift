@@ -62,6 +62,50 @@
         model: model, thread: thread, project: project, content: .fallback(reason: ask), edge: .rest)
     }
 
+    /// The width a card `width` pt wide leaves its text: inside its sides, its padding and the mark's
+    /// column.
+    private static func textWidth(_ width: CGFloat) -> CGFloat { width - 2 * 16 - 2 * 12 - 23 }
+
+    private static let allow = CardButton.allowOnce(requestId: "r1")
+    private static let deny = CardButton.deny(requestId: "r1")
+
+    private static func command(
+      _ command: String = "npm test", columns: Int = CardContent.phoneChipColumns
+    ) -> CardContent {
+      CardContent(
+        ask: "Run the tests?", chip: command, columns: columns, directory: "/Users/dev/app",
+        buttons: [allow, deny], requestId: "r1")
+    }
+
+    private static func question(_ labels: [String]) -> CardContent {
+      CardContent(
+        ask: "Pick one", askWhole: true,
+        buttons: labels.map { .choice(requestId: "r1", questionId: "q", label: $0) }, requestId: "r1")
+    }
+
+    private static func card(
+      _ model: WorkspaceModel, _ thread: ConversationThread, _ content: CardContent, held: Bool = false
+    ) -> SidebarCard {
+      SidebarCard(
+        model: model, thread: thread, project: nil, content: content, edge: .rest, answersHeld: held)
+    }
+
+    /// Gives the model a routing identity for `r1`, as a brief's read does, so its answers are live.
+    private static func route(_ thread: ConversationThread, in model: WorkspaceModel) {
+      let pending = RuntimeRequest(
+        id: "r1", nativeRequestId: "n-r1", threadId: thread.id, adapterGeneration: 1, kind: .commandApproval,
+        state: .pending, payload: ["answerable": true], createdAt: ListFixture.stamp(50),
+        updatedAt: ListFixture.stamp(50))
+      model.recordRequestTargets(of: thread.id, from: [pending])
+    }
+
+    /// The buttons alone, as a card draws them, one with its progress.
+    private static func buttons(_ buttons: [CardButton], pressed: CardButton? = nil) -> CardButtons {
+      CardButtons(
+        buttons: buttons.map { DrawnButton(button: $0, disabled: false, progress: $0 == pressed) },
+        gap: phone.buttonGap, press: { _ in })
+    }
+
     /// The card's header line, under its padding, and a row's whole height.
     private static let headerY: ClosedRange<CGFloat> = 12...34
     private static let rowY: ClosedRange<CGFloat> = 0...44
@@ -122,9 +166,11 @@
         return try await Self.redraws(
           of: SidebarRow(model: model, thread: quiet), id, in: model, presence: presence)
       }
+      // The covered one first: a card or row of a closed window can outlive it, and one that is not
+      // covered would be counted here too.
+      #expect(try await redraws(ListPresence(covered: true)) == 0)
       #expect(try await redraws(ListPresence()) > 0)
       #expect(try await redraws(ListPresence(active: false)) > 0)
-      #expect(try await redraws(ListPresence(covered: true)) == 0)
       await model.disconnect()
     }
 
@@ -157,6 +203,73 @@
       await model.disconnect()
     }
 
+    /// A covered card draws its buttons from what it last drew too: an answer going out, or the model
+    /// becoming busy, changes nothing on it until the list returns.
+    @Test func aCoveredCardsButtonsKeepTheirLook() async throws {
+      let model = try await ListFixture.model()
+      let thread = try Self.thread("asks", in: model)
+      Self.route(thread, in: model)
+      let shown = CoveredCard()
+      shown.content = Self.command()
+      let window = SnapshotWindow(
+        rootView: Self.onPhone(CoveredProbe(model: model, thread: thread, shown: shown, edge: .rest)),
+        untitled: true, size: CGSize(width: 390, height: 260))
+      defer { window.close() }
+      func drawn() throws -> Data {
+        for _ in 0..<20 {
+          RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+          window.host.layoutSubtreeIfNeeded()
+        }
+        window.window.displayIfNeeded()
+        let rep = try #require(window.host.bitmapImageRepForCachingDisplay(in: window.host.bounds))
+        window.host.cacheDisplay(in: window.host.bounds, to: rep)
+        return try #require(rep.tiffRepresentation)
+      }
+      let live = try drawn()
+      #expect(try drawn() == live)
+      shown.presence.covered = true
+      #expect(try drawn() == live)
+      model.answerStates["r1"] = .waiting
+      #expect(!model.canRespond(requestId: "r1"))
+      #expect(try drawn() == live)
+      shown.presence = ListPresence(since: Date())
+      #expect(try drawn() != live)
+      await model.disconnect()
+    }
+
+    /// A card first drawn under a thread has asked the model nothing, so its answers are disabled.
+    @Test func aCardFirstDrawnUnderAThreadAnswersNothing() async throws {
+      let model = try await ListFixture.model()
+      let thread = try Self.thread("asks", in: model)
+      Self.route(thread, in: model)
+      let shown = CoveredCard()
+      shown.content = Self.command()
+      shown.presence.covered = true
+      let screen = HostedScreen(
+        Self.onPhone(CoveredProbe(model: model, thread: thread, shown: shown)),
+        size: CGSize(width: 390, height: 184))
+      defer { screen.close() }
+      try await screen.until("the card") { screen.has("thread-card") }
+      // Allow once's middle, then the same once the list is back.
+      let button = CGPoint(x: 100, y: 184 - 12 - 22)
+      screen.click(at: button)
+      try await Self.settle(screen)
+      #expect(model.answerStates["r1"] == nil && model.selectedThreadId == nil)
+      shown.presence = ListPresence(since: Date())
+      try await Self.settle(screen)
+      screen.click(at: button)
+      try await screen.until("the answer") { model.answerStates["r1"] != nil }
+      await model.disconnect()
+    }
+
+    private static func settle(_ screen: HostedScreen) async throws {
+      var turns = 0
+      try await screen.until("a few passes") {
+        turns += 1
+        return turns > 40
+      }
+    }
+
     // MARK: Heights
 
     @Test func aPhoneRowIsFortyFourPointsTall() async throws {
@@ -182,6 +295,50 @@
       #expect(sum == 126)
       #expect(Self.height(Self.card(model, thread)) == sum)
       #expect(Self.height(Self.card(model, thread, project: "hub")) == sum + 19)
+      await model.disconnect()
+    }
+
+    /// The chip, 8 pt under the ask, is a line of 18 in 6 above and below; the directory is a line of
+    /// 16, 4 under it.
+    @Test func aPhoneCardWithACommandAddsUp() async throws {
+      let model = try await ListFixture.model()
+      let thread = try Self.thread("asks", in: model)
+      let sum: CGFloat = 126 + (8 + 18 + 12) + (4 + 16)
+      #expect(sum == 184)
+      #expect(Self.height(Self.card(model, thread, Self.command())) == sum)
+      var more = Self.command()
+      more.more = 2
+      #expect(Self.height(Self.card(model, thread, more)) == sum + 3 + 16)
+      let two = Self.command("swift test --filter PhoneListViewsTests")
+      #expect(two.chipLines?.count == 2)
+      #expect(Self.height(Self.card(model, thread, two)) == sum + 18)
+      await model.disconnect()
+    }
+
+    /// While an answer from the phone is on its way its words stand under the buttons, where a refusal
+    /// does, and are spoken. The Mac's own answer has no such wait, so its card stays as tall.
+    @Test func theWaitingLineIsDrawnOnThePhoneOnly() async throws {
+      let model = try await ListFixture.model()
+      let thread = try Self.thread("asks", in: model)
+      Self.route(thread, in: model)
+      let card = Self.card(model, thread, Self.command())
+      func onMac() -> CGFloat {
+        Self.fitted(card.environment(\.sidebarMetrics, .mac).frame(width: 240)).height
+      }
+      func spoken() -> String {
+        SidebarCard.accessibilityLabel(model: model, thread: thread, content: Self.command())
+      }
+      let mac = onMac()
+      let phone = Self.height(card)
+      model.answerStates["r1"] = .waiting
+      #expect(onMac() == mac)
+      #expect(!spoken().contains("Waiting for your Mac"))
+      model.accountSource = .host
+      #expect(Self.height(card) == phone + 8 + 16)
+      #expect(spoken().hasSuffix(", Waiting for your Mac\u{2026}"))
+      model.answerStates["r1"] = .failed("The agent is not running.")
+      #expect(Self.height(card) == phone + 8 + 16)
+      #expect(spoken().hasSuffix(", The agent is not running."))
       await model.disconnect()
     }
 
@@ -297,6 +454,163 @@
         #expect(abs(drawn.lowerBound - (51 + inset)) <= 0.6, "\(depth) pt down, leading")
         #expect(abs(drawn.upperBound - (362 - inset)) <= 0.6, "\(depth) pt down, trailing")
       }
+      await model.disconnect()
+    }
+
+    // MARK: Answers
+
+    /// A line as wide as the chip's columns allow, of the widest characters, is drawn whole on its one
+    /// line in the narrowest card and the widest.
+    @Test(arguments: [240, 320, 375, 390, 430] as [CGFloat])
+    func aFullPhoneChipLineFitsItsCard(width: CGFloat) {
+      let columns = Self.phone.chipColumns(rowWidth: width, scale: 1)
+      for character in ["W", "@"] {
+        let line = String(repeating: character, count: columns)
+        #expect(CardContent.chipWrap(line, columns: columns) == [line])
+        let chip = SidebarCard.chip(line, lines: [line]).environment(\.sidebarMetrics, .phone)
+        let whole = Self.fitted(chip.fixedSize())
+        let inCard = Self.fitted(chip.frame(maxWidth: Self.textWidth(width), alignment: .leading))
+        #expect(whole.width <= Self.textWidth(width), "\(character): \(whole.width)")
+        #expect(whole.height == 18 + 2 * 6 && inCard.height == whole.height, "\(character)")
+      }
+    }
+
+    @Test func twoButtonsShareAPhoneCardsWidth() async throws {
+      let model = try await ListFixture.model()
+      let thread = try Self.thread("asks", in: model)
+      Self.route(thread, in: model)
+      let card = Self.card(model, thread, Self.command())
+      let middle: CGFloat = 184 - 12 - 22
+      func at(_ x: CGFloat, _ y: CGFloat) -> SidebarPixels.RGB? {
+        SidebarPixels.rgb(of: Self.onPhone(card), at: CGPoint(x: x, y: y), scheme: .light)
+      }
+      let bg = SidebarPixels.RGB(LLA.Palette.bg, .light)
+      let ink = SidebarPixels.RGB(LLA.Palette.ink, .light)
+      let raised = SidebarPixels.RGB(LLA.Palette.surfaceRaised, .light)
+      // 311 pt of text width less the 8 between them: 151.5 each.
+      #expect(at(50.5, middle) == bg && at(51.75, middle) == ink)
+      #expect(at(202, middle) == ink && at(203.25, middle) == bg)
+      #expect(at(209.75, middle) == bg && at(211, middle) == raised)
+      #expect(at(361.5, middle) == raised && at(362.5, middle) == bg)
+      for (x, fill) in [(CGFloat(90), ink), (250, raised)] {
+        #expect(at(x, middle - 21.5) == fill && at(x, middle + 21.5) == fill, "\(x)")
+        #expect(at(x, middle - 22.5) == bg && at(x, middle + 22.5) == bg, "\(x)")
+      }
+      await model.disconnect()
+    }
+
+    /// Three choices at the most the card offers, 16 characters: side by side where each label fits its
+    /// share, and one to a line, each as wide as the text, where one would not.
+    @Test func aLabelThatWouldBeCutStacksTheButtons() async throws {
+      let model = try await ListFixture.model()
+      let thread = try Self.thread("asks", in: model)
+      Self.route(thread, in: model)
+      let card = Self.card(model, thread, Self.question(["Today", "Later", "Never!"]))
+      #expect(Self.height(card, width: 390) == 126)
+      let stacked: CGFloat = 126 + 2 * (44 + 8)
+      #expect(Self.height(card, width: 240) == stacked)
+      let bg = SidebarPixels.RGB(LLA.Palette.bg, .light)
+      let raised = SidebarPixels.RGB(LLA.Palette.surfaceRaised, .light)
+      func at(_ x: CGFloat, _ y: CGFloat) -> SidebarPixels.RGB? {
+        SidebarPixels.rgb(of: Self.onPhone(card, width: 240), at: CGPoint(x: x, y: y), scheme: .light)
+      }
+      for index in 0..<3 {
+        let top = 126 - 12 - 44 + CGFloat(index) * 52
+        #expect(at(51.75, top + 22) == raised && at(211.25, top + 22) == raised, "\(index)")
+        #expect(at(50.5, top + 22) == bg && at(212.5, top + 22) == bg, "\(index)")
+        #expect(at(80, top + 0.5) == raised && at(80, top + 43.5) == raised, "\(index)")
+        #expect(at(80, top - 0.5) == bg && at(80, top + 44.5) == bg, "\(index)")
+      }
+      await model.disconnect()
+    }
+
+    @Test func buttonsStackOnceOneIsWiderThanItsShare() {
+      func stacks(_ ideals: [CGFloat], _ width: CGFloat) -> Bool {
+        CardButtonRow.stacks(ideals, width: width, gap: 8)
+      }
+      #expect(!stacks([100, 100], 208) && !stacks([20, 100], 208))
+      #expect(stacks([100, 100.5], 208) && stacks([20, 101], 208))
+      #expect(!stacks([90, 90, 90], 286) && stacks([90, 90, 91], 286))
+      #expect(!stacks([], 100))
+    }
+
+    /// At the accessibility sizes the buttons stack however much room there is.
+    @Test func atAccessibilitySizesTheButtonsStack() {
+      let pair = Self.buttons([Self.allow, Self.deny])
+      #expect(Self.height(pair) == 44)
+      #expect(Self.height(pair.environment(\.dynamicTypeSize, .xxxLarge)) == 44)
+      #expect(Self.height(pair.environment(\.dynamicTypeSize, .accessibility1)) == 96)
+    }
+
+    /// A label too long for the whole of a narrow card's line takes two, and its button is taller by the
+    /// second: it is never cut.
+    @Test func aLabelWiderThanTheCardWraps() {
+      let label = "Move everything now"
+      let width = Self.textWidth(240)
+      let choice = CardButton.choice(requestId: "r1", questionId: "q", label: label)
+      let font = LLAFont.sans(15, weight: .medium)
+      let line = Self.fitted(Text(label).font(font).fixedSize())
+      #expect(line.width + 2 * 10 + CardCapsule.spinnerSide + LLA.Space.xs > width)
+      let one = Self.height(Self.buttons([.deny(requestId: "r1")]), width: width)
+      let two = Self.height(Self.buttons([choice]), width: width)
+      #expect(one == 44)
+      #expect(abs(two - (24 + 2 * line.height)) <= 1)
+      #expect(Self.height(Self.buttons([choice], pressed: choice), width: width) == two)
+    }
+
+    /// A button is measured with room for its spinner whether or not it shows, so the press that draws it
+    /// never stacks the buttons, whatever the card's width.
+    @Test func pressingNeverRearrangesTheButtons() {
+      let choices = ["Keep it", "Drop it"].map {
+        CardButton.choice(requestId: "r1", questionId: "q", label: $0)
+      }
+      for buttons in [[Self.allow, Self.deny], choices] {
+        var heights: Set<CGFloat> = []
+        for width in stride(from: CGFloat(240), through: 430, by: 1) {
+          let still = Self.height(Self.buttons(buttons), width: Self.textWidth(width))
+          heights.insert(still)
+          for pressed in buttons {
+            let busy = Self.height(Self.buttons(buttons, pressed: pressed), width: Self.textWidth(width))
+            #expect(busy == still, "\(pressed.title) at \(width)")
+          }
+        }
+        // Both arrangements are among those widths.
+        #expect(heights == [44, 96])
+      }
+    }
+
+    /// The card's actions are its buttons, then Hide card; on the phone the menu's follow them. While the
+    /// list holds the answers they do nothing.
+    @Test func aPhoneCardsAnswersAreActions() async throws {
+      let transport = ScriptedTransport()
+      transport.script(.requestRespond, [.hold])
+      let model = try await ListFixture.model(transport)
+      let thread = try Self.thread("asks", in: model)
+      Self.route(thread, in: model)
+      func perform(_ name: String, in screen: HostedScreen) throws {
+        let actions = try #require(screen.element("thread-card")).customActions
+        #expect(actions.map(\.name) == ["Allow once", "Deny", "Hide card"])
+        let action = try #require(actions.first { $0.name == name })
+        if let handler = action.handler {
+          #expect(handler())
+        } else {
+          let target = try #require(action.target as? NSObject)
+          target.perform(action.selector, with: action)
+        }
+      }
+      for held in [true, false] {
+        let screen = HostedScreen(
+          Self.onPhone(Self.card(model, thread, Self.command(), held: held)),
+          size: CGSize(width: 390, height: 184))
+        defer { screen.close() }
+        try await screen.until("the card") { screen.has("thread-card") }
+        for name in held ? ["Allow once", "Deny"] : ["Allow once"] {
+          try perform(name, in: screen)
+          try await Self.settle(screen)
+          #expect((model.answerStates["r1"] != nil) == !held, "\(name), held \(held)")
+        }
+      }
+      #expect(model.selectedThreadId == nil)
       await model.disconnect()
     }
 
@@ -462,6 +776,10 @@
       try expect("Mirror outbox review", LLAFont.sans(17), Self.ink(row, x: text, y: Self.rowY))
       try expect("28", LLAFont.sans(22, weight: .semibold), Self.ink(tiles, x: 60...125, y: 12...34))
       try expect("Need you", LLAFont.sans(12.5), Self.ink(tiles, x: 20...125, y: 38...53))
+      // The chip's text from y 72, its fill's 8 pt in; the directory from 100.
+      let asking = Self.card(model, thread, Self.command())
+      try expect("npm test", LLAFont.mono(13), Self.ink(asking, x: 56...300, y: 73...91))
+      try expect("in /Users/dev/app", LLAFont.sans(12.5), Self.ink(asking, x: text, y: 101...116))
       await model.disconnect()
     }
 
@@ -604,9 +922,11 @@
     let model: WorkspaceModel
     let thread: ConversationThread
     let shown: CoveredCard
+    /// A fixed edge, for a test that compares pictures.
+    var edge: CalloutEdgeFrame?
 
     var body: some View {
-      SidebarCard(model: model, thread: thread, project: nil, content: shown.content)
+      SidebarCard(model: model, thread: thread, project: nil, content: shown.content, edge: edge)
         .environment(\.listPresence, shown.presence)
     }
   }
