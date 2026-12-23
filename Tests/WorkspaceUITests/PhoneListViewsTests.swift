@@ -377,7 +377,7 @@
         let label = Text(filter.title).font(LLAFont.sans(metrics.tileLabel)).fixedSize()
         #expect(Self.fitted(label).width * least <= room, "\(filter)")
         let start = 16 + CGFloat(index) * (64 + 8)
-        let words = try #require(Self.ink(tiles, x: start + 4...start + 60, y: 38...46, width: 240))
+        let words = try #require(Self.ink(tiles, x: start + 4...start + 60, y: 38...49, width: 240))
         let whole = try Self.inkWidth(filter.title, LLAFont.sans(metrics.tileLabel))
         #expect(words.upperBound - words.lowerBound >= whole * least - 1, "\(filter)")
       }
@@ -394,6 +394,39 @@
           let count = try #require(
             Self.ink(tiles, x: start + 12 + grown.markSlot...start + 60, y: 12...23, width: 240))
           #expect(count.upperBound - count.lowerBound >= whole * least - 1, "\(growth), tile \(index)")
+        }
+      }
+    }
+
+    /// A narrow column shrinks the words that do not fit it, never their tile: the three are one height,
+    /// side by side and stacked, at every width and text size.
+    @Test(arguments: [240, 264, 290, 390] as [CGFloat], [1, 19 / 17, 23 / 17, 53 / 17] as [CGFloat])
+    func theTilesAreOneHeight(width: CGFloat, growth: CGFloat) throws {
+      // The Mac does not scale text, so a larger size is drawn by numbers that much larger.
+      var metrics = Self.phone
+      metrics.tileLabel *= growth
+      metrics.tileCount *= growth
+      metrics.markSlot *= growth
+      metrics.tileLine = metrics.tileLine.map { ($0 * growth).rounded() }
+      let fill = SidebarPixels.RGB(LLA.Palette.surfaceRaised, .dark)
+      for size in [DynamicTypeSize.large, .accessibility1] {
+        let stacked = size.isAccessibilitySize
+        let tiles = SidebarTiles(counts: .init(needYou: 28, working: 0, finished: 3), filter: .constant(nil))
+          .environment(\.dynamicTypeSize, size).environment(\.sidebarMetrics, metrics)
+        let height = Self.height(tiles, width: width)
+        let fills = width - 2 * metrics.tilesSide
+        let wide = stacked ? fills : (fills - 2 * metrics.tilesSpacing) / 3
+        let tall = stacked ? (height - 2 * metrics.tilesSpacing) / 3 : height
+        for (index, filter) in SidebarFilter.allCases.enumerated() {
+          let across = stacked ? 0 : CGFloat(index) * (wide + metrics.tilesSpacing)
+          let x = metrics.tilesSide + across + wide / 2
+          let top = stacked ? CGFloat(index) * (tall + metrics.tilesSpacing) : 0
+          for y in [top + 0.75, top + tall - 0.75] {
+            #expect(
+              SidebarPixels.rgb(
+                of: Self.onPhone(tiles, width: width), at: CGPoint(x: x, y: y), scheme: .dark) == fill,
+              "\(filter), \(stacked ? "stacked" : "side by side"), at \(y) of \(height)")
+          }
         }
       }
     }

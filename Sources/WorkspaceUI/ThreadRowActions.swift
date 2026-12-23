@@ -22,6 +22,7 @@ private struct ThreadRowActions: ViewModifier {
   let thread: ConversationThread
   let hide: (() -> Void)?
   let swipes: Bool
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var renaming = false
   @State private var newTitle = ""
   @State private var deleting: ConversationThread?
@@ -54,8 +55,11 @@ private struct ThreadRowActions: ViewModifier {
         .swipeActions(edge: .trailing, allowsFullSwipe: hide != nil) {
           if let hide {
             // Destructive, so the card goes on off the side as its row closes rather than sliding back
-            // first: `hide` takes it out of the list at once. The tint covers the role's red.
-            Button("Hide", systemImage: "eye.slash", role: .destructive, action: hide)
+            // first: `hide` takes it out of the list at once. The tint covers the role's red. The system
+            // closes a destructive action's row by sliding the others, so under Reduce Motion it is plain.
+            Button(
+              "Hide", systemImage: "eye.slash", role: reduceMotion ? nil : .destructive, action: hide
+            )
             .tint(LLA.Color.muted)
             .accessibilityIdentifier("swipe-hide")
           } else if swipes {

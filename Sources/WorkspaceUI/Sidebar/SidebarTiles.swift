@@ -7,7 +7,8 @@ import WorkspaceProtocol
 /// At accessibility text sizes the tiles stack, each one full-width line: mark, title, count. A tile is
 /// a toggle: pressing it filters the list to its threads, pressing it again shows everything, and at
 /// most one is on. The pressed tile fills with ink and draws its mark and text in `surface`. Pressing
-/// one changes only the list, never the selection. The sizes are the environment's `sidebarMetrics`.
+/// one changes only the list, never the selection. The three are one height at every width and text size.
+/// The sizes are the environment's `sidebarMetrics`.
 struct SidebarTiles: View {
   let counts: SidebarLayout.Counts
   @Binding var filter: SidebarFilter?
@@ -70,23 +71,25 @@ struct SidebarTiles: View {
         state: tile.mark, acknowledged: true, animated: tile != .working || count > 0,
         ink: on ? LLA.Color.surface : LLA.Color.ink)
     }
+    let numberFont = LLAFont.sans(metrics.tileCount, weight: .semibold)
     let number = Text("\(count)")
-      .font(LLAFont.sans(metrics.tileCount, weight: .semibold))
+      .font(numberFont)
       .monospacedDigit()
       .foregroundStyle(on ? LLA.Color.surface : count == 0 ? LLA.Color.subtle : LLA.Color.ink)
       .lineLimit(1)
       .minimumScaleFactor(metrics.tileCountScale)
+    let labelFont = LLAFont.sans(metrics.tileLabel)
     let label = Text(tile.title)
-      .font(LLAFont.sans(metrics.tileLabel))
+      .font(labelFont)
       .foregroundStyle(on ? LLA.Color.surface : LLA.Color.muted)
       .lineLimit(1)
       .minimumScaleFactor(metrics.tileLabelScale)
     if typeSize.isAccessibilitySize {
       HStack(spacing: metrics.markGap) {
         mark
-        label
+        fullLine(labelFont) { label }
         Spacer(minLength: 0)
-        number
+        fullLine(numberFont) { number }
       }
     } else {
       VStack(alignment: .leading, spacing: 2) {
@@ -104,8 +107,17 @@ struct SidebarTiles: View {
             number
           }
         }
-        label
+        fullLine(labelFont) { label }
       }
+    }
+  }
+
+  /// `text` on a line as tall as `font`'s at its full size, on the same baseline: words shrunk to fit a
+  /// narrow column leave their tile as tall as the others.
+  private func fullLine(_ font: Font, @ViewBuilder _ text: () -> some View) -> some View {
+    ZStack(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {
+      Text(" ").font(font).hidden()
+      text()
     }
   }
 }

@@ -6,34 +6,43 @@
   /// `SidebarLayout`'s items, which the Mac's `SidebarList` draws too. A `List` because the swipes need
   /// one. The space above an item is inside its row, and half the space between two cards is on each side
   /// of a card, so its row is even about it and the Hide button stands level with it; the tiles and what
-  /// follows the cards give that half back. While a thread covers the list its cards are given nothing to
-  /// say, which would read the open thread, and keep the face they had (`ListPresence`).
+  /// follows the cards give that half back.
   struct PhoneThreadList: View {
+    /// What one pass draws: the items, and what each card says, read once for all that needs it. Kept as
+    /// it is while a thread covers the list, so opening one and coming back change nothing to draw.
+    struct Shown {
+      let layout: SidebarLayout
+      let contents: [String: CardContent]
+
+      @MainActor init(model: WorkspaceModel, layout: SidebarLayout) {
+        self.layout = layout
+        contents = SidebarList.contents(model: model, items: layout.items)
+      }
+    }
+
     @Bindable var model: WorkspaceModel
-    let layout: SidebarLayout
+    let shown: Shown
     @Binding var filter: SidebarFilter?
     /// The collapsed projects' group ids: the window's own, stored on this device.
     @Binding var collapsed: Set<String>
     @Environment(\.sidebarMetrics) private var metrics
-    @Environment(\.listPresence) private var presence
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     /// Between what is above the tiles and the tiles.
     static let tilesTop: CGFloat = LLA.Space.s
 
     init(
-      model: WorkspaceModel, layout: SidebarLayout, filter: Binding<SidebarFilter?>,
+      model: WorkspaceModel, shown: Shown, filter: Binding<SidebarFilter?>,
       collapsed: Binding<Set<String>>
     ) {
       self.model = model
-      self.layout = layout
+      self.shown = shown
       _filter = filter
       _collapsed = collapsed
     }
 
     var body: some View {
-      let items = layout.items
-      let contents = presence.covered ? [:] : SidebarList.contents(model: model, items: items)
+      let items = shown.layout.items
       // On the iPhone's single column the thread is not on screen, so the list says the error.
       if model.sidebarError(detailVisible: sizeClass != .compact) != nil {
         SidebarErrorBanner(model: model, detailVisible: sizeClass != .compact)
@@ -41,13 +50,13 @@
           .padding(.top, LLA.Space.xs)
           .phoneListRow()
       }
-      SidebarTiles(counts: layout.counts, filter: $filter)
+      SidebarTiles(counts: shown.layout.counts, filter: $filter)
         .padding(.top, Self.tilesTop)
         .padding(.bottom, metrics.tilesGap - halfGap)
         .phoneListRow()
       ForEach(Array(items.enumerated()), id: \.element.identity) { index, item in
         self.item(
-          item, content: contents[item.identity],
+          item, content: shown.contents[item.identity],
           above: space(above: item, after: index > 0 ? items[index - 1] : nil)
         )
         .phoneListRow()
@@ -101,36 +110,25 @@
     /// Eases what enters, leaves or moves in the `List` this is put on. The motion is the system's own,
     /// whatever length it is given. Under Reduce Motion there is no animation at all: a `List` slides its
     /// rows for even a zero-length one.
-    func easesPhoneList(model: WorkspaceModel, layout: SidebarLayout, presence: ListPresence) -> some View {
-      modifier(PhoneListMotion(model: model, layout: layout, presence: presence))
+    func easesPhoneList(_ shown: PhoneThreadList.Shown, linkReady: Bool) -> some View {
+      modifier(PhoneListMotion(shown: shown, linkReady: linkReady))
     }
   }
 
   private struct PhoneListMotion: ViewModifier {
-    let model: WorkspaceModel
-    let layout: SidebarLayout
-    let presence: ListPresence
+    let shown: PhoneThreadList.Shown
+    let linkReady: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Whether changes animate: off until the connected model's threads have been drawn once.
     @State private var animates = false
 
     func body(content: Content) -> some View {
-      let items = layout.items
-      let contents = presence.covered ? [:] : SidebarList.contents(model: model, items: items)
       content
         .animation(
           animates && !reduceMotion ? SidebarMotion.animation(reduceMotion: false) : nil,
-          value: SidebarList.motion(items, contents: contents)
+          value: SidebarList.motion(shown.layout.items, contents: shown.contents)
         )
-        // As in `SidebarList`: it starts after the pass that drew them, and stops while the link is down.
-        .task(id: model.link == .ready) {
-          guard model.link == .ready else {
-            animates = false
-            return
-          }
-          await Task.yield()
-          animates = true
-        }
+        .startsAnimating($animates, linkReady: linkReady)
     }
   }
 #endif

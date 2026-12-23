@@ -51,6 +51,21 @@ enum SidebarMotion {
   }
 }
 
+extension View {
+  /// Turns `animates` on once the list this is on has drawn the connected model's threads, after that
+  /// pass, and off while the link is down, so neither the first load nor a reconnect's eases in.
+  func startsAnimating(_ animates: Binding<Bool>, linkReady: Bool) -> some View {
+    task(id: linkReady) {
+      guard linkReady else {
+        animates.wrappedValue = false
+        return
+      }
+      await Task.yield()
+      animates.wrappedValue = true
+    }
+  }
+}
+
 /// Shows the top `fraction` of its content and takes only that much height. While it is partly open
 /// only the bottom is cut, where the reveal has reached; sideways and above, the clip reaches out to the
 /// sidebar's gutter, so a card's or a row's fill (2 pt past the item's frame on each side), its edge,

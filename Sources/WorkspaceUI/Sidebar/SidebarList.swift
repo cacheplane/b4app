@@ -152,16 +152,7 @@ struct SidebarList: View {
     // Until the list animates, nothing in it does: the fades carry their own animation, and this keeps
     // the threads' first load from fading in.
     .transaction { if !animates { $0.disablesAnimations = true } }
-    // Animation starts once the connected model's threads have been drawn, after this pass; it stops
-    // while the link is down, so a reconnect's reload does not ease in either.
-    .task(id: model.link == .ready) {
-      guard model.link == .ready else {
-        animates = false
-        return
-      }
-      await Task.yield()
-      animates = true
-    }
+    .startsAnimating($animates, linkReady: model.link == .ready)
     .redraws(atEndOf: hold, ended: $holdEnded)
     .onChange(of: held, initial: true) { _, held in peek?.listHeld = held }
     // A popover closes once its row is gone or a card, or its thread is selected or no longer needs the

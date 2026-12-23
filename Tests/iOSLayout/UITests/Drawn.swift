@@ -33,6 +33,35 @@ import XCTest
     .offsetBy(dx: rect.minX, dy: rect.minY)
 }
 
+/// The first stretch of bare page down `rect` with something drawn on both sides of it, in points: from
+/// the bottom of a light card to the top of what follows. Nil when they touch or overlap. Drawn is a
+/// card's white and dark text; a card's soft shadow is page.
+@MainActor func drawnGap(_ screenshot: XCUIScreenshot, in rect: CGRect) -> ClosedRange<CGFloat>? {
+  let part = cropped(screenshot, to: rect)
+  guard let image = part.cgImage, let pixels = rgbaPixels(image) else { return nil }
+  let drawn = (0..<image.height).map { y in
+    stride(from: y * image.width * 4, to: (y + 1) * image.width * 4, by: 4).contains { index in
+      let rgb = pixels[index...index + 2]
+      return rgb.allSatisfy { $0 >= 252 } || rgb.allSatisfy { $0 < 128 }
+    }
+  }
+  guard let top = drawn.firstIndex(of: true), let start = drawn[top...].firstIndex(of: false),
+    let end = drawn[start...].firstIndex(of: true)
+  else { return nil }
+  return rect.minY + CGFloat(start) / part.scale...rect.minY + CGFloat(end) / part.scale
+}
+
+/// The share of the pixels inside `rect`, in points, that are plainly different in two screenshots.
+@MainActor func drawnDifference(_ one: XCUIScreenshot, _ other: XCUIScreenshot, in rect: CGRect) -> Double {
+  guard let one = cropped(one, to: rect).cgImage, let other = cropped(other, to: rect).cgImage,
+    let first = rgbaPixels(one), let second = rgbaPixels(other), first.count == second.count
+  else { return 1 }
+  let count = stride(from: 0, to: first.count, by: 4).filter { index in
+    (index...index + 2).contains { abs(Int(first[$0]) - Int(second[$0])) > 40 }
+  }.count
+  return Double(count) / Double(first.count / 4)
+}
+
 /// `image` as rows of red, green, blue and alpha bytes.
 private func rgbaPixels(_ image: CGImage) -> [UInt8]? {
   var pixels = [UInt8](repeating: 0, count: image.width * image.height * 4)

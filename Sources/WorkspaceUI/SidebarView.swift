@@ -19,10 +19,10 @@ struct SidebarView: View {
   #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
     // The compact split view keeps its list mounted behind the detail.
-    // Hold the last layout while hidden, preserving scroll position. Read
+    // Hold what the list last drew while hidden, preserving scroll position. Read
     // the latest model as soon as Back starts revealing the list again.
-    @State private var hiddenLayout: SidebarLayout?
-    /// Whether the list is in front, for its cards and rows. Covered exactly while the layout is held, and
+    @State private var hiddenList: PhoneThreadList.Shown?
+    /// Whether the list is in front, for its cards and rows. Covered exactly while the list is held, and
     /// changed with it.
     @State private var presence = ListPresence()
   #else
@@ -43,16 +43,16 @@ struct SidebarView: View {
 
   var body: some View {
     #if os(iOS)
-      let layout = hiddenLayout ?? currentLayout
-      shown { content(layout) }
+      let list = hiddenList ?? PhoneThreadList.Shown(model: model, layout: currentLayout)
+      shown { content(list) }
         .background(LLA.Color.surface)
         .onDisappear {
           guard model.tabsEnabled else { return }
-          hiddenLayout = layout
+          hiddenList = list
           presence.update(covered: true, now: model.now())
         }
         .onAppear {
-          hiddenLayout = nil
+          hiddenList = nil
           presence.update(covered: false, now: model.now())
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
@@ -148,10 +148,10 @@ struct SidebarView: View {
     // The phone uses a List: rows need swipe actions, and the split view collapses to one column there.
     // The view options and search are in the navigation bar; the search button opens the Search sheet, so
     // no field sits above the list. New thread is the field at the bottom.
-    private func content(_ layout: SidebarLayout) -> some View {
+    private func content(_ list: PhoneThreadList.Shown) -> some View {
       List {
         Section {
-          PhoneThreadList(model: model, layout: layout, filter: $filter, collapsed: collapsed)
+          PhoneThreadList(model: model, shown: list, filter: $filter, collapsed: collapsed)
         } header: {
           VStack(spacing: 0) {
             statusBanner?()
@@ -163,7 +163,7 @@ struct SidebarView: View {
         // Without the system's 22 pt over a section, so the counts start under the bar or the notices.
         .listSectionMargins(.top, 0)
       }
-      .easesPhoneList(model: model, layout: layout, presence: presence)
+      .easesPhoneList(list, linkReady: model.link == .ready)
       .environment(\.listPresence, presence)
       .listStyle(.plain)
       // The screen's name, for VoiceOver and for Back, is never drawn: the bar's middle holds a clear
