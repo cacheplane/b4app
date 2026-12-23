@@ -570,7 +570,12 @@ extension Rig {
     _ = try await rig.service.stop(taskId: task.id)
     #expect(try await eventually { try rig.row("b1")?.status == "running" })
     #expect(try rig.row("b1")?.stopRequestedAt == nil)
-    let errors = await rig.adapterErrors()
+    // The row is written before its error is published: wait for the event too.
+    var errors = await rig.adapterErrors()
+    for _ in 0..<1500 where errors.isEmpty {
+      try await Task.sleep(for: .milliseconds(20))
+      errors = await rig.adapterErrors()
+    }
     #expect(errors.count == 1)
     #expect(errors.first?.payload["errorCode"]?.stringValue == "cancellation_unconfirmed")
     #expect(errors.first?.payload["backgroundTaskId"]?.stringValue == task.id)

@@ -261,7 +261,7 @@ import WorkspaceProtocol
   }
 
   /// A set still out when its account ends neither holds back the next account's read nor undoes it
-  /// when it finally answers.
+  /// when it finally fails.
   @Test func aSetLeftOutByAnEndedAccountDoesNotHoldTheNextRead() async throws {
     let transport = ScriptedTransport()
     let model = try await Self.connected(transport)
@@ -269,12 +269,13 @@ import WorkspaceProtocol
     let set = Task { await model.setArrangement(.byEnvironment) }
     try await waitUntil("the set is out") { transport.heldCount(.viewSettingsSet) == 1 }
     model.forgetWorkspace()
-    // The next account's own arrangement, not the one the set asked for.
-    let next = ViewSettings(showArchived: true)
+    // The next account has the very value the set asked for, so only the account tells the two apart:
+    // taken for this account's, the refusal would put the old arrangement back over it.
+    let next = ViewSettings(arrangement: .byEnvironment, showArchived: true)
     transport.script(.viewSettingsGet, [try Self.reply(next)])
     await model.refreshViewSettings()
     #expect(model.viewSettings == next)
-    transport.release(.viewSettingsSet, with: try Self.reply(ViewSettings(arrangement: .byEnvironment)))
+    transport.release(.viewSettingsSet, with: .failure(WorkspaceError(.internalError, "refused")))
     await set.value
     #expect(model.viewSettings == next)
     await model.disconnect()

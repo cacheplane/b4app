@@ -1616,8 +1616,8 @@ private struct AttentionDocument: Decodable {
     #expect(topList(model) == ["a", "t1", "f"])
   }
 
-  /// By environment the hold plays no part: a finished thread that was opened and read takes its real
-  /// place in its group at once.
+  /// By environment the hold plays no part, on any platform (D-347, which departs from D-208): a finished
+  /// thread that was opened and read takes its real place in its group at once.
   @Test func underByEnvironmentTheSelectedThreadTakesItsRealPlace() async throws {
     let transport = ScriptedTransport()
     let model = try await modelWithAFinishedThread(
