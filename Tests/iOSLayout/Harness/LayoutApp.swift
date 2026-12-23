@@ -46,6 +46,9 @@ struct LayoutApp: App {
   @State private var gate: LinkGate
   /// The shell is 240 pt wide, the narrowest an iPad's list is, once a test asks for it.
   @State private var narrow = false
+  /// The shell takes its width for a regular one, as in a wide iPad window: the list is a sidebar over the
+  /// thread, which its button hides.
+  @State private var regularWidth = false
   private let relay: MirrorRelay
   private let connection: FakeHubLinkConnection
   private let completeNotificationSync: () -> Void
@@ -428,6 +431,7 @@ struct LayoutApp: App {
             hasCamera: screen != "sign-in-no-camera", scan: {}, enroll: {}, sheetClosed: {})
         )
         .preferredColorScheme(ProcessInfo.processInfo.environment["LAYOUT_DARK"] == "1" ? .dark : .light)
+        .transformEnvironment(\.horizontalSizeClass) { if regularWidth { $0 = .regular } }
         .frame(width: narrow ? 240 : nil)
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .topLeading) { ReduceMotionProbe() }
@@ -518,11 +522,14 @@ struct LayoutApp: App {
         }
         .task {
           listen("narrow") { narrow = true }
+          listen("regular-width") { regularWidth = true }
+          listen("compact-width") { regularWidth = false }
           listen("link-up") { gate.open() }
           listen("sync-fails") {
             sync.status = MirrorSyncStatus(lastError: "The Internet connection appears to be offline.")
           }
           listen("rename") { mac.rename("thread-1", to: "Fix the login bug that signs everybody out") }
+          listen("delete-working") { mac.delete("thread-5") }
           listen("grow-ask") { mac.ask(long: true) }
           listen("shrink-ask") { mac.ask(long: false) }
           await relay.start()

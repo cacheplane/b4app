@@ -8,20 +8,29 @@ import SwiftUI
 /// so its cards and rows have to be told. The view that owns the list sets it, whole, in one change; the
 /// Mac leaves it as it is here, always in front, and goes by its window's visibility.
 struct ListPresence: Equatable {
-  /// A thread covers the list.
-  var covered = false
+  /// The list is on screen: a thread pushed over it takes it off, and so does hiding a wide window's
+  /// sidebar.
+  var onScreen = true
+  /// The window shows one column, so a list off screen has a thread over it.
+  var compact = false
   /// The app is in front.
   var active = true
   /// When the list last came back in front; nil until it has been away.
   var since: Date? = nil
 
+  /// A thread covers the list. In a wide window the thread is beside it.
+  var covered: Bool { compact && !onScreen }
+
   var inFront: Bool { active && !covered }
 
-  /// Notes that a thread covers the list, or no longer does, or that the app came in front or left, and
-  /// when that brings the list back, `now` as the time it did.
-  mutating func update(covered: Bool? = nil, active: Bool? = nil, now: Date) {
+  /// Notes that the list came on screen or left it, that the window became one column or more, or that
+  /// the app came in front or left, and when that brings the list back, `now` as the time it did.
+  mutating func update(
+    onScreen: Bool? = nil, compact: Bool? = nil, active: Bool? = nil, now: Date
+  ) {
     let wasInFront = inFront
-    self.covered = covered ?? self.covered
+    self.onScreen = onScreen ?? self.onScreen
+    self.compact = compact ?? self.compact
     self.active = active ?? self.active
     if inFront, !wasInFront { since = now }
   }
@@ -29,11 +38,6 @@ struct ListPresence: Equatable {
   /// Whether the list came back in front less than `time` ago.
   func returned(within time: TimeInterval, now: Date = .now) -> Bool {
     since.map { now < $0.addingTimeInterval(time) } ?? false
-  }
-
-  /// Notes a change of width. A thread covers the list only at a compact one; wider, it is beside it.
-  mutating func update(compact: Bool, now: Date) {
-    if !compact { update(covered: false, now: now) }
   }
 }
 

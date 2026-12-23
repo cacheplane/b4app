@@ -454,30 +454,75 @@ final class CardAnswerLayoutTests: XCTestCase {
 
   // MARK: Under a thread
 
+  /// How many briefs the model has asked for.
+  @MainActor private func reads(_ app: XCUIApplication) -> Int {
+    Int(app.descendants(matching: .any)["fixture.brief-reads"].firstMatch.value as? String ?? "") ?? -1
+  }
+
   /// No brief is read while a thread covers the list, and the list is right when Back shows it again.
   @MainActor func testACoveredListReadsNothing() {
     let app = launch()
     waitForLiveAnswers(app)
-    func reads() -> Int {
-      Int(app.descendants(matching: .any)["fixture.brief-reads"].firstMatch.value as? String ?? "") ?? -1
-    }
     row(app, Self.finished).tap()
     XCTAssertTrue(app.navigationBars.staticTexts[Self.finished].appears(within: 30), "No thread opened")
     // The list is told once the thread has slid over it.
     Thread.sleep(forTimeInterval: 1.5)
-    let covered = reads()
+    let covered = reads(app)
     XCTAssertGreaterThan(covered, 0)
     post("raise-approval")
     Thread.sleep(forTimeInterval: 2)
-    XCTAssertEqual(reads(), covered, "A brief was read under the thread")
+    XCTAssertEqual(reads(app), covered, "A brief was read under the thread")
     app.navigationBars.buttons.element(boundBy: 0).tap()
     let raised = card(app, Self.working)
     XCTAssertTrue(raised.appears(within: 30), "The approval raised meanwhile is a card")
     wait("The list did not catch up") {
-      reads() > covered && raised.label.contains("Wants to run a command.")
+      reads(app) > covered && raised.label.contains("Wants to run a command.")
     }
     waitForLiveAnswers(app)
     shot(app, "back-from-a-thread")
+  }
+
+  /// The same for a list hidden while the window was wide and then narrowed: it is right when the window
+  /// is wide again, and when Back shows it.
+  @MainActor func testAListHiddenBeforeTheWindowNarrowsReadsNothing() {
+    let app = launch()
+    waitForLiveAnswers(app)
+    post("regular-width")
+    XCTAssertTrue(app.buttons["Hide Sidebar"].firstMatch.appears(within: 10), "The window is not wide")
+    row(app, Self.finished).tap()
+    XCTAssertTrue(app.navigationBars.staticTexts[Self.finished].appears(within: 30), "No thread opened")
+    // The thread's own is under the list; the list's is the one further to the right.
+    let hide = app.buttons.matching(identifier: "Hide Sidebar").allElementsBoundByIndex
+      .max { $0.frame.midX < $1.frame.midX }
+    if let hide { tap(app, hide) }
+    XCTAssertTrue(card(app, Self.approve).disappears(within: 10), "The list did not hide")
+    post("compact-width")
+    Thread.sleep(forTimeInterval: 1.5)
+    shot(app, "narrowed")
+    let covered = reads(app)
+    XCTAssertGreaterThan(covered, 0)
+    post("raise-approval")
+    Thread.sleep(forTimeInterval: 2)
+    XCTAssertEqual(reads(app), covered, "A brief was read under the thread")
+
+    post("regular-width")
+    wait("A list no longer covered did not catch up") { reads(app) > covered }
+    post("compact-width")
+    Thread.sleep(forTimeInterval: 1.5)
+    let coveredAgain = reads(app)
+    post("grow-ask")
+    Thread.sleep(forTimeInterval: 2)
+    XCTAssertEqual(reads(app), coveredAgain, "A brief was read under the thread, narrowed again")
+
+    app.navigationBars.buttons.element(boundBy: 0).tap()
+    let raised = card(app, Self.working)
+    XCTAssertTrue(raised.appears(within: 30), "The approval raised meanwhile is a card")
+    wait("The list did not catch up") {
+      raised.label.contains("Wants to run a command.")
+        && card(app, Self.approve).label.contains("signed out")
+    }
+    waitForLiveAnswers(app)
+    shot(app, "back-after-narrowing")
   }
 
   /// A card that asks something longer when Back shows it again has its height at once.

@@ -44,6 +44,10 @@ import WorkspaceUI
     sync([Self.update("threads", threadId, "title", .string(title), seq: 1400)])
   }
 
+  func delete(_ threadId: String) {
+    sync([Self.update("threads", threadId, "userDeletedAt", .string(Timestamp.now()), seq: 1410)])
+  }
+
   /// The sequence of the last `ask`: a change is applied only over older ones.
   private static var asks = 1500
 

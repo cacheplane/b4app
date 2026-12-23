@@ -353,6 +353,21 @@ final class ThreadListLayoutTests: XCTestCase {
     XCTAssertTrue(card(app, Self.working).appears(within: 10), "Cancel keeps the thread, now a card")
   }
 
+  /// An alert about a thread goes when the thread does, as when another device deletes it.
+  @MainActor func testAPromptLeavesWithItsThread() {
+    let app = launch()
+    row(app, Self.working).press(forDuration: 1)
+    let rename = app.buttons["Rename…"]
+    XCTAssertTrue(rename.appears(within: 10), "Holding a row shows its menu")
+    rename.tap()
+    let alert = app.alerts["Rename thread"]
+    XCTAssertTrue(alert.appears(within: 10))
+    XCTAssertEqual(notify_post("com.cacheplane.b4app.layout.delete-working"), 0)
+    XCTAssertTrue(alert.disappears(within: 10), "The alert stayed after its thread was deleted")
+    XCTAssertTrue(row(app, Self.working).disappears(within: 10))
+    XCTAssertTrue(card(app, Self.approve).isHittable, "The list can be used again")
+  }
+
   @MainActor func testFoldingAProject() {
     let app = launch(byEnvironment: true)
     let heading = app.buttons.matching(identifier: "environment-header")

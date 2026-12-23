@@ -172,7 +172,7 @@
       }
       #expect(try await redraws(ListPresence()) > 0)
       #expect(try await redraws(ListPresence(active: false)) > 0)
-      #expect(try await redraws(ListPresence(covered: true)) == 0)
+      #expect(try await redraws(CoveredCard.covered) == 0)
     }
 
     /// A covered card keeps the face it had, whether or not the list gives it content, and shows what
@@ -190,7 +190,7 @@
       let before = try #require(screen.label("thread-card"))
       let frame = try #require(screen.frame("thread-card"))
       #expect(before.contains(givenContent ? "The first ask" : "Waiting for your input"))
-      shown.presence.covered = true
+      shown.presence = CoveredCard.covered
       shown.content = .fallback(reason: String(repeating: "A much longer second ask. ", count: 6))
       var turns = 0
       try await screen.until("a few passes") {
@@ -228,7 +228,7 @@
       }
       let live = try drawn()
       #expect(try drawn() == live)
-      shown.presence.covered = true
+      shown.presence = CoveredCard.covered
       #expect(try drawn() == live)
       model.answerStates["r1"] = .waiting
       #expect(!model.canRespond(requestId: "r1"))
@@ -245,7 +245,7 @@
       Self.route(thread, in: model)
       let shown = CoveredCard()
       shown.content = Self.command()
-      shown.presence.covered = true
+      shown.presence = CoveredCard.covered
       let screen = HostedScreen(
         Self.onPhone(CoveredProbe(model: model, thread: thread, shown: shown)),
         size: CGSize(width: 390, height: 184))
@@ -970,6 +970,8 @@
   @MainActor @Observable private final class CoveredCard {
     var content: CardContent?
     var presence = ListPresence()
+    /// Under an open thread.
+    static let covered = ListPresence(onScreen: false, compact: true)
   }
 
   /// A card whose content, and whether a thread covers its list, a test changes while it is on screen.

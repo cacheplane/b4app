@@ -8,6 +8,16 @@ import WorkspaceProtocol
   var renaming: ConversationThread?
   var newTitle = ""
   var deleting: ConversationThread?
+
+  /// Closes what asks about a thread that is no longer among `threads`.
+  func drop(missingFrom threads: [ConversationThread]) {
+    func isGone(_ thread: ConversationThread?) -> Bool {
+      guard let thread else { return false }
+      return !threads.contains { $0.id == thread.id }
+    }
+    if isGone(renaming) { renaming = nil }
+    if isGone(deleting) { deleting = nil }
+  }
 }
 
 extension View {

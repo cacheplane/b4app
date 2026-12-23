@@ -32,10 +32,11 @@ struct SidebarView: View {
     /// The wait that has been long enough to say so: set only to draw the list again with the notice.
     @State private var linkWaitEnded: Date?
     // The compact split view keeps its list mounted behind the detail.
-    // Hold what the list last drew while hidden, preserving scroll position. Read
+    // Hold what the list last drew while covered, preserving scroll position. Read
     // the latest model as soon as Back starts revealing the list again, or a wider window shows both.
+    // Set only by `updatePresence`.
     @State private var hiddenList: PhoneThreadList.Shown?
-    /// Whether the list is in front, for its cards and rows. The list is held only while it is covered.
+    /// Whether the list is in front, for its cards and rows.
     @State private var presence = ListPresence()
     /// The thread being renamed or deleted: here, since its row or card leaves when its state changes.
     @State private var alerts = ThreadAlerts()
@@ -65,23 +66,16 @@ struct SidebarView: View {
         shown { content(list, in: room) }
           .frame(maxWidth: .infinity, maxHeight: .infinity)
           .background(LLA.Color.surface)
-          .onDisappear {
-            guard model.tabsEnabled else { return }
-            hiddenList = list
-            updatePresence { $0.update(covered: true, now: model.now()) }
-          }
-          .onAppear {
-            hiddenList = nil
-            updatePresence { $0.update(covered: false, now: model.now()) }
-          }
-          // Not left to `onAppear`: a list beside its thread is never held.
-          .onChange(of: model.tabsEnabled) { _, compact in
-            updatePresence { $0.update(compact: compact, now: model.now()) }
-            if !presence.covered { hiddenList = nil }
+          .onDisappear { updatePresence(drawn: list) { $0.update(onScreen: false, now: model.now()) } }
+          .onAppear { updatePresence(drawn: list) { $0.update(onScreen: true, now: model.now()) } }
+          // Not left to the two above: a list hidden in a wide window is covered once the window narrows.
+          .onChange(of: model.tabsEnabled, initial: true) { _, compact in
+            updatePresence(drawn: list) { $0.update(compact: compact, now: model.now()) }
           }
           .onChange(of: scenePhase, initial: true) { _, phase in
-            updatePresence { $0.update(active: phase == .active, now: model.now()) }
+            updatePresence(drawn: list) { $0.update(active: phase == .active, now: model.now()) }
           }
+          .modifier(DropsAlertsOfGoneThreads(alerts: alerts, model: model))
           .onChange(of: linkPhase, initial: true) { _, link in
             linkWait.update(down: link.down, active: link.active, now: model.now())
           }
@@ -180,11 +174,15 @@ struct SidebarView: View {
         footer: AccountNotices.shown(in: model))
     }
   #else
-    /// Changes `presence`, and tells the model, which reads no brief while a thread covers the list.
-    private func updatePresence(_ change: (inout ListPresence) -> Void) {
+    /// Changes `presence`, and with it what goes by the list being covered: the list that is held, from
+    /// `drawn`, what it drew last, and the model, which reads no brief meanwhile.
+    private func updatePresence(
+      drawn: PhoneThreadList.Shown, _ change: (inout ListPresence) -> Void
+    ) {
       var changed = presence
       change(&changed)
       presence = changed
+      hiddenList = changed.covered ? hiddenList ?? drawn : nil
       model.listCovered = changed.covered
     }
 
@@ -292,6 +290,19 @@ struct SidebarView: View {
     private static let title = "Threads"
   #endif
 }
+
+#if os(iOS)
+  /// Closes the list's alerts about a thread once it is gone. It watches the threads itself, so a list held
+  /// under a thread is not drawn again for them.
+  private struct DropsAlertsOfGoneThreads: ViewModifier {
+    let alerts: ThreadAlerts
+    let model: WorkspaceModel
+
+    func body(content: Content) -> some View {
+      content.onChange(of: model.threads.map(\.id)) { alerts.drop(missingFrom: model.threads) }
+    }
+  }
+#endif
 
 /// A sidebar row's face: an SF Symbol in ink, the title, and an optional muted trailing note. Raised
 /// when selected.
