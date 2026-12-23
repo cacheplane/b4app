@@ -129,6 +129,8 @@ public final class WorkspaceModel {
   public private(set) var linkMessage: String?
   public private(set) var connections: [Connection] = [] {
     didSet {
+      // A filter on a connection that is gone would hide every thread, and the menu could not show it.
+      if let id = connectionFilter, connection(id: id) == nil { connectionFilter = nil }
       #if os(macOS)
         importBrowser?.sourceChanged()
       #endif
@@ -1139,6 +1141,7 @@ public final class WorkspaceModel {
       }
     }
     tabsHaveThreads = true
+    let filterBefore = connectionFilter
     connections = snapshot.connections
     // Progress from before the snapshot may never see its closing event.
     checks = [:]
@@ -1149,7 +1152,8 @@ public final class WorkspaceModel {
     deferredRenames.removeAll()
     threads = snapshot.threads
     pendingRequestTargets = pendingRequestTargets.filter { listedThreadIds.contains($0.value.threadId) }
-    if arrivalsAwaitSnapshot {
+    // A filter cleared with its connection was rebased on the threads from before this snapshot.
+    if arrivalsAwaitSnapshot || connectionFilter != filterBefore {
       arrivals.reset()
       arrivalsAwaitSnapshot = false
     }

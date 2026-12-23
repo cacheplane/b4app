@@ -286,6 +286,86 @@ private func connected(_ transport: ScriptedTransport) async throws -> Workspace
     #expect(!ids(layout(model)).contains("card-a2"))
   }
 
+  private static func connection(_ id: String) -> Connection {
+    Connection(id: id, kind: .codex, label: id, target: "", status: .ready)
+  }
+
+  /// A model filtered to `c2`, whose list hides `c1`'s threads.
+  private func filteredToC2(_ transport: ScriptedTransport) async throws -> WorkspaceModel {
+    transport.set(
+      connections: [Self.connection("c1"), Self.connection("c2")],
+      threads: [approving("a1"), quiet("q"), approving("a2", connection: "c2")])
+    let model = try await connected(transport)
+    model.connectionFilter = "c2"
+    #expect(ids(layout(model)) == ["card-a2"])
+    return model
+  }
+
+  /// The menu no longer offers a removed connection, so a filter left on it would hide every thread.
+  @Test func aSnapshotWithoutTheFilteredConnectionClearsTheFilter() async throws {
+    let transport = ScriptedTransport()
+    let model = try await filteredToC2(transport)
+    transport.set(connections: [Self.connection("c1")], threads: [approving("a1"), quiet("q")])
+    try await model.refreshSnapshot()
+    #expect(model.connectionFilter == nil)
+    #expect(ids(layout(model)) == ["card-a1", "gap-cards", "gap-quiet", "row-q"])
+  }
+
+  /// Clearing the filter shows another list, not a changed one: a thread the filter hid does not arrive,
+  /// even one that changed in the same snapshot, and a change after it still does.
+  @Test func clearingARemovedConnectionsFilterPlaysNoArrival() async throws {
+    let transport = ScriptedTransport()
+    let model = try await filteredToC2(transport)
+    transport.set(connections: [Self.connection("c1")], threads: [approving("a1"), approving("q")])
+    try await model.refreshSnapshot()
+    #expect(ids(layout(model)).contains("card-q"))
+    #expect(model.threads.allSatisfy { model.arrival(for: $0) == nil })
+
+    let later = approving("later")
+    transport.emit(try .threadUpdated(later))
+    try await waitUntil("the arrival") { model.threads.contains { $0.id == "later" } }
+    #expect(model.arrival(for: later) != nil)
+  }
+
+  @Test func aSnapshotWithTheFilteredConnectionKeepsTheFilter() async throws {
+    let transport = ScriptedTransport()
+    let model = try await filteredToC2(transport)
+    transport.set(connections: [Self.connection("c2")], threads: [approving("a2", connection: "c2")])
+    try await model.refreshSnapshot()
+    #expect(model.connections.map(\.id) == ["c2"])
+    #expect(model.connectionFilter == "c2")
+  }
+
+  @Test func aSnapshotThatFailsKeepsTheFilter() async throws {
+    let transport = ScriptedTransport()
+    let model = try await filteredToC2(transport)
+    transport.script(.eventsSnapshot, [.failure(WorkspaceError(.endpointUnavailable, "The link dropped."))])
+    await #expect(throws: WorkspaceError.self) { try await model.refreshSnapshot() }
+    #expect(model.connectionFilter == "c2")
+    #expect(ids(layout(model)) == ["card-a2"])
+  }
+
+  /// A live event about the filtered connection keeps the filter; one that makes the model read the list
+  /// again, which no longer has the connection, clears it.
+  @Test func aLiveChangeClearsTheFilterOnlyWhenItsConnectionIsGone() async throws {
+    let transport = ScriptedTransport()
+    let model = try await filteredToC2(transport)
+    transport.emit(
+      .connectionChanged(
+        connectionId: "c2", status: .offline, authStatus: .unknown, transport: .disconnected))
+    try await waitUntil("offline") { model.connection(id: "c2")?.status == .offline }
+    #expect(model.connectionFilter == "c2")
+
+    transport.set(
+      connections: [Self.connection("c1"), Self.connection("c3")], threads: [approving("a1"), quiet("q")])
+    transport.emit(
+      .connectionChanged(
+        connectionId: "c3", status: .ready, authStatus: .authenticated, transport: .connected))
+    try await waitUntil("the new list") { model.connection(id: "c3") != nil }
+    #expect(model.connectionFilter == nil)
+    #expect(ids(layout(model)) == ["card-a1", "gap-cards", "gap-quiet", "row-q"])
+  }
+
   @Test func aCardAsksForAttentionUntilItsThreadIsOpened() async throws {
     let transport = ScriptedTransport()
     let ap = approving("ap")
