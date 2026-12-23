@@ -30,13 +30,14 @@ struct SidebarCard: View {
   /// The answer button the owner pressed, which shows its progress while the answer is on its way. A
   /// caller may give one, for a picture of a card at one moment; the app never does.
   @State private var pressed: CardButton?
-  /// The content the card last drew. Kept outside the view's state: it is noted while the card is
+  /// What the card last said and drew. Kept outside the view's state: it is noted while the card is
   /// drawn and never draws it again.
   @State private var face = Face()
   @Environment(\.showDetail) private var showDetail
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.sidebarMetrics) private var metrics
+  @Environment(\.listPresence) private var presence
   @Environment(\.dynamicTypeSize) private var typeSize
   /// What the text, and the lines it is set on, have grown by; 1 on the Mac.
   @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
@@ -209,17 +210,48 @@ struct SidebarCard: View {
     }
   }
 
-  /// What a card was last given to say. The list gives none to a card whose thread no longer needs the
-  /// owner (`SidebarList.contents`), which is about to leave or is leaving; it keeps this one.
+  /// What a card was last given to say, and the look it last drew. The list gives no content to a card
+  /// whose thread no longer needs the owner (`SidebarList.contents`), which is about to leave or is
+  /// leaving; it keeps the last. A card under an open thread keeps its whole look.
   private final class Face {
     var content: CardContent?
+    var look: Look?
+  }
+
+  /// What one drawing of the card reads from the model, apart from its header's mark and time.
+  private struct Look {
+    var content: CardContent
+    var refusal: ControlState?
+    var label: String
+    var selected: Bool
+    var asksForAttention: Bool
+    var arrival: Arrival?
   }
 
   /// What the card draws: what it is given (noted for when it is given nothing), else what it was
-  /// last given, else the list's own words.
-  private func shownContent(reason: String) -> CardContent {
+  /// last given, else the list's own words. While a thread covers the list it is what the card last drew,
+  /// read from nothing: the selection and the open thread change as the thread's pager moves, and its
+  /// frames depend on the covered cards not following them.
+  private func look() -> Look {
+    if presence.covered {
+      var look =
+        face.look
+        ?? Look(
+          content: content ?? .fallback(reason: ""), label: thread.title, selected: false,
+          asksForAttention: false)
+      look.arrival = nil
+      return look
+    }
     if let content { face.content = content }
-    return content ?? face.content ?? .fallback(reason: reason)
+    let content = content ?? face.content ?? .fallback(reason: model.reasonLine(for: thread))
+    let refusal = refusal ?? Self.refusal(of: content, model: model)
+    let look = Look(
+      content: content, refusal: refusal,
+      label: Self.accessibilityLabel(model: model, thread: thread, content: content, refusal: refusal),
+      selected: model.selectedThreadId == thread.id, asksForAttention: model.cardAsksForAttention(thread),
+      arrival: model.arrival(for: thread)?.shown(by: presence))
+    face.look = look
+    return look
   }
 
   /// Where the text under the header starts, from the card's padding: under the title.
@@ -227,11 +259,8 @@ struct SidebarCard: View {
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: metrics.cardRadius, style: .continuous)
-    let reason = model.reasonLine(for: thread)
-    let content = shownContent(reason: reason)
-    let refusal = refusal ?? Self.refusal(of: content, model: model)
-    let label = Self.accessibilityLabel(model: model, thread: thread, content: content, refusal: refusal)
-    let selected = model.selectedThreadId == thread.id
+    let look = look()
+    let content = look.content
     // The time is relative to `model.now()`, which nothing announces, so the card is read again every
     // minute.
     TimelineView(.periodic(from: .now, by: 60)) { _ in
@@ -245,7 +274,7 @@ struct SidebarCard: View {
             .padding(.leading, indent)
             .padding(.bottom, metrics.projectSpacing)
         }
-        header(selected: selected)
+        header(selected: look.selected)
         // The ask and what is under it are one view per content: when the content changes the whole
         // of it is replaced, so no word or button of the old one turns into one of the new.
         VStack(alignment: .leading, spacing: 0) {
@@ -257,7 +286,7 @@ struct SidebarCard: View {
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, metrics.askSpacing)
-          details(content, refusal: refusal)
+          details(content, refusal: look.refusal)
         }
         .padding(.leading, indent)
         .id(content)
@@ -278,17 +307,17 @@ struct SidebarCard: View {
     // and breathe until the owner opens the thread.
     .modifier(
       EdgeChoice(
-        edge: edge, arrival: model.arrival(for: thread), asksForAttention: model.cardAsksForAttention(thread),
-        radius: metrics.cardRadius)
+        edge: edge, arrival: look.arrival, asksForAttention: look.asksForAttention,
+        radius: metrics.cardRadius, presence: presence)
     )
     .contentShape(shape)
     .onTapGesture(perform: open)
     // The card spans what the rows' fills do.
     .padding(.horizontal, metrics.fillPadding)
     .accessibilityElement(children: .ignore)
-    .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    .accessibilityAddTraits(look.selected ? [.isButton, .isSelected] : .isButton)
     .accessibilityIdentifier("thread-card")
-    .accessibilityLabel(label)
+    .accessibilityLabel(look.label)
     .accessibilityAction { open() }
     // The outer modifier's actions are listed first: the buttons, then Hide card.
     .accessibilityAction(named: "Hide card") { Self.hide(thread, model: model) }
@@ -386,12 +415,14 @@ private struct EdgeChoice: ViewModifier {
   let arrival: Arrival?
   let asksForAttention: Bool
   let radius: CGFloat
+  let presence: ListPresence
 
   @ViewBuilder func body(content: Content) -> some View {
     if let edge {
       content.calloutEdge(frame: edge, radius: radius)
     } else {
-      content.calloutEdge(arrival: arrival, asksForAttention: asksForAttention, radius: radius)
+      content.calloutEdge(
+        arrival: arrival, asksForAttention: asksForAttention, radius: radius, presence: presence)
     }
   }
 }

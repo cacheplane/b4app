@@ -10,13 +10,15 @@ import WorkspaceProtocol
 /// not drawn. It reports the pointer, its click and its place for the window's popover. The popover is
 /// the Mac's, so there alone the row offers "Show details" and what the popover's buttons do as its
 /// accessibility actions, and while those answer the thread's request it speaks its card's label, so
-/// what they answer, and a refusal, is heard.
+/// what they answer, and a refusal, is heard. While a thread covers the list it reads neither the selection
+/// nor the open thread, which change as the thread's pager moves: its frames depend on it.
 struct SidebarRow: View {
   @Bindable var model: WorkspaceModel
   let thread: ConversationThread
   @Environment(\.showDetail) private var showDetail
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.sidebarMetrics) private var metrics
+  @Environment(\.listPresence) private var presence
   @Environment(\.dynamicTypeSize) private var typeSize
   /// What the task marker's text has grown by; 1 on the Mac.
   @ScaledMetric(relativeTo: ThreadRowMetrics.current.accessoryStyle) private var accessoryScale: CGFloat = 1
@@ -60,15 +62,18 @@ struct SidebarRow: View {
   var body: some View {
     let state = model.state(of: thread)
     let needsOwner = Attention.needsOwner(thread)
-    let selected = model.selectedThreadId == thread.id
+    let covered = presence.covered
+    let selected = !covered && model.selectedThreadId == thread.id
     let accessories = model.accessories(for: thread)
     let large = typeSize.isAccessibilitySize
     #if os(macOS)
-      let content = model.popoverContent(for: thread)
-      let actions = popoverActions(content)
-      let label = spokenLabel(content, accessories: accessories)
+      let content = covered ? nil : model.popoverContent(for: thread)
+      let actions = content.map(popoverActions) ?? []
+      let label = content.map { spokenLabel($0, accessories: accessories) } ?? thread.title
     #else
-      let label = ThreadRow.accessibilityLabel(model: model, thread: thread, accessories: accessories)
+      let label =
+        covered
+        ? thread.title : ThreadRow.accessibilityLabel(model: model, thread: thread, accessories: accessories)
     #endif
     Button {
       open()
@@ -101,7 +106,9 @@ struct SidebarRow: View {
             LLA.Color.surfaceRaised.opacity(ThreadRow.fillOpacity(selected: selected, hovering: hovering)))
       )
       // On the fill's frame, so the trace follows its rounded edge.
-      .arrivalTrace(model.arrival(for: thread), reduceMotion: reduceMotion)
+      .arrivalTrace(
+        covered ? nil : model.arrival(for: thread)?.shown(by: presence), reduceMotion: reduceMotion
+      )
       .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }, action: onFrame)
       // The phone's inset is inside the button, so its target is as wide as the list; the Mac's reach is
       // outside it, so the pressed fill spans what the selection does.
@@ -115,7 +122,7 @@ struct SidebarRow: View {
     .buttonStyle(.llaRow(inset: max(metrics.fillPadding, 0)))
     .padding(.horizontal, min(metrics.fillPadding, 0))
     .accessibilityIdentifier("thread-row")
-    .accessibilityValue(model.threadState(thread).rawValue)
+    .accessibilityValue(covered ? "" : model.threadState(thread).rawValue)
     .accessibilityLabel(label)
     #if os(macOS)
       // Listed last to first, so given in reverse; the outer modifier's action is listed before them.

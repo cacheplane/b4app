@@ -2,6 +2,7 @@
   import AppKit
   import Foundation
   import SwiftUI
+  import Synchronization
   import Testing
   import WorkspaceProtocol
 
@@ -68,6 +69,93 @@
     private static let markX: ClosedRange<CGFloat> = 20...46
     private static let titleX: ClosedRange<CGFloat> = 46...300
     private static let timeX: ClosedRange<CGFloat> = 310...370
+
+    // MARK: Under a thread
+
+    /// How often `view`, on screen, reads the time again when the thread's pager moves the selection: once
+    /// or more for each time it is drawn again.
+    private static func redraws<V: View>(
+      of view: V, _ id: String, in model: WorkspaceModel, presence: ListPresence
+    ) async throws -> Int {
+      let fixed = model.now()
+      let counted = Counter()
+      model.now = {
+        counted.reads.withLock { $0 += 1 }
+        return fixed
+      }
+      defer { model.now = { fixed } }
+      let screen = HostedScreen(
+        onPhone(view.environment(\.listPresence, presence)), size: CGSize(width: 390, height: 300))
+      defer { screen.close() }
+      func settle() async throws {
+        var turns = 0
+        try await screen.until("a few passes") {
+          turns += 1
+          return turns > 20
+        }
+      }
+      try await screen.until("the view") { screen.has(id) }
+      try await settle()
+      let before = counted.reads.withLock { $0 }
+      for thread in ["busy", "copy"] {
+        model.selectedThreadId = thread
+        try await settle()
+      }
+      model.selectedThreadId = nil
+      return counted.reads.withLock { $0 } - before
+    }
+
+    /// The pager's frames depend on it: a thread covering the list moves the selection, and no card or
+    /// row under it is drawn again. An app that is only not in front still shows its list.
+    @Test(arguments: ["thread-card", "thread-row"]) func aCoveredListDoesNotFollowTheSelection(
+      _ id: String
+    ) async throws {
+      let model = try await ListFixture.model()
+      let asks = try Self.thread("asks", in: model)
+      let quiet = try Self.thread("quiet", in: model)
+      func redraws(_ presence: ListPresence) async throws -> Int {
+        if id == "thread-card" {
+          let card = SidebarCard(
+            model: model, thread: asks, project: nil, content: .fallback(reason: "Waiting"))
+          return try await Self.redraws(of: card, id, in: model, presence: presence)
+        }
+        return try await Self.redraws(
+          of: SidebarRow(model: model, thread: quiet), id, in: model, presence: presence)
+      }
+      #expect(try await redraws(ListPresence()) > 0)
+      #expect(try await redraws(ListPresence(active: false)) > 0)
+      #expect(try await redraws(ListPresence(covered: true)) == 0)
+      await model.disconnect()
+    }
+
+    /// A covered card keeps the face it had, whether or not the list gives it content, and shows what
+    /// changed meanwhile when the list returns.
+    @Test(arguments: [true, false]) func aCoveredCardKeepsItsLastFace(givenContent: Bool) async throws {
+      let model = try await ListFixture.model()
+      let shown = CoveredCard()
+      shown.content = givenContent ? .fallback(reason: "The first ask") : nil
+      let thread = try Self.thread("asks", in: model)
+      let screen = HostedScreen(
+        Self.onPhone(CoveredProbe(model: model, thread: thread, shown: shown)),
+        size: CGSize(width: 390, height: 300))
+      defer { screen.close() }
+      try await screen.until("the card") { screen.has("thread-card") }
+      let before = try #require(screen.label("thread-card"))
+      let frame = try #require(screen.frame("thread-card"))
+      #expect(before.contains(givenContent ? "The first ask" : "Waiting for your input"))
+      shown.presence.covered = true
+      shown.content = .fallback(reason: String(repeating: "A much longer second ask. ", count: 6))
+      var turns = 0
+      try await screen.until("a few passes") {
+        turns += 1
+        return turns > 20
+      }
+      #expect(screen.label("thread-card") == before)
+      #expect(screen.frame("thread-card") == frame)
+      shown.presence = ListPresence(since: Date())
+      try await screen.until("the second ask") { screen.label("thread-card")?.contains("second ask") == true }
+      await model.disconnect()
+    }
 
     // MARK: Heights
 
@@ -464,6 +552,29 @@
       // At an ordinary size it stays on one line.
       #expect(Self.height(Self.card(model, thread)) == 126)
       await model.disconnect()
+    }
+  }
+
+  /// How often the model's time was read.
+  private final class Counter: Sendable {
+    let reads = Mutex(0)
+  }
+
+  /// What `CoveredProbe` gives its card.
+  @MainActor @Observable private final class CoveredCard {
+    var content: CardContent?
+    var presence = ListPresence()
+  }
+
+  /// A card whose content, and whether a thread covers its list, a test changes while it is on screen.
+  private struct CoveredProbe: View {
+    let model: WorkspaceModel
+    let thread: ConversationThread
+    let shown: CoveredCard
+
+    var body: some View {
+      SidebarCard(model: model, thread: thread, project: nil, content: shown.content)
+        .environment(\.listPresence, shown.presence)
     }
   }
 #endif
