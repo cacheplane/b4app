@@ -4,8 +4,8 @@ import WorkspaceProtocol
 extension WorkspaceModel {
   /// What the sidebar draws: the threads under the connection filter, arranged by the view
   /// settings, with the cards the owner hid left as rows and the held failed card kept (none is held at
-  /// a compact width), and this platform's gaps. The quiet threads setting plays no part; the tiles'
-  /// `filter` narrows the list and never the selection.
+  /// a compact width), and this platform's gaps. The tiles' `filter` narrows the list and never the
+  /// selection.
   func sidebarLayout(filter: SidebarFilter?, collapsed: Set<String>) -> SidebarLayout {
     SidebarLayout.build(
       SidebarLayout.Input(

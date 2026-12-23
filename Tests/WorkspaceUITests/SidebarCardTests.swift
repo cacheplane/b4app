@@ -230,10 +230,13 @@
 
     // MARK: The brief
 
+    /// The card's fill starts at x 8: the sidebar's padding, less what the fill reaches past it.
+    private static let fillStart = SidebarRow.sidebarPadding + SidebarMetrics.mac.fillPadding
+
     /// The width the text under the header has in the sidebar's fixed 240 pt column: the card's fill
     /// from x 8 to 232, less its padding and the indent under the title.
     private static let textWidth =
-      LLA.Metrics.sidebarWidth - 2 * SidebarRow.fillInset - 2 * SidebarCard.padding - SidebarCard.indent
+      LLA.Metrics.sidebarWidth - 2 * fillStart - 2 * SidebarCard.padding - SidebarCard.indent
 
     private static func fitted<V: View>(_ view: V, width: CGFloat? = nil) -> CGSize {
       let host = NSHostingView(rootView: view.frame(width: width, alignment: .leading))
@@ -428,7 +431,7 @@
       let card = SidebarCard(model: model, thread: thread, project: nil, content: content, edge: .rest)
       let y = Self.height(card) - SidebarCard.padding - SidebarCard.buttonHeight / 2
       // The button row starts at the card's x 8, its padding and the indent.
-      let start = SidebarRow.fillInset + SidebarCard.padding + SidebarCard.indent
+      let start = Self.fillStart + SidebarCard.padding + SidebarCard.indent
       for (scheme, cardFill) in [(ColorScheme.light, LLA.Palette.bg), (.dark, LLA.Palette.surfaceRaised)] {
         let drawn = Self.inColumn(card)
         let capsule = try #require(

@@ -1699,10 +1699,6 @@ public final class WorkspaceModel {
     await setViewSetting(\.arrangement, arrangement, ViewSettingsSet.Params(arrangement: arrangement))
   }
 
-  public func setQuietThreads(_ quietThreads: ViewSettings.QuietThreads) async {
-    await setViewSetting(\.quietThreads, quietThreads, ViewSettingsSet.Params(quietThreads: quietThreads))
-  }
-
   public func setShowArchived(_ showArchived: Bool) async {
     await setViewSetting(\.showArchived, showArchived, ViewSettingsSet.Params(showArchived: showArchived))
   }
@@ -1769,12 +1765,9 @@ public final class WorkspaceModel {
   /// the arrival tracker starts afresh from it, as on a filter change.
   private func showViewSettings(_ settings: ViewSettings) {
     viewSettingsChanges += 1
-    let old = viewSettings
-    guard settings != old else { return }
+    guard settings != viewSettings else { return }
     viewSettings = settings
-    if settings.arrangement != old.arrangement || settings.showArchived != old.showArchived {
-      rebaseArrivals()
-    }
+    rebaseArrivals()
   }
 
   // MARK: - Environments

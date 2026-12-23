@@ -230,33 +230,23 @@ public enum ViewSettingsGet: WorkspaceCommand {
 /// answer the result.
 public enum ViewSettingsSet: WorkspaceCommand {
   /// Decoded leniently, as `ViewSettings` is: a value this build does not know (a newer client's) is
-  /// left out, so it keeps the stored value instead of failing the whole set, and the old
-  /// `quietThreads` values `small` and `tiny` read as `.shown`.
+  /// left out, so it keeps the stored value instead of failing the whole set, and a key it has no
+  /// field for (a retired setting an older client still sends) is ignored.
   public struct Params: Codable, Sendable, Equatable {
     public var arrangement: ViewSettings.Arrangement?
-    public var quietThreads: ViewSettings.QuietThreads?
     public var showArchived: Bool?
-    public init(
-      arrangement: ViewSettings.Arrangement? = nil, quietThreads: ViewSettings.QuietThreads? = nil,
-      showArchived: Bool? = nil
-    ) {
+    public init(arrangement: ViewSettings.Arrangement? = nil, showArchived: Bool? = nil) {
       self.arrangement = arrangement
-      self.quietThreads = quietThreads
       self.showArchived = showArchived
     }
 
-    private enum CodingKeys: String, CodingKey { case arrangement, quietThreads, showArchived }
+    private enum CodingKeys: String, CodingKey { case arrangement, showArchived }
 
     public init(from decoder: any Decoder) throws {
       let container = try decoder.container(keyedBy: CodingKeys.self)
-      func text(_ key: CodingKeys) -> String? {
-        (try? container.decodeIfPresent(String.self, forKey: key)) ?? nil
-      }
-      let quiet = text(.quietThreads)
+      let arrangement = (try? container.decodeIfPresent(String.self, forKey: .arrangement)) ?? nil
       self.init(
-        arrangement: text(.arrangement).flatMap(ViewSettings.Arrangement.init(rawValue:)),
-        quietThreads: quiet == "small" || quiet == "tiny"
-          ? .shown : quiet.flatMap(ViewSettings.QuietThreads.init(rawValue:)),
+        arrangement: arrangement.flatMap(ViewSettings.Arrangement.init(rawValue:)),
         showArchived: (try? container.decodeIfPresent(Bool.self, forKey: .showArchived)) ?? nil)
     }
   }

@@ -286,18 +286,6 @@ private func connected(_ transport: ScriptedTransport) async throws -> Workspace
     #expect(!ids(layout(model)).contains("card-a2"))
   }
 
-  @Test func theLayoutIgnoresTheQuietThreadsSetting() async throws {
-    let transport = ScriptedTransport()
-    transport.set(threads: [approving("ap"), quiet("q")])
-    let model = try await connected(transport)
-    let shown = layout(model)
-    for setting in [ViewSettings.QuietThreads.collapsed, .hidden] {
-      transport.emit(try .viewSettingsChanged(ViewSettings(quietThreads: setting)))
-      try await waitUntil("setting") { model.viewSettings.quietThreads == setting }
-      #expect(layout(model) == shown)
-    }
-  }
-
   @Test func aCardAsksForAttentionUntilItsThreadIsOpened() async throws {
     let transport = ScriptedTransport()
     let ap = approving("ap")

@@ -39,9 +39,8 @@ import WorkspaceProtocol
       #expect(LLA.Metrics.sidebarWidth == 240)
       #expect(LLA.Metrics.mark == 12)
       #expect(SidebarRow.sidebarPadding == 10)
-      #expect(SidebarRow.fillInset == 8)
+      #expect(SidebarMetrics.mac.fillPadding == -2)
       #expect(SidebarRow.contentInset == 8)
-      #expect(SidebarMetrics.mac.fillPadding == SidebarRow.fillInset - SidebarRow.sidebarPadding)
     }
   #endif
 

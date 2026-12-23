@@ -931,7 +931,7 @@ private final class BackgroundWindow: NSWindow {
             .offset(y: frame.offset)
         }
       }
-      .padding(.horizontal, SidebarRow.fillInset)
+      .padding(.horizontal, SidebarRow.sidebarPadding + SidebarMetrics.mac.fillPadding)
     }
   }
 

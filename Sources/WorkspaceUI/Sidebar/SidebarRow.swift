@@ -57,11 +57,9 @@ struct SidebarRow: View {
   static let height = SidebarMetrics.mac.rowHeight
 
   #if os(macOS)
-    /// The horizontal padding the sidebar puts around the list (`SidebarView`); the row reaches past it to
-    /// its own fill inset.
+    /// The horizontal padding the sidebar puts around the list (`SidebarView`); the row's fill reaches
+    /// past it (`SidebarMetrics.fillPadding`), to span x 8–232 of the 240 pt column.
     static let sidebarPadding: CGFloat = 10
-    /// The fill's inset from the sidebar's edges: it spans x 8–232 of the 240 pt column.
-    static let fillInset = sidebarPadding + SidebarMetrics.mac.fillPadding
     /// The mark's and the time's inset inside the fill.
     static let contentInset = SidebarMetrics.mac.contentInset
   #endif

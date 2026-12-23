@@ -37,14 +37,14 @@ private func seed(_ db: WorkspaceDatabase) throws -> (thread: ConversationThread
     }
     try source.deleteDraft(threadId: thread.id)
     _ = try source.setViewSettings(arrangement: .byEnvironment)
-    _ = try source.setViewSettings(quietThreads: .hidden)
+    _ = try source.setViewSettings(showArchived: true)
 
     let changes = try source.changes(after: 0)
     #expect(
       changes.filter { $0.op == "insert" }.map(\.table).sorted() == [
         "connections", "displayItems", "displayItems", "drafts", "threads", "turns", "viewSettings",
       ])
-    try expectViewSettingsUpdate(source, column: "quietThreads", value: "hidden")
+    try expectViewSettingsUpdate(source, column: "showArchived", value: .bool(true))
     let titleUpdates = changes.filter { $0.op == "update" && $0.table == "threads" && $0.column == "title" }
     #expect(titleUpdates.map { $0.value?.stringValue } == ["Renamed"])
     #expect(
@@ -65,7 +65,7 @@ private func seed(_ db: WorkspaceDatabase) throws -> (thread: ConversationThread
     #expect(try target.turns(threadId: thread.id) == source.turns(threadId: thread.id))
     #expect(try target.displayItems(threadId: thread.id) == source.displayItems(threadId: thread.id))
     #expect(try target.draft(threadId: thread.id) == nil)
-    #expect(try target.viewSettings() == ViewSettings(arrangement: .byEnvironment, quietThreads: .hidden))
+    #expect(try target.viewSettings() == ViewSettings(arrangement: .byEnvironment, showArchived: true))
     // A replay records nothing of its own, and replaying twice changes nothing.
     #expect(try target.changes(after: 0).isEmpty)
     #expect(try target.replay(changes) == changes.count)

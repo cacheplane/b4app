@@ -1411,12 +1411,23 @@ private struct AttentionDocument: Decodable {
     await shown.setShowArchived(true)
     #expect(!liveArrival(shown))
 
-    // How quiet threads are drawn changes no list: the trace goes on.
+    // Settings that change neither (another device's older build set a `quietThreads`, which nothing here
+    // reads) change no list: the trace goes on.
     let third = ScriptedTransport()
-    let quiet = try await modelWithALiveTrace(third, others: [])
-    third.emit(try .viewSettingsChanged(ViewSettings(quietThreads: .hidden)))
-    try await waitUntil("quiet hidden") { quiet.viewSettings.quietThreads == .hidden }
-    #expect(liveArrival(quiet))
+    let same = try await modelWithALiveTrace(third, others: [])
+    third.emit(
+      AdapterEvent(
+        kind: .viewSettingsChanged, connectionId: "",
+        payload: [
+          "settings": ["arrangement": "needsYouFirst", "quietThreads": "hidden", "showArchived": false]
+        ]))
+    // Events are applied in order: once this one shows, the settings were taken in.
+    var renamed = try #require(same.threads.first { $0.id == "live" })
+    renamed.title = "Renamed"
+    third.emit(try .threadUpdated(renamed))
+    try await waitUntil("the event after it") { same.threads.contains { $0.title == "Renamed" } }
+    #expect(same.viewSettings == ViewSettings())
+    #expect(liveArrival(same))
   }
 
   @Test func aWorkingThreadThatStartsNeedingYouArrivesAsACard() async throws {

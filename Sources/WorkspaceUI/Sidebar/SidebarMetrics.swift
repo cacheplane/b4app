@@ -43,8 +43,8 @@ struct SidebarMetrics: Equatable, Sendable {
   // MARK: Columns
 
   /// From the list's content edge to a card's or a row's fill. Negative on the Mac, where the fill
-  /// reaches past the padding the sidebar puts around the list (`SidebarRow.sidebarPadding`) to
-  /// `SidebarRow.fillInset`; the phone's list has no padding of its own.
+  /// reaches past the padding the sidebar puts around the list (`SidebarRow.sidebarPadding`); the
+  /// phone's list has no padding of its own.
   var fillPadding: CGFloat
   /// From a row's fill to its mark and its time.
   var contentInset: CGFloat

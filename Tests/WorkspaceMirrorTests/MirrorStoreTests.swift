@@ -339,7 +339,12 @@ func change(
     ]
     for (table, count) in stored { #expect(try store.rowCount(table) == count, "\(table)") }
     #expect(try store.undecodableRowCount() == 0)
-    #expect(try store.viewSettings() == ViewSettings(quietThreads: .collapsed))
+    #expect(try store.viewSettings() == ViewSettings())
+    // The fixture's `quietThreads` is kept in its column, which nothing reads.
+    let view = try store.locked {
+      try store.query(#"SELECT "quietThreads" FROM "viewSettings" WHERE "id" = 'view'"#).first
+    }
+    #expect(view?["quietThreads"] == .text("collapsed"))
   }
 
   @Test func aRowANewerMacWroteIsKeptLeftOutOfReadsAndCounted() throws {

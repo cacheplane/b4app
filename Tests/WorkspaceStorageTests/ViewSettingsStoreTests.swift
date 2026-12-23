@@ -117,10 +117,10 @@ func expectViewSettingsUpdate(_ db: WorkspaceDatabase, column: String, value: JS
     try seedViewSettings(source)
     _ = try source.write { c in
       try c.execute(
-        #"UPDATE "viewSettings" SET "quietThreads" = 'hidden', "updatedAt" = $1 WHERE "id" = 'view'"#,
+        #"UPDATE "viewSettings" SET "showArchived" = true, "updatedAt" = $1 WHERE "id" = 'view'"#,
         [updatedAt])
     }
-    try expectViewSettingsUpdate(source, column: "quietThreads", value: "hidden")
+    try expectViewSettingsUpdate(source, column: "showArchived", value: .bool(true))
     let target = try WorkspaceDatabase.temporary()
     let changes = try source.changes(after: 0)
     #expect(try target.replay(changes) == changes.count)
@@ -128,9 +128,9 @@ func expectViewSettingsUpdate(_ db: WorkspaceDatabase, column: String, value: JS
     #expect(try target.changes(after: 0).isEmpty)
   }
 
-  @Test func aRemoteChangeToOneColumnKeepsTheOthers() throws {
+  @Test func aRemoteChangeToOneColumnKeepsTheOther() throws {
     let db = try joined()
-    _ = try db.setViewSettings(arrangement: .byEnvironment, showArchived: true)
+    _ = try db.setViewSettings(arrangement: .byEnvironment)
     let local = try #require(
       try db.columnClock(table: "viewSettings", rowId: "view", column: "arrangement").flatMap(
         HLC.init(rawValue:)))
@@ -138,28 +138,28 @@ func expectViewSettingsUpdate(_ db: WorkspaceDatabase, column: String, value: JS
       [
         RemoteChange(
           deviceId: phone, hlc: stamp(local.millis + 1, phone), table: "viewSettings", rowId: "view",
-          op: "update", column: "quietThreads", value: "collapsed")
+          op: "update", column: "showArchived", value: true)
       ], ownDeviceId: mac, macDeviceIds: [mac], cursor: 1)
     #expect(applied.applied == 1 && applied.touchedViewSettings)
+    #expect(try db.viewSettings() == ViewSettings(arrangement: .byEnvironment, showArchived: true))
     #expect(
-      try db.viewSettings()
-        == ViewSettings(arrangement: .byEnvironment, quietThreads: .collapsed, showArchived: true))
+      try db.columnClock(table: "viewSettings", rowId: "view", column: "arrangement") == local.rawValue)
   }
 
   @Test func anOlderRemoteClockLoses() throws {
     let db = try joined()
-    _ = try db.setViewSettings(quietThreads: .hidden)
+    _ = try db.setViewSettings(showArchived: true)
     let local = try #require(
-      try db.columnClock(table: "viewSettings", rowId: "view", column: "quietThreads").flatMap(
+      try db.columnClock(table: "viewSettings", rowId: "view", column: "showArchived").flatMap(
         HLC.init(rawValue:)))
     let applied = try db.applyRemote(
       [
         RemoteChange(
           deviceId: phone, hlc: stamp(local.millis - 1, phone), table: "viewSettings", rowId: "view",
-          op: "update", column: "quietThreads", value: "tiny")
+          op: "update", column: "showArchived", value: false)
       ], ownDeviceId: mac, macDeviceIds: [mac], cursor: 1)
     #expect(applied.applied == 0 && applied.skipped == 1 && !applied.touchedViewSettings)
-    #expect(try db.viewSettings().quietThreads == .hidden)
+    #expect(try db.viewSettings().showArchived)
   }
 
   @Test func anUnknownStoredValueSurvivesALocalWriteToAnotherField() throws {
@@ -170,27 +170,28 @@ func expectViewSettingsUpdate(_ db: WorkspaceDatabase, column: String, value: JS
       )
     }
     #expect(try db.viewSettings() == ViewSettings())
-    let after = try db.setViewSettings(quietThreads: .collapsed)
-    #expect(after == ViewSettings(quietThreads: .collapsed))
+    let after = try db.setViewSettings(showArchived: true)
+    #expect(after == ViewSettings(showArchived: true))
     #expect(try storedRow(db)?["arrangement"] == .some("spiral"))
+    #expect(try storedRow(db)?["quietThreads"] == .some("micro"))
     #expect(
       try viewChanges(db).filter { $0.op == "update" }.compactMap(\.column).sorted() == [
-        "quietThreads", "updatedAt",
+        "showArchived", "updatedAt",
       ])
   }
 
   /// A row an older build wrote (`tiny`, no density) that the migration has not seen, such as one a
-  /// remote change brought in: setting the sidebar alone writes no density, and keeps one that is there.
-  @Test func aSidebarChangeWritesNoDensity() throws {
+  /// remote change brought in: a set writes no density, and keeps one that is there.
+  @Test func aSetWritesNoDensity() throws {
     let db = try WorkspaceDatabase.temporary()
     try db.write { c in
       try c.execute("SET LOCAL b4app.replaying = 'on'")
       try c.execute("INSERT INTO \"viewSettings\" (\"id\", \"quietThreads\") VALUES ('view', 'tiny')")
     }
     #expect(try db.viewSettings() == ViewSettings())
-    #expect(try db.setViewSettings(quietThreads: .collapsed) == ViewSettings(quietThreads: .collapsed))
+    #expect(try db.setViewSettings(showArchived: true) == ViewSettings(showArchived: true))
     #expect(try storedRow(db)?["density"] == .some(nil))
-    #expect(try storedRow(db)?["quietThreads"] == .some("collapsed"))
+    #expect(try storedRow(db)?["quietThreads"] == .some("tiny"))
     #expect(try viewChanges(db).filter { $0.column == "density" }.isEmpty)
     // A density that is stored is kept.
     let newer = try WorkspaceDatabase.temporary()
@@ -200,9 +201,34 @@ func expectViewSettingsUpdate(_ db: WorkspaceDatabase, column: String, value: JS
         "INSERT INTO \"viewSettings\" (\"id\", \"quietThreads\", \"density\") VALUES ('view', 'tiny', 'huge')"
       )
     }
-    #expect(try newer.setViewSettings(quietThreads: .collapsed) == ViewSettings(quietThreads: .collapsed))
+    #expect(try newer.setViewSettings(showArchived: true) == ViewSettings(showArchived: true))
     #expect(try storedRow(newer)?["density"] == .some("huge"))
-    #expect(try storedRow(newer)?["quietThreads"] == .some("collapsed"))
+    #expect(try storedRow(newer)?["quietThreads"] == .some("tiny"))
+  }
+
+  /// Nothing here reads or sets `quietThreads` now, but an older build on another device may: a synced
+  /// value lands in its column, stays there, clocked, through a set of another field, and is never
+  /// logged for pushing back.
+  @Test func settingAnotherFieldLeavesTheStoredColumn() throws {
+    let db = try joined()
+    let at = stamp(epochMillis() - 10_000, phone)
+    let applied = try db.applyRemote(
+      [
+        RemoteChange(
+          deviceId: phone, hlc: at, table: "viewSettings", rowId: "view", op: "insert", column: nil,
+          value: ["id": "view", "arrangement": "byEnvironment", "quietThreads": "hidden"])
+      ], ownDeviceId: mac, macDeviceIds: [mac], cursor: 1)
+    #expect(applied.applied == 1 && applied.touchedViewSettings)
+    #expect(try storedRow(db)?["quietThreads"] == .some("hidden"))
+    #expect(try db.viewSettings() == ViewSettings(arrangement: .byEnvironment))
+
+    let set = try db.setViewSettings(showArchived: true)
+    #expect(set == ViewSettings(arrangement: .byEnvironment, showArchived: true))
+    #expect(try storedRow(db)?["quietThreads"] == .some("hidden"))
+    #expect(try db.columnClock(table: "viewSettings", rowId: "view", column: "quietThreads") == at)
+    let logged = try viewChanges(db)
+    #expect(logged.allSatisfy { $0.op == "update" })
+    #expect(Set(logged.compactMap(\.column)) == ["showArchived", "updatedAt"])
   }
 
   /// Migration 0015 rewrites the old sidebar values into `quietThreads` and `density`, logging and
@@ -274,8 +300,10 @@ func expectViewSettingsUpdate(_ db: WorkspaceDatabase, column: String, value: JS
 
   @Test func viewSettingsSurviveBackupAndRestore() throws {
     let source = try WorkspaceDatabase.temporary()
-    let set = try source.setViewSettings(
-      arrangement: .byEnvironment, quietThreads: .hidden, showArchived: true)
+    let set = try source.setViewSettings(arrangement: .byEnvironment, showArchived: true)
+    // The columns this build does not read, `quietThreads` logged and clocked as an older build's set was.
+    try source.write { _ = try $0.execute("UPDATE \"viewSettings\" SET \"quietThreads\" = 'hidden'") }
+    #expect(try source.columnClock(table: "viewSettings", rowId: "view", column: "quietThreads") != nil)
     let path =
       try AgentProtocolResourceFixture.physicalTemporaryDirectory()
       + "b4export-\(UUID().uuidString.prefix(6)).jsonl"
@@ -291,6 +319,7 @@ func expectViewSettingsUpdate(_ db: WorkspaceDatabase, column: String, value: JS
     #expect(try target.restore(from: path).rows == summary.rows)
     #expect(try target.viewSettings() == set)
     #expect(try storedRow(target) == storedRow(source))
+    #expect(try storedRow(target)?["quietThreads"] == .some("hidden"))
     #expect(try storedRow(target)?["density"] == .some("dense"))
     #expect(try target.changes(after: 0) == source.changes(after: 0))
     for column in ["arrangement", "quietThreads", "showArchived", "updatedAt"] {
@@ -305,7 +334,7 @@ func expectViewSettingsUpdate(_ db: WorkspaceDatabase, column: String, value: JS
   @Test func aRestoreOntoAStoreWithOnlyViewSettingsTakesTheArchivedRow() throws {
     let source = try WorkspaceDatabase.temporary()
     _ = try source.insertConnection(Connection(id: "c1", kind: .codex, label: "Codex", target: "/bin/codex"))
-    let archived = try source.setViewSettings(arrangement: .byEnvironment, quietThreads: .collapsed)
+    let archived = try source.setViewSettings(arrangement: .byEnvironment)
     let path =
       try AgentProtocolResourceFixture.physicalTemporaryDirectory()
       + "b4export-\(UUID().uuidString.prefix(6)).jsonl"
@@ -313,7 +342,7 @@ func expectViewSettingsUpdate(_ db: WorkspaceDatabase, column: String, value: JS
     let summary = try source.export(to: path)
 
     let target = try WorkspaceDatabase.temporary()
-    _ = try target.setViewSettings(quietThreads: .hidden, showArchived: true)
+    _ = try target.setViewSettings(showArchived: true)
     #expect(try target.restore(from: path).rows == summary.rows)
     #expect(try target.viewSettings() == archived)
     #expect(try storedRow(target) == storedRow(source))
@@ -333,12 +362,12 @@ func expectViewSettingsUpdate(_ db: WorkspaceDatabase, column: String, value: JS
     #expect(try source.tableCounts()["viewSettings"] == 0)
 
     let target = try WorkspaceDatabase.temporary()
-    let local = try target.setViewSettings(quietThreads: .hidden, showArchived: true)
+    let local = try target.setViewSettings(arrangement: .byEnvironment, showArchived: true)
     let localRow = try storedRow(target)
     let localChanges = try viewChanges(target)
     #expect(!localChanges.isEmpty)
     var clocks: [String: String] = [:]
-    for column in ["quietThreads", "showArchived", "updatedAt"] {
+    for column in ["arrangement", "showArchived", "updatedAt"] {
       clocks[column] = try #require(
         try target.columnClock(table: "viewSettings", rowId: "view", column: column))
     }
@@ -346,7 +375,7 @@ func expectViewSettingsUpdate(_ db: WorkspaceDatabase, column: String, value: JS
     #expect(try target.viewSettings() == local)
     #expect(try storedRow(target) == localRow)
     #expect(try target.listConnections().map(\.id) == ["c1"])
-    for column in ["quietThreads", "showArchived", "updatedAt"] {
+    for column in ["arrangement", "showArchived", "updatedAt"] {
       #expect(try target.columnClock(table: "viewSettings", rowId: "view", column: column) == clocks[column])
     }
     // The kept changes follow the archive's, in their order, unsynced, and the sequence continues after.
@@ -357,7 +386,7 @@ func expectViewSettingsUpdate(_ db: WorkspaceDatabase, column: String, value: JS
     #expect(kept.allSatisfy { !$0.synced })
     let lastRestored = try #require(restored.map(\.seq).max())
     #expect(try #require(kept.first).seq > lastRestored)
-    _ = try target.setViewSettings(arrangement: .byEnvironment)
+    _ = try target.setViewSettings(arrangement: .needsYouFirst)
     #expect(try target.changes(after: 0).last?.seq ?? 0 > kept.last?.seq ?? 0)
   }
 

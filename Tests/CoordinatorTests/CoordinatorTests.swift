@@ -130,19 +130,44 @@ private func connect(_ coordinator: RunningCoordinator) async throws -> Workspac
     await coordinator.close()
   }
 
+  /// `viewSettings.set` as an older build sends it, with the `quietThreads` this build has no field for.
+  private enum OlderViewSettingsSet: WorkspaceCommand {
+    typealias Params = [String: JSONValue]
+    typealias Result = [String: JSONValue]
+    static let method = Method.viewSettingsSet
+  }
+
+  /// An older client's `quietThreads` is ignored, not refused: alone it changes nothing, and beside
+  /// another field that field is still set.
+  @Test func anOlderClientsQuietThreadsIsIgnoredInASet() async throws {
+    let coordinator = try await startIsolated()
+    let client = try await connect(coordinator)
+    let alone = try await client.request(
+      OlderViewSettingsSet.self, ["quietThreads": "hidden"],
+      options: RequestOptions(operationId: "older-1"))
+    #expect(alone == ["arrangement": "needsYouFirst", "showArchived": false])
+    let both = try await client.request(
+      OlderViewSettingsSet.self, ["quietThreads": "tiny", "showArchived": true],
+      options: RequestOptions(operationId: "older-2"))
+    #expect(both == ["arrangement": "needsYouFirst", "showArchived": true])
+    #expect(try await client.request(ViewSettingsGet.self, EmptyParams()) == ViewSettings(showArchived: true))
+    await client.close()
+    await coordinator.close()
+  }
+
   @Test func viewSettingsGetAndSetWriteOnlyTheGivenFieldsAndPublish() async throws {
     let coordinator = try await startIsolated()
     let client = try await connect(coordinator)
     let events = await client.events()
     #expect(try await client.request(ViewSettingsGet.self, EmptyParams()) == ViewSettings())
     let set = try await client.request(
-      ViewSettingsSet.self, ViewSettingsSet.Params(quietThreads: .collapsed),
+      ViewSettingsSet.self, ViewSettingsSet.Params(arrangement: .byEnvironment),
       options: RequestOptions(operationId: "view-1"))
-    #expect(set == ViewSettings(quietThreads: .collapsed))
+    #expect(set == ViewSettings(arrangement: .byEnvironment))
     let both = try await client.request(
-      ViewSettingsSet.self, ViewSettingsSet.Params(arrangement: .byEnvironment, showArchived: true),
+      ViewSettingsSet.self, ViewSettingsSet.Params(showArchived: true),
       options: RequestOptions(operationId: "view-2"))
-    #expect(both == ViewSettings(arrangement: .byEnvironment, quietThreads: .collapsed, showArchived: true))
+    #expect(both == ViewSettings(arrangement: .byEnvironment, showArchived: true))
     #expect(try await client.request(ViewSettingsGet.self, EmptyParams()) == both)
     // A set that changes no setting publishes nothing.
     let same = try await client.request(
@@ -150,11 +175,9 @@ private func connect(_ coordinator: RunningCoordinator) async throws -> Workspac
       options: RequestOptions(operationId: "view-3"))
     #expect(same == both)
     let last = try await client.request(
-      ViewSettingsSet.self, ViewSettingsSet.Params(quietThreads: .shown),
+      ViewSettingsSet.self, ViewSettingsSet.Params(arrangement: .needsYouFirst, showArchived: false),
       options: RequestOptions(operationId: "view-4"))
-    #expect(
-      last
-        == ViewSettings(arrangement: .byEnvironment, quietThreads: .shown, showArchived: true))
+    #expect(last == ViewSettings(arrangement: .needsYouFirst, showArchived: false))
     #expect(try await client.request(ViewSettingsGet.self, EmptyParams()) == last)
 
     var iterator = events.makeAsyncIterator()
