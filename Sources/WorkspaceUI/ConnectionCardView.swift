@@ -206,8 +206,9 @@ struct ConnectionCardView: View {
   @ViewBuilder private func details(now: Date) -> some View {
     if connection.kind == .agentProtocol {
       note(
-        model.canUseLocalProtocol(connection)
-          ? "Agent Protocol · Local conversations" : "Agent Protocol · Runtime disabled during rollout")
+        model.canUseProtocol(connection)
+          ? (model.relaysThroughHub ? "Agent Protocol · Via Mac" : "Agent Protocol · Local conversations")
+          : "Agent Protocol · Runtime disabled during rollout")
     } else if connection.kind == .b4 {
       note("Historical connection · Read-only")
       if let tokens = usage?.tokens {

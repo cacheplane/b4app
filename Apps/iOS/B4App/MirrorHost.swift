@@ -222,6 +222,9 @@ extension MirrorAccount: @retroactive AccountHost {}
     model.signInConfiguration = SignInConfiguration(
       siteDomain: Self.flavor.siteDomain, appleSignIn: Self.flavor.appleSignIn, badge: Self.flavor.badge)
     model.accountHost = account
+    model.allowsProtocolRelay = { [weak self] in
+      Self.flavor.allowsProtocolRelay(accountHubURL: self?.account?.link?.hubURL)
+    }
     self.model = model
     refreshHostState()
     if let pending = pendingOpen {

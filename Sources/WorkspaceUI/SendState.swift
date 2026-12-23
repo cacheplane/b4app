@@ -279,7 +279,10 @@ extension WorkspaceModel {
     switch connection.kind {
     case .b4: return "This historical conversation is read-only."
     case .agentProtocol:
-      return canUseLocalProtocol(connection) ? nil : "This protocol connection is not active yet."
+      if relaysThroughHub && thread.ownerDeviceId != connection.ownerDeviceId {
+        return "This conversation’s Mac could not be verified."
+      }
+      return canUseProtocol(connection) ? nil : "This protocol connection is not active yet."
     case .codex, .claude: return nil
     }
   }
@@ -719,10 +722,17 @@ extension WorkspaceModel {
     guard let thread = actionThread(id: threadId), canStop(thread),
       let client
     else { return }
+    let target: String?
+    if connection(id: thread.connectionId)?.kind == .agentProtocol {
+      guard let detail, detail.thread.id == threadId, let active = detail.activeTurn else { return }
+      target = active.id
+    } else {
+      target = nil
+    }
     stopStates[threadId] = .waiting
     do {
       let result = try await client.request(
-        TurnInterrupt.self, TurnInterrupt.Params(threadId: threadId),
+        TurnInterrupt.self, TurnInterrupt.Params(threadId: threadId, expectedTurnId: target),
         options: RequestOptions(
           operationId: UUID().uuidString.lowercased(), timeout: Self.relayTimeout(for: .turnInterrupt)))
       stopStates[threadId] = nil
