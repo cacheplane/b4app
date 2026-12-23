@@ -26,6 +26,11 @@ struct ListPresence: Equatable {
     if inFront, !wasInFront { since = now }
   }
 
+  /// Whether the list came back in front less than `time` ago.
+  func returned(within time: TimeInterval, now: Date = .now) -> Bool {
+    since.map { now < $0.addingTimeInterval(time) } ?? false
+  }
+
   /// Notes a change of width. A thread covers the list only at a compact one; wider, it is beside it.
   mutating func update(compact: Bool, now: Date) {
     if !compact { update(covered: false, now: now) }

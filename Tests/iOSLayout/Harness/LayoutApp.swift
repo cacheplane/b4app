@@ -38,9 +38,10 @@ struct LayoutApp: App {
   private let accountAPI: FakeHubAPI
   private let store: MirrorStore
   private let tabSync: (@Sendable (Int) -> Void)?
-  private let raiseApproval: () -> Void
+  private let raiseApproval: (_ long: Bool) -> Void
   private let mac: FakeMac
   private let buttons = CardButtonProbe()
+  private let motion = CardMotionProbe()
   private let briefs: BriefReads
   @State private var gate: LinkGate
   /// The shell is 240 pt wide, the narrowest an iPad's list is, once a test asks for it.
@@ -341,8 +342,12 @@ struct LayoutApp: App {
     } else {
       tabSync = nil
     }
-    raiseApproval = {
-      transport.publish(try! store.apply([Self.approval(thread: "thread-5", seq: 1200, from: changes)]))
+    raiseApproval = { long in
+      // Not `nil`, which is a JSON null here.
+      let approval = Self.approval(
+        thread: "thread-5", seq: 1200, payload: long ? FakeMac.loginTests(long: true) : Optional.none,
+        from: changes)
+      transport.publish(try! store.apply([approval]))
     }
     mac = FakeMac { transport.publish(try! store.apply($0)) }
     let briefs = BriefReads()
@@ -430,6 +435,9 @@ struct LayoutApp: App {
           if screen == "chip-fit", let thread = model.threads.first { ChipFit(thread: thread, model: model) }
         }
         .overlay { if screen == "states" { CardButtonMarks(model: model, probe: buttons, briefs: briefs) } }
+        .overlay(alignment: .topLeading) {
+          if screen == "states" { CardMotionMark(probe: motion).frame(width: 1, height: 1) }
+        }
         .overlay(alignment: .topTrailing) {
           if tabsOpened {
             Color.clear.frame(width: 1, height: 1)
@@ -515,6 +523,8 @@ struct LayoutApp: App {
             sync.status = MirrorSyncStatus(lastError: "The Internet connection appears to be offline.")
           }
           listen("rename") { mac.rename("thread-1", to: "Fix the login bug that signs everybody out") }
+          listen("grow-ask") { mac.ask(long: true) }
+          listen("shrink-ask") { mac.ask(long: false) }
           await relay.start()
           // The fake hub answers every link as the hub does: it greets each one and answers its pings.
           // The relay drops a link after 30 s without a frame and opens another, so a slow runner that
@@ -594,13 +604,16 @@ struct LayoutApp: App {
     }
     // "Draft the release notes" stops working and asks for an approval when a test says so, by a Darwin
     // notification: an alert over the list would take a button's tap.
-    if screen == "states" { listen("raise-approval", raiseApproval) }
+    if screen == "states" {
+      listen("raise-approval") { raiseApproval(false) }
+      listen("raise-long-approval") { raiseApproval(true) }
+    }
     // A card arriving on the "states" screen, for a recording of its hairline.
     if screen == "states",
       let delay = ProcessInfo.processInfo.environment["LAYOUT_ARRIVE_AFTER"].flatMap(Double.init)
     {
       try? await Task.sleep(for: .seconds(delay))
-      raiseApproval()
+      raiseApproval(false)
     }
     if screen == "devices" {
       await accountAPI.setDevices([
@@ -773,15 +786,10 @@ extension LayoutApp {
       }
     }
     let asked = now.addingTimeInterval(-60 * threads[0].minutes)
-    let request: JSONValue = [
-      "answerable": true,
-      "request": [
-        "command": "swift test --filter LoginTests", "cwd": "/Users/dev/app",
-        "reason": "Run the login tests.",
-      ],
-    ]
     return rows + [
-      approval(thread: "thread-1", at: asked, seq: 1100 + rows.count, payload: request, from: changes)
+      approval(
+        thread: "thread-1", at: asked, seq: 1100 + rows.count, payload: FakeMac.loginTests(long: false),
+        from: changes)
     ]
   }
 

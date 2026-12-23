@@ -162,7 +162,7 @@ struct SidebarMetrics: Equatable, Sendable {
 
 /// The room the phone's list gives its rows: how wide they are, and what their text has grown by
 /// (`BodyScale`).
-struct ListRoom: Equatable, Sendable {
+nonisolated struct ListRoom: Equatable, Sendable {
   var width: CGFloat
   var scale: CGFloat
 }

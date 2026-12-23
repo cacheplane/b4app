@@ -250,6 +250,13 @@ import Testing
     #expect(presence == ListPresence(since: Self.at(3)), "A list already in front does not come back")
   }
 
+  @Test func aListHasJustReturnedForAsLongAsIsAsked() {
+    #expect(!ListPresence().returned(within: 0.5, now: Self.at(0)), "One that was never away")
+    let presence = ListPresence(since: Self.at(3))
+    #expect(presence.returned(within: 0.5, now: Self.at(3.4)))
+    #expect(!presence.returned(within: 0.5, now: Self.at(3.5)))
+  }
+
   @Test func anArrivalWhileAwayDoesNotLap() {
     let arrival = Arrival(threadId: "t", at: Self.start, laps: true)
     #expect(arrival.shown(by: ListPresence(since: Self.at(1))) == nil)

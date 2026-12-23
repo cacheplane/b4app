@@ -15,13 +15,14 @@ final class CardAnswerLayoutTests: XCTestCase {
   // MARK: Reading the app
 
   @MainActor private func launch(
-    answer: String? = nil, notice: String = "healthy", textSize: String? = nil
+    answer: String? = nil, notice: String = "healthy", textSize: String? = nil, reduceMotion: Bool = false
   ) -> XCUIApplication {
     continueAfterFailure = false
     if XCUIDevice.shared.orientation.isLandscape { XCUIDevice.shared.orientation = .portrait }
     let app = XCUIApplication()
     app.launchEnvironment = ["LAYOUT_SCREEN": "states", "LAYOUT_NOTICE": notice]
     if let answer { app.launchEnvironment["LAYOUT_ANSWER"] = answer }
+    if reduceMotion { app.launchEnvironment["LAYOUT_REDUCE_MOTION"] = "1" }
     if let textSize { app.launchArguments += ["-UIPreferredContentSizeCategoryName", textSize] }
     app.launch()
     XCTAssertTrue(card(app, Self.approve).appears(within: 60), "The approval's card is not shown")
@@ -82,6 +83,16 @@ final class CardAnswerLayoutTests: XCTestCase {
     wait("The answers did not come alive") {
       button(app, "Allow once").exists && isEnabled(button(app, "Allow once"))
         && isEnabled(button(app, "Deny"))
+    }
+  }
+
+  /// Waits until no card has moved for a second: longer than a growth takes, its wait for the rows
+  /// included.
+  @MainActor private func waitForStillCards(_ app: XCUIApplication) {
+    let asked = uptime
+    wait("The cards still move") {
+      let now = uptime
+      return now - max(asked, motion(app, after: asked).end) > 1
     }
   }
 
@@ -259,6 +270,7 @@ final class CardAnswerLayoutTests: XCTestCase {
     wait("The buttons are not shown") { buttons(app).count == 2 }
     let allow = button(app, "Allow once")
     XCTAssertFalse(isEnabled(allow) || isEnabled(button(app, "Deny")))
+    waitForStillCards(app)
     let height = card(app, Self.approve).frame.height
     // The wait starts as the list is first drawn, when the log's first line is written. A look can take
     // seconds on a loaded Mac, so what counts is when one that sees the notice ends, and when one that does
@@ -346,6 +358,7 @@ final class CardAnswerLayoutTests: XCTestCase {
     let app = launch()
     waitForLiveAnswers(app)
     let before = changes(app).count
+    let mark = uptime
     post("narrow")
     wait("The narrow card does not offer Review") { button(app, "Review").exists }
     wait("Deny does not come back") { isEnabled(button(app, "Deny")) }
@@ -356,10 +369,87 @@ final class CardAnswerLayoutTests: XCTestCase {
     let approval = drawnCard(screen, in: card(app, Self.approve).frame)
     let question = drawnCard(screen, in: card(app, Self.ask).frame)
     XCTAssertEqual(question.minY - approval.maxY, 10, accuracy: 1, "Two cards are 10 pt apart")
+    XCTAssertEqual(motion(app, after: mark).heights.count, 2, "A new width gives a card its height at once")
     let after = Array(changes(app).dropFirst(before))
     XCTAssertEqual(
       after.filter { $0.title == "Allow once" }.map(\.state), ["gone"], "Allow once went and stayed away")
     assertHeld("Deny", in: after)
+  }
+
+  // MARK: A card's height
+
+  /// How the cards have moved since `mark`, read once the answers can be pressed again after it.
+  @MainActor private func motion(_ app: XCUIApplication, since mark: Double) -> CardMotion {
+    wait("The answers were not held, or did not come back") {
+      changes(app).last { $0.title == "Allow once" && $0.at > mark }?.state == "enabled"
+    }
+    return motion(app, after: mark)
+  }
+
+  @MainActor private func motion(_ app: XCUIApplication, after mark: Double) -> CardMotion {
+    let log = app.descendants(matching: .any)["fixture.card-motion"].firstMatch.value as? String ?? ""
+    return CardMotion(log: log, after: mark)
+  }
+
+  /// When the approval's answers last came alive.
+  @MainActor private func live(_ app: XCUIApplication) -> Double {
+    changes(app).last { $0.title == "Allow once" && $0.state == "enabled" }?.at ?? 0
+  }
+
+  /// A `List` takes a row's new height in one frame, and what is under the card would jump by it.
+  @MainActor func testACardGrowsSmoothly() throws {
+    let app = launch()
+    waitForLiveAnswers(app)
+    for (change, back, growth) in [("grow-ask", "shrink-ask", 40.0), ("shrink-ask", "grow-ask", -40.0)] {
+      var look = CardMotion.Look.unseen
+      // A loaded Mac can miss the frames that tell easing from a jump: the change is then made again.
+      for attempt in 0..<5 where look == .unseen {
+        if attempt > 0 {
+          let mark = uptime
+          post(back)
+          _ = motion(app, since: mark)
+        }
+        let mark = uptime
+        post(change)
+        let motion = motion(app, since: mark)
+        look = motion.look(growth: growth)
+        if case .jumped(let how) = look { XCTFail("\(change): \(how)") }
+        for gap in motion.gaps { XCTAssertEqual(gap, 10, accuracy: 1, "\(change): the space under a card") }
+        if look == .eased {
+          XCTAssertLessThan(motion.end, live(app), "\(change): live answers were still moving")
+        }
+      }
+      if look == .unseen {
+        throw XCTSkip("\(change): the app drew too few frames to tell easing from a jump")
+      }
+    }
+  }
+
+  /// A new card's brief comes while the `List` still moves its rows, when it takes no height from one: the
+  /// card grows after that, and stands still before any answer can be pressed.
+  @MainActor func testANewCardGrowsOnceTheRowsHaveMoved() throws {
+    let app = launch()
+    waitForLiveAnswers(app)
+    let mark = uptime
+    post("raise-long-approval")
+    let motion = motion(app, since: mark)
+    let growth = motion.fromChange(by: 98)
+    XCTAssertEqual(growth.frames.last?.cards.count, 4)
+    let look = growth.look(growth: 98)
+    if case .jumped(let how) = look { XCTFail(how) }
+    for gap in growth.gaps { XCTAssertEqual(gap, 10, accuracy: 1, "The space under a card") }
+    if look == .unseen { throw XCTSkip("The app drew too few frames to tell easing from a jump") }
+    XCTAssertLessThan(motion.end, live(app), "Live answers were still moving")
+  }
+
+  @MainActor func testACardGrowsAtOnceUnderReduceMotion() {
+    let app = launch(reduceMotion: true)
+    waitForLiveAnswers(app)
+    let mark = uptime
+    post("grow-ask")
+    let motion = motion(app, since: mark)
+    XCTAssertEqual(motion.heights, [184, 224])
+    for gap in motion.gaps { XCTAssertEqual(gap, 10, accuracy: 1, "The space under a card") }
   }
 
   // MARK: Under a thread
@@ -388,5 +478,30 @@ final class CardAnswerLayoutTests: XCTestCase {
     }
     waitForLiveAnswers(app)
     shot(app, "back-from-a-thread")
+  }
+
+  /// A card that asks something longer when Back shows it again has its height at once.
+  @MainActor func testACardGrownUnderAThreadDoesNotEase() throws {
+    let app = launch()
+    waitForLiveAnswers(app)
+    row(app, Self.finished).tap()
+    XCTAssertTrue(app.navigationBars.staticTexts[Self.finished].appears(within: 30), "No thread opened")
+    // The list is told once the thread has slid over it.
+    Thread.sleep(forTimeInterval: 1.5)
+    post("grow-ask")
+    Thread.sleep(forTimeInterval: 1)
+    let mark = uptime
+    app.navigationBars.buttons.element(boundBy: 0).tap()
+    XCTAssertTrue(card(app, Self.approve).appears(within: 30))
+    wait("The card does not say the longer ask") { card(app, Self.approve).label.contains("signed out") }
+    let motion = motion(app, since: mark)
+    XCTAssertEqual(motion.heights.last, 224)
+    XCTAssertEqual(motion.space ?? 0, 10, accuracy: 1, "The space under the card")
+    let back = motion.frames.first { !$0.cards.isEmpty }?.at ?? 0
+    let grown = motion.frames.first { ($0.height ?? 0) > 185 }?.at ?? 0
+    // What the list reads later than half a second after its return eases, as any change does. Its return
+    // is a little before the first frame that shows it.
+    try XCTSkipIf(grown - back > 0.3, "The ask was read \(grown - back) s after the list was back")
+    XCTAssertEqual(motion.heights, [184, 224])
   }
 }

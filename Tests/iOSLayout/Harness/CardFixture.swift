@@ -44,6 +44,34 @@ import WorkspaceUI
     sync([Self.update("threads", threadId, "title", .string(title), seq: 1400)])
   }
 
+  /// The sequence of the last `ask`: a change is applied only over older ones.
+  private static var asks = 1500
+
+  /// The approval gives its reason in three lines, or in one again.
+  func ask(long: Bool) {
+    let request = "state-approval-thread-1"
+    Self.asks += 2
+    sync([
+      Self.update("runtimeRequests", request, "payload", Self.loginTests(long: long), seq: Self.asks),
+      Self.update("runtimeRequests", request, "updatedAt", .string(Timestamp.now()), seq: Self.asks + 1),
+    ])
+  }
+
+  /// What an approval to run the login tests asks, its reason one line on a card or three.
+  static func loginTests(long: Bool) -> JSONValue {
+    let reason =
+      long
+      ? "Run the login tests again, now that a session is kept across a restart, to see that nobody is "
+        + "signed out by the update."
+      : "Run the login tests."
+    return [
+      "answerable": true,
+      "request": [
+        "command": "swift test --filter LoginTests", "cwd": "/Users/dev/app", "reason": .string(reason),
+      ],
+    ]
+  }
+
   private static func update(
     _ table: String, _ id: String, _ column: String, _ value: JSONValue, seq: Int
   ) -> StoredChange {
