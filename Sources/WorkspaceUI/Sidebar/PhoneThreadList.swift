@@ -8,15 +8,27 @@
   /// of a card, so its row is even about it and the Hide button stands level with it; the tiles and what
   /// follows the cards give that half back.
   struct PhoneThreadList: View {
-    /// What one pass draws: the items, and what each card says, read once for all that needs it. Kept as
-    /// it is while a thread covers the list, so opening one and coming back change nothing to draw.
+    /// What one pass draws: the items, what each card says and the words under its buttons, read once for
+    /// all that needs them, and whether the answers are held. Kept as it is while a thread covers the
+    /// list, so opening one and coming back change nothing to draw.
     struct Shown {
       let layout: SidebarLayout
       let contents: [String: CardContent]
+      let refusals: [String: String]
+      /// What the list animates on, and holds its answers for.
+      let motion: SidebarList.Motion
+      let held: Bool
 
-      @MainActor init(model: WorkspaceModel, layout: SidebarLayout) {
+      /// `columns` is what the cards' chips have room for; `held` says whether the answers are held, given
+      /// what this pass draws.
+      @MainActor init(
+        model: WorkspaceModel, layout: SidebarLayout, columns: Int, held: (SidebarList.Motion) -> Bool
+      ) {
         self.layout = layout
-        contents = SidebarList.contents(model: model, items: layout.items)
+        contents = SidebarList.contents(model: model, items: layout.items, columns: columns)
+        refusals = SidebarList.refusals(model: model, contents: contents)
+        motion = SidebarList.motion(layout.items, contents: contents, refusals: refusals)
+        self.held = held(motion)
       }
     }
 
@@ -56,7 +68,7 @@
         .phoneListRow()
       ForEach(Array(items.enumerated()), id: \.element.identity) { index, item in
         PhoneListItem(
-          model: model, item: item, content: shown.contents[item.identity],
+          model: model, item: item, content: shown.contents[item.identity], answersHeld: shown.held,
           above: space(above: item, after: index > 0 ? items[index - 1] : nil), collapsed: $collapsed
         )
         .phoneListRow()
@@ -85,6 +97,7 @@
     let model: WorkspaceModel
     let item: SidebarLayout.Item
     let content: CardContent?
+    let answersHeld: Bool
     /// The space above it that is inside its row.
     let above: CGFloat
     @Binding var collapsed: Set<String>
@@ -98,9 +111,11 @@
     @ViewBuilder private var drawn: some View {
       switch item {
       case .card(let thread, let project):
-        SidebarCard(model: model, thread: thread, project: project, content: content)
-          .padding(.top, above)
-          .padding(.bottom, metrics.cardGap / 2)
+        SidebarCard(
+          model: model, thread: thread, project: project, content: content, answersHeld: answersHeld
+        )
+        .padding(.top, above)
+        .padding(.bottom, metrics.cardGap / 2)
       case .row(let thread, _):
         SidebarRow(model: model, thread: thread).padding(.top, above)
       case .gap(_, let height):
@@ -124,14 +139,16 @@
 
     /// Eases what enters, leaves or moves in the `List` this is put on. The motion is the system's own,
     /// whatever length it is given. Under Reduce Motion there is no animation at all: a `List` slides its
-    /// rows for even a zero-length one.
-    func easesPhoneList(_ shown: PhoneThreadList.Shown, linkReady: Bool) -> some View {
-      modifier(PhoneListMotion(shown: shown, linkReady: linkReady))
+    /// rows for even a zero-length one. Nor is there one when the `room` changes, which can change what the
+    /// cards say: eased, a command set for a wide card would be drawn in it while it is still narrow.
+    func easesPhoneList(_ shown: PhoneThreadList.Shown, in room: ListRoom, linkReady: Bool) -> some View {
+      modifier(PhoneListMotion(shown: shown, room: room, linkReady: linkReady))
     }
   }
 
   private struct PhoneListMotion: ViewModifier {
     let shown: PhoneThreadList.Shown
+    let room: ListRoom
     let linkReady: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Whether changes animate: off until the connected model's threads have been drawn once.
@@ -139,9 +156,10 @@
 
     func body(content: Content) -> some View {
       content
+        .animation(nil, value: room)
         .animation(
           animates && !reduceMotion ? SidebarMotion.animation(reduceMotion: false) : nil,
-          value: SidebarList.motion(shown.layout.items, contents: shown.contents)
+          value: shown.motion
         )
         .startsAnimating($animates, linkReady: linkReady)
     }

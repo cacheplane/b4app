@@ -102,7 +102,8 @@ struct SidebarPopover: View {
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("thread-popover")
     .forgetsPress(
-      $pressed, awaitsAnswer: SidebarCard.awaitsAnswer(pressed, model: model), requestId: requestId)
+      $pressed, awaitsAnswer: SidebarCard.awaitsAnswer(pressed, model: model), requestId: requestId
+    )
     .redraws(atEndOf: hold, ended: $holdEnded)
   }
 

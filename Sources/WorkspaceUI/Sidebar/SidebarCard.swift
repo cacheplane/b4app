@@ -8,11 +8,11 @@ import WorkspaceProtocol
 /// question whose choices are on the card), then what `CardContent` adds: the command in a chip, the
 /// directory it runs in, "and N more", the buttons, which on the phone fill the width under the title,
 /// and the words of a refused answer or, on the phone, of one on its way. The card only draws what its
-/// content decided; an answer button forwards to `answerFromList`. The fill is `bg` in light, with two faint shadows on the shape only; in dark it
-/// is `surfaceRaised` with no shadow. `calloutEdge` draws the inset edge line (10% black in light, 10%
-/// white in dark, at rest) and the edge that asks for attention. The selected thread's card tints its
-/// header line with ink. Clicking the card selects and opens the thread, as a row does; it speaks as one
-/// element.
+/// content decided; an answer button forwards to `answerFromList`. The fill is `bg` in light, with two
+/// faint shadows on the shape only; in dark it is `surfaceRaised` with no shadow. `calloutEdge` draws the
+/// inset edge line (10% black in light, 10% white in dark, at rest) and the edge that asks for attention.
+/// The selected thread's card tints its header line with ink. Clicking the card selects and opens the
+/// thread, as a row does; it speaks as one element.
 struct SidebarCard: View {
   @Bindable var model: WorkspaceModel
   let thread: ConversationThread
@@ -39,6 +39,7 @@ struct SidebarCard: View {
   @Environment(\.sidebarMetrics) private var metrics
   @Environment(\.listPresence) private var presence
   @Environment(\.dynamicTypeSize) private var typeSize
+  @Environment(\.cardButtonFrames) private var cardButtonFrames
   /// What the text, and the lines it is set on, have grown by; 1 on the Mac.
   @BodyScale() private var scale: CGFloat
 
@@ -339,6 +340,9 @@ struct SidebarCard: View {
       }
     }
     .forgetsPress($pressed, awaitsAnswer: look.awaitsAnswer, requestId: content.requestId)
+    .onChange(of: content.buttons.map(\.title)) { old, new in
+      for title in old where !new.contains(title) { cardButtonFrames?(thread.id, title, .null, false) }
+    }
     .padding(.horizontal, max(metrics.fillPadding, 0))
   }
 
@@ -385,8 +389,10 @@ struct SidebarCard: View {
   private func details(_ look: Look) -> some View {
     VStack(alignment: .leading, spacing: 0) {
       CardDetails(content: look.content, chipSpacing: metrics.chipSpacing)
-      CardButtons(buttons: look.buttons, gap: metrics.buttonGap, press: press)
-        .padding(.top, metrics.buttonsSpacing)
+      CardButtons(
+        buttons: look.buttons, gap: metrics.buttonGap, press: press, report: report(from: look.content)
+      )
+      .padding(.top, metrics.buttonsSpacing)
       if let refusal = look.refusal { CardRefusal(refusal: refusal) }
     }
   }
@@ -397,6 +403,16 @@ struct SidebarCard: View {
   private func press(_ button: CardButton) {
     guard button.answers else { return open() }
     Self.answer(button, model: model, held: answersHeld || presence.covered, pressed: $pressed)
+  }
+
+  /// Tells the layout harness of a button of `content`, while that is what the card says: content that is on
+  /// its way out may have a button of the same name as the one in its place. Nil in the app.
+  private func report(from content: CardContent) -> ((String, CGRect, Bool) -> Void)? {
+    guard let cardButtonFrames else { return nil }
+    return { [face, id = thread.id] title, frame, enabled in
+      guard face.look?.content == content else { return }
+      cardButtonFrames(id, title, frame, enabled)
+    }
   }
 
   /// The fill and, in light, the two shadows, on the card's shape. The edge line, at rest and while
@@ -515,6 +531,8 @@ struct CardButtons: View {
   let buttons: [DrawnButton]
   let gap: CGFloat
   let press: (CardButton) -> Void
+  /// Told each button's title, its frame in the window and whether it can be pressed; nil in the app.
+  var report: ((String, CGRect, Bool) -> Void)?
   @Environment(\.sidebarMetrics) private var metrics
   @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -542,6 +560,38 @@ struct CardButtons: View {
     // the thread: a second press on an answer that is on its way, or a press on one the list holds,
     // would open it.
     .gesture(TapGesture(), including: drawn.disabled ? .all : .subviews)
+    .modifier(ReportsFrame(title: drawn.button.title, enabled: !drawn.disabled, report: report))
+  }
+}
+
+/// Reports where a card's button is drawn, for the layout harness (`\.cardButtonFrames`), and `.null` once
+/// it is not. Does nothing without a `report`.
+private struct ReportsFrame: ViewModifier {
+  private struct Drawn: Equatable {
+    var frame: CGRect?
+    var enabled: Bool
+  }
+
+  let title: String
+  let enabled: Bool
+  let report: ((String, CGRect, Bool) -> Void)?
+  @State private var frame: CGRect?
+
+  func body(content: Content) -> some View {
+    if report != nil {
+      content
+        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }, action: { frame = $0 })
+        .onChange(of: Drawn(frame: frame, enabled: enabled)) { send() }
+        // The list came back from under a thread, with nothing about the button changed.
+        .onAppear(perform: send)
+        .onDisappear { report?(title, .null, false) }
+    } else {
+      content
+    }
+  }
+
+  private func send() {
+    if let frame { report?(title, frame, enabled) }
   }
 }
 
@@ -621,18 +671,18 @@ struct CardCapsule: View {
     .padding(.vertical, fills ? (metrics.buttonHeight - metrics.askLine) / 2 : 0)
     .frame(maxWidth: fills ? .infinity : nil, minHeight: fills ? height : nil)
     .frame(height: fills ? nil : height)
-    .background { surface(height: height) }
-    .contentShape(Capsule(style: fills ? .circular : .continuous))
+    .background { shape(height: height).fill(fill) }
+    .contentShape(shape(height: height))
   }
 
-  /// Round ends where the button fills its width: at that height a continuous capsule's are flattened. A
-  /// wrapped label's button keeps the corners of a one-line one, clear of its words.
-  @ViewBuilder private func surface(height: CGFloat) -> some View {
-    if metrics.buttonsFill {
-      RoundedRectangle(cornerRadius: height / 2, style: .circular).fill(fill)
-    } else {
-      Capsule(style: .continuous).fill(fill)
-    }
+  /// What is drawn and what takes a press, one shape: a press on a corner that is drawn never falls through
+  /// to the card, which would open the thread. Round ends where the button fills its width: at that height
+  /// a continuous capsule's are flattened. A wrapped label's button keeps the corners of a one-line one,
+  /// clear of its words.
+  private func shape(height: CGFloat) -> AnyShape {
+    metrics.buttonsFill
+      ? AnyShape(RoundedRectangle(cornerRadius: height / 2, style: .circular))
+      : AnyShape(Capsule(style: .continuous))
   }
 
   /// Taller by what a line of its text grows at a text `scale`, and never under its height at the

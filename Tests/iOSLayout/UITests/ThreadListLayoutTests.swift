@@ -66,6 +66,14 @@ final class ThreadListLayoutTests: XCTestCase {
     XCTAssertTrue(tile(app, "needYou").appears(within: 30), "Back returns to the list")
   }
 
+  /// Waits until the approval's card says what it asks, once that has been read, and has grown for it, which
+  /// moves what is under it.
+  @MainActor private func waitForWhatIsAsked(_ app: XCUIApplication) {
+    XCTAssertTrue(
+      card(app, "Run the login tests.").appears(within: 30), "The approval's card does not say what it asks")
+    Thread.sleep(forTimeInterval: 1)
+  }
+
   /// Whether a count's filter is on, which a toggle speaks as its value.
   @MainActor private func isOn(_ tile: XCUIElement) -> Bool { tile.value as? String == "1" }
 
@@ -165,14 +173,16 @@ final class ThreadListLayoutTests: XCTestCase {
   /// from its words.
   @MainActor func testARowOpensFromItsEdges() {
     let app = launch()
+    waitForWhatIsAsked(app)
     let width = app.frame.width
     for (x, fromTop) in [(CGFloat(6), CGFloat(5)), (width - 6, 39)] {
-      let row = row(app, Self.quiet)
+      // The last row over the "New thread" field; it is working, so opening it leaves it in its place.
+      let row = row(app, Self.working)
       XCTAssertTrue(row.appears(within: 10))
       app.coordinate(withNormalizedOffset: .zero)
         .withOffset(CGVector(dx: x, dy: row.frame.minY + fromTop)).tap()
       XCTAssertTrue(
-        app.navigationBars.staticTexts[Self.quiet].appears(within: 30),
+        app.navigationBars.staticTexts[Self.working].appears(within: 30),
         "A tap at \(x), \(fromTop) did nothing")
       back(app)
     }
@@ -385,7 +395,8 @@ final class ThreadListLayoutTests: XCTestCase {
   /// follows it.
   @MainActor func testLargestText() {
     let ordinary = launch()
-    let usual = drawnCard(ordinary.screenshot(), in: card(ordinary, Self.approve).frame)
+    waitForWhatIsAsked(ordinary)
+    let usual = drawnCard(ordinary.screenshot(), in: card(ordinary, Self.failed).frame)
     XCTAssertEqual(usual.height, 126, accuracy: 0.5)
 
     let app = launch(textSize: "UICTContentSizeCategoryAccessibilityXXXL")
@@ -395,7 +406,11 @@ final class ThreadListLayoutTests: XCTestCase {
       XCTAssertLessThanOrEqual(upper.maxY, lower.minY)
     }
     shot(app, "largest-text")
-    open(app, card(app, Self.approve), Self.approve)
+    // By its title: the middle of a card this tall is under the "New thread" field.
+    let title = card(app, Self.approve).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0))
+      .withOffset(CGVector(dx: 0, dy: 60))
+    title.tap()
+    XCTAssertTrue(app.navigationBars.staticTexts[Self.approve].appears(within: 30), "The card did not open")
     back(app)
 
     // What the bar and the "New thread" field leave of the list, past the bar's soft edge.
@@ -415,9 +430,9 @@ final class ThreadListLayoutTests: XCTestCase {
           thenHoldForDuration: 0.3)
       }
       let screen = app.screenshot()
-      let approval = card(app, Self.approve)
-      if approval.exists, approval.frame.minY >= top, approval.frame.maxY <= bottom {
-        grown = drawnCard(screen, in: approval.frame).height
+      let failed = card(app, Self.failed)
+      if failed.exists, failed.frame.minY >= top, failed.frame.maxY <= bottom {
+        grown = drawnCard(screen, in: failed.frame).height
       }
       for (upper, lower) in zip([Self.approve, Self.ask, Self.failed], following) where gaps[lower] == nil {
         let above = card(app, upper)

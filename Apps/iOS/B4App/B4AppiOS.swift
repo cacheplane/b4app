@@ -47,15 +47,8 @@ struct B4AppiOS: App {
       WorkspaceRootView(model: model)
         // Each workspace column places the notice below its navigation bar. An inset outside the
         // split view can cover the phone's Back and toolbar buttons while offline.
-        .environment(
-          \.workspaceStatusBanner,
-          {
-            AnyView(
-              SyncBanner(
-                status: host.syncStatus, relayRefused: host.relayRefused,
-                syncPaused: host.storeError != nil))
-          }
-        )
+        .environment(\.workspaceStatusBanner, { AnyView(banner) })
+        .statusText { banner.text }
         .environment(
           \.phoneSignIn,
           PhoneSignInHooks(
@@ -96,6 +89,11 @@ struct B4AppiOS: App {
           Button("OK", role: .cancel) {}
         }
     }
+  }
+
+  private var banner: SyncBanner {
+    SyncBanner(
+      status: host.syncStatus, relayRefused: host.relayRefused, syncPaused: host.storeError != nil)
   }
 
   private func open(_ url: URL) {

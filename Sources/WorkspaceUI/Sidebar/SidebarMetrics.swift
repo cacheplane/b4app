@@ -160,6 +160,32 @@ struct SidebarMetrics: Equatable, Sendable {
   }
 }
 
+/// The room the phone's list gives its rows: how wide they are, and what their text has grown by
+/// (`BodyScale`).
+struct ListRoom: Equatable, Sendable {
+  var width: CGFloat
+  var scale: CGFloat
+}
+
+/// The width the cards' chips are broken into lines for. It follows a list that narrows in the same pass,
+/// and one that widens only when the hold the change began is over: turning the phone, the system draws a
+/// card growing from its old width with what it says already set for the new one, and a longer line would
+/// be cut there beside Allow once. Kept outside the view's state, as `AnswerHoldBox` is.
+final class ChipWidth {
+  /// The width when no answer was last held. Not the narrowest since: a turning phone lays the list out
+  /// once in passing, narrower than it ever is.
+  private var settled: CGFloat = 0
+  private var drawn: CGFloat = 0
+
+  /// The width to break lines for in a pass that draws the list `width` wide; `held` is whether the
+  /// answers are held, before what this pass draws is noted.
+  func note(_ width: CGFloat, held: Bool) -> CGFloat {
+    if settled == 0 || (width == drawn && !held) { settled = width }
+    drawn = width
+    return min(settled, width)
+  }
+}
+
 /// What the body style's text has grown by at the current text size; 1 on the Mac and at the phone's
 /// default size. A `ScaledMetric` is rounded to a pixel, so one of 1 is out by up to a sixth: at the size
 /// after the default it still says 1. One of 100 is as good as exact.

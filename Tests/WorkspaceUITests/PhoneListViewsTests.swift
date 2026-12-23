@@ -154,24 +154,25 @@
     @Test(arguments: ["thread-card", "thread-row"]) func aCoveredListDoesNotFollowTheSelection(
       _ id: String
     ) async throws {
-      let model = try await ListFixture.model()
-      let asks = try Self.thread("asks", in: model)
-      let quiet = try Self.thread("quiet", in: model)
+      // Each on a model of its own: a card or row of a closed window can outlive it, and would be counted.
       func redraws(_ presence: ListPresence) async throws -> Int {
+        let model = try await ListFixture.model()
+        let count: Int
         if id == "thread-card" {
           let card = SidebarCard(
-            model: model, thread: asks, project: nil, content: .fallback(reason: "Waiting"))
-          return try await Self.redraws(of: card, id, in: model, presence: presence)
+            model: model, thread: try Self.thread("asks", in: model), project: nil,
+            content: .fallback(reason: "Waiting"))
+          count = try await Self.redraws(of: card, id, in: model, presence: presence)
+        } else {
+          let row = SidebarRow(model: model, thread: try Self.thread("quiet", in: model))
+          count = try await Self.redraws(of: row, id, in: model, presence: presence)
         }
-        return try await Self.redraws(
-          of: SidebarRow(model: model, thread: quiet), id, in: model, presence: presence)
+        await model.disconnect()
+        return count
       }
-      // The covered one first: a card or row of a closed window can outlive it, and one that is not
-      // covered would be counted here too.
-      #expect(try await redraws(ListPresence(covered: true)) == 0)
       #expect(try await redraws(ListPresence()) > 0)
       #expect(try await redraws(ListPresence(active: false)) > 0)
-      await model.disconnect()
+      #expect(try await redraws(ListPresence(covered: true)) == 0)
     }
 
     /// A covered card keeps the face it had, whether or not the list gives it content, and shows what
@@ -556,6 +557,34 @@
       #expect(one == 44)
       #expect(abs(two - (24 + 2 * line.height)) <= 1)
       #expect(Self.height(Self.buttons([choice], pressed: choice), width: width) == two)
+    }
+
+    /// A wrapped label's button keeps the corners of a one-line one, and takes a press wherever it is
+    /// drawn: a click on one of its corners answers rather than opening the thread under it.
+    @Test func aWrappedButtonTakesAPressOnItsCorner() async throws {
+      let transport = ScriptedTransport()
+      transport.script(.requestRespond, [.hold])
+      let model = try await ListFixture.model(transport)
+      let thread = try Self.thread("asks", in: model)
+      Self.route(thread, in: model)
+      let card = Self.card(model, thread, Self.question(["Move everything now"]))
+      let height = Self.height(card, width: 240)
+      let button = height - 12 - (126 - 12 - 44)
+      #expect(button > 60)
+      let screen = HostedScreen(
+        Self.onPhone(card, width: 240), size: CGSize(width: 240, height: height))
+      defer { screen.close() }
+      try await screen.until("the card") { screen.has("thread-card") }
+      // Inside a corner of radius 22, and outside one of half the button's height.
+      let corner = CGPoint(x: 51 + 7.5, y: 126 - 12 - 44 + 7.5)
+      let fill = SidebarPixels.RGB(LLA.Palette.surfaceRaised, .light)
+      #expect(SidebarPixels.rgb(of: Self.onPhone(card, width: 240), at: corner, scheme: .light) == fill)
+      screen.click(at: corner)
+      try await screen.until("the answer") {
+        model.answerStates["r1"] != nil || model.selectedThreadId != nil
+      }
+      #expect(model.answerStates["r1"] != nil && model.selectedThreadId == nil)
+      await model.disconnect()
     }
 
     /// A button is measured with room for its spinner whether or not it shows, so the press that draws it

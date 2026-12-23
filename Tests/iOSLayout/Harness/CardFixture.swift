@@ -1,0 +1,174 @@
+import Foundation
+import SwiftUI
+import Synchronization
+import WorkspaceClient
+import WorkspaceProtocol
+import WorkspaceSync
+import WorkspaceUI
+
+/// The Mac's side of an answer given from a card on the "states" screen, by `LAYOUT_ANSWER`: `accept` (the
+/// default) replies and syncs the thread's rows a second later, `accept-only` replies and never syncs,
+/// `refuse` refuses, and `hold` never replies.
+@MainActor struct FakeMac {
+  private let answer = ProcessInfo.processInfo.environment["LAYOUT_ANSWER"] ?? "accept"
+  let sync: @MainActor ([StoredChange]) -> Void
+
+  func answer(id: String, params: JSONValue, on socket: FakeHubLinkSocket) {
+    guard answer != "hold", let requestId = (try? params.decode(RequestRespond.Params.self))?.requestId
+    else { return }
+    guard answer != "refuse" else {
+      socket.deliver(
+        .reply(id: id, error: RelayWireError(.internalError, "The agent is not running.")))
+      return
+    }
+    let threadId = requestId.replacing("state-approval-", with: "").replacing(
+      "state-question", with: "thread-2")
+    let request = RuntimeRequest(
+      id: requestId, nativeRequestId: "native-\(requestId)", threadId: threadId, adapterGeneration: 1,
+      kind: .commandApproval, state: .resolved, payload: [:])
+    socket.deliver(.reply(id: id, result: try! JSONValue(encoding: RequestRespond.Result(request: request))))
+    guard answer == "accept" else { return }
+    Task {
+      try? await Task.sleep(for: .seconds(1))
+      let turn = threadId.replacing("thread-", with: "state-turn-")
+      let at = JSONValue.string(Timestamp.now())
+      sync([
+        Self.update("runtimeRequests", requestId, "state", "resolved", seq: 1300),
+        Self.update("turns", turn, "status", "running", seq: 1301),
+        Self.update("turns", turn, "updatedAt", at, seq: 1302),
+      ])
+    }
+  }
+
+  private static func update(
+    _ table: String, _ id: String, _ column: String, _ value: JSONValue, seq: Int
+  ) -> StoredChange {
+    StoredChange(
+      hubSeq: seq, deviceId: "mac-1", deviceSeq: seq, wall: 1_790_000_000_000 + seq, table: table, rowId: id,
+      op: "update", column: column, value: value)
+  }
+}
+
+/// Whether the fake hub greets the phone's links yet.
+@MainActor final class LinkGate {
+  private(set) var isOpen: Bool
+  /// The fixture's state was set up, after the first greeting.
+  var prepared = false
+  private var waiting: [CheckedContinuation<Void, Never>] = []
+
+  init(isOpen: Bool) { self.isOpen = isOpen }
+
+  func open() {
+    isOpen = true
+    for waiter in waiting { waiter.resume() }
+    waiting = []
+  }
+
+  func opened() async {
+    if !isOpen { await withCheckedContinuation { waiting.append($0) } }
+  }
+}
+
+/// How many times the model asked what a thread's requests are (`thread.brief`).
+nonisolated final class BriefReads: Sendable {
+  private let count = Mutex(0)
+  var total: Int { count.withLock { $0 } }
+  func add() { count.withLock { $0 += 1 } }
+}
+
+/// The mirror's transport, counting the briefs read through it.
+nonisolated final class CountedTransport: LocalThreadTransport {
+  private let mirror: any LocalThreadTransport
+  private let reads: BriefReads
+
+  init(_ mirror: any LocalThreadTransport, reads: BriefReads) {
+    self.mirror = mirror
+    self.reads = reads
+  }
+
+  var incoming: AsyncStream<Data> { mirror.incoming }
+  var unavailableReason: String? { mirror.unavailableReason }
+
+  func send(_ line: Data) async throws {
+    if line.range(of: Data("\"thread.brief\"".utf8)) != nil { reads.add() }
+    try await mirror.send(line)
+  }
+
+  func close() async { await mirror.close() }
+  func prepareThread(id: String) async throws -> PreparedThread? { try await mirror.prepareThread(id: id) }
+  func peekThread(id: String, scope: ThreadPeek) async throws -> ThreadRead.Result {
+    try await mirror.peekThread(id: id, scope: scope)
+  }
+}
+
+/// The buttons the cards report (`\.cardButtonFrames`), and every time one came, went, or could be pressed
+/// or no longer could: a look at the app from a test can take longer than the second a change holds the
+/// answers.
+@MainActor @Observable final class CardButtonProbe {
+  struct Button: Identifiable {
+    let threadId: String
+    let title: String
+    var frame: CGRect
+    var enabled: Bool
+    var id: String { "\(threadId) \(title)" }
+  }
+
+  private(set) var buttons: [Button] = []
+  /// One line for each change: milliseconds, the thread's id, the state, and the button's title.
+  private(set) var log: [String] = []
+
+  func note(threadId: String, title: String, frame: CGRect, enabled: Bool) {
+    let index = buttons.firstIndex { $0.threadId == threadId && $0.title == title }
+    guard !frame.isNull else {
+      guard let index else { return }
+      buttons.remove(at: index)
+      return write(threadId, title, "gone")
+    }
+    if index.map({ buttons[$0].enabled }) != enabled {
+      write(threadId, title, enabled ? "enabled" : "disabled")
+    }
+    let button = Button(threadId: threadId, title: title, frame: frame, enabled: enabled)
+    if let index { buttons[index] = button } else { buttons.append(button) }
+  }
+
+  private func write(_ threadId: String, _ title: String, _ state: String) {
+    log.append("\(Int(ProcessInfo.processInfo.systemUptime * 1000)) \(threadId) \(state) \(title)")
+  }
+}
+
+/// The marks a test reads the cards' buttons by: a card is one element, so its buttons have none of their
+/// own. Each is clear, stands over its button and takes no touch.
+struct CardButtonMarks: View {
+  let model: WorkspaceModel
+  let probe: CardButtonProbe
+  let briefs: BriefReads
+
+  var body: some View {
+    ZStack(alignment: .topLeading) {
+      ForEach(probe.buttons) { button in
+        let thread = model.threads.first { $0.id == button.threadId }?.title ?? button.threadId
+        Color.clear
+          .frame(width: button.frame.width, height: button.frame.height)
+          .accessibilityElement()
+          .accessibilityIdentifier("fixture.card-button")
+          .accessibilityLabel("\(button.title), \(thread)")
+          .accessibilityValue(button.enabled ? "enabled" : "disabled")
+          .offset(x: button.frame.minX, y: button.frame.minY)
+      }
+      mark("fixture.card-button-log", probe.log.joined(separator: "\n"))
+      // Counted outside the view's state, so read again every tenth of a second.
+      TimelineView(.periodic(from: .now, by: 0.1)) { _ in mark("fixture.brief-reads", "\(briefs.total)") }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .ignoresSafeArea()
+    .allowsHitTesting(false)
+  }
+
+  private func mark(_ identifier: String, _ value: String) -> some View {
+    Color.clear.frame(width: 1, height: 1)
+      .accessibilityElement()
+      .accessibilityIdentifier(identifier)
+      .accessibilityLabel(identifier)
+      .accessibilityValue(value)
+  }
+}

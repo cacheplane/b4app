@@ -1,0 +1,346 @@
+import XCTest
+import notify
+
+/// Answering from the iPhone's thread list, on the fixture's "states" screen: "Fix the login bug" asks to
+/// run a command, and the fake Mac takes the answer as `LAYOUT_ANSWER` says. A card is one accessibility
+/// element, so its buttons are read from the harness's marks over them (`fixture.card-button`).
+final class CardAnswerLayoutTests: XCTestCase {
+  private static let approve = "Fix the login bug"
+  private static let ask = "Plan the schema migration"
+  private static let working = "Draft the release notes"
+  private static let finished = "Tidy the settings page"
+  private static let command = "swift test --filter LoginTests"
+  private static let waiting = "Waiting for your Mac…"
+
+  // MARK: Reading the app
+
+  @MainActor private func launch(
+    answer: String? = nil, notice: String = "healthy", textSize: String? = nil
+  ) -> XCUIApplication {
+    continueAfterFailure = false
+    if XCUIDevice.shared.orientation.isLandscape { XCUIDevice.shared.orientation = .portrait }
+    let app = XCUIApplication()
+    app.launchEnvironment = ["LAYOUT_SCREEN": "states", "LAYOUT_NOTICE": notice]
+    if let answer { app.launchEnvironment["LAYOUT_ANSWER"] = answer }
+    if let textSize { app.launchArguments += ["-UIPreferredContentSizeCategoryName", textSize] }
+    app.launch()
+    XCTAssertTrue(card(app, Self.approve).appears(within: 60), "The approval's card is not shown")
+    return app
+  }
+
+  @MainActor private func card(_ app: XCUIApplication, _ title: String) -> XCUIElement {
+    named(app, "thread-card", title)
+  }
+
+  @MainActor private func row(_ app: XCUIApplication, _ title: String) -> XCUIElement {
+    named(app, "thread-row", title)
+  }
+
+  @MainActor private func named(
+    _ app: XCUIApplication, _ identifier: String, _ title: String
+  ) -> XCUIElement {
+    app.buttons.matching(identifier: identifier)
+      .matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
+  }
+
+  /// The mark over the button called `title` on `thread`'s card.
+  @MainActor private func button(
+    _ app: XCUIApplication, _ title: String, on thread: String = approve
+  ) -> XCUIElement {
+    buttons(app, on: thread).matching(NSPredicate(format: "label BEGINSWITH %@", title + ", ")).firstMatch
+  }
+
+  @MainActor private func buttons(_ app: XCUIApplication, on thread: String = approve) -> XCUIElementQuery {
+    app.descendants(matching: .any).matching(identifier: "fixture.card-button")
+      .matching(NSPredicate(format: "label ENDSWITH %@", ", " + thread))
+  }
+
+  @MainActor private func isEnabled(_ mark: XCUIElement) -> Bool { mark.value as? String == "enabled" }
+
+  /// Taps the middle of what `mark` stands over; the mark itself takes no touch.
+  @MainActor private func tap(_ app: XCUIApplication, _ mark: XCUIElement) {
+    let frame = mark.frame
+    app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.midX, dy: frame.midY)).tap()
+  }
+
+  /// Waits, looking as `appears` does, until `condition` holds.
+  @MainActor private func wait(
+    within timeout: TimeInterval = 20, _ what: String, file: StaticString = #filePath, line: UInt = #line,
+    until condition: () -> Bool
+  ) {
+    let deadline = Date.now.addingTimeInterval(timeout)
+    repeat {
+      let began = Date.now
+      if condition() { return }
+      pause(afterLookStartedAt: began, atLeast: 0.1)
+    } while Date.now < deadline
+    XCTAssertTrue(condition(), what, file: file, line: line)
+  }
+
+  /// Waits until both of the approval's answers can be pressed.
+  @MainActor private func waitForLiveAnswers(_ app: XCUIApplication) {
+    wait("The answers did not come alive") {
+      button(app, "Allow once").exists && isEnabled(button(app, "Allow once"))
+        && isEnabled(button(app, "Deny"))
+    }
+  }
+
+  @MainActor private func shot(_ app: XCUIApplication, _ name: String) {
+    let attachment = XCTAttachment(screenshot: app.screenshot())
+    attachment.name = name
+    attachment.lifetime = .keepAlways
+    add(attachment)
+  }
+
+  @MainActor private func post(_ name: String) {
+    XCTAssertEqual(notify_post("com.cacheplane.b4app.layout.\(name)"), 0)
+  }
+
+  /// A change to a button of the approval's card as the harness wrote it down, with the app's own time: a
+  /// look at the app can take longer than the second a change holds the answers.
+  private struct Change: Equatable {
+    let at: Double
+    let state: String
+    let title: String
+  }
+
+  @MainActor private func changes(_ app: XCUIApplication) -> [Change] {
+    let log = app.descendants(matching: .any)["fixture.card-button-log"].firstMatch.value as? String ?? ""
+    return log.split(separator: "\n").compactMap { line in
+      let parts = line.split(separator: " ", maxSplits: 3)
+      guard parts.count == 4, parts[1] == "thread-1", let at = Double(parts[0]) else { return nil }
+      return Change(at: at / 1000, state: String(parts[2]), title: String(parts[3]))
+    }
+  }
+
+  /// `title` was disabled first among `changes`, and could be pressed again a second later.
+  @MainActor private func assertHeld(_ title: String, in changes: [Change]) {
+    let own = changes.filter { $0.title == title && $0.state != "gone" }
+    XCTAssertEqual(own.map(\.state), ["disabled", "enabled"], "\(title): \(changes)")
+    guard own.count == 2 else { return }
+    XCTAssertGreaterThan(own[1].at - own[0].at, 0.9, "\(title) was held for a second")
+    XCTAssertLessThan(own[1].at - own[0].at, 2, "\(title) came back")
+  }
+
+  @MainActor private func assertThreadNotOpened(_ app: XCUIApplication) {
+    XCTAssertFalse(app.navigationBars.staticTexts[Self.approve].exists, "The thread was opened")
+    XCTAssertTrue(app.descendants(matching: .any)["sidebar-tile-needYou"].firstMatch.exists)
+  }
+
+  // MARK: The card
+
+  @MainActor func testACardSaysWhatIsAsked() {
+    let app = launch()
+    waitForLiveAnswers(app)
+    shot(app, "asking")
+    let label = card(app, Self.approve).label
+    XCTAssertTrue(label.contains("Run the login tests."), label)
+    XCTAssertTrue(label.contains(Self.command), label)
+    XCTAssertTrue(label.contains("in /Users/dev/app"), label)
+    let allow = button(app, "Allow once").frame
+    let deny = button(app, "Deny").frame
+    let card = drawnCard(app.screenshot(), in: card(app, Self.approve).frame)
+    XCTAssertEqual(buttons(app).count, 2)
+    XCTAssertEqual(allow.height, 44, accuracy: 0.5)
+    XCTAssertEqual(deny.height, 44, accuracy: 0.5)
+    XCTAssertEqual(allow.width, deny.width, accuracy: 0.5)
+    XCTAssertEqual(allow.minY, deny.minY, accuracy: 0.5)
+    XCTAssertEqual(deny.minX - allow.maxX, 8, accuracy: 0.5)
+    XCTAssertTrue(card.contains(allow) && card.contains(deny), "\(allow), \(deny) in \(card)")
+  }
+
+  /// A card offers Allow once only for a command its chip draws whole, so a full line must fit its card at
+  /// every text size, from an iPad's narrowest list to the widest iPhone. The harness measures the ink.
+  @MainActor func testAFullChipLineFitsEveryCard() {
+    continueAfterFailure = false
+    let app = XCUIApplication()
+    app.launchEnvironment = ["LAYOUT_SCREEN": "chip-fit", "LAYOUT_NOTICE": "healthy"]
+    app.launch()
+    let fit = app.descendants(matching: .any)["fixture.chip-fit"].firstMatch
+    XCTAssertTrue(fit.appears(within: 60))
+    wait(within: 60, "Nothing was measured") { (fit.value as? String)?.isEmpty == false }
+    XCTAssertEqual(fit.value as? String, "60 of 60 fit")
+  }
+
+  @MainActor func testStackedButtonsAtTheLargestText() {
+    let app = launch(textSize: "UICTContentSizeCategoryAccessibilityXXXL")
+    // The command does not fit at this size, so the card offers Review.
+    wait("Review and Deny are not shown") {
+      buttons(app).count == 2 && button(app, "Review").exists && button(app, "Deny").exists
+    }
+    for _ in 0..<4 where card(app, Self.approve).frame.maxY > app.buttons["new-thread-dock"].frame.minY - 40 {
+      let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+      start.press(
+        forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -160)), withVelocity: .slow,
+        thenHoldForDuration: 0.3)
+    }
+    shot(app, "stacked")
+    let review = button(app, "Review").frame
+    let deny = button(app, "Deny").frame
+    XCTAssertEqual(review.minX, deny.minX, accuracy: 0.5)
+    XCTAssertEqual(review.width, deny.width, accuracy: 0.5)
+    XCTAssertEqual(deny.minY - review.maxY, 8, accuracy: 0.5, "Review is over Deny")
+    XCTAssertLessThan(deny.maxY, card(app, Self.ask).frame.minY, "The buttons stay in their card")
+  }
+
+  // MARK: Answering
+
+  @MainActor func testAllowingFromACard() {
+    let app = launch()
+    waitForLiveAnswers(app)
+    let before = changes(app).count
+    tap(app, button(app, "Allow once"))
+    wait("The card does not say it waits") {
+      let card = card(app, Self.approve)
+      return card.exists && card.label.contains(Self.waiting)
+    }
+    XCTAssertTrue(row(app, Self.approve).appears(within: 20), "An answered thread is a row")
+    XCTAssertTrue(card(app, Self.approve).disappears(within: 10), "The card leaves")
+    // The list can keep a row it no longer shows, so its buttons may not have gone yet.
+    let after = changes(app).dropFirst(before).filter { $0.state != "gone" }
+    XCTAssertEqual(after.map(\.state), ["disabled", "disabled"], "An answer came alive again: \(after)")
+    assertThreadNotOpened(app)
+  }
+
+  /// The Mac takes the answer and the thread's rows never follow.
+  @MainActor func testAnAcceptedAnswerStaysClosed() {
+    let app = launch(answer: "accept-only")
+    waitForLiveAnswers(app)
+    tap(app, button(app, "Allow once"))
+    wait("The card does not say it waits") { card(app, Self.approve).label.contains(Self.waiting) }
+    shot(app, "waiting")
+    Thread.sleep(forTimeInterval: 3)
+    let allow = button(app, "Allow once")
+    XCTAssertTrue(allow.exists)
+    XCTAssertFalse(isEnabled(allow))
+    XCTAssertFalse(isEnabled(button(app, "Deny")))
+    tap(app, allow)
+    Thread.sleep(forTimeInterval: 1)
+    assertThreadNotOpened(app)
+    wait("The card does not offer Open") { buttons(app).count == 1 && button(app, "Open").exists }
+    XCTAssertTrue(isEnabled(button(app, "Open")))
+    shot(app, "waiting-open")
+    tap(app, button(app, "Open"))
+    XCTAssertTrue(app.navigationBars.staticTexts[Self.approve].appears(within: 30), "Open did nothing")
+  }
+
+  @MainActor func testARefusalGivesTheButtonsBack() {
+    let app = launch(answer: "refuse")
+    waitForLiveAnswers(app)
+    let before = changes(app).count
+    tap(app, button(app, "Allow once"))
+    wait("The refusal is not said") { card(app, Self.approve).label.contains("The agent is not running.") }
+    waitForLiveAnswers(app)
+    shot(app, "refused")
+    for title in ["Allow once", "Deny"] { assertHeld(title, in: Array(changes(app).dropFirst(before))) }
+    assertThreadNotOpened(app)
+  }
+
+  // MARK: The link
+
+  @MainActor func testButtonsWaitForTheLink() {
+    let began = Date.now
+    let app = launch(notice: "connecting")
+    let connecting = app.descendants(matching: .any)["host-connecting"].firstMatch
+    wait("The buttons are not shown") { buttons(app).count == 2 }
+    // The wait starts after the launch does, so a look that ends within 5 s of that never sees the notice.
+    while true {
+      let shown = connecting.exists
+      guard Date.now.timeIntervalSince(began) < 5 else { break }
+      XCTAssertFalse(shown, "The notice came before its 5 s")
+    }
+    let allow = button(app, "Allow once")
+    XCTAssertFalse(isEnabled(allow) || isEnabled(button(app, "Deny")))
+    let height = card(app, Self.approve).frame.height
+    tap(app, allow)
+    XCTAssertTrue(connecting.appears(within: 20), "The notice is not shown")
+    XCTAssertEqual(connecting.label, "Connecting to the hub…")
+    shot(app, "connecting")
+    assertThreadNotOpened(app)
+    XCTAssertFalse(isEnabled(allow) || isEnabled(button(app, "Deny")))
+    XCTAssertEqual(card(app, Self.approve).frame.height, height, accuracy: 0.5)
+    // Open stands in their place until the thread's brief has been read.
+    let answers = changes(app).filter { $0.title != "Open" }
+    XCTAssertEqual(Set(answers.map(\.state)), ["disabled"], "\(answers)")
+
+    post("link-up")
+    waitForLiveAnswers(app)
+    XCTAssertTrue(connecting.disappears(within: 10), "The notice stays")
+    XCTAssertEqual(card(app, Self.approve).frame.height, height, accuracy: 0.5, "The card changed its size")
+    XCTAssertEqual(
+      changes(app).filter { $0.title == "Allow once" }.suffix(2).map(\.state), ["disabled", "enabled"],
+      "\(changes(app))")
+  }
+
+  @MainActor func testAnOfflineMacLeavesOpen() {
+    let app = launch(notice: "host-offline")
+    XCTAssertTrue(app.descendants(matching: .any)["host-notice"].firstMatch.appears(within: 20))
+    wait("The card does not offer Open") { buttons(app).count == 1 && button(app, "Open").exists }
+    XCTAssertTrue(isEnabled(button(app, "Open")))
+    shot(app, "offline")
+  }
+
+  // MARK: A change under the thumb
+
+  @MainActor func testAChangeHoldsTheAnswers() {
+    let app = launch()
+    waitForLiveAnswers(app)
+    let before = changes(app).count
+    post("raise-approval")
+    XCTAssertTrue(card(app, Self.working).appears(within: 10), "The second approval is not a card")
+    waitForLiveAnswers(app)
+    // Its card, and then what its brief says, are two changes, each with its own second.
+    let after = changes(app).dropFirst(before).filter { $0.title == "Allow once" }
+    XCTAssertEqual(after.first?.state, "disabled", "\(after)")
+    XCTAssertEqual(after.last?.state, "enabled", "\(after)")
+    XCTAssertGreaterThan((after.last?.at ?? 0) - (after.first?.at ?? 0), 0.9)
+  }
+
+  @MainActor func testANarrowerCardOffersReview() {
+    let app = launch()
+    waitForLiveAnswers(app)
+    let before = changes(app).count
+    post("narrow")
+    wait("The narrow card does not offer Review") { button(app, "Review").exists }
+    wait("Deny does not come back") { isEnabled(button(app, "Deny")) }
+    shot(app, "narrow")
+    XCTAssertEqual(buttons(app).count, 2)
+    // A row measured with the cards still set for the old width would keep that height.
+    let screen = app.screenshot()
+    let approval = drawnCard(screen, in: card(app, Self.approve).frame)
+    let question = drawnCard(screen, in: card(app, Self.ask).frame)
+    XCTAssertEqual(question.minY - approval.maxY, 10, accuracy: 1, "Two cards are 10 pt apart")
+    let after = Array(changes(app).dropFirst(before))
+    XCTAssertEqual(
+      after.filter { $0.title == "Allow once" }.map(\.state), ["gone"], "Allow once went and stayed away")
+    assertHeld("Deny", in: after)
+  }
+
+  // MARK: Under a thread
+
+  /// No brief is read while a thread covers the list, and the list is right when Back shows it again.
+  @MainActor func testACoveredListReadsNothing() {
+    let app = launch()
+    waitForLiveAnswers(app)
+    func reads() -> Int {
+      Int(app.descendants(matching: .any)["fixture.brief-reads"].firstMatch.value as? String ?? "") ?? -1
+    }
+    row(app, Self.finished).tap()
+    XCTAssertTrue(app.navigationBars.staticTexts[Self.finished].appears(within: 30), "No thread opened")
+    // The list is told once the thread has slid over it.
+    Thread.sleep(forTimeInterval: 1.5)
+    let covered = reads()
+    XCTAssertGreaterThan(covered, 0)
+    post("raise-approval")
+    Thread.sleep(forTimeInterval: 2)
+    XCTAssertEqual(reads(), covered, "A brief was read under the thread")
+    app.navigationBars.buttons.element(boundBy: 0).tap()
+    let raised = card(app, Self.working)
+    XCTAssertTrue(raised.appears(within: 30), "The approval raised meanwhile is a card")
+    wait("The list did not catch up") {
+      reads() > covered && raised.label.contains("Wants to run a command.")
+    }
+    waitForLiveAnswers(app)
+    shot(app, "back-from-a-thread")
+  }
+}

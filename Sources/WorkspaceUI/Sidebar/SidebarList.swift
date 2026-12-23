@@ -81,14 +81,21 @@ struct SidebarList: View {
 
   /// The words of the views the sidebar draws around the list, nil for one that is not drawn. One above
   /// it appearing, changing its words or going moves the whole list; one in the footer below it moves a
-  /// list scrolled to its end. They do not animate, so this is watched by the answers' hold
-  /// (`AnswerHold`) and not by the list's animation (`Motion`).
+  /// list scrolled to its end. On the phone, also the room the list has. None of it animates the list, so
+  /// this is watched by the answers' hold (`AnswerHold`) and not by the list's animation (`Motion`).
   struct Around: Equatable {
     var accountNotice: String?
     var listNotice: HostNoticeMessage?
     var error: String?
     /// The footer's, as `AccountNotices` draws them.
     var footer: [AccountNotices.Notice] = []
+    /// Why the phone's "New thread" field, under its list, is off, which is a line over the field.
+    var dock: String?
+    /// Above the phone's list only: the line that says its link is still down, and the app's own banner.
+    var connecting: String?
+    var banner: String?
+    /// The phone's width and text size, which move and resize every button.
+    var room: ListRoom?
   }
 
   static func motion(

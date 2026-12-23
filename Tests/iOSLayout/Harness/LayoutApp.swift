@@ -39,6 +39,12 @@ struct LayoutApp: App {
   private let store: MirrorStore
   private let tabSync: (@Sendable (Int) -> Void)?
   private let raiseApproval: () -> Void
+  private let mac: FakeMac
+  private let buttons = CardButtonProbe()
+  private let briefs: BriefReads
+  @State private var gate: LinkGate
+  /// The shell is 240 pt wide, the narrowest an iPad's list is, once a test asks for it.
+  @State private var narrow = false
   private let relay: MirrorRelay
   private let connection: FakeHubLinkConnection
   private let completeNotificationSync: () -> Void
@@ -338,6 +344,10 @@ struct LayoutApp: App {
     raiseApproval = {
       transport.publish(try! store.apply([Self.approval(thread: "thread-5", seq: 1200, from: changes)]))
     }
+    mac = FakeMac { transport.publish(try! store.apply($0)) }
+    let briefs = BriefReads()
+    self.briefs = briefs
+    _gate = State(initialValue: LinkGate(isOpen: notice != "connecting"))
     completeNotificationSync = {
       guard screen == "protocol-tabs" else {
         transport.publish(try! store.apply(Array(rows.prefix(9))))
@@ -378,8 +388,10 @@ struct LayoutApp: App {
       configuration: .init(hubURL: URL(string: "https://example.invalid")!, deviceName: "Fixture iPhone"),
       memory: MirrorDeviceMemory(url: nil), makeAPI: { _, _ in api })
     self.account = account
-    let model = WorkspaceModel(transportProvider: { transport }, accountSource: .host)
+    let model = WorkspaceModel(
+      transportProvider: { CountedTransport(transport, reads: briefs) }, accountSource: .host)
     model.accountHost = account
+    model.hubLinkRefused = notice == "refused"
     if ProcessInfo.processInfo.environment["LAYOUT_HOLD_THREAD_OPEN"] == "1" { model.clock = HeldClock() }
     model.accountHasNoMac = screen == "connect-mac"
     if screen == "protocol-tabs" || screen == "detail" || screen == "notification-cold"
@@ -402,17 +414,9 @@ struct LayoutApp: App {
   var body: some Scene {
     WindowGroup {
       WorkspaceRootView(model: model)
-        .environment(
-          \.workspaceStatusBanner,
-          {
-            AnyView(
-              SyncBanner(
-                status: sync.status,
-                relayRefused: notice == "refused"
-                  ? SyncBanner.signInRequiredMessage : nil,
-                syncPaused: notice == "blocked"))
-          }
-        )
+        .environment(\.workspaceStatusBanner, { AnyView(banner) })
+        .statusText { banner.text }
+        .environment(\.cardButtonFrames, screen == "states" ? buttons.note : nil)
         .environment(\.connectMacContent, { AnyView(ConnectMacScreen(state: connect, onScan: {})) })
         .environment(
           \.phoneSignIn,
@@ -420,7 +424,13 @@ struct LayoutApp: App {
             hasCamera: screen != "sign-in-no-camera", scan: {}, enroll: {}, sheetClosed: {})
         )
         .preferredColorScheme(ProcessInfo.processInfo.environment["LAYOUT_DARK"] == "1" ? .dark : .light)
+        .frame(width: narrow ? 240 : nil)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .topLeading) { ReduceMotionProbe() }
+        .overlay {
+          if screen == "chip-fit", let thread = model.threads.first { ChipFit(thread: thread, model: model) }
+        }
+        .overlay { if screen == "states" { CardButtonMarks(model: model, probe: buttons, briefs: briefs) } }
         .overlay(alignment: .topTrailing) {
           if tabsOpened {
             Color.clear.frame(width: 1, height: 1)
@@ -500,41 +510,73 @@ struct LayoutApp: App {
           }
         }
         .task {
+          listen("narrow") { narrow = true }
+          listen("link-up") { gate.open() }
           await relay.start()
           // The fake hub answers every link as the hub does: it greets each one and answers its pings.
           // The relay drops a link after 30 s without a frame and opens another, so a slow runner that
           // stalls the app would otherwise leave "Connecting to the hub…" on screen for the rest of a test.
-          var prepared = false
           while let socket = try? await connection.nextSocket() {
-            // Leave the link awaiting hello to render the shipped connection notices on both screens.
-            guard notice != "connecting" else { continue }
-            socket.deliver(
-              .hello(
-                protocol: 1, minClientProtocol: 1, deviceId: "phone-1", role: .client, heartbeatSeconds: 10,
-                hubTime: Timestamp.now()))
-            socket.deliver(
-              .presence(hosts: [
-                RelayHostPresence(
-                  deviceId: "mac-1", name: "Fixture Mac", online: notice != "host-offline",
-                  lastSeenAt: Timestamp.string(from: Date().addingTimeInterval(-120)))
-              ]))
-            // The fake Mac answers a relayed Stop with the named rows `stopping`, as the Mac's reply does.
-            Task { [store] in
-              while let frame = try? await socket.nextSent() {
-                switch frame {
-                case .ping: socket.deliver(.pong(hubTime: Timestamp.now()))
-                case .command(let id, .backgroundTaskStop, let params, _, _):
-                  socket.deliver(.reply(id: id, result: Self.stopped(params, store: store)))
-                default: break
-                }
+            // "connecting" leaves the link awaiting hello, to render the shipped connection notices on both
+            // screens, until a test lets it greet.
+            if gate.isOpen {
+              await greet(socket)
+            } else {
+              Task {
+                await gate.opened()
+                await greet(socket)
               }
             }
-            guard !prepared else { continue }
-            prepared = true
-            await prepare()
           }
         }
     }
+  }
+
+  /// The app's banner over the fixture's status.
+  private var banner: SyncBanner {
+    SyncBanner(
+      status: sync.status, relayRefused: notice == "refused" ? SyncBanner.signInRequiredMessage : nil,
+      syncPaused: notice == "blocked")
+  }
+
+  /// Runs `action` when a test posts `com.cacheplane.b4app.layout.<name>`, a Darwin notification: a button
+  /// for it would take a tap from what is under it.
+  private func listen(_ name: String, _ action: @escaping @MainActor () -> Void) {
+    var token: Int32 = 0
+    notify_register_dispatch("com.cacheplane.b4app.layout.\(name)", &token, .main) { _ in
+      MainActor.assumeIsolated(action)
+    }
+  }
+
+  /// Greets a link as the hub does, answers what the phone sends on it, and prepares the fixture once.
+  private func greet(_ socket: FakeHubLinkSocket) async {
+    socket.deliver(
+      .hello(
+        protocol: 1, minClientProtocol: 1, deviceId: "phone-1", role: .client, heartbeatSeconds: 10,
+        hubTime: Timestamp.now()))
+    socket.deliver(
+      .presence(hosts: [
+        RelayHostPresence(
+          deviceId: "mac-1", name: "Fixture Mac", online: notice != "host-offline",
+          lastSeenAt: Timestamp.string(from: Date().addingTimeInterval(-120)))
+      ]))
+    // The fake Mac answers a relayed Stop with the named rows `stopping`, as the Mac's reply does, and an
+    // answer to a request as `LAYOUT_ANSWER` says.
+    Task { [store, mac] in
+      while let frame = try? await socket.nextSent() {
+        switch frame {
+        case .ping: socket.deliver(.pong(hubTime: Timestamp.now()))
+        case .command(let id, .backgroundTaskStop, let params, _, _):
+          socket.deliver(.reply(id: id, result: Self.stopped(params, store: store)))
+        case .command(let id, .requestRespond, let params, _, _):
+          mac.answer(id: id, params: params, on: socket)
+        default: break
+        }
+      }
+    }
+    guard !gate.prepared else { return }
+    gate.prepared = true
+    await prepare()
   }
 
   /// The fixture's state that needs a settled link, set up once, after the first hello.
@@ -549,12 +591,7 @@ struct LayoutApp: App {
     }
     // "Draft the release notes" stops working and asks for an approval when a test says so, by a Darwin
     // notification: an alert over the list would take a button's tap.
-    if screen == "states" {
-      var token: Int32 = 0
-      notify_register_dispatch("com.cacheplane.b4app.layout.raise-approval", &token, .main) { _ in
-        raiseApproval()
-      }
-    }
+    if screen == "states" { listen("raise-approval", raiseApproval) }
     // A card arriving on the "states" screen, for a recording of its hairline.
     if screen == "states",
       let delay = ProcessInfo.processInfo.environment["LAYOUT_ARRIVE_AFTER"].flatMap(Double.init)
@@ -733,12 +770,21 @@ extension LayoutApp {
       }
     }
     let asked = now.addingTimeInterval(-60 * threads[0].minutes)
-    return rows + [approval(thread: "thread-1", at: asked, seq: 1100 + rows.count, from: changes)]
+    let request: JSONValue = [
+      "answerable": true,
+      "request": [
+        "command": "swift test --filter LoginTests", "cwd": "/Users/dev/app",
+        "reason": "Run the login tests.",
+      ],
+    ]
+    return rows + [
+      approval(thread: "thread-1", at: asked, seq: 1100 + rows.count, payload: request, from: changes)
+    ]
   }
 
-  /// An approval on one of the "states" screen's threads.
+  /// An approval on one of the "states" screen's threads, with the fixture's payload unless given one.
   fileprivate static func approval(
-    thread: String, at: Date = Date(), seq: Int, from changes: [SyncChange]
+    thread: String, at: Date = Date(), seq: Int, payload: JSONValue? = nil, from changes: [SyncChange]
   ) -> StoredChange {
     var value = changes[8].value!.objectValue!
     let id = "state-approval-\(thread)"
@@ -748,6 +794,7 @@ extension LayoutApp {
     value["turnId"] = .string(thread.replacing("thread-", with: "state-turn-"))
     value["createdAt"] = .string(Timestamp.string(from: at))
     value["updatedAt"] = value["createdAt"]
+    if let payload { value["payload"] = payload }
     return StoredChange(
       hubSeq: seq, deviceId: "mac-1", deviceSeq: seq, wall: changes[8].wall, table: "runtimeRequests",
       rowId: id, op: "insert", column: nil, value: .object(value))

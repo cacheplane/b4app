@@ -55,8 +55,11 @@ extension MirrorAccount: @retroactive AccountHost {}
   /// The pull loop's last outcome; `lastError` is set while the mirror is not keeping up with the hub.
   private(set) var syncStatus = MirrorSyncStatus()
   /// Set when the hub refused the relay's link (`unauthorized`, `revoked`): the link stays closed until
-  /// this phone signs in again, and the banner says so.
-  private(set) var relayRefused: String?
+  /// this phone signs in again, and the banner says so. The model's cards then offer Open: waiting for the
+  /// link would not bring it back.
+  private(set) var relayRefused: String? {
+    didSet { model?.hubLinkRefused = relayRefused != nil }
+  }
 
   @ObservationIgnored private let store: MirrorStore?
   @ObservationIgnored private let secrets: any SecretStore = KeychainSecretStore(
@@ -226,6 +229,7 @@ extension MirrorAccount: @retroactive AccountHost {}
       Self.flavor.allowsProtocolRelay(accountHubURL: self?.account?.link?.hubURL)
     }
     self.model = model
+    model.hubLinkRefused = relayRefused != nil
     refreshHostState()
     if let pending = pendingOpen {
       pendingOpen = nil

@@ -777,6 +777,51 @@
       }
     }
 
+    /// What stands above the phone's list and not the Mac's: the sync banner's words, the line about the
+    /// link, and the width and text size, which move every button without changing a word.
+    @Test func aBannerChangingItsWordsHoldsTheAnswers() {
+      let list = Self.watched(["card-a"], ["card-a": Self.approval("r1")])
+      let upright = ListRoom(width: 402, scale: 1)
+      let changes: [(String, SidebarList.Around)] = [
+        ("the banner appears", .init(banner: "Not synced yet. Retrying\u{2026}")),
+        ("its words change", .init(banner: "Last synced 14:02. Retrying\u{2026}")),
+        ("it goes", .init()),
+        ("the link's line appears", .init(connecting: RelayCopy.connecting)),
+        ("it goes", .init()),
+        ("the field under the list is off", .init(dock: RelayCopy.connecting)),
+        ("it is on again", .init()),
+        ("the width is known", .init(room: upright)),
+        ("the phone turns", .init(room: ListRoom(width: 750, scale: 1))),
+        ("the text grows", .init(room: ListRoom(width: 750, scale: 1.35))),
+      ]
+      var at = Date(timeIntervalSince1970: 1_800_000_000)
+      var hold = AnswerHold()
+      hold.note(list, now: at)
+      for (what, around) in changes {
+        at = at.addingTimeInterval(10)
+        hold.note(list, around: around, now: at)
+        #expect(hold.holds(now: at.addingTimeInterval(0.999)), "\(what)")
+        hold.note(list, around: around, now: at.addingTimeInterval(0.5))
+        #expect(!hold.holds(now: at.addingTimeInterval(1)), "\(what)")
+      }
+    }
+
+    /// The chips' lines are shortened with the list and lengthened a hold later: while the phone turns,
+    /// the system draws a card on its way to its new width.
+    @Test func longerLinesWaitForTheHold() {
+      let width = ChipWidth()
+      #expect(width.note(402, held: false) == 402, "the first width counts at once")
+      #expect(width.note(750, held: false) == 402, "the pass that widens the list")
+      #expect(width.note(750, held: true) == 402, "while the answers are held for it")
+      #expect(width.note(750, held: false) == 750, "drawn again when the hold ends")
+      #expect(width.note(402, held: false) == 402, "the pass that narrows it")
+      #expect(width.note(402, held: true) == 402)
+      #expect(width.note(402, held: false) == 402)
+      #expect(width.note(278, held: false) == 278, "a turn's own passing layout")
+      #expect(width.note(750, held: true) == 402, "and where it ends")
+      #expect(width.note(750, held: false) == 750)
+    }
+
     /// The footer draws its notices from this one list, which is also what the hold watches: the link's
     /// line, the host's note, a failed log-out and a version mismatch, each with its action's words.
     @Test func theFootersNoticesAreOneList() async throws {
