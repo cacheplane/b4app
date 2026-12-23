@@ -25,15 +25,16 @@ extension WorkspaceModel {
   /// How long the thread's row may take to follow a settled answer before its card offers Open.
   static let settledWait: Duration = .seconds(10)
 
-  /// Always `.up` on the Mac. A Mac that is reconnecting, or that the hub's presence leaves out while it
-  /// names others, may still take the answer.
+  /// Always `.up` on the Mac. A Mac that is reconnecting may still take the answer. One that the hub's
+  /// presence leaves out has left the hub, since presence names every Mac still on it.
   func answerLink(for thread: ConversationThread) -> AnswerLink {
     guard relaysThroughHub else { return .up }
     guard !hostDisconnected, !hubLinkRefused, let link = hubLinkPhase else { return .none }
     guard link == .connected, hostPresenceIsIn else { return .comingUp }
-    if hostPresence.isEmpty { return .none }
-    if case .disconnected = hostPhase(for: thread) { return .none }
-    return .up
+    switch hostPhase(for: thread) {
+    case .connected, .reconnecting: return .up
+    case .disconnected, .unknown: return .none
+    }
   }
 
   /// Whether the request, as it is asked now, was answered and its row has not caught up. Only the

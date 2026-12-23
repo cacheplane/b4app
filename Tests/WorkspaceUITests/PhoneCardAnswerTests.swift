@@ -169,6 +169,44 @@ private func drain() async {
     await model.disconnect()
   }
 
+  /// The Mac relays the open thread's own events, so its request's end reaches the phone before the reply
+  /// to the answer that ended it, and before the row.
+  @Test func aResolvedEventBeforeItsReplyKeepsTheCardClosed() async throws {
+    let clock = TestClock()
+    let transport = ScriptedTransport()
+    transport.setRead(ThreadRead.Result(thread: waiting(), turns: [], items: [], requests: [approval()]))
+    let model = try await ready(transport, clock: clock, laterBriefs: [try brief([])])
+    await model.openThread(id: "t1")
+    let before = try content(model)
+    transport.script(.requestRespond, [.hold])
+    let press = Task { await model.answerFromList(allow) }
+    try await waitUntil("answer sent") { transport.heldCount(.requestRespond) == 1 }
+
+    var ended = approval()
+    ended.state = .resolved
+    transport.emit(
+      AdapterEvent(
+        kind: .runtimeRequestResolved, connectionId: "c1", threadId: "t1", adapterGeneration: 1,
+        payload: ["runtimeRequest": try JSONValue(encoding: ended)]))
+    try await waitUntil("request gone") { model.detail?.requests.isEmpty == true }
+    #expect(model.pendingRequestTargets["r1"] == nil)
+    #expect(transport.release(.requestRespond, with: try accepted()))
+    await press.value
+    // The brief is read again, empty, while the row still counts the request.
+    try await waitUntil("read again") {
+      transport.recorded(.threadBrief).count == 2 && model.isBriefCurrent("t1")
+    }
+    #expect(try content(model) == before)
+    #expect(SidebarCard.disables(allow, model: model) && SidebarCard.disables(deny, model: model))
+    #expect(words(model) == "Waiting for your Mac…")
+
+    clock.advance(by: .seconds(10))
+    try await waitUntil("Open") { (try? content(model).buttons) == [.open] }
+    #expect(words(model) == "Waiting for your Mac…")
+    #expect(transport.recorded(.requestRespond).count == 1)
+    await model.disconnect()
+  }
+
   /// The row and the next request reach the phone before the reply: the next one can be answered while
   /// the first answer is still out, and the reply closes only its own.
   @Test func theNextAskIsNotClosedByTheLastOnesReply() async throws {
@@ -456,7 +494,8 @@ private func drain() async {
     await model.disconnect()
   }
 
-  /// Presence that names no Mac is an answer; presence that names only others is not one for this Mac.
+  /// Presence names every Mac still on the hub, so one it leaves out has left: its cards offer Open,
+  /// whether or not another Mac is online.
   @Test func presenceWithoutTheThreadsMac() async throws {
     let transport = ScriptedTransport()
     let model = try await ready(transport)
@@ -473,7 +512,15 @@ private func drain() async {
     let other = HostPresence(deviceId: "mac-2", name: "Studio", online: true)
     transport.emit(try AdapterEvent.hostPresence(hosts: [other], link: .connected))
     try await waitUntil("another Mac") { model.hostPresence["mac-2"] != nil }
-    #expect(model.answerLink(for: thread) == .up)
+    #expect(model.answerLink(for: thread) == .none)
+    #expect(try content(model).buttons == [.open])
+    #expect(SidebarCard.disables(allow, model: model))
+    await model.answerFromList(allow)
+    #expect(transport.recorded(.requestRespond).isEmpty)
+
+    let own = HostPresence(deviceId: "mac-1", name: PhoneFixture.macName, online: true)
+    transport.emit(try AdapterEvent.hostPresence(hosts: [own, other], link: .connected))
+    try await waitUntil("its Mac") { model.hostPresence["mac-1"] != nil }
     #expect(isLive(model))
     await model.disconnect()
   }
@@ -629,5 +676,28 @@ private func drain() async {
     #expect(transport.calls(.requestRespond).last?["answers"] == ["q0": ["A"]])
     #expect(model.questionDrafts["r1"] == nil)
     await model.disconnect()
+  }
+
+  /// An answer refused as already given may have to be given again, from the thread: what the owner typed
+  /// there stays while the question is still asked, and goes once it is not.
+  @Test func aStaleChoiceKeepsTheDraftWhileTheQuestionIsAsked() async throws {
+    for ended in [false, true] {
+      let transport = ScriptedTransport()
+      let model = try await ready(transport, request: asyncQuestion)
+      var draft = model.questionDraft(asyncQuestion)
+      draft.typed["q0"] = "Neither"
+      model.setQuestionDraft(draft, requestId: "r1")
+      transport.script(.requestRespond, [.hold])
+      let press = Task {
+        await model.answerFromList(.choice(requestId: "r1", questionId: "q0", label: "A"))
+      }
+      try await waitUntil("answer sent") { transport.heldCount(.requestRespond) == 1 }
+      if ended { model.recordRequestTargets(of: "t1", from: []) }
+      #expect(transport.release(.requestRespond, with: answeredElsewhere))
+      await press.value
+      #expect(model.isSettled("r1"))
+      #expect(model.questionDrafts["r1"] == (ended ? nil : draft))
+      await model.disconnect()
+    }
   }
 }

@@ -97,9 +97,10 @@ extension WorkspaceModel {
       if sends { await answer(requestId: requestId, answers: [questionId: [label]]) }
       // The answer ended the question, so what the owner had chosen and typed for it in the thread goes,
       // as after the thread's own card. A refused answer, or one that was not sent, keeps it. On the Mac
-      // the question's routing identity is retired; on the phone the answer is settled, while the open
-      // thread's detail may still hold the question.
-      if isSettled(requestId) {
+      // the question's routing identity is retired; on the phone the answer was accepted, while the open
+      // thread's detail may still hold the question. One refused as already given keeps it while the
+      // question is still asked: the thread's card may have to answer again (`isClosed`).
+      if isSettled(requestId), settledAnswers[requestId]?.quiet == false {
         questionDrafts[requestId] = nil
       } else if pendingRequestTargets[requestId] == nil {
         dropDraftIfEnded(requestId)

@@ -149,6 +149,7 @@ extension WorkspaceModel {
   /// A `host.presence` event. Kept on any model, but only the phone's reads it (`hostPhase`). While
   /// the phone's link is down every host is unknown, so the last frame's hosts are forgotten.
   func applyPresence(_ event: AdapterEvent) {
+    presenceEvents += 1
     let wasConnected = hubLinkPhase == .connected
     if let link = event.presenceLink {
       hubLinkPhase = link

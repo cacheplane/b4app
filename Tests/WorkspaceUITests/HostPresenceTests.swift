@@ -245,6 +245,38 @@ import WorkspaceProtocol
     await model.disconnect()
   }
 
+  /// A snapshot is a picture of an earlier moment than an event applied while it was on its way.
+  @Test func aSnapshotDoesNotUndoLaterPresence() async throws {
+    let transport = PhoneFixture.transport()
+    let model = try await PhoneFixture.model(transport, clock: TestClock(), open: nil)
+    func snapshot(_ presence: PresenceSnapshot) throws -> ScriptedTransport.Reply {
+      .result(
+        try JSONValue(
+          encoding: EventsSnapshot.Result(
+            epoch: "scripted-epoch", sequence: 0, connections: [PhoneFixture.connection],
+            threads: [PhoneFixture.thread()], presence: presence)))
+    }
+    for old in [PresenceSnapshot(link: .connected, hosts: []), PresenceSnapshot(link: .offline, hosts: [])] {
+      transport.emit(PhoneFixture.link(.offline))
+      try await waitUntil("link down") { model.hubLinkPhase == .offline }
+      transport.script(.eventsSnapshot, [.hold])
+      let refresh = Task { try await model.refreshSnapshot() }
+      try await waitUntil("snapshot asked") { transport.heldCount(.eventsSnapshot) == 1 }
+      transport.emit(PhoneFixture.presence(online: true))
+      try await waitUntil("presence") { model.hostPhase(deviceId: "mac-1") == .connected }
+      #expect(transport.release(.eventsSnapshot, with: try snapshot(old)))
+      try await refresh.value
+      #expect(model.hostPhase(deviceId: "mac-1") == .connected)
+      #expect(model.answerLink(for: PhoneFixture.thread()) == .up)
+    }
+
+    // With nothing heard since it was asked for, a snapshot's presence stands.
+    transport.script(.eventsSnapshot, [try snapshot(PresenceSnapshot(link: .offline, hosts: []))])
+    try await model.refreshSnapshot()
+    #expect(model.hubLinkPhase == .offline && model.hostPresence.isEmpty)
+    await model.disconnect()
+  }
+
   @Test func timeInTheBackgroundDoesNotCount() {
     var now = TestClock.start
     var wait = LinkWait()

@@ -653,6 +653,8 @@ public final class WorkspaceModel {
   /// Whether the hub has said, over the link there is now, which Macs are online. It says so once right
   /// after the link comes up; until then an empty `hostPresence` means not heard, not no Mac.
   var hostPresenceIsIn = false
+  /// Counts the presence events applied, so a snapshot asked for before one does not undo it.
+  @ObservationIgnored var presenceEvents = 0
   /// The phone's own hub link, from `host.presence`; nil until reported (always, on the Mac).
   public internal(set) var hubLinkPhase: HubLinkStatus.State?
   /// Bumped when a phase may have changed with time alone, so views reading `hostPhase` redraw.
@@ -1122,6 +1124,7 @@ public final class WorkspaceModel {
   public func refreshSnapshot(settingsFirst: Bool = false) async throws {
     guard let client else { return }
     let generation = accountGeneration
+    let heardPresence = presenceEvents
     let snapshot = try await client.request(EventsSnapshot.self, EmptyParams())
     guard generation == accountGeneration else { return }
     // A read that fails, or that a set overtook, is left to `refreshViewSettings` below, as before.
@@ -1161,7 +1164,12 @@ public final class WorkspaceModel {
     activeTurns = Dictionary(
       snapshot.activeTurns.map { ($0.threadId, $0) }, uniquingKeysWith: { _, new in new })
     resolvePendingSends(with: snapshot.activeTurns)
-    if let presence = snapshot.presence { applyPresence(presence) }
+    // Events bring all the presence a snapshot holds, so once one was applied since this was asked for, the
+    // snapshot can only be behind them. While connecting, this client's events have not been applied yet,
+    // so its first snapshot always counts.
+    if let presence = snapshot.presence, link != .ready || presenceEvents == heardPresence {
+      applyPresence(presence)
+    }
     let listed = (try? await client.request(ServerList.self, EmptyParams()).servers) ?? []
     guard generation == accountGeneration else { return }
     servers = listed
