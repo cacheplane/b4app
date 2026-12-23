@@ -128,7 +128,7 @@ struct SidebarCard: View {
     model: WorkspaceModel, thread: ConversationThread, content: CardContent, refusal: ControlState? = nil
   ) -> String {
     accessibilityLabel(
-      ThreadRow.accessibilityLabel(model: model, thread: thread), reason: model.reasonLine(for: thread),
+      SidebarRow.accessibilityLabel(model: model, thread: thread), reason: model.reasonLine(for: thread),
       content: content, refusal: refusal ?? Self.refusal(of: content, model: model))
   }
 

@@ -704,14 +704,7 @@ public final class WorkspaceModel {
   /// quiet, pinned first and then newest activity first inside each (`Attention.ordered`).
   public var orderedThreads: [ConversationThread] { Attention.ordered(filtered(archived: false)) }
 
-  /// What the list draws: the threads under the connection filter, arranged by the view settings.
-  var listLayout: ListLayout {
-    ListLayout.build(
-      threads: threads.filter { connectionFilter == nil || $0.connectionId == connectionFilter },
-      environments: environments, settings: viewSettings, selection: listSelection)
-  }
-
-  /// The selected thread and its hold, as the list ranks and sizes rows by them.
+  /// The selected thread and its hold, as the list ranks rows by them.
   var listSelection: ListLayout.Selection? {
     selectedThreadId.map { ListLayout.Selection(threadId: $0, held: selectionHold) }
   }
@@ -1499,8 +1492,6 @@ public final class WorkspaceModel {
   }
 
   /// Feeds the tracker the states of the list as it now shows (`orderedThreads`, under the filters).
-  /// Stowed threads (Collapsed, Hidden) are in it: one that starts needing the owner arrives in the top
-  /// list, and one that only moves between the stowed set and the lower list changes no state.
   /// Called once per change to `threads`. `asBaseline` records the list without tracing anything: the
   /// owner's own action (Mark as Unread, a mark-read rollback, unarchiving) or a change to which
   /// threads the filter shows is not an arrival, and another thread's live trace goes on.

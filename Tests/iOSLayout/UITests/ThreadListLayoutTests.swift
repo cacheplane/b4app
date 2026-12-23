@@ -87,7 +87,8 @@ final class ThreadListLayoutTests: XCTestCase {
     XCTAssertTrue(card(app, Self.approve).disappears(within: 10), "The card went")
     XCTAssertEqual(all(app, "thread-card").count, 2, "Only that card went")
     XCTAssertEqual(tile(app, "needYou").label, "Need you, 3", "Hiding answers nothing")
-    // Once the list is still, each item is under the one before it.
+    // Once the list is still, its items are in order. A `List`'s rows never overlap, so this says nothing
+    // of what is drawn.
     Thread.sleep(forTimeInterval: 1)
     shot(app, "card-hidden")
     let items = [
@@ -95,7 +96,7 @@ final class ThreadListLayoutTests: XCTestCase {
       row(app, Self.working), row(app, Self.quiet),
     ].map(\.frame)
     for (upper, lower) in zip(items, items.dropFirst()) {
-      XCTAssertGreaterThanOrEqual(lower.minY, upper.maxY - 0.5, "\(lower) is over \(upper)")
+      XCTAssertGreaterThanOrEqual(lower.minY, upper.maxY - 0.5, "Out of order: \(lower) is above \(upper)")
     }
   }
 

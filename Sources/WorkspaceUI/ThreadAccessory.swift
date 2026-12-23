@@ -1,11 +1,11 @@
 import SwiftUI
 import WorkspaceProtocol
 
-/// One small marker in a full-size row's second line: a glyph and, optionally, a figure or a word.
+/// One small marker in a thread's row, before its time: a glyph and, optionally, a figure or a word.
 struct ThreadAccessory: Identifiable, Equatable, Sendable {
   enum Tint: Sendable { case running, danger, muted }
   var id: String
-  /// Larger is kept longer. Ties are broken by `id`, smaller first.
+  /// Larger is spoken first. Ties are broken by `id`, smaller first.
   var priority: Int
   /// An SF Symbol name.
   var symbol: String
@@ -17,71 +17,40 @@ struct ThreadAccessory: Identifiable, Equatable, Sendable {
   var spokenLabel: String
 }
 
-/// Which accessories line two has room for. Pure arithmetic on `ThreadRowMetrics`; no item is ever
-/// narrowed, the lowest priorities drop instead.
+/// How wide an accessory is: pure arithmetic on `ThreadAccessoryMetrics`. No accessory is ever narrowed.
 enum ThreadAccessoryLayout {
-  /// The least share of line two the status keeps while any accessory is drawn.
-  static let statusShare: CGFloat = 0.4
   /// JetBrains Mono's advance, in ems: every glyph is 600 of 1000 units wide.
   static let monoAdvance: CGFloat = 0.6
 
   /// One item's width: the glyph, and for a non-empty text the inner gap and `text.count` advances,
   /// times `scale` (Dynamic Type; 1 on the Mac), rounded up to a whole point.
-  static func width(of item: ThreadAccessory, metrics: ThreadRowMetrics, scale: CGFloat = 1) -> CGFloat {
-    var width = metrics.accessoryGlyph
+  static func width(
+    of item: ThreadAccessory, metrics: ThreadAccessoryMetrics, scale: CGFloat = 1
+  ) -> CGFloat {
+    var width = metrics.glyph
     if !item.text.isEmpty {
-      width += metrics.accessoryInnerGap + CGFloat(item.text.count) * monoAdvance * metrics.accessoryText
+      width += metrics.innerGap + CGFloat(item.text.count) * monoAdvance * metrics.text
     }
     return (width * scale).rounded(.up)
   }
-
-  /// The run's width: the items' widths and `accessorySpacing * scale` between them; 0 for none.
-  static func run(_ items: [ThreadAccessory], metrics: ThreadRowMetrics, scale: CGFloat = 1) -> CGFloat {
-    guard !items.isEmpty else { return 0 }
-    let widths = items.reduce(CGFloat(0)) { $0 + width(of: $1, metrics: metrics, scale: scale) }
-    return widths + CGFloat(items.count - 1) * metrics.accessorySpacing * scale
-  }
-
-  /// The accessories line two draws on a line `line` wide, leading to trailing (lowest priority
-  /// first, so the highest sits on the trailing edge and stays put as others drop).
-  /// With `reservesStatus`, the run and `columnGap` must leave the status `statusShare` of the line;
-  /// without it (accessibility text sizes, where the run has its own line) the run may fill the line.
-  static func kept(
-    _ items: [ThreadAccessory], line: CGFloat, metrics: ThreadRowMetrics, scale: CGFloat = 1,
-    reservesStatus: Bool = true
-  ) -> [ThreadAccessory] {
-    var seen = Set<String>()
-    let ordered = items.filter { seen.insert($0.id).inserted }.sorted {
-      $0.priority != $1.priority ? $0.priority > $1.priority : $0.id < $1.id
-    }
-    let budget = reservesStatus ? line * (1 - statusShare) - metrics.columnGap : line
-    var count = 0
-    while count < ordered.count,
-      run(Array(ordered.prefix(count + 1)), metrics: metrics, scale: scale) <= budget
-    {
-      count += 1
-    }
-    return Array(ordered.prefix(count).reversed())
-  }
 }
 
-/// Accessories drawn side by side, lowest priority first, each exactly its computed width: a glyph in
-/// its tint and, for a non-empty text, the text in muted mono. A full row's second line draws them, and
-/// the Mac sidebar's row before its time.
+/// Accessories drawn side by side in the order given, each exactly its computed width: a glyph in its
+/// tint and, for a non-empty text, the text in muted mono.
 struct ThreadAccessoryRun: View {
   let items: [ThreadAccessory]
-  var metrics: ThreadRowMetrics = .current
   /// Dynamic Type's scale; 1 on the Mac.
-  var scale: CGFloat = 1
+  let scale: CGFloat
+  private let metrics = ThreadAccessoryMetrics.current
 
   var body: some View {
-    HStack(spacing: metrics.accessorySpacing * scale) {
+    HStack(spacing: metrics.spacing * scale) {
       ForEach(items) { item in
-        HStack(spacing: metrics.accessoryInnerGap * scale) {
+        HStack(spacing: metrics.innerGap * scale) {
           Image(systemName: item.symbol)
-            .font(.system(size: metrics.accessoryGlyph * scale))
+            .font(.system(size: metrics.glyph * scale))
             .foregroundStyle(Self.tint(item.tint))
-            .frame(width: metrics.accessoryGlyph * scale, height: metrics.accessoryGlyph * scale)
+            .frame(width: metrics.glyph * scale, height: metrics.glyph * scale)
           if !item.text.isEmpty {
             Text(item.text)
               .font(LLAFont.rowAccessory)

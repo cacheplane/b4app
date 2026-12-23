@@ -8,12 +8,11 @@
 
   @testable import WorkspaceUI
 
-  /// The Mac sidebar's views: the plain 30 pt row, the three tiles that filter, the eased list and the
-  /// view options without the quiet threads' picker.
+  /// The Mac sidebar's views: the plain 30 pt row, the three tiles that filter and the eased list.
   @Suite(.serialized) @MainActor struct SidebarViewsTests {
     /// A row as the sidebar draws it: the column's 10 pt padding around it, 240 pt wide.
     private static func inColumn(_ row: SidebarRow) -> some View {
-      row.padding(.horizontal, ThreadRow.sidebarPadding).frame(width: LLA.Metrics.sidebarWidth)
+      row.padding(.horizontal, SidebarRow.sidebarPadding).frame(width: LLA.Metrics.sidebarWidth)
     }
 
     // MARK: Rows
@@ -53,7 +52,7 @@
       await model.disconnect()
     }
 
-    @Test func theRowSpeaksAsTheOldRowDid() async throws {
+    @Test func theRowSpeaksItsLabel() async throws {
       let model = try await ListFixture.model(extra: [ListFixture.approving])
       for id in ["approving", "unread", "busy", "quiet"] {
         let thread = try #require(model.threads.first { $0.id == id })
@@ -62,7 +61,7 @@
         defer { screen.close() }
         try await screen.until("the row") { screen.has("thread-row") }
         #expect(
-          screen.label("thread-row") == ThreadRow.accessibilityLabel(model: model, thread: thread), "\(id)")
+          screen.label("thread-row") == SidebarRow.accessibilityLabel(model: model, thread: thread), "\(id)")
         #expect(screen.value("thread-row") == model.threadState(thread).rawValue, "\(id)")
       }
       await model.disconnect()
@@ -196,7 +195,7 @@
         try await screen.until("the view") { screen.has(id) }
         return screen.label(id)
       }
-      let plain = ThreadRow.accessibilityLabel(model: model, thread: thread)
+      let plain = SidebarRow.accessibilityLabel(model: model, thread: thread)
       let row = try await label(SidebarRow(model: model, thread: thread), "thread-row")
       #expect(row == "\(plain), Wants to run a command., npm test, in /Users/dev/app, and 2 more")
       let card = SidebarCard(
@@ -207,7 +206,7 @@
       quiet.activity = nil
       #expect(
         try await label(SidebarRow(model: model, thread: quiet), "thread-row")
-          == ThreadRow.accessibilityLabel(model: model, thread: quiet))
+          == SidebarRow.accessibilityLabel(model: model, thread: quiet))
       await model.disconnect()
     }
 
@@ -460,11 +459,11 @@
           "card-approving", "card-asks", "card-failed", "gap-cards", "row-unread", "gap-working",
           "row-pinned", "row-busy", "gap-quiet", "row-quiet", "row-copy", "row-loose",
         ])
-      let rows: CGFloat = 6 * SidebarRow.height + 3 * LLA.Metrics.rowGap
+      let rows: CGFloat = 6 * SidebarRow.height + 3 * SidebarMetrics.mac.rowGap
       #expect(Self.height(model, layout) == Self.cardsHeight(model, layout) + 8 + rows + 14 + 14)
       // Filtered to the working threads: two rows.
       let working = model.sidebarLayout(filter: .working, collapsed: [])
-      #expect(Self.height(model, working) == 2 * SidebarRow.height + LLA.Metrics.rowGap)
+      #expect(Self.height(model, working) == 2 * SidebarRow.height + SidebarMetrics.mac.rowGap)
       await model.disconnect()
     }
 
@@ -485,7 +484,7 @@
         ])
       let cards = Self.cardsHeight(model, layout)
       let headings = 3 * EnvironmentHeading.height + 6 + 6
-      let rows = 3 * SidebarRow.height + LLA.Metrics.rowGap
+      let rows = 3 * SidebarRow.height + SidebarMetrics.mac.rowGap
       #expect(Self.height(model, layout) == cards + 8 + 6 + headings + rows)
       await model.disconnect()
     }
@@ -613,7 +612,7 @@
         rootView: SidebarCard(
           model: model, thread: thread, project: nil, content: model.cardContent(for: thread), edge: .rest
         )
-        .padding(.horizontal, ThreadRow.sidebarPadding)
+        .padding(.horizontal, SidebarRow.sidebarPadding)
         .frame(width: LLA.Metrics.sidebarWidth))
       host.layoutSubtreeIfNeeded()
       let card = host.fittingSize.height
@@ -622,7 +621,7 @@
           model: model, thread: thread, project: nil,
           content: .fallback(reason: model.reasonLine(for: thread)), edge: .rest
         )
-        .padding(.horizontal, ThreadRow.sidebarPadding)
+        .padding(.horizontal, SidebarRow.sidebarPadding)
         .frame(width: LLA.Metrics.sidebarWidth))
       fallback.layoutSubtreeIfNeeded()
       #expect(card > fallback.fittingSize.height)
@@ -856,7 +855,7 @@
           SidebarCard(
             model: model, thread: thread, project: nil, content: content, edge: .rest, answersHeld: held
           )
-          .padding(.horizontal, ThreadRow.sidebarPadding).frame(width: LLA.Metrics.sidebarWidth),
+          .padding(.horizontal, SidebarRow.sidebarPadding).frame(width: LLA.Metrics.sidebarWidth),
           size: CGSize(width: 240, height: 200))
         defer { screen.close() }
         try await screen.until("the card") { screen.has("thread-card") }
@@ -880,7 +879,7 @@
         let layout = model.sidebarLayout(filter: nil, collapsed: [])
         let screen = HostedScreen(
           SidebarList(model: model, layout: layout, collapsed: .constant([]), holdInterval: interval)
-            .padding(.horizontal, ThreadRow.sidebarPadding).frame(width: LLA.Metrics.sidebarWidth),
+            .padding(.horizontal, SidebarRow.sidebarPadding).frame(width: LLA.Metrics.sidebarWidth),
           size: CGSize(width: 240, height: 300))
         defer { screen.close() }
         try await screen.until("the card") { screen.has("thread-card") }
@@ -979,7 +978,7 @@
             model: model, thread: thread, project: project, content: model.cardContent(for: thread),
             edge: .rest
           )
-          .padding(.horizontal, ThreadRow.sidebarPadding)
+          .padding(.horizontal, SidebarRow.sidebarPadding)
           .frame(width: LLA.Metrics.sidebarWidth))
         host.layoutSubtreeIfNeeded()
         heights.append(host.fittingSize.height)
@@ -990,16 +989,10 @@
     private static func height(_ model: WorkspaceModel, _ layout: SidebarLayout) -> CGFloat {
       let host = NSHostingView(
         rootView: SidebarList(model: model, layout: layout, collapsed: .constant([]))
-          .padding(.horizontal, ThreadRow.sidebarPadding)
+          .padding(.horizontal, SidebarRow.sidebarPadding)
           .frame(width: LLA.Metrics.sidebarWidth))
       host.layoutSubtreeIfNeeded()
       return host.fittingSize.height
-    }
-
-    // MARK: View options
-
-    @Test func theMacMenuHasNoQuietThreadsPicker() {
-      #expect(!ViewOptions.showsQuietThreads)
     }
   }
 
@@ -1019,7 +1012,7 @@
         if shown.row { SidebarRow(model: model, thread: thread, onHover: onHover) }
         Spacer(minLength: 0)
       }
-      .padding(.horizontal, ThreadRow.sidebarPadding).frame(width: LLA.Metrics.sidebarWidth)
+      .padding(.horizontal, SidebarRow.sidebarPadding).frame(width: LLA.Metrics.sidebarWidth)
     }
   }
 
@@ -1049,7 +1042,7 @@
         model: model, layout: model.sidebarLayout(filter: nil, collapsed: []), collapsed: .constant([]),
         holdInterval: holdInterval
       )
-      .padding(.horizontal, ThreadRow.sidebarPadding).frame(width: LLA.Metrics.sidebarWidth)
+      .padding(.horizontal, SidebarRow.sidebarPadding).frame(width: LLA.Metrics.sidebarWidth)
       .frame(maxHeight: .infinity, alignment: .top)
       .environment(peek)
     }

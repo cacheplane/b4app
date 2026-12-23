@@ -1,7 +1,7 @@
 import Foundation
 import WorkspaceProtocol
 
-/// The three filters the Mac sidebar's tiles apply to its list.
+/// The three filters the count tiles apply to the thread list.
 enum SidebarFilter: String, CaseIterable, Sendable {
   case needYou, working, finished
 
@@ -42,7 +42,7 @@ enum SidebarFilter: String, CaseIterable, Sendable {
   }
 }
 
-/// What the Mac sidebar draws, as one flat list of items from the threads and the settings: the cards
+/// What the sidebar draws, as one flat list of items from the threads and the settings: the cards
 /// for the threads that need the owner, then the rows in their sections or under their project
 /// headings, the gaps between them, and the counts the tiles show. The views only draw it.
 struct SidebarLayout: Equatable {

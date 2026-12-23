@@ -6,12 +6,13 @@ import WorkspaceProtocol
 /// accessibility text sizes the title wraps to three lines, with the rest on its first. The mark never
 /// pulses and the title neither shimmers nor fades, so the working mark's turn is the row's only motion.
 /// The title is medium, and the time in ink, while the thread needs the owner (`Attention.needsOwner`).
-/// It selects, opens, speaks and offers its actions as `ThreadRow` does; the status phrase is spoken,
-/// not drawn. It reports the pointer, its click and its place for the window's popover. The popover is
-/// the Mac's, so there alone the row offers "Show details" and what the popover's buttons do as its
-/// accessibility actions, and while those answer the thread's request it speaks its card's label, so
-/// what they answer, and a refusal, is heard. While a thread covers the list it reads neither the selection
-/// nor the open thread, which change as the thread's pager moves: its frames depend on it.
+/// It opens its thread and offers the thread's actions (`threadRowActions`); its pin, state, status phrase
+/// and connection are spoken, not drawn. It reports the pointer, its click and its place for the window's
+/// popover. The popover is the Mac's, so there alone the row offers "Show details" and what the popover's
+/// buttons do as its accessibility actions, and while those answer the thread's request it speaks its
+/// card's label, so what they answer, and a refusal, is heard. While a thread covers the list it reads
+/// neither the selection nor the open thread, which change as the thread's pager moves: its frames depend
+/// on it.
 struct SidebarRow: View {
   @Bindable var model: WorkspaceModel
   let thread: ConversationThread
@@ -21,7 +22,7 @@ struct SidebarRow: View {
   @Environment(\.listPresence) private var presence
   @Environment(\.dynamicTypeSize) private var typeSize
   /// What the task marker's text has grown by; 1 on the Mac.
-  @ScaledMetric(relativeTo: ThreadRowMetrics.current.accessoryStyle) private var accessoryScale: CGFloat = 1
+  @ScaledMetric(relativeTo: ThreadAccessoryMetrics.current.style) private var accessoryScale: CGFloat = 1
   /// The pointer is over the row.
   @State private var hovering = false
   /// Holds the answers among the row's accessibility actions after what they answer changes.
@@ -55,6 +56,21 @@ struct SidebarRow: View {
   /// The Mac's, by name, for its tests; the row draws by `metrics`.
   static let height = SidebarMetrics.mac.rowHeight
 
+  #if os(macOS)
+    /// The horizontal padding the sidebar puts around the list (`SidebarView`); the row reaches past it to
+    /// its own fill inset.
+    static let sidebarPadding: CGFloat = 10
+    /// The fill's inset from the sidebar's edges: it spans x 8–232 of the 240 pt column.
+    static let fillInset = sidebarPadding + SidebarMetrics.mac.fillPadding
+    /// The mark's and the time's inset inside the fill.
+    static let contentInset = SidebarMetrics.mac.contentInset
+  #endif
+
+  /// The fill's strength, of `surfaceRaised`: full when selected, 60% under the pointer, else none.
+  static func fillOpacity(selected: Bool, hovering: Bool) -> Double {
+    selected ? 1 : hovering ? 0.6 : 0
+  }
+
   static func titleWeight(needsOwner: Bool) -> Font.Weight { needsOwner ? .medium : .regular }
 
   static func timeIsInk(needsOwner: Bool) -> Bool { needsOwner }
@@ -73,7 +89,7 @@ struct SidebarRow: View {
     #else
       let label =
         covered
-        ? thread.title : ThreadRow.accessibilityLabel(model: model, thread: thread, accessories: accessories)
+        ? thread.title : Self.accessibilityLabel(model: model, thread: thread, accessories: accessories)
     #endif
     Button {
       open()
@@ -103,7 +119,7 @@ struct SidebarRow: View {
       .background(
         RoundedRectangle(cornerRadius: LLA.Radius.input, style: .continuous)
           .fill(
-            LLA.Color.surfaceRaised.opacity(ThreadRow.fillOpacity(selected: selected, hovering: hovering)))
+            LLA.Color.surfaceRaised.opacity(Self.fillOpacity(selected: selected, hovering: hovering)))
       )
       // On the fill's frame, so the trace follows its rounded edge.
       .arrivalTrace(
@@ -139,6 +155,34 @@ struct SidebarRow: View {
     .threadRowActions(model: model, thread: thread, swipes: true)
   }
 
+  /// What the row says: whether it is pinned, the title, the state its mark draws, the reason it sits
+  /// where it does, every accessory (highest priority first), the connection, and the connection's
+  /// trouble when it is offline or errored. The state is left out where the reason already starts with
+  /// it ("Failed 3 min. ago").
+  static func accessibilityLabel(
+    model: WorkspaceModel, thread: ConversationThread, accessories: [ThreadAccessory]
+  ) -> String {
+    var parts = thread.pinned ? ["Pinned"] : []
+    parts.append(thread.title.isEmpty ? "Untitled" : thread.title)
+    let spoken = model.state(of: thread).spokenLabel
+    let reason = model.reasonLine(for: thread)
+    if !reason.hasPrefix(spoken) { parts.append(spoken) }
+    parts.append(reason)
+    let ordered = accessories.sorted {
+      $0.priority != $1.priority ? $0.priority > $1.priority : $0.id < $1.id
+    }
+    parts.append(contentsOf: ordered.map(\.spokenLabel))
+    parts.append(model.connection(id: thread.connectionId)?.label ?? "Unknown connection")
+    let state = model.threadState(thread)
+    if [.reconnecting, .error, .unknown, .stopping].contains(state) { parts.append(state.label) }
+    return parts.joined(separator: ", ")
+  }
+
+  /// The label with the thread's own accessories (`model.accessories(for:)`).
+  static func accessibilityLabel(model: WorkspaceModel, thread: ConversationThread) -> String {
+    accessibilityLabel(model: model, thread: thread, accessories: model.accessories(for: thread))
+  }
+
   private func open() {
     onClick()
     model.openFromSidebar(thread, showDetail: showDetail)
@@ -150,7 +194,7 @@ struct SidebarRow: View {
       if case .ask(let card) = content.body {
         return SidebarCard.accessibilityLabel(model: model, thread: thread, content: card)
       }
-      return ThreadRow.accessibilityLabel(model: model, thread: thread, accessories: accessories)
+      return Self.accessibilityLabel(model: model, thread: thread, accessories: accessories)
     }
 
     /// The words of the refused answer to the request the popover shows, which the row speaks.

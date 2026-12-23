@@ -27,10 +27,7 @@ import WorkspaceProtocol
     let model = try await ListFixture.model(transport)
     transport.emit(try .viewSettingsChanged(ViewSettings(arrangement: .byEnvironment)))
     try await waitUntil("by environment") { model.viewSettings.arrangement == .byEnvironment }
-    guard case .byEnvironment(let groups) = model.listLayout.body else {
-      Issue.record("By environment: \(model.listLayout.body)")
-      return
-    }
+    let groups = model.sidebarLayout(filter: nil, collapsed: []).groups
     // Docs has no live threads, so no heading; "No folder" is last.
     #expect(groups.map(\.title) == ["b4app", "Marketing site", "No folder"])
     model.selectedThreadId = "asks"
@@ -59,7 +56,6 @@ import WorkspaceProtocol
     #expect(!EnvironmentHeading.hoverTakesMarkColumn(hasEditButton: false, newThreadEnabled: false))
     let group = ListLayout.Group(id: "p", title: "Docs", environmentId: "p", threads: [])
     #expect(EnvironmentHeading.newThreadTitle(group) == "New thread in Docs")
-    #expect(EnvironmentHeading.groupGap == 8)
     #if os(macOS)
       #expect(EnvironmentHeading.height == 28)
     #endif
@@ -67,32 +63,18 @@ import WorkspaceProtocol
 
   @Test func theListIsNeedsYouFirstByDefaultWithoutAPinnedGroup() async throws {
     let model = try await ListFixture.model()
-    guard case .needsYouFirst(let top, let lower) = model.listLayout.body else {
-      Issue.record("the default arrangement: \(model.listLayout.body)")
-      return
-    }
-    #expect(top.map(\.id) == ["asks", "failed", "unread"])
-    // The pinned working thread leads the working threads; it is not lifted above the top list.
-    guard case .rows(let rows) = lower else {
-      Issue.record("Shown: \(lower)")
-      return
-    }
-    #expect(rows.map(\.id) == ["pinned", "busy", "quiet", "copy", "loose"])
-    #expect(model.listLayout.archived.isEmpty)
+    func ids() -> [String] { model.sidebarLayout(filter: nil, collapsed: []).items.map(\.id) }
+    // The pinned working thread leads the working threads; it is not lifted above the threads that need
+    // the owner or have finished.
+    #expect(
+      ids() == [
+        "card-asks", "card-failed", "gap-cards", "row-unread", "gap-working", "row-pinned", "row-busy",
+        "gap-quiet", "row-quiet", "row-copy", "row-loose",
+      ])
 
-    // The connection filter narrows both lists.
+    // The connection filter narrows every section.
     model.connectionFilter = "c2"
-    #expect(
-      model.listLayout.body
-        == .needsYouFirst(top: [], lower: .rows(rows.filter { $0.connectionId == "c2" })))
-  }
-
-  @Test func theStowedRowSpeaksItsTextAndWhatItDoes() {
-    #expect(
-      StowedThreadsRow.accessibilityLabel(ListLayout.collapsedLabel(count: 9, working: 2))
-        == "9 more, 2 working, Show threads that don't need you")
-    #expect(
-      StowedThreadsRow.accessibilityLabel("2 working") == "2 working, Show threads that don't need you")
+    #expect(ids() == ["row-busy", "gap-quiet", "row-copy"])
   }
 
   /// A tiny mark (the tab strip's) is drawn in an 8 pt box, a regular one in 12, in every state (quiet
@@ -104,23 +86,6 @@ import WorkspaceProtocol
       let regular = NSHostingView(rootView: ThreadMark(state: state, animated: false)).fittingSize
       #expect(regular == CGSize(width: 12, height: 12), "\(state)")
     }
-    #expect(ThreadListView.gap == 24)
-  }
-
-  /// C5: 1 pt of space between consecutive rows in every list of the sidebar; a section gap (24 pt, 8 pt,
-  /// or none after a heading) replaces it above a list's first row, never adds to it.
-  @Test func rowsHaveAHairlineGapThatASectionGapReplaces() {
-    #expect(LLA.Metrics.rowGap == 1)
-    #expect(ThreadListView.gapAbove(isFirst: false, sectionGap: 0) == 1)
-    #expect(ThreadListView.gapAbove(isFirst: false, sectionGap: 24) == 1)
-    #expect(ThreadListView.gapAbove(isFirst: true, sectionGap: 24) == 24)
-    #expect(ThreadListView.gapAbove(isFirst: true, sectionGap: 0) == 0)
-    // The one-line row heights are unchanged.
-    #if os(macOS)
-      #expect(LLA.Metrics.threadRow == 28)
-    #else
-      #expect(LLA.Metrics.threadRow == 44)
-    #endif
   }
 
   @Test func environmentNameIsTheDisplayNameAndNilForOther() async throws {
@@ -154,14 +119,14 @@ import WorkspaceProtocol
     let label = try #require(model.connection(id: asks.connectionId)?.label)
     #expect(model.state(of: asks) == .reply)
     #expect(
-      ThreadRow.accessibilityLabel(model: model, thread: asks)
+      SidebarRow.accessibilityLabel(model: model, thread: asks)
         == "\(asks.title), Needs your reply, \(model.reasonLine(for: asks)), \(label)")
     var pinned = asks
     pinned.pinned = true
-    #expect(ThreadRow.accessibilityLabel(model: model, thread: pinned).hasPrefix("Pinned, \(asks.title), "))
+    #expect(SidebarRow.accessibilityLabel(model: model, thread: pinned).hasPrefix("Pinned, \(asks.title), "))
     var untitled = asks
     untitled.title = ""
-    #expect(ThreadRow.accessibilityLabel(model: model, thread: untitled).hasPrefix("Untitled, "))
+    #expect(SidebarRow.accessibilityLabel(model: model, thread: untitled).hasPrefix("Untitled, "))
   }
 
   @Test func diagnosticsWordsTheUploadCounts() {

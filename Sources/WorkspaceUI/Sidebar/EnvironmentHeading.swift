@@ -17,15 +17,14 @@ enum CollapsedEnvironments {
 /// and a new-thread button takes the mark's column. On the phone a long press offers "New thread here".
 /// Either opens the composer in the group's environment, or with no folder under "No folder". A collapsed
 /// group shows its roll-up at the trailing edge: the roll-up's mark, which never pulses, and its time.
-/// Given no roll-up it shows its most urgent thread's mark, acknowledged (not pulsing) only when every
-/// thread in that state is.
+/// Without one (every thread in it is quiet) it shows no mark.
 struct EnvironmentHeading: View {
   @Bindable var model: WorkspaceModel
   let group: ListLayout.Group
   let isCollapsed: Bool
   /// The roll-up (`SidebarLayout`): while collapsed, its thread's mark, and that thread's time before it
-  /// when it needs the owner, in place of the group's most urgent mark. `ThreadListView` passes none.
-  var rollup: SidebarLayout.Rollup? = nil
+  /// when it needs the owner.
+  let rollup: SidebarLayout.Rollup?
   let toggle: () -> Void
   @Environment(\.sidebarMetrics) private var metrics
   /// What the text has grown by; 1 on the Mac.
@@ -34,8 +33,6 @@ struct EnvironmentHeading: View {
     @State private var hovering = false
   #endif
 
-  /// Between one group's last row and the next heading.
-  static let groupGap: CGFloat = LLA.Space.s
   static let height = SidebarMetrics.current.headingHeight
 
   static func newThreadTitle(_ group: ListLayout.Group) -> String { "New thread in \(group.title)" }
@@ -84,7 +81,7 @@ struct EnvironmentHeading: View {
     #endif
     .padding(.horizontal, min(metrics.fillPadding, 0))
     .accessibilityLabel(group.title)
-    .accessibilityValue(Self.accessibilityValue(isCollapsed: isCollapsed, mostUrgent: group.mostUrgent))
+    .accessibilityValue(Self.accessibilityValue(isCollapsed: isCollapsed, mostUrgent: rollup?.state))
     .accessibilityIdentifier("environment-header")
     #if os(macOS)
       // The hover buttons are out of reach of VoiceOver and the keyboard; the heading offers the same.
@@ -116,7 +113,7 @@ struct EnvironmentHeading: View {
       hasEditButton: group.environmentId != nil, newThreadEnabled: model.newThreadEntryReason == nil)
   }
 
-  /// The heading's trailing edge: the roll-up while collapsed and given one, else `mark`.
+  /// The heading's trailing edge: the roll-up while collapsed and given one, else the mark's empty place.
   @ViewBuilder private var trailing: some View {
     if isCollapsed, let rollup {
       HStack(spacing: LLA.Space.s) {
@@ -131,16 +128,8 @@ struct EnvironmentHeading: View {
         ThreadMark(state: rollup.state, acknowledged: true)
       }
     } else {
-      mark
+      ThreadMark(state: .quiet)
     }
-  }
-
-  /// A collapsed group's most urgent mark; quiet, or an expanded group, draws nothing and keeps the
-  /// box's place.
-  private var mark: some View {
-    let state = isCollapsed ? group.mostUrgent ?? .quiet : .quiet
-    let acknowledged = group.threads.allSatisfy { model.state(of: $0) != state || model.isAcknowledged($0) }
-    return ThreadMark(state: state, acknowledged: acknowledged)
   }
 
   private func openNewThread() {
@@ -163,7 +152,7 @@ struct EnvironmentHeading: View {
         // The marks' column stays the mark's when no enabled button takes it.
         if !takesMarkColumn { Color.clear.frame(width: TopBarButton.side, height: TopBarButton.side) }
       }
-      .padding(.trailing, ThreadRow.contentInset + LLA.Metrics.mark / 2 - TopBarButton.side / 2)
+      .padding(.trailing, SidebarRow.contentInset + LLA.Metrics.mark / 2 - TopBarButton.side / 2)
     }
 
     private func hoverButton(

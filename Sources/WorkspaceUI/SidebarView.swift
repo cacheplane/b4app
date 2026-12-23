@@ -115,7 +115,7 @@ struct SidebarView: View {
             SidebarErrorBanner(model: model)
             SidebarList(model: model, layout: layout, collapsed: collapsed, around: aroundTheList)
           }
-          .padding(.horizontal, ThreadRow.sidebarPadding)
+          .padding(.horizontal, SidebarRow.sidebarPadding)
           // The gap under the tiles is inside the scroll view, so the first card's upper shadow and glow
           // are drawn whole rather than cut at the scroll view's top edge.
           .padding(.top, SidebarMetrics.mac.tilesGap)
@@ -264,37 +264,12 @@ struct SidebarActionRow: View {
 /// The view-options menu's words and rules, apart from the view so they can be tested (decision 11).
 enum ViewOptions {
   static let arrangements = ViewSettings.Arrangement.allCases
-  static let quietThreads = ViewSettings.QuietThreads.allCases
-  /// The heading of the three ways of drawing the threads that do not need the owner.
-  static let quietThreadsTitle = "Threads that don\u{2019}t need you"
-  /// Whether the menu offers them: the phone's list reads the setting; the Mac's list does not.
-  static var showsQuietThreads: Bool {
-    #if os(macOS)
-      false
-    #else
-      true
-    #endif
-  }
 
   static func title(_ arrangement: ViewSettings.Arrangement) -> String {
     switch arrangement {
     case .needsYouFirst: return "Needs you first"
     case .byEnvironment: return "By environment"
     }
-  }
-
-  static func title(_ quietThreads: ViewSettings.QuietThreads) -> String {
-    switch quietThreads {
-    case .shown: return "Shown"
-    case .collapsed: return "Collapsed"
-    case .hidden: return "Hidden"
-    }
-  }
-
-  /// "By environment" draws every thread in its environment's group, so how quiet threads are drawn does
-  /// not apply and its items are disabled.
-  static func quietThreadsDisabled(_ settings: ViewSettings) -> Bool {
-    settings.arrangement == .byEnvironment
   }
 
   /// The Mac's "Environments" submenu: every environment, with threads or not, by display name ignoring
@@ -311,11 +286,11 @@ enum ViewOptions {
 }
 
 /// The list's view options, a menu behind a toolbar button on both platforms (decision 11): Arrange,
-/// "Threads that don't need you" (the phone's only), "Show archived", and the connection filter. On
-/// the Mac it is the top bar's view-options button (`TopBarButton.viewOptions`), with an "Edit
-/// Environment" submenu last that opens an environment's form (D-212), the way to one under "Needs you
-/// first"; on the iPhone the navigation bar's button, which keeps Edit Environment at its foot. The items
-/// check the stored values; choosing one writes it for every device.
+/// "Show archived", and the connection filter. On the Mac it is the top bar's view-options button
+/// (`TopBarButton.viewOptions`), with an "Edit Environment" submenu last that opens an environment's form
+/// (D-212), the way to one under "Needs you first"; on the iPhone the navigation bar's button, which keeps
+/// Edit Environment at its foot. The items check the stored values; choosing one writes it for every
+/// device.
 struct MoreMenu: View {
   @Bindable var model: WorkspaceModel
 
@@ -325,13 +300,6 @@ struct MoreMenu: View {
         ForEach(ViewOptions.arrangements, id: \.self) { Text(ViewOptions.title($0)).tag($0) }
       }
       .pickerStyle(.inline)
-      if ViewOptions.showsQuietThreads {
-        Picker(ViewOptions.quietThreadsTitle, selection: quietThreads) {
-          ForEach(ViewOptions.quietThreads, id: \.self) { Text(ViewOptions.title($0)).tag($0) }
-        }
-        .pickerStyle(.inline)
-        .disabled(ViewOptions.quietThreadsDisabled(model.viewSettings))
-      }
       Divider()
       Toggle("Show archived", isOn: showArchived)
       connectionPicker
@@ -367,12 +335,6 @@ struct MoreMenu: View {
     Binding(
       get: { model.viewSettings.arrangement },
       set: { value in Task { await model.setArrangement(value) } })
-  }
-
-  private var quietThreads: Binding<ViewSettings.QuietThreads> {
-    Binding(
-      get: { model.viewSettings.quietThreads },
-      set: { value in Task { await model.setQuietThreads(value) } })
   }
 
   private var showArchived: Binding<Bool> {

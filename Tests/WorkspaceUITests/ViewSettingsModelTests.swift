@@ -309,13 +309,9 @@ import WorkspaceProtocol
     await phone.disconnect()
   }
 
-  @Test func quietThreadsIsDisabledByEnvironment() {
-    #expect(!ViewOptions.quietThreadsDisabled(ViewSettings()))
-    #expect(!ViewOptions.quietThreadsDisabled(ViewSettings(quietThreads: .hidden)))
-    #expect(ViewOptions.quietThreadsDisabled(ViewSettings(arrangement: .byEnvironment)))
-    #expect(ViewOptions.title(.needsYouFirst) == "Needs you first")
-    #expect(ViewOptions.title(.byEnvironment) == "By environment")
-    #expect(ViewOptions.quietThreads.map(ViewOptions.title) == ["Shown", "Collapsed", "Hidden"])
+  @Test func theMenuOffersTheTwoArrangements() {
+    #expect(ViewOptions.arrangements == [.needsYouFirst, .byEnvironment])
+    #expect(ViewOptions.arrangements.map(ViewOptions.title) == ["Needs you first", "By environment"])
   }
 
   @Test func signingOutForgetsTheSettings() async throws {
