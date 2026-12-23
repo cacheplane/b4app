@@ -51,19 +51,19 @@ struct SidebarView: View {
         .onDisappear {
           guard model.tabsEnabled else { return }
           hiddenList = list
-          presence.update(covered: true, now: model.now())
+          updatePresence { $0.update(covered: true, now: model.now()) }
         }
         .onAppear {
           hiddenList = nil
-          presence.update(covered: false, now: model.now())
+          updatePresence { $0.update(covered: false, now: model.now()) }
         }
         // Not left to `onAppear`: a list beside its thread is never held.
         .onChange(of: model.tabsEnabled) { _, compact in
-          presence.update(compact: compact, now: model.now())
+          updatePresence { $0.update(compact: compact, now: model.now()) }
           if !presence.covered { hiddenList = nil }
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
-          presence.update(active: phase == .active, now: model.now())
+          updatePresence { $0.update(active: phase == .active, now: model.now()) }
         }
         // On "Connect your Mac" too, so the account can still be left from there.
         .toolbar {
@@ -152,6 +152,14 @@ struct SidebarView: View {
         footer: AccountNotices.shown(in: model))
     }
   #else
+    /// Changes `presence`, and tells the model, which reads no brief while a thread covers the list.
+    private func updatePresence(_ change: (inout ListPresence) -> Void) {
+      var changed = presence
+      change(&changed)
+      presence = changed
+      model.listCovered = changed.covered
+    }
+
     // The phone uses a List: rows need swipe actions, and the split view collapses to one column there.
     // The view options and search are in the navigation bar; the search button opens the Search sheet, so
     // no field sits above the list. New thread is the field at the bottom.

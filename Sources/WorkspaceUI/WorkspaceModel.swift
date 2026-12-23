@@ -548,6 +548,10 @@ public final class WorkspaceModel {
   @ObservationIgnored var detailedBriefReads: Set<String> = []
   /// The key a brief read failed at: not read again until the key changes or the model reconciles.
   @ObservationIgnored var briefFailures: [String: BriefKey] = [:]
+  /// A thread covers the phone's list, so no brief is read; the list returning reads what changed.
+  @ObservationIgnored var listCovered = false {
+    didSet { if oldValue, !listCovered { refreshBriefs() } }
+  }
   /// How many popovers show each thread; a thread none shows has no entry.
   @ObservationIgnored var peeks: [String: Int] = [:]
   /// The registration offered after "No passkey for …", until Create account or Cancel.
