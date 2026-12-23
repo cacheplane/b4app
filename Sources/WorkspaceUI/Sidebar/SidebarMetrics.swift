@@ -3,7 +3,8 @@ import SwiftUI
 /// The thread list's numbers: its gaps, tiles, cards, rows and headings, in points at the default text
 /// size. Both platforms draw the same `SidebarLayout`, each at its own sizes; `current` is this
 /// platform's. The views read them from the environment (`\.sidebarMetrics`), so a test on the Mac can
-/// draw the phone's.
+/// draw the phone's. On the phone the text, the lines it is set on and the marks all grow by the body
+/// style's factor, so they keep their proportions; spaces do not grow.
 struct SidebarMetrics: Equatable, Sendable {
   // MARK: Gaps
 
@@ -29,9 +30,14 @@ struct SidebarMetrics: Equatable, Sendable {
   var tilesGap: CGFloat
   var tileRadius: CGFloat
   var tilePadding: EdgeInsets
-  /// The count's and the label's text sizes.
+  /// The height of the line with the mark leading and the count trailing; nil where the count follows
+  /// the mark, on a line as tall as its text.
+  var tileLine: CGFloat?
+  /// The count's and the label's text sizes, and how small a label that does not fit is drawn, as a
+  /// share of its size, before it is cut.
   var tileCount: CGFloat
   var tileLabel: CGFloat
+  var tileLabelScale: CGFloat
 
   // MARK: Columns
 
@@ -41,7 +47,8 @@ struct SidebarMetrics: Equatable, Sendable {
   var fillPadding: CGFloat
   /// From a row's fill to its mark and its time.
   var contentInset: CGFloat
-  /// The width a mark is centred in, and the space from it to the title.
+  /// The width a mark is centred in, and the space from it to the title, which is also the space between
+  /// the title, the task marker and the time.
   var markSlot: CGFloat
   var markGap: CGFloat
 
@@ -78,26 +85,34 @@ struct SidebarMetrics: Equatable, Sendable {
   var timeSize: CGFloat
   var headingHeight: CGFloat
   var headingSize: CGFloat
+  /// From a heading's name to its chevron.
+  var chevronGap: CGFloat
+  /// Whether a heading always draws its chevron, rather than only under the pointer.
+  var chevronStays: Bool
 
   static let mac = SidebarMetrics(
     cardsGap: 8, sectionGap: 14, archivedGap: 24, rowGap: 1, headingSpace: 6, emptySpace: 22, emptySize: 12,
     tilesSide: 12, tilesSpacing: 6, tilesGap: 12, tileRadius: 10,
-    tilePadding: EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10), tileCount: 18, tileLabel: 10.5,
+    tilePadding: EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10), tileLine: nil, tileCount: 18,
+    tileLabel: 10.5, tileLabelScale: 1,
     fillPadding: -2, contentInset: 8, markSlot: 12, markGap: 8,
     cardRadius: 10, cardPadding: 11, cardGap: 6, headerLine: 18, askSize: 11.5, askLine: 16, askSpacing: 2,
     projectSize: 10.5, projectLine: 14, projectSpacing: 2, buttonsSpacing: 8, buttonHeight: 24,
     buttonSize: 11.5, buttonsFill: false, hidesByButton: true,
-    rowHeight: 30, titleSize: 13, timeSize: 10.5, headingHeight: 28, headingSize: 12)
+    rowHeight: 30, titleSize: 13, timeSize: 10.5, headingHeight: 28, headingSize: 12, chevronGap: 4,
+    chevronStays: false)
 
   static let phone = SidebarMetrics(
     cardsGap: 16, sectionGap: 16, archivedGap: 24, rowGap: 0, headingSpace: 0, emptySpace: 44, emptySize: 14,
     tilesSide: 16, tilesSpacing: 8, tilesGap: 14, tileRadius: 14,
-    tilePadding: EdgeInsets(top: 10, leading: 12, bottom: 9, trailing: 12), tileCount: 22, tileLabel: 12.5,
+    tilePadding: EdgeInsets(top: 10, leading: 12, bottom: 9, trailing: 12), tileLine: 26, tileCount: 22,
+    tileLabel: 12.5, tileLabelScale: 0.8,
     fillPadding: 16, contentInset: 12, markSlot: 14, markGap: 9,
     cardRadius: 18, cardPadding: 12, cardGap: 10, headerLine: 22, askSize: 15, askLine: 20, askSpacing: 4,
     projectSize: 12.5, projectLine: 16, projectSpacing: 3, buttonsSpacing: 12, buttonHeight: 44,
     buttonSize: 15, buttonsFill: true, hidesByButton: false,
-    rowHeight: 44, titleSize: 17, timeSize: 12.5, headingHeight: 44, headingSize: 14)
+    rowHeight: 44, titleSize: 17, timeSize: 12.5, headingHeight: 44, headingSize: 14, chevronGap: 6,
+    chevronStays: true)
 
   static var current: SidebarMetrics {
     #if os(iOS)

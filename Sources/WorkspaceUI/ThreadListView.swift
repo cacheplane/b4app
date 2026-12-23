@@ -3,16 +3,6 @@ import WorkspaceProtocol
 
 // MARK: - Presentation logic
 
-/// The collapsed "By environment" groups' ids (`ListLayout.Group.id`), kept as one comma-joined string
-/// in `@SceneStorage` (per device and window, never synced; decision 13).
-enum CollapsedEnvironments {
-  static func parse(_ raw: String) -> Set<String> {
-    Set(raw.split(separator: ",").map(String.init))
-  }
-
-  static func encode(_ ids: Set<String>) -> String { ids.sorted().joined(separator: ",") }
-}
-
 extension WorkspaceModel {
   /// The display name of the environment a thread belongs to; nil for "No folder".
   func environmentName(for thread: ConversationThread) -> String? {
@@ -381,6 +371,9 @@ struct FlatThreadRows: View {
             if isCollapsed { next.remove(group.id) } else { next.insert(group.id) }
             collapsedRaw = CollapsedEnvironments.encode(next)
           }
+          #if os(iOS)
+            .environment(\.sidebarMetrics, Self.headingMetrics)
+          #endif
           .modifier(PhoneRowChrome(gap: group.id == groups.first?.id ? 0 : EnvironmentHeading.groupGap))
           if !isCollapsed { rows(group.threads, gap: 0) }
         }
@@ -395,6 +388,16 @@ struct FlatThreadRows: View {
     }
     .deleteThreadAlert(model: model, thread: $deleting)
   }
+
+  #if os(iOS)
+    /// The heading's numbers in this list, whose rows are inset by 6 pt and start their titles
+    /// `ThreadRow.contentInset` inside that: its name starts where they do.
+    private static let headingMetrics: SidebarMetrics = {
+      var metrics = SidebarMetrics.phone
+      metrics.fillPadding = ThreadRow.contentInset - metrics.contentInset
+      return metrics
+    }()
+  #endif
 
   /// Rows with their swipe actions; `gap` opens above the first, the hairline row gap above the others.
   private func rows(_ threads: [ConversationThread], gap: CGFloat) -> some View {
@@ -459,179 +462,4 @@ struct FlatThreadList: View {
       .scrollContentBackground(.hidden)
       .environment(\.defaultMinListRowHeight, LLA.Metrics.row)
   }
-}
-
-// MARK: - By environment
-
-/// A "By environment" group's heading (decision 9): the name at 12 pt, weight 500, muted, where thread
-/// titles start; no count and no rule. A 28 pt row on the Mac, 44 on the phone. Activating it collapses
-/// or expands the group. On the phone a collapsed group shows its most urgent thread's mark in the
-/// marks' column, acknowledged (not pulsing) only when every thread in that state is; on the Mac it shows
-/// the roll-up's mark, which never pulses, and its time. On the Mac, under the pointer, the name turns
-/// ink, a chevron appears beside it, and a new-thread button takes the mark's column; on the phone a
-/// long press offers "New thread here". Either opens the composer in the group's environment, or with
-/// no folder under "No folder".
-struct EnvironmentHeading: View {
-  @Bindable var model: WorkspaceModel
-  let group: ListLayout.Group
-  let isCollapsed: Bool
-  /// The Mac's roll-up (`SidebarLayout`): while collapsed, its thread's mark, and that thread's time
-  /// before it when it needs the owner, in place of the group's most urgent mark. The phone passes none.
-  var rollup: SidebarLayout.Rollup? = nil
-  let toggle: () -> Void
-  #if os(macOS)
-    @State private var hovering = false
-  #endif
-
-  /// Between one group's last row and the next heading.
-  static let groupGap: CGFloat = LLA.Space.s
-  #if os(macOS)
-    static let height: CGFloat = 28
-  #else
-    static let height: CGFloat = 44
-  #endif
-
-  static func newThreadTitle(_ group: ListLayout.Group) -> String { "New thread in \(group.title)" }
-  static func editTitle(_ group: ListLayout.Group) -> String { "Edit \(group.title)" }
-
-  /// "expanded", or "collapsed" and the spoken label of the group's most urgent state; an all-quiet
-  /// group draws no mark (the quiet mark is hidden from VoiceOver), so it is "collapsed" alone.
-  static func accessibilityValue(isCollapsed: Bool, mostUrgent: ThreadState?) -> String {
-    guard isCollapsed else { return "expanded" }
-    let mark = mostUrgent.flatMap { $0 == .quiet ? nil : $0.spokenLabel }
-    return ["collapsed", mark].compactMap { $0 }.joined(separator: ", ")
-  }
-
-  /// Whether the hover buttons put an enabled button in the marks' column, hiding the mark: the edit
-  /// button (an environment's last), or "No folder"'s new-thread button while new thread is allowed.
-  /// A disabled new-thread button moves left of the column instead, so the mark stays.
-  static func hoverTakesMarkColumn(hasEditButton: Bool, newThreadEnabled: Bool) -> Bool {
-    hasEditButton || newThreadEnabled
-  }
-
-  var body: some View {
-    Button(action: toggle) {
-      HStack(spacing: LLA.Space.xs) {
-        Text(group.title)
-          .font(LLAFont.sans(12, weight: .medium, relativeTo: .caption))
-          .foregroundStyle(highlighted ? LLA.Color.ink : LLA.Color.muted)
-          .lineLimit(1)
-        if highlighted {
-          Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-            .font(.system(size: 9, weight: .semibold))
-            .foregroundStyle(LLA.Color.ink)
-        }
-        Spacer(minLength: LLA.Space.s)
-        trailing.opacity(highlighted && takesMarkColumn ? 0 : 1)
-      }
-      .padding(.horizontal, ThreadRow.contentInset)
-      .frame(minHeight: Self.height)
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    #if os(macOS)
-      .overlay(alignment: .trailing) { if hovering { hoverButtons } }
-      .onHover { hovering = $0 }
-      .padding(.horizontal, ThreadRow.fillInset - ThreadRow.sidebarPadding)
-    #endif
-    .accessibilityLabel(group.title)
-    .accessibilityValue(Self.accessibilityValue(isCollapsed: isCollapsed, mostUrgent: group.mostUrgent))
-    .accessibilityIdentifier("environment-header")
-    #if os(macOS)
-      // The hover buttons are out of reach of VoiceOver and the keyboard; the heading offers the same.
-      .accessibilityAction(named: Self.newThreadTitle(group)) { openNewThread() }
-      .accessibilityActions {
-        if let id = group.environmentId {
-          Button(Self.editTitle(group)) { model.openEnvironmentForm(id: id) }
-        }
-      }
-    #else
-      .contextMenu {
-        Button("New thread here", systemImage: "square.and.pencil") { openNewThread() }
-        .disabled(model.newThreadEntryReason != nil)
-      }
-    #endif
-  }
-
-  /// The pointer is over the heading (the Mac only).
-  private var highlighted: Bool {
-    #if os(macOS)
-      hovering
-    #else
-      false
-    #endif
-  }
-
-  private var takesMarkColumn: Bool {
-    Self.hoverTakesMarkColumn(
-      hasEditButton: group.environmentId != nil, newThreadEnabled: model.newThreadEntryReason == nil)
-  }
-
-  /// The heading's trailing edge: the roll-up while collapsed and given one, else `mark`.
-  @ViewBuilder private var trailing: some View {
-    if isCollapsed, let rollup {
-      HStack(spacing: LLA.Space.s) {
-        if rollup.needsOwner {
-          // The time is relative, so it is read again every minute, as the rows' are.
-          TimelineView(.periodic(from: .now, by: 60)) { _ in
-            if let time = SidebarTime.text(for: rollup.thread, now: model.now()) {
-              Text(time).font(SidebarRow.timeFont).foregroundStyle(LLA.Color.ink).lineLimit(1)
-            }
-          }
-        }
-        ThreadMark(state: rollup.state, acknowledged: true)
-      }
-    } else {
-      mark
-    }
-  }
-
-  /// A collapsed group's most urgent mark; quiet, or an expanded group, draws nothing and keeps the
-  /// box's place.
-  private var mark: some View {
-    let state = isCollapsed ? group.mostUrgent ?? .quiet : .quiet
-    let acknowledged = group.threads.allSatisfy { model.state(of: $0) != state || model.isAcknowledged($0) }
-    return ThreadMark(state: state, acknowledged: acknowledged)
-  }
-
-  private func openNewThread() {
-    Task { await model.openNewThread(in: group) }
-  }
-
-  #if os(macOS)
-    /// New thread here, then (for an environment, not "No folder") edit, as in the design's mockup; each 28
-    /// by 28, the last centred on the marks' column (the mark's 12 pt box ends 8 pt inside the heading).
-    private var hoverButtons: some View {
-      HStack(spacing: 0) {
-        hoverButton(
-          "square.and.pencil", label: Self.newThreadTitle(group), id: "environment-new-thread",
-          disabledReason: model.newThreadEntryReason, action: openNewThread)
-        if let id = group.environmentId {
-          hoverButton("slider.horizontal.3", label: Self.editTitle(group), id: "environment-edit") {
-            model.openEnvironmentForm(id: id)
-          }
-        }
-        // The marks' column stays the mark's when no enabled button takes it.
-        if !takesMarkColumn { Color.clear.frame(width: TopBarButton.side, height: TopBarButton.side) }
-      }
-      .padding(.trailing, ThreadRow.contentInset + LLA.Metrics.mark / 2 - TopBarButton.side / 2)
-    }
-
-    private func hoverButton(
-      _ symbol: String, label: String, id: String, disabledReason: String? = nil,
-      action: @escaping () -> Void
-    ) -> some View {
-      Button(action: action) {
-        Image(systemName: symbol)
-          .foregroundStyle(LLA.Color.ink)
-          .frame(width: TopBarButton.side, height: TopBarButton.side)
-          .contentShape(Rectangle())
-      }
-      .buttonStyle(.borderless)
-      .disabled(disabledReason != nil)
-      .help(disabledReason ?? label)
-      .accessibilityLabel(label)
-      .accessibilityIdentifier(id)
-    }
-  #endif
 }

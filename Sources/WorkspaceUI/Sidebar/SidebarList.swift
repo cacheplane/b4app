@@ -5,10 +5,10 @@ import WorkspaceProtocol
 /// the gaps between sections: one stack keyed by each item's identity, so what enters or leaves eases
 /// (`SidebarMotion`) and a thread that changes state leaves its old place and enters its new one. Under
 /// Reduce Motion no change animates the layout, so no row slides: what leaves goes at once and what
-/// enters fades in. Cards are 6 pt apart and rows 1 pt, a heading has 6 pt above it, and the empty line
-/// 22. The first drawing of a window, and the threads' first load, are not animated and fade nothing
-/// in; what they drew still eases out when it leaves. A plain stack, not `List`: a List drew nothing in the macOS 26 split-view sidebar (see
-/// `SidebarView`).
+/// enters fades in. `space` gives the space above each item, by the environment's `sidebarMetrics`. The
+/// first drawing of a window, and the threads' first load, are not animated and fade nothing in; what
+/// they drew still eases out when it leaves. A plain stack, not `List`: a List drew nothing in the
+/// macOS 26 split-view sidebar (see `SidebarView`).
 struct SidebarList: View {
   @Bindable var model: WorkspaceModel
   let layout: SidebarLayout
@@ -17,6 +17,7 @@ struct SidebarList: View {
   /// The collapsed projects' group ids: the window's own, stored on this device.
   @Binding var collapsed: Set<String>
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.sidebarMetrics) private var metrics
   /// Whether changes animate: off until the list has drawn the connected model's threads once.
   @State private var animates = false
   /// When the list, or what is around it, last changed, which holds the cards' answer buttons. Kept
@@ -41,28 +42,25 @@ struct SidebarList: View {
     _hold = State(initialValue: AnswerHoldBox(interval: holdInterval))
   }
 
-  /// Above a heading, unless it is the list's first item.
-  static let headingSpace: CGFloat = 6
-  /// Above the empty line.
-  static let emptySpace: CGFloat = 22
-
-  /// The space above `item`, after `previous`: 6 pt between two cards, 1 pt between two rows (or a row
-  /// and a card), 6 pt above a heading, 22 above the empty line, nothing at the top, after a gap or
-  /// under a heading.
-  static func space(above item: SidebarLayout.Item, after previous: SidebarLayout.Item?) -> CGFloat {
+  /// The space above `item`, after `previous`, by `metrics`: `cardGap` between two cards, `rowGap`
+  /// between two rows (or a row and a card), `headingSpace` above a heading, `emptySpace` above the empty
+  /// line, nothing at the top, after a gap or under a heading.
+  static func space(
+    above item: SidebarLayout.Item, after previous: SidebarLayout.Item?, metrics: SidebarMetrics
+  ) -> CGFloat {
     switch item {
-    case .empty: return emptySpace
+    case .empty: return metrics.emptySpace
     case .gap: return 0
-    case .heading: return previous == nil ? 0 : headingSpace
+    case .heading: return previous == nil ? 0 : metrics.headingSpace
     case .card:
       switch previous {
-      case .card?: return SidebarCard.gap
-      case .row?: return LLA.Metrics.rowGap
+      case .card?: return metrics.cardGap
+      case .row?: return metrics.rowGap
       case .gap?, .heading?, .empty?, nil: return 0
       }
     case .row:
       switch previous {
-      case .card?, .row?: return LLA.Metrics.rowGap
+      case .card?, .row?: return metrics.rowGap
       case .gap?, .heading?, .empty?, nil: return 0
       }
     }
@@ -140,7 +138,9 @@ struct SidebarList: View {
     VStack(alignment: .leading, spacing: 0) {
       ForEach(Array(items.enumerated()), id: \.element.identity) { index, item in
         self.item(item, content: contents[item.identity], held: held)
-          .padding(.top, Self.space(above: item, after: index > 0 ? items[index - 1] : nil))
+          .padding(
+            .top, Self.space(above: item, after: index > 0 ? items[index - 1] : nil, metrics: metrics)
+          )
           // Always the real transition: an item keeps the transition it appeared with, so one given none
           // while the list did not animate yet (every row of the first load) vanished at once the first
           // time it left, beside neighbours that faded.
@@ -215,7 +215,7 @@ struct SidebarList: View {
       heading(group, isCollapsed: isCollapsed, rollup: rollup)
     case .empty(let text):
       Text(text)
-        .font(LLAFont.sans(12, relativeTo: .caption))
+        .font(LLAFont.sans(metrics.emptySize))
         .foregroundStyle(LLA.Color.subtle)
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)

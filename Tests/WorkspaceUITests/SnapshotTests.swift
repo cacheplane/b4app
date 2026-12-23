@@ -678,6 +678,43 @@ private final class BackgroundWindow: NSWindow {
     await model.disconnect()
   }
 
+  /// The iPhone's list by the phone's numbers, 390 pt wide, for the records: the tiles, two cards (the
+  /// first at the hold of its edge), a finished, a working and two quiet rows; under it the same threads
+  /// "By environment" with b4app collapsed. The marks are the Mac's 9 pt ones, which the Mac draws.
+  @Test func thePhonesListShowsItsShape() async throws {
+    let transport = ScriptedTransport()
+    let model = try await ListFixture.model(transport, extra: [ListFixture.approving])
+    let ids = ["approving", "asks", "unread", "busy", "quiet", "copy"]
+    let threads = model.threads.filter { ids.contains($0.id) }
+    #expect(threads.count == ids.count)
+    func layout(_ arrangement: ViewSettings.Arrangement, collapsed: Set<String> = []) -> SidebarLayout {
+      SidebarLayout.build(
+        SidebarLayout.Input(
+          threads: threads, environments: model.environments, arrangement: arrangement, showArchived: false,
+          filter: nil, dismissed: [], heldCard: nil, selection: nil, collapsed: collapsed, metrics: .phone))
+    }
+    let first = layout(.needsYouFirst)
+    #expect(
+      first.items.map(\.id) == [
+        "card-approving", "card-asks", "gap-cards", "row-unread", "gap-working", "row-busy", "gap-quiet",
+        "row-quiet", "row-copy",
+      ])
+    let grouped = layout(.byEnvironment, collapsed: [ListFixture.b4app])
+    try await render(
+      "phone-list-shape", size: CGSize(width: 390, height: 1260),
+      window: CGSize(width: 1200, height: 1300)
+    ) {
+      VStack(spacing: 0) {
+        ShapeColumn(model: model, layout: first, filter: nil).frame(height: 600)
+        Rectangle().fill(LLA.Color.subtle.opacity(0.3)).frame(height: 1)
+        ShapeColumn(model: model, layout: grouped, filter: nil)
+      }
+      .background(LLA.Color.bg)
+      .environment(\.sidebarMetrics, .phone)
+    }
+    await model.disconnect()
+  }
+
   /// The Mac sidebar's cards with their asks, in one 240 pt column, for the records: a short command
   /// with Allow once and Deny; a command too long for the chip's two lines, with Review and Deny; a file
   /// change; a question drawn whole with two choices; a command whose answer was refused, with "and 2
@@ -1752,13 +1789,15 @@ private struct PopoversColumn: View {
   }
 }
 
-/// One sidebar column as the capture draws it: the tiles, then the layout's items with the spacing the
-/// list gives them, the first card at the hold of its edge and the others at rest.
+/// One column of the thread list as the capture draws it, at the environment's `sidebarMetrics`: the
+/// tiles, then the layout's items with the spacing the list gives them, the first card at the hold of its
+/// edge and the others at rest. The Mac's is as wide as its sidebar, the phone's as an iPhone.
 private struct ShapeColumn: View {
   let model: WorkspaceModel
   let layout: SidebarLayout
   let filter: SidebarFilter?
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.sidebarMetrics) private var metrics
 
   private var hold: CalloutEdgeFrame {
     CalloutEdgeFrame(
@@ -1768,21 +1807,24 @@ private struct ShapeColumn: View {
 
   var body: some View {
     let items = layout.items
+    let isMac = metrics == .mac
     let firstCard = items.first { if case .card = $0 { true } else { false } }?.id
     VStack(alignment: .leading, spacing: 0) {
       SidebarTiles(counts: layout.counts, filter: .constant(filter))
         .padding(.top, LLA.Space.s)
-        .padding(.bottom, SidebarView.tilesGap)
+        .padding(.bottom, metrics.tilesGap)
       VStack(alignment: .leading, spacing: 0) {
         ForEach(Array(items.enumerated()), id: \.element.identity) { index, item in
           view(item, holds: item.id == firstCard)
-            .padding(.top, SidebarList.space(above: item, after: index > 0 ? items[index - 1] : nil))
+            .padding(
+              .top,
+              SidebarList.space(above: item, after: index > 0 ? items[index - 1] : nil, metrics: metrics))
         }
       }
-      .padding(.horizontal, ThreadRow.sidebarPadding)
+      .padding(.horizontal, isMac ? ThreadRow.sidebarPadding : 0)
       Spacer(minLength: 0)
     }
-    .frame(width: LLA.Metrics.sidebarWidth, alignment: .leading)
+    .frame(width: isMac ? LLA.Metrics.sidebarWidth : 390, alignment: .leading)
   }
 
   @ViewBuilder private func view(_ item: SidebarLayout.Item, holds: Bool) -> some View {

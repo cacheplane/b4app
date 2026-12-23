@@ -82,5 +82,25 @@
       }
       return most
     }
+
+    /// The columns inside `rect` that something is drawn in: the leading edge of the first and the
+    /// trailing edge of the last whose colour differs from `rect`'s top-left pixel, in the view's own
+    /// points to a quarter of one. Nil when nothing is drawn there.
+    static func inkColumns<V: View>(
+      of view: V, in rect: CGRect, scheme: ColorScheme = .light
+    )
+      -> ClosedRange<CGFloat>?
+    {
+      guard let rep = bitmap(view, scheme: scheme),
+        let ground = rep.colorAt(x: Int(rect.minX * scale), y: Int(rect.minY * scale)).map(rgb)
+      else { return nil }
+      let drawn = (Int(rect.minX * scale)..<Int(rect.maxX * scale)).filter { x in
+        (Int(rect.minY * scale)..<Int(rect.maxY * scale)).contains { y in
+          rep.colorAt(x: x, y: y).map { rgb($0).distance(to: ground) > 32 } ?? false
+        }
+      }
+      guard let first = drawn.first, let last = drawn.last else { return nil }
+      return CGFloat(first) / scale...CGFloat(last + 1) / scale
+    }
   }
 #endif

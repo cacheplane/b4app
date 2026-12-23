@@ -1,24 +1,25 @@
 import SwiftUI
 import WorkspaceProtocol
 
-/// The Mac sidebar's three count tiles, "Need you", "Working" and "Finished", in one row: equal width,
-/// 6 pt apart, 12 pt from the sidebar's sides. Each shows its filter's mark and count on one line and
-/// its title under it, on a radius-10 `surfaceRaised` fill; a zero count is `subtle`. A tile is a
-/// toggle: pressing it filters the list to its threads, pressing it again shows everything, and at
+/// The thread list's three count tiles, "Need you", "Working" and "Finished", in one row of equal
+/// widths. Each shows its filter's mark and count on one line (side by side on the Mac, at the line's
+/// two ends on the phone) and its title under it, on a `surfaceRaised` fill; a zero count is `subtle`.
+/// At accessibility text sizes the tiles stack, each one full-width line: mark, title, count. A tile is
+/// a toggle: pressing it filters the list to its threads, pressing it again shows everything, and at
 /// most one is on. The pressed tile fills with ink and draws its mark and text in `surface`. Pressing
-/// one changes only the list, never the selection.
+/// one changes only the list, never the selection. The sizes are the environment's `sidebarMetrics`.
 struct SidebarTiles: View {
   let counts: SidebarLayout.Counts
   @Binding var filter: SidebarFilter?
+  @Environment(\.sidebarMetrics) private var metrics
+  @Environment(\.dynamicTypeSize) private var typeSize
+  /// What the text has grown by; 1 on the Mac.
+  @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
 
   init(counts: SidebarLayout.Counts, filter: Binding<SidebarFilter?>) {
     self.counts = counts
     _filter = filter
   }
-
-  static let spacing: CGFloat = 6
-  static let inset: CGFloat = 12
-  static let radius: CGFloat = 10
 
   /// The filter after `pressed` is pressed: it, or none when it was already on.
   static func next(current: SidebarFilter?, pressed: SidebarFilter) -> SidebarFilter? {
@@ -31,48 +32,78 @@ struct SidebarTiles: View {
   }
 
   var body: some View {
-    HStack(spacing: Self.spacing) {
+    let row =
+      typeSize.isAccessibilitySize
+      ? AnyLayout(VStackLayout(spacing: metrics.tilesSpacing))
+      : AnyLayout(HStackLayout(spacing: metrics.tilesSpacing))
+    row {
       ForEach(SidebarFilter.allCases, id: \.self) { tile($0) }
     }
-    .padding(.horizontal, Self.inset)
+    .padding(.horizontal, metrics.tilesSide)
   }
 
   private func tile(_ tile: SidebarFilter) -> some View {
     let count = counts[tile]
     let on = filter == tile
+    let shape = RoundedRectangle(cornerRadius: metrics.tileRadius, style: .continuous)
     return Button {
       filter = Self.next(current: filter, pressed: tile)
     } label: {
-      VStack(alignment: .leading, spacing: 2) {
-        HStack(spacing: 6) {
-          // The working mark turns only while something works; the approval mark never pulses here.
-          ThreadMark(
-            state: tile.mark, acknowledged: true, animated: tile != .working || count > 0,
-            ink: on ? LLA.Color.surface : LLA.Color.ink)
-          Text("\(count)")
-            .font(LLAFont.sans(18, weight: .semibold, relativeTo: .title3))
-            .monospacedDigit()
-            .foregroundStyle(on ? LLA.Color.surface : count == 0 ? LLA.Color.subtle : LLA.Color.ink)
-            .lineLimit(1)
-        }
-        Text(tile.title)
-          .font(LLAFont.sans(10.5, relativeTo: .caption2))
-          .foregroundStyle(on ? LLA.Color.surface : LLA.Color.muted)
-          .lineLimit(1)
-      }
-      .padding(.horizontal, 10)
-      .padding(.vertical, 8)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .background(
-        RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
-          .fill(on ? LLA.Color.ink : LLA.Color.surfaceRaised)
-      )
-      .contentShape(RoundedRectangle(cornerRadius: Self.radius, style: .continuous))
+      face(tile, count: count, on: on)
+        .padding(metrics.tilePadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(shape.fill(on ? LLA.Color.ink : LLA.Color.surfaceRaised))
+        .contentShape(shape)
     }
     .buttonStyle(.plain)
     .accessibilityLabel(Self.accessibilityLabel(tile, count: count))
     .accessibilityHint("Shows only these threads")
     .accessibilityAddTraits(on ? [.isToggle, .isSelected] : .isToggle)
     .accessibilityIdentifier("sidebar-tile-\(tile.rawValue)")
+  }
+
+  /// What a tile draws inside its padding.
+  @ViewBuilder private func face(_ tile: SidebarFilter, count: Int, on: Bool) -> some View {
+    // The working mark turns only while something works; the approval mark never pulses here.
+    let mark = MarkSlot {
+      ThreadMark(
+        state: tile.mark, acknowledged: true, animated: tile != .working || count > 0,
+        ink: on ? LLA.Color.surface : LLA.Color.ink)
+    }
+    let number = Text("\(count)")
+      .font(LLAFont.sans(metrics.tileCount, weight: .semibold))
+      .monospacedDigit()
+      .foregroundStyle(on ? LLA.Color.surface : count == 0 ? LLA.Color.subtle : LLA.Color.ink)
+      .lineLimit(1)
+    let label = Text(tile.title)
+      .font(LLAFont.sans(metrics.tileLabel))
+      .foregroundStyle(on ? LLA.Color.surface : LLA.Color.muted)
+      .lineLimit(1)
+      .minimumScaleFactor(metrics.tileLabelScale)
+    if typeSize.isAccessibilitySize {
+      HStack(spacing: metrics.markGap) {
+        mark
+        label
+        Spacer(minLength: 0)
+        number
+      }
+    } else {
+      VStack(alignment: .leading, spacing: 2) {
+        if let line = metrics.tileLine {
+          HStack(spacing: 0) {
+            mark
+            Spacer(minLength: 0)
+            number
+          }
+          .frame(height: line * scale)
+        } else {
+          HStack(spacing: 6) {
+            mark
+            number
+          }
+        }
+        label
+      }
+    }
   }
 }

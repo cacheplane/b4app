@@ -107,7 +107,7 @@ struct SidebarView: View {
           .padding(.horizontal, ThreadRow.sidebarPadding)
           // The gap under the tiles is inside the scroll view, so the first card's upper shadow and glow
           // are drawn whole rather than cut at the scroll view's top edge.
-          .padding(.top, Self.tilesGap)
+          .padding(.top, SidebarMetrics.mac.tilesGap)
           .padding(.bottom, LLA.Space.l)
           .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -133,9 +133,6 @@ struct SidebarView: View {
         accountNotice: model.accountNotice, listNotice: model.listNotice, error: model.sidebarError(),
         footer: AccountNotices.shown(in: model))
     }
-
-    /// Between the tiles and the list.
-    static let tilesGap: CGFloat = 12
   #else
     // The phone uses a List: rows need swipe actions, and the split view collapses to one column there.
     // The filters and search are in the navigation bar; the search button opens the Search sheet, so
