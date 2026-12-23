@@ -244,13 +244,17 @@ struct ListTime: View {
   /// In ink, for a thread that needs the owner, rather than `subtle`.
   let ink: Bool
   @Environment(\.sidebarMetrics) private var metrics
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
-    Text(text)
-      .font(LLAFont.mono(metrics.timeSize))
-      .foregroundStyle(ink ? LLA.Color.ink : LLA.Color.subtle)
-      .lineLimit(1)
-      .fixedSize()
+    ZStack(alignment: .trailing) {
+      // The widest a time is, in a face whose characters share one width.
+      if typeSize.isAccessibilitySize { Text("now").hidden() }
+      Text(text).foregroundStyle(ink ? LLA.Color.ink : LLA.Color.subtle)
+    }
+    .font(LLAFont.mono(metrics.timeSize))
+    .lineLimit(1)
+    .fixedSize()
   }
 }
 

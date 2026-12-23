@@ -47,8 +47,7 @@ struct B4AppiOS: App {
       WorkspaceRootView(model: model)
         // Each workspace column places the notice below its navigation bar. An inset outside the
         // split view can cover the phone's Back and toolbar buttons while offline.
-        .environment(\.workspaceStatusBanner, { AnyView(banner) })
-        .statusText { banner.text }
+        .syncBanner { banner }
         .environment(
           \.phoneSignIn,
           PhoneSignInHooks(

@@ -40,6 +40,10 @@ import WorkspaceUI
     }
   }
 
+  func rename(_ threadId: String, to title: String) {
+    sync([Self.update("threads", threadId, "title", .string(title), seq: 1400)])
+  }
+
   private static func update(
     _ table: String, _ id: String, _ column: String, _ value: JSONValue, seq: Int
   ) -> StoredChange {

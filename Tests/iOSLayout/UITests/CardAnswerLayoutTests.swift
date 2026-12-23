@@ -122,6 +122,21 @@ final class CardAnswerLayoutTests: XCTestCase {
     XCTAssertLessThan(own[1].at - own[0].at, 2, "\(title) came back")
   }
 
+  /// The changes since the first `before`, once `title` can be pressed again after one of them.
+  @MainActor private func changes(
+    _ app: XCUIApplication, after before: Int, until title: String
+  ) -> [Change] {
+    var after: [Change] = []
+    wait("\(title) was not held, or did not come back") {
+      after = Array(changes(app).dropFirst(before))
+      return after.last { $0.title == title }?.state == "enabled"
+    }
+    return after
+  }
+
+  /// The app's own time, as `Change` has it: the Simulator's processes and this one share the Mac's clock.
+  private var uptime: Double { ProcessInfo.processInfo.systemUptime }
+
   @MainActor private func assertThreadNotOpened(_ app: XCUIApplication) {
     XCTAssertFalse(app.navigationBars.staticTexts[Self.approve].exists, "The thread was opened")
     XCTAssertTrue(app.descendants(matching: .any)["sidebar-tile-needYou"].firstMatch.exists)
@@ -239,21 +254,23 @@ final class CardAnswerLayoutTests: XCTestCase {
   // MARK: The link
 
   @MainActor func testButtonsWaitForTheLink() {
-    let began = Date.now
     let app = launch(notice: "connecting")
     let connecting = app.descendants(matching: .any)["host-connecting"].firstMatch
     wait("The buttons are not shown") { buttons(app).count == 2 }
-    // The wait starts after the launch does, so a look that ends within 5 s of that never sees the notice.
-    while true {
-      let shown = connecting.exists
-      guard Date.now.timeIntervalSince(began) < 5 else { break }
-      XCTAssertFalse(shown, "The notice came before its 5 s")
-    }
     let allow = button(app, "Allow once")
     XCTAssertFalse(isEnabled(allow) || isEnabled(button(app, "Deny")))
     let height = card(app, Self.approve).frame.height
+    // The wait starts as the list is first drawn, when the log's first line is written. A look can take
+    // seconds on a loaded Mac, so what counts is when one that sees the notice ends, and when one that does
+    // not began: the notice is due at 5 s, and 2 s more are allowed for the app to draw it.
+    let drawn = changes(app).first?.at ?? uptime
+    while true {
+      let began = uptime
+      if connecting.exists { break }
+      XCTAssertLessThan(began - drawn, 7, "The notice is not shown")
+    }
+    XCTAssertGreaterThan(uptime - drawn, 4.5, "The notice came before its 5 s")
     tap(app, allow)
-    XCTAssertTrue(connecting.appears(within: 20), "The notice is not shown")
     XCTAssertEqual(connecting.label, "Connecting to the hub…")
     shot(app, "connecting")
     assertThreadNotOpened(app)
@@ -263,8 +280,12 @@ final class CardAnswerLayoutTests: XCTestCase {
     let answers = changes(app).filter { $0.title != "Open" }
     XCTAssertEqual(Set(answers.map(\.state)), ["disabled"], "\(answers)")
 
+    let posted = uptime
     post("link-up")
     waitForLiveAnswers(app)
+    let live = changes(app).last { $0.title == "Allow once" }?.at ?? .infinity
+    // The notice going is a change, held for its second; the second more is for the link and a loaded Mac.
+    XCTAssertLessThan(live - posted, 2, "The answers came alive late")
     XCTAssertTrue(connecting.disappears(within: 10), "The notice stays")
     XCTAssertEqual(card(app, Self.approve).frame.height, height, accuracy: 0.5, "The card changed its size")
     XCTAssertEqual(
@@ -289,11 +310,36 @@ final class CardAnswerLayoutTests: XCTestCase {
     post("raise-approval")
     XCTAssertTrue(card(app, Self.working).appears(within: 10), "The second approval is not a card")
     waitForLiveAnswers(app)
-    // Its card, and then what its brief says, are two changes, each with its own second.
-    let after = changes(app).dropFirst(before).filter { $0.title == "Allow once" }
-    XCTAssertEqual(after.first?.state, "disabled", "\(after)")
-    XCTAssertEqual(after.last?.state, "enabled", "\(after)")
-    XCTAssertGreaterThan((after.last?.at ?? 0) - (after.first?.at ?? 0), 0.9)
+    // Its card, and then what its brief says, are two changes: the second, soon after the first,
+    // starts the hold again.
+    let after = Array(changes(app).dropFirst(before))
+    for title in ["Allow once", "Deny"] { assertHeld(title, in: after) }
+  }
+
+  /// The sync banner stands above the list, so its appearing moves every card.
+  @MainActor func testTheSyncBannerHoldsTheAnswers() {
+    let app = launch()
+    waitForLiveAnswers(app)
+    let top = card(app, Self.approve).frame.minY
+    let before = changes(app).count
+    post("sync-fails")
+    XCTAssertTrue(app.descendants(matching: .any)["sync.banner"].firstMatch.appears(within: 10))
+    XCTAssertGreaterThan(card(app, Self.approve).frame.minY, top + 20, "The banner moved no card")
+    let after = changes(app, after: before, until: "Deny")
+    for title in ["Allow once", "Deny"] { assertHeld(title, in: after) }
+  }
+
+  /// At an accessibility size a longer title takes another line, which moves the buttons.
+  @MainActor func testARenameHoldsTheAnswers() {
+    let app = launch(textSize: "UICTContentSizeCategoryAccessibilityM")
+    wait("Deny did not come alive") { isEnabled(button(app, "Deny")) }
+    let height = card(app, Self.approve).frame.height
+    let before = changes(app).count
+    post("rename")
+    wait("The title did not take another line") {
+      card(app, Self.approve).frame.height > height + 15
+    }
+    assertHeld("Deny", in: changes(app, after: before, until: "Deny"))
   }
 
   @MainActor func testANarrowerCardOffersReview() {

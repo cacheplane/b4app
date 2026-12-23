@@ -777,8 +777,9 @@
       }
     }
 
-    /// What stands above the phone's list and not the Mac's: the sync banner's words, the line about the
-    /// link, and the width and text size, which move every button without changing a word.
+    /// What the phone's hold watches and the Mac's does not: the sync banner's words, the line about the
+    /// link, the width and text size, which move every button without changing a word, and the cards'
+    /// titles.
     @Test func aBannerChangingItsWordsHoldsTheAnswers() {
       let list = Self.watched(["card-a"], ["card-a": Self.approval("r1")])
       let upright = ListRoom(width: 402, scale: 1)
@@ -793,6 +794,8 @@
         ("the width is known", .init(room: upright)),
         ("the phone turns", .init(room: ListRoom(width: 750, scale: 1))),
         ("the text grows", .init(room: ListRoom(width: 750, scale: 1.35))),
+        ("a card's title is known", .init(titles: ["card-a": "Fix the login bug"])),
+        ("it is renamed", .init(titles: ["card-a": "Fix the login bug on the settings page"])),
       ]
       var at = Date(timeIntervalSince1970: 1_800_000_000)
       var hold = AnswerHold()
@@ -908,6 +911,35 @@
         try await screen.until("the card") { screen.has("thread-card") }
         #expect(try Self.perform("Allow once", in: screen))
         if held {
+          #expect(await !Self.answerStarted(model, transport))
+        } else {
+          try await Self.expectOneAnswer(transport)
+        }
+      }
+      await model.disconnect()
+    }
+
+    /// A `List` does not draw a card again that it is moving off the screen, so the card's buttons still look
+    /// live. A press asks the list's hold itself: noted since the card was drawn, it lets nothing be sent.
+    @Test func aCardNotDrawnAgainStillAsksTheHold() async throws {
+      let transport = ScriptedTransport()
+      transport.script(.requestRespond, [.hold])
+      let (model, thread) = try await Self.briefed(transport)
+      let content = model.cardContent(for: thread)
+      for changed in [true, false] {
+        let hold = AnswerHoldBox(interval: 3600)
+        let screen = HostedScreen(
+          SidebarCard(
+            model: model, thread: thread, project: nil, content: content, edge: .rest, answersHeld: false,
+            hold: hold
+          )
+          .padding(.horizontal, SidebarRow.sidebarPadding).frame(width: LLA.Metrics.sidebarWidth),
+          size: CGSize(width: 240, height: 200))
+        defer { screen.close() }
+        try await screen.until("the card") { screen.has("thread-card") }
+        if changed { hold.note(.list(SidebarList.motion([], contents: [:]), around: .init())) }
+        #expect(try Self.perform("Allow once", in: screen))
+        if changed {
           #expect(await !Self.answerStarted(model, transport))
         } else {
           try await Self.expectOneAnswer(transport)

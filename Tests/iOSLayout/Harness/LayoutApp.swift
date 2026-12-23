@@ -414,8 +414,7 @@ struct LayoutApp: App {
   var body: some Scene {
     WindowGroup {
       WorkspaceRootView(model: model)
-        .environment(\.workspaceStatusBanner, { AnyView(banner) })
-        .statusText { banner.text }
+        .syncBanner { banner }
         .environment(\.cardButtonFrames, screen == "states" ? buttons.note : nil)
         .environment(\.connectMacContent, { AnyView(ConnectMacScreen(state: connect, onScan: {})) })
         .environment(
@@ -512,6 +511,10 @@ struct LayoutApp: App {
         .task {
           listen("narrow") { narrow = true }
           listen("link-up") { gate.open() }
+          listen("sync-fails") {
+            sync.status = MirrorSyncStatus(lastError: "The Internet connection appears to be offline.")
+          }
+          listen("rename") { mac.rename("thread-1", to: "Fix the login bug that signs everybody out") }
           await relay.start()
           // The fake hub answers every link as the hub does: it greets each one and answers its pings.
           // The relay drops a link after 30 s without a frame and opens another, so a slow runner that

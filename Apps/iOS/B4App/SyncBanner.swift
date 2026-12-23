@@ -45,10 +45,11 @@ struct SyncBanner: View {
 }
 
 extension View {
-  /// Gives the workspace the banner's words (`\.workspaceStatusText`). `text` is read here, so a sync that
-  /// changes no word draws nothing again.
-  func statusText(_ text: @escaping @MainActor () -> String?) -> some View {
-    modifier(StatusText(text: text))
+  /// Gives the workspace the banner, and its words, which hold the cards' answers when they change
+  /// (`\.workspaceStatusText`). The words are read here, so a sync that changes none draws nothing again.
+  func syncBanner(_ banner: @escaping @MainActor () -> SyncBanner) -> some View {
+    environment(\.workspaceStatusBanner, { AnyView(banner()) })
+      .modifier(StatusText(text: { banner().text }))
   }
 }
 

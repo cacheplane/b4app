@@ -933,6 +933,32 @@
       #expect(Self.height(Self.card(model, thread)) == 126)
       await model.disconnect()
     }
+
+    /// At an accessibility size the clock never adds or removes a line of a title, which would move the
+    /// buttons under a thumb: the time takes one width, whatever it says.
+    @Test func theClockNeverRewrapsATitle() async throws {
+      let model = try await ListFixture.model()
+      var thread = try Self.thread("asks", in: model)
+      let ages: [(String, TimeInterval)] = [
+        ("now", 0), ("1m", 60), ("9m", 540), ("10m", 600), ("59m", 3540), ("1h", 3600), ("2d", 172_800),
+        ("10w", 6_048_000),
+      ]
+      var heights: Set<CGFloat> = []
+      // The Mac draws every size's text alike, so the widths stand in for the phone's larger letters.
+      for width in stride(from: CGFloat(200), through: 300, by: 2) {
+        var drawn: [String: CGFloat] = [:]
+        for (text, age) in ages {
+          thread.activity?.lastActivityAt = Timestamp.string(from: model.now().addingTimeInterval(-age))
+          try #require(SidebarTime.text(for: thread, now: model.now()) == text)
+          drawn[text] = Self.height(
+            Self.card(model, thread).environment(\.dynamicTypeSize, .accessibility3), width: width)
+        }
+        heights.formUnion(drawn.values)
+        #expect(Set(drawn.values).count == 1, "at \(width): \(drawn)")
+      }
+      #expect(heights.count > 1, "The title wraps at some of the widths")
+      await model.disconnect()
+    }
   }
 
   /// How often the model's time was read.

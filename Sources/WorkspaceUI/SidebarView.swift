@@ -194,22 +194,25 @@ struct SidebarView: View {
       // Read so that the hold running out draws the list again.
       _ = holdEnded
       let lines = chipWidth.note(room.width, held: hold.holds)
+      let layout = currentLayout
       return PhoneThreadList.Shown(
-        model: model, layout: currentLayout,
+        model: model, layout: layout,
         columns: metrics.chipColumns(rowWidth: lines, scale: room.scale)
       ) { motion in
-        hold.note(.list(motion, around: around(room)))
+        hold.note(.list(motion, around: around(room, titles: layout.cardTitles)))
         return hold.holds
       }
     }
 
-    /// The words of what is drawn above the list and in the dock under it, and the room it has.
-    private func around(_ room: ListRoom) -> SidebarList.Around {
+    /// The words of what is drawn above the list and in the dock under it, the room it has, and its cards'
+    /// `titles`.
+    private func around(_ room: ListRoom, titles: [String: String]) -> SidebarList.Around {
       SidebarList.Around(
         accountNotice: model.accountNotice, listNotice: model.listNotice,
         error: model.sidebarError(detailVisible: sizeClass != .compact),
         footer: AccountNotices.shown(in: model), dock: model.newThreadEntryReason,
-        connecting: connectingNotice?.text, banner: statusText, room: room)
+        connecting: connectingNotice?.text, banner: statusText, room: room,
+        titles: titles)
     }
 
     /// The line that says the phone's link is still down, once it has been for `LinkWait.wait`.
@@ -244,7 +247,7 @@ struct SidebarView: View {
     private func content(_ list: PhoneThreadList.Shown, in room: ListRoom) -> some View {
       List {
         Section {
-          PhoneThreadList(model: model, shown: list, filter: $filter, collapsed: collapsed)
+          PhoneThreadList(model: model, shown: list, hold: hold, filter: $filter, collapsed: collapsed)
         } header: {
           VStack(spacing: 0) {
             statusBanner?()

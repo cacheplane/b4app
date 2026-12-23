@@ -27,6 +27,9 @@ struct SidebarCard: View {
   private let edge: CalloutEdgeFrame?
   /// Whether the list holds the answer buttons because it has just changed (`AnswerHold`).
   private let answersHeld: Bool
+  /// The same hold, asked again when a button is pressed: the phone's `List` does not draw a card it is
+  /// moving off the screen, which would go on with the `answersHeld` it had. Nil where a card always is.
+  private let hold: AnswerHoldBox?
   /// The answer button the owner pressed, which shows its progress while the answer is on its way. A
   /// caller may give one, for a picture of a card at one moment; the app never does.
   @State private var pressed: CardButton?
@@ -46,7 +49,7 @@ struct SidebarCard: View {
   init(
     model: WorkspaceModel, thread: ConversationThread, project: String?, content: CardContent? = nil,
     refusal: ControlState? = nil, pressed: CardButton? = nil, edge: CalloutEdgeFrame? = nil,
-    answersHeld: Bool = false
+    answersHeld: Bool = false, hold: AnswerHoldBox? = nil
   ) {
     self.model = model
     self.thread = thread
@@ -56,6 +59,7 @@ struct SidebarCard: View {
     _pressed = State(initialValue: pressed)
     self.edge = edge
     self.answersHeld = answersHeld
+    self.hold = hold
   }
 
   // The Mac's numbers by name, for its tests; the card draws by `metrics`.
@@ -340,9 +344,9 @@ struct SidebarCard: View {
       }
     }
     .forgetsPress($pressed, awaitsAnswer: look.awaitsAnswer, requestId: content.requestId)
-    .onChange(of: content.buttons.map(\.title)) { old, new in
-      for title in old where !new.contains(title) { cardButtonFrames?(thread.id, title, .null, false) }
-    }
+    .modifier(
+      ForgetsFrames(titles: content.buttons.map(\.title), threadId: thread.id, report: cardButtonFrames)
+    )
     .padding(.horizontal, max(metrics.fillPadding, 0))
   }
 
@@ -398,11 +402,12 @@ struct SidebarCard: View {
   }
 
   /// Open, Review and Answer open the thread; an answer goes to the model, unless it is disabled. A
-  /// click and the card's accessibility action both come through here. A covered card draws what it last
-  /// drew, so it answers nothing.
+  /// click and the card's accessibility action both come through here. The hold is asked again: the list may
+  /// have changed since the card was drawn. A covered card draws what it last drew, so it answers nothing.
   private func press(_ button: CardButton) {
     guard button.answers else { return open() }
-    Self.answer(button, model: model, held: answersHeld || presence.covered, pressed: $pressed)
+    let held = answersHeld || hold?.holds == true || presence.covered
+    Self.answer(button, model: model, held: held, pressed: $pressed)
   }
 
   /// Tells the layout harness of a button of `content`, while that is what the card says: content that is on
@@ -595,6 +600,24 @@ private struct ReportsFrame: ViewModifier {
   }
 }
 
+/// Reports `.null` for each button the card no longer has, for the layout harness: content on its way out
+/// reports nothing itself. Does nothing without a `report`.
+private struct ForgetsFrames: ViewModifier {
+  let titles: [String]
+  let threadId: String
+  let report: ((String, String, CGRect, Bool) -> Void)?
+
+  func body(content: Content) -> some View {
+    if let report {
+      content.onChange(of: titles) { old, new in
+        for title in old where !new.contains(title) { report(threadId, title, .null, false) }
+      }
+    } else {
+      content
+    }
+  }
+}
+
 /// The words of a refused answer, or on the phone of one on its way, under the buttons, whole in their
 /// tooltip.
 struct CardRefusal: View {
@@ -630,7 +653,7 @@ extension View {
 /// card's line wraps there rather than being cut. The primary one is ink with the card's fill
 /// as its text. A secondary one has ink text on `surfaceRaised` in light, and in dark, where the card is
 /// `surfaceRaised`, on ink at `SidebarCard.secondaryFillDark`, so it reads as raised from the card. Its
-/// spinner takes the appearance that shows on its fill.
+/// spinner takes the appearance that shows on its fill, and on the phone its label's own colour.
 struct CardCapsule: View {
   let title: String
   let isPrimary: Bool
@@ -650,19 +673,25 @@ struct CardCapsule: View {
     let height = Self.height(metrics: metrics, scale: scale)
     let spinner = Self.spinnerSide * scale
     let spare = fills && answers && !progress ? spinner + LLA.Space.xs : 0
+    let words = isPrimary ? LLA.Color.bg : LLA.Color.ink
     HStack(spacing: LLA.Space.xs) {
       if progress {
         ProgressView()
           .controlSize(.mini)
-          .environment(
-            \.colorScheme, isPrimary ? (colorScheme == .dark ? .light : .dark) : colorScheme
-          )
+          #if os(iOS)
+            // It would take the app's tint. The Mac's takes none, and shows by its appearance.
+            .tint(words)
+          #else
+            .environment(
+              \.colorScheme, isPrimary ? (colorScheme == .dark ? .light : .dark) : colorScheme
+            )
+          #endif
           .accessibilityHidden(true)
           .frame(width: fills ? spinner : nil)
       }
       Text(title)
         .font(LLAFont.sans(metrics.buttonSize, weight: .medium))
-        .foregroundStyle(isPrimary ? LLA.Color.bg : LLA.Color.ink)
+        .foregroundStyle(words)
         .lineLimit(fills ? nil : 1)
         .multilineTextAlignment(fills ? .center : .leading)
         .fixedSize(horizontal: false, vertical: fills)

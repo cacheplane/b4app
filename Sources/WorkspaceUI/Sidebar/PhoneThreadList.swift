@@ -34,6 +34,8 @@
 
     @Bindable var model: WorkspaceModel
     let shown: Shown
+    /// The hold `shown` was noted in, for a card the `List` does not draw again.
+    let hold: AnswerHoldBox
     @Binding var filter: SidebarFilter?
     /// The collapsed projects' group ids: the window's own, stored on this device.
     @Binding var collapsed: Set<String>
@@ -44,11 +46,12 @@
     static let tilesTop: CGFloat = LLA.Space.s
 
     init(
-      model: WorkspaceModel, shown: Shown, filter: Binding<SidebarFilter?>,
+      model: WorkspaceModel, shown: Shown, hold: AnswerHoldBox, filter: Binding<SidebarFilter?>,
       collapsed: Binding<Set<String>>
     ) {
       self.model = model
       self.shown = shown
+      self.hold = hold
       _filter = filter
       _collapsed = collapsed
     }
@@ -69,7 +72,8 @@
       ForEach(Array(items.enumerated()), id: \.element.identity) { index, item in
         PhoneListItem(
           model: model, item: item, content: shown.contents[item.identity], answersHeld: shown.held,
-          above: space(above: item, after: index > 0 ? items[index - 1] : nil), collapsed: $collapsed
+          hold: hold, above: space(above: item, after: index > 0 ? items[index - 1] : nil),
+          collapsed: $collapsed
         )
         .phoneListRow()
       }
@@ -98,6 +102,7 @@
     let item: SidebarLayout.Item
     let content: CardContent?
     let answersHeld: Bool
+    let hold: AnswerHoldBox
     /// The space above it that is inside its row.
     let above: CGFloat
     @Binding var collapsed: Set<String>
@@ -112,7 +117,8 @@
       switch item {
       case .card(let thread, let project):
         SidebarCard(
-          model: model, thread: thread, project: project, content: content, answersHeld: answersHeld
+          model: model, thread: thread, project: project, content: content, answersHeld: answersHeld,
+          hold: hold
         )
         .padding(.top, above)
         .padding(.bottom, metrics.cardGap / 2)
