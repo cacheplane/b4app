@@ -236,6 +236,54 @@ private func drain() async {
     await model.disconnect()
   }
 
+  /// An answer refused as already given may have lost to one that then failed: 10 s later the thread's
+  /// own card can answer, while the list's offers Open. An accepted answer stays closed in both.
+  @Test func onlyAStaleAnswerCanBeTriedAgainFromTheThread() async throws {
+    for (reply, triedAgain) in [(answeredElsewhere, true), (try accepted(), false)] {
+      let clock = TestClock()
+      let transport = ScriptedTransport()
+      let model = try await ready(transport, clock: clock)
+      await answer(model, transport, reply)
+      clock.advance(by: .milliseconds(9_900))
+      await drain()
+      #expect(!model.canAnswer(approval()))
+      #expect(try content(model).buttons == [allow, deny])
+      #expect(!isLive(model))
+
+      clock.advance(by: .milliseconds(100))
+      try await waitUntil("Open") { (try? content(model).buttons) == [.open] }
+      #expect(model.canAnswer(approval()) == triedAgain)
+      // Never from the list, whatever it still draws.
+      #expect(SidebarCard.disables(allow, model: model))
+      await model.answerFromList(allow)
+      #expect(transport.recorded(.requestRespond).count == 1)
+
+      transport.script(.requestRespond, [try accepted()])
+      await model.respond(requestId: "r1", decision: .deny)
+      #expect(transport.recorded(.requestRespond).count == (triedAgain ? 2 : 1))
+      guard triedAgain else {
+        await model.disconnect()
+        continue
+      }
+
+      // Accepted this time: closed in both, with 10 s of its own before the list offers Open.
+      #expect(!model.canAnswer(approval()))
+      #expect(words(model) == "Waiting for your Mac…")
+      #expect(try content(model).buttons == [allow, deny])
+      #expect(!isLive(model))
+      await model.respond(requestId: "r1", decision: .deny)
+      clock.advance(by: .milliseconds(9_900))
+      await drain()
+      #expect(try content(model).buttons == [allow, deny])
+      clock.advance(by: .milliseconds(100))
+      try await waitUntil("Open again") { (try? content(model).buttons) == [.open] }
+      #expect(!model.canAnswer(approval()))
+      await model.respond(requestId: "r1", decision: .deny)
+      #expect(transport.recorded(.requestRespond).count == 2)
+      await model.disconnect()
+    }
+  }
+
   @Test func aRequestAskedAgainCanBeAnswered() async throws {
     let clock = TestClock()
     let transport = ScriptedTransport()
@@ -352,10 +400,80 @@ private func drain() async {
       // The thread's own card keeps its rule.
       #expect(model.canRespond(requestId: "r1"))
     }
-    transport.emit(PhoneFixture.link(.connected))
+    transport.emit(PhoneFixture.presence(online: true))
     try await waitUntil("link up") { model.hubLinkPhase == .connected }
     #expect(model.answerLink(for: thread) == .up)
     #expect(try content(model) == connected)
+    #expect(isLive(model))
+    await model.disconnect()
+  }
+
+  /// The link is up a moment before the hub says which Macs are online.
+  @Test func buttonsWaitForPresence() async throws {
+    let transport = ScriptedTransport()
+    let model = try await ready(transport)
+    let thread = try #require(model.threads.first)
+    let connected = try content(model)
+    transport.emit(PhoneFixture.link(.connecting))
+    transport.emit(PhoneFixture.link(.connected))
+    try await waitUntil("link up") { model.hubLinkPhase == .connected && model.hostPresence.isEmpty }
+    #expect(model.answerLink(for: thread) == .comingUp)
+    #expect(try content(model) == connected)
+    #expect(SidebarCard.disables(allow, model: model) && SidebarCard.disables(deny, model: model))
+    await model.answerFromList(allow)
+    #expect(transport.recorded(.requestRespond).isEmpty)
+    // A snapshot taken now knows no more.
+    transport.setPresence(PresenceSnapshot(link: .connected, hosts: []))
+    try await model.refreshSnapshot()
+    #expect(model.answerLink(for: thread) == .comingUp)
+
+    transport.emit(PhoneFixture.presence(online: true))
+    try await waitUntil("presence") { model.hostPresence["mac-1"] != nil }
+    #expect(try content(model) == connected)
+    #expect(isLive(model))
+    await model.disconnect()
+  }
+
+  /// A Mac that is away: no moment of the phone's link coming up gives its card a live button.
+  @Test func anAwayMacsCardIsNeverLiveWhileTheLinkComesUp() async throws {
+    let transport = ScriptedTransport()
+    let model = try await ready(transport)
+    let steps: [(event: AdapterEvent, buttons: [CardButton], applied: @MainActor () -> Bool)] = [
+      (PhoneFixture.link(.connecting), [allow, deny], { model.hubLinkPhase == .connecting }),
+      (PhoneFixture.link(.connected), [allow, deny], { model.hubLinkPhase == .connected }),
+      (
+        PhoneFixture.presence(online: false, lastSeen: -3600), [.open],
+        { model.hostPresence["mac-1"]?.online == false }
+      ),
+    ]
+    for (index, step) in steps.enumerated() {
+      transport.emit(step.event)
+      try await waitUntil("step \(index)", step.applied)
+      #expect(try content(model).buttons == step.buttons, "\(index)")
+      #expect(SidebarCard.disables(allow, model: model), "\(index)")
+      #expect(SidebarCard.disables(deny, model: model), "\(index)")
+    }
+    await model.disconnect()
+  }
+
+  /// Presence that names no Mac is an answer; presence that names only others is not one for this Mac.
+  @Test func presenceWithoutTheThreadsMac() async throws {
+    let transport = ScriptedTransport()
+    let model = try await ready(transport)
+    let thread = try #require(model.threads.first)
+    transport.emit(try AdapterEvent.hostPresence(hosts: [], link: .connected))
+    try await waitUntil("no Mac") { model.hostPresence.isEmpty }
+    #expect(model.answerLink(for: thread) == .none)
+    #expect(try content(model).buttons == [.open])
+    // A snapshot of the same moment does not undo it.
+    transport.setPresence(PresenceSnapshot(link: .connected, hosts: []))
+    try await model.refreshSnapshot()
+    #expect(model.answerLink(for: thread) == .none)
+
+    let other = HostPresence(deviceId: "mac-2", name: "Studio", online: true)
+    transport.emit(try AdapterEvent.hostPresence(hosts: [other], link: .connected))
+    try await waitUntil("another Mac") { model.hostPresence["mac-2"] != nil }
+    #expect(model.answerLink(for: thread) == .up)
     #expect(isLive(model))
     await model.disconnect()
   }

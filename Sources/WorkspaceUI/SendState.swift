@@ -360,10 +360,11 @@ extension WorkspaceModel {
   /// Resolve only an identity learned from an authoritative read or request event. No selected
   /// thread fallback: a captured id may belong to a different, historical conversation.
   /// `whileSending` leaves out the model being busy and this request's own answer being on its way or
-  /// taken.
+  /// taken. A request whose answer was refused as already given can be answered again once that is
+  /// `settledWait` ago: the answer that came first may still have been on its way, and failed.
   func canRespond(requestId: String, whileSending: Bool = false) -> Bool {
     if !whileSending {
-      guard !busy, answerStates[requestId] != .waiting, !isSettled(requestId) else { return false }
+      guard !busy, answerStates[requestId] != .waiting, !isClosed(requestId) else { return false }
     }
     guard let target = pendingRequestTargets[requestId], let thread = actionThread(id: target.threadId)
     else { return false }
@@ -717,6 +718,7 @@ extension WorkspaceModel {
     forgetSettledAnswers()
     relayGeneration += 1
     hostPresence = [:]
+    hostPresenceIsIn = false
     hubLinkPhase = nil
     presenceRevision += 1
   }

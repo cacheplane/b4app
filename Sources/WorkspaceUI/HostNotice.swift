@@ -152,26 +152,34 @@ extension WorkspaceModel {
     let wasConnected = hubLinkPhase == .connected
     if let link = event.presenceLink {
       hubLinkPhase = link
-      if link != .connected { hostPresence = [:] }
+      if link != .connected {
+        hostPresence = [:]
+        hostPresenceIsIn = false
+      }
     }
     if hubLinkPhase == .connected {
       // A whole presence frame replaces what the model held, so a Mac that left it (revoked) is gone.
       if let hosts = event.presenceHosts {
         hostPresence = Dictionary(hosts.map { ($0.deviceId, $0) }, uniquingKeysWith: { _, new in new })
+        hostPresenceIsIn = true
       } else if let host = event.presenceHost {
         hostPresence[host.deviceId] = host
+        hostPresenceIsIn = true
       }
     }
     presenceChanged(wasConnected: wasConnected)
   }
 
-  /// Presence as a snapshot carries it: it replaces what the model held.
+  /// Presence as a snapshot carries it: it replaces what the model held. A snapshot of a connected link
+  /// with no Mac does not say whether the hub has been heard, so it changes nothing the model knew.
   func applyPresence(_ snapshot: PresenceSnapshot) {
     let wasConnected = hubLinkPhase == .connected
     hubLinkPhase = snapshot.link
     hostPresence =
       snapshot.link == .connected
       ? Dictionary(snapshot.hosts.map { ($0.deviceId, $0) }, uniquingKeysWith: { _, new in new }) : [:]
+    hostPresenceIsIn =
+      snapshot.link == .connected && (!snapshot.hosts.isEmpty || (wasConnected && hostPresenceIsIn))
     presenceChanged(wasConnected: wasConnected)
   }
 

@@ -650,6 +650,9 @@ public final class WorkspaceModel {
   public internal(set) var transcriptReveal: TranscriptReveal?
   /// Each Mac's presence by device id, from `host.presence`; only `MirrorTransport` emits it.
   public internal(set) var hostPresence: [String: HostPresence] = [:]
+  /// Whether the hub has said, over the link there is now, which Macs are online. It says so once right
+  /// after the link comes up; until then an empty `hostPresence` means not heard, not no Mac.
+  var hostPresenceIsIn = false
   /// The phone's own hub link, from `host.presence`; nil until reported (always, on the Mac).
   public internal(set) var hubLinkPhase: HubLinkStatus.State?
   /// Bumped when a phase may have changed with time alone, so views reading `hostPhase` redraw.

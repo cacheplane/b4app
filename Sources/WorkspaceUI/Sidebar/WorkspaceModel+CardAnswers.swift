@@ -4,7 +4,8 @@ import WorkspaceProtocol
 /// Whether an answer from the list can reach the thread's Mac now.
 enum AnswerLink {
   case up
-  /// The phone's own link is on its way: a card keeps its buttons, disabled, until it is up.
+  /// The phone's own link is on its way, or is up and the hub has not said yet which Macs are online: a
+  /// card keeps its buttons, disabled, until both are in.
   case comingUp
   /// Nothing the owner can wait for in the list: a card offers Open.
   case none
@@ -24,12 +25,13 @@ extension WorkspaceModel {
   /// How long the thread's row may take to follow a settled answer before its card offers Open.
   static let settledWait: Duration = .seconds(10)
 
-  /// Always `.up` on the Mac. A Mac that is reconnecting, or whose presence is not in yet, may still
-  /// take the answer.
+  /// Always `.up` on the Mac. A Mac that is reconnecting, or that the hub's presence leaves out while it
+  /// names others, may still take the answer.
   func answerLink(for thread: ConversationThread) -> AnswerLink {
     guard relaysThroughHub else { return .up }
     guard !hostDisconnected, !hubLinkRefused, let link = hubLinkPhase else { return .none }
-    guard link == .connected else { return .comingUp }
+    guard link == .connected, hostPresenceIsIn else { return .comingUp }
+    if hostPresence.isEmpty { return .none }
     if case .disconnected = hostPhase(for: thread) { return .none }
     return .up
   }
@@ -45,6 +47,14 @@ extension WorkspaceModel {
   /// Whether the request was answered so long ago that its card offers Open in place of its answers.
   func isSettledLate(_ requestId: String) -> Bool {
     isSettled(requestId) && settledAnswers[requestId]?.late == true
+  }
+
+  /// Whether a settled request takes no answer at all. An accepted answer closes it for good. One refused
+  /// as already given closes it only for `settledWait`: whoever answered first may have failed since, and
+  /// the owner must have a way to answer, which is then the thread's own card.
+  func isClosed(_ requestId: String) -> Bool {
+    guard isSettled(requestId), let settled = settledAnswers[requestId] else { return false }
+    return !(settled.quiet && settled.late)
   }
 
   /// Ends the wait for an answer to `target`: its request stays closed, and after `settledWait` its
@@ -69,12 +79,13 @@ extension WorkspaceModel {
 
   /// Whether an answer to the request can be pressed in the list. On the phone the link must be up and
   /// the thread's brief must be what its row says now, holding the very ask the answer would go to: an
-  /// ask the row has moved past is never answered while the next one is being read.
+  /// ask the row has moved past is never answered while the next one is being read. A settled request is
+  /// never answered here again: once `isClosed` lets go of it, only from the thread's own card.
   func canPressInList(requestId: String) -> Bool {
     guard canRespond(requestId: requestId) else { return false }
     guard relaysThroughHub else { return true }
     guard let target = pendingRequestTargets[requestId], let thread = actionThread(id: target.threadId),
-      answerLink(for: thread) == .up, isBriefCurrent(thread.id),
+      answerLink(for: thread) == .up, isBriefCurrent(thread.id), !isSettled(requestId),
       let shown = brief(for: thread.id)?.requests.first(where: { $0.id == requestId })
     else { return false }
     return canAnswer(shown)
