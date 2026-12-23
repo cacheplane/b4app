@@ -463,9 +463,10 @@ public final class WorkspaceModel {
   /// Which listed threads have just entered the top list, fed on every change to the list
   /// (`noteThreadList`). Observed, so a row redraws when its thread arrives.
   private var arrivals = ArrivalTracker()
-  /// Set when the account's rows are forgotten: the next snapshot is a new list, not a change to one,
-  /// so it starts the tracker afresh (decision 9: nothing traces when the list is rebuilt after sign-in).
-  @ObservationIgnored private var arrivalsAwaitSnapshot = false
+  /// Set at launch and when the account's rows are forgotten: the next snapshot is a new list, not a
+  /// change to one, so it starts the tracker afresh (decision 9: nothing traces when the list is rebuilt
+  /// after sign-in), even when the settings shown just before it recorded a list with no threads.
+  @ObservationIgnored private var arrivalsAwaitSnapshot = true
   /// This device's small choices (the last model and permission a new thread used); `UserDefaults`
   /// in the apps, which pass it to `init`, and in memory otherwise, so a test never shares the test
   /// runner's defaults with another. Never synced.

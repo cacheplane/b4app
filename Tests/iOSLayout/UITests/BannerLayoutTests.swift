@@ -45,16 +45,21 @@ final class BannerLayoutTests: XCTestCase {
     return app
   }
 
+  /// `scrolled` is a list whose counts have gone up under the bar.
   @MainActor
-  func checkLayout(_ app: XCUIApplication, screen: String, hasBanner: Bool = true) {
+  func checkLayout(
+    _ app: XCUIApplication, screen: String, hasBanner: Bool = true, scrolled: Bool = false
+  ) {
     // Settle on the screen before judging its banner. A detail launch shows the list and then pushes
     // the thread, and mid-push a banner exists in accessibility before it is hittable; one snapshot
-    // taken then misreads the settled screen.
-    let title =
-      screen == "detail"
-      ? "Fix the login bug"
-      : screen == "new-thread" ? "New thread" : "Threads"
-    let heading = app.navigationBars.staticTexts[title].firstMatch
+    // taken then misreads the settled screen. The list draws no title: its counts say it is there, and
+    // once they are scrolled away the "New thread" field does.
+    let isList = !["detail", "new-thread"].contains(screen)
+    let title = screen == "detail" ? "Fix the login bug" : screen == "new-thread" ? "New thread" : "The list"
+    let heading =
+      !isList
+      ? app.navigationBars.staticTexts[title].firstMatch
+      : app.descendants(matching: .any)[scrolled ? "new-thread-dock" : "sidebar-tile-needYou"].firstMatch
     // Slow CI app/Simulator startup can stall accessibility queries beyond ten seconds while the
     // requested detail is still opening. Wait for that screen before judging layout; every
     // rendered-title, banner and control assertion below remains required.
@@ -72,8 +77,16 @@ final class BannerLayoutTests: XCTestCase {
     shot.name = screen
     shot.lifetime = .keepAlways
     add(shot)
-    do {
-      XCTAssertGreaterThan(heading.frame.height, 0)
+    XCTAssertGreaterThan(heading.frame.height, 0)
+    if isList {
+      if let banner, !scrolled {
+        XCTAssertLessThanOrEqual(contentFrame(banner).maxY, heading.frame.minY, "Banner covers the counts")
+      }
+      XCTAssertTrue(app.buttons["sidebar-more"].isHittable)
+      XCTAssertTrue(app.buttons["list-search"].isHittable)
+      XCTAssertTrue(app.buttons["profile-button"].isHittable)
+      XCTAssertTrue(app.buttons["new-thread-dock"].exists)
+    } else {
       let titleImage = heading.screenshot()
       let titleShot = XCTAttachment(screenshot: titleImage)
       titleShot.name = "\(screen)-title"
@@ -86,20 +99,12 @@ final class BannerLayoutTests: XCTestCase {
         XCTAssertLessThanOrEqual(
           heading.frame.maxY, contentFrame(banner).minY, "Banner covers \(title)")
       }
-      if !["detail", "new-thread"].contains(screen) {
-        XCTAssertTrue(app.buttons["sidebar-more"].isHittable)
-        XCTAssertTrue(app.buttons["list-search"].isHittable)
-        XCTAssertTrue(app.buttons["new-thread-dock"].exists)
-      }
     }
     for button in app.navigationBars.buttons.allElementsBoundByIndex {
       if let banner {
         XCTAssertFalse(
           button.frame.intersects(contentFrame(banner)), "Banner covers \(button.identifier)")
       }
-    }
-    if !["detail", "new-thread"].contains(screen) {
-      XCTAssertTrue(app.buttons["profile-button"].isHittable)
     }
   }
 

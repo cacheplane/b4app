@@ -16,6 +16,15 @@ struct ListPresence: Equatable {
   var since: Date? = nil
 
   var inFront: Bool { active && !covered }
+
+  /// Notes that a thread covers the list, or no longer does, or that the app came in front or left, and
+  /// when that brings the list back, `now` as the time it did.
+  mutating func update(covered: Bool? = nil, active: Bool? = nil, now: Date) {
+    let wasInFront = inFront
+    self.covered = covered ?? self.covered
+    self.active = active ?? self.active
+    if inFront, !wasInFront { since = now }
+  }
 }
 
 extension EnvironmentValues {
@@ -155,7 +164,9 @@ enum CalloutEdge {
   /// When the release of a card that stopped asking at `now` began: `now`, drawn from there, or long ago,
   /// at rest with no release drawn, when the list was or is not in front. A thread opened while the list
   /// was away can reach the card just after the list's return does, so what stops within a release's
-  /// length of the return stopped while it was away.
+  /// length of the return is taken to have stopped while it was away. A card pressed that soon after the
+  /// return cannot be told apart from one: it goes to rest at once too, since a release drawn for a
+  /// thread the owner did not just open is the worse mistake.
   static func releasedAt(_ now: Date, presence: ListPresence, wasInFront: Bool) -> Date {
     guard wasInFront, presence.inFront else { return .distantPast }
     if let since = presence.since, now >= since, now < since.addingTimeInterval(CalloutEdgeFrame.release) {
@@ -293,7 +304,12 @@ private struct CalloutEdgeModifier: ViewModifier {
   @State private var times: CalloutEdgeTimes
   /// Whether the card can be seen, its list apart: the Mac's window, or iOS's row on screen. It only stops
   /// the drawing; the times go on, so a row that comes back is where it would have been.
-  @State private var visible = true
+  /// On iOS nothing is on screen until its row says so: a list makes the next row before it is scrolled to.
+  #if os(macOS)
+    @State private var visible = true
+  #else
+    @State private var visible = false
+  #endif
   /// The last moment one of the edge's phases ended (the line in, the lap, the release), or iOS's row came
   /// back on screen: a paused timeline draws no earlier than this, so a card that goes still shows where
   /// the phase ended.
@@ -324,7 +340,8 @@ private struct CalloutEdgeModifier: ViewModifier {
       guard let deadline = nextChange(after: now) else { return }
       try? await Task.sleep(for: .seconds(max(deadline.timeIntervalSinceNow, 0)))
       guard !Task.isCancelled else { return }
-      settledAt = deadline
+      // Never back: a row that came on screen since has moved it on to then.
+      settledAt = max(settledAt, deadline)
     }
     .onChange(of: watched) { old, new in times.note(new, after: old, now: Date()) }
     #if os(macOS)

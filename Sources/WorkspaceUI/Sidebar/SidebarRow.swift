@@ -136,7 +136,7 @@ struct SidebarRow: View {
         if !selected { Button("Show details", action: onDetails) }
       }
     #endif
-    .threadRowActions(model: model, thread: thread)
+    .threadRowActions(model: model, thread: thread, swipes: true)
   }
 
   private func open() {

@@ -311,15 +311,24 @@ struct SidebarCard: View {
         radius: metrics.cardRadius, presence: presence)
     )
     .contentShape(shape)
+    #if os(iOS)
+      .contentShape(.contextMenuPreview, shape)
+    #endif
     .onTapGesture(perform: open)
-    // The card spans what the rows' fills do.
-    .padding(.horizontal, metrics.fillPadding)
+    // The card spans what the rows' fills do. The phone's margin is outside everything the card is, so the
+    // shape its menu lifts is the card's own.
+    .padding(.horizontal, min(metrics.fillPadding, 0))
     .accessibilityElement(children: .ignore)
     .accessibilityAddTraits(look.selected ? [.isButton, .isSelected] : .isButton)
     .accessibilityIdentifier("thread-card")
     .accessibilityLabel(look.label)
     .accessibilityAction { open() }
-    // The outer modifier's actions are listed first: the buttons, then Hide card.
+    // The Mac's card has its × in place of the menu's Hide card.
+    .threadRowActions(
+      model: model, thread: thread,
+      hide: metrics.hidesByButton ? nil : { Self.hide(thread, model: model) }
+    )
+    // The outer modifier's actions are listed first: the buttons, then Hide card, then the phone's menu.
     .accessibilityAction(named: "Hide card") { Self.hide(thread, model: model) }
     // Listed last to first, so given in reverse to read in the buttons' order.
     .accessibilityActions {
@@ -327,8 +336,8 @@ struct SidebarCard: View {
         Button(button.title) { press(button) }
       }
     }
-    .threadRowActions(model: model, thread: thread)
     .forgetsPress($pressed, requestId: content.requestId, model: model)
+    .padding(.horizontal, max(metrics.fillPadding, 0))
   }
 
   /// The mark, the title, the time and the Mac's ×; the selected card tints this line.

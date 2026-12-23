@@ -32,7 +32,7 @@ extension BannerLayoutTests {
     let scrolling = launch("scrolling")
     checkLayout(scrolling, screen: "scrolling")
     scrolling.swipeUp()
-    checkLayout(scrolling, screen: "scrolling")
+    checkLayout(scrolling, screen: "scrolling", scrolled: true)
     scrolling.swipeDown()
     scrolling.swipeDown()
     checkLayout(scrolling, screen: "scrolling")

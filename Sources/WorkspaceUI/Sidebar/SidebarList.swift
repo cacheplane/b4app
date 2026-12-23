@@ -8,7 +8,7 @@ import WorkspaceProtocol
 /// enters fades in. `space` gives the space above each item, by the environment's `sidebarMetrics`. The
 /// first drawing of a window, and the threads' first load, are not animated and fade nothing in; what
 /// they drew still eases out when it leaves. A plain stack, not `List`: a List drew nothing in the
-/// macOS 26 split-view sidebar (see `SidebarView`).
+/// macOS 26 split-view sidebar (see `SidebarView`). The phone draws the same items in `PhoneThreadList`.
 struct SidebarList: View {
   @Bindable var model: WorkspaceModel
   let layout: SidebarLayout
@@ -214,11 +214,7 @@ struct SidebarList: View {
     case .heading(let group, let isCollapsed, let rollup):
       heading(group, isCollapsed: isCollapsed, rollup: rollup)
     case .empty(let text):
-      Text(text)
-        .font(LLAFont.sans(metrics.emptySize))
-        .foregroundStyle(LLA.Color.subtle)
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity)
+      SidebarEmptyLine(text: text)
     }
   }
 
@@ -243,6 +239,20 @@ struct SidebarList: View {
         }
       }
     }
+  }
+}
+
+/// What the list says when it has nothing to show.
+struct SidebarEmptyLine: View {
+  let text: String
+  @Environment(\.sidebarMetrics) private var metrics
+
+  var body: some View {
+    Text(text)
+      .font(LLAFont.sans(metrics.emptySize))
+      .foregroundStyle(LLA.Color.subtle)
+      .multilineTextAlignment(.center)
+      .frame(maxWidth: .infinity)
   }
 }
 

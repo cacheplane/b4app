@@ -219,6 +219,25 @@ import Testing
     #expect(arrival.shown(by: presence) == arrival)
   }
 
+  /// A thread closing or the app coming back each bring the list back, and the time is the later one's:
+  /// one of them alone, with the other still away, does not.
+  @Test func theListIsBackOnlyWhenBothAre() {
+    var presence = ListPresence()
+    presence.update(covered: true, now: Self.at(1))
+    #expect(presence == ListPresence(covered: true))
+    presence.update(active: false, now: Self.at(2))
+    presence.update(covered: false, now: Self.at(3))
+    #expect(presence == ListPresence(active: false))
+    presence.update(active: true, now: Self.at(4))
+    #expect(presence == ListPresence(since: Self.at(4)))
+    presence.update(covered: false, active: true, now: Self.at(5))
+    #expect(presence == ListPresence(since: Self.at(4)), "Saying the same again is not a return")
+    presence.update(covered: true, now: Self.at(6))
+    #expect(presence == ListPresence(covered: true, since: Self.at(4)), "Leaving keeps the last return")
+    presence.update(covered: false, now: Self.at(7))
+    #expect(presence == ListPresence(since: Self.at(7)))
+  }
+
   @Test func anArrivalWhileAwayDoesNotLap() {
     let arrival = Arrival(threadId: "t", at: Self.start, laps: true)
     #expect(arrival.shown(by: ListPresence(since: Self.at(1))) == nil)

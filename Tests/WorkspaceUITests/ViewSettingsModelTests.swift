@@ -71,6 +71,22 @@ import WorkspaceProtocol
     await model.disconnect()
   }
 
+  /// The first list is not a change to one, whatever the settings: they are shown before its threads, over
+  /// an empty list, and a thread already waiting there must not arrive at every launch.
+  @Test func theFirstListTracesNothingUnderStoredSettings() async throws {
+    let transport = ScriptedTransport()
+    var waiting = Self.thread("t1")
+    waiting.activity = ThreadActivity(
+      pendingRequests: 1, pendingApprovals: 1, lastActivityAt: "2026-11-11T10:00:00Z")
+    transport.set(threads: [waiting])
+    transport.script(.viewSettingsGet, [try Self.reply(Self.stored)])
+    let model = try await Self.connected(transport)
+    let shown = try #require(model.threads.first)
+    #expect(model.state(of: shown) == .approve)
+    #expect(model.arrival(for: shown) == nil)
+    await model.disconnect()
+  }
+
   /// The settings are read after the snapshot answers, never before: a change from another device made
   /// before the snapshot's sequence is not replayed as an event, so a read sent earlier could show the
   /// settings from before it for good.
