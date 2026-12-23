@@ -1487,7 +1487,7 @@ private func stop(
 }
 
 /// The fixture plus a second thread, and a relay connected to a fake hub.
-private func relayedMirror() async throws -> (MirrorStore, RelayHarness, FakeHubLinkSocket) {
+func relayedMirror() async throws -> (MirrorStore, RelayHarness, FakeHubLinkSocket) {
   let store = try MirrorStore.inMemory()
   _ = try store.apply(try fixtureAsStored())
   var second = try #require(try fixtureAsStored()[1].value?.objectValue)
@@ -1499,7 +1499,7 @@ private func relayedMirror() async throws -> (MirrorStore, RelayHarness, FakeHub
   return (store, h, socket)
 }
 
-private func agent(
+func agent(
   _ id: String, native: String, turnId: String = "turn-2", text: String, sequence: Int,
   threadId: String = "thread-1"
 ) -> DisplayItem {
@@ -1510,7 +1510,7 @@ private func agent(
 }
 
 /// A relayed item event as the Mac's coordinator emits it.
-private func itemEvent(_ kind: EventKind, _ item: DisplayItem) throws -> AdapterEvent {
+func itemEvent(_ kind: EventKind, _ item: DisplayItem) throws -> AdapterEvent {
   AdapterEvent(
     kind: kind, connectionId: "conn-1", threadId: item.threadId, turnId: item.turnId,
     nativeIds: item.nativeItemId.map { ["itemId": $0] } ?? [:],
@@ -1530,7 +1530,7 @@ private func marker() -> AdapterEvent {
 }
 
 /// Events up to and including the first of `kind`, skipping `host.presence`.
-private func collect(
+func collect(
   _ events: inout AsyncStream<EventEnvelope>.Iterator, until kind: EventKind,
   isolation: isolated (any Actor)? = #isolation
 ) async throws -> [AdapterEvent] {
@@ -1544,7 +1544,7 @@ private func collect(
 }
 
 /// A Codex async question on thread-1.
-private func asyncQuestion(_ id: String) -> RuntimeRequest {
+func asyncQuestion(_ id: String) -> RuntimeRequest {
   RuntimeRequest(
     id: id, nativeRequestId: "n-\(id)", threadId: "thread-1", turnId: nil, adapterGeneration: 1,
     kind: .userQuestion, state: .pending,
