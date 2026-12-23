@@ -320,10 +320,12 @@ public final class WorkspaceModel {
   }
   /// Set by the iOS root view while the width is compact (the iPhone, and an iPad at compact width);
   /// false on the Mac and at a regular width, where every tab path does nothing. Turning it on reads
-  /// the stored tabs (`startTabs`).
+  /// the stored tabs (`startTabs`) and releases the held card; turning it off holds the selected card
+  /// again (`holdSelectedCard`).
   var tabsEnabled = false {
     didSet {
       guard tabsEnabled != oldValue else { return }
+      holdSelectedCard(restart: true)
       tabDestination = nil
       if tabsEnabled { startTabs() }
       neighboursChanged()
@@ -455,7 +457,8 @@ public final class WorkspaceModel {
   var dismissedCards: [String: String] = [:]
   /// The selected thread, once it has been a card while selected: the sidebar keeps it a card while it
   /// stays selected, even once opening it (or coming back to the window) has read a failure, and
-  /// releases it when the selection moves or the owner hides the card (`holdSelectedCard`).
+  /// releases it when the selection moves or the owner hides the card (`holdSelectedCard`). Always nil
+  /// at a compact width.
   private(set) var heldCardThreadId: String?
   /// Which listed threads have just entered the top list, fed on every change to the list
   /// (`noteThreadList`). Observed, so a row redraws when its thread arrives.
@@ -727,12 +730,15 @@ public final class WorkspaceModel {
   }
 
   /// Takes the card hold whenever the selected thread is a card, on a new selection and on every change
-  /// to the list; `restart` (a new selection, or none) releases the old hold first. Only a change of
-  /// selection or hiding the card (`releaseHeldCard`) releases it, so a failure that lands on the
-  /// selected thread while the window is inactive keeps its card once the owner comes back and reads it.
+  /// to the list; `restart` (a new selection, or none, or a change of width) releases the old hold first.
+  /// Only a change of selection, hiding the card (`releaseHeldCard`) or turning compact releases it, so a
+  /// failure that lands on the selected thread while the window is inactive keeps its card once the owner
+  /// comes back and reads it. At a compact width (`tabsEnabled`) nothing is held: the thread covers the
+  /// list, so its card cannot leave from under the finger.
   private func holdSelectedCard(restart: Bool = false) {
     var held = restart ? nil : heldCardThreadId
-    if held == nil, let id = selectedThreadId, let thread = threads.first(where: { $0.id == id }),
+    if held == nil, !tabsEnabled, let id = selectedThreadId,
+      let thread = threads.first(where: { $0.id == id }),
       SidebarLayout.isCard(thread, dismissed: dismissedCardIds, heldCard: nil)
     {
       held = id
