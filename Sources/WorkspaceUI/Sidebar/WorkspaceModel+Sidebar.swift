@@ -82,18 +82,26 @@ extension WorkspaceModel {
 
   /// Sends a card's answer. `.open`, `.review` and `.answer` do nothing here. An answer is the owner's
   /// own action and starts no arrival; a choice on an async question is sent as a message by the
-  /// coordinator, as from the thread's card.
+  /// coordinator, as from the thread's card. Nothing is sent for a request that cannot be answered from
+  /// the list any more (`canPressInList`), since the link or the row may have moved after the press.
   func answerFromList(_ button: CardButton) async {
+    guard let requestId = button.requestId else { return }
+    let sends = canPressInList(requestId: requestId)
     switch button {
     case .open, .review, .answer: return
-    case .allowOnce(let requestId): await respond(requestId: requestId, decision: .allowOnce)
-    case .deny(let requestId): await respond(requestId: requestId, decision: .deny)
-    case .choice(let requestId, let questionId, let label):
-      await answer(requestId: requestId, answers: [questionId: [label]])
-      // The answer ended the question (its routing identity is retired), so what the owner had chosen
-      // and typed for it in the thread goes, as after the thread's own card. A refused answer, or one
-      // that was not sent, keeps it.
-      if pendingRequestTargets[requestId] == nil { dropDraftIfEnded(requestId) }
+    case .allowOnce: if sends { await respond(requestId: requestId, decision: .allowOnce) }
+    case .deny: if sends { await respond(requestId: requestId, decision: .deny) }
+    case .choice(_, let questionId, let label):
+      if sends { await answer(requestId: requestId, answers: [questionId: [label]]) }
+      // The answer ended the question, so what the owner had chosen and typed for it in the thread goes,
+      // as after the thread's own card. A refused answer, or one that was not sent, keeps it. On the Mac
+      // the question's routing identity is retired; on the phone the answer is settled, while the open
+      // thread's detail may still hold the question.
+      if isSettled(requestId) {
+        questionDrafts[requestId] = nil
+      } else if pendingRequestTargets[requestId] == nil {
+        dropDraftIfEnded(requestId)
+      }
     }
   }
 

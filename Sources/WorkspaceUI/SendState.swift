@@ -313,10 +313,10 @@ extension WorkspaceModel {
 
   /// The answer state a request's card draws under it, if any. On the phone every state, its
   /// "Waiting for your Mac…" included; on the Mac only a refusal, since a waiting local answer only
-  /// disables the buttons.
+  /// disables the buttons. An answer the phone's Mac took still waits, for the row to follow.
   func shownAnswerState(requestId: String) -> ControlState? {
-    guard let state = answerStates[requestId] else { return nil }
-    return state == .waiting && !relaysThroughHub ? nil : state
+    if let state = answerStates[requestId] { return state == .waiting && !relaysThroughHub ? nil : state }
+    return isSettled(requestId) && settledAnswers[requestId]?.quiet == false ? .waiting : nil
   }
 
   /// An approval's buttons use the request's own thread, even across selection changes.
@@ -328,13 +328,25 @@ extension WorkspaceModel {
   /// decides which buttons a card has, so they do not change while they are disabled. Also true for a
   /// request the model no longer has a routing identity for when its thread's brief is stale and its
   /// runtime is available: the request was answered, here or elsewhere, and the thread's row has not
-  /// caught up, so the card keeps the buttons it had, which `canRespond` disables, in place of Open.
+  /// caught up, so the card keeps the buttons it had, which `canPressInList` disables, in place of Open.
+  /// On the phone the same goes for a brief its row has moved past, until the next read lands. False,
+  /// whatever the brief says, when no link will carry the answer or it was taken long ago
+  /// (`settledWait`).
   func canAnswerFromList(_ request: RuntimeRequest) -> Bool {
-    if canAnswer(request, whileSending: true) { return true }
-    guard request.state == .pending, pendingRequestTargets[request.id] == nil,
-      brief(for: request.threadId)?.stale == true, let thread = actionThread(id: request.threadId)
+    guard let thread = actionThread(id: request.threadId), answerLink(for: thread) != .none,
+      !isSettledLate(request.id)
     else { return false }
+    if canAnswer(request, whileSending: true) { return true }
+    guard request.state == .pending, keepsAnswers(request) else { return false }
     return runtimeUnavailableReason(for: thread) == nil && controlsDisabledReason(for: thread) == nil
+  }
+
+  /// Whether the card of a request that cannot be answered as it is shown keeps its buttons until the
+  /// thread's brief is replaced.
+  private func keepsAnswers(_ request: RuntimeRequest) -> Bool {
+    guard let brief = brief(for: request.threadId) else { return false }
+    if relaysThroughHub { return brief.stale || !isBriefCurrent(request.threadId) }
+    return brief.stale && pendingRequestTargets[request.id] == nil
   }
 
   private func canAnswer(_ request: RuntimeRequest, whileSending: Bool) -> Bool {
@@ -347,10 +359,11 @@ extension WorkspaceModel {
 
   /// Resolve only an identity learned from an authoritative read or request event. No selected
   /// thread fallback: a captured id may belong to a different, historical conversation.
-  /// `whileSending` leaves out the model being busy and this request's own answer being on its way.
+  /// `whileSending` leaves out the model being busy and this request's own answer being on its way or
+  /// taken.
   func canRespond(requestId: String, whileSending: Bool = false) -> Bool {
     if !whileSending {
-      guard !busy, answerStates[requestId] != .waiting else { return false }
+      guard !busy, answerStates[requestId] != .waiting, !isSettled(requestId) else { return false }
     }
     guard let target = pendingRequestTargets[requestId], let thread = actionThread(id: target.threadId)
     else { return false }
@@ -701,6 +714,8 @@ extension WorkspaceModel {
     pendingSends = [:]
     stopStates = [:]
     answerStates = [:]
+    forgetSettledAnswers()
+    relayGeneration += 1
     hostPresence = [:]
     hubLinkPhase = nil
     presenceRevision += 1
@@ -744,20 +759,29 @@ extension WorkspaceModel {
 
   /// The phone's answer to a runtime request. Another surface answering first says nothing (D-154):
   /// its "resolved" event reaches the phone before the refusal, on the same ordered link, and has
-  /// already taken the card away.
+  /// already taken the card away. An answer that was taken, here or first elsewhere, is settled, which
+  /// keeps its request closed until the synced row moves on: the reply can come before the row does.
   func relayRespond(_ params: RequestRespond.Params) async {
     let id = params.requestId
-    guard canRespond(requestId: id), let client else { return }
+    guard canRespond(requestId: id), let target = pendingRequestTargets[id], let client else { return }
+    let generation = relayGeneration
     answerStates[id] = .waiting
     do {
       _ = try await client.request(
         RequestRespond.self, params,
         options: RequestOptions(
           operationId: UUID().uuidString.lowercased(), timeout: Self.relayTimeout(for: .requestRespond)))
-      answerStates[id] = nil
+      // A reply for a connection or an account that has ended says nothing about the one there is now.
+      guard generation == relayGeneration else { return }
+      settleAnswer(requestId: id, target: target, quiet: false)
     } catch {
+      guard generation == relayGeneration else { return }
       let error = WorkspaceError.from(error)
-      answerStates[id] = error.code == .staleRuntimeRequest ? nil : SendRules.control(error, now: now())
+      if error.code == .staleRuntimeRequest {
+        settleAnswer(requestId: id, target: target, quiet: true)
+      } else {
+        answerStates[id] = SendRules.control(error, now: now())
+      }
     }
   }
 }

@@ -56,6 +56,14 @@ enum CardButton: Hashable {
     }
   }
 
+  /// The request it answers; nil for one that only opens the thread.
+  var requestId: String? {
+    switch self {
+    case .open, .review, .answer: nil
+    case .allowOnce(let id), .deny(let id), .choice(let id, _, _): id
+    }
+  }
+
   var title: String {
     switch self {
     case .open: "Open"

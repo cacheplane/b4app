@@ -871,15 +871,20 @@ enum PhoneFixture {
   }
 
   /// Another surface answered first: the refusal clears the phone's state and says nothing (D-154),
-  /// never an error, and the buttons come back until sync resolves the card.
+  /// never an error. The request stays closed until sync resolves its card, as an accepted one does, so
+  /// neither is answered twice.
   @Test func aStaleAnswerClearsQuietly() async throws {
     let clock = TestClock()
     let request = RuntimeRequest(
       id: "r1", nativeRequestId: "n-r1", threadId: "t1", adapterGeneration: 1, kind: .commandApproval,
       state: .pending, payload: ["answerable": true], createdAt: PhoneFixture.at(0),
       updatedAt: PhoneFixture.at(0))
+    var second = request
+    second.id = "r2"
+    second.nativeRequestId = "n-r2"
     let transport = PhoneFixture.transport(
-      turns: [PhoneFixture.turn("turn-1", operationId: "op-1", status: .waitingForUser)], requests: [request])
+      turns: [PhoneFixture.turn("turn-1", operationId: "op-1", status: .waitingForUser)],
+      requests: [request, second])
     transport.script(
       .requestRespond,
       [.hold, .failure(WorkspaceError(.staleRuntimeRequest, "This request was already answered."))])
@@ -896,11 +901,18 @@ enum PhoneFixture {
     await task.value
     #expect(model.answerStates["r1"] == nil)
 
+    // Accepted: a second press sends nothing.
     await model.respond(requestId: "r1", decision: .deny)
+    #expect(transport.recorded(.requestRespond).count == 1)
+    #expect(!model.canAnswer(request))
+    #expect(model.shownAnswerState(requestId: "r1")?.label == "Waiting for your Mac…")
+
+    await model.respond(requestId: "r2", decision: .deny)
     #expect(transport.recorded(.requestRespond).count == 2)
-    #expect(model.answerStates["r1"] == nil)
+    #expect(model.answerStates["r2"] == nil)
+    #expect(model.shownAnswerState(requestId: "r2") == nil)
     #expect(model.lastError == nil)
-    #expect(model.canAnswer(request))
+    #expect(!model.canAnswer(second))
     await model.disconnect()
   }
 

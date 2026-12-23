@@ -205,6 +205,79 @@ import WorkspaceProtocol
     await model.disconnect()
   }
 
+  @Test func theListSaysItIsConnectingAfterFiveSeconds() async throws {
+    let clock = TestClock()
+    let transport = PhoneFixture.transport()
+    let model = try await PhoneFixture.model(transport, clock: clock, open: nil)
+    var wait = LinkWait()
+    func update(active: Bool = true) {
+      wait.update(down: model.hubLinkNotice != nil, active: active, now: clock.date)
+    }
+    update()
+    #expect(wait.until == nil)
+    #expect(model.connectingNotice(wait) == nil)
+
+    transport.emit(PhoneFixture.link(.connecting))
+    try await waitUntil("link down") { model.hubLinkPhase == .connecting }
+    update()
+    #expect(wait.until == clock.date.addingTimeInterval(5))
+    clock.advance(by: .milliseconds(4_900))
+    // Another look at the same wait does not start it again.
+    update()
+    #expect(model.connectingNotice(wait) == nil)
+    clock.advance(by: .milliseconds(100))
+    #expect(
+      model.connectingNotice(wait)
+        == HostNoticeMessage(kind: .reconnecting, text: "Connecting to the hub…"))
+    // It is not the list's notice, which would also turn New thread off.
+    #expect(model.listNotice == nil)
+    #expect(model.newThreadDisabledReason == nil)
+    // A list notice says more, and stands alone.
+    model.hostDisconnected = true
+    #expect(model.connectingNotice(wait) == nil)
+    model.hostDisconnected = false
+
+    transport.emit(PhoneFixture.link(.connected))
+    try await waitUntil("link up") { model.hubLinkPhase == .connected }
+    #expect(model.connectingNotice(wait) == nil)
+    update()
+    #expect(wait.until == nil)
+    await model.disconnect()
+  }
+
+  @Test func timeInTheBackgroundDoesNotCount() {
+    var now = TestClock.start
+    var wait = LinkWait()
+    wait.update(down: true, active: true, now: now)
+    now += 3
+    wait.update(down: true, active: false, now: now)
+    #expect(wait.until == nil)
+    now += 7200
+    #expect(!wait.shows(now: now))
+    wait.update(down: true, active: false, now: now)
+    #expect(!wait.shows(now: now))
+    // Back in the app: five seconds from now, whatever was counted before.
+    wait.update(down: true, active: true, now: now)
+    #expect(wait.until == now + 5)
+    #expect(!wait.shows(now: now + 4.9))
+    #expect(wait.shows(now: now + 5))
+  }
+
+  @Test func aRefusedLinkIsNotConnecting() async throws {
+    let clock = TestClock()
+    let transport = PhoneFixture.transport()
+    let model = try await PhoneFixture.model(transport, clock: clock, open: nil)
+    transport.emit(PhoneFixture.link(.offline))
+    try await waitUntil("link down") { model.hubLinkPhase == .offline }
+    var wait = LinkWait()
+    wait.update(down: true, active: true, now: clock.date)
+    clock.advance(by: .seconds(5))
+    #expect(model.connectingNotice(wait) != nil)
+    model.hubLinkRefused = true
+    #expect(model.connectingNotice(wait) == nil)
+    await model.disconnect()
+  }
+
   @Test func macModelIgnoresPresence() async throws {
     let clock = TestClock()
     let transport = PhoneFixture.transport(threads: [PhoneFixture.thread(owner: nil)])

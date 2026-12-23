@@ -103,23 +103,27 @@ struct SidebarCard: View {
   }
 
   /// Whether `button` is an answer that cannot be pressed now: the list holds the answers because it
-  /// has just changed (`held`), or the model cannot take the request's answer (it is busy, the answer
-  /// is on its way, or the request was answered and the card has not left yet). Open, Review and
-  /// Answer only open the thread and are never disabled. The drawn button, a click and the card's
+  /// has just changed (`held`), or the model cannot take the request's answer from the list
+  /// (`canPressInList`: it is busy, the answer is on its way, the request was answered and the card has
+  /// not left yet, or on the phone the link is not up or the row has moved past the ask). Open, Review
+  /// and Answer only open the thread and are never disabled. The drawn button, a click and the card's
   /// accessibility action all go by this one rule.
   static func disables(_ button: CardButton, model: WorkspaceModel, held: Bool = false) -> Bool {
-    switch button {
-    case .open, .review, .answer: false
-    case .allowOnce(let id), .deny(let id), .choice(let id, _, _):
-      held || !model.canRespond(requestId: id)
-    }
+    guard let requestId = button.requestId else { return false }
+    return held || !model.canPressInList(requestId: requestId)
   }
 
   /// Whether `button` draws its progress: it is the one the owner pressed and its request cannot be
   /// answered now, because the answer is on its way or was taken and the card has not left yet. A
-  /// refused answer can be given again, so its button draws none; nor does the list's hold alone.
+  /// refused answer can be given again, so its button draws none; nor does the list's hold alone, or a
+  /// link that is not up.
   static func showsProgress(_ button: CardButton, pressed: CardButton?, model: WorkspaceModel) -> Bool {
-    pressed == button && disables(button, model: model)
+    pressed == button && awaitsAnswer(button, model: model)
+  }
+
+  /// Whether `button`'s request itself takes no answer now, wherever it would come from.
+  fileprivate static func awaitsAnswer(_ button: CardButton, model: WorkspaceModel) -> Bool {
+    button.requestId.map { !model.canRespond(requestId: $0) } ?? false
   }
 
   /// What `thread` speaks while it shows, or can answer, `content`: the card's label, and a plain row's
@@ -206,7 +210,7 @@ struct SidebarCard: View {
       await model.answerFromList(button)
       // Refused, or nothing was sent: the button can be pressed again. An answer that was taken
       // keeps its progress until the card leaves or the next request takes its place.
-      if pressed.wrappedValue == button, !disables(button, model: model) { pressed.wrappedValue = nil }
+      if pressed.wrappedValue == button, !awaitsAnswer(button, model: model) { pressed.wrappedValue = nil }
     }
   }
 
@@ -517,7 +521,8 @@ extension View {
   func forgetsPress(
     _ pressed: Binding<CardButton?>, requestId: String?, model: WorkspaceModel
   ) -> some View {
-    onChange(of: pressed.wrappedValue.map { SidebarCard.disables($0, model: model) } ?? false) { _, waiting in
+    onChange(of: pressed.wrappedValue.map { SidebarCard.awaitsAnswer($0, model: model) } ?? false) {
+      _, waiting in
       if !waiting { pressed.wrappedValue = nil }
     }
     .onChange(of: requestId) { pressed.wrappedValue = nil }

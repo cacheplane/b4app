@@ -529,7 +529,7 @@ public final class WorkspaceModel {
   /// an older generation belongs to that account: its answer is dropped, not stored.
   @ObservationIgnored var accountGeneration = 0
   /// Routing identities only: never duplicate request payloads, answers or grants here.
-  struct PendingRequestTarget {
+  struct PendingRequestTarget: Equatable {
     let threadId: String
     let nativeRequestId: String
     let adapterGeneration: Int
@@ -589,6 +589,9 @@ public final class WorkspaceModel {
   public internal(set) var settingsCloseRequest = 0
   /// The phone's mirror has no joined Mac left: a notice sits above the still browsable list.
   public var hostDisconnected = false
+  /// The hub refused the phone's link until the owner signs in again (the app's banner says so). The
+  /// app sets it.
+  public var hubLinkRefused = false
   /// The phone's account has never had a Mac (`GET /v1/devices`, read by the host): "Connect your Mac"
   /// replaces the thread list (sign-in plan, Task 15). The host sets it; false until the list is read.
   public var accountHasNoMac = false
@@ -616,6 +619,13 @@ public final class WorkspaceModel {
   /// they wait or after they failed.
   public internal(set) var stopStates: [String: ControlState] = [:]
   public internal(set) var answerStates: [String: ControlState] = [:]
+  /// The phone's answers the Mac took, by request id, until the relay state ends
+  /// (`WorkspaceModel+CardAnswers.swift`). Each keeps its request closed.
+  var settledAnswers: [String: SettledAnswer] = [:]
+  /// Marks each settled answer late, by request id.
+  @ObservationIgnored var settledTimers: [String: Task<Void, Never>] = [:]
+  /// Bumped by `endRelayState()`: the reply to an answer sent before then leaves no mark.
+  @ObservationIgnored var relayGeneration = 0
   /// One line under the background view's header after a refused Stop, by thread; the next Stop there
   /// clears it.
   public internal(set) var backgroundTaskNotes: [String: String] = [:]

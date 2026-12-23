@@ -591,6 +591,38 @@ private func drain(until condition: () -> Bool = { false }) async {
     await model.disconnect()
   }
 
+  /// The open thread's own request events reach the phone while the thread covers the list: they make
+  /// its brief old, and the list reads it once when it returns.
+  @Test(arguments: [EventKind.runtimeRequestResolved, .runtimeRequestOpened])
+  func aRequestEventUnderAThreadIsReadOnceTheListReturns(kind: EventKind) async throws {
+    let transport = ScriptedTransport()
+    let r1 = request("r1", in: "ap")
+    let r2 = request("r2", in: "ap", at: 3)
+    let resolves = kind == .runtimeRequestResolved
+    let after = resolves ? [r2] : [r1, r2]
+    transport.set(connections: [codex], threads: [approving("ap")])
+    transport.setRead(ThreadRead.Result(thread: approving("ap"), turns: [], items: [], requests: [r1]))
+    transport.script(.threadBrief, [try brief("ap", [r1]), try brief("ap", after)])
+    let model = try await connected(transport, accountSource: .host)
+    try await waitUntil("first brief") { model.brief(for: "ap")?.requests == [r1] }
+    await model.openThread(id: "ap")
+    model.listCovered = true
+    #expect(model.isBriefCurrent("ap"))
+
+    transport.emit(try event(kind, resolves ? resolved(r1) : r2))
+    try await waitUntil("event applied") { model.brief(for: "ap")?.stale == true }
+    await drain()
+    #expect(!model.isBriefCurrent("ap"))
+    #expect(briefCalls(transport).count == 1)
+
+    model.listCovered = false
+    try await waitUntil("second brief") { model.brief(for: "ap")?.requests == after }
+    await drain()
+    #expect(briefCalls(transport).count == 2)
+    #expect(model.isBriefCurrent("ap"))
+    await model.disconnect()
+  }
+
   // MARK: - Peeks
 
   @Test func aPeekReadsADetailedBrief() async throws {

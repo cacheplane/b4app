@@ -1,0 +1,104 @@
+import Foundation
+import WorkspaceProtocol
+
+/// Whether an answer from the list can reach the thread's Mac now.
+enum AnswerLink {
+  case up
+  /// The phone's own link is on its way: a card keeps its buttons, disabled, until it is up.
+  case comingUp
+  /// Nothing the owner can wait for in the list: a card offers Open.
+  case none
+}
+
+/// An answer the Mac took, or was told was already given: its request is not answered again.
+struct SettledAnswer {
+  /// The ask it answered. The same request id asked again has another target, and is open.
+  let target: WorkspaceModel.PendingRequestTarget
+  /// The request was answered elsewhere first, so nothing is said about this answer.
+  let quiet: Bool
+  /// `WorkspaceModel.settledWait` has passed since.
+  var late = false
+}
+
+extension WorkspaceModel {
+  /// How long the thread's row may take to follow a settled answer before its card offers Open.
+  static let settledWait: Duration = .seconds(10)
+
+  /// Always `.up` on the Mac. A Mac that is reconnecting, or whose presence is not in yet, may still
+  /// take the answer.
+  func answerLink(for thread: ConversationThread) -> AnswerLink {
+    guard relaysThroughHub else { return .up }
+    guard !hostDisconnected, !hubLinkRefused, let link = hubLinkPhase else { return .none }
+    guard link == .connected else { return .comingUp }
+    if case .disconnected = hostPhase(for: thread) { return .none }
+    return .up
+  }
+
+  /// Whether the request, as it is asked now, was answered and its row has not caught up. Only the
+  /// phone settles answers this way; the Mac retires the request's target with the reply.
+  func isSettled(_ requestId: String) -> Bool {
+    guard let settled = settledAnswers[requestId] else { return false }
+    let current = pendingRequestTargets[requestId]
+    return current == nil || current == settled.target
+  }
+
+  /// Whether the request was answered so long ago that its card offers Open in place of its answers.
+  func isSettledLate(_ requestId: String) -> Bool {
+    isSettled(requestId) && settledAnswers[requestId]?.late == true
+  }
+
+  /// Ends the wait for an answer to `target`: its request stays closed, and after `settledWait` its
+  /// card offers Open. The mark and the end of the wait are one update, so no card is drawn between.
+  func settleAnswer(requestId id: String, target: PendingRequestTarget, quiet: Bool) {
+    settledAnswers[id] = SettledAnswer(target: target, quiet: quiet)
+    answerStates[id] = nil
+    settledTimers[id]?.cancel()
+    let sleep = sleeper(Self.settledWait)
+    settledTimers[id] = Task { [weak self] in
+      guard (try? await sleep()) != nil, !Task.isCancelled, let self else { return }
+      self.settledAnswers[id]?.late = true
+      self.settledTimers[id] = nil
+    }
+  }
+
+  func forgetSettledAnswers() {
+    for timer in settledTimers.values { timer.cancel() }
+    settledTimers = [:]
+    settledAnswers = [:]
+  }
+
+  /// Whether an answer to the request can be pressed in the list. On the phone the link must be up and
+  /// the thread's brief must be what its row says now, holding the very ask the answer would go to: an
+  /// ask the row has moved past is never answered while the next one is being read.
+  func canPressInList(requestId: String) -> Bool {
+    guard canRespond(requestId: requestId) else { return false }
+    guard relaysThroughHub else { return true }
+    guard let target = pendingRequestTargets[requestId], let thread = actionThread(id: target.threadId),
+      answerLink(for: thread) == .up, isBriefCurrent(thread.id),
+      let shown = brief(for: thread.id)?.requests.first(where: { $0.id == requestId })
+    else { return false }
+    return canAnswer(shown)
+  }
+}
+
+/// How long the phone's link has been down while the owner could see it.
+struct LinkWait: Equatable {
+  /// A link that comes up within this says nothing.
+  static let wait: TimeInterval = 5
+
+  private var since: Date?
+
+  /// `active` is false in the background, where the link is closed on purpose: that time never counts.
+  mutating func update(down: Bool, active: Bool, now: Date) {
+    guard down, active else {
+      since = nil
+      return
+    }
+    if since == nil { since = now }
+  }
+
+  /// When the wait has been long enough to say so; nil while nothing is waited for.
+  var until: Date? { since?.addingTimeInterval(Self.wait) }
+
+  func shows(now: Date) -> Bool { until.map { now >= $0 } ?? false }
+}
