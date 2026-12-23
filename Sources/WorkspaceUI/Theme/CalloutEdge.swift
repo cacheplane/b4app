@@ -25,6 +25,11 @@ struct ListPresence: Equatable {
     self.active = active ?? self.active
     if inFront, !wasInFront { since = now }
   }
+
+  /// Notes a change of width. A thread covers the list only at a compact one; wider, it is beside it.
+  mutating func update(compact: Bool, now: Date) {
+    if !compact { update(covered: false, now: now) }
+  }
 }
 
 extension EnvironmentValues {

@@ -5,6 +5,7 @@ import WorkspaceProtocol
 import WorkspaceSecrets
 import WorkspaceSync
 import WorkspaceUI
+import notify
 
 // This target is a fixture app only. It renders the shipped shell and banner over an in-memory
 // mirror, with a fake relay; it never opens the owner's mirror, Keychain, hub, or installed app.
@@ -545,6 +546,14 @@ struct LayoutApp: App {
     if screen == "new-thread" || screen == "no-ready-detail" {
       _ = await model.settledLink()
       await model.openNewThread()
+    }
+    // "Draft the release notes" stops working and asks for an approval when a test says so, by a Darwin
+    // notification: an alert over the list would take a button's tap.
+    if screen == "states" {
+      var token: Int32 = 0
+      notify_register_dispatch("com.cacheplane.b4app.layout.raise-approval", &token, .main) { _ in
+        raiseApproval()
+      }
     }
     // A card arriving on the "states" screen, for a recording of its hairline.
     if screen == "states",

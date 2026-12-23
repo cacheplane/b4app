@@ -32,6 +32,9 @@ struct SidebarTiles: View {
     "\(filter.title), \(count)"
   }
 
+  /// What pressing a tile does, which is to show everything again when it is `on`.
+  static func accessibilityHint(on: Bool) -> String { on ? "Shows every thread" : "Shows only these threads" }
+
   var body: some View {
     let row =
       typeSize.isAccessibilitySize
@@ -58,7 +61,7 @@ struct SidebarTiles: View {
     }
     .buttonStyle(.plain)
     .accessibilityLabel(Self.accessibilityLabel(tile, count: count))
-    .accessibilityHint("Shows only these threads")
+    .accessibilityHint(Self.accessibilityHint(on: on))
     .accessibilityAddTraits(on ? [.isToggle, .isSelected] : .isToggle)
     .accessibilityIdentifier("sidebar-tile-\(tile.rawValue)")
   }

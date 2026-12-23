@@ -1,4 +1,5 @@
 import XCTest
+import notify
 
 /// The iPhone's thread list: the three counts, a card for each thread that needs the owner, then a plain
 /// row for every other thread, on the fixture's "states" screen (one thread in each state).
@@ -294,6 +295,52 @@ final class ThreadListLayoutTests: XCTestCase {
     }
     hide.tap()
     assertHidden(app)
+  }
+
+  /// The working thread asks for an approval while an alert about it is up, so its row leaves the list and
+  /// a card enters. Waits past the list's 0.46 s motion.
+  @MainActor private func askForApproval() {
+    XCTAssertEqual(notify_post("com.cacheplane.b4app.layout.raise-approval"), 0)
+    Thread.sleep(forTimeInterval: 2)
+  }
+
+  /// The rename alert and what was typed in it stay when the thread's state changes, and Rename renames it.
+  @MainActor func testRenameOutlivesTheRow() {
+    let app = launch()
+    row(app, Self.working).press(forDuration: 1)
+    let rename = app.buttons["Rename…"]
+    XCTAssertTrue(rename.appears(within: 10), "Holding a row shows its menu")
+    rename.tap()
+    let alert = app.alerts["Rename thread"]
+    XCTAssertTrue(alert.appears(within: 10))
+    let field = alert.textFields.firstMatch
+    field.typeText(" today")
+    let typed = field.value as? String
+    XCTAssertTrue(typed?.contains("today") == true, typed ?? "")
+    askForApproval()
+    shot(app, "rename-after-the-change")
+    XCTAssertTrue(alert.exists, "The alert left with its row")
+    XCTAssertEqual(field.value as? String, typed, "What was typed is kept")
+    alert.buttons["Rename"].tap()
+    XCTAssertTrue(card(app, typed ?? "").appears(within: 10), "The thread is a card, renamed")
+    XCTAssertEqual(tile(app, "needYou").label, "Need you, 4")
+  }
+
+  /// So does the delete confirmation, from the row's swipe.
+  @MainActor func testDeleteOutlivesTheRow() {
+    let app = launch()
+    drag(row(app, Self.working), to: 0.45, .slow)
+    let delete = app.buttons["swipe-delete"]
+    XCTAssertTrue(delete.appears(within: 10), "A row swiped left shows Delete")
+    delete.tap()
+    let confirm = app.buttons["confirm-delete"]
+    XCTAssertTrue(confirm.appears(within: 10))
+    askForApproval()
+    shot(app, "delete-after-the-change")
+    XCTAssertTrue(confirm.exists, "The confirmation left with its row")
+    XCTAssertTrue(app.alerts.firstMatch.label.contains(Self.working), app.alerts.firstMatch.label)
+    app.alerts.buttons["Cancel"].tap()
+    XCTAssertTrue(card(app, Self.working).appears(within: 10), "Cancel keeps the thread, now a card")
   }
 
   @MainActor func testFoldingAProject() {

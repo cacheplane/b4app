@@ -411,6 +411,8 @@
       #expect(SidebarTiles.accessibilityLabel(.needYou, count: 3) == "Need you, 3")
       #expect(SidebarTiles.accessibilityLabel(.working, count: 0) == "Working, 0")
       #expect(SidebarTiles.accessibilityLabel(.finished, count: 12) == "Finished, 12")
+      #expect(SidebarTiles.accessibilityHint(on: false) == "Shows only these threads")
+      #expect(SidebarTiles.accessibilityHint(on: true) == "Shows every thread")
     }
 
     /// The "Need you" tile is the first of three in x 12 to 228: its fill just inside its leading edge,

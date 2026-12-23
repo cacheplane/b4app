@@ -238,6 +238,18 @@ import Testing
     #expect(presence == ListPresence(since: Self.at(7)))
   }
 
+  /// A window widened with a thread open puts the list beside it: the list is back, held no longer.
+  @Test func aWiderWindowUncoversTheList() {
+    var presence = ListPresence()
+    presence.update(covered: true, now: Self.at(1))
+    presence.update(compact: true, now: Self.at(2))
+    #expect(presence == ListPresence(covered: true), "A narrow window's thread still covers it")
+    presence.update(compact: false, now: Self.at(3))
+    #expect(presence == ListPresence(since: Self.at(3)))
+    presence.update(compact: false, now: Self.at(4))
+    #expect(presence == ListPresence(since: Self.at(3)), "A list already in front does not come back")
+  }
+
   @Test func anArrivalWhileAwayDoesNotLap() {
     let arrival = Arrival(threadId: "t", at: Self.start, laps: true)
     #expect(arrival.shown(by: ListPresence(since: Self.at(1))) == nil)

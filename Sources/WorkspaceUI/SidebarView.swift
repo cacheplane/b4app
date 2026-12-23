@@ -20,11 +20,12 @@ struct SidebarView: View {
     @Environment(\.scenePhase) private var scenePhase
     // The compact split view keeps its list mounted behind the detail.
     // Hold what the list last drew while hidden, preserving scroll position. Read
-    // the latest model as soon as Back starts revealing the list again.
+    // the latest model as soon as Back starts revealing the list again, or a wider window shows both.
     @State private var hiddenList: PhoneThreadList.Shown?
-    /// Whether the list is in front, for its cards and rows. Covered exactly while the list is held, and
-    /// changed with it.
+    /// Whether the list is in front, for its cards and rows. The list is held only while it is covered.
     @State private var presence = ListPresence()
+    /// The thread being renamed or deleted: here, since its row or card leaves when its state changes.
+    @State private var alerts = ThreadAlerts()
   #else
     @Environment(\.sidebarVisibility) private var visibility
     @Environment(SidebarPeek.self) private var peek: SidebarPeek?
@@ -43,7 +44,8 @@ struct SidebarView: View {
 
   var body: some View {
     #if os(iOS)
-      let list = hiddenList ?? PhoneThreadList.Shown(model: model, layout: currentLayout)
+      let list =
+        (presence.covered ? hiddenList : nil) ?? PhoneThreadList.Shown(model: model, layout: currentLayout)
       shown { content(list) }
         .background(LLA.Color.surface)
         .onDisappear {
@@ -54,6 +56,11 @@ struct SidebarView: View {
         .onAppear {
           hiddenList = nil
           presence.update(covered: false, now: model.now())
+        }
+        // Not left to `onAppear`: a list beside its thread is never held.
+        .onChange(of: model.tabsEnabled) { _, compact in
+          presence.update(compact: compact, now: model.now())
+          if !presence.covered { hiddenList = nil }
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
           presence.update(active: phase == .active, now: model.now())
@@ -165,6 +172,8 @@ struct SidebarView: View {
       }
       .easesPhoneList(list, linkReady: model.link == .ready)
       .environment(\.listPresence, presence)
+      .threadAlerts(alerts, model: model)
+      .environment(alerts)
       .listStyle(.plain)
       // The screen's name, for VoiceOver and for Back, is never drawn: the bar's middle holds a clear
       // point that speaks it, where an inline title would be.

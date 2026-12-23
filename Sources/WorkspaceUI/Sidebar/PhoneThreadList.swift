@@ -55,9 +55,9 @@
         .padding(.bottom, metrics.tilesGap - halfGap)
         .phoneListRow()
       ForEach(Array(items.enumerated()), id: \.element.identity) { index, item in
-        self.item(
-          item, content: shown.contents[item.identity],
-          above: space(above: item, after: index > 0 ? items[index - 1] : nil)
+        PhoneListItem(
+          model: model, item: item, content: shown.contents[item.identity],
+          above: space(above: item, after: index > 0 ? items[index - 1] : nil), collapsed: $collapsed
         )
         .phoneListRow()
       }
@@ -77,15 +77,30 @@
       case .row?, .heading?, .gap?, .empty?: return space
       }
     }
+  }
 
-    @ViewBuilder private func item(
-      _ item: SidebarLayout.Item, content: CardContent?, above: CGFloat
-    ) -> some View {
+  /// One of the layout's items, as one view: a `List` then counts its rows without building them, where a
+  /// bare `switch` made it build every item on every pass.
+  private struct PhoneListItem: View {
+    let model: WorkspaceModel
+    let item: SidebarLayout.Item
+    let content: CardContent?
+    /// The space above it that is inside its row.
+    let above: CGFloat
+    @Binding var collapsed: Set<String>
+    @Environment(\.sidebarMetrics) private var metrics
+
+    var body: some View {
+      // The stack is what makes it one view: a `switch` alone is seen through.
+      VStack(spacing: 0) { drawn }
+    }
+
+    @ViewBuilder private var drawn: some View {
       switch item {
       case .card(let thread, let project):
         SidebarCard(model: model, thread: thread, project: project, content: content)
           .padding(.top, above)
-          .padding(.bottom, halfGap)
+          .padding(.bottom, metrics.cardGap / 2)
       case .row(let thread, _):
         SidebarRow(model: model, thread: thread).padding(.top, above)
       case .gap(_, let height):
