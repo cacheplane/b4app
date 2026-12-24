@@ -30,6 +30,45 @@ func protocolFixture(_ name: String) throws -> AgentProtocol.Value {
 }
 
 @Suite struct AgentProtocolTypesTests {
+  @Test func supportedStreamGrammars() throws {
+    for version in ["0.0.20", "0.0.21", "0.0.22"] {
+      var capability = try fixture("capability protocol")
+      capability["cddl"] = .string(version)
+      let value = try agentWithCapabilities(["run.b4.protocol": capability])
+      let agent = try JSONDecoder().decode(AgentProtocol.B4Agent.self, from: JSONEncoder().encode(value))
+      try roundTrip(agent, equals: value)
+    }
+  }
+
+  @Test func validateResumeAndFinishSignals() throws {
+    func decode(_ method: String, _ data: String, namespace: String = "[]") throws -> AgentProtocol.Event {
+      let json = """
+        {"type":"event","method":"\(method)","params":{"namespace":\(namespace),"timestamp":1,"data":\(data)}}
+        """
+      return try JSONDecoder().decode(AgentProtocol.Event.self, from: Data(json.utf8))
+    }
+    let answered = try decode("input.answered", #"{"interruptIds":["a","b"]}"#)
+    let normal = try decode("messages", #"{"event":"message-finish","extra":true}"#)
+    let suspended = try decode(
+      "messages",
+      #"{"event":"message-finish","finishState":"suspended","normalizedFinishReason":"tool_call"}"#)
+    #expect(answered.answeredInterruptIDs == ["a", "b"])
+    #expect(normal.messageFinish?.state == .complete)
+    #expect(suspended.messageFinish?.state == .suspended)
+    #expect(suspended.messageFinish?.normalizedReason == .toolCall)
+    for data in [#"{}"#, #"{"interruptIds":[]}"#, #"{"interruptIds":[1]}"#] {
+      #expect(throws: DecodingError.self) { try decode("input.answered", data) }
+    }
+    #expect(throws: DecodingError.self) {
+      try decode("input.answered", #"{"interruptIds":["a"]}"#, namespace: #"["child"]"#)
+    }
+    for field in [#""finishState":"done""#, #""normalizedFinishReason":"invalid""#, #""finishReason":1"#] {
+      #expect(throws: DecodingError.self) {
+        try decode("messages", #"{"event":"message-finish",\#(field)}"#)
+      }
+    }
+  }
+
   private func fixture(_ name: String) throws -> AgentProtocol.Value {
     try protocolFixture(name)
   }
