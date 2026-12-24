@@ -47,8 +47,7 @@ extension WorkspaceModel {
   /// phone settles answers this way; the Mac retires the request's target with the reply.
   func isSettled(_ requestId: String) -> Bool {
     guard let settled = settledAnswers[requestId] else { return false }
-    let current = pendingRequestTargets[requestId]
-    return current == nil || current == settled.target
+    return pendingRequestTargets[requestId]?.isSameAsk(as: settled.target) ?? true
   }
 
   /// Whether the request was answered so long ago that its card offers Open in place of its answers.
@@ -64,22 +63,29 @@ extension WorkspaceModel {
     return !(settled.quiet && settled.late)
   }
 
-  /// Whether the thread has a request pending that was not answered here.
+  /// Whether the thread has a request pending that has no answer yet, from here or elsewhere.
   func asksMore(_ threadId: String) -> Bool {
-    pendingRequestTargets.contains { $0.value.threadId == threadId && !isSettled($0.key) }
+    pendingRequestTargets.contains {
+      $0.value.threadId == threadId && !$0.value.isAnswerKept && !isSettled($0.key)
+    }
   }
 
-  /// The requests of `requests`, a thread's pending ones, that its card is about. An answer the Mac only
-  /// keeps leaves its prompt out, so the next one comes up as a new ask; neither the row nor the brief can
-  /// tell such a prompt from an open one. Once every prompt has an answer the last one answered stays,
-  /// closed, until the row moves. On the Mac nothing is ever left out.
+  /// Whether the Mac holds an answer to this prompt until the turn's others have theirs, or the agent
+  /// confirms them. Its row says so; on the phone the reply to an answer given there can come first.
+  func isAnswerKept(_ request: RuntimeRequest) -> Bool {
+    request.isAnswerKept || (isSettled(request.id) && settledAnswers[request.id]?.drafted == true)
+  }
+
+  /// The requests of `requests`, a thread's pending ones, that its card is about. A kept answer leaves its
+  /// prompt out, so the next one comes up as a new ask. Once every prompt has an answer the last one
+  /// answered stays, closed, until the thread's row moves.
   func requestsToShow(_ requests: [RuntimeRequest]) -> [RuntimeRequest] {
-    let drafted = requests.filter { isSettled($0.id) && settledAnswers[$0.id]?.drafted == true }
-    guard drafted.count == requests.count else {
-      return drafted.isEmpty ? requests : requests.filter { !drafted.contains($0) }
+    let open = requests.filter { !isAnswerKept($0) }
+    guard open.isEmpty else { return open }
+    func place(_ request: RuntimeRequest) -> (Int, String) {
+      (settledAnswers[request.id]?.order ?? 0, request.updatedAt)
     }
-    let last = drafted.max { (settledAnswers[$0.id]?.order ?? 0) < (settledAnswers[$1.id]?.order ?? 0) }
-    return last.map { [$0] } ?? []
+    return requests.max { place($0) < place($1) }.map { [$0] } ?? []
   }
 
   /// Ends the wait for an answer to `target`: its request stays closed, and after `settledWait` its

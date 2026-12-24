@@ -52,6 +52,16 @@ private func prompt(_ name: String) -> RuntimeRequest {
     createdAt: PhoneFixture.at(-60), updatedAt: PhoneFixture.at(-60))
 }
 
+/// The prompt's row once the Mac holds an answer to it.
+private func kept(_ request: RuntimeRequest) -> RuntimeRequest {
+  var copy = request
+  var payload = request.payload.objectValue ?? [:]
+  payload["answerKept"] = true
+  copy.payload = .object(payload)
+  copy.updatedAt = PhoneFixture.at(3)
+  return copy
+}
+
 private func deny(_ request: RuntimeRequest) -> CardButton { .deny(requestId: request.id) }
 
 /// The Mac kept the answer and sends nothing yet, or does not know whether it arrived: either way the
@@ -943,6 +953,54 @@ private func drain() async {
     await model.disconnect()
   }
 
+  /// A phone that was restarted, or whose prompt was answered on the Mac, gave no answer of its own: the
+  /// synced row says that the Mac keeps one.
+  @Test func aPromptWhoseRowSaysItsAnswerIsKeptIsNotOfferedAgain() async throws {
+    let transport = ScriptedTransport()
+    let model = try await paused(
+      transport, for: [kept(maple), oak], opened: true, laterBriefs: [try brief([kept(maple), kept(oak)])])
+    #expect(try content(model).requestId == oak.id)
+    #expect(try content(model).more == 0)
+    #expect(isLive(oak, model) && !isLive(kept(maple), model))
+    #expect(!model.canAnswer(kept(maple)) && !model.saysAccessIsUnverified(kept(maple)))
+    await model.answerFromList(deny(maple))
+    #expect(transport.recorded(.requestRespond).isEmpty)
+
+    // The last one is answered on the Mac too, and the agent has not confirmed: nothing can be pressed.
+    transport.emit(try .threadUpdated(waiting(at: 3, approvals: 2)))
+    try await waitUntil("read again") { model.brief(for: "t1")?.requests == [kept(maple), kept(oak)] }
+    #expect(try content(model).buttons == [.open])
+    await model.disconnect()
+  }
+
+  /// The row's mark comes after the Mac's reply: the card this phone answered from goes on as it was.
+  @Test func theRowsMarkChangesNothingForAnAnswerGivenHere() async throws {
+    let clock = TestClock()
+    let transport = ScriptedTransport()
+    let model = try await paused(
+      transport, for: [maple, oak], clock: clock,
+      laterBriefs: [try brief([kept(maple), oak]), try brief([kept(maple), kept(oak)])])
+    await press(maple, model, transport, try drafted(maple))
+    var thread = waiting(at: 3, approvals: 2)
+    thread.activity?.pendingRequests = 2
+    transport.emit(try .threadUpdated(thread))
+    try await waitUntil("first mark") { model.brief(for: "t1")?.requests == [kept(maple), oak] }
+    let before = try content(model)
+    #expect(before.requestId == oak.id && before.more == 0)
+    #expect(isLive(oak, model))
+
+    await press(oak, model, transport, try drafted(oak))
+    thread.activity?.lastActivityAt = PhoneFixture.at(4)
+    transport.emit(try .threadUpdated(thread))
+    try await waitUntil("second mark") { model.brief(for: "t1")?.requests == [kept(maple), kept(oak)] }
+    #expect(try content(model) == before)
+    #expect(!isLive(oak, model))
+    #expect(words(oak, model) == "Waiting for your Mac…")
+    clock.advance(by: .seconds(10))
+    try await waitUntil("Open") { (try? content(model).buttons) == [.open] }
+    await model.disconnect()
+  }
+
   @Test func signingOutForgetsADraftedAnswer() async throws {
     let transport = ScriptedTransport()
     let model = try await paused(transport, for: [maple, oak])
@@ -974,11 +1032,14 @@ private func drain() async {
     await first.value
     #expect(!model.canAnswer(maple) && model.canAnswer(oak))
     #expect(words(maple, model) == nil)
+    #expect(
+      model.keptAnswerNote(maple) == "Your answer is saved. It is sent once every request here has one.")
     #expect(!model.saysAccessIsUnverified(maple) && !model.saysAccessIsUnverified(oak))
 
     transport.script(.requestRespond, [try drafted(oak)])
     await model.respond(requestId: oak.id, decision: .allowOnce)
     #expect(words(maple, model) == "Waiting for your Mac…" && words(oak, model) == "Waiting for your Mac…")
+    #expect(model.keptAnswerNote(maple) == nil && model.keptAnswerNote(oak) == nil)
     #expect(!model.saysAccessIsUnverified(maple) && !model.saysAccessIsUnverified(oak))
     await model.disconnect()
   }

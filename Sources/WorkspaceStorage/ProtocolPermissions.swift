@@ -113,12 +113,17 @@ extension WorkspaceDatabase {
           ON CONFLICT ("threadId","pausedGeneration",namespace,"interruptId","proposalHash")
           DO UPDATE SET "grantReference"=$7,disposition='pending',"updatedAt"=$8
           """, key + [owner.connectionId, reference, stamp])
-        let payload: JSONValue = [
+        var payload: [String: JSONValue] = [
           "kind": .string(item.label), "detail": .string(item.detail),
           "allowedDecisions": .array(item.choices.map(JSONValue.string)),
           "allowAlways": .bool(item.choices.contains("always")),
           "expired": .bool(item.expired), "expiresAt": item.expiresAt.map(JSONValue.string) ?? .null,
         ]
+        // An answer under this key, a draft or one already sent, refuses every other (`claimProtocolAnswer`).
+        let answered = try c.execute(
+          #"SELECT 1 FROM public."protocolPromptAnswers" WHERE "# + Self.promptKey, key
+        ).rows
+        if !answered.isEmpty { payload[RuntimeRequest.answerKeptKey] = true }
         let kind: RuntimeRequestKind = item.choices.isEmpty ? .unknown : .toolPermission
         try c.execute(
           """
@@ -127,7 +132,7 @@ extension WorkspaceDatabase {
           VALUES ($1,$1,$2,0,$3,'pending',$4::jsonb,$5,$5)
           ON CONFLICT (id) DO UPDATE SET payload=EXCLUDED.payload,kind=$3,"updatedAt"=$5
             WHERE r."threadId"=$2 AND r.state='pending' AND r.payload IS DISTINCT FROM EXCLUDED.payload
-          """, [item.id, thread, kind.rawValue, try ProjectionStore.json(payload), stamp])
+          """, [item.id, thread, kind.rawValue, try ProjectionStore.json(JSONValue.object(payload)), stamp])
       }
     }
   }
@@ -155,6 +160,14 @@ extension WorkspaceDatabase {
         VALUES ($1,$2,$3::jsonb,$4,$5,$6,$7::jsonb,'draft',$8) ON CONFLICT DO NOTHING
         """, try selected.key(thread) + [owner.connectionId, choice, stamp])
       guard inserted.affected == 1 else { throw ProjectionStore.failure() }
+      // The row says so in the same transaction, so every surface learns that the prompt takes no other
+      // answer: the Mac's brief and, since the payload syncs, the phone's.
+      let marked = try c.execute(
+        """
+        UPDATE public."runtimeRequests" SET payload=payload || $3::jsonb,"updatedAt"=$4
+        WHERE id=$1 AND "threadId"=$2 AND state='pending'
+        """, [request, thread, try ProjectionStore.json([RuntimeRequest.answerKeptKey: true]), stamp])
+      guard marked.affected == 1 else { throw ProjectionStore.failure() }
       var answers: [String] = []
       var references: [String] = []
       for prompt in prompts {

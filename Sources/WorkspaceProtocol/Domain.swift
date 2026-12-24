@@ -472,6 +472,14 @@ public struct RuntimeRequest: Codable, Sendable, Equatable, Identifiable {
     self.createdAt = createdAt
     self.updatedAt = updatedAt
   }
+
+  /// The payload's key for `isAnswerKept`.
+  public static let answerKeptKey = "answerKept"
+
+  /// The coordinator holds an answer to this Agent Protocol prompt and takes no other. A turn's answers go
+  /// to the agent together, once every prompt has one, so until then, and until the agent confirms them,
+  /// the request stays pending.
+  public var isAnswerKept: Bool { payload[Self.answerKeptKey]?.boolValue == true }
 }
 
 /// Unsent user text. Never treated as a dispatched request.
