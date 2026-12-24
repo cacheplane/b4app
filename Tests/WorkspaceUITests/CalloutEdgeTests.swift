@@ -236,7 +236,7 @@ import Testing
     presence.update(onScreen: false, now: Self.at(6))
     #expect(presence.covered && presence.since == Self.at(4), "Leaving keeps the last return")
     presence.update(onScreen: true, now: Self.at(7))
-    #expect(presence == ListPresence(compact: true, since: Self.at(7)))
+    #expect(presence == ListPresence(compact: true, since: Self.at(7), uncoveredAt: Self.at(7)))
   }
 
   /// A window widened with a thread open puts the list beside it: the list is back, held no longer,
@@ -276,11 +276,25 @@ import Testing
     #expect(presence.since == nil, "Hiding the sidebar and showing it is no return")
   }
 
-  @Test func aListHasJustReturnedForAsLongAsIsAsked() {
-    #expect(!ListPresence().returned(within: 0.5, now: Self.at(0)), "One that was never away")
-    let presence = ListPresence(since: Self.at(3))
-    #expect(presence.returned(within: 0.5, now: Self.at(3.4)))
-    #expect(!presence.returned(within: 0.5, now: Self.at(3.5)))
+  /// The app coming back in front, or a wider window, is not Back.
+  @Test func onlyBackUncoversTheListForAMoment() {
+    var presence = ListPresence(compact: true)
+    presence.update(active: false, now: Self.at(1))
+    presence.update(active: true, now: Self.at(2))
+    #expect(presence.since == Self.at(2) && !presence.uncovered(within: 0.5, now: Self.at(2)))
+    presence.update(onScreen: false, now: Self.at(3))
+    var (widened, shownFirst) = (presence, presence)
+    widened.update(compact: false, now: Self.at(4))
+    widened.update(onScreen: true, now: Self.at(4))
+    #expect(!widened.uncovered(within: 0.5, now: Self.at(4)))
+    shownFirst.update(onScreen: true, now: Self.at(4))
+    shownFirst.update(compact: false, now: Self.at(4))
+    #expect(!shownFirst.uncovered(within: 0.5, now: Self.at(4)))
+    presence.update(onScreen: true, now: Self.at(4))
+    #expect(presence.uncovered(within: 0.5, now: Self.at(4)))
+    #expect(presence.uncovered(within: 0.5, now: Self.at(4.4)))
+    #expect(!presence.uncovered(within: 0.5, now: Self.at(4.5)))
+    #expect(!presence.uncovered(within: 0.5, now: Self.at(1)), "The clock was set back")
   }
 
   @Test func anArrivalWhileAwayDoesNotLap() {

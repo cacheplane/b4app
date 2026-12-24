@@ -40,8 +40,8 @@ struct LayoutApp: App {
   private let tabSync: (@Sendable (Int) -> Void)?
   private let raiseApproval: (_ long: Bool) -> Void
   private let mac: FakeMac
-  private let buttons = CardButtonProbe()
-  private let motion = CardMotionProbe()
+  private let buttons: CardButtonProbe
+  private let motion: CardMotionProbe
   private let briefs: BriefReads
   @State private var gate: LinkGate
   /// The shell is 240 pt wide, the narrowest an iPad's list is, once a test asks for it.
@@ -49,6 +49,8 @@ struct LayoutApp: App {
   /// The shell takes its width for a regular one, as in a wide iPad window: the list is a sidebar over the
   /// thread, which its button hides.
   @State private var regularWidth = false
+  /// Reduce Motion as the views read it.
+  @State private var reduceMotion = ProcessInfo.processInfo.environment["LAYOUT_REDUCE_MOTION"] == "1"
   private let relay: MirrorRelay
   private let connection: FakeHubLinkConnection
   private let completeNotificationSync: () -> Void
@@ -60,6 +62,8 @@ struct LayoutApp: App {
   private let notice = ProcessInfo.processInfo.environment["LAYOUT_NOTICE"] ?? "sync"
 
   init() {
+    buttons = CardButtonProbe()
+    motion = CardMotionProbe(buttons: buttons)
     let screen = ProcessInfo.processInfo.environment["LAYOUT_SCREEN"] ?? "list"
     let notice = ProcessInfo.processInfo.environment["LAYOUT_NOTICE"] ?? "sync"
     let store = try! MirrorStore.inMemory()
@@ -452,9 +456,7 @@ struct LayoutApp: App {
         }
         .background { FixtureTouchTrace() }
         // Reduce Motion as the views read it, without changing the Simulator's own setting.
-        .environment(
-          \._accessibilityReduceMotion, ProcessInfo.processInfo.environment["LAYOUT_REDUCE_MOTION"] == "1"
-        )
+        .environment(\._accessibilityReduceMotion, reduceMotion)
         .overlay(alignment: .bottomTrailing) {
           if screen.hasPrefix("notification") || screen == "protocol-tabs", !notificationSynced {
             VStack {
@@ -532,6 +534,7 @@ struct LayoutApp: App {
           listen("delete-working") { mac.delete("thread-5") }
           listen("grow-ask") { mac.ask(long: true) }
           listen("shrink-ask") { mac.ask(long: false) }
+          listen("reduce-motion") { reduceMotion = true }
           await relay.start()
           // The fake hub answers every link as the hub does: it greets each one and answers its pings.
           // The relay drops a link after 30 s without a frame and opens another, so a slow runner that
@@ -614,6 +617,15 @@ struct LayoutApp: App {
     if screen == "states" {
       listen("raise-approval") { raiseApproval(false) }
       listen("raise-long-approval") { raiseApproval(true) }
+      listen("grow-then-raise") {
+        motion.onceGrowing { raiseApproval(false) }
+        mac.ask(long: true)
+      }
+      // The main thread is stuck from before the new card may grow until after its answers' second is over.
+      listen("raise-and-stall") {
+        raiseApproval(true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { Thread.sleep(forTimeInterval: 0.9) }
+      }
     }
     // A card arriving on the "states" screen, for a recording of its hairline.
     if screen == "states",

@@ -257,7 +257,10 @@ struct SidebarView: View {
         // Without the system's 22 pt over a section, so the counts start under the bar or the notices.
         .listSectionMargins(.top, 0)
       }
-      .easesPhoneList(list, in: room, linkReady: model.link == .ready)
+      .easesPhoneList(
+        list, in: room, linkReady: model.link == .ready,
+        chosen: ListChoices(filter: filter, collapsed: collapsedRaw, hidden: model.dismissedCards)
+      )
       .environment(\.listPresence, presence)
       .threadAlerts(alerts, model: model)
       .environment(alerts)

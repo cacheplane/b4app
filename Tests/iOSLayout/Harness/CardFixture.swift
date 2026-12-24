@@ -150,6 +150,8 @@ nonisolated final class CountedTransport: LocalThreadTransport {
   }
 
   private(set) var buttons: [Button] = []
+  /// Whether an answer can be pressed on any card. Open and Review only open the thread.
+  var answersLive: Bool { buttons.contains { $0.enabled && !["Open", "Review"].contains($0.title) } }
   /// One line for each change: milliseconds, the thread's id, the state, and the button's title.
   private(set) var log: [String] = []
 

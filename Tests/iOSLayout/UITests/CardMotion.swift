@@ -1,7 +1,7 @@
 import Foundation
 
 /// How the cards moved, from the harness's `fixture.card-motion`: every frame of the app's display link in
-/// which one was drawn in another place.
+/// which one was drawn in another place, or from which the answers could be pressed or no longer could.
 struct CardMotion {
   struct Frame {
     /// The app's own time, in seconds.
@@ -9,11 +9,22 @@ struct CardMotion {
     /// Since the frame before the last one: what is on screen as a frame begins was drawn in the frame
     /// before it, for that frame's time.
     let since: TimeInterval
+    /// An answer could be pressed.
+    let live: Bool
     /// Each card's top and bottom in the window, from the top down.
     let cards: [ClosedRange<Double>]
 
     /// The first card's.
-    var height: Double? { cards.first.map { $0.upperBound - $0.lowerBound } }
+    var height: Double? { heights.first }
+    var heights: [Double] { cards.map { $0.upperBound - $0.lowerBound } }
+
+    /// The cards are where they are in `other`, to half a point.
+    func looksLike(_ other: Frame) -> Bool {
+      cards.count == other.cards.count
+        && zip(cards, other.cards).allSatisfy {
+          abs($0.lowerBound - $1.lowerBound) < 0.5 && abs($0.upperBound - $1.upperBound) < 0.5
+        }
+    }
   }
 
   /// What a card's change of height looked like from under it.
@@ -33,19 +44,29 @@ struct CardMotion {
     let all = log.split(separator: "\n").compactMap { line -> Frame? in
       let parts = line.split(separator: " ")
       let times = parts.prefix(3).compactMap { Double($0) }
-      guard times.count == 3 else { return nil }
-      let cards = parts.dropFirst(3).compactMap { place -> ClosedRange<Double>? in
+      guard times.count == 3, parts.count > 3 else { return nil }
+      let cards = parts.dropFirst(4).compactMap { place -> ClosedRange<Double>? in
         let ends = place.split(separator: ":").compactMap { Double($0) }
         return ends.count == 2 && ends[0] <= ends[1] ? ends[0]...ends[1] : nil
       }
-      return Frame(at: times[0] / 1000, since: times[2] / 1000, cards: cards)
+      return Frame(at: times[0] / 1000, since: times[2] / 1000, live: parts[3] == "live", cards: cards)
     }
     let first = all.lastIndex { $0.at <= mark } ?? 0
     frames = Array(all.dropFirst(first))
   }
 
   /// When a card last moved.
-  var end: TimeInterval { frames.last?.at ?? 0 }
+  var end: TimeInterval {
+    Array(zip(frames, frames.dropFirst())).last { !$0.looksLike($1) }?.1.at ?? frames.first?.at ?? 0
+  }
+
+  /// When a card moved while an answer could be pressed: at no time. A list that comes back on the screen
+  /// moves nothing.
+  var movesUnderLiveAnswers: [String] {
+    zip(frames, frames.dropFirst())
+      .filter { $0.live && $1.live && !$0.cards.isEmpty && !$1.cards.isEmpty && !$0.looksLike($1) }
+      .map { "\($1.at): \($0.cards) to \($1.cards)" }
+  }
 
   /// The spaces between the cards, frame by frame.
   var gaps: [Double] {
@@ -72,11 +93,32 @@ struct CardMotion {
     return part
   }
 
-  /// How the second card's top went from its place to one `growth` further down (up, for a negative one).
+  /// Only what followed once the first card had come to its place: the rows have moved.
+  var afterTheRows: CardMotion {
+    let place = frames.last?.cards.first
+    let settled = frames.firstIndex { frame in
+      frame.cards.count == frames.last?.cards.count
+        && abs((frame.cards.first?.lowerBound ?? 0) - (place?.lowerBound ?? 0)) < 0.5
+        && abs((frame.cards.first?.upperBound ?? 0) - (place?.upperBound ?? 0)) < 0.5
+    }
+    var part = self
+    part.frames = Array(frames.dropFirst(settled ?? 0))
+    return part
+  }
+
+  /// How far the top of card `index` went, from the top down.
+  func way(ofCard index: Int) -> Double {
+    guard let from = frames.first?.cards, let to = frames.last?.cards, from.count > index, to.count > index
+    else { return 0 }
+    return to[index].lowerBound - from[index].lowerBound
+  }
+
+  /// How the top of a card, the second one, went from its place to one `growth` further down (up, for a
+  /// negative one).
   /// A frame may take it 14 pt. One the app was late with may take it as far as the easing goes in that
   /// long, and says nothing once that is most of the way.
-  func look(growth: Double) -> Look {
-    let tops = frames.map { $0.cards.count > 1 ? $0.cards[1].lowerBound : .nan }
+  func look(ofCard index: Int = 1, growth: Double) -> Look {
+    let tops = frames.map { $0.cards.count > index ? $0.cards[index].lowerBound : .nan }
     guard let from = tops.first, let to = tops.last, abs(to - from - growth) < 1 else {
       return .jumped("The next card went from \(tops.first ?? .nan) to \(tops.last ?? .nan)")
     }

@@ -948,6 +948,25 @@
       await model.disconnect()
     }
 
+    /// A card that has yet to come to its height holds the answers past the interval, until it has. Each
+    /// card owes for itself, once however often it says so.
+    @Test func anOwedGrowthHoldsTheAnswers() {
+      final class Card {}
+      let (one, other) = (Card(), Card())
+      let hold = AnswerHoldBox(interval: 0)
+      hold.note(.list(SidebarList.motion([], contents: [:]), around: .init()))
+      #expect(!hold.holds)
+      hold.growths.add(ObjectIdentifier(one))
+      hold.growths.add(ObjectIdentifier(one))
+      hold.growths.add(ObjectIdentifier(other))
+      #expect(hold.holds)
+      hold.growths.remove(ObjectIdentifier(one))
+      #expect(hold.holds, "The other still grows")
+      hold.growths.remove(ObjectIdentifier(other))
+      hold.growths.remove(ObjectIdentifier(other))
+      #expect(!hold.holds)
+    }
+
     /// The list holds its cards' answers from the pass that draws a change: with a long interval the
     /// card's Allow once sends nothing, and with none it sends the answer.
     @Test func theListHoldsItsCardsAnswers() async throws {

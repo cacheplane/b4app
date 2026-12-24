@@ -305,7 +305,7 @@ struct SidebarCard: View {
     #if os(iOS)
       // The phone's `List` does not ease a row's height itself. All the card draws around its content
       // follows the eased one.
-      .modifier(EasedHeight())
+      .modifier(EasedHeight(growths: hold?.growths))
     #endif
     // The card's content moves as one with the card: new content, which has no earlier place of its
     // own to move from, would otherwise sit where the card is going while its header is still on the

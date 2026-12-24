@@ -322,12 +322,34 @@ struct AnswerHold {
 /// change it holds for, so a change is never drawn with live answers.
 final class AnswerHoldBox {
   private(set) var value: AnswerHold
+  /// The growths still owed, which hold the answers past the interval, however late they start or end.
+  /// Only the phone's cards owe any (`EasedHeight`).
+  let growths = OwedGrowths()
 
   init(interval: TimeInterval) { value = AnswerHold(interval: interval) }
 
   func note(_ drawn: AnswerHold.Watched) { value.note(drawn, now: .now) }
 
-  var holds: Bool { value.holds(now: .now) }
+  /// The interval is asked first: while it holds, a growth that begins or ends draws nothing again.
+  var holds: Bool { value.holds(now: .now) || growths.areOwed }
+}
+
+/// The cards that have yet to come to the height of what they say. Whoever adds one takes it away again
+/// when it has come there or never will: nothing else ends it, no clock either.
+@Observable final class OwedGrowths {
+  @ObservationIgnored private var cards: Set<ObjectIdentifier> = []
+  /// Observed, so the list is drawn again with live answers once the last one has ended.
+  private(set) var areOwed = false
+
+  func add(_ card: ObjectIdentifier) {
+    cards.insert(card)
+    if !areOwed { areOwed = true }
+  }
+
+  func remove(_ card: ObjectIdentifier) {
+    cards.remove(card)
+    if areOwed, cards.isEmpty { areOwed = false }
+  }
 }
 
 extension View {

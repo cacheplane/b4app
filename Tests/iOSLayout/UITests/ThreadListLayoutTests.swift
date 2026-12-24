@@ -26,8 +26,29 @@ final class ThreadListLayoutTests: XCTestCase {
     XCTAssertTrue(tile(app, "needYou").appears(within: 60), "The counts are not shown")
     if screen == "states" {
       XCTAssertTrue(card(app, Self.approve).appears(within: 30), "The approval's card is not shown")
+      waitForFullCards(app)
     }
     return app
+  }
+
+  /// Waits until the cards say what is asked and their answers can be pressed, which they cannot while a
+  /// card still grows: until then the rows move, and a press meant for one lands on another.
+  @MainActor private func waitForFullCards(_ app: XCUIApplication) {
+    let log = app.descendants(matching: .any)["fixture.card-button-log"].firstMatch
+    var states: [Substring: Substring] = [:]
+    let deadline = Date.now.addingTimeInterval(30)
+    repeat {
+      let began = Date.now
+      for line in (log.value as? String ?? "").split(separator: "\n") {
+        // The time, the thread, the state, then the button's title.
+        let parts = line.split(separator: " ", maxSplits: 3)
+        if parts.count == 4 { states[parts[1] + " " + parts[3]] = parts[2] }
+      }
+      // The largest text has Review in place of Allow once.
+      if states["thread-1 Deny"] == "enabled", !states.values.contains("disabled") { return }
+      pause(afterLookStartedAt: began, atLeast: 0.1)
+    } while Date.now < deadline
+    XCTFail("The cards did not come to rest: \(states)")
   }
 
   /// A count, which XCTest calls a toggle and not a button.
@@ -77,10 +98,12 @@ final class ThreadListLayoutTests: XCTestCase {
   /// Whether a count's filter is on, which a toggle speaks as its value.
   @MainActor private func isOn(_ tile: XCUIElement) -> Bool { tile.value as? String == "1" }
 
-  /// Taps `element`, which opens the thread called `title`.
+  /// Taps `element`, which opens the thread called `title`, and waits until it has slid over the list,
+  /// which is then no longer on the screen: before that a tap on Back never reaches the app.
   @MainActor private func open(_ app: XCUIApplication, _ element: XCUIElement, _ title: String) {
     element.tap()
     XCTAssertTrue(app.navigationBars.staticTexts[title].appears(within: 30), "\(title) did not open")
+    XCTAssertTrue(tile(app, "needYou").disappears(within: 30), "\(title) did not cover the list")
   }
 
   /// Drags `card` to the left, from near its right side.

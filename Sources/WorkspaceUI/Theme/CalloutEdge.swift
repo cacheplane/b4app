@@ -17,6 +17,9 @@ struct ListPresence: Equatable {
   var active = true
   /// When the list last came back in front; nil until it has been away.
   var since: Date? = nil
+  /// When Back last took a thread off the list, with the app in front; nil in a wide window, which shows
+  /// the list beside its thread without a Back.
+  var uncoveredAt: Date? = nil
 
   /// A thread covers the list. In a wide window the thread is beside it.
   var covered: Bool { compact && !onScreen }
@@ -29,15 +32,21 @@ struct ListPresence: Equatable {
     onScreen: Bool? = nil, compact: Bool? = nil, active: Bool? = nil, now: Date
   ) {
     let wasInFront = inFront
+    let wasCovered = covered
     self.onScreen = onScreen ?? self.onScreen
     self.compact = compact ?? self.compact
     self.active = active ?? self.active
     if inFront, !wasInFront { since = now }
+    if !self.compact {
+      uncoveredAt = nil
+    } else if wasCovered, inFront {
+      uncoveredAt = now
+    }
   }
 
-  /// Whether the list came back in front less than `time` ago.
-  func returned(within time: TimeInterval, now: Date = .now) -> Bool {
-    since.map { now < $0.addingTimeInterval(time) } ?? false
+  /// Whether Back showed the list less than `time` ago.
+  func uncovered(within time: TimeInterval, now: Date = .now) -> Bool {
+    uncoveredAt.map { (0..<time).contains(now.timeIntervalSince($0)) } ?? false
   }
 }
 

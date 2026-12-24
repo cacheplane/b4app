@@ -5,13 +5,28 @@ import UIKit
 /// they move: a look from the test takes many frames. It reads the layers as they are on screen, since
 /// what a view is told of its frame during an animation is only where it will end.
 @MainActor final class CardMotionProbe {
-  /// One line for each frame in which a card moved, came or went: the milliseconds, those since the frame
-  /// before and since the one before that, then each card's top and bottom in the window, from the top down.
+  /// One line for each frame in which a card moved, came or went, or the answers became live or held: the
+  /// milliseconds, those since the frame before and since the one before that, `live` or `held`, then each
+  /// card's top and bottom in the window, from the top down.
   private(set) var log: [String] = []
   private var link: CADisplayLink?
   private var frames: [CFTimeInterval] = []
   private var last: [ClosedRange<CGFloat>] = []
   private weak var list: UICollectionView?
+  private let buttons: CardButtonProbe
+  /// How many frames in a row have had live answers.
+  private var liveFrames = 0
+  private var wasLive = false
+
+  /// What to do once the first card is taller than `from`.
+  private var whenGrowing: (from: CGFloat, action: () -> Void)?
+
+  init(buttons: CardButtonProbe) { self.buttons = buttons }
+
+  /// Runs `action` once the first card has begun to grow.
+  func onceGrowing(_ action: @escaping () -> Void) {
+    whenGrowing = (last.first.map { $0.upperBound - $0.lowerBound } ?? 0, action)
+  }
 
   func start() {
     guard link == nil else { return }
@@ -24,11 +39,23 @@ import UIKit
     defer { frames = [frames.last ?? now, now] }
     if list?.window == nil { list = Self.list() }
     let cards = list.map(Self.cards) ?? []
-    guard cards != last, let before = frames.last, let earlier = frames.first else { return }
+    // A button is told of before what was drawn with it is on the screen, which the frame after is.
+    liveFrames = buttons.answersLive ? liveFrames + 1 : 0
+    let live = liveFrames > 1
+    guard cards != last || live != wasLive, let before = frames.last, let earlier = frames.first else {
+      return
+    }
     last = cards
+    wasLive = live
+    if let growing = whenGrowing, let card = cards.first,
+      card.upperBound - card.lowerBound > growing.from + 4
+    {
+      whenGrowing = nil
+      growing.action()
+    }
     let times = [now, now - before, now - earlier].map { String(format: "%.1f", $0 * 1000) }
     let places = cards.map { String(format: "%.2f:%.2f", $0.lowerBound, $0.upperBound) }
-    log.append((times + places).joined(separator: " "))
+    log.append((times + [live ? "live" : "held"] + places).joined(separator: " "))
   }
 
   private static func list() -> UICollectionView? {

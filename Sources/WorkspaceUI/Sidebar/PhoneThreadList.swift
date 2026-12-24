@@ -147,17 +147,28 @@
     /// whatever length it is given. Under Reduce Motion there is no animation at all: a `List` slides its
     /// rows for even a zero-length one. Nor is there one when the `room` changes, which can change what the
     /// cards say: eased, a command set for a wide card would be drawn in it while it is still narrow. The
-    /// cards are told of both, for the easing of their heights (`EasedHeight`). A list that comes back in
-    /// front catches up at once, with what is read only then too.
-    func easesPhoneList(_ shown: PhoneThreadList.Shown, in room: ListRoom, linkReady: Bool) -> some View {
-      modifier(PhoneListMotion(shown: shown, room: room, linkReady: linkReady))
+    /// cards are told of both, for the easing of their heights (`EasedHeight`). A list that Back shows
+    /// catches up at once, with what is read only then too, until the owner changes what it shows
+    /// (`chosen`).
+    func easesPhoneList(
+      _ shown: PhoneThreadList.Shown, in room: ListRoom, linkReady: Bool, chosen: ListChoices
+    ) -> some View {
+      modifier(PhoneListMotion(shown: shown, room: room, linkReady: linkReady, chosen: chosen))
     }
+  }
+
+  /// What the owner has chosen to see in the list: the pressed tile, the folded projects, the hidden cards.
+  struct ListChoices: Equatable {
+    var filter: SidebarFilter?
+    var collapsed: String
+    var hidden: [String: String]
   }
 
   private struct PhoneListMotion: ViewModifier {
     let shown: PhoneThreadList.Shown
     let room: ListRoom
     let linkReady: Bool
+    let chosen: ListChoices
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.listPresence) private var presence
     /// Whether changes animate: off until the connected model's threads have been drawn once.
@@ -166,7 +177,8 @@
     @State private var listMotion = ListMotion()
 
     func body(content: Content) -> some View {
-      let animated = animates && !reduceMotion && !presence.returned(within: ListMotion.duration)
+      let catchesUp = listMotion.catchesUp(chosen, after: presence)
+      let animated = animates && !reduceMotion && !catchesUp
       let _ = listMotion.note(shown.motion.identities, animated: animated)
       content
         .environment(\.listMotion, listMotion)
