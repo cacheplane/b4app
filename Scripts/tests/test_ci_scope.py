@@ -1,5 +1,6 @@
 """CI skips its macOS jobs only for a change it is sure they cannot read."""
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -46,8 +47,8 @@ class WorkflowTests(unittest.TestCase):
 
     def setUp(self):
         text = (Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml").read_text()
-        names = ["scope", "b4-runtime", "lint", "package", "app-builds", "apps", "ios-layout",
-                 "ios-layout-result", "hub"]
+        names = ["scope", "b4-runtime", "lint", "package", "app-builds", "ios-layout",
+                 "queue-mac", "package-result", "apps", "ios-layout-result", "hub"]
         starts = [text.index(f"\n  {name}:\n") for name in names]
         self.assertEqual(starts, sorted(starts))
         self.jobs = {name: text[start:end] for name, start, end in zip(names, starts, starts[1:] + [len(text)])}
@@ -77,12 +78,43 @@ class WorkflowTests(unittest.TestCase):
             self.assertFalse((Path(temp) / "extracted").exists())
             self.assertFalse(path.exists())
 
-    def test_every_macos_job_runs_unless_the_scope_said_false(self):
+    def test_one_queue_mac_three_parallel_macs_and_the_same_scope(self):
         macos = [name for name, job in self.jobs.items() if "runs-on: macos-26" in job]
-        self.assertEqual(macos, ["package", "app-builds", "ios-layout"])
+        self.assertEqual(macos, ["package", "app-builds", "ios-layout", "queue-mac"])
         for name in macos:
-            self.assertIn("    needs: scope\n    if: ${{ !cancelled() && needs.scope.outputs.apple != 'false' }}\n",
+            op = "==" if name == "queue-mac" else "!="
+            self.assertIn("    needs: scope\n    if: ${{ !cancelled() && github.event_name "
+                          + op + " 'merge_group' && needs.scope.outputs.apple != 'false' }}\n",
                           self.jobs[name], name)
+        self.assertIn("timeout-minutes: 90\n", self.jobs["queue-mac"])
+
+    def test_queue_reuses_the_full_parallel_step_set_in_order(self):
+        # Every step except clean main cache publication must be shared. Repeated setup
+        # appears once. A newly added unanchored test must fail this check.
+        expected = []
+        definitions = {}
+        for name in ("package", "app-builds", "ios-layout"):
+            steps = self.jobs[name].split("    steps:\n", 1)[1]
+            for step in re.split(r"^      - ", steps, flags=re.M)[1:]:
+                if step.startswith("name: Save ") and "uses: actions/cache/save@" in step:
+                    continue
+                anchor = step.splitlines()[0]
+                self.assertRegex(anchor, r"^[&*][a-z0-9-]+$")
+                key = anchor[1:]
+                if anchor.startswith("&"):
+                    definitions[key] = step
+                self.assertIn(key, definitions)
+                if key not in expected:
+                    expected.append(key)
+        queue = self.jobs["queue-mac"]
+        self.assertEqual(re.findall(r"^      - \*(\S+)", queue, re.M), expected)
+        self.assertNotIn("actions/cache/save", queue)
+        self.assertLess(queue.index("*swift-tests"), queue.index("pg_ctl"))
+        self.assertLess(queue.index("pg_ctl"), queue.index("*build-ios"))
+        self.assertLess(queue.index("*smoke"), queue.index("*boot-simulator"))
+        self.assertEqual(sum("actions/checkout@" in s for s in definitions.values()), 1)
+        self.assertEqual(sum("brew install xcodegen" in s for s in definitions.values()), 1)
+        self.assertEqual(sum("path: .spm" in s for s in definitions.values()), 1)
 
     def test_a_push_runs_everything_and_a_pull_request_asks_the_script(self):
         scope = self.jobs["scope"]
@@ -90,15 +122,26 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn(".filename, (.previous_filename // empty)", scope)
         self.assertIn('python3 Scripts/ci_scope.py --expected "$CHANGED_FILES"', scope)
 
-    def test_the_app_builds_check_reads_the_app_builds_job(self):
-        apps = self.jobs["apps"]
-        self.assertIn("name: macOS and iOS app builds\n", apps)
-        self.assertIn("needs: [scope, app-builds]\n    if: always()\n", apps)
-        self.assertIn("JOBS: ${{ needs.app-builds.result }}", apps)
-        self.assertIn("IOS: ${{ needs.app-builds.outputs.ios-app }}", apps)
-        self.assertIn("MACOS: ${{ needs.app-builds.outputs.macos-app }}", apps)
-        self.assertIn('if [ "$APPLE" = false ] && [ "$JOBS" = skipped ]; then', apps)
-        self.assertIn('test "$IOS" = success\n          test "$MACOS" = success', apps)
+    def test_required_names_and_evidence_come_from_both_routes(self):
+        for gate, title, worker, ids in (
+            ("package-result", "Package build and tests", "package", ["swift-tests"]),
+            ("apps", "macOS and iOS app builds", "app-builds", ["ios-app", "macos-app", "smoke"]),
+            ("ios-layout-result", "iOS navigation and banner regression tests", "ios-layout", ["layout-tests"]),
+        ):
+            block = self.jobs[gate]
+            self.assertIn(f"name: {title}\n", block)
+            self.assertIn(f"needs: [scope, {worker}, queue-mac]\n    if: always()\n", block)
+            self.assertIn("APPLE: ${{ needs.scope.outputs.apple }}", block)
+            self.assertIn('EXPECTED: "' + " ".join(["success"] * len(ids)) + '"', block)
+            for source, prefix in ((worker, "PARALLEL"), ("queue-mac", "QUEUE")):
+                self.assertIn(prefix + ": ${{ needs." + source + ".result }}", block)
+                outcomes = []
+                for step in ids:
+                    self.assertIn(step + ": ${{ steps." + step + ".outcome }}", self.jobs[source])
+                    outcomes.append("${{ needs." + source + ".outputs." + step + " }}")
+                self.assertIn(prefix + '_STEPS: "' + " ".join(outcomes) + '"', block)
+            self.assertIn("run: &apple-gate |" if gate == "package-result" else "run: *apple-gate", block)
+
         builds = self.jobs["app-builds"]
         self.assertIn("ios-app: ${{ steps.ios-app.outcome }}", builds)
         self.assertIn("macos-app: ${{ steps.macos-app.outcome }}", builds)
@@ -111,9 +154,9 @@ class WorkflowTests(unittest.TestCase):
 
     def test_smoke_and_both_builds_share_setup_and_keep_their_own_caches(self):
         builds = self.jobs["app-builds"]
-        for step in ("actions/checkout@", "brew install xcodegen", "Scripts/restore_mtimes.py",
+        for step in ("*checkout-mac", "brew install xcodegen", "*file-times",
                      "path: .spm", "Scripts/test-macos-smoke.sh", "B4APP_SMOKE_DESKTOP_WIDTH=1000",
-                     "macos-smoke-results", "Tests/B4Runtime/package-lock.json", "path: .build/postgres-dl"):
+                     "macos-smoke-results", "Tests/B4Runtime/package-lock.json", "*postgres-cache"):
             self.assertEqual(builds.count(step), 1, step)
         for path in ("AppDerivedData", "macOSSmoke/DerivedData"):
             self.assertEqual(builds.count(f".build/{path}/Build"), 2)
@@ -121,7 +164,6 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(builds.count("key: " + key), 2)
         self.assertEqual(builds.count("if: success() && github.event_name == 'push'"), 2)
         self.assertIn("smoke: ${{ steps.smoke.outcome }}", builds)
-        self.assertIn("SMOKE: ${{ needs.app-builds.outputs.smoke }}", self.jobs["apps"])
         self.assertIn("id: smoke\n        if: ${{ !cancelled() }}", builds)
         self.assertIn("if: always()\n        uses: actions/upload-artifact@", builds)
 
@@ -133,7 +175,7 @@ class WorkflowTests(unittest.TestCase):
     def test_build_caches_are_saved_from_main_only(self):
         for name in ["package", "app-builds", "ios-layout"]:
             job = self.jobs[name]
-            self.assertIn("python3 Scripts/restore_mtimes.py", job, name)
+            self.assertIn("python3 Scripts/restore_mtimes.py" if name == "package" else "*file-times", job, name)
             self.assertIn("uses: actions/cache/restore@", job, name)
             self.assertIn("        if: github.event_name != 'push'\n", job, name)
             self.assertIn("uses: actions/cache/save@", job, name)
@@ -142,49 +184,44 @@ class WorkflowTests(unittest.TestCase):
                 job, name)
             self.assertIn("-${{ github.sha }}", job, name)
             # The timestamps are set before anything builds.
-            self.assertLess(job.index("restore_mtimes.py"), job.index("uses: actions/cache/restore@"), name)
+            self.assertLess(job.index("file-times"), job.index("uses: actions/cache/restore@"), name)
             # The always-saving cache step is used only for downloads (.spm, the PostgreSQL archive).
             self.assertNotRegex(job, r"uses: actions/cache@\S+(?: # \S+)?\n        with:\n          path: \|?\n?\s*\.build(\n|/\w*DerivedData)",
                                 name)
 
 
 class CombiningCheckTests(unittest.TestCase):
-    """The two required checks' own shell, run as the workflow runs it, on outcomes that must fail."""
+    """Run the actual shared gate under the runner's shell options."""
 
-    def script(self, job):
+    def passes(self, **env):
         text = (Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml").read_text()
-        step = {"apps": "Every app build passed", "ios-layout-result": "The layout job passed"}[job]
-        body = text[text.index(f"\n  {job}:\n"):].split(f"      - name: {step}\n", 1)[1].split("        run: |\n", 1)[1]
-        lines = []
-        for line in body.split("\n"):
-            if line.strip() and not line.startswith("          "):
-                break
-            lines.append(line[10:])
-        return "\n".join(lines)
-
-    def passes(self, job, **env):
-        result = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", self.script(job)],
+        body = text.split("run: &apple-gate |\n", 1)[1].split("\n\n", 1)[0]
+        result = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail",
+                                 "-c", textwrap.dedent(body)],
                                 env={"PATH": "/usr/bin:/bin", **env}, capture_output=True, text=True)
         return result.returncode == 0
 
-    def test_the_app_builds_check(self):
-        good = dict(APPLE="true", JOBS="success", IOS="success", MACOS="success", SMOKE="success")
-        self.assertTrue(self.passes("apps", **good))
-        self.assertTrue(self.passes("apps", APPLE="false", JOBS="skipped", IOS="", MACOS=""))
-        for change in (
-            [{key: value} for key in ("IOS", "MACOS", "SMOKE", "JOBS") for value in ("failure", "cancelled", "abandoned", "skipped", "")]
-            + [{"APPLE": "true", "JOBS": "skipped", "IOS": "", "MACOS": ""},
-               {"APPLE": "", "JOBS": "skipped", "IOS": "", "MACOS": ""},
-               {"APPLE": "false", "JOBS": "cancelled", "IOS": "", "MACOS": ""}]
-        ):
-            self.assertFalse(self.passes("apps", **{**good, **change}), change)
-
-    def test_the_layout_check(self):
-        self.assertTrue(self.passes("ios-layout-result", APPLE="true", LAYOUT="success"))
-        self.assertTrue(self.passes("ios-layout-result", APPLE="false", LAYOUT="skipped"))
-        for apple, layout in (("true", "failure"), ("true", "cancelled"), ("true", "skipped"), ("", "skipped"),
-                              ("false", "failure"), ("true", "")):
-            self.assertFalse(self.passes("ios-layout-result", APPLE=apple, LAYOUT=layout), (apple, layout))
+    def test_only_the_selected_job_and_all_of_its_steps_can_pass(self):
+        for event, active, inactive in (("merge_group", "QUEUE", "PARALLEL"),
+                                        ("pull_request", "PARALLEL", "QUEUE"),
+                                        ("push", "PARALLEL", "QUEUE")):
+            for count in (1, 3):
+                ok = " ".join(["success"] * count)
+                steps = active + "_STEPS"
+                good = dict(GITHUB_EVENT_NAME=event, APPLE="true", EXPECTED=ok,
+                            **{active: "success", inactive: "skipped", steps: ok, inactive + "_STEPS": ""})
+                self.assertTrue(self.passes(**good))
+                self.assertFalse(self.passes(**{**good, inactive: "success"}))
+                for bad in ("failure", "cancelled", "abandoned", "skipped", ""):
+                    self.assertFalse(self.passes(**{**good, active: bad}))
+                    for index in range(count):
+                        values = ok.split()
+                        values[index] = bad
+                        self.assertFalse(self.passes(**{**good, steps: " ".join(values)}))
+                skipped = {**good, active: "skipped", steps: ""}
+                self.assertTrue(self.passes(**{**skipped, "APPLE": "false"}))
+                self.assertFalse(self.passes(**{**skipped, "APPLE": ""}))
+                self.assertFalse(self.passes(**{**skipped, "APPLE": "false", active: "cancelled"}))
 
 
 if __name__ == "__main__":

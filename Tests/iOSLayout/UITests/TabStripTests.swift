@@ -65,6 +65,9 @@ final class TabStripTests: XCTestCase {
     continueAfterFailure = false
     let app = XCUIApplication()
     app.launchEnvironment = ["LAYOUT_SCREEN": "protocol-tabs", "LAYOUT_NOTICE": "healthy"]
+    app.launchArguments += [
+      "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+    ]
     app.launch()
     defer { app.terminate() }
     let title = app.navigationBars.staticTexts[first.1]
@@ -79,6 +82,10 @@ final class TabStripTests: XCTestCase {
     let warning = app.staticTexts["Saved request. Your Mac must verify access before you can respond."]
     let help = app.staticTexts["Declining answers this request. Stop ends the whole turn."]
     XCTAssertTrue(warning.appears(within: 10))
+    let reason = element(app, "runtime-unavailable-reason")
+    XCTAssertEqual(reason.label, "Connection inactive.")
+    XCTAssertLessThanOrEqual(reason.frame.maxY, app.buttons["composer-plus"].frame.minY + 8)
+    XCTAssertTrue(app.buttons["composer-plus"].isHittable)
     XCTAssertTrue(deny.exists && !deny.isEnabled)
     XCTAssertTrue(help.exists)
     XCTAssertLessThanOrEqual(deny.frame.maxY, warning.frame.minY)
