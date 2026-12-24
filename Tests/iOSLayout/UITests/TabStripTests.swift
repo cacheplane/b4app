@@ -294,6 +294,23 @@ final class TabStripTests: XCTestCase {
     app.terminate()
   }
 
+  /// A choice in a tab's menu is taken whenever it comes. The strip rests 2.5 s after the finger leaves it,
+  /// and dimming under its own open menu it cancelled the touch on the menu's item: nothing happened, and
+  /// the menu stayed. The finger here is on the item from before that moment until after it.
+  @MainActor func testATabsMenuKeepsATouchAsTheStripWouldRest() {
+    let app = launch()
+    open(app, first)
+    back(app)
+    open(app, third)
+    element(app, "tab-\(first.0)").press(forDuration: 1)
+    let close = app.buttons["Close tab"]
+    XCTAssertTrue(close.appears(within: 5), "The long press offers Close tab")
+    close.press(forDuration: 2.5)
+    XCTAssertTrue(close.disappears(within: 5), "The menu took the choice")
+    XCTAssertTrue(element(app, "tab-\(first.0)").disappears(within: 10), "The closed tab leaves")
+    app.terminate()
+  }
+
   /// Closing a tab left of the one on screen leaves that thread's page on screen, and a swipe right
   /// still reaches the tab now on its left.
   @MainActor func testClosingATabToTheLeftKeepsThePage() {

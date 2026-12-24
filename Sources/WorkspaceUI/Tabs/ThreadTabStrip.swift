@@ -109,9 +109,11 @@
         .padding(.bottom, 5)
         // Behind the padded strip, so its whole area counts as the strip.
         .background {
-          TouchWatch { [attention, reduceMotion] touch in attention.touched(touch, reduceMotion) }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+          TouchWatch(attention: attention) { [attention, reduceMotion] touch in
+            attention.touched(touch, reduceMotion)
+          }
+          .allowsHitTesting(false)
+          .accessibilityHidden(true)
         }
     }
 
@@ -320,6 +322,8 @@
   /// from the environment, so coming into focus or going to rest re-evaluates only them.
   @MainActor @Observable private final class TabStripAttention {
     private(set) var focus = TabStripFocus()
+    /// The strip's area, which knows what lies over it.
+    @ObservationIgnored weak var field: TouchWatch.Field?
 
     /// Increase Contrast keeps the strip in focus: nothing there dims.
     func isFocused(_ contrast: ColorSchemeContrast) -> Bool { focus.isFocused || contrast == .increased }
@@ -350,7 +354,9 @@
     }
   }
 
-  /// Sends the strip to rest when the linger after its last interaction runs out.
+  /// Sends the strip to rest when the linger after its last interaction runs out, and never under a tab's
+  /// open menu: dimming the tab the menu belongs to cancelled a touch on the menu's items. The linger
+  /// starts over until the menu is gone.
   private struct RestTimer: View {
     let attention: TabStripAttention
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -360,7 +366,9 @@
       Color.clear
         .task(id: focus.interaction) {
           guard focus.waits else { return }
-          do { try await Task.sleep(for: TabStripFocus.linger) } catch { return }
+          repeat {
+            do { try await Task.sleep(for: TabStripFocus.linger) } catch { return }
+          } while attention.field?.isCovered == true
           attention.rest(after: focus.interaction, reduceMotion)
         }
         .accessibilityHidden(true)
@@ -406,6 +414,7 @@
   /// and long presses there are untouched. A touch on what UIKit puts over the app (a tab's own
   /// long-press menu, a sheet) or in another window (the keyboard) says nothing.
   private struct TouchWatch: UIViewRepresentable {
+    let attention: TabStripAttention
     let changed: (StripTouch) -> Void
 
     func makeUIView(context: Context) -> Field {
@@ -416,6 +425,7 @@
       field.recognizer.delaysTouchesEnded = false
       field.recognizer.field = field
       field.recognizer.changed = changed
+      attention.field = field
       return field
     }
 
@@ -426,6 +436,15 @@
     /// The strip's own area. It moves its recogniser to whichever window holds it.
     final class Field: UIView {
       let recognizer = Recognizer()
+
+      /// UIKit has put something over the strip, outside the app's own views: a tab's long-press menu, a
+      /// sheet.
+      var isCovered: Bool {
+        guard let window, let root = window.rootViewController?.view else { return false }
+        let middle = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: window)
+        guard let top = window.hitTest(middle, with: nil), top !== window else { return false }
+        return !top.isDescendant(of: root)
+      }
 
       override func willMove(toWindow newWindow: UIWindow?) {
         super.willMove(toWindow: newWindow)
