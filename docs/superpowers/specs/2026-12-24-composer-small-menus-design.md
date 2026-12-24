@@ -1,6 +1,6 @@
 # The composer's choices become small menus
 
-Status: waiting for the owner's approval. Size: a small change on the Mac, and another on the iPhone.
+Status: approved by the owner, 2026-12-24. Size: a small change on the Mac, and another on the iPhone.
 
 ## Why
 
