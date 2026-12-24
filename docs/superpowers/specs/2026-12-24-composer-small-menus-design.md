@@ -9,7 +9,7 @@ The owner, 2026-12-24: "why can't I change the folder or provider or model by cl
 ## What the owner decided
 
 - The choices under the field are clickable.
-- They look like option B, "Small menus": each has a small arrow, with the folder on the left and the rest on the right. Mockups: `composer-clickable.html` and `small-menus-cases-v3.html` in the visual companion's session.
+- They look like option B, "Small menus": each has a small arrow, with the folder on the left and the rest on the right. Mockups: `composer-clickable.html` and `small-menus-cases-v4.html` in the visual companion's session.
 
 Everything else below is the builder's proposal.
 
@@ -52,7 +52,7 @@ From the left: the folder. Then, against the right edge: the provider, the model
 
 The line is at least 432 pt wide (`InspectorState.detailFloor` less the margins). In order:
 
-1. The folder is cut in the middle, down to 88 pt.
+1. The folder is cut in the middle, down to 120 pt with its icon and arrow (the old floor of 88 was for the name alone).
 2. The provider drops to its logo and arrow. The field's placeholder already names it, and its help tag and VoiceOver label keep the name.
 3. The model is cut at its end.
 
