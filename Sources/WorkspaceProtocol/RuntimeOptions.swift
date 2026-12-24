@@ -108,6 +108,9 @@ public enum RuntimeOptions {
     RuntimeModel(id: "haiku", label: "Haiku"),
   ]
 
+  /// The alias is offered only when the inspected CLI supports Fable 5.2.
+  public static let fable = RuntimeModel(id: "fable", label: "Fable")
+
   public static func permissions(for kind: ConnectionKind) -> [PermissionOption] {
     switch kind {
     case .claude:

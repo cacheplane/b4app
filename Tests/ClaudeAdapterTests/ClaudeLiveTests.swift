@@ -84,7 +84,7 @@ struct ClaudeLiveTests {
     let collector = EventCollector(adapter.events())
     let inspection = try await adapter.inspectConnection()
     try #require(inspection.status == .ready && inspection.authStatus == .authenticated)
-    #expect(inspection.models?.map(\.id) == ["opus", "sonnet", "haiku"])
+    #expect(inspection.models == ClaudeInspector.models(for: inspection.version))
     let base = NSTemporaryDirectory() + "b4app-claude-choice-\(UUID().uuidString.prefix(8))"
     let cwd = base + "/start"
     let extra = base + "/extra"
