@@ -17,7 +17,7 @@ settings:
     SWIFT_UPCOMING_FEATURE_NONISOLATED_NONSENDING_BY_DEFAULT: YES
     SWIFT_UPCOMING_FEATURE_INFER_ISOLATED_CONFORMANCES: YES
     CODE_SIGN_STYLE: Automatic
-    MARKETING_VERSION: "0.1.0"
+    MARKETING_VERSION: "0.1.1"
     CURRENT_PROJECT_VERSION: "1"
 # Flavours (sign-in plan): each configuration includes one Config/Flavor-*.xcconfig, which sets
 # B4APP_FLAVOR, the bundle id, the site domain, and the URL scheme. Debug is local and Release is
