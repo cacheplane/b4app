@@ -1,28 +1,32 @@
-# The Mac composer's line becomes small menus
+# The composer's choices become small menus
 
-Status: waiting for the owner's approval. Size: a small change.
+Status: waiting for the owner's approval. Size: a small change on the Mac, and another on the iPhone.
 
 ## Why
 
 The owner, 2026-12-24: "why can't I change the folder or provider or model by clicking on the buttons below the message input?" The line under the Mac's message field names the folder, provider, model and permission, but it is text (D-224, D-298). It sits where buttons would be, was taken for buttons, and nothing says that `/` in the field makes the changes.
 
+The iPhone hides the same choices (D-288): all of them are behind the ＋, so the new-thread screen never says where the thread will start.
+
 ## What the owner decided
 
 - The choices under the field are clickable.
 - They look like option B, "Small menus": each has a small arrow, with the folder on the left and the rest on the right. Mockups: `composer-clickable.html` and `small-menus-cases-v4.html` in the visual companion's session.
+- On the iPhone, option 1, "A row under the field": the same small menus under the new-thread field, with provider and model in one menu. Mockups: `iphone-new-thread-v3.html` and `iphone-row-cases-v3.html`.
 
 Everything else below is the builder's proposal.
 
 ## Goals
 
-- Each choice can be seen and changed with one click, on the new-thread screen and in a thread.
+- On the Mac, each choice can be seen and changed with one click, on the new-thread screen and in a thread.
+- On the iPhone, a new thread's choices can be seen without a tap, and each opens with one.
 - The line looks clickable before the pointer reaches it.
 
-Not goals: the iPhone and iPad (their pickers stay), new shortcuts, remembering a model per provider, any change to what is stored or synced.
+Not goals: the iPad at its regular width (its pickers stay), the iPhone's composer inside a thread, new shortcuts, remembering a model per provider, any change to what is stored or synced.
 
-It would be a failure if a click lost a choice the owner had made, or if a narrow window hid the permission.
+It would be a failure if a click lost a choice the owner had made, or if a narrow window or a small iPhone hid the permission.
 
-## The line
+## The Mac's line
 
 From the left: the folder. Then, against the right edge: the provider, the model, the permission.
 
@@ -37,7 +41,7 @@ From the left: the folder. Then, against the right edge: the provider, the model
 - The menus are the system's, with a check on the current choice.
 - The choices fall under the field's text on the left, and end the same distance from its right edge.
 
-## Behaviour
+## The Mac's behaviour
 
 - **Provider and model are separate menus.** One menu of both would hold about 17 items.
 - **Another provider** starts on its default model and configured permission. **The current provider chosen again changes nothing**: today's `selectRuntime` with no model would clear the model.
@@ -48,7 +52,7 @@ From the left: the folder. Then, against the right edge: the provider, the model
 - **Closing any menu or the list** returns the cursor to the field.
 - `/browse`, `/environment`, `/model` and `/permissions` work as before, and the line follows them.
 
-## When room runs out
+## When the Mac's room runs out
 
 The line is at least 432 pt wide (`InspectorState.detailFloor` less the margins). In order:
 
@@ -58,21 +62,42 @@ The line is at least 432 pt wide (`InspectorState.detailFloor` less the margins)
 
 The permission is never cut.
 
+## The iPhone's row
+
+The new-thread screen at a compact width (an iPad's too).
+
+- **From the left:** the folder. Against the right edge: the model behind its provider's logo, then the permission behind the shield. Each ends in the small arrow. Words are the phone's small size (14 pt) and each target is 44 pt tall.
+- **Words when nothing is chosen:** "No folder", "Default" and "Permissions".
+- **Folder** opens the "Start in" sheet, as the ＋ does today. **Model** opens today's "Runtime and model" list: every provider with its models, so one tap changes both. **Permission** opens that provider's list. A B4 agent shows only the folder and its own name.
+- **Provider and model stay one menu here,** because four choices do not fit across a phone.
+- **The ＋ goes from this screen,** since it holds only these choices, and the field takes its width.
+- **Order under the field:** the row, then "Starting…", a failure or a blocked reason, then the open tabs, which are drawn only while the keyboard is down, as today.
+- **Inside a thread nothing changes.** The ＋ keeps the model and permission. They change rarely there, and a row would sit over the transcript above the tabs for good.
+
+When room runs out:
+
+1. The folder is cut in the middle, down to 110 pt with its icon and arrow.
+2. If the model and permission still do not fit whole beside it, the folder takes a line of its own, with the other two on the line below. This is the small iPhone (375 pt) with long names, and the larger text sizes.
+3. At the accessibility text sizes each choice takes a line, the picker row's existing rule.
+
+The permission is never cut on the iPhone at the standard text sizes.
+
 ## Accessibility
 
-Each choice is its own control: "Folder, b4app", "Provider, Claude Code", "Model, Default model", "Permissions, As configured". A thread's provider reads as text. Tab reaches them when the Mac's full keyboard access is on.
+Each choice is its own control: "Folder, b4app", "Provider, Claude Code", "Model, Default model", "Permissions, As configured". A thread's provider reads as text. Tab reaches them when the Mac's full keyboard access is on. The iPhone's model control reads "Runtime and model, Claude Code, Default", since its provider is only a logo.
 
 ## Approaches
 
-1. **Grow the shared picker row (chosen).** `ComposerPickerRow` still has its Mac branches, its hover and the menus' items, all from `PickerMenus`. The Mac draws it again, with the provider and model split and the icons and arrows added. One source for what every menu offers; the iPad's row must be kept as it is.
+1. **Grow the shared picker row (chosen).** `ComposerPickerRow` still has its Mac branches, its hover and the menus' items, all from `PickerMenus`. The Mac draws it again, with the provider and model split and the icons and arrows added. The iPhone's new-thread screen draws the same row in place of the ＋. One source for what every menu offers; the iPad's row at a regular width must be kept as it is.
 2. **Make `ComposerSummaryLine` clickable.** Keeps the platforms apart, but copies the picker row's selection rules, and the two would drift.
 3. **Open the command palette from each word.** Least code, but a click would open a search box in the middle of the window for a choice between two providers.
 
 ## The builder's to settle
 
-File layout, how the fitting is measured, and which tests move. `ComposerSummaryLine` goes; `ComposerSummary`'s words stay where the palette uses them. A new decision amends D-224 and D-298.
+File layout, how the fitting is measured, and which tests move. `ComposerSummaryLine` goes; `ComposerSummary`'s words stay where the palette uses them. A new decision amends D-224, D-288 and D-298. The Mac and the iPhone can land as two steps, the Mac first.
 
 ## Checks
 
 - Tests: each choice changes the draft or thread; the current provider chosen again keeps the model and permission; a B4 agent hides both; a thread's provider is not a control; the order things give way at 432 pt with the longest labels; the iPad's row is unchanged.
-- On screen, light and dark: the four menus, the "Start in" list, and the cursor returning to the field.
+- iPhone tests: the row's three choices on a new thread and no ＋; each opens and changes the draft; the ＋ and its menu unchanged in a thread; the folder's own line at 375 pt with the longest names; every choice whole and tappable at the largest standard and accessibility text sizes; the tabs under the row with the keyboard down. The layout tests that open the ＋ on this screen (`GlassComposerTests`, `BannerLayoutTests`) move to the row.
+- On screen, light and dark, the iPhone in the Simulator too: the menus, the "Start in" list, and the cursor returning to the field.
