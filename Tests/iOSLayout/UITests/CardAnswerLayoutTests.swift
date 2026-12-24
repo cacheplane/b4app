@@ -602,6 +602,127 @@ final class CardAnswerLayoutTests: XCTestCase {
     shot(app, "back-after-narrowing")
   }
 
+  // MARK: A thread opened at launch
+
+  /// The app launched into `id`, as by a notification's tap: the list is made under the thread, and was
+  /// never on screen.
+  @MainActor private func launch(into id: String, titled title: String) -> XCUIApplication {
+    continueAfterFailure = false
+    if XCUIDevice.shared.orientation.isLandscape { XCUIDevice.shared.orientation = .portrait }
+    let app = XCUIApplication()
+    app.launchEnvironment = [
+      "LAYOUT_SCREEN": "states", "LAYOUT_NOTICE": "healthy", "LAYOUT_OPEN_AT_LAUNCH": id,
+    ]
+    app.launch()
+    XCTAssertTrue(app.navigationBars.staticTexts[title].appears(within: 60), "No thread opened")
+    Thread.sleep(forTimeInterval: 1.5)
+    return app
+  }
+
+  /// Changes what the approval asks, to `long` or back, and checks that no brief is read for it.
+  @MainActor private func assertRests(
+    _ app: XCUIApplication, long: Bool, _ when: String, file: StaticString = #filePath, line: UInt = #line
+  ) {
+    let before = reads(app)
+    XCTAssertGreaterThanOrEqual(before, 0, "The reads are not counted", file: file, line: line)
+    post(long ? "grow-ask" : "shrink-ask")
+    Thread.sleep(forTimeInterval: 2)
+    XCTAssertEqual(reads(app), before, "A brief was read under the thread, \(when)", file: file, line: line)
+  }
+
+  /// Changes what the approval asks, to `long` or back, and checks that its card says so and can be
+  /// answered: a list on screen that took itself for a covered one would do neither.
+  @MainActor private func assertInFront(
+    _ app: XCUIApplication, long: Bool, _ when: String, file: StaticString = #filePath, line: UInt = #line
+  ) {
+    // Widening the harness's window can hold its main thread for 20 s on a loaded Mac.
+    XCTAssertTrue(
+      card(app, Self.approve).appears(within: 60), "The list is not shown, \(when)", file: file, line: line)
+    post(long ? "grow-ask" : "shrink-ask")
+    wait(within: 30, "The list on screen did not follow, \(when)", file: file, line: line) {
+      let card = card(app, Self.approve)
+      return card.exists && card.label.contains("signed out") == long
+    }
+    wait(within: 30, "The list on screen cannot be answered, \(when)", file: file, line: line) {
+      let allow = button(app, "Allow once")
+      return allow.exists && isEnabled(allow)
+    }
+  }
+
+  @MainActor private func back(_ app: XCUIApplication) {
+    app.navigationBars.buttons.element(boundBy: 0).tap()
+  }
+
+  /// Opens a thread from the list: one whose row is clear of the "New thread" field under it.
+  @MainActor private func openAThread(_ app: XCUIApplication) {
+    row(app, Self.working).tap()
+    XCTAssertTrue(app.navigationBars.staticTexts[Self.working].appears(within: 30), "No thread opened")
+    Thread.sleep(forTimeInterval: 1.5)
+  }
+
+  @MainActor func testAListUnderAThreadOpenedAtLaunchRests() {
+    let app = launch(into: "thread-4", titled: Self.finished)
+    assertRests(app, long: true, "after the launch")
+    back(app)
+    wait(within: 30, "The list did not catch up") {
+      let card = card(app, Self.approve)
+      return card.exists && card.label.contains("signed out")
+    }
+    waitForLiveAnswers(app)
+    shot(app, "back-after-launch")
+    // Held as it was once the threads were in: held as it was made, Back would show "No threads yet." first.
+    let rows = app.descendants(matching: .any)["fixture.first-rows"].firstMatch.value as? String ?? ""
+    XCTAssertGreaterThanOrEqual(Int(rows) ?? -1, 6, "Back showed a list without its threads")
+    assertInFront(app, long: false, "after the first Back")
+
+    openAThread(app)
+    assertRests(app, long: true, "opened from the list")
+    back(app)
+    assertInFront(app, long: false, "after the second Back")
+  }
+
+  /// The window made wide, which shows the list beside the thread, and narrow again, before the first Back
+  /// and after it.
+  @MainActor func testAListIsInFrontWheneverItShowsAfterALaunchIntoAThread() {
+    let app = launch(into: "thread-4", titled: Self.finished)
+    post("regular-width")
+    assertInFront(app, long: true, "widened over the thread")
+    post("compact-width")
+    XCTAssertTrue(card(app, Self.approve).disappears(within: 60), "The thread does not cover the list")
+    Thread.sleep(forTimeInterval: 1.5)
+    assertRests(app, long: false, "narrowed")
+    back(app)
+    assertInFront(app, long: true, "after Back from a narrowed window")
+
+    post("regular-width")
+    assertInFront(app, long: false, "widened from the list")
+    post("compact-width")
+    assertInFront(app, long: true, "narrowed to the list")
+    openAThread(app)
+    assertRests(app, long: false, "opened after the widths")
+    back(app)
+    assertInFront(app, long: true, "at the end")
+  }
+
+  /// Back by a swipe, the first one let go early: it shows the list for a moment and covers it again. On a
+  /// loaded Mac the system may take that one for Back all the same, and then the list is in front.
+  @MainActor func testSwipingBackAfterALaunchIntoAThread() {
+    // The first tab, so a swipe is the system's Back.
+    let app = launch(into: "thread-1", titled: Self.approve)
+    let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 2, dy: 300))
+    start.press(
+      forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 110, dy: 0)), withVelocity: .slow,
+      thenHoldForDuration: 0.5)
+    Thread.sleep(forTimeInterval: 1.5)
+    if app.navigationBars.staticTexts[Self.approve].exists {
+      assertRests(app, long: true, "after a swipe let go")
+      swipeBack(app, fromX: 2, y: 300)
+    } else {
+      assertInFront(app, long: true, "after a swipe let go")
+    }
+    assertInFront(app, long: false, "after a swipe back")
+  }
+
   /// A card that asks something longer when Back shows it again has its height at once.
   @MainActor func testACardGrownUnderAThreadDoesNotEase() throws {
     let app = launch()
