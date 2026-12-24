@@ -1,6 +1,6 @@
 ## 2026-12-23: Answering from the iPhone's cards
 
-Checked on a Mac running macOS 26.5 with Xcode 26.6, in this branch's worktree. The gate ran on 2026-12-23 on the code of 7693aeff, the merge of origin/main (f5e6622d, pull requests 402 and 404) into the branch; it was also that merge's first build. The commit that adds this record changes only documents. The decision is D-350. The tests ran against the fixture runtimes and a local PostgreSQL; the layout tests ran against the fixture app on this checkout's own Simulator (an iPhone on iOS 26.5), where a fake Mac answers. No live provider, hub or iPhone was involved.
+Checked on a Mac running macOS 26.5 with Xcode 26.6, in this branch's worktree. The gate ran on 2026-12-23 on the code of 7693aeff, the merge of origin/main (f5e6622d, pull requests 402 and 404) into the branch; it was also that merge's first build. The commit that added this record changed only documents; "After the gate" below has what changed since and what was run again. The decision is D-350. The tests ran against the fixture runtimes and a local PostgreSQL; the layout tests ran against the fixture app on this checkout's own Simulator (an iPhone on iOS 26.5), where a fake Mac answers. No live provider, hub or iPhone was involved.
 
 **No real approval has been answered from the owner's phone.** The design asks for one, and nothing below stands in for it.
 
@@ -26,6 +26,31 @@ Checked on a Mac running macOS 26.5 with Xcode 26.6, in this branch's worktree. 
 `$discovery` is CI's pattern from the "Test" step of `.github/workflows/ci.yml`, whose filters and variables these are. The suites that need a variable (live runtimes, captures, and timing outside its own process) skipped themselves, as in CI. Nothing failed on the first run, on a Mac that other sessions kept very busy (load averages of 60 to 560).
 
 The macOS app build and the first batch of Swift tests ran at the same time; the layout suite ran alone. It names a test it could not judge as skipped, and named none.
+
+### After the gate
+
+A final review of the branch found one fault that mattered and five small things. Commit b9df1c4a fixes them.
+
+- **The fault:** after the first of several Agent Protocol prompts was answered, the card stayed on it with "Waiting for your Mac…", while the agent waited for the owner. The next prompt now comes up. Ten unit tests cover it; five of them failed on the old code.
+- **The relay** gave a new subscriber the previous link's Macs until the hub spoke, and did not replay an empty presence. Both have a test that failed first.
+- **Layout tests:** the checks of the answers' hold allow for a loaded Mac, and `testAGrowthGivenUpHoldsNothing` now gives a card's growth up in the frame in which it is owed, not after a fixed sleep. With the release taken out of the app on purpose it fails.
+- The rule that the owner's own change ends the still time after Back has a unit test, which fails without the rule, and one comment was corrected.
+
+The whole layout suite, run on b9df1c4a, then failed in 1 of its 75 tests: `ThreadListLayoutTests.testAPromptLeavesWithItsThread` posts a notification of the fixture app that the commit had removed as unused. Commit 45fb4f64 puts it back and changes nothing else; that test then passed by name, and the whole suite was run again.
+
+Run again. The Swift tests, the app builds and the repeated layout tests ran on the files of b9df1c4a just before it was committed; the last whole layout suite ran on 45fb4f64.
+
+| Command | Result |
+| --- | --- |
+| `./Scripts/docs-index.sh --check` | passed |
+| `swift format lint --strict` over the changed Swift files | nothing printed |
+| `swift build` | Build complete |
+| The Swift tests, split as above | 1, 885, 57, 3021 and 13 tests passed |
+| The seven changed layout tests, ten times each | 70 of 70 passed |
+| `./Scripts/test-ios-layout.sh`, the whole suite | 75 tests passed on 45fb4f64, none failed or skipped |
+| `./Scripts/generate-project.sh`, then both `xcodebuild build` commands | BUILD SUCCEEDED twice |
+
+The two-prompt case was tested in the shared code and not on the Simulator: no layout screen has an Agent Protocol thread with cards. The other rows of the first table were not run again.
 
 ### What was looked at on the Simulator
 
