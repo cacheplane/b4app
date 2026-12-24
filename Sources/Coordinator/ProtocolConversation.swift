@@ -323,8 +323,17 @@ extension SessionService {
     let owner = try await observeProtocolConversation(thread)
     guard let image = owner.image else { throw Self.recoveryRefusal }
     defer { owner.progress.continuation.yield(()) }
-    _ = try await answerStagedProtocolRequest(
+    let result = try await answerStagedProtocolRequest(
       image.thread, request: params.requestId, decision: decision, via: owner.link)
+    // An accepted batch was published with its receipt. Of an answer that is only kept, or whose receipt
+    // was lost, the other surfaces hear here that the prompt takes no other.
+    switch result {
+    case .accepted: break
+    case .draft, .uncertain:
+      let state = image.thread.projection
+      try? await context.eventLog.publishProtocolProjection(
+        database: db, state: state.precondition, admission: state.admission)
+    }
     guard let saved = try db.runtimeRequest(id: params.requestId) else { throw Self.recoveryRefusal }
     return RequestRespond.Result(request: saved)
   }

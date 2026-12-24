@@ -535,6 +535,21 @@ public final class WorkspaceModel {
     let threadId: String
     let nativeRequestId: String
     let adapterGeneration: Int
+    /// The coordinator holds an answer to it and takes no other (`RuntimeRequest.isAnswerKept`).
+    var isAnswerKept: Bool
+
+    init(_ request: RuntimeRequest) {
+      threadId = request.threadId
+      nativeRequestId = request.nativeRequestId
+      adapterGeneration = request.adapterGeneration
+      isAnswerKept = request.isAnswerKept
+    }
+
+    /// Whether an answer to one is an answer to the other, kept or not.
+    func isSameAsk(as other: Self) -> Bool {
+      threadId == other.threadId && nativeRequestId == other.nativeRequestId
+        && adapterGeneration == other.adapterGeneration
+    }
   }
   @ObservationIgnored var pendingRequestTargets: [String: PendingRequestTarget] = [:]
   /// Every issued read and event advances the token: an older reply cannot restore removed targets.
@@ -2358,6 +2373,7 @@ public final class WorkspaceModel {
       guard generation == accountGeneration else { return }
       lastError = nil
       settle(answered, context: context)
+      keepAnswer(answered, context: context)
     } catch {
       guard generation == accountGeneration, WorkspaceError.from(error).code != .staleRuntimeRequest else {
         answerStates[id] = nil
@@ -2420,6 +2436,28 @@ public final class WorkspaceModel {
       }
     }
     refreshBriefs()
+  }
+
+  /// The coordinator only keeps this Agent Protocol prompt's answer, until the turn's others have theirs.
+  /// The reply's copy takes the place of those read before, in the thread and in its brief, so the prompt
+  /// is closed and the card goes on to the next one at once, without waiting for a read.
+  private func keepAnswer(_ request: RuntimeRequest?, context: RequestReplyContext?) {
+    guard let request, request.isAnswerKept, request.state == .pending, let context,
+      request.id == context.requestId, let capturedClient = context.client, client === capturedClient,
+      let target = pendingRequestTargets[request.id], target.isSameAsk(as: context.target),
+      target.isSameAsk(as: PendingRequestTarget(request))
+    else { return }
+    let threadId = target.threadId
+    requestTargetRevisions[threadId, default: 0] += 1
+    pendingRequestTargets[request.id] = PendingRequestTarget(request)
+    if let index = briefs[threadId]?.requests.firstIndex(where: { $0.id == request.id }) {
+      briefs[threadId]?.requests[index] = request
+    }
+    if detail?.thread.id == threadId,
+      let index = detail?.requests.firstIndex(where: { $0.id == request.id })
+    {
+      detail?.requests[index] = request
+    }
   }
 
   // MARK: - Internals
@@ -2601,9 +2639,7 @@ public final class WorkspaceModel {
   func recordRequestTargets(of threadId: String, from requests: [RuntimeRequest]) {
     pendingRequestTargets = pendingRequestTargets.filter { $0.value.threadId != threadId }
     for request in requests where request.threadId == threadId && request.state == .pending {
-      pendingRequestTargets[request.id] = PendingRequestTarget(
-        threadId: threadId, nativeRequestId: request.nativeRequestId,
-        adapterGeneration: request.adapterGeneration)
+      pendingRequestTargets[request.id] = PendingRequestTarget(request)
     }
   }
 
@@ -2643,9 +2679,7 @@ public final class WorkspaceModel {
     requestTargetRevisions[threadId, default: 0] += 1
     if let request {
       if event.kind == .runtimeRequestOpened, request.state == .pending {
-        pendingRequestTargets[request.id] = PendingRequestTarget(
-          threadId: threadId, nativeRequestId: request.nativeRequestId,
-          adapterGeneration: request.adapterGeneration)
+        pendingRequestTargets[request.id] = PendingRequestTarget(request)
       } else if let target = pendingRequestTargets[request.id], target.threadId == threadId,
         target.nativeRequestId == request.nativeRequestId,
         target.adapterGeneration == request.adapterGeneration

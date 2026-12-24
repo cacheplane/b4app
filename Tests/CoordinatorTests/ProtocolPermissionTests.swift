@@ -308,14 +308,44 @@ enum ProtocolPermissionTests {
       try await sessions.requestRespond(
         .init(requestId: two.id, decision: .allowAlways), fromAnotherDevice: true)
     }
+    func marked() async throws -> [String] {
+      try await sessions.threadBrief(.init(threadId: "batch")).requests
+        .filter { $0.payload["answerKept"] == true }.map(\.id)
+    }
+    #expect(try await marked().isEmpty)
     // The phone tells an answer that is only kept by its reply's pending request. So is the last one's when
-    // the command's own reply is lost.
+    // the command's own reply is lost. The row says so too, for whoever did not get the reply.
+    let before = await context.eventLog.sequence
     let kept = try await sessions.requestRespond(.init(requestId: one.id, decision: .allowAlways))
     #expect(kept.request.state == .pending)
+    #expect(kept.request.payload["answerKept"] == true)
+    #expect(kept.request.updatedAt > one.updatedAt)
     #expect(await peer.commands == 0)
+    #expect(try await marked() == [one.id])
+    // Every other surface hears that the thread moved.
+    let row = try #require(try scope.database.thread(id: "batch"))
+    #expect(row.activity?.lastActivityAt == kept.request.updatedAt)
+    let events = try #require(
+      await context.eventLog.replay(epoch: context.eventLog.epoch, afterSequence: before))
+    let told = events.contains {
+      let thread = try? $0.event.payload["thread"]?.decode(ConversationThread.self)
+      return $0.event.kind == .threadUpdated
+        && thread?.activity?.lastActivityAt == kept.request.updatedAt
+    }
+    #expect(told)
+    // The projection writes the prompts' rows again whenever the thread is read from the peer.
+    _ = try await sessions.threadReconcile(.init(threadId: "batch"))
+    #expect(try await marked() == [one.id])
+    #expect(try scope.database.runtimeRequest(id: one.id) == kept.request)
+    // A second answer is refused and changes nothing.
+    await #expect(throws: WorkspaceError.self) {
+      try await sessions.requestRespond(.init(requestId: one.id, decision: .deny))
+    }
+    #expect(try scope.database.runtimeRequest(id: one.id) == kept.request)
     let sent = try await sessions.requestRespond(
       .init(requestId: two.id, decision: .deny), fromAnotherDevice: true)
     #expect(sent.request.state == .pending)
+    #expect(try await Set(marked()) == [one.id, two.id])
     #expect(await peer.commands == 1)
     #expect(try scope.database.pendingRuntimeRequests(threadId: "batch").count == 2)
     _ = try await sessions.threadReconcile(.init(threadId: "batch"))

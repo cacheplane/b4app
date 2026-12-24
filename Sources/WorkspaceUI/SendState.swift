@@ -322,10 +322,21 @@ extension WorkspaceModel {
   }
 
   /// Whether a prompt's card in its thread says that the Mac must verify access first: it cannot be
-  /// answered. On the phone not for one whose answer was given here, or has words of its own.
+  /// answered. Not for one whose answer is kept, and on the phone not for one whose answer was given here,
+  /// or has words of its own.
   func saysAccessIsUnverified(_ request: RuntimeRequest) -> Bool {
-    guard !canAnswer(request) else { return false }
+    guard !canAnswer(request), !request.isAnswerKept else { return false }
     return !relaysThroughHub || (shownAnswerState(requestId: request.id) == nil && !isSettled(request.id))
+  }
+
+  /// Why a prompt whose answer is kept takes no other, for its card in its thread. Nil for any other
+  /// request, and on the phone while the answer given there still waits for the Mac, which has words of
+  /// its own.
+  func keptAnswerNote(_ request: RuntimeRequest) -> String? {
+    guard isAnswerKept(request), shownAnswerState(requestId: request.id) != .waiting else { return nil }
+    return asksMore(request.threadId)
+      ? "Your answer is saved. It is sent once every request here has one."
+      : "Your answer is saved. Waiting for the agent to confirm it."
   }
 
   /// An approval's buttons use the request's own thread, even across selection changes.
@@ -339,11 +350,11 @@ extension WorkspaceModel {
   /// runtime is available: the request was answered, here or elsewhere, and the thread's row has not
   /// caught up, so the card keeps the buttons it had, which `canPressInList` disables, in place of Open.
   /// On the phone the same goes for a brief its row has moved past, until the next read lands. False,
-  /// whatever the brief says, when no link will carry the answer or it was taken long ago
-  /// (`settledWait`).
+  /// whatever the brief says, when no link will carry the answer, it was taken long ago (`settledWait`),
+  /// or the coordinator keeps one that did not just come from here.
   func canAnswerFromList(_ request: RuntimeRequest) -> Bool {
     guard let thread = actionThread(id: request.threadId), answerLink(for: thread) != .none,
-      !isSettledLate(request.id)
+      !isSettledLate(request.id), !request.isAnswerKept || isAnswering(request.id)
     else { return false }
     if canAnswer(request, whileSending: true) { return true }
     guard request.state == .pending, keepsAnswers(request) else { return false }
@@ -358,10 +369,15 @@ extension WorkspaceModel {
     return brief.stale && pendingRequestTargets[request.id] == nil
   }
 
+  /// This request's answer is on its way from here, or was taken and its row has not caught up.
+  private func isAnswering(_ requestId: String) -> Bool {
+    answerStates[requestId] == .waiting || isSettled(requestId)
+  }
+
   private func canAnswer(_ request: RuntimeRequest, whileSending: Bool) -> Bool {
     guard request.state == .pending, let target = pendingRequestTargets[request.id],
-      target.threadId == request.threadId, target.nativeRequestId == request.nativeRequestId,
-      target.adapterGeneration == request.adapterGeneration
+      target.isSameAsk(as: WorkspaceModel.PendingRequestTarget(request)),
+      !request.isAnswerKept || (whileSending && isAnswering(request.id))
     else { return false }
     return canRespond(requestId: request.id, whileSending: whileSending)
   }
@@ -370,12 +386,14 @@ extension WorkspaceModel {
   /// thread fallback: a captured id may belong to a different, historical conversation.
   /// `whileSending` leaves out the model being busy and this request's own answer being on its way or
   /// taken. A request whose answer was refused as already given can be answered again once that is
-  /// `settledWait` ago: the answer that came first may still have been on its way, and failed.
+  /// `settledWait` ago: the answer that came first may still have been on its way, and failed. One whose
+  /// answer the coordinator keeps never can.
   func canRespond(requestId: String, whileSending: Bool = false) -> Bool {
     if !whileSending {
       guard !busy, answerStates[requestId] != .waiting, !isClosed(requestId) else { return false }
     }
-    guard let target = pendingRequestTargets[requestId], let thread = actionThread(id: target.threadId)
+    guard let target = pendingRequestTargets[requestId], let thread = actionThread(id: target.threadId),
+      !target.isAnswerKept || (whileSending && isAnswering(requestId))
     else { return false }
     return runtimeUnavailableReason(for: thread) == nil && controlsDisabledReason(for: thread) == nil
   }

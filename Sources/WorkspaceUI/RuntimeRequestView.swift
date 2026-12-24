@@ -113,9 +113,10 @@ struct RuntimeRequestCard: View {
     TimelineView(.periodic(from: .now, by: 1)) { context in
       let supported = RequestChoices.protocolPromptSupported(request, connection: connection)
       let choices = supported ? RequestChoices.protocolChoices(request, now: context.date) : []
+      let kept = model.keptAnswerNote(request)
       VStack(alignment: .leading, spacing: LLA.Space.s) {
         if choices.isEmpty {
-          Text("This request cannot be answered here. No response was sent.").llaCaption()
+          Text(kept ?? "This request cannot be answered here. No response was sent.").llaCaption()
         } else {
           ViewThatFits(in: .horizontal) {
             HStack { ForEach(choices) { choiceButton($0) } }
@@ -125,7 +126,7 @@ struct RuntimeRequestCard: View {
           if model.saysAccessIsUnverified(request) {
             Text("Saved request. Your Mac must verify access before you can respond.").llaCaption()
           }
-          Text("Declining answers this request. Stop ends the whole turn.").llaCaption()
+          Text(kept ?? "Declining answers this request. Stop ends the whole turn.").llaCaption()
           answerState
         }
       }
