@@ -135,9 +135,9 @@ public final class MirrorTransport: LocalThreadTransport {
 
   /// The methods the mirror answers; every other one is refused.
   static let served: Set<WorkspaceProtocol.Method> = [
-    .systemPing, .eventsSnapshot, .eventsReplay, .connectionList, .threadList, .threadRead, .draftRead,
-    .serverList, .workspaceActiveWork, .diagnosticsRead, .environmentList, .environmentRename, .threadUpdate,
-    .threadMarkRead, .draftSave, .usageRead, .threadDelete, .viewSettingsGet, .viewSettingsSet,
+    .systemPing, .eventsSnapshot, .eventsReplay, .connectionList, .threadList, .threadRead, .threadBrief,
+    .draftRead, .serverList, .workspaceActiveWork, .diagnosticsRead, .environmentList, .environmentRename,
+    .threadUpdate, .threadMarkRead, .draftSave, .usageRead, .threadDelete, .viewSettingsGet, .viewSettingsSet,
   ]
 
   /// Why the phone does not do `method`: "… is done on the Mac."
@@ -283,12 +283,17 @@ public final class MirrorTransport: LocalThreadTransport {
     try Task.checkCancellation()
     let (started, overlay) = try state.withLock { state in
       guard !state.closed else { throw Self.closedError }
-      return (state.placeholders[id].flatMap { $0.expires > now() ? $0.thread : nil }, state.overlays[id])
+      return (startedThread(id, state: state), state.overlays[id])
     }
     guard let thread = try store.thread(id: id) ?? started, thread.userDeletedAt == nil else {
       throw WorkspaceError(.notFound, "Thread does not exist.")
     }
     return try read(thread, overlay: overlay, peek: scope)
+  }
+
+  /// The thread started here as `id`, while its placeholder still waits for the row.
+  private func startedThread(_ id: String, state: State) -> ConversationThread? {
+    state.placeholders[id].flatMap { $0.expires > now() ? $0.thread : nil }
   }
 
   /// The threads whose relayed state is held in memory (for tests).
@@ -522,6 +527,14 @@ public final class MirrorTransport: LocalThreadTransport {
       // A peek (a neighbour tab, a background refetch) leaves the watch and the overlays where they are.
       if !params.peek { focus(thread.id, state: &state) }
       return try JSONValue(encoding: try read(thread, overlay: state.overlays[thread.id]))
+    case .threadBrief:
+      let params = try command.params(for: ThreadBrief.self)
+      guard
+        let thread = try store.thread(id: params.threadId) ?? startedThread(params.threadId, state: state),
+        thread.userDeletedAt == nil
+      else { throw WorkspaceError(.notFound, "Thread \(params.threadId) does not exist.") }
+      return try JSONValue(
+        encoding: try brief(thread, overlay: state.overlays[thread.id], details: params.details == true))
     case .draftRead:
       let params = try command.params(for: DraftRead.self)
       return try JSONValue(encoding: DraftRead.Result(draft: try store.draft(threadId: params.threadId)))
@@ -679,6 +692,42 @@ public final class MirrorTransport: LocalThreadTransport {
       requests: requests.filter { $0.state == .pending && !overlay.resolved.contains($0.id) })
     result.backgroundTasks = tasks
     return result
+  }
+
+  /// `thread.brief` as the coordinator answers it, from the mirror's rows and what relayed events said
+  /// that they do not say yet. Changes nothing.
+  private func brief(
+    _ thread: ConversationThread, overlay: Overlay?, details: Bool
+  ) throws -> ThreadBrief.Result {
+    var brief = ThreadBrief.Result(
+      threadId: thread.id, requests: try read(thread, overlay: overlay, peek: ThreadPeek()).requests)
+    guard details else { return brief }
+    let turn: Turn?
+    let items: [DisplayItem]
+    let reply: String?
+    if let overlay, !overlay.turns.isEmpty || !overlay.items.isEmpty {
+      // Only a thread with held rows (the open one, or one started here) is read whole, so they are
+      // merged by the one rule a thread read has.
+      let whole = try read(thread, overlay: overlay)
+      turn = whole.turns.last
+      items = whole.items.filter { $0.turnId == turn?.id }
+      reply = whole.items.reversed().lazy.compactMap(Self.replyText).first
+    } else {
+      (turn, items, reply) = try store.briefDetails(threadId: thread.id)
+    }
+    brief.turn = turn
+    brief.steps = turn.map(BriefRules.isWorking) == true ? BriefRules.stepsInProgress(items) : []
+    brief.excerpt = reply.flatMap(PreviewText.replyExcerpt)
+    return brief
+  }
+
+  /// The item's text when it is a reply: the same test as `MirrorStore.briefDetails` makes in SQL.
+  private static func replyText(_ item: DisplayItem) -> String? {
+    guard item.role == .assistant, item.type == "agentMessage",
+      item.payload["parentNativeItemId"]?.stringValue == nil, let text = item.payload["text"]?.stringValue,
+      text.unicodeScalars.contains(where: { $0 != " " && !(9...13).contains($0.value) })
+    else { return nil }
+    return text
   }
 
   /// Makes `threadId` the open thread: the one whose items are published and the one watched. The

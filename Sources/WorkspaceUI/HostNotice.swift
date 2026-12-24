@@ -136,32 +136,51 @@ extension WorkspaceModel {
     return RelayCopy.connecting
   }
 
+  /// The quiet line above the phone's list once its link has been down for `LinkWait.wait`. Nil while the
+  /// list has its own notice, and when the link was refused, which waiting does not cure. Apart from
+  /// `listNotice`, which also turns New thread off.
+  func connectingNotice(_ wait: LinkWait) -> HostNoticeMessage? {
+    guard let text = hubLinkNotice, !hubLinkRefused, listNotice == nil, wait.shows(now: now()) else {
+      return nil
+    }
+    return HostNoticeMessage(kind: .reconnecting, text: text)
+  }
+
   /// A `host.presence` event. Kept on any model, but only the phone's reads it (`hostPhase`). While
   /// the phone's link is down every host is unknown, so the last frame's hosts are forgotten.
   func applyPresence(_ event: AdapterEvent) {
+    presenceEvents += 1
     let wasConnected = hubLinkPhase == .connected
     if let link = event.presenceLink {
       hubLinkPhase = link
-      if link != .connected { hostPresence = [:] }
+      if link != .connected {
+        hostPresence = [:]
+        hostPresenceIsIn = false
+      }
     }
     if hubLinkPhase == .connected {
       // A whole presence frame replaces what the model held, so a Mac that left it (revoked) is gone.
       if let hosts = event.presenceHosts {
         hostPresence = Dictionary(hosts.map { ($0.deviceId, $0) }, uniquingKeysWith: { _, new in new })
+        hostPresenceIsIn = true
       } else if let host = event.presenceHost {
         hostPresence[host.deviceId] = host
+        hostPresenceIsIn = true
       }
     }
     presenceChanged(wasConnected: wasConnected)
   }
 
-  /// Presence as a snapshot carries it: it replaces what the model held.
+  /// Presence as a snapshot carries it: it replaces what the model held. A snapshot of a connected link
+  /// with no Mac does not say whether the hub has been heard, so it changes nothing the model knew.
   func applyPresence(_ snapshot: PresenceSnapshot) {
     let wasConnected = hubLinkPhase == .connected
     hubLinkPhase = snapshot.link
     hostPresence =
       snapshot.link == .connected
       ? Dictionary(snapshot.hosts.map { ($0.deviceId, $0) }, uniquingKeysWith: { _, new in new }) : [:]
+    hostPresenceIsIn =
+      snapshot.link == .connected && (!snapshot.hosts.isEmpty || (wasConnected && hostPresenceIsIn))
     presenceChanged(wasConnected: wasConnected)
   }
 

@@ -117,6 +117,15 @@ struct SidebarLayout: Equatable {
   var counts: Counts
   var items: [Item]
 
+  /// The cards' titles, by the card's identity.
+  var cardTitles: [String: String] {
+    var titles: [String: String] = [:]
+    for item in items {
+      if case .card(let thread, _) = item { titles[item.identity] = thread.title }
+    }
+    return titles
+  }
+
   /// Whether the thread needs the owner here: by `Attention.needsOwner`, or it is the held card and
   /// failed, a failure the owner is reading.
   static func needsOwner(_ thread: ConversationThread, heldCard: String?) -> Bool {

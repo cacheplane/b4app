@@ -12,11 +12,16 @@ struct SyncBanner: View {
   var relayRefused: String?
   var syncPaused = false
 
-  var body: some View {
-    if let message = SyncBannerContent(
+  /// What it says; nil while it draws nothing.
+  var text: String? {
+    SyncBannerContent(
       lastError: status.lastError, lastSyncAt: status.lastSyncAt,
       relayRefused: relayRefused, syncPaused: syncPaused
-    ).text {
+    ).text
+  }
+
+  var body: some View {
+    if let message = text {
       HStack(spacing: LLA.Space.s) {
         Circle()
           .fill(LLA.Color.danger)
@@ -37,5 +42,19 @@ struct SyncBanner: View {
       .accessibilityIdentifier("sync.banner")
     }
   }
+}
 
+extension View {
+  /// Gives the workspace the banner, and its words, which hold the cards' answers when they change
+  /// (`\.workspaceStatusText`). The words are read here, so a sync that changes none draws nothing again.
+  func syncBanner(_ banner: @escaping @MainActor () -> SyncBanner) -> some View {
+    environment(\.workspaceStatusBanner, { AnyView(banner()) })
+      .modifier(StatusText(text: { banner().text }))
+  }
+}
+
+private struct StatusText: ViewModifier {
+  let text: @MainActor () -> String?
+
+  func body(content: Content) -> some View { content.environment(\.workspaceStatusText, text()) }
 }

@@ -14,6 +14,45 @@ import WorkspaceProtocol
       options: RequestOptions(timeout: .seconds(30)))
   }
 
+  /// `Tests/Fixtures/sidebar/brief-rows.json`: rows and the briefs they give, here and on the phone's
+  /// mirror (`MirrorBriefTests`).
+  private struct SharedBriefs: Decodable {
+    struct Case: Decodable {
+      var name: String
+      var threadId: String
+      var details: Bool?
+      var result: ThreadBrief.Result
+    }
+    var threads: [ConversationThread]
+    var turns: [Turn]
+    var displayItems: [DisplayItem]
+    var runtimeRequests: [RuntimeRequest]
+    var cases: [Case]
+  }
+
+  @Test func theSharedRowsGiveTheSharedBriefs() async throws {
+    let url = URL(fileURLWithPath: "\(#filePath)")
+      .deletingLastPathComponent().deletingLastPathComponent()
+      .appendingPathComponent("Fixtures/sidebar/brief-rows.json")
+    let shared = try JSONCoding.decoder.decode(SharedBriefs.self, from: Data(contentsOf: url))
+    #expect(!shared.cases.isEmpty)
+    let h = try await Harness.start()
+    let db = h.coordinator.database
+    for id in Set(shared.threads.map(\.connectionId)) {
+      _ = try db.insertConnection(
+        Connection(id: id, kind: .codex, label: "Codex", target: "/nonexistent/codex"))
+    }
+    for thread in shared.threads { _ = try db.insertThread(thread) }
+    for turn in shared.turns { _ = try db.insertTurn(turn) }
+    for item in shared.displayItems { _ = try db.insertDisplayItem(item) }
+    for request in shared.runtimeRequests { _ = try db.insertRuntimeRequest(request) }
+    for expected in shared.cases {
+      let result = try await brief(h, expected.threadId, details: expected.details)
+      #expect(result == expected.result, "\(expected.name)")
+    }
+    await h.stop()
+  }
+
   /// Sends `text` and waits for its turn to end.
   private func finish(_ h: Harness, _ thread: ConversationThread, _ text: String) async throws -> Turn {
     let turn = try await h.send(thread, text)

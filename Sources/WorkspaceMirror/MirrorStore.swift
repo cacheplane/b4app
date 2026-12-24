@@ -374,6 +374,37 @@ public final class MirrorStore: @unchecked Sendable {
     }
   }
 
+  /// What `thread.brief` says beside the requests: the latest turn (greatest `createdAt`, ties by
+  /// greatest `id`), its items in sequence order, and the text of the last reply, which is the last
+  /// assistant message that is not blank and is not a sub-agent's. Never decodes the rest of the history.
+  func briefDetails(threadId: String) throws -> (turn: Turn?, items: [DisplayItem], reply: String?) {
+    try locked {
+      let turn = try one(
+        Turn.self, "turns",
+        #"SELECT * FROM "turns" WHERE "threadId" = ? ORDER BY "createdAt" DESC, "id" DESC LIMIT 1"#,
+        [.text(threadId)])
+      let items =
+        try turn.map {
+          try all(
+            DisplayItem.self, "displayItems",
+            #"SELECT * FROM "displayItems" WHERE "threadId" = ? AND "turnId" = ? ORDER BY "sequence""#,
+            [.text(threadId), .text($0.id)])
+        } ?? []
+      // Blank is only the characters PostgreSQL's `[:space:]` has, as in the Mac's query.
+      let reply = try query(
+        """
+        SELECT json_extract("payload", '$.text') AS "text" FROM "displayItems"
+        WHERE "threadId" = ? AND "role" = 'assistant' AND "type" = 'agentMessage'
+          AND json_extract("payload", '$.parentNativeItemId') IS NULL
+          AND trim(json_extract("payload", '$.text'), char(9,10,11,12,13,32)) <> ''
+        ORDER BY "sequence" DESC LIMIT 1
+        """, [.text(threadId)]
+      ).first?["text"]
+      if case .text(let text)? = reply { return (turn, items, text) }
+      return (turn, items, nil)
+    }
+  }
+
   /// Catch-up only compares the versions of rows still held by the relay.
   /// Avoid decoding a thread's turns and historical request payloads on each sync.
   enum HeldRow { case turn, request }

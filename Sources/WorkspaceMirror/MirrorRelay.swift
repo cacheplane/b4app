@@ -17,9 +17,9 @@ import WorkspaceSync
 ///   a pause, a few times.
 /// - Updates: link changes, presence (with `lastSeenAt` moved onto this device's clock), relayed events,
 ///   and gaps (a `stream_gap`, or the link dropping while threads were watched), in the order they
-///   happened. Each subscriber first gets the current link state and, while connected, the latest
-///   presence. `updates()` subscribes synchronously, so a subscriber made before an update is never
-///   too late for it.
+///   happened. Each subscriber first gets the current link state and the presence heard over that link,
+///   if any, a presence with no Mac included. `updates()` subscribes synchronously, so a subscriber made
+///   before an update is never too late for it.
 ///
 /// Never logs: params, results, and event content stay out of every log line. Call `stop()` when done.
 public actor MirrorRelay {
@@ -78,7 +78,8 @@ public actor MirrorRelay {
   private struct Fanout {
     var subscribers: [UUID: AsyncStream<Update>.Continuation] = [:]
     var linkState: RelayLinkState = .stopped(reason: "stopped")
-    var hosts: [RelayHostPresence] = []
+    /// What the hub has said over the link there is now; nil until it has, on every new link.
+    var hosts: [RelayHostPresence]?
   }
   private let fanout = Mutex(Fanout())
 
@@ -148,8 +149,8 @@ public actor MirrorRelay {
 
   // MARK: - Updates
 
-  /// A new stream of updates, starting with the current link state and, while connected, the latest
-  /// presence. Subscribed when this returns (it does not suspend), so every later update reaches it.
+  /// A new stream of updates, starting with the current link state and the presence heard over that link,
+  /// if any. Subscribed when this returns (it does not suspend), so every later update reaches it.
   /// It ends when the caller stops iterating.
   public nonisolated func updates() -> AsyncStream<Update> {
     let id = UUID()
@@ -159,9 +160,7 @@ public actor MirrorRelay {
     }
     fanout.withLock { fanout in
       continuation.yield(.link(fanout.linkState))
-      if case .connected = fanout.linkState, !fanout.hosts.isEmpty {
-        continuation.yield(.presence(fanout.hosts))
-      }
+      if let hosts = fanout.hosts { continuation.yield(.presence(hosts)) }
       fanout.subscribers[id] = continuation
     }
     return stream
@@ -172,7 +171,9 @@ public actor MirrorRelay {
   private func broadcast(_ update: Update) {
     fanout.withLock { fanout in
       switch update {
-      case .link(let state): fanout.linkState = state
+      case .link(let state):
+        fanout.linkState = state
+        if case .connected = state {} else { fanout.hosts = nil }
       case .presence(let hosts): fanout.hosts = hosts
       case .event, .gap: break
       }

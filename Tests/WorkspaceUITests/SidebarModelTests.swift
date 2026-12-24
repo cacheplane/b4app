@@ -388,6 +388,31 @@ private func connected(_ transport: ScriptedTransport) async throws -> Workspace
     #expect(model.cardAsksForAttention(later))
   }
 
+  // MARK: - The prompts
+
+  /// The rename alert and the delete confirmation close once their thread is gone, and only then.
+  @Test func aPromptGoesWithItsThread() {
+    let alerts = ThreadAlerts()
+    alerts.renaming = quiet("t1")
+    alerts.newTitle = "Half typed"
+    alerts.deleting = quiet("t1")
+
+    var archived = quiet("t1")
+    archived.archived = true
+    for threads in [[archived], [quiet("t2"), approving("t1")]] {
+      alerts.drop(missingFrom: threads)
+      #expect(alerts.renaming?.id == "t1" && alerts.deleting?.id == "t1")
+      #expect(alerts.newTitle == "Half typed")
+    }
+
+    alerts.deleting = quiet("t2")
+    alerts.drop(missingFrom: [quiet("t2")])
+    #expect(alerts.renaming == nil)
+    #expect(alerts.deleting?.id == "t2", "Each goes by its own thread")
+    alerts.drop(missingFrom: [quiet("t1")])
+    #expect(alerts.deleting == nil)
+  }
+
   // MARK: - The popover
 
   /// A card the owner hid is a row whose popover says and offers what the card did, and names the

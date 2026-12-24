@@ -7,6 +7,10 @@ import WorkspaceProtocol
 struct BriefKey: Equatable {
   var lastActivityAt: String?
   var epoch: Int
+  /// The row's count of pending requests, on the phone: request events reach it only for the open
+  /// thread, so any other thread's requests are known to have changed only by its row. Nil on the Mac,
+  /// which hears every request event.
+  var pendingRequests: Int?
 }
 
 /// A thread's pending requests, oldest first, as `thread.brief` returned them, and its details when they
@@ -63,7 +67,9 @@ extension WorkspaceModel {
   }
 
   private func briefKey(of thread: ConversationThread) -> BriefKey {
-    BriefKey(lastActivityAt: thread.activity?.lastActivityAt, epoch: briefEpochs[thread.id, default: 0])
+    BriefKey(
+      lastActivityAt: thread.activity?.lastActivityAt, epoch: briefEpochs[thread.id, default: 0],
+      pendingRequests: relaysThroughHub ? thread.activity?.pendingRequests ?? 0 : nil)
   }
 
   /// A request of the thread opened, resolved or expired, or an answer retired one: its brief is old.
@@ -79,6 +85,12 @@ extension WorkspaceModel {
   private func briefIsCurrent(for thread: ConversationThread, key: BriefKey) -> Bool {
     guard let stored = briefs[thread.id], stored.key == key else { return false }
     return !(stored.stale && (thread.activity?.pendingRequests ?? 0) == 0)
+  }
+
+  /// Whether the thread's stored brief was read at what its row says now.
+  func isBriefCurrent(_ threadId: String) -> Bool {
+    guard let thread = threads.first(where: { $0.id == threadId }) else { return false }
+    return briefIsCurrent(for: thread, key: briefKey(of: thread))
   }
 
   /// Whether a read already out at `key` will bring what the thread wants: a peeked thread wants details,
@@ -102,9 +114,9 @@ extension WorkspaceModel {
   }
 
   /// Drops briefs no thread wants and starts a read for each wanted thread whose key changed, or which
-  /// is peeked and has no details.
+  /// is peeked and has no details. While a thread covers the phone's list it only drops them.
   func refreshBriefs() {
-    guard !relaysThroughHub, link == .ready else { return }
+    guard link == .ready else { return }
     var wanted: [(thread: ConversationThread, key: BriefKey)] = []
     for thread in threads where wantsBrief(thread) {
       wanted.append((thread, briefKey(of: thread)))
@@ -114,6 +126,7 @@ extension WorkspaceModel {
       briefs = briefs.filter { wantedIds.contains($0.key) }
     }
     briefFailures = briefFailures.filter { wantedIds.contains($0.key) }
+    guard !listCovered else { return }
     for (thread, key) in wanted
     where !briefReadIsOut(for: thread.id, key: key) && briefFailures[thread.id] != key
       && !(briefIsCurrent(for: thread, key: key)
@@ -131,7 +144,7 @@ extension WorkspaceModel {
   /// failure. A reply is kept only while the thread wants a brief and nothing about its requests has
   /// moved since it was asked for.
   func readBrief(threadId id: String) async {
-    guard !relaysThroughHub, let client, let thread = briefThread(id) else {
+    guard !listCovered, let client, let thread = briefThread(id) else {
       // Nothing is sent, so nothing is in flight: a mark left here would keep the thread from being
       // read when it wants a brief again at the same key.
       clearBriefRead(id)

@@ -347,6 +347,16 @@ extension EnvironmentValues {
   /// toolbar buttons keep their own space. The shared UI receives only a view, never mirror state.
   @Entry public var workspaceStatusBanner: (@MainActor () -> AnyView)? = nil
 
+  /// The words `workspaceStatusBanner` draws now, nil while it draws nothing. The banner stands above the
+  /// phone's list, so the list holds its cards' answers when they change (`AnswerHold`).
+  @Entry public var workspaceStatusText: String?
+
+  /// Told where each button of the phone's cards is drawn, in the window, and whether it can be pressed;
+  /// `.null` once it is not drawn. A card is one accessibility element, so a layout test finds its buttons
+  /// this way. Nil in the app.
+  @Entry public var cardButtonFrames:
+    (@MainActor (_ threadId: String, _ title: String, _ frame: CGRect, _ enabled: Bool) -> Void)?
+
   /// Moves a collapsed split view to its detail column (set by `WorkspaceRootView`).
   @Entry var showDetail: @MainActor @Sendable () -> Void = {}
 }

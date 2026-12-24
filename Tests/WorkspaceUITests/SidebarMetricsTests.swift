@@ -25,6 +25,11 @@ import Testing
     #expect(m.projectSize == 10.5 && m.projectLine == 14 && m.projectSpacing == 2)
     #expect(m.buttonsSpacing == 8 && m.buttonHeight == 24 && m.buttonSize == 11.5)
     #expect(!m.buttonsFill && m.hidesByButton)
+    #expect(m.chipSize == 10.5 && m.chipLine == 14 && m.chipSpacing == 4 && m.chipRadius == 6)
+    #expect(m.chipPadding == CGSize(width: 6, height: 4))
+    #expect(m.detailSize == 10.5 && m.detailLine == 14)
+    #expect(m.directorySpacing == 3 && m.moreSpacing == 2)
+    #expect(m.buttonGap == 4 && m.refusalSpacing == 6)
 
     #expect(m.rowHeight == 30 && m.titleSize == 13 && m.timeSize == 10.5)
     #expect(m.headingHeight == 28 && m.headingSize == 12)
@@ -36,5 +41,37 @@ import Testing
     #expect(m.fillPadding + m.cardPadding == 28 && m.fillPadding + m.contentInset == 28)
     #expect(m.tilesSide + m.tilePadding.leading == 28)
     #expect(28 + m.markSlot + m.markGap == 51)
+  }
+
+  /// The columns of a phone card's chip follow the list's width and the text's size, and stop at 32.
+  @Test func thePhonesColumns() {
+    func columns(_ width: CGFloat, _ scale: CGFloat = 1) -> Int {
+      SidebarMetrics.phone.chipColumns(rowWidth: width, scale: scale)
+    }
+    #expect(columns(390) == 32)
+    #expect(columns(1024) == 32)
+    #expect(columns(240) < 24 && columns(240) > 12)
+    #expect(columns(390, 2) < 24 && columns(390, 2) > 12)
+    #expect(columns(0) == 0)
+    #expect(columns(60) == 0)
+  }
+
+  /// At every width and text size a full line of the columns fits what the card leaves its chip, at the
+  /// whole point size the text is drawn at, and one more would not, but for the 32 they stop at and the
+  /// point the room is rounded down to.
+  @Test func theColumnsAreWhatFits() {
+    let m = SidebarMetrics.phone
+    // The body style's line heights, from its 22 pt at the default size: what its text and metrics grow by.
+    for line: CGFloat in [19, 20, 21, 22, 24, 26, 29, 34, 40, 48, 56, 62] {
+      let scale = line / 22
+      let column = LLAFont.monoAdvance((m.chipSize * scale).rounded(.up))
+      for width in stride(from: CGFloat(240), through: 430, by: 1) {
+        let columns = CGFloat(m.chipColumns(rowWidth: width, scale: scale))
+        // The card's sides, its padding, the mark's column and the chip's own padding.
+        let room = width - 2 * 16 - 2 * 12 - (14 * scale + 9) - 2 * 8
+        #expect(columns * column <= room, "\(width) at \(scale)")
+        #expect(columns == 32 || (columns + 1) * column > room - 1, "\(width) at \(scale)")
+      }
+    }
   }
 }

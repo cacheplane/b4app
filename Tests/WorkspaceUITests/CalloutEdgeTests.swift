@@ -207,7 +207,7 @@ import Testing
 
   private static let start = Date(timeIntervalSince1970: 1_000)
   private static func at(_ seconds: TimeInterval) -> Date { start.addingTimeInterval(seconds) }
-  private static let covered = ListPresence(covered: true)
+  private static let covered = ListPresence(onScreen: false, compact: true)
   private static let inactive = ListPresence(active: false)
 
   @Test func theMacsPresenceIsAlwaysInFront() {
@@ -222,32 +222,102 @@ import Testing
   /// A thread closing or the app coming back each bring the list back, and the time is the later one's:
   /// one of them alone, with the other still away, does not.
   @Test func theListIsBackOnlyWhenBothAre() {
-    var presence = ListPresence()
-    presence.update(covered: true, now: Self.at(1))
-    #expect(presence == ListPresence(covered: true))
+    var presence = ListPresence(compact: true)
+    presence.update(onScreen: false, now: Self.at(1))
+    #expect(presence == Self.covered)
     presence.update(active: false, now: Self.at(2))
-    presence.update(covered: false, now: Self.at(3))
-    #expect(presence == ListPresence(active: false))
+    presence.update(onScreen: true, now: Self.at(3))
+    #expect(presence == ListPresence(compact: true, active: false))
     presence.update(active: true, now: Self.at(4))
-    #expect(presence == ListPresence(since: Self.at(4)))
-    presence.update(covered: false, active: true, now: Self.at(5))
-    #expect(presence == ListPresence(since: Self.at(4)), "Saying the same again is not a return")
-    presence.update(covered: true, now: Self.at(6))
-    #expect(presence == ListPresence(covered: true, since: Self.at(4)), "Leaving keeps the last return")
-    presence.update(covered: false, now: Self.at(7))
-    #expect(presence == ListPresence(since: Self.at(7)))
+    #expect(presence == ListPresence(compact: true, since: Self.at(4)))
+    presence.update(onScreen: true, active: true, now: Self.at(5))
+    #expect(
+      presence == ListPresence(compact: true, since: Self.at(4)), "Saying the same again is not a return")
+    presence.update(onScreen: false, now: Self.at(6))
+    #expect(presence.covered && presence.since == Self.at(4), "Leaving keeps the last return")
+    presence.update(onScreen: true, now: Self.at(7))
+    #expect(presence == ListPresence(compact: true, since: Self.at(7), uncoveredAt: Self.at(7)))
   }
 
-  /// A window widened with a thread open puts the list beside it: the list is back, held no longer.
+  /// A window widened with a thread open puts the list beside it: the list is back, held no longer,
+  /// whether its return to the screen is told before the width or after it.
   @Test func aWiderWindowUncoversTheList() {
-    var presence = ListPresence()
-    presence.update(covered: true, now: Self.at(1))
+    var presence = Self.covered
     presence.update(compact: true, now: Self.at(2))
-    #expect(presence == ListPresence(covered: true), "A narrow window's thread still covers it")
+    #expect(presence == Self.covered, "A narrow window's thread still covers it")
+    var shownFirst = presence
     presence.update(compact: false, now: Self.at(3))
-    #expect(presence == ListPresence(since: Self.at(3)))
-    presence.update(compact: false, now: Self.at(4))
+    #expect(!presence.covered && presence.since == Self.at(3))
+    presence.update(onScreen: true, now: Self.at(4))
     #expect(presence == ListPresence(since: Self.at(3)), "A list already in front does not come back")
+    shownFirst.update(onScreen: true, now: Self.at(3))
+    shownFirst.update(compact: false, now: Self.at(4))
+    #expect(shownFirst == presence)
+  }
+
+  /// A wide window can hide its list. Narrowed, its thread covers the list, until Back shows it.
+  @Test func aListHiddenBeforeTheWindowNarrowsIsCovered() {
+    var presence = ListPresence()
+    presence.update(onScreen: false, now: Self.at(1))
+    #expect(!presence.covered)
+    presence.update(compact: true, now: Self.at(2))
+    #expect(presence.covered && !presence.inFront && presence.since == nil)
+    presence.update(onScreen: true, now: Self.at(3))
+    #expect(presence.inFront && presence.since == Self.at(3))
+  }
+
+  @Test func aWideListIsNeverCovered() {
+    var presence = ListPresence()
+    presence.update(compact: false, now: Self.at(1))
+    for (index, onScreen) in [false, true, false].enumerated() {
+      presence.update(onScreen: onScreen, now: Self.at(Double(index + 2)))
+      #expect(!presence.covered && presence.inFront)
+    }
+    #expect(presence.since == nil, "Hiding the sidebar and showing it is no return")
+  }
+
+  /// The app coming back in front, or a wider window, is not Back.
+  @Test func onlyBackUncoversTheListForAMoment() {
+    var presence = ListPresence(compact: true)
+    presence.update(active: false, now: Self.at(1))
+    presence.update(active: true, now: Self.at(2))
+    #expect(presence.since == Self.at(2) && !presence.uncovered(within: 0.5, now: Self.at(2)))
+    presence.update(onScreen: false, now: Self.at(3))
+    var (widened, shownFirst) = (presence, presence)
+    widened.update(compact: false, now: Self.at(4))
+    widened.update(onScreen: true, now: Self.at(4))
+    #expect(!widened.uncovered(within: 0.5, now: Self.at(4)))
+    shownFirst.update(onScreen: true, now: Self.at(4))
+    shownFirst.update(compact: false, now: Self.at(4))
+    #expect(!shownFirst.uncovered(within: 0.5, now: Self.at(4)))
+    presence.update(onScreen: true, now: Self.at(4))
+    #expect(presence.uncovered(within: 0.5, now: Self.at(4)))
+    #expect(presence.uncovered(within: 0.5, now: Self.at(4.4)))
+    #expect(!presence.uncovered(within: 0.5, now: Self.at(4.5)))
+    #expect(!presence.uncovered(within: 0.5, now: Self.at(1)), "The clock was set back")
+  }
+
+  /// For a moment after Back the phone's list is only brought up to date, and nothing in it eases, until
+  /// the owner chooses to see something else. A later Back begins again.
+  @Test func theOwnersOwnChangeEndsTheStillTimeAfterBack() {
+    let motion = ListMotion()
+    let chosen = ListChoices(filter: nil, collapsed: "", hidden: [:])
+    var presence = ListPresence(compact: true)
+    #expect(!motion.catchesUp(chosen, after: presence, now: Self.at(1)))
+    presence.update(onScreen: false, now: Self.at(2))
+    presence.update(onScreen: true, now: Self.at(3))
+    #expect(motion.catchesUp(chosen, after: presence, now: Self.at(3)))
+    #expect(motion.catchesUp(chosen, after: presence, now: Self.at(3.2)))
+
+    var folded = chosen
+    folded.collapsed = "project-1"
+    #expect(!motion.catchesUp(folded, after: presence, now: Self.at(3.3)), "The owner folded a project")
+    #expect(!motion.catchesUp(folded, after: presence, now: Self.at(3.4)))
+
+    presence.update(onScreen: false, now: Self.at(5))
+    presence.update(onScreen: true, now: Self.at(6))
+    #expect(motion.catchesUp(folded, after: presence, now: Self.at(6.1)))
+    #expect(!motion.catchesUp(folded, after: presence, now: Self.at(6.5)))
   }
 
   @Test func anArrivalWhileAwayDoesNotLap() {
@@ -255,7 +325,7 @@ import Testing
     #expect(arrival.shown(by: ListPresence(since: Self.at(1))) == nil)
     #expect(arrival.shown(by: ListPresence(since: Self.start)) == arrival)
     #expect(arrival.shown(by: ListPresence(since: Self.at(-1))) == arrival)
-    for away in [Self.covered, Self.inactive, ListPresence(covered: true, active: false)] {
+    for away in [Self.covered, Self.inactive, ListPresence(onScreen: false, compact: true, active: false)] {
       #expect(!away.inFront)
       #expect(arrival.shown(by: away) == nil)
       var back = away

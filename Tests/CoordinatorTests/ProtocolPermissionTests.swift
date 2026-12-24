@@ -308,9 +308,14 @@ enum ProtocolPermissionTests {
       try await sessions.requestRespond(
         .init(requestId: two.id, decision: .allowAlways), fromAnotherDevice: true)
     }
-    _ = try await sessions.requestRespond(.init(requestId: one.id, decision: .allowAlways))
+    // The phone tells an answer that is only kept by its reply's pending request. So is the last one's when
+    // the command's own reply is lost.
+    let kept = try await sessions.requestRespond(.init(requestId: one.id, decision: .allowAlways))
+    #expect(kept.request.state == .pending)
     #expect(await peer.commands == 0)
-    _ = try await sessions.requestRespond(.init(requestId: two.id, decision: .deny), fromAnotherDevice: true)
+    let sent = try await sessions.requestRespond(
+      .init(requestId: two.id, decision: .deny), fromAnotherDevice: true)
+    #expect(sent.request.state == .pending)
     #expect(await peer.commands == 1)
     #expect(try scope.database.pendingRuntimeRequests(threadId: "batch").count == 2)
     _ = try await sessions.threadReconcile(.init(threadId: "batch"))

@@ -66,8 +66,8 @@ struct SidebarList: View {
     }
   }
 
-  /// What the list's animation watches: the items, what each card says, each card's refused answer's
-  /// words and each card's project line, so a card that grows or shrinks moves the items under it with
+  /// What the list's animation watches: the items, what each card says, the words of each card's answer
+  /// and each card's project line, so a card that grows or shrinks moves the items under it with
   /// the list's easing.
   struct Motion: Equatable {
     var identities: [String]
@@ -81,14 +81,25 @@ struct SidebarList: View {
 
   /// The words of the views the sidebar draws around the list, nil for one that is not drawn. One above
   /// it appearing, changing its words or going moves the whole list; one in the footer below it moves a
-  /// list scrolled to its end. They do not animate, so this is watched by the answers' hold
-  /// (`AnswerHold`) and not by the list's animation (`Motion`).
+  /// list scrolled to its end. On the phone, also the room the list has and its cards' titles. None of it
+  /// animates the list, so this is watched by the answers' hold (`AnswerHold`) and not by the list's
+  /// animation (`Motion`).
   struct Around: Equatable {
     var accountNotice: String?
     var listNotice: HostNoticeMessage?
     var error: String?
     /// The footer's, as `AccountNotices` draws them.
     var footer: [AccountNotices.Notice] = []
+    /// Why the phone's "New thread" field, under its list, is off, which is a line over the field.
+    var dock: String?
+    /// Above the phone's list only: the line that says its link is still down, and the app's own banner.
+    var connecting: String?
+    var banner: String?
+    /// The phone's width and text size, which move and resize every button.
+    var room: ListRoom?
+    /// The phone's cards' titles, by the card's identity: at accessibility text sizes a title takes up to
+    /// three lines, so a rename moves the card's buttons.
+    var titles: [String: String] = [:]
   }
 
   static func motion(
@@ -102,10 +113,11 @@ struct SidebarList: View {
       identities: items.map(\.identity), contents: contents, refusals: refusals, projects: projects)
   }
 
-  /// The words of each card's refused answer, by the card's identity, as the card draws them.
+  /// The words under each card's buttons, by the card's identity, as the card draws them: a refused
+  /// answer's, and on the phone a waiting one's.
   static func refusals(model: WorkspaceModel, contents: [String: CardContent]) -> [String: String] {
     contents.compactMapValues { content in
-      content.requestId.flatMap { SidebarCard.refusal(model.shownAnswerState(requestId: $0))?.label }
+      content.requestId.flatMap { model.shownAnswerState(requestId: $0)?.label }
     }
   }
 
@@ -113,7 +125,10 @@ struct SidebarList: View {
   /// more from a layout made before the model's threads moved on. A card in it whose thread no longer
   /// needs the owner, or was archived, is about to leave: it is given none, so it goes with the face it
   /// has (its brief is already dropped, and its content read now would be the fallback's words and Open).
-  static func contents(model: WorkspaceModel, items: [SidebarLayout.Item]) -> [String: CardContent] {
+  /// `columns` is what the cards' chips have room for.
+  static func contents(
+    model: WorkspaceModel, items: [SidebarLayout.Item], columns: Int = CardContent.chipColumns
+  ) -> [String: CardContent] {
     var contents: [String: CardContent] = [:]
     var listed: [String: ConversationThread]?
     for item in items {
@@ -124,7 +139,7 @@ struct SidebarList: View {
       guard let now = threads[thread.id], !now.archived,
         SidebarLayout.needsOwner(now, heldCard: model.heldCardThreadId)
       else { continue }
-      contents[item.identity] = model.cardContent(for: now)
+      contents[item.identity] = model.cardContent(for: now, columns: columns)
     }
     return contents
   }
@@ -307,12 +322,34 @@ struct AnswerHold {
 /// change it holds for, so a change is never drawn with live answers.
 final class AnswerHoldBox {
   private(set) var value: AnswerHold
+  /// The growths still owed, which hold the answers past the interval, however late they start or end.
+  /// Only the phone's cards owe any (`EasedHeight`).
+  let growths = OwedGrowths()
 
   init(interval: TimeInterval) { value = AnswerHold(interval: interval) }
 
   func note(_ drawn: AnswerHold.Watched) { value.note(drawn, now: .now) }
 
-  var holds: Bool { value.holds(now: .now) }
+  /// The interval is asked first: while it holds, a growth that begins or ends draws nothing again.
+  var holds: Bool { value.holds(now: .now) || growths.areOwed }
+}
+
+/// The cards that have yet to come to the height of what they say. Whoever adds one takes it away again
+/// when it has come there or never will: nothing else ends it, no clock either.
+@Observable final class OwedGrowths {
+  @ObservationIgnored private var cards: Set<ObjectIdentifier> = []
+  /// Observed, so the list is drawn again with live answers once the last one has ended.
+  private(set) var areOwed = false
+
+  func add(_ card: ObjectIdentifier) {
+    cards.insert(card)
+    if !areOwed { areOwed = true }
+  }
+
+  func remove(_ card: ObjectIdentifier) {
+    cards.remove(card)
+    if areOwed, cards.isEmpty { areOwed = false }
+  }
 }
 
 extension View {

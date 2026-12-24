@@ -224,7 +224,7 @@
       #expect(screen.label("thread-row")?.contains(words) == false)
       #expect(try Self.perform("Allow once", in: screen, on: "thread-row"))
       try await waitUntil("the refusal") {
-        SidebarCard.refusal(model.shownAnswerState(requestId: "r1")) != nil
+        model.shownAnswerState(requestId: "r1") != nil
       }
       let drawn = Date.now.addingTimeInterval(0.3)
       try await screen.until("a few passes") { Date.now > drawn }
@@ -777,6 +777,54 @@
       }
     }
 
+    /// What the phone's hold watches and the Mac's does not: the sync banner's words, the line about the
+    /// link, the width and text size, which move every button without changing a word, and the cards'
+    /// titles.
+    @Test func aBannerChangingItsWordsHoldsTheAnswers() {
+      let list = Self.watched(["card-a"], ["card-a": Self.approval("r1")])
+      let upright = ListRoom(width: 402, scale: 1)
+      let changes: [(String, SidebarList.Around)] = [
+        ("the banner appears", .init(banner: "Not synced yet. Retrying\u{2026}")),
+        ("its words change", .init(banner: "Last synced 14:02. Retrying\u{2026}")),
+        ("it goes", .init()),
+        ("the link's line appears", .init(connecting: RelayCopy.connecting)),
+        ("it goes", .init()),
+        ("the field under the list is off", .init(dock: RelayCopy.connecting)),
+        ("it is on again", .init()),
+        ("the width is known", .init(room: upright)),
+        ("the phone turns", .init(room: ListRoom(width: 750, scale: 1))),
+        ("the text grows", .init(room: ListRoom(width: 750, scale: 1.35))),
+        ("a card's title is known", .init(titles: ["card-a": "Fix the login bug"])),
+        ("it is renamed", .init(titles: ["card-a": "Fix the login bug on the settings page"])),
+      ]
+      var at = Date(timeIntervalSince1970: 1_800_000_000)
+      var hold = AnswerHold()
+      hold.note(list, now: at)
+      for (what, around) in changes {
+        at = at.addingTimeInterval(10)
+        hold.note(list, around: around, now: at)
+        #expect(hold.holds(now: at.addingTimeInterval(0.999)), "\(what)")
+        hold.note(list, around: around, now: at.addingTimeInterval(0.5))
+        #expect(!hold.holds(now: at.addingTimeInterval(1)), "\(what)")
+      }
+    }
+
+    /// The chips' lines are shortened with the list and lengthened a hold later: while the phone turns,
+    /// the system draws a card on its way to its new width.
+    @Test func longerLinesWaitForTheHold() {
+      let width = ChipWidth()
+      #expect(width.note(402, held: false) == 402, "the first width counts at once")
+      #expect(width.note(750, held: false) == 402, "the pass that widens the list")
+      #expect(width.note(750, held: true) == 402, "while the answers are held for it")
+      #expect(width.note(750, held: false) == 750, "drawn again when the hold ends")
+      #expect(width.note(402, held: false) == 402, "the pass that narrows it")
+      #expect(width.note(402, held: true) == 402)
+      #expect(width.note(402, held: false) == 402)
+      #expect(width.note(278, held: false) == 278, "a turn's own passing layout")
+      #expect(width.note(750, held: true) == 402, "and where it ends")
+      #expect(width.note(750, held: false) == 750)
+    }
+
     /// The footer draws its notices from this one list, which is also what the hold watches: the link's
     /// line, the host's note, a failed log-out and a version mismatch, each with its action's words.
     @Test func theFootersNoticesAreOneList() async throws {
@@ -869,6 +917,54 @@
         }
       }
       await model.disconnect()
+    }
+
+    /// A `List` does not draw a card again that it is moving off the screen, so the card's buttons still look
+    /// live. A press asks the list's hold itself: noted since the card was drawn, it lets nothing be sent.
+    @Test func aCardNotDrawnAgainStillAsksTheHold() async throws {
+      let transport = ScriptedTransport()
+      transport.script(.requestRespond, [.hold])
+      let (model, thread) = try await Self.briefed(transport)
+      let content = model.cardContent(for: thread)
+      for changed in [true, false] {
+        let hold = AnswerHoldBox(interval: 3600)
+        let screen = HostedScreen(
+          SidebarCard(
+            model: model, thread: thread, project: nil, content: content, edge: .rest, answersHeld: false,
+            hold: hold
+          )
+          .padding(.horizontal, SidebarRow.sidebarPadding).frame(width: LLA.Metrics.sidebarWidth),
+          size: CGSize(width: 240, height: 200))
+        defer { screen.close() }
+        try await screen.until("the card") { screen.has("thread-card") }
+        if changed { hold.note(.list(SidebarList.motion([], contents: [:]), around: .init())) }
+        #expect(try Self.perform("Allow once", in: screen))
+        if changed {
+          #expect(await !Self.answerStarted(model, transport))
+        } else {
+          try await Self.expectOneAnswer(transport)
+        }
+      }
+      await model.disconnect()
+    }
+
+    /// A card that has yet to come to its height holds the answers past the interval, until it has. Each
+    /// card owes for itself, once however often it says so.
+    @Test func anOwedGrowthHoldsTheAnswers() {
+      final class Card {}
+      let (one, other) = (Card(), Card())
+      let hold = AnswerHoldBox(interval: 0)
+      hold.note(.list(SidebarList.motion([], contents: [:]), around: .init()))
+      #expect(!hold.holds)
+      hold.growths.add(ObjectIdentifier(one))
+      hold.growths.add(ObjectIdentifier(one))
+      hold.growths.add(ObjectIdentifier(other))
+      #expect(hold.holds)
+      hold.growths.remove(ObjectIdentifier(one))
+      #expect(hold.holds, "The other still grows")
+      hold.growths.remove(ObjectIdentifier(other))
+      hold.growths.remove(ObjectIdentifier(other))
+      #expect(!hold.holds)
     }
 
     /// The list holds its cards' answers from the pass that draws a change: with a long interval the

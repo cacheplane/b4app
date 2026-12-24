@@ -26,8 +26,29 @@ final class ThreadListLayoutTests: XCTestCase {
     XCTAssertTrue(tile(app, "needYou").appears(within: 60), "The counts are not shown")
     if screen == "states" {
       XCTAssertTrue(card(app, Self.approve).appears(within: 30), "The approval's card is not shown")
+      waitForFullCards(app)
     }
     return app
+  }
+
+  /// Waits until the cards say what is asked and their answers can be pressed, which they cannot while a
+  /// card still grows: until then the rows move, and a press meant for one lands on another.
+  @MainActor private func waitForFullCards(_ app: XCUIApplication) {
+    let log = app.descendants(matching: .any)["fixture.card-button-log"].firstMatch
+    var states: [Substring: Substring] = [:]
+    let deadline = Date.now.addingTimeInterval(30)
+    repeat {
+      let began = Date.now
+      for line in (log.value as? String ?? "").split(separator: "\n") {
+        // The time, the thread, the state, then the button's title.
+        let parts = line.split(separator: " ", maxSplits: 3)
+        if parts.count == 4 { states[parts[1] + " " + parts[3]] = parts[2] }
+      }
+      // The largest text has Review in place of Allow once.
+      if states["thread-1 Deny"] == "enabled", !states.values.contains("disabled") { return }
+      pause(afterLookStartedAt: began, atLeast: 0.1)
+    } while Date.now < deadline
+    XCTFail("The cards did not come to rest: \(states)")
   }
 
   /// A count, which XCTest calls a toggle and not a button.
@@ -66,13 +87,23 @@ final class ThreadListLayoutTests: XCTestCase {
     XCTAssertTrue(tile(app, "needYou").appears(within: 30), "Back returns to the list")
   }
 
+  /// Waits until the approval's card says what it asks, once that has been read, and has grown for it, which
+  /// moves what is under it.
+  @MainActor private func waitForWhatIsAsked(_ app: XCUIApplication) {
+    XCTAssertTrue(
+      card(app, "Run the login tests.").appears(within: 30), "The approval's card does not say what it asks")
+    Thread.sleep(forTimeInterval: 1)
+  }
+
   /// Whether a count's filter is on, which a toggle speaks as its value.
   @MainActor private func isOn(_ tile: XCUIElement) -> Bool { tile.value as? String == "1" }
 
-  /// Taps `element`, which opens the thread called `title`.
+  /// Taps `element`, which opens the thread called `title`, and waits until it has slid over the list,
+  /// which is then no longer on the screen: before that a tap on Back never reaches the app.
   @MainActor private func open(_ app: XCUIApplication, _ element: XCUIElement, _ title: String) {
     element.tap()
     XCTAssertTrue(app.navigationBars.staticTexts[title].appears(within: 30), "\(title) did not open")
+    XCTAssertTrue(tile(app, "needYou").disappears(within: 30), "\(title) did not cover the list")
   }
 
   /// Drags `card` to the left, from near its right side.
@@ -165,14 +196,16 @@ final class ThreadListLayoutTests: XCTestCase {
   /// from its words.
   @MainActor func testARowOpensFromItsEdges() {
     let app = launch()
+    waitForWhatIsAsked(app)
     let width = app.frame.width
     for (x, fromTop) in [(CGFloat(6), CGFloat(5)), (width - 6, 39)] {
-      let row = row(app, Self.quiet)
+      // The last row over the "New thread" field; it is working, so opening it leaves it in its place.
+      let row = row(app, Self.working)
       XCTAssertTrue(row.appears(within: 10))
       app.coordinate(withNormalizedOffset: .zero)
         .withOffset(CGVector(dx: x, dy: row.frame.minY + fromTop)).tap()
       XCTAssertTrue(
-        app.navigationBars.staticTexts[Self.quiet].appears(within: 30),
+        app.navigationBars.staticTexts[Self.working].appears(within: 30),
         "A tap at \(x), \(fromTop) did nothing")
       back(app)
     }
@@ -343,6 +376,21 @@ final class ThreadListLayoutTests: XCTestCase {
     XCTAssertTrue(card(app, Self.working).appears(within: 10), "Cancel keeps the thread, now a card")
   }
 
+  /// An alert about a thread goes when the thread does, as when another device deletes it.
+  @MainActor func testAPromptLeavesWithItsThread() {
+    let app = launch()
+    row(app, Self.working).press(forDuration: 1)
+    let rename = app.buttons["Rename…"]
+    XCTAssertTrue(rename.appears(within: 10), "Holding a row shows its menu")
+    rename.tap()
+    let alert = app.alerts["Rename thread"]
+    XCTAssertTrue(alert.appears(within: 10))
+    XCTAssertEqual(notify_post("com.cacheplane.b4app.layout.delete-working"), 0)
+    XCTAssertTrue(alert.disappears(within: 10), "The alert stayed after its thread was deleted")
+    XCTAssertTrue(row(app, Self.working).disappears(within: 10))
+    XCTAssertTrue(card(app, Self.approve).isHittable, "The list can be used again")
+  }
+
   @MainActor func testFoldingAProject() {
     let app = launch(byEnvironment: true)
     let heading = app.buttons.matching(identifier: "environment-header")
@@ -385,7 +433,8 @@ final class ThreadListLayoutTests: XCTestCase {
   /// follows it.
   @MainActor func testLargestText() {
     let ordinary = launch()
-    let usual = drawnCard(ordinary.screenshot(), in: card(ordinary, Self.approve).frame)
+    waitForWhatIsAsked(ordinary)
+    let usual = drawnCard(ordinary.screenshot(), in: card(ordinary, Self.failed).frame)
     XCTAssertEqual(usual.height, 126, accuracy: 0.5)
 
     let app = launch(textSize: "UICTContentSizeCategoryAccessibilityXXXL")
@@ -395,7 +444,11 @@ final class ThreadListLayoutTests: XCTestCase {
       XCTAssertLessThanOrEqual(upper.maxY, lower.minY)
     }
     shot(app, "largest-text")
-    open(app, card(app, Self.approve), Self.approve)
+    // By its title: the middle of a card this tall is under the "New thread" field.
+    let title = card(app, Self.approve).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0))
+      .withOffset(CGVector(dx: 0, dy: 60))
+    title.tap()
+    XCTAssertTrue(app.navigationBars.staticTexts[Self.approve].appears(within: 30), "The card did not open")
     back(app)
 
     // What the bar and the "New thread" field leave of the list, past the bar's soft edge.
@@ -415,9 +468,9 @@ final class ThreadListLayoutTests: XCTestCase {
           thenHoldForDuration: 0.3)
       }
       let screen = app.screenshot()
-      let approval = card(app, Self.approve)
-      if approval.exists, approval.frame.minY >= top, approval.frame.maxY <= bottom {
-        grown = drawnCard(screen, in: approval.frame).height
+      let failed = card(app, Self.failed)
+      if failed.exists, failed.frame.minY >= top, failed.frame.maxY <= bottom {
+        grown = drawnCard(screen, in: failed.frame).height
       }
       for (upper, lower) in zip([Self.approve, Self.ask, Self.failed], following) where gaps[lower] == nil {
         let above = card(app, upper)

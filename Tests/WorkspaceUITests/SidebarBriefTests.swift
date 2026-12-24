@@ -20,11 +20,13 @@ private func thread(
     readTurnId: readTurnId, activity: activity)
 }
 
-private func approving(_ id: String, at: Int = 2, archived: Bool = false) -> ConversationThread {
+private func approving(
+  _ id: String, at: Int = 2, archived: Bool = false, pending: Int = 1
+) -> ConversationThread {
   thread(
     id, archived: archived,
     activity: ThreadActivity(
-      latestTurnId: nil, latestTurnStatus: nil, latestTurnOutcome: nil, pendingRequests: 1,
+      latestTurnId: nil, latestTurnStatus: nil, latestTurnOutcome: nil, pendingRequests: pending,
       pendingApprovals: 1, lastActivityAt: minutes(at)))
 }
 
@@ -56,6 +58,13 @@ private func request(_ id: String, in threadId: String, at: Int = 1) -> RuntimeR
   RuntimeRequest(
     id: id, nativeRequestId: "n-\(id)", threadId: threadId, adapterGeneration: 1, kind: .commandApproval,
     state: .pending, payload: ["answerable": true], createdAt: minutes(at), updatedAt: minutes(at))
+}
+
+/// An approval whose card says `reason`.
+private func asking(_ id: String, in threadId: String, reason: String) -> RuntimeRequest {
+  var copy = request(id, in: threadId)
+  copy.payload = ["answerable": true, "request": ["command": "npm test", "reason": .string(reason)]]
+  return copy
 }
 
 private func resolved(_ request: RuntimeRequest) -> RuntimeRequest {
@@ -409,21 +418,6 @@ private func drain(until condition: () -> Bool = { false }) async {
     await model.disconnect()
   }
 
-  @Test func thePhoneNeverReadsBriefs() async throws {
-    let transport = ScriptedTransport()
-    transport.set(connections: [codex], threads: [approving("ap")])
-    let model = try await connected(transport, accountSource: .host)
-    #expect(model.relaysThroughHub)
-    model.refreshBriefs()
-    transport.emit(try .threadUpdated(approving("ap", at: 5)))
-    try await waitUntil("update shown") {
-      model.threads.first?.activity?.lastActivityAt == minutes(5)
-    }
-    #expect(transport.recorded(.threadBrief).isEmpty)
-    #expect(model.brief(for: "ap") == nil)
-    await model.disconnect()
-  }
-
   @Test func signingOutForgetsBriefs() async throws {
     let transport = ScriptedTransport()
     transport.set(connections: [codex], threads: [approving("ap")])
@@ -447,6 +441,185 @@ private func drain(until condition: () -> Bool = { false }) async {
     await drain()
     #expect(model.briefs.isEmpty)
     #expect(model.pendingRequestTargets.isEmpty)
+    await model.disconnect()
+  }
+
+  // MARK: - The phone
+
+  @Test func thePhoneReadsABriefForEachCard() async throws {
+    let transport = ScriptedTransport()
+    let r1 = asking("r1", in: "ap", reason: "Run the unit tests")
+    transport.set(connections: [codex], threads: [approving("ap"), quiet("qu")])
+    transport.script(.threadBrief, [try brief("ap", [r1])])
+    let model = try await connected(transport, accountSource: .host)
+    #expect(model.relaysThroughHub)
+    try await waitUntil("brief stored") { model.brief(for: "ap") != nil }
+    #expect(briefCalls(transport) == ["ap"])
+    #expect(detailsAsked(transport) == [false])
+    let content = model.cardContent(for: try listed(model, "ap"))
+    #expect(content.ask == "Run the unit tests")
+    #expect(content.requestId == "r1")
+    await model.disconnect()
+  }
+
+  /// The phone hears of another thread's requests only through its row, so a count that changes at the
+  /// same activity makes the brief old.
+  @Test func aChangedCountMakesAPhonesBriefOld() async throws {
+    let transport = ScriptedTransport()
+    let r1 = request("r1", in: "ap")
+    let r2 = request("r2", in: "ap", at: 2)
+    transport.set(connections: [codex], threads: [approving("ap", pending: 2)])
+    transport.script(.threadBrief, [try brief("ap", [r1, r2]), try brief("ap", [r2])])
+    let model = try await connected(transport, accountSource: .host)
+    try await waitUntil("first brief") { model.brief(for: "ap")?.requests == [r1, r2] }
+    #expect(model.brief(for: "ap")?.key.pendingRequests == 2)
+
+    transport.emit(try .threadUpdated(approving("ap", pending: 1)))
+    try await waitUntil("second brief") { model.brief(for: "ap")?.requests == [r2] }
+    #expect(briefCalls(transport) == ["ap", "ap"])
+    await model.disconnect()
+  }
+
+  @Test func theMacsKeyHasNoCount() async throws {
+    let transport = ScriptedTransport()
+    let r1 = request("r1", in: "ap")
+    transport.set(connections: [codex], threads: [approving("ap", pending: 2)])
+    transport.script(.threadBrief, [try brief("ap", [r1])])
+    let model = try await connected(transport)
+    try await waitUntil("brief stored") { model.brief(for: "ap")?.requests == [r1] }
+    #expect(model.brief(for: "ap")?.key.pendingRequests == nil)
+
+    transport.emit(try .threadUpdated(approving("ap", pending: 1)))
+    try await waitUntil("update shown") { model.threads.first?.activity?.pendingRequests == 1 }
+    await drain()
+    #expect(briefCalls(transport) == ["ap"])
+    #expect(model.isBriefCurrent("ap"))
+    await model.disconnect()
+  }
+
+  /// A question swiped away in its notification leaves the mirror's count and its brief, and the
+  /// phone's snapshot brings the new count.
+  @Test func aSwipedQuestionLeavesTheCard() async throws {
+    let transport = ScriptedTransport()
+    var question = request("q1", in: "ap")
+    question.kind = .userQuestion
+    question.payload = [
+      "kind": "user_question", "method": "request_user_input_async", "answerable": true,
+      "request": AsyncQuestions.requestPayload(
+        itemId: "item-q1", questions: [["title": "Which one?", "options": ["A", "B"]]]),
+    ]
+    let approval = asking("r1", in: "ap", reason: "Run the unit tests")
+    transport.set(connections: [codex], threads: [approving("ap", pending: 2)])
+    transport.script(.threadBrief, [try brief("ap", [question, approval]), try brief("ap", [approval])])
+    let model = try await connected(transport, accountSource: .host)
+    try await waitUntil("first brief") { model.brief(for: "ap")?.requests.count == 2 }
+    #expect(model.cardContent(for: try listed(model, "ap")).more == 1)
+
+    transport.set(threads: [approving("ap", pending: 1)])
+    try await model.refreshSnapshot()
+    try await waitUntil("second brief") { model.brief(for: "ap")?.requests == [approval] }
+    let content = model.cardContent(for: try listed(model, "ap"))
+    #expect(content.ask == "Run the unit tests")
+    #expect(content.requestId == "r1")
+    #expect(content.more == 0)
+    #expect(briefCalls(transport).count == 2)
+    await model.disconnect()
+  }
+
+  @Test func nothingIsReadUnderAThread() async throws {
+    let transport = ScriptedTransport()
+    transport.set(connections: [codex], threads: [working("ap")])
+    let model = try await connected(transport, accountSource: .host)
+    model.listCovered = true
+    transport.emit(try .threadUpdated(approving("ap")))
+    try await waitUntil("update shown") { model.threads.first.map(model.state(of:)) == .approve }
+    await drain()
+    #expect(transport.recorded(.threadBrief).isEmpty)
+    #expect(model.brief(for: "ap") == nil)
+    await model.disconnect()
+  }
+
+  /// A read started just before a thread covered the list is not sent, and is not taken for one that is
+  /// out when the list returns.
+  @Test func aReadNotYetSentWaitsForTheListToReturn() async throws {
+    let transport = ScriptedTransport()
+    let r1 = request("r1", in: "ap")
+    transport.set(connections: [codex], threads: [working("ap")])
+    let model = try await connected(transport, accountSource: .host)
+    transport.script(.threadBrief, [try brief("ap", [r1])])
+    model.threads = [approving("ap")]
+    #expect(model.briefReads["ap"] != nil)
+    model.listCovered = true
+    await drain { model.briefReads["ap"] == nil }
+    #expect(model.briefReads["ap"] == nil)
+    #expect(transport.recorded(.threadBrief).isEmpty)
+
+    model.listCovered = false
+    try await waitUntil("brief stored") { model.brief(for: "ap")?.requests == [r1] }
+    #expect(briefCalls(transport) == ["ap"])
+    await model.disconnect()
+  }
+
+  @Test func theListCatchesUpWhenItReturns() async throws {
+    let transport = ScriptedTransport()
+    let r1 = request("r1", in: "ap")
+    let r2 = request("r2", in: "ap", at: 5)
+    transport.set(connections: [codex], threads: [approving("ap")])
+    transport.script(.threadBrief, [try brief("ap", [r1]), .hold])
+    let model = try await connected(transport, accountSource: .host)
+    try await waitUntil("first brief") { model.brief(for: "ap")?.requests == [r1] }
+    #expect(model.isBriefCurrent("ap"))
+
+    model.listCovered = true
+    let later = approving("ap", at: 5)
+    transport.emit(try .threadUpdated(later))
+    try await waitUntil("update shown") {
+      model.threads.first?.activity?.lastActivityAt == later.activity?.lastActivityAt
+    }
+    await drain()
+    #expect(briefCalls(transport).count == 1)
+    #expect(!model.isBriefCurrent("ap"))
+
+    model.listCovered = false
+    try await waitUntil("second read held") { transport.heldCount(.threadBrief) == 1 }
+    #expect(model.brief(for: "ap")?.requests == [r1])
+    #expect(!model.isBriefCurrent("ap"))
+    #expect(transport.release(.threadBrief, with: try brief("ap", [r2])))
+    try await waitUntil("second brief") { model.brief(for: "ap")?.requests == [r2] }
+    #expect(model.isBriefCurrent("ap"))
+    #expect(briefCalls(transport).count == 2)
+    await model.disconnect()
+  }
+
+  /// The open thread's own request events reach the phone while the thread covers the list: they make
+  /// its brief old, and the list reads it once when it returns.
+  @Test(arguments: [EventKind.runtimeRequestResolved, .runtimeRequestOpened])
+  func aRequestEventUnderAThreadIsReadOnceTheListReturns(kind: EventKind) async throws {
+    let transport = ScriptedTransport()
+    let r1 = request("r1", in: "ap")
+    let r2 = request("r2", in: "ap", at: 3)
+    let resolves = kind == .runtimeRequestResolved
+    let after = resolves ? [r2] : [r1, r2]
+    transport.set(connections: [codex], threads: [approving("ap")])
+    transport.setRead(ThreadRead.Result(thread: approving("ap"), turns: [], items: [], requests: [r1]))
+    transport.script(.threadBrief, [try brief("ap", [r1]), try brief("ap", after)])
+    let model = try await connected(transport, accountSource: .host)
+    try await waitUntil("first brief") { model.brief(for: "ap")?.requests == [r1] }
+    await model.openThread(id: "ap")
+    model.listCovered = true
+    #expect(model.isBriefCurrent("ap"))
+
+    transport.emit(try event(kind, resolves ? resolved(r1) : r2))
+    try await waitUntil("event applied") { model.brief(for: "ap")?.stale == true }
+    await drain()
+    #expect(!model.isBriefCurrent("ap"))
+    #expect(briefCalls(transport).count == 1)
+
+    model.listCovered = false
+    try await waitUntil("second brief") { model.brief(for: "ap")?.requests == after }
+    await drain()
+    #expect(briefCalls(transport).count == 2)
+    #expect(model.isBriefCurrent("ap"))
     await model.disconnect()
   }
 

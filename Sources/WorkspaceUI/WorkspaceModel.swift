@@ -531,7 +531,7 @@ public final class WorkspaceModel {
   /// an older generation belongs to that account: its answer is dropped, not stored.
   @ObservationIgnored var accountGeneration = 0
   /// Routing identities only: never duplicate request payloads, answers or grants here.
-  struct PendingRequestTarget {
+  struct PendingRequestTarget: Equatable {
     let threadId: String
     let nativeRequestId: String
     let adapterGeneration: Int
@@ -550,6 +550,10 @@ public final class WorkspaceModel {
   @ObservationIgnored var detailedBriefReads: Set<String> = []
   /// The key a brief read failed at: not read again until the key changes or the model reconciles.
   @ObservationIgnored var briefFailures: [String: BriefKey] = [:]
+  /// A thread covers the phone's list, so no brief is read; the list returning reads what changed.
+  @ObservationIgnored var listCovered = false {
+    didSet { if oldValue, !listCovered { refreshBriefs() } }
+  }
   /// How many popovers show each thread; a thread none shows has no entry.
   @ObservationIgnored var peeks: [String: Int] = [:]
   /// The registration offered after "No passkey for …", until Create account or Cancel.
@@ -587,6 +591,9 @@ public final class WorkspaceModel {
   public internal(set) var settingsCloseRequest = 0
   /// The phone's mirror has no joined Mac left: a notice sits above the still browsable list.
   public var hostDisconnected = false
+  /// The hub refused the phone's link until the owner signs in again (the app's banner says so). The
+  /// app sets it.
+  public var hubLinkRefused = false
   /// The phone's account has never had a Mac (`GET /v1/devices`, read by the host): "Connect your Mac"
   /// replaces the thread list (sign-in plan, Task 15). The host sets it; false until the list is read.
   public var accountHasNoMac = false
@@ -614,6 +621,13 @@ public final class WorkspaceModel {
   /// they wait or after they failed.
   public internal(set) var stopStates: [String: ControlState] = [:]
   public internal(set) var answerStates: [String: ControlState] = [:]
+  /// The phone's answers the Mac took, by request id, until the relay state ends
+  /// (`WorkspaceModel+CardAnswers.swift`). Each keeps its request closed.
+  var settledAnswers: [String: SettledAnswer] = [:]
+  /// Marks each settled answer late, by request id.
+  @ObservationIgnored var settledTimers: [String: Task<Void, Never>] = [:]
+  /// Bumped by `endRelayState()`: the reply to an answer sent before then leaves no mark.
+  @ObservationIgnored var relayGeneration = 0
   /// One line under the background view's header after a refused Stop, by thread; the next Stop there
   /// clears it.
   public internal(set) var backgroundTaskNotes: [String: String] = [:]
@@ -638,6 +652,11 @@ public final class WorkspaceModel {
   public internal(set) var transcriptReveal: TranscriptReveal?
   /// Each Mac's presence by device id, from `host.presence`; only `MirrorTransport` emits it.
   public internal(set) var hostPresence: [String: HostPresence] = [:]
+  /// Whether the hub has said, over the link there is now, which Macs are online. It says so once right
+  /// after the link comes up; until then an empty `hostPresence` means not heard, not no Mac.
+  var hostPresenceIsIn = false
+  /// Counts the presence events applied, so a snapshot asked for before one does not undo it.
+  @ObservationIgnored var presenceEvents = 0
   /// The phone's own hub link, from `host.presence`; nil until reported (always, on the Mac).
   public internal(set) var hubLinkPhase: HubLinkStatus.State?
   /// Bumped when a phase may have changed with time alone, so views reading `hostPhase` redraw.
@@ -1107,6 +1126,7 @@ public final class WorkspaceModel {
   public func refreshSnapshot(settingsFirst: Bool = false) async throws {
     guard let client else { return }
     let generation = accountGeneration
+    let heardPresence = presenceEvents
     let snapshot = try await client.request(EventsSnapshot.self, EmptyParams())
     guard generation == accountGeneration else { return }
     // A read that fails, or that a set overtook, is left to `refreshViewSettings` below, as before.
@@ -1148,7 +1168,12 @@ public final class WorkspaceModel {
     activeTurns = Dictionary(
       snapshot.activeTurns.map { ($0.threadId, $0) }, uniquingKeysWith: { _, new in new })
     resolvePendingSends(with: snapshot.activeTurns)
-    if let presence = snapshot.presence { applyPresence(presence) }
+    // Events bring all the presence a snapshot holds, so once one was applied since this was asked for, the
+    // snapshot can only be behind them. While connecting, this client's events have not been applied yet,
+    // so its first snapshot always counts.
+    if let presence = snapshot.presence, link != .ready || presenceEvents == heardPresence {
+      applyPresence(presence)
+    }
     let listed = (try? await client.request(ServerList.self, EmptyParams()).servers) ?? []
     guard generation == accountGeneration else { return }
     servers = listed

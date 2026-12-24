@@ -1,0 +1,884 @@
+{
+  "threads": [
+    {
+      "id": "thread-requests",
+      "connectionId": "conn-1",
+      "nativeThreadId": "native-requests",
+      "nativeScope": "/Users/dev/app",
+      "title": "Requests",
+      "context": "/Users/dev/app",
+      "pinned": false,
+      "archived": false,
+      "continuity": "available",
+      "createdAt": "2026-12-22T09:01:00.000Z",
+      "updatedAt": "2026-12-22T09:01:00.000Z"
+    },
+    {
+      "id": "thread-running",
+      "connectionId": "conn-1",
+      "nativeThreadId": "native-running",
+      "nativeScope": "/Users/dev/app",
+      "title": "Running",
+      "context": "/Users/dev/app",
+      "pinned": false,
+      "archived": false,
+      "continuity": "available",
+      "createdAt": "2026-12-22T09:02:00.000Z",
+      "updatedAt": "2026-12-22T09:02:00.000Z"
+    },
+    {
+      "id": "thread-open-work",
+      "connectionId": "conn-1",
+      "nativeThreadId": "native-open-work",
+      "nativeScope": "/Users/dev/app",
+      "title": "Open-work",
+      "context": "/Users/dev/app",
+      "pinned": false,
+      "archived": false,
+      "continuity": "available",
+      "createdAt": "2026-12-22T09:03:00.000Z",
+      "updatedAt": "2026-12-22T09:03:00.000Z"
+    },
+    {
+      "id": "thread-ended",
+      "connectionId": "conn-1",
+      "nativeThreadId": "native-ended",
+      "nativeScope": "/Users/dev/app",
+      "title": "Ended",
+      "context": "/Users/dev/app",
+      "pinned": false,
+      "archived": false,
+      "continuity": "available",
+      "createdAt": "2026-12-22T09:04:00.000Z",
+      "updatedAt": "2026-12-22T09:04:00.000Z"
+    },
+    {
+      "id": "thread-last-messages",
+      "connectionId": "conn-1",
+      "nativeThreadId": "native-last-messages",
+      "nativeScope": "/Users/dev/app",
+      "title": "Last-messages",
+      "context": "/Users/dev/app",
+      "pinned": false,
+      "archived": false,
+      "continuity": "available",
+      "createdAt": "2026-12-22T09:05:00.000Z",
+      "updatedAt": "2026-12-22T09:05:00.000Z"
+    },
+    {
+      "id": "thread-long",
+      "connectionId": "conn-1",
+      "nativeThreadId": "native-long",
+      "nativeScope": "/Users/dev/app",
+      "title": "Long",
+      "context": "/Users/dev/app",
+      "pinned": false,
+      "archived": false,
+      "continuity": "available",
+      "createdAt": "2026-12-22T09:06:00.000Z",
+      "updatedAt": "2026-12-22T09:06:00.000Z"
+    },
+    {
+      "id": "thread-screened",
+      "connectionId": "conn-1",
+      "nativeThreadId": "native-screened",
+      "nativeScope": "/Users/dev/app",
+      "title": "Screened",
+      "context": "/Users/dev/app",
+      "pinned": false,
+      "archived": false,
+      "continuity": "available",
+      "createdAt": "2026-12-22T09:07:00.000Z",
+      "updatedAt": "2026-12-22T09:07:00.000Z"
+    },
+    {
+      "id": "thread-new",
+      "connectionId": "conn-1",
+      "nativeThreadId": "native-new",
+      "nativeScope": "/Users/dev/app",
+      "title": "New",
+      "context": "/Users/dev/app",
+      "pinned": false,
+      "archived": false,
+      "continuity": "available",
+      "createdAt": "2026-12-22T09:08:00.000Z",
+      "updatedAt": "2026-12-22T09:08:00.000Z"
+    }
+  ],
+  "turns": [
+    {
+      "id": "turn-requests",
+      "threadId": "thread-requests",
+      "operationId": "op-turn-requests",
+      "nativeTurnId": "native-turn-requests",
+      "status": "waiting_for_user",
+      "submission": "acknowledged",
+      "openWork": 0,
+      "createdAt": "2026-12-22T09:01:10.000Z",
+      "updatedAt": "2026-12-22T09:01:15.000Z"
+    },
+    {
+      "id": "turn-running-1",
+      "threadId": "thread-running",
+      "operationId": "op-turn-running-1",
+      "nativeTurnId": "native-turn-running-1",
+      "status": "terminal",
+      "submission": "acknowledged",
+      "openWork": 0,
+      "createdAt": "2026-12-22T09:02:10.000Z",
+      "updatedAt": "2026-12-22T09:02:15.000Z",
+      "outcome": "completed"
+    },
+    {
+      "id": "turn-running-2",
+      "threadId": "thread-running",
+      "operationId": "op-turn-running-2",
+      "nativeTurnId": "native-turn-running-2",
+      "status": "running",
+      "submission": "acknowledged",
+      "openWork": 1,
+      "createdAt": "2026-12-22T09:02:20.000Z",
+      "updatedAt": "2026-12-22T09:02:25.000Z"
+    },
+    {
+      "id": "turn-open-work",
+      "threadId": "thread-open-work",
+      "operationId": "op-turn-open-work",
+      "nativeTurnId": "native-turn-open-work",
+      "status": "terminal",
+      "submission": "acknowledged",
+      "openWork": 1,
+      "createdAt": "2026-12-22T09:03:10.000Z",
+      "updatedAt": "2026-12-22T09:03:15.000Z",
+      "outcome": "completed"
+    },
+    {
+      "id": "turn-ended-2",
+      "threadId": "thread-ended",
+      "operationId": "op-turn-ended-2",
+      "nativeTurnId": "native-turn-ended-2",
+      "status": "terminal",
+      "submission": "acknowledged",
+      "openWork": 0,
+      "createdAt": "2026-12-22T09:04:10.000Z",
+      "updatedAt": "2026-12-22T09:04:15.000Z",
+      "outcome": "failed"
+    },
+    {
+      "id": "turn-ended-1",
+      "threadId": "thread-ended",
+      "operationId": "op-turn-ended-1",
+      "nativeTurnId": "native-turn-ended-1",
+      "status": "terminal",
+      "submission": "acknowledged",
+      "openWork": 0,
+      "createdAt": "2026-12-22T09:04:10.000Z",
+      "updatedAt": "2026-12-22T09:04:15.000Z",
+      "outcome": "completed"
+    },
+    {
+      "id": "turn-last-messages",
+      "threadId": "thread-last-messages",
+      "operationId": "op-turn-last-messages",
+      "nativeTurnId": "native-turn-last-messages",
+      "status": "terminal",
+      "submission": "acknowledged",
+      "openWork": 0,
+      "createdAt": "2026-12-22T09:05:10.000Z",
+      "updatedAt": "2026-12-22T09:05:15.000Z",
+      "outcome": "completed"
+    },
+    {
+      "id": "turn-long",
+      "threadId": "thread-long",
+      "operationId": "op-turn-long",
+      "nativeTurnId": "native-turn-long",
+      "status": "terminal",
+      "submission": "acknowledged",
+      "openWork": 0,
+      "createdAt": "2026-12-22T09:06:10.000Z",
+      "updatedAt": "2026-12-22T09:06:15.000Z",
+      "outcome": "completed"
+    },
+    {
+      "id": "turn-screened",
+      "threadId": "thread-screened",
+      "operationId": "op-turn-screened",
+      "nativeTurnId": "native-turn-screened",
+      "status": "terminal",
+      "submission": "acknowledged",
+      "openWork": 0,
+      "createdAt": "2026-12-22T09:07:10.000Z",
+      "updatedAt": "2026-12-22T09:07:15.000Z",
+      "outcome": "completed"
+    }
+  ],
+  "displayItems": [
+    {
+      "id": "item-exec-earlier",
+      "threadId": "thread-running",
+      "turnId": "turn-running-1",
+      "nativeItemId": "exec-earlier",
+      "role": "tool",
+      "type": "commandExecution",
+      "payload": {
+        "id": "exec-earlier",
+        "type": "commandExecution",
+        "command": "ls",
+        "cwd": "/Users/dev/app",
+        "status": "inProgress"
+      },
+      "sequence": 1,
+      "provenance": "live",
+      "createdAt": "2026-12-22T09:02:11.000Z"
+    },
+    {
+      "id": "item-msg-running",
+      "threadId": "thread-running",
+      "turnId": "turn-running-1",
+      "nativeItemId": "msg-running",
+      "role": "assistant",
+      "type": "agentMessage",
+      "payload": {
+        "id": "msg-running",
+        "type": "agentMessage",
+        "text": "The parser is fixed.\n\nNow the tests."
+      },
+      "sequence": 2,
+      "provenance": "live",
+      "createdAt": "2026-12-22T09:02:12.000Z"
+    },
+    {
+      "id": "item-exec-open",
+      "threadId": "thread-running",
+      "turnId": "turn-running-2",
+      "nativeItemId": "exec-open",
+      "role": "tool",
+      "type": "commandExecution",
+      "payload": {
+        "id": "exec-open",
+        "type": "commandExecution",
+        "command": "swift build",
+        "cwd": "/Users/dev/app",
+        "status": "inProgress",
+        "parentNativeItemId": "agent:finished"
+      },
+      "sequence": 8,
+      "provenance": "live",
+      "createdAt": "2026-12-22T09:02:18.000Z"
+    },
+    {
+      "id": "item-exec-done",
+      "threadId": "thread-running",
+      "turnId": "turn-running-2",
+      "nativeItemId": "exec-done",
+      "role": "tool",
+      "type": "commandExecution",
+      "payload": {
+        "id": "exec-done",
+        "type": "commandExecution",
+        "command": "git diff",
+        "cwd": "/Users/dev/app",
+        "status": "completed"
+      },
+      "sequence": 3,
+      "provenance": "live",
+      "createdAt": "2026-12-22T09:02:13.000Z"
+    },
+    {
+      "id": "item-agent:open",
+      "threadId": "thread-running",
+      "turnId": "turn-running-2",
+      "nativeItemId": "agent:open",
+      "role": "tool",
+      "type": "subAgent",
+      "payload": {
+        "id": "agent:open",
+        "type": "subAgent",
+        "agent": true,
+        "title": "worker",
+        "status": "inProgress"
+      },
+      "sequence": 4,
+      "provenance": "live",
+      "createdAt": "2026-12-22T09:02:14.000Z"
+    },
+    {
+      "id": "item-exec-under",
+      "threadId": "thread-running",
+      "turnId": "turn-running-2",
+      "nativeItemId": "exec-under",
+      "role": "tool",
+      "type": "commandExecution",
+      "payload": {
+        "id": "exec-under",
+        "type": "commandExecution",
+        "command": "npm test",
+        "cwd": "/Users/dev/app",
+        "status": "completed",
+        "parentNativeItemId": "agent:open"
+      },
+      "sequence": 5,
+      "provenance": "live",
+      "createdAt": "2026-12-22T09:02:15.000Z"
+    },
+    {
+      "id": "item-agent:finished",
+      "threadId": "thread-running",
+      "turnId": "turn-running-2",
+      "nativeItemId": "agent:finished",
+      "role": "tool",
+      "type": "subAgent",
+      "payload": {
+        "id": "agent:finished",
+        "type": "subAgent",
+        "agent": true,
+        "title": "reviewer",
+        "status": "completed"
+      },
+      "sequence": 6,
+      "provenance": "live",
+      "createdAt": "2026-12-22T09:02:16.000Z"
+    },
+    {
+      "id": "item-exec-beside",
+      "threadId": "thread-running",
+      "turnId": "turn-running-2",
+      "nativeItemId": "exec-beside",
+      "role": "tool",
+      "type": "commandExecution",
+      "payload": {
+        "id": "exec-beside",
+        "type": "commandExecution",
+        "command": "git log",
+        "cwd": "/Users/dev/app",
+        "status": "completed",
+        "parentNativeItemId": "agent:finished"
+      },
+      "sequence": 7,
+      "provenance": "live",
+      "createdAt": "2026-12-22T09:02:17.000Z"
+    },
+    {
+      "id": "item-agent:background",
+      "threadId": "thread-open-work",
+      "turnId": "turn-open-work",
+      "nativeItemId": "agent:background",
+      "role": "tool",
+      "type": "subAgent",
+      "payload": {
+        "id": "agent:background",
+        "type": "subAgent",
+        "agent": true,
+        "title": "researcher",
+        "status": "inProgress"
+      },
+      "sequence": 1,
+      "provenance": "live",
+      "createdAt": "2026-12-22T09:03:11.000Z"
+    },
+    {
+      "id": "item-msg-open-work",
+      "threadId": "thread-open-work",
+      "turnId": "turn-open-work",
+      "nativeItemId": "msg-open-work",
+      "role": "assistant",
+      "type": "agentMessage",
+      "payload": {
+        "id": "msg-open-work",
+        "type": "agentMessage",
+        "text": "The researcher is still looking."
+      },
+      "sequence": 2,
+      "provenance": "live",
+      "createdAt": "2026-12-22T09:03:12.000Z"
+    },
+    {
+      "id": "item-exec-unfinished",
+      "threadId": "thread-ended",
+      "turnId": "turn-ended-2",
+      "nativeItemId": "exec-unfinished",
+      "role": "tool",
+      "type": "commandExecution",
+      "payload": {
+        "id": "exec-unfinished",
+        "type": "commandExecution",
+        "command": "sleep 60",
+        "cwd": "/Users/dev/app",
+        "status": "inProgress"
+      },
+      "sequence": 1,
+      "provenance": "live",
+      "createdAt": "2026-12-22T09:04:11.000Z"
+    },
+    {
+      "id": "item-msg-ended",
+      "threadId": "thread-ended",
+      "turnId": "turn-ended-2",
+      "nativeItemId": "msg-ended",
+      "role": "assistant",
+      "type": "agentMessage",
+      "payload": {
+        "id": "msg-ended",
+        "type": "agentMessage",
+        "text": "The deploy did not finish."
+      },
+      "sequence": 2,
+      "provenance": "live",
+      "createdAt": "2026-12-22T09:04:12.000Z"
+    },
+    {
+      "id": "item-msg-quoted",
+      "threadId": "thread-last-messages",
+      "turnId": "turn-last-messages",
+      "nativeItemId": "msg-quoted",
+      "role": "assistant",
+      "type": "agentMessage",
+      "payload": {
+        "id": "msg-quoted",
+        "type": "agentMessage",
+        "text": "The build is green."
+      },
+      "sequence": 1,
+      "provenance": "live",
+      "createdAt": "2026-12-22T09:05:11.000Z"
+    },
+    {
+      "id": "item-msg-sub-agent",
+      "threadId": "thread-last-messages",
+      "turnId": "turn-last-messages",
+      "nativeItemId": "msg-sub-agent",
+      "role": "assistant",
+      "type": "agentMessage",
+      "payload": {
+        "id": "msg-sub-agent",
+        "type": "agentMessage",
+        "text": "I read every file.",
+        "parentNativeItemId": "agent:reader"
+      },
+      "sequence": 2,
+      "provenance": "live",
+      "createdAt": "2026-12-22T09:05:12.000Z"
+    },
+    {
+      "id": "item-msg-blank",
+      "threadId": "thread-last-messages",
+      "turnId": "turn-last-messages",
+      "nativeItemId": "msg-blank",
+      "role": "assistant",
+      "type": "agentMessage",
+      "payload": {
+        "id": "msg-blank",
+        "type": "agentMessage",
+        "text": " \t\n\u000b\f\r "
+      },
+      "sequence": 3,
+      "provenance": "live",
+      "createdAt": "2026-12-22T09:05:13.000Z"
+    },
+    {
+      "id": "item-msg-long",
+      "threadId": "thread-long",
+      "turnId": "turn-long",
+      "nativeItemId": "msg-long",
+      "role": "assistant",
+      "type": "agentMessage",
+      "payload": {
+        "id": "msg-long",
+        "type": "agentMessage",
+        "text": "Every file in the folder was read and every test in it was run again. Every file in the folder was read and every test in it was run again. Every file in the folder was read and every test in it was run again. Every file in the folder was read and every test in it was run again. Every file in the folder was read and every test in it was run again. Every file in the folder was read and every test ."
+      },
+      "sequence": 1,
+      "provenance": "live",
+      "createdAt": "2026-12-22T09:06:11.000Z"
+    },
+    {
+      "id": "item-msg-screened",
+      "threadId": "thread-screened",
+      "turnId": "turn-screened",
+      "nativeItemId": "msg-screened",
+      "role": "assistant",
+      "type": "agentMessage",
+      "payload": {
+        "id": "msg-screened",
+        "type": "agentMessage",
+        "text": "Start it with api_key=example and try again."
+      },
+      "sequence": 1,
+      "provenance": "live",
+      "createdAt": "2026-12-22T09:07:11.000Z"
+    }
+  ],
+  "runtimeRequests": [
+    {
+      "id": "req-newer",
+      "nativeRequestId": "n-newer",
+      "threadId": "thread-requests",
+      "turnId": "turn-requests",
+      "adapterGeneration": 1,
+      "kind": "file_change_approval",
+      "state": "pending",
+      "payload": {
+        "kind": "file_change_approval",
+        "answerable": true,
+        "request": {
+          "itemId": "i-2",
+          "path": "/Users/dev/app/README.md"
+        }
+      },
+      "createdAt": "2026-12-22T09:01:32.000Z",
+      "updatedAt": "2026-12-22T09:01:32.000Z"
+    },
+    {
+      "id": "req-answered",
+      "nativeRequestId": "n-answered",
+      "threadId": "thread-requests",
+      "turnId": "turn-requests",
+      "adapterGeneration": 1,
+      "kind": "command_approval",
+      "state": "resolved",
+      "payload": {
+        "kind": "command_approval",
+        "answerable": true,
+        "request": {
+          "itemId": "i-0",
+          "command": "git status",
+          "cwd": "/Users/dev/app"
+        }
+      },
+      "createdAt": "2026-12-22T09:01:31.000Z",
+      "updatedAt": "2026-12-22T09:01:31.000Z"
+    },
+    {
+      "id": "req-older",
+      "nativeRequestId": "n-older",
+      "threadId": "thread-requests",
+      "turnId": "turn-requests",
+      "adapterGeneration": 1,
+      "kind": "command_approval",
+      "state": "pending",
+      "payload": {
+        "kind": "command_approval",
+        "answerable": true,
+        "request": {
+          "itemId": "i-1",
+          "command": "npm test",
+          "cwd": "/Users/dev/app"
+        }
+      },
+      "createdAt": "2026-12-22T09:01:30.000Z",
+      "updatedAt": "2026-12-22T09:01:30.000Z"
+    }
+  ],
+  "cases": [
+    {
+      "name": "two pending requests, stored newest first, beside a resolved one",
+      "threadId": "thread-requests",
+      "details": true,
+      "result": {
+        "threadId": "thread-requests",
+        "requests": [
+          {
+            "id": "req-older",
+            "nativeRequestId": "n-older",
+            "threadId": "thread-requests",
+            "turnId": "turn-requests",
+            "adapterGeneration": 1,
+            "kind": "command_approval",
+            "state": "pending",
+            "payload": {
+              "kind": "command_approval",
+              "answerable": true,
+              "request": {
+                "itemId": "i-1",
+                "command": "npm test",
+                "cwd": "/Users/dev/app"
+              }
+            },
+            "createdAt": "2026-12-22T09:01:30.000Z",
+            "updatedAt": "2026-12-22T09:01:30.000Z"
+          },
+          {
+            "id": "req-newer",
+            "nativeRequestId": "n-newer",
+            "threadId": "thread-requests",
+            "turnId": "turn-requests",
+            "adapterGeneration": 1,
+            "kind": "file_change_approval",
+            "state": "pending",
+            "payload": {
+              "kind": "file_change_approval",
+              "answerable": true,
+              "request": {
+                "itemId": "i-2",
+                "path": "/Users/dev/app/README.md"
+              }
+            },
+            "createdAt": "2026-12-22T09:01:32.000Z",
+            "updatedAt": "2026-12-22T09:01:32.000Z"
+          }
+        ],
+        "turn": {
+          "id": "turn-requests",
+          "threadId": "thread-requests",
+          "operationId": "op-turn-requests",
+          "nativeTurnId": "native-turn-requests",
+          "status": "waiting_for_user",
+          "submission": "acknowledged",
+          "openWork": 0,
+          "createdAt": "2026-12-22T09:01:10.000Z",
+          "updatedAt": "2026-12-22T09:01:15.000Z"
+        },
+        "steps": []
+      }
+    },
+    {
+      "name": "a running turn's open steps, what is under them and what is above them",
+      "threadId": "thread-running",
+      "details": true,
+      "result": {
+        "threadId": "thread-running",
+        "requests": [],
+        "turn": {
+          "id": "turn-running-2",
+          "threadId": "thread-running",
+          "operationId": "op-turn-running-2",
+          "nativeTurnId": "native-turn-running-2",
+          "status": "running",
+          "submission": "acknowledged",
+          "openWork": 1,
+          "createdAt": "2026-12-22T09:02:20.000Z",
+          "updatedAt": "2026-12-22T09:02:25.000Z"
+        },
+        "steps": [
+          {
+            "id": "item-agent:open",
+            "threadId": "thread-running",
+            "turnId": "turn-running-2",
+            "nativeItemId": "agent:open",
+            "role": "tool",
+            "type": "subAgent",
+            "payload": {
+              "id": "agent:open",
+              "type": "subAgent",
+              "agent": true,
+              "title": "worker",
+              "status": "inProgress"
+            },
+            "sequence": 4,
+            "provenance": "live",
+            "createdAt": "2026-12-22T09:02:14.000Z"
+          },
+          {
+            "id": "item-exec-under",
+            "threadId": "thread-running",
+            "turnId": "turn-running-2",
+            "nativeItemId": "exec-under",
+            "role": "tool",
+            "type": "commandExecution",
+            "payload": {
+              "id": "exec-under",
+              "type": "commandExecution",
+              "command": "npm test",
+              "cwd": "/Users/dev/app",
+              "status": "completed",
+              "parentNativeItemId": "agent:open"
+            },
+            "sequence": 5,
+            "provenance": "live",
+            "createdAt": "2026-12-22T09:02:15.000Z"
+          },
+          {
+            "id": "item-agent:finished",
+            "threadId": "thread-running",
+            "turnId": "turn-running-2",
+            "nativeItemId": "agent:finished",
+            "role": "tool",
+            "type": "subAgent",
+            "payload": {
+              "id": "agent:finished",
+              "type": "subAgent",
+              "agent": true,
+              "title": "reviewer",
+              "status": "completed"
+            },
+            "sequence": 6,
+            "provenance": "live",
+            "createdAt": "2026-12-22T09:02:16.000Z"
+          },
+          {
+            "id": "item-exec-open",
+            "threadId": "thread-running",
+            "turnId": "turn-running-2",
+            "nativeItemId": "exec-open",
+            "role": "tool",
+            "type": "commandExecution",
+            "payload": {
+              "id": "exec-open",
+              "type": "commandExecution",
+              "command": "swift build",
+              "cwd": "/Users/dev/app",
+              "status": "inProgress",
+              "parentNativeItemId": "agent:finished"
+            },
+            "sequence": 8,
+            "provenance": "live",
+            "createdAt": "2026-12-22T09:02:18.000Z"
+          }
+        ],
+        "excerpt": "The parser is fixed. Now the tests."
+      }
+    },
+    {
+      "name": "no details asked for",
+      "threadId": "thread-running",
+      "result": {
+        "threadId": "thread-running",
+        "requests": []
+      }
+    },
+    {
+      "name": "a turn that ended with an agent still open",
+      "threadId": "thread-open-work",
+      "details": true,
+      "result": {
+        "threadId": "thread-open-work",
+        "requests": [],
+        "turn": {
+          "id": "turn-open-work",
+          "threadId": "thread-open-work",
+          "operationId": "op-turn-open-work",
+          "nativeTurnId": "native-turn-open-work",
+          "status": "terminal",
+          "submission": "acknowledged",
+          "openWork": 1,
+          "createdAt": "2026-12-22T09:03:10.000Z",
+          "updatedAt": "2026-12-22T09:03:15.000Z",
+          "outcome": "completed"
+        },
+        "steps": [
+          {
+            "id": "item-agent:background",
+            "threadId": "thread-open-work",
+            "turnId": "turn-open-work",
+            "nativeItemId": "agent:background",
+            "role": "tool",
+            "type": "subAgent",
+            "payload": {
+              "id": "agent:background",
+              "type": "subAgent",
+              "agent": true,
+              "title": "researcher",
+              "status": "inProgress"
+            },
+            "sequence": 1,
+            "provenance": "live",
+            "createdAt": "2026-12-22T09:03:11.000Z"
+          }
+        ],
+        "excerpt": "The researcher is still looking."
+      }
+    },
+    {
+      "name": "a turn that ended with nothing open",
+      "threadId": "thread-ended",
+      "details": true,
+      "result": {
+        "threadId": "thread-ended",
+        "requests": [],
+        "turn": {
+          "id": "turn-ended-2",
+          "threadId": "thread-ended",
+          "operationId": "op-turn-ended-2",
+          "nativeTurnId": "native-turn-ended-2",
+          "status": "terminal",
+          "submission": "acknowledged",
+          "openWork": 0,
+          "createdAt": "2026-12-22T09:04:10.000Z",
+          "updatedAt": "2026-12-22T09:04:15.000Z",
+          "outcome": "failed"
+        },
+        "steps": [],
+        "excerpt": "The deploy did not finish."
+      }
+    },
+    {
+      "name": "the last messages are a sub-agent's and a blank one",
+      "threadId": "thread-last-messages",
+      "details": true,
+      "result": {
+        "threadId": "thread-last-messages",
+        "requests": [],
+        "turn": {
+          "id": "turn-last-messages",
+          "threadId": "thread-last-messages",
+          "operationId": "op-turn-last-messages",
+          "nativeTurnId": "native-turn-last-messages",
+          "status": "terminal",
+          "submission": "acknowledged",
+          "openWork": 0,
+          "createdAt": "2026-12-22T09:05:10.000Z",
+          "updatedAt": "2026-12-22T09:05:15.000Z",
+          "outcome": "completed"
+        },
+        "steps": [],
+        "excerpt": "The build is green."
+      }
+    },
+    {
+      "name": "a reply of 400 characters",
+      "threadId": "thread-long",
+      "details": true,
+      "result": {
+        "threadId": "thread-long",
+        "requests": [],
+        "turn": {
+          "id": "turn-long",
+          "threadId": "thread-long",
+          "operationId": "op-turn-long",
+          "nativeTurnId": "native-turn-long",
+          "status": "terminal",
+          "submission": "acknowledged",
+          "openWork": 0,
+          "createdAt": "2026-12-22T09:06:10.000Z",
+          "updatedAt": "2026-12-22T09:06:15.000Z",
+          "outcome": "completed"
+        },
+        "steps": [],
+        "excerpt": "Every file in the folder was read and every test in it was run again. Every file in the folder was read and every test in it was run again. Every file in the folder was read and every test in it was run again. Every file in the folder was read and every test in it was run again.…"
+      }
+    },
+    {
+      "name": "a reply that fails the screen",
+      "threadId": "thread-screened",
+      "details": true,
+      "result": {
+        "threadId": "thread-screened",
+        "requests": [],
+        "turn": {
+          "id": "turn-screened",
+          "threadId": "thread-screened",
+          "operationId": "op-turn-screened",
+          "nativeTurnId": "native-turn-screened",
+          "status": "terminal",
+          "submission": "acknowledged",
+          "openWork": 0,
+          "createdAt": "2026-12-22T09:07:10.000Z",
+          "updatedAt": "2026-12-22T09:07:15.000Z",
+          "outcome": "completed"
+        },
+        "steps": []
+      }
+    },
+    {
+      "name": "a thread with no turn",
+      "threadId": "thread-new",
+      "details": true,
+      "result": {
+        "threadId": "thread-new",
+        "requests": [],
+        "steps": []
+      }
+    }
+  ]
+}

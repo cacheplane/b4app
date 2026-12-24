@@ -18,11 +18,25 @@ struct SidebarView: View {
   @SceneStorage("collapsedEnvironments") private var collapsedRaw = ""
   #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.workspaceStatusText) private var statusText
+    @Environment(\.sidebarMetrics) private var metrics
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @BodyScale() private var textScale: CGFloat
+    /// When the list, or what is around it, last changed, which holds the cards' answers.
+    @State private var hold = AnswerHoldBox(interval: AnswerHold.interval)
+    /// The change whose hold has run out: set only to draw the list again with its answers live.
+    @State private var holdEnded: Date?
+    @State private var chipWidth = ChipWidth()
+    /// How long the phone's link has been down.
+    @State private var linkWait = LinkWait()
+    /// The wait that has been long enough to say so: set only to draw the list again with the notice.
+    @State private var linkWaitEnded: Date?
     // The compact split view keeps its list mounted behind the detail.
-    // Hold what the list last drew while hidden, preserving scroll position. Read
+    // Hold what the list last drew while covered, preserving scroll position. Read
     // the latest model as soon as Back starts revealing the list again, or a wider window shows both.
+    // Set only by `updatePresence`.
     @State private var hiddenList: PhoneThreadList.Shown?
-    /// Whether the list is in front, for its cards and rows. The list is held only while it is covered.
+    /// Whether the list is in front, for its cards and rows.
     @State private var presence = ListPresence()
     /// The thread being renamed or deleted: here, since its row or card leaves when its state changes.
     @State private var alerts = ThreadAlerts()
@@ -44,32 +58,35 @@ struct SidebarView: View {
 
   var body: some View {
     #if os(iOS)
-      let list =
-        (presence.covered ? hiddenList : nil) ?? PhoneThreadList.Shown(model: model, layout: currentLayout)
-      shown { content(list) }
-        .background(LLA.Color.surface)
-        .onDisappear {
-          guard model.tabsEnabled else { return }
-          hiddenList = list
-          presence.update(covered: true, now: model.now())
-        }
-        .onAppear {
-          hiddenList = nil
-          presence.update(covered: false, now: model.now())
-        }
-        // Not left to `onAppear`: a list beside its thread is never held.
-        .onChange(of: model.tabsEnabled) { _, compact in
-          presence.update(compact: compact, now: model.now())
-          if !presence.covered { hiddenList = nil }
-        }
-        .onChange(of: scenePhase, initial: true) { _, phase in
-          presence.update(active: phase == .active, now: model.now())
-        }
-        // On "Connect your Mac" too, so the account can still be left from there.
-        .toolbar {
-          ToolbarItem(placement: .topBarLeading) { ProfileToolbarMenu(model: model) }
-            .sharedBackgroundVisibility(.hidden)
-        }
+      // Read here and not reported after the layout: the `List` would measure its rows at the new width
+      // with the cards wrapped for the old one, and keep those heights.
+      GeometryReader { proxy in
+        let room = ListRoom(width: proxy.size.width, scale: textScale)
+        let list = (presence.covered ? hiddenList : nil) ?? currentList(in: room)
+        shown { content(list, in: room) }
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .background(LLA.Color.surface)
+          .onDisappear { updatePresence(drawn: list) { $0.update(onScreen: false, now: model.now()) } }
+          .onAppear { updatePresence(drawn: list) { $0.update(onScreen: true, now: model.now()) } }
+          // Not left to the two above: a list hidden in a wide window is covered once the window narrows.
+          .onChange(of: model.tabsEnabled, initial: true) { _, compact in
+            updatePresence(drawn: list) { $0.update(compact: compact, now: model.now()) }
+          }
+          .onChange(of: scenePhase, initial: true) { _, phase in
+            updatePresence(drawn: list) { $0.update(active: phase == .active, now: model.now()) }
+          }
+          .modifier(DropsAlertsOfGoneThreads(alerts: alerts, model: model))
+          .onChange(of: linkPhase, initial: true) { _, link in
+            linkWait.update(down: link.down, active: link.active, now: model.now())
+          }
+          .task(id: linkWait.until) { await waitForLink() }
+          .redraws(atEndOf: hold, ended: $holdEnded)
+          // On "Connect your Mac" too, so the account can still be left from there.
+          .toolbar {
+            ToolbarItem(placement: .topBarLeading) { ProfileToolbarMenu(model: model) }
+              .sharedBackgroundVisibility(.hidden)
+          }
+      }
     #else
       shown { content(currentLayout) }
         .background(LLA.Color.surface)
@@ -105,6 +122,11 @@ struct SidebarView: View {
       HostNotice(message: notice)
         .accessibilityIdentifier(notice.kind == .leftHub ? "host-disconnected" : "host-notice")
     }
+    #if os(iOS)
+      if let notice = connectingNotice {
+        HostNotice(message: notice).accessibilityIdentifier("host-connecting")
+      }
+    #endif
   }
 
   #if os(macOS)
@@ -152,13 +174,78 @@ struct SidebarView: View {
         footer: AccountNotices.shown(in: model))
     }
   #else
+    /// Changes `presence`, and with it what goes by the list being covered: the list that is held, from
+    /// `drawn`, what it drew last, and the model, which reads no brief meanwhile.
+    private func updatePresence(
+      drawn: PhoneThreadList.Shown, _ change: (inout ListPresence) -> Void
+    ) {
+      var changed = presence
+      change(&changed)
+      presence = changed
+      hiddenList = changed.covered ? hiddenList ?? drawn : nil
+      model.listCovered = changed.covered
+    }
+
+    /// What the list draws now. It is noted for the hold in the same pass, so a changed card, or one that
+    /// something around the list has moved, is never drawn with live answers.
+    private func currentList(in room: ListRoom) -> PhoneThreadList.Shown {
+      // Read so that the hold running out draws the list again.
+      _ = holdEnded
+      let lines = chipWidth.note(room.width, held: hold.holds)
+      let layout = currentLayout
+      return PhoneThreadList.Shown(
+        model: model, layout: layout,
+        columns: metrics.chipColumns(rowWidth: lines, scale: room.scale)
+      ) { motion in
+        hold.note(.list(motion, around: around(room, titles: layout.cardTitles)))
+        return hold.holds
+      }
+    }
+
+    /// The words of what is drawn above the list and in the dock under it, the room it has, and its cards'
+    /// `titles`.
+    private func around(_ room: ListRoom, titles: [String: String]) -> SidebarList.Around {
+      SidebarList.Around(
+        accountNotice: model.accountNotice, listNotice: model.listNotice,
+        error: model.sidebarError(detailVisible: sizeClass != .compact),
+        footer: AccountNotices.shown(in: model), dock: model.newThreadEntryReason,
+        connecting: connectingNotice?.text, banner: statusText, room: room,
+        titles: titles)
+    }
+
+    /// The line that says the phone's link is still down, once it has been for `LinkWait.wait`.
+    private var connectingNotice: HostNoticeMessage? {
+      // Read so that the wait running out draws the notice: the model's time is not observed.
+      _ = linkWaitEnded
+      return model.connectingNotice(linkWait)
+    }
+
+    private struct LinkPhase: Equatable {
+      let down: Bool
+      let active: Bool
+    }
+
+    private var linkPhase: LinkPhase {
+      LinkPhase(down: model.hubLinkNotice != nil, active: scenePhase != .background)
+    }
+
+    /// Draws the notice when the wait has been long enough.
+    private func waitForLink() async {
+      guard let until = linkWait.until else { return }
+      while model.now() < until {
+        let left = until.timeIntervalSince(model.now())
+        guard (try? await model.sleeper(.seconds(left))()) != nil, !Task.isCancelled else { return }
+      }
+      linkWaitEnded = until
+    }
+
     // The phone uses a List: rows need swipe actions, and the split view collapses to one column there.
     // The view options and search are in the navigation bar; the search button opens the Search sheet, so
     // no field sits above the list. New thread is the field at the bottom.
-    private func content(_ list: PhoneThreadList.Shown) -> some View {
+    private func content(_ list: PhoneThreadList.Shown, in room: ListRoom) -> some View {
       List {
         Section {
-          PhoneThreadList(model: model, shown: list, filter: $filter, collapsed: collapsed)
+          PhoneThreadList(model: model, shown: list, hold: hold, filter: $filter, collapsed: collapsed)
         } header: {
           VStack(spacing: 0) {
             statusBanner?()
@@ -170,7 +257,10 @@ struct SidebarView: View {
         // Without the system's 22 pt over a section, so the counts start under the bar or the notices.
         .listSectionMargins(.top, 0)
       }
-      .easesPhoneList(list, linkReady: model.link == .ready)
+      .easesPhoneList(
+        list, in: room, linkReady: model.link == .ready,
+        chosen: ListChoices(filter: filter, collapsed: collapsedRaw, hidden: model.dismissedCards)
+      )
       .environment(\.listPresence, presence)
       .threadAlerts(alerts, model: model)
       .environment(alerts)
@@ -203,6 +293,19 @@ struct SidebarView: View {
     private static let title = "Threads"
   #endif
 }
+
+#if os(iOS)
+  /// Closes the list's alerts about a thread once it is gone. It watches the threads itself, so a list held
+  /// under a thread is not drawn again for them.
+  private struct DropsAlertsOfGoneThreads: ViewModifier {
+    let alerts: ThreadAlerts
+    let model: WorkspaceModel
+
+    func body(content: Content) -> some View {
+      content.onChange(of: model.threads.map(\.id)) { alerts.drop(missingFrom: model.threads) }
+    }
+  }
+#endif
 
 /// A sidebar row's face: an SF Symbol in ink, the title, and an optional muted trailing note. Raised
 /// when selected.

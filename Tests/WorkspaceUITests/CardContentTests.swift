@@ -16,11 +16,11 @@ import WorkspaceProtocol
 
   func make(
     _ requests: [RuntimeRequest]?, state: ThreadState = .approve, runtime: CardRuntime = .harness,
-    canAnswer: Bool = true
+    canAnswer: Bool = true, columns: Int = CardContent.chipColumns
   ) -> CardContent {
     CardContent.of(
       state: state, reason: "Waiting for your approval", requests: requests, runtime: runtime,
-      canAnswer: canAnswer, now: now)
+      canAnswer: canAnswer, now: now, columns: columns)
   }
 
   func request(
@@ -131,6 +131,45 @@ import WorkspaceProtocol
     let joined = make([request(.commandApproval, details: ["command": .string(word + "b")])])
     #expect(joined.buttons == [.review, .deny(requestId: "r")])
     #expect(joined.chip == word + "b")
+  }
+
+  /// The width is the caller's, the rule one: the phone's chip is up to 32 columns, a card with no room
+  /// for any offers Allow once for nothing, and the Mac's 24 are what is used when none are given.
+  @Test func theChipsColumnsAreAParameter() {
+    func word(_ letter: String, _ count: Int) -> String { String(repeating: letter, count: count) }
+    #expect(CardContent.phoneChipColumns == 32)
+    let long = word("a", 25)
+    #expect(CardContent.chipWrap(long, columns: 24) == nil)
+    #expect(CardContent.chipWrap(long, columns: 32) == [long])
+    let two = word("a", 32) + " " + word("b", 32)
+    #expect(CardContent.chipWrap(two, columns: 32) == [word("a", 32), word("b", 32)])
+    #expect(CardContent.chipWrap(two, columns: 31) == nil)
+    #expect(CardContent.chipWrap(two + " c", columns: 32) == nil)
+    for command in ["a", "ls", "npm test", long] {
+      #expect(CardContent.chipWrap(command, columns: 0) == nil, "\(command)")
+    }
+    for command in ["npm test", long, "swift test --filter Sidebar"] {
+      #expect(CardContent.chipWrap(command) == CardContent.chipWrap(command, columns: 24), "\(command)")
+    }
+    #expect(CardContent(ask: "", buttons: []).columns == 24)
+  }
+
+  /// The same command is offered Allow once where the chip draws all of it and Review where it cannot,
+  /// and the lines it is offered with are the ones that width wraps it in.
+  @Test func aNarrowChipOffersReview() {
+    let command = "/usr/bin/swift-format lint"
+    let asked = request(.commandApproval, details: ["command": .string(command)])
+    let narrow = make([asked], columns: 20)
+    #expect(narrow.buttons == [.review, .deny(requestId: "r")])
+    #expect(narrow.chip == command)
+    #expect(narrow.chipLines == nil)
+    for (columns, lines) in [(24, ["/usr/bin/swift-format", "lint"]), (32, [command])] {
+      let content = make([asked], columns: columns)
+      #expect(content.buttons == [.allowOnce(requestId: "r"), .deny(requestId: "r")], "\(columns)")
+      #expect(content.chipLines == lines, "\(columns)")
+      #expect(content.chipLines?.joined(separator: " ") == command, "\(columns)")
+    }
+    #expect(make([asked]) == make([asked], columns: 24))
   }
 
   /// Allow once is offered only for a command the chip draws whole: printable ASCII with single

@@ -91,6 +91,30 @@ print((pro or phones)[0]["identifier"], runtime["identifier"])
   xcrun simctl bootstatus "$device" -b >/dev/null
   destination="platform=iOS Simulator,id=$device"
 fi
+
+# Names every skipped test, last, where a passing run would not show it; on GitHub as a warning.
+name_skipped() {
+  xcrun xcresulttool get test-results tests --path "$1" --compact | python3 -c '
+import json, os, sys
+
+def skipped(node, suite=""):
+    name = node.get("name", "")
+    if node.get("nodeType") == "Test Case":
+        if node.get("result") == "Skipped":
+            yield suite + "/" + name
+        return
+    if node.get("nodeType") == "Test Suite":
+        suite = name
+    for child in node.get("children", []):
+        yield from skipped(child, suite)
+
+prefix = "::warning::" if os.environ.get("GITHUB_ACTIONS") == "true" else ""
+for root in json.load(sys.stdin).get("testNodes", []):
+    for test in skipped(root):
+        print(prefix + "Skipped, neither passed nor failed: " + test)
+' || true
+}
+
 results=${B4APP_LAYOUT_RESULTS:-"$PWD/.build/iOSLayout/Results-$(date -u +%Y%m%dT%H%M%S).xcresult"}
 if xcodebuild "$action" -quiet -project .build/iOSLayout/WorkspaceLayout.xcodeproj -scheme WorkspaceLayout \
   -destination "$destination" -parallel-testing-enabled NO \
@@ -104,10 +128,12 @@ print(json.dumps(summary))
 if summary.get("totalTestCount", 0) == 0 or summary.get("result") != "Passed":
     raise SystemExit("iOS layout verification did not execute a passing test suite.")
 ' "$results.summary.json"
+  name_skipped "$results"
 else
   result=$?
   if [ -d "$results" ]; then
     xcrun xcresulttool get test-results summary --path "$results" --compact || true
+    name_skipped "$results"
   fi
   exit "$result"
 fi

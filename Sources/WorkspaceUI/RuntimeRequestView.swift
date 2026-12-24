@@ -122,7 +122,7 @@ struct RuntimeRequestCard: View {
             VStack(alignment: .leading) { ForEach(choices) { choiceButton($0) } }
           }
           .disabled(!model.canAnswer(request))
-          if !model.canAnswer(request) {
+          if model.saysAccessIsUnverified(request) {
             Text("Saved request. Your Mac must verify access before you can respond.").llaCaption()
           }
           Text("Declining answers this request. Stop ends the whole turn.").llaCaption()
