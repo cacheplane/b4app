@@ -145,8 +145,8 @@ sys.exit(99)
 class SimulatorWorkflowTests(unittest.TestCase):
     def test_actual_ui_shell_body_stops_before_tests_when_readiness_fails(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
-        step = workflow.split('      - name: iOS navigation and banner regression tests\n', 1)[1]
-        step = step.split("      - name: Collect the fixture app's trace", 1)[0]
+        step = workflow.split('        name: iOS navigation and banner regression tests\n', 1)[1]
+        step = step.split("      - &layout-trace", 1)[0]
         body = textwrap.dedent(step.split('        run: |\n', 1)[1])
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -181,7 +181,7 @@ class SimulatorWorkflowTests(unittest.TestCase):
                         self.assertEqual(marker.read_text().strip(), destination)
 
     def test_the_build_overlaps_the_boot_and_readiness_precedes_the_tests(self):
-        # The layout tests run in their own job (D-197). The harness builds while the Simulator boots
+        # The harness builds while the Simulator boots
         # (build-for-testing never touches the device); the tests wait for the boot, then run what
         # was built.
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
@@ -198,7 +198,7 @@ class SimulatorWorkflowTests(unittest.TestCase):
         self.assertIn('B4APP_LAYOUT_SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}', workflow)
         self.assertIn('B4APP_LAYOUT_DESTINATION: ${{ steps.simulator.outputs.destination }}', workflow)
         self.assertIn('set -euo pipefail\n          xcrun simctl bootstatus', workflow)
-        self.assertIn('timeout-minutes: 30', workflow[job:])
+        self.assertIn('timeout-minutes: 45', workflow[job:setup])
 
     def test_the_wrapper_builds_and_tests_in_separate_runs(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -260,11 +260,11 @@ class SimulatorWorkflowTests(unittest.TestCase):
         result = workflow[workflow.index('\n  ios-layout-result:'):workflow.index('\n  hub:')]
         # The name the branch protection requires, on a job that cannot be skipped.
         self.assertIn('name: iOS navigation and banner regression tests\n', result)
-        self.assertIn('needs: [scope, ios-layout]\n', result)
-        # The one skip it accepts is the scope job's explicit "false" (test_ci_scope.py).
-        self.assertIn('if [ "$APPLE" = false ] && [ "$LAYOUT" = skipped ]; then', result)
+        self.assertIn('needs: [scope, ios-layout, queue-mac]\n', result)
         self.assertIn('if: always()\n', result)
-        self.assertIn('test "$LAYOUT" = success', result)
+        self.assertIn('run: *apple-gate', result)
+        self.assertIn('needs.ios-layout.outputs.layout-tests', result)
+        self.assertIn('needs.queue-mac.outputs.layout-tests', result)
 
 if __name__ == '__main__':
     unittest.main()
