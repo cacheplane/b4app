@@ -23,8 +23,8 @@ enum ProtocolOperationTests {
     let relay = !finishFirst
     if relay {
       context.configureProtocolExecution(
-        flavor: .beta, accountHubURL: "https://hub.test.b4.run",
-        bundleID: "com.cacheplane.b4app.beta.coordinator", bundleFlavor: "beta")
+        flavor: .prod, accountHubURL: "https://hub.b4.run",
+        bundleID: "com.cacheplane.b4app.coordinator", bundleFlavor: "prod")
     }
     context.protocolTransport = { _ in peer }
     let sessions = SessionService(context: context)

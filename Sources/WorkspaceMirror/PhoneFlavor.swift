@@ -30,7 +30,7 @@ public enum PhoneFlavor: String, Sendable, CaseIterable {
     accountHubURL: String?, bundleID: String? = Bundle.main.bundleIdentifier,
     bundleFlavor: String? = Bundle.main.infoDictionary?["B4AppFlavor"] as? String
   ) -> Bool {
-    guard self == .beta, bundleFlavor == rawValue, bundleID == "com.cacheplane.b4app.ios",
+    guard self == .beta || self == .prod, bundleFlavor == rawValue, bundleID == "com.cacheplane.b4app.ios",
       let accountHubURL
     else { return false }
     return (try? HubURL.canonical(accountHubURL)) == hubURL.absoluteString

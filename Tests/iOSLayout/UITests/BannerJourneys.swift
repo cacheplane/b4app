@@ -60,7 +60,7 @@ extension BannerLayoutTests {
   }
 
   @MainActor func testNotificationOpenJourneys() {
-    for (index, screen) in ["notification-cold", "notification-warm"].enumerated() {
+    for screen in ["notification-cold", "notification-warm"] {
       // The app gives a notified thread 15 s to reach the mirror and then goes back to the list. On a
       // stalled hosted runner the test reached "Finish sync" 48 s after the launch, and the thread
       // was never opened (run 49353982767, attempts 5 and 6). The fixture's clock stands still, so
