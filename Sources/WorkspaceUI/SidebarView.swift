@@ -66,15 +66,22 @@ struct SidebarView: View {
         shown { content(list, in: room) }
           .frame(maxWidth: .infinity, maxHeight: .infinity)
           .background(LLA.Color.surface)
-          .onDisappear { updatePresence(drawn: list) { $0.update(onScreen: false, now: model.now()) } }
-          .onAppear { updatePresence(drawn: list) { $0.update(onScreen: true, now: model.now()) } }
-          // Not left to the two above: a list hidden in a wide window is covered once the window narrows.
+          // Not by `onAppear` and `onDisappear`: a list made under a thread, as when a notification's tap
+          // launches the app, appears without being on screen, and Back does not tell it again.
+          .background {
+            WindowWatch { onScreen in
+              updatePresence(drawn: list) { $0.update(onScreen: onScreen, now: model.now()) }
+            }
+          }
+          // Not left to the watch above: a list hidden in a wide window is covered once the window narrows.
           .onChange(of: model.tabsEnabled, initial: true) { _, compact in
             updatePresence(drawn: list) { $0.update(compact: compact, now: model.now()) }
           }
           .onChange(of: scenePhase, initial: true) { _, phase in
             updatePresence(drawn: list) { $0.update(active: phase == .active, now: model.now()) }
           }
+          // What a list made under a thread is held from: see `updatePresence`.
+          .onChange(of: model.link == .connecting) { updatePresence(drawn: list) { _ in } }
           .modifier(DropsAlertsOfGoneThreads(alerts: alerts, model: model))
           .onChange(of: linkPhase, initial: true) { _, link in
             linkWait.update(down: link.down, active: link.active, now: model.now())
@@ -175,14 +182,15 @@ struct SidebarView: View {
     }
   #else
     /// Changes `presence`, and with it what goes by the list being covered: the list that is held, from
-    /// `drawn`, what it drew last, and the model, which reads no brief meanwhile.
+    /// `drawn`, what it drew last, and the model, which reads no brief meanwhile. A list made under a
+    /// thread is not held until the threads are in: Back would show it empty for a moment.
     private func updatePresence(
       drawn: PhoneThreadList.Shown, _ change: (inout ListPresence) -> Void
     ) {
       var changed = presence
       change(&changed)
       presence = changed
-      hiddenList = changed.covered ? hiddenList ?? drawn : nil
+      hiddenList = changed.covered ? hiddenList ?? (model.link == .connecting ? nil : drawn) : nil
       model.listCovered = changed.covered
     }
 

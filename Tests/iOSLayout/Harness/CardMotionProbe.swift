@@ -114,31 +114,53 @@ import UIKit
   }
 }
 
-/// The probe's log as an accessibility element. A view of its own, which gives its value only when it is
-/// asked for: drawing the log would take time from the frames it is about.
+/// How many rows the list had as it first came on the screen, before anything could tell it that it had.
+enum FirstRows {
+  private(set) static var count: Int?
+
+  static func watch() {
+    let selector = #selector(UIView.didMoveToWindow)
+    guard let method = class_getInstanceMethod(UICollectionView.self, selector) else { return }
+    typealias Move = @convention(c) (UICollectionView, Selector) -> Void
+    let original = unsafeBitCast(method_getImplementation(method), to: Move.self)
+    let watched: @convention(block) (UICollectionView) -> Void = { list in
+      original(list, selector)
+      func rows() -> Int { (0..<list.numberOfSections).reduce(0) { $0 + list.numberOfItems(inSection: $1) } }
+      if list.window != nil, count == nil { count = rows() }
+    }
+    class_replaceMethod(
+      UICollectionView.self, selector, imp_implementationWithBlock(watched), method_getTypeEncoding(method))
+  }
+}
+
+/// The probe's log as an accessibility element (`fixture.card-motion`), and the first rows as another
+/// (`fixture.first-rows`). Views of their own, which give their values only when they are asked for: drawing
+/// the log would take time from the frames it is about.
 struct CardMotionMark: UIViewRepresentable {
   let probe: CardMotionProbe
+  var firstRows = false
 
   func makeUIView(context: Context) -> Mark {
+    if firstRows { return Mark("fixture.first-rows") { FirstRows.count.map(String.init) ?? "" } }
     probe.start()
-    return Mark(probe: probe)
+    return Mark("fixture.card-motion") { [probe] in probe.log.joined(separator: "\n") }
   }
   func updateUIView(_ view: Mark, context: Context) {}
 
   final class Mark: UIView {
-    private let probe: CardMotionProbe
+    private let read: () -> String
 
-    init(probe: CardMotionProbe) {
-      self.probe = probe
+    init(_ identifier: String, read: @escaping () -> String) {
+      self.read = read
       super.init(frame: .zero)
       isAccessibilityElement = true
-      accessibilityIdentifier = "fixture.card-motion"
-      accessibilityLabel = "fixture.card-motion"
+      accessibilityIdentifier = identifier
+      accessibilityLabel = identifier
     }
     required init?(coder: NSCoder) { nil }
 
     override var accessibilityValue: String? {
-      get { probe.log.joined(separator: "\n") }
+      get { read() }
       set {}
     }
   }

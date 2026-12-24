@@ -62,6 +62,7 @@ struct LayoutApp: App {
   private let notice = ProcessInfo.processInfo.environment["LAYOUT_NOTICE"] ?? "sync"
 
   init() {
+    FirstRows.watch()
     buttons = CardButtonProbe()
     motion = CardMotionProbe(buttons: buttons)
     let screen = ProcessInfo.processInfo.environment["LAYOUT_SCREEN"] ?? "list"
@@ -428,6 +429,8 @@ struct LayoutApp: App {
     {
       model.requestOpenThread("thread-1")
     }
+    // Before the root view mounts, as a notification's tap that launches the app asks.
+    if let id = ProcessInfo.processInfo.environment["LAYOUT_OPEN_AT_LAUNCH"] { model.requestOpenThread(id) }
     _model = State(initialValue: model)
     _sync = State(
       initialValue: FixtureSync(
@@ -461,7 +464,12 @@ struct LayoutApp: App {
         }
         .overlay { if screen == "states" { CardButtonMarks(model: model, probe: buttons, briefs: briefs) } }
         .overlay(alignment: .topLeading) {
-          if screen == "states" { CardMotionMark(probe: motion).frame(width: 1, height: 1) }
+          if screen == "states" {
+            HStack(spacing: 0) {
+              CardMotionMark(probe: motion).frame(width: 1, height: 1)
+              CardMotionMark(probe: motion, firstRows: true).frame(width: 1, height: 1)
+            }
+          }
         }
         .overlay(alignment: .topTrailing) {
           if tabsOpened {
