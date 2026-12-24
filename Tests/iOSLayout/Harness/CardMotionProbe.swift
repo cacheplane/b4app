@@ -20,12 +20,34 @@ import UIKit
 
   /// What to do once the first card is taller than `from`.
   private var whenGrowing: (from: CGFloat, action: () -> Void)?
+  /// What to do once `threadId`'s new card owes a growth, the list having had `cards` before it.
+  private var whenOwed: (threadId: String, cards: Int, action: () -> Void)?
 
   init(buttons: CardButtonProbe) { self.buttons = buttons }
 
   /// Runs `action` once the first card has begun to grow.
   func onceGrowing(_ action: @escaping () -> Void) {
     whenGrowing = (last.first.map { $0.upperBound - $0.lowerBound } ?? 0, action)
+  }
+
+  /// Runs `action` once a new card for `threadId` owes a growth: it is drawn, and ends above the answers
+  /// it has already been laid out with.
+  func onceOwed(by threadId: String, _ action: @escaping () -> Void) {
+    whenOwed = (threadId, last.count, action)
+  }
+
+  /// Takes the list to where no card is on the screen, in one frame, and back 0.75 s later. A `List` keeps
+  /// the cells it has until its rows have moved, so an earlier return would find the card still there. No
+  /// answer comes alive in that time: the second that holds them has only begun.
+  func scrollAwayAndBack() {
+    guard let list else { return }
+    let (offset, inset) = (list.contentOffset, list.contentInset)
+    list.contentInset.bottom = inset.bottom + list.contentSize.height
+    list.setContentOffset(CGPoint(x: offset.x, y: offset.y + list.contentSize.height), animated: false)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) {
+      list.contentInset = inset
+      list.setContentOffset(offset, animated: false)
+    }
   }
 
   func start() {
@@ -39,6 +61,13 @@ import UIKit
     defer { frames = [frames.last ?? now, now] }
     if list?.window == nil { list = Self.list() }
     let cards = list.map(Self.cards) ?? []
+    if let owed = whenOwed, cards.count > owed.cards, let card = cards.first,
+      let button = buttons.buttons.last(where: { $0.threadId == owed.threadId }),
+      button.frame.maxY > card.upperBound
+    {
+      whenOwed = nil
+      owed.action()
+    }
     // A button is told of before what was drawn with it is on the screen, which the frame after is.
     liveFrames = buttons.answersLive ? liveFrames + 1 : 0
     let live = liveFrames > 1

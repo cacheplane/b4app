@@ -157,13 +157,6 @@
     }
   }
 
-  /// What the owner has chosen to see in the list: the pressed tile, the folded projects, the hidden cards.
-  struct ListChoices: Equatable {
-    var filter: SidebarFilter?
-    var collapsed: String
-    var hidden: [String: String]
-  }
-
   private struct PhoneListMotion: ViewModifier {
     let shown: PhoneThreadList.Shown
     let room: ListRoom

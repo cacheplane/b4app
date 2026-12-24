@@ -531,10 +531,8 @@ struct LayoutApp: App {
             sync.status = MirrorSyncStatus(lastError: "The Internet connection appears to be offline.")
           }
           listen("rename") { mac.rename("thread-1", to: "Fix the login bug that signs everybody out") }
-          listen("delete-working") { mac.delete("thread-5") }
           listen("grow-ask") { mac.ask(long: true) }
           listen("shrink-ask") { mac.ask(long: false) }
-          listen("reduce-motion") { reduceMotion = true }
           await relay.start()
           // The fake hub answers every link as the hub does: it greets each one and answers its pings.
           // The relay drops a link after 30 s without a frame and opens another, so a slow runner that
@@ -620,6 +618,16 @@ struct LayoutApp: App {
       listen("grow-then-raise") {
         motion.onceGrowing { raiseApproval(false) }
         mac.ask(long: true)
+      }
+      // The new card's growth, which waits for the rows, is given up while it is owed.
+      for (name, giveUp) in [
+        ("covered", { model.requestOpenThread("thread-4") }), ("gone", { mac.delete("thread-5") }),
+        ("scrolled", motion.scrollAwayAndBack), ("reduce-motion", { reduceMotion = true }),
+      ] as [(String, @MainActor () -> Void)] {
+        listen("raise-then-\(name)") {
+          motion.onceOwed(by: "thread-5", giveUp)
+          raiseApproval(true)
+        }
       }
       // The main thread is stuck from before the new card may grow until after its answers' second is over.
       listen("raise-and-stall") {

@@ -297,6 +297,29 @@ import Testing
     #expect(!presence.uncovered(within: 0.5, now: Self.at(1)), "The clock was set back")
   }
 
+  /// For a moment after Back the phone's list is only brought up to date, and nothing in it eases, until
+  /// the owner chooses to see something else. A later Back begins again.
+  @Test func theOwnersOwnChangeEndsTheStillTimeAfterBack() {
+    let motion = ListMotion()
+    let chosen = ListChoices(filter: nil, collapsed: "", hidden: [:])
+    var presence = ListPresence(compact: true)
+    #expect(!motion.catchesUp(chosen, after: presence, now: Self.at(1)))
+    presence.update(onScreen: false, now: Self.at(2))
+    presence.update(onScreen: true, now: Self.at(3))
+    #expect(motion.catchesUp(chosen, after: presence, now: Self.at(3)))
+    #expect(motion.catchesUp(chosen, after: presence, now: Self.at(3.2)))
+
+    var folded = chosen
+    folded.collapsed = "project-1"
+    #expect(!motion.catchesUp(folded, after: presence, now: Self.at(3.3)), "The owner folded a project")
+    #expect(!motion.catchesUp(folded, after: presence, now: Self.at(3.4)))
+
+    presence.update(onScreen: false, now: Self.at(5))
+    presence.update(onScreen: true, now: Self.at(6))
+    #expect(motion.catchesUp(folded, after: presence, now: Self.at(6.1)))
+    #expect(!motion.catchesUp(folded, after: presence, now: Self.at(6.5)))
+  }
+
   @Test func anArrivalWhileAwayDoesNotLap() {
     let arrival = Arrival(threadId: "t", at: Self.start, laps: true)
     #expect(arrival.shown(by: ListPresence(since: Self.at(1))) == nil)

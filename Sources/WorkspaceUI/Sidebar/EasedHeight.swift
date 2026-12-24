@@ -1,6 +1,6 @@
-#if os(iOS)
-  import SwiftUI
+import SwiftUI
 
+#if os(iOS)
   /// Eases a card's change of height in the phone's `List`, which takes a row's new height in one frame
   /// whatever animation it is given: what is under the card would jump. Here the height is itself what
   /// animates, so the `List` is given another one at every frame, and the card, its edge and all that is
@@ -95,8 +95,9 @@
         .animation(nil, value: height == nil)
         .onChange(of: listMotion?.moves) { rest() }
         .onChange(of: reduceMotion) { if reduceMotion, let natural { settle(at: natural) } }
-        // Off the screen, scrolled away or under a thread: it is as tall as its content when it is seen
-        // again.
+        // Off the screen, scrolled away or under a thread. A card that had a height still to come to is as
+        // tall as its content when it is seen again. One that was at rest keeps its height, and eases from
+        // it as it scrolls back in when it says something of another height by then.
         .onDisappear {
           if given != natural || drawn.isGrowing { take(nil) }
           drawn.settle()
@@ -177,45 +178,6 @@
     }
   }
 
-  /// When the `List`'s own motion ends, for the cards whose height waits for it. The list notes what it
-  /// draws in the same pass as the change.
-  @Observable final class ListMotion {
-    /// How long a `List` takes to insert, remove or move rows, whatever animation it is given: 0.45 to
-    /// 0.48 s, measured.
-    static let duration: TimeInterval = 0.5
-
-    @ObservationIgnored private var identities: [String]?
-    /// On a clock that nobody sets.
-    @ObservationIgnored private(set) var endsAt = ContinuousClock.now
-    /// Whether what the list drew last was animated, where it was a change.
-    @ObservationIgnored private(set) var animates = false
-    /// How many times the list has moved its rows.
-    private(set) var moves = 0
-    @ObservationIgnored private var chosen: ListChoices?
-    /// The Back after which the owner has already changed what the list shows.
-    @ObservationIgnored private var changedAfter: Date?
-
-    /// Whether what the list draws now is only what it had missed under a thread: for a moment after Back,
-    /// until the owner chooses to see something else.
-    func catchesUp(_ choices: ListChoices, after presence: ListPresence) -> Bool {
-      if let chosen, chosen != choices { changedAfter = presence.uncoveredAt }
-      chosen = choices
-      return presence.uncovered(within: Self.duration) && changedAfter != presence.uncoveredAt
-    }
-
-    /// Notes the items the list draws, by identity and in order, and whether a change animates.
-    func note(_ identities: [String], animated: Bool) {
-      if let before = self.identities, before != identities, animated {
-        endsAt = .now + .seconds(Self.duration)
-      }
-      self.identities = identities
-      animates = animated
-    }
-
-    /// Tells the cards that the list moves its rows. Not said in the pass that `note` is in.
-    func moved() { moves += 1 }
-  }
-
   extension EnvironmentValues {
     /// The phone's list's; nil for a card drawn on its own.
     @Entry var listMotion: ListMotion?
@@ -223,3 +185,49 @@
     @Entry var listRoom: ListRoom?
   }
 #endif
+
+/// When the `List`'s own motion ends, for the cards whose height waits for it. The list notes what it
+/// draws in the same pass as the change.
+@Observable final class ListMotion {
+  /// How long a `List` takes to insert, remove or move rows, whatever animation it is given: 0.45 to
+  /// 0.48 s, measured.
+  static let duration: TimeInterval = 0.5
+
+  @ObservationIgnored private var identities: [String]?
+  /// On a clock that nobody sets.
+  @ObservationIgnored private(set) var endsAt = ContinuousClock.now
+  /// Whether what the list drew last was animated, where it was a change.
+  @ObservationIgnored private(set) var animates = false
+  /// How many times the list has moved its rows.
+  private(set) var moves = 0
+  @ObservationIgnored private var chosen: ListChoices?
+  /// The Back after which the owner has already changed what the list shows.
+  @ObservationIgnored private var changedAfter: Date?
+
+  /// Whether what the list draws now is only what it had missed under a thread: for a moment after Back,
+  /// until the owner chooses to see something else.
+  func catchesUp(_ choices: ListChoices, after presence: ListPresence, now: Date = .now) -> Bool {
+    if let chosen, chosen != choices { changedAfter = presence.uncoveredAt }
+    chosen = choices
+    return presence.uncovered(within: Self.duration, now: now) && changedAfter != presence.uncoveredAt
+  }
+
+  /// Notes the items the list draws, by identity and in order, and whether a change animates.
+  func note(_ identities: [String], animated: Bool) {
+    if let before = self.identities, before != identities, animated {
+      endsAt = .now + .seconds(Self.duration)
+    }
+    self.identities = identities
+    animates = animated
+  }
+
+  /// Tells the cards that the list moves its rows. Not said in the pass that `note` is in.
+  func moved() { moves += 1 }
+}
+
+/// What the owner has chosen to see in the list: the pressed tile, the folded projects, the hidden cards.
+struct ListChoices: Equatable {
+  var filter: SidebarFilter?
+  var collapsed: String
+  var hidden: [String: String]
+}

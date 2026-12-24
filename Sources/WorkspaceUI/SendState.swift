@@ -313,10 +313,19 @@ extension WorkspaceModel {
 
   /// The answer state a request's card draws under it, if any. On the phone every state, its
   /// "Waiting for your Mac…" included; on the Mac only a refusal, since a waiting local answer only
-  /// disables the buttons. An answer the phone's Mac took still waits, for the row to follow.
+  /// disables the buttons. An answer the phone's Mac took still waits, for the row to follow; one it only
+  /// keeps until the thread's other prompts have theirs does not, since the owner is waited for.
   func shownAnswerState(requestId: String) -> ControlState? {
     if let state = answerStates[requestId] { return state == .waiting && !relaysThroughHub ? nil : state }
-    return isSettled(requestId) && settledAnswers[requestId]?.quiet == false ? .waiting : nil
+    guard isSettled(requestId), let settled = settledAnswers[requestId], !settled.quiet else { return nil }
+    return settled.drafted && asksMore(settled.target.threadId) ? nil : .waiting
+  }
+
+  /// Whether a prompt's card in its thread says that the Mac must verify access first: it cannot be
+  /// answered. On the phone not for one whose answer was given here, or has words of its own.
+  func saysAccessIsUnverified(_ request: RuntimeRequest) -> Bool {
+    guard !canAnswer(request) else { return false }
+    return !relaysThroughHub || (shownAnswerState(requestId: request.id) == nil && !isSettled(request.id))
   }
 
   /// An approval's buttons use the request's own thread, even across selection changes.
@@ -769,13 +778,18 @@ extension WorkspaceModel {
     let generation = relayGeneration
     answerStates[id] = .waiting
     do {
-      _ = try await client.request(
+      let answered = try await client.request(
         RequestRespond.self, params,
         options: RequestOptions(
-          operationId: UUID().uuidString.lowercased(), timeout: Self.relayTimeout(for: .requestRespond)))
+          operationId: UUID().uuidString.lowercased(), timeout: Self.relayTimeout(for: .requestRespond))
+      ).request
       // A reply for a connection or an account that has ended says nothing about the one there is now.
       guard generation == relayGeneration else { return }
-      settleAnswer(requestId: id, target: target, quiet: false)
+      let connection = actionThread(id: target.threadId).flatMap { self.connection(id: $0.connectionId) }
+      settleAnswer(
+        requestId: id, target: target, quiet: false,
+        drafted: answered.state == .pending
+          && RequestChoices.isProtocolPrompt(answered, connection: connection))
     } catch {
       guard generation == relayGeneration else { return }
       let error = WorkspaceError.from(error)

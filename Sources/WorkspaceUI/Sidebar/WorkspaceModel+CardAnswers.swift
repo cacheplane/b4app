@@ -17,6 +17,12 @@ struct SettledAnswer {
   let target: WorkspaceModel.PendingRequestTarget
   /// The request was answered elsewhere first, so nothing is said about this answer.
   let quiet: Bool
+  /// The Mac took it and the request, an Agent Protocol prompt, is still pending: the Mac sends a turn's
+  /// answers together, once every prompt has one, and this one waits for the others'; or they were sent
+  /// and the Mac does not know whether they arrived.
+  var drafted = false
+  /// Its place among the settled answers, the first given first.
+  var order = 0
   /// `WorkspaceModel.settledWait` has passed since.
   var late = false
 }
@@ -58,10 +64,30 @@ extension WorkspaceModel {
     return !(settled.quiet && settled.late)
   }
 
+  /// Whether the thread has a request pending that was not answered here.
+  func asksMore(_ threadId: String) -> Bool {
+    pendingRequestTargets.contains { $0.value.threadId == threadId && !isSettled($0.key) }
+  }
+
+  /// The requests of `requests`, a thread's pending ones, that its card is about. An answer the Mac only
+  /// keeps leaves its prompt out, so the next one comes up as a new ask; neither the row nor the brief can
+  /// tell such a prompt from an open one. Once every prompt has an answer the last one answered stays,
+  /// closed, until the row moves. On the Mac nothing is ever left out.
+  func requestsToShow(_ requests: [RuntimeRequest]) -> [RuntimeRequest] {
+    let drafted = requests.filter { isSettled($0.id) && settledAnswers[$0.id]?.drafted == true }
+    guard drafted.count == requests.count else {
+      return drafted.isEmpty ? requests : requests.filter { !drafted.contains($0) }
+    }
+    let last = drafted.max { (settledAnswers[$0.id]?.order ?? 0) < (settledAnswers[$1.id]?.order ?? 0) }
+    return last.map { [$0] } ?? []
+  }
+
   /// Ends the wait for an answer to `target`: its request stays closed, and after `settledWait` its
   /// card offers Open. The mark and the end of the wait are one update, so no card is drawn between.
-  func settleAnswer(requestId id: String, target: PendingRequestTarget, quiet: Bool) {
-    settledAnswers[id] = SettledAnswer(target: target, quiet: quiet)
+  func settleAnswer(requestId id: String, target: PendingRequestTarget, quiet: Bool, drafted: Bool = false) {
+    settledAnswers[id] = SettledAnswer(
+      target: target, quiet: quiet, drafted: drafted,
+      order: (settledAnswers.values.map(\.order).max() ?? 0) + 1)
     answerStates[id] = nil
     settledTimers[id]?.cancel()
     let sleep = sleeper(Self.settledWait)

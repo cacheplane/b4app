@@ -43,6 +43,23 @@ private let asyncQuestion = RuntimeRequest(
       itemId: "item-r1", questions: [["title": "Which one?", "options": ["A", "B"]]]),
   ], createdAt: PhoneFixture.at(-60), updatedAt: PhoneFixture.at(-60))
 
+/// A prompt of an Agent Protocol turn, which the Mac answers only with all the turn's others.
+private func prompt(_ name: String) -> RuntimeRequest {
+  let id = "protocol.prompt.\(name)"
+  return RuntimeRequest(
+    id: id, nativeRequestId: id, threadId: "t1", adapterGeneration: 0, kind: .toolPermission, state: .pending,
+    payload: ["kind": "tool", "detail": .string("Verify \(name)"), "allowedDecisions": ["once", "deny"]],
+    createdAt: PhoneFixture.at(-60), updatedAt: PhoneFixture.at(-60))
+}
+
+private func deny(_ request: RuntimeRequest) -> CardButton { .deny(requestId: request.id) }
+
+/// The Mac kept the answer and sends nothing yet, or does not know whether it arrived: either way the
+/// request it returns is still pending.
+private func drafted(_ request: RuntimeRequest) throws -> ScriptedTransport.Reply {
+  .result(try JSONValue(encoding: RequestRespond.Result(request: request)))
+}
+
 private func brief(_ requests: [RuntimeRequest]) throws -> ScriptedTransport.Reply {
   .result(try JSONValue(encoding: ThreadBrief.Result(threadId: "t1", requests: requests)))
 }
@@ -699,5 +716,280 @@ private func drain() async {
       #expect(model.questionDrafts["r1"] == (ended ? nil : draft))
       await model.disconnect()
     }
+  }
+
+  // MARK: - Several Agent Protocol prompts
+
+  private let maple = prompt("maple")
+  private let oak = prompt("oak")
+  private let elm = prompt("elm")
+
+  /// The phone's model with `t1` on a B4 peer, its turn paused for `prompts`, and those also in the open
+  /// thread when `opened`.
+  private func paused(
+    _ transport: ScriptedTransport, for prompts: [RuntimeRequest], clock: TestClock = TestClock(),
+    opened: Bool = false, laterBriefs: [ScriptedTransport.Reply] = []
+  ) async throws -> WorkspaceModel {
+    var connection = PhoneFixture.connection
+    connection.kind = .agentProtocol
+    connection.peerProfile = .b4
+    connection.b4Mode = .remote
+    connection.agentId = "/chat#agent"
+    var thread = waiting(approvals: prompts.count)
+    thread.activity?.pendingRequests = prompts.count
+    transport.set(connections: [connection], threads: [thread])
+    transport.setRead(ThreadRead.Result(thread: thread, turns: [], items: [], requests: prompts))
+    transport.script(.threadBrief, [try brief(prompts)] + laterBriefs)
+    let model = try await PhoneFixture.model(transport, clock: clock, open: nil)
+    model.allowsProtocolRelay = { true }
+    model.refetchDelay = .seconds(3600)
+    try await waitUntil("brief stored") { model.brief(for: "t1")?.requests == prompts }
+    if opened { await model.openThread(id: "t1") }
+    return model
+  }
+
+  private func press(
+    _ request: RuntimeRequest, _ model: WorkspaceModel, _ transport: ScriptedTransport,
+    _ reply: ScriptedTransport.Reply
+  ) async {
+    transport.script(.requestRespond, [reply])
+    await model.answerFromList(deny(request))
+  }
+
+  private func isLive(_ request: RuntimeRequest, _ model: WorkspaceModel) -> Bool {
+    !SidebarCard.disables(deny(request), model: model)
+  }
+
+  private func words(_ request: RuntimeRequest, _ model: WorkspaceModel) -> String? {
+    model.shownAnswerState(requestId: request.id)?.label
+  }
+
+  /// The words the thread's card speaks, which are the ones it draws.
+  private func spoken(_ model: WorkspaceModel) throws -> String {
+    SidebarCard.accessibilityLabel(
+      model: model, thread: try #require(model.threads.first), content: try content(model))
+  }
+
+  /// The Mac sends nothing until every prompt has an answer, so the first one's brings up the next.
+  @Test func aDraftedAnswerBringsUpTheNextPrompt() async throws {
+    let clock = TestClock()
+    let transport = ScriptedTransport()
+    let model = try await paused(transport, for: [maple, oak, elm], clock: clock)
+    #expect(try content(model).ask == "Verify maple")
+    #expect(try content(model).more == 2)
+    #expect(isLive(maple, model))
+
+    transport.script(.requestRespond, [.hold])
+    let first = Task { await model.answerFromList(deny(maple)) }
+    try await waitUntil("answer sent") { transport.heldCount(.requestRespond) == 1 }
+    #expect(try content(model).requestId == maple.id, "Until the Mac has it, the card stays")
+    #expect(words(maple, model) == "Waiting for your Mac…")
+    #expect(transport.release(.requestRespond, with: try drafted(maple)))
+    await first.value
+
+    #expect(try content(model).ask == "Verify oak")
+    #expect(try content(model).buttons == [.review, deny(oak)])
+    #expect(try content(model).more == 1)
+    #expect(isLive(oak, model))
+    #expect(words(oak, model) == nil && words(maple, model) == nil)
+    #expect(try !spoken(model).contains("Waiting for your Mac…"))
+    #expect(try spoken(model).contains("and 1 more"))
+
+    // The first one's ten seconds are nothing to the second.
+    clock.advance(by: .seconds(10))
+    try await waitUntil("late") { model.settledAnswers[maple.id]?.late == true }
+    #expect(try content(model).buttons == [.review, deny(oak)])
+    #expect(isLive(oak, model))
+
+    await press(oak, model, transport, try drafted(oak))
+    #expect(try content(model).ask == "Verify elm")
+    #expect(try content(model).more == 0)
+
+    // The Mac refuses a second answer to a prompt, so none is sent, from the list or the thread.
+    for request in [maple, oak] {
+      await model.answerFromList(deny(request))
+      await model.respond(requestId: request.id, decision: .allowOnce)
+      #expect(!model.canAnswer(request))
+    }
+    #expect(transport.recorded(.requestRespond).count == 2)
+    await model.disconnect()
+  }
+
+  /// With the last answer, whether the Mac says it was taken or does not know, the card keeps its face and
+  /// waits, then offers Open: never the first prompt's again.
+  @Test func theLastPromptsAnswerKeepsItsCardClosed() async throws {
+    var taken = oak
+    taken.state = .resolved
+    for reply in [try drafted(taken), try drafted(oak)] {
+      let clock = TestClock()
+      let transport = ScriptedTransport()
+      let model = try await paused(transport, for: [maple, oak], clock: clock)
+      await press(maple, model, transport, try drafted(maple))
+      clock.advance(by: .seconds(20))
+      try await waitUntil("late") { model.settledAnswers[maple.id]?.late == true }
+      let before = try content(model)
+      #expect(before.requestId == oak.id && before.more == 0)
+
+      await press(oak, model, transport, reply)
+      #expect(try content(model) == before)
+      #expect(!isLive(oak, model))
+      #expect(words(oak, model) == "Waiting for your Mac…")
+      clock.advance(by: .milliseconds(9_900))
+      await drain()
+      #expect(try content(model) == before)
+      clock.advance(by: .milliseconds(100))
+      try await waitUntil("Open") { (try? content(model).buttons) == [.open] }
+      #expect(try content(model).requestId == oak.id)
+      #expect(words(oak, model) == "Waiting for your Mac…")
+
+      // The set was sent: the row moves and the card goes.
+      transport.emit(try .threadUpdated(running()))
+      try await waitUntil("row moved") { model.brief(for: "t1") == nil }
+      await model.disconnect()
+    }
+  }
+
+  /// One prompt whose answer comes back pending is the only one there is: nothing changes for it.
+  @Test func aLonePromptsAnswerWaits() async throws {
+    let transport = ScriptedTransport()
+    let model = try await paused(transport, for: [maple])
+    let before = try content(model)
+    await press(maple, model, transport, try drafted(maple))
+    #expect(try content(model) == before)
+    #expect(words(maple, model) == "Waiting for your Mac…")
+    #expect(!isLive(maple, model))
+    await model.disconnect()
+  }
+
+  @Test func aRefusedLaterAnswerStaysOnItsPrompt() async throws {
+    let transport = ScriptedTransport()
+    let model = try await paused(transport, for: [maple, oak])
+    await press(maple, model, transport, try drafted(maple))
+    await press(oak, model, transport, refusal)
+    #expect(try content(model).requestId == oak.id)
+    #expect(words(oak, model) == "The agent is not running.")
+    #expect(words(maple, model) == nil)
+    #expect(isLive(oak, model))
+    await model.disconnect()
+  }
+
+  /// The next prompt is a new ask: the second a change holds the answers starts again, so a second quick
+  /// tap answers nothing, on the card as it was or as it is.
+  @Test func theNextPromptIsHeldLikeAnyNewAsk() async throws {
+    let transport = ScriptedTransport()
+    let model = try await paused(transport, for: [maple, oak])
+    func motion() -> SidebarList.Motion {
+      let items = model.sidebarLayout(filter: nil, collapsed: []).items
+      let contents = SidebarList.contents(model: model, items: items)
+      return SidebarList.motion(
+        items, contents: contents, refusals: SidebarList.refusals(model: model, contents: contents))
+    }
+    var hold = AnswerHold()
+    let start = Date(timeIntervalSince1970: 0)
+    hold.note(motion(), now: start)
+    #expect(!hold.holds(now: start + 5))
+
+    await press(maple, model, transport, try drafted(maple))
+    // Before the list is drawn again the thumb is still over the first prompt's button.
+    await model.answerFromList(deny(maple))
+    #expect(try content(model).requestId == oak.id)
+    hold.note(motion(), now: start + 5)
+    #expect(hold.holds(now: start + 5.99))
+    #expect(SidebarCard.disables(deny(oak), model: model, held: hold.holds(now: start + 5.5)))
+    #expect(!hold.holds(now: start + 6))
+    #expect(transport.recorded(.requestRespond).count == 1)
+    await model.disconnect()
+  }
+
+  /// The drafted prompt's row goes, with or without the others: what is left is what the thread asks.
+  @Test func theDraftedPromptsRowGoes() async throws {
+    for left in [[oak], [elm]] {
+      let transport = ScriptedTransport()
+      let model = try await paused(transport, for: [maple, oak], laterBriefs: [try brief(left)])
+      await press(maple, model, transport, try drafted(maple))
+      var thread = waiting(at: 3)
+      thread.activity?.pendingRequests = 1
+      transport.emit(try .threadUpdated(thread))
+      try await waitUntil("read again") { model.brief(for: "t1")?.requests == left }
+      #expect(try content(model).requestId == left[0].id)
+      #expect(try content(model).more == 0)
+      #expect(isLive(left[0], model))
+      await model.disconnect()
+    }
+  }
+
+  /// The others' rows can come after the drafted answer's reply, and go before the drafted one's.
+  @Test func theOtherPromptsComeAndGo() async throws {
+    let transport = ScriptedTransport()
+    let model = try await paused(
+      transport, for: [maple], laterBriefs: [try brief([maple, oak]), try brief([maple])])
+    await press(maple, model, transport, try drafted(maple))
+    #expect(words(maple, model) == "Waiting for your Mac…")
+
+    var thread = waiting(at: 3, approvals: 2)
+    thread.activity?.pendingRequests = 2
+    transport.emit(try .threadUpdated(thread))
+    try await waitUntil("another prompt") { model.brief(for: "t1")?.requests == [maple, oak] }
+    #expect(try content(model).requestId == oak.id)
+    #expect(try content(model).more == 0)
+    #expect(words(maple, model) == nil)
+    #expect(isLive(oak, model))
+
+    transport.emit(try .threadUpdated(waiting(at: 4)))
+    try await waitUntil("it went") { model.brief(for: "t1")?.requests == [maple] }
+    #expect(try content(model).requestId == maple.id)
+    #expect(words(maple, model) == "Waiting for your Mac…")
+    #expect(!isLive(maple, model))
+    await model.disconnect()
+  }
+
+  @Test func signingOutForgetsADraftedAnswer() async throws {
+    let transport = ScriptedTransport()
+    let model = try await paused(transport, for: [maple, oak])
+    await press(maple, model, transport, try drafted(maple))
+    transport.script(.requestRespond, [.hold])
+    let second = Task { await model.answerFromList(deny(oak)) }
+    try await waitUntil("answer sent") { transport.heldCount(.requestRespond) == 1 }
+    model.forgetWorkspace()
+    #expect(transport.release(.requestRespond, with: try drafted(oak)))
+    await second.value
+    #expect(model.settledAnswers.isEmpty && model.settledTimers.isEmpty && model.answerStates.isEmpty)
+    #expect(words(maple, model) == nil && words(oak, model) == nil)
+    await model.disconnect()
+  }
+
+  /// The thread's own cards, one for each prompt: the drafted one is closed and says neither that it waits
+  /// nor that the Mac must verify access, and the other can be answered.
+  @Test func theThreadsOwnCardsAfterADraftedAnswer() async throws {
+    let transport = ScriptedTransport()
+    let model = try await paused(transport, for: [maple, oak], opened: true)
+    try #require(model.detail?.requests == [maple, oak])
+    #expect(!model.saysAccessIsUnverified(maple))
+    transport.script(.requestRespond, [.hold])
+    let first = Task { await model.respond(requestId: maple.id, decision: .deny) }
+    try await waitUntil("answer sent") { transport.heldCount(.requestRespond) == 1 }
+    #expect(words(maple, model) == "Waiting for your Mac…")
+    #expect(!model.saysAccessIsUnverified(maple))
+    #expect(transport.release(.requestRespond, with: try drafted(maple)))
+    await first.value
+    #expect(!model.canAnswer(maple) && model.canAnswer(oak))
+    #expect(words(maple, model) == nil)
+    #expect(!model.saysAccessIsUnverified(maple) && !model.saysAccessIsUnverified(oak))
+
+    transport.script(.requestRespond, [try drafted(oak)])
+    await model.respond(requestId: oak.id, decision: .allowOnce)
+    #expect(words(maple, model) == "Waiting for your Mac…" && words(oak, model) == "Waiting for your Mac…")
+    #expect(!model.saysAccessIsUnverified(maple) && !model.saysAccessIsUnverified(oak))
+    await model.disconnect()
+  }
+
+  /// A prompt that cannot be answered now, and was not answered here, still says why.
+  @Test func aPromptNotAnsweredHereSaysTheMacMustVerify() async throws {
+    let transport = ScriptedTransport()
+    let model = try await paused(transport, for: [maple], opened: true)
+    model.allowsProtocolRelay = { false }
+    #expect(!model.canAnswer(maple))
+    #expect(model.saysAccessIsUnverified(maple))
+    await model.disconnect()
   }
 }

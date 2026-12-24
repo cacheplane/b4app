@@ -43,7 +43,7 @@ extension WorkspaceModel {
   func cardContent(
     for thread: ConversationThread, columns: Int = CardContent.chipColumns
   ) -> CardContent {
-    let requests = brief(for: thread.id)?.requests
+    let requests = brief(for: thread.id).map { requestsToShow($0.requests) }
     let shown = requests.flatMap(CardContent.shown(in:))
     return CardContent.of(
       state: state(of: thread), reason: reasonLine(for: thread), requests: requests,

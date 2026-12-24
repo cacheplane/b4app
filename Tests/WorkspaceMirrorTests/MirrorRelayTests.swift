@@ -487,4 +487,43 @@ struct MirrorRelayTests {
     await h.relay.stop()
     if let failure { throw failure }
   }
+  /// A subscriber made after the link came back, before the hub has said over it who is online, is told
+  /// nothing of the Macs the last link had: one of them may have gone away in between.
+  @Test func aSubscriberAfterARelinkIsNotGivenTheOldPresence() async throws {
+    let h = RelayHarness()
+    let there = RelayHostPresence(deviceId: "mac-1", name: "Studio", online: true)
+    let away = RelayHostPresence(deviceId: "mac-1", name: "Studio", online: false)
+    let first = try await h.connect()
+    first.deliver(.presence(hosts: [there]))
+    await waitUntil("presence") { await h.relay.hosts == [there] }
+    var during = h.relay.updates().makeAsyncIterator()
+    #expect(await during.next() == .link(await h.relay.linkState))
+    #expect(await during.next() == .presence([there]))
+
+    first.closeFromHub(code: 1001)
+    await waitUntil("the backoff") { !(await h.relay.isConnected) && h.clock.hasSleeper(dueIn: .seconds(1)) }
+    h.clock.advance(by: .seconds(1))
+    let second = try await h.answerNextOpen()
+    var after = h.relay.updates().makeAsyncIterator()
+    #expect(await after.next() == .link(await h.relay.linkState))
+    second.deliver(.presence(hosts: [away]))
+    #expect(await after.next() == .presence([away]), "The first presence it hears is this link's")
+    await h.relay.stop()
+  }
+
+  /// An account with no Mac left has a presence too, which says so.
+  @Test func anEmptyPresenceIsReplayed() async throws {
+    let h = RelayHarness()
+    let socket = try await h.connect()
+    var early = h.relay.updates().makeAsyncIterator()
+    _ = await early.next()
+    socket.deliver(.presence(hosts: []))
+    #expect(await early.next() == .presence([]))
+    var late = h.relay.updates().makeAsyncIterator()
+    #expect(await late.next() == .link(await h.relay.linkState))
+    // Without the replay the next one it hears would be this.
+    socket.deliver(.streamGap(threadId: "thread-1"))
+    #expect(await late.next() == .presence([]))
+    await h.relay.stop()
+  }
 }

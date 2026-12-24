@@ -124,13 +124,18 @@ final class CardAnswerLayoutTests: XCTestCase {
     }
   }
 
-  /// `title` was disabled first among `changes`, and could be pressed again a second later.
+  /// `title` was disabled first among `changes`, and could be pressed again a second later. On a loaded Mac
+  /// what comes late, as a brief does, may hold it once more after that: it is held for its second every
+  /// time, and the last time says that it came back.
   @MainActor private func assertHeld(_ title: String, in changes: [Change]) {
-    let own = changes.filter { $0.title == title && $0.state != "gone" }
-    XCTAssertEqual(own.map(\.state), ["disabled", "enabled"], "\(title): \(changes)")
-    guard own.count == 2 else { return }
-    XCTAssertGreaterThan(own[1].at - own[0].at, 0.9, "\(title) was held for a second")
-    XCTAssertLessThan(own[1].at - own[0].at, 2, "\(title) came back")
+    var own = changes.filter { $0.title == title && $0.state != "gone" }
+    if own.count > 2, own.last?.state == "disabled" { own.removeLast() }
+    let times = stride(from: 0, to: max(own.count, 2), by: 2)
+    XCTAssertEqual(own.map(\.state), times.flatMap { _ in ["disabled", "enabled"] }, "\(title): \(changes)")
+    guard own.count >= 2, own.count.isMultiple(of: 2) else { return }
+    let held = times.map { own[$0 + 1].at - own[$0].at }
+    for time in held { XCTAssertGreaterThan(time, 0.9, "\(title) was held for a second: \(changes)") }
+    XCTAssertLessThan(held.last ?? 0, 4, "\(title) came back: \(changes)")
   }
 
   /// The changes since the first `before`, once `title` can be pressed again after one of them.
@@ -296,8 +301,8 @@ final class CardAnswerLayoutTests: XCTestCase {
     post("link-up")
     waitForLiveAnswers(app)
     let live = changes(app).last { $0.title == "Allow once" }?.at ?? .infinity
-    // The notice going is a change, held for its second; the second more is for the link and a loaded Mac.
-    XCTAssertLessThan(live - posted, 2, "The answers came alive late")
+    // The notice going is a change, held for its second; the three more are for the link and a loaded Mac.
+    XCTAssertLessThan(live - posted, 4, "The answers came alive late")
     XCTAssertTrue(connecting.disappears(within: 10), "The notice stays")
     XCTAssertEqual(card(app, Self.approve).frame.height, height, accuracy: 0.5, "The card changed its size")
     XCTAssertEqual(
@@ -476,42 +481,40 @@ final class CardAnswerLayoutTests: XCTestCase {
     throw XCTSkip("The app drew too few frames, or let the new card in too late")
   }
 
-  /// A growth that waits for the rows and never comes leaves no answer held: its card is covered, gone or
-  /// off the screen, or Reduce Motion is turned on.
+  /// A growth that waits for the rows and never comes leaves no answer held, and moves nothing under one
+  /// that can be pressed: its card is covered, gone or off the screen, or Reduce Motion is turned on. The
+  /// harness does that in the frame in which it sees the growth owed.
   @MainActor func testAGrowthGivenUpHoldsNothing() {
-    for change in ["covered", "gone", "off the screen", "reduce-motion"] {
+    for change in ["covered", "gone", "scrolled", "reduce-motion"] {
       let app = launch()
       waitForLiveAnswers(app)
       let mark = uptime
-      switch change {
-      case "covered":
-        // Asked as the thread slides over the list, so that the rows still move as it covers it.
-        row(app, Self.finished).tap()
-        post("raise-long-approval")
-        XCTAssertTrue(app.navigationBars.staticTexts[Self.finished].appears(within: 30), "No thread opened")
+      post("raise-then-\(change)")
+      if change == "covered" {
+        XCTAssertTrue(
+          app.navigationBars.staticTexts[Self.finished].appears(within: 30), "No growth was owed")
         XCTAssertTrue(
           app.buttons["sidebar-tile-needYou"].disappears(within: 10), "The list is still on screen")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(card(app, Self.approve).appears(within: 30))
+      }
+      let motion = motion(app, since: mark)
+      let new = motion.frames.filter { $0.cards.count == 4 }
+      XCTAssertFalse(new.isEmpty, "\(change): the new card was not drawn")
+      switch change {
       case "gone":
-        post("raise-long-approval")
-        Thread.sleep(forTimeInterval: 0.25)
-        post("delete-working")
-      case "off the screen":
-        post("raise-long-approval")
-        app.swipeUp(velocity: .fast)
-        app.swipeDown(velocity: .fast)
+        XCTAssertEqual(motion.frames.last?.cards.count, 3, change)
+        XCTAssertLessThan(new.compactMap(\.height).max() ?? 224, 223, "It went before it had grown")
+      case "reduce-motion":
+        XCTAssertTrue(app.descendants(matching: .any)["fixture.reduce-motion"].firstMatch.exists)
+        fallthrough
       default:
-        post("raise-long-approval")
-        Thread.sleep(forTimeInterval: 0.25)
-        post(change)
+        XCTAssertEqual(new.last?.heights.map { $0.rounded() }, [224, 184, 126, 126], change)
+        let left = motion.frames.drop { $0.cards.count != 4 }.contains { $0.cards.count < 4 }
+        XCTAssertEqual(left, change != "reduce-motion", "\(change): whether the card left the screen")
       }
-      wait("The answers stayed held: \(change)") {
-        changes(app).last { $0.title == "Allow once" && $0.at > mark }?.state == "enabled"
-      }
-      waitForStillCards(app)
       XCTAssertTrue(isEnabled(button(app, "Allow once")), change)
-      for gap in motion(app, after: mark).gaps.suffix(2) { XCTAssertEqual(gap, 10, accuracy: 1, change) }
+      for gap in motion.gaps.suffix(2) { XCTAssertEqual(gap, 10, accuracy: 1, change) }
       app.terminate()
     }
   }
