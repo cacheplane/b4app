@@ -54,6 +54,7 @@ class Handler(BaseHTTPRequestHandler):
             "basic": self.headers.get("Authorization") == "Basic synthetic-only",
             "apiKey": self.headers.get("x-api-key") == "synthetic-only",
             "hasAuthorization": "Authorization" in self.headers,
+            "stream22": self.headers.get("B4-Stream-CDDL") == "0.0.22",
             "hasCookie": "Cookie" in self.headers,
             "upgrade": self.headers.get("Upgrade", "").lower() == "websocket",
         }

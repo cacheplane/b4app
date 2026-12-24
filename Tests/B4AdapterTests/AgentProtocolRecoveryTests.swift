@@ -35,6 +35,25 @@ import Testing
     #expect(zero.body["since"] == .unsignedInteger(0))
   }
 
+  @Test func resumeAndSuspensionInvalidateOnlyNewerImages() throws {
+    let image = try recovery(protocolFixture("recovery"))
+    let replay = try AgentProtocol.Replay(recovery: image, channels: ["input", "messages"], namespaces: [[]])
+    let epoch = image.generation.rawValue.uuidString.lowercased()
+    for (method, data) in [
+      ("input.answered", #"{"interruptIds":["one","two"]}"#),
+      ("messages", #"{"event":"message-finish","finishState":"suspended"}"#),
+    ] {
+      let json = """
+        {"type":"event","method":"\(method)","params":{"timestamp":1,"namespace":[],"data":\(data)},
+         "eventId":"b4e1.\(epoch).7","seq":7,"b4":{"v":1,"generation":"\(epoch)"}}
+        """
+      let frame = try AgentProtocolDecoder.decode(Data(json.utf8), policy: .negotiatedB4V1)
+      #expect(try replay.next(frame, after: 2) == 7)
+      #expect(try replay.next(frame, after: 7) == nil)
+      #expect(replay.through == 2)
+    }
+  }
+
   private func permissions(_ grants: String = "required") throws -> AgentProtocol.PermissionPolicy {
     var agent = try protocolFixture("supported injection advertises schema and limits")
     agent["capabilities"]?["run.b4.permissions"] = .object([

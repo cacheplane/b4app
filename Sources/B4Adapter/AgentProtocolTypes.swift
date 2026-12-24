@@ -1130,6 +1130,24 @@ public enum AgentProtocol {
     }
   }
 
+  public enum FinishReason: String, Decodable, Sendable {
+    case stop, length, refusal, error, other
+    case toolCall = "tool_call"
+    case contentFilter = "content_filter"
+    case contextExceeded = "context_exceeded"
+  }
+
+  public enum FinishState: String, Decodable, Sendable {
+    case complete, suspended
+  }
+
+  /// This signal describes one message. Only the authoritative Run can settle a turn.
+  public struct MessageFinish: Sendable {
+    public let reason: String?
+    public let normalizedReason: FinishReason?
+    public let state: FinishState
+  }
+
   /// Generic events may omit journal identity. SnapshotEvent never invents one.
   public struct Event: Record {
     public let raw: Object
@@ -1138,6 +1156,9 @@ public enum AgentProtocol {
     public let eventID: String?
     public let seq: JSUInt?
     public let correlation: EventCorrelation?
+    /// Invalidation only. Reload the Thread before changing the pending approvals.
+    public let answeredInterruptIDs: [String]?
+    public let messageFinish: MessageFinish?
 
     public init(from decoder: Decoder) throws {
       let object = try APObject(decoder)
@@ -1147,6 +1168,29 @@ public enum AgentProtocol {
       params = try object.decode("params")
       eventID = try object.optional("eventId")
       seq = try object.optional("seq")
+      if method == "input.answered" {
+        let envelope = try object.nested("params")
+        try envelope.closed(["namespace", "timestamp", "data"])
+        let namespace: [String] = try envelope.decode("namespace")
+        guard namespace.isEmpty else { throw envelope.invalid("namespace", "Expected root namespace") }
+        try envelope.integer("timestamp", minimum: 0)
+        let data = try envelope.nested("data")
+        try data.closed(["interruptIds"])
+        let ids: [String] = try data.decode("interruptIds")
+        guard !ids.isEmpty else { throw data.invalid("interruptIds", "Missing interrupt IDs") }
+        answeredInterruptIDs = ids
+      } else {
+        answeredInterruptIDs = nil
+      }
+      if method == "messages", params["data"]?["event"] == .string("message-finish") {
+        let data = try object.nested("params").nested("data")
+        messageFinish = try MessageFinish(
+          reason: data.optional("finishReason"),
+          normalizedReason: data.optional("normalizedFinishReason"),
+          state: data.optional("finishState") ?? .complete)
+      } else {
+        messageFinish = nil
+      }
       // The snapshot carrier shares only version/generation with journal correlation.
       if let b4 = try object.optional(APEventB4.self, "b4") {
         correlation = b4.correlation
@@ -1356,7 +1400,7 @@ private enum APB4AgentContract {
       switch name {
       case "protocol":
         try capability.constant("openapi", "0.1.6")
-        try capability.constant("cddl", "0.0.20")
+        try choice(capability, "cddl", ["0.0.20", "0.0.21", "0.0.22"])
         try choice(capability, "profile", ["node-sqlite", "node-postgres", "host-reduced"])
         try fields(
           Bool.self, capability, required: ["backgroundRuns", "continueAfterDisconnect", "webhooks"])
