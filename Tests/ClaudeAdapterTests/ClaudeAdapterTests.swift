@@ -211,6 +211,17 @@ private let clean = ["PATH": "/usr/bin"]
 }
 
 @Suite struct ClaudeInspectorTests {
+  @Test func versionGatesFableWithoutChangingOlderChoices() {
+    for version in [nil, "2.1.282", "2.1.320"] {
+      #expect(ClaudeInspector.models(for: version) == RuntimeOptions.claudeModels)
+    }
+    for version in ["2.1.321", "2.2.0"] {
+      let models = ClaudeInspector.models(for: version)
+      #expect(models.map(\.id) == ["opus", "sonnet", "haiku", "fable"])
+      #expect(models.last?.label == "Fable")
+    }
+  }
+
   private func fake(version: String, authJson: String) throws -> String {
     let dir = NSTemporaryDirectory() + "b4app-claude-\(UUID().uuidString)"
     try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)

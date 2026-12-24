@@ -6,6 +6,15 @@ public enum ClaudeInspector {
   /// Oldest Claude Code line verified against the research baseline (2.1.282 installed).
   public static let minimumVersion = "2.1.200"
 
+  /// Older CLIs can reject the alias or resolve it to an earlier model. Keep the
+  /// existing choices in order and leave the configured default to the CLI.
+  static func models(for version: String?) -> [RuntimeModel] {
+    guard let version, Versions.compare(version, "2.1.321") >= 0 else {
+      return RuntimeOptions.claudeModels
+    }
+    return RuntimeOptions.claudeModels + [RuntimeOptions.fable]
+  }
+
   public static let installGuidance =
     "Install Claude Code with `curl -fsSL https://claude.ai/install.sh | bash` or `npm install -g @anthropic-ai/claude-code`, or set an explicit executable path."
 

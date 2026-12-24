@@ -93,6 +93,28 @@ final class GlassComposerTests: XCTestCase {
     app.terminate()
   }
 
+  @MainActor func testModelPickerSwitchesBetweenMirroredRuntimes() {
+    let app = launch("model-picker")
+    defer { app.terminate() }
+    XCTAssertTrue(app.navigationBars.staticTexts["New thread"].appears(within: 60))
+    let plus = app.buttons["composer-plus"]
+    let menu = app.buttons["menu-runtime"]
+    XCTAssertTrue(hittable(plus))
+    plus.tap()
+    for name in ["Fable", "GPT-6.3-Astra"] {
+      XCTAssertTrue(hittable(menu))
+      menu.tap()
+      let option = item(app, name)
+      XCTAssertTrue(hittable(option))
+      shot(app, "models-\(name)")
+      option.tap()
+      XCTAssertTrue(hittable(plus))
+      plus.tap()
+      XCTAssertTrue(menu.appears(within: 5))
+      XCTAssertTrue(menu.label.contains(name), menu.label)
+    }
+  }
+
   @MainActor func testLargestTextKeepsControlsHittable() {
     let app = launch("detail", largestText: true)
     // The thread, not the new-thread composer that shows while it opens.

@@ -74,7 +74,24 @@ struct LayoutApp: App {
           hubSeq: index + 1, deviceId: "mac-1", deviceSeq: change.deviceSeq, wall: change.wall,
           table: change.table, rowId: change.rowId, op: change.op, column: change.column, value: change.value)
       }
-    if screen == "protocol-tabs" {
+    if screen == "model-picker" {
+      var first = rows[0]
+      var fields = first.value!.objectValue!
+      fields["models"] = try! JSONValue(encoding: [
+        RuntimeModel(id: "gpt-6.3-astra", label: "GPT-6.3-Astra"),
+        RuntimeModel(id: "gpt-6.2-sol", label: "GPT-6.2-Sol"),
+      ])
+      first.value = .object(fields)
+      fields["id"] = "conn-2"
+      fields["kind"] = "claude"
+      fields["label"] = "Claude Code"
+      fields["target"] = "/usr/local/bin/claude"
+      fields["models"] = try! JSONValue(encoding: RuntimeOptions.claudeModels + [RuntimeOptions.fable])
+      let second = StoredChange(
+        hubSeq: 2, deviceId: "mac-1", deviceSeq: 2, wall: changes[1].wall, table: "connections",
+        rowId: "conn-2", op: "insert", column: nil, value: .object(fields))
+      _ = try! store.apply([first, second])
+    } else if screen == "protocol-tabs" {
       var profile = rows[0]
       var fields = profile.value!.objectValue!
       fields["kind"] = "agentProtocol"
@@ -543,7 +560,7 @@ struct LayoutApp: App {
     if screen == "tab-alert", ProcessInfo.processInfo.environment["LAYOUT_TAB_FRAMES"] == "1" {
       await TabFrameProbe().run(model, sync: tabSync)
     }
-    if screen == "new-thread" || screen == "no-ready-detail" {
+    if screen == "new-thread" || screen == "model-picker" || screen == "no-ready-detail" {
       _ = await model.settledLink()
       await model.openNewThread()
     }

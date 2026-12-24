@@ -139,7 +139,7 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing, SessionD
     if inspection.status == .ready, inspection.authStatus == .authenticated {
       scope = inspection.nativeScope
       inspection.capabilities = Self.capabilities
-      inspection.models = RuntimeOptions.claudeModels
+      inspection.models = ClaudeInspector.models(for: inspection.version)
     } else {
       scope = nil
     }
