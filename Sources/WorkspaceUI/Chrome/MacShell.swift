@@ -117,8 +117,14 @@
       .animation(motion, value: [leftShown, rightShown])
       .onChange(of: columns, initial: true) { old, new in
         chrome.resolved(new)
-        if old != new { peek?.hover.dismiss() }
+        guard old != new else { return }
+        peek?.hover.dismiss()
+        // The menu stands over the list: left open, it would be there when the list comes back.
+        if old.left != nil, new.left == nil { model.showProfileMenu = false }
       }
+      // Any resize, though the columns stay as they are: a popover is placed by the window's height too, and
+      // its answers would move under the pointer.
+      .onChange(of: size) { peek?.hover.dismiss() }
     }
 
     /// A side's slide, and the middle's with it: only when a side opens, closes, gives way or comes back.

@@ -7,22 +7,24 @@
 
   @testable import WorkspaceUI
 
-  /// The Mac window's three columns, hosted and read by their frames, and pressed as the window sends a
-  /// press.
+  /// The Mac window's three columns, hosted and read by their frames. Buttons are pressed through
+  /// accessibility, and what a mouse press would land on is read by hit testing; no mouse event is sent.
   @Suite(.serialized) @MainActor struct MacShellTests {
-    @MainActor @Observable final class Width {
-      var value: CGFloat
-      init(_ value: CGFloat) { self.value = value }
+    @MainActor @Observable final class Size {
+      var width: CGFloat
+      var height = MacShellTests.height
+      init(width: CGFloat) { self.width = width }
     }
 
     private struct Shell: View {
       let model: WorkspaceModel
-      let width: Width
+      let size: Size
       let peek: SidebarPeek
       let active: Bool
 
       var body: some View {
-        MacShell(model: model).frame(width: width.value).frame(maxWidth: .infinity, alignment: .leading)
+        MacShell(model: model).frame(width: size.width, height: size.height)
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
           .environment(peek)
           .environment(\.appearsActive, active)
       }
@@ -34,19 +36,19 @@
     /// chrome.
     @MainActor fileprivate final class Window {
       let model: WorkspaceModel
-      let width: Width
+      let size: Size
       let peek = SidebarPeek()
       let screen: HostedScreen
 
       init(_ model: WorkspaceModel, width: CGFloat = 1300, active: Bool = false, titled: Bool = false) {
         self.model = model
-        self.width = Width(width)
-        let shell = Shell(model: model, width: self.width, peek: peek, active: active)
-        let size = CGSize(width: 1300, height: MacShellTests.height)
+        self.size = Size(width: width)
+        let shell = Shell(model: model, size: self.size, peek: peek, active: active)
+        let window = CGSize(width: 1300, height: MacShellTests.height)
         screen =
           titled
-          ? HostedScreen(shell.modifier(WindowChromeHost()), size: size, titled: true)
-          : HostedScreen(shell, size: size)
+          ? HostedScreen(shell.modifier(WindowChromeHost()), size: window, titled: true)
+          : HostedScreen(shell, size: window)
       }
 
       /// An element's frame from the window's top-left corner.
@@ -63,8 +65,8 @@
         let sidebar = frame("sidebar-column")
         let panel = frame("inspector-panel")
         return (sidebar != nil) == left && (panel != nil) == right && sidebar?.minX ?? 0 == 0
-          && middle.minX == sidebar?.maxX ?? 0 && middle.maxX == panel?.minX ?? width.value
-          && panel?.maxX ?? width.value == width.value
+          && middle.minX == sidebar?.maxX ?? 0 && middle.maxX == panel?.minX ?? size.width
+          && panel?.maxX ?? size.width == size.width
       }
 
       /// Presses the element as VoiceOver does. The borderless buttons are AppKit's, which follow a mouse
@@ -199,6 +201,22 @@
       await model.disconnect()
     }
 
+    @Test func theProfileMenuClosesWithTheSidebar() async throws {
+      let model = try await ListFixture.model()
+      let window = Window(model)
+      defer { window.close() }
+      try await window.until("the columns", left: true, right: false)
+      model.showProfileMenu = true
+      // The other side is no reason to close it.
+      try window.press("inspector-toggle")
+      try await window.until("the panel", left: true, right: true)
+      #expect(model.showProfileMenu)
+      try window.press("sidebar-toggle")
+      try await window.until("the closed sidebar", left: false, right: true)
+      #expect(!model.showProfileMenu)
+      await model.disconnect()
+    }
+
     // MARK: Which sides show
 
     @Test func aPanelThatGaveWayDoesNotMarkFailuresSeen() async throws {
@@ -217,7 +235,7 @@
       #expect(stamps() == 0)
       transport.script(
         .threadUpdate, [.result(try JSONValue(encoding: ThreadCreate.Result(thread: PhoneFixture.thread())))])
-      window.width.value = 1300
+      window.size.width = 1300
       try await window.until("the panel", left: true, right: true)
       try await window.screen.until("the stamp") { stamps() == 1 }
       await model.disconnect()
@@ -231,9 +249,9 @@
       try await window.until("the sidebar", left: true, right: false)
       try window.press("inspector-toggle")
       try await window.until("the panel in its place", left: false, right: true)
-      window.width.value = 1300
+      window.size.width = 1300
       try await window.until("both", left: true, right: true)
-      window.width.value = 800
+      window.size.width = 800
       try await window.until("the right to give way", left: true, right: false)
       await model.disconnect()
     }
@@ -254,7 +272,7 @@
       await model.disconnect()
     }
 
-    @Test func aChangeOfTheColumnsClosesThePopover() async throws {
+    @Test func aChangeOfTheColumnsOrTheWindowsSizeClosesThePopover() async throws {
       let model = try await ListFixture.model()
       let window = Window(model)
       defer { window.close() }
@@ -263,12 +281,17 @@
       try window.press("inspector-toggle")
       try await window.screen.until("the panel to close it") { window.peek.hover.shown == nil }
       window.peek.hover.toggle("quiet", selected: nil)
-      window.width.value = 1200
+      window.size.width = 1200
       try await window.screen.until("the resize to close it") { window.peek.hover.shown == nil }
+      // The columns stay as they are, but the window's bottom margin moves the popover.
+      window.peek.hover.toggle("quiet", selected: nil)
+      #expect(window.peek.hover.shown == "quiet")
+      window.size.height = 640
+      try await window.screen.until("the shorter window to close it") { window.peek.hover.shown == nil }
       await model.disconnect()
     }
 
-    // MARK: Real presses
+    // MARK: What a press lands on
 
     /// The top rows are where a title bar would be, and AppKit moves a window by a press on a view that lets
     /// it: every control answers for itself, and an empty stretch is the strip's.
@@ -302,7 +325,7 @@
       try empty(260)
       try empty(980)
       try empty(1200)
-      // The same presses, sent through the window.
+      // The same with each side closed: the toggles are pressed through accessibility.
       try window.press("sidebar-toggle")
       try await window.until("the closed sidebar", left: false, right: true)
       try window.press("inspector-toggle")

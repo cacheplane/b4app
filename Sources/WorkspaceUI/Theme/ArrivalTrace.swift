@@ -94,8 +94,8 @@ private struct ArrivalTraceModifier: ViewModifier {
 
   func body(content: Content) -> some View {
     let live = arrival == ended ? nil : arrival
-    // Always the same timeline, paused when nothing is arriving or the Mac's sidebar is hidden, so a trace starting or ending does
-    // not rebuild the row (and restart its mark's motion).
+    // Always the same timeline, paused when nothing is arriving or the Mac's sidebar is hidden, so a trace
+    // starting or ending does not rebuild the row (and restart its mark's motion).
     TimelineView(.animation(minimumInterval: nil, paused: live == nil || !sidebarShown)) { context in
       let frame =
         live.map {
