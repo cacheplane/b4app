@@ -290,11 +290,6 @@ impl AppleClient {
         Ok(client)
     }
 
-    /// The issuer identity tokens must name: the base URL without its trailing slash.
-    pub fn issuer(&self) -> &str {
-        &self.issuer
-    }
-
     /// The Services ID the web flow signs in with, when `B4HUB_APPLE_SERVICES_ID` is set.
     pub fn services_id(&self) -> Option<&str> {
         self.services_id.as_deref()
@@ -861,7 +856,7 @@ kZXiwkEnZYzZPc5fQx0VfT+fhjzYhYLgQ+KXi00zbyOb46KPzL6yEFza
         let error = AppleClient::new(&bad).unwrap_err();
         assert_eq!(error.name, "B4HUB_APPLE_PRIVATE_KEY");
         let client = AppleClient::new(&config("https://appleid.apple.com/")).unwrap();
-        assert_eq!(client.issuer(), "https://appleid.apple.com");
+        assert_eq!(client.issuer, "https://appleid.apple.com");
     }
 
     /// A key set server whose keys the test changes, counting fetches.

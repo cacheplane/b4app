@@ -1415,22 +1415,6 @@ public final class WorkspaceModel {
 
   // MARK: - Threads
 
-  public func createThread(connectionId: String, directory: String?, title: String?) async {
-    let created: ConversationThread? = await perform {
-      try await $0.request(
-        ThreadCreate.self,
-        ThreadCreate.Params(connectionId: connectionId, workingDirectory: directory, title: title),
-        options: Self.mutation(timeout: .seconds(60))
-      ).thread
-    }
-    if let created {
-      threads.removeAll { $0.id == created.id }
-      threads.insert(created, at: 0)
-      noteThreadList()
-      await openThread(id: created.id)
-    }
-  }
-
   /// The empty pane is the new-thread composer: keep the open thread's unsent text, select nothing,
   /// start in `environmentId` when given, and put the cursor in the composer's field.
   /// The pane changes first; the text is saved after, so the phone does not wait on the relay to move.

@@ -192,14 +192,14 @@ private func pulled(
       // Handed to a push, so the next title is a row of its own rather than collapsing into it.
       #expect(try store.nextUpload(rows: 10, bytes: .max).map(\.deviceSeq) == [1])
       _ = try store.updateThread(id: "thread-1", title: "Two", pinned: nil, archived: nil)
-      try store.removeOutbox(through: 1)
+      try store.completeUpload(through: 1, refused: 0)
       #expect(try store.outbox(limit: 10).map(\.deviceSeq) == [2])
-      try store.removeOutbox(through: 2)
+      try store.completeUpload(through: 2, refused: 0)
       #expect(store.outboxCount == 0)
       _ = try store.updateThread(id: "thread-1", title: "Three", pinned: nil, archived: nil)
       #expect(try store.outbox(limit: 10).map(\.deviceSeq) == [3])
       three = try clock(try store.outbox(limit: 1).first?.hlc)
-      try store.removeOutbox(through: 3)
+      try store.completeUpload(through: 3, refused: 0)
     }
     let reopened = try MirrorStore(path: path)
     _ = try reopened.updateThread(id: "thread-1", title: "Four", pinned: nil, archived: nil)

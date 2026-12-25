@@ -95,7 +95,7 @@ public actor HubSync {
 
     func requireInstalledMemory() throws {
       let installed = installation.withLock { $0 == .installed }
-      guard installed else { throw HubOwnerCarrier.comparisonFailure }
+      guard installed else { throw ProtocolSyncAdmission.comparisonFailure }
     }
 
     fileprivate func installMemory() throws {
@@ -104,84 +104,12 @@ public actor HubSync {
         state = .installed
         return true
       }
-      guard installed else { throw HubOwnerCarrier.comparisonFailure }
+      guard installed else { throw ProtocolSyncAdmission.comparisonFailure }
     }
 
     fileprivate func retireMemory() {
       installation.withLock { $0 = .retired }
     }
-  }
-
-  struct ScopeAttachmentIdentity: Sendable, Equatable, CustomStringConvertible,
-    CustomDebugStringConvertible, CustomReflectable
-  {
-    let owner: AccountManager.Slot.ScopeOwnerKey
-    let hub: ObjectIdentifier
-    let database: ObjectIdentifier
-    let configuredOrigin: UUID?
-
-    fileprivate init(
-      owner: AccountManager.Slot.ScopeOwnerKey, hub: ObjectIdentifier,
-      database: ObjectIdentifier, configuredOrigin: UUID?
-    ) {
-      self.owner = owner
-      self.hub = hub
-      self.database = database
-      self.configuredOrigin = configuredOrigin
-    }
-
-    var description: String { "ScopeAttachmentIdentity(redacted)" }
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: EmptyCollection<(label: String?, value: Any)>()) }
-  }
-
-  struct ScopeOwnerAttachment: Sendable, CustomStringConvertible, CustomDebugStringConvertible,
-    CustomReflectable
-  {
-    let identity: ScopeAttachmentIdentity
-    fileprivate init(identity: ScopeAttachmentIdentity) { self.identity = identity }
-
-    var description: String { "ScopeOwnerAttachment(redacted)" }
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: EmptyCollection<(label: String?, value: Any)>()) }
-  }
-
-  private var dormantScopeOwner: (owner: HubOwnerCarrier, attachment: ScopeOwnerAttachment)?
-
-  /// Records only the exact reserved local owner and this actor's current origin stamp.
-  func attachReservedScopeOwner(_ owner: HubOwnerCarrier) throws -> ScopeOwnerAttachment {
-    guard !closed else { throw HubOwnerCarrier.comparisonFailure }
-    let key = try owner.reservedScopeAttachmentKey(for: self, database: database)
-    let origin = configuredClient
-    if let origin {
-      try origin.requireInstalledMemory()
-      guard origin.hubIdentity == ObjectIdentifier(self), origin.database === database else {
-        throw HubOwnerCarrier.comparisonFailure
-      }
-    }
-    let identity = ScopeAttachmentIdentity(
-      owner: key, hub: ObjectIdentifier(self), database: ObjectIdentifier(database),
-      configuredOrigin: origin?.identity)
-    if let current = dormantScopeOwner, current.attachment.identity.owner == key {
-      guard current.attachment.identity == identity else { throw HubOwnerCarrier.comparisonFailure }
-      try owner.requireReservedScopeOwnerMemory()
-      return current.attachment
-    }
-    try owner.requireReservedScopeOwnerMemory()
-    let attachment = ScopeOwnerAttachment(identity: identity)
-    let displaced = dormantScopeOwner
-    dormantScopeOwner = (owner, attachment)
-    withExtendedLifetime(displaced) {}
-    return attachment
-  }
-
-  @discardableResult
-  func detachDormantScopeOwner(_ attachment: ScopeOwnerAttachment) -> Bool {
-    guard dormantScopeOwner?.attachment.identity == attachment.identity else { return false }
-    let displaced = dormantScopeOwner
-    dormantScopeOwner = nil
-    withExtendedLifetime(displaced) {}
-    return true
   }
 
   static let batchRows = 500
@@ -263,7 +191,7 @@ public actor HubSync {
 
   private func installConfiguredClient(_ origin: ConfiguredClientOrigin) throws {
     guard origin.hubIdentity == ObjectIdentifier(self), origin.database === database else {
-      throw HubOwnerCarrier.comparisonFailure
+      throw ProtocolSyncAdmission.comparisonFailure
     }
     let displaced = configuredClient
     displaced?.retireMemory()
@@ -284,12 +212,6 @@ public actor HubSync {
     return displaced
   }
 
-  func captureConfiguredClientOrigin() throws -> ConfiguredClientOrigin {
-    guard !closed, let origin = configuredClient else { throw HubOwnerCarrier.comparisonFailure }
-    try origin.requireInstalledMemory()
-    return origin
-  }
-
   /// A v2 store needs a proof from this exact configured client and current account. A cached
   /// proof remains usable across a temporary outage while its owner and native facts still match.
   private func admitSync(
@@ -302,7 +224,7 @@ public actor HubSync {
       return cached
     }
     guard let link = try database.hubLink(), link.tokenRef.utf8.elementsEqual(origin.rawReference.utf8)
-    else { throw HubOwnerCarrier.comparisonFailure }
+    else { throw ProtocolSyncAdmission.comparisonFailure }
     guard let currentAccount else {
       guard try database.protocolSyncRequirement() == .legacyOnly else {
         throw ProtocolSyncAdmission.requiresProtocolTwo
@@ -315,7 +237,7 @@ public actor HubSync {
       account.deviceId.utf8.elementsEqual(link.deviceId.utf8),
       try HubURL.canonical(account.hubURL).utf8.elementsEqual(base.utf8),
       try HubURL.canonical(link.url).utf8.elementsEqual(base.utf8)
-    else { throw HubOwnerCarrier.comparisonFailure }
+    else { throw ProtocolSyncAdmission.comparisonFailure }
     let checkOwner: @Sendable () throws -> Void = {
       try origin.requireInstalledMemory()
       guard let active = currentAccount(finalPush), active.id.utf8.elementsEqual(account.id.utf8),
@@ -324,7 +246,7 @@ public actor HubSync {
         active.hubUserId.utf8.elementsEqual(account.hubUserId.utf8),
         active.deviceId.utf8.elementsEqual(account.deviceId.utf8),
         active.tokenRef?.utf8.elementsEqual(origin.rawReference.utf8) == true
-      else { throw HubOwnerCarrier.comparisonFailure }
+      else { throw ProtocolSyncAdmission.comparisonFailure }
     }
     if finalPush, let cached = protocolAdmission, cached.origin === origin {
       let observedUser = cached.snapshot.observation?.binding.hubUserID
@@ -357,7 +279,7 @@ public actor HubSync {
               current.url.utf8.elementsEqual(link.url.utf8),
               current.deviceId.utf8.elementsEqual(link.deviceId.utf8),
               current.joinedAt.utf8.elementsEqual(link.joinedAt.utf8)
-            else { throw HubOwnerCarrier.comparisonFailure }
+            else { throw ProtocolSyncAdmission.comparisonFailure }
           })
       } catch {
         try checkOwner()
@@ -878,7 +800,7 @@ public actor HubSync {
     self.pull = pull
     pullGeneration = generation
     let admit: @Sendable () async throws -> ProtocolSyncAdmission? = { [weak self] in
-      guard let self else { throw HubOwnerCarrier.comparisonFailure }
+      guard let self else { throw ProtocolSyncAdmission.comparisonFailure }
       return try await self.admitSync(origin)
     }
     Task { await pull.launch(admission: admit) }
@@ -931,7 +853,7 @@ public actor HubSync {
     if let link { await link.stop() }
     guard configuredClient === origin, started, !suspended else { return }
     let link = makeLink(origin.baseURL) { [weak self] in
-      guard let self else { throw HubOwnerCarrier.comparisonFailure }
+      guard let self else { throw ProtocolSyncAdmission.comparisonFailure }
       let admission = try await self.admitSync(origin)
       let token = try await origin.token.value()
       try admission?.requireCurrent()
@@ -940,7 +862,7 @@ public actor HubSync {
     }
     self.link = link
     await link.start { [weak self] in
-      guard let self else { throw HubOwnerCarrier.comparisonFailure }
+      guard let self else { throw ProtocolSyncAdmission.comparisonFailure }
       let admission = try await self.admitSync(origin)
       try admission?.requireCurrent()
       try origin.requireInstalledMemory()

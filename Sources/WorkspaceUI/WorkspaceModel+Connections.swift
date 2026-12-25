@@ -99,23 +99,6 @@ extension WorkspaceModel {
     return true
   }
 
-  /// Attach a B4 endpoint. A key is stored first with `credential.add`, so only its `secret:` reference
-  /// reaches the connection; the caller clears its field when this returns.
-  @discardableResult
-  public func addB4Connection(
-    label: String?, url: String, route: String, apiKey: String?
-  ) async -> Connection? {
-    let name = label.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
-    var reference: String?
-    if let apiKey, !apiKey.isEmpty {
-      reference = await storeKey(apiKey, label: name ?? URL(string: url)?.host ?? "B4 endpoint")
-      guard reference != nil else { return nil }
-    }
-    let added = await addConnection(kind: .b4, label: name, url: url, route: route, authReference: reference)
-    if added == nil, let reference { await takeBackKey(reference) }
-    return added
-  }
-
   /// Rename a connection and, for B4, replace or remove its key. Returns whether the change was made.
   @discardableResult
   public func updateConnection(id: String, label: String?, apiKey: String?, clearKey: Bool) async -> Bool {
