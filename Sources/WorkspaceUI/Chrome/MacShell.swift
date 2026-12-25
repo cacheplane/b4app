@@ -15,6 +15,9 @@
     @State private var commandCenter = CommandCenterAnchor()
     /// This window, so the palette's "Show Background Tasks" opens the panel in the window it was run over.
     @State private var hostWindow = HostWindow()
+    /// A side's width while its divider is dragged; nil between drags.
+    @State private var liveLeft: CGFloat?
+    @State private var liveRight: CGFloat?
     @Environment(SidebarPeek.self) private var peek: SidebarPeek?
     @Environment(\.workspaceStatusBanner) private var statusBanner
     @Environment(\.appearsActive) private var appearsActive
@@ -30,7 +33,7 @@
     var body: some View {
       GeometryReader { proxy in
         let size = proxy.size
-        columns(WindowColumns.resolve(chrome.input(width: size.width)), in: size)
+        columns(WindowColumns.resolve(drawnInput(width: size.width)), in: size)
           // The palette's "Show Background Tasks": the window in front opens its panel on "tasks". The model
           // has already selected and opened the request's thread, so the panel shows that thread's tasks. The
           // palette still has the keyboard as the command runs, so this window is the key panel's parent.
@@ -83,6 +86,14 @@
 
     // MARK: Columns
 
+    /// What the columns are drawn from: a dragged side's live width in place of its chosen one.
+    private func drawnInput(width: CGFloat) -> WindowColumns.Input {
+      var input = chrome.input(width: width)
+      if let liveLeft { input.leftWidth = liveLeft }
+      if let liveRight { input.rightWidth = liveRight }
+      return input
+    }
+
     /// The columns side by side. A side that does not show stands just outside the window: the list always,
     /// so it keeps its pressed tile, collapsed projects and scroll position, and the panel while it is
     /// wanted.
@@ -112,6 +123,17 @@
             .offset(x: rightShown ? size.width - right : size.width)
             .transition(.offset(x: right))
         }
+
+        // Centred on each shown side's rule, over both its neighbours.
+        let inset = (LLA.Metrics.panelHandle - LLA.Metrics.panelRule) / 2
+        if let width = columns.left {
+          divider(.left, width: width, live: $liveLeft, windowWidth: size.width)
+            .offset(x: width - LLA.Metrics.panelRule - inset)
+        }
+        if let width = columns.right {
+          divider(.right, width: width, live: $liveRight, windowWidth: size.width)
+            .offset(x: size.width - width - inset)
+        }
       }
       .frame(width: size.width, height: size.height, alignment: .topLeading)
       .animation(motion, value: [leftShown, rightShown])
@@ -132,6 +154,22 @@
     private var motion: Animation? {
       let resizing = hostWindow.window?.inLiveResize ?? false
       return reduceMotion || resizing ? nil : .easeInOut(duration: 0.22)
+    }
+
+    /// A shown side's divider. Its range is measured from the chosen widths, which a drag does not
+    /// move, so the other side is never narrower than it was when the drag began.
+    @ViewBuilder
+    private func divider(
+      _ side: WindowColumns.Side, width: CGFloat, live: Binding<CGFloat?>, windowWidth: CGFloat
+    ) -> some View {
+      if let range = WindowColumns.dragRange(side, in: chrome.input(width: windowWidth)) {
+        ColumnDivider(
+          side: side, width: width, range: range, liveWidth: live,
+          commit: { chrome.setWidth($0, of: side) }, reset: { chrome.resetWidth(of: side) }
+        )
+        // There or gone at once, while the side slides.
+        .transition(.identity)
+      }
     }
 
     private func sidebar(windowWidth: CGFloat) -> some View {

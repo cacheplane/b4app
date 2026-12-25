@@ -325,6 +325,18 @@
       try empty(260)
       try empty(980)
       try empty(1200)
+      // Each divider takes its own presses, at its centre over the side's rule, in the top rows too.
+      for id in ["sidebar-resize", "inspector-resize"] {
+        let divider = try #require(window.frame(id), "no \(id)")
+        #expect(divider.width == 8, "\(id)")
+        for y in [CGFloat(26), 400] {
+          let hit = try window.hit(CGPoint(x: divider.midX, y: y))
+          #expect(
+            hit is ColumnDivider.Handle,
+            "\(id) at \(y): \(hit.map { "\(type(of: $0))" } ?? "nothing")")
+          #expect(hit?.mouseDownCanMoveWindow == false, "\(id) at \(y) moves the window")
+        }
+      }
       // The same with each side closed: the toggles are pressed through accessibility.
       try window.press("sidebar-toggle")
       try await window.until("the closed sidebar", left: false, right: true)

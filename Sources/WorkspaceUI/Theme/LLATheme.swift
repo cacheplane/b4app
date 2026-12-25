@@ -154,7 +154,7 @@ public enum LLA {
     #else
       public static let tileStop: CGFloat = 30
     #endif
-    /// The Mac's right panel: the rule between it and the detail, and the drag area over that rule.
+    /// The Mac's side columns: the rule on a side's inner edge, and the drag area over that rule.
     public static let panelRule: CGFloat = 1
     public static let panelHandle: CGFloat = 8
     /// A tiny mark's box: the phone's tab strip draws its marks in it.
