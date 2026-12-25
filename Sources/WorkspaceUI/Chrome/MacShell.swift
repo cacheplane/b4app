@@ -35,10 +35,13 @@
       return nil
     }
 
-    /// Gives the keyboard to the composer, or leaves it on the window when none can take it.
-    static func release(in window: NSWindow?) {
+    /// Gives the keyboard to the composer, or to the search when none can take it.
+    static func release(in window: NSWindow?, search: CommandCenterAnchor) {
       guard let window else { return }
       if let composer = composer(in: window.contentView), window.makeFirstResponder(composer) { return }
+      if let button = control(in: window.contentView, over: search.view), window.makeFirstResponder(button) {
+        return
+      }
       window.makeFirstResponder(nil)
     }
 
@@ -47,6 +50,45 @@
       guard let view, !view.isHidden else { return nil }
       if let editor = view as? ComposerNSTextView { return editor.isEditable ? editor : nil }
       return view.subviews.lazy.compactMap { composer(in: $0) }.first
+    }
+
+    /// The AppKit control under `view` that is centred where `anchor` is: the search's button, which
+    /// SwiftUI draws and gives no way to reach. An `NSButton` takes the keyboard when asked, with keyboard
+    /// navigation off too.
+    private static func control(in view: NSView?, over anchor: NSView?) -> NSControl? {
+      guard let view, !view.isHidden, let anchor, anchor.window != nil else { return nil }
+      if let control = view as? NSControl {
+        let frame = control.convert(control.bounds, to: nil)
+        let target = anchor.convert(anchor.bounds, to: nil)
+        if abs(frame.midX - target.midX) <= 1, abs(frame.midY - target.midY) <= 1 { return control }
+      }
+      return view.subviews.lazy.compactMap { Self.control(in: $0, over: anchor) }.first
+    }
+  }
+
+  /// The columns the shell last drew, to see a side go while its views still stand where they were. Not
+  /// observed: it is written as the body is read.
+  @MainActor private final class DrawnSides {
+    private var columns: WindowColumns?
+    private var width: CGFloat = 0
+    private var lostKeyboard = false
+
+    /// Called with each layout before it is applied.
+    func willDraw(_ new: WindowColumns, width newWidth: CGFloat, in window: NSWindow?) {
+      if let columns,
+        let held = SideKeyboard.holder(columns, windowWidth: width, in: window),
+        (held == .left ? new.left : new.right) == nil
+      {
+        lostKeyboard = true
+      }
+      columns = new
+      width = newWidth
+    }
+
+    /// Whether a side took the keyboard with it since this was last asked.
+    func takeLostKeyboard() -> Bool {
+      defer { lostKeyboard = false }
+      return lostKeyboard
     }
   }
 
@@ -62,6 +104,7 @@
     @State private var commandCenter = CommandCenterAnchor()
     /// This window, so the palette's "Show Background Tasks" opens the panel in the window it was run over.
     @State private var hostWindow = HostWindow()
+    @State private var drawn = DrawnSides()
     /// A side's width while its divider is dragged; nil between drags.
     @State private var liveLeft: CGFloat?
     @State private var liveRight: CGFloat?
@@ -86,7 +129,9 @@
       GeometryReader { proxy in
         let size = proxy.size
         let actions = chromeActions(windowWidth: size.width)
-        columns(WindowColumns.resolve(drawnInput(width: size.width)), in: size)
+        let resolved = WindowColumns.resolve(drawnInput(width: size.width))
+        let _ = drawn.willDraw(resolved, width: size.width, in: hostWindow.window)
+        columns(resolved, in: size)
           .focusedSceneValue(\.chromeActions, actions)
           .onChange(
             of: [actions.sidebarShown ? 1 : 0, actions.backgroundShown ? 1 : 0, size.width], initial: true
@@ -147,20 +192,8 @@
       let shown = WindowColumns.resolve(chrome.input(width: windowWidth))
       return ChromeActions(
         sidebarShown: shown.left != nil, backgroundShown: shown.right != nil,
-        toggleSidebar: { toggle(.left, windowWidth: windowWidth) },
-        toggleBackground: { toggle(.right, windowWidth: windowWidth) })
-    }
-
-    /// Every toggle's way, the buttons' and the menu's. A side that goes with the keyboard in it, closed or
-    /// giving way to the other, hands it on.
-    private func toggle(_ side: WindowColumns.Side, windowWidth: CGFloat) {
-      let window = hostWindow.window
-      let held = SideKeyboard.holder(
-        WindowColumns.resolve(chrome.input(width: windowWidth)), windowWidth: windowWidth, in: window)
-      chrome.toggle(side, windowWidth: windowWidth)
-      guard let held else { return }
-      let after = WindowColumns.resolve(chrome.input(width: windowWidth))
-      if (held == .left ? after.left : after.right) == nil { SideKeyboard.release(in: window) }
+        toggleSidebar: { chrome.toggle(.left, windowWidth: windowWidth) },
+        toggleBackground: { chrome.toggle(.right, windowWidth: windowWidth) })
     }
 
     // MARK: Columns
@@ -218,6 +251,9 @@
       .animation(motion, value: [leftShown, rightShown])
       .onChange(of: columns, initial: true) { old, new in
         chrome.resolved(new)
+        // By any way a side goes (its toggle, the other's in a narrow window, the window narrowing), it
+        // hands the keyboard on.
+        if drawn.takeLostKeyboard() { SideKeyboard.release(in: hostWindow.window, search: commandCenter) }
         guard old != new else { return }
         peek?.hover.dismiss()
         // The menu stands over the list: left open, it would be there when the list comes back.
@@ -253,7 +289,7 @@
 
     private func sidebar(windowWidth: CGFloat) -> some View {
       VStack(spacing: 0) {
-        SidebarTopRow(model: model) { toggle(.left, windowWidth: windowWidth) }
+        SidebarTopRow(model: model) { chrome.toggle(.left, windowWidth: windowWidth) }
         SidebarView(model: model)
       }
     }
@@ -263,7 +299,7 @@
         ThreadTopRow(
           model: model, width: columns.middle, leftShown: columns.left != nil,
           rightShown: columns.right != nil, anchor: commandCenter
-        ) { toggle($0, windowWidth: windowWidth) }
+        ) { chrome.toggle($0, windowWidth: windowWidth) }
         ThreadsView(model: model)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
           .safeAreaInset(edge: .top, spacing: 0) { statusBanner?() }
@@ -273,7 +309,7 @@
     private func background(shown: Bool, windowWidth: CGFloat) -> some View {
       VStack(spacing: 0) {
         InspectorTopRow(model: model, paneId: chrome.inspector.paneId) {
-          toggle(.right, windowWidth: windowWidth)
+          chrome.toggle(.right, windowWidth: windowWidth)
         }
         .background { ChromeDragStrip() }
         InspectorPanel(model: model, state: $chrome.inspector, isOnScreen: shown && appearsActive)

@@ -103,6 +103,16 @@
         return (content.superview ?? content).hitTest(CGPoint(x: point.x, y: window.frame.height - point.y))
       }
 
+      /// Puts the keyboard on the control drawn at `id`.
+      @discardableResult func focus(_ id: String) throws -> NSResponder {
+        let host = screen.window.window
+        let drawn = try #require(self.frame(id), "no \(id)")
+        let view = try #require(try hit(CGPoint(x: drawn.midX, y: drawn.midY)))
+        #expect(host.makeFirstResponder(view), "\(id): \(type(of: view)) takes no keyboard")
+        #expect(host.firstResponder === view)
+        return view
+      }
+
       func close() { screen.close() }
     }
 
@@ -277,53 +287,77 @@
       let host = window.screen.window.window
       var composer: ComposerNSTextView? { SideKeyboard.composer(in: host.contentView) }
       try await window.screen.until("the composer") { composer != nil && window.actions != nil }
-      /// Puts the keyboard on the control drawn at `id`.
-      func focus(_ id: String) throws -> NSResponder {
-        let frame = try #require(window.frame(id), "no \(id)")
-        let view = try #require(try window.hit(CGPoint(x: frame.midX, y: frame.midY)))
-        #expect(host.makeFirstResponder(view), "\(id): \(type(of: view)) takes no keyboard")
-        #expect(host.firstResponder === view)
-        return view
-      }
-      _ = try focus("view-options")
+      try window.focus("view-options")
       try #require(window.actions).toggleSidebar()
       try await window.until("the closed sidebar", left: false, right: false)
       #expect(host.firstResponder === composer, "\(String(describing: host.firstResponder))")
       // Showing a side takes the keyboard from nothing.
-      let elsewhere = try focus("command-center")
+      let elsewhere = try window.focus("command-center")
       try #require(window.actions).toggleSidebar()
       try await window.until("the sidebar", left: true, right: false)
       #expect(host.firstResponder === elsewhere)
       // Nor does hiding a side that does not hold it: the middle's button keeps it.
       try #require(window.actions).toggleBackground()
       try await window.until("the panel", left: true, right: true)
-      let middle = try focus("command-center")
+      let middle = try window.focus("command-center")
       try #require(window.actions).toggleSidebar()
       try await window.until("the closed sidebar again", left: false, right: true)
       #expect(host.firstResponder === middle)
       // The panel's toggle button, pressed with the keyboard inside the panel.
-      _ = try focus("inspector-toggle")
+      try window.focus("inspector-toggle")
       try window.press("inspector-toggle")
       try await window.until("the closed panel", left: false, right: false)
       #expect(host.firstResponder === composer, "\(String(describing: host.firstResponder))")
       await model.disconnect()
     }
 
-    @Test func withNoComposerTheKeyboardStaysOnTheWindow() {
-      let window = NSWindow(
-        contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.borderless],
-        backing: .buffered, defer: true)
-      window.isReleasedWhenClosed = false
+    /// The environment form has the middle column, so there is no composer to hand the keyboard to.
+    @Test func withNoComposerTheKeyboardGoesToTheSearch() async throws {
+      let model = try await ListFixture.model()
+      let window = Window(model)
       defer { window.close() }
-      let side = NSTextView(frame: NSRect(x: 10, y: 10, width: 100, height: 20))
-      window.contentView?.addSubview(side)
-      #expect(window.makeFirstResponder(side))
-      var columns = WindowColumns(left: 240, right: nil, middle: 560)
-      #expect(SideKeyboard.holder(columns, windowWidth: 800, in: window) == .left)
-      columns = WindowColumns(left: nil, right: 300, middle: 500)
-      #expect(SideKeyboard.holder(columns, windowWidth: 800, in: window) == nil)
-      SideKeyboard.release(in: window)
-      #expect(window.firstResponder === window)
+      try await window.until("the sidebar", left: true, right: false)
+      model.openEnvironmentForm(id: ListFixture.b4app)
+      let host = window.screen.window.window
+      try await window.screen.until("the form") {
+        SideKeyboard.composer(in: host.contentView) == nil && window.actions != nil
+      }
+      try window.focus("view-options")
+      try #require(window.actions).toggleSidebar()
+      try await window.until("the closed sidebar", left: false, right: false)
+      try await passes(window)
+      let frame = try #require(window.frame("command-center"))
+      let search = try #require(try window.hit(CGPoint(x: frame.midX, y: frame.midY)))
+      #expect(search is NSControl)
+      #expect(host.firstResponder === search, "\(String(describing: host.firstResponder))")
+      await model.disconnect()
+    }
+
+    /// A side closed by no toggle: the window narrows and the panel gives way.
+    @Test func aSideThatGivesWayWithFocusInItHandsItOn() async throws {
+      let model = try await ListFixture.model()
+      open(left: true, right: true, in: model)
+      let window = Window(model)
+      defer { window.close() }
+      try await window.until("the columns", left: true, right: true)
+      let host = window.screen.window.window
+      try await window.screen.until("the composer") { SideKeyboard.composer(in: host.contentView) != nil }
+      try window.focus("inspector-toggle")
+      window.size.width = 800
+      try await window.until("the panel to give way", left: true, right: false)
+      try await passes(window)
+      #expect(
+        host.firstResponder === SideKeyboard.composer(in: host.contentView),
+        "\(String(describing: host.firstResponder))")
+      // And the menu's way: opening the panel here takes the sidebar's place.
+      try window.focus("view-options")
+      try #require(window.actions).toggleBackground()
+      try await window.until("the panel in the sidebar's place", left: false, right: true)
+      try await passes(window)
+      #expect(
+        host.firstResponder === SideKeyboard.composer(in: host.contentView),
+        "\(String(describing: host.firstResponder))")
+      await model.disconnect()
     }
 
     // MARK: Which sides show
