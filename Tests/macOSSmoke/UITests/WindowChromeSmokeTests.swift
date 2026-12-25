@@ -4,10 +4,14 @@ import XCTest
 /// The Mac window's three columns (`MacShell`) under real mouse events, in a window and in full screen:
 /// the top rows' buttons and the search answer clicks, a divider and an empty stretch of a top row
 /// follow a drag, and a double click there zooms (`docs/superpowers/specs/2026-12-25-mac-window-chrome-design.md`).
+///
+/// The windows are the suite's desktop size, 1000 by 600 in CI. The widths waited for are
+/// `WindowColumns`' at that size: both sides fit from 960, and the middle keeps 480.
 final class WindowChromeSmokeTests: XCTestCase {
   @MainActor func testTheTopRowAnswersARealHand() async throws {
     continueAfterFailure = false
-    let (app, _) = try await launch(width: 1200, height: 800)
+    let desktop = try desktopSize()
+    let (app, _) = try await launch(width: desktop.width, height: desktop.height)
     let window = app.windows.firstMatch
     let sidebar = app.descendants(matching: .any)["sidebar-column"]
     let panel = app.descendants(matching: .any)["inspector-panel"]
@@ -18,14 +22,8 @@ final class WindowChromeSmokeTests: XCTestCase {
 
     app.buttons.matching(identifier: "thread-row").firstMatch.click()
     try requireElement(app.textViews["composer"], in: app)
-    click(app.buttons["inspector-toggle"])
-    try requireElement(panel, in: app)
-    XCTAssertEqual(window.frame.width, 1200, accuracy: 1, "opening a side resized the window")
-    snap(app, "both-sides")
-
-    try await threadActions(app)
-
-    // The sidebar's divider.
+    // The sidebar's divider, while the panel is closed: it then reaches 400 at any width from 880, but
+    // with both sides open in a 1000 pt window the middle is already at 480 and it cannot widen.
     let divider = app.descendants(matching: .any)["sidebar-resize"]
     let grip = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
     let before = sidebar.frame.width
@@ -38,14 +36,31 @@ final class WindowChromeSmokeTests: XCTestCase {
     divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).doubleClick()
     try await wait("the sidebar's own width again") { abs(sidebar.frame.width - 240) <= 1 }
 
-    // An empty stretch of the middle's row.
+    // The panel takes 300, or what the sidebar's 240 and the middle's 480 leave: 280 of 1000.
+    click(app.buttons["inspector-toggle"])
+    try requireElement(panel, in: app)
+    let middle = app.descendants(matching: .any)["thread-column"]
+    let panelWidth = min(300, CGFloat(desktop.width) - 240 - 480)
+    try await wait("the middle beside a \(panelWidth) pt panel") {
+      abs(middle.frame.width - (CGFloat(desktop.width) - 240 - panelWidth)) <= 1
+    }
+    XCTAssertEqual(
+      window.frame.width, CGFloat(desktop.width), accuracy: 1, "opening a side resized the window")
+    snap(app, "both-sides")
+
+    try await threadActions(app)
+
+    // An empty stretch of the middle's row, there and back: a 1000 pt window moved 80 pt hangs off CI's
+    // display.
     let origin = window.frame.origin
-    let empty = emptyStretch(app)
-    empty.press(
-      forDuration: 0.1, thenDragTo: empty.withOffset(CGVector(dx: 80, dy: 0)), withVelocity: .slow,
-      thenHoldForDuration: 0.2)
-    try await wait("the window to follow the drag") { abs(window.frame.minX - origin.x - 80) <= 3 }
-    XCTAssertEqual(window.frame.minY, origin.y, accuracy: 3)
+    for (dx, x) in [(80.0, origin.x + 80), (-80.0, origin.x)] {
+      let empty = emptyStretch(app)
+      empty.press(
+        forDuration: 0.1, thenDragTo: empty.withOffset(CGVector(dx: dx, dy: 0)), withVelocity: .slow,
+        thenHoldForDuration: 0.2)
+      try await wait("the window to follow the drag to \(x)") { abs(window.frame.minX - x) <= 3 }
+      XCTAssertEqual(window.frame.minY, origin.y, accuracy: 3)
+    }
 
     // Full screen, and back.
     let resting = window.buttons[XCUIIdentifierCloseWindow].frame
@@ -77,7 +92,7 @@ final class WindowChromeSmokeTests: XCTestCase {
       throw XCTSkip("This Mac's title bar double click is set to \(action)")
     }
     continueAfterFailure = false
-    let (app, _) = try await launch(width: 900, height: 620)
+    let (app, _) = try await launch(width: 900, height: 600)
     let window = app.windows.firstMatch
     let resting = window.frame
     emptyStretch(app).doubleClick()
@@ -91,7 +106,8 @@ final class WindowChromeSmokeTests: XCTestCase {
   /// The View menu's two items, by their words and by their shortcuts, and no other sidebar item.
   @MainActor func testTheViewMenuShowsAndHidesTheSides() async throws {
     continueAfterFailure = false
-    let (app, _) = try await launch(width: 1200, height: 700)
+    let desktop = try desktopSize()
+    let (app, _) = try await launch(width: desktop.width, height: desktop.height)
     let sidebar = app.descendants(matching: .any)["sidebar-column"]
     let panel = app.descendants(matching: .any)["inspector-panel"]
     let view = app.menuBars.menuBarItems["View"]
@@ -160,6 +176,15 @@ final class WindowChromeSmokeTests: XCTestCase {
   /// By position: the pointer lands where the element is drawn, whatever accessibility makes of it.
   @MainActor private func click(_ element: XCUIElement) {
     element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+  }
+
+  /// The size `RecoverySmokeTests` uses: 1200 by 600, and 1000 by 600 on CI's 1024 pt wide display.
+  private func desktopSize() throws -> (width: Int, height: Int) {
+    let env = ProcessInfo.processInfo.environment
+    let width = try XCTUnwrap(Int(env["SMOKE_DESKTOP_WIDTH"] ?? "1200"))
+    let height = try XCTUnwrap(Int(env["SMOKE_DESKTOP_HEIGHT"] ?? "600"))
+    guard width >= 1000, height >= 600 else { throw NSError(domain: "SmokeAssertion", code: 5) }
+    return (width, height)
   }
 
   @MainActor private func launch(width: Int, height: Int) async throws -> (XCUIApplication, SmokeFixture) {

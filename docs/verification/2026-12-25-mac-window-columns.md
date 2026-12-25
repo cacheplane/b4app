@@ -55,6 +55,6 @@ The smoke harness (the real `WorkspaceRootView` over the fixture host) was opene
 2. Drag the window by the empty top row, and double-click it.
 3. Drag both dividers with a long thread open, looking at the cursor. At about 1,000 pt with both sides open, narrow the left and widen it again: it may stay at 220.
 4. Toggle both sides and watch the slide, then with Reduce Motion on.
-5. Run `./Scripts/test-macos-smoke.sh` and give the password it asks for; or CI's run is its first.
+5. Run `./Scripts/test-macos-smoke.sh SDK_STAT_CACHE_ENABLE=NO` and give the password it asks for; or CI's run is its first. Without that setting the first build here hung on `clang-stat-cache`; it built only with it.
 
 Not looked at by anyone: the first click while another app is in front, VoiceOver, Increase Contrast, a second window, a second display, and other macOS versions.
