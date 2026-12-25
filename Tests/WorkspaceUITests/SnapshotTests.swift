@@ -1505,6 +1505,40 @@ private final class BackgroundWindow: NSWindow {
     #endif
   }
 
+  /// The whole Mac window at each width, with every pair of wanted sides that draws differently there: under
+  /// 960 pt both do not fit, and wanting both is wanting the left. The traffic lights are the system's and
+  /// are not drawn.
+  @Test(arguments: [740.0, 900, 960, 1200, 1800])
+  func macWindowAtEachWidth(_ width: Double) async throws {
+    #if os(macOS)
+      let transport = ScriptedTransport()
+      let thread = taskThread(running: 3, failed: 1)
+      let model = try await ListFixture.model(transport, extra: [thread])
+      model.account = WorkspaceAccount(username: "blove", displayName: "Brian Love")
+      let scripted = detail([
+        ask("u1", "Start the dev server and tell me the URL."), step("c1", "npm install"),
+        message("a1", "The dev server is running at http://localhost:5173/."),
+      ])
+      transport.setRead(
+        ThreadRead.Result(
+          thread: thread, turns: scripted.detail.turns, items: scripted.detail.items, requests: [],
+          backgroundTasks: taskRows()))
+      await model.openThread(id: "tasks")
+      try #require(model.detail?.backgroundTasks.count == 7)
+      let size = CGSize(width: width, height: 760)
+      for (left, right) in [(true, true), (true, false), (false, true), (false, false)] {
+        if left, right, !WindowColumns.fitsBoth(width) { continue }
+        SidebarState(isOpen: left).save(to: model.preferences)
+        InspectorState(isOpen: right).save(to: model.preferences)
+        let sides = left ? (right ? "both" : "left") : (right ? "right" : "none")
+        try await render(
+          "macWindow-\(Int(width))-\(sides)", size: size, window: CGSize(width: width, height: 900)
+        ) { MacShell(model: model) }
+      }
+      await model.disconnect()
+    #endif
+  }
+
   /// The right column's toggle's three faces: the working ring and a count, the glyph with a red dot (a
   /// failure first, beside a running task), and the glyph alone; closed, then open.
   @Test func inspectorButtonFaces() async throws {

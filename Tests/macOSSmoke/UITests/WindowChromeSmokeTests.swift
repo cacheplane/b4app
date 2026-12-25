@@ -1,0 +1,201 @@
+import AppKit
+import XCTest
+
+/// The Mac window's three columns (`MacShell`) under real mouse events, in a window and in full screen:
+/// the top rows' buttons and the search answer clicks, a divider and an empty stretch of a top row
+/// follow a drag, and a double click there zooms (`docs/superpowers/specs/2026-12-25-mac-window-chrome-design.md`).
+final class WindowChromeSmokeTests: XCTestCase {
+  @MainActor func testTheTopRowAnswersARealHand() async throws {
+    continueAfterFailure = false
+    let (app, _) = try await launch(width: 1200, height: 800)
+    let window = app.windows.firstMatch
+    let sidebar = app.descendants(matching: .any)["sidebar-column"]
+    let panel = app.descendants(matching: .any)["inspector-panel"]
+    let lights = window.buttons[XCUIIdentifierCloseWindow].frame
+    XCTAssertEqual(lights.midY - window.frame.minY, 26, accuracy: 1, "the traffic lights' centre")
+
+    try await toggleAndSearch(app, "in a window")
+
+    app.buttons.matching(identifier: "thread-row").firstMatch.click()
+    try requireElement(app.textViews["composer"], in: app)
+    click(app.buttons["inspector-toggle"])
+    try requireElement(panel, in: app)
+    XCTAssertEqual(window.frame.width, 1200, accuracy: 1, "opening a side resized the window")
+    snap(app, "both-sides")
+
+    try await threadActions(app)
+
+    // The sidebar's divider.
+    let divider = app.descendants(matching: .any)["sidebar-resize"]
+    let grip = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+    let before = sidebar.frame.width
+    XCTAssertEqual(before, 240, accuracy: 1)
+    grip.press(
+      forDuration: 0.1, thenDragTo: grip.withOffset(CGVector(dx: 100, dy: 0)), withVelocity: .slow,
+      thenHoldForDuration: 0.2)
+    try await wait("the sidebar to be 340 wide") { abs(sidebar.frame.width - 340) <= 2 }
+    snap(app, "sidebar-dragged")
+    divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).doubleClick()
+    try await wait("the sidebar's own width again") { abs(sidebar.frame.width - 240) <= 1 }
+
+    // An empty stretch of the middle's row.
+    let origin = window.frame.origin
+    let empty = emptyStretch(app)
+    empty.press(
+      forDuration: 0.1, thenDragTo: empty.withOffset(CGVector(dx: 80, dy: 0)), withVelocity: .slow,
+      thenHoldForDuration: 0.2)
+    try await wait("the window to follow the drag") { abs(window.frame.minX - origin.x - 80) <= 3 }
+    XCTAssertEqual(window.frame.minY, origin.y, accuracy: 3)
+
+    // Full screen, and back.
+    let resting = window.buttons[XCUIIdentifierCloseWindow].frame
+    let size = window.frame.size
+    app.typeKey("f", modifierFlags: [.command, .control])
+    try await wait("full screen", timeout: .seconds(15)) { window.frame.width > size.width + 1 }
+    try await Task.sleep(for: .seconds(1))
+    snap(app, "full-screen")
+    try await toggleAndSearch(app, "in full screen")
+    click(app.buttons["inspector-toggle"])
+    XCTAssertTrue(panel.disappears(within: 5), "the panel's toggle in full screen")
+    click(app.buttons["inspector-toggle"])
+    try requireElement(panel, in: app)
+    app.typeKey("f", modifierFlags: [.command, .control])
+    try await wait("the window again", timeout: .seconds(15)) {
+      abs(window.frame.width - size.width) <= 1 && abs(window.frame.height - size.height) <= 1
+    }
+    try await wait("the traffic lights in place") {
+      let now = window.buttons[XCUIIdentifierCloseWindow].frame
+      return abs(now.midX - resting.midX) <= 1 && abs(now.midY - resting.midY) <= 1
+    }
+    snap(app, "after-full-screen")
+  }
+
+  /// One double click zooms once and stays there; the next puts the window back. Only where the system's
+  /// title bar setting is its default, zoom.
+  @MainActor func testADoubleClickOnTheTopRowZoomsOnce() async throws {
+    if let action = UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick"), action != "Maximize" {
+      throw XCTSkip("This Mac's title bar double click is set to \(action)")
+    }
+    continueAfterFailure = false
+    let (app, _) = try await launch(width: 900, height: 620)
+    let window = app.windows.firstMatch
+    let resting = window.frame
+    emptyStretch(app).doubleClick()
+    try await wait("the window to zoom") { window.frame.width > resting.width + 50 }
+    try await Task.sleep(for: .seconds(1))
+    XCTAssertGreaterThan(window.frame.width, resting.width + 50, "the double click zoomed, then unzoomed")
+    emptyStretch(app).doubleClick()
+    try await wait("the window as it was") { abs(window.frame.width - resting.width) <= 2 }
+  }
+
+  /// The View menu's two items, by their words and by their shortcuts, and no other sidebar item.
+  @MainActor func testTheViewMenuShowsAndHidesTheSides() async throws {
+    continueAfterFailure = false
+    let (app, _) = try await launch(width: 1200, height: 700)
+    let sidebar = app.descendants(matching: .any)["sidebar-column"]
+    let panel = app.descendants(matching: .any)["inspector-panel"]
+    let view = app.menuBars.menuBarItems["View"]
+    view.click()
+    let titles = view.menuItems.allElementsBoundByIndex.map(\.title)
+    XCTAssertEqual(titles.filter { $0.contains("Sidebar") }, ["Hide Sidebar"], "\(titles)")
+    XCTAssertEqual(titles.filter { $0.contains("Background") }, ["Show Background"], "\(titles)")
+    snap(app, "view-menu")
+    view.menuItems["Show Background"].click()
+    try requireElement(panel, in: app)
+    app.typeKey("i", modifierFlags: [.command, .control])
+    XCTAssertTrue(panel.disappears(within: 5))
+    app.typeKey("s", modifierFlags: [.command, .control])
+    XCTAssertTrue(sidebar.disappears(within: 5))
+    view.click()
+    try requireElement(view.menuItems["Show Sidebar"], in: app)
+    view.menuItems["Show Sidebar"].click()
+    try requireElement(sidebar, in: app)
+  }
+
+  /// The sidebar's toggle and the search, clicked where they are drawn; the sidebar ends shown.
+  @MainActor private func toggleAndSearch(_ app: XCUIApplication, _ place: String) async throws {
+    let sidebar = app.descendants(matching: .any)["sidebar-column"]
+    let row = app.buttons.matching(identifier: "thread-row").firstMatch
+    let palette = app.descendants(matching: .any)["search-palette"]
+    click(app.buttons["sidebar-toggle"])
+    XCTAssertTrue(sidebar.disappears(within: 5), "the sidebar's toggle \(place)")
+    XCTAssertFalse(row.exists && row.isHittable, "a hidden row can be clicked \(place)")
+    snap(app, "sidebar-hidden \(place)")
+    click(app.buttons["sidebar-toggle"])
+    try requireElement(sidebar, in: app)
+    try await wait("the rows back \(place)") { row.exists && row.isHittable }
+    click(app.buttons["command-center"])
+    try requireElement(palette, in: app)
+    app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+    XCTAssertTrue(palette.disappears(within: 5))
+  }
+
+  /// The menu by the thread's title: beside it, and Rename and Delete each raise their alert.
+  @MainActor private func threadActions(_ app: XCUIApplication) async throws {
+    let actions = app.descendants(matching: .any)["thread-actions"].firstMatch
+    XCTAssertEqual(
+      actions.frame.midY, app.staticTexts["thread-title"].frame.midY, accuracy: 3, "the menu by the title")
+    for (item, title) in [("rename", "Rename thread"), ("delete", "Delete thread")] {
+      click(actions)
+      try requireElement(app.menuItems[item], in: app)
+      snap(app, "thread-actions")
+      app.menuItems[item].click()
+      let cancel = app.buttons["Cancel"].firstMatch
+      XCTAssertTrue(cancel.appears(within: 5), "\(title): no alert\n\(app.debugDescription)")
+      snap(app, "alert-\(item)")
+      cancel.click()
+      XCTAssertTrue(cancel.disappears(within: 5))
+    }
+  }
+
+  /// A point of the middle's top row with nothing on it, the sidebar showing: between its divider, which
+  /// ends 4 pt in, and the search, which begins 16 pt in at the nearest.
+  @MainActor private func emptyStretch(_ app: XCUIApplication) -> XCUICoordinate {
+    let window = app.windows.firstMatch
+    let column = app.descendants(matching: .any)["thread-column"].frame
+    return window.coordinate(withNormalizedOffset: .zero).withOffset(
+      CGVector(dx: column.minX - window.frame.minX + 10, dy: 26))
+  }
+
+  /// By position: the pointer lands where the element is drawn, whatever accessibility makes of it.
+  @MainActor private func click(_ element: XCUIElement) {
+    element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+  }
+
+  @MainActor private func launch(width: Int, height: Int) async throws -> (XCUIApplication, SmokeFixture) {
+    let fixture = try await SmokeFixture.start(in: self)
+    addTeardownBlock { @MainActor in try await fixture.stop(in: self) }
+    let app = XCUIApplication()
+    addTeardownBlock { @MainActor in
+      if app.state == .runningForeground || app.state == .runningBackground { app.terminate() }
+    }
+    // Not held to its size: these journeys move and zoom the window, and take it to full screen.
+    app.launchEnvironment = [
+      "SMOKE_SOCKET": fixture.socket, "SMOKE_WIDTH": String(width), "SMOKE_HEIGHT": String(height),
+      "SMOKE_HOLD_SIZE": "0",
+    ]
+    try launchWithWindow(app)
+    try requireElement(app.buttons.matching(identifier: "thread-row").firstMatch, in: app, timeout: 30)
+    return (app, fixture)
+  }
+
+  @MainActor private func snap(_ app: XCUIApplication, _ name: String) {
+    let screenshot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+    screenshot.name = "window-chrome-\(name)"
+    screenshot.lifetime = .keepAlways
+    add(screenshot)
+  }
+
+  @MainActor private func wait(
+    _ what: String, timeout: Duration = .seconds(8), _ condition: @MainActor () async throws -> Bool
+  ) async throws {
+    let deadline = ContinuousClock.now + timeout
+    while !((try? await condition()) ?? false) {
+      guard ContinuousClock.now < deadline else {
+        XCTFail("Timed out waiting for \(what)")
+        throw NSError(domain: "SmokeAssertion", code: 6)
+      }
+      try await Task.sleep(for: .milliseconds(100))
+    }
+  }
+}
