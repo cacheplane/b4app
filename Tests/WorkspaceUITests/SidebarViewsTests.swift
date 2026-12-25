@@ -493,13 +493,13 @@
 
     /// A model whose one thread waits on a command approval, with its brief read.
     private static func briefed(
-      _ transport: ScriptedTransport = ScriptedTransport()
+      _ transport: ScriptedTransport = ScriptedTransport(), command: String = "npm test"
     ) async throws -> (WorkspaceModel, ConversationThread) {
       let thread = ListFixture.approving
       let request = RuntimeRequest(
         id: "r1", nativeRequestId: "n-r1", threadId: thread.id, adapterGeneration: 1, kind: .commandApproval,
         state: .pending,
-        payload: ["answerable": true, "request": ["command": "npm test", "cwd": "/Users/dev/app"]],
+        payload: ["answerable": true, "request": ["command": .string(command), "cwd": "/Users/dev/app"]],
         createdAt: ListFixture.stamp(50), updatedAt: ListFixture.stamp(50))
       transport.set(
         connections: [Connection(id: "c1", kind: .codex, label: "Codex", target: "codex", status: .ready)],
@@ -761,6 +761,8 @@
           .init(footer: [.init(kind: .host, text: "The background agent is on.", actionTitle: "Open")])
         ),
         ("it goes", .init()),
+        ("the list is hidden", .init(hidden: true)),
+        ("it is back in view", .init()),
       ]
       var at = Date(timeIntervalSince1970: 1_800_000_000)
       var hold = AnswerHold()
@@ -777,9 +779,8 @@
       }
     }
 
-    /// What the phone's hold watches and the Mac's does not: the sync banner's words, the line about the
-    /// link, the width and text size, which move every button without changing a word, and the cards'
-    /// titles.
+    /// The room the list has, which moves every button without changing a word, and what only the phone's
+    /// hold watches: the sync banner's words, the line about the link, the text size and the cards' titles.
     @Test func aBannerChangingItsWordsHoldsTheAnswers() {
       let list = Self.watched(["card-a"], ["card-a": Self.approval("r1")])
       let upright = ListRoom(width: 402, scale: 1)
@@ -1067,6 +1068,110 @@
       await model.disconnect()
     }
 
+    // MARK: A sidebar of any width
+
+    /// Whether the card offers Allow once, held or not.
+    private static func offersAllow(_ screen: HostedScreen) -> Bool {
+      screen.element("thread-card")?.customActions.contains { $0.name == "Allow once" } == true
+    }
+
+    /// A command the default sidebar cuts, which gets no Allow once, is shown whole and answered in a wide
+    /// one; in the pass that narrows the list again, before anything else runs, Allow once is gone.
+    @Test func aWiderSidebarShowsALongerCommandWhole() async throws {
+      let transport = ScriptedTransport()
+      let command = "./" + String(repeating: "a", count: 28)
+      let (model, _) = try await Self.briefed(transport, command: command)
+      let side = Side()
+      let screen = HostedScreen(SideProbe(model: model, side: side), size: SideProbe.size)
+      defer { screen.close() }
+      try await screen.until("the narrow card") { screen.has("thread-card") }
+      let drawn = Date.now.addingTimeInterval(0.3)
+      try await screen.until("a few passes") { Date.now > drawn }
+      #expect(!Self.offersAllow(screen))
+      side.width = 400
+      try await screen.until("Allow once in the wide list") { Self.offersAllow(screen) }
+      // Never drawn narrow with the wide list's line, which would be cut beside Allow once.
+      side.width = 240
+      var cut = false
+      try screen.layout("the narrow list") {
+        guard let card = screen.frame("thread-card"), card.width < 240 else { return false }
+        if Self.offersAllow(screen) { cut = true }
+        return !Self.offersAllow(screen)
+      }
+      #expect(!cut)
+      await model.disconnect()
+    }
+
+    /// The pass that changes the list's width holds the answers, each change starts the second again, and
+    /// a card whose lines stay the same has its answers back a second after the last one.
+    @Test func resizingTheSidebarHoldsTheAnswers() async throws {
+      let transport = ScriptedTransport()
+      transport.script(.requestRespond, [.hold])
+      let (model, _) = try await Self.briefed(transport)
+      let side = Side()
+      let screen = HostedScreen(SideProbe(model: model, side: side), size: SideProbe.size)
+      defer { screen.close() }
+      try await screen.until("live answers") { Self.offersAllow(screen) && !side.peek.listHeld }
+
+      side.width = 250
+      try screen.layout("the first change") { side.peek.listHeld }
+      #expect(try Self.perform("Allow once", in: screen))
+      #expect(await !Self.answerStarted(model, transport))
+
+      var last = Date.now
+      for width in stride(from: CGFloat(260), through: 400, by: 10) {
+        side.width = width
+        last = .now
+        let next = last.addingTimeInterval(0.1)
+        try await screen.until("the next step") { Date.now > next }
+        #expect(side.peek.listHeld, "\(width)")
+      }
+      try await screen.until("the answers are live again") { Self.offersAllow(screen) && !side.peek.listHeld }
+      let waited = Date.now.timeIntervalSince(last)
+      #expect(waited >= AnswerHold.interval)
+      // Not a second hold for the columns a wider list has: no line of this card changed.
+      #expect(waited < 2 * AnswerHold.interval, "\(waited)")
+      await model.disconnect()
+    }
+
+    /// A hidden list that comes back is held for a second from then.
+    @Test func aListBackInViewIsHeldForASecond() async throws {
+      let transport = ScriptedTransport()
+      transport.script(.requestRespond, [.hold])
+      let (model, _) = try await Self.briefed(transport)
+      let side = Side()
+      side.shown = false
+      let screen = HostedScreen(SideProbe(model: model, side: side), size: SideProbe.size)
+      defer { screen.close() }
+      try await screen.until("live answers") { Self.offersAllow(screen) && !side.peek.listHeld }
+      side.shown = true
+      let back = Date.now
+      try screen.layout("the list in view") { side.peek.listHeld }
+      #expect(try Self.perform("Allow once", in: screen))
+      #expect(await !Self.answerStarted(model, transport))
+      try await screen.until("the answers are live again") { Self.offersAllow(screen) && !side.peek.listHeld }
+      #expect(Date.now.timeIntervalSince(back) >= AnswerHold.interval)
+      await model.disconnect()
+    }
+
+    /// The divider's own step, in the real window: the wider list closes its row's popover.
+    @Test func aWidthChangeClosesThePopover() async throws {
+      let model = try await ListFixture.model()
+      let peek = SidebarPeek()
+      let size = CGSize(width: 1000, height: 640)
+      let screen = HostedScreen(MacShell(model: model).environment(peek), size: size)
+      defer { screen.close() }
+      try await screen.until("the rows") { peek.rowFrames["quiet"] != nil }
+      let before = try #require(screen.frame("sidebar-column")).width
+      peek.hover.toggle("quiet", selected: nil)
+      #expect(peek.hover.shown == "quiet")
+      let divider = try #require(screen.element("sidebar-resize"))
+      _ = divider.object.accessibilityPerformIncrement?()
+      try await screen.until("the wider list") { screen.frame("sidebar-column")?.width == before + 20 }
+      try await screen.until("the popover to close") { peek.hover.shown == nil }
+      await model.disconnect()
+    }
+
     /// The layout's cards, each measured as the sidebar draws it, and the 6 pt between them.
     private static func cardsHeight(_ model: WorkspaceModel, _ layout: SidebarLayout) -> CGFloat {
       var heights: [CGFloat] = []
@@ -1091,6 +1196,26 @@
           .frame(width: LLA.Metrics.sidebarWidth))
       host.layoutSubtreeIfNeeded()
       return host.fittingSize.height
+    }
+  }
+
+  /// The width and the showing that `SideProbe` gives the sidebar, as a window's left column does.
+  @MainActor @Observable private final class Side {
+    var width = LLA.Metrics.sidebarWidth
+    var shown = true
+    /// The window's popover, which the list tells whether its answers are held.
+    let peek = SidebarPeek()
+  }
+
+  private struct SideProbe: View {
+    static let size = CGSize(width: 420, height: 500)
+    let model: WorkspaceModel
+    let side: Side
+
+    var body: some View {
+      SidebarView(model: model).environment(\.sidebarShown, side.shown).environment(side.peek)
+        .frame(width: side.width)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
   }
 

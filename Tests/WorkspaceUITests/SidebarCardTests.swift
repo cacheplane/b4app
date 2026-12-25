@@ -301,6 +301,48 @@
       }
     }
 
+    @Test func theChipNeverHasMoreThan32Columns() {
+      #expect(SidebarList.columns(width: 240, scale: 1, metrics: .mac) == 25)
+      #expect(SidebarList.columns(width: 400, scale: 1, metrics: .mac) == 32)
+      #expect(CardContent.phoneChipColumns == 32)
+    }
+
+    /// At every width the sidebar can have, a full line of the chip's columns fits the chip on one line.
+    @Test func noChipLineIsCutAtAnyWidth() {
+      for width in stride(from: WindowColumns.leftRange.lowerBound, through: 400, by: 10) {
+        let columns = SidebarList.columns(width: width, scale: 1, metrics: .mac)
+        #expect((20...32).contains(columns), "\(width)")
+        let room = Self.textWidth + width - LLA.Metrics.sidebarWidth
+        for character in ["W", "@", "i"] {
+          let line = String(repeating: character, count: columns)
+          #expect(CardContent.chipWrap(line, columns: columns) == [line])
+          let free = Self.fitted(SidebarCard.chip(line, lines: [line]))
+          #expect(free.width <= room, "\(line) at \(width): \(free.width) in \(room)")
+        }
+      }
+    }
+
+    /// Contents wrapped for different columns are one content, and one face, while the card draws the same.
+    @Test func columnsThatChangeNoLineChangeNoContent() {
+      func content(_ chip: String?, _ columns: Int) -> CardContent {
+        CardContent(ask: "Run it?", chip: chip, columns: columns, buttons: [.review]).keptToItsLines
+      }
+      let commands = [
+        nil, "npm test", "swift test --filter Sidebar", "ab c d", String(repeating: "a", count: 30),
+      ]
+      for command in commands {
+        for columns in 1...32 {
+          let kept = content(command, columns)
+          let lines = command.flatMap { CardContent.chipWrap($0, columns: columns) }
+          #expect(kept.chipLines == lines, "\(command ?? "none") at \(columns)")
+          for other in 1...32 {
+            let same = lines == command.flatMap { CardContent.chipWrap($0, columns: other) }
+            #expect((kept == content(command, other)) == same, "\(command ?? "none"): \(columns), \(other)")
+          }
+        }
+      }
+    }
+
     /// Whatever `CardContent.of` offers Allow once for is drawn whole: the chip draws the rule's own
     /// lines, at most two of at most 24 characters, which joined by one space are the command. Any other
     /// command gets Review, and its chip is cut at two lines.

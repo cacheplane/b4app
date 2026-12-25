@@ -42,6 +42,9 @@ struct SidebarView: View {
     @State private var alerts = ThreadAlerts()
   #else
     @Environment(SidebarPeek.self) private var peek: SidebarPeek?
+    @Environment(\.sidebarShown) private var sidebarShown
+    /// The sidebar's width, once it has been laid out.
+    @State private var width: CGFloat?
   #endif
 
   private var collapsed: Binding<Set<String>> {
@@ -161,16 +164,18 @@ struct SidebarView: View {
           peek?.hover.dismiss()
         }
       }
+      .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }
     }
 
     /// The words of what the sidebar draws around the list and can change its place: the two notices and
     /// the error banner above it, and the footer's notices below. The tiles are not in it: their text is
     /// one line each, so their height never changes with their counts or the pressed one. A new view above
-    /// the list belongs here too.
+    /// the list belongs here too. With them, the sidebar's width and whether it is hidden.
     private var aroundTheList: SidebarList.Around {
       SidebarList.Around(
         accountNotice: model.accountNotice, listNotice: model.listNotice, error: model.sidebarError(),
-        footer: AccountNotices.shown(in: model))
+        footer: AccountNotices.shown(in: model), room: width.map { ListRoom(width: $0, scale: 1) },
+        hidden: !sidebarShown)
     }
   #else
     /// Changes `presence`, and with it what goes by the list being covered: the list that is held, from

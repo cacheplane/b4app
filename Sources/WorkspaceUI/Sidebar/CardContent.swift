@@ -101,8 +101,8 @@ extension CardContent {
   /// The longest question, in characters, whose choices are offered on the card.
   static let choiceQuestionLimit = 120
 
-  /// The chip's width in characters on the Mac, the most it has on the phone, where the card's width
-  /// decides (`SidebarMetrics.chipColumns`), and its most lines.
+  /// The chip's width in characters in the Mac's popover, the most it has on a card, where the list's
+  /// width decides on both platforms (`SidebarMetrics.chipColumns`), and its most lines.
   static let chipColumns = 24
   static let phoneChipColumns = 32
   static let chipLineLimit = 2
