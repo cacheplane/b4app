@@ -718,12 +718,7 @@ impl Link {
                     // A thread new to the set is caught up anyway.
                     refresh.retain(|thread| told.contains(thread));
                     if now != told || !refresh.is_empty() {
-                        let watching = RelayMessage::Watching {
-                            thread_ids: now.clone(),
-                            refresh,
-                        };
-                        let RelayMessage::Watching{thread_ids,refresh}=watching else {unreachable!()};
-                        told=admitted!(self.write_watching(socket,thread_ids,refresh).await);
+                        told = admitted!(self.write_watching(socket, now.clone(), refresh).await);
                     }
                 }
                 incoming = socket.recv() => {

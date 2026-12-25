@@ -141,9 +141,6 @@ public final class AccountScope: Sendable {
   /// Whether `close()` has begun.
   public var isClosing: Bool { gate.isClosing }
 
-  /// Read-only view of the existing admission counter; does not enter or leave the scope.
-  var admittedWorkCount: Int { gate.inside }
-
   /// Admit one piece of work to the scope; throws `signed_out` once it is closing. Pair with `leave()`.
   public func enter() throws { try gate.enter() }
   public func leave() { gate.leave() }

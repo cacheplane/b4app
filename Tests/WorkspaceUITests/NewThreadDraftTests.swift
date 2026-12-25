@@ -609,7 +609,7 @@ enum Phone {
     let model = try await Phone.macModel(transport)
     let draft = NewThreadDraft(model: model, environmentId: nil)
     func rows() -> [PlacePalette.Row] {
-      PlacePalette.rows(draft.environments, filter: "", place: draft.palettePlace)
+      PlacePalette.rows(draft.environments, place: draft.palettePlace)
     }
     #expect(rows().filter(\.indented).map(\.title) == ["atlas", "atlas-docs"])
 
@@ -1524,9 +1524,7 @@ enum Phone {
     inP2.environmentId = "p2"
     inP2.context = "/work/borealis"
     let model = try await Phone.macModel(ScriptedTransport(), threads: [loose, inP1, inP2])
-    let text = { (thread: ConversationThread) in
-      ComposerPickerRow(model: model, .thread(thread)).placeText(thread)
-    }
+    let text = { (thread: ConversationThread) in ComposerSummary.placeText(thread, in: model) }
     #expect(text(loose) == "No folder")
     #expect(text(inP1) == "Atlas · atlas-docs")
     #expect(text(inP2) == "Borealis")

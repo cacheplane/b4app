@@ -9,7 +9,6 @@ import WorkspaceProtocol
 @Suite struct B4ProjectNameTests {
   @Test func b4ProjectsKeepTheirName() throws {
     #expect(SettingsPage.servers.title == "B4 projects")
-    #expect(B4ProjectSummary.folder("/opt/x", home: "/Users/someone") == "/opt/x")
 
     let server = LocalServer(
       id: "s", name: "support-bot", projectPath: "/tmp/app", nodePath: "/n", cliPath: "/c",

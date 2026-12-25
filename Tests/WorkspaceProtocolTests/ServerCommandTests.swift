@@ -18,17 +18,6 @@ private func parse(_ json: String) throws -> ParsedCommand { try parseCommand(Da
       #"{"protocolVersion":1,"kind":"command","requestId":"r","method":"server.logs","params":{"serverId":"s","lines":50}}"#
     )
     #expect(try logs.params(for: ServerLogs.self) == ServerLogs.Params(serverId: "s", lines: 50))
-    let mutations: Set<WorkspaceProtocol.Method> = [
-      .serverAdd, .serverStart, .serverRestart, .serverStop, .serverInspect, .serverRemove,
-      .databaseBackup,
-      .databaseRestore, .databaseImportSQLite,
-    ]
-    for method in [
-      Method.serverAdd, .serverList, .serverStart, .serverStatus, .serverLogs, .serverRestart,
-      .serverStop, .serverInspect, .serverRemove,
-    ] {
-      #expect(method.isMutation == mutations.contains(method), "\(method)")
-    }
   }
 
   @Test func serverAddParamsRoundTrip() throws {

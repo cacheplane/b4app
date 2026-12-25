@@ -43,11 +43,11 @@ public final class UnixSocketTransport: WorkspaceTransport, Sendable {
         // Connection errors end the stream; the client reports endpoint_unavailable.
       }
       continuation.finish()
+      await box.finish()
       await lifecycleObserver?(.readerFinished)
     }
     self.readerTask = task
     guard let writer = await box.waitForWriter() else {
-      task.cancel()
       throw WorkspaceError(.endpointUnavailable, "Socket closed before it became writable.")
     }
     self.outbound = writer
@@ -217,10 +217,11 @@ private actor TransportLifecycle {
 }
 
 /// Hands the outbound writer from inside `executeThenClose` to the transport.
-private actor WriterBox {
+actor WriterBox {
   private var writer: NIOAsyncChannelOutboundWriter<ByteBuffer>?
   private var waiters: [CheckedContinuation<NIOAsyncChannelOutboundWriter<ByteBuffer>?, Never>] = []
   private var finished = false
+  var hasPendingWaiter: Bool { !waiters.isEmpty }
 
   func set(_ writer: NIOAsyncChannelOutboundWriter<ByteBuffer>) {
     self.writer = writer
@@ -233,6 +234,13 @@ private actor WriterBox {
     if let writer { return writer }
     if finished { return nil }
     return await withCheckedContinuation { waiters.append($0) }
+  }
+
+  func finish() {
+    finished = true
+    let waiting = waiters
+    waiters = []
+    for waiter in waiting { waiter.resume(returning: writer) }
   }
 }
 

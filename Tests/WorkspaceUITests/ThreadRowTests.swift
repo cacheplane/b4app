@@ -83,14 +83,12 @@ import WorkspaceProtocol
 /// The row's task marker: one accessory by `TaskBadge`, and what VoiceOver says.
 @Suite @MainActor struct ThreadRowTaskTests {
   private func thread(running: Int = 0, failed: Int = 0, quiet: Bool = true) -> ConversationThread {
-    var thread = ConversationThread(
+    ConversationThread(
       id: "t", connectionId: "c1", nativeThreadId: "n", title: "T", createdAt: "2026-12-01T00:00:00Z",
       updatedAt: "2026-12-01T00:00:00Z", readTurnId: quiet ? "u" : nil,
       activity: ThreadActivity(
         latestTurnId: "u", latestTurnStatus: .terminal, latestTurnOutcome: .completed,
         runningTasks: running, failedTasks: failed, lastActivityAt: "2026-12-01T00:00:00Z"))
-    thread.activity?.runningTasks = running
-    return thread
   }
 
   private func model() async throws -> WorkspaceModel { try await ListFixture.model() }

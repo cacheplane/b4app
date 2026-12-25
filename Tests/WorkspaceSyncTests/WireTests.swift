@@ -83,10 +83,20 @@ import WorkspaceProtocol
   }
 
   @Test func fixtureRoundTripsWithoutLoss() throws {
-    let changes = try fixtureChanges()
+    let source = try Data(contentsOf: fixtureURL("changes.json"))
+    let changes = try JSONCoding.decoder.decode([SyncChange].self, from: source)
     let encoded = try JSONCoding.encoder.encode(changes)
     let decoded = try JSONCoding.decoder.decode([SyncChange].self, from: encoded)
     #expect(decoded == changes)
+    let originalValues = try JSONCoding.decoder.decode([JSONValue].self, from: source)
+    let encodedValues = try JSONCoding.decoder.decode([JSONValue].self, from: encoded)
+    #expect(originalValues.count == encodedValues.count)
+    for (original, roundTrip) in zip(originalValues, encodedValues) {
+      var fields = try #require(original.objectValue)
+      // The wire omits a null optional column, but must preserve every other fixture field.
+      if fields["column"] == .null { fields.removeValue(forKey: "column") }
+      #expect(roundTrip == .object(fields))
+    }
   }
 
   @Test func anUpdateWithJSONNullDecodesAsNullNotAbsent() throws {

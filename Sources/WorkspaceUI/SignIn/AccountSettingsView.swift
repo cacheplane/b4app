@@ -188,14 +188,18 @@ extension WorkspaceModel {
   /// Unlike onboarding, it never offers "Add your iPhone".
   public func updateFullName(_ name: String) async {
     guard FullName.isValid(name), !accountSettingsBusy else { return }
+    let generation = accountGeneration
+    let revision = accountStatusRevision
     accountSettingsBusy = true
-    defer { accountSettingsBusy = false }
+    defer { if generation == accountGeneration { accountSettingsBusy = false } }
     accountSettingsFailure = nil
     do {
       let status = try await accountCalls().completeProfile(FullName.trimmed(name))
+      guard generation == accountGeneration, revision == accountStatusRevision else { return }
       applyAccountStatus(status)
       await refreshAccount()
     } catch {
+      guard generation == accountGeneration, revision == accountStatusRevision else { return }
       accountSettingsFailure = AccountCopy.failure(for: WorkspaceError.from(error))
     }
   }
@@ -211,16 +215,19 @@ extension WorkspaceModel {
     using ceremony: any PasskeyCeremony, apple: any AppleCeremony, code: String? = nil
   ) async {
     guard !accountSettingsBusy else { return }
-    accountSettingsBusy = true
-    defer { accountSettingsBusy = false }
-    accountSettingsFailure = nil
     let generation = accountGeneration
+    accountSettingsBusy = true
+    defer { if generation == accountGeneration { accountSettingsBusy = false } }
+    accountSettingsFailure = nil
     do {
       let calls = try accountCalls()
       let stepUp = try await stepUp(for: .addPasskey, code: code, passkey: ceremony, apple: apple)
+      guard generation == accountGeneration else { return }
       let begun = try await calls.addPasskeyBegin(stepUp: stepUp)
+      guard generation == accountGeneration else { return }
       stepUpCodeOffer = nil
       let attestation = try await ceremony.register(begun.registration)
+      guard generation == accountGeneration else { return }
       let added: AccountIdentity
       do {
         added = try await calls.addPasskeyFinish(
@@ -237,13 +244,17 @@ extension WorkspaceModel {
     } catch is CancellationError {
       return
     } catch is PasskeysNotSetUp {
+      guard generation == accountGeneration else { return }
       accountSettingsFailure = SignInCopy.passkeysNotSetUp
     } catch is PasskeyAlreadyOnDevice {
+      guard generation == accountGeneration else { return }
       // The device refused before making anything: there is no new passkey to report.
       accountSettingsFailure = SignInCopy.passkeyAlreadyOnDevice
     } catch is PasskeySheetFailed {
+      guard generation == accountGeneration else { return }
       accountSettingsFailure = SignInCopy.passkeySheetFailed
     } catch let error as AppRegisteredElsewhere {
+      guard generation == accountGeneration else { return }
       accountSettingsFailure = SignInCopy.appRegisteredElsewhere(count: error.count)
     } catch {
       await accountChangeFailed(error, generation: generation)
@@ -276,25 +287,30 @@ extension WorkspaceModel {
     using ceremony: any AppleCeremony, passkey: any PasskeyCeremony, code: String? = nil
   ) async {
     guard !accountSettingsBusy else { return }
-    accountSettingsBusy = true
-    defer { accountSettingsBusy = false }
-    accountSettingsFailure = nil
     let generation = accountGeneration
+    accountSettingsBusy = true
+    defer { if generation == accountGeneration { accountSettingsBusy = false } }
+    accountSettingsFailure = nil
     do {
       let linked: AccountIdentity
       let calls = try accountCalls()
       let stepUp = try await stepUp(for: .connectApple, code: code, passkey: passkey, apple: ceremony)
+      guard generation == accountGeneration else { return }
       switch calls {
       case .host(let host):
         let begun = try await host.appleLinkBegin(stepUp: stepUp)
+        guard generation == accountGeneration else { return }
         stepUpCodeOffer = nil
         guard let credential = try await ceremony.nativeSignIn(nonce: begun.nonce) else { return }
+        guard generation == accountGeneration else { return }
         linked = try await host.linkApple(credential, ceremonyId: begun.ceremonyId)
       case .coordinator(let client):
         let start = try await client.request(
           AccountAppleLinkStart.self, AccountStepUpParams(stepUp: stepUp), options: Self.signInCall)
+        guard generation == accountGeneration else { return }
         stepUpCodeOffer = nil
         let handoff = try await Self.webHandoff(ceremony, url: start.url, callback: start.callback)
+        guard generation == accountGeneration else { return }
         linked = try await client.request(
           AccountAppleLinkFinish.self, AccountAppleLinkFinish.Params(handoff: handoff),
           options: Self.accountCall()
@@ -307,8 +323,10 @@ extension WorkspaceModel {
     } catch is CancellationError {
       return
     } catch is PasskeySheetFailed {
+      guard generation == accountGeneration else { return }
       accountSettingsFailure = SignInCopy.passkeySheetFailed
     } catch let error as AppRegisteredElsewhere {
+      guard generation == accountGeneration else { return }
       accountSettingsFailure = SignInCopy.appRegisteredElsewhere(count: error.count)
     } catch {
       await accountChangeFailed(error, generation: generation)
@@ -408,23 +426,26 @@ extension WorkspaceModel {
     guard let current = identities, current.count > 1, current.contains(where: { $0.id == id }),
       !accountSettingsBusy
     else { return }
-    accountSettingsBusy = true
-    defer { accountSettingsBusy = false }
-    accountSettingsFailure = nil
     let generation = accountGeneration
+    accountSettingsBusy = true
+    defer { if generation == accountGeneration { accountSettingsBusy = false } }
+    accountSettingsFailure = nil
     do {
       let stepUp = try await stepUp(for: .removeIdentity(id: id), code: code, passkey: passkey, apple: apple)
-      let left = try await accountCalls().removeIdentity(id, stepUp: stepUp)
-      stepUpCodeOffer = nil
       guard generation == accountGeneration else { return }
+      let left = try await accountCalls().removeIdentity(id, stepUp: stepUp)
+      guard generation == accountGeneration else { return }
+      stepUpCodeOffer = nil
       identities = left
     } catch is SignInCanceled {
       return
     } catch is CancellationError {
       return
     } catch is PasskeySheetFailed {
+      guard generation == accountGeneration else { return }
       accountSettingsFailure = SignInCopy.passkeySheetFailed
     } catch let error as AppRegisteredElsewhere {
+      guard generation == accountGeneration else { return }
       accountSettingsFailure = SignInCopy.appRegisteredElsewhere(count: error.count)
     } catch {
       guard generation == accountGeneration else { return }
@@ -454,15 +475,17 @@ extension WorkspaceModel {
     guard let accountId, accountId == accountStatus?.account?.id, canDeleteAccount(typed: typed),
       !deleteInFlight
     else { return }
+    let generation = accountGeneration
     deleteInFlight = true
-    defer { deleteInFlight = false }
+    defer { if generation == accountGeneration { deleteInFlight = false } }
     deleteFailure = nil
     do {
       let stepUp = try await stepUp(
         for: .deleteAccount(accountId: accountId, typed: typed), code: code, passkey: passkey, apple: apple)
       // A switch while the sheet was up: the confirmation is the old account's, so nothing is sent.
-      guard accountId == accountStatus?.account?.id else { return }
+      guard generation == accountGeneration, accountId == accountStatus?.account?.id else { return }
       let status = try await accountCalls().deleteAccount(stepUp: stepUp)
+      guard generation == accountGeneration else { return }
       stepUpCodeOffer = nil
       applyAccountStatus(status)
     } catch is SignInCanceled {
@@ -470,12 +493,19 @@ extension WorkspaceModel {
     } catch is CancellationError {
       return
     } catch is PasskeySheetFailed {
+      guard generation == accountGeneration else { return }
       deleteFailure = SignInCopy.passkeySheetFailed
     } catch let error as AppRegisteredElsewhere {
+      guard generation == accountGeneration else { return }
       deleteFailure = SignInCopy.appRegisteredElsewhere(count: error.count)
     } catch {
       let failure = WorkspaceError.from(error)
       if failure.code == .internalError, failure.details?["database"] != nil {
+        // The coordinator may publish sign-out before it reports that the local drop failed.
+        guard
+          generation == accountGeneration
+            || (accountGeneration == generation + 1 && accountStatus?.state == .signedOut)
+        else { return }
         // Deleted at the hub, and signed out here; only the local drop failed. The Settings window
         // closes with the sign-out, so the sign-in screen says it.
         deleteFailure = AccountCopy.deletedLocalDataKept
@@ -484,6 +514,7 @@ extension WorkspaceModel {
         }
         return
       }
+      guard generation == accountGeneration else { return }
       deleteFailure = AccountCopy.failure(for: failure)
       if failure.code == .stepUpRequired { await refreshIdentities() }
     }

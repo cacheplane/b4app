@@ -467,6 +467,72 @@ private func sha256Hex(_ text: String) -> String {
     #expect(try await again.client.request(AccountStatus.self, EmptyParams()).state == .signedIn)
   }
 
+  @Test func anOperationFromAnOldAccountCannotReplayAfterLogout() async throws {
+    let rig = try await CommandRig.start()
+    defer { Task { await rig.close() } }
+    try await rig.signIn(newcomer)
+    let operationId = UUID().uuidString
+    let first = try await rig.client.request(
+      AccountCompleteProfile.self, AccountCompleteProfile.Params(fullName: "Ann Example"),
+      options: RequestOptions(operationId: operationId))
+    #expect(first.account?.displayName == "Ann Example")
+    _ = try await rig.logout()
+
+    let replay = await #expect(throws: WorkspaceError.self) {
+      _ = try await rig.client.request(
+        AccountCompleteProfile.self, AccountCompleteProfile.Params(fullName: "Ann Example"),
+        options: RequestOptions(operationId: operationId))
+    }
+    #expect(replay?.code == .signedOut)
+  }
+
+  @Test func aSignInRetryReplaysInItsNewAccountScope() async throws {
+    let rig = try await CommandRig.start()
+    defer { Task { await rig.close() } }
+    await rig.hub.fake.setSession(ann)
+    let begun = try await rig.client.request(AccountPasskeyBegin.self, EmptyParams())
+    let params = AccountPasskeyFinish.Params(
+      ceremonyId: begun.ceremonyId, assertion: ["id": "credential"])
+    let operationId = UUID().uuidString
+    let first = try await rig.client.request(
+      AccountPasskeyFinish.self, params, options: RequestOptions(operationId: operationId))
+    let replay = try await rig.client.request(
+      AccountPasskeyFinish.self, params, options: RequestOptions(operationId: operationId))
+    #expect(replay == first)
+    #expect(await rig.hub.fake.passkeyFinishes.count == 1)
+  }
+
+  @Test func concurrentRetriesOfOneMutationRunOnce() async throws {
+    let rig = try await CommandRig.start()
+    defer { Task { await rig.close() } }
+    try await rig.signIn(newcomer)
+    rig.hub.stick()
+    defer { rig.hub.unstick() }
+    let operationId = UUID().uuidString
+    let params = AccountCompleteProfile.Params(fullName: "Ann Example")
+    let first = Task {
+      try await rig.client.request(
+        AccountCompleteProfile.self, params,
+        options: RequestOptions(operationId: operationId))
+    }
+    try await eventually("first profile request to reach the hub") {
+      rig.hub.calls.filter { $0 == "setProfile" }.count == 1
+    }
+    let secondClient = try await UnixSocketTransport.client(path: rig.paths.socketPath)
+    defer { Task { await secondClient.close() } }
+    let second = Task {
+      try await secondClient.request(
+        AccountCompleteProfile.self, params,
+        options: RequestOptions(operationId: operationId))
+    }
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(rig.hub.calls.filter { $0 == "setProfile" }.count == 1)
+    rig.hub.unstick()
+    let (a, b) = try await (first.value, second.value)
+    #expect(a == b)
+    #expect(await rig.hub.fake.profiles.count == 1)
+  }
+
   /// Ruling 5: a restart mid-onboarding comes back in onboarding at once, while `/v1/me` has not
   /// answered, and never says "signed out" or "signed in" on the way; `/v1/me` then corrects it.
   @Test func aRestartMidOnboardingStaysInOnboarding() async throws {

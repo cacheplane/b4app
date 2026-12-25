@@ -211,9 +211,11 @@ fn is_role_race(error: &sqlx::Error) -> bool {
     match error {
         // 42710 duplicate_object, 23505 unique_violation (two creators), XX000 internal_error
         // ("tuple concurrently updated", two alterers).
-        sqlx::Error::Database(db) => {
-            matches!(db.code().as_deref(), Some("42710" | "23505" | "XX000"))
-        }
+        sqlx::Error::Database(db) => match db.code().as_deref() {
+            Some("42710" | "23505") => true,
+            Some("XX000") => db.message() == "tuple concurrently updated",
+            _ => false,
+        },
         _ => false,
     }
 }
@@ -303,6 +305,20 @@ async fn grant_table_access_once(conn: &mut PgConnection) -> sqlx::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[sqlx::test(migrations = false)]
+    async fn role_retry_only_accepts_the_catalog_update_internal_error(pool: sqlx::PgPool) {
+        for (message, retry) in [
+            ("tuple concurrently updated", true),
+            ("unrelated internal error", false),
+        ] {
+            let statement = format!(
+                "DO $$ BEGIN RAISE EXCEPTION USING ERRCODE = 'XX000', MESSAGE = '{message}'; END $$"
+            );
+            let error = sqlx::query(&statement).execute(&pool).await.unwrap_err();
+            assert_eq!(is_role_race(&error), retry, "{message}");
+        }
+    }
 
     /// Postgres' own derivation is the reference: create a role with a plaintext password under
     /// `password_encryption = scram-sha-256`, then recompute the verifier from the salt and

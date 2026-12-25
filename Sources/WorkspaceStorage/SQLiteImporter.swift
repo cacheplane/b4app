@@ -50,11 +50,20 @@ public enum SQLiteImporter {
   /// Rename `path` (and its `-wal` and `-shm` siblings) to `.imported` names. Deletes nothing; a
   /// name already taken gets a timestamp suffix instead.
   public static func retire(fileAt path: String) throws {
+    try retire(fileAt: path, timestamp: Int(Date().timeIntervalSince1970))
+  }
+
+  static func retire(fileAt path: String, timestamp: Int) throws {
     let fm = FileManager.default
     for candidate in [path, path + "-wal", path + "-shm"] where fm.fileExists(atPath: candidate) {
       var destination = candidate + ".imported"
       if fm.fileExists(atPath: destination) {
-        destination += "-" + String(Int(Date().timeIntervalSince1970))
+        destination += "-\(timestamp)"
+        var collision = 2
+        while fm.fileExists(atPath: destination) {
+          destination = candidate + ".imported-\(timestamp)-\(collision)"
+          collision += 1
+        }
       }
       try fm.moveItem(atPath: candidate, toPath: destination)
     }

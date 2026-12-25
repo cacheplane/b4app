@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 import WorkspaceProtocol
@@ -106,6 +107,30 @@ private final class RawFake: @unchecked Sendable {
 }
 
 @Suite(.serialized) struct ClaudeFakeControlTests {
+  @Test func closeTerminatesAProcessThatIgnoresInputEOF() async throws {
+    let session = try await fakeSession(environment: ["FAKE_CLAUDE_IGNORE_EOF": "1"])
+    let pid = try #require(await session.processIdentifier)
+    // Release a broken close without depending on a narrow wall-clock bound under suite load.
+    let breaker = Task<Bool, Never> {
+      do {
+        try await Task.sleep(for: .seconds(15))
+      } catch {
+        return false
+      }
+      if await session.isRunning {
+        _ = kill(pid, SIGTERM)
+        return true
+      }
+      return false
+    }
+    defer { breaker.cancel() }
+
+    await session.close()
+    breaker.cancel()
+    let neededBreaker = await breaker.value
+    #expect(!neededBreaker, "close needed the emergency breaker for a child that ignored EOF")
+  }
+
   @Test func aNullModelResetsAndAStrangerIsRefused() async throws {
     let session = try await fakeSession()
     _ = try await session.control("set_model", ["model": "sonnet"])

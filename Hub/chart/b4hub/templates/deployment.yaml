@@ -9,7 +9,6 @@ metadata:
     {{- include "b4hub.labels" . | nindent 4 }}
     app.kubernetes.io/component: hub
 spec:
-  # One replica with Recreate: the relay routes per process until M8e (D-057).
   replicas: {{ .Values.replicaCount }}
   strategy:
     type: {{ .Values.strategy.type }}

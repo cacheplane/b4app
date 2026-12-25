@@ -412,18 +412,19 @@ private func raceTestPaths() throws -> PlatformPaths {
     await h.stop()
   }
 
-  @Test func twoSendsWithOneOperationIdOverlappingInAdmitMakeOneTurn() async throws {
-    let hold = AdmitHold(holding: 2)
+  @Test func twoSendsWithOneOperationIdShareOneAdmitAndTurn() async throws {
+    let hold = AdmitHold(holding: 1)
     let paths = try raceTestPaths()
     let h = try await start(hold, paths: paths)
     let connection = try await h.addCodex()
     let thread = try await h.newThread(connection)
     let a = Task { try await h.send(thread, "same", operationId: "op-same") }
     let b = Task { try await sendOnOwnConnection(paths, thread, "same", operationId: "op-same") }
-    try await arrived(hold, 2)
+    try await arrived(hold, 1)
     await hold.gate.open()
     let (first, second) = try await (a.value, b.value)
     #expect(first.id == second.id)
+    #expect(await hold.entered == 1)
     #expect(try h.coordinator.database.turns(threadId: thread.id).count == 1)
     await h.stop()
   }

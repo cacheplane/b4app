@@ -47,7 +47,7 @@ extension WorkspaceModel {
     let request = deviceRequest
     accountSettingsBusy = true
     deviceOutcome = nil
-    defer { accountSettingsBusy = false }
+    defer { if generation == accountGeneration { accountSettingsBusy = false } }
     do {
       let proof = try await stepUp(for: .revokeDevice(device), code: code, passkey: passkey, apple: apple)
       guard generation == accountGeneration, request == deviceRequest, canRevoke(device) else { return }

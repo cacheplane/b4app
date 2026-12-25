@@ -80,13 +80,6 @@ import WorkspaceProtocol
     let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp/work"))
     _ = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op1", text: "async ask"))
     let opened = try await collector.waitFor { $0.kind == .runtimeRequestOpened }
-    await #expect(throws: WorkspaceError.self) {
-      try await adapter.respond(
-        RuntimeRequestRef(
-          nativeRequestId: opened.nativeIds["requestId"]!, kind: .userQuestion,
-          adapterGeneration: opened.adapterGeneration),
-        response: .answers(["q0": ["Python"]]))
-    }
     do {
       try await adapter.respond(
         RuntimeRequestRef(

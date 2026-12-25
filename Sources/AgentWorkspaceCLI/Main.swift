@@ -38,14 +38,6 @@ enum Output {
     }
     Foundation.exit(Exit.code(for: failure))
   }
-
-  static func notImplemented(_ command: String, milestone: String, json: Bool) -> Never {
-    fail(
-      WorkspaceError(
-        .notImplemented, "`agent-workspace \(command)` is planned for \(milestone) and is not available yet.",
-        details: ["command": .string(command), "milestone": .string(milestone)]),
-      json: json)
-  }
 }
 
 @main

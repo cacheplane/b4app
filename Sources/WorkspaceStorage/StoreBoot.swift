@@ -50,17 +50,37 @@ public struct StoreBoot: Sendable {
   public static func importLegacySQLite(
     paths: PlatformPaths, into database: WorkspaceDatabase
   ) throws -> SQLiteImporter.Summary? {
+    try importLegacySQLite(paths: paths, into: database) {
+      try SQLiteImporter.retire(fileAt: $0)
+    }
+  }
+
+  static func importLegacySQLite(
+    paths: PlatformPaths, into database: WorkspaceDatabase, retire: (String) throws -> Void
+  ) throws -> SQLiteImporter.Summary? {
     guard FileManager.default.fileExists(atPath: paths.databasePath) else { return nil }
+    let imported: SQLiteImporter.Summary
     do {
-      let imported = try SQLiteImporter.importFile(at: paths.databasePath, into: database)
-      try SQLiteImporter.retire(fileAt: paths.databasePath)
-      return imported
+      imported = try SQLiteImporter.importFile(at: paths.databasePath, into: database)
     } catch {
       throw WorkspaceError(
         .internalError,
         "Importing \(paths.databasePath) into the PostgreSQL store failed: \(error). Nothing was imported; fix the file or move it aside and start again."
       )
     }
+    do {
+      try retire(paths.databasePath)
+    } catch {
+      let outcome =
+        imported.isEmpty
+        ? "The import step completed without copying rows"
+        : "\(imported.total) rows were imported into PostgreSQL"
+      throw WorkspaceError(
+        .internalError,
+        "\(outcome), but retiring the SQLite files at \(paths.databasePath) failed: \(error). Some files may already have been renamed; inspect them before retrying."
+      )
+    }
+    return imported
   }
 }
 

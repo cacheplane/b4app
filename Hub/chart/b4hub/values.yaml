@@ -22,11 +22,11 @@ image:
 # -- Pull secrets for a private registry or mirror.
 imagePullSecrets: []
 
-# -- Hub replicas. Keep 1: the relay routes per process until M8e (D-057).
+# -- Hub replicas. Multiple instances use per-user relay ownership (D-085); one is the default.
 replicaCount: 1
 
 strategy:
-  # -- `Recreate` (default) or `RollingUpdate`. `RollingUpdate` and `replicaCount > 1` are supported after M8e (D-057).
+  # -- `Recreate` (default) or `RollingUpdate`. Multiple replicas and rolling updates use D-085 relay ownership.
   type: Recreate
 
 # -- Seconds Kubernetes waits after SIGTERM. The hub drains open long-polls for up to 30 s.

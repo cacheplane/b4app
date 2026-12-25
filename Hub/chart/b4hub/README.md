@@ -72,7 +72,7 @@ Sign-in needs `B4HUB_SECRET_KEY`, `B4HUB_APPLE_TEAM_ID`, `B4HUB_APPLE_KEY_ID`, a
 
 With neither set, the hub runs without sign-in secrets and the chart renders none.
 With `secrets.existingSecret`, all four references are `optional: true`, so Kubernetes no longer refuses to start the pod (`CreateContainerConfigError`) when a key is missing or mistyped; check the key names yourself, because the hub's own startup check is then the only guard.
-`secrets.useFileVars: false` (default) exposes them as environment variables from `secretKeyRef`. `true` mounts them at `/etc/b4hub/secrets/<KEY>` and sets `B4HUB_*_FILE` instead; the hub reads the `_FILE` forms of `B4HUB_SECRET_KEY` and the `B4HUB_APPLE_*` secrets.
+`secrets.useFileVars: true` (default) mounts them at `/etc/b4hub/secrets/<KEY>` and sets `B4HUB_*_FILE`; the hub reads the `_FILE` forms of `B4HUB_SECRET_KEY` and the `B4HUB_APPLE_*` secrets. Set it to `false` to expose them as environment variables from `secretKeyRef` for an older hub.
 
 ## Ingress or Gateway
 
@@ -109,7 +109,7 @@ ingress:
 
 ## Replicas
 
-Keep `replicaCount: 1` and `strategy.type: Recreate`. The relay routes per process until M8e (D-057); the install notes warn when `replicaCount` is above 1. `RollingUpdate` and more replicas are supported after M8e.
+`replicaCount: 1` and `strategy.type: Recreate` are the defaults. Multiple replicas and `RollingUpdate` use per-user relay ownership (D-085). Sticky routing reduces relocation retries when a device reconnects; the install notes call this out when `replicaCount` is above 1.
 
 ## Security
 
@@ -174,7 +174,7 @@ Kubernetes: `>=1.29.0`
 | podAnnotations | object | `{}` | Annotations for the hub pods. |
 | podSecurityContext | object | `{"fsGroup":10001,"runAsGroup":10001,"runAsNonRoot":true,"runAsUser":10001,"seccompProfile":{"type":"RuntimeDefault"}}` | Pod security context (Restricted Pod Security Standard). |
 | preStopSleepSeconds | int | `5` | `preStop` sleep so endpoint removal propagates before SIGTERM. |
-| replicaCount | int | `1` | Hub replicas. Keep 1: the relay routes per process until M8e (D-057). |
+| replicaCount | int | `1` | Hub replicas. Multiple instances use per-user relay ownership (D-085); one is the default. |
 | resources | object | `{"limits":{"memory":"512Mi"},"requests":{"cpu":"100m","memory":"128Mi"}}` | Hub container resources. |
 | secrets.existingSecret | string | `""` | Existing Secret with keys `B4HUB_SECRET_KEY`, `B4HUB_APPLE_TEAM_ID`, `B4HUB_APPLE_KEY_ID`, `B4HUB_APPLE_PRIVATE_KEY`. Each reference is `optional: true`, so Kubernetes does not catch a missing or mistyped key (no `CreateContainerConfigError`); the hub's startup check is the only guard. |
 | secrets.useFileVars | bool | `true` | `true` (default): mount at `/etc/b4hub/secrets/` and set `B4HUB_*_FILE`, so no secret is in the container's environment. `false`: env from `secretKeyRef`, for a hub older than the `_FILE` forms of these secrets. |
@@ -188,7 +188,7 @@ Kubernetes: `>=1.29.0`
 | serviceMonitor.interval | string | `"30s"` | Scrape interval. |
 | serviceMonitor.labels | object | `{}` | Extra labels on the ServiceMonitor, for Prometheus operator selection (for example `release: prometheus`). |
 | serviceMonitor.path | string | `"/metrics"` | Metrics path. |
-| strategy.type | string | `"Recreate"` | `Recreate` (default) or `RollingUpdate`. `RollingUpdate` and `replicaCount > 1` are supported after M8e (D-057). |
+| strategy.type | string | `"Recreate"` | `Recreate` (default) or `RollingUpdate`. Multiple replicas and rolling updates use D-085 relay ownership. |
 | terminationGracePeriodSeconds | int | `45` | Seconds Kubernetes waits after SIGTERM. The hub drains open long-polls for up to 30 s. |
 | tolerations | list | `[]` | Tolerations for the hub and migration pods. |
 

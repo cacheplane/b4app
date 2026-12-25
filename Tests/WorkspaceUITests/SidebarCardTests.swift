@@ -22,9 +22,9 @@
     }
 
     @Test func theNumbers() {
-      #expect(SidebarCard.radius == 10)
-      #expect(SidebarCard.padding == 11)
-      #expect(SidebarCard.gap == 6)
+      #expect(SidebarMetrics.mac.cardRadius == 10)
+      #expect(SidebarMetrics.mac.cardPadding == 11)
+      #expect(SidebarMetrics.mac.cardGap == 6)
     }
 
     @Test func theFallbackSaysTheListsOwnWordsAndOffersOpen() {
@@ -74,7 +74,8 @@
       let card = SidebarCard(
         model: model, thread: thread, project: nil, content: .fallback(reason: reason), edge: .rest)
       let expected =
-        2 * 11 + SidebarCard.headerHeight + SidebarCard.askSpacing + 3 * 16 + SidebarCard.buttonsSpacing + 24
+        2 * 11 + SidebarMetrics.mac.headerLine + SidebarMetrics.mac.askSpacing + 3 * 16
+        + SidebarMetrics.mac.buttonsSpacing + 24
       #expect(Self.height(card) == expected)
       await model.disconnect()
     }
@@ -84,7 +85,7 @@
       let thread = try #require(model.threads.first { $0.id == "asks" })
       let without = Self.height(SidebarCard(model: model, thread: thread, project: nil, edge: .rest))
       let with = Self.height(SidebarCard(model: model, thread: thread, project: "hub", edge: .rest))
-      #expect(with - without == SidebarCard.projectLine + SidebarCard.projectSpacing)
+      #expect(with - without == SidebarMetrics.mac.projectLine + SidebarMetrics.mac.projectSpacing)
       await model.disconnect()
     }
 
@@ -211,7 +212,7 @@
     @Test func theSelectedCardIsDrawnSelected() async throws {
       let model = try await ListFixture.model()
       let thread = try #require(model.threads.first { $0.id == "asks" })
-      let point = CGPoint(x: 12, y: SidebarCard.padding + SidebarCard.headerHeight / 2)
+      let point = CGPoint(x: 12, y: SidebarMetrics.mac.cardPadding + SidebarMetrics.mac.headerLine / 2)
       for scheme in [ColorScheme.light, .dark] {
         model.selectedThreadId = nil
         let rest = SidebarPixels.rgb(
@@ -236,7 +237,8 @@
     /// The width the text under the header has in the sidebar's fixed 240 pt column: the card's fill
     /// from x 8 to 232, less its padding and the indent under the title.
     private static let textWidth =
-      LLA.Metrics.sidebarWidth - 2 * fillStart - 2 * SidebarCard.padding - SidebarCard.indent
+      LLA.Metrics.sidebarWidth - 2 * fillStart - 2 * SidebarMetrics.mac.cardPadding
+      - (SidebarMetrics.mac.markSlot + SidebarMetrics.mac.markGap)
 
     private static func fitted<V: View>(_ view: V, width: CGFloat? = nil) -> CGSize {
       let host = NSHostingView(rootView: view.frame(width: width, alignment: .leading))
@@ -272,10 +274,10 @@
       let with = card(Self.command())
       let without = card(Self.command(chip: nil, directory: nil))
       let chip = Self.fitted(SidebarCard.chip("npm test", lines: ["npm test"]), width: Self.textWidth).height
-      #expect(chip == 2 * SidebarCard.chipPadding.height + SidebarCard.detailLine)
+      #expect(chip == 2 * SidebarMetrics.mac.chipPadding.height + SidebarMetrics.mac.detailLine)
       #expect(
-        with - without == SidebarCard.chipSpacing + chip + SidebarCard.directorySpacing
-          + SidebarCard.detailLine)
+        with - without == SidebarMetrics.mac.chipSpacing + chip + SidebarMetrics.mac.directorySpacing
+          + SidebarMetrics.mac.detailLine)
       await model.disconnect()
     }
 
@@ -293,7 +295,9 @@
         let free = Self.fitted(SidebarCard.chip(line, lines: [line]))
         let inCard = Self.fitted(SidebarCard.chip(line, lines: [line]), width: Self.textWidth)
         #expect(free.width <= Self.textWidth, "\(line): \(free.width)")
-        #expect(inCard.height == 2 * SidebarCard.chipPadding.height + SidebarCard.detailLine, "\(line)")
+        #expect(
+          inCard.height == 2 * SidebarMetrics.mac.chipPadding.height + SidebarMetrics.mac.detailLine,
+          "\(line)")
       }
     }
 
@@ -327,7 +331,8 @@
           #expect(content.buttons == [.review, .deny(requestId: "r")], "\(name)")
           #expect(content.chipLines == nil, "\(name)")
           #expect(
-            drawn.height <= 2 * SidebarCard.chipPadding.height + 2 * SidebarCard.detailLine, "\(name)")
+            drawn.height <= 2 * SidebarMetrics.mac.chipPadding.height + 2 * SidebarMetrics.mac.detailLine,
+            "\(name)")
           continue
         }
         offered += 1
@@ -336,7 +341,8 @@
         #expect(lines.allSatisfy { $0.count <= CardContent.chipColumns }, "\(name)")
         #expect(lines.joined(separator: " ") == command, "\(name)")
         #expect(
-          drawn.height == 2 * SidebarCard.chipPadding.height + CGFloat(lines.count) * SidebarCard.detailLine,
+          drawn.height == 2 * SidebarMetrics.mac.chipPadding.height + CGFloat(lines.count)
+            * SidebarMetrics.mac.detailLine,
           "\(name)")
         #expect(Self.fitted(SidebarCard.chip(command, lines: lines)).width <= Self.textWidth, "\(name)")
       }
@@ -359,7 +365,8 @@
       #expect(!x.isEmpty)
       #expect(x == drawn("y"))
       #expect(
-        Self.fitted(SidebarCard.directory(tail), width: Self.textWidth).height == SidebarCard.detailLine)
+        Self.fitted(SidebarCard.directory(tail), width: Self.textWidth).height
+          == SidebarMetrics.mac.detailLine)
     }
 
     @Test func andNMoreAddsOneLine() async throws {
@@ -370,7 +377,7 @@
           SidebarCard(
             model: model, thread: thread, project: nil, content: Self.command(more: more), edge: .rest))
       }
-      #expect(card(2) - card(0) == SidebarCard.moreSpacing + SidebarCard.detailLine)
+      #expect(card(2) - card(0) == SidebarMetrics.mac.moreSpacing + SidebarMetrics.mac.detailLine)
       await model.disconnect()
     }
 
@@ -385,7 +392,7 @@
       for labels in [["Staging", "Production"], ["Yes", "No", "Maybe later"]] {
         let buttons = labels.map { CardButton.choice(requestId: "r1", questionId: "q0", label: $0) }
         let widths = buttons.map { Self.fitted(SidebarCard.capsule($0, progress: false)).width }
-        let row = widths.reduce(0, +) + CGFloat(buttons.count - 1) * SidebarCard.buttonGap
+        let row = widths.reduce(0, +) + CGFloat(buttons.count - 1) * SidebarMetrics.mac.buttonGap
         #expect(row <= Self.textWidth, "\(labels): \(row)")
         let content = CardContent(ask: "Pick one", buttons: buttons, requestId: "r1")
         #expect(
@@ -412,7 +419,8 @@
         let deny = SidebarCard.capsule(.deny(requestId: "r1"), progress: false)
         if scheme == .light {
           #expect(
-            SidebarPixels.rgb(of: deny, at: CGPoint(x: 3, y: SidebarCard.buttonHeight / 2), scheme: scheme)
+            SidebarPixels.rgb(
+              of: deny, at: CGPoint(x: 3, y: SidebarMetrics.mac.buttonHeight / 2), scheme: scheme)
               == SidebarPixels.RGB(LLA.Palette.surfaceRaised, scheme))
         }
       }
@@ -429,9 +437,11 @@
       Self.route(["r1"], of: thread, in: model)
       let content = CardContent(ask: "Change files", buttons: [.deny(requestId: "r1")], requestId: "r1")
       let card = SidebarCard(model: model, thread: thread, project: nil, content: content, edge: .rest)
-      let y = Self.height(card) - SidebarCard.padding - SidebarCard.buttonHeight / 2
+      let y = Self.height(card) - SidebarMetrics.mac.cardPadding - SidebarMetrics.mac.buttonHeight / 2
       // The button row starts at the card's x 8, its padding and the indent.
-      let start = Self.fillStart + SidebarCard.padding + SidebarCard.indent
+      let start =
+        Self.fillStart + SidebarMetrics.mac.cardPadding
+        + (SidebarMetrics.mac.markSlot + SidebarMetrics.mac.markGap)
       for (scheme, cardFill) in [(ColorScheme.light, LLA.Palette.bg), (.dark, LLA.Palette.surfaceRaised)] {
         let drawn = Self.inColumn(card)
         let capsule = try #require(
@@ -472,7 +482,7 @@
       let still = Self.fitted(SidebarCard.capsule(.allowOnce(requestId: "r1"), progress: false))
       let busy = Self.fitted(SidebarCard.capsule(.allowOnce(requestId: "r1"), progress: true))
       #expect(busy.width > still.width)
-      #expect(busy.height == SidebarCard.buttonHeight)
+      #expect(busy.height == SidebarMetrics.mac.buttonHeight)
       await model.disconnect()
     }
 
@@ -525,11 +535,12 @@
       }
       // The first button: its leading edge is the title's, and its line is the card's last.
       let button = CGPoint(
-        x: SidebarRow.sidebarPadding + SidebarCard.padding + SidebarCard.indent + 20,
+        x: SidebarRow.sidebarPadding + SidebarMetrics.mac.cardPadding
+          + (SidebarMetrics.mac.markSlot + SidebarMetrics.mac.markGap) + 20,
         y: Self.height(
           SidebarCard(model: model, thread: thread, project: nil, content: Self.command(), edge: .rest))
-          - SidebarCard.padding - SidebarCard.buttonHeight / 2)
-      let title = CGPoint(x: button.x, y: SidebarCard.padding + SidebarCard.headerHeight / 2)
+          - SidebarMetrics.mac.cardPadding - SidebarMetrics.mac.buttonHeight / 2)
+      let title = CGPoint(x: button.x, y: SidebarMetrics.mac.cardPadding + SidebarMetrics.mac.headerLine / 2)
 
       let held = screen(held: true)
       try await held.until("the card") { held.has("thread-card") }
@@ -555,7 +566,9 @@
           SidebarCard(
             model: model, thread: thread, project: nil, content: Self.command(),
             pressed: .allowOnce(requestId: "r1"), edge: .rest)),
-        size: CGSize(width: 240, height: button.y + SidebarCard.padding + SidebarCard.buttonHeight / 2))
+        size: CGSize(
+          width: 240, height: button.y + SidebarMetrics.mac.cardPadding + SidebarMetrics.mac.buttonHeight / 2)
+      )
       try await waiting.until("the card") { waiting.has("thread-card") }
       waiting.click(at: button)
       turns = 0
@@ -584,7 +597,7 @@
         model.selectedThreadId = nil
         let card = screen(held: held)
         try await card.until("the card") { card.has("thread-card") }
-        card.click(at: CGPoint(x: button.x, y: button.y - SidebarCard.buttonHeight / 2 - 4))
+        card.click(at: CGPoint(x: button.x, y: button.y - SidebarMetrics.mac.buttonHeight / 2 - 4))
         try await card.until("the thread, held \(held)") { model.selectedThreadId == thread.id }
         card.close()
       }
@@ -608,8 +621,10 @@
       try await screen.until("the command") { screen.label("thread-card")?.contains("npm test") == true }
       // The ask's line, under the header.
       let ask = CGPoint(
-        x: SidebarRow.sidebarPadding + SidebarCard.padding + SidebarCard.indent + 20,
-        y: SidebarCard.padding + SidebarCard.headerHeight + SidebarCard.askSpacing + SidebarCard.askLine / 2)
+        x: SidebarRow.sidebarPadding + SidebarMetrics.mac.cardPadding
+          + (SidebarMetrics.mac.markSlot + SidebarMetrics.mac.markGap) + 20,
+        y: SidebarMetrics.mac.cardPadding + SidebarMetrics.mac.headerLine + SidebarMetrics.mac.askSpacing
+          + SidebarMetrics.mac.askLine / 2)
       var turns = 0
       try await screen.until("the new content to settle") {
         turns += 1
@@ -678,12 +693,13 @@
           ))
       }
       func lines(_ words: String) -> CGFloat {
-        let text = Text(words).font(LLAFont.sans(SidebarCard.detailSize, relativeTo: .caption2))
-          .lineHeight(.exact(points: SidebarCard.detailLine)).fixedSize(horizontal: false, vertical: true)
-        return Self.fitted(text, width: Self.textWidth).height / SidebarCard.detailLine
+        let text = Text(words).font(LLAFont.sans(SidebarMetrics.mac.detailSize, relativeTo: .caption2))
+          .lineHeight(.exact(points: SidebarMetrics.mac.detailLine)).fixedSize(
+            horizontal: false, vertical: true)
+        return Self.fitted(text, width: Self.textWidth).height / SidebarMetrics.mac.detailLine
       }
       let plain = card()
-      let line = SidebarCard.refusalSpacing + SidebarCard.detailLine
+      let line = SidebarMetrics.mac.refusalSpacing + SidebarMetrics.mac.detailLine
       #expect(SidebarCard.refusalLines == 4)
       #expect(card(.failed("The runtime refused the answer.")) - plain == line)
       #expect(card(.notConfirmed) - plain > line)
@@ -692,11 +708,13 @@
         "A turn is still reconciling on this thread. Wait for it to finish or stop it first. [protocol_invalid]"
       #expect((3...4).contains(lines(advice)))
       #expect(
-        card(.failed(advice)) - plain == SidebarCard.refusalSpacing + lines(advice) * SidebarCard.detailLine)
+        card(.failed(advice)) - plain == SidebarMetrics.mac.refusalSpacing + lines(advice)
+          * SidebarMetrics.mac.detailLine)
       // Longer than four lines stops at four.
       let long = String(repeating: "The runtime refused the answer and said why at length. ", count: 6)
       #expect(lines(long) > 4)
-      #expect(card(.failed(long)) - plain == SidebarCard.refusalSpacing + 4 * SidebarCard.detailLine)
+      #expect(
+        card(.failed(long)) - plain == SidebarMetrics.mac.refusalSpacing + 4 * SidebarMetrics.mac.detailLine)
       model.answerStates["r1"] = .waiting
       #expect(card() == plain)
       model.answerStates["r1"] = .failed("The runtime refused the answer.")
@@ -721,14 +739,14 @@
           SidebarCard(model: model, thread: thread, project: nil, content: content, edge: .rest))
       }
       let text = Text(question).font(LLAFont.sans(11.5, relativeTo: .caption))
-        .lineHeight(.exact(points: SidebarCard.askLine)).fixedSize(horizontal: false, vertical: true)
-      let lines = Self.fitted(text, width: Self.textWidth).height / SidebarCard.askLine
+        .lineHeight(.exact(points: SidebarMetrics.mac.askLine)).fixedSize(horizontal: false, vertical: true)
+      let lines = Self.fitted(text, width: Self.textWidth).height / SidebarMetrics.mac.askLine
       #expect(lines > 3)
       let rest =
-        2 * SidebarCard.padding + SidebarCard.headerHeight + SidebarCard.askSpacing
-        + SidebarCard.buttonsSpacing + SidebarCard.buttonHeight
-      #expect(card(whole: true) == rest + lines * SidebarCard.askLine)
-      #expect(card(whole: false) == rest + 3 * SidebarCard.askLine)
+        2 * SidebarMetrics.mac.cardPadding + SidebarMetrics.mac.headerLine + SidebarMetrics.mac.askSpacing
+        + SidebarMetrics.mac.buttonsSpacing + SidebarMetrics.mac.buttonHeight
+      #expect(card(whole: true) == rest + lines * SidebarMetrics.mac.askLine)
+      #expect(card(whole: false) == rest + 3 * SidebarMetrics.mac.askLine)
       await model.disconnect()
     }
 

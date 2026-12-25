@@ -50,8 +50,8 @@ let package = Package(
     .target(name: "WorkspaceSecrets", swiftSettings: concurrency),
     // The hub wire types and HTTP client: Foundation only, links on both platforms.
     .target(name: "WorkspaceSync", dependencies: ["WorkspaceProtocol"], swiftSettings: concurrency),
-    // The phone's read-only mirror of the synced tables: system SQLite behind an in-process transport,
-    // fed by pulling the hub's change feed. Links on both platforms.
+    // The phone's SQLite mirror of the synced tables: local edits are queued for the hub, and the
+    // hub's change feed updates it. Links on both platforms.
     .target(
       name: "WorkspaceMirror",
       dependencies: ["WorkspaceProtocol", "WorkspaceClient", "WorkspaceSync", "WorkspaceSecrets"],
@@ -92,7 +92,7 @@ let package = Package(
     .target(
       name: "B4Adapter", dependencies: ["WorkspaceProtocol", "WorkspacePlatform"], swiftSettings: concurrency),
 
-    // The coordinator: one per user, owns SQLite, serves GUI and CLI over a Unix socket.
+    // The coordinator: one per user, owns the private PostgreSQL store, serves GUI and CLI over a Unix socket.
     .target(
       name: "Coordinator",
       dependencies: [

@@ -1074,7 +1074,6 @@ public struct ClaudeTurnTracker: Sendable {
         items.append(list)
       }
     }
-    var toolNames: [String: (name: String, input: JSONValue)] = [:]
     var blocksSeen: [String: Int] = [:]
     for line in transcriptLines {
       guard let value = try? JSONCoding.decoder.decode(JSONValue.self, from: Data(line.utf8)),
@@ -1129,7 +1128,6 @@ public struct ClaudeTurnTracker: Sendable {
             if parent == nil { tasks.use(id: toolId, name: name, input: block["input"] ?? .null) }
             continue
           }
-          toolNames[toolId] = (name, block["input"] ?? .null)
           var body: [String: JSONValue] = [
             "id": .string(toolId), "name": .string(name), "input": block["input"] ?? .null,
             "status": "inProgress",

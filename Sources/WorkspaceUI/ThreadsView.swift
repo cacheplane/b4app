@@ -254,14 +254,6 @@ struct ThreadDetailView: View {
   #endif
 
   @ViewBuilder private var turnBadge: some View {
-    ThreadTurnBadge(model: model, thread: thread)
-  }
-}
-
-private struct ThreadTurnBadge: View {
-  let model: WorkspaceModel
-  let thread: ConversationThread
-  var body: some View {
     if let live = model.detail, live.thread.id == thread.id, let turn = live.activeTurn {
       TurnStatusBadge(turn: turn, offline: model.activeTurnLabel(for: thread))
     }

@@ -285,6 +285,49 @@ private enum SQLiteFixture {
     #expect(try db.rowCount(table: "connections") == 0)
   }
 
+  @Test func retirementFailureReportsCommittedImportAndPartlyMovedFiles() throws {
+    let path = try SQLiteFixture.temporaryPath("workspace.sqlite")
+    try SQLiteFixture.write(to: path)
+    let fm = FileManager.default
+    #expect(fm.createFile(atPath: path + "-wal", contents: Data()))
+    let paths = PlatformPaths(
+      runtimeDir: (path as NSString).deletingLastPathComponent,
+      dataDir: (path as NSString).deletingLastPathComponent)
+    let db = try WorkspaceDatabase.temporary()
+    defer { try? db.close() }
+
+    do {
+      _ = try StoreBoot.importLegacySQLite(paths: paths, into: db) { source in
+        try fm.moveItem(atPath: source, toPath: source + ".imported")
+        throw WorkspaceError(.internalError, "sidecar rename failed")
+      }
+      Issue.record("Expected the retirement failure")
+    } catch let error as WorkspaceError {
+      #expect(error.message.contains("imported into PostgreSQL"))
+      #expect(error.message.contains("retiring"))
+      #expect(!error.message.contains("Nothing was imported"))
+    }
+    #expect(try db.rowCount(table: "connections") == 2)
+    #expect(fm.fileExists(atPath: path + ".imported"))
+    #expect(!fm.fileExists(atPath: path))
+    #expect(fm.fileExists(atPath: path + "-wal"))
+  }
+
+  @Test func retirementFindsAFreeNameAfterTimestampCollision() throws {
+    let path = try SQLiteFixture.temporaryPath("workspace.sqlite")
+    let fm = FileManager.default
+    try Data("new".utf8).write(to: URL(fileURLWithPath: path))
+    try Data("old".utf8).write(to: URL(fileURLWithPath: path + ".imported"))
+    try Data("collision".utf8).write(to: URL(fileURLWithPath: path + ".imported-42"))
+
+    try SQLiteImporter.retire(fileAt: path, timestamp: 42)
+
+    #expect(!fm.fileExists(atPath: path))
+    #expect(try Data(contentsOf: URL(fileURLWithPath: path + ".imported")) == Data("old".utf8))
+    #expect(try Data(contentsOf: URL(fileURLWithPath: path + ".imported-42")) == Data("collision".utf8))
+    #expect(try Data(contentsOf: URL(fileURLWithPath: path + ".imported-42-2")) == Data("new".utf8))
+  }
+
   @Test func storeBootImportsAndRetiresTheOldFile() async throws {
     let base = NSTemporaryDirectory() + "b4app-boot-import-\(UUID().uuidString.lowercased())"
     let dataDir = (base as NSString).appendingPathComponent("data")

@@ -62,28 +62,6 @@ struct SidebarCard: View {
     self.hold = hold
   }
 
-  // The Mac's numbers by name, for its tests; the card draws by `metrics`.
-  static let radius = SidebarMetrics.mac.cardRadius
-  static let padding = SidebarMetrics.mac.cardPadding
-  static let gap = SidebarMetrics.mac.cardGap
-  static let headerHeight = SidebarMetrics.mac.headerLine
-  static let indent = SidebarMetrics.mac.markSlot + SidebarMetrics.mac.markGap
-  static let projectLine = SidebarMetrics.mac.projectLine
-  static let projectSpacing = SidebarMetrics.mac.projectSpacing
-  static let askLine = SidebarMetrics.mac.askLine
-  static let askSpacing = SidebarMetrics.mac.askSpacing
-  static let buttonsSpacing = SidebarMetrics.mac.buttonsSpacing
-  static let buttonHeight = SidebarMetrics.mac.buttonHeight
-
-  static let detailLine = SidebarMetrics.mac.detailLine
-  static let detailSize = SidebarMetrics.mac.detailSize
-  static let chipSpacing = SidebarMetrics.mac.chipSpacing
-  static let chipPadding = SidebarMetrics.mac.chipPadding
-  static let directorySpacing = SidebarMetrics.mac.directorySpacing
-  static let moreSpacing = SidebarMetrics.mac.moreSpacing
-  static let buttonGap = SidebarMetrics.mac.buttonGap
-  static let refusalSpacing = SidebarMetrics.mac.refusalSpacing
-
   /// The ask's most lines, unless the content says to draw it whole.
   static let askLines = 3
   /// A secondary button's fill in dark, ink at this opacity: there the card is `surfaceRaised` itself,

@@ -366,20 +366,20 @@ extension WorkspaceModel {
     case (.threadModel, .thread(let threadId)):
       guard let thread = thread(id: threadId), let connection = connection(id: thread.connectionId)
       else { return nil }
-      return ComposerPickerRow.modelName(thread.model, in: connection)
+      return PickerMenus.modelName(thread.model, in: connection)
     case (.threadPermission, .thread(let threadId)):
       guard let thread = thread(id: threadId), let kind = connection(id: thread.connectionId)?.kind
       else { return nil }
       return RuntimeOptions.permissionLabel(thread.permission, kind: kind)
     case (.draftEnvironment, _):
       let draft = newThreadDraft
-      if let chosen = draft.chosenFolder { return ComposerPickerRow.folderName(chosen) }
+      if let chosen = draft.chosenFolder { return PickerMenus.folderName(chosen) }
       return draft.environment?.displayName ?? "No folder"
     case (.draftRuntime, _):
       guard let connection = newThreadDraft.connection else { return nil }
       if !connection.kind.usesHarnessControls { return startLabel(for: connection) }
       return
-        "\(connection.label) \u{00B7} \(ComposerPickerRow.modelName(newThreadDraft.model, in: connection))"
+        "\(connection.label) \u{00B7} \(PickerMenus.modelName(newThreadDraft.model, in: connection))"
     case (.draftPermission, _):
       guard let kind = newThreadDraft.connection?.kind, kind.usesHarnessControls else { return nil }
       return RuntimeOptions.permissionLabel(newThreadDraft.permission, kind: kind)
@@ -544,7 +544,7 @@ extension WorkspaceModel {
       for environment in draft.environments {
         let folders = environment.folders.count > 1 ? environment.folders.map(\.path) : [nil]
         for folder in folders {
-          let name = folder.map { "\(environment.displayName) \u{00B7} \(ComposerPickerRow.folderName($0))" }
+          let name = folder.map { "\(environment.displayName) \u{00B7} \(PickerMenus.folderName($0))" }
           let value = [environment.id, folder ?? ""].joined(separator: Self.choiceSeparator)
           // Folders of one environment can share a last component; the path tells them apart.
           list.append(
@@ -561,7 +561,7 @@ extension WorkspaceModel {
         let value = ["", chosen].joined(separator: Self.choiceSeparator)
         list.append(
           CommandChoice(
-            id: value, title: ComposerPickerRow.folderName(chosen), value: value, isCurrent: true,
+            id: value, title: PickerMenus.folderName(chosen), value: value, isCurrent: true,
             detail: PlacePalette.shownPath(chosen)))
       }
       list.append(CommandChoice(id: "", title: "No folder", value: "", isCurrent: draft.isNoFolder))

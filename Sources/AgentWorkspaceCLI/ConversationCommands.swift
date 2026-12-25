@@ -499,13 +499,27 @@ extension ConnectionKind: ExpressibleByArgument {}
 
 /// Streams one turn's events to the terminal: assistant text as it arrives, tool cards, and pending
 /// runtime requests with the command that answers them.
-struct EventPrinter {
+struct EventPrinter: Sendable {
   let threadId: String
   let turnId: String
   let json: Bool
 
   func follow(_ events: AsyncStream<EventEnvelope>, timeout: Duration) async throws -> TurnOutcome? {
     let deadline = ContinuousClock.now + timeout
+    return try await withThrowingTaskGroup(of: TurnOutcome?.self) { group in
+      group.addTask { try await followEvents(events, deadline: deadline) }
+      group.addTask {
+        try await ContinuousClock().sleep(until: deadline)
+        return nil
+      }
+      defer { group.cancelAll() }
+      return try await group.next() ?? nil
+    }
+  }
+
+  private func followEvents(
+    _ events: AsyncStream<EventEnvelope>, deadline: ContinuousClock.Instant
+  ) async throws -> TurnOutcome? {
     var streaming = false
     for await envelope in events {
       if ContinuousClock.now > deadline { break }
