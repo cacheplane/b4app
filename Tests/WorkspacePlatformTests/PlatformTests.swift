@@ -129,7 +129,9 @@ import Testing
     #expect(record?.pid == ProcessInfo.processInfo.processIdentifier)
     #expect(FileManager.default.fileExists(atPath: path))
     lock.release()
-    #expect(!FileManager.default.fileExists(atPath: path))
+    // Keep one inode across owners; unlinking it after unlock lets two processes hold different locks.
+    #expect(FileManager.default.fileExists(atPath: path))
+    #expect(try Data(contentsOf: URL(fileURLWithPath: path)).isEmpty)
     guard case .acquired(let again) = try SingletonLock.acquire(path: path, socketPath: "/tmp/s") else {
       Issue.record("expected to reacquire after release")
       return
@@ -175,6 +177,16 @@ import Testing
     #expect(SingletonLock.peek(path: path) == nil)
     // A record left by a dead process reads as nil.
     let stale = LockRecord(pid: 2_147_000_000, startedAt: "x", socketPath: "/tmp/s.sock")
+    try JSONEncoder().encode(stale).write(to: URL(fileURLWithPath: path))
+    #expect(SingletonLock.peek(path: path) == nil)
+  }
+
+  @Test func peekIgnoresAnUnlockedRecordWithALivePID() throws {
+    let path = NSTemporaryDirectory() + "b4lock-stale-\(UUID().uuidString.prefix(8))"
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    let stale = LockRecord(
+      pid: ProcessInfo.processInfo.processIdentifier, startedAt: "2026-01-01T00:00:00Z",
+      socketPath: "/tmp/stale.sock")
     try JSONEncoder().encode(stale).write(to: URL(fileURLWithPath: path))
     #expect(SingletonLock.peek(path: path) == nil)
   }

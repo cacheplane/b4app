@@ -35,7 +35,7 @@
 
     /// Lays the row out `width` wide, reads it, and closes it.
     private func row(
-      _ model: WorkspaceModel, _ source: ComposerPickerRow.Source, _ style: ComposerChoicesRow.Style,
+      _ model: WorkspaceModel, _ source: ComposerPickerMenu.Source, _ style: ComposerChoicesRow.Style,
       width: CGFloat, typeSize: DynamicTypeSize = .large, openPlaces: @escaping () -> Void = {},
       read: (Row) async throws -> Void
     ) async throws {
@@ -58,7 +58,7 @@
 
     /// Each choice's width with room to spare.
     private func naturals(
-      _ model: WorkspaceModel, _ source: ComposerPickerRow.Source, _ style: ComposerChoicesRow.Style
+      _ model: WorkspaceModel, _ source: ComposerPickerMenu.Source, _ style: ComposerChoicesRow.Style
     ) async throws -> Widths {
       var widths = Widths()
       try await row(model, source, style, width: 2_000) { row in
@@ -121,7 +121,7 @@
 
     @Test func macKeepsThePermissionWholeAt432() async throws {
       let model = try await Phone.macModel(ScriptedTransport())
-      let source = ComposerPickerRow.Source.draft(draft(model, permission: "bypassPermissions"))
+      let source = ComposerPickerMenu.Source.draft(draft(model, permission: "bypassPermissions"))
       let natural = try await naturals(model, source, .mac)
       try await row(model, source, .mac, width: Self.narrowest) { row in
         #expect(same(row.width("picker-permission"), natural["picker-permission"]))
@@ -137,7 +137,7 @@
 
     @Test func macCutsOnlyTheFolderFirst() async throws {
       let model = try await Phone.macModel(ScriptedTransport())
-      let source = ComposerPickerRow.Source.draft(draft(model, permission: "plan"))
+      let source = ComposerPickerMenu.Source.draft(draft(model, permission: "plan"))
       let natural = try await naturals(model, source, .mac)
       let kept = ["picker-provider", "picker-model", "picker-permission"]
       let rest = kept.reduce(0) { $0 + natural[$1] }
@@ -152,7 +152,7 @@
 
     @Test func macCutsALongModelLast() async throws {
       let model = try await Phone.macModel(ScriptedTransport())
-      let source = ComposerPickerRow.Source.draft(
+      let source = ComposerPickerMenu.Source.draft(
         draft(model, chosen: Self.longModel, permission: "bypassPermissions"))
       let natural = try await naturals(model, source, .mac)
       try await row(model, source, .mac, width: Self.narrowest) { row in
@@ -170,7 +170,7 @@
     /// A folder shorter than its floor is not widened to it.
     @Test func macDoesNotPadAShortFolder() async throws {
       let model = try await Phone.macModel(ScriptedTransport())
-      let source = ComposerPickerRow.Source.draft(draft(model, folder: "/tmp/b4"))
+      let source = ComposerPickerMenu.Source.draft(draft(model, folder: "/tmp/b4"))
       let natural = try await naturals(model, source, .mac)
       let folder = natural["picker-place"]
       #expect(folder < 100)
@@ -358,7 +358,7 @@
 
     @Test func phoneIsOneLineWhenItFits() async throws {
       let model = try await Phone.macModel(ScriptedTransport())
-      let source = ComposerPickerRow.Source.draft(draft(model, permission: "plan"))
+      let source = ComposerPickerMenu.Source.draft(draft(model, permission: "plan"))
       let natural = try await naturals(model, source, .phone)
       let runtime = natural["picker-runtime"]
       let permission = natural["picker-permission"]
@@ -374,7 +374,7 @@
 
     @Test func phonePutsTheFolderOnItsOwnLine() async throws {
       let model = try await Phone.macModel(ScriptedTransport())
-      let source = ComposerPickerRow.Source.draft(
+      let source = ComposerPickerMenu.Source.draft(
         draft(model, folder: "/tmp/customer-portal-billing", permission: "plan"))
       let natural = try await naturals(model, source, .phone)
       let folder = natural["picker-place"]
@@ -391,7 +391,7 @@
         #expect(same(frames[2].width, permission))
       }
       // A name longer than the line is cut at the row's width.
-      let long = ComposerPickerRow.Source.draft(draft(model, permission: "plan"))
+      let long = ComposerPickerMenu.Source.draft(draft(model, permission: "plan"))
       try await row(model, long, .phone, width: offered) { row in
         let inset = ComposerField<EmptyView>.textLeading - ChoiceLabel.horizontalInset(.phone)
         #expect(same(row.width("picker-place"), offered - 2 * inset))
@@ -403,7 +403,7 @@
     /// whole line is cut there.
     @Test func phoneGivesEachChoiceALineWhenTwoDoNotFit() async throws {
       let model = try await Phone.macModel(ScriptedTransport())
-      let source = ComposerPickerRow.Source.draft(
+      let source = ComposerPickerMenu.Source.draft(
         draft(model, chosen: Self.longModel, permission: "bypassPermissions"))
       let natural = try await naturals(model, source, .phone)
       let inset = ComposerField<EmptyView>.textLeading - ChoiceLabel.horizontalInset(.phone)
@@ -420,7 +420,7 @@
         }
       }
       // One that fits by itself is whole.
-      let short = ComposerPickerRow.Source.draft(
+      let short = ComposerPickerMenu.Source.draft(
         draft(model, chosen: "opus", permission: "bypassPermissions"))
       let widths = try await naturals(model, short, .phone)
       let runtime = widths["picker-runtime"]
@@ -439,7 +439,7 @@
 
     @Test func phoneTargetsAre44() async throws {
       let model = try await Phone.macModel(ScriptedTransport())
-      let source = ComposerPickerRow.Source.draft(draft(model, permission: "bypassPermissions"))
+      let source = ComposerPickerMenu.Source.draft(draft(model, permission: "bypassPermissions"))
       let natural = try await naturals(model, source, .phone)
       let two = natural["picker-runtime"] + natural["picker-permission"] + 60
       for width in [720, two] {

@@ -242,6 +242,44 @@ extension Array where Element == ScreenElement {
     #expect(model.rootScreen == .workspace)
   }
 
+  @Test func oldAccountStatusReadCannotReplaceANewerAccountEvent() async throws {
+    let transport = ScriptedTransport()
+    transport.script(.accountStatus, [.hold])
+    let client = WorkspaceClient(transport: transport)
+    defer { Task { await client.close() } }
+    let model = WorkspaceModel(transportProvider: { transport })
+    model.client = client
+    let reading = Task { try await model.readAccountState(client) }
+    try await waitUntil("old account status read") { transport.heldCount(.accountStatus) == 1 }
+
+    var other = signedIn
+    other.account?.id = "ffffffffffffffff"
+    model.applyAccountStatus(other, loadStore: false)
+    transport.release(.accountStatus, with: try status(signedIn))
+    try await reading.value
+    #expect(model.accountStatus?.account?.id == other.account?.id)
+  }
+
+  @Test func oldAccountStatusReadCannotReplaceANewerConnection() async throws {
+    let old = ScriptedTransport()
+    old.script(.accountStatus, [.hold])
+    let oldClient = WorkspaceClient(transport: old)
+    defer { Task { await oldClient.close() } }
+    let model = WorkspaceModel(transportProvider: { old })
+    model.client = oldClient
+    let reading = Task { try await model.readAccountState(oldClient) }
+    try await waitUntil("old connection status read") { old.heldCount(.accountStatus) == 1 }
+
+    let fresh = ScriptedTransport()
+    let freshClient = WorkspaceClient(transport: fresh)
+    defer { Task { await freshClient.close() } }
+    model.client = freshClient
+    old.release(.accountStatus, with: try status(signedIn))
+    try await reading.value
+    #expect(model.accountStatus == nil)
+    #expect(model.accountState == .unknown)
+  }
+
   @Test func accountChangedMovesTheRoot() async throws {
     let transport = ScriptedTransport()
     let model = try await connected(signedOut, transport: transport)
@@ -367,6 +405,41 @@ extension Array where Element == ScreenElement {
     #expect(finish["ceremonyId"] == "c1")
     #expect(finish["assertion"] == ["id": "cred", "type": "public-key"])
     #expect(finish["attestation"] == nil)
+    #expect(model.accountState == .signedIn)
+    #expect(model.signInProgress == SignInProgress())
+  }
+
+  @Test func oldPasskeyFinishCannotReplaceANewerAccount() async throws {
+    let transport = ScriptedTransport()
+    let model = try await connected(signedOut, transport: transport)
+    transport.script(.accountPasskeyBegin, [try begin()])
+    transport.script(.accountPasskeyFinish, [.hold])
+    let signingIn = Task { await model.signInWithPasskey(using: FakeCeremony()) }
+    try await waitUntil("old passkey finish") { transport.heldCount(.accountPasskeyFinish) == 1 }
+
+    var other = signedIn
+    other.account?.id = "ffffffffffffffff"
+    model.applyAccountStatus(other, loadStore: false)
+    transport.release(.accountPasskeyFinish, with: try status(signedIn))
+    await signingIn.value
+    #expect(model.accountStatus?.account?.id == other.account?.id)
+  }
+
+  @Test func repeatedSignedOutStatusDoesNotCancelPasskeySignIn() async throws {
+    let transport = ScriptedTransport()
+    let model = try await connected(signedOut, transport: transport)
+    let client = try #require(model.client)
+    transport.script(.accountStatus, [.hold])
+    let reading = Task { try await model.readAccountState(client) }
+    try await waitUntil("reconnect account status") { transport.heldCount(.accountStatus) == 1 }
+    transport.script(.accountPasskeyBegin, [.hold])
+    transport.script(.accountPasskeyFinish, [try status(signedIn)])
+    let signingIn = Task { await model.signInWithPasskey(using: FakeCeremony()) }
+    try await waitUntil("passkey begin") { transport.heldCount(.accountPasskeyBegin) == 1 }
+    transport.release(.accountStatus, with: try status(signedOut))
+    try await reading.value
+    transport.release(.accountPasskeyBegin, with: try begin())
+    await signingIn.value
     #expect(model.accountState == .signedIn)
     #expect(model.signInProgress == SignInProgress())
   }
@@ -837,6 +910,23 @@ extension Array where Element == ScreenElement {
     await model.dismissAccountNotice()
     #expect(transport.calls(.accountDismissNotice).count == 1)
     #expect(model.accountNotice == nil)
+  }
+
+  @Test func oldNoticeDismissalCannotReplaceANewerAccount() async throws {
+    let transport = ScriptedTransport()
+    var withNotice = signedIn
+    withNotice.notice = "left open"
+    let model = try await connected(withNotice, transport: transport)
+    transport.script(.accountDismissNotice, [.hold])
+    let dismissing = Task { await model.dismissAccountNotice() }
+    try await waitUntil("old notice dismissal") { transport.heldCount(.accountDismissNotice) == 1 }
+
+    var other = signedIn
+    other.account?.id = "ffffffffffffffff"
+    model.applyAccountStatus(other, loadStore: false)
+    transport.release(.accountDismissNotice, with: try status(signedIn))
+    await dismissing.value
+    #expect(model.accountStatus?.account?.id == other.account?.id)
   }
 
   // MARK: The copy

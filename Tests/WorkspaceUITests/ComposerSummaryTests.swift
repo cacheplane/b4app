@@ -113,16 +113,4 @@ import WorkspaceProtocol
     #expect(ComposerSummary.runtimeText(nil, model: nil, in: model) == "No runtime")
     await model.disconnect()
   }
-
-  @Test func thePickerRowTakesTheSameWords() async throws {
-    let (draft, model) = try await Self.draft(in: "p1")
-    #expect(
-      ComposerPickerRow(model: model, .draft(draft)).placeText(draft) == ComposerSummary.placeText(draft))
-    var thread = Self.thread("claude-1", environmentId: "p1")
-    thread.context = "/work/atlas-docs"
-    #expect(
-      ComposerPickerRow(model: model, .thread(thread)).placeText(thread)
-        == ComposerSummary.placeText(thread, in: model))
-    await model.disconnect()
-  }
 }

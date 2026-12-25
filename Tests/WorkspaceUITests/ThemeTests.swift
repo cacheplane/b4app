@@ -5,6 +5,14 @@ import Testing
 
 @testable import WorkspaceUI
 
+private func withEmptyFontBundle(_ check: (Bundle) -> Void) throws {
+  let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+    "b4-font-test-\(UUID().uuidString)", isDirectory: true)
+  try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+  defer { try? FileManager.default.removeItem(at: directory) }
+  check(try #require(Bundle(path: directory.path)))
+}
+
 @Suite struct ThemeTests {
   /// The field's shape rules do not depend on its trailing control.
   typealias Field = ComposerField<EmptyView>
@@ -106,10 +114,11 @@ import Testing
   }
 
   @Test func mediumFallsBackToTheSystemFontWhenRegistrationFails() throws {
-    let empty = try #require(Bundle(path: NSTemporaryDirectory()))
-    let registered = LLAFonts.register(bundle: empty)
-    #expect(registered == false)
-    #expect(LLAFont.sansFace(weight: .medium, boldText: false, registered: registered) == nil)
+    try withEmptyFontBundle { empty in
+      let registered = LLAFonts.register(bundle: empty)
+      #expect(registered == false)
+      #expect(LLAFont.sansFace(weight: .medium, boldText: false, registered: registered) == nil)
+    }
   }
 
   @Test func workingIsTheSameLimeInBothModes() {
@@ -118,12 +127,13 @@ import Testing
   }
 
   @Test func fallsBackWhenMissing() throws {
-    let empty = try #require(Bundle(path: NSTemporaryDirectory()))
-    #expect(LLAFonts.register(bundle: empty) == false)
-    #expect(LLAFonts.isAvailable("NoSuchFace-Regular") == false)
-    // Sizes still resolve to a usable font either way; the system font stands in.
-    _ = LLAFont.sans(15)
-    _ = LLAFont.mono(13, weight: .semibold)
+    try withEmptyFontBundle { empty in
+      #expect(LLAFonts.register(bundle: empty) == false)
+      #expect(LLAFonts.isAvailable("NoSuchFace-Regular") == false)
+      // Sizes still resolve to a usable font either way; the system font stands in.
+      _ = LLAFont.sans(15)
+      _ = LLAFont.mono(13, weight: .semibold)
+    }
   }
 
   @Test func phoneTypeScaleMeetsTheHIG() {

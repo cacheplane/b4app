@@ -82,7 +82,9 @@ import WorkspaceProtocol
     do {
       _ = try await importing(h, codex, session: "thr_missing")
       Issue.record("a missing session must be refused")
-    } catch is WorkspaceError {}
+    } catch let error as WorkspaceError {
+      #expect(error.code == .nativeSessionMissing)
+    }
     do {
       _ = try await importing(h, codex, session: "thr_any", directory: h.workDir + "/never-made")
       Issue.record("the folder must exist")

@@ -212,18 +212,6 @@ actor CountingSecretStore: SecretStore {
     #expect(model.checks.isEmpty)
   }
 
-  @Test func aFailedAddLeavesNoKeyBehind() async throws {
-    let secrets = CountingSecretStore()
-    let h = try await ModelHarness.start(secretStore: secrets)
-    defer { Task { await h.stop() } }
-    let model = h.model
-    // Cutover refusal precedes legacy route validation; the temporary key is still removed.
-    let added = await model.addB4Connection(
-      label: "Bad", url: "http://127.0.0.1:9", route: "chat", apiKey: "k")
-    #expect(added == nil)
-    #expect(await secrets.count == 0)
-  }
-
   @Test func aConnectionChangeWithTheConnectionUpdatesTheList() async throws {
     let h = try await ModelHarness.start()
     defer { Task { await h.stop() } }

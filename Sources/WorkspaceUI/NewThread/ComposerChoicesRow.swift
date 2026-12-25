@@ -17,7 +17,7 @@ struct ComposerChoicesRow: View {
   enum Style { case mac, phone }
 
   @Bindable var model: WorkspaceModel
-  let source: ComposerPickerRow.Source
+  let source: ComposerPickerMenu.Source
   let style: Style
   let openPlaces: () -> Void
   let onChoice: () -> Void
@@ -26,7 +26,7 @@ struct ComposerChoicesRow: View {
   /// `onChoice` is called after any item is taken in a menu, the current one again included. The Mac puts
   /// the cursor in the field; the iPhone passes none, since that would raise the keyboard.
   init(
-    model: WorkspaceModel, _ source: ComposerPickerRow.Source, style: Style,
+    model: WorkspaceModel, _ source: ComposerPickerMenu.Source, style: Style,
     openPlaces: @escaping () -> Void = {}, onChoice: @escaping () -> Void = {}
   ) {
     self.model = model

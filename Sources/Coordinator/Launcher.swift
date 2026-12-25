@@ -61,6 +61,16 @@ public enum CoordinatorLauncher {
   ) async throws -> LockRecord? {
     let paths = paths ?? PlatformPaths.resolve()
     guard let record = runningRecord(paths: paths) else { return nil }
+    // The lock may have changed hands after the first read. Never signal a pid named by a stale
+    // record; `peek` checks both the active flock and the kernel process start time.
+    guard SingletonLock.peek(path: paths.lockPath) == record else { return nil }
+    guard let started = record.processStartedAt,
+      ProcessInspector.identity(pid: record.pid)?.startedAt == started
+    else {
+      throw WorkspaceError(
+        .endpointUnavailable,
+        "Coordinator pid \(record.pid) has no verified process start time; it was not signaled.")
+    }
     if kill(record.pid, SIGTERM) != 0, errno != ESRCH {
       throw WorkspaceError(
         .endpointUnavailable,
@@ -68,7 +78,11 @@ public enum CoordinatorLauncher {
     }
     let deadline = ContinuousClock.now + timeout
     while ContinuousClock.now < deadline {
-      if SingletonLock.peek(path: paths.lockPath) == nil { return record }
+      if let holder = SingletonLock.peek(path: paths.lockPath) {
+        if !sameProcess(holder, record) { return record }
+      } else if !SingletonLock.mayHaveHolder(path: paths.lockPath) {
+        return record
+      }
       try await Task.sleep(for: .milliseconds(100))
     }
     throw WorkspaceError(
@@ -84,7 +98,11 @@ public enum CoordinatorLauncher {
     let paths = paths ?? PlatformPaths.resolve()
     let deadline = ContinuousClock.now + timeout
     while ContinuousClock.now < deadline {
-      if let record = runningRecord(paths: paths), record.pid != previous?.pid { return record }
+      if let record = runningRecord(paths: paths),
+        previous.map({ !sameProcess(record, $0) }) ?? true
+      {
+        return record
+      }
       try await Task.sleep(for: .milliseconds(100))
     }
     return nil
@@ -92,10 +110,19 @@ public enum CoordinatorLauncher {
 
   /// Fail when a restart left the same process holding the lock.
   public static func confirmReplaced(previous: LockRecord?, current: LockRecord?) throws {
-    guard let previous, let current, current.pid == previous.pid else { return }
+    guard let previous, let current, sameProcess(previous, current) else { return }
     throw WorkspaceError(
       .endpointUnavailable,
       "Coordinator pid \(previous.pid) is still running after the restart; run `coordinator stop` and retry.")
+  }
+
+  private static func sameProcess(_ first: LockRecord, _ second: LockRecord) -> Bool {
+    guard first.pid == second.pid else { return false }
+    guard let a = first.processStartedAt, let b = second.processStartedAt else {
+      // Old records lack kernel identity; treat a reused pid conservatively as the same process.
+      return true
+    }
+    return a == b
   }
 
   public static func tryConnect(socketPath: String) async -> WorkspaceClient? {

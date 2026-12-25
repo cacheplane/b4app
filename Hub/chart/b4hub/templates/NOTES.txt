@@ -26,8 +26,8 @@ B4HUB_APPLE_PRIVATE_KEY. The hub's startup check is the only guard.
 {{- end }}
 {{- if gt (int .Values.replicaCount) 1 }}
 
-WARNING: replicaCount is {{ .Values.replicaCount }} (strategy {{ .Values.strategy.type }}). The relay routes per process
-until M8e (D-057), so devices on different replicas cannot reach each other. Run one replica.
+replicaCount is {{ .Values.replicaCount }} (strategy {{ .Values.strategy.type }}). Multi-instance relay (D-085)
+serves all links for one user on one instance. Sticky routing reduces relocation retries on reconnect.
 {{- end }}
 {{- if .Values.ingress.enabled }}
 

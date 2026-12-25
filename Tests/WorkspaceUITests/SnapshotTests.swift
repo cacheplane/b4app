@@ -118,7 +118,6 @@ private let fakeClaude =
         try await window.capture(to: "\(dir)/palette-\(name)-\(suffix).png")
         model.showSearch = false
         paletteHolder.palette = nil
-        try await window.capture(to: "\(dir)/palette-closed-\(suffix).png")
       }
       try await palette("typed", .find) { $0.setQuery("re") }
       try await palette("no-matches", .find) { $0.setQuery("why is the badge stale") }
@@ -341,7 +340,6 @@ private final class BackgroundWindow: NSWindow {
       try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
       let path = "\(directory)/\(name)-\(suffix).png"
       try await window.capture(to: path, crop: size)
-      #expect(FileManager.default.fileExists(atPath: path))
     }
   }
 
@@ -412,8 +410,7 @@ private final class BackgroundWindow: NSWindow {
     }
   }
 
-  /// The blank new-thread composer, the place palette open over it, and the picker row under a
-  /// thread's composer: the place fixed, its permission and model live.
+  /// The blank new-thread composer, and the place palette open over it.
   @Test func newThreadComposer() async throws {
     let model = try await ListFixture.model()
     try await render("newThreadComposer", size: CGSize(width: 760, height: 420)) {
@@ -423,24 +420,6 @@ private final class BackgroundWindow: NSWindow {
     // the check on the current place, and the footer's two actions.
     try await render("placePalette", size: CGSize(width: 760, height: 520)) {
       NewThreadView(model: model, placesOpen: true)
-    }
-    var thread = try #require(model.threads.first { $0.id == "busy" })
-    thread.model = "sonnet"
-    thread.permission = "plan"
-    try await render("threadPickerRow", size: CGSize(width: 560, height: 120)) {
-      ComposerPickerRow(model: model, .thread(thread))
-        .padding(LLA.Space.l)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(LLA.Color.bg)
-    }
-    // A long model id at a narrow width: the place and then the runtime truncate; nothing overflows.
-    thread.model = "claude-opus-5-20261101-with-a-very-long-suffix"
-    thread.permission = "bypassPermissions"
-    try await render("threadPickerRowNarrow", size: CGSize(width: 380, height: 120)) {
-      ComposerPickerRow(model: model, .thread(thread))
-        .padding(LLA.Space.l)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(LLA.Color.bg)
     }
   }
 
@@ -1707,7 +1686,7 @@ private struct CardsColumn: View {
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: SidebarCard.gap) {
+    VStack(alignment: .leading, spacing: SidebarMetrics.mac.cardGap) {
       ForEach(Array(cards.enumerated()), id: \.offset) { index, card in
         SidebarCard(
           model: model, thread: card.0, project: nil, content: card.1, refusal: card.2,

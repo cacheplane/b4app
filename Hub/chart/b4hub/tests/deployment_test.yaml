@@ -9,7 +9,7 @@ set:
   hub.publicUrl: https://hub.example.com
   hub.rpId: example.com
 tests:
-  - it: defaults to one replica with the Recreate strategy (D-057)
+  - it: defaults to one replica with the Recreate strategy
     asserts:
       - isKind:
           of: Deployment

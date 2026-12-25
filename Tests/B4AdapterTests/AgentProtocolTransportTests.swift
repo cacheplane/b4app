@@ -431,7 +431,9 @@ import WorkspacePlatform
       await #expect(throws: AgentProtocolTransportError.http(status: 307)) {
         _ = try await client.observe(threadID: "id", body: .object(["channels": .array([.string("values")])]))
       }
-      await #expect(throws: (any Error).self) { _ = try await client.connect(threadID: "id") }
+      await #expect(throws: AgentProtocolTransportError.http(status: 307)) {
+        _ = try await client.connect(threadID: "id")
+      }
       let records = try await peer.records()
       #expect(records.count == 3)
       #expect(

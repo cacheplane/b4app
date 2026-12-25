@@ -6,6 +6,14 @@ import WorkspaceProtocol
 @testable import Coordinator
 
 @Suite struct LauncherTests {
+  private func sleeper() throws -> Process {
+    let child = Process()
+    child.executableURL = URL(fileURLWithPath: "/bin/sleep")
+    child.arguments = ["30"]
+    try child.run()
+    return child
+  }
+
   /// `LockRecord` has no public initializer; the coordinator writes it as JSON.
   func record(pid: Int32) -> LockRecord {
     try! JSONDecoder().decode(
@@ -59,6 +67,74 @@ import WorkspaceProtocol
     let parsed =
       try PropertyListSerialization.propertyList(from: Data(plist.utf8), format: nil) as? [String: Any]
     #expect(parsed?["RunAtLoad"] as? Bool == true)
+  }
+
+  @Test func stopIgnoresAnUnlockedRecordNamingAnotherLiveProcess() async throws {
+    let child = try sleeper()
+    defer {
+      if child.isRunning { child.terminate() }
+      child.waitUntilExit()
+    }
+    let dir = NSTemporaryDirectory() + "b4stop-stale-\(UUID().uuidString.prefix(8))"
+    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let paths = PlatformPaths(runtimeDir: dir, dataDir: dir)
+    let record = record(pid: child.processIdentifier)
+    try JSONEncoder().encode(record).write(to: URL(fileURLWithPath: paths.lockPath))
+
+    #expect(try await CoordinatorLauncher.stop(paths: paths, timeout: .seconds(1)) == nil)
+    #expect(child.isRunning)
+  }
+
+  @Test func stopIgnoresALockedRecordWhoseProcessStartDoesNotMatch() async throws {
+    let child = try sleeper()
+    defer {
+      if child.isRunning { child.terminate() }
+      child.waitUntilExit()
+    }
+    let dir = NSTemporaryDirectory() + "b4stop-forged-\(UUID().uuidString.prefix(8))"
+    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let paths = PlatformPaths(runtimeDir: dir, dataDir: dir)
+    guard
+      case .acquired(let lock) = try SingletonLock.acquire(
+        path: paths.lockPath, socketPath: paths.socketPath)
+    else { Issue.record("expected to acquire the lock"); return }
+    defer { lock.release() }
+    let forged = Data(
+      #"{"pid":\#(child.processIdentifier),"startedAt":"2026-01-01T00:00:00Z","socketPath":"/tmp/forged.sock","processStartedAt":0}"#
+        .utf8)
+    try forged.write(to: URL(fileURLWithPath: paths.lockPath))
+
+    #expect(try await CoordinatorLauncher.stop(paths: paths, timeout: .seconds(1)) == nil)
+    #expect(child.isRunning)
+  }
+
+  @Test func stopRefusesALegacyLockWithoutVerifiedProcessStart() async throws {
+    let child = try sleeper()
+    defer {
+      if child.isRunning { child.terminate() }
+      child.waitUntilExit()
+    }
+    let dir = NSTemporaryDirectory() + "b4stop-legacy-\(UUID().uuidString.prefix(8))"
+    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let paths = PlatformPaths(runtimeDir: dir, dataDir: dir)
+    guard
+      case .acquired(let lock) = try SingletonLock.acquire(
+        path: paths.lockPath, socketPath: paths.socketPath)
+    else { Issue.record("expected to acquire the lock"); return }
+    defer { lock.release() }
+    let acquired = ISO8601DateFormatter().string(from: Date())
+    let legacy = Data(
+      #"{"pid":\#(child.processIdentifier),"startedAt":"\#(acquired)","socketPath":"/tmp/legacy.sock"}"#.utf8)
+    try legacy.write(to: URL(fileURLWithPath: paths.lockPath))
+
+    let error = await #expect(throws: WorkspaceError.self) {
+      try await CoordinatorLauncher.stop(paths: paths, timeout: .seconds(1))
+    }
+    #expect(error?.code == .endpointUnavailable)
+    #expect(child.isRunning)
   }
 
   @Test func userAgentPlistCarriesTheAbsoluteProgramAndReadsBack() throws {
@@ -132,6 +208,27 @@ import WorkspaceProtocol
     try CoordinatorLauncher.confirmReplaced(previous: old, current: new)
     try CoordinatorLauncher.confirmReplaced(previous: nil, current: new)
     try CoordinatorLauncher.confirmReplaced(previous: old, current: nil)
+  }
+
+  @Test func replacementWithAReusedPIDHasANewKernelStartTime() async throws {
+    let dir = NSTemporaryDirectory() + "b4replace-\(UUID().uuidString.prefix(8))"
+    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let paths = PlatformPaths(runtimeDir: dir, dataDir: dir)
+    guard
+      case .acquired(let lock) = try SingletonLock.acquire(
+        path: paths.lockPath, socketPath: paths.socketPath)
+    else { Issue.record("expected to acquire the lock"); return }
+    defer { lock.release() }
+    let current = try #require(SingletonLock.peek(path: paths.lockPath))
+    let start = try #require(current.processStartedAt)
+    var previous = current
+    previous.processStartedAt = start - 100
+
+    let replacement = try await CoordinatorLauncher.waitForReplacement(
+      of: previous, paths: paths, timeout: .milliseconds(100))
+    #expect(replacement == current)
+    try CoordinatorLauncher.confirmReplaced(previous: previous, current: current)
   }
 
   @Test func waitForReplacementGivesUpWhenNothingTakesTheLock() async throws {

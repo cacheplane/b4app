@@ -5,17 +5,15 @@ import WorkspaceProtocol
 import XCTest
 
 final class RecoverySmokeTests: XCTestCase {
-  @MainActor func testDesktopDarkRecovery() async throws { try await journey(desktop: true, dark: true) }
+  @MainActor func testDesktopDarkRecovery() async throws { try await journey() }
 
-  @MainActor private func journey(desktop: Bool, dark: Bool) async throws {
+  @MainActor private func journey() async throws {
     continueAfterFailure = false
     let desktopHeight = try XCTUnwrap(
       Int(ProcessInfo.processInfo.environment["SMOKE_DESKTOP_HEIGHT"] ?? "600"))
     let desktopWidth = try XCTUnwrap(
       Int(ProcessInfo.processInfo.environment["SMOKE_DESKTOP_WIDTH"] ?? "1200"))
-    let width = desktop ? desktopWidth : 900
-    let height = desktop ? desktopHeight : 600
-    guard height >= 600, desktopWidth >= 1000 else {
+    guard desktopHeight >= 600, desktopWidth >= 1000 else {
       throw NSError(domain: "SmokeAssertion", code: 5)
     }
     let fixture = try await SmokeFixture.start(in: self)
@@ -26,8 +24,8 @@ final class RecoverySmokeTests: XCTestCase {
       if app.state == .runningForeground || app.state == .runningBackground { app.terminate() }
     }
     app.launchEnvironment = [
-      "SMOKE_SOCKET": fixture.socket, "SMOKE_WIDTH": String(width), "SMOKE_DARK": dark ? "1" : "0",
-      "SMOKE_HEIGHT": String(height),
+      "SMOKE_SOCKET": fixture.socket, "SMOKE_WIDTH": String(desktopWidth), "SMOKE_DARK": "1",
+      "SMOKE_HEIGHT": String(desktopHeight),
       "SWIFTNIO_STRICT": "1",
     ]
     addTeardownBlock { @MainActor in
@@ -46,7 +44,7 @@ final class RecoverySmokeTests: XCTestCase {
     }
     // The harness tests workspace interactions, independently of macOS's saved-window policy.
     try launchWithWindow(app)
-    try await checkContentSize(app, root: fixture.root, width: width, height: height)
+    try await checkContentSize(app, root: fixture.root, width: desktopWidth, height: desktopHeight)
     let row = app.buttons.matching(identifier: "thread-row").firstMatch
     try requireElement(row, in: app, timeout: 30)
     XCTAssertTrue(row.label.contains("Archived recovery fixture"))
@@ -68,7 +66,7 @@ final class RecoverySmokeTests: XCTestCase {
     try requireElement(details, in: app)
     try await setDetails(details, message: message, expanded: true)
     try checkRecovery(app, expanded: true)
-    try await checkContentSize(app, root: fixture.root, width: width, height: height)
+    try await checkContentSize(app, root: fixture.root, width: desktopWidth, height: desktopHeight)
     try checkRenderedMessage(app, root: fixture.root)
     try await setDetails(details, message: message, expanded: false)
     try checkRecovery(app, expanded: false)
@@ -94,7 +92,7 @@ final class RecoverySmokeTests: XCTestCase {
     try FileManager.default.removeItem(at: fixture.root.appendingPathComponent("window.json"))
     // The harness tests workspace interactions, independently of macOS's saved-window policy.
     try launchWithWindow(app)
-    try await checkContentSize(app, root: fixture.root, width: width, height: height)
+    try await checkContentSize(app, root: fixture.root, width: desktopWidth, height: desktopHeight)
     XCTAssertTrue(row.appears(within: 15), app.debugDescription)
     row.click()
     try requireElement(composer, in: app)

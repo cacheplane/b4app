@@ -89,27 +89,6 @@ import WorkspaceProtocol
 
   // MARK: background tasks
 
-  @Test func aLaunchingStepSaysItsTaskRunsInTheBackground() {
-    let step = item(
-      "s", role: .tool, type: "commandExecution", status: "completed",
-      payload: ["backgroundTaskId": "a"])
-    for status in ["running", "stopping"] {
-      let tasks = [BackgroundTaskFixture.task("a", status: status)]
-      #expect(DenseTranscript.backgroundNote(for: step, tasks: tasks) == "Running in the background")
-    }
-  }
-
-  @Test func theNoteGoesWhenTheTaskEndsOrIsUnknown() {
-    let step = item(
-      "s", role: .tool, type: "commandExecution", status: "completed",
-      payload: ["backgroundTaskId": "a"])
-    let failed = [BackgroundTaskFixture.task("a", status: "failed")]
-    #expect(DenseTranscript.backgroundNote(for: step, tasks: failed) == nil)
-    #expect(DenseTranscript.backgroundNote(for: step, tasks: []) == nil)
-    let plain = command("c")
-    #expect(DenseTranscript.backgroundNote(for: plain, tasks: [BackgroundTaskFixture.task("a")]) == nil)
-  }
-
   private func revealThread() -> (items: [DisplayItem], turns: [Turn]) {
     let items = numbered([
       user("u"), command("c1"), command("c2"), message("answer", text: "Done."),

@@ -471,6 +471,9 @@ mod tests {
             json!({"code": "rate_limited", "retryAfterMs": 1500})
         );
         assert_eq!(body["error"]["kind"], "request_error");
+        // Never zero: a client that waits "0 ms" would hammer the hub.
+        let tiny = ApiError::rate_limited_after(Duration::ZERO);
+        assert_eq!(tiny.extra["retryAfterMs"], json!(1));
     }
 
     #[tokio::test]
@@ -509,23 +512,6 @@ mod tests {
         let error = ApiError::rate_limited();
         assert_eq!(error.status, StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(error.code, "rate_limited");
-    }
-
-    #[tokio::test]
-    async fn rate_limited_carries_retry_after_ms_beside_the_code() {
-        let response = ApiError::rate_limited_after(Duration::from_millis(1500)).into_response();
-        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-        let bytes = axum::body::to_bytes(response.into_body(), 4096)
-            .await
-            .unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(
-            body["error"]["details"],
-            json!({"code": "rate_limited", "retryAfterMs": 1500})
-        );
-        // Never zero: a client that waits "0 ms" would hammer the hub.
-        let tiny = ApiError::rate_limited_after(Duration::ZERO);
-        assert_eq!(tiny.extra["retryAfterMs"], json!(1));
     }
 
     #[test]

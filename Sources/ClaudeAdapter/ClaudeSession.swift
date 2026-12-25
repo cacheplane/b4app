@@ -231,23 +231,24 @@ actor ClaudeSession {
     try process.write(line)
   }
 
-  /// Close stdin (the protocol's end-of-session), wait two seconds, then terminate.
+  /// Close stdin (the protocol's end-of-session), let the child exit, then terminate after the grace
+  /// period. Polling the child's recorded exit keeps the deadline bounded even when EOF is ignored:
+  /// `waitForExit()` cannot be cancelled, so a racing task group would wait for it forever.
+  static func closeProcess(_ process: StreamingProcess, grace: Duration = .seconds(2)) async -> Bool {
+    process.closeInput()
+    let deadline = ContinuousClock.now + grace
+    while process.isRunning && ContinuousClock.now < deadline && !Task.isCancelled {
+      try? await Task.sleep(for: .milliseconds(50))
+    }
+    if process.isRunning {
+      process.terminate()
+      return false
+    }
+    return true
+  }
+
   func close() async {
     guard let process else { return }
-    process.closeInput()
-    let exitedInTime = await withTaskGroup(of: Bool.self) { group in
-      group.addTask {
-        _ = await process.waitForExit()
-        return true
-      }
-      group.addTask {
-        try? await Task.sleep(for: .seconds(2))
-        return false
-      }
-      let first = await group.next() ?? false
-      group.cancelAll()
-      return first
-    }
-    if !exitedInTime { process.terminate() }
+    _ = await Self.closeProcess(process)
   }
 }

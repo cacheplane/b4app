@@ -530,6 +530,7 @@ public final class WorkspaceModel {
   /// Bumped by `forgetWorkspace()` whenever the signed-in account ends or changes. A read sent under
   /// an older generation belongs to that account: its answer is dropped, not stored.
   @ObservationIgnored var accountGeneration = 0
+  @ObservationIgnored var accountStatusRevision = 0
   /// Routing identities only: never duplicate request payloads, answers or grants here.
   struct PendingRequestTarget: Equatable {
     let threadId: String
@@ -887,6 +888,8 @@ public final class WorkspaceModel {
         let events = await client.events()
         // Who is signed in comes first: nothing of a store is read, or shown, before it is known.
         try await readAccountState(client)
+        try Task.checkCancellation()
+        guard self.client === client else { return }
         if showsStore {
           try await refreshSnapshot(settingsFirst: true)
           await refreshAccount()
@@ -1068,9 +1071,12 @@ public final class WorkspaceModel {
   /// Read the hub status and the preferences the "Remote access" page shows. A failure keeps what the
   /// page showed.
   public func refreshRemoteAccess() async {
+    let generation = accountGeneration
     await refreshAccount()
-    guard let client else { return }
-    if let settings = try? await client.request(SettingsRead.self, EmptyParams()) {
+    guard generation == accountGeneration, let client else { return }
+    if let settings = try? await client.request(SettingsRead.self, EmptyParams()),
+      generation == accountGeneration
+    {
       keepAwake = settings.keepAwake
     }
   }
@@ -1078,11 +1084,12 @@ public final class WorkspaceModel {
   /// Turn "Keep the Mac awake" on or off. The value shown follows the coordinator's answer, so a
   /// refusal leaves the old one and sets `lastError`.
   public func setKeepAwake(_ enabled: Bool) async {
+    let generation = accountGeneration
     guard
       let settings = await perform({ client in
         try await client.request(
           SettingsUpdate.self, SettingsUpdate.Params(keepAwake: enabled), options: Self.mutation())
-      })
+      }), generation == accountGeneration
     else { return }
     keepAwake = settings.keepAwake
     await refreshAccount()
@@ -2778,6 +2785,9 @@ public final class WorkspaceModel {
     #endif
     stopThreadOpen()
     accountGeneration += 1
+    onboardingBusy = false
+    accountSettingsBusy = false
+    deleteInFlight = false
     pendingRequestTargets = [:]
     requestTargetRevisions = [:]
     forgetBriefs()

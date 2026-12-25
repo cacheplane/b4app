@@ -40,7 +40,7 @@ struct ComposerChoices: Equatable {
   static let permissions = "Permissions"
 
   @MainActor static func of(
-    _ source: ComposerPickerRow.Source, in model: WorkspaceModel
+    _ source: ComposerPickerMenu.Source, in model: WorkspaceModel
   ) -> ComposerChoices {
     switch source {
     case .draft(let draft):
@@ -68,7 +68,7 @@ struct ComposerChoices: Equatable {
       opens: providerOpens)
     providerKind = connection?.kind
     guard let connection, connection.kind.usesHarnessControls else { return }
-    let modelName = ComposerPickerRow.modelName(chosenModel, in: connection)
+    let modelName = PickerMenus.modelName(chosenModel, in: connection)
     model = Choice(text: chosenModel == nil ? Self.defaultModel : modelName, short: modelName, opens: true)
     let permissionName = RuntimeOptions.permissionLabel(chosenPermission, kind: connection.kind)
     permission = Choice(

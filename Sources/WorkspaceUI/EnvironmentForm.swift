@@ -27,10 +27,6 @@ enum EnvironmentCopy {
     return trimmed
   }
 
-  /// The threads the list holds in `environmentId`.
-  static func threadCount(in environmentId: String, threads: [ConversationThread]) -> Int {
-    threads.count(where: { $0.environmentId == environmentId })
-  }
 }
 
 #if os(macOS)
@@ -63,7 +59,7 @@ enum EnvironmentCopy {
             .accessibilityAddTraits(.isHeader)
           Text(
             EnvironmentCopy.threadCount(
-              EnvironmentCopy.threadCount(in: environment.id, threads: model.threads))
+              model.threads.count(where: { $0.environmentId == environment.id }))
           )
           .llaSmallMuted()
           .padding(.top, LLA.Space.xs)

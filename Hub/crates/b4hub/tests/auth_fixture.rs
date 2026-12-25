@@ -227,12 +227,14 @@ fn kind(value: &Value) -> &'static str {
 }
 
 /// Asserts `real` (what a route answered) has the keys and value types of `example` (the
-/// fixture). A `null` on either side matches anything, since a nullable field is null in one
-/// answer and set in another; every object must have exactly the same keys, and every element
-/// of an array is held to the example's first (an empty example array means an empty answer).
+/// fixture). `lastUsedAt` may be a string or null; every other type must match. Every object
+/// must have exactly the same keys, and every element of an array is held to the example's first
+/// (an empty example array means an empty answer).
 fn same_shape(path: &str, real: &Value, example: &Value) {
     match (real, example) {
-        (Value::Null, _) | (_, Value::Null) => {}
+        (Value::Null, Value::Null) => {}
+        (Value::Null, Value::String(_)) | (Value::String(_), Value::Null)
+            if path.ends_with(".lastUsedAt") => {}
         (Value::Object(real), Value::Object(example)) => {
             let mut real_keys: Vec<_> = real.keys().collect();
             let mut example_keys: Vec<_> = example.keys().collect();
@@ -245,6 +247,7 @@ fn same_shape(path: &str, real: &Value, example: &Value) {
         }
         (Value::Array(real), Value::Array(example)) => match example.first() {
             Some(first) => {
+                assert!(!real.is_empty(), "{path} is nonempty in the example");
                 for (index, value) in real.iter().enumerate() {
                     same_shape(&format!("{path}[{index}]"), value, first);
                 }
@@ -253,6 +256,41 @@ fn same_shape(path: &str, real: &Value, example: &Value) {
         },
         (real, example) => assert_eq!(kind(real), kind(example), "type at {path}"),
     }
+}
+
+#[test]
+fn shape_rejects_null_in_place_of_a_required_value() {
+    assert!(
+        std::panic::catch_unwind(|| same_shape("token", &Value::Null, &json!("token"))).is_err()
+    );
+}
+
+#[test]
+fn shape_rejects_an_empty_array_in_place_of_a_nonempty_example() {
+    assert!(
+        std::panic::catch_unwind(|| same_shape("items", &json!([]), &json!([{"id": "x"}])))
+            .is_err()
+    );
+}
+
+#[test]
+fn shape_accepts_only_the_nullable_last_used_at_type() {
+    same_shape(
+        "identity.lastUsedAt",
+        &json!("2026-11-01T12:00:00Z"),
+        &Value::Null,
+    );
+    same_shape(
+        "identity.lastUsedAt",
+        &Value::Null,
+        &json!("2026-11-01T12:00:00Z"),
+    );
+    assert!(std::panic::catch_unwind(|| same_shape(
+        "identity.lastUsedAt",
+        &json!(42),
+        &Value::Null
+    ))
+    .is_err());
 }
 
 fn bearer(token: &str) -> String {

@@ -199,11 +199,42 @@
       }
       clock.advance(by: .milliseconds(250))
       try await waitUntil("preview", timeout: .seconds(15)) { reader.heldCount(.threadPreview) == 1 }
-      try await Task.sleep(for: .milliseconds(4400))
+      try await Task.sleep(for: .milliseconds(3250))
       let pair = PreviewText.pair("question", "reply")
       reader.release(.threadPreview, with: try reply(pair))
       try await waitUntil("preview result", timeout: .seconds(15)) { b.preview != nil }
       #expect(b.preview == pair)
+      await model.disconnect()
+    }
+
+    @Test func reselectingProviderRetriesUnavailablePreview() async throws {
+      let first = ScriptedTransport(guardedImport: 1, preview: 1)
+      first.script(.threadPreview, [.hold])
+      let second = ScriptedTransport(guardedImport: 1, preview: 1)
+      let pair = PreviewText.pair("question", "reply")
+      second.script(.threadPreview, [try reply(pair)])
+      let clock = TestClock()
+      let (model, browser) = try await browser([discovery(), first, second], clock: clock)
+      browser.show()
+      try await waitUntil("selected row", timeout: .seconds(15)) {
+        browser.selected != nil && clock.sleepingCount > 0
+      }
+      clock.advance(by: .milliseconds(250))
+      try await waitUntil("first preview", timeout: .seconds(15)) {
+        first.heldCount(.threadPreview) == 1
+      }
+      first.release(.threadPreview, with: .failure(.init(.endpointUnavailable, "Preview timed out.")))
+      try await waitUntil("unavailable preview", timeout: .seconds(15)) {
+        browser.preview == .unavailable
+      }
+      let selected = browser.selected?.id
+      browser.filter(.codex)
+      #expect(browser.selected?.id == selected)
+      try await waitUntil("retry debounce", timeout: .seconds(15)) { clock.sleepingCount > 0 }
+      clock.advance(by: .milliseconds(250))
+      try await waitUntil("retried preview request", timeout: .seconds(15)) {
+        second.calls(.threadPreview).count == 1
+      }
       await model.disconnect()
     }
 

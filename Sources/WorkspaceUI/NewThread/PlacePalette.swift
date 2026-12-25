@@ -62,14 +62,14 @@ enum PlacePalette {
         rows.append(
           Row(
             id: "\(environment.id):\(folder.path)", environmentId: environment.id, environmentName: name,
-            title: ComposerPickerRow.folderName(folder.path), folder: folder.path, path: folder.path,
+            title: PickerMenus.folderName(folder.path), folder: folder.path, path: folder.path,
             indented: true, checked: current == .some(folder.path)))
       }
     }
     // A folder from "Choose folder…" that no environment has yet is where the draft starts: a row of
     // its own after the environments, checked, with no environment.
     if case .chosenFolder(let path) = place {
-      let name = ComposerPickerRow.folderName(path)
+      let name = PickerMenus.folderName(path)
       if matches(name) || matchesPath(path) {
         rows.append(
           Row(
@@ -80,7 +80,8 @@ enum PlacePalette {
     return rows
   }
 
-  /// `path` with the home folder written as "~", as the palette shows it.
+  /// `path` with the home folder written as "~", as the place palette, the command palette and the environment
+  /// form show it.
   static func shownPath(_ path: String, home: String = NSHomeDirectory()) -> String {
     guard !home.isEmpty, home != "/" else { return path }
     if path == home { return "~" }

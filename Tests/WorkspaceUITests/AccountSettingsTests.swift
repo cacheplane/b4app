@@ -959,6 +959,66 @@ private let minted = HubPair.Result(
     #expect(model.showSettingsSheet == false)
   }
 
+  @Test func oldProfileReplyCannotReplaceNewAccountOrReleaseItsBusyState() async throws {
+    let transport = ScriptedTransport()
+    let model = try await connected(transport: transport)
+    transport.script(.accountCompleteProfile, [.hold, .hold])
+    let oldSave = Task { await model.updateFullName("Old name") }
+    try await waitUntil("old profile save") { transport.heldCount(.accountCompleteProfile) == 1 }
+
+    var other = signedIn
+    other.account?.id = "ffffffffffffffff"
+    model.applyAccountStatus(other, loadStore: false)
+    let newSave = Task { await model.updateFullName("New name") }
+    try await waitUntil("new profile save") { transport.heldCount(.accountCompleteProfile) == 2 }
+
+    transport.release(.accountCompleteProfile, with: try status(signedIn))
+    await oldSave.value
+    #expect(model.accountStatus?.account?.id == other.account?.id)
+    #expect(model.accountSettingsBusy)
+
+    transport.release(.accountCompleteProfile, with: try status(other))
+    await newSave.value
+    #expect(model.accountStatus?.account?.id == other.account?.id)
+    #expect(!model.accountSettingsBusy)
+  }
+
+  @Test func oldProfileReplyCannotReplaceNewerNameOfSameAccount() async throws {
+    let transport = ScriptedTransport()
+    let model = try await connected(transport: transport)
+    transport.script(.accountCompleteProfile, [.hold])
+    let saving = Task { await model.updateFullName("Earlier name") }
+    try await waitUntil("profile save") { transport.heldCount(.accountCompleteProfile) == 1 }
+
+    var newer = signedIn
+    newer.account?.displayName = "Newer name"
+    model.applyAccountStatus(newer, loadStore: false)
+    transport.release(.accountCompleteProfile, with: try status(signedIn))
+    await saving.value
+    #expect(model.accountStatus?.account?.displayName == "Newer name")
+  }
+
+  @Test func onboardingReplyKeepsNewerNameAndStillRenamesPasskey() async throws {
+    let transport = ScriptedTransport()
+    let model = try await connected(.init(state: .needsOnboarding, account: theAccount), transport: transport)
+    let ceremony = FakeCeremony()
+    model.pendingRename = PendingPasskeyRename(
+      relyingParty: "test.b4.run", userHandle: Data([1, 2, 3]), ceremony: ceremony)
+    transport.script(.accountCompleteProfile, [.hold])
+    let completing = Task { await model.completeProfile(fullName: "Earlier name") }
+    try await waitUntil("onboarding profile save") { transport.heldCount(.accountCompleteProfile) == 1 }
+
+    var newer = signedIn
+    newer.account?.displayName = "Newer name"
+    model.applyAccountStatus(newer, loadStore: false)
+    var earlier = signedIn
+    earlier.account?.displayName = "Earlier name"
+    transport.release(.accountCompleteProfile, with: try status(earlier))
+    await completing.value
+    #expect(model.accountStatus?.account?.displayName == "Newer name")
+    #expect(ceremony.renamed.map(\.2) == ["Newer name"])
+  }
+
   @Test func deleteIsBoundToTheAccountItWasOpenedFor() async throws {
     let transport = ScriptedTransport()
     let model = try await connected(transport: transport)
@@ -975,6 +1035,26 @@ private let minted = HubPair.Result(
     await model.deleteAccount(
       typed: "Brian's Org", accountId: nil, passkey: FakeCeremony(), apple: FakeAppleSheet())
     #expect(transport.calls(.accountDelete).isEmpty)
+  }
+
+  @Test func oldDeleteReplyCannotSignOutNewAccount() async throws {
+    let transport = ScriptedTransport()
+    let model = try await connected(transport: transport)
+    transport.script(.accountDelete, [.hold])
+    let deleting = Task {
+      await model.deleteAccount(
+        typed: "Brian's Org", accountId: theAccount.id, passkey: FakeCeremony(), apple: FakeAppleSheet())
+    }
+    try await waitUntil("old account delete") { transport.heldCount(.accountDelete) == 1 }
+    var other = signedIn
+    other.account?.id = "ffffffffffffffff"
+    model.applyAccountStatus(other, loadStore: false)
+    #expect(!model.deleteInFlight)
+
+    transport.release(.accountDelete, with: try status(signedOut))
+    await deleting.value
+    #expect(model.accountStatus?.account?.id == other.account?.id)
+    #expect(model.accountState == .signedIn)
   }
 
   @Test func addPhoneStopsOnAnAccountSwitch() async throws {

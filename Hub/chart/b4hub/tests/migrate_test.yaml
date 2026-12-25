@@ -131,28 +131,28 @@ tests:
       - matchRegexRaw:
           pattern: kubectl logs -n hub job/t-b4hub-migrate-3
 
-  - it: does not warn with one replica
+  - it: has no multi-instance note with one replica
     template: templates/NOTES.txt
     asserts:
       - notMatchRegexRaw:
-          pattern: D-057
+          pattern: D-085
 
-  - it: warns about D-057 when more than one replica keeps Recreate
+  - it: explains D-085 when more than one replica keeps Recreate
     template: templates/NOTES.txt
     set:
       replicaCount: 2
     asserts:
       - matchRegexRaw:
-          pattern: "(?s)WARNING: replicaCount is 2 \\(strategy Recreate\\).*D-057"
+          pattern: "(?s)replicaCount is 2 \\(strategy Recreate\\).*D-085.*Sticky routing"
 
-  - it: warns about D-057 for more than one replica under RollingUpdate too
+  - it: explains D-085 for more than one replica under RollingUpdate too
     template: templates/NOTES.txt
     set:
       replicaCount: 3
       strategy.type: RollingUpdate
     asserts:
       - matchRegexRaw:
-          pattern: "(?s)WARNING: replicaCount is 3 \\(strategy RollingUpdate\\).*D-057"
+          pattern: "(?s)replicaCount is 3 \\(strategy RollingUpdate\\).*D-085.*Sticky routing"
 
   - it: warns that existing sign-in secret keys are optional references
     template: templates/NOTES.txt

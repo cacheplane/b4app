@@ -7,19 +7,138 @@ import WorkspaceProtocol
   import UIKit
 #endif
 
-/// The row under a composer on an iPad at a regular width (the new-thread composer spec, "Inside a
-/// thread"): where the thread starts on the leading side; its permission, then its runtime · model,
-/// on the trailing side. The Mac and the phone's new-thread screen draw `ComposerChoicesRow` instead.
-/// Each is plain muted words with no chevron that take the raised fill and ink on hover (the thread
-/// list and environments design, "Starting a thread"), the runtime led by its ghosted mark; no chips,
-/// icons, or colour (LLA). The permission and runtime are system menus. The place opens a "Start in"
-/// sheet, which the row opens itself.
-///
-/// For a new thread every menu is live and acts on the draft. For a thread the place is shown but
-/// fixed (muted, no hover), and the permission and model change what its next turn uses
-/// (`setThreadRuntime`), the model limited to the thread's own connection; a B4 thread, whose route
-/// decides both, shows neither. The items each menu lists are `PickerMenus`.
-struct ComposerPickerRow: View {
+#if os(iOS)
+  /// The row under a composer on an iPad at a regular width (the new-thread composer spec, "Inside a
+  /// thread"): where the thread starts on the leading side; its permission, then its runtime · model,
+  /// on the trailing side. The Mac and the phone's new-thread screen draw `ComposerChoicesRow` instead.
+  /// Each is plain muted words with no chevron that take the raised fill and ink on hover (the thread
+  /// list and environments design, "Starting a thread"), the runtime led by its ghosted mark; no chips,
+  /// icons, or colour (LLA). The permission and runtime are system menus. The place opens a "Start in"
+  /// sheet, which the row opens itself.
+  ///
+  /// For a new thread every menu is live and acts on the draft. For a thread the place is shown but
+  /// fixed (muted, no hover), and the permission and model change what its next turn uses
+  /// (`setThreadRuntime`), the model limited to the thread's own connection; a B4 thread, whose route
+  /// decides both, shows neither. The items each menu lists are `PickerMenus`.
+  struct ComposerPickerRow: View {
+    @Bindable var model: WorkspaceModel
+    let source: ComposerPickerMenu.Source
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var showingPlaces = false
+
+    init(model: WorkspaceModel, _ source: ComposerPickerMenu.Source) {
+      self.model = model
+      self.source = source
+    }
+
+    var body: some View {
+      Group {
+        if typeSize.isAccessibilitySize {
+          // One picker a line, so none is cut to a sliver or pushed past the edge.
+          VStack(alignment: .leading, spacing: 0) {
+            place
+            permissionMenu
+            runtimeMenu
+          }
+        } else {
+          HStack(alignment: .center, spacing: 2) {
+            // The place gives way first, but keeps enough to show its name's ends.
+            place.keepsWidth(Self.placeFloor)
+            Spacer(minLength: LLA.Space.s)
+            // Room goes to the permission first, then the runtime, so at the narrowest window the place
+            // truncates first and the runtime's label (a long connection label and model id) next.
+            permissionMenu.layoutPriority(2)
+            runtimeMenu.layoutPriority(1)
+          }
+        }
+      }
+      .foregroundStyle(LLA.Color.muted)
+      .font(LLAFont.small)
+      // Row and label padding together match the field's inner text inset.
+      .padding(.horizontal, ComposerField<EmptyView>.textLeading - PickerLabel.horizontalInset)
+      .placeSheet(for: source, isPresented: $showingPlaces)
+    }
+
+    /// The least the place keeps when the row is short of room (a shorter name keeps its own width).
+    static let placeFloor: CGFloat = 88
+
+    /// What the source has chosen, and the menus' items.
+    private var menus: ComposerPickerMenu { ComposerPickerMenu(model: model, source) }
+
+    /// A compact width shortens the runtime to its mark and the model's name. No screen draws the row there.
+    private var compact: Bool { sizeClass == .compact }
+
+    // MARK: Environment · folder
+
+    @ViewBuilder private var place: some View {
+      switch source {
+      case .draft(let draft):
+        // A folderless agent can be the only runtime here. Keep a path back to managed projects.
+        let text = draft.isRemoteB4 ? "No folder" : ComposerSummary.placeText(draft)
+        Button {
+          showingPlaces = true
+        } label: {
+          // A new choice fades up into the label.
+          PickerLabel(text: text, swaps: true)
+        }
+        .buttonStyle(.plain)
+        .quietPicker()
+        .animation(.easeOut(duration: 0.18), value: text)
+        .accessibilityLabel("Environment")
+        .accessibilityValue(text)
+        .accessibilityIdentifier("picker-place")
+      case .thread(let thread):
+        PickerLabel(text: ComposerSummary.placeText(thread, in: model))
+          .accessibilityLabel("Environment")
+          .accessibilityValue(ComposerSummary.placeText(thread, in: model))
+          .accessibilityIdentifier("picker-place")
+      }
+    }
+
+    // MARK: Permissions
+
+    @ViewBuilder private var permissionMenu: some View {
+      if let kind = menus.connection?.kind, kind.usesHarnessControls {
+        let text = menus.permissionText
+        Menu {
+          menus.permissionItems
+        } label: {
+          PickerLabel(text: text)
+        }
+        .pickerMenu()
+        .quietPicker()
+        .accessibilityLabel("Permissions")
+        .accessibilityValue(text)
+        .accessibilityIdentifier("picker-permission")
+      }
+    }
+
+    // MARK: Runtime · model
+
+    @ViewBuilder private var runtimeMenu: some View {
+      if menus.hasRuntimeMenu {
+        let label = menus.runtimeLabel
+        Menu {
+          menus.runtimeItems
+        } label: {
+          PickerLabel(mark: menus.connection?.kind, text: compact ? label.short : label.full)
+        }
+        .pickerMenu()
+        .quietPicker()
+        .accessibilityLabel(menus.runtimeTitle)
+        .accessibilityValue(label.full)
+        .accessibilityIdentifier("picker-runtime")
+      }
+    }
+  }
+#endif
+
+/// A thread's choices as content for one `Menu` (the iPhone's glass ＋, D-288): its place, named as the
+/// picker row names it and fixed, then the permission and the model as submenus, each titled as the row's
+/// accessibility label and carrying its choice as a subtitle. Also what the picker row and
+/// `ComposerChoicesRow` ask, for a draft too, for what is chosen and what each menu lists.
+struct ComposerPickerMenu: View {
   enum Source {
     case draft(NewThreadDraft)
     case thread(ConversationThread)
@@ -27,170 +146,11 @@ struct ComposerPickerRow: View {
 
   @Bindable var model: WorkspaceModel
   let source: Source
-  /// Opens the place palette. No Mac view passes it (the Mac draws `ComposerChoicesRow`); on iOS the row
-  /// shows its own sheet.
-  var openPlaces: () -> Void = {}
-  @Environment(\.dynamicTypeSize) private var typeSize
-  #if os(iOS)
-    @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var showingPlaces = false
-  #endif
-
-  init(model: WorkspaceModel, _ source: Source, openPlaces: @escaping () -> Void = {}) {
-    self.model = model
-    self.source = source
-    self.openPlaces = openPlaces
-  }
-
-  var body: some View {
-    Group {
-      if typeSize.isAccessibilitySize {
-        // One picker a line, so none is cut to a sliver or pushed past the edge.
-        VStack(alignment: .leading, spacing: 0) {
-          place
-          permissionMenu
-          runtimeMenu
-        }
-      } else {
-        HStack(alignment: .center, spacing: 2) {
-          // The place gives way first, but keeps enough to show its name's ends.
-          place.keepsWidth(Self.placeFloor)
-          Spacer(minLength: LLA.Space.s)
-          // Room goes to the permission first, then the runtime, so at the narrowest window the place
-          // truncates first and the runtime's label (a long connection label and model id) next.
-          permissionMenu.layoutPriority(2)
-          runtimeMenu.layoutPriority(1)
-        }
-      }
-    }
-    .foregroundStyle(LLA.Color.muted)
-    #if os(iOS)
-      .font(LLAFont.small)
-      // Row and label padding together match the field's inner text inset.
-      .padding(.horizontal, ComposerField<EmptyView>.textLeading - PickerLabel.horizontalInset)
-      .placeSheet(for: source, isPresented: $showingPlaces)
-    #else
-      // 12 pt on the Mac, the design's size for these words.
-      .font(LLAFont.caption)
-      .padding(.horizontal, LLA.Space.xs)
-    #endif
-  }
-
-  /// The least the place keeps when the row is short of room (a shorter name keeps its own width).
-  static let placeFloor: CGFloat = 88
-
-  /// What the source has chosen, and the menus' items.
-  private var menus: ComposerPickerMenu { ComposerPickerMenu(model: model, source) }
-
-  /// A compact width shortens the runtime to its mark and the model's name. No screen draws the row there.
-  private var compact: Bool {
-    #if os(iOS)
-      sizeClass == .compact
-    #else
-      false
-    #endif
-  }
-
-  // MARK: Environment · folder
-
-  @ViewBuilder private var place: some View {
-    switch source {
-    case .draft(let draft):
-      // A folderless agent can be the only runtime here. Keep a path back to managed projects.
-      let text = draft.isRemoteB4 ? "No folder" : placeText(draft)
-      Button {
-        #if os(iOS)
-          showingPlaces = true
-        #else
-          openPlaces()
-        #endif
-      } label: {
-        // A new choice fades up into the label.
-        PickerLabel(text: text, swaps: true)
-      }
-      .buttonStyle(.plain)
-      .quietPicker()
-      .animation(.easeOut(duration: 0.18), value: text)
-      .accessibilityLabel("Environment")
-      .accessibilityValue(text)
-      .accessibilityIdentifier("picker-place")
-    case .thread(let thread):
-      PickerLabel(text: placeText(thread))
-        .accessibilityLabel("Environment")
-        .accessibilityValue(placeText(thread))
-        .accessibilityIdentifier("picker-place")
-    }
-  }
-
-  /// The draft's place, in `ComposerSummary`'s words.
-  func placeText(_ draft: NewThreadDraft) -> String {
-    ComposerSummary.placeText(draft)
-  }
-
-  /// A thread's place, in `ComposerSummary`'s words.
-  func placeText(_ thread: ConversationThread) -> String {
-    ComposerSummary.placeText(thread, in: model)
-  }
-
-  // MARK: Permissions
-
-  @ViewBuilder private var permissionMenu: some View {
-    if let kind = menus.connection?.kind, kind.usesHarnessControls {
-      let text = menus.permissionText
-      Menu {
-        menus.permissionItems
-      } label: {
-        PickerLabel(text: text)
-      }
-      .pickerMenu()
-      .quietPicker()
-      .accessibilityLabel("Permissions")
-      .accessibilityValue(text)
-      .accessibilityIdentifier("picker-permission")
-    }
-  }
-
-  // MARK: Runtime · model
-
-  @ViewBuilder private var runtimeMenu: some View {
-    if menus.hasRuntimeMenu {
-      let label = menus.runtimeLabel
-      Menu {
-        menus.runtimeItems
-      } label: {
-        PickerLabel(mark: menus.connection?.kind, text: compact ? label.short : label.full)
-      }
-      .pickerMenu()
-      .quietPicker()
-      .accessibilityLabel(menus.runtimeTitle)
-      .accessibilityValue(label.full)
-      .accessibilityIdentifier("picker-runtime")
-    }
-  }
-
-  static func folderName(_ path: String) -> String {
-    let name = URL(fileURLWithPath: path).lastPathComponent
-    return name.isEmpty ? path : name
-  }
-
-  static func modelName(_ id: String?, in connection: Connection) -> String {
-    guard let id else { return RuntimeOptions.defaultModelLabel }
-    return connection.models?.first { $0.id == id }?.label ?? id
-  }
-}
-
-/// A thread's choices as content for one `Menu` (the iPhone's glass ＋, D-288): its place, named as the
-/// picker row names it and fixed, then the permission and the model as submenus, each titled as the row's
-/// accessibility label and carrying its choice as a subtitle. Also what the picker row and
-/// `ComposerChoicesRow` ask, for a draft too, for what is chosen and what each menu lists.
-struct ComposerPickerMenu: View {
-  @Bindable var model: WorkspaceModel
-  let source: ComposerPickerRow.Source
   /// Called after any item is taken, the current choice again included.
   let onChoice: () -> Void
 
   init(
-    model: WorkspaceModel, _ source: ComposerPickerRow.Source, onChoice: @escaping () -> Void = {}
+    model: WorkspaceModel, _ source: Source, onChoice: @escaping () -> Void = {}
   ) {
     self.model = model
     self.source = source
@@ -307,7 +267,7 @@ struct ComposerPickerMenu: View {
     guard let connection else { return ("Runtime", "Runtime") }
     let full = ComposerSummary.runtimeText(connection, model: chosenModel, in: model)
     if !connection.kind.usesHarnessControls { return (full, full) }
-    return (full, ComposerPickerRow.modelName(chosenModel, in: connection))
+    return (full, PickerMenus.modelName(chosenModel, in: connection))
   }
 
   /// The runtime menu's items: for a draft every runtime it offers, for a thread its connection's models.
@@ -472,7 +432,7 @@ struct ComposerPickerMenu: View {
   extension View {
     /// The "Start in" sheet for a draft's place, open while `isPresented`. A start accepted while the
     /// sheet is up (a retry, a lookup) opens the thread: the sheet goes.
-    func placeSheet(for source: ComposerPickerRow.Source, isPresented: Binding<Bool>) -> some View {
+    func placeSheet(for source: ComposerPickerMenu.Source, isPresented: Binding<Bool>) -> some View {
       let finished: Bool =
         if case .draft(let draft) = source { draft.finished } else { false }
       return
@@ -483,38 +443,34 @@ struct ComposerPickerMenu: View {
         .onChange(of: finished) { _, finished in if finished { isPresented.wrappedValue = false } }
     }
   }
-#endif
 
-/// A picker's face: the runtime's mark when there is one, and the choice in one line. No chevron:
-/// the hover fill says it opens.
-private struct PickerLabel: View {
-  static let horizontalInset = LLA.Space.s
-  var mark: ConnectionKind? = nil
-  let text: String
-  /// A changed text fades up in place of the old one (the place, after a choice).
-  var swaps = false
+  /// A picker's face: the runtime's mark when there is one, and the choice in one line. No chevron:
+  /// the hover fill says it opens.
+  private struct PickerLabel: View {
+    static let horizontalInset = LLA.Space.s
+    var mark: ConnectionKind? = nil
+    let text: String
+    /// A changed text fades up in place of the old one (the place, after a choice).
+    var swaps = false
 
-  var body: some View {
-    HStack(spacing: 6) {
-      if let mark { RuntimeMark(kind: mark, height: 12) }
-      if swaps {
-        Text(text).lineLimit(1).truncationMode(.middle)
-          .id(text)
-          .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 4)), removal: .opacity))
-      } else {
-        Text(text).lineLimit(1).truncationMode(.middle)
+    var body: some View {
+      HStack(spacing: 6) {
+        if let mark { RuntimeMark(kind: mark, height: 12) }
+        if swaps {
+          Text(text).lineLimit(1).truncationMode(.middle)
+            .id(text)
+            .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 4)), removal: .opacity))
+        } else {
+          Text(text).lineLimit(1).truncationMode(.middle)
+        }
       }
-    }
-    .padding(.horizontal, Self.horizontalInset)
-    .padding(.vertical, LLA.Space.xs)
-    // On iOS the target reaches 44 pt without making the row that tall.
-    #if os(iOS)
+      .padding(.horizontal, Self.horizontalInset)
+      .padding(.vertical, LLA.Space.xs)
+      // The target reaches 44 pt without making the row that tall.
       .contentShape(Rectangle().inset(by: -LLA.Space.s))
-    #else
-      .contentShape(Rectangle())
-    #endif
+    }
   }
-}
+#endif
 
 /// A menu group's header, or a provider's item: the label after its runtime's mark. A system menu draws only
 /// images, so the mark is rendered once per runtime into a template image the menu tints.
@@ -620,6 +576,16 @@ struct PickerChoice: Equatable, Identifiable {
 
 /// The picker row's menus as lists, apart from the views that draw them.
 enum PickerMenus {
+  static func folderName(_ path: String) -> String {
+    let name = URL(fileURLWithPath: path).lastPathComponent
+    return name.isEmpty ? path : name
+  }
+
+  static func modelName(_ id: String?, in connection: Connection) -> String {
+    guard let id else { return RuntimeOptions.defaultModelLabel }
+    return connection.models?.first { $0.id == id }?.label ?? id
+  }
+
   /// A runtime's permissions. "As configured" (nil) comes first for a new thread always, and for a
   /// thread only while it has no override: Codex keeps a `turn/start` override "for this turn and
   /// subsequent turns" and has no way to clear it, and Claude follows the same rule. A thread's own

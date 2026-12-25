@@ -158,12 +158,13 @@ import os
     guard (params.assertion == nil) != (params.attestation == nil) else {
       throw WorkspaceError(.protocolInvalid, "Send exactly one of assertion or attestation.")
     }
+    let seen = generation
     let api = signInAPI()
     let request = PasskeyFinishRequest(
       ceremonyId: params.ceremonyId, assertion: params.assertion, attestation: params.attestation,
       device: deviceSpec())
     let session = try await Self.call("sign in") { try await api.passkeyFinish(request) }
-    return try await signIn(session)
+    return try await signIn(session, expectedGeneration: seen)
   }
 
   // MARK: - Signing in with Apple (the native sheet)
@@ -179,6 +180,7 @@ import os
   public func signIn(
     apple credential: AppleCredential, ceremonyId: String
   ) async throws -> AccountStatus.Result {
+    let seen = generation
     let api = signInAPI()
     let name = credential.fullName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     let request = AppleNativeRequest(
@@ -186,7 +188,7 @@ import os
       authorizationCode: credential.authorizationCode, fullName: name.isEmpty ? nil : name,
       device: deviceSpec())
     let session = try await Self.call("finish Sign in with Apple") { try await api.appleNative(request) }
-    return try await signIn(session)
+    return try await signIn(session, expectedGeneration: seen)
   }
 
   // MARK: - Enrollment codes
@@ -199,9 +201,10 @@ import os
       throw WorkspaceError(
         .protocolInvalid, "This iPhone is signed in. Scan the code your Mac shows, or log out first.")
     }
+    let seen = generation
     let base = try HubURL.validate(url)
     let (session, name) = try await redeem(code, at: base, deviceName: deviceName)
-    return try await signIn(session, hubURL: base, deviceName: name)
+    return try await signIn(session, hubURL: base, deviceName: name, expectedGeneration: seen)
   }
 
   /// Redeem `code` at `base` with no token: the session it gives, and the device name used. Nothing on
@@ -281,8 +284,11 @@ import os
   /// leaves the phone signed in as it was.
   public func switchAndPair(_ pairLink: PairLink, deviceName: String) async throws -> AccountStatus.Result {
     guard link != nil else { return try await enroll(pairLink, deviceName: deviceName) }
+    let seen = generation
     let (session, name) = try await redeem(pairLink.code, at: pairLink.hub, deviceName: deviceName)
-    return try await signIn(session, hubURL: pairLink.hub, deviceName: name, endingPrevious: true)
+    return try await signIn(
+      session, hubURL: pairLink.hub, deviceName: name, endingPrevious: true,
+      expectedGeneration: seen)
   }
 
   private func enroll(_ pairLink: PairLink, deviceName: String) async throws -> AccountStatus.Result {
@@ -296,6 +302,7 @@ import os
   private func merge(
     _ pairLink: PairLink, into current: MirrorLink, deviceName: String
   ) async throws -> AccountStatus.Result {
+    let seen = generation
     guard let ref = SecretRef(rawValue: current.tokenRef), let token = try? await secrets.read(ref) else {
       throw WorkspaceError(.signedOut, "Nobody is signed in on this iPhone.")
     }
@@ -305,13 +312,19 @@ import os
     let request = EnrollRequest(
       code: pairLink.code, device: deviceSpec(hubURL: pairLink.hub, deviceName: name))
     let api = makeAPI(pairLink.hub, { nil })
-    let seen = generation
     await stopSync()
+    guard seen == generation, link?.tokenRef == current.tokenRef else {
+      throw Self.supersededSignIn
+    }
     let enrolled: EnrollResponse
     do {
       enrolled = try await api.enroll(request, replacingToken: token)
     } catch let error as HubError where error.status == 401 && error.code == "unauthorized" {
+      guard seen == generation, link?.tokenRef == current.tokenRef else {
+        throw Self.supersededSignIn
+      }
       await rejected(generation: seen)
+      guard link == nil else { throw Self.supersededSignIn }
       return try await enroll(pairLink, deviceName: deviceName)
     } catch {
       if seen == generation, link?.tokenRef == current.tokenRef { startSync(current, fromSnapshot: false) }
@@ -319,10 +332,16 @@ import os
       if let error = error as? HubError { throw Self.accountError(error, doing: "join the hub") }
       throw error
     }
+    let session = Self.session(enrolled)
+    guard seen == generation, link?.tokenRef == current.tokenRef else {
+      await discard(session, at: pairLink.hub)
+      throw Self.supersededSignIn
+    }
     // The hub deleted the old account's device with it: no later sign-in offers it.
     memory.forget(hubURL: current.hubURL, deviceId: current.deviceId)
     Self.logger.notice("merged this phone's account into the pairing code's")
-    return try await signIn(Self.session(enrolled), hubURL: pairLink.hub, deviceName: name)
+    return try await signIn(
+      session, hubURL: pairLink.hub, deviceName: name, expectedGeneration: seen)
   }
 
   // MARK: - The signed-in account
@@ -475,6 +494,16 @@ import os
 
   // MARK: - Helpers
 
+  private static let supersededSignIn = WorkspaceError(
+    .ceremonyExpired, "This sign-in was replaced by a newer account change. Start again.")
+
+  /// The hub issued a session after another account change won. Leave no usable token behind.
+  private func discard(_ session: AuthSession, at base: URL) async {
+    let token = session.token
+    let orphan = makeAPI(base, { token })
+    _ = await Bounded.run(within: configuration.endSessionTimeout) { try await orphan.endSession() }
+  }
+
   /// Keep the session's token, store the link, start syncing, and publish the new status. Any sync
   /// still running is stopped and the mirror emptied first, whether or not a link is left from before
   /// (a log-out still waiting on the hub may already have cleared it), so nothing of another account
@@ -487,16 +516,29 @@ import os
   /// dead, or the hub deleted it in a merge). If the new sign-in cannot be kept, the old account is
   /// gone all the same and `signedOut` is published.
   private func signIn(
-    _ session: AuthSession, hubURL: URL? = nil, deviceName: String? = nil, endingPrevious: Bool = false
+    _ session: AuthSession, hubURL: URL? = nil, deviceName: String? = nil, endingPrevious: Bool = false,
+    expectedGeneration: Int
   ) async throws -> AccountStatus.Result {
     let base = hubURL ?? configuration.hubURL
+    guard generation == expectedGeneration else {
+      await discard(session, at: base)
+      throw Self.supersededSignIn
+    }
     generation += 1
+    let entered = generation
     await stopSync()
+    guard generation == entered else {
+      await discard(session, at: base)
+      throw Self.supersededSignIn
+    }
     let previous = link
     let previousRef = previous.flatMap { SecretRef(rawValue: $0.tokenRef) }
     var previousToken: String?
     if endingPrevious, let previousRef { previousToken = try? await secrets.read(previousRef) }
-    try? store.forgetAccount()
+    guard generation == entered else {
+      await discard(session, at: base)
+      throw Self.supersededSignIn
+    }
     let ref = SecretRef.make()
     let link = MirrorLink(
       hubURL: Self.canonical(base), deviceId: session.deviceId,
@@ -507,17 +549,21 @@ import os
       needsOnboarding: session.needsOnboarding, flavor: configuration.flavor.rawValue)
     do {
       try await secrets.put(ref, value: session.token)
+      guard generation == entered else { throw Self.supersededSignIn }
+      try? store.forgetAccount()
       try store.saveLink(link)
     } catch {
       // The hub made a session nobody can use: end it, so it holds no token this phone forgot.
       _ = try? await secrets.remove(ref)
-      let token = session.token
-      let orphan = makeAPI(base, { token })
-      _ = await Bounded.run(within: configuration.endSessionTimeout) { try await orphan.endSession() }
-      if let previous {
-        await endPrevious(previous, ref: previousRef, token: previousToken)
-        publish(AccountStatus.Result(state: .signedOut))
+      await discard(session, at: base)
+      if generation == entered {
+        try? store.forgetAccount()
+        if let previous {
+          await endPrevious(previous, ref: previousRef, token: previousToken)
+          if generation == entered { publish(AccountStatus.Result(state: .signedOut)) }
+        }
       }
+      if generation != entered { throw Self.supersededSignIn }
       throw WorkspaceError(.internalError, "Could not keep the sign-in on this iPhone.")
     }
     memory.remember(MirrorRememberedDevice(hubURL: link.hubURL, deviceId: link.deviceId))
@@ -525,7 +571,7 @@ import os
     Self.logger.notice("signed in on device \(link.deviceId, privacy: .public)")
     let status = publish(Self.status(for: link))
     if let previous { await endPrevious(previous, ref: previousRef, token: previousToken) }
-    return status
+    return generation == entered ? status : accountStatus
   }
 
   /// Forget a replaced link's token and, given the token (a confirmed switch), end its session at the

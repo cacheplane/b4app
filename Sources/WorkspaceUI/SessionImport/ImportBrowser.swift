@@ -248,8 +248,12 @@
       guard phase == .browsing else { return }
       interacted = true
       restoring = nil
+      let priorSelection = selection
       provider = kind
       project()
+      if selection == priorSelection, review == nil, previews, preview == .unavailable {
+        requestPreview()
+      }
     }
 
     func search(_ text: String) {

@@ -155,7 +155,7 @@ struct PaletteResults {
       : unknown ? "Outcome unknown" : ["Read", "No messages yet"].contains(reason) ? nil : reason
     var context = [place, connection?.label ?? "Unknown connection"]
     if let connection, connection.kind.usesHarnessControls {
-      context.append(ComposerPickerRow.modelName(thread.model, in: connection))
+      context.append(PickerMenus.modelName(thread.model, in: connection))
     }
     return PaletteItem(
       id: "thread:\(thread.id)", kind: .thread(thread.id), title: ThreadSearch.shownTitle(thread),
@@ -438,7 +438,7 @@ extension WorkspaceModel {
     }
     let draft = newThreadDraft
     let place =
-      draft.chosenFolder.map(ComposerPickerRow.folderName) ?? draft.environment?.displayName ?? "No folder"
+      draft.chosenFolder.map(PickerMenus.folderName) ?? draft.environment?.displayName ?? "No folder"
     return ["New thread", place, draft.connection?.label].compactMap { $0 }.joined(separator: " \u{00B7} ")
   }
 }

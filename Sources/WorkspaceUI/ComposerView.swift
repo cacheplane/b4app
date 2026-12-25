@@ -19,7 +19,6 @@ struct ComposerView: View {
   @FocusState private var focused: Bool
   /// The `/` completions for this thread.
   @State private var slash: SlashController
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   /// How far Dynamic Type has grown the draft text; the button follows it like the field does.
   @ScaledMetric(relativeTo: .callout) private var growth: CGFloat = 1
   #if os(iOS)

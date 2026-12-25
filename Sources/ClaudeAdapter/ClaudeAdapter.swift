@@ -1232,7 +1232,7 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing, SessionD
       await self?.loginFinished()
     }
     guard let url else {
-      if !child.isRunning { child.terminate() }
+      if child.isRunning { child.terminate() }
       throw WorkspaceError(
         .endpointUnavailable,
         "Claude Code did not print a sign-in URL. Run `claude auth login` in a terminal, then re-check the connection.",

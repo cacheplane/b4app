@@ -35,11 +35,6 @@ public struct Remediation: Equatable, Sendable {
     }
   }
 
-  static func isArchivedSession(_ error: WorkspaceError?) -> Bool {
-    guard let error, error.code == .protocolInvalid else { return false }
-    return reason(for: error) == "native_session_archived"
-  }
-
   /// A rejected turn wraps the adapter's details under `cause`; a direct reconcile does not.
   private static func reason(for error: WorkspaceError) -> String? {
     error.details?["reason"]?.stringValue ?? error.details?["cause"]?["reason"]?.stringValue
