@@ -1,0 +1,60 @@
+## 2026-12-25: The Mac window's three columns
+
+The gate for D-358: the Mac's window as three full-height columns of our own (`Sources/WorkspaceUI/Chrome/`). **The pictures and the suites are done. No real mouse has touched the window, so the owner's hand check is still open.** The smoke suite, which clicks as a hand would, was built but could not run here.
+
+### Commands
+
+| Check | Result |
+|---|---|
+| `B4APP_SNAPSHOT_DIR=<dir> swift test --filter macWindowAtEachWidth` | Passed: 5 widths, 36 pictures |
+| `swift test`, `WorkspaceStorageTests` and `CoordinatorTests` | 896 tests in 115 suites passed (before the full-screen fix below, which they do not touch) |
+| `swift test`, the session discovery and import suites | 58 in 7 passed (before the fix) |
+| `swift test`, everything else | 3,115 in 297 passed before the fix. After it, 3,116 with one failure, `aQuietSocketOutlivesTheRequestTimeout` (a network timeout, with the Mac's load average over 600 from other work); run alone it passed |
+| `B4APP_TIMING=1`, the parser and code colouring | 13 in 2 passed |
+| `B4APP_TIMING=1 swift test --filter StreamingTickTimingTests` | Passed before the fix and twice after it. One more run after it failed (worst tick 478 ms against the 250 ms limit) with the load average over 480 |
+| `swift format lint --strict --recursive Sources Tests Apps Package.swift` | Clean |
+| `./Scripts/test-ios-layout.sh` | 80 passed, none skipped, on this checkout's Simulator (started before the fix, which is Mac-only code) |
+| `B4App-macOS` and `B4App-iOS` builds | Both built, unsigned; neither was opened |
+| `./Scripts/test-macos-smoke.sh` | **Built; no journey ran.** "Timed out while enabling automation mode": this Mac asks for the owner's password first, and nobody was there to give it. `WindowChromeSmokeTests` and the changed `BackgroundPanelSmokeTests` and `PaletteSmokeTests` have never run |
+| `Scripts/docs-index.sh --check` | Passed |
+
+### Pictures
+
+`macWindowAtEachWidth` draws the window at 740, 900, 960, 1200 and 1800 pt by 760, with both sides, either and neither, light and dark (both sides only where they fit). They are drawn without a window, so they have no traffic lights. In all 36 each column's background reaches the top edge, the search is centred over the middle column, and it is clear of the buttons beside it. `docs/screenshots/mac-window-light.png` and `-dark.png` are the 1200 pt ones.
+
+- At 740 and 900 with the right panel, and at 960 with both, the search's prompt is cut short ("Searc…" at 740).
+- At 960 with both sides the sidebar is 220 pt and the first count tile reads "Need…".
+
+### On the screen, by events posted inside the app
+
+The smoke harness (the real `WorkspaceRootView` over the fixture host) was opened on macOS 26 and driven by a scratch script, not committed, that posted mouse and key events to the app's own queue. That exercises our views' hit testing and actions in a real window. It does not show that the window server hands a real click to them.
+
+| Question | Seen |
+|---|---|
+| Top-row buttons and the search take clicks, in a window and in full screen | Yes, by posted events. The window server also names our window as the one in front at the points asked, a toggle and the search, in both. **Not by a real mouse** |
+| Lights centred in the 52 pt row | Yes, 26 pt down, in line with the buttons |
+| Lights back in place after full screen | **No at first: 16 pt.** Fixed (below); 26 pt after each of two round trips |
+| The empty top row drags the window | **Not shown.** Posted events did not move it; `performDrag(with:)` needs a real press, so this says nothing either way |
+| A double click there zooms once | Yes: 1200 by 800 to 1800 by 1073, and back on the next |
+| A side slides open and closed | It passes through positions between, so it animates. **How it looks was not seen** |
+| A side that returns in a zoom or in full screen slides | No: macOS reports both as live resizing, which turns the motion off |
+| The divider drags | Yes, with a 203-row thread open: 100 pt to the right gave 340, and a double click 240 again. **Its smoothness and its cursor were not seen** |
+| ••• is level with the title | Yes, both centred at 85 pt |
+| ••• opens, and Rename and Delete raise their alerts | Yes; the items were chosen in code from the open menu |
+| The View menu | "Hide Sidebar" ⌃⌘S and "Show Background" ⌃⌘I, one sidebar item, and the system's tab and full-screen items. This is the harness's copy of `ViewMenuCommands`; **the shipped app's own was not opened** |
+| Sides give way and return | Yes: at 900 with both wanted the panel gave way, came in when the sidebar was hidden, was there in full screen and gone after it. Opening it at 1200 left the window's size alone |
+
+### Found
+
+- **Fixed: the traffic lights came back 16 pt down after full screen, instead of 26.** AppKit left the returned toolbar hidden, which the design's throwaway app had not shown. `WindowChromeHost` now shows it once the window has left full screen; `WindowChromeTests.theToolbarIsShownAgainAfterFullScreen` fails without the line.
+- Not fixed, small: the cut tile label and search prompt above.
+
+### For the owner
+
+1. Click every top-row button and the search, in a window and in full screen. **If a button does not answer, stop: the design goes back to be decided again.**
+2. Drag the window by the empty top row, and double-click it.
+3. Drag both dividers with a long thread open, looking at the cursor. At about 1,000 pt with both sides open, narrow the left and widen it again: it may stay at 220.
+4. Toggle both sides and watch the slide, then with Reduce Motion on.
+5. Run `./Scripts/test-macos-smoke.sh` and give the password it asks for; or CI's run is its first.
+
+Not looked at by anyone: the first click while another app is in front, VoiceOver, Increase Contrast, a second window, a second display, and other macOS versions.
