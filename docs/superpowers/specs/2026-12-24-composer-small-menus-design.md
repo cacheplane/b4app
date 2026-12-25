@@ -37,7 +37,7 @@ From the left: the folder. Then, against the right edge: the provider, the model
 | Model | none | Default model | a menu of that provider's models, "Default model" first |
 | Permission | shield | Permissions | a menu of that provider's permissions, "As configured" first |
 
-- Words are caption size and muted, icons are ghosted, and each choice ends in a small down arrow. Pointing at one, or opening it, gives it ink words on the raised fill.
+- Words are caption size and muted, icons are ghosted, and each choice ends in a small down arrow. Pointing at one gives it ink words on the raised fill (changed while building: opening one was to do the same, but SwiftUI does not say when a menu is open).
 - The menus are the system's, with a check on the current choice.
 - The choices fall under the field's text on the left, and end the same distance from its right edge.
 
@@ -56,7 +56,7 @@ From the left: the folder. Then, against the right edge: the provider, the model
 
 The line is at least 432 pt wide (`InspectorState.detailFloor` less the margins). In order:
 
-1. The folder is cut in the middle, down to 120 pt with its icon and arrow (the old floor of 88 was for the name alone).
+1. The folder is cut in the middle, down to 116 pt with its icon and arrow (the old floor of 88 was for the name alone). Changed while building from 120, with tighter insets, so that "Default model" is whole beside "Bypass permissions" at 432 pt.
 2. The provider drops to its logo and arrow. The field's placeholder already names it, and its help tag and VoiceOver label keep the name.
 3. The model is cut at its end.
 
@@ -78,7 +78,8 @@ When room runs out:
 
 1. The folder is cut in the middle, down to 110 pt with its icon and arrow.
 2. If the model and permission still do not fit whole beside it, the folder takes a line of its own, with the other two on the line below. This is the small iPhone (375 pt) with long names, and the larger text sizes.
-3. At the accessibility text sizes each choice takes a line, the picker row's existing rule.
+3. If the model and permission do not both fit whole on that line either, each choice takes a line (added while building: "Default" was cut beside "Bypass permissions" at the two largest standard sizes).
+4. At the accessibility text sizes each choice takes a line, the picker row's existing rule.
 
 The permission is never cut on the iPhone at the standard text sizes.
 
