@@ -22,7 +22,7 @@ import WorkspaceProtocol
   }
 
   /// A Mac that may start B4 agents: one managed in Atlas and one attached, beside Claude Code.
-  private static func modelWithAgents() async throws -> WorkspaceModel {
+  static func modelWithAgents() async throws -> WorkspaceModel {
     var attached = HistoricalActionFixture.staged(owner: nil)
     attached.id = "attached"
     attached.agentId = "support"

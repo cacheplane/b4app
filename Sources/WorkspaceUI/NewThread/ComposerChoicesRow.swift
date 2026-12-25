@@ -10,7 +10,9 @@ import WorkspaceProtocol
 /// both, the model behind its provider's logo. A thread draws no folder, and its provider is text.
 ///
 /// When room runs out the folder is cut first, down to its floor. Then the Mac's provider drops to its
-/// logo, or the iPhone's folder takes a line of its own. The model is cut last and the permission never.
+/// logo and its model is cut. The iPhone's folder takes a line of its own instead, and when the model and
+/// the permission do not fit whole on the next, as at the largest text sizes, each choice takes one. The
+/// permission is never cut (on the iPhone, at the standard text sizes).
 struct ComposerChoicesRow: View {
   enum Style { case mac, phone }
 
@@ -74,11 +76,7 @@ struct ComposerChoicesRow: View {
 
   @ViewBuilder private func phoneLines(_ choices: ComposerChoices) -> some View {
     if typeSize.isAccessibilitySize {
-      VStack(alignment: .leading, spacing: 0) {
-        folder(choices, floor: 110)
-        runtime(choices)
-        permission(choices)
-      }
+      phoneStack(choices)
     } else {
       ViewThatFits(in: .horizontal) {
         HStack(spacing: 0) {
@@ -90,12 +88,22 @@ struct ComposerChoicesRow: View {
         VStack(alignment: .leading, spacing: 0) {
           folder(choices, floor: 110)
           HStack(spacing: 0) {
-            runtime(choices).layoutPriority(1)
+            runtime(choices)
             Spacer(minLength: 0)
-            permission(choices).layoutPriority(2)
+            permission(choices)
           }
         }
+        phoneStack(choices)
       }
+    }
+  }
+
+  /// One choice a line.
+  private func phoneStack(_ choices: ComposerChoices) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      folder(choices, floor: 110)
+      runtime(choices)
+      permission(choices)
     }
   }
 

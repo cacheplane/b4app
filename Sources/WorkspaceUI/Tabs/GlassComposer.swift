@@ -1,10 +1,10 @@
 #if os(iOS)
   import SwiftUI
 
-  /// The iPhone's composer (D-288): one glass cluster of a 44 pt ＋ and a capsule holding the draft and
-  /// its round control. The ＋ opens a menu of what the picker row under the field held (the place,
-  /// the permission, the runtime · model), so the row is gone on a compact width. The glass is the
-  /// system's own; Reduce Transparency makes it opaque.
+  /// The iPhone's composer (D-288): a glass capsule holding the draft and its round control, and in a
+  /// thread a 44 pt glass ＋ beside it, whose menu holds the thread's place, permission and model. A new
+  /// thread has no ＋: its choices are a row under the field (`ComposerChoicesRow`), and the capsule takes the
+  /// whole width. The glass is the system's own; Reduce Transparency makes it opaque.
   ///
   /// The caller owns what the text means and supplies the menu's items and the trailing control, sized
   /// as `ComposerField`'s are. A sideways swipe on the capsule while the draft is not being written
@@ -19,7 +19,8 @@
     let onSwipe: (ThreadTabs.Side) -> Void
     /// Turns the draft and its control off while the menu stays live (the phone's Mac unreachable).
     let fieldDisabled: Bool
-    let menu: Menu
+    /// The ＋'s items; nil draws no ＋.
+    let menu: Menu?
     let trailing: Trailing
     @Namespace private var glass
     /// Grows the line and the ＋ with Dynamic Type, as `ComposerField` grows its line.
@@ -52,8 +53,12 @@
 
     var body: some View {
       GlassEffectContainer(spacing: LLA.Space.s) {
-        ComposerLine(control: .leading, spacing: LLA.Space.s) {
-          plus
+        if let menu {
+          ComposerLine(control: .leading, spacing: LLA.Space.s) {
+            plus(menu)
+            capsule
+          }
+        } else {
           capsule
         }
       }
@@ -65,7 +70,7 @@
       }
     }
 
-    private var plus: some View {
+    private func plus(_ menu: Menu) -> some View {
       SwiftUI.Menu {
         menu
       } label: {
@@ -107,6 +112,25 @@
         },
         isEnabled: !focused.wrappedValue
       )
+    }
+  }
+
+  extension GlassComposer where Menu == EmptyView {
+    /// With no ＋: the capsule is the whole width.
+    init(
+      text: Binding<String>, placeholder: String, focused: FocusState<Bool>.Binding,
+      onSlashKey: ((SlashKey) -> Bool)?, onReturn: @escaping () -> Void,
+      onSwipe: @escaping (ThreadTabs.Side) -> Void, @ViewBuilder trailing: () -> Trailing
+    ) {
+      _text = text
+      self.placeholder = placeholder
+      self.focused = focused
+      self.onSlashKey = onSlashKey
+      self.onReturn = onReturn
+      self.onSwipe = onSwipe
+      fieldDisabled = false
+      menu = nil
+      self.trailing = trailing()
     }
   }
 

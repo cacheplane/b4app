@@ -3,15 +3,15 @@ import UniformTypeIdentifiers
 import WorkspaceProtocol
 
 /// A new thread from a blank composer (the new-thread composer spec, "The Mac" and "The iPhone"):
-/// a headline, the field, the row of choices under it (on the Mac small menus, `ComposerChoicesRow`; on
-/// the iPad the picker row), and the draft's start status. Nothing exists until Send, which creates the
+/// a headline, the field, the row of choices under it (small menus, `ComposerChoicesRow`, on the Mac and the
+/// iPhone; on the iPad the picker row), and the draft's start status. Nothing exists until Send, which creates the
 /// thread, starts its first turn, and opens it. The draft is the device's one `newThreadDraft`, so
 /// its text and choices outlive this screen.
 ///
 /// The Mac (and any regular width) centres the headline and the field in the reading column, the
 /// headline centred over the field (the thread list and environments design, "Starting a thread");
-/// a compact width pins the glass cluster (`GlassComposer`, whose ＋ holds the row's menus, D-288)
-/// to the bottom, above the keyboard, under the "New thread" title. The Mac's folder opens the place
+/// a compact width pins them to the bottom, the field in glass (`GlassComposer`, D-288), above the keyboard
+/// or, while it is down, the open tabs, under the "New thread" title. The Mac's folder opens the place
 /// palette over this view, which it veils.
 struct NewThreadView: View {
   @Bindable var model: WorkspaceModel
@@ -28,7 +28,7 @@ struct NewThreadView: View {
   @ScaledMetric(relativeTo: .callout) private var growth: CGFloat = 1
   #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
-    /// The phone's "Start in" sheet, opened from the glass ＋ menu's place.
+    /// The phone's "Start in" sheet, opened from the row's folder.
     @State private var showingPlaces = false
   #endif
 
@@ -191,20 +191,20 @@ struct NewThreadView: View {
         .padding(.bottom, LLA.Space.l)
       #if os(iOS)
         if compact {
-          // The iPhone (D-288): the field and the picker row's menus in one glass cluster; the place
-          // item opens the "Start in" sheet, hosted here since a menu's item cannot hold a sheet.
+          // The iPhone (D-288): the field in glass with no ＋, and its choices in the row under it, whose
+          // folder opens the "Start in" sheet.
           GlassComposer(
             text: Bindable(draft).text, placeholder: placeholder(draft), focused: $focused,
             onSlashKey: { slash.handle($0, text: Bindable(draft).text) { chooseSlash(draft) } },
             onReturn: { if draft.canSend { Task { await draft.send() } } }, onSwipe: { _ in }
           ) {
-            ComposerPickerMenu(model: model, .draft(draft)) { showingPlaces = true }
-          } trailing: {
             send(draft)
           }
           .slashCompletions(slash, placement: .below) { chooseSlash(draft) }
           .onChange(of: draft.text) { old, new in slash.textChanged(from: old, to: new) }
           .placeSheet(for: .draft(draft), isPresented: $showingPlaces)
+          ComposerChoicesRow(model: model, .draft(draft), style: .phone, openPlaces: { showingPlaces = true })
+            .padding(.top, LLA.Space.xs)
           statusLine(draft)
           // The open threads, with no gap: no tab is on screen here.
           if model.tabsEnabled {

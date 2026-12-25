@@ -254,6 +254,26 @@
       await model.disconnect()
     }
 
+    /// A B4 agent decides its own model and permission: the row is the folder and the agent's name.
+    @Test func phoneShowsAnAgentsFolderAndName() async throws {
+      let model = try await ComposerChoicesTests.modelWithAgents()
+      let draft = NewThreadDraft(model: model, environmentId: "p1")
+      draft.selectRuntime(connectionId: "managed", model: nil)
+      #expect(draft.connection?.id == "managed")
+      try await row(model, .draft(draft), .phone, width: 370) { row in
+        let screen = row.screen
+        #expect(screen.value("picker-place") == "Atlas")
+        #expect(screen.value("picker-runtime") == "research")
+        #expect(!screen.has("picker-permission"))
+        #expect(screen.controls.count == 2, "\(screen.controls)")
+        // On one line, the name against the right edge.
+        let inset = ComposerField<EmptyView>.textLeading - ChoiceLabel.horizontalInset(.phone)
+        #expect(same(row.frame("picker-place").midY, row.frame("picker-runtime").midY))
+        #expect(same(row.frame("picker-runtime").maxX, 370 - inset))
+      }
+      await model.disconnect()
+    }
+
     @Test func phoneIsOneLineWhenItFits() async throws {
       let model = try await Phone.macModel(ScriptedTransport())
       let source = ComposerPickerRow.Source.draft(draft(model, permission: "plan"))
@@ -297,16 +317,40 @@
       await model.disconnect()
     }
 
-    @Test func phoneCutsALongModelLast() async throws {
+    /// A model and a permission that do not fit whole on one line take one each. A model longer than the
+    /// whole line is cut there.
+    @Test func phoneGivesEachChoiceALineWhenTwoDoNotFit() async throws {
       let model = try await Phone.macModel(ScriptedTransport())
       let source = ComposerPickerRow.Source.draft(
         draft(model, chosen: Self.longModel, permission: "bypassPermissions"))
       let natural = try await naturals(model, source, .phone)
+      let inset = ComposerField<EmptyView>.textLeading - ChoiceLabel.horizontalInset(.phone)
       try await row(model, source, .phone, width: 343) { row in
         #expect(same(row.width("picker-permission"), natural["picker-permission"]))
-        #expect(row.width("picker-runtime") < natural["picker-runtime"])
-        #expect(row.frame("picker-permission").maxX <= 343)
-        #expect(row.frame("picker-runtime").maxX <= row.frame("picker-permission").minX)
+        #expect(natural["picker-runtime"] > 343)
+        // A cut line may leave a little of the room.
+        #expect(row.width("picker-runtime") > 343 - 2 * inset - 12)
+        #expect(row.width("picker-runtime") <= 343 - 2 * inset + 0.5)
+        let frames = Self.phoneChoices.map(row.frame)
+        for (above, below) in zip(frames, frames.dropFirst()) {
+          #expect(above.maxY <= below.minY + 0.5)
+          #expect(same(above.minX, below.minX))
+        }
+      }
+      // One that fits by itself is whole.
+      let short = ComposerPickerRow.Source.draft(
+        draft(model, chosen: "opus", permission: "bypassPermissions"))
+      let widths = try await naturals(model, short, .phone)
+      let runtime = widths["picker-runtime"]
+      let two = runtime + widths["picker-permission"] + 2 * inset
+      for (width, together) in [(two + 1, true), (two - 1, false)] {
+        try await row(model, short, .phone, width: width) { row in
+          #expect(same(row.width("picker-runtime"), runtime))
+          #expect(same(row.width("picker-permission"), widths["picker-permission"]))
+          let frames = Self.phoneChoices.map(row.frame)
+          #expect(same(frames[1].midY, frames[2].midY) == together)
+          #expect((frames[1].maxY <= frames[2].minY + 0.5) == !together)
+        }
       }
       await model.disconnect()
     }

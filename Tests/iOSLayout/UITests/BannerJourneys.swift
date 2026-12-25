@@ -49,12 +49,12 @@ extension BannerLayoutTests {
     app.buttons["thread-row"].firstMatch.tap()
     checkLayout(
       app, screen: "detail", hasBanner: false)
-    checkComposerAlignment(app)
+    checkComposerAlignment(app, plus: true)
     back(app)
     app.buttons["new-thread-dock"].tap()
     checkLayout(
       app, screen: "new-thread", hasBanner: false)
-    checkComposerAlignment(app)
+    checkComposerAlignment(app, plus: false)
     checkPlaceSheet(app)
     app.terminate()
   }

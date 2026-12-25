@@ -49,6 +49,10 @@ struct LayoutApp: App {
   /// The shell takes its width for a regular one, as in a wide iPad window: the list is a sidebar over the
   /// thread, which its button hides.
   @State private var regularWidth = false
+  /// The shell is this wide and centred, to stand in for a narrower phone.
+  private let shellWidth = ProcessInfo.processInfo.environment["LAYOUT_WIDTH"].flatMap(Double.init).map {
+    CGFloat($0)
+  }
   /// Reduce Motion as the views read it.
   @State private var reduceMotion = ProcessInfo.processInfo.environment["LAYOUT_REDUCE_MOTION"] == "1"
   private let relay: MirrorRelay
@@ -89,7 +93,7 @@ struct LayoutApp: App {
           hubSeq: index + 1, deviceId: "mac-1", deviceSeq: change.deviceSeq, wall: change.wall,
           table: change.table, rowId: change.rowId, op: change.op, column: change.column, value: change.value)
       }
-    if screen == "model-picker" {
+    if screen == "model-picker" || screen == "choices-fit" {
       var first = rows[0]
       var fields = first.value!.objectValue!
       fields["models"] = try! JSONValue(encoding: [
@@ -140,8 +144,11 @@ struct LayoutApp: App {
     if screen == "archived" { _ = try! store.setViewSettings(showArchived: true) }
     if screen != "connect-mac" {
       let at = Timestamp.now()
+      let environmentName =
+        ProcessInfo.processInfo.environment["LAYOUT_LONG_PLACE"] == "1"
+        ? "customer-portal-billing-service" : "Layout environment"
       let environment: JSONValue = [
-        "id": "project-1", "name": "Layout environment", "manual": true,
+        "id": "project-1", "name": .string(environmentName), "manual": true,
         "createdAt": .string(at), "updatedAt": .string(at),
       ]
       let folder = EnvironmentFolder(id: "folder-1", environmentId: "project-1", path: "/tmp/layout-fixture")
@@ -456,12 +463,13 @@ struct LayoutApp: App {
         )
         .preferredColorScheme(ProcessInfo.processInfo.environment["LAYOUT_DARK"] == "1" ? .dark : .light)
         .transformEnvironment(\.horizontalSizeClass) { if regularWidth { $0 = .regular } }
-        .frame(width: narrow ? 240 : nil)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(width: narrow ? 240 : shellWidth)
+        .frame(maxWidth: .infinity, alignment: shellWidth == nil ? .leading : .center)
         .overlay(alignment: .topLeading) { ReduceMotionProbe() }
         .overlay {
           if screen == "chip-fit", let thread = model.threads.first { ChipFit(thread: thread, model: model) }
         }
+        .overlay { if screen == "choices-fit" { ChoicesFit(model: model) } }
         .overlay { if screen == "states" { CardButtonMarks(model: model, probe: buttons, briefs: briefs) } }
         .overlay(alignment: .topLeading) {
           if screen == "states" {
@@ -552,6 +560,10 @@ struct LayoutApp: App {
           listen("regular-width") { regularWidth = true }
           listen("compact-width") { regularWidth = false }
           listen("link-up") { gate.open() }
+          listen("hide-keyboard") {
+            UIApplication.shared.sendAction(
+              #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+          }
           listen("sync-fails") {
             sync.status = MirrorSyncStatus(lastError: "The Internet connection appears to be offline.")
           }

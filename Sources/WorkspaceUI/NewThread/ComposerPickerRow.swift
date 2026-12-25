@@ -178,20 +178,17 @@ struct ComposerPickerRow: View {
   }
 }
 
-/// The picker row's three menus as content for one `Menu` (the iPhone's glass ＋, D-288): the place,
-/// named as the row names it, then the permission and the runtime · model as submenus, each titled as
-/// the row's accessibility label and carrying its choice as a subtitle. A thread's place is shown but fixed; a draft's calls
-/// `openPlaces` (the phone's "Start in" sheet, which the caller hosts with `placeSheet`, since a sheet
-/// cannot hang off a menu's item). Also the row's own source of what is chosen and what each menu lists.
+/// A thread's choices as content for one `Menu` (the iPhone's glass ＋, D-288): its place, named as the
+/// picker row names it and fixed, then the permission and the model as submenus, each titled as the row's
+/// accessibility label and carrying its choice as a subtitle. Also what the picker row and
+/// `ComposerChoicesRow` ask, for a draft too, for what is chosen and what each menu lists.
 struct ComposerPickerMenu: View {
   @Bindable var model: WorkspaceModel
   let source: ComposerPickerRow.Source
-  var openPlaces: () -> Void = {}
 
-  init(model: WorkspaceModel, _ source: ComposerPickerRow.Source, openPlaces: @escaping () -> Void = {}) {
+  init(model: WorkspaceModel, _ source: ComposerPickerRow.Source) {
     self.model = model
     self.source = source
-    self.openPlaces = openPlaces
   }
 
   var body: some View {
@@ -216,18 +213,11 @@ struct ComposerPickerMenu: View {
     }
   }
 
-  /// The place in its own words, as the row shows it: a draft's opens the "Start in" sheet, a thread's
-  /// is shown but fixed. One title, no subtitle: a button's subtitle did not always draw in the menu.
-  /// VoiceOver reads it as the row's place does, "Environment, <place>": in one label, since a menu
-  /// item drops an accessibility value.
+  /// A thread's place in its own words, shown but fixed; a draft's is the row's own control. One title, no
+  /// subtitle: a button's subtitle did not always draw in the menu. VoiceOver reads it as the row's place
+  /// does, "Environment, <place>": in one label, since a menu item drops an accessibility value.
   @ViewBuilder private var place: some View {
-    switch source {
-    case .draft(let draft):
-      let text = draft.isRemoteB4 ? "No folder" : ComposerSummary.placeText(draft)
-      Button(text) { openPlaces() }
-        .accessibilityLabel("Environment, \(text)")
-        .accessibilityIdentifier("menu-place")
-    case .thread(let thread):
+    if case .thread(let thread) = source {
       let text = ComposerSummary.placeText(thread, in: model)
       Button(text) {}
         .disabled(true)
