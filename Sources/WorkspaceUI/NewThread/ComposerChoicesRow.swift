@@ -44,7 +44,7 @@ struct ComposerChoicesRow: View {
     .foregroundStyle(LLA.Color.muted)
     // The choices' own inset makes up the rest, so their words start under the field's text and end as
     // far from its right edge.
-    .padding(.horizontal, ComposerField<EmptyView>.textLeading - ChoiceLabel.horizontalInset)
+    .padding(.horizontal, ComposerField<EmptyView>.textLeading - ChoiceLabel.horizontalInset(style))
     .frame(maxWidth: .infinity, alignment: .leading)
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("composer-choices")
@@ -61,7 +61,7 @@ struct ComposerChoicesRow: View {
 
   private func macLine(_ choices: ComposerChoices, providerNamed: Bool) -> some View {
     HStack(spacing: 0) {
-      folder(choices, floor: 120)
+      folder(choices, floor: 116)
       Spacer(minLength: 0)
       provider(choices, named: providerNamed).layoutPriority(1)
       // Ahead of the folder, which is at its floor before the model is cut.

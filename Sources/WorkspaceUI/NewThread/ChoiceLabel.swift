@@ -11,7 +11,11 @@ struct ChoiceLabel: View {
     case mark(ConnectionKind)
   }
 
-  static let horizontalInset = LLA.Space.s
+  /// The Mac's is tighter, and so is its `spacing`: at the narrowest line "Default model" is whole beside
+  /// "Bypass permissions".
+  static func horizontalInset(_ style: ComposerChoicesRow.Style) -> CGFloat {
+    style == .mac ? 6 : LLA.Space.s
+  }
 
   var icon: Icon? = nil
   let text: String
@@ -39,8 +43,11 @@ struct ChoiceLabel: View {
     .accessibilityElement(children: .ignore)
   }
 
+  /// Between the icon, the words and the arrow.
+  private var spacing: CGFloat { style == .mac ? 5 : 6 }
+
   private var face: some View {
-    HStack(spacing: 6) {
+    HStack(spacing: spacing) {
       drawnIcon
       if icon == nil || !iconOnly {
         Text(text).lineLimit(1).truncationMode(cut)
@@ -52,7 +59,7 @@ struct ChoiceLabel: View {
       }
     }
     .font(style == .mac ? LLAFont.caption : LLAFont.small)
-    .padding(.horizontal, Self.horizontalInset)
+    .padding(.horizontal, Self.horizontalInset(style))
     .padding(.vertical, LLA.Space.xs)
     .frame(minHeight: style == .phone ? 44 : 24)
   }

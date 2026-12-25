@@ -110,7 +110,7 @@
         let frames = ["picker-place", "picker-provider", "picker-model", "picker-permission"]
           .map(row.frame)
         for (left, right) in zip(frames, frames.dropFirst()) { #expect(left.maxX <= right.minX) }
-        let inset = ComposerField<EmptyView>.textLeading - LLA.Space.s
+        let inset = ComposerField<EmptyView>.textLeading - ChoiceLabel.horizontalInset(.mac)
         #expect(same(frames[0].minX, inset))
         #expect(same(frames[3].maxX, 720 - inset))
       }
@@ -123,7 +123,8 @@
       let natural = try await naturals(model, source, .mac)
       try await row(model, source, .mac, width: Self.narrowest) { row in
         #expect(same(row.width("picker-permission"), natural["picker-permission"]))
-        #expect(row.width("picker-place") >= 119.5)
+        #expect(row.width("picker-place") >= 115.5)
+        #expect(same(row.width("picker-model"), natural["picker-model"]))
         // Its logo and arrow only; its name is still spoken.
         #expect(row.width("picker-provider") < natural["picker-provider"] - 20)
         #expect(row.screen.value("picker-provider") == "Claude Code")
@@ -138,10 +139,10 @@
       let natural = try await naturals(model, source, .mac)
       let kept = ["picker-provider", "picker-model", "picker-permission"]
       let rest = kept.reduce(0) { $0 + natural[$1] }
-      try await row(model, source, .mac, width: 120 + rest + 60) { row in
+      try await row(model, source, .mac, width: 116 + rest + 60) { row in
         for id in kept { #expect(same(row.width(id), natural[id]), "\(id)") }
         let folder = row.width("picker-place")
-        #expect(folder >= 119.5)
+        #expect(folder >= 115.5)
         #expect(folder < natural["picker-place"])
       }
       await model.disconnect()
@@ -156,8 +157,8 @@
         #expect(same(row.width("picker-permission"), natural["picker-permission"]))
         #expect(row.width("picker-model") < natural["picker-model"])
         // The folder is at its floor before the model gives anything; a cut line may leave it a little.
-        #expect(row.width("picker-place") >= 119.5)
-        #expect(row.width("picker-place") < 130)
+        #expect(row.width("picker-place") >= 115.5)
+        #expect(row.width("picker-place") < 126)
         #expect(row.width("picker-provider") < natural["picker-provider"] - 20)
         #expect(row.frame("picker-permission").maxX <= Self.narrowest)
       }
@@ -290,7 +291,7 @@
       // A name longer than the line is cut at the row's width.
       let long = ComposerPickerRow.Source.draft(draft(model, permission: "plan"))
       try await row(model, long, .phone, width: offered) { row in
-        let inset = ComposerField<EmptyView>.textLeading - LLA.Space.s
+        let inset = ComposerField<EmptyView>.textLeading - ChoiceLabel.horizontalInset(.phone)
         #expect(same(row.width("picker-place"), offered - 2 * inset))
       }
       await model.disconnect()
