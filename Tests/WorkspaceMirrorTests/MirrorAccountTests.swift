@@ -26,7 +26,7 @@ private func session(
 @MainActor
 private struct Rig {
   let store: MirrorStore
-  let secrets = MemorySecretStore()
+  let secrets: any SecretStore
   let fake: FakeHubAPI
   let memory: MirrorDeviceMemory
   let account: MirrorAccount
@@ -34,11 +34,13 @@ private struct Rig {
 
   init(
     store: MirrorStore? = nil, fake: FakeHubAPI = FakeHubAPI(), memory: MirrorDeviceMemory? = nil,
-    makeAPI: MirrorAccount.APIFactory? = nil, endSessionTimeout: Duration = .seconds(10),
+    makeAPI: MirrorAccount.APIFactory? = nil, secrets: any SecretStore = MemorySecretStore(),
+    endSessionTimeout: Duration = .seconds(10),
     flavor: PhoneFlavor = .local
   ) throws {
     self.store = try store ?? MirrorStore.inMemory()
     self.fake = fake
+    self.secrets = secrets
     self.memory = memory ?? MirrorDeviceMemory(url: nil)
     account = MirrorAccount(
       store: self.store, secrets: secrets,
@@ -63,6 +65,32 @@ private struct Rig {
     guard let link = try store.link(), let ref = SecretRef(rawValue: link.tokenRef) else { return nil }
     return try await secrets.read(ref)
   }
+}
+
+/// Holds the first token write so a second sign-in can finish before the first one resumes.
+private final class HeldPutSecrets: SecretStore, Sendable {
+  let storage = MemorySecretStore()
+  let entered = Gate()
+  let release = Gate()
+  let holdAt: Int
+  private let writes = Mutex(0)
+
+  init(holdAt: Int = 1) { self.holdAt = holdAt }
+
+  func put(_ ref: SecretRef, value: String) async throws {
+    let held = writes.withLock { count in
+      count += 1
+      return count == holdAt
+    }
+    if held {
+      entered.open()
+      await release.wait()
+    }
+    try await storage.put(ref, value: value)
+  }
+
+  func read(_ ref: SecretRef) async throws -> String? { try await storage.read(ref) }
+  func remove(_ ref: SecretRef) async throws -> Bool { try await storage.remove(ref) }
 }
 
 @MainActor
@@ -184,6 +212,53 @@ private struct SlowDeleteHub: HubAPI {
     let rig = try Rig()
     #expect(rig.account.accountStatus == AccountStatus.Result(state: .signedOut))
     #expect(rig.account.sync == nil)
+  }
+
+  @Test func anOlderSignInCannotReplaceANewerOneAfterItsTokenWriteWaits() async throws {
+    let secrets = HeldPutSecrets()
+    defer { secrets.release.open() }
+    let rig = try Rig(secrets: secrets)
+    rig.account.prepareSuspended()
+    await rig.fake.setSession(session(device: "dev-a", displayName: "Ann", token: "tok-a"))
+    let first = Task {
+      try await rig.account.signIn(
+        passkey: AccountPasskeyFinish.Params(ceremonyId: "first", assertion: ["id": "cred-a"]))
+    }
+    await secrets.entered.wait()
+    await rig.fake.setSession(session(device: "dev-b", displayName: "Bob", token: "tok-b"))
+    _ = try await rig.account.signIn(
+      passkey: AccountPasskeyFinish.Params(ceremonyId: "second", assertion: ["id": "cred-b"]))
+    secrets.release.open()
+    _ = try? await first.value
+
+    #expect(try rig.store.link()?.deviceId == "dev-b")
+    #expect(rig.account.accountStatus.account?.displayName == "Bob")
+    #expect(try await rig.token() == "tok-b")
+    await rig.account.stopSync()
+  }
+
+  @Test func logOutDuringATokenWriteForgetsThePreviousAccountsToken() async throws {
+    let secrets = HeldPutSecrets(holdAt: 2)
+    defer { secrets.release.open() }
+    let rig = try Rig(secrets: secrets)
+    try await rig.signIn(session(device: "dev-a", displayName: "Ann", token: "tok-a"))
+    await rig.account.stopSync()
+    let old = try #require(try rig.store.link())
+    let oldRef = try #require(SecretRef(rawValue: old.tokenRef))
+
+    await rig.fake.setSession(session(device: "dev-b", displayName: "Bob", token: "tok-b"))
+    let switching = Task {
+      try await rig.account.signIn(
+        passkey: AccountPasskeyFinish.Params(ceremonyId: "second", assertion: ["id": "cred-b"]))
+    }
+    await secrets.entered.wait()
+    #expect((await rig.account.logOut()).state == .signedOut)
+    secrets.release.open()
+    _ = try? await switching.value
+
+    #expect(try rig.store.link() == nil)
+    #expect(try await secrets.read(oldRef) == nil)
+    #expect(try await rig.token() == nil)
   }
 
   @Test func mirrorSignInStoresTokenAndStartsSync() async throws {

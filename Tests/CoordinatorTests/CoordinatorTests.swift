@@ -236,7 +236,8 @@ private func connect(_ coordinator: RunningCoordinator) async throws -> Workspac
     #expect(try await client.request(SystemPing.self, EmptyParams()).epoch == coordinator.epoch)
     await client.close()
     await coordinator.close()
-    #expect(!FileManager.default.fileExists(atPath: coordinator.paths.lockPath))
+    #expect(FileManager.default.fileExists(atPath: coordinator.paths.lockPath))
+    #expect(SingletonLock.peek(path: coordinator.paths.lockPath) == nil)
     #expect(!FileManager.default.fileExists(atPath: coordinator.paths.socketPath))
   }
 

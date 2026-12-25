@@ -9,18 +9,34 @@ import WorkspaceProtocol
 @Suite @MainActor struct RequestAnswerTests {
   private let thread = ConversationThread(id: "th", connectionId: "c", nativeThreadId: "native")
 
-  private func request(_ state: RuntimeRequestState) -> RuntimeRequest {
+  private func request(
+    _ state: RuntimeRequestState, kind: RuntimeRequestKind = .commandApproval
+  ) -> RuntimeRequest {
     RuntimeRequest(
-      id: "r1", nativeRequestId: "n-r1", threadId: "th", adapterGeneration: 1, kind: .commandApproval,
-      state: state, payload: ["answerable": true], createdAt: PhoneFixture.at(0),
+      id: "r1", nativeRequestId: "n-r1", threadId: "th", adapterGeneration: 1, kind: kind,
+      state: state,
+      payload: kind == .userQuestion
+        ? [
+          "answerable": true,
+          "request": [
+            "questions": [
+              ["id": "q0", "question": "Pick one", "options": [["label": "red", "description": ""]]]
+            ]
+          ],
+        ]
+        : ["answerable": true],
+      createdAt: PhoneFixture.at(0),
       updatedAt: PhoneFixture.at(0))
   }
 
-  private func model(_ transport: ScriptedTransport, open: Bool = true) async throws -> WorkspaceModel {
+  private func model(
+    _ transport: ScriptedTransport, open: Bool = true, pending: RuntimeRequest? = nil
+  ) async throws -> WorkspaceModel {
+    let pending = pending ?? request(.pending)
     transport.set(
       connections: [Connection(id: "c", kind: .codex, label: "Codex", target: "", status: .ready)],
       threads: [thread])
-    transport.setRead(ThreadRead.Result(thread: thread, turns: [], items: [], requests: [request(.pending)]))
+    transport.setRead(ThreadRead.Result(thread: thread, turns: [], items: [], requests: [pending]))
     let model = WorkspaceModel(transportProvider: { transport })
     model.connect()
     try #require(await model.settledLink() == .ready)
@@ -28,7 +44,7 @@ import WorkspaceProtocol
     if open {
       await model.openThread(id: thread.id)
       try #require(model.detail?.requests.map(\.id) == ["r1"])
-      try #require(model.canAnswer(request(.pending)))
+      try #require(model.canAnswer(pending))
     }
     return model
   }
@@ -52,16 +68,23 @@ import WorkspaceProtocol
 
   @Test func answersToAQuestionLeaveWithTheReplyToo() async throws {
     let transport = ScriptedTransport()
+    let pending = request(.pending, kind: .userQuestion)
     transport.script(
       .requestRespond,
-      [.result(try JSONValue(encoding: RequestRespond.Result(request: request(.resolved))))])
-    let model = try await model(transport)
+      [
+        .result(
+          try JSONValue(encoding: RequestRespond.Result(request: request(.resolved, kind: .userQuestion))))
+      ])
+    let model = try await model(transport, pending: pending)
     await model.answer(requestId: "r1", answers: ["q0": ["red"]])
     #expect(model.detail?.requests.isEmpty == true)
-    #expect(!model.canAnswer(request(.pending)))
+    #expect(!model.canAnswer(pending))
     await model.answer(requestId: "r1", answers: ["q0": ["red"]])
     await model.respond(requestId: "r1", decision: .allowOnce)
     #expect(transport.recorded(.requestRespond).count == 1)
+    let sent = try #require(transport.recorded(.requestRespond).first)
+    #expect(sent.params["answers"] == ["q0": ["red"]])
+    #expect(sent.params["decision"] == nil)
     await model.disconnect()
   }
 

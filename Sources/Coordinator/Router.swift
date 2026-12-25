@@ -14,6 +14,11 @@ import WorkspaceStorage
 /// signed-in one answer `signed_out` themselves, and `account.logout` and `account.delete` (like
 /// `hub.leave`) run outside the scope's gate, since closing the scope waits for what is inside it.
 public actor Router {
+  private struct OperationKey: Hashable {
+    let id: String
+    let epoch: UUID
+  }
+
   public struct Context: Sendable {
     public var eventLog: EventLog
     public var diagnostics: DiagnosticsService
@@ -23,8 +28,9 @@ public actor Router {
   }
 
   private let context: Context
-  private var completedOperations: [String: ResponseEnvelope] = [:]
-  private var operationOrder: [String] = []
+  private var completedOperations: [OperationKey: ResponseEnvelope] = [:]
+  private var pendingOperations: [OperationKey: [CheckedContinuation<ResponseEnvelope, Never>]] = [:]
+  private var operationOrder: [OperationKey] = []
   private let operationCacheLimit = 500
   private let logger = Log.logger("router")
 
@@ -52,11 +58,24 @@ public actor Router {
       command.method != .hubPair && command.method != .threadPreview && command.method != .threadDiscover
       && command.method != .threadImport && command.method != .accountDevices
       && command.method != .accountRevokeDevice
-    if cacheable, let operationId = command.envelope.operationId,
-      var previous = completedOperations[operationId]
-    {
-      previous.requestId = requestId
-      return previous
+    let operationState = context.accounts.operationState
+    let operationKey =
+      cacheable
+      ? command.envelope.operationId.map { OperationKey(id: $0, epoch: operationState.epoch) }
+      : nil
+    if let operationKey {
+      if var previous = completedOperations[operationKey] {
+        previous.requestId = requestId
+        return previous
+      }
+      if pendingOperations[operationKey] != nil {
+        var previous = await withCheckedContinuation { continuation in
+          pendingOperations[operationKey, default: []].append(continuation)
+        }
+        previous.requestId = requestId
+        return previous
+      }
+      pendingOperations[operationKey] = []
     }
     var response: ResponseEnvelope
     do {
@@ -73,17 +92,47 @@ public actor Router {
     }
     // A pairing code is a credential: it is answered once, to the caller who asked, and never kept. A
     // `signed_out` answer is not kept either: the same operation succeeds once someone signs in.
-    if cacheable, let operationId = command.envelope.operationId,
-      response.error?.code != .signedOut
-    {
-      completedOperations[operationId] = response
-      operationOrder.append(operationId)
-      if operationOrder.count > operationCacheLimit {
-        let evicted = operationOrder.removeFirst()
-        completedOperations[evicted] = nil
+    if let operationKey {
+      let currentState = context.accounts.operationState
+      let scopeChanged = currentState.epoch != operationKey.epoch
+      if response.error?.code != .signedOut,
+        !scopeChanged
+          || (response.ok && operationState.serial < UInt64.max
+            && currentState.serial == operationState.serial + 1
+            && Self.transitionMatches(command.method, response: response, state: currentState))
+      {
+        let cacheKey =
+          scopeChanged ? OperationKey(id: operationKey.id, epoch: currentState.epoch) : operationKey
+        completedOperations[cacheKey] = response
+        operationOrder.append(cacheKey)
+        if operationOrder.count > operationCacheLimit {
+          let evicted = operationOrder.removeFirst()
+          completedOperations[evicted] = nil
+        }
       }
+      let waiting = pendingOperations.removeValue(forKey: operationKey) ?? []
+      for continuation in waiting { continuation.resume(returning: response) }
     }
     return response
+  }
+
+  /// Keep a transition's retry answer only when its result names the scope that is still current.
+  private static func transitionMatches(
+    _ method: WorkspaceProtocol.Method, response: ResponseEnvelope, state: AccountManager.OperationState
+  ) -> Bool {
+    guard let result = response.result else { return false }
+    switch method {
+    case .accountPasskeyFinish, .accountAppleFinish, .accountLogout, .accountDelete:
+      guard let status = try? result.decode(AccountStatus.Result.self) else { return false }
+      if status.state == .signedOut { return state.accountId == nil }
+      return state.accountId != nil && status.account?.id == state.accountId
+    case .hubJoin, .hubLeave:
+      guard let status = try? result.decode(HubStatus.Result.self) else { return false }
+      if !status.joined { return state.accountId == nil }
+      return state.deviceId != nil && status.deviceId == state.deviceId
+    default:
+      return false
+    }
   }
 
   /// Whether `method` reads or writes an account's store, and so needs someone signed in. Exhaustive on

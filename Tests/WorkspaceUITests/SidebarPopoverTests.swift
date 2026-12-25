@@ -155,9 +155,9 @@
     @Test func aRequestsDetailsAndButtonsAreSpacedAsThePopoversOwn() async throws {
       let (model, thread) = try await Self.dismissed()
       Self.store(model, thread, requests: [Self.approval("r1")])
-      let chip = 2 * SidebarCard.chipPadding.height + 14
+      let chip = 2 * SidebarMetrics.mac.chipPadding.height + 14
       let ask: CGFloat = 12 + 14 + 3 + 17 + 4 + 17
-      let details: CGFloat = 8 + chip + SidebarCard.directorySpacing + 14
+      let details: CGFloat = 8 + chip + SidebarMetrics.mac.directorySpacing + 14
       #expect(Self.height(model, thread) == ask + details + 8 + 14 + 10 + 24 + 12)
       #expect(SidebarPopover.buttonGap == 6)
       await model.disconnect()
@@ -512,10 +512,14 @@
       let plain = Self.height(model, thread)
       let short = "The runtime refused the answer."
       model.answerStates["r1"] = .failed(short)
-      #expect(Self.height(model, thread) == plain + SidebarCard.refusalSpacing + SidebarCard.detailLine)
+      #expect(
+        Self.height(model, thread) == plain + SidebarMetrics.mac.refusalSpacing
+          + SidebarMetrics.mac.detailLine)
       let long = String(repeating: "The runtime refused the answer and said why at length. ", count: 8)
       model.answerStates["r1"] = .failed(long)
-      #expect(Self.height(model, thread) == plain + SidebarCard.refusalSpacing + 4 * SidebarCard.detailLine)
+      #expect(
+        Self.height(model, thread) == plain + SidebarMetrics.mac.refusalSpacing + 4
+          * SidebarMetrics.mac.detailLine)
       let screen = Self.screen(Self.popover(model, thread))
       defer { screen.close() }
       try await screen.until("the refusal") { Self.draws(long, in: screen) }

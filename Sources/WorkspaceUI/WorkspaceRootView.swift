@@ -292,7 +292,6 @@ struct WorkspaceShell: View {
   private var showDetail: @MainActor @Sendable () -> Void { { compactColumn = .detail } }
 
   @Environment(\.openURL) private var openURL
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   #if os(macOS)
     @Environment(\.openSettings) private var openSettings
   #endif

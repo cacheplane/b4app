@@ -66,15 +66,8 @@ public struct UnavailableTransport: WorkspaceTransport {
   }
 
   public func send(_ line: Data) async throws {
-    throw WorkspaceErrorBox.unavailable(reason)
+    throw WorkspaceError(.endpointUnavailable, reason)
   }
 
   public func close() async {}
-}
-
-/// Keeps this module free of a dependency cycle while surfacing protocol errors.
-enum WorkspaceErrorBox {
-  static func unavailable(_ reason: String) -> any Error {
-    WorkspaceProtocol.WorkspaceError(.endpointUnavailable, reason)
-  }
 }

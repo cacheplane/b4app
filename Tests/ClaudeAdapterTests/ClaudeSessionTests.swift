@@ -1,5 +1,7 @@
+import Darwin
 import Foundation
 import Testing
+import WorkspacePlatform
 import WorkspaceProtocol
 
 @testable import ClaudeAdapter
@@ -366,6 +368,21 @@ func values(of flag: String, in argv: [String]) -> [String] {
     try await rig.collector.waitFor {
       $0.kind == .connectionChanged && $0.payload["authStatus"]?.stringValue == "authenticated"
     }
+    await rig.adapter.dispose()
+  }
+
+  @Test func loginWithoutAURLStopsItsChild() async throws {
+    let pidFile = NSTemporaryDirectory() + "b4claude-login-\(UUID().uuidString).pid"
+    let rig = try Rig(environment: ["FAKE_CLAUDE_LOGIN_NO_URL_PID_FILE": pidFile])
+    await #expect(throws: WorkspaceError.self) { _ = try await rig.adapter.startLogin() }
+    let pid = try #require(Int32(String(contentsOfFile: pidFile, encoding: .utf8)))
+    defer {
+      if ProcessInspector.isAlive(pid: pid) { _ = kill(pid, SIGTERM) }
+    }
+    for _ in 0..<20 where ProcessInspector.isAlive(pid: pid) {
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    #expect(!ProcessInspector.isAlive(pid: pid))
     await rig.adapter.dispose()
   }
 

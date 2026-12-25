@@ -336,7 +336,13 @@ fi
 find "$APP/Contents/SharedSupport/postgres" -type f \( -perm -u+x -o -name "*.dylib" \) | while read -r f; do
   if file "$f" | grep -q "Mach-O"; then
     # shellcheck disable=SC2086
-    codesign --force --sign "$IDENTITY" $OPTIONS "$f" 2>&1 | grep -v "replacing existing signature" || true
+    signing_output=$(codesign --force --sign "$IDENTITY" $OPTIONS "$f" 2>&1) || {
+      printf '%s\n' "$signing_output" >&2
+      exit 1
+    }
+    if [ -n "$signing_output" ]; then
+      printf '%s\n' "$signing_output" | grep -v "replacing existing signature" || true
+    fi
   fi
 done
 # A bare tool outside a bundle gets an explicit identifier (it defaults to the file name).

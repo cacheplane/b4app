@@ -60,9 +60,6 @@ private func seedThread(_ db: WorkspaceDatabase, _ id: String) throws {
   @Test func aFolderBelongsToOneEnvironment() throws {
     let db = try WorkspaceDatabase.temporary()
     _ = try db.insertEnvironment(WorkEnvironment(id: "p1"), folders: ["/x/b4app"])
-    #expect(throws: WorkspaceError.self) {
-      _ = try db.insertEnvironment(WorkEnvironment(id: "p2"), folders: ["/x/b4app"])
-    }
     do {
       _ = try db.insertEnvironment(WorkEnvironment(id: "p2"), folders: ["/x/b4app"])
       Issue.record("expected protocolInvalid")

@@ -637,13 +637,6 @@ private struct EnvironmentHarness {
 /// `connections.environmentId` (migration 0005): a local B4 connection belongs to the environment of its managed
 /// server's folder, and follows that folder when an environment edit moves it.
 @Suite(.serialized) struct ConnectionEnvironmentTests {
-  private func connect(_ h: ServerHarness, _ server: LocalServer) async throws -> Connection {
-    try await h.client.request(
-      ConnectionAdd.self, ConnectionAdd.Params(kind: .b4, route: "/chat#agent", serverId: server.id),
-      options: h.mutation()
-    ).connection
-  }
-
   private func stored(_ h: ServerHarness, _ connection: Connection) throws -> Connection {
     try #require(try h.coordinator.database.connection(id: connection.id))
   }

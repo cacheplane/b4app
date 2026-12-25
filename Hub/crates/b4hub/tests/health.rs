@@ -17,41 +17,21 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tower::ServiceExt;
-use url::Url;
-
-fn admin_url(pool: &PgPool) -> String {
-    let base = std::env::var("DATABASE_URL").expect("DATABASE_URL is set by test-db.sh");
-    let mut url = Url::parse(&base).unwrap();
-    let database = pool
-        .connect_options()
-        .get_database()
-        .expect("test pool has a database")
-        .to_string();
-    url.set_path(&format!("/{database}"));
-    url.to_string()
-}
-
-fn app_url(pool: &PgPool) -> String {
-    let mut url = Url::parse(&admin_url(pool)).unwrap();
-    url.set_username("b4hub_app").unwrap();
-    url.set_password(Some("pw-test")).unwrap();
-    url.to_string()
-}
 
 async fn migrated_state(pool: &PgPool) -> AppState {
-    b4hub_db::migrate::run(&admin_url(pool), &app_url(pool))
+    b4hub_db::migrate::run(&common::admin_url(pool), &common::app_url(pool))
         .await
         .unwrap();
-    common::state(Db::connect(&app_url(pool)).await.unwrap())
+    common::state(Db::connect(&common::app_url(pool)).await.unwrap())
 }
 
 #[sqlx::test(migrations = false)]
 async fn serve_refuses_a_privileged_database_url(pool: PgPool) {
     // The test pool connects as the cluster superuser, as an admin URL in DATABASE_URL would.
-    b4hub_db::migrate::run(&admin_url(&pool), &app_url(&pool))
+    b4hub_db::migrate::run(&common::admin_url(&pool), &common::app_url(&pool))
         .await
         .unwrap();
-    let admin = Db::connect(&admin_url(&pool)).await.unwrap();
+    let admin = Db::connect(&common::admin_url(&pool)).await.unwrap();
     match b4hub::cli::refuse_privileged_connection(&admin).await {
         Err(CliError::Config(e)) => {
             assert_eq!(e.name, "DATABASE_URL");
@@ -64,7 +44,7 @@ async fn serve_refuses_a_privileged_database_url(pool: PgPool) {
         .unwrap_err();
     assert_eq!(err.exit_code(), 2);
 
-    let app = Db::connect(&app_url(&pool)).await.unwrap();
+    let app = Db::connect(&common::app_url(&pool)).await.unwrap();
     b4hub::cli::refuse_privileged_connection(&app)
         .await
         .expect("b4hub_app is not privileged");

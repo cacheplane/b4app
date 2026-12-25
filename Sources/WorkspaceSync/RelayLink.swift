@@ -318,15 +318,13 @@ public actor RelayLink {
         else { return .stop("protocol_invalid") }
         noteHubTime(hubTime)
         self.role = role
-        if !connected {
-          connected = true
-          reachedHello = true
-          relocations = 0
-          // A reconnect requested while this link was opening is moot now.
-          skipBackoff = false
-          startTimers(id)
-          await publish(.connected(since: Date(), role: role), id)
-        }
+        connected = true
+        reachedHello = true
+        relocations = 0
+        // A reconnect requested while this link was opening is moot now.
+        skipBackoff = false
+        startTimers(id)
+        await publish(.connected(since: Date(), role: role), id)
       case .pong(let hubTime):
         noteHubTime(hubTime)
         continue

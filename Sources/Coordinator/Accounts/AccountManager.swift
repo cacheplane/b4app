@@ -47,6 +47,13 @@ typealias AccountMigrationObserver = @Sendable (AccountMigrationPhase, Bool?) ->
 ///
 /// Transitions run one at a time. A token never appears in a log line, an error, an event, or a status.
 public actor AccountManager {
+  struct OperationState: Sendable {
+    let epoch: UUID
+    let serial: UInt64
+    let accountId: String?
+    let deviceId: String?
+  }
+
   public static let signedOutMessage = "Nobody is signed in. Sign in from the Agent Workspace app."
   /// What a sign-out reason names when the account's org name was never learned (an adopted account
   /// whose first hub call was refused): never the org slug, which is not for showing.
@@ -306,6 +313,8 @@ public actor AccountManager {
     private struct State {
       var current: AccountScope?
       var currentIdentity: ObjectIdentifier?
+      var operationEpoch = UUID()
+      var operationSerial: UInt64 = 0
       var revision: UInt64 = 0
       var owner: OwnerKey?
       var producers: Set<UUID> = []
@@ -321,6 +330,19 @@ public actor AccountManager {
 
     func get() -> AccountScope? { value.withLock { $0.current } }
 
+    func operationState() -> OperationState {
+      value.withLock { state in
+        OperationState(
+          epoch: state.operationEpoch, serial: state.operationSerial,
+          accountId: state.current?.account.id, deviceId: state.current?.account.deviceId)
+      }
+    }
+
+    private static func advanceOperationState(_ state: inout State) {
+      state.operationEpoch = UUID()
+      if state.operationSerial < UInt64.max { state.operationSerial += 1 }
+    }
+
     func set(_ scope: AccountScope?) {
       let identity = scope.map(ObjectIdentifier.init)
       // Transfer the old strong current out before it can run a destructor. The input also remains
@@ -331,6 +353,7 @@ public actor AccountManager {
         let previous = state.current
         state.current = scope
         state.currentIdentity = identity
+        Self.advanceOperationState(&state)
         state.installedScopeOwner = nil
         state.owner = nil
         state.producers.removeAll()
@@ -475,6 +498,7 @@ public actor AccountManager {
         let displaced = state.current
         state.current = scope
         state.currentIdentity = scopeIdentity
+        Self.advanceOperationState(&state)
         state.installedScopeOwner = InstalledScopeOwner(key: key, attachment: identity)
         state.pendingScopeOwner = nil
         state.owner = nil
@@ -933,6 +957,9 @@ public actor AccountManager {
 
   /// The signed-in account's scope, or nil while nobody is signed in.
   public nonisolated var current: AccountScope? { slot.get() }
+
+  /// Changes whenever the signed-in scope changes, including a return to signed out.
+  nonisolated var operationState: OperationState { slot.operationState() }
 
   /// The signed-in account's scope; throws `signed_out` while nobody is signed in.
   public nonisolated func scope() throws -> AccountScope {

@@ -58,6 +58,9 @@ private struct LoggingHub: HubAPI {
   var holdEndSession: Gate? = nil
   /// Opened as `endSession` is called, so a test waits for that call rather than polling for it.
   var endSessionCalled: Gate? = nil
+  /// Hold a successful merge response after the hub has committed it.
+  var mergeCommitted: Gate? = nil
+  var releaseMergeResponse: Gate? = nil
 
   func enroll(_ request: EnrollRequest) async throws -> EnrollResponse {
     try await enroll(request, replacingToken: nil)
@@ -72,7 +75,12 @@ private struct LoggingHub: HubAPI {
         kind: "request_error", code: "merge_refused", message: "this account cannot be merged into another",
         status: 409, reason: reason)
     }
-    return try await fake.enroll(request, replacingToken: token)
+    let answer = try await fake.enroll(request, replacingToken: token)
+    if token != nil {
+      mergeCommitted?.open()
+      await releaseMergeResponse?.wait()
+    }
+    return answer
   }
   func me() async throws -> MeResponse { try await fake.me() }
   func push(_ changes: [SyncChange]) async throws -> PushResponse { try await fake.push(changes) }
@@ -133,6 +141,7 @@ private struct Rig {
   init(
     flavor: PhoneFlavor = .prod, mergeRefusal: String?? = nil, refuseToken: Bool = false,
     unsupportedCheck: Bool = false, holdEndSession: Gate? = nil, endSessionCalled: Gate? = nil,
+    mergeCommitted: Gate? = nil, releaseMergeResponse: Gate? = nil,
     onBatch: @escaping @Sendable (AppliedBatch) async -> Void = { _ in }
   ) throws {
     store = try MirrorStore.inMemory()
@@ -140,7 +149,8 @@ private struct Rig {
     let hub = LoggingHub(
       fake: fake, log: log, mergeRefusal: mergeRefusal, refuseToken: refuseToken,
       unsupportedCheck: unsupportedCheck, holdEndSession: holdEndSession,
-      endSessionCalled: endSessionCalled)
+      endSessionCalled: endSessionCalled, mergeCommitted: mergeCommitted,
+      releaseMergeResponse: releaseMergeResponse)
     account = MirrorAccount(
       store: store, secrets: secrets,
       configuration: MirrorAccount.Configuration(
@@ -647,6 +657,28 @@ private let withAMac = [
     #expect(rig.account.accountStatus.state == .signedIn)
     #expect(rig.account.sync === replacement)
     await rig.account.stopSync()
+  }
+
+  @MainActor @Test func aMergeResponseAfterLogOutCannotSignThePhoneBackIn() async throws {
+    let committed = Gate()
+    let release = Gate()
+    defer { release.open() }
+    let rig = try Rig(mergeCommitted: committed, releaseMergeResponse: release)
+    try await rig.signIn(devices: iPhoneOnly)
+    await rig.account.stopSync()
+
+    let pairing = Task {
+      try await rig.account.pair(
+        PairLink(hub: PhoneFlavor.prod.hubURL, code: code), deviceName: "Brian's iPhone")
+    }
+    await committed.wait()
+    #expect((await rig.account.logOut()).state == .signedOut)
+    release.open()
+    _ = try? await pairing.value
+
+    #expect(rig.account.accountStatus.state == .signedOut)
+    #expect(try rig.store.link() == nil)
+    #expect(rig.account.sync == nil)
   }
 
   /// Final review I2: a pairing scan while a log-out waits on the hub signs another account in. When

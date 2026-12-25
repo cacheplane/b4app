@@ -202,14 +202,20 @@ private struct HubHarness {
     while try db.unsyncedChangeCount() > 0, ContinuousClock.now < deadline {
       try await Task.sleep(for: .milliseconds(20))
     }
+    try #require(try db.unsyncedChangeCount() == 0, "sync still has unsent changes")
     await fake.untilPulling(1)
     var reads = await fake.meCalls
+    var settled = false
     while ContinuousClock.now < deadline {
       try await Task.sleep(for: .milliseconds(150))
       let now = await fake.meCalls
-      if now == reads { break }
+      if now == reads {
+        settled = true
+        break
+      }
       reads = now
     }
+    try #require(settled, "account profile reads did not settle")
   }
 }
 

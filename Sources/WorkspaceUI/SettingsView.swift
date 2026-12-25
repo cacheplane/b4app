@@ -29,12 +29,11 @@ enum WorkspaceDevice {
 struct SettingsPageAction: ViewModifier {
   let title: String
   let disabled: Bool
-  var shown = true
   let action: () -> Void
   @Environment(\.inSettingsWindow) private var inSettingsWindow
 
   func body(content: Content) -> some View {
-    if inSettingsWindow || !shown {
+    if inSettingsWindow {
       content
     } else {
       content.toolbar {

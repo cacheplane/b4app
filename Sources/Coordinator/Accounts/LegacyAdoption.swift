@@ -537,15 +537,16 @@ public enum LegacyAdoption {
       // A coordinator that is still alive (started by the old app or the CLI, not by launchd, or slow
       // to exit) owns the cluster; this never signals it.
       let lockPath = (legacyRuntimeDir as NSString).appendingPathComponent("coordinator.lock")
-      var holder = SingletonLock.peek(path: lockPath)
-      for _ in 0..<20 where holder != nil {
+      var mayHaveHolder = SingletonLock.mayHaveHolder(path: lockPath)
+      for _ in 0..<20 where mayHaveHolder {
         try await Task.sleep(for: .milliseconds(250))
-        holder = SingletonLock.peek(path: lockPath)
+        mayHaveHolder = SingletonLock.mayHaveHolder(path: lockPath)
       }
-      if let holder {
+      if mayHaveHolder {
+        let pid = SingletonLock.peek(path: lockPath).map { " (pid \($0.pid))" } ?? ""
         throw WorkspaceError(
           .ownedProcessConflict,
-          "The previous install's coordinator (pid \(holder.pid)) is still running. Quit it and start the local build again. Nothing was stopped or moved."
+          "The previous install's coordinator lock\(pid) is still held or cannot be verified. Quit the previous coordinator and start the local build again. Nothing was stopped or moved."
         )
       }
       let server = PostgresServer(cluster: cluster)

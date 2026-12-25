@@ -1,39 +1,20 @@
 //! What an authenticated request leaves in the JSON log: the request id and the device id, and
 //! never the bearer token. Run with `source <(../scripts/test-db.sh)` first.
 
+mod common;
+
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
-use b4hub::config::{Config, Signup};
-use b4hub::serve::{self, AppState};
+use b4hub::serve;
 use b4hub_db::{devices, orgs, Db};
 use serde_json::Value;
 use sqlx::PgPool;
 use tower::ServiceExt;
 use tracing_subscriber::fmt::MakeWriter;
-use url::Url;
-
-fn admin_url(pool: &PgPool) -> String {
-    let base = std::env::var("DATABASE_URL").expect("DATABASE_URL is set by test-db.sh");
-    let mut url = Url::parse(&base).unwrap();
-    let database = pool
-        .connect_options()
-        .get_database()
-        .expect("test pool has a database")
-        .to_string();
-    url.set_path(&format!("/{database}"));
-    url.to_string()
-}
-
-fn app_url(pool: &PgPool) -> String {
-    let mut url = Url::parse(&admin_url(pool)).unwrap();
-    url.set_username("b4hub_app").unwrap();
-    url.set_password(Some("pw-test")).unwrap();
-    url.to_string()
-}
 
 #[derive(Clone, Default)]
 struct Buffer(Arc<Mutex<Vec<u8>>>);
@@ -59,11 +40,11 @@ impl<'a> MakeWriter<'a> for Buffer {
 
 #[sqlx::test(migrations = false)]
 async fn an_authenticated_request_logs_the_ids_and_never_the_token(pool: PgPool) {
-    b4hub_db::migrate::run(&admin_url(&pool), &app_url(&pool))
+    b4hub_db::migrate::run(&common::admin_url(&pool), &common::app_url(&pool))
         .await
         .unwrap();
-    let admin = Db::connect(&admin_url(&pool)).await.unwrap();
-    let state = app_state(Db::connect(&app_url(&pool)).await.unwrap());
+    let admin = Db::connect(&common::admin_url(&pool)).await.unwrap();
+    let state = common::state(Db::connect(&common::app_url(&pool)).await.unwrap());
     let seeded = orgs::seed(
         &admin,
         "cacheplane",
@@ -152,18 +133,4 @@ async fn an_authenticated_request_logs_the_ids_and_never_the_token(pool: PgPool)
     assert_eq!(done[1]["status"], 401);
     assert!(done[1]["span"].get("device_id").is_none(), "{}", done[1]);
     state.db.pool.close().await;
-}
-
-/// App state over `db` with the sign-in configuration the other suites use (passkeys on
-/// `local.b4.run`, sign-up closed, no Apple).
-fn app_state(db: Db) -> AppState {
-    let config = Config {
-        signup: Signup::Closed,
-        rp_id: "local.b4.run".into(),
-        public_url: None,
-        secret_key: [7; 32],
-        apple: None,
-        trust_forwarded_for: false,
-    };
-    AppState::new(db, config).expect("the test configuration is valid")
 }

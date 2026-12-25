@@ -96,6 +96,37 @@ private struct TemporaryHome {
 }
 
 @Suite struct LegacyAdoptionTests {
+  @Test func aHeldUnreadableLegacyLockKeepsItsClusterUntouched() async throws {
+    let fixture = try TemporaryHome()
+    defer { fixture.remove() }
+    let runtimeRoot = fixture.home.appendingPathComponent("tmp")
+    let runtime = runtimeRoot.appendingPathComponent("b4app")
+    try FileManager.default.createDirectory(at: runtime, withIntermediateDirectories: true)
+    let lockPath = runtime.appendingPathComponent("coordinator.lock").path
+    guard
+      case .acquired(let lock) = try SingletonLock.acquire(
+        path: lockPath, socketPath: runtime.appendingPathComponent("coordinator.sock").path)
+    else { Issue.record("expected to acquire the legacy lock"); return }
+    defer { lock.release() }
+    try Data("unreadable record".utf8).write(to: URL(fileURLWithPath: lockPath))
+
+    let bin = fixture.home.appendingPathComponent("bin")
+    try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+    for name in ["postgres", "initdb", "pg_ctl"] {
+      FileManager.default.createFile(
+        atPath: bin.appendingPathComponent(name).path, contents: Data("#!/bin/sh\nexit 0\n".utf8),
+        attributes: [.posixPermissions: 0o755])
+    }
+    let launchctl = FakeLaunchctl(print: CommandResult(exitCode: 113), bootout: CommandResult(exitCode: 0))
+    let production = LegacyAdoption.Production(
+      home: fixture.home,
+      environment: ["TMPDIR": runtimeRoot.path, PostgresLocator.environmentVariable: bin.path],
+      ownProgram: "/new/b4app-coordinator", launchctl: launchctl.run)
+    let error = await #expect(throws: WorkspaceError.self) { try await production.bootOutLegacy() }
+    #expect(error?.code == .ownedProcessConflict)
+    #expect(error?.message.contains("coordinator lock") == true)
+  }
+
   private func run(
     _ fixture: TemporaryHome, flavor: Flavor = .local, link: String? = "http://localhost:8080",
     readFails: Bool = false, bootOutFails: Bool = false, calls: Calls = Calls()

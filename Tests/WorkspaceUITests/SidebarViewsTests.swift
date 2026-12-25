@@ -1081,7 +1081,7 @@
         host.layoutSubtreeIfNeeded()
         heights.append(host.fittingSize.height)
       }
-      return heights.reduce(0, +) + CGFloat(max(heights.count - 1, 0)) * SidebarCard.gap
+      return heights.reduce(0, +) + CGFloat(max(heights.count - 1, 0)) * SidebarMetrics.mac.cardGap
     }
 
     private static func height(_ model: WorkspaceModel, _ layout: SidebarLayout) -> CGFloat {

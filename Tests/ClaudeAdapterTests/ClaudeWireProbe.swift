@@ -205,22 +205,6 @@ actor ClaudeWireProbe {
 
   /// As `ClaudeSession.close`: close stdin, wait 2 s, then terminate. Returns whether it exited by itself.
   func close() async -> Bool {
-    let child = process
-    child.closeInput()
-    let exitedInTime = await withTaskGroup(of: Bool.self) { group in
-      group.addTask {
-        _ = await child.waitForExit()
-        return true
-      }
-      group.addTask {
-        try? await Task.sleep(for: .seconds(2))
-        return false
-      }
-      let first = await group.next() ?? false
-      group.cancelAll()
-      return first
-    }
-    if !exitedInTime { child.terminate() }
-    return exitedInTime
+    await ClaudeSession.closeProcess(process)
   }
 }

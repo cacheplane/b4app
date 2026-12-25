@@ -11,19 +11,14 @@ import WorkspaceProtocol
 /// The Mac (and any regular width) centres the headline and the field in the reading column, the
 /// headline centred over the field (the thread list and environments design, "Starting a thread");
 /// a compact width pins the glass cluster (`GlassComposer`, whose ＋ holds the row's menus, D-288)
-/// to the bottom, above the keyboard, under the "New thread" title. The Mac no longer draws a place
-/// picker, so since D-298 the place palette stays compiled and opens only through
-/// `init(model:placesOpen:)` (the snapshot), over this view, which it veils.
+/// to the bottom, above the keyboard, under the "New thread" title.
 struct NewThreadView: View {
   @Bindable var model: WorkspaceModel
   @FocusState private var focused: Bool
   /// The `/` completions for the draft.
   @State private var slash: SlashController
   #if os(macOS)
-    @State private var placesOpen: Bool
     @State private var choosingFolder = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.floatsPalettes) private var floatsPalettes
   #endif
   /// How far Dynamic Type has grown the draft text; the send button follows it like the field does.
   @ScaledMetric(relativeTo: .callout) private var growth: CGFloat = 1
@@ -36,13 +31,9 @@ struct NewThreadView: View {
   /// The words over the field.
   static let headline = "Let's get started"
 
-  /// `placesOpen` shows the place palette from the start (the Mac; for snapshots).
-  init(model: WorkspaceModel, placesOpen: Bool = false) {
+  init(model: WorkspaceModel) {
     self.model = model
     _slash = State(initialValue: SlashController(workspace: model, target: .draft))
-    #if os(macOS)
-      _placesOpen = State(initialValue: placesOpen)
-    #endif
   }
 
   private var draft: NewThreadDraft { model.newThreadDraft }
@@ -65,26 +56,6 @@ struct NewThreadView: View {
     .background(LLA.Color.bg)
     .slashCompletionsHost()
     #if os(macOS)
-      .blur(radius: placesOpen ? 8 : 0)
-      // Under the palette the composer takes no keys (Tab cannot reach it) and is not read out.
-      .disabled(placesOpen)
-      .accessibilityHidden(placesOpen)
-      .overlay { if placesOpen { places(draft) } }
-      // In the app the palette itself is in a panel over the veil, so a short window does not cut it.
-      .background(
-        FloatingPanel(
-          isPresented: placesOpen && floatsPalettes,
-          size: CGSize(width: PlacePaletteView.width, height: PlacePaletteView.fullHeight),
-          placement: .centered, cornerRadius: PlacePaletteView.radius, continuousCorners: false,
-          dismissesOnResign: !choosingFolder, dismiss: { closePlaces() }
-        ) {
-          PlacePaletteView(
-            model: model, draft: draft, close: closePlaces, chooseFolder: { choosingFolder = true })
-        }
-      )
-      .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: placesOpen)
-      // Search opens over this view: the palette gives way and leaves the focus to it.
-      .onChange(of: model.showSearch) { _, shown in if shown { placesOpen = false } }
       .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in
         guard case .success(let url) = result else { return }
         draft.chooseFolder(NewThreadDraft.folderPath(of: url))
@@ -103,70 +74,31 @@ struct NewThreadView: View {
     }
     .onChange(of: model.environments) { draft.refreshChoices() }
     .onChange(of: model.connections) { draft.refreshChoices() }
-    // ⌘N, the top bar's New thread, or "New thread here": an open palette gives way to the composer.
+    // ⌘N, the top bar's New thread, or "New thread here" returns focus to the composer.
     .onChange(of: model.newThreadFocusRequest) {
       #if os(macOS)
-        // The palette's dismissal asks for focus as it closes; the folder panel it opened keeps it
-        // until the importer answers.
+        // The folder panel keeps focus until the importer answers.
         if choosingFolder { return }
-        placesOpen = false
       #endif
       focused = true
     }
     #if os(macOS)
-      // The panel closing by a choice, a failure or a cancel returns the cursor to the field.
+      // The panel closing returns the cursor to the field.
       .onChange(of: choosingFolder) { _, open in if !open { focused = true } }
-      // The "Choose folder…" command: the panel is the picker row's own, so the places list gives way.
+      // The "Choose folder…" command opens the folder panel.
       // No `initial: true`, on purpose: a view made after an old request must not open the panel.
       .onChange(of: model.chooseFolderRequest) {
-        placesOpen = false
         choosingFolder = true
       }
     #endif
     // A start accepted later (a retry, a lookup) did not open its thread; open it now.
     .onChange(of: draft.finished) { _, finished in
       guard finished else { return }
-      #if os(macOS)
-        placesOpen = false
-      #endif
       Task { await draft.openStartedThread() }
     }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("new-thread")
   }
-
-  #if os(macOS)
-    /// The veil (the window colour at 60% over the blurred view; a click on it closes) and the palette
-    /// centred on it, rising in and leaving faster.
-    private func places(_ draft: NewThreadDraft) -> some View {
-      ZStack {
-        LLA.Color.bg.opacity(0.6)
-          .contentShape(Rectangle())
-          .onTapGesture { closePlaces() }
-          .accessibilityHidden(true)
-          .transition(reduceMotion ? .identity : .opacity)
-        if !floatsPalettes {
-          PlacePaletteView(
-            model: model, draft: draft, close: closePlaces, chooseFolder: { choosingFolder = true }
-          )
-          // Its top stays put while the filter shortens the list.
-          .frame(height: PlacePaletteView.fullHeight, alignment: .top)
-          .transition(
-            reduceMotion
-              ? .identity
-              : .asymmetric(
-                insertion: .opacity.combined(with: .offset(y: 10)).combined(with: .scale(scale: 0.98))
-                  .animation(.easeOut(duration: 0.2)),
-                removal: .opacity.animation(.easeIn(duration: 0.12))))
-        }
-      }
-    }
-
-    private func closePlaces() {
-      placesOpen = false
-      focused = true
-    }
-  #endif
 
   private var compact: Bool {
     #if os(iOS)

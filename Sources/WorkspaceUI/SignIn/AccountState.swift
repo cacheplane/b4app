@@ -276,21 +276,38 @@ extension WorkspaceModel {
   /// coordinator) answers unsupported: its workspace shows as before. Other failures throw.
   func readAccountState(_ client: WorkspaceClient) async throws {
     if accountSource == .host {
-      if let accountHost { applyAccountStatus(accountHost.accountStatus, loadStore: false) }
+      if let accountHost { applyAccountRead(accountHost.accountStatus) }
       return
     }
+    let generation = accountGeneration
+    let revision = accountStatusRevision
     do {
-      applyAccountStatus(try await client.request(AccountStatus.self, EmptyParams()), loadStore: false)
+      let status = try await client.request(AccountStatus.self, EmptyParams())
+      guard !Task.isCancelled, self.client === client, generation == accountGeneration,
+        revision == accountStatusRevision
+      else { return }
+      applyAccountRead(status)
     } catch let error as WorkspaceError
       where error.code == .unsupportedCapability || error.code == .methodUnknown
     {
+      guard !Task.isCancelled, self.client === client, generation == accountGeneration,
+        revision == accountStatusRevision
+      else { return }
       accountState = .signedIn
     }
+  }
+
+  /// A reconnect's unchanged status does not interrupt a sign-in started since the read began.
+  private func applyAccountRead(_ status: AccountStatus.Result) {
+    let state = AccountState(status, device: accountSource == .host ? "iPhone" : "Mac")
+    guard accountStatus != status || accountState != state else { return }
+    applyAccountStatus(status, loadStore: false)
   }
 
   /// Take a status from `account.status`, `account.changed`, or a sign-in command's answer. Signing in
   /// (or switching accounts) reads the new store; signing out forgets the old one's rows on screen.
   func applyAccountStatus(_ status: AccountStatus.Result, loadStore: Bool = true) {
+    accountStatusRevision += 1
     let wasSignedIn = accountState == .signedIn
     let previousId = accountStatus?.account?.id
     accountStatus = status
@@ -411,18 +428,32 @@ extension WorkspaceModel {
     signInProgress = SignInProgress(failure: SignInCopy.failure(for: WorkspaceError.from(error)))
   }
 
+  /// The phone's host publishes its own successful status before its sign-in call returns.
+  /// A changed revision is still that call only while the host confirms the exact returned status.
+  private func acceptsSignInReply(
+    _ status: AccountStatus.Result, generation: Int, revision: Int
+  ) -> Bool {
+    guard generation == accountGeneration else { return false }
+    return revision == accountStatusRevision
+      || (accountSource == .host && accountHost?.accountStatus == status)
+  }
+
   // MARK: Passkeys
 
   /// Continue with a passkey: one button signs in or, after asking, signs up. The assertion and the
   /// attestation go to the coordinator once and are not kept.
   public func signInWithPasskey(using ceremony: any PasskeyCeremony) async {
     guard signInProgress.inFlight == nil else { return }
+    let generation = accountGeneration
+    let revision = accountStatusRevision
     pendingRegistration = nil
     signInProgress = SignInProgress(inFlight: .passkey)
     do {
       let calls = try accountCalls()
       let begun = try await calls.passkeyBegin()
+      guard generation == accountGeneration, revision == accountStatusRevision else { return }
       guard let assertion = try await ceremony.assert(begun.authentication) else {
+        guard generation == accountGeneration, revision == accountStatusRevision else { return }
         // No passkey for this site on this device. Ask before making a second, empty account.
         guard let registration = begun.registration else {
           throw WorkspaceError(.signupClosed, "Sign-up is closed.")
@@ -433,6 +464,7 @@ extension WorkspaceModel {
           confirmation: SignInCopy.noPasskey(siteDomain: signInConfiguration.siteDomain))
         return
       }
+      guard generation == accountGeneration, revision == accountStatusRevision else { return }
       let status: AccountStatus.Result
       do {
         status = try await calls.passkeyFinish(
@@ -441,10 +473,12 @@ extension WorkspaceModel {
         await reportRejected(assertion, options: begun.authentication, ceremony: ceremony, after: error)
         throw error
       }
+      guard acceptsSignInReply(status, generation: generation, revision: revision) else { return }
       signInProgress = SignInProgress()
       pendingRename = nil
-      applyAccountStatus(status)
+      if accountStatus != status { applyAccountStatus(status) }
     } catch {
+      guard generation == accountGeneration, revision == accountStatusRevision else { return }
       signInFailed(error)
     }
   }
@@ -453,6 +487,8 @@ extension WorkspaceModel {
   /// when the first ceremony has expired.
   public func confirmCreateAccount() async {
     guard let pending = pendingRegistration, signInProgress.inFlight == nil else { return }
+    let generation = accountGeneration
+    let revision = accountStatusRevision
     pendingRegistration = nil
     signInProgress = SignInProgress(inFlight: .passkey)
     do {
@@ -461,6 +497,7 @@ extension WorkspaceModel {
       var registration = pending.registration
       if now().timeIntervalSince(pending.begunAt) >= Self.ceremonyLifetime {
         let begun = try await calls.passkeyBegin()
+        guard generation == accountGeneration, revision == accountStatusRevision else { return }
         guard let fresh = begun.registration else {
           throw WorkspaceError(.signupClosed, "Sign-up is closed.")
         }
@@ -468,6 +505,7 @@ extension WorkspaceModel {
         registration = fresh
       }
       let attestation = try await pending.ceremony.register(registration)
+      guard generation == accountGeneration, revision == accountStatusRevision else { return }
       let status: AccountStatus.Result
       do {
         status = try await calls.passkeyFinish(
@@ -476,13 +514,19 @@ extension WorkspaceModel {
         await reportOrphan(attestation, options: registration, ceremony: pending.ceremony, after: error)
         throw error
       }
+      guard generation == accountGeneration else { return }
+      if revision != accountStatusRevision {
+        // The matching account.changed arrived first; keep its newer status on screen.
+        guard let id = status.account?.id, id == accountStatus?.account?.id else { return }
+      }
       signInProgress = SignInProgress()
       // A new account: its passkey takes the person's name once onboarding gives one.
       pendingRename = (try? WebAuthnJSON.registrationRequest(from: registration)).map {
         PendingPasskeyRename(relyingParty: $0.relyingParty, userHandle: $0.userID, ceremony: pending.ceremony)
       }
-      applyAccountStatus(status)
+      if revision == accountStatusRevision { applyAccountStatus(status) }
     } catch {
+      guard generation == accountGeneration, revision == accountStatusRevision else { return }
       signInFailed(error)
     }
   }
@@ -549,6 +593,8 @@ extension WorkspaceModel {
   /// host. A cancelled sheet shows nothing; the next tap starts a new ceremony.
   public func signInWithApple(using ceremony: any AppleCeremony) async {
     guard signInProgress.inFlight == nil else { return }
+    let generation = accountGeneration
+    let revision = accountStatusRevision
     pendingRegistration = nil
     signInProgress = SignInProgress(inFlight: .apple)
     do {
@@ -556,21 +602,27 @@ extension WorkspaceModel {
       switch try accountCalls() {
       case .host(let host):
         let begun = try await host.appleBegin()
+        guard generation == accountGeneration, revision == accountStatusRevision else { return }
         guard let credential = try await ceremony.nativeSignIn(nonce: begun.nonce) else {
           throw SignInCanceled()
         }
+        guard generation == accountGeneration, revision == accountStatusRevision else { return }
         status = try await host.signIn(apple: credential, ceremonyId: begun.ceremonyId)
       case .coordinator(let client):
         let start = try await client.request(AccountAppleStart.self, EmptyParams(), options: Self.signInCall)
+        guard generation == accountGeneration, revision == accountStatusRevision else { return }
         let handoff = try await Self.webHandoff(ceremony, url: start.url, callback: start.callback)
+        guard generation == accountGeneration, revision == accountStatusRevision else { return }
         status = try await client.request(
           AccountAppleFinish.self, AccountAppleFinish.Params(handoff: handoff), options: Self.signInMutation()
         )
       }
+      guard acceptsSignInReply(status, generation: generation, revision: revision) else { return }
       signInProgress = SignInProgress()
       pendingRename = nil
-      applyAccountStatus(status)
+      if accountStatus != status { applyAccountStatus(status) }
     } catch {
+      guard generation == accountGeneration, revision == accountStatusRevision else { return }
       signInFailed(error)
     }
   }
@@ -614,17 +666,24 @@ extension WorkspaceModel {
   /// that is never sent.
   public func completeProfile(fullName: String) async {
     guard FullName.isValid(fullName), !onboardingBusy else { return }
+    let generation = accountGeneration
+    let revision = accountStatusRevision
+    let accountId = accountStatus?.account?.id
     onboardingBusy = true
-    defer { onboardingBusy = false }
+    defer { if generation == accountGeneration { onboardingBusy = false } }
     onboardingFailure = nil
     let onboarding: Bool
     if case .needsOnboarding = accountState { onboarding = true } else { onboarding = false }
     do {
       let name = FullName.trimmed(fullName)
       let status = try await accountCalls().completeProfile(name)
+      guard generation == accountGeneration, accountId == accountStatus?.account?.id,
+        status.account?.id == accountId
+      else { return }
+      let replyIsCurrent = revision == accountStatusRevision
       let rename = onboarding ? pendingRename : nil
       pendingRename = nil
-      applyAccountStatus(status)
+      if replyIsCurrent { applyAccountStatus(status) }
       // A new account on the Mac is offered "Add your iPhone" once, right after naming itself.
       if onboarding, accountState == .signedIn, accountSource == .coordinator,
         WorkspaceDevice.managesWorkspace
@@ -633,10 +692,15 @@ extension WorkspaceModel {
       }
       // The passkey it signed up with takes the name, in place of the placeholder.
       if let rename, accountState == .signedIn {
+        let currentName = accountStatus?.account?.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let renameName = replyIsCurrent ? name : (currentName.flatMap { $0.isEmpty ? nil : $0 } ?? name)
         await rename.ceremony.renamePasskey(
-          relyingParty: rename.relyingParty, userHandle: rename.userHandle, name: name)
+          relyingParty: rename.relyingParty, userHandle: rename.userHandle, name: renameName)
       }
     } catch {
+      guard generation == accountGeneration, revision == accountStatusRevision,
+        accountId == accountStatus?.account?.id
+      else { return }
       onboardingFailure = SignInCopy.accountFailure(for: WorkspaceError.from(error))
     }
   }
@@ -650,10 +714,12 @@ extension WorkspaceModel {
   /// is nothing to log out of, and the outcome says it could not be reached. The state follows the
   /// answer, or `account.changed`.
   public func logOut(stopWork: Bool) async -> LogOutOutcome {
+    let generation = accountGeneration
     if accountSource == .host {
       // The phone runs no work of its own to stop: its host ends the session and empties the mirror.
       if let accountHost {
-        applyAccountStatus(await accountHost.logOut())
+        let status = await accountHost.logOut()
+        if generation == accountGeneration { applyAccountStatus(status) }
       } else {
         await hostLogOut?()
       }
@@ -679,7 +745,7 @@ extension WorkspaceModel {
         await persistDraftNow()
         status = try await signInClient().request(AccountLogout.self, params, options: options)
       }
-      applyAccountStatus(status)
+      if generation == accountGeneration { applyAccountStatus(status) }
       return .loggedOut
     } catch {
       let failure = WorkspaceError.from(error)
@@ -712,10 +778,15 @@ extension WorkspaceModel {
   /// Dismiss "The last sign-out could not reach the hub; …". Only this clears it.
   public func dismissAccountNotice() async {
     guard let client else { return }
+    let generation = accountGeneration
+    let revision = accountStatusRevision
     guard
       let status = try? await client.request(
         AccountDismissNotice.self, EmptyParams(), options: Self.signInMutation())
     else { return }
+    guard self.client === client, generation == accountGeneration, revision == accountStatusRevision else {
+      return
+    }
     accountNotice = nil
     applyAccountStatus(status, loadStore: false)
   }

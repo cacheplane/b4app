@@ -34,8 +34,10 @@ FAKE_CLAUDE_IGNORE_ALLOW_FLAG=1 behaves as a process launched before --allow-dan
 was passed (the flag does not make bypass available); FAKE_CLAUDE_DEFAULT_MODE is the launch mode when
 --permission-mode is absent and effective.permissions.defaultMode in get_settings; FAKE_CLAUDE_DROP_DIRECTORY=<path>
 leaves that path out of list_permission_rules and FAKE_CLAUDE_RESOLVE_DIRECTORIES=1 lists the real paths;
-FAKE_CLAUDE_EXIT_ON_CONTROL=<subtype> exits with status 1 on that request, answering nothing. A paused replay
-answers the five settings requests and stays paused. A stop_task control for a task a replayed recording
+FAKE_CLAUDE_EXIT_ON_CONTROL=<subtype> exits with status 1 on that request, answering nothing.
+FAKE_CLAUDE_IGNORE_EOF=1 keeps the process alive after stdin closes, to check shutdown's deadline.
+FAKE_CLAUDE_LOGIN_NO_URL_PID_FILE=<path> closes login stdout without a URL, writes its PID, and stays alive.
+A paused replay answers the five settings requests and stays paused. A stop_task control for a task a replayed recording
 started (task_started) and has not ended (task_notification) answers success and then sends that task's
 task_notification "stopped"; with FAKE_CLAUDE_STOP_TASK_SILENT=1 it answers success and sends nothing, and an
 unknown task id answers success and sends nothing."""
@@ -65,6 +67,13 @@ if args[:3] == ["auth", "status", "--json"]:
                       "configDirectory": "/tmp/fake-claude"}))
     sys.exit(0)
 if args[:2] == ["auth", "login"]:
+    pid_file = os.environ.get("FAKE_CLAUDE_LOGIN_NO_URL_PID_FILE")
+    if pid_file:
+        with open(pid_file, "w") as file:
+            file.write(str(os.getpid()))
+        sys.stdout.close()
+        time.sleep(20)
+        sys.exit(0)
     print("Browser didn't open? Use the url below to sign in:")
     print("https://claude.ai/oauth/authorize?fake=1&state=abc")
     sys.stdout.flush()
@@ -160,10 +169,14 @@ def record(obj):
 
 
 def read():
-    line = sys.stdin.readline()
-    if not line:
-        log("stdin closed; exiting")
-        sys.exit(0)
+    while True:
+        line = sys.stdin.readline()
+        if line:
+            break
+        if os.environ.get("FAKE_CLAUDE_IGNORE_EOF") != "1":
+            log("stdin closed; exiting")
+            sys.exit(0)
+        time.sleep(0.1)
     msg = json.loads(line)
     log("<- " + line.strip()[:300])
     if msg.get("type") == "control_request":

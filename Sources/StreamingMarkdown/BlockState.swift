@@ -129,11 +129,6 @@ struct BlockState: Equatable, Sendable {
     return drain()
   }
 
-  /// The open top-level block as it reads now, from the complete lines.
-  func current() -> MarkdownBlock.Kind? {
-    wrapping(currentLeaf())
-  }
-
   /// The open top-level block with `leaf` as its open leaf. Rebuilds only the open path: each open
   /// container's finished children are reused.
   func wrapping(_ leaf: MarkdownBlock.Kind?) -> MarkdownBlock.Kind? {

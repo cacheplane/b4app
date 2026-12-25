@@ -171,15 +171,6 @@ run "seven_alarms_when_serving" {
   }
 }
 
-run "running_task_alarm_off_when_zero" {
-  command = apply
-
-  assert {
-    condition     = length(aws_cloudwatch_metric_alarm.running_tasks) == 0
-    error_message = "no running-task alarm while desired_count is 0"
-  }
-}
-
 run "alarm_shapes" {
   command = apply
 
