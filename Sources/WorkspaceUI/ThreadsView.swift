@@ -155,9 +155,9 @@ struct ThreadDetailView: View {
       reveal: model.transcriptReveal)
   }
 
-  /// Rename, Pin, Archive, Delete: the overflow menu's items on the phone. The Mac draws none of them
-  /// yet: its window's toolbar stays empty (`WindowChromeHost`).
-  @ViewBuilder private var threadActions: some View {
+  /// Rename, Pin, Archive, Delete: the items of the menu by the Mac header's title and of the phone's
+  /// overflow menu. Not private, so a test can read them.
+  @ViewBuilder var threadActions: some View {
     Button("Rename", systemImage: "pencil") {
       newTitle = thread.title
       renaming = true
@@ -218,9 +218,15 @@ struct ThreadDetailView: View {
     private var header: some View {
       VStack(alignment: .leading, spacing: LLA.Space.xs) {
         HStack(alignment: .firstTextBaseline, spacing: LLA.Space.m) {
-          Text(thread.title.isEmpty ? "Untitled" : thread.title).llaDisplay().lineLimit(1)
+          HStack(spacing: LLA.Space.s) {
+            Text(thread.title.isEmpty ? "Untitled" : thread.title).llaDisplay().lineLimit(1)
+              .accessibilityIdentifier("thread-title")
+              // The first to give up width: a long title is cut short before anything else moves.
+              .layoutPriority(-1)
+            actionsMenu
+          }
           if thread.archived { LLABadge("Archived") }
-          Spacer()
+          Spacer(minLength: 0).layoutPriority(-2)
           turnBadge
         }
         Text(subtitle).llaSmallMuted().lineLimit(1).truncationMode(.middle)
@@ -228,6 +234,29 @@ struct ThreadDetailView: View {
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(.horizontal, LLA.Metrics.margin)
       .padding(.vertical, LLA.Space.l)
+    }
+
+    /// The thread's actions, after its title: the window has no toolbar to hold them. A plain button, so
+    /// the whole 28 pt square takes the press; AppKit's borderless one is only as large as the symbol.
+    private var actionsMenu: some View {
+      Menu {
+        threadActions
+      } label: {
+        Image(systemName: "ellipsis")
+          .foregroundStyle(LLA.Color.muted)
+          .frame(width: TopBarButton.side, height: TopBarButton.side)
+          .contentShape(Rectangle())
+          .accessibilityLabel("Thread actions")
+      }
+      .menuIndicator(.hidden)
+      .menuStyle(.button)
+      .buttonStyle(.plain)
+      .tint(LLA.Color.muted)
+      .frame(width: TopBarButton.side, height: TopBarButton.side)
+      .fixedSize()
+      .help("Thread actions")
+      .accessibilityLabel("Thread actions")
+      .accessibilityIdentifier("thread-actions")
     }
   #else
     /// Where the thread runs and its state, under the navigation bar's title. The badges move below
