@@ -1120,17 +1120,15 @@
 
       var last = Date.now
       for width in stride(from: CGFloat(260), through: 400, by: 10) {
-        side.width = width
+        let before = try #require(screen.frame("thread-card")).width
         last = .now
-        let next = last.addingTimeInterval(0.1)
-        try await screen.until("the next step") { Date.now > next }
-        #expect(side.peek.listHeld, "\(width)")
+        side.width = width
+        try screen.layout("the next step") { (screen.frame("thread-card")?.width ?? 0) > before }
       }
+      // A slow machine only makes this longer. That the wider list's columns start no second hold is
+      // `SidebarCardTests.columnsThatChangeNoLineChangeNoContent`.
       try await screen.until("the answers are live again") { Self.offersAllow(screen) && !side.peek.listHeld }
-      let waited = Date.now.timeIntervalSince(last)
-      #expect(waited >= AnswerHold.interval)
-      // Not a second hold for the columns a wider list has: no line of this card changed.
-      #expect(waited < 2 * AnswerHold.interval, "\(waited)")
+      #expect(Date.now.timeIntervalSince(last) >= AnswerHold.interval)
       await model.disconnect()
     }
 
@@ -1152,6 +1150,54 @@
       try await screen.until("the answers are live again") { Self.offersAllow(screen) && !side.peek.listHeld }
       #expect(Date.now.timeIntervalSince(back) >= AnswerHold.interval)
       await model.disconnect()
+    }
+
+    /// A Mac set to always show scroll bars gives the bar some of the list's width. A command that fits the
+    /// chip without the bar is cut with it: from the pass that draws the bar it is not offered Allow once,
+    /// and the answers are held. The chip's room is read from the card as it is drawn.
+    @Test(arguments: [(220.0, 22), (240.0, 25), (260.0, 28), (290.0, 32)])
+    func aScrollBarNarrowsTheChip(_ width: Double, _ longest: Int) async throws {
+      func scroller(_ view: NSView) -> NSScrollView? {
+        (view as? NSScrollView) ?? view.subviews.lazy.compactMap(scroller).first
+      }
+      for count in [18, longest] {
+        let line = String(repeating: "a", count: count)
+        let (model, _) = try await Self.briefed(command: line)
+        let side = Side()
+        side.width = width
+        // Shorter than the card and the tiles, so the list scrolls.
+        let screen = HostedScreen(SideProbe(model: model, side: side), size: CGSize(width: 420, height: 180))
+        defer { screen.close() }
+        try await screen.until("the card") { screen.has("thread-card") }
+        let scroll = try #require(scroller(screen.window.host))
+        func show(_ style: NSScroller.Style) {
+          scroll.scrollerStyle = style
+          scroll.autohidesScrollers = style == .overlay
+          scroll.hasVerticalScroller = true
+          scroll.tile()
+        }
+        show(.overlay)
+        try await screen.until("live answers without a bar") {
+          Self.offersAllow(screen) && !side.peek.listHeld
+        }
+        let before = try #require(screen.frame("thread-card")).width
+
+        let chip = NSHostingView(rootView: SidebarCard.chip(line, lines: [line])).fittingSize.width
+        let m = SidebarMetrics.mac
+        /// What the drawn card leaves its chip, less the chip.
+        func spare() -> CGFloat {
+          (screen.frame("thread-card")?.width ?? 0) - 2 * m.cardPadding - m.markSlot - m.markGap - chip
+        }
+        #expect(spare() >= 0)
+        show(.legacy)
+        try screen.layout("the bar") { (screen.frame("thread-card")?.width ?? before) < before - 10 }
+        #expect(side.peek.listHeld)
+        #expect(!Self.offersAllow(screen) || spare() >= 0, "\(count) characters: \(spare())")
+        try await screen.until("the hold's end") { !side.peek.listHeld }
+        #expect(!Self.offersAllow(screen) || spare() >= 0, "\(count) characters: \(spare())")
+        #expect(Self.offersAllow(screen) == (count == 18))
+        await model.disconnect()
+      }
     }
 
     /// The divider's own step, in the real window: the wider list closes its row's popover.

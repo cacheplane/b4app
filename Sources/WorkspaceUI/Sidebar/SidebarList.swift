@@ -97,8 +97,9 @@ struct SidebarList: View {
     /// Above the phone's list only: the line that says its link is still down, and the app's own banner.
     var connecting: String?
     var banner: String?
-    /// The list's width, which on the Mac is the sidebar's (nil until it is known), and on the phone the
-    /// text size too: they move and resize every button, and the width gives the cards' chips their columns.
+    /// The list's width, on the Mac the list's own inside the sidebar's gutters and beside a scroll bar that
+    /// takes room (nil until it is known), and on the phone the text size too: they move and resize every
+    /// button, and the width gives the cards' chips their columns.
     var room: ListRoom?
     /// Whether the Mac's sidebar is hidden: a list that has just come back into view is held too.
     var hidden = false
@@ -149,18 +150,12 @@ struct SidebarList: View {
     return contents
   }
 
-  /// The columns a card's chip has room for in a Mac sidebar `width` wide: the rule's (`chipColumns`) for
-  /// what the sidebar's gutters leave the list.
-  static func columns(width: CGFloat, scale: CGFloat, metrics: SidebarMetrics) -> Int {
-    metrics.chipColumns(rowWidth: width - 2 * Reveal.sideReach, scale: scale)
-  }
-
   /// The columns this pass wraps the cards' commands at, by the room the list has. Asked before the pass is
   /// noted for the hold: a list that widens has its longer lines once the hold for its width is over.
   private var columns: Int {
     guard let room = around.room else { return CardContent.chipColumns }
-    return Self.columns(
-      width: chipWidth.note(room.width, held: hold.holds), scale: room.scale, metrics: metrics)
+    return metrics.chipColumns(
+      rowWidth: chipWidth.note(room.width, held: hold.holds), scale: room.scale)
   }
 
   var body: some View {

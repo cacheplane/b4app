@@ -301,16 +301,22 @@
       }
     }
 
+    /// The columns in a sidebar `width` wide whose scroll bar takes no room.
+    private static func columns(sidebar width: CGFloat) -> Int {
+      SidebarMetrics.mac.chipColumns(rowWidth: width - 2 * SidebarRow.sidebarPadding, scale: 1)
+    }
+
     @Test func theChipNeverHasMoreThan32Columns() {
-      #expect(SidebarList.columns(width: 240, scale: 1, metrics: .mac) == 25)
-      #expect(SidebarList.columns(width: 400, scale: 1, metrics: .mac) == 32)
+      #expect(Self.columns(sidebar: 240) == 25)
+      #expect(Self.columns(sidebar: 400) == 32)
       #expect(CardContent.phoneChipColumns == 32)
     }
 
-    /// At every width the sidebar can have, a full line of the chip's columns fits the chip on one line.
+    /// At every width the sidebar can have, a full line of the chip's columns fits the chip on one line. The
+    /// room a scroll bar takes is `SidebarViewsTests.aScrollBarNarrowsTheChip`.
     @Test func noChipLineIsCutAtAnyWidth() {
       for width in stride(from: WindowColumns.leftRange.lowerBound, through: 400, by: 10) {
-        let columns = SidebarList.columns(width: width, scale: 1, metrics: .mac)
+        let columns = Self.columns(sidebar: width)
         #expect((20...32).contains(columns), "\(width)")
         let room = Self.textWidth + width - LLA.Metrics.sidebarWidth
         for character in ["W", "@", "i"] {

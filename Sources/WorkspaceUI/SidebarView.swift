@@ -43,8 +43,8 @@ struct SidebarView: View {
   #else
     @Environment(SidebarPeek.self) private var peek: SidebarPeek?
     @Environment(\.sidebarShown) private var sidebarShown
-    /// The sidebar's width, once it has been laid out.
-    @State private var width: CGFloat?
+    /// The list's width in the scroll view, once it has been laid out.
+    @State private var listWidth: CGFloat?
   #endif
 
   private var collapsed: Binding<Set<String>> {
@@ -151,6 +151,9 @@ struct SidebarView: View {
           VStack(alignment: .leading, spacing: 0) {
             SidebarErrorBanner(model: model)
             SidebarList(model: model, layout: layout, collapsed: collapsed, around: aroundTheList)
+              // Here and not around the scroll view: a Mac set to always show scroll bars takes the bar's
+              // width from the list.
+              .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { listWidth = $0 }
           }
           .padding(.horizontal, SidebarRow.sidebarPadding)
           // The gap under the tiles is inside the scroll view, so the first card's upper shadow and glow
@@ -164,17 +167,16 @@ struct SidebarView: View {
           peek?.hover.dismiss()
         }
       }
-      .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }
     }
 
     /// The words of what the sidebar draws around the list and can change its place: the two notices and
     /// the error banner above it, and the footer's notices below. The tiles are not in it: their text is
     /// one line each, so their height never changes with their counts or the pressed one. A new view above
-    /// the list belongs here too. With them, the sidebar's width and whether it is hidden.
+    /// the list belongs here too. With them, the list's width and whether it is hidden.
     private var aroundTheList: SidebarList.Around {
       SidebarList.Around(
         accountNotice: model.accountNotice, listNotice: model.listNotice, error: model.sidebarError(),
-        footer: AccountNotices.shown(in: model), room: width.map { ListRoom(width: $0, scale: 1) },
+        footer: AccountNotices.shown(in: model), room: listWidth.map { ListRoom(width: $0, scale: 1) },
         hidden: !sidebarShown)
     }
   #else
