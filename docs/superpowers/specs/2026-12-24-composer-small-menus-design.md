@@ -66,7 +66,7 @@ The permission is never cut.
 
 The new-thread screen at a compact width (an iPad's too).
 
-- **From the left:** the folder. Against the right edge: the model behind its provider's logo, then the permission behind the shield. Each ends in the small arrow. Words are the phone's small size (14 pt) and each target is 44 pt tall.
+- **From the left:** the folder. Against the right edge: the model behind its provider's logo, then the permission behind the shield. Each ends in the small arrow. Words are the phone's small size (15 pt) and each target is 44 pt tall.
 - **Words when nothing is chosen:** "No folder", "Default" and "Permissions".
 - **Folder** opens the "Start in" sheet, as the ＋ does today. **Model** opens today's "Runtime and model" list: every provider with its models, so one tap changes both. **Permission** opens that provider's list. A B4 agent shows only the folder and its own name.
 - **Provider and model stay one menu here,** because four choices do not fit across a phone.
