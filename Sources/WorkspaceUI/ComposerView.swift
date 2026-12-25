@@ -138,14 +138,14 @@ struct ComposerView: View {
         }
         .slashCompletions(slash, placement: .above) { chooseSlash() }
         .disabled(unreachable != nil)
-        // Where the thread runs, and the permission and model its next turn uses: on the Mac one line
-        // naming the runtime and permission, on the iPad the picker row.
+        // The provider, and the model and permission the next turn uses: on the Mac small menus beside a
+        // hidden question's button, on the iPad the picker row, which names the place too.
         #if os(macOS)
           HStack(spacing: LLA.Space.s) {
             if model.isQuestionCardHidden(threadId: thread.id) {
               QuestionChip(model: model, threadId: thread.id)
             }
-            ComposerSummaryLine(summary: .thread(thread, in: model))
+            ComposerChoicesRow(model: model, .thread(thread), style: .mac)
           }
         #else
           if model.isQuestionCardHidden(threadId: thread.id) {

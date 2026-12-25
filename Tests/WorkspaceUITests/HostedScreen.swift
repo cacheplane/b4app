@@ -64,6 +64,14 @@
       }
     }
 
+    /// Writes `<path>-light.png` and `<path>-dark.png` of the view as it stands, a hover included.
+    func capture(to path: String) async throws {
+      for (appearance, suffix) in [(NSAppearance.Name.aqua, "light"), (.darkAqua, "dark")] {
+        window.appearance = NSAppearance(named: appearance)
+        try await window.capture(to: "\(path)-\(suffix).png")
+      }
+    }
+
     /// Scrolls the window's first scroll view down by `points`.
     func scroll(by points: CGFloat) throws {
       func find(_ view: NSView) -> NSScrollView? {

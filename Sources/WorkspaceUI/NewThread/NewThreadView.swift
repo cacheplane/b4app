@@ -3,17 +3,16 @@ import UniformTypeIdentifiers
 import WorkspaceProtocol
 
 /// A new thread from a blank composer (the new-thread composer spec, "The Mac" and "The iPhone"):
-/// a headline, the field, the row of choices under it (on the Mac one line naming them, on the iPad
-/// the picker row), and the draft's start status. Nothing exists until Send, which creates the
+/// a headline, the field, the row of choices under it (on the Mac small menus, `ComposerChoicesRow`; on
+/// the iPad the picker row), and the draft's start status. Nothing exists until Send, which creates the
 /// thread, starts its first turn, and opens it. The draft is the device's one `newThreadDraft`, so
 /// its text and choices outlive this screen.
 ///
 /// The Mac (and any regular width) centres the headline and the field in the reading column, the
 /// headline centred over the field (the thread list and environments design, "Starting a thread");
 /// a compact width pins the glass cluster (`GlassComposer`, whose ＋ holds the row's menus, D-288)
-/// to the bottom, above the keyboard, under the "New thread" title. The Mac no longer draws a place
-/// picker, so since D-298 the place palette stays compiled and opens only through
-/// `init(model:placesOpen:)` (the snapshot), over this view, which it veils.
+/// to the bottom, above the keyboard, under the "New thread" title. The Mac's folder opens the place
+/// palette over this view, which it veils.
 struct NewThreadView: View {
   @Bindable var model: WorkspaceModel
   @FocusState private var focused: Bool
@@ -219,7 +218,8 @@ struct NewThreadView: View {
     }
   }
 
-  /// The field and, under it, the row of choices (the Mac's line, the iPad's pickers) and the start status.
+  /// The field and, under it, the row of choices (the Mac's small menus, the iPad's pickers) and the start
+  /// status.
   @ViewBuilder private func field(_ draft: NewThreadDraft) -> some View {
     ComposerField(
       text: Bindable(draft).text, placeholder: placeholder(draft), focused: $focused,
@@ -232,7 +232,7 @@ struct NewThreadView: View {
     .slashCompletions(slash, placement: .below) { chooseSlash(draft) }
     .onChange(of: draft.text) { old, new in slash.textChanged(from: old, to: new) }
     #if os(macOS)
-      summaryLines(draft)
+      choiceLines(draft)
     #else
       ComposerPickerRow(model: model, .draft(draft))
         .padding(.top, LLA.Space.s)
@@ -241,15 +241,16 @@ struct NewThreadView: View {
   }
 
   #if os(macOS)
-    /// On the Mac: one line where the iPad's picker row is. "Starting…" takes its row while it runs; a
-    /// failed start sits under the line, which stays so the place can be changed to fix it. Why Send is
-    /// off is about the place, so it goes under the line too, unless a failure is showing.
-    @ViewBuilder private func summaryLines(_ draft: NewThreadDraft) -> some View {
+    /// On the Mac: the small menus where the iPad's picker row is. "Starting…" takes their place while it
+    /// runs; a failed start sits under them, since they stay so the folder can be changed to fix it. Why
+    /// Send is off is about the folder, so it goes under them too, unless a failure is showing.
+    @ViewBuilder private func choiceLines(_ draft: NewThreadDraft) -> some View {
       let failure = draft.statusIsFailure
       if draft.status != nil, !failure {
-        statusLine(draft)
+        // As tall as the menus, which pad their words by this much: the field above does not move.
+        statusLine(draft).padding(.vertical, LLA.Space.xs)
       } else {
-        ComposerSummaryLine(summary: .draft(draft, in: model))
+        ComposerChoicesRow(model: model, .draft(draft), style: .mac, openPlaces: { placesOpen = true })
           .padding(.top, LLA.Space.s)
         if failure {
           statusLine(draft)

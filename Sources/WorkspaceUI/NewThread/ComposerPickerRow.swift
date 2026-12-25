@@ -26,8 +26,8 @@ struct ComposerPickerRow: View {
 
   @Bindable var model: WorkspaceModel
   let source: Source
-  /// Opens the place palette. No Mac view passes it since D-298 (the Mac draws
-  /// `ComposerSummaryLine`); the phone shows its own sheet.
+  /// Opens the place palette. No Mac view passes it (the Mac draws `ComposerChoicesRow`); the phone
+  /// shows its own sheet.
   var openPlaces: () -> Void = {}
   @Environment(\.dynamicTypeSize) private var typeSize
   #if os(iOS)
@@ -121,12 +121,12 @@ struct ComposerPickerRow: View {
     }
   }
 
-  /// The draft's place; the line's words (`ComposerSummary`) are the same.
+  /// The draft's place, in `ComposerSummary`'s words.
   func placeText(_ draft: NewThreadDraft) -> String {
     ComposerSummary.placeText(draft)
   }
 
-  /// A thread's place; the line's words (`ComposerSummary`) are the same.
+  /// A thread's place, in `ComposerSummary`'s words.
   func placeText(_ thread: ConversationThread) -> String {
     ComposerSummary.placeText(thread, in: model)
   }
