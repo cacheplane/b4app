@@ -96,81 +96,6 @@ write_indexes() {
 
 # ---- checking --------------------------------------------------------------
 
-check_decisions() {
-  local file name number count
-  while read -r file; do
-    problem "$file: only D-NNN-<slug>.md files belong in $decisions"
-  done < <(find "$decisions" -mindepth 1 -maxdepth 1 ! -name 'D-*.md' ! -name index.md)
-  for file in $(decision_files); do
-    name=$(basename "$file")
-    if ! echo "$name" | grep -qE '^D-[0-9]{3}-[a-z0-9]+(-[a-z0-9]+)*\.md$'; then
-      problem "$name: the file name must be D-NNN-<slug>.md, the slug lowercase a-z, 0-9 and hyphens"
-      continue
-    fi
-    number=$(number_of "$file")
-    if ! head -n1 "$file" | grep -qE '^## [0-9]{4}-[0-9]{2}-[0-9]{2}( \(.+\))?$'; then
-      problem "$name: the first line must be the dated topic heading, \`## YYYY-MM-DD (topic)\`"
-    fi
-    count=$(grep -cE '^- \*\*D-[0-9]{3}' "$file" || true)
-    if [ "$count" -ne 1 ]; then
-      problem "$name: holds $count top-level \`- **D-NNN\` bullets; one decision per file"
-    elif ! grep -qE "^- \*\*$number\b" "$file"; then
-      problem "$name: its decision bullet is $(grep -oE -m1 '^- \*\*D-[0-9]{3}' "$file" | cut -c5-), not $number"
-    fi
-  done
-  while read -r number; do
-    on_main_twice "$number" && continue
-    problem "$number is used by more than one file: $(find "$decisions" -name "$number-*.md" | sort | tr '\n' ' ')"
-  done < <(for file in $(decision_files); do number_of "$file"; done | sort | uniq -d)
-}
-
-# Whether every file of the tree that holds `number` is on origin/main: two pull requests that took one
-# number both landed, and an entry on main is never renumbered, so main's own pair stands. A new file
-# with that number is still a duplicate.
-on_main_twice() {
-  local number=$1 file
-  git rev-parse --verify --quiet origin/main >/dev/null || return 1
-  for file in "$decisions/$number"-*.md; do
-    git cat-file -e "origin/main:$file" 2>/dev/null || return 1
-  done
-}
-
-check_against_main() {
-  local file name number theirs
-  if ! git rev-parse --verify --quiet origin/main >/dev/null; then
-    echo "docs-index: origin/main is not available here, so numbers were not checked against it (git fetch origin main)" >&2
-    return
-  fi
-  for file in $(decision_files); do
-    name=$(basename "$file")
-    number=$(number_of "$file")
-    theirs=$(git ls-tree --name-only origin/main "$decisions/" | grep -E "^$decisions/$number-" | sed 's|.*/||' || true)
-    # Main may hold more than one file for a number (two pull requests that took it landed); a file
-    # that is one of them is main's own, and only a file main does not have is renumbered.
-    if [ -n "$theirs" ] && ! grep -Fxq "$name" <<<"$theirs"; then
-      problem "$number is taken on origin/main by ${theirs//$'\n'/ }; renumber $name (Scripts/docs-index.sh --next)"
-    fi
-  done
-}
-
-check_verification() {
-  local file name date
-  while read -r file; do
-    problem "$file: only YYYY-MM-DD-<slug>.md files belong in $verification"
-  done < <(find "$verification" -mindepth 1 -maxdepth 1 ! -name '2*.md' ! -name index.md)
-  for file in $(verification_files); do
-    name=$(basename "$file")
-    if ! echo "$name" | grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9]+(-[a-z0-9]+)*\.md$'; then
-      problem "$name: the file name must be YYYY-MM-DD-<slug>.md, the slug lowercase a-z, 0-9 and hyphens"
-      continue
-    fi
-    date=${name:0:10}
-    if ! head -n1 "$file" | grep -qE "^## $date: .+"; then
-      problem "$name: the first line must be \`## $date: <title>\`"
-    fi
-  done
-}
-
 check_old_logs() {
   if grep -qE '^- \*\*D-[0-9]{3}|^## [0-9]{4}-[0-9]{2}-[0-9]{2}' docs/decisions.md; then
     problem "docs/decisions.md holds a decision entry; decisions go in $decisions/D-NNN-<slug>.md (AGENTS.md, \"Decisions and gate records\")"
@@ -273,9 +198,7 @@ case "${1:-}" in
     write_indexes
     ;;
   --check)
-    check_decisions
-    check_against_main
-    check_verification
+    python3 Scripts/check_docs.py || fail=1
     check_old_logs
     if [ "$fail" -ne 0 ]; then
       exit 1
