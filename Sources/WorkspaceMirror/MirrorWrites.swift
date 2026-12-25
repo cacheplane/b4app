@@ -290,13 +290,6 @@ extension MirrorStore {
     return batch
   }
 
-  /// Drops every edit the hub has accepted, through `deviceSeq`.
-  public func removeOutbox(through deviceSeq: Int) throws {
-    try locked {
-      try run(#"DELETE FROM "outbox" WHERE "deviceSeq" <= ?"#, [.integer(Int64(deviceSeq))])
-    }
-  }
-
   /// How many edits wait to be uploaded, for Diagnostics. It reads 0 when the count cannot be read, so
   /// it must never decide whether a rebuild is safe: only `MirrorStoreError.needsRebuild(outboxEmpty:)`,
   /// which counts an unreadable outbox as not empty, decides that.
