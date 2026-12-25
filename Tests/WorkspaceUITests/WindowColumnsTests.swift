@@ -117,14 +117,21 @@ import Testing
     #expect(WindowColumns.dragRange(.right, in: input(1_800, right: false)) == nil)
   }
 
+  @Test func aDragRangeSurvivesFractionalWidthsAtTheFloor() throws {
+    let asked = input(1025.5, leftWidth: 325.733535960391, rightWidth: 270.4373241930015)
+    let right = try #require(WindowColumns.dragRange(.right, in: asked))
+    #expect(right.lowerBound == 260)
+    #expect(right.upperBound == 260)
+  }
+
   @Test func everyWidthAddsUp() {
     var failures: [String] = []
-    for width in stride(from: CGFloat(740), through: 1_800, by: 1) {
+    for width in stride(from: CGFloat(740), through: 1_800, by: 0.5) {
       for wantsLeft in [false, true] {
         for wantsRight in [false, true] {
           for pick in [WindowColumns.Side.left, .right] {
-            for leftWidth: CGFloat in [220, 240, 400] {
-              for rightWidth: CGFloat in [260, 300, 420] {
+            for leftWidth: CGFloat in [220, 240, 325.733535960391, 400] {
+              for rightWidth: CGFloat in [260, 270.4373241930015, 300, 420] {
                 let asked = input(
                   width, left: wantsLeft, right: wantsRight, leftWidth: leftWidth,
                   rightWidth: rightWidth, pick: pick)
@@ -136,7 +143,21 @@ import Testing
                 let shownAsWanted =
                   !WindowColumns.fitsBoth(width)
                   || ((result.left != nil) == wantsLeft && (result.right != nil) == wantsRight)
-                if sum != width || result.middle < 480 || !inRange || !shownAsWanted {
+                // Fractional widths may be off by rounding in the last place.
+                let slack: CGFloat = 1e-9
+                let dragsAsShown = [
+                  (WindowColumns.Side.left, result.left, WindowColumns.leftRange),
+                  (.right, result.right, WindowColumns.rightRange),
+                ].allSatisfy { side, shown, allowed in
+                  let drag = WindowColumns.dragRange(side, in: asked)
+                  guard let shown else { return drag == nil }
+                  guard let drag else { return false }
+                  return drag.lowerBound == allowed.lowerBound && drag.upperBound <= allowed.upperBound
+                    && shown <= drag.upperBound + slack
+                }
+                if abs(sum - width) > slack || result.middle < 480 - slack || !inRange
+                  || !shownAsWanted || !dragsAsShown
+                {
                   failures.append("\(asked) gave \(result)")
                 }
               }

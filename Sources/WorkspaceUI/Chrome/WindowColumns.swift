@@ -10,7 +10,7 @@ nonisolated struct WindowColumns: Equatable, Sendable {
   struct Input: Equatable, Sendable {
     var width: CGFloat
     var wantsLeft = true, wantsRight = false
-    var leftWidth: CGFloat = 240, rightWidth: CGFloat = 300
+    var leftWidth = WindowColumns.leftDefault, rightWidth = WindowColumns.rightDefault
     /// Which side shows when both are wanted and do not fit.
     var narrowPick: Side = .left
   }
@@ -67,7 +67,10 @@ nonisolated struct WindowColumns: Equatable, Sendable {
     let (own, other) = side == .left ? (drawn.left, drawn.right) : (drawn.right, drawn.left)
     guard own != nil else { return nil }
     let range = range(side)
-    return range.lowerBound...min(range.upperBound, input.width - middleFloor - (other ?? 0))
+    // `resolve` and this reach the same room by different sums, which at fractional widths can
+    // differ in the last place: the upper bound never goes under the lower one.
+    let room = input.width - middleFloor - (other ?? 0)
+    return range.lowerBound...max(range.lowerBound, min(range.upperBound, room))
   }
 
   /// Whether both sides fit at their least widths beside the middle's.
