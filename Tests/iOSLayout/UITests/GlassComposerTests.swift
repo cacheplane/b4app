@@ -281,6 +281,101 @@ final class GlassComposerTests: XCTestCase {
     }
   }
 
+  // MARK: A long `/` list
+
+  /// What stands under the rows inside the list's card: a hairline and the footer.
+  private static let slashFooter: CGFloat = 41
+
+  /// Every row of the `/` list by its label, with its frame, in one look.
+  @MainActor private func slashRows(_ app: XCUIApplication) -> [(label: String, frame: CGRect)] {
+    guard let list = try? app.descendants(matching: .any)["slash-completions"].snapshot() else { return [] }
+    var rows: [(label: String, frame: CGRect)] = []
+    func walk(_ element: XCUIElementSnapshot) {
+      if element.identifier == "slash-row" { rows.append((element.label, element.frame)) }
+      element.children.forEach(walk)
+    }
+    walk(list)
+    return rows
+  }
+
+  /// The element's frame once two looks agree: the keyboard carries the field up, and the list with it.
+  @MainActor private func settledFrame(_ element: XCUIElement) -> CGRect {
+    let deadline = Date.now.addingTimeInterval(10)
+    var last = CGRect.null
+    while Date.now < deadline {
+      let began = Date.now
+      let frame = element.frame
+      if frame == last { return frame }
+      last = frame
+      pause(afterLookStartedAt: began, atLeast: 0.25)
+    }
+    return last
+  }
+
+  /// Scrolls the list until the row is wholly in `room`; false when the list goes no further.
+  @MainActor private func bring(_ label: String, into room: CGRect, _ app: XCUIApplication) -> Bool {
+    var stuck = 0
+    while stuck < 2 {
+      guard let frame = slashRows(app).first(where: { $0.label == label })?.frame else { return false }
+      if frame.minY >= room.minY - 0.5, frame.maxY <= room.maxY + 0.5 { return true }
+      let from = app.coordinate(withNormalizedOffset: .zero)
+        .withOffset(CGVector(dx: room.midX, dy: room.midY))
+      let far = room.height * 0.4 * (frame.midY < room.midY ? 1 : -1)
+      // Held at its end, so the rows stop where the finger does.
+      from.press(
+        forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: far)), withVelocity: .slow,
+        thenHoldForDuration: 0.1)
+      let moved = slashRows(app).first(where: { $0.label == label })?.frame.minY ?? frame.minY
+      stuck = abs(moved - frame.minY) < 1 ? stuck + 1 : 0
+    }
+    return false
+  }
+
+  /// With more commands than there is room for over the field, the keyboard up, on a 375 pt phone: the list
+  /// stays below the navigation bar, and every command can be scrolled wholly into it and tapped.
+  @MainActor func testALongSlashListScrollsInTheRoomOverTheField() {
+    for (name, screen, size, own) in [
+      ("new-thread", "model-picker", nil, 3), ("new-thread-ax", "model-picker", Self.largestText, 3),
+      ("thread", "detail", nil, 6),
+    ] as [(String, String, String?, Int)] {
+      let app = launch(screen, size: size, extra: ["LAYOUT_WIDTH": "375", "LAYOUT_COMMANDS": "12"])
+      let title = screen == "detail" ? "Fix the login bug" : "New thread"
+      XCTAssertTrue(app.navigationBars.staticTexts[title].appears(within: 60), name)
+      XCTAssertTrue(hittable(editor(app)), name)
+      editor(app).tap()
+      XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "The keyboard is up: \(name)")
+      editor(app).typeText("/")
+      let list = app.descendants(matching: .any)["slash-completions"]
+      XCTAssertTrue(list.appears(within: 10), name)
+      let card = settledFrame(list)
+      shot(app, "slash-long-\(name)")
+      let labels = slashRows(app).map(\.label)
+      XCTAssertEqual(labels.count, own + 12, "\(name): \(labels)")
+      let bar = app.navigationBars.firstMatch.frame.maxY
+      let room = CGRect(
+        x: card.minX, y: bar, width: card.width, height: card.maxY - Self.slashFooter - bar)
+      XCTAssertLessThanOrEqual(card.maxY, editor(app).frame.minY, name)
+      // Down to the last command, and back up to the first.
+      for label in labels + [labels[0]] {
+        XCTAssertTrue(bring(label, into: room, app), "\(name): \(label) can be scrolled into \(room)")
+        let row = app.buttons.matching(
+          NSPredicate(format: "identifier == 'slash-row' AND label == %@", label)
+        ).firstMatch
+        XCTAssertTrue(hittable(row), "\(name): \(label) can be tapped")
+      }
+      XCTAssertGreaterThanOrEqual(list.frame.minY, bar - 0.5, "The list stays below the bar: \(name)")
+      // The first command lists its values.
+      app.buttons.matching(NSPredicate(format: "identifier == 'slash-row' AND label == %@", labels[0]))
+        .firstMatch.tap()
+      let commands = app.buttons.matching(
+        NSPredicate(format: "identifier == 'slash-row' AND label BEGINSWITH '/'"))
+      XCTAssertTrue(commands.firstMatch.disappears(within: 10), "\(name): \(labels[0]) was taken")
+      XCTAssertTrue(app.buttons["slash-row"].firstMatch.exists, name)
+      shot(app, "slash-long-\(name)-values")
+      app.terminate()
+    }
+  }
+
   @MainActor func testLargestTextKeepsControlsHittable() {
     let app = launch("detail", size: Self.largestText)
     // The thread, not the new-thread composer that shows while it opens.

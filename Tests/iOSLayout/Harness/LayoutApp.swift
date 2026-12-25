@@ -91,7 +91,8 @@ struct LayoutApp: App {
       .enumerated().map { index, change in
         StoredChange(
           hubSeq: index + 1, deviceId: "mac-1", deviceSeq: change.deviceSeq, wall: change.wall,
-          table: change.table, rowId: change.rowId, op: change.op, column: change.column, value: change.value)
+          table: change.table, rowId: change.rowId, op: change.op, column: change.column,
+          value: change.table == "connections" ? Self.withCommands(change.value) : change.value)
       }
     if screen == "model-picker" || screen == "choices-fit" {
       var first = rows[0]
@@ -448,6 +449,19 @@ struct LayoutApp: App {
               ?? "The Internet connection appears to be offline." : nil,
           lastSyncAt: ProcessInfo.processInfo.environment["LAYOUT_LAST_SYNC"]
             ?? (notice == "stale" ? Timestamp.now() : nil))))
+  }
+
+  /// A connection's row whose runtime lists `LAYOUT_COMMANDS` commands of its own, "/tool1" on, for the `/`
+  /// list. Each takes an argument, so choosing one completes it in the draft and sends nothing.
+  private static func withCommands(_ connection: JSONValue?) -> JSONValue? {
+    guard let count = ProcessInfo.processInfo.environment["LAYOUT_COMMANDS"].flatMap(Int.init), count > 0,
+      var fields = connection?.objectValue
+    else { return connection }
+    fields["commands"] = try! JSONValue(
+      encoding: (1...count).map {
+        RuntimeCommand(name: "tool\($0)", description: "Runs tool \($0)", argumentHint: "[path]")
+      })
+    return .object(fields)
   }
 
   var body: some Scene {
