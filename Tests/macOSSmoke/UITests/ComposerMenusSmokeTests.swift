@@ -7,91 +7,118 @@ import XCTest
 /// Nothing here sends a turn.
 final class ComposerMenusSmokeTests: XCTestCase {
   private static let choices = ["picker-place", "picker-provider", "picker-model", "picker-permission"]
+  /// What the fixture's thread says before anything is chosen.
+  private static let thread = [
+    "picker-provider": "Fixture runtime", "picker-model": "Default model",
+    "picker-permission": "As configured",
+  ]
 
   @MainActor func testTheMenusChangeTheDraftAndTypingGoesOn() async throws {
-    let (app, fixture) = try await launch(dark: false)
+    let (app, fixture, environment) = try await launch(dark: false)
     let composer = app.textViews["composer"]
-    app.buttons["new-thread-toolbar"].click()
-    try requireElement(app.descendants(matching: .any)["new-thread"], in: app)
-    try requireElement(composer, in: app)
+    try openNewThread(in: app)
     app.typeText("Hello")
+    // Either runtime can come first; the rest of the journey starts on Codex.
+    try await settle("the first read of the four choices", in: app) { $0.count == Self.choices.count }
     if values(app)["picker-provider"] != "Fixture runtime" {
       try choose("Fixture runtime", from: "picker-provider", in: app)
     }
-    let place = try XCTUnwrap(values(app)["picker-place"])
     var expected = [
-      "picker-place": place, "picker-provider": "Fixture runtime",
+      "picker-place": "No folder", "picker-provider": "Fixture runtime",
       "picker-model": "Default model", "picker-permission": "As configured",
     ]
-    try await wait("the first choices") { self.values(app) == expected }
+    try await expect(expected, "the first choices", in: app)
 
     // The model.
     try open("picker-model", showing: ["Default model", "GPT Fake"], in: app)
-    snap(app, "model-menu")
+    snap(app, "model-menu-light")
     app.menuItems["GPT Fake"].click()
     expected["picker-model"] = "GPT Fake"
-    try await wait("the model alone to change") { self.values(app) == expected }
+    try await expect(expected, "the model alone changes", in: app)
     app.typeText(" a")
     XCTAssertEqual(composer.value as? String, "Hello a")
 
     // The permission.
     try open("picker-permission", showing: ["As configured", "Read only"], in: app)
-    snap(app, "permission-menu")
+    snap(app, "permission-menu-light")
     app.menuItems["Read only"].click()
     expected["picker-permission"] = "Read only"
-    try await wait("the permission alone to change") { self.values(app) == expected }
+    try await expect(expected, "the permission alone changes", in: app)
     app.typeText(" b")
     XCTAssertEqual(composer.value as? String, "Hello a b")
 
     // The current provider again changes nothing.
     try open("picker-provider", showing: ["Fixture runtime", "Other fixture"], in: app)
-    snap(app, "provider-menu")
+    snap(app, "provider-menu-light")
     app.menuItems["Fixture runtime"].click()
     XCTAssertTrue(app.menuItems["Other fixture"].disappears(within: 5))
     // Time for a wrong change to show: nothing reports that none is coming.
     try await Task.sleep(for: .milliseconds(500))
-    XCTAssertEqual(values(app), expected)
+    try await expect(expected, "the current provider chosen again changes nothing", in: app)
+    app.typeText(" c")
+    XCTAssertEqual(composer.value as? String, "Hello a b c")
 
     // Escape closes a menu and changes nothing.
     try open("picker-permission", showing: ["Read only"], in: app)
-    app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
-    XCTAssertTrue(app.menuItems["Read only"].disappears(within: 5))
-    app.typeText(" c")
-    XCTAssertEqual(composer.value as? String, "Hello a b c")
-    XCTAssertEqual(values(app), expected)
+    escapeMenu(showing: "Read only", in: app)
+    app.typeText(" d")
+    XCTAssertEqual(composer.value as? String, "Hello a b c d")
+    try await expect(expected, "Escape changes nothing", in: app)
 
-    // The folder's list.
+    // The folder's list: an environment, then back to no folder, so each choice changes the value.
     let places = app.descendants(matching: .any)["place-palette"]
     app.buttons["picker-place"].click()
     try requireElement(places, in: app)
-    snap(app, "places")
+    snap(app, "places-light")
+    app.buttons["place-row-\(environment.id)"].click()
+    XCTAssertTrue(places.disappears(within: 5))
+    expected["picker-place"] = environment.name
+    try await expect(expected, "the folder alone changes", in: app)
+    app.typeText(" e")
+    XCTAssertEqual(composer.value as? String, "Hello a b c d e")
+    app.buttons["picker-place"].click()
+    try requireElement(places, in: app)
     app.buttons["no-folder"].click()
     XCTAssertTrue(places.disappears(within: 5))
     expected["picker-place"] = "No folder"
-    try await wait("the folder alone to change") { self.values(app) == expected }
-    app.typeText(" d")
-    XCTAssertEqual(composer.value as? String, "Hello a b c d")
+    try await expect(expected, "the folder alone changes back", in: app)
+    app.typeText(" f")
+    XCTAssertEqual(composer.value as? String, "Hello a b c d e f")
 
     // Another provider starts on its default model and its configured permission.
     try choose("Other fixture", from: "picker-provider", in: app)
     expected["picker-provider"] = "Other fixture"
     expected["picker-model"] = "Default model"
     expected["picker-permission"] = "As configured"
-    try await wait("the other provider's defaults") { self.values(app) == expected }
-    app.typeText(" e")
-    XCTAssertEqual(composer.value as? String, "Hello a b c d e")
+    try await expect(expected, "another provider starts on its defaults", in: app)
+    app.typeText(" g")
+    XCTAssertEqual(composer.value as? String, "Hello a b c d e f g")
+
+    // A thread in light, for its picture; the other test drives it in dark.
+    app.buttons.matching(identifier: "thread-row").firstMatch.click()
+    try await expect(Self.thread, "the thread's choices", in: app)
+    try open("picker-permission", showing: ["As configured", "Read only"], in: app)
+    snap(app, "thread-permission-menu-light")
+    escapeMenu(showing: "Read only", in: app)
 
     // Nothing above reached the runtime as a turn (`resumeCount` rejects any `turn/start`).
     _ = try fixture.resumeCount()
   }
 
   @MainActor func testAThreadsMenusChangeItsNextTurn() async throws {
-    let (app, fixture) = try await launch(dark: true)
+    let (app, fixture, _) = try await launch(dark: true)
+    // A new thread in dark, for its picture; the other test drives it in light.
+    try openNewThread(in: app)
+    try open("picker-provider", showing: ["Fixture runtime", "Other fixture"], in: app)
+    snap(app, "provider-menu-dark")
+    escapeMenu(showing: "Other fixture", in: app)
+
     app.buttons.matching(identifier: "thread-row").firstMatch.click()
     let composer = app.textViews["composer"]
-    try requireElement(app.descendants(matching: .any)["picker-model"], in: app)
+    // No folder: a thread's place is already on screen.
+    var expected = Self.thread
+    try await expect(expected, "the thread's choices", in: app)
     try await wait("the draft to load") { composer.value as? String == SmokeFixture.draft }
-    XCTAssertFalse(app.descendants(matching: .any)["picker-place"].exists)
     // The provider is words, not a menu.
     XCTAssertTrue(app.staticTexts["picker-provider"].exists)
     composer.click()
@@ -99,17 +126,15 @@ final class ComposerMenusSmokeTests: XCTestCase {
 
     try choose("GPT Fake", from: "picker-model", in: app)
     try open("picker-permission", showing: ["As configured", "Read only"], in: app)
-    snap(app, "thread-permission-menu")
+    snap(app, "thread-permission-menu-dark")
     app.menuItems["Read only"].click()
     try await wait("the thread's choices to be stored") {
       let thread = try await fixture.client.request(ThreadRead.self, .init(threadId: fixture.threadId)).thread
       return thread.model == "gpt-fake" && thread.permission == CodexPermission.readOnly.rawValue
     }
-    try await wait("the row to follow") {
-      self.values(app) == [
-        "picker-provider": "Fixture runtime", "picker-model": "GPT Fake", "picker-permission": "Read only",
-      ]
-    }
+    expected["picker-model"] = "GPT Fake"
+    expected["picker-permission"] = "Read only"
+    try await expect(expected, "the row follows the thread", in: app)
     app.typeText(" a")
     XCTAssertEqual(composer.value as? String, SmokeFixture.draft + " a")
     _ = try fixture.resumeCount()
@@ -117,10 +142,18 @@ final class ComposerMenusSmokeTests: XCTestCase {
 
   // MARK: Steps
 
-  @MainActor private func launch(dark: Bool) async throws -> (XCUIApplication, SmokeFixture) {
+  /// The app over two fake runtimes and one environment, made here since the fixture has none.
+  @MainActor private func launch(
+    dark: Bool
+  ) async throws -> (XCUIApplication, SmokeFixture, WorkEnvironment) {
     continueAfterFailure = false
     let fixture = try await SmokeFixture.start(in: self, importing: true)
     addTeardownBlock { @MainActor in try await fixture.stop(in: self) }
+    let environment = try await fixture.client.request(
+      EnvironmentCreate.self,
+      .init(name: "Fixture work", folders: [fixture.root.appendingPathComponent("work").path]),
+      options: .init(operationId: UUID().uuidString)
+    ).environment
     let app = XCUIApplication()
     addTeardownBlock { @MainActor in
       if app.state == .runningForeground || app.state == .runningBackground { app.terminate() }
@@ -131,7 +164,13 @@ final class ComposerMenusSmokeTests: XCTestCase {
     ]
     try launchWithWindow(app)
     try requireElement(app.buttons.matching(identifier: "thread-row").firstMatch, in: app, timeout: 30)
-    return (app, fixture)
+    return (app, fixture, environment)
+  }
+
+  @MainActor private func openNewThread(in app: XCUIApplication) throws {
+    app.buttons["new-thread-toolbar"].click()
+    try requireElement(app.descendants(matching: .any)["new-thread"], in: app)
+    try requireElement(app.textViews["composer"], in: app)
   }
 
   /// What each choice on screen says, by its identifier.
@@ -142,6 +181,37 @@ final class ComposerMenusSmokeTests: XCTestCase {
       if element.exists { values[id] = element.value as? String }
     }
     return values
+  }
+
+  @MainActor private func expect(
+    _ expected: [String: String], _ what: String, in app: XCUIApplication
+  ) async throws {
+    try await settle("\(what): expected \(expected)", in: app) { $0 == expected }
+  }
+
+  /// Waits for the choices' values. A failure says what each control gave, since a value the runner reads
+  /// differently from the unit tests looks the same as a wrong one.
+  @MainActor private func settle(
+    _ what: String, in app: XCUIApplication, _ condition: ([String: String]) -> Bool
+  ) async throws {
+    let deadline = ContinuousClock.now + .seconds(8)
+    while !condition(values(app)) {
+      guard ContinuousClock.now < deadline else {
+        let read = Self.choices.map { id in
+          let element = app.descendants(matching: .any)[id]
+          guard element.exists else { return "\(id): not on screen" }
+          return "\(id): label \"\(element.label)\", value \(String(describing: element.value))"
+        }
+        XCTFail("\(what)\n\(read.joined(separator: "\n"))")
+        throw NSError(domain: "SmokeAssertion", code: 7)
+      }
+      try await Task.sleep(for: .milliseconds(100))
+    }
+  }
+
+  @MainActor private func escapeMenu(showing item: String, in app: XCUIApplication) {
+    app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+    XCTAssertTrue(app.menuItems[item].disappears(within: 5))
   }
 
   @MainActor private func open(_ id: String, showing items: [String], in app: XCUIApplication) throws {

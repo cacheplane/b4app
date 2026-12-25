@@ -121,12 +121,6 @@
       }
     }
 
-    /// Whether any AppKit control is drawn in the window's views.
-    var hasControlView: Bool {
-      func any(_ view: NSView) -> Bool { view is NSControl || view.subviews.contains(where: any) }
-      return any(window.host)
-    }
-
     /// One element of the tree. SwiftUI's nodes answer the accessibility methods without declaring the
     /// protocol in Swift, so they are called through `AnyObject`.
     struct Element {

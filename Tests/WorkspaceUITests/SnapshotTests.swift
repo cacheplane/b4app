@@ -1368,11 +1368,11 @@ private final class BackgroundWindow: NSWindow {
     try await capture("agent-output", height: 380, taller: 20, done, open: ["t1", "g1"])
   }
 
-  // MARK: the composer's summary line
+  // MARK: the composer's choices
 
-  /// The Mac's composer: one line where the pickers are on iPad. A thread's, with the default and a chosen
-  /// permission; the new-thread screen as it opens, starting, failed, blocked, and 420 pt wide with a long
-  /// place.
+  /// The Mac's composer with its small menus under the field. A thread's, with the default and a chosen
+  /// permission; the new-thread screen as it opens, with a long folder at 420 pt and on the narrowest line
+  /// (432 pt), with the pointer on the model, starting, failed and blocked.
   @Test func composerChoices() async throws {
     func model(_ transport: ScriptedTransport = ScriptedTransport()) async throws -> WorkspaceModel {
       try await ListFixture.model(transport)
