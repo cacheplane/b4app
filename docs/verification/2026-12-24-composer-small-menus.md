@@ -1,6 +1,6 @@
 ## 2026-12-24: The composer's small menus
 
-Checked on a Mac running macOS 26.5 with Xcode 26.6, in this branch's worktree, on 2026-12-24, first at 5ff2e0ec and then, after the branch's review, at d3475cc5, the last commit that changes code; "The gate" says which check ran on which. The decision is D-356. origin/main had been merged in at 8af099ba. The tests ran against the fixture runtimes and a local PostgreSQL; the layout tests ran against the fixture app on this checkout's own Simulator (an iPhone 17 Pro on iOS 26.5). No live provider, hub or iPhone was involved, and neither app was launched.
+Checked on a Mac running macOS 26.5 with Xcode 26.6, in this branch's worktree, on 2026-12-24, first at 5ff2e0ec and then, after the branch's review, at d3475cc5, the last commit before main was merged; "The gate" says which check ran on which, and "After merging main" has the merged code's. The decision is D-356. origin/main had been merged in at 8af099ba. The tests ran against the fixture runtimes and a local PostgreSQL; the layout tests ran against the fixture app on this checkout's own Simulator (an iPhone 17 Pro on iOS 26.5). No live provider, hub or iPhone was involved, and neither app was launched.
 
 **The Mac's menus have not been opened.** The macOS smoke suite did not run on this code. macOS asks the owner to approve UI automation; the one attempt, on 32e925e1, ended before any test began with "Authentication canceled. Canceled by user.", and it was not tried again. The suite was only built. So these are not shown by any test or picture:
 
@@ -48,6 +48,27 @@ At d3475cc5, after the review's fixes:
 The review's fixes change `WorkspaceUI`, its tests and the two UI suites, so CI's other three parts of `swift test` were not run again.
 
 The first table's four `swift test` commands are those of CI's "Test" step, in its order, and `$discovery` is its pattern. They used one PostgreSQL cluster in `B4APP_TEST_POSTGRES_DIR`, stopped afterwards. The app builds also had `-derivedDataPath .build/AppBuilds`. Neither smoke build was of its commit alone: each also compiled three smoke files that are not committed, a changed `SmokeApp.swift` and the new `SmokeScript.swift` and `SidebarLookSmokeTests.swift`.
+
+### After merging main (c26c49e6)
+
+Main's clean-up (#413) was merged on 2026-12-25 as 8b098ab6, and everything below ran on that commit unless the table says otherwise. Main had made `ComposerPickerRow` the iPad's alone, which is kept, and had deleted the Mac's place palette as unused. This branch's folder control opens the palette, so the palette and its tests stay.
+
+| Command | Result |
+| --- | --- |
+| `./Scripts/docs-index.sh --check` | passed |
+| `swift format lint --strict` over the tracked Swift files of Sources, Tests and Apps, and Package.swift | nothing printed |
+| `swift build` and `swift build --build-tests` | built |
+| `SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=8 swift test --skip-build --filter '^(WorkspaceStorageTests\|CoordinatorTests)\.' --skip "$discovery"` | 896 tests in 115 suites passed |
+| `SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=4 swift test --skip-build --filter "$discovery"` | 58 tests in 7 suites passed |
+| `swift test --skip-build --skip "^(WorkspaceStorageTests\|CoordinatorTests)\.\|$discovery"` | 3078 tests in 293 suites passed |
+| `B4APP_TIMING=1 swift test --skip-build --filter 'ParserTimingTests\|CodeColouringTimingTests'` | 13 tests in 2 suites passed |
+| `./Scripts/test-ios-layout.sh`, the whole suite | on 8b098ab6: 85 passed, 1 **failed** (below). On 96d48c4e, which changes only that test file: 86 passed, none failed or skipped |
+| `xcodebuild build`, `B4App-macOS` and `B4App-iOS`, as above | BUILD SUCCEEDED, both |
+| `xcodebuild build-for-testing` of the macOS smoke suite | TEST BUILD SUCCEEDED; **not run** |
+
+The layout failure was the tests' own. `GlassComposerTests.testModelPickerSwitchesBetweenMirroredRuntimes` failed with "Failed to determine hittability of "picker-runtime" Button". That suite run alone once then failed the same way in another test, `testALongSlashListScrollsInTheRoomOverTheField`, and passed its other eight. The load average was between 78 and 190. The first run's recording shows the screen drawn correctly and the keyboard still rising with the choices on it: a new thread takes the cursor as it opens, and XCTest fails a test that asks whether a moving element can be hit. The tests now wait for the keyboard and for the row to be at rest (96d48c4e). With that, the suite passed three times over, 27 of 27, at a load average that began at 155 and fell to 27. No limit was raised.
+
+The lint left out the changed `SmokeApp.swift` that is not committed, and the smoke build again compiled it and the two other uncommitted smoke files. Main's changes to the hub, its chart and `Infra` were not tested here: this branch touches none of them. The Mac's menus are still unopened.
 
 ### Failures on the way
 
