@@ -1,15 +1,15 @@
 {
   "package": {
     "name": "@b4run/sdk",
-    "version": "0.15.15",
+    "version": "0.15.16",
     "status": "published npm",
-    "sha256": "2042df71293e36e9eac0d7acd11e55642cf65ba7b2e65a468ed2430ca57b03d0",
-    "sourceRevision": "93aed1f159b6d6d2e9f69c796d7be3eb82969270",
-    "sourceRevisionNote": "B4.run v0.15.15. Requalify on source or archive changes."
+    "sha256": "1368118df93365bb2fb2dcb5e36b87c8d5dc46eaa65e1c9459d2ddedb17470a3",
+    "sourceRevision": "51f775e737f0a6a5c86bd0293693c5b02d22ada7",
+    "sourceRevisionNote": "B4.run v0.15.16. Requalify on source or archive changes."
   },
   "artifactManifest": {
     "filename": "sdk-agent-protocol-artifact-manifest.json",
-    "sha256": "a6d298ebf144ec0c3e9ad4f448f3983d4475ffcc7a54e70a664b45df19352fb9"
+    "sha256": "7cdbc6b52c4231054cd58ba38a2a42d938de608bd2c060c528699391c570d197"
   },
   "source": {
     "repository": "https://github.com/langchain-ai/agent-protocol",
@@ -72,8 +72,8 @@
     {
       "path": "agent-protocol.schema.json",
       "packageMember": "package/dist/agent-protocol.schema.json",
-      "sha256": "c233fefc50439ac1c1066ea03e0a1f696c72b361d49bd9e4f9becbcaab0565bd",
-      "bytes": 213348
+      "sha256": "386edc5cd6a8415367704ca6154164e8d56a4df96b9ec2035d8d64d9b6116689",
+      "bytes": 216534
     },
     {
       "path": "agent-protocol.fixtures.json",
@@ -82,7 +82,7 @@
       "bytes": 224889
     }
   ],
-  "refreshCommand": "python3 - \"$SDK_TARBALL\" \"$SDK_ARTIFACT_MANIFEST\" Tests/B4AdapterTests/Fixtures/agent-protocol <<'B4APP_REFRESH'\nfrom pathlib import Path\nimport hashlib, json, sys, tarfile\npackage, provenance, destination = map(Path, sys.argv[1:])\nexpected_package = \"2042df71293e36e9eac0d7acd11e55642cf65ba7b2e65a468ed2430ca57b03d0\"\nexpected_manifest = \"a6d298ebf144ec0c3e9ad4f448f3983d4475ffcc7a54e70a664b45df19352fb9\"\nassert hashlib.sha256(package.read_bytes()).hexdigest() == expected_package\nassert hashlib.sha256(provenance.read_bytes()).hexdigest() == expected_manifest\nrecord = json.loads(provenance.read_bytes())\nassert record[\"tarballSha256\"] == expected_package\nentries = {entry[\"path\"]: entry for entry in record[\"files\"]}\nexpected_files = {\n    \"agent-protocol.schema.json\": \"c233fefc50439ac1c1066ea03e0a1f696c72b361d49bd9e4f9becbcaab0565bd\",\n    \"agent-protocol.fixtures.json\": \"37fb22423bcfd5eeee951f99f5365f4374d8ae85cc25950f8f308a70c3647248\",\n}\ndestination.mkdir(parents=True, exist_ok=True)\nwith tarfile.open(package, \"r:gz\") as archive:\n    for name, expected in expected_files.items():\n        member = \"package/dist/\" + name\n        content = archive.extractfile(member).read()\n        assert hashlib.sha256(content).hexdigest() == entries[member][\"sha256\"] == expected\n        assert len(content) == entries[member][\"bytes\"]\n        (destination / name).write_bytes(content)\nB4APP_REFRESH",
+  "refreshCommand": "python3 - \"$SDK_TARBALL\" \"$SDK_ARTIFACT_MANIFEST\" Tests/B4AdapterTests/Fixtures/agent-protocol <<'B4APP_REFRESH'\nfrom pathlib import Path\nimport hashlib, json, sys, tarfile\npackage, provenance, destination = map(Path, sys.argv[1:])\nexpected_package = \"1368118df93365bb2fb2dcb5e36b87c8d5dc46eaa65e1c9459d2ddedb17470a3\"\nexpected_manifest = \"7cdbc6b52c4231054cd58ba38a2a42d938de608bd2c060c528699391c570d197\"\nassert hashlib.sha256(package.read_bytes()).hexdigest() == expected_package\nassert hashlib.sha256(provenance.read_bytes()).hexdigest() == expected_manifest\nrecord = json.loads(provenance.read_bytes())\nassert record[\"tarballSha256\"] == expected_package\nentries = {entry[\"path\"]: entry for entry in record[\"files\"]}\nexpected_files = {\n    \"agent-protocol.schema.json\": \"386edc5cd6a8415367704ca6154164e8d56a4df96b9ec2035d8d64d9b6116689\",\n    \"agent-protocol.fixtures.json\": \"37fb22423bcfd5eeee951f99f5365f4374d8ae85cc25950f8f308a70c3647248\",\n}\ndestination.mkdir(parents=True, exist_ok=True)\nwith tarfile.open(package, \"r:gz\") as archive:\n    for name, expected in expected_files.items():\n        member = \"package/dist/\" + name\n        content = archive.extractfile(member).read()\n        assert hashlib.sha256(content).hexdigest() == entries[member][\"sha256\"] == expected\n        assert len(content) == entries[member][\"bytes\"]\n        (destination / name).write_bytes(content)\nB4APP_REFRESH",
   "refreshEnvironment": {
     "SDK_TARBALL": "Path to the exact package tarball identified by package.sha256",
     "SDK_ARTIFACT_MANIFEST": "Path to the exact pack artifact manifest identified by artifactManifest.sha256"

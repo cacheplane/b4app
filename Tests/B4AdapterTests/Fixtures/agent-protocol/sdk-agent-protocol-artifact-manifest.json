@@ -1,14 +1,14 @@
 {
   "status": "PUBLISHED_NPM",
   "package": "@b4run/sdk",
-  "version": "0.15.15",
-  "tarballSha256": "2042df71293e36e9eac0d7acd11e55642cf65ba7b2e65a468ed2430ca57b03d0",
-  "tarballBytes": 225140,
+  "version": "0.15.16",
+  "tarballSha256": "1368118df93365bb2fb2dcb5e36b87c8d5dc46eaa65e1c9459d2ddedb17470a3",
+  "tarballBytes": 225869,
   "files": [
     {
       "path": "package/dist/agent-protocol.schema.json",
-      "bytes": 213348,
-      "sha256": "c233fefc50439ac1c1066ea03e0a1f696c72b361d49bd9e4f9becbcaab0565bd"
+      "bytes": 216534,
+      "sha256": "386edc5cd6a8415367704ca6154164e8d56a4df96b9ec2035d8d64d9b6116689"
     },
     {
       "path": "package/dist/agent-protocol.fixtures.json",
@@ -16,11 +16,11 @@
       "sha256": "37fb22423bcfd5eeee951f99f5365f4374d8ae85cc25950f8f308a70c3647248"
     }
   ],
-  "packSourceCommit": "93aed1f159b6d6d2e9f69c796d7be3eb82969270",
-  "sourceTree": "d4d1c064e4cd74bd7ca4db98ad4abf0ae5c12667",
-  "buildEvidence": "The npm archive matches the SHA-256, SHA-512, size and npm integrity in the v0.15.15 release manifest. Both imported files match the published SDK members.",
-  "command": "npm pack @b4run/sdk@0.15.15 --ignore-scripts --registry=https://registry.npmjs.org",
+  "packSourceCommit": "51f775e737f0a6a5c86bd0293693c5b02d22ada7",
+  "sourceTree": "e6d396ea770fff3c201c15adab9842f5e6121b10",
+  "buildEvidence": "The npm archive matches the SHA-256, SHA-512, size and npm integrity in the v0.15.16 release manifest. Both imported files match the published SDK members.",
+  "command": "npm pack @b4run/sdk@0.15.16 --ignore-scripts --registry=https://registry.npmjs.org",
   "limits": "Package identity and fixture provenance only. Runtime, live provider and device qualification require separate evidence.",
-  "npmIntegrity": "sha512-0MxcF8qE73aJ5m2u6vqVSoQZKntF55IQLpnu72GhbDzDhS5uFzP7jbzc8FPgeBNBu1MjG41wZkLUXi4XznUC0g==",
-  "tarballUrl": "https://registry.npmjs.org/@b4run/sdk/-/sdk-0.15.15.tgz"
+  "npmIntegrity": "sha512-HOshaODmcwu9BCwhd6wNzZa5lGZzyX8SWM4leXxHTxWf9/LbBxid4QUCdzVX62vN0curXdymqkxj5O6ORiLPRA==",
+  "tarballUrl": "https://registry.npmjs.org/@b4run/sdk/-/sdk-0.15.16.tgz"
 }

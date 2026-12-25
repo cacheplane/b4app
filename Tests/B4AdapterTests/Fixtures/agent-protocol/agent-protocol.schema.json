@@ -2361,6 +2361,62 @@
               "$ref": "#/$defs/Aspjs_uint"
             },
             "method": {
+              "const": "input.answered"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "namespace": {
+                  "const": []
+                },
+                "timestamp": {
+                  "$ref": "#/$defs/AspTimestamp"
+                },
+                "data": {
+                  "type": "object",
+                  "properties": {
+                    "interruptIds": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 1
+                    }
+                  },
+                  "required": [
+                    "interruptIds"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "namespace",
+                "timestamp",
+                "data"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "type",
+            "method",
+            "params"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "event"
+            },
+            "eventId": {
+              "type": "string"
+            },
+            "seq": {
+              "$ref": "#/$defs/Aspjs_uint"
+            },
+            "method": {
               "const": "input.requested"
             },
             "params": {
@@ -3097,6 +3153,9 @@
           "$ref": "#/$defs/AspInputEvent"
         },
         {
+          "$ref": "#/$defs/AspInputAnsweredEvent"
+        },
+        {
           "$ref": "#/$defs/AspValuesEvent"
         },
         {
@@ -3383,6 +3442,27 @@
         },
         "usage": {
           "$ref": "#/$defs/AspUsageInfo"
+        },
+        "finishReason": {
+          "type": "string"
+        },
+        "normalizedFinishReason": {
+          "enum": [
+            "stop",
+            "length",
+            "tool_call",
+            "content_filter",
+            "refusal",
+            "context_exceeded",
+            "error",
+            "other"
+          ]
+        },
+        "finishState": {
+          "enum": [
+            "complete",
+            "suspended"
+          ]
         }
       },
       "required": [
@@ -3819,6 +3899,52 @@
     },
     "AspInputResult": {
       "$ref": "#/$defs/AspEmptyResult"
+    },
+    "AspInputAnsweredEvent": {
+      "type": "object",
+      "properties": {
+        "method": {
+          "const": "input.answered"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "namespace": {
+              "const": []
+            },
+            "timestamp": {
+              "$ref": "#/$defs/AspTimestamp"
+            },
+            "data": {
+              "type": "object",
+              "properties": {
+                "interruptIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1
+                }
+              },
+              "required": [
+                "interruptIds"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "namespace",
+            "timestamp",
+            "data"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
     },
     "AspInputEvent": {
       "type": "object",
@@ -8130,7 +8256,11 @@
           "const": "0.1.6"
         },
         "cddl": {
-          "const": "0.0.20"
+          "enum": [
+            "0.0.20",
+            "0.0.21",
+            "0.0.22"
+          ]
         },
         "profile": {
           "type": "string",
