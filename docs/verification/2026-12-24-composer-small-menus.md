@@ -29,7 +29,7 @@ Checked on a Mac running macOS 26.5 with Xcode 26.6, in this branch's worktree, 
 | `xcodebuild build-for-testing` of the macOS smoke suite | TEST BUILD SUCCEEDED; **not run** |
 | `grep -rn "ComposerSummaryLine\|composer-summary" Sources Tests AGENTS.md` | nothing found |
 
-The four `swift test` commands are those of CI's "Test" step, in its order, and `$discovery` is its pattern. They used one PostgreSQL cluster in `B4APP_TEST_POSTGRES_DIR`, stopped afterwards. The two app builds also had `-derivedDataPath .build/AppBuilds`.
+The four `swift test` commands are those of CI's "Test" step, in its order, and `$discovery` is its pattern. They used one PostgreSQL cluster in `B4APP_TEST_POSTGRES_DIR`, stopped afterwards. The two app builds also had `-derivedDataPath .build/AppBuilds`. The smoke build was not of 5ff2e0ec alone: it also compiled three smoke files that are not committed, a changed `SmokeApp.swift` and the new `SmokeScript.swift` and `SidebarLookSmokeTests.swift`.
 
 ### Failures on the way
 
@@ -61,9 +61,10 @@ The pictures are not in the repository.
 - **The Mac's row, closed,** light and dark, drawn offscreen by the snapshot tests rather than by the running app: a thread, a thread with a permission, a new thread, a long folder at 420 pt, the narrowest line, "Starting…", a failed start, a blocked reason, and the pointer on the model. They match the approved mockup.
 - **The iPhone's new-thread screen on the Simulator:** the keyboard up and down and "Starting…" in light and dark, the permission menu in light and dark, the model menu and the "Start in" sheet in light, long names at 375 pt with each provider, and the largest standard and largest accessibility text sizes at 375 pt. Also a thread's composer with its ＋ menu.
 - **The `/` list on the iPhone's new-thread screen** at the largest standard text size, before and after it was moved above the field. Before, "/perm" covered the folder and the model.
+- **The `/` list at the largest accessibility size,** 375 pt wide, the keyboard up, above the field and, with the code changed for the look, below it. With the fixture's three commands the list above has its heading behind the navigation bar and the top 19 pt of its first command under it; all three can be tapped. Below, all three can be tapped too, but the list covers the choices and its foot is behind the keyboard. A long list is under "Not checked, and known".
 - **The iPad's row,** which this work does not change: the fixture app's new-thread screen on the iPhone Simulator, told that its width is regular, in light with nothing chosen. It is the old row, plain words with no arrows. No iPad was used.
 
-### Not checked
+### Not checked, and known
 
 - **The Mac's menus,** as above.
 - **A real iPhone.**
@@ -73,3 +74,7 @@ The pictures are not in the repository.
 - **Chosen names at the accessibility text sizes.** Only the default words were checked there, and a long permission may be cut.
 - **On iOS, a failed start, a blocked reason and a B4 agent's row** were not pictured. The agent's row has a unit test, which draws the iPhone's style in a Mac window.
 - **The keyboard on the iPhone's new-thread screen.** Nothing found on that screen puts it away: a tap on the empty area and a swipe down both left it up. The open tabs under the row show only while it is down, so they are hard to reach there. This is older than this work, and the tests hide the keyboard through the fixture app.
+- **Known: a long `/` list does not fit on the iPhone's new-thread screen while the keyboard is up.** The list is up to eight rows tall whatever room it has, so its top goes under the navigation bar and off the screen, and scrolling cannot bring those rows back. With 15 commands (the app's three and twelve made up for the look), at 375 pt:
+  - At the default size `/environment` and `/model` are out of reach, and at the largest standard size `/permissions` too. The list stands in the same place whether it is asked for above or below, since below it does not fit and falls back to above. So the move above the field did not cause this.
+  - At the largest accessibility size six commands are out of reach either way: above, the app's three and the runtime's first three; below, the runtime's last six, behind the keyboard. Below would also cover the choices, so the list stays above.
+  - Typing more of a name shortens the list and brings the command back, and the app's three commands are also the row's own choices. Limiting the list's height to the room over the field would fix it; that was not done here. A thread's `/` list was not looked at.
