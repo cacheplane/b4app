@@ -136,7 +136,7 @@ public struct AgentProtocolClient: Sendable {
       "host", "cookie", "cookie2", "content-length", "transfer-encoding", "connection", "upgrade", "te",
       "trailer", "expect", "accept", "accept-encoding", "content-type", "proxy-authorization",
       "proxy-authenticate", "keep-alive", "origin", "referer", "user-agent", "last-event-id", "forwarded",
-      "x-http-method-override", "x-method-override",
+      "x-http-method-override", "x-method-override", "b4-stream-cddl",
     ]
     let lower = name.lowercased()
     guard !name.isEmpty, name.unicodeScalars.allSatisfy(token.contains), !forbidden.contains(lower),
@@ -154,6 +154,9 @@ public struct AgentProtocolClient: Sendable {
     request.timeoutInterval = timeout
     request.httpShouldHandleCookies = false
     request.setValue(accept, forHTTPHeaderField: "Accept")
+    if decodingPolicy == .negotiatedB4V1, case .threadStream = resource {
+      request.setValue("0.0.22", forHTTPHeaderField: "B4-Stream-CDDL")
+    }
     if let body {
       do { request.httpBody = try JSONEncoder().encode(body) } catch {
         throw AgentProtocolTransportError.invalidResponse

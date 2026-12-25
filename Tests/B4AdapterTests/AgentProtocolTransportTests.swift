@@ -241,7 +241,7 @@ import WorkspacePlatform
       for name in [
         "", "x key", "x\r\nkey", "Host", "Cookie", "Content-Length", "Transfer-Encoding", "Connection",
         "Upgrade", "Sec-WebSocket-Key", "Accept", "Content-Type", "Content-Encoding", "Proxy-Authorization",
-        "Forwarded", "X-Forwarded-Host", "X-HTTP-Method-Override",
+        "Forwarded", "X-Forwarded-Host", "X-HTTP-Method-Override", "B4-Stream-CDDL",
       ] {
         #expect(throws: AgentProtocolTransportError.invalidHeaderName) {
           _ = try AgentProtocolClient(
@@ -442,6 +442,18 @@ import WorkspacePlatform
     }
   }
 
+  @Test func onlyNegotiatedThreadStreamsRequestNewGrammar() async throws {
+    try await withProtocolPeer { peer in
+      let client = try AgentProtocolClient(
+        baseURL: peer.baseURL + "/one", authentication: .none, decodingPolicy: .negotiatedB4V1)
+      let observation = try await client.observe(
+        threadID: "id", body: .object(["channels": .array([.string("input")])]))
+      defer { observation.cancel() }
+      let records = try await peer.records()
+      #expect(records.first?["stream22"] == .bool(true))
+    }
+  }
+
   @Test func observationKeepsSSECursorDistinctFromWireIdentity() async throws {
     try await withProtocolPeer { peer in
       let client = try AgentProtocolClient(
@@ -461,6 +473,7 @@ import WorkspacePlatform
       #expect(event.method == "future.extension")
       #expect(event.params["data"] == .string("🦉"))
       let records = try await peer.records()
+      #expect(records.first?["stream22"] == .bool(false))
       #expect(records.first?["path"] == .string("/one/threads/id%2F%23/stream"))
       #expect(records.first?["apiKey"] == .bool(true))
     }
