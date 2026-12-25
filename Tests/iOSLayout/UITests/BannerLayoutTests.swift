@@ -158,6 +158,10 @@ final class BannerLayoutTests: XCTestCase {
       XCTAssertFalse(place.exists)
     } else {
       XCTAssertFalse(plus.exists, "The choices have no ＋")
+      // A new thread takes the cursor as it opens, and the keyboard carries the choices up. XCTest fails a
+      // test that asks whether a moving element can be hit, so they are at rest first.
+      XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "The keyboard is up")
+      _ = settledFrame(place)
       XCTAssertEqual(editor.frame.minX, 32, accuracy: 0.5, "Draft text is 16 pt into the capsule")
       XCTAssertTrue(place.isHittable)
       // The target reaches 8 pt past its icon, which starts under the draft's text.

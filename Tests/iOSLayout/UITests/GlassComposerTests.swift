@@ -303,20 +303,6 @@ final class GlassComposerTests: XCTestCase {
     return rows
   }
 
-  /// The element's frame once two looks agree: the keyboard carries the field up, and the list with it.
-  @MainActor private func settledFrame(_ element: XCUIElement) -> CGRect {
-    let deadline = Date.now.addingTimeInterval(10)
-    var last = CGRect.null
-    while Date.now < deadline {
-      let began = Date.now
-      let frame = element.frame
-      if frame == last { return frame }
-      last = frame
-      pause(afterLookStartedAt: began, atLeast: 0.25)
-    }
-    return last
-  }
-
   /// Scrolls the list towards its end (`by` negative) or its start until every row named has been wholly in
   /// `room`, looking once at each stop. Gives the rows that never were, when the list goes no further.
   @MainActor private func unreached(

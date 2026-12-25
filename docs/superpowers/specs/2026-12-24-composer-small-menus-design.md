@@ -90,7 +90,7 @@ Each choice is its own control: "Folder, b4app", "Provider, Claude Code", "Model
 
 ## Approaches
 
-1. **Grow the shared picker row (chosen).** `ComposerPickerRow` still has its Mac branches, its hover and the menus' items, all from `PickerMenus`. The Mac draws it again, with the provider and model split and the icons and arrows added. The iPhone's new-thread screen draws the same row in place of the ＋. One source for what every menu offers; the iPad's row at a regular width must be kept as it is. Changed while building: the Mac and the iPhone draw a new view, `ComposerChoicesRow`, which shares only the menus' items with `ComposerPickerRow`; only the iPad at a regular width draws that one now.
+1. **Grow the shared picker row (chosen).** When this was chosen, `ComposerPickerRow` still had its Mac branches, its hover and the menus' items, all from `PickerMenus`. The Mac draws it again, with the provider and model split and the icons and arrows added. The iPhone's new-thread screen draws the same row in place of the ＋. One source for what every menu offers; the iPad's row at a regular width must be kept as it is. Changed while building: the Mac and the iPhone draw a new view, `ComposerChoicesRow`, which shares only the menus' items with `ComposerPickerRow`; only the iPad at a regular width draws that one now, and main's clean-up has since removed its Mac branches.
 2. **Make `ComposerSummaryLine` clickable.** Keeps the platforms apart, but copies the picker row's selection rules, and the two would drift.
 3. **Open the command palette from each word.** Least code, but a click would open a search box in the middle of the window for a choice between two providers.
 
