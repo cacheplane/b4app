@@ -145,7 +145,8 @@ struct ComposerView: View {
             if model.isQuestionCardHidden(threadId: thread.id) {
               QuestionChip(model: model, threadId: thread.id)
             }
-            ComposerChoicesRow(model: model, .thread(thread), style: .mac)
+            ComposerChoicesRow(
+              model: model, .thread(thread), style: .mac, onChoice: { model.composerFocusRequest += 1 })
           }
         #else
           if model.isQuestionCardHidden(threadId: thread.id) {
@@ -162,7 +163,8 @@ struct ComposerView: View {
     .frame(maxWidth: .infinity)
     .onChange(of: frozenDraft ?? model.composerText) { old, new in slash.textChanged(from: old, to: new) }
     .onChange(of: thread.id, initial: true) { _, id in slash.target = .thread(id) }
-    // The palette closed, or a command finished: writing resumes where it was.
+    // The palette closed, a command finished, or a menu under the field took a choice: writing resumes
+    // where it was.
     .task(id: model.composerFocusRequest) {
       // Also on appearing: the request may be older than this view (the palette opened this thread).
       guard model.answeredComposerFocusRequest != model.composerFocusRequest else { return }

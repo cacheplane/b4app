@@ -123,6 +123,19 @@
       await model.disconnect()
     }
 
+    /// Opening a thread leaves the cursor where it was; what a choice in the row asks for puts it in the
+    /// field.
+    @Test func theFieldTakesTheCursorAChoiceAsksFor() async throws {
+      let (model, _) = try await listModel()
+      let screen = try threadComposer(model)
+      defer { screen.close() }
+      try await screen.until("the row") { screen.has("composer-choices") }
+      #expect(!(screen.firstResponder is ComposerNSTextView))
+      model.composerFocusRequest += 1
+      try await screen.until("the cursor in the field") { screen.firstResponder is ComposerNSTextView }
+      await model.disconnect()
+    }
+
     // MARK: on the new-thread screen
 
     @Test func aNewThreadDrawsTheRow() async throws {

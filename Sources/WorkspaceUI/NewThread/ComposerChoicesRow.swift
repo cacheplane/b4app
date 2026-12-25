@@ -20,20 +20,25 @@ struct ComposerChoicesRow: View {
   let source: ComposerPickerRow.Source
   let style: Style
   let openPlaces: () -> Void
+  let onChoice: () -> Void
   @Environment(\.dynamicTypeSize) private var typeSize
 
+  /// `onChoice` is called after any item is taken in a menu, the current one again included. The Mac puts
+  /// the cursor in the field; the iPhone passes none, since that would raise the keyboard.
   init(
     model: WorkspaceModel, _ source: ComposerPickerRow.Source, style: Style,
-    openPlaces: @escaping () -> Void = {}
+    openPlaces: @escaping () -> Void = {}, onChoice: @escaping () -> Void = {}
   ) {
     self.model = model
     self.source = source
     self.style = style
     self.openPlaces = openPlaces
+    self.onChoice = onChoice
   }
 
   private var choices: ComposerChoices { ComposerChoices.of(source, in: model) }
-  private var menus: ComposerPickerMenu { ComposerPickerMenu(model: model, source) }
+  /// What the menus list; not private, so a test can take an item with no system menu open.
+  var menus: ComposerPickerMenu { ComposerPickerMenu(model: model, source, onChoice: onChoice) }
 
   var body: some View {
     let choices = choices

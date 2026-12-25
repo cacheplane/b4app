@@ -186,10 +186,15 @@ struct ComposerPickerRow: View {
 struct ComposerPickerMenu: View {
   @Bindable var model: WorkspaceModel
   let source: ComposerPickerRow.Source
+  /// Called after any item is taken, the current choice again included.
+  let onChoice: () -> Void
 
-  init(model: WorkspaceModel, _ source: ComposerPickerRow.Source) {
+  init(
+    model: WorkspaceModel, _ source: ComposerPickerRow.Source, onChoice: @escaping () -> Void = {}
+  ) {
     self.model = model
     self.source = source
+    self.onChoice = onChoice
   }
 
   /// Drawn for a thread only: a draft's place is the row's own control.
@@ -454,7 +459,12 @@ struct ComposerPickerMenu: View {
   }
 
   private func isOn(_ selected: Bool, action: @escaping () -> Void) -> Binding<Bool> {
-    Binding(get: { selected }, set: { _ in action() })
+    Binding(
+      get: { selected },
+      set: { _ in
+        action()
+        onChoice()
+      })
   }
 }
 

@@ -115,7 +115,7 @@ struct NewThreadView: View {
     #if os(macOS)
       // The panel closing by a choice, a failure or a cancel returns the cursor to the field.
       .onChange(of: choosingFolder) { _, open in if !open { focused = true } }
-      // The "Choose folder…" command: the panel is the picker row's own, so the places list gives way.
+      // The "Choose folder…" command: the panel is this view's own, so the places list gives way.
       // No `initial: true`, on purpose: a view made after an old request must not open the panel.
       .onChange(of: model.chooseFolderRequest) {
         placesOpen = false
@@ -229,7 +229,7 @@ struct NewThreadView: View {
     ) {
       send(draft)
     }
-    // Below the field, over the picker row, so the headline above never moves.
+    // Below the field, over its choices, so the headline above never moves.
     .slashCompletions(slash, placement: .below) { chooseSlash(draft) }
     .onChange(of: draft.text) { old, new in slash.textChanged(from: old, to: new) }
     #if os(macOS)
@@ -251,8 +251,11 @@ struct NewThreadView: View {
         // As tall as the menus, which pad their words by this much: the field above does not move.
         statusLine(draft).padding(.vertical, LLA.Space.xs)
       } else {
-        ComposerChoicesRow(model: model, .draft(draft), style: .mac, openPlaces: { placesOpen = true })
-          .padding(.top, LLA.Space.s)
+        ComposerChoicesRow(
+          model: model, .draft(draft), style: .mac, openPlaces: { placesOpen = true },
+          onChoice: { focused = true }
+        )
+        .padding(.top, LLA.Space.s)
         if failure {
           statusLine(draft)
         } else if let reason = draft.blockedReason, notice == nil {

@@ -265,6 +265,59 @@
       await model.disconnect()
     }
 
+    /// Any item taken in a menu says that a choice was made, the current one chosen again included. The items
+    /// are drawn here in the open, where they are checkboxes, so no system menu opens.
+    @Test func everyChoiceInAMenuIsReported() async throws {
+      let model = try await Phone.macModel(ScriptedTransport())
+      let draft = draft(model, folder: nil)
+      var chosen = 0
+      let row = ComposerChoicesRow(model: model, .draft(draft), style: .mac, onChoice: { chosen += 1 })
+      let screen = HostedScreen(
+        VStack(alignment: .leading) {
+          row.menus.providerItems
+          row.menus.modelItems
+          row.menus.permissionItems
+        },
+        size: CGSize(width: 400, height: 600))
+      defer { screen.close() }
+      @MainActor func take(_ title: String) async throws {
+        let before = chosen
+        try await screen.until(title) {
+          screen.elements.contains { $0.role == .checkBox && $0.label == title }
+        }
+        let item = try #require(screen.elements.first { $0.role == .checkBox && $0.label == title }?.frame)
+        screen.click(at: CGPoint(x: item.midX, y: 600 - item.midY))
+        try await screen.until("\(title) taken") { chosen > before }
+        #expect(chosen == before + 1, "\(title)")
+      }
+      try await take("Opus")
+      #expect(draft.model == "opus")
+      try await take("Plan mode")
+      #expect(draft.permission == "plan")
+      try await take("Claude Code")
+      #expect(draft.model == "opus" && draft.permission == "plan")
+      try await take("Claude Code (work)")
+      #expect(draft.connection?.id == "claude-2")
+      await model.disconnect()
+    }
+
+    /// In a thread too, where the choice goes to the coordinator.
+    @Test func everyChoiceInAThreadsMenuIsReported() async throws {
+      var thread = Self.thread("claude-1")
+      thread.permission = "plan"
+      let model = try await Phone.macModel(ScriptedTransport(), threads: [thread])
+      var chosen = 0
+      let row = ComposerChoicesRow(model: model, .thread(thread), style: .mac, onChoice: { chosen += 1 })
+      let screen = HostedScreen(
+        VStack(alignment: .leading) { row.menus.permissionItems }, size: CGSize(width: 400, height: 300))
+      defer { screen.close() }
+      try await screen.until("the items") { screen.elements.contains { $0.label == "Plan mode" } }
+      let item = try #require(screen.elements.first { $0.label == "Plan mode" }?.frame)
+      screen.click(at: CGPoint(x: item.midX, y: 300 - item.midY))
+      try await screen.until("the choice") { chosen == 1 }
+      await model.disconnect()
+    }
+
     // MARK: The iPhone
 
     private static let phoneChoices = ["picker-place", "picker-runtime", "picker-permission"]

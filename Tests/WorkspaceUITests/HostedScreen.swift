@@ -93,6 +93,9 @@
       scroll.reflectScrolledClipView(scroll.contentView)
     }
 
+    /// What the keys go to in this window.
+    var firstResponder: NSResponder? { window.window.firstResponder }
+
     private var entered: Set<ObjectIdentifier> = []
 
     /// The pointer moved to `point`, in the hosted view's points from its top-left corner: each tracking
