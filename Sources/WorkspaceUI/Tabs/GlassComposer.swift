@@ -34,6 +34,17 @@
       onSwipe: @escaping (ThreadTabs.Side) -> Void, fieldDisabled: Bool = false,
       @ViewBuilder menu: () -> Menu, @ViewBuilder trailing: () -> Trailing
     ) {
+      self.init(
+        text: text, placeholder: placeholder, focused: focused, onSlashKey: onSlashKey, onReturn: onReturn,
+        onSwipe: onSwipe, fieldDisabled: fieldDisabled, menu: menu(), trailing: trailing())
+    }
+
+    private init(
+      text: Binding<String>, placeholder: String, focused: FocusState<Bool>.Binding,
+      onSlashKey: ((SlashKey) -> Bool)?, onReturn: @escaping () -> Void,
+      onSwipe: @escaping (ThreadTabs.Side) -> Void, fieldDisabled: Bool, menu: Menu?,
+      trailing: Trailing
+    ) {
       _text = text
       self.placeholder = placeholder
       self.focused = focused
@@ -41,8 +52,8 @@
       self.onReturn = onReturn
       self.onSwipe = onSwipe
       self.fieldDisabled = fieldDisabled
-      self.menu = menu()
-      self.trailing = trailing()
+      self.menu = menu
+      self.trailing = trailing
     }
 
     private var scale: CGFloat { ComposerField<EmptyView>.scale(growth) }
@@ -122,15 +133,9 @@
       onSlashKey: ((SlashKey) -> Bool)?, onReturn: @escaping () -> Void,
       onSwipe: @escaping (ThreadTabs.Side) -> Void, @ViewBuilder trailing: () -> Trailing
     ) {
-      _text = text
-      self.placeholder = placeholder
-      self.focused = focused
-      self.onSlashKey = onSlashKey
-      self.onReturn = onReturn
-      self.onSwipe = onSwipe
-      fieldDisabled = false
-      menu = nil
-      self.trailing = trailing()
+      self.init(
+        text: text, placeholder: placeholder, focused: focused, onSlashKey: onSlashKey, onReturn: onReturn,
+        onSwipe: onSwipe, fieldDisabled: false, menu: nil, trailing: trailing())
     }
   }
 

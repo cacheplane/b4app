@@ -72,6 +72,15 @@
       }
     }
 
+    /// The colour drawn at `point`, in the hosted view's points from its top-left corner.
+    func colour(at point: CGPoint) -> NSColor? {
+      let bounds = window.host.bounds
+      guard let rep = window.host.bitmapImageRepForCachingDisplay(in: bounds) else { return nil }
+      window.host.cacheDisplay(in: bounds, to: rep)
+      let scale = CGFloat(rep.pixelsWide) / bounds.width
+      return rep.colorAt(x: Int(point.x * scale), y: Int(point.y * scale))
+    }
+
     /// Scrolls the window's first scroll view down by `points`.
     func scroll(by points: CGFloat) throws {
       func find(_ view: NSView) -> NSScrollView? {

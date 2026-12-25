@@ -21,7 +21,7 @@ import WorkspaceProtocol
     return thread
   }
 
-  /// A Mac that may start B4 agents: one managed in Atlas and one attached, beside Claude Code.
+  /// A Mac that may start B4 agents: one managed in Atlas, one attached and one remote, beside Claude Code.
   static func modelWithAgents() async throws -> WorkspaceModel {
     var attached = HistoricalActionFixture.staged(owner: nil)
     attached.id = "attached"
@@ -34,8 +34,13 @@ import WorkspaceProtocol
     managed.b4Mode = .managedLocal
     managed.localServerId = "server"
     managed.environmentId = "p1"
+    var remote = attached
+    remote.id = "remote"
+    remote.agentId = "triage"
+    remote.b4Mode = .remote
     let claude = try #require(Phone.macConnections.first { $0.id == "claude-1" })
-    let model = try await Phone.macModel(ScriptedTransport(), connections: [claude, attached, managed])
+    let model = try await Phone.macModel(
+      ScriptedTransport(), connections: [claude, attached, managed, remote])
     let hub = "https://hub.test.b4.run"
     model.allowsProtocolExecution = { $0 == hub }
     model.accountStatus = .init(
@@ -142,6 +147,24 @@ import WorkspaceProtocol
     await gone.disconnect()
   }
 
+  /// The agent chosen is no longer offered: "No runtime" still opens, onto what is.
+  @Test func noRuntimeOpensWhileThereIsOneToChoose() async throws {
+    let model = try await Self.modelWithAgents()
+    let draft = NewThreadDraft(model: model, environmentId: "p1")
+    draft.selectProvider(connectionId: "managed")
+    model.allowsProtocolExecution = { _ in false }
+    #expect(draft.connection == nil)
+    let c = ComposerChoices.of(.draft(draft), in: model)
+    #expect(
+      c.provider == Choice(text: "No runtime", short: "No runtime", spoken: "No runtime", opens: true))
+    #expect(c.providerKind == nil)
+    #expect(c.model == nil && c.permission == nil)
+    let providers = ComposerPickerMenu(model: model, .draft(draft)).providerChoices
+    #expect(providers.harness == [PickerChoice(title: "Claude Code", value: "claude-1", selected: false)])
+    #expect(providers.local.isEmpty && providers.remote.isEmpty)
+    await model.disconnect()
+  }
+
   @Test func aModelTheRuntimeNoLongerListsIsShownByItsId() async throws {
     let thread = Self.thread("claude-1", model: "claude-old-1")
     let model = try await Phone.macModel(ScriptedTransport(), threads: [thread])
@@ -160,7 +183,12 @@ import WorkspaceProtocol
     let menu = ComposerPickerMenu(model: model, .draft(draft))
     let providers = menu.providerChoices
     #expect(providers.harness == [PickerChoice(title: "Claude Code", value: "claude-1", selected: false)])
-    #expect(providers.local.contains(PickerChoice(title: "research", value: "managed", selected: true)))
+    #expect(
+      providers.local == [
+        PickerChoice(title: "research", value: "managed", selected: true),
+        PickerChoice(title: "support", value: "attached", selected: false),
+      ])
+    #expect(providers.remote == [PickerChoice(title: "triage", value: "remote", selected: false)])
     // A thread's provider is fixed: nothing to choose.
     let fixed = ComposerPickerMenu(model: model, .thread(Self.thread("claude-1"))).providerChoices
     #expect(fixed.harness.isEmpty && fixed.local.isEmpty && fixed.remote.isEmpty)

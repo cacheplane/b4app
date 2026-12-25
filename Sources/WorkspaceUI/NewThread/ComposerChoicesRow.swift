@@ -63,7 +63,7 @@ struct ComposerChoicesRow: View {
 
   private func macLine(_ choices: ComposerChoices, providerNamed: Bool) -> some View {
     HStack(spacing: 0) {
-      folder(choices, floor: 116)
+      folder(choices)
       Spacer(minLength: 0)
       provider(choices, named: providerNamed).layoutPriority(1)
       // Ahead of the folder, which is at its floor before the model is cut.
@@ -80,13 +80,13 @@ struct ComposerChoicesRow: View {
     } else {
       ViewThatFits(in: .horizontal) {
         HStack(spacing: 0) {
-          folder(choices, floor: 110)
+          folder(choices)
           Spacer(minLength: 0)
           runtime(choices).layoutPriority(1)
           permission(choices).layoutPriority(2)
         }
         VStack(alignment: .leading, spacing: 0) {
-          folder(choices, floor: 110)
+          folder(choices)
           HStack(spacing: 0) {
             runtime(choices)
             Spacer(minLength: 0)
@@ -101,7 +101,7 @@ struct ComposerChoicesRow: View {
   /// One choice a line.
   private func phoneStack(_ choices: ComposerChoices) -> some View {
     VStack(alignment: .leading, spacing: 0) {
-      folder(choices, floor: 110)
+      folder(choices)
       runtime(choices)
       permission(choices)
     }
@@ -109,11 +109,12 @@ struct ComposerChoicesRow: View {
 
   // MARK: The choices
 
-  @ViewBuilder private func folder(_ choices: ComposerChoices, floor: CGFloat) -> some View {
+  @ViewBuilder private func folder(_ choices: ComposerChoices) -> some View {
     if let folder = choices.folder {
       Button(action: openPlaces) {
         ChoiceLabel(
-          icon: .folder, text: folder.text, opens: folder.opens, style: style, cut: .middle, floor: floor)
+          icon: .folder, text: folder.text, opens: folder.opens, style: style, cut: .middle,
+          floor: ChoiceLabel.folderFloor(style))
       }
       .buttonStyle(.plain)
       .modifier(Hover(style: style))
@@ -180,7 +181,6 @@ struct ComposerChoicesRow: View {
         .accessibilityIdentifier(id)
     } else {
       label
-        .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
         .accessibilityValue(spoken)
         .accessibilityAddTraits(.isStaticText)

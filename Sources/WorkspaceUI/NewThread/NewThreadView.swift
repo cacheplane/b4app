@@ -200,7 +200,8 @@ struct NewThreadView: View {
           ) {
             send(draft)
           }
-          .slashCompletions(slash, placement: .below) { chooseSlash(draft) }
+          // Above, as in a thread: a short list that fit below would cover the choices.
+          .slashCompletions(slash, placement: .above) { chooseSlash(draft) }
           .onChange(of: draft.text) { old, new in slash.textChanged(from: old, to: new) }
           .placeSheet(for: .draft(draft), isPresented: $showingPlaces)
           ComposerChoicesRow(model: model, .draft(draft), style: .phone, openPlaces: { showingPlaces = true })

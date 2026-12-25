@@ -7,12 +7,13 @@ import WorkspaceProtocol
   import UIKit
 #endif
 
-/// The row under a composer on the iPad and the phone (the new-thread composer spec, "Inside a
+/// The row under a composer on an iPad at a regular width (the new-thread composer spec, "Inside a
 /// thread"): where the thread starts on the leading side; its permission, then its runtime · model,
-/// on the trailing side. Each is plain muted words with no chevron that take the raised fill and ink
-/// on hover (the thread list and environments design, "Starting a thread"), the runtime led by its
-/// ghosted mark; no chips, icons, or colour (LLA). The permission and runtime are system menus. The
-/// place opens a "Start in" sheet, which the row opens itself.
+/// on the trailing side. The Mac and the phone's new-thread screen draw `ComposerChoicesRow` instead.
+/// Each is plain muted words with no chevron that take the raised fill and ink on hover (the thread
+/// list and environments design, "Starting a thread"), the runtime led by its ghosted mark; no chips,
+/// icons, or colour (LLA). The permission and runtime are system menus. The place opens a "Start in"
+/// sheet, which the row opens itself.
 ///
 /// For a new thread every menu is live and acts on the draft. For a thread the place is shown but
 /// fixed (muted, no hover), and the permission and model change what its next turn uses
@@ -26,7 +27,7 @@ struct ComposerPickerRow: View {
 
   @Bindable var model: WorkspaceModel
   let source: Source
-  /// Opens the place palette. No Mac view passes it (the Mac draws `ComposerChoicesRow`); the phone
+  /// Opens the place palette. No Mac view passes it (the Mac draws `ComposerChoicesRow`); on iOS the row
   /// shows its own sheet.
   var openPlaces: () -> Void = {}
   @Environment(\.dynamicTypeSize) private var typeSize
@@ -81,7 +82,7 @@ struct ComposerPickerRow: View {
   /// What the source has chosen, and the menus' items.
   private var menus: ComposerPickerMenu { ComposerPickerMenu(model: model, source) }
 
-  /// The phone's compact width shortens the runtime to its mark and the model's name.
+  /// A compact width shortens the runtime to its mark and the model's name. No screen draws the row there.
   private var compact: Bool {
     #if os(iOS)
       sizeClass == .compact
@@ -191,6 +192,7 @@ struct ComposerPickerMenu: View {
     self.source = source
   }
 
+  /// Drawn for a thread only: a draft's place is the row's own control.
   var body: some View {
     place
     if let kind = connection?.kind, kind.usesHarnessControls {
@@ -311,7 +313,7 @@ struct ComposerPickerMenu: View {
     case .thread(let thread):
       if let connection {
         Section {
-          modelItems(connection, chosen: thread.model, isChosenConnection: true, choose: chooseModel)
+          modelToggles(of: connection, chosen: thread.model, isChosenConnection: true, choose: chooseModel)
         } header: {
           MenuTitle(title: connection.label, kind: connection.kind)
         }
@@ -327,7 +329,7 @@ struct ComposerPickerMenu: View {
     ForEach(sections.harness) { connection in
       let selected = draft.connectionId == connection.id
       Section {
-        modelItems(connection, chosen: selected ? draft.model : nil, isChosenConnection: selected) {
+        modelToggles(of: connection, chosen: selected ? draft.model : nil, isChosenConnection: selected) {
           chosen in
           draft.selectRuntime(connectionId: connection.id, model: chosen)
         }
@@ -372,11 +374,9 @@ struct ComposerPickerMenu: View {
     if case .draft(let draft) = source {
       Section {
         ForEach(providerChoices.harness) { item in
-          Toggle(isOn: isOn(item.selected) { draft.selectProvider(connectionId: item.id) }) {
-            if let kind = draft.connections.first(where: { $0.id == item.id })?.kind {
-              MenuTitle(title: item.title, kind: kind)
-            } else {
-              Text(item.title)
+          if let connection = draft.connections.first(where: { $0.id == item.id }) {
+            Toggle(isOn: isOn(item.selected) { draft.selectProvider(connectionId: item.id) }) {
+              MenuTitle(title: item.title, kind: connection.kind)
             }
           }
         }
@@ -435,8 +435,9 @@ struct ComposerPickerMenu: View {
     }
   }
 
-  private func modelItems(
-    _ connection: Connection, chosen: String?, isChosenConnection: Bool,
+  /// One connection's models as items, in the runtime menu's group for it.
+  private func modelToggles(
+    of connection: Connection, chosen: String?, isChosenConnection: Bool,
     choose: @escaping (String?) -> Void
   ) -> some View {
     let items = PickerMenus.models(
@@ -459,8 +460,8 @@ struct ComposerPickerMenu: View {
 
 #if os(iOS)
   extension View {
-    /// The phone's "Start in" sheet for a draft's place, open while `isPresented`. A start accepted
-    /// while the sheet is up (a retry, a lookup) opens the thread: the sheet goes.
+    /// The "Start in" sheet for a draft's place, open while `isPresented`. A start accepted while the
+    /// sheet is up (a retry, a lookup) opens the thread: the sheet goes.
     func placeSheet(for source: ComposerPickerRow.Source, isPresented: Binding<Bool>) -> some View {
       let finished: Bool =
         if case .draft(let draft) = source { draft.finished } else { false }
@@ -496,7 +497,7 @@ private struct PickerLabel: View {
     }
     .padding(.horizontal, Self.horizontalInset)
     .padding(.vertical, LLA.Space.xs)
-    // The phone's target reaches 44 pt without making the row that tall.
+    // On iOS the target reaches 44 pt without making the row that tall.
     #if os(iOS)
       .contentShape(Rectangle().inset(by: -LLA.Space.s))
     #else

@@ -17,6 +17,11 @@ struct ChoiceLabel: View {
     style == .mac ? 6 : LLA.Space.s
   }
 
+  /// The least a folder is cut to, its icon and arrow included.
+  static func folderFloor(_ style: ComposerChoicesRow.Style) -> CGFloat {
+    style == .mac ? 116 : 110
+  }
+
   var icon: Icon? = nil
   let text: String
   let opens: Bool

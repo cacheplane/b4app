@@ -14,6 +14,8 @@
     private static let longModel = String(repeating: "long-model", count: 6)
     /// The Mac's narrowest line (the composer small menus design, "When the Mac's room runs out").
     private static let narrowest: CGFloat = 432
+    private let macFloor = ChoiceLabel.folderFloor(.mac)
+    private let phoneFloor = ChoiceLabel.folderFloor(.phone)
 
     /// A row laid out at one width. A choice that is not drawn measures NaN, which fails every comparison.
     private struct Row {
@@ -123,7 +125,7 @@
       let natural = try await naturals(model, source, .mac)
       try await row(model, source, .mac, width: Self.narrowest) { row in
         #expect(same(row.width("picker-permission"), natural["picker-permission"]))
-        #expect(row.width("picker-place") >= 115.5)
+        #expect(row.width("picker-place") >= macFloor - 0.5)
         #expect(same(row.width("picker-model"), natural["picker-model"]))
         // Its logo and arrow only; its name is still spoken.
         #expect(row.width("picker-provider") < natural["picker-provider"] - 20)
@@ -139,10 +141,10 @@
       let natural = try await naturals(model, source, .mac)
       let kept = ["picker-provider", "picker-model", "picker-permission"]
       let rest = kept.reduce(0) { $0 + natural[$1] }
-      try await row(model, source, .mac, width: 116 + rest + 60) { row in
+      try await row(model, source, .mac, width: macFloor + rest + 60) { row in
         for id in kept { #expect(same(row.width(id), natural[id]), "\(id)") }
         let folder = row.width("picker-place")
-        #expect(folder >= 115.5)
+        #expect(folder >= macFloor - 0.5)
         #expect(folder < natural["picker-place"])
       }
       await model.disconnect()
@@ -157,8 +159,8 @@
         #expect(same(row.width("picker-permission"), natural["picker-permission"]))
         #expect(row.width("picker-model") < natural["picker-model"])
         // The folder is at its floor before the model gives anything; a cut line may leave it a little.
-        #expect(row.width("picker-place") >= 115.5)
-        #expect(row.width("picker-place") < 126)
+        #expect(row.width("picker-place") >= macFloor - 0.5)
+        #expect(row.width("picker-place") < macFloor + 10)
         #expect(row.width("picker-provider") < natural["picker-provider"] - 20)
         #expect(row.frame("picker-permission").maxX <= Self.narrowest)
       }
@@ -222,6 +224,33 @@
       await model.disconnect()
     }
 
+    /// The raised fill is for a choice that opens: a thread's provider under the pointer draws none.
+    @Test func onlyAChoiceThatOpensIsFilledUnderThePointer() async throws {
+      let thread = Self.thread("claude-1")
+      let model = try await Phone.macModel(ScriptedTransport(), threads: [thread])
+      try await row(model, .thread(thread), .mac, width: 720) { row in
+        let screen = row.screen
+        let ids = ["picker-provider", "picker-model", "picker-permission"]
+        let frames = ids.map(row.frame)
+        // Inside each choice's own inset, where nothing but the fill is drawn.
+        let edges = frames.map { CGPoint(x: $0.minX + 2, y: $0.midY) }
+        let middles = frames.map { CGPoint(x: $0.midX, y: $0.midY) }
+        let plain = try edges.map { try #require(screen.colour(at: $0)) }
+        @MainActor func filled() -> [Bool] {
+          zip(edges, plain).map { screen.colour(at: $0) != $1 }
+        }
+        #expect(filled() == [false, false, false])
+        screen.move(to: middles[1])
+        try await screen.until("the model's fill") { filled() == [false, true, false] }
+        // The model's fill goes on the same move that puts the pointer on the provider.
+        screen.move(to: middles[0])
+        try await screen.until("no fill") { filled() == [false, false, false] }
+        screen.move(to: middles[2])
+        try await screen.until("the permission's fill") { filled() == [false, false, true] }
+      }
+      await model.disconnect()
+    }
+
     @Test func openPlacesIsCalled() async throws {
       let model = try await Phone.macModel(ScriptedTransport())
       for style in [ComposerChoicesRow.Style.mac, .phone] {
@@ -280,10 +309,10 @@
       let natural = try await naturals(model, source, .phone)
       let runtime = natural["picker-runtime"]
       let permission = natural["picker-permission"]
-      try await row(model, source, .phone, width: 110 + runtime + permission + 40) { row in
+      try await row(model, source, .phone, width: phoneFloor + runtime + permission + 40) { row in
         let frames = Self.phoneChoices.map(row.frame)
         for frame in frames { #expect(same(frame.midY, frames[0].midY)) }
-        #expect(frames[0].width >= 109.5)
+        #expect(frames[0].width >= phoneFloor - 0.5)
         #expect(same(frames[1].width, runtime))
         #expect(same(frames[2].width, permission))
       }
@@ -298,8 +327,8 @@
       let folder = natural["picker-place"]
       let runtime = natural["picker-runtime"]
       let permission = natural["picker-permission"]
-      let offered = 100 + runtime + permission
-      #expect(folder > 110 && folder < offered - 16)
+      let offered = phoneFloor - 10 + runtime + permission
+      #expect(folder > phoneFloor && folder < offered - 16)
       try await row(model, source, .phone, width: offered) { row in
         let frames = Self.phoneChoices.map(row.frame)
         #expect(same(frames[0].width, folder))

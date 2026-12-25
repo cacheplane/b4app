@@ -262,6 +262,25 @@ final class GlassComposerTests: XCTestCase {
     }
   }
 
+  /// The `/` list stands over the field, never on the choices. Here the choices take a line each, which
+  /// leaves room under the field for the one command "/perm" lists.
+  @MainActor func testSlashListStandsOverTheField() {
+    let app = launch("model-picker", size: Self.largestStandardText, extra: ["LAYOUT_WIDTH": "375"])
+    defer { app.terminate() }
+    newThread(app)
+    choose(app, "Fable", from: "picker-runtime")
+    choose(app, "Bypass permissions", from: "picker-permission")
+    XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "The keyboard is up")
+    for typed in ["/", "perm"] {
+      editor(app).typeText(typed)
+      let list = app.descendants(matching: .any)["slash-completions"]
+      XCTAssertTrue(list.appears(within: 10), typed)
+      shot(app, "new-thread-slash-\(typed == "/" ? "all" : typed)")
+      XCTAssertLessThanOrEqual(list.frame.maxY, editor(app).frame.minY, "Over the field: \(typed)")
+      for id in Self.choices { XCTAssertTrue(hittable(app.buttons[id]), "\(id): \(typed)") }
+    }
+  }
+
   @MainActor func testLargestTextKeepsControlsHittable() {
     let app = launch("detail", size: Self.largestText)
     // The thread, not the new-thread composer that shows while it opens.
