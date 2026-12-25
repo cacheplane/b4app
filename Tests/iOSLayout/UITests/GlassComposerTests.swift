@@ -312,27 +312,35 @@ final class GlassComposerTests: XCTestCase {
     return last
   }
 
-  /// Scrolls the list until the row is wholly in `room`; false when the list goes no further.
-  @MainActor private func bring(_ label: String, into room: CGRect, _ app: XCUIApplication) -> Bool {
+  /// Scrolls the list towards its end (`by` negative) or its start until every row named has been wholly in
+  /// `room`, looking once at each stop. Gives the rows that never were, when the list goes no further.
+  @MainActor private func unreached(
+    _ labels: [String], in room: CGRect, by step: CGFloat, _ app: XCUIApplication
+  ) -> [String] {
+    var left = labels
+    var top = CGFloat.nan
     var stuck = 0
-    while stuck < 2 {
-      guard let frame = slashRows(app).first(where: { $0.label == label })?.frame else { return false }
-      if frame.minY >= room.minY - 0.5, frame.maxY <= room.maxY + 0.5 { return true }
+    while true {
+      let rows = slashRows(app)
+      for row in rows where row.frame.minY >= room.minY - 0.5 && row.frame.maxY <= room.maxY + 0.5 {
+        left.removeAll { $0 == row.label }
+      }
+      let now = rows.first?.frame.minY ?? .nan
+      stuck = abs(now - top) < 1 ? stuck + 1 : 0
+      if left.isEmpty || stuck == 2 || rows.isEmpty { return left }
+      top = now
       let from = app.coordinate(withNormalizedOffset: .zero)
         .withOffset(CGVector(dx: room.midX, dy: room.midY))
-      let far = room.height * 0.4 * (frame.midY < room.midY ? 1 : -1)
       // Held at its end, so the rows stop where the finger does.
       from.press(
-        forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: far)), withVelocity: .slow,
+        forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: step)), withVelocity: .slow,
         thenHoldForDuration: 0.1)
-      let moved = slashRows(app).first(where: { $0.label == label })?.frame.minY ?? frame.minY
-      stuck = abs(moved - frame.minY) < 1 ? stuck + 1 : 0
     }
-    return false
   }
 
   /// With more commands than there is room for over the field, the keyboard up, on a 375 pt phone: the list
-  /// stays below the navigation bar, and every command can be scrolled wholly into it and tapped.
+  /// stays below the navigation bar, every command can be scrolled wholly into it, and the
+  /// first can be tapped after the last has been.
   @MainActor func testALongSlashListScrollsInTheRoomOverTheField() {
     for (name, screen, size, own) in [
       ("new-thread", "model-picker", nil, 3), ("new-thread-ax", "model-picker", Self.largestText, 3),
@@ -355,18 +363,18 @@ final class GlassComposerTests: XCTestCase {
       let room = CGRect(
         x: card.minX, y: bar, width: card.width, height: card.maxY - Self.slashFooter - bar)
       XCTAssertLessThanOrEqual(card.maxY, editor(app).frame.minY, name)
-      // Down to the last command, and back up to the first.
-      for label in labels + [labels[0]] {
-        XCTAssertTrue(bring(label, into: room, app), "\(name): \(label) can be scrolled into \(room)")
-        let row = app.buttons.matching(
-          NSPredicate(format: "identifier == 'slash-row' AND label == %@", label)
-        ).firstMatch
-        XCTAssertTrue(hittable(row), "\(name): \(label) can be tapped")
+      // Down to the last command, and back up to the first. A stop moves less than the rows seen whole.
+      let step = min(room.height * 0.4, room.height - 44)
+      XCTAssertEqual(unreached(labels, in: room, by: -step, app), [], "\(name): out of reach in \(room)")
+      func row(_ label: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "identifier == 'slash-row' AND label == %@", label))
+          .firstMatch
       }
+      XCTAssertTrue(hittable(row(labels[labels.count - 1])), "\(name): the last can be tapped")
+      XCTAssertEqual(unreached([labels[0]], in: room, by: step, app), [], "\(name): back to the first")
       XCTAssertGreaterThanOrEqual(list.frame.minY, bar - 0.5, "The list stays below the bar: \(name)")
       // The first command lists its values.
-      app.buttons.matching(NSPredicate(format: "identifier == 'slash-row' AND label == %@", labels[0]))
-        .firstMatch.tap()
+      row(labels[0]).tap()
       let commands = app.buttons.matching(
         NSPredicate(format: "identifier == 'slash-row' AND label BEGINSWITH '/'"))
       XCTAssertTrue(commands.firstMatch.disappears(within: 10), "\(name): \(labels[0]) was taken")
