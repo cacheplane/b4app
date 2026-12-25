@@ -86,9 +86,13 @@
       await model.disconnect()
     }
 
-    @Test func aHiddenQuestionKeepsItsPlace() async throws {
+    /// A model whose open thread, a Codex one unless `change` says otherwise, has a question put aside.
+    private func modelWithAHiddenQuestion(
+      _ change: (inout ConversationThread) -> Void = { _ in }
+    ) async throws -> WorkspaceModel {
       var thread = PhoneFixture.thread("t1", owner: nil)
       thread.connectionId = "codex-1"
+      change(&thread)
       let question = RuntimeRequest(
         id: "q1", nativeRequestId: "ask", threadId: "t1", turnId: "turn", adapterGeneration: 1,
         kind: .userQuestion,
@@ -104,6 +108,11 @@
       await model.openThread(id: "t1")
       model.hideQuestionCard(threadId: "t1")
       #expect(model.isQuestionCardHidden(threadId: "t1"))
+      return model
+    }
+
+    @Test func aHiddenQuestionKeepsItsPlace() async throws {
+      let model = try await modelWithAHiddenQuestion()
       let detail = try #require(model.detail)
       // The widest column and the narrowest (the margins are the composer's own).
       for width in [LLA.Metrics.column, InspectorState.detailFloor] {
@@ -120,6 +129,41 @@
         #expect(abs(chip.midY - provider.midY) < 1, "\(width): chip \(chip), provider \(provider)")
         #expect(permission.maxX <= width - LLA.Metrics.margin)
       }
+      await model.disconnect()
+    }
+
+    /// The longest words beside a hidden question's button: a long folder, which a thread's row never draws,
+    /// and "Bypass permissions". At the narrowest nothing is pushed out, and the button and the permission are
+    /// whole. The model gives way, as the row's order says: "Default model" is 43 pt of its 102.5 there.
+    @Test func aHiddenQuestionKeepsItsPlaceBesideTheLongestChoices() async throws {
+      let model = try await modelWithAHiddenQuestion { thread in
+        thread.connectionId = "claude-1"
+        thread.context = "/work/" + String(repeating: "a-very-long-folder-name-", count: 5)
+        thread.permission = "bypassPermissions"
+      }
+      let detail = try #require(model.detail)
+      let ids = ["async-question-chip", "picker-provider", "picker-model", "picker-permission"]
+      var widths: [CGFloat: [CGFloat]] = [:]
+      for width in [LLA.Metrics.column, InspectorState.detailFloor] {
+        let screen = HostedScreen(
+          ComposerView(model: model, detail: detail), size: CGSize(width: width, height: 240))
+        defer { screen.close() }
+        try await screen.until("the row") { ids.allSatisfy { screen.has($0) } }
+        #expect(!screen.has("picker-place"))
+        #expect(screen.value("picker-permission") == "Bypass permissions")
+        let frames = try ids.map { try #require(screen.frame($0)) }
+        for (left, right) in zip(frames, frames.dropFirst()) {
+          #expect(left.maxX <= right.minX + 0.5, "\(width): \(frames)")
+          #expect(abs(left.midY - right.midY) < 1, "\(width): \(frames)")
+        }
+        #expect(frames[0].minX >= LLA.Metrics.margin - 0.5)
+        #expect(frames[3].maxX <= width - LLA.Metrics.margin + 0.5)
+        widths[width] = frames.map(\.width)
+      }
+      let wide = try #require(widths[LLA.Metrics.column])
+      let narrow = try #require(widths[InspectorState.detailFloor])
+      #expect(abs(wide[0] - narrow[0]) < 0.5, "The button is whole: \(wide), \(narrow)")
+      #expect(abs(wide[3] - narrow[3]) < 0.5, "The permission is whole: \(wide), \(narrow)")
       await model.disconnect()
     }
 
