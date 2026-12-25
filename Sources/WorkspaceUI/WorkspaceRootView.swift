@@ -16,8 +16,6 @@ public struct WorkspaceRootView: View {
   }
 
   #if os(macOS)
-    /// The least width the shell asks for: wider while its right panel is open.
-    @State private var minimumWidth = MinimumWindowWidthKey.defaultValue
     /// This window's popover beside its thread list.
     @State private var peek = SidebarPeek()
   #endif
@@ -28,10 +26,9 @@ public struct WorkspaceRootView: View {
       #if os(macOS)
         .environment(peek)
         .modifier(ImportPresenter(model: model))
-        .onPreferenceChange(MinimumWindowWidthKey.self) { minimumWidth = $0 }
-        // The window's content minimum: the scene's content-minimum sizing widens a window too narrow
-        // for an opened panel, and leaves it alone when the panel closes.
-        .frame(minWidth: minimumWidth, minHeight: LLA.Metrics.minimumWindow.height)
+        // The window's content minimum, the same whichever columns show.
+        .frame(minWidth: WindowColumns.minimumWindow.width, minHeight: WindowColumns.minimumWindow.height)
+        .modifier(WindowChromeHost())
       #endif
   }
 }
@@ -51,15 +48,30 @@ struct RootScreenView: View {
           .background(LLA.Color.bg)
           .modifier(WorkspaceWindowBackground())
           .accessibilityHidden(true)
+          .modifier(TopEdgeDragsWindow())
       case .signIn:
         SignInView(model: model)
+          .modifier(TopEdgeDragsWindow())
       case .onboarding:
         OnboardingView(model: model)
+          .modifier(TopEdgeDragsWindow())
       case .workspace:
         WorkspaceShell(model: model)
       }
     }
     .tint(LLA.Color.accent)
+  }
+}
+
+/// The Mac's window has no title bar to take hold of, so a screen with no top row of its own is dragged
+/// by its top edge. Nothing on iOS.
+private struct TopEdgeDragsWindow: ViewModifier {
+  func body(content: Content) -> some View {
+    #if os(macOS)
+      content.overlay(alignment: .top) { ChromeDragStrip().frame(height: TopRow.height) }
+    #else
+      content
+    #endif
   }
 }
 
@@ -375,8 +387,7 @@ extension EnvironmentValues {
   }
 
   // Task 5 removes.
-  /// The least width the window's content asks for: `WorkspaceShell` publishes it from its panel and
-  /// `WorkspaceRootView` applies it, so a window too narrow for an opened panel widens.
+  /// The least width `WorkspaceShell` asked for with its panel. Nothing reads it now.
   private struct MinimumWindowWidthKey: PreferenceKey {
     static let defaultValue: CGFloat = 900
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {

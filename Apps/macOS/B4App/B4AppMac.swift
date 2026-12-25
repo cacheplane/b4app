@@ -31,7 +31,7 @@ struct B4AppMac: App {
 
   var body: some Scene {
     WindowGroup("Personal Agent Workspace") {
-      // The window's minimum (900 by 600, wider while the right panel is open) is the root view's.
+      // The window's minimum (`WindowColumns.minimumWindow`) is the root view's.
       WorkspaceRootView(model: sharedModel)
         .task { CoordinatorHost.wire(sharedModel) }
         // A `b4app*://auth` callback opened outside Apple's session (a stray or replayed redirect)
@@ -39,6 +39,7 @@ struct B4AppMac: App {
         .onOpenURL { url in sharedModel.openURL(url) }
         .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
     }
+    .windowStyle(.hiddenTitleBar)
     .defaultSize(width: 1200, height: 800)
     .commands {
       // Nothing that needs an account is reachable from the menus while nobody is signed in. ⌘N, ⌘K, and ⇧⌘P

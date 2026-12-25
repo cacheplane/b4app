@@ -1,0 +1,133 @@
+#if os(macOS)
+  import AppKit
+  import SwiftUI
+  import Testing
+
+  @testable import WorkspaceUI
+
+  /// The Mac window's own chrome: its hidden title bar, the empty toolbar that leaves for full screen,
+  /// and the strip that drags the window.
+  @Suite(.serialized) @MainActor struct WindowChromeTests {
+    /// Answers the double-click setting itself: a real suite also reads this Mac's global setting.
+    private nonisolated final class Setting: UserDefaults {
+      nonisolated(unsafe) var value: String?
+      override func string(forKey key: String) -> String? {
+        key == "AppleActionOnDoubleClick" ? value : nil
+      }
+    }
+
+    private func setting(_ value: String?) throws -> UserDefaults {
+      let defaults = try #require(Setting(suiteName: "b4app.tests.window-chrome"))
+      defaults.value = value
+      return defaults
+    }
+
+    @MainActor private final class FullScreenSeen { var value: Bool? }
+
+    private struct Probe: View {
+      let seen: FullScreenSeen
+      @Environment(\.windowIsFullScreen) private var isFullScreen
+      var body: some View {
+        Color.clear.onChange(of: isFullScreen, initial: true) { _, value in seen.value = value }
+      }
+    }
+
+    private func withWindow(
+      seen: FullScreenSeen = FullScreenSeen(), _ body: (NSWindow) async throws -> Void
+    ) async throws {
+      let window = NSWindow(
+        contentRect: CGRect(x: 0, y: 0, width: 800, height: 600),
+        styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+      window.isReleasedWhenClosed = false
+      defer { window.close() }
+      window.contentView = NSHostingView(rootView: Probe(seen: seen).modifier(WindowChromeHost()))
+      try await turns(window)
+      try await body(window)
+    }
+
+    private func turns(_ window: NSWindow) async throws {
+      for _ in 0..<8 {
+        window.contentView?.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(5))
+      }
+    }
+
+    @Test func theDoubleClickFollowsTheSystemsSetting() throws {
+      #expect(TitleBarDoubleClick.read(try setting("Maximize")) == .zoom)
+      #expect(TitleBarDoubleClick.read(try setting("Minimize")) == .minimize)
+      #expect(TitleBarDoubleClick.read(try setting("None")) == .none)
+      #expect(TitleBarDoubleClick.read(try setting(nil)) == .zoom)
+    }
+
+    @Test func aHostedWindowHasAnEmptyUnifiedToolbarAndFullSizeContent() async throws {
+      try await withWindow { window in
+        #expect(window.styleMask.contains(.fullSizeContentView))
+        #expect(window.titlebarAppearsTransparent)
+        #expect(window.titleVisibility == .hidden)
+        #expect(window.toolbar?.items.isEmpty == true)
+        #expect(window.toolbarStyle == .unified)
+        #expect(window.titlebarSeparatorStyle == .none)
+      }
+    }
+
+    @Test func theToolbarLeavesForFullScreenAndReturns() async throws {
+      try await withWindow { window in
+        NotificationCenter.default.post(name: NSWindow.willEnterFullScreenNotification, object: window)
+        #expect(window.toolbar == nil)
+        NotificationCenter.default.post(name: NSWindow.willExitFullScreenNotification, object: window)
+        #expect(window.toolbar?.items.isEmpty == true)
+        #expect(window.toolbarStyle == .unified)
+      }
+    }
+
+    @Test func theContentIsToldOfItsOwnWindowsFullScreen() async throws {
+      let seen = FullScreenSeen()
+      try await withWindow(seen: seen) { window in
+        #expect(seen.value == false)
+        NotificationCenter.default.post(name: NSWindow.didEnterFullScreenNotification, object: NSWindow())
+        try await turns(window)
+        #expect(seen.value == false)
+        NotificationCenter.default.post(name: NSWindow.didEnterFullScreenNotification, object: window)
+        try await turns(window)
+        #expect(seen.value == true)
+        NotificationCenter.default.post(name: NSWindow.didExitFullScreenNotification, object: window)
+        try await turns(window)
+        #expect(seen.value == false)
+      }
+    }
+
+    /// What a press on the strip did, with the window's own actions replaced.
+    private func press(clicks: Int, setting value: String?) throws -> [String] {
+      let window = NSWindow(
+        contentRect: CGRect(x: 0, y: 0, width: 200, height: 52),
+        styleMask: [.titled, .miniaturizable, .resizable], backing: .buffered, defer: false)
+      window.isReleasedWhenClosed = false
+      defer { window.close() }
+      var done: [String] = []
+      let defaults = try setting(value)
+      let handle = ChromeDragStrip.Handle()
+      handle.doubleClick = { TitleBarDoubleClick.read(defaults) }
+      handle.drag = { _, _ in done.append("drag") }
+      handle.zoom = { _ in done.append("zoom") }
+      handle.minimize = { _ in done.append("minimize") }
+      window.contentView = handle
+      #expect(!handle.mouseDownCanMoveWindow)
+      let event = try #require(
+        NSEvent.mouseEvent(
+          with: .leftMouseDown, location: CGPoint(x: 100, y: 26), modifierFlags: [], timestamp: 0,
+          windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1))
+      handle.mouseDown(with: event)
+      return done
+    }
+
+    @Test func aSinglePressDragsTheWindow() throws {
+      #expect(try press(clicks: 1, setting: "Maximize") == ["drag"])
+    }
+
+    @Test func aDoublePressDoesWhatTheSettingSays() throws {
+      #expect(try press(clicks: 2, setting: nil) == ["zoom"])
+      #expect(try press(clicks: 2, setting: "Minimize") == ["minimize"])
+      #expect(try press(clicks: 2, setting: "None") == [])
+    }
+  }
+#endif
