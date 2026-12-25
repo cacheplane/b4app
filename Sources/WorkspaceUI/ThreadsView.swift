@@ -98,13 +98,8 @@ struct ThreadDetailView: View {
       .navigationTitle(thread.title.isEmpty ? "Untitled" : thread.title)
     #endif
     .task(id: thread.id) { await model.openShownThread(id: thread.id) }
-    .toolbar {
-      #if os(macOS)
-        // At the trailing edge: the bar has no title to push them there, and its middle is the
-        // command centre's.
-        ToolbarSpacer(.flexible)
-        ToolbarItemGroup { threadActions }
-      #else
+    #if os(iOS)
+      .toolbar {
         // One overflow menu on the phone, so the inline title keeps the bar's width (HIG, Toolbars:
         // the most important items in the bar, the rest in a More menu). The Background capsule leads
         // it as a glass shape of its own, while the open thread holds task rows.
@@ -114,10 +109,10 @@ struct ThreadDetailView: View {
         }
         ToolbarItem {
           Menu("Thread actions", systemImage: "ellipsis") { threadActions }
-            .accessibilityIdentifier("thread-actions")
+          .accessibilityIdentifier("thread-actions")
         }
-      #endif
-    }
+      }
+    #endif
     .alert("Rename thread", isPresented: $renaming) {
       TextField("Title", text: $newTitle)
       Button("Rename") { Task { await model.updateThread(id: thread.id, title: newTitle) } }
@@ -160,7 +155,8 @@ struct ThreadDetailView: View {
       reveal: model.transcriptReveal)
   }
 
-  /// Rename, Pin, Archive, Delete: toolbar buttons on the Mac, the overflow menu's items on the phone.
+  /// Rename, Pin, Archive, Delete: the overflow menu's items on the phone. The Mac draws none of them
+  /// yet: its window's toolbar stays empty (`WindowChromeHost`).
   @ViewBuilder private var threadActions: some View {
     Button("Rename", systemImage: "pencil") {
       newTitle = thread.title

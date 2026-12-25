@@ -1,7 +1,7 @@
 import Foundation
 
 /// One Mac window's right panel: open or closed, which pane it shows, and how wide it is. Kept per
-/// window by `WorkspaceShell` and stored on this device under `key` on every change, so a new window
+/// window by `ChromeState` and stored on this device under `key` on every change, so a new window
 /// and the next launch open as the last-changed window was left. Never synced.
 struct InspectorState: Codable, Equatable {
   var isOpen = false
@@ -49,16 +49,6 @@ struct InspectorState: Codable, Equatable {
 #if os(macOS)
   import AppKit
   import SwiftUI
-
-  /// One window's `InspectorState`, held by `WorkspaceShell` as a `StateObject`, whose autoclosure runs
-  /// once per shell: the stored state is decoded when the window first appears, not on every `init`.
-  final class InspectorStore: ObservableObject {
-    @Published var state: InspectorState
-
-    init(preferences: any LocalPreferences) {
-      state = InspectorState.load(from: preferences)
-    }
-  }
 
   /// Which window takes the palette's "Show Background Tasks": the one in front, that is the key
   /// window or the window a key panel hangs from. The palette is a child panel that takes the keyboard

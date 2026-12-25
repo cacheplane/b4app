@@ -1,0 +1,271 @@
+#if os(macOS)
+  import AppKit
+  import SwiftUI
+  import WorkspaceProtocol
+
+  /// The Mac's workspace window: the thread list, the thread and the Background panel as three columns, each
+  /// from the window's top edge to its bottom with a top row of its own (`TopRow`). `WindowColumns` decides
+  /// which sides show and how wide each column is; this only draws it.
+  struct MacShell: View {
+    @Bindable var model: WorkspaceModel
+    /// This window's sides. Read from this device's preferences when the shell first appears, and stored
+    /// on every change, so a new window opens as the last-changed one was left.
+    @State private var chrome: ChromeState
+    /// Where the search is, for the palette that opens over it.
+    @State private var commandCenter = CommandCenterAnchor()
+    /// This window, so the palette's "Show Background Tasks" opens the panel in the window it was run over.
+    @State private var hostWindow = HostWindow()
+    @Environment(SidebarPeek.self) private var peek: SidebarPeek?
+    @Environment(\.workspaceStatusBanner) private var statusBanner
+    @Environment(\.appearsActive) private var appearsActive
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openURL) private var openURL
+    @Environment(\.openSettings) private var openSettings
+
+    init(model: WorkspaceModel) {
+      self.model = model
+      _chrome = State(initialValue: ChromeState(preferences: model.preferences))
+    }
+
+    var body: some View {
+      GeometryReader { proxy in
+        let size = proxy.size
+        columns(WindowColumns.resolve(chrome.input(width: size.width)), in: size)
+          // The palette's "Show Background Tasks": the window in front opens its panel on "tasks". The model
+          // has already selected and opened the request's thread, so the panel shows that thread's tasks. The
+          // palette still has the keyboard as the command runs, so this window is the key panel's parent.
+          .onChange(of: model.backgroundRequest) { _, request in
+            guard request != nil,
+              BackgroundRequestWindow.takes(hostWindow.window, keyWindow: NSApp.keyWindow)
+            else { return }
+            chrome.inspector.paneId = "tasks"
+            chrome.open(.right, windowWidth: size.width)
+          }
+      }
+      .modifier(WorkspaceWindowBackground())
+      // Over the columns: a row's popover stands beside the sidebar, above the thread.
+      .overlay {
+        if let peek { SidebarPopoverLayer(model: model, peek: peek) }
+      }
+      .background(HostWindowReader(host: hostWindow))
+      .modifier(DetailVisibility(model: model, detailColumnShown: true))
+      .onDisappear { model.isDetailOnScreen = false }
+      // "Add your iPhone", once after a new account's onboarding (sign-in plan, Task 12).
+      .sheet(isPresented: $model.showAddPhone) { AddPhoneView(model: model) }
+      // The palette, in a panel of its own over the window: a small window does not cut it, and it
+      // can be dragged, and opens where it was last left.
+      .background(
+        FloatingPanel(
+          isPresented: model.showSearch,
+          size: CGSize(width: MacPalette.width, height: MacPalette.fullHeight),
+          placement: .top(MacPalette.topOffset), cornerRadius: MacPalette.radius, continuousCorners: false,
+          draggable: true,
+          // Where it was last left on this Mac, from where it would open otherwise.
+          offset: PalettePlace.offset(in: model.preferences),
+          remember: { PalettePlace.remember($0, in: model.preferences) },
+          // Over the search, the palette's field where the search was.
+          over: { [commandCenter] in commandCenter.frameOnScreen }, overInset: MacPalette.fieldHeight / 2,
+          dismiss: { model.dismissPalette() }
+        ) {
+          PaletteView(model: model, floating: true)
+        }
+      )
+      .environment(\.floatsPalettes, true)
+      .onChange(of: model.settingsRequest) { openSettings() }
+      // A join or leave from the CLI, or a name the hub answered late, shows when the window is back.
+      .onChange(of: appearsActive) { _, active in if active { Task { await model.refreshAccount() } } }
+      .onChange(of: model.pendingLoginURL) { _, url in
+        guard let url else { return }
+        openURL(url)
+        model.pendingLoginURL = nil
+      }
+    }
+
+    // MARK: Columns
+
+    /// The columns side by side. A side that does not show stands just outside the window: the list always,
+    /// so it keeps its pressed tile, collapsed projects and scroll position, and the panel while it is
+    /// wanted.
+    private func columns(_ columns: WindowColumns, in size: CGSize) -> some View {
+      let leftShown = columns.left != nil
+      let rightShown = columns.right != nil
+      let left = columns.left ?? WindowColumns.clamp(CGFloat(chrome.sidebar.width), .left)
+      let right = columns.right ?? WindowColumns.clamp(CGFloat(chrome.inspector.width), .right)
+      return ZStack(alignment: .topLeading) {
+        sidebar(windowWidth: size.width)
+          .environment(\.sidebarShown, leftShown)
+          .modifier(SideColumn(rule: .trailing, identifier: "sidebar-column", shown: leftShown))
+          .frame(width: left, height: size.height)
+          .offset(x: leftShown ? 0 : -left)
+
+        middle(columns, windowWidth: size.width)
+          .frame(width: columns.middle, height: size.height)
+          .background(LLA.Color.bg)
+          .accessibilityElement(children: .contain)
+          .accessibilityIdentifier("thread-column")
+          .offset(x: columns.left ?? 0)
+
+        if chrome.inspector.isOpen {
+          background(shown: rightShown, windowWidth: size.width)
+            .modifier(SideColumn(rule: .leading, identifier: "inspector-panel", shown: rightShown))
+            .frame(width: right, height: size.height)
+            .offset(x: rightShown ? size.width - right : size.width)
+            .transition(.offset(x: right))
+        }
+      }
+      .frame(width: size.width, height: size.height, alignment: .topLeading)
+      .animation(motion, value: [leftShown, rightShown])
+      .onChange(of: columns, initial: true) { old, new in
+        chrome.resolved(new)
+        if old != new { peek?.hover.dismiss() }
+      }
+    }
+
+    /// A side's slide, and the middle's with it: only when a side opens, closes, gives way or comes back.
+    /// None while the window is resized by hand, which moves the columns itself.
+    private var motion: Animation? {
+      let resizing = hostWindow.window?.inLiveResize ?? false
+      return reduceMotion || resizing ? nil : .easeInOut(duration: 0.22)
+    }
+
+    private func sidebar(windowWidth: CGFloat) -> some View {
+      VStack(spacing: 0) {
+        SidebarTopRow(model: model) { chrome.toggle(.left, windowWidth: windowWidth) }
+        SidebarView(model: model)
+      }
+    }
+
+    private func middle(_ columns: WindowColumns, windowWidth: CGFloat) -> some View {
+      VStack(spacing: 0) {
+        ThreadTopRow(
+          model: model, width: columns.middle, leftShown: columns.left != nil,
+          rightShown: columns.right != nil, anchor: commandCenter
+        ) { chrome.toggle($0, windowWidth: windowWidth) }
+        ThreadsView(model: model)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .safeAreaInset(edge: .top, spacing: 0) { statusBanner?() }
+      }
+    }
+
+    private func background(shown: Bool, windowWidth: CGFloat) -> some View {
+      VStack(spacing: 0) {
+        InspectorTopRow(model: model, paneId: chrome.inspector.paneId) {
+          chrome.toggle(.right, windowWidth: windowWidth)
+        }
+        .background { ChromeDragStrip() }
+        InspectorPanel(model: model, state: $chrome.inspector, isOnScreen: shown && appearsActive)
+      }
+    }
+  }
+
+  /// A side's face: its background, its rule on its inner edge, and out of reach while it does not show.
+  private struct SideColumn: ViewModifier {
+    let rule: HorizontalEdge
+    let identifier: String
+    let shown: Bool
+
+    func body(content: Content) -> some View {
+      content
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(LLA.Color.surface)
+        .overlay(alignment: rule == .leading ? .leading : .trailing) {
+          Rectangle().fill(LLA.Color.rule).frame(width: LLA.Metrics.panelRule).allowsHitTesting(false)
+        }
+        .disabled(!shown)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(identifier)
+        .accessibilityHidden(!shown)
+    }
+  }
+
+  // MARK: Top rows
+
+  /// Over the thread list: room for the traffic lights, then view options, new thread and the list's own
+  /// toggle at the end.
+  private struct SidebarTopRow: View {
+    let model: WorkspaceModel
+    let hide: () -> Void
+    @Environment(\.windowIsFullScreen) private var isFullScreen
+
+    var body: some View {
+      HStack(spacing: TopRow.gap) {
+        Spacer(minLength: 0)
+        ForEach(TopBarButton.sidebar, id: \.self) { TopBarButtonView(model: model, button: $0) }
+        SidebarToggle(isShown: true, action: hide)
+      }
+      .padding(.leading, isFullScreen ? TopRow.edge : TopRow.lights)
+      .padding(.trailing, TopRow.edge)
+      .frame(height: TopRow.height)
+      .background { ChromeDragStrip() }
+    }
+  }
+
+  /// Over the thread: the search, centred on the column, and the toggle of each side that does not show.
+  /// New thread stands beside the list's.
+  private struct ThreadTopRow: View {
+    let model: WorkspaceModel
+    let width: CGFloat
+    let leftShown: Bool
+    let rightShown: Bool
+    let anchor: CommandCenterAnchor
+    let toggle: (WindowColumns.Side) -> Void
+    @Environment(\.windowIsFullScreen) private var isFullScreen
+    /// The right toggle's width, which its count widens.
+    @State private var inspectorToggle = TopBarButton.side
+
+    private var searchWidth: CGFloat {
+      TopRow.searchWidth(
+        middle: width, leading: TopRow.leading(leftShown: leftShown, fullScreen: isFullScreen),
+        trailing: TopRow.trailing(rightShown: rightShown, toggle: inspectorToggle))
+    }
+
+    var body: some View {
+      ZStack {
+        if !leftShown {
+          HStack(spacing: TopRow.gap) {
+            SidebarToggle(isShown: false) { toggle(.left) }
+            TopBarButtonView(model: model, button: .newThread)
+          }
+          .padding(.leading, isFullScreen ? TopRow.edge : TopRow.lights)
+          .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        CommandCenterButton(model: model)
+          .background { CommandCenterAnchorReader(anchor: anchor) }
+          .frame(width: searchWidth)
+        if !rightShown {
+          InspectorButton(model: model, isOpen: false) { toggle(.right) }
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { inspectorToggle = $0 }
+            .padding(.trailing, TopRow.edge)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+      }
+      .frame(width: width, height: TopRow.height)
+      .background { ChromeDragStrip() }
+    }
+  }
+
+  /// The thread list's toggle, in its own top row while it shows and at the start of the middle's while it
+  /// does not.
+  struct SidebarToggle: View {
+    let isShown: Bool
+    let action: () -> Void
+
+    static let glyph = "sidebar.leading"
+
+    static func help(isShown: Bool) -> String { isShown ? "Hide Sidebar" : "Show Sidebar" }
+
+    var body: some View {
+      Button(action: action) {
+        Image(systemName: Self.glyph)
+          .foregroundStyle(isShown ? LLA.Color.ink : LLA.Color.muted)
+          .frame(width: TopBarButton.side, height: TopBarButton.side)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.borderless)
+      .tint(isShown ? LLA.Color.ink : LLA.Color.muted)
+      .help(Self.help(isShown: isShown))
+      .accessibilityLabel(Self.help(isShown: isShown))
+      .accessibilityIdentifier("sidebar-toggle")
+    }
+  }
+#endif

@@ -13,7 +13,7 @@ enum TaskBadge: Equatable {
     return .plain
   }
 
-  /// What VoiceOver says after "Background tasks", on the Mac's button and the iPhone's capsule.
+  /// What VoiceOver says after the name of the Mac's button and of the iPhone's capsule.
   var accessibilityValue: String? {
     switch self {
     case .running(let count): "\(count) running"

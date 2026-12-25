@@ -122,6 +122,24 @@
       }
     }
 
+    /// The title bar leaves the content no safe area: a scroll view that touched one would reach up over the
+    /// top row and take its presses.
+    @Test func theTitleBarLeavesNoSafeArea() async throws {
+      try await withWindow { window in
+        let content = try #require(window.contentView)
+        #expect(window.contentLayoutRect.maxY < window.frame.height, "no title bar to allow for")
+        #expect(content.safeAreaInsets.top == 0)
+        for name in [
+          NSWindow.willEnterFullScreenNotification, NSWindow.didEnterFullScreenNotification,
+          NSWindow.willExitFullScreenNotification, NSWindow.didExitFullScreenNotification,
+        ] {
+          NotificationCenter.default.post(name: name, object: window)
+          try await turns(window)
+          #expect(content.safeAreaInsets.top == 0, "after \(name.rawValue)")
+        }
+      }
+    }
+
     @Test func aViewThatChangesWindowsForgetsTheOldOnesFullScreen() async throws {
       let seen = FullScreenSeen()
       try await withWindow(seen: seen) { window in

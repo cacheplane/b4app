@@ -137,8 +137,8 @@ public enum LLA {
       /// The iPhone's system layout margin, 16 pt, so pages line up with lists and the navigation bar.
       public static let margin: CGFloat = Space.l
     #endif
-    /// The Mac sidebar column's fixed width.
-    public static let sidebarWidth: CGFloat = 240
+    /// The Mac sidebar column's width until it is resized.
+    public static let sidebarWidth = WindowColumns.leftDefault
     /// The box a thread's state mark is drawn in, at the default text size (`ThreadMark`).
     public static let mark: CGFloat = 12
     /// A background task tile's least side, the gap between tiles, and the padding inside one.

@@ -1,8 +1,8 @@
 import SwiftUI
 import WorkspaceProtocol
 
-/// One view of the Mac's right panel. The panel draws the pane's header (`title`, its `detail` after
-/// " · ", its `actions` trailing) and, below it, its `body`, for the selected thread or none.
+/// One view of the Mac's right panel, for the selected thread or none. The column's top row draws its
+/// `title`, its `detail` after " · " and its `actions` trailing (`InspectorTopRow`); the panel its `body`.
 @MainActor protocol InspectorPane {
   var id: String { get }
   var title: String { get }
@@ -40,4 +40,18 @@ struct TasksPane: InspectorPane {
 /// The panes the right panel offers, in the order its strip shows them.
 enum InspectorPanes {
   @MainActor static let all: [any InspectorPane] = [TasksPane()]
+
+  @MainActor static func available(
+    model: WorkspaceModel, thread: ConversationThread?
+  ) -> [any InspectorPane] {
+    all.filter { $0.isAvailable(model: model, thread: thread) }
+  }
+
+  /// The pane to show for the stored `paneId`.
+  @MainActor static func chosen(
+    _ paneId: String, model: WorkspaceModel, thread: ConversationThread?
+  ) -> any InspectorPane {
+    let panes = available(model: model, thread: thread)
+    return panes.first { $0.id == paneId } ?? panes.first ?? TasksPane()
+  }
 }

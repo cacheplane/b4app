@@ -60,7 +60,7 @@ private let fakeClaude =
 
     let paletteHolder = PaletteHolder()
     let window = SnapshotWindow(rootView: SnapshotShell(model: model, paletteHolder: paletteHolder))
-    // B4APP_SNAPSHOT_ROOT=1 renders the real NavigationSplitView root on screen instead (debugging aid).
+    // B4APP_SNAPSHOT_ROOT=1 renders the real root on screen instead (debugging aid).
     if ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_ROOT"] == "1" {
       let real = SnapshotWindow(rootView: SnapshotShell(model: model, useRoot: true), onScreen: true)
       try await real.capture(to: "\(dir)/root-light.png")
@@ -95,7 +95,7 @@ private let fakeClaude =
         try await card.capture(to: "\(dir)/palette-panel-\(suffix).png")
         card.close()
       }
-      // The title bar's resting control: the card's top row, drawn flat, on the window's colour.
+      // The top row's resting control: the card's top row, drawn flat, on the window's colour.
       do {
         let rest = SnapshotWindow(
           rootView: CommandCenterButton(model: model)
@@ -1483,7 +1483,10 @@ private final class BackgroundWindow: NSWindow {
       try #require(model.detail?.backgroundTasks.count == 7)
       let state = InspectorState(isOpen: true)
       try await render("inspectorPanel-tiles", size: CGSize(width: state.width, height: 720)) {
-        InspectorPanel(model: model, state: .constant(state), isOnScreen: false)
+        VStack(spacing: 0) {
+          InspectorTopRow(model: model, paneId: state.paneId) {}
+          InspectorPanel(model: model, state: .constant(state), isOnScreen: false)
+        }
       }
 
       let emptyTransport = ScriptedTransport()
@@ -1492,14 +1495,17 @@ private final class BackgroundWindow: NSWindow {
       emptyTransport.setRead(ThreadRead.Result(thread: quiet, turns: [], items: [], requests: []))
       await empty.openThread(id: "tasks")
       try await render("inspectorPanel-empty", size: CGSize(width: state.width, height: 320)) {
-        InspectorPanel(model: empty, state: .constant(state), isOnScreen: false)
+        VStack(spacing: 0) {
+          InspectorTopRow(model: empty, paneId: state.paneId) {}
+          InspectorPanel(model: empty, state: .constant(state), isOnScreen: false)
+        }
       }
       await model.disconnect()
       await empty.disconnect()
     #endif
   }
 
-  /// The toolbar button's three faces: the working ring and a count, the glyph with a red dot (a
+  /// The right column's toggle's three faces: the working ring and a count, the glyph with a red dot (a
   /// failure first, beside a running task), and the glyph alone; closed, then open.
   @Test func inspectorButtonFaces() async throws {
     #if os(macOS)
@@ -1515,7 +1521,7 @@ private final class BackgroundWindow: NSWindow {
         for open in [false, true] {
           let name = "inspectorButton-\(face)\(open ? "-open" : "")"
           try await render(name, size: CGSize(width: 64, height: 40)) {
-            InspectorButton(model: model, state: .constant(InspectorState(isOpen: open)))
+            InspectorButton(model: model, isOpen: open) {}
               .frame(maxWidth: .infinity, maxHeight: .infinity)
           }
         }

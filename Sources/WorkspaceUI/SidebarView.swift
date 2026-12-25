@@ -2,8 +2,8 @@ import SwiftUI
 import WorkspaceProtocol
 
 /// The sidebar on both platforms: the count tiles and the list under them, from one `SidebarLayout`. On
-/// the Mac, view options, search, and new thread are icon buttons in the sidebar's top bar
-/// (`TopBarButton`), and the profile button is at the bottom. On the iPhone the profile menu leads the
+/// the Mac, view options and new thread are icon buttons in the row over it (`TopBarButton`, drawn by
+/// `MacShell`), and the profile button is at the bottom. On the iPhone the profile menu leads the
 /// navigation bar, the view-options menu and a search button (for the Search sheet) trail it, no title is
 /// drawn, and a "New thread" field sits at the bottom (D-053; the new-thread composer spec, "The iPhone").
 /// No surfaces: Connections, B4 projects, and Diagnostics live in Settings, reached from the profile menu.
@@ -41,7 +41,6 @@ struct SidebarView: View {
     /// The thread being renamed or deleted: here, since its row or card leaves when its state changes.
     @State private var alerts = ThreadAlerts()
   #else
-    @Environment(\.sidebarVisibility) private var visibility
     @Environment(SidebarPeek.self) private var peek: SidebarPeek?
   #endif
 
@@ -137,8 +136,7 @@ struct SidebarView: View {
   }
 
   #if os(macOS)
-    // A scroll view and stacks rather than `List`: inside the split view's sidebar column a List drew
-    // nothing on macOS 26 (seen in the app and reproduced by `SnapshotTests` in root mode).
+    // A scroll view and stacks rather than `List`, which the phone's swipes need and the Mac does not.
     /// The notices, the three count tiles, then the list, which scrolls as one: the error line, the cards,
     /// then the rows in the chosen arrangement (`SidebarLayout`).
     private func content(_ layout: SidebarLayout) -> some View {
@@ -162,12 +160,6 @@ struct SidebarView: View {
         .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y }) { _, _ in
           peek?.hover.dismiss()
         }
-      }
-      // The top bar: a flexible space after the traffic lights, then view options, search, and new
-      // thread; the system's sidebar toggle follows.
-      .toolbar {
-        ToolbarSpacer(.flexible)
-        TopBarItems(model: model, buttons: TopBarButton.sidebar(visibility))
       }
     }
 

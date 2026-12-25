@@ -88,14 +88,15 @@ struct ArrivalTraceFrame: Equatable {
 private struct ArrivalTraceModifier: ViewModifier {
   let arrival: Arrival?
   let reduceMotion: Bool
+  @Environment(\.sidebarShown) private var sidebarShown
   /// The arrival whose 10 s have run out; the row stops drawing it before the model is asked again.
   @State private var ended: Arrival?
 
   func body(content: Content) -> some View {
     let live = arrival == ended ? nil : arrival
-    // Always the same timeline, paused when nothing is arriving, so a trace starting or ending does
+    // Always the same timeline, paused when nothing is arriving or the Mac's sidebar is hidden, so a trace starting or ending does
     // not rebuild the row (and restart its mark's motion).
-    TimelineView(.animation(minimumInterval: nil, paused: live == nil)) { context in
+    TimelineView(.animation(minimumInterval: nil, paused: live == nil || !sidebarShown)) { context in
       let frame =
         live.map {
           ArrivalTraceFrame(
