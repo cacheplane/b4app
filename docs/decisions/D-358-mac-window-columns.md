@@ -15,6 +15,8 @@
 
     So D-216's note that a view drawn into the title bar takes no clicks holds only while a toolbar item is there. In the app, unlike the throwaway, AppKit left the returned toolbar hidden and the lights at 16 pt after full screen; `WindowChromeHost` shows it again once the window is back.
   - **Dragging the window** is AppKit's (`ChromeDragStrip` calls `performDrag(with:)`, and a double click follows the system's setting), built so from the start: the owner's hand check of the throwaway had not happened when building began.
+  - **No window tabs.** The system's tab bar hangs from the title bar, whose height we take off the content, so it would cover what is under the top rows. `WindowChromeHost` disallows tabbing.
+  - **Dividers.** A press that moves no more than 2 pt sideways is a click and changes no width, so a hand's jitter neither replaces a squeezed side's chosen width nor undoes a double click's reset.
   - **What it amends.** D-053: the sidebar's fixed 240 pt and its place in the system's toolbar. D-216: the search's floating panel (`CommandCenterPresenter`), its centring on the window and its absence in full screen. D-307: the window's minimum following the panel, the panel's own header, and "never by itself" to this extent: a panel the owner left wanted returns when there is room. No task opens it. D-343's 24 columns on the Mac: a card's command now wraps to the sidebar's width by the phone's rule.
   - **Calls made while building, which the owner has not seen.**
     - A side that gives way or returns while the window is resized does not slide. macOS counts a zoom and full screen as resizing, so there it does not slide either.

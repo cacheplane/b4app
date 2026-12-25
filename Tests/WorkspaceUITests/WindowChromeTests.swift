@@ -70,6 +70,13 @@
       }
     }
 
+    /// A tab bar would hang from the title bar, whose height is taken off the content, and cover it.
+    @Test func theWindowTakesNoTabs() async throws {
+      try await withWindow { window in
+        #expect(window.tabbingMode == .disallowed)
+      }
+    }
+
     @Test func theToolbarLeavesForFullScreenAndReturns() async throws {
       try await withWindow { window in
         NotificationCenter.default.post(name: NSWindow.willEnterFullScreenNotification, object: window)

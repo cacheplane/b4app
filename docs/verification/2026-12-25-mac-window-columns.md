@@ -41,18 +41,19 @@ The smoke harness (the real `WorkspaceRootView` over the fixture host) was opene
 | The divider drags | Yes, with a 203-row thread open: 100 pt to the right gave 340, and a double click 240 again. **Its smoothness and its cursor were not seen** |
 | ••• is level with the title | Yes, both centred at 85 pt |
 | ••• opens, and Rename and Delete raise their alerts | Yes; the items were chosen in code from the open menu |
-| The View menu | "Hide Sidebar" ⌃⌘S and "Show Background" ⌃⌘I, one sidebar item, and the system's tab and full-screen items. This is the harness's copy of `ViewMenuCommands`; **the shipped app's own was not opened** |
+| The View menu | "Hide Sidebar" ⌃⌘S and "Show Background" ⌃⌘I, one sidebar item, and the system's tab and full-screen items (seen before tabs were disallowed, below; the menu has not been looked at since). This is the harness's copy of `ViewMenuCommands`; **the shipped app's own was not opened** |
 | Sides give way and return | Yes: at 900 with both wanted the panel gave way, came in when the sidebar was hidden, was there in full screen and gone after it. Opening it at 1200 left the window's size alone |
 
 ### Found
 
 - **Fixed: the traffic lights came back 16 pt down after full screen, instead of 26.** AppKit left the returned toolbar hidden, which the design's throwaway app had not shown. `WindowChromeHost` now shows it once the window has left full screen; `WindowChromeTests.theToolbarIsShownAgainAfterFullScreen` fails without the line.
+- **Fixed after the branch's review, by tests only; nobody has looked at them on the screen.** The system's tab bar would have covered the content, so the window takes no tabs (`WindowChromeTests.theWindowTakesNoTabs`). A click on a divider with a point of travel changed the side's chosen width, and on a double click undid the reset: up to 2 pt sideways is now a click (`ColumnDividerTests`). The View menu was given new actions at every step of a resize, and now only when a side comes or goes (`MacShellTests.aResizeAloneGivesTheMenuNothingNew`).
 - Not fixed, small: the cut tile label and search prompt above.
 
 ### For the owner
 
 1. Click every top-row button and the search, in a window and in full screen. **If a button does not answer, stop: the design goes back to be decided again.**
-2. Drag the window by the empty top row, and double-click it.
+2. Drag the window by the empty top row, and double-click it, in full screen too.
 3. Drag both dividers with a long thread open, looking at the cursor. At about 1,000 pt with both sides open, narrow the left and widen it again: it may stay at 220.
 4. Toggle both sides and watch the slide, then with Reduce Motion on.
 5. Run `./Scripts/test-macos-smoke.sh SDK_STAT_CACHE_ENABLE=NO` and give the password it asks for; or CI's run is its first. Without that setting the first build here hung on `clang-stat-cache`; it built only with it.

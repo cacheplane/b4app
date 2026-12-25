@@ -66,6 +66,9 @@ extension EnvironmentValues {
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.titlebarSeparatorStyle = .none
+        // A tab bar hangs from the title bar, whose height `dropTitleBarSafeArea` takes off the content:
+        // it would cover what is under the top rows.
+        window.tabbingMode = .disallowed
         if window.styleMask.contains(.fullScreen) {
           window.toolbar = nil
         } else {

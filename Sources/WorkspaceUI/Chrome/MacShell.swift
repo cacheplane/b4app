@@ -4,10 +4,20 @@
   import WorkspaceProtocol
 
   /// What the View menu says and does for one window's sides. The shell publishes it as the window's
-  /// focused value, so the menu acts on the window in front and is off with none.
-  public struct ChromeActions {
+  /// focused value, so the menu acts on the window in front and is off with none. Equal while the same sides
+  /// of the same window show: a resize or a divider's drag gives the menu nothing new, and another window
+  /// coming to the front does. The toggles read the window's width when called.
+  nonisolated public struct ChromeActions: Equatable {
     public let sidebarShown: Bool, backgroundShown: Bool
     public let toggleSidebar: @MainActor () -> Void, toggleBackground: @MainActor () -> Void
+
+    /// Which window's these are.
+    let window: ObjectIdentifier
+
+    public static func == (a: ChromeActions, b: ChromeActions) -> Bool {
+      a.window == b.window && a.sidebarShown == b.sidebarShown
+        && a.backgroundShown == b.backgroundShown
+    }
   }
 
   extension FocusedValues {
@@ -70,7 +80,7 @@
   /// observed: it is written as the body is read.
   @MainActor private final class DrawnSides {
     private var columns: WindowColumns?
-    private var width: CGFloat = 0
+    private(set) var width: CGFloat = 0
     private var lostKeyboard = false
 
     /// Called with each layout before it is applied.
@@ -133,9 +143,7 @@
         let _ = drawn.willDraw(resolved, width: size.width, in: hostWindow.window)
         columns(resolved, in: size)
           .focusedSceneValue(\.chromeActions, actions)
-          .onChange(
-            of: [actions.sidebarShown ? 1 : 0, actions.backgroundShown ? 1 : 0, size.width], initial: true
-          ) { offered?(actions) }
+          .onChange(of: actions, initial: true) { offered?(actions) }
           // The palette's "Show Background Tasks": the window in front opens its panel on "tasks". The model
           // has already selected and opened the request's thread, so the panel shows that thread's tasks. The
           // palette still has the keyboard as the command runs, so this window is the key panel's parent.
@@ -192,8 +200,9 @@
       let shown = WindowColumns.resolve(chrome.input(width: windowWidth))
       return ChromeActions(
         sidebarShown: shown.left != nil, backgroundShown: shown.right != nil,
-        toggleSidebar: { chrome.toggle(.left, windowWidth: windowWidth) },
-        toggleBackground: { chrome.toggle(.right, windowWidth: windowWidth) })
+        toggleSidebar: { [chrome, drawn] in chrome.toggle(.left, windowWidth: drawn.width) },
+        toggleBackground: { [chrome, drawn] in chrome.toggle(.right, windowWidth: drawn.width) },
+        window: ObjectIdentifier(chrome))
     }
 
     // MARK: Columns

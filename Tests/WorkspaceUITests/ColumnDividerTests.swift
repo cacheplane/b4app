@@ -12,6 +12,7 @@
       var width: CGFloat
       var live: CGFloat?
       var shown = true
+      var enabled = true
       var lives: [CGFloat] = []
       var commits: [CGFloat] = []
       var resets = 0
@@ -38,7 +39,9 @@
                 state.commits.append($0)
                 state.width = $0
               },
-              reset: { state.resets += 1 })
+              reset: { state.resets += 1 }
+            )
+            .disabled(!state.enabled)
           }
         }
         .frame(width: 600, height: 100)
@@ -94,15 +97,36 @@
       #expect(state.lives.allSatisfy { (220...240).contains($0) }, "\(state.lives)")
     }
 
-    @Test func aPressThatGoesNowhereCommitsNothing() async throws {
+    /// A hand moves a point or two in a click. A squeezed side is drawn under its chosen width, which a
+    /// commit here would lose.
+    @Test(arguments: [0.0, 1, -1, 2, -2])
+    func aClickWithALittleTravelMovesAndCommitsNothing(_ travel: Double) async throws {
+      let state = State(width: 280)
+      let screen = try await host(state)
+      defer { screen.close() }
+      screen.drag(from: Self.centre, by: travel)
+      try await passes(screen)
+      #expect(state.lives.isEmpty)
+      #expect(state.commits.isEmpty)
+      // The next press is a drag of its own.
+      screen.drag(from: Self.centre, by: 3)
+      try await screen.until("the drag") { !state.commits.isEmpty }
+      #expect(state.commits == [283])
+    }
+
+    /// Past the dead zone the divider follows the pointer all the way back to where the drag began.
+    @Test func aDragThatComesBackIsStillADrag() async throws {
       let state = State(width: 240)
       let screen = try await host(state)
       defer { screen.close() }
       screen.mouse(.leftMouseDown, at: Self.centre)
-      try await screen.until("the press") { state.live == 240 }
-      screen.mouse(.leftMouseUp, at: Self.centre)
-      try await screen.until("the release") { state.live == nil }
-      #expect(state.commits.isEmpty)
+      screen.mouse(.leftMouseDragged, at: Self.centre.moved(30))
+      try await screen.until("the drag") { state.live == 270 }
+      screen.mouse(.leftMouseDragged, at: Self.centre.moved(1))
+      try await screen.until("the way back") { state.live == 241 }
+      screen.mouse(.leftMouseUp, at: Self.centre.moved(1))
+      try await screen.until("the end") { state.live == nil }
+      #expect(state.commits == [241])
     }
 
     @Test func aCancelledDragCommitsNothing() async throws {
@@ -119,15 +143,38 @@
       #expect(state.commits.isEmpty)
     }
 
-    @Test func aDoubleClickResets() async throws {
+    /// The gesture is cancelled with the divider still there: what it began with is forgotten, so the next
+    /// click has its dead zone.
+    @Test func aDragCancelledInPlaceIsForgotten() async throws {
+      let state = State(width: 240)
+      let screen = try await host(state)
+      defer { screen.close() }
+      screen.mouse(.leftMouseDown, at: Self.centre)
+      screen.mouse(.leftMouseDragged, at: Self.centre.moved(30))
+      try await screen.until("the drag") { state.live == 270 }
+      state.enabled = false
+      try await screen.until("the live width to reset") { state.live == nil }
+      screen.mouse(.leftMouseUp, at: Self.centre.moved(30))
+      state.enabled = true
+      try await passes(screen)
+      screen.drag(from: Self.centre, by: 1)
+      try await passes(screen)
+      #expect(state.commits.isEmpty)
+    }
+
+    /// The second click may move a little: its drag must not commit the old width over the reset.
+    @Test(arguments: [0.0, 1, 2, -2])
+    func aDoubleClickResets(_ travel: Double) async throws {
       let state = State(width: 320)
       let screen = try await host(state)
       defer { screen.close() }
-      for count in [1, 2] {
-        screen.mouse(.leftMouseDown, at: Self.centre, clickCount: count)
-        screen.mouse(.leftMouseUp, at: Self.centre, clickCount: count)
-      }
+      screen.mouse(.leftMouseDown, at: Self.centre)
+      screen.mouse(.leftMouseUp, at: Self.centre)
+      screen.mouse(.leftMouseDown, at: Self.centre, clickCount: 2)
+      if travel != 0 { screen.mouse(.leftMouseDragged, at: Self.centre.moved(travel), clickCount: 2) }
+      screen.mouse(.leftMouseUp, at: Self.centre.moved(travel), clickCount: 2)
       try await screen.until("the reset") { state.resets == 1 }
+      try await passes(screen)
       #expect(state.commits.isEmpty)
     }
 

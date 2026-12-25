@@ -36,9 +36,11 @@
     /// Hands a shell's actions to its `Window`, which is not made yet when the shell is.
     @MainActor private final class Offers {
       private var last: ChromeActions?
+      private(set) var count = 0
       weak var window: Window? { didSet { window?.actions = last } }
       func take(_ actions: ChromeActions) {
         last = actions
+        count += 1
         window?.actions = actions
       }
     }
@@ -52,12 +54,16 @@
       let screen: HostedScreen
       /// What this window's shell last gave the View menu.
       fileprivate(set) var actions: ChromeActions?
+      private let offers = Offers()
+      /// How many times it has given it something new.
+      var offerCount: Int { offers.count }
 
       init(_ model: WorkspaceModel, width: CGFloat = 1300, active: Bool = false, titled: Bool = false) {
         self.model = model
         self.size = Size(width: width)
-        let offers = Offers()
-        let shell = Shell(model: model, size: self.size, peek: peek, active: active) { offers.take($0) }
+        let shell = Shell(model: model, size: self.size, peek: peek, active: active) { [offers] in
+          offers.take($0)
+        }
         let window = CGSize(width: 1300, height: MacShellTests.height)
         screen =
           titled
@@ -84,9 +90,9 @@
           && panel?.maxX ?? size.width == size.width
       }
 
-      /// Presses the element as VoiceOver does. The borderless buttons are AppKit's, which follow a mouse
-      /// press in a loop of their own that waits for the application's queue; what a mouse press lands on is
-      /// `hit`.
+      /// Presses the element through accessibility, as VoiceOver does: it does not show that a mouse press
+      /// reaches it. The borderless buttons are AppKit's, which follow a mouse press in a loop of their own
+      /// that waits for the application's queue; the view a mouse press would be given to is `hit`.
       func press(_ id: String) throws {
         let element = try #require(screen.element(id), "no \(id)")
         #expect(element.object.accessibilityPerformPress?() == true, "\(id) took no press")
@@ -96,7 +102,7 @@
         try await screen.until(what) { shows(left: left, right: right) }
       }
 
-      /// What a real press at `point`, from the window's top-left corner, lands on.
+      /// The view AppKit's hit testing finds at `point`, from the window's top-left corner. No press is sent.
       func hit(_ point: CGPoint) throws -> NSView? {
         let window = screen.window.window
         let content = try #require(window.contentView)
@@ -258,6 +264,9 @@
         }
       }
       try await says(first, sidebar: true, background: false)
+      try await says(second, sidebar: true, background: false)
+      // The same words, but another window's: the menu must take them when that window comes to the front.
+      #expect(try #require(first.actions) != #require(second.actions))
       try #require(first.actions).toggleSidebar()
       try await first.until("the closed sidebar", left: false, right: false)
       try await says(first, sidebar: false, background: false)
@@ -276,6 +285,28 @@
       try #require(first.actions).toggleBackground()
       try await first.until("the panel in the sidebar's place", left: false, right: true)
       try await says(first, sidebar: false, background: true)
+      await model.disconnect()
+    }
+
+    /// A resize gives the menu nothing new until a side comes or goes, and what it was given before goes by
+    /// the window's width now.
+    @Test func aResizeAloneGivesTheMenuNothingNew() async throws {
+      let model = try await ListFixture.model()
+      let window = Window(model)
+      defer { window.close() }
+      try await window.until("the sidebar", left: true, right: false)
+      try await window.screen.until("the actions") { window.actions != nil }
+      let before = window.offerCount
+      let held = try #require(window.actions)
+      for width in [1200.0, 1000, 800] {
+        window.size.width = width
+        try await window.until("\(width)", left: true, right: false)
+      }
+      #expect(window.offerCount == before)
+      // Both fitted when these were given; now the panel takes the sidebar's place.
+      held.toggleBackground()
+      try await window.until("the panel in the sidebar's place", left: false, right: true)
+      #expect(window.offerCount == before + 1)
       await model.disconnect()
     }
 
@@ -303,7 +334,7 @@
       try #require(window.actions).toggleSidebar()
       try await window.until("the closed sidebar again", left: false, right: true)
       #expect(host.firstResponder === middle)
-      // The panel's toggle button, pressed with the keyboard inside the panel.
+      // The panel's toggle button, pressed through accessibility with the keyboard inside the panel.
       try window.focus("inspector-toggle")
       try window.press("inspector-toggle")
       try await window.until("the closed panel", left: false, right: false)
@@ -434,10 +465,10 @@
       await model.disconnect()
     }
 
-    // MARK: What a press lands on
+    // MARK: Hit testing
 
     /// The top rows are where a title bar would be, and AppKit moves a window by a press on a view that lets
-    /// it: every control answers for itself, and an empty stretch is the strip's.
+    /// it: hit testing finds each control itself, and the strip in an empty stretch. No press is sent.
     @Test func theTopRowsControlsTakeTheirPressesAndTheRestDragsTheWindow() async throws {
       let model = try await ListFixture.model()
       open(left: true, right: true, in: model)
@@ -468,7 +499,7 @@
       try empty(260)
       try empty(980)
       try empty(1200)
-      // Each divider takes its own presses, at its centre over the side's rule, in the top rows too.
+      // Each divider is found at its centre over the side's rule, in the top rows too.
       for id in ["sidebar-resize", "inspector-resize"] {
         let divider = try #require(window.frame(id), "no \(id)")
         #expect(divider.width == 8, "\(id)")
