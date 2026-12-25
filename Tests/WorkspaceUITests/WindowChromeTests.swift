@@ -80,6 +80,17 @@
       }
     }
 
+    /// AppKit leaves the returned toolbar hidden, and the traffic lights 16 pt down instead of 26.
+    @Test func theToolbarIsShownAgainAfterFullScreen() async throws {
+      try await withWindow { window in
+        NotificationCenter.default.post(name: NSWindow.willEnterFullScreenNotification, object: window)
+        NotificationCenter.default.post(name: NSWindow.willExitFullScreenNotification, object: window)
+        window.toolbar?.isVisible = false
+        NotificationCenter.default.post(name: NSWindow.didExitFullScreenNotification, object: window)
+        #expect(window.toolbar?.isVisible == true)
+      }
+    }
+
     @Test func theContentIsToldOfItsOwnWindowsFullScreen() async throws {
       let seen = FullScreenSeen()
       try await withWindow(seen: seen) { window in

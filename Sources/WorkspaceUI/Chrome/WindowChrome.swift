@@ -100,7 +100,11 @@ extension EnvironmentValues {
       @objc private func willEnterFullScreen() { window?.toolbar = nil }
       @objc private func didEnterFullScreen() { publishFullScreen?(true) }
       @objc private func willExitFullScreen() { if let window { addToolbar(to: window) } }
-      @objc private func didExitFullScreen() { publishFullScreen?(false) }
+      @objc private func didExitFullScreen() {
+        // AppKit leaves the returned toolbar hidden, which puts the traffic lights 16 pt down.
+        window?.toolbar?.isVisible = true
+        publishFullScreen?(false)
+      }
     }
   }
 
