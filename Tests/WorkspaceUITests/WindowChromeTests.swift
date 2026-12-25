@@ -96,6 +96,51 @@
       }
     }
 
+    /// The whole window, its title bar's area included, since the content goes under it.
+    @Test func theWindowShrinksToItsMinimumAndNoFurther() async throws {
+      func shrunk(_ window: NSWindow) async throws -> CGSize {
+        window.setContentSize(CGSize(width: 1000, height: 800))
+        try await turns(window)
+        window.setContentSize(CGSize(width: 300, height: 300))
+        try await turns(window)
+        return window.frame.size
+      }
+      try await withWindow { window in
+        #expect(window.contentLayoutRect.height < window.frame.height, "no title bar to allow for")
+        var least = try await shrunk(window)
+        #expect(least == CGSize(width: 740, height: 600))
+        #expect(window.contentMinSize == CGSize(width: 740, height: 600))
+        // The toolbar, and so the title bar's height, goes and comes back with full screen.
+        for name in [
+          NSWindow.willEnterFullScreenNotification, NSWindow.didEnterFullScreenNotification,
+          NSWindow.willExitFullScreenNotification, NSWindow.didExitFullScreenNotification,
+        ] {
+          NotificationCenter.default.post(name: name, object: window)
+          least = try await shrunk(window)
+          #expect(least == CGSize(width: 740, height: 600), "after \(name.rawValue)")
+        }
+      }
+    }
+
+    @Test func aViewThatChangesWindowsForgetsTheOldOnesFullScreen() async throws {
+      let seen = FullScreenSeen()
+      try await withWindow(seen: seen) { window in
+        NotificationCenter.default.post(name: NSWindow.didEnterFullScreenNotification, object: window)
+        try await turns(window)
+        #expect(seen.value == true)
+        let host = try #require(window.contentView)
+        window.contentView = nil
+        let other = NSWindow(
+          contentRect: CGRect(x: 0, y: 0, width: 800, height: 600),
+          styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        other.isReleasedWhenClosed = false
+        defer { other.close() }
+        other.contentView = host
+        try await turns(other)
+        #expect(seen.value == false)
+      }
+    }
+
     /// What a press on the strip did, with the window's own actions replaced.
     private func press(clicks: Int, setting value: String?) throws -> [String] {
       let window = NSWindow(

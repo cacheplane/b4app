@@ -26,8 +26,6 @@ public struct WorkspaceRootView: View {
       #if os(macOS)
         .environment(peek)
         .modifier(ImportPresenter(model: model))
-        // The window's content minimum, the same whichever columns show.
-        .frame(minWidth: WindowColumns.minimumWindow.width, minHeight: WindowColumns.minimumWindow.height)
         .modifier(WindowChromeHost())
       #endif
   }
