@@ -125,6 +125,10 @@ public enum LLAFonts {
 public enum LLAFont {
   private static let heavy: Set<Font.Weight> = [.semibold, .bold, .heavy, .black]
 
+  /// A line's height over its size, in the bundled faces (their ascent and descent).
+  static let sansLine: CGFloat = 1.303
+  static let monoLine: CGFloat = 1.32
+
   public static func sans(
     _ size: CGFloat, weight: Font.Weight = .regular, relativeTo style: Font.TextStyle = .body
   )

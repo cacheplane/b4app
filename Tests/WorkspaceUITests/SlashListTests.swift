@@ -71,18 +71,127 @@
       #expect(tight == SlashFit(above: false, height: 100, overField: 46))
     }
 
+    // MARK: The heights
+
+    /// Lines as tall as an accessibility text size might make them.
+    private static let lines = SlashHeights.Lines(command: 40, title: 46, note: 34, heading: 41)
+    private static let standard = SlashHeights(.large, lines: lines)
+    private static let large = SlashHeights(.accessibility3, lines: lines)
+
+    /// The list as "/" opens it: the draft's three commands, which have a value, the workspace's one, and the
+    /// runtime's twelve, which have an argument.
+    private func opened(_ model: WorkspaceModel) -> SlashController {
+      let slash = SlashController(workspace: model, target: .draft)
+      slash.textChanged(from: "", to: "/")
+      return slash
+    }
+
+    @Test func aStandardTextSizeKeepsTheFixedHeights() async throws {
+      let model = try await model()
+      let sections = opened(model).sections
+      for size in DynamicTypeSize.allCases where !size.isAccessibilitySize {
+        let heights = SlashHeights(size, lines: Self.lines)
+        for item in sections.flatMap(\.items) {
+          #expect(heights.row(item) == 32)
+          #expect(heights.firstLine(item) == nil)
+        }
+        #expect(heights.heading == 28)
+        #expect(heights.underRows == 41)
+        // Eight rows (256) and three headings (84), though it lists more; the inset (16); the footer.
+        #expect(heights.full(sections) == 397)
+        // One heading and one row, the inset and the footer.
+        #expect(heights.least(sections) == 117)
+        #expect(heights.head(sections) == 36)
+      }
+      await model.disconnect()
+    }
+
+    @Test func anAccessibilityTextSizeMakesRoomForEveryLine() async throws {
+      let model = try await model()
+      let slash = opened(model)
+      let sections = slash.sections
+      #expect(sections.flatMap(\.items).contains { $0.trailing == nil })
+      for size in DynamicTypeSize.allCases where size.isAccessibilitySize {
+        let heights = SlashHeights(size, lines: Self.lines)
+        for item in sections.flatMap(\.items) {
+          // The command, its title, its value or argument where it has one, and 4 pt over and under them.
+          let expected: CGFloat = item.trailing == nil ? 94 : 128
+          #expect(heights.row(item) == expected, "\(item.id)")
+          #expect(heights.firstLine(item) == 40)
+        }
+        #expect(heights.heading == 49)
+        #expect(heights.underRows == 43)
+        // One heading and one whole row, the tallest (128), over the footer.
+        #expect(heights.least(sections) == 236)
+        #expect(heights.head(sections) == 57)
+        // The first eight rows, one of them (94) without a value, and three headings.
+        #expect(heights.full(sections) == 1196)
+      }
+      // A token lists what it matches under no heading, and leaves no room for one.
+      slash.textChanged(from: "/", to: "/tool")
+      #expect(Self.large.least(slash.sections) == 187)
+      #expect(Self.large.head(slash.sections) == 8)
+      #expect(Self.standard.least(slash.sections) == 117)
+      slash.textChanged(from: "/tool", to: "/")
+      // A value has no command: its title, and "Current" under the one in use.
+      slash.select(CommandID.draftPermission.rawValue)
+      _ = await slash.choose()
+      #expect(slash.items.contains { $0.isCurrent })
+      for item in slash.items {
+        #expect(item.command == nil && item.secondary == nil)
+        let expected: CGFloat = item.isCurrent ? 88 : 54
+        #expect(Self.large.row(item) == expected, "\(item.title)")
+        #expect(Self.large.firstLine(item) == 46)
+      }
+      await model.disconnect()
+    }
+
     // MARK: The list drawn
+
+    /// The rows are drawn at the heights the card is placed by, one under the other, at both kinds of size.
+    @Test func theRowsAreAsTallAsTheRuleSays() async throws {
+      let model = try await model()
+      for heights in [Self.standard, Self.large] {
+        let slash = opened(model)
+        let box = HeightBox(heights.full(slash.sections))
+        let screen = HostedScreen(
+          Resized(slash: slash, box: box, heights: heights).frame(maxHeight: .infinity, alignment: .bottom),
+          size: CGSize(width: 400, height: 1400))
+        defer { screen.close() }
+        try await screen.until("the list") { screen.has("slash-completions") }
+        let card = try #require(screen.frame("slash-completions"))
+        #expect(abs(card.height - box.height) < 0.5)
+        #expect(abs(card.width - 400) < 0.5)
+        // From the card's top down: the inset, then each heading and its rows.
+        var top = card.maxY - 8
+        for section in slash.sections {
+          top -= heights.heading
+          for item in section.items {
+            let spoken = "\(item.command ?? ""),"
+            let drawn = screen.elements.first {
+              $0.identifier == "slash-row" && $0.label?.hasPrefix(spoken) == true
+            }
+            let row = try #require(drawn?.frame)
+            #expect(abs(row.maxY - top) < 0.5, "\(item.id)")
+            #expect(abs(row.height - heights.row(item)) < 0.5, "\(item.id)")
+            top -= heights.row(item)
+          }
+        }
+      }
+      await model.disconnect()
+    }
 
     /// The arrow keys' row is always whole in the list, however short it is, and after it gets shorter.
     @Test func thePickedRowIsAlwaysInView() async throws {
       let model = try await model()
-      for height in [SlashCompletions.leastHeight, 220] {
-        let slash = SlashController(workspace: model, target: .draft)
-        slash.textChanged(from: "", to: "/")
+      let cases: [(SlashHeights, CGFloat?)] = [(Self.standard, nil), (Self.standard, 220), (Self.large, nil)]
+      for (heights, room) in cases {
+        let slash = opened(model)
+        let height = room ?? heights.least(slash.sections)
         #expect(slash.items.count == 16)
         let box = HeightBox(height + 100)
         let screen = HostedScreen(
-          Resized(slash: slash, box: box).frame(maxHeight: .infinity, alignment: .bottom),
+          Resized(slash: slash, box: box, heights: heights).frame(maxHeight: .infinity, alignment: .bottom),
           size: CGSize(width: 400, height: 500))
         defer { screen.close() }
         try await screen.until("the list") { screen.has("slash-completions") }
@@ -93,7 +202,7 @@
               $0.identifier == "slash-row" && $0.label?.hasPrefix(command + ",") == true
             })?.frame
           else { return false }
-          return row.maxY <= card.maxY + 0.5 && row.minY >= card.minY + PickerMetrics.footerHeight + 0.5
+          return row.maxY <= card.maxY + 0.5 && row.minY >= card.minY + heights.footer + 0.5
         }
         for _ in 0..<9 { slash.move(by: 1) }
         try await screen.until("the tenth row") { inView() }
@@ -118,7 +227,10 @@
     private struct Resized: View {
       let slash: SlashController
       let box: HeightBox
-      var body: some View { SlashCompletions(slash: slash, height: box.height, choose: {}) }
+      let heights: SlashHeights
+      var body: some View {
+        SlashCompletions(slash: slash, height: box.height, heights: heights, choose: {})
+      }
     }
 
     /// Below the field on the new-thread screen, or above it where that has more room.

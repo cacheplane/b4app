@@ -19,6 +19,8 @@ enum PickerMetrics {
   static var shape: RoundedRectangle { RoundedRectangle(cornerRadius: radius, style: .circular) }
   /// The widest a trailing value is drawn before it is cut.
   static let trailingWidth: CGFloat = 220
+  /// How small words that must stay whole are drawn, where there is no room for them, before they are cut.
+  static let leastScale: CGFloat = 0.6
 }
 
 /// What leads a row: a symbol or a mark, in a square the titles line up after.
@@ -46,14 +48,18 @@ struct PickerSymbol: View {
 /// A heading over a group of rows.
 struct PickerSectionTitle: View {
   let title: String
+  let height: CGFloat
 
-  init(_ title: String) { self.title = title }
+  init(_ title: String, height: CGFloat = PickerMetrics.sectionHeight) {
+    self.title = title
+    self.height = height
+  }
 
   var body: some View {
     Text(title).llaSmallMuted().lineLimit(1)
       .padding(.horizontal, LLA.Space.s).padding(.bottom, LLA.Space.xs)
-      .frame(maxWidth: .infinity, minHeight: PickerMetrics.sectionHeight, alignment: .bottomLeading)
-      .frame(height: PickerMetrics.sectionHeight)
+      .frame(maxWidth: .infinity, minHeight: height, alignment: .bottomLeading)
+      .frame(height: height)
       .accessibilityAddTraits(.isHeader)
   }
 }
@@ -65,6 +71,9 @@ struct PickerRow<Lead: View, Title: View>: View {
   var selected: Bool
   var highlight: Namespace.ID
   var height: CGFloat = PickerMetrics.rowHeight
+  /// Set, the row stacks its parts (the `/` list at an accessibility text size): the title, then the note, the
+  /// value and "Current" on a line under it. The lead is centred on a first line this tall.
+  var firstLine: CGFloat?
   var secondary: String?
   var trailing: String?
   var trailingFont: Font = LLAFont.caption
@@ -80,6 +89,33 @@ struct PickerRow<Lead: View, Title: View>: View {
   @ViewBuilder var title: Title
 
   var body: some View {
+    Group {
+      if let firstLine { stack(firstLine) } else { line }
+    }
+    .takesOfferedWidth()
+    .padding(.leading, LLA.Space.s + indent)
+    .padding(.trailing, LLA.Space.s)
+    .frame(height: height)
+    .selectionHighlight(selected, in: highlight)
+    .contentShape(Rectangle())
+  }
+
+  private func stack(_ firstLine: CGFloat) -> some View {
+    HStack(alignment: .top, spacing: LLA.Space.s) {
+      lead.frame(height: firstLine)
+      VStack(alignment: .leading, spacing: 0) {
+        title
+        HStack(spacing: LLA.Space.s) {
+          if let secondary { Text(secondary).llaCaption() }
+          if let trailing { value(trailing) }
+          if isCurrent { current }
+        }
+      }
+      .lineLimit(1)
+    }
+  }
+
+  private var line: some View {
     HStack(spacing: LLA.Space.s) {
       lead
       title.lineLimit(1).layoutPriority(1)
@@ -90,20 +126,25 @@ struct PickerRow<Lead: View, Title: View>: View {
       if let trailing {
         // A value or a state is short and shown whole; a path or an argument hint can be a line
         // long, and is cut before it pushes the row wider than the card.
-        let value = Text(trailing).font(trailingFont).foregroundStyle(LLA.Color.muted)
-          .lineLimit(1).truncationMode(trailingTruncation)
+        let value = value(trailing).lineLimit(1)
         if let trailingWidth {
-          value.frame(maxWidth: trailingWidth, alignment: .trailing).fixedSize(
+          let whole = value.frame(maxWidth: trailingWidth, alignment: .trailing).fixedSize(
             horizontal: true, vertical: false)
+          #if os(macOS)
+            whole
+          #else
+            // A phone's row can be narrower than the command and that limit together.
+            ViewThatFits(in: .horizontal) {
+              whole
+              value
+            }
+            .layoutPriority(2)
+          #endif
         } else {
           value
         }
       }
-      if isCurrent {
-        Text("Current").llaCaption().fixedSize()
-        Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold))
-          .foregroundStyle(LLA.Color.ink).accessibilityHidden(true)
-      }
+      if isCurrent { current }
       #if os(macOS)
         if let shortcut {
           KeyCaps(label: shortcut)
@@ -114,11 +155,16 @@ struct PickerRow<Lead: View, Title: View>: View {
           .foregroundStyle(LLA.Color.ghost).accessibilityHidden(true)
       }
     }
-    .padding(.leading, LLA.Space.s + indent)
-    .padding(.trailing, LLA.Space.s)
-    .frame(height: height)
-    .selectionHighlight(selected, in: highlight)
-    .contentShape(Rectangle())
+  }
+
+  private func value(_ trailing: String) -> some View {
+    Text(trailing).font(trailingFont).foregroundStyle(LLA.Color.muted).truncationMode(trailingTruncation)
+  }
+
+  @ViewBuilder private var current: some View {
+    Text("Current").llaCaption().fixedSize()
+    Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold))
+      .foregroundStyle(LLA.Color.ink).accessibilityHidden(true)
   }
 }
 
@@ -149,8 +195,14 @@ struct PickerHint: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    // The context beside the hints is what gives way in a narrow card, never a hint's words.
-    .fixedSize()
+    // The context beside the hints is what gives way in a narrow card, never a hint's words. On a phone
+    // they can be wider than the card itself: then they are drawn smaller before they are cut.
+    #if os(macOS)
+      .fixedSize()
+    #else
+      .minimumScaleFactor(PickerMetrics.leastScale)
+      .layoutPriority(1)
+    #endif
     .help(keys.isEmpty ? "" : HintKey.spoken(keys))
     .accessibilityLabel(keys.isEmpty ? title : "\(title), \(HintKey.spoken(keys))")
   }
@@ -164,6 +216,7 @@ struct PickerFooter<Hints: View>: View {
   /// Something asked for is still running.
   var busy = false
   var contextIdentifier = "picker-context"
+  var height: CGFloat = PickerMetrics.footerHeight
   @ViewBuilder var hints: Hints
 
   var body: some View {
@@ -179,14 +232,31 @@ struct PickerFooter<Hints: View>: View {
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .accessibilityIdentifier(contextIdentifier)
+      #if os(iOS)
+        // Left less room than a letter or two, the words would be a lone ellipsis: they are then only spoken.
+        .visualEffect { words, proxy in
+          words.opacity(proxy.size.width < proxy.size.height ? 0 : 1)
+        }
+      #endif
       hints
     }
+    .takesOfferedWidth()
     .padding(.horizontal, LLA.Space.l)
-    .frame(height: PickerMetrics.footerHeight)
+    .frame(height: height)
   }
 }
 
 extension View {
+  /// On a phone a row and the footer are as wide as the card, whatever their words need: a point too many
+  /// would widen the card past its field.
+  @ViewBuilder fileprivate func takesOfferedWidth() -> some View {
+    #if os(iOS)
+      frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+    #else
+      self
+    #endif
+  }
+
   /// The card every picker is drawn on. In a panel of its own the window draws the shadow.
   func pickerCard(shadow: Bool = true) -> some View {
     background(LLA.Color.bg, in: PickerMetrics.shape)

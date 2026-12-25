@@ -233,6 +233,9 @@ final class SlashController {
     #endif
   }
 
+  /// Which list this is: the token's commands, or one command's values.
+  var listed: String { choiceTitle ?? "/\(token)" }
+
   /// Completions are up: there is something to pick. A token nothing answers to shows nothing, and
   /// the draft is then an ordinary message.
   var isShowing: Bool { state != .closed && !items.isEmpty }
@@ -332,6 +335,8 @@ struct SlashCompletions: View {
   let slash: SlashController
   /// How tall the card is; the rows scroll inside it.
   let height: CGFloat
+  /// How tall its parts are, by the rule that placed it.
+  let heights: SlashHeights
   /// Runs a pick and applies what it does to the draft's text.
   let choose: () -> Void
   @Namespace private var highlight
@@ -343,12 +348,12 @@ struct SlashCompletions: View {
     let selected = slash.selected?.id
     VStack(alignment: .leading, spacing: 0) {
       // A runtime can list a hundred commands: the rows scroll, following the selection, and the
-      // panel never grows past `visibleRows` or the room it has (`SlashFit`).
+      // panel never grows past `SlashHeights.visibleRows` or the room it has (`SlashFit`).
       ScrollViewReader { proxy in
         ScrollView {
           VStack(alignment: .leading, spacing: 0) {
             ForEach(sections) { section in
-              if let title = section.title { PickerSectionTitle(title) }
+              if let title = section.title { PickerSectionTitle(title, height: heights.heading) }
               ForEach(section.items) { item in
                 Button {
                   slash.select(item.id)
@@ -380,7 +385,7 @@ struct SlashCompletions: View {
           .padding(.top, -Self.edge)
         }
         .scrollBounceBehavior(.basedOnSize)
-        .frame(height: max(height - Self.footerHeight - Self.edge, 0))
+        .frame(height: max(height - heights.underRows - Self.edge, 0))
         .padding(.top, Self.edge)
         .onChange(of: selected) { _, id in
           if byPointer { byPointer = false } else if let id { proxy.scrollTo(id) }
@@ -389,10 +394,14 @@ struct SlashCompletions: View {
         .onChange(of: height) {
           if let picked = slash.selection { proxy.scrollTo(picked) }
         }
+        // With stacked rows a phone's card can reach under the navigation bar by its heading. Another list
+        // starts at its top there: one left scrolled, even by less than a row, hides its first under the bar.
+        .id(heights.stacks ? slash.listed : nil)
       }
       Hairline()
       PickerFooter(
-        context: slash.context, isFailure: slash.failure != nil, contextIdentifier: "slash-context"
+        context: slash.context, isFailure: slash.failure != nil, contextIdentifier: "slash-context",
+        height: heights.footer
       ) {
         if let primary = slash.selected?.primary {
           PickerHint(primary, keys: [.return], strong: true, action: choose)
@@ -406,53 +415,33 @@ struct SlashCompletions: View {
     .accessibilityIdentifier("slash-completions")
   }
 
-  static let visibleRows = 8
-  static var rowHeight: CGFloat { max(LLA.Metrics.row, PickerMetrics.rowHeight) }
-
   /// The rows scroll under the card's top edge line, never on it: on iOS a scroll view that touches the
   /// navigation bar's edge reaches on under the bar.
   private static let edge: CGFloat = 1
 
-  /// The hairline and the footer under the rows.
-  private static let footerHeight = 1 + PickerMetrics.footerHeight
-
-  /// The whole card's height with room to spare, for placing it before it is drawn: its rows and
-  /// headings, up to `visibleRows` rows under three headings (the thread's commands, the workspace's
-  /// and the runtime's), and its footer.
-  static func fullHeight(_ sections: [SlashController.Section]) -> CGFloat {
-    let rows = CGFloat(sections.reduce(0) { $0 + $1.items.count })
-    let headings = CGFloat(sections.filter { $0.title != nil }.count)
-    let most = CGFloat(visibleRows) * rowHeight + 3 * PickerMetrics.sectionHeight
-    return min(rows * rowHeight + headings * PickerMetrics.sectionHeight, most) + 2 * PickerMetrics.inset
-      + footerHeight
-  }
-
-  /// The least the card is cut to: one heading and one whole row over the footer, so the first command
-  /// can always be read and picked.
-  static var leastHeight: CGFloat {
-    PickerMetrics.sectionHeight + rowHeight + 2 * PickerMetrics.inset + footerHeight
-  }
-
-  /// What stands over the first row: the card's inset and a heading.
-  static func headHeight(_ sections: [SlashController.Section]) -> CGFloat {
-    PickerMetrics.inset + (sections.first?.title == nil ? 0 : PickerMetrics.sectionHeight)
-  }
-
   private func row(_ item: SlashController.Item, selected: Bool) -> some View {
-    PickerRow(
-      selected: selected, highlight: highlight, height: Self.rowHeight, secondary: item.secondary,
-      trailing: item.trailing, trailingFont: item.isRuntime ? LLAFont.codeSmall : LLAFont.caption,
+    let stacked = heights.stacks
+    let layout =
+      stacked
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+      : AnyLayout(HStackLayout(spacing: LLA.Space.s))
+    return PickerRow(
+      selected: selected, highlight: highlight, height: heights.row(item), firstLine: heights.firstLine(item),
+      secondary: item.secondary, trailing: item.trailing,
+      trailingFont: item.isRuntime ? LLAFont.codeSmall : LLAFont.caption,
       isCurrent: item.isCurrent, shortcut: item.shortcut
     ) {
       if let symbol = item.symbol { PickerSymbol(name: symbol) }
     } title: {
-      HStack(spacing: LLA.Space.s) {
+      layout {
         // What is typed, in the mono face: the one part the palette's row does not have.
         if let command = item.command {
           (Text(command.prefix(item.matchedPrefix)).font(LLAFont.mono(LLAFont.scale.code, weight: .semibold))
             + Text(command.dropFirst(item.matchedPrefix)).font(LLAFont.code))
             .foregroundStyle(item.isAvailable ? LLA.Color.ink : LLA.Color.muted)
-            .frame(minWidth: 104, alignment: .leading)
+            // On a line of its own a long command is drawn smaller before it is cut.
+            .minimumScaleFactor(stacked ? PickerMetrics.leastScale : 1)
+            .frame(minWidth: stacked ? nil : 104, alignment: .leading)
             .layoutPriority(1)
         }
         Text(item.title).font(LLAFont.row)
@@ -515,17 +504,18 @@ nonisolated enum SlashPresentationKey: PreferenceKey {
 private struct SlashCompletionsLayer: View {
   let shown: SlashPresentation?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @ScaledSlashHeights private var heights
 
   var body: some View {
     GeometryReader { proxy in
       if let shown, shown.slash.isShowing {
         let field = proxy[shown.field]
+        let sections = shown.slash.sections
         let fit = SlashFit.of(
           shown.placement, field: field, screen: proxy.size.height,
-          full: SlashCompletions.fullHeight(shown.slash.sections), least: SlashCompletions.leastHeight,
-          head: SlashCompletions.headHeight(shown.slash.sections))
+          full: heights.full(sections), least: heights.least(sections), head: heights.head(sections))
         let above = fit.above
-        SlashCompletions(slash: shown.slash, height: fit.height, choose: shown.choose)
+        SlashCompletions(slash: shown.slash, height: fit.height, heights: heights, choose: shown.choose)
           .frame(width: field.width)
           .transition(
             .opacity.combined(with: .scale(scale: 0.98, anchor: above ? .bottomLeading : .topLeading))

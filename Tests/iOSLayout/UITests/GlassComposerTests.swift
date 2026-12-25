@@ -6,6 +6,8 @@ import XCTest
 final class GlassComposerTests: XCTestCase {
   private static let largestStandardText = "UICTContentSizeCategoryXXXL"
   private static let largestText = "UICTContentSizeCategoryAccessibilityXXXL"
+  /// The third of the five accessibility sizes.
+  private static let middleAccessibilityText = "UICTContentSizeCategoryAccessibilityXL"
 
   /// `size` is a content size category's name; `extra` adds to the harness's environment.
   @MainActor private func launch(
@@ -288,9 +290,6 @@ final class GlassComposerTests: XCTestCase {
 
   // MARK: A long `/` list
 
-  /// What stands under the rows inside the list's card: a hairline and the footer.
-  private static let slashFooter: CGFloat = 41
-
   /// Every row of the `/` list by its label, with its frame, in one look.
   @MainActor private func slashRows(_ app: XCUIApplication) -> [(label: String, frame: CGRect)] {
     guard let list = try? app.descendants(matching: .any)["slash-completions"].snapshot() else { return [] }
@@ -303,18 +302,26 @@ final class GlassComposerTests: XCTestCase {
     return rows
   }
 
+  @MainActor private func slashRow(_ app: XCUIApplication, _ label: String) -> XCUIElement {
+    app.buttons.matching(NSPredicate(format: "identifier == 'slash-row' AND label == %@", label)).firstMatch
+  }
+
   /// Scrolls the list towards its end (`by` negative) or its start until every row named has been wholly in
-  /// `room`, looking once at each stop. Gives the rows that never were, when the list goes no further.
+  /// `room`, looking once at each stop. Gives the rows that never were, when the list goes no further. With
+  /// `whole` false a row's middle is enough: where one row fills the room, a stop is seldom just at one.
   @MainActor private func unreached(
-    _ labels: [String], in room: CGRect, by step: CGFloat, _ app: XCUIApplication
+    _ labels: [String], in room: CGRect, whole: Bool = true, by step: CGFloat, _ app: XCUIApplication
   ) -> [String] {
     var left = labels
     var top = CGFloat.nan
     var stuck = 0
     while true {
       let rows = slashRows(app)
-      for row in rows where row.frame.minY >= room.minY - 0.5 && row.frame.maxY <= room.maxY + 0.5 {
-        left.removeAll { $0 == row.label }
+      for row in rows {
+        let seen = whole ? row.frame.minY...row.frame.maxY : row.frame.midY...row.frame.midY
+        if seen.lowerBound >= room.minY - 0.5 && seen.upperBound <= room.maxY + 0.5 {
+          left.removeAll { $0 == row.label }
+        }
       }
       let now = rows.first?.frame.minY ?? .nan
       stuck = abs(now - top) < 1 ? stuck + 1 : 0
@@ -329,52 +336,156 @@ final class GlassComposerTests: XCTestCase {
     }
   }
 
+  /// A thread or the new-thread screen on a 375 pt phone, the keyboard up and "/" typed, its runtime with
+  /// twelve commands of its own; with `longFolder` a new thread starts in one whose name is long. Gives the
+  /// list's card, and the room its rows have in it: over the footer and below the navigation bar.
+  @MainActor private func openSlashList(
+    _ screen: String, size: String? = nil, longFolder: Bool = false, _ name: String
+  ) -> (app: XCUIApplication, card: CGRect, room: CGRect) {
+    let app = launch(
+      screen, size: size,
+      extra: ["LAYOUT_WIDTH": "375", "LAYOUT_COMMANDS": "12", "LAYOUT_LONG_PLACE": longFolder ? "1" : "0"])
+    if screen == "detail" {
+      XCTAssertTrue(app.navigationBars.staticTexts["Fix the login bug"].appears(within: 60), name)
+    } else {
+      newThread(app)
+      if longFolder { chooseEnvironment(app) }
+    }
+    XCTAssertTrue(hittable(editor(app)), name)
+    editor(app).tap()
+    XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "The keyboard is up: \(name)")
+    _ = settledFrame(editor(app))
+    editor(app).typeText("/")
+    let list = app.descendants(matching: .any)["slash-completions"]
+    XCTAssertTrue(list.appears(within: 10), name)
+    let card = settledFrame(list)
+    shot(app, "slash-long-\(name)")
+    // The footer's words stand in its middle, over the card's bottom edge and under a hairline.
+    let words = app.descendants(matching: .any)["slash-context"].firstMatch.frame
+    let top = max(card.minY, app.navigationBars.firstMatch.frame.maxY)
+    let bottom = 2 * words.midY - card.maxY - 1
+    return (app, card, CGRect(x: card.minX, y: top, width: card.width, height: bottom - top))
+  }
+
+  /// The card is exactly as wide as the composer it stands over, 16 pt from each side of the screen. Its rows
+  /// stand one under the other inside it, each tall enough to tap, and nothing is drawn over the edges of one
+  /// that is wholly in `room`: words taller or wider than their row leave dark marks there.
+  @MainActor private func checkSlashList(
+    _ app: XCUIApplication, _ card: CGRect, room: CGRect, _ name: String, line: UInt = #line
+  ) {
+    let edge = (app.frame.width - 375) / 2
+    XCTAssertEqual(card.minX, edge + 16, accuracy: 0.5, "\(name): the card's side", line: line)
+    XCTAssertEqual(card.maxX, edge + 375 - 16, accuracy: 0.5, "\(name): the card's side", line: line)
+    let rows = slashRows(app)
+    let screenshot = app.screenshot()
+    for (row, next) in zip(rows, rows.dropFirst()) {
+      XCTAssertLessThanOrEqual(row.frame.maxY, next.frame.minY + 0.5, "\(name): \(row.label)", line: line)
+    }
+    for (label, frame) in rows {
+      XCTAssertGreaterThanOrEqual(frame.height, 44, "\(name): \(label)", line: line)
+      XCTAssertGreaterThanOrEqual(frame.minX, card.minX, "\(name): \(label)", line: line)
+      XCTAssertLessThanOrEqual(frame.maxX, card.maxX, "\(name): \(label)", line: line)
+      guard room.insetBy(dx: 0, dy: -0.5).contains(frame) else { continue }
+      let inside = frame.insetBy(dx: 4, dy: 2)
+      for strip in [
+        CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: 2),
+        CGRect(x: frame.minX, y: inside.maxY, width: frame.width, height: 2),
+        CGRect(x: frame.minX, y: frame.minY, width: 4, height: frame.height),
+        CGRect(x: inside.maxX, y: frame.minY, width: 4, height: frame.height),
+      ] {
+        XCTAssertEqual(
+          foregroundFraction(cropped(screenshot, to: strip)), 0, "\(name): words over an edge of \(label)",
+          line: line)
+      }
+    }
+  }
+
   /// With more commands than there is room for over the field, the keyboard up, on a 375 pt phone: the list
   /// stays below the navigation bar, every command can be scrolled wholly into it, and the
   /// first can be tapped after the last has been.
   @MainActor func testALongSlashListScrollsInTheRoomOverTheField() {
-    for (name, screen, size, own) in [
-      ("new-thread", "model-picker", nil, 3), ("new-thread-ax", "model-picker", Self.largestText, 3),
-      ("thread", "detail", nil, 6),
-    ] as [(String, String, String?, Int)] {
-      let app = launch(screen, size: size, extra: ["LAYOUT_WIDTH": "375", "LAYOUT_COMMANDS": "12"])
-      if screen == "detail" {
-        XCTAssertTrue(app.navigationBars.staticTexts["Fix the login bug"].appears(within: 60), name)
-      } else {
-        newThread(app)
-      }
-      XCTAssertTrue(hittable(editor(app)), name)
-      editor(app).tap()
-      XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "The keyboard is up: \(name)")
-      editor(app).typeText("/")
-      let list = app.descendants(matching: .any)["slash-completions"]
-      XCTAssertTrue(list.appears(within: 10), name)
-      let card = settledFrame(list)
-      shot(app, "slash-long-\(name)")
+    for (name, screen, own) in [("new-thread", "model-picker", 3), ("thread", "detail", 6)] {
+      let (app, card, room) = openSlashList(screen, name)
       let labels = slashRows(app).map(\.label)
       XCTAssertEqual(labels.count, own + 12, "\(name): \(labels)")
-      let bar = app.navigationBars.firstMatch.frame.maxY
-      let room = CGRect(
-        x: card.minX, y: bar, width: card.width, height: card.maxY - Self.slashFooter - bar)
       XCTAssertLessThanOrEqual(card.maxY, editor(app).frame.minY, name)
+      checkSlashList(app, card, room: room, name)
+      // At a standard text size a row is one line, 44 pt tall, and the footer 40.
+      for row in slashRows(app) {
+        XCTAssertEqual(row.frame.height, 44, accuracy: 0.5, "\(name): \(row.label)")
+      }
+      XCTAssertEqual(card.maxY - room.maxY, 41, accuracy: 0.5, "\(name): the hairline and the footer")
       // Down to the last command, and back up to the first. A stop moves less than the rows seen whole.
       let step = min(room.height * 0.4, room.height - 44)
       XCTAssertEqual(unreached(labels, in: room, by: -step, app), [], "\(name): out of reach in \(room)")
-      func row(_ label: String) -> XCUIElement {
-        app.buttons.matching(NSPredicate(format: "identifier == 'slash-row' AND label == %@", label))
-          .firstMatch
-      }
-      XCTAssertTrue(hittable(row(labels[labels.count - 1])), "\(name): the last can be tapped")
+      XCTAssertTrue(hittable(slashRow(app, labels[labels.count - 1])), "\(name): the last can be tapped")
       XCTAssertEqual(unreached([labels[0]], in: room, by: step, app), [], "\(name): back to the first")
-      XCTAssertGreaterThanOrEqual(list.frame.minY, bar - 0.5, "The list stays below the bar: \(name)")
+      XCTAssertGreaterThanOrEqual(
+        app.descendants(matching: .any)["slash-completions"].frame.minY,
+        app.navigationBars.firstMatch.frame.maxY - 0.5, "The list stays below the bar: \(name)")
       // The first command lists its values.
-      row(labels[0]).tap()
+      slashRow(app, labels[0]).tap()
       let commands = app.buttons.matching(
         NSPredicate(format: "identifier == 'slash-row' AND label BEGINSWITH '/'"))
       XCTAssertTrue(commands.firstMatch.disappears(within: 10), "\(name): \(labels[0]) was taken")
       XCTAssertTrue(app.buttons["slash-row"].firstMatch.exists, name)
       shot(app, "slash-long-\(name)-values")
       app.terminate()
+    }
+  }
+
+  /// A value too long for its row is cut: it never makes the card wider than the field.
+  @MainActor func testALongValueStaysInTheSlashList() {
+    for (name, size) in [("default", nil), ("xxxl", Self.largestStandardText)] as [(String, String?)] {
+      let name = "long-value-\(name)"
+      let (app, card, room) = openSlashList("model-picker", size: size, longFolder: true, name)
+      XCTAssertTrue(
+        slashRows(app).first?.label.contains("customer-portal-billing-service") == true,
+        "\(name): spoken whole")
+      checkSlashList(app, card, room: room, name)
+      app.terminate()
+    }
+  }
+
+  /// At the accessibility text sizes a row is as tall as its words, the card stays as wide as the field, and
+  /// every command can still be scrolled to and taken.
+  @MainActor func testTheSlashListFitsAccessibilityText() {
+    for (look, size) in [("ax3", Self.middleAccessibilityText), ("ax5", Self.largestText)] {
+      for (screen, own) in [("model-picker", 3), ("detail", 6)] {
+        let name = "\(screen)-\(look)"
+        let (app, card, room) = openSlashList(screen, size: size, name)
+        let rows = slashRows(app)
+        let labels = rows.map(\.label)
+        XCTAssertEqual(labels.count, own + 12, "\(name): \(labels)")
+        checkSlashList(app, card, room: room, name)
+        // On a new thread the card can need the field's room too, for one whole row (`SlashFit`).
+        if screen == "detail" { XCTAssertLessThanOrEqual(card.maxY, editor(app).frame.minY, name) }
+        XCTAssertTrue(hittable(slashRow(app, labels[0])), "\(name): the first can be tapped")
+        // Another list starts at its top, with its first row clear of the navigation bar.
+        let first = rows.first?.frame.minY ?? .nan
+        editor(app).typeText("m")
+        XCTAssertTrue(slashRow(app, labels[labels.count - 1]).disappears(within: 10), "\(name): narrowed")
+        app.keys["delete"].tap()
+        XCTAssertTrue(slashRow(app, labels[labels.count - 1]).appears(within: 10), "\(name): all again")
+        XCTAssertEqual(
+          settledFrame(slashRow(app, labels[0])).minY, first, accuracy: 0.5, "\(name): the first row again")
+        XCTAssertGreaterThanOrEqual(first, room.minY - 0.5, "\(name): the first row under the bar")
+        // The command has a line, and its title another.
+        for row in rows { XCTAssertGreaterThan(row.frame.height, 80, "\(name): \(row.label)") }
+        // The room holds any one row whole, and each can be scrolled into it.
+        for row in rows { XCTAssertLessThanOrEqual(row.frame.height, room.height, "\(name): \(row.label)") }
+        XCTAssertEqual(
+          unreached(labels, in: room, whole: false, by: -room.height * 0.4, app), [],
+          "\(name): out of reach in \(room)")
+        checkSlashList(app, card, room: room, "\(name), at its end")
+        shot(app, "slash-long-\(name)-end")
+        // The last is the runtime's own and takes more words, so it is completed in the draft.
+        slashRow(app, labels[labels.count - 1]).tap()
+        XCTAssertTrue(
+          app.buttons["slash-row"].firstMatch.disappears(within: 10), "\(name): the last was taken")
+        XCTAssertEqual((editor(app).value as? String)?.hasPrefix("/tool12"), true, name)
+        app.terminate()
+      }
     }
   }
 
