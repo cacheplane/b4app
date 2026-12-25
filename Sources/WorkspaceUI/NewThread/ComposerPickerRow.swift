@@ -558,12 +558,12 @@ private struct MenuTitle: View {
 
 extension View {
   /// A system menu whose face is the label as drawn, with no button chrome or indicator.
-  fileprivate func pickerMenu() -> some View {
+  func pickerMenu() -> some View {
     menuIndicator(.hidden).buttonStyle(.plain)
   }
 
   /// A live picker's hover: the raised fill and ink text while the pointer is over it.
-  fileprivate func quietPicker() -> some View {
+  func quietPicker() -> some View {
     modifier(QuietPicker())
   }
 
