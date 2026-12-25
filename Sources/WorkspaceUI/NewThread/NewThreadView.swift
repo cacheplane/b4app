@@ -3,37 +3,45 @@ import UniformTypeIdentifiers
 import WorkspaceProtocol
 
 /// A new thread from a blank composer (the new-thread composer spec, "The Mac" and "The iPhone"):
-/// a headline, the field, the row of choices under it (on the Mac one line naming them, on the iPad
-/// the picker row), and the draft's start status. Nothing exists until Send, which creates the
+/// a headline, the field, the row of choices under it (small menus, `ComposerChoicesRow`, on the Mac and the
+/// iPhone; on the iPad the picker row), and the draft's start status. Nothing exists until Send, which creates the
 /// thread, starts its first turn, and opens it. The draft is the device's one `newThreadDraft`, so
 /// its text and choices outlive this screen.
 ///
 /// The Mac (and any regular width) centres the headline and the field in the reading column, the
 /// headline centred over the field (the thread list and environments design, "Starting a thread");
-/// a compact width pins the glass cluster (`GlassComposer`, whose ＋ holds the row's menus, D-288)
-/// to the bottom, above the keyboard, under the "New thread" title.
+/// a compact width pins them to the bottom, the field in glass (`GlassComposer`, D-288), above the keyboard
+/// or, while it is down, the open tabs, under the "New thread" title. The Mac's folder opens the place
+/// palette over this view, which it veils.
 struct NewThreadView: View {
   @Bindable var model: WorkspaceModel
   @FocusState private var focused: Bool
   /// The `/` completions for the draft.
   @State private var slash: SlashController
   #if os(macOS)
+    @State private var placesOpen: Bool
     @State private var choosingFolder = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.floatsPalettes) private var floatsPalettes
   #endif
   /// How far Dynamic Type has grown the draft text; the send button follows it like the field does.
   @ScaledMetric(relativeTo: .callout) private var growth: CGFloat = 1
   #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
-    /// The phone's "Start in" sheet, opened from the glass ＋ menu's place.
+    /// The phone's "Start in" sheet, opened from the row's folder.
     @State private var showingPlaces = false
   #endif
 
   /// The words over the field.
   static let headline = "Let's get started"
 
-  init(model: WorkspaceModel) {
+  /// `placesOpen` shows the place palette from the start (the Mac; for snapshots).
+  init(model: WorkspaceModel, placesOpen: Bool = false) {
     self.model = model
     _slash = State(initialValue: SlashController(workspace: model, target: .draft))
+    #if os(macOS)
+      _placesOpen = State(initialValue: placesOpen)
+    #endif
   }
 
   private var draft: NewThreadDraft { model.newThreadDraft }
@@ -56,6 +64,26 @@ struct NewThreadView: View {
     .background(LLA.Color.bg)
     .slashCompletionsHost()
     #if os(macOS)
+      .blur(radius: placesOpen ? 8 : 0)
+      // Under the palette the composer takes no keys (Tab cannot reach it) and is not read out.
+      .disabled(placesOpen)
+      .accessibilityHidden(placesOpen)
+      .overlay { if placesOpen { places(draft) } }
+      // In the app the palette itself is in a panel over the veil, so a short window does not cut it.
+      .background(
+        FloatingPanel(
+          isPresented: placesOpen && floatsPalettes,
+          size: CGSize(width: PlacePaletteView.width, height: PlacePaletteView.fullHeight),
+          placement: .centered, cornerRadius: PlacePaletteView.radius, continuousCorners: false,
+          dismissesOnResign: !choosingFolder, dismiss: { closePlaces() }
+        ) {
+          PlacePaletteView(
+            model: model, draft: draft, close: closePlaces, chooseFolder: { choosingFolder = true })
+        }
+      )
+      .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: placesOpen)
+      // Search opens over this view: the palette gives way and leaves the focus to it.
+      .onChange(of: model.showSearch) { _, shown in if shown { placesOpen = false } }
       .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in
         guard case .success(let url) = result else { return }
         draft.chooseFolder(NewThreadDraft.folderPath(of: url))
@@ -74,31 +102,70 @@ struct NewThreadView: View {
     }
     .onChange(of: model.environments) { draft.refreshChoices() }
     .onChange(of: model.connections) { draft.refreshChoices() }
-    // ⌘N, the top bar's New thread, or "New thread here" returns focus to the composer.
+    // ⌘N, the top bar's New thread, or "New thread here": an open palette gives way to the composer.
     .onChange(of: model.newThreadFocusRequest) {
       #if os(macOS)
-        // The folder panel keeps focus until the importer answers.
+        // The palette's dismissal asks for focus as it closes; the folder panel it opened keeps it
+        // until the importer answers.
         if choosingFolder { return }
+        placesOpen = false
       #endif
       focused = true
     }
     #if os(macOS)
-      // The panel closing returns the cursor to the field.
+      // The panel closing by a choice, a failure or a cancel returns the cursor to the field.
       .onChange(of: choosingFolder) { _, open in if !open { focused = true } }
-      // The "Choose folder…" command opens the folder panel.
+      // The "Choose folder…" command: the panel is this view's own, so the places list gives way.
       // No `initial: true`, on purpose: a view made after an old request must not open the panel.
       .onChange(of: model.chooseFolderRequest) {
+        placesOpen = false
         choosingFolder = true
       }
     #endif
     // A start accepted later (a retry, a lookup) did not open its thread; open it now.
     .onChange(of: draft.finished) { _, finished in
       guard finished else { return }
+      #if os(macOS)
+        placesOpen = false
+      #endif
       Task { await draft.openStartedThread() }
     }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("new-thread")
   }
+
+  #if os(macOS)
+    /// The veil (the window colour at 60% over the blurred view; a click on it closes) and the palette
+    /// centred on it, rising in and leaving faster.
+    private func places(_ draft: NewThreadDraft) -> some View {
+      ZStack {
+        LLA.Color.bg.opacity(0.6)
+          .contentShape(Rectangle())
+          .onTapGesture { closePlaces() }
+          .accessibilityHidden(true)
+          .transition(reduceMotion ? .identity : .opacity)
+        if !floatsPalettes {
+          PlacePaletteView(
+            model: model, draft: draft, close: closePlaces, chooseFolder: { choosingFolder = true }
+          )
+          // Its top stays put while the filter shortens the list.
+          .frame(height: PlacePaletteView.fullHeight, alignment: .top)
+          .transition(
+            reduceMotion
+              ? .identity
+              : .asymmetric(
+                insertion: .opacity.combined(with: .offset(y: 10)).combined(with: .scale(scale: 0.98))
+                  .animation(.easeOut(duration: 0.2)),
+                removal: .opacity.animation(.easeIn(duration: 0.12))))
+        }
+      }
+    }
+
+    private func closePlaces() {
+      placesOpen = false
+      focused = true
+    }
+  #endif
 
   private var compact: Bool {
     #if os(iOS)
@@ -124,20 +191,21 @@ struct NewThreadView: View {
         .padding(.bottom, LLA.Space.l)
       #if os(iOS)
         if compact {
-          // The iPhone (D-288): the field and the picker row's menus in one glass cluster; the place
-          // item opens the "Start in" sheet, hosted here since a menu's item cannot hold a sheet.
+          // The iPhone (D-288): the field in glass with no ＋, and its choices in the row under it, whose
+          // folder opens the "Start in" sheet.
           GlassComposer(
             text: Bindable(draft).text, placeholder: placeholder(draft), focused: $focused,
             onSlashKey: { slash.handle($0, text: Bindable(draft).text) { chooseSlash(draft) } },
             onReturn: { if draft.canSend { Task { await draft.send() } } }, onSwipe: { _ in }
           ) {
-            ComposerPickerMenu(model: model, .draft(draft)) { showingPlaces = true }
-          } trailing: {
             send(draft)
           }
-          .slashCompletions(slash, placement: .below) { chooseSlash(draft) }
+          // Above, as in a thread: a short list that fit below would cover the choices.
+          .slashCompletions(slash, placement: .above) { chooseSlash(draft) }
           .onChange(of: draft.text) { old, new in slash.textChanged(from: old, to: new) }
           .placeSheet(for: .draft(draft), isPresented: $showingPlaces)
+          ComposerChoicesRow(model: model, .draft(draft), style: .phone, openPlaces: { showingPlaces = true })
+            .padding(.top, LLA.Space.xs)
           statusLine(draft)
           // The open threads, with no gap: no tab is on screen here.
           if model.tabsEnabled {
@@ -151,7 +219,8 @@ struct NewThreadView: View {
     }
   }
 
-  /// The field and, under it, the row of choices (the Mac's line, the iPad's pickers) and the start status.
+  /// The field and, under it, the row of choices (the Mac's small menus, the iPad's pickers) and the start
+  /// status.
   @ViewBuilder private func field(_ draft: NewThreadDraft) -> some View {
     ComposerField(
       text: Bindable(draft).text, placeholder: placeholder(draft), focused: $focused,
@@ -160,11 +229,11 @@ struct NewThreadView: View {
     ) {
       send(draft)
     }
-    // Below the field, over the picker row, so the headline above never moves.
+    // Below the field, over its choices, so the headline above never moves.
     .slashCompletions(slash, placement: .below) { chooseSlash(draft) }
     .onChange(of: draft.text) { old, new in slash.textChanged(from: old, to: new) }
     #if os(macOS)
-      summaryLines(draft)
+      choiceLines(draft)
     #else
       ComposerPickerRow(model: model, .draft(draft))
         .padding(.top, LLA.Space.s)
@@ -173,16 +242,20 @@ struct NewThreadView: View {
   }
 
   #if os(macOS)
-    /// On the Mac: one line where the iPad's picker row is. "Starting…" takes its row while it runs; a
-    /// failed start sits under the line, which stays so the place can be changed to fix it. Why Send is
-    /// off is about the place, so it goes under the line too, unless a failure is showing.
-    @ViewBuilder private func summaryLines(_ draft: NewThreadDraft) -> some View {
+    /// On the Mac: the small menus where the iPad's picker row is. "Starting…" takes their place while it
+    /// runs; a failed start sits under them, since they stay so the folder can be changed to fix it. Why
+    /// Send is off is about the folder, so it goes under them too, unless a failure is showing.
+    @ViewBuilder private func choiceLines(_ draft: NewThreadDraft) -> some View {
       let failure = draft.statusIsFailure
       if draft.status != nil, !failure {
-        statusLine(draft)
+        // As tall as the menus, which pad their words by this much: the field above does not move.
+        statusLine(draft).padding(.vertical, LLA.Space.xs)
       } else {
-        ComposerSummaryLine(summary: .draft(draft, in: model))
-          .padding(.top, LLA.Space.s)
+        ComposerChoicesRow(
+          model: model, .draft(draft), style: .mac, openPlaces: { placesOpen = true },
+          onChoice: { focused = true }
+        )
+        .padding(.top, LLA.Space.s)
         if failure {
           statusLine(draft)
         } else if let reason = draft.blockedReason, notice == nil {

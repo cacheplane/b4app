@@ -1,18 +1,21 @@
 import XCTest
 
-/// The iPhone's composer is a Liquid Glass cluster (D-288): a glass ＋ and a glass capsule holding the
-/// draft and its round control. The pickers that sat in a row under the field are in the ＋ menu.
+/// The iPhone's composer is Liquid Glass (D-288): a glass capsule holding the draft and its round
+/// control. In a thread a glass ＋ beside it holds the model and the permission. On a new thread there is no
+/// ＋: the folder, the runtime and model, and the permission are small menus under the field.
 final class GlassComposerTests: XCTestCase {
-  @MainActor private func launch(_ screen: String, largestText: Bool = false) -> XCUIApplication {
+  private static let largestStandardText = "UICTContentSizeCategoryXXXL"
+  private static let largestText = "UICTContentSizeCategoryAccessibilityXXXL"
+
+  /// `size` is a content size category's name; `extra` adds to the harness's environment.
+  @MainActor private func launch(
+    _ screen: String, size: String? = nil, extra: [String: String] = [:]
+  ) -> XCUIApplication {
     continueAfterFailure = false
     if XCUIDevice.shared.orientation.isLandscape { XCUIDevice.shared.orientation = .portrait }
     let app = XCUIApplication()
-    app.launchEnvironment = ["LAYOUT_SCREEN": screen, "LAYOUT_NOTICE": "healthy"]
-    if largestText {
-      app.launchArguments += [
-        "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
-      ]
-    }
+    app.launchEnvironment = ["LAYOUT_SCREEN": screen, "LAYOUT_NOTICE": "healthy"].merging(extra) { $1 }
+    if let size { app.launchArguments += ["-UIPreferredContentSizeCategoryName", size] }
     app.launch()
     return app
   }
@@ -72,51 +75,311 @@ final class GlassComposerTests: XCTestCase {
     app.terminate()
   }
 
-  @MainActor func testNewThreadComposerIsAGlassCluster() {
-    let app = launch("new-thread")
-    XCTAssertTrue(app.navigationBars.staticTexts["New thread"].appears(within: 60))
-    let plus = app.buttons["composer-plus"]
-    XCTAssertTrue(plus.appears(within: 10))
-    XCTAssertTrue(hittable(plus))
-    XCTAssertTrue(editor(app).exists)
-    XCTAssertFalse(app.descendants(matching: .any)["picker-place"].exists)
-    plus.tap()
-    let place = app.buttons["menu-place"]
-    XCTAssertTrue(place.appears(within: 5), "＋ holds the place")
-    XCTAssertEqual(
-      place.label, "Environment, No folder",
-      "VoiceOver names the item as the row's place, by the draft's choice")
-    XCTAssertTrue(item(app, "Permissions").exists)
-    XCTAssertTrue(item(app, "Runtime").exists)
-    shot(app, "new-thread-menu")
-    // Choosing the place (the "Start in" sheet) is `BannerLayoutTests.checkPlaceSheet`'s.
-    app.terminate()
+  // MARK: A new thread's choices
+
+  private static let choices = ["picker-place", "picker-runtime", "picker-permission"]
+
+  /// What the three choices say, the folder first.
+  @MainActor private func values(_ app: XCUIApplication) -> [String] {
+    Self.choices.map { app.buttons[$0].exists ? app.buttons[$0].value as? String ?? "" : "not on screen" }
   }
 
+  /// Every choice's value, not only the one just changed: a menu that also changed another fails here.
+  @MainActor private func expect(
+    _ app: XCUIApplication, _ expected: [String], _ step: String, line: UInt = #line
+  ) {
+    let deadline = Date.now.addingTimeInterval(8)
+    var found = values(app)
+    while found != expected, Date.now < deadline {
+      pause(afterLookStartedAt: .now, atLeast: 0.25)
+      found = values(app)
+    }
+    XCTAssertEqual(found, expected, step, line: line)
+  }
+
+  /// Opens the choice's menu and takes the item whose label starts with `title`.
+  @MainActor private func choose(
+    _ app: XCUIApplication, _ title: String, from id: String, shot name: String? = nil
+  ) {
+    XCTAssertTrue(hittable(app.buttons[id]), "\(id) can be tapped")
+    app.buttons[id].tap()
+    let option = item(app, title)
+    XCTAssertTrue(hittable(option), "\(id) offers \(title)")
+    if let name { shot(app, name) }
+    option.tap()
+  }
+
+  @MainActor private func chooseEnvironment(_ app: XCUIApplication, shot name: String? = nil) {
+    XCTAssertTrue(hittable(app.buttons["picker-place"]))
+    app.buttons["picker-place"].tap()
+    let environment = app.buttons["place-row-project-1"]
+    XCTAssertTrue(hittable(environment), "The folder opens the Start in sheet")
+    if let name { shot(app, name) }
+    environment.tap()
+    XCTAssertTrue(environment.disappears(within: 10), "Choosing closes the sheet")
+  }
+
+  /// The new-thread screen, ready to be touched. It takes the cursor as it opens, so the keyboard carries
+  /// the field and its choices up. XCTest fails a test that asks whether an element can be hit while it
+  /// moves ("Failed to determine hittability"), so the row is at rest over the keyboard first.
+  @MainActor private func newThread(_ app: XCUIApplication) {
+    XCTAssertTrue(app.navigationBars.staticTexts["New thread"].appears(within: 60))
+    XCTAssertTrue(app.buttons["picker-place"].appears(within: 10), "The choices are under the field")
+    XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "The keyboard is up")
+    _ = settledFrame(app.buttons["picker-place"])
+  }
+
+  @MainActor func testNewThreadComposerShowsItsChoices() {
+    for look in ["light", "dark"] {
+      let app = launch("new-thread", extra: look == "dark" ? ["LAYOUT_DARK": "1"] : [:])
+      newThread(app)
+      XCTAssertFalse(app.buttons["composer-plus"].exists)
+      XCTAssertTrue(editor(app).exists)
+      for id in Self.choices {
+        XCTAssertTrue(hittable(app.buttons[id]), id)
+        XCTAssertGreaterThanOrEqual(app.buttons[id].frame.height, 44, id)
+        XCTAssertGreaterThanOrEqual(app.buttons[id].frame.minY, editor(app).frame.maxY, id)
+      }
+      XCTAssertEqual(
+        Self.choices.map { app.buttons[$0].label }, ["Folder", "Runtime and model", "Permissions"])
+      expect(app, ["No folder", "Codex, Default", "As configured"], "Nothing is chosen")
+      let keyboard = app.keyboards.firstMatch
+      XCTAssertTrue(keyboard.appears(within: 10), "The keyboard is up")
+      shot(app, "new-thread-\(look)")
+      choose(app, "Read only", from: "picker-permission", shot: "new-thread-permission-menu-\(look)")
+      expect(app, ["No folder", "Codex, Default", "Read only"], "The permission is chosen")
+      XCTAssertTrue(keyboard.exists, "The keyboard stays up")
+      // Choosing the folder (the "Start in" sheet) is `BannerLayoutTests.checkPlaceSheet`'s.
+      app.terminate()
+    }
+  }
+
+  /// Each menu changes its own setting and no other, but for another provider, which starts on "As
+  /// configured".
   @MainActor func testModelPickerSwitchesBetweenMirroredRuntimes() {
     let app = launch("model-picker")
     defer { app.terminate() }
-    XCTAssertTrue(app.navigationBars.staticTexts["New thread"].appears(within: 60))
-    let plus = app.buttons["composer-plus"]
-    let menu = app.buttons["menu-runtime"]
-    XCTAssertTrue(hittable(plus))
-    plus.tap()
-    for name in ["Fable", "GPT-6.3-Astra"] {
-      XCTAssertTrue(hittable(menu))
-      menu.tap()
-      let option = item(app, name)
-      XCTAssertTrue(hittable(option))
-      shot(app, "models-\(name)")
-      option.tap()
-      XCTAssertTrue(hittable(plus))
-      plus.tap()
-      XCTAssertTrue(menu.appears(within: 5))
-      XCTAssertTrue(menu.label.contains(name), menu.label)
+    newThread(app)
+    choose(app, "GPT-6.3-Astra", from: "picker-runtime")
+    expect(app, ["No folder", "Codex, GPT-6.3-Astra", "As configured"], "A model of this provider")
+    choose(app, "Full access", from: "picker-permission")
+    expect(app, ["No folder", "Codex, GPT-6.3-Astra", "Full access"], "A permission")
+    chooseEnvironment(app, shot: "start-in")
+    expect(app, ["Layout environment", "Codex, GPT-6.3-Astra", "Full access"], "A folder")
+    choose(app, "GPT-6.2-Sol", from: "picker-runtime")
+    expect(app, ["Layout environment", "Codex, GPT-6.2-Sol", "Full access"], "Another model keeps the rest")
+    choose(app, "Fable", from: "picker-runtime", shot: "new-thread-model-menu")
+    expect(app, ["Layout environment", "Claude Code, Fable", "As configured"], "Another provider")
+    choose(app, "Plan mode", from: "picker-permission")
+    expect(app, ["Layout environment", "Claude Code, Fable", "Plan mode"], "Its own permission")
+    choose(app, "Fable", from: "picker-runtime")
+    expect(app, ["Layout environment", "Claude Code, Fable", "Plan mode"], "The current model again")
+    choose(app, "GPT-6.3-Astra", from: "picker-runtime")
+    expect(app, ["Layout environment", "Codex, GPT-6.3-Astra", "As configured"], "The first provider again")
+  }
+
+  /// On a 375 pt phone with long names the folder has a line of its own, over the other two.
+  @MainActor func testLongNamesPutTheFolderOnItsOwnLine() {
+    let app = launch("model-picker", extra: ["LAYOUT_WIDTH": "375", "LAYOUT_LONG_PLACE": "1"])
+    defer { app.terminate() }
+    newThread(app)
+    chooseEnvironment(app)
+    let edge = (app.frame.width - 375) / 2
+    for (provider, name, permission) in [
+      ("Codex", "GPT-6.3-Astra", "Full access"), ("Claude Code", "Sonnet", "Bypass permissions"),
+    ] {
+      choose(app, name, from: "picker-runtime")
+      choose(app, permission, from: "picker-permission")
+      expect(app, ["customer-portal-billing-service", "\(provider), \(name)", permission], permission)
+      let frames = Self.choices.map { app.buttons[$0].frame }
+      XCTAssertLessThanOrEqual(frames[0].maxY, frames[1].minY + 0.5, "The folder is over the others")
+      XCTAssertEqual(frames[1].midY, frames[2].midY, accuracy: 0.5, "The others share a line")
+      XCTAssertLessThanOrEqual(frames[1].maxX, frames[2].minX)
+      for frame in frames {
+        XCTAssertGreaterThanOrEqual(frame.minX, edge)
+        XCTAssertLessThanOrEqual(frame.maxX, edge + 375)
+        XCTAssertGreaterThanOrEqual(frame.height, 44)
+      }
+      shot(app, "long-names-375-\(provider)")
+    }
+  }
+
+  /// At every standard text size, on a 375 pt phone and a 402 pt one, the model and the permission are
+  /// as wide as they are with nothing beside them: neither is cut, and all three stay in the row.
+  @MainActor func testStandardTextCutsNeitherModelNorPermission() throws {
+    let app = launch("choices-fit", extra: ["LAYOUT_LONG_PLACE": "1"])
+    defer { app.terminate() }
+    let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'fit '"))
+    XCTAssertTrue(rows.firstMatch.appears(within: 60))
+    shot(app, "choices-fit")
+    var seen = 0
+    func find(_ id: String, in element: XCUIElementSnapshot) -> XCUIElementSnapshot? {
+      if element.identifier == id { return element }
+      return element.children.lazy.compactMap { find(id, in: $0) }.first
+    }
+    func check(_ element: XCUIElementSnapshot) {
+      guard element.identifier.hasPrefix("fit ") else { return element.children.forEach(check) }
+      seen += 1
+      let name = element.identifier
+      func width(_ id: String) -> CGFloat { find(id, in: element)?.frame.width ?? .nan }
+      let row = find("composer-choices", in: element)?.frame ?? .null
+      XCTAssertEqual(width("picker-runtime"), width("alone-runtime"), accuracy: 0.5, "\(name): the model")
+      XCTAssertEqual(
+        width("picker-permission"), width("alone-permission"), accuracy: 0.5, "\(name): the permission")
+      for id in Self.choices {
+        let frame = find(id, in: element)?.frame ?? .null
+        XCTAssertTrue(row.insetBy(dx: -0.5, dy: -0.5).contains(frame), "\(name): \(id) \(frame) in \(row)")
+        XCTAssertGreaterThanOrEqual(frame.height, 44, "\(name): \(id)")
+      }
+    }
+    continueAfterFailure = true
+    check(try app.snapshot())
+    XCTAssertEqual(seen, 3 * 7 * 2, "Three drafts at seven sizes and two widths")
+  }
+
+  @MainActor func testLargeTextKeepsTheChoices() {
+    for size in [Self.largestStandardText, Self.largestText] {
+      let app = launch("model-picker", size: size, extra: ["LAYOUT_WIDTH": "375"])
+      newThread(app)
+      let edge = (app.frame.width - 375) / 2
+      if size == Self.largestStandardText {
+        shot(app, "new-thread-xxxl")
+        choose(app, "Fable", from: "picker-runtime")
+        choose(app, "Bypass permissions", from: "picker-permission")
+        expect(app, ["No folder", "Claude Code, Fable", "Bypass permissions"], "The longest permission")
+      }
+      let frames = Self.choices.map { id in
+        XCTAssertTrue(hittable(app.buttons[id]), "\(id) at \(size)")
+        return app.buttons[id].frame
+      }
+      for frame in frames {
+        XCTAssertGreaterThanOrEqual(frame.minX, edge)
+        XCTAssertLessThanOrEqual(frame.maxX, edge + 375)
+      }
+      if size == Self.largestText {
+        XCTAssertLessThanOrEqual(frames[0].maxY, frames[1].minY + 0.5, "One choice a line")
+        XCTAssertLessThanOrEqual(frames[1].maxY, frames[2].minY + 0.5, "One choice a line")
+      }
+      XCTAssertLessThanOrEqual(frames[2].maxY, app.keyboards.firstMatch.frame.minY, "Over the keyboard")
+      XCTAssertTrue(hittable(app.buttons["send"]))
+      shot(app, "new-thread-\(size)")
+      app.terminate()
+    }
+  }
+
+  /// The `/` list stands over the field, never on the choices. Here the choices take a line each, which
+  /// leaves room under the field for the one command "/perm" lists.
+  @MainActor func testSlashListStandsOverTheField() {
+    let app = launch("model-picker", size: Self.largestStandardText, extra: ["LAYOUT_WIDTH": "375"])
+    defer { app.terminate() }
+    newThread(app)
+    choose(app, "Fable", from: "picker-runtime")
+    choose(app, "Bypass permissions", from: "picker-permission")
+    XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "The keyboard is up")
+    for typed in ["/", "perm"] {
+      editor(app).typeText(typed)
+      let list = app.descendants(matching: .any)["slash-completions"]
+      XCTAssertTrue(list.appears(within: 10), typed)
+      shot(app, "new-thread-slash-\(typed == "/" ? "all" : typed)")
+      XCTAssertLessThanOrEqual(list.frame.maxY, editor(app).frame.minY, "Over the field: \(typed)")
+      for id in Self.choices { XCTAssertTrue(hittable(app.buttons[id]), "\(id): \(typed)") }
+    }
+  }
+
+  // MARK: A long `/` list
+
+  /// What stands under the rows inside the list's card: a hairline and the footer.
+  private static let slashFooter: CGFloat = 41
+
+  /// Every row of the `/` list by its label, with its frame, in one look.
+  @MainActor private func slashRows(_ app: XCUIApplication) -> [(label: String, frame: CGRect)] {
+    guard let list = try? app.descendants(matching: .any)["slash-completions"].snapshot() else { return [] }
+    var rows: [(label: String, frame: CGRect)] = []
+    func walk(_ element: XCUIElementSnapshot) {
+      if element.identifier == "slash-row" { rows.append((element.label, element.frame)) }
+      element.children.forEach(walk)
+    }
+    walk(list)
+    return rows
+  }
+
+  /// Scrolls the list towards its end (`by` negative) or its start until every row named has been wholly in
+  /// `room`, looking once at each stop. Gives the rows that never were, when the list goes no further.
+  @MainActor private func unreached(
+    _ labels: [String], in room: CGRect, by step: CGFloat, _ app: XCUIApplication
+  ) -> [String] {
+    var left = labels
+    var top = CGFloat.nan
+    var stuck = 0
+    while true {
+      let rows = slashRows(app)
+      for row in rows where row.frame.minY >= room.minY - 0.5 && row.frame.maxY <= room.maxY + 0.5 {
+        left.removeAll { $0 == row.label }
+      }
+      let now = rows.first?.frame.minY ?? .nan
+      stuck = abs(now - top) < 1 ? stuck + 1 : 0
+      if left.isEmpty || stuck == 2 || rows.isEmpty { return left }
+      top = now
+      let from = app.coordinate(withNormalizedOffset: .zero)
+        .withOffset(CGVector(dx: room.midX, dy: room.midY))
+      // Held at its end, so the rows stop where the finger does.
+      from.press(
+        forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: step)), withVelocity: .slow,
+        thenHoldForDuration: 0.1)
+    }
+  }
+
+  /// With more commands than there is room for over the field, the keyboard up, on a 375 pt phone: the list
+  /// stays below the navigation bar, every command can be scrolled wholly into it, and the
+  /// first can be tapped after the last has been.
+  @MainActor func testALongSlashListScrollsInTheRoomOverTheField() {
+    for (name, screen, size, own) in [
+      ("new-thread", "model-picker", nil, 3), ("new-thread-ax", "model-picker", Self.largestText, 3),
+      ("thread", "detail", nil, 6),
+    ] as [(String, String, String?, Int)] {
+      let app = launch(screen, size: size, extra: ["LAYOUT_WIDTH": "375", "LAYOUT_COMMANDS": "12"])
+      if screen == "detail" {
+        XCTAssertTrue(app.navigationBars.staticTexts["Fix the login bug"].appears(within: 60), name)
+      } else {
+        newThread(app)
+      }
+      XCTAssertTrue(hittable(editor(app)), name)
+      editor(app).tap()
+      XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "The keyboard is up: \(name)")
+      editor(app).typeText("/")
+      let list = app.descendants(matching: .any)["slash-completions"]
+      XCTAssertTrue(list.appears(within: 10), name)
+      let card = settledFrame(list)
+      shot(app, "slash-long-\(name)")
+      let labels = slashRows(app).map(\.label)
+      XCTAssertEqual(labels.count, own + 12, "\(name): \(labels)")
+      let bar = app.navigationBars.firstMatch.frame.maxY
+      let room = CGRect(
+        x: card.minX, y: bar, width: card.width, height: card.maxY - Self.slashFooter - bar)
+      XCTAssertLessThanOrEqual(card.maxY, editor(app).frame.minY, name)
+      // Down to the last command, and back up to the first. A stop moves less than the rows seen whole.
+      let step = min(room.height * 0.4, room.height - 44)
+      XCTAssertEqual(unreached(labels, in: room, by: -step, app), [], "\(name): out of reach in \(room)")
+      func row(_ label: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "identifier == 'slash-row' AND label == %@", label))
+          .firstMatch
+      }
+      XCTAssertTrue(hittable(row(labels[labels.count - 1])), "\(name): the last can be tapped")
+      XCTAssertEqual(unreached([labels[0]], in: room, by: step, app), [], "\(name): back to the first")
+      XCTAssertGreaterThanOrEqual(list.frame.minY, bar - 0.5, "The list stays below the bar: \(name)")
+      // The first command lists its values.
+      row(labels[0]).tap()
+      let commands = app.buttons.matching(
+        NSPredicate(format: "identifier == 'slash-row' AND label BEGINSWITH '/'"))
+      XCTAssertTrue(commands.firstMatch.disappears(within: 10), "\(name): \(labels[0]) was taken")
+      XCTAssertTrue(app.buttons["slash-row"].firstMatch.exists, name)
+      shot(app, "slash-long-\(name)-values")
+      app.terminate()
     }
   }
 
   @MainActor func testLargestTextKeepsControlsHittable() {
-    let app = launch("detail", largestText: true)
+    let app = launch("detail", size: Self.largestText)
     // The thread, not the new-thread composer that shows while it opens.
     XCTAssertTrue(app.navigationBars.staticTexts["Fix the login bug"].appears(within: 60))
     XCTAssertTrue(app.buttons["composer-plus"].appears(within: 10))

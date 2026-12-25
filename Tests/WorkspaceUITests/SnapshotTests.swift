@@ -410,11 +410,16 @@ private final class BackgroundWindow: NSWindow {
     }
   }
 
-  /// The blank new-thread composer.
+  /// The blank new-thread composer, and the place palette open over it.
   @Test func newThreadComposer() async throws {
     let model = try await ListFixture.model()
     try await render("newThreadComposer", size: CGSize(width: 760, height: 420)) {
       NewThreadView(model: model)
+    }
+    // The place palette open over the veiled view: each environment, its folders when it has several,
+    // the check on the current place, and the footer's two actions.
+    try await render("placePalette", size: CGSize(width: 760, height: 520)) {
+      NewThreadView(model: model, placesOpen: true)
     }
   }
 
@@ -1342,12 +1347,12 @@ private final class BackgroundWindow: NSWindow {
     try await capture("agent-output", height: 380, taller: 20, done, open: ["t1", "g1"])
   }
 
-  // MARK: the composer's summary line
+  // MARK: the composer's choices
 
-  /// The Mac's composer: one line where the pickers are on iPad. A thread's, with the default and a chosen
-  /// permission; the new-thread screen as it opens, starting, failed, blocked, and 420 pt wide with a long
-  /// place.
-  @Test func composerSummaryLines() async throws {
+  /// The Mac's composer with its small menus under the field. A thread's, with the default and a chosen
+  /// permission; the new-thread screen as it opens, with a long folder at 420 pt and on the narrowest line
+  /// (432 pt), with the pointer on the model, starting, failed and blocked.
+  @Test func composerChoices() async throws {
     func model(_ transport: ScriptedTransport = ScriptedTransport()) async throws -> WorkspaceModel {
       try await ListFixture.model(transport)
     }
@@ -1360,48 +1365,65 @@ private final class BackgroundWindow: NSWindow {
     let composerModel = try await model()
     var thread = try #require(composerModel.threads.first { $0.id == "busy" })
     thread.model = "sonnet"
-    try await render("composer-line-thread", size: CGSize(width: 720, height: 120)) {
+    try await render("composer-choices-thread", size: CGSize(width: 720, height: 120)) {
       composer(composerModel, thread)
     }
     thread.permission = "plan"
-    try await render("composer-line-thread-permission", size: CGSize(width: 720, height: 120)) {
+    try await render("composer-choices-thread-permission", size: CGSize(width: 720, height: 120)) {
       composer(composerModel, thread)
     }
-    try await render("composer-line-new-thread", size: CGSize(width: 720, height: 420)) {
+    try await render("composer-choices-new-thread", size: CGSize(width: 720, height: 420)) {
       NewThreadView(model: composerModel)
     }
 
-    // A long chosen folder, Claude Code with Plan mode, at 420 pt: the place is cut in the middle.
+    // A long chosen folder, Claude Code with Plan mode, at 420 pt: the folder is cut in the middle.
     let draft = composerModel.newThreadDraft
     draft.chooseFolder(
       "/Users/brian/repos/" + String(repeating: "a-very-long-folder-name-", count: 4) + "end")
     draft.selectRuntime(connectionId: "c2", model: nil)
     draft.selectPermission("plan")
-    try await render("composer-line-new-thread-narrow", size: CGSize(width: 420, height: 420)) {
+    try await render("composer-choices-new-thread-narrow", size: CGSize(width: 420, height: 420)) {
       NewThreadView(model: composerModel)
     }
 
-    // Starting: "Starting…" takes the line's row.
+    // The narrowest line the window allows, 432 pt between the composer's margins.
+    draft.selectPermission("bypassPermissions")
+    try await render(
+      "composer-choices-new-thread-narrowest",
+      size: CGSize(width: InspectorState.detailFloor, height: 420)
+    ) {
+      NewThreadView(model: composerModel)
+    }
+
+    // The pointer on the model: ink words on the raised fill.
+    let hovered = HostedScreen(NewThreadView(model: composerModel), size: CGSize(width: 720, height: 420))
+    defer { hovered.close() }
+    try await hovered.until("the row") { hovered.has("picker-model") }
+    let place = try #require(hovered.frame("picker-model"))
+    hovered.move(to: CGPoint(x: place.midX, y: 420 - place.midY))
+    if let directory { try await hovered.capture(to: "\(directory)/composer-choices-hovered") }
+
+    // Starting: "Starting…" takes the row's place.
     let transport = ScriptedTransport()
     let starting = try await model(transport)
     starting.newThreadDraft.text = "Find the flaky test"
     transport.script(.threadStart, [.hold])
     let send = Task { await starting.newThreadDraft.send() }
     try await waitUntil("starting") { transport.heldCount(.threadStart) == 1 }
-    try await render("composer-line-new-thread-starting", size: CGSize(width: 720, height: 420)) {
+    try await render("composer-choices-new-thread-starting", size: CGSize(width: 720, height: 420)) {
       NewThreadView(model: starting)
     }
     transport.release(.threadStart, with: .failure(WorkspaceError(.endpointUnavailable, "Stopped.")))
     await send.value
-    // The start failed: the line stays, the failure under it.
+    // The start failed: the row stays, the failure under it.
     #expect(starting.newThreadDraft.statusIsFailure)
-    try await render("composer-line-new-thread-failed", size: CGSize(width: 720, height: 420)) {
+    try await render("composer-choices-new-thread-failed", size: CGSize(width: 720, height: 420)) {
       NewThreadView(model: starting)
     }
     await starting.disconnect()
     await composerModel.disconnect()
 
-    // An environment with no folder yet: the reason goes under the line.
+    // An environment with no folder yet: the reason goes under the row.
     let blockedTransport = ScriptedTransport()
     let empty = WorkEnvironment(
       id: "p4", name: "Empty", createdAt: PhoneFixture.at(-700), updatedAt: PhoneFixture.at(-700),
@@ -1410,11 +1432,12 @@ private final class BackgroundWindow: NSWindow {
       blockedTransport, environments: Phone.macEnvironments + [empty])
     blocked.newThreadDraft.selectEnvironment("p4")
     #expect(blocked.newThreadDraft.blockedReason == "This environment has no folder yet.")
-    try await render("composer-line-new-thread-blocked", size: CGSize(width: 720, height: 420)) {
+    try await render("composer-choices-new-thread-blocked", size: CGSize(width: 720, height: 420)) {
       NewThreadView(model: blocked)
     }
     await blocked.disconnect()
   }
+
   // MARK: background tasks (the Mac's right panel)
 
   /// A thread with a task in every state: running with a URL, a running monitor, stopping, then failed
