@@ -433,6 +433,11 @@ struct SlashCompletions: View {
     PickerMetrics.sectionHeight + rowHeight + 2 * PickerMetrics.inset + footerHeight
   }
 
+  /// What stands over the first row: the card's inset and a heading.
+  static func headHeight(_ sections: [SlashController.Section]) -> CGFloat {
+    PickerMetrics.inset + (sections.first?.title == nil ? 0 : PickerMetrics.sectionHeight)
+  }
+
   private func row(_ item: SlashController.Item, selected: Bool) -> some View {
     PickerRow(
       selected: selected, highlight: highlight, height: Self.rowHeight, secondary: item.secondary,
@@ -461,26 +466,32 @@ struct SlashCompletions: View {
 nonisolated enum SlashPlacement: Sendable { case above, below }
 
 /// Which side of its field the list stands on, and how tall its card is: never taller than the room on
-/// that side, between the field and the edge of the screen that hosts it.
+/// that side, between the field and the edge of the screen that hosts it, down to a least height.
 struct SlashFit: Equatable {
   var above: Bool
   var height: CGFloat
+  /// How far the card stands over the field, in a room too small for the least height.
+  var overField: CGFloat = 0
 
   /// Between the field and the card.
   static let gap = LLA.Space.s
 
   /// `field` is the field's frame in the screen that hosts the list, `screen` that screen's height, and
-  /// `full` the card's height with room to spare. With less room than `least` the card keeps `least` and
-  /// goes past the screen's edge.
+  /// `full` the card's height with room to spare. With less room than `least` the card keeps `least`: it
+  /// goes past the screen's edge by `head` at most, what stands over its first row, and then over the field.
+  /// Past the edge there may be a navigation bar, which takes the touches; so a phone on its side with the
+  /// keyboard up still shows a row that can be tapped and scrolled.
   static func of(
-    _ placement: SlashPlacement, field: CGRect, screen: CGFloat, full: CGFloat, least: CGFloat
+    _ placement: SlashPlacement, field: CGRect, screen: CGFloat, full: CGFloat, least: CGFloat, head: CGFloat
   ) -> SlashFit {
     let roomAbove = field.minY - gap
     let roomBelow = screen - field.maxY - gap
     // Below the field when it was asked for and fits; a short window puts the list above where that has
     // more room.
     let above = placement == .above || (roomBelow < full + LLA.Space.l && roomAbove > roomBelow)
-    return SlashFit(above: above, height: min(full, max(above ? roomAbove : roomBelow, least)))
+    let room = above ? roomAbove : roomBelow
+    let height = min(full, max(room, least))
+    return SlashFit(above: above, height: height, overField: max(height - room - head, 0))
   }
 }
 
@@ -511,7 +522,8 @@ private struct SlashCompletionsLayer: View {
         let field = proxy[shown.field]
         let fit = SlashFit.of(
           shown.placement, field: field, screen: proxy.size.height,
-          full: SlashCompletions.fullHeight(shown.slash.sections), least: SlashCompletions.leastHeight)
+          full: SlashCompletions.fullHeight(shown.slash.sections), least: SlashCompletions.leastHeight,
+          head: SlashCompletions.headHeight(shown.slash.sections))
         let above = fit.above
         SlashCompletions(slash: shown.slash, height: fit.height, choose: shown.choose)
           .frame(width: field.width)
@@ -519,9 +531,10 @@ private struct SlashCompletionsLayer: View {
             .opacity.combined(with: .scale(scale: 0.98, anchor: above ? .bottomLeading : .topLeading))
           )
           .padding(.leading, field.minX)
-          .padding(.top, above ? 0 : field.maxY + SlashFit.gap)
+          .padding(.top, above ? 0 : field.maxY + SlashFit.gap - fit.overField)
           .frame(maxWidth: .infinity, alignment: .leading)
-          .frame(height: above ? max(field.minY - SlashFit.gap, 0) : nil, alignment: .bottom)
+          .frame(
+            height: above ? max(field.minY - SlashFit.gap + fit.overField, 0) : nil, alignment: .bottom)
       }
     }
     .animation(

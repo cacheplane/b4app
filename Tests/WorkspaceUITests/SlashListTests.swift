@@ -32,7 +32,8 @@
     /// A field 44 pt tall whose top is `y`, in a screen 600 pt tall.
     private func fit(_ placement: SlashPlacement, y: CGFloat, full: CGFloat) -> SlashFit {
       SlashFit.of(
-        placement, field: CGRect(x: 0, y: y, width: 400, height: 44), screen: 600, full: full, least: 100)
+        placement, field: CGRect(x: 0, y: y, width: 400, height: 44), screen: 600, full: full, least: 100,
+        head: 36)
     }
 
     @Test func aListThatFitsIsWhole() {
@@ -56,13 +57,18 @@
     }
 
     @Test func aTinyRoomKeepsTheLeastHeight() {
-      #expect(fit(.above, y: 60, full: 390) == SlashFit(above: true, height: 100))
-      #expect(fit(.above, y: 0, full: 390) == SlashFit(above: true, height: 100))
+      // A room of 72: 28 go past the edge, less than what stands over the first row.
+      #expect(fit(.above, y: 80, full: 390) == SlashFit(above: true, height: 100))
+      // A room of 32: 36 go past the edge, and the rest stands over the field.
+      #expect(fit(.above, y: 40, full: 390) == SlashFit(above: true, height: 100, overField: 32))
+      // No room at all: the field is at the edge, the card's gap past it.
+      #expect(fit(.above, y: 0, full: 390) == SlashFit(above: true, height: 100, overField: 72))
       // A list shorter than the least is not stretched to it.
-      #expect(fit(.above, y: 60, full: 80) == SlashFit(above: true, height: 80))
+      #expect(fit(.above, y: 80, full: 80) == SlashFit(above: true, height: 80))
       let tight = SlashFit.of(
-        .below, field: CGRect(x: 0, y: 20, width: 400, height: 44), screen: 90, full: 390, least: 100)
-      #expect(tight == SlashFit(above: false, height: 100))
+        .below, field: CGRect(x: 0, y: 20, width: 400, height: 44), screen: 90, full: 390, least: 100,
+        head: 36)
+      #expect(tight == SlashFit(above: false, height: 100, overField: 46))
     }
 
     // MARK: The list drawn
