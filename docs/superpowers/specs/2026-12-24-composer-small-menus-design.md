@@ -49,7 +49,7 @@ From the left: the folder. Then, against the right edge: the provider, the model
 - **In a thread** the folder is not drawn, as today. The provider is fixed: its logo and name with no arrow and no hover. The model and permission change the next turn, and "Default model" and "As configured" are offered only until something is chosen (the existing rule in `PickerMenus`).
 - **A hidden question's button** stays at the left of the line.
 - **"Starting…"** still takes the line's place, and a failed start or a blocked reason still sits under it.
-- **Closing any menu or the list** returns the cursor to the field.
+- **Choosing an item in a menu** puts the cursor in the field, the current choice again included, and so does closing the folder's list by a choice, Escape or a click beside it. **Escape in a menu** leaves the cursor where it was (corrected while building: this said that closing any menu returned it).
 - `/browse`, `/environment`, `/model` and `/permissions` work as before, and the line follows them.
 
 ## When the Mac's room runs out
@@ -72,12 +72,13 @@ The new-thread screen at a compact width (an iPad's too).
 - **Provider and model stay one menu here,** because four choices do not fit across a phone.
 - **The ＋ goes from this screen,** since it holds only these choices, and the field takes its width.
 - **Order under the field:** the row, then "Starting…", a failure or a blocked reason, then the open tabs, which are drawn only while the keyboard is down, as today.
+- **The `/` list stands over the field** and is never taller than the room there (added while building): this row lifts the field, and a long list went off the top of the screen. It scrolls inside that height, on every screen that shows it. Where not even one row fits, on a phone on its side with the keyboard up, it stands over part of the field.
 - **Inside a thread nothing changes.** The ＋ keeps the model and permission. They change rarely there, and a row would sit over the transcript above the tabs for good.
 
 When room runs out:
 
 1. The folder is cut in the middle, down to 110 pt with its icon and arrow.
-2. If the model and permission still do not fit whole beside it, the folder takes a line of its own, with the other two on the line below. This is the small iPhone (375 pt) with long names, and the larger text sizes.
+2. If the model and permission still do not fit whole beside it, the folder takes a line of its own, with the other two on the line below. This is the small iPhone (375 pt) and the larger text sizes. At 375 pt it is so even with nothing chosen (found while building: this said only with long names): the folder at its least, "Default" and "Permissions" need 10 pt more than the row has.
 3. If the model and permission do not both fit whole on that line either, each choice takes a line (added while building: "Default" was cut beside "Bypass permissions" at the two largest standard sizes).
 4. At the accessibility text sizes each choice takes a line, the picker row's existing rule.
 
@@ -101,4 +102,4 @@ File layout, how the fitting is measured, and which tests move. `ComposerSummary
 
 - Tests: each choice changes the draft or thread; the current provider chosen again keeps the model and permission; a B4 agent hides both; a thread's provider is not a control; the order things give way at 432 pt with the longest labels; the iPad's row is unchanged.
 - iPhone tests: the row's three choices on a new thread and no ＋; each opens and changes the draft; the ＋ and its menu unchanged in a thread; the folder's own line at 375 pt with the longest names; every choice whole and tappable at the largest standard and accessibility text sizes; the tabs under the row with the keyboard down. The layout tests that open the ＋ on this screen (`GlassComposerTests`, `BannerLayoutTests`) move to the row.
-- On screen, light and dark, the iPhone in the Simulator too: the menus, the "Start in" list, and the cursor returning to the field.
+- On screen, light and dark, the iPhone in the Simulator too: the menus, the "Start in" list, and the cursor in the field after a choice.
