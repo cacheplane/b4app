@@ -760,6 +760,44 @@ enum Phone {
     await model.disconnect()
   }
 
+  @Test func choosingTheCurrentProviderAgainChangesNothing() async throws {
+    let model = try await Phone.macModel(ScriptedTransport())
+    let draft = NewThreadDraft(model: model, environmentId: "p1")
+    draft.selectRuntime(connectionId: "claude-1", model: "opus")
+    draft.selectPermission("plan")
+    draft.selectProvider(connectionId: "claude-1")
+    #expect(draft.connectionId == "claude-1")
+    #expect(draft.model == "opus")
+    #expect(draft.permission == "plan")
+    // Nor does one that is not offered.
+    draft.selectProvider(connectionId: "b4-p1")
+    #expect(draft.connectionId == "claude-1")
+    #expect(draft.model == "opus")
+    #expect(draft.permission == "plan")
+    await model.disconnect()
+  }
+
+  @Test func anotherProviderStartsOnItsDefaults() async throws {
+    let model = try await Phone.macModel(ScriptedTransport())
+    let draft = NewThreadDraft(model: model, environmentId: "p1")
+    draft.selectRuntime(connectionId: "claude-1", model: "opus")
+    draft.selectPermission("plan")
+    // Another connection of the same runtime too, though the permission would be valid there.
+    draft.selectProvider(connectionId: "claude-2")
+    #expect(draft.connectionId == "claude-2")
+    #expect(draft.model == nil)
+    #expect(draft.permission == nil)
+    draft.selectRuntime(connectionId: "claude-2", model: "sonnet")
+    draft.selectPermission("plan")
+    draft.selectProvider(connectionId: "codex-1")
+    #expect(draft.connectionId == "codex-1")
+    #expect(draft.model == nil)
+    #expect(draft.permission == nil)
+    #expect(draft.environmentId == "p1")
+    #expect(draft.folder == "/work/atlas")
+    await model.disconnect()
+  }
+
   @Test func staleMemoryFallsBackToAValidChoice() async throws {
     let preferences = InMemoryPreferences()
     NewThreadMemory(
@@ -1246,6 +1284,22 @@ enum Phone {
     #expect(phoneSections.local.isEmpty)
     #expect(phoneSections.remote.isEmpty)
     await phone.disconnect()
+  }
+
+  @Test func theProviderMenuListsClaudeCodeThenCodexThenAgents() async throws {
+    let model = try await Phone.macModel(ScriptedTransport())
+    let draft = NewThreadDraft(model: model, environmentId: "p1")
+    draft.selectProvider(connectionId: "claude-1")
+    let offered = PickerMenus.providers(draft.connections, chosen: draft.connectionId)
+    #expect(offered.harness.map(\.title) == ["Claude Code", "Claude Code (work)", "Codex"])
+    #expect(offered.harness.filter(\.selected).map(\.value) == ["claude-1"])
+    // A draft is never offered these historical agents, so the groups are checked on the list itself.
+    let all = PickerMenus.providers(Phone.macConnections, chosen: "b4-p1")
+    #expect(all.harness.map(\.value) == ["claude-1", "claude-2", "codex-1"])
+    #expect(all.harness.filter(\.selected).isEmpty)
+    #expect(all.local == [PickerChoice(title: "research @ atlas", value: "b4-p1", selected: true)])
+    #expect(all.remote == [PickerChoice(title: "remote @ host", value: "b4-remote", selected: false)])
+    await model.disconnect()
   }
 
   // MARK: No folder

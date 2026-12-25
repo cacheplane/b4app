@@ -321,12 +321,9 @@ struct ComposerPickerMenu: View {
     case .thread(let thread):
       if let connection {
         Section {
-          modelItems(connection, chosen: thread.model, isChosenConnection: true) { chosen in
-            guard let chosen, chosen != thread.model else { return }
-            Task { await model.setThreadRuntime(threadId: thread.id, model: chosen, permission: nil) }
-          }
+          modelItems(connection, chosen: thread.model, isChosenConnection: true, choose: chooseModel)
         } header: {
-          MenuHeader(title: connection.label, kind: connection.kind)
+          MenuTitle(title: connection.label, kind: connection.kind)
         }
       }
     }
@@ -345,31 +342,106 @@ struct ComposerPickerMenu: View {
           draft.selectRuntime(connectionId: connection.id, model: chosen)
         }
       } header: {
-        MenuHeader(title: connection.label, kind: connection.kind)
+        MenuTitle(title: connection.label, kind: connection.kind)
       }
     }
-    if !sections.local.isEmpty {
+    agentSections(draft)
+  }
+
+  /// This environment's local B4 agents, then the remote ones, each group under its heading.
+  @ViewBuilder private func agentSections(_ draft: NewThreadDraft) -> some View {
+    let providers = providerChoices
+    if !providers.local.isEmpty {
       Section {
-        agentItems(sections.local, draft)
+        agentItems(providers.local, draft)
       } header: {
-        MenuHeader(
+        MenuTitle(
           title: draft.environment.map { "B4 agents in \($0.displayName)" } ?? "B4 agents", kind: .b4)
       }
     }
-    if !sections.remote.isEmpty {
+    if !providers.remote.isEmpty {
       Section {
-        agentItems(sections.remote, draft)
+        agentItems(providers.remote, draft)
       } header: {
-        MenuHeader(title: "Remote B4", kind: .b4)
+        MenuTitle(title: "Remote B4", kind: .b4)
       }
     }
   }
 
-  private func agentItems(_ agents: [Connection], _ draft: NewThreadDraft) -> some View {
+  private func agentItems(_ agents: [PickerChoice], _ draft: NewThreadDraft) -> some View {
     ForEach(agents) { agent in
-      choice(model.startLabel(for: agent), selected: draft.connectionId == agent.id) {
-        draft.selectRuntime(connectionId: agent.id, model: nil)
+      choice(agent.title, selected: agent.selected) { draft.selectProvider(connectionId: agent.id) }
+    }
+  }
+
+  // MARK: Provider
+
+  /// The provider's own menu: a draft's Claude Code and Codex connections by their marks, then its B4
+  /// agents under the runtime menu's headings. None for a thread, whose provider is fixed.
+  @ViewBuilder var providerItems: some View {
+    if case .draft(let draft) = source {
+      Section {
+        ForEach(providerChoices.harness) { item in
+          Toggle(isOn: isOn(item.selected) { draft.selectProvider(connectionId: item.id) }) {
+            if let kind = draft.connections.first(where: { $0.id == item.id })?.kind {
+              MenuTitle(title: item.title, kind: kind)
+            } else {
+              Text(item.title)
+            }
+          }
+        }
       }
+      agentSections(draft)
+    }
+  }
+
+  /// What `providerItems` lists: a B4 agent by its route's name, as `startLabel` gives it.
+  var providerChoices: (harness: [PickerChoice], local: [PickerChoice], remote: [PickerChoice]) {
+    guard case .draft(let draft) = source else { return ([], [], []) }
+    let offered = draft.connections
+    let named = { (agents: [PickerChoice]) in
+      agents.map { item in
+        var item = item
+        if let agent = offered.first(where: { $0.id == item.id }) {
+          item.title = model.startLabel(for: agent)
+        }
+        return item
+      }
+    }
+    let providers = PickerMenus.providers(offered, chosen: draft.connectionId)
+    return (providers.harness, named(providers.local), named(providers.remote))
+  }
+
+  // MARK: Model
+
+  /// The model's own menu: the chosen connection's models only.
+  @ViewBuilder var modelItems: some View {
+    ForEach(modelChoices) { item in
+      choice(item.title, selected: item.selected) { chooseModel(item.value) }
+    }
+  }
+
+  /// What `modelItems` lists. With no provider's name beside it, "Default" reads "Default model".
+  var modelChoices: [PickerChoice] {
+    guard let connection else { return [] }
+    return PickerMenus.models(
+      connection, chosen: chosenModel, isChosenConnection: true, forThread: isThread
+    ).map { item in
+      var item = item
+      if item.value == nil { item.title = ComposerChoices.defaultModel }
+      return item
+    }
+  }
+
+  /// A model of the chosen connection; nil is its default, which a thread cannot go back to.
+  private func chooseModel(_ id: String?) {
+    switch source {
+    case .draft(let draft):
+      guard let connection else { return }
+      draft.selectRuntime(connectionId: connection.id, model: id)
+    case .thread(let thread):
+      guard let id, id != thread.model else { return }
+      Task { await model.setThreadRuntime(threadId: thread.id, model: id, permission: nil) }
     }
   }
 
@@ -387,7 +459,11 @@ struct ComposerPickerMenu: View {
   /// A menu item with a checkmark while it is the current choice. Choosing the current one again
   /// changes nothing.
   private func choice(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-    Toggle(title, isOn: Binding(get: { selected }, set: { _ in action() }))
+    Toggle(title, isOn: isOn(selected, action: action))
+  }
+
+  private func isOn(_ selected: Bool, action: @escaping () -> Void) -> Binding<Bool> {
+    Binding(get: { selected }, set: { _ in action() })
   }
 }
 
@@ -439,9 +515,9 @@ private struct PickerLabel: View {
   }
 }
 
-/// A menu group's header: the connection's label after its runtime's mark. A system menu draws only
+/// A menu group's header, or a provider's item: the label after its runtime's mark. A system menu draws only
 /// images, so the mark is rendered once per runtime into a template image the menu tints.
-private struct MenuHeader: View {
+private struct MenuTitle: View {
   let title: String
   let kind: ConnectionKind
   @Environment(\.displayScale) private var displayScale
@@ -596,5 +672,16 @@ enum PickerMenus {
       offered.filter { !$0.kind.usesHarnessControls && $0.b4Mode != .remote },
       offered.filter { !$0.kind.usesHarnessControls && $0.b4Mode == .remote }
     )
+  }
+
+  /// The provider menu's groups: `runtimeSections` as choices of a connection, by its id and label.
+  static func providers(
+    _ offered: [Connection], chosen: String?
+  ) -> (harness: [PickerChoice], local: [PickerChoice], remote: [PickerChoice]) {
+    let choices = { (connections: [Connection]) in
+      connections.map { PickerChoice(title: $0.label, value: $0.id, selected: $0.id == chosen) }
+    }
+    let sections = runtimeSections(offered)
+    return (choices(sections.harness), choices(sections.local), choices(sections.remote))
   }
 }

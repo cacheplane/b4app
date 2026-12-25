@@ -164,6 +164,14 @@ final class NewThreadDraft {
     }
   }
 
+  /// Choose a provider in its own menu. Another one starts on its default model and "As configured",
+  /// even one of the same runtime; the current one, or one not offered, changes nothing.
+  func selectProvider(connectionId id: String) {
+    guard id != connectionId, connections.contains(where: { $0.id == id }) else { return }
+    selectRuntime(connectionId: id, model: nil)
+    permission = nil
+  }
+
   /// Choose a permission of the chosen runtime; nil is "As configured". Another runtime's is ignored.
   func selectPermission(_ id: String?) {
     guard let kind = connection?.kind, kind.usesHarnessControls else { return }
