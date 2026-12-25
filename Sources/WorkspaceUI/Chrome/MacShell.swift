@@ -3,6 +3,53 @@
   import SwiftUI
   import WorkspaceProtocol
 
+  /// What the View menu says and does for one window's sides. The shell publishes it as the window's
+  /// focused value, so the menu acts on the window in front and is off with none.
+  public struct ChromeActions {
+    public let sidebarShown: Bool, backgroundShown: Bool
+    public let toggleSidebar: @MainActor () -> Void, toggleBackground: @MainActor () -> Void
+  }
+
+  extension FocusedValues {
+    @Entry public var chromeActions: ChromeActions?
+  }
+
+  /// Where the keyboard goes when the side that holds it closes.
+  @MainActor enum SideKeyboard {
+    /// The shown side whose column the window's first responder lies inside, if any.
+    static func holder(
+      _ columns: WindowColumns, windowWidth: CGFloat, in window: NSWindow?
+    ) -> WindowColumns.Side? {
+      guard var view = window?.firstResponder as? NSView else { return nil }
+      // A field being edited holds the keyboard through the window's shared editor.
+      if let editor = view as? NSText, editor.isFieldEditor, let field = editor.delegate as? NSView {
+        view = field
+      }
+      let frame = view.convert(view.bounds, to: nil)
+      if let left = columns.left, frame.minX >= -0.5, frame.maxX <= left + 0.5 { return .left }
+      if let right = columns.right, frame.minX >= windowWidth - right - 0.5,
+        frame.maxX <= windowWidth + 0.5
+      {
+        return .right
+      }
+      return nil
+    }
+
+    /// Gives the keyboard to the composer, or leaves it on the window when none can take it.
+    static func release(in window: NSWindow?) {
+      guard let window else { return }
+      if let composer = composer(in: window.contentView), window.makeFirstResponder(composer) { return }
+      window.makeFirstResponder(nil)
+    }
+
+    /// The composer's editor under `view`, if one is drawn and can be typed in.
+    static func composer(in view: NSView?) -> ComposerNSTextView? {
+      guard let view, !view.isHidden else { return nil }
+      if let editor = view as? ComposerNSTextView { return editor.isEditable ? editor : nil }
+      return view.subviews.lazy.compactMap { composer(in: $0) }.first
+    }
+  }
+
   /// The Mac's workspace window: the thread list, the thread and the Background panel as three columns, each
   /// from the window's top edge to its bottom with a top row of its own (`TopRow`). `WindowColumns` decides
   /// which sides show and how wide each column is; this only draws it.
@@ -25,15 +72,25 @@
     @Environment(\.openURL) private var openURL
     @Environment(\.openSettings) private var openSettings
 
-    init(model: WorkspaceModel) {
+    /// Told what the View menu is given, each time that changes; for tests, which cannot read a focused
+    /// value from a window that is not in front.
+    private let offered: (@MainActor (ChromeActions) -> Void)?
+
+    init(model: WorkspaceModel, offered: (@MainActor (ChromeActions) -> Void)? = nil) {
       self.model = model
+      self.offered = offered
       _chrome = State(initialValue: ChromeState(preferences: model.preferences))
     }
 
     var body: some View {
       GeometryReader { proxy in
         let size = proxy.size
+        let actions = chromeActions(windowWidth: size.width)
         columns(WindowColumns.resolve(drawnInput(width: size.width)), in: size)
+          .focusedSceneValue(\.chromeActions, actions)
+          .onChange(
+            of: [actions.sidebarShown ? 1 : 0, actions.backgroundShown ? 1 : 0, size.width], initial: true
+          ) { offered?(actions) }
           // The palette's "Show Background Tasks": the window in front opens its panel on "tasks". The model
           // has already selected and opened the request's thread, so the panel shows that thread's tasks. The
           // palette still has the keyboard as the command runs, so this window is the key panel's parent.
@@ -82,6 +139,28 @@
         openURL(url)
         model.pendingLoginURL = nil
       }
+    }
+
+    // MARK: Sides
+
+    private func chromeActions(windowWidth: CGFloat) -> ChromeActions {
+      let shown = WindowColumns.resolve(chrome.input(width: windowWidth))
+      return ChromeActions(
+        sidebarShown: shown.left != nil, backgroundShown: shown.right != nil,
+        toggleSidebar: { toggle(.left, windowWidth: windowWidth) },
+        toggleBackground: { toggle(.right, windowWidth: windowWidth) })
+    }
+
+    /// Every toggle's way, the buttons' and the menu's. A side that goes with the keyboard in it, closed or
+    /// giving way to the other, hands it on.
+    private func toggle(_ side: WindowColumns.Side, windowWidth: CGFloat) {
+      let window = hostWindow.window
+      let held = SideKeyboard.holder(
+        WindowColumns.resolve(chrome.input(width: windowWidth)), windowWidth: windowWidth, in: window)
+      chrome.toggle(side, windowWidth: windowWidth)
+      guard let held else { return }
+      let after = WindowColumns.resolve(chrome.input(width: windowWidth))
+      if (held == .left ? after.left : after.right) == nil { SideKeyboard.release(in: window) }
     }
 
     // MARK: Columns
@@ -174,7 +253,7 @@
 
     private func sidebar(windowWidth: CGFloat) -> some View {
       VStack(spacing: 0) {
-        SidebarTopRow(model: model) { chrome.toggle(.left, windowWidth: windowWidth) }
+        SidebarTopRow(model: model) { toggle(.left, windowWidth: windowWidth) }
         SidebarView(model: model)
       }
     }
@@ -184,7 +263,7 @@
         ThreadTopRow(
           model: model, width: columns.middle, leftShown: columns.left != nil,
           rightShown: columns.right != nil, anchor: commandCenter
-        ) { chrome.toggle($0, windowWidth: windowWidth) }
+        ) { toggle($0, windowWidth: windowWidth) }
         ThreadsView(model: model)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
           .safeAreaInset(edge: .top, spacing: 0) { statusBanner?() }
@@ -194,7 +273,7 @@
     private func background(shown: Bool, windowWidth: CGFloat) -> some View {
       VStack(spacing: 0) {
         InspectorTopRow(model: model, paneId: chrome.inspector.paneId) {
-          chrome.toggle(.right, windowWidth: windowWidth)
+          toggle(.right, windowWidth: windowWidth)
         }
         .background { ChromeDragStrip() }
         InspectorPanel(model: model, state: $chrome.inspector, isOnScreen: shown && appearsActive)

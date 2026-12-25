@@ -21,9 +21,10 @@
       let size: Size
       let peek: SidebarPeek
       let active: Bool
+      let offered: @MainActor (ChromeActions) -> Void
 
       var body: some View {
-        MacShell(model: model).frame(width: size.width, height: size.height)
+        MacShell(model: model, offered: offered).frame(width: size.width, height: size.height)
           .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
           .environment(peek)
           .environment(\.appearsActive, active)
@@ -32,6 +33,16 @@
 
     fileprivate static let height: CGFloat = 700
 
+    /// Hands a shell's actions to its `Window`, which is not made yet when the shell is.
+    @MainActor private final class Offers {
+      private var last: ChromeActions?
+      weak var window: Window? { didSet { window?.actions = last } }
+      func take(_ actions: ChromeActions) {
+        last = actions
+        window?.actions = actions
+      }
+    }
+
     /// One shell in a window 1300 wide, of which it takes `width`. `titled` gives the window the app's own
     /// chrome.
     @MainActor fileprivate final class Window {
@@ -39,16 +50,20 @@
       let size: Size
       let peek = SidebarPeek()
       let screen: HostedScreen
+      /// What this window's shell last gave the View menu.
+      fileprivate(set) var actions: ChromeActions?
 
       init(_ model: WorkspaceModel, width: CGFloat = 1300, active: Bool = false, titled: Bool = false) {
         self.model = model
         self.size = Size(width: width)
-        let shell = Shell(model: model, size: self.size, peek: peek, active: active)
+        let offers = Offers()
+        let shell = Shell(model: model, size: self.size, peek: peek, active: active) { offers.take($0) }
         let window = CGSize(width: 1300, height: MacShellTests.height)
         screen =
           titled
           ? HostedScreen(shell.modifier(WindowChromeHost()), size: window, titled: true)
           : HostedScreen(shell, size: window)
+        offers.window = self
       }
 
       /// An element's frame from the window's top-left corner.
@@ -215,6 +230,100 @@
       try await window.until("the closed sidebar", left: false, right: true)
       #expect(!model.showProfileMenu)
       await model.disconnect()
+    }
+
+    // MARK: The View menu
+
+    @Test func theActionsToggleThisWindowsSides() async throws {
+      let model = try await ListFixture.model()
+      let first = Window(model)
+      defer { first.close() }
+      let second = Window(model)
+      defer { second.close() }
+      try await first.until("the first", left: true, right: false)
+      try await second.until("the second", left: true, right: false)
+      func says(_ window: Window, sidebar: Bool, background: Bool) async throws {
+        try await window.screen.until("the menu's words") {
+          window.actions?.sidebarShown == sidebar && window.actions?.backgroundShown == background
+        }
+      }
+      try await says(first, sidebar: true, background: false)
+      try #require(first.actions).toggleSidebar()
+      try await first.until("the closed sidebar", left: false, right: false)
+      try await says(first, sidebar: false, background: false)
+      try #require(first.actions).toggleBackground()
+      try await first.until("the panel", left: false, right: true)
+      try await says(first, sidebar: false, background: true)
+      try #require(first.actions).toggleSidebar()
+      try await first.until("both", left: true, right: true)
+      try await says(first, sidebar: true, background: true)
+      #expect(second.shows(left: true, right: false))
+      try await says(second, sidebar: true, background: false)
+      // Too narrow for both: the words follow what shows, not what is wanted.
+      first.size.width = 800
+      try await first.until("the panel to give way", left: true, right: false)
+      try await says(first, sidebar: true, background: false)
+      try #require(first.actions).toggleBackground()
+      try await first.until("the panel in the sidebar's place", left: false, right: true)
+      try await says(first, sidebar: false, background: true)
+      await model.disconnect()
+    }
+
+    @Test func hidingTheSidebarWithFocusInItMovesFocusToTheComposer() async throws {
+      let model = try await ListFixture.model()
+      let window = Window(model)
+      defer { window.close() }
+      try await window.until("the sidebar", left: true, right: false)
+      let host = window.screen.window.window
+      var composer: ComposerNSTextView? { SideKeyboard.composer(in: host.contentView) }
+      try await window.screen.until("the composer") { composer != nil && window.actions != nil }
+      /// Puts the keyboard on the control drawn at `id`.
+      func focus(_ id: String) throws -> NSResponder {
+        let frame = try #require(window.frame(id), "no \(id)")
+        let view = try #require(try window.hit(CGPoint(x: frame.midX, y: frame.midY)))
+        #expect(host.makeFirstResponder(view), "\(id): \(type(of: view)) takes no keyboard")
+        #expect(host.firstResponder === view)
+        return view
+      }
+      _ = try focus("view-options")
+      try #require(window.actions).toggleSidebar()
+      try await window.until("the closed sidebar", left: false, right: false)
+      #expect(host.firstResponder === composer, "\(String(describing: host.firstResponder))")
+      // Showing a side takes the keyboard from nothing.
+      let elsewhere = try focus("command-center")
+      try #require(window.actions).toggleSidebar()
+      try await window.until("the sidebar", left: true, right: false)
+      #expect(host.firstResponder === elsewhere)
+      // Nor does hiding a side that does not hold it: the middle's button keeps it.
+      try #require(window.actions).toggleBackground()
+      try await window.until("the panel", left: true, right: true)
+      let middle = try focus("command-center")
+      try #require(window.actions).toggleSidebar()
+      try await window.until("the closed sidebar again", left: false, right: true)
+      #expect(host.firstResponder === middle)
+      // The panel's toggle button, pressed with the keyboard inside the panel.
+      _ = try focus("inspector-toggle")
+      try window.press("inspector-toggle")
+      try await window.until("the closed panel", left: false, right: false)
+      #expect(host.firstResponder === composer, "\(String(describing: host.firstResponder))")
+      await model.disconnect()
+    }
+
+    @Test func withNoComposerTheKeyboardStaysOnTheWindow() {
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.borderless],
+        backing: .buffered, defer: true)
+      window.isReleasedWhenClosed = false
+      defer { window.close() }
+      let side = NSTextView(frame: NSRect(x: 10, y: 10, width: 100, height: 20))
+      window.contentView?.addSubview(side)
+      #expect(window.makeFirstResponder(side))
+      var columns = WindowColumns(left: 240, right: nil, middle: 560)
+      #expect(SideKeyboard.holder(columns, windowWidth: 800, in: window) == .left)
+      columns = WindowColumns(left: nil, right: 300, middle: 500)
+      #expect(SideKeyboard.holder(columns, windowWidth: 800, in: window) == nil)
+      SideKeyboard.release(in: window)
+      #expect(window.firstResponder === window)
     }
 
     // MARK: Which sides show
