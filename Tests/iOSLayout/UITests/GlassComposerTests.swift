@@ -119,9 +119,14 @@ final class GlassComposerTests: XCTestCase {
     XCTAssertTrue(environment.disappears(within: 10), "Choosing closes the sheet")
   }
 
+  /// The new-thread screen, ready to be touched. It takes the cursor as it opens, so the keyboard carries
+  /// the field and its choices up. XCTest fails a test that asks whether an element can be hit while it
+  /// moves ("Failed to determine hittability"), so the row is at rest over the keyboard first.
   @MainActor private func newThread(_ app: XCUIApplication) {
     XCTAssertTrue(app.navigationBars.staticTexts["New thread"].appears(within: 60))
     XCTAssertTrue(app.buttons["picker-place"].appears(within: 10), "The choices are under the field")
+    XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "The keyboard is up")
+    _ = settledFrame(app.buttons["picker-place"])
   }
 
   @MainActor func testNewThreadComposerShowsItsChoices() {
@@ -347,8 +352,11 @@ final class GlassComposerTests: XCTestCase {
       ("thread", "detail", nil, 6),
     ] as [(String, String, String?, Int)] {
       let app = launch(screen, size: size, extra: ["LAYOUT_WIDTH": "375", "LAYOUT_COMMANDS": "12"])
-      let title = screen == "detail" ? "Fix the login bug" : "New thread"
-      XCTAssertTrue(app.navigationBars.staticTexts[title].appears(within: 60), name)
+      if screen == "detail" {
+        XCTAssertTrue(app.navigationBars.staticTexts["Fix the login bug"].appears(within: 60), name)
+      } else {
+        newThread(app)
+      }
       XCTAssertTrue(hittable(editor(app)), name)
       editor(app).tap()
       XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "The keyboard is up: \(name)")
