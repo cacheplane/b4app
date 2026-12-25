@@ -1,4 +1,4 @@
-## 2026-12-25 — Socket writer registration at startup
+## 2026-12-25: Socket writer registration at startup
 
 The [main run](https://github.com/cacheplane/b4app/actions/runs/51821594254/job/160218661044)
 and [release queue](https://github.com/cacheplane/b4app/actions/runs/51828711571/job/160232345499)
