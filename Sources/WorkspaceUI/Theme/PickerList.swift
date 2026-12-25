@@ -220,6 +220,41 @@ struct PickerFooter<Hints: View>: View {
   @ViewBuilder var hints: Hints
 
   var body: some View {
+    Group {
+      #if os(iOS)
+        if isFailure {
+          // Why a pick failed is never cut for the hints: with no room for both it has the footer to itself,
+          // on as many lines as the footer has room for.
+          ViewThatFits(in: .horizontal) {
+            line
+            failure
+          }
+        } else {
+          line
+        }
+      #else
+        line
+      #endif
+    }
+    .takesOfferedWidth()
+    .padding(.horizontal, LLA.Space.l)
+    .frame(height: height)
+  }
+
+  #if os(iOS)
+    private var failure: some View {
+      Text(context)
+        .font(LLAFont.caption)
+        .foregroundStyle(LLA.Color.danger)
+        .lineLimit(3)
+        .minimumScaleFactor(PickerMetrics.leastScale)
+        .padding(.vertical, LLA.Space.xs)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityIdentifier(contextIdentifier)
+    }
+  #endif
+
+  private var line: some View {
     HStack(spacing: LLA.Space.l) {
       HStack(spacing: LLA.Space.s) {
         if busy {
@@ -240,9 +275,6 @@ struct PickerFooter<Hints: View>: View {
       #endif
       hints
     }
-    .takesOfferedWidth()
-    .padding(.horizontal, LLA.Space.l)
-    .frame(height: height)
   }
 }
 

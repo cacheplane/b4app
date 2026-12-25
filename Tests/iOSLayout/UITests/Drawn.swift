@@ -13,6 +13,15 @@ import XCTest
   return Double(count) / Double(image.width * image.height)
 }
 
+/// The share of `image`'s pixels as red as the light fixture's words of a failure.
+@MainActor func redFraction(_ image: UIImage) -> Double {
+  guard let image = image.cgImage, let pixels = rgbaPixels(image) else { return 0 }
+  let count = stride(from: 0, to: pixels.count, by: 4).filter { index in
+    pixels[index] > 100 && pixels[index + 1] < 100 && pixels[index + 2] < 100
+  }.count
+  return Double(count) / Double(image.width * image.height)
+}
+
 /// Where a light card is drawn inside `rect`, in points: the white in it, with the one-pixel hairline
 /// around that. A list gives a row's only element the whole row's frame, so a card's own is read here.
 @MainActor func drawnCard(_ screenshot: XCUIScreenshot, in rect: CGRect) -> CGRect {

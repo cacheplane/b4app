@@ -16,9 +16,19 @@ struct SlashHeights: Equatable {
 
   /// Nil at the standard text sizes.
   private let lines: Lines?
+  /// The footer says why a pick failed. Where rows stack it then has a second line, which takes the place of
+  /// the first heading.
+  private var failing = false
 
   init(_ typeSize: DynamicTypeSize, lines: Lines) {
     self.lines = typeSize.isAccessibilitySize ? lines : nil
+  }
+
+  /// The heights while the footer says why a pick failed, or not.
+  func failing(_ failing: Bool) -> SlashHeights {
+    var heights = self
+    heights.failing = failing && stacks
+    return heights
   }
 
   /// Whether a row's parts stand one under the other.
@@ -42,7 +52,9 @@ struct SlashHeights: Equatable {
 
   var heading: CGFloat { max(PickerMetrics.sectionHeight, lines.map { $0.heading + 2 * LLA.Space.xs } ?? 0) }
 
-  var footer: CGFloat { max(PickerMetrics.footerHeight, lines.map { $0.note + 2 * LLA.Space.xs } ?? 0) }
+  var footer: CGFloat {
+    max(PickerMetrics.footerHeight, lines.map { $0.note * (failing ? 2 : 1) + 2 * LLA.Space.xs } ?? 0)
+  }
 
   /// The hairline and the footer under the rows.
   var underRows: CGFloat { 1 + footer }
@@ -62,13 +74,13 @@ struct SlashHeights: Equatable {
   /// no heading then leaves no room for one.
   func least(_ sections: [SlashController.Section]) -> CGFloat {
     let hasHeading = lines == nil || sections.contains { $0.title != nil }
-    return (hasHeading ? heading : 0) + (sections.flatMap(\.items).map(row).max() ?? 0)
+    return (hasHeading && !failing ? heading : 0) + (sections.flatMap(\.items).map(row).max() ?? 0)
       + 2 * PickerMetrics.inset + underRows
   }
 
   /// What stands over the first row: the card's inset and a heading.
   func head(_ sections: [SlashController.Section]) -> CGFloat {
-    PickerMetrics.inset + (sections.first?.title == nil ? 0 : heading)
+    PickerMetrics.inset + (sections.first?.title == nil || failing ? 0 : heading)
   }
 }
 

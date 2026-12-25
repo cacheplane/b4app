@@ -28,6 +28,7 @@ struct NewThreadView: View {
   @ScaledMetric(relativeTo: .callout) private var growth: CGFloat = 1
   #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
     /// The phone's "Start in" sheet, opened from the row's folder.
     @State private var showingPlaces = false
   #endif
@@ -167,6 +168,12 @@ struct NewThreadView: View {
     }
   #endif
 
+  #if os(iOS)
+    /// At the accessibility text sizes the phone's three lines of choices are the room the `/` list needs over
+    /// the field, and it lists the same choices: they step aside while it shows.
+    private var choicesStepAside: Bool { typeSize.isAccessibilitySize }
+  #endif
+
   private var compact: Bool {
     #if os(iOS)
       sizeClass == .compact
@@ -201,11 +208,15 @@ struct NewThreadView: View {
             send(draft)
           }
           // Above, as in a thread: a short list that fit below would cover the choices.
-          .slashCompletions(slash, placement: .above) { chooseSlash(draft) }
+          .slashCompletions(slash, placement: .above, leavesAtOnce: choicesStepAside) { chooseSlash(draft) }
           .onChange(of: draft.text) { old, new in slash.textChanged(from: old, to: new) }
           .placeSheet(for: .draft(draft), isPresented: $showingPlaces)
-          ComposerChoicesRow(model: model, .draft(draft), style: .phone, openPlaces: { showingPlaces = true })
+          if !(choicesStepAside && slash.isShowing) {
+            ComposerChoicesRow(
+              model: model, .draft(draft), style: .phone, openPlaces: { showingPlaces = true }
+            )
             .padding(.top, LLA.Space.xs)
+          }
           statusLine(draft)
           // The open threads, with no gap: no tab is on screen here.
           if model.tabsEnabled {

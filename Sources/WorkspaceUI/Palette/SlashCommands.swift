@@ -394,6 +394,10 @@ struct SlashCompletions: View {
         .onChange(of: height) {
           if let picked = slash.selection { proxy.scrollTo(picked) }
         }
+        // As one whose footer grows, for the words of a failure, keeps the row that failed.
+        .onChange(of: heights.footer) {
+          if let picked = slash.selected?.id { proxy.scrollTo(picked) }
+        }
         // With stacked rows a phone's card can reach under the navigation bar by its heading. Another list
         // starts at its top there: one left scrolled, even by less than a row, hides its first under the bar.
         .id(heights.stacks ? slash.listed : nil)
@@ -489,6 +493,9 @@ nonisolated struct SlashPresentation {
   var field: Anchor<CGRect>
   var slash: SlashController
   var placement: SlashPlacement
+  /// The screen makes room for the list, so the field moves back under it as it closes: the card then leaves
+  /// at once, where a fading one would cover the field.
+  var leavesAtOnce: Bool
   var choose: @MainActor () -> Void
 }
 
@@ -511,6 +518,7 @@ private struct SlashCompletionsLayer: View {
       if let shown, shown.slash.isShowing {
         let field = proxy[shown.field]
         let sections = shown.slash.sections
+        let heights = heights.failing(shown.slash.failure != nil)
         let fit = SlashFit.of(
           shown.placement, field: field, screen: proxy.size.height,
           full: heights.full(sections), least: heights.least(sections), head: heights.head(sections))
@@ -527,8 +535,14 @@ private struct SlashCompletionsLayer: View {
             height: above ? max(field.minY - SlashFit.gap + fit.overField, 0) : nil, alignment: .bottom)
       }
     }
-    .animation(
-      reduceMotion ? nil : .snappy(duration: 0.12, extraBounce: 0), value: shown?.slash.isShowing == true)
+    .animation(animation, value: isShowing)
+  }
+
+  private var isShowing: Bool { shown?.slash.isShowing == true }
+
+  private var animation: Animation? {
+    if reduceMotion || (!isShowing && shown?.leavesAtOnce == true) { return nil }
+    return .snappy(duration: 0.12, extraBounce: 0)
   }
 }
 
@@ -537,10 +551,12 @@ extension View {
   /// (`slashCompletionsHost`) rather than the field, because a field in a bottom bar cannot take
   /// touches outside the bar.
   func slashCompletions(
-    _ slash: SlashController, placement: SlashPlacement, choose: @escaping @MainActor () -> Void
+    _ slash: SlashController, placement: SlashPlacement, leavesAtOnce: Bool = false,
+    choose: @escaping @MainActor () -> Void
   ) -> some View {
     anchorPreference(key: SlashPresentationKey.self, value: .bounds) {
-      SlashPresentation(field: $0, slash: slash, placement: placement, choose: choose)
+      SlashPresentation(
+        field: $0, slash: slash, placement: placement, leavesAtOnce: leavesAtOnce, choose: choose)
     }
   }
 

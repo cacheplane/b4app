@@ -6,6 +6,7 @@ import XCTest
 final class GlassComposerTests: XCTestCase {
   private static let largestStandardText = "UICTContentSizeCategoryXXXL"
   private static let largestText = "UICTContentSizeCategoryAccessibilityXXXL"
+  private static let leastAccessibilityText = "UICTContentSizeCategoryAccessibilityM"
   /// The third of the five accessibility sizes.
   private static let middleAccessibilityText = "UICTContentSizeCategoryAccessibilityXL"
 
@@ -458,8 +459,7 @@ final class GlassComposerTests: XCTestCase {
         let labels = rows.map(\.label)
         XCTAssertEqual(labels.count, own + 12, "\(name): \(labels)")
         checkSlashList(app, card, room: room, name)
-        // On a new thread the card can need the field's room too, for one whole row (`SlashFit`).
-        if screen == "detail" { XCTAssertLessThanOrEqual(card.maxY, editor(app).frame.minY, name) }
+        XCTAssertLessThanOrEqual(card.maxY, editor(app).frame.minY, name)
         XCTAssertTrue(hittable(slashRow(app, labels[0])), "\(name): the first can be tapped")
         // Another list starts at its top, with its first row clear of the navigation bar.
         let first = rows.first?.frame.minY ?? .nan
@@ -486,6 +486,136 @@ final class GlassComposerTests: XCTestCase {
         XCTAssertEqual((editor(app).value as? String)?.hasPrefix("/tool12"), true, name)
         app.terminate()
       }
+    }
+  }
+
+  /// The list's card clears the navigation bar and the field, the field clears the keyboard, and the list's
+  /// heading and first row are whole in it.
+  @MainActor private func checkListLeavesTheField(
+    _ app: XCUIApplication, heading: String, _ name: String, line: UInt = #line
+  ) {
+    let list = app.descendants(matching: .any)["slash-completions"]
+    let card = settledFrame(list)
+    shot(app, "slash-field-\(name)")
+    let bar = app.navigationBars.firstMatch.frame.maxY
+    let field = editor(app).frame
+    let words = app.descendants(matching: .any)["slash-context"].firstMatch.frame
+    // The footer can say the same words, and it stands lower.
+    let title =
+      list.staticTexts.matching(NSPredicate(format: "label == %@", heading)).allElementsBoundByIndex
+      .map(\.frame).min { $0.minY < $1.minY } ?? .null
+    let first = slashRows(app).first?.frame ?? .null
+    let found = "\(name): bar \(bar), card \(card), heading \(title), row \(first), field \(field)"
+    XCTAssertGreaterThanOrEqual(card.minY, bar - 0.5, "Under the bar: \(found)", line: line)
+    XCTAssertLessThanOrEqual(card.maxY, field.minY, "Over the field: \(found)", line: line)
+    XCTAssertLessThanOrEqual(
+      field.maxY, app.keyboards.firstMatch.frame.minY, "Under the keyboard: \(found)", line: line)
+    XCTAssertGreaterThanOrEqual(title.minY, card.minY, "The heading: \(found)", line: line)
+    XCTAssertLessThanOrEqual(title.maxY, first.minY + 0.5, "The heading: \(found)", line: line)
+    XCTAssertLessThanOrEqual(
+      first.maxY, 2 * words.midY - card.maxY - 0.5, "The first row: \(found)", line: line)
+  }
+
+  /// What the new-thread screen's elements are called, in the order they are read.
+  @MainActor private func readingOrder(_ app: XCUIApplication) -> [String] {
+    guard let screen = try? app.descendants(matching: .any)["new-thread"].firstMatch.snapshot() else {
+      return []
+    }
+    var names: [String] = []
+    func walk(_ element: XCUIElementSnapshot) {
+      if !element.identifier.isEmpty { names.append(element.identifier) }
+      element.children.forEach(walk)
+    }
+    walk(screen)
+    return names
+  }
+
+  /// At the accessibility text sizes a new thread's choices step aside while the list shows, since it lists
+  /// them too, so there is room for it and the field. They are back when it closes, the keyboard never having
+  /// moved.
+  @MainActor func testTheSlashListLeavesTheFieldAtAccessibilityText() {
+    for (look, size) in [
+      ("ax1", Self.leastAccessibilityText), ("ax3", Self.middleAccessibilityText), ("ax5", Self.largestText),
+    ] {
+      let app = launch("model-picker", size: size, extra: ["LAYOUT_WIDTH": "375", "LAYOUT_COMMANDS": "12"])
+      newThread(app)
+      let keyboard = settledFrame(app.keyboards.firstMatch)
+      let order = readingOrder(app)
+      let place = app.buttons["picker-place"].frame
+      XCTAssertEqual(order.filter(Self.choices.contains), Self.choices, look)
+      editor(app).typeText("/")
+      let list = app.descendants(matching: .any)["slash-completions"]
+      XCTAssertTrue(list.appears(within: 10), look)
+      checkListLeavesTheField(app, heading: "New thread", look)
+      for id in Self.choices { XCTAssertFalse(app.buttons[id].exists, "\(look): \(id) steps aside") }
+      XCTAssertEqual(app.keyboards.firstMatch.frame.minY, keyboard.minY, accuracy: 0.5, look)
+      // A command's values are a list too.
+      editor(app).typeText("model")
+      XCTAssertTrue(slashRow(app, slashRows(app).first?.label ?? "").exists, look)
+      app.buttons["slash-choose"].tap()
+      XCTAssertTrue(list.staticTexts["Choose runtime and model"].firstMatch.appears(within: 10), look)
+      checkListLeavesTheField(app, heading: "Choose runtime and model", "\(look)-values")
+      for id in Self.choices { XCTAssertFalse(app.buttons[id].exists, "\(look): \(id), values") }
+      // A message closes it: the choices are back where they were, in their order, and work.
+      editor(app).typeText("a")
+      XCTAssertTrue(list.disappears(within: 10), look)
+      XCTAssertTrue(app.buttons["picker-permission"].appears(within: 10), "\(look): the choices are back")
+      XCTAssertEqual(settledFrame(app.buttons["picker-place"]).minY, place.minY, accuracy: 0.5, look)
+      XCTAssertEqual(readingOrder(app), order, look)
+      XCTAssertEqual(app.keyboards.firstMatch.frame.minY, keyboard.minY, accuracy: 0.5, look)
+      shot(app, "slash-field-\(look)-closed")
+      // The cursor never left the field.
+      editor(app).typeText("b")
+      XCTAssertEqual(editor(app).value as? String, "ab", look)
+      choose(app, "Read only", from: "picker-permission")
+      expect(app, ["No folder", "Codex, Default", "Read only"], "\(look): a choice made after")
+      XCTAssertTrue(app.keyboards.firstMatch.exists, look)
+      app.terminate()
+    }
+  }
+
+  /// A pick that failed says so in the footer: where there is no room for both, in place of what Return does.
+  @MainActor func testAFailedPickIsReadable() {
+    let gone = "that was removed on another device a while ago"
+    for (look, size) in [("default", nil), ("ax1", Self.leastAccessibilityText), ("ax5", Self.largestText)]
+      as [(String, String?)]
+    {
+      let app = launch(
+        "detail", size: size,
+        extra: ["LAYOUT_WIDTH": "375", "LAYOUT_COMMANDS": "12", "LAYOUT_UPDATES_THREAD": gone])
+      XCTAssertTrue(app.navigationBars.staticTexts["Fix the login bug"].appears(within: 60), look)
+      XCTAssertTrue(hittable(editor(app)), look)
+      editor(app).tap()
+      XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), look)
+      _ = settledFrame(editor(app))
+      editor(app).typeText("/")
+      let list = app.descendants(matching: .any)["slash-completions"]
+      XCTAssertTrue(list.appears(within: 10), look)
+      editor(app).typeText("perm")
+      app.buttons["slash-choose"].tap()
+      // A tap, never an arrow key: that is a hardware keyboard's, and the one on screen goes away for it and
+      // comes back under the next tap.
+      let readOnly = app.buttons.matching(
+        NSPredicate(format: "identifier == 'slash-row' AND label BEGINSWITH 'Read only'")
+      ).firstMatch
+      XCTAssertTrue(hittable(readOnly), look)
+      readOnly.tap()
+      let failure = list.staticTexts["Thread \(gone) does not exist."].firstMatch
+      XCTAssertTrue(failure.appears(within: 10), "\(look): the failure")
+      let card = settledFrame(list)
+      shot(app, "slash-failure-\(look)")
+      let words = app.descendants(matching: .any)["slash-context"].firstMatch.frame
+      XCTAssertGreaterThan(words.width, card.width * 0.75, "\(look): \(words) in \(card)")
+      XCTAssertGreaterThanOrEqual(words.minX, card.minX, look)
+      XCTAssertLessThanOrEqual(words.maxX, card.maxX, look)
+      XCTAssertGreaterThan(redFraction(cropped(app.screenshot(), to: words)), 0.02, "\(look): drawn")
+      XCTAssertFalse(list.buttons["Use Read only"].exists, "\(look): what Return does gives way")
+      // The row that failed is still whole over it.
+      XCTAssertLessThanOrEqual(readOnly.frame.maxY, words.minY, "\(look): \(readOnly.frame) over \(words)")
+      XCTAssertGreaterThanOrEqual(readOnly.frame.minY, card.minY, look)
+      XCTAssertGreaterThanOrEqual(card.minY, app.navigationBars.firstMatch.frame.maxY - 0.5, look)
+      XCTAssertLessThanOrEqual(card.maxY, editor(app).frame.minY, look)
+      app.terminate()
     }
   }
 

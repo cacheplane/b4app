@@ -146,6 +146,28 @@
       await model.disconnect()
     }
 
+    /// Why a pick failed has a second line in the footer where rows stack. A card already placed has the room
+    /// for it without its first heading, the picked row still whole.
+    @Test func aFailureTakesTheFirstHeadingsPlace() async throws {
+      let model = try await model()
+      let slash = opened(model)
+      let sections = slash.sections
+      let failing = Self.large.failing(true)
+      #expect(failing.underRows == 77)
+      #expect(failing.row(sections[0].items[0]) == 128)
+      #expect(failing.full(sections) == 1230)
+      // One whole row, the tallest (128), over the footer: no more than the card had.
+      #expect(failing.least(sections) == 221)
+      #expect(failing.least(sections) <= Self.large.least(sections))
+      #expect(failing.head(sections) == 8)
+      // Under no heading the card grows by the line.
+      slash.textChanged(from: "/", to: "/tool")
+      #expect(failing.least(slash.sections) == 221)
+      #expect(failing.failing(false) == Self.large)
+      #expect(Self.standard.failing(true) == Self.standard)
+      await model.disconnect()
+    }
+
     // MARK: The list drawn
 
     /// The rows are drawn at the heights the card is placed by, one under the other, at both kinds of size.
