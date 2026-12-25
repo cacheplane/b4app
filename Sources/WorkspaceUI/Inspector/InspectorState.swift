@@ -9,10 +9,8 @@ struct InspectorState: Codable, Equatable {
   var width: Double = 300
 
   static let key = "inspector"
-  static let defaultWidth: CGFloat = 300
-  static let widthRange: ClosedRange<CGFloat> = 260...420
-  /// The detail's least width beside the open panel.
-  static let detailFloor: CGFloat = 480
+  static let defaultWidth = WindowColumns.rightDefault
+  static let widthRange = WindowColumns.rightRange
 
   init(isOpen: Bool = false, paneId: String = "tasks", width: Double = 300) {
     self.isOpen = isOpen
@@ -44,17 +42,7 @@ struct InspectorState: Codable, Equatable {
 
   /// A width inside `widthRange`; not a number is the default width.
   static func clamp(_ width: CGFloat) -> CGFloat {
-    guard !width.isNaN else { return defaultWidth }
-    return min(max(width, widthRange.lowerBound), widthRange.upperBound)
-  }
-
-  /// 900 closed; open, the sidebar (240) and the split view's gap after it (8) + detailFloor (480) +
-  /// the panel's width + its 1 pt rule, never under 900.
-  static func minimumWindowWidth(isOpen: Bool, width: CGFloat) -> CGFloat {
-    let closed = LLA.Metrics.minimumWindow.width
-    guard isOpen else { return closed }
-    let sidebar = LLA.Metrics.sidebarWidth + LLA.Metrics.sidebarGap
-    return max(closed, sidebar + detailFloor + clamp(width) + LLA.Metrics.panelRule)
+    WindowColumns.clamp(width, .right)
   }
 }
 
@@ -108,15 +96,6 @@ struct InspectorState: Codable, Equatable {
         super.viewDidMoveToWindow()
         host.window = window
       }
-    }
-  }
-
-  /// The least width the window's content asks for: `WorkspaceShell` publishes it from its panel and
-  /// `WorkspaceRootView` applies it, so a window too narrow for an opened panel widens.
-  struct MinimumWindowWidthKey: PreferenceKey {
-    static let defaultValue = LLA.Metrics.minimumWindow.width
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-      value = max(value, nextValue())
     }
   }
 #endif

@@ -4,8 +4,8 @@ import WorkspaceProtocol
 
 @testable import WorkspaceUI
 
-/// The Mac's right panel: its stored per-window state, the window minimum it asks for, its one pane,
-/// and the palette command that opens it.
+/// The Mac's right panel: its stored per-window state, its one pane, and the palette
+/// command that opens it.
 @Suite struct InspectorStateTests {
   private func stored(_ json: String) -> InMemoryPreferences {
     let preferences = InMemoryPreferences()
@@ -43,15 +43,6 @@ import WorkspaceProtocol
 
   @Test func unreadableStoredDataIsTheDefault() {
     #expect(InspectorState.load(from: stored("x")) == InspectorState())
-  }
-
-  @Test func theWindowMinimumGrowsOnlyWhileOpen() {
-    #expect(InspectorState.minimumWindowWidth(isOpen: false, width: 420) == 900)
-    // 240 + 8 + 480 + the panel + 1: the split view's 8 pt gap after the sidebar counts, or the
-    // content is wider than the window and the toolbar drops the sidebar's buttons.
-    #expect(InspectorState.minimumWindowWidth(isOpen: true, width: 300) == 1_029)
-    #expect(InspectorState.minimumWindowWidth(isOpen: true, width: 260) == 989)
-    #expect(InspectorState.minimumWindowWidth(isOpen: true, width: 420) == 1_149)
   }
 }
 

@@ -359,3 +359,28 @@ extension EnvironmentValues {
   /// Moves a collapsed split view to its detail column (set by `WorkspaceRootView`).
   @Entry var showDetail: @MainActor @Sendable () -> Void = {}
 }
+
+#if os(macOS)
+  // Task 5 removes: the split view's window minimum, as it was before `WindowColumns`.
+  extension InspectorState {
+    fileprivate static let detailFloor: CGFloat = 480
+
+    /// 900 closed; open, the sidebar (240) and the split view's gap after it (8) + detailFloor (480) +
+    /// the panel's width + its 1 pt rule, never under 900.
+    fileprivate static func minimumWindowWidth(isOpen: Bool, width: CGFloat) -> CGFloat {
+      guard isOpen else { return 900 }
+      let sidebar = LLA.Metrics.sidebarWidth + 8
+      return max(900, sidebar + detailFloor + clamp(width) + LLA.Metrics.panelRule)
+    }
+  }
+
+  // Task 5 removes.
+  /// The least width the window's content asks for: `WorkspaceShell` publishes it from its panel and
+  /// `WorkspaceRootView` applies it, so a window too narrow for an opened panel widens.
+  private struct MinimumWindowWidthKey: PreferenceKey {
+    static let defaultValue: CGFloat = 900
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+      value = max(value, nextValue())
+    }
+  }
+#endif

@@ -139,10 +139,6 @@ public enum LLA {
     #endif
     /// The Mac sidebar column's fixed width.
     public static let sidebarWidth: CGFloat = 240
-    /// What the Mac's split view puts between the sidebar column and the detail (macOS 26): the detail
-    /// starts at 248 beside the 240 pt sidebar. A window minimum that left it out was 8 pt short, and
-    /// the toolbar moved the sidebar's buttons out of the bar.
-    public static let sidebarGap: CGFloat = 8
     /// The box a thread's state mark is drawn in, at the default text size (`ThreadMark`).
     public static let mark: CGFloat = 12
     /// A background task tile's least side, the gap between tiles, and the padding inside one.
@@ -167,7 +163,7 @@ public enum LLA {
     public static let column: CGFloat = 720
     /// The smallest window the macOS app allows; the thread detail must fit inside it at any
     /// content (`DetailMinimumSizeTests`).
-    public static let minimumWindow = CGSize(width: 900, height: 600)
+    public static let minimumWindow = WindowColumns.minimumWindow
     /// The most height the pending-request area takes before it scrolls, so a long command or
     /// several requests never push the composer off the window or collapse the split view.
     public static let requestsMaxHeight: CGFloat = 240
