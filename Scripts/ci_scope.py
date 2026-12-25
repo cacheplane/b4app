@@ -1,41 +1,60 @@
 #!/usr/bin/env python3
-"""Say whether a pull request needs CI's macOS jobs (the Swift package, the apps and their UI tests).
+"""Read a complete git diff --name-only --no-renames -z and print CI job outputs.
 
-Reads the pull request's changed paths on stdin, one per line (a renamed file gives both names), and
-prints `apple=true` or `apple=false` for $GITHUB_OUTPUT. It answers false only when it is sure: every
-path is in a tree nothing in those jobs reads, and the list is as long as GitHub says the change is.
-Anything else (an empty list, a short list, a path outside those trees) answers true.
+Skip a suite only when every path is known to be outside its inputs. Keep this
+list in sync with Package.swift, Tests/iOSLayout/project.yml and Hub's fixtures.
 """
-import argparse
+import os
 import sys
 
-# Trees no Swift target, app, fixture or UI test reads. The hub's tests read Tests/Fixtures/sync, but
-# that is not under Hub/, so a change to a shared contract still runs everything.
-UNREAD_TREES = ("Hub/", "Infra/", "docs/")
+JOBS = {"apple", "apps", "layout", "hub", "runtime"}
+
+# The layout fixture links only iOS libraries. Its one app source is SyncBanner.swift.
+MAC_ONLY = (
+    "Sources/AgentWorkspaceCLI/", "Sources/B4Adapter/", "Sources/ClaudeAdapter/",
+    "Sources/CodexAdapter/", "Sources/Coordinator/", "Sources/CoordinatorMain/",
+    "Sources/NIOTransport/", "Sources/WorkspacePlatform/", "Sources/WorkspaceStorage/",
+    "Apps/macOS/", "Tests/macOSSmoke/",
+)
 
 
-def unread(path):
-    """A path the macOS jobs never read: in one of the trees, or a Markdown file at the root."""
-    if path.startswith("/") or ".." in path.split("/"):
-        return False
-    return path.startswith(UNREAD_TREES) or ("/" not in path and path.endswith(".md"))
+def jobs_for(path):
+    if any(part in ("", ".", "..") for part in path.split("/")):
+        return JOBS
+    if path.startswith(("docs/", "Infra/")) or ("/" not in path and path.endswith(".md")):
+        return set()
+    if path.startswith("Hub/"):
+        return {"hub"}
+    if path.startswith("Tests/Fixtures/"):
+        return JOBS
+    if path.startswith("Tests/B4Runtime/"):
+        # AgentProtocolArtifactTests checks the runtime lockfile.
+        return {"apple", "runtime"}
+    if path.startswith(MAC_ONLY):
+        return {"apple", "apps"}
+    if path.startswith("Tests/") and path.split("/")[1].endswith("Tests"):
+        # The smoke project bundles fake runtimes from adapter fixture directories.
+        return {"apple", "apps"} if "/Fixtures/" in path else {"apple"}
+    if path.startswith(("Apps/", "Sources/", "Tests/", "Config/", "Packaging/")) or path in (
+        "Package.swift", "Package.resolved", "project.yml"
+    ):
+        return {"apple", "apps", "layout"}
+    return JOBS
 
 
-def needs_apple(paths, expected):
-    """`paths` are the listed names; `expected` is the number of changed files GitHub reported."""
-    files = [path for path in paths if path]
-    if not files or expected <= 0 or len(files) < expected:
-        return True
-    return not all(unread(path) for path in files)
+def scope(paths):
+    needed = set()
+    for path in paths:
+        needed.update(jobs_for(path))
+    return needed if paths else JOBS
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--expected", type=int, required=True,
-                        help="the pull request's changed_files count")
-    args = parser.parse_args()
-    paths = [line.rstrip("\n") for line in sys.stdin]
-    print("apple=" + ("true" if needs_apple(paths, args.expected) else "false"))
+    data = sys.stdin.buffer.read()
+    paths = os.fsdecode(data[:-1]).split("\0") if data.endswith(b"\0") else []
+    needed = scope(paths)
+    for name in sorted(JOBS):
+        print(f"{name}={'true' if name in needed else 'false'}")
 
 
 if __name__ == "__main__":

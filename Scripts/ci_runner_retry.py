@@ -38,6 +38,7 @@ PASSED = {"success", "skipped", "neutral"}
 # by name, with the names of the jobs they check (besides "Change scope", which runs on Linux).
 # Scripts/tests/test_ci_runner_retry.py checks this against ci.yml.
 GATES = {
+    "Hub (Rust)": ["Hub checks"],
     "Package build and tests": ["Swift package tests", "Queue Mac"],
     "macOS and iOS app builds": ["App builds", "Queue Mac"],
     "iOS navigation and banner regression tests": ["iOS layout tests", "Queue Mac"],
