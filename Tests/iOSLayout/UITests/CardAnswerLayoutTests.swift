@@ -217,7 +217,7 @@ final class CardAnswerLayoutTests: XCTestCase {
   // MARK: Answering
 
   @MainActor func testAllowingFromACard() {
-    let app = launch()
+    let app = launch(answer: "accept-on-signal")
     waitForLiveAnswers(app)
     let before = changes(app).count
     tap(app, button(app, "Allow once"))
@@ -225,6 +225,8 @@ final class CardAnswerLayoutTests: XCTestCase {
       let card = card(app, Self.approve)
       return card.exists && card.label.contains(Self.waiting)
     }
+    // Looking up the waiting label can take longer than the fixture's ordinary sync delay.
+    post("sync-answer")
     XCTAssertTrue(row(app, Self.approve).appears(within: 20), "An answered thread is a row")
     XCTAssertTrue(card(app, Self.approve).disappears(within: 10), "The card leaves")
     // The list can keep a row it no longer shows, so its buttons may not have gone yet.
