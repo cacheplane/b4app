@@ -408,9 +408,8 @@
       await model.disconnect()
     }
 
-    /// The time ends where the card's padding begins, where the Mac's × would be, and hiding stays an
-    /// action.
-    @Test func aPhoneCardHasNoCloseButton() async throws {
+    /// The time ends where the card's padding begins, and hiding stays an action.
+    @Test func aPhoneCardHasNoHideButton() async throws {
       let model = try await ListFixture.model()
       let card = Self.card(model, try Self.thread("asks", in: model))
       let time = try #require(Self.ink(card, x: Self.timeX, y: Self.headerY))

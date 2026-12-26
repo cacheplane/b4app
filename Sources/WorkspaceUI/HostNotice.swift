@@ -218,8 +218,10 @@ extension WorkspaceModel {
 /// A notice about the Mac, at the top of the thread list and of a thread. Reconnecting is one quiet
 /// muted line with a small spinner; offline and left-the-hub are a persistent line on the raised
 /// surface with a danger dot, like the sync banner. Never interactive: it explains why controls are off.
+/// The surface goes across the page unless `box` says otherwise, as the thread list's does.
 struct HostNotice: View {
   let message: HostNoticeMessage
+  var box = NoticeBox.page
 
   var body: some View {
     HStack(spacing: LLA.Space.s) {
@@ -234,10 +236,7 @@ struct HostNotice: View {
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
-    .padding(.horizontal, LLA.Metrics.margin)
-    .padding(.vertical, LLA.Space.s)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(message.kind == .reconnecting ? Color.clear : LLA.Color.surfaceRaised)
+    .modifier(InNoticeBox(box: box, fill: message.kind == .reconnecting ? .clear : LLA.Color.surfaceRaised))
     .accessibilityElement(children: .combine)
     .accessibilityIdentifier("host-notice")
   }
@@ -247,6 +246,7 @@ struct HostNotice: View {
 /// there."): `HostNotice`'s persistent line, with a close button, since it stays until dismissed.
 struct AccountNoticeBanner: View {
   let text: String
+  var box = NoticeBox.page
   let dismiss: () -> Void
 
   var body: some View {
@@ -268,11 +268,31 @@ struct AccountNoticeBanner: View {
       .accessibilityLabel("Dismiss")
       .accessibilityIdentifier("account-notice.dismiss")
     }
-    .padding(.horizontal, LLA.Metrics.margin)
-    .padding(.vertical, LLA.Space.s)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(LLA.Color.surfaceRaised)
+    .modifier(InNoticeBox(box: box, fill: LLA.Color.surfaceRaised))
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("account-notice")
+  }
+}
+
+/// A notice's words on its fill, in its box.
+private struct InNoticeBox: ViewModifier {
+  let box: NoticeBox
+  let fill: Color
+
+  func body(content: Content) -> some View {
+    let words =
+      content
+      .padding(.horizontal, box.padding)
+      .padding(.vertical, LLA.Space.s)
+      .frame(maxWidth: .infinity, alignment: .leading)
+    Group {
+      if box.radius > 0 {
+        words.background(fill, in: RoundedRectangle(cornerRadius: box.radius, style: .continuous))
+      } else {
+        // The colour itself, which goes on under a bar it touches.
+        words.background(fill)
+      }
+    }
+    .padding(.horizontal, box.side)
   }
 }

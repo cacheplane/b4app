@@ -115,7 +115,7 @@
       let model = try await modelWithAHiddenQuestion()
       let detail = try #require(model.detail)
       // The widest column and the narrowest (the margins are the composer's own).
-      for width in [LLA.Metrics.column, InspectorState.detailFloor] {
+      for width in [LLA.Metrics.column, WindowColumns.middleFloor] {
         let screen = HostedScreen(
           ComposerView(model: model, detail: detail), size: CGSize(width: width, height: 240))
         defer { screen.close() }
@@ -144,7 +144,7 @@
       let detail = try #require(model.detail)
       let ids = ["async-question-chip", "picker-provider", "picker-model", "picker-permission"]
       var widths: [CGFloat: [CGFloat]] = [:]
-      for width in [LLA.Metrics.column, InspectorState.detailFloor] {
+      for width in [LLA.Metrics.column, WindowColumns.middleFloor] {
         let screen = HostedScreen(
           ComposerView(model: model, detail: detail), size: CGSize(width: width, height: 240))
         defer { screen.close() }
@@ -161,7 +161,7 @@
         widths[width] = frames.map(\.width)
       }
       let wide = try #require(widths[LLA.Metrics.column])
-      let narrow = try #require(widths[InspectorState.detailFloor])
+      let narrow = try #require(widths[WindowColumns.middleFloor])
       #expect(abs(wide[0] - narrow[0]) < 0.5, "The button is whole: \(wide), \(narrow)")
       #expect(abs(wide[3] - narrow[3]) < 0.5, "The permission is whole: \(wide), \(narrow)")
       await model.disconnect()

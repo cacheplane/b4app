@@ -953,7 +953,9 @@ struct SelectionMotionTests {
       }
       let band: ClosedRange<CGFloat> = 50...66
       #expect(ink(x: 3...12, y: band) == 0, "the row runs off the card's leading edge")
-      #expect(ink(x: 588...597, y: band) == 0, "the row runs off the card's trailing edge")
+      #expect(
+        ink(x: (size.width - 12)...(size.width - 3), y: band) == 0,
+        "the row runs off the card's trailing edge")
       // And the row is there: its title, in ink, where a row's title starts.
       #expect(ink(x: 40...140, y: band) > 20)
       await model.disconnect()

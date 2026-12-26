@@ -26,6 +26,8 @@ struct SidebarList: View {
   @State private var hold: AnswerHoldBox
   /// The change whose hold has run out: set only to draw the list again with its buttons live.
   @State private var holdEnded: Date?
+  /// The width the cards' commands are wrapped for.
+  @State private var chipWidth = ChipWidth()
   /// The window's popover; nil for a list drawn without one.
   @Environment(SidebarPeek.self) private var peek: SidebarPeek?
 
@@ -95,8 +97,12 @@ struct SidebarList: View {
     /// Above the phone's list only: the line that says its link is still down, and the app's own banner.
     var connecting: String?
     var banner: String?
-    /// The phone's width and text size, which move and resize every button.
+    /// The list's width, on the Mac the list's own inside the sidebar's gutters and beside a scroll bar that
+    /// takes room (nil until it is known), and on the phone the text size too: they move and resize every
+    /// button, and the width gives the cards' chips their columns.
     var room: ListRoom?
+    /// Whether the Mac's sidebar is hidden: a list that has just come back into view is held too.
+    var hidden = false
     /// The phone's cards' titles, by the card's identity: at accessibility text sizes a title takes up to
     /// three lines, so a rename moves the card's buttons.
     var titles: [String: String] = [:]
@@ -144,9 +150,17 @@ struct SidebarList: View {
     return contents
   }
 
+  /// The columns this pass wraps the cards' commands at, by the room the list has. Asked before the pass is
+  /// noted for the hold: a list that widens has its longer lines once the hold for its width is over.
+  private var columns: Int {
+    guard let room = around.room else { return CardContent.chipColumns }
+    return metrics.chipColumns(
+      rowWidth: chipWidth.note(room.width, held: hold.holds), scale: room.scale)
+  }
+
   var body: some View {
     let items = layout.items
-    let contents = Self.contents(model: model, items: items)
+    let contents = Self.contents(model: model, items: items, columns: columns).mapValues(\.keptToItsLines)
     let motion = Self.motion(
       items, contents: contents, refusals: Self.refusals(model: model, contents: contents))
     let held = answersHeld(for: motion)
@@ -163,6 +177,8 @@ struct SidebarList: View {
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
+    // A width the owner drags is followed at once, never eased after.
+    .animation(nil, value: around.room)
     .animation(animates ? SidebarMotion.animation(reduceMotion: reduceMotion) : nil, value: motion)
     // Until the list animates, nothing in it does: the fades carry their own animation, and this keeps
     // the threads' first load from fading in.
@@ -245,6 +261,17 @@ struct SidebarList: View {
         }
       }
     }
+  }
+}
+
+extension CardContent {
+  /// The same card with the fewest columns that give its chip the lines it has, none for a chip that is cut
+  /// or absent: two widths that draw a card alike give equal contents, so dragging the sidebar's divider
+  /// neither replaces the card's face nor starts the hold again for columns it does not use.
+  var keptToItsLines: CardContent {
+    var kept = self
+    kept.columns = chipLines?.map(\.count).max() ?? 0
+    return kept
   }
 }
 

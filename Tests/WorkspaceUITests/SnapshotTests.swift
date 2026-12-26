@@ -60,7 +60,7 @@ private let fakeClaude =
 
     let paletteHolder = PaletteHolder()
     let window = SnapshotWindow(rootView: SnapshotShell(model: model, paletteHolder: paletteHolder))
-    // B4APP_SNAPSHOT_ROOT=1 renders the real NavigationSplitView root on screen instead (debugging aid).
+    // B4APP_SNAPSHOT_ROOT=1 renders the real root on screen instead (debugging aid).
     if ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_ROOT"] == "1" {
       let real = SnapshotWindow(rootView: SnapshotShell(model: model, useRoot: true), onScreen: true)
       try await real.capture(to: "\(dir)/root-light.png")
@@ -95,7 +95,7 @@ private let fakeClaude =
         try await card.capture(to: "\(dir)/palette-panel-\(suffix).png")
         card.close()
       }
-      // The title bar's resting control: the card's top row, drawn flat, on the window's colour.
+      // The top row's resting control: the card's top row, drawn flat, on the window's colour.
       do {
         let rest = SnapshotWindow(
           rootView: CommandCenterButton(model: model)
@@ -234,10 +234,16 @@ struct SnapshotShell: View {
 /// content view into a bitmap (no screen recording permission needed).
 /// A window for a render nobody sees. It never counts as the app's key or main window, so code under
 /// test that looks for a window to present in (the sign-in sheets) still finds none while a snapshot
-/// in another suite has one open.
+/// in another suite has one open. Nor is it cut to the width of the screen it happens to be on,
+/// as AppKit does to a titled window; and with a `scale`, SwiftUI snaps its glyphs and frames to those pixels
+/// and not the screen's.
 private final class BackgroundWindow: NSWindow {
+  /// The pixels a point has here; nil for the screen's own.
+  var scale: CGFloat?
+  override var backingScaleFactor: CGFloat { scale ?? super.backingScaleFactor }
   override var canBecomeKey: Bool { false }
   override var canBecomeMain: Bool { false }
+  override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
 @MainActor final class SnapshotWindow<Content: View> {
@@ -245,10 +251,11 @@ private final class BackgroundWindow: NSWindow {
   let host: NSHostingView<Content>
 
   /// `untitled` gives the window no title bar, so content laid out from y 0 has no top safe area for
-  /// a scroll view's edge to be drawn across.
+  /// a scroll view's edge to be drawn across. `scale` lays the content out for a screen with that many
+  /// pixels to a point, whatever this Mac's has (not `onScreen`).
   init(
     rootView: Content, onScreen: Bool = false, untitled: Bool = false,
-    size: CGSize = CGSize(width: 1200, height: 800)
+    size: CGSize = CGSize(width: 1200, height: 800), scale: CGFloat? = nil
   ) {
     host = NSHostingView(rootView: rootView)
     // Offscreen, the sidebar's `.toolbar` would be bridged into this plain window and its bottom edge
@@ -260,6 +267,7 @@ private final class BackgroundWindow: NSWindow {
       styleMask: untitled ? [.borderless] : [.titled, .closable, .resizable, .fullSizeContentView],
       backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
+    (window as? BackgroundWindow)?.scale = scale
     window.contentView = host
     // AppKit populates the split view's sidebar only once the window is on screen, so the window is
     // ordered in beneath the desktop picture: the window server draws it, nobody sees it.
@@ -506,7 +514,8 @@ private final class BackgroundWindow: NSWindow {
     model.account = WorkspaceAccount(username: "blove", displayName: "Brian Love")
     let size = CGSize(width: LLA.Metrics.sidebarWidth, height: 640)
     func list(_ filter: SidebarFilter?, collapsed: Set<String> = []) -> some View {
-      VStack(spacing: LLA.Space.m) {
+      VStack(spacing: 0) {
+        MacSidebarActions(model: model)
         SidebarTiles(
           counts: model.sidebarLayout(filter: filter, collapsed: collapsed).counts, filter: .constant(filter))
         ScrollView {
@@ -515,9 +524,9 @@ private final class BackgroundWindow: NSWindow {
             collapsed: .constant(collapsed)
           )
           .padding(.horizontal, SidebarRow.sidebarPadding)
+          .padding(.top, SidebarMetrics.mac.tilesGap)
         }
       }
-      .padding(.top, LLA.Space.s)
     }
     try await render("macSidebar-all", size: size) { SidebarView(model: model) }
     for filter in SidebarFilter.allCases {
@@ -972,7 +981,7 @@ private final class BackgroundWindow: NSWindow {
     }
   }
 
-  /// The arrival trace frozen at moments of its 10 s, on rows of the Mac's fill geometry (x 8–232,
+  /// The arrival trace frozen at moments of its 10 s, on rows of the Mac's fill geometry (x 4–236,
   /// 28 tall): the slide part-way, the light at several points of its two laps, the hairline alone,
   /// fading, and under Reduce Motion. Stills only; the motion itself is not judged here.
   @Test func arrivalTraceAtItsMoments() async throws {
@@ -1390,7 +1399,7 @@ private final class BackgroundWindow: NSWindow {
     draft.selectPermission("bypassPermissions")
     try await render(
       "composer-choices-new-thread-narrowest",
-      size: CGSize(width: InspectorState.detailFloor, height: 420)
+      size: CGSize(width: WindowColumns.middleFloor, height: 420)
     ) {
       NewThreadView(model: composerModel)
     }
@@ -1506,7 +1515,10 @@ private final class BackgroundWindow: NSWindow {
       try #require(model.detail?.backgroundTasks.count == 7)
       let state = InspectorState(isOpen: true)
       try await render("inspectorPanel-tiles", size: CGSize(width: state.width, height: 720)) {
-        InspectorPanel(model: model, state: .constant(state), isOnScreen: false)
+        VStack(spacing: 0) {
+          InspectorTopRow(model: model, paneId: state.paneId) {}
+          InspectorPanel(model: model, state: .constant(state), isOnScreen: false)
+        }
       }
 
       let emptyTransport = ScriptedTransport()
@@ -1515,14 +1527,51 @@ private final class BackgroundWindow: NSWindow {
       emptyTransport.setRead(ThreadRead.Result(thread: quiet, turns: [], items: [], requests: []))
       await empty.openThread(id: "tasks")
       try await render("inspectorPanel-empty", size: CGSize(width: state.width, height: 320)) {
-        InspectorPanel(model: empty, state: .constant(state), isOnScreen: false)
+        VStack(spacing: 0) {
+          InspectorTopRow(model: empty, paneId: state.paneId) {}
+          InspectorPanel(model: empty, state: .constant(state), isOnScreen: false)
+        }
       }
       await model.disconnect()
       await empty.disconnect()
     #endif
   }
 
-  /// The toolbar button's three faces: the working ring and a count, the glyph with a red dot (a
+  /// The whole Mac window at each width, with every pair of wanted sides that draws differently there: under
+  /// 960 pt both do not fit, and wanting both is wanting the left. The traffic lights are the system's and
+  /// are not drawn.
+  @Test(arguments: [740.0, 900, 960, 1200, 1800])
+  func macWindowAtEachWidth(_ width: Double) async throws {
+    #if os(macOS)
+      let transport = ScriptedTransport()
+      let thread = taskThread(running: 3, failed: 1)
+      let model = try await ListFixture.model(transport, extra: [thread])
+      model.account = WorkspaceAccount(username: "blove", displayName: "Brian Love")
+      let scripted = detail([
+        ask("u1", "Start the dev server and tell me the URL."), step("c1", "npm install"),
+        message("a1", "The dev server is running at http://localhost:5173/."),
+      ])
+      transport.setRead(
+        ThreadRead.Result(
+          thread: thread, turns: scripted.detail.turns, items: scripted.detail.items, requests: [],
+          backgroundTasks: taskRows()))
+      await model.openThread(id: "tasks")
+      try #require(model.detail?.backgroundTasks.count == 7)
+      let size = CGSize(width: width, height: 760)
+      for (left, right) in [(true, true), (true, false), (false, true), (false, false)] {
+        if left, right, !WindowColumns.fitsBoth(width) { continue }
+        SidebarState(isOpen: left).save(to: model.preferences)
+        InspectorState(isOpen: right).save(to: model.preferences)
+        let sides = left ? (right ? "both" : "left") : (right ? "right" : "none")
+        try await render(
+          "macWindow-\(Int(width))-\(sides)", size: size, window: CGSize(width: width, height: 900)
+        ) { MacShell(model: model) }
+      }
+      await model.disconnect()
+    #endif
+  }
+
+  /// The right column's toggle's three faces: the working ring and a count, the glyph with a red dot (a
   /// failure first, beside a running task), and the glyph alone; closed, then open.
   @Test func inspectorButtonFaces() async throws {
     #if os(macOS)
@@ -1538,7 +1587,7 @@ private final class BackgroundWindow: NSWindow {
         for open in [false, true] {
           let name = "inspectorButton-\(face)\(open ? "-open" : "")"
           try await render(name, size: CGSize(width: 64, height: 40)) {
-            InspectorButton(model: model, state: .constant(InspectorState(isOpen: open)))
+            InspectorButton(model: model, isOpen: open) {}
               .frame(maxWidth: .infinity, maxHeight: .infinity)
           }
         }
@@ -1547,8 +1596,8 @@ private final class BackgroundWindow: NSWindow {
     #endif
   }
 
-  /// The Mac's sidebar with a quiet thread carrying two running tasks and another with a failed one: "2"
-  /// in lime and "failed" in danger before each row's time.
+  /// The Mac's sidebar with a quiet thread carrying two running tasks and another with a failed one: the
+  /// glyph in lime with "2", and the glyph alone in danger, at each row's right.
   @Test func rowsWithTaskAccessories() async throws {
     var failedOne = taskThread(running: 1, failed: 1)
     failedOne.id = "tasks-failed"
@@ -1722,9 +1771,21 @@ private struct PopoversColumn: View {
   }
 }
 
-/// One column of the thread list as the capture draws it, at the environment's `sidebarMetrics`: the
-/// tiles, then the layout's items with the spacing the list gives them, the first card at the hold of its
-/// edge and the others at rest. The Mac's is as wide as its sidebar, the phone's as an iPhone.
+/// New thread and view options with the space under them, as the Mac's sidebar has them over its tiles.
+private struct MacSidebarActions: View {
+  let model: WorkspaceModel
+
+  var body: some View {
+    #if os(macOS)
+      SidebarActions(model: model).padding(.bottom, SidebarMetrics.mac.actionsGap)
+    #endif
+  }
+}
+
+/// One column of the thread list as the capture draws it, at the environment's `sidebarMetrics`: on the
+/// Mac New thread and view options, then the tiles, then the layout's items with the spacing the list gives
+/// them, each card with the model's content for its thread, the first at the hold of its edge and the
+/// others at rest. The Mac's is as wide as its sidebar, the phone's as an iPhone.
 private struct ShapeColumn: View {
   let model: WorkspaceModel
   let layout: SidebarLayout
@@ -1743,8 +1804,9 @@ private struct ShapeColumn: View {
     let isMac = metrics == .mac
     let firstCard = items.first { if case .card = $0 { true } else { false } }?.id
     VStack(alignment: .leading, spacing: 0) {
+      if isMac { MacSidebarActions(model: model) }
       SidebarTiles(counts: layout.counts, filter: .constant(filter))
-        .padding(.top, LLA.Space.s)
+        .padding(.top, isMac ? 0 : LLA.Space.s)
         .padding(.bottom, metrics.tilesGap)
       VStack(alignment: .leading, spacing: 0) {
         ForEach(Array(items.enumerated()), id: \.element.identity) { index, item in
@@ -1763,7 +1825,9 @@ private struct ShapeColumn: View {
   @ViewBuilder private func view(_ item: SidebarLayout.Item, holds: Bool) -> some View {
     switch item {
     case .card(let thread, let project):
-      SidebarCard(model: model, thread: thread, project: project, edge: holds ? hold : .rest)
+      SidebarCard(
+        model: model, thread: thread, project: project, content: model.cardContent(for: thread),
+        edge: holds ? hold : .rest)
     case .row(let thread, _):
       SidebarRow(model: model, thread: thread)
     case .gap(_, let height):

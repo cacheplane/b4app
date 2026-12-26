@@ -86,6 +86,14 @@ final class PaletteSmokeTests: XCTestCase {
     let composer = app.textViews["composer"]
     let draft = SmokeFixture.draft
 
+    // At rest the search is part of the window, over the middle of the thread's column: not a panel of
+    // its own.
+    let window = app.windows.containing(.button, identifier: "thread-row").firstMatch
+    let search = window.buttons["command-center"]
+    try requireElement(search, in: app)
+    XCTAssertEqual(
+      search.frame.midX, app.descendants(matching: .any)["thread-column"].frame.midX, accuracy: 1)
+
     // Find: the field has the keyboard as it opens, a typed query selects its best row, Return opens it.
     app.typeKey("k", modifierFlags: .command)
     try requireElement(field, in: app)

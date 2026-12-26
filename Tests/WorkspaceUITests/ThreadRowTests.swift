@@ -34,12 +34,13 @@ import WorkspaceProtocol
   }
 
   #if os(macOS)
-    /// The fill spans x 8–232 of the 240 pt column, and what is in it x 16–224: every edge on the 4 pt grid.
+    /// The fill spans x 4–236 of the 240 pt column, and what is in it x 12–228, on the sidebar's margins.
     @Test func macRowInsetsAreOnTheGrid() {
       #expect(LLA.Metrics.sidebarWidth == 240)
       #expect(LLA.Metrics.mark == 12)
-      #expect(SidebarRow.sidebarPadding == 10)
-      #expect(SidebarMetrics.mac.fillPadding == -2)
+      #expect(SidebarRow.sidebarPadding == 12)
+      #expect(SidebarMetrics.mac.fillPadding == -8)
+      #expect(SidebarMetrics.mac.cardInset == 0)
       #expect(SidebarRow.contentInset == 8)
     }
   #endif
@@ -108,11 +109,13 @@ import WorkspaceProtocol
     #expect(marks.first?.spokenLabel == "1 background task running")
   }
 
+  /// The glyph alone, in danger: no word is drawn, and VoiceOver still says it.
   @Test func aFailedTaskReplacesTheCount() async throws {
     let marks = try await model().accessories(for: thread(running: 2, failed: 1))
     #expect(marks.count == 1)
     #expect(marks.first?.id == "tasks")
-    #expect(marks.first?.text == "failed")
+    #expect(marks.first?.symbol == "play.fill")
+    #expect(marks.first?.text == "")
     #expect(marks.first?.tint == .danger)
     #expect(marks.first?.spokenLabel == "a background task failed")
   }

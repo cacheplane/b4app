@@ -47,6 +47,8 @@ public struct ThreadMark: View {
   }
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  /// The marks of the Mac's hidden sidebar are still.
+  @Environment(\.sidebarShown) private var sidebarShown
   /// The phase of the one motion this mark has: the pulse ring spread out, or the arc turned once.
   @State private var moved = false
   /// The box's side: 12 pt at the default size (8 when tiny, `box` when given), growing with the text.
@@ -69,7 +71,7 @@ public struct ThreadMark: View {
   private enum Movement: Equatable { case none, pulse, orbit }
 
   private var movement: Movement {
-    let still = reduceMotion || !animated
+    let still = reduceMotion || !animated || !sidebarShown
     if Motion.pulses(state: state, acknowledged: acknowledged, reduceMotion: still) { return .pulse }
     if Motion.orbits(state: state, reduceMotion: still) { return .orbit }
     return .none

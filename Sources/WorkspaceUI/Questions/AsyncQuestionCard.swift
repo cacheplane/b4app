@@ -38,8 +38,7 @@ struct AsyncQuestionCard: View {
             }
           }
         }
-        .frame(maxHeight: LLA.Metrics.requestsMaxHeight)
-        .fixedSize(horizontal: false, vertical: true)
+        .dockedList(.questions)
       }
     }
     .shadow(color: .black.opacity(0.12), radius: 16, y: 6)

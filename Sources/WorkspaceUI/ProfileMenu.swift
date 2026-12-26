@@ -200,7 +200,7 @@ struct NoticeLine: View {
     #if os(iOS)
       .padding(.horizontal, LLA.Metrics.margin)
     #else
-      .padding(.horizontal, 14)
+      .padding(.horizontal, SidebarRow.sidebarPadding)
     #endif
     .padding(.top, 10)
     .accessibilityElement(children: .contain)
@@ -389,7 +389,8 @@ struct ProfileLogOutAlerts: ViewModifier {
         Hairline()
         AccountNotices(model: model)
         profileButton
-          .padding(.horizontal, 6)
+          // As a row does, the button's fill reaches past the margin its avatar and chevrons are on.
+          .padding(.horizontal, SidebarRow.sidebarPadding - LLA.Space.s)
           .padding(.vertical, 6)
           .onGeometryChange(for: CGFloat.self) {
             $0.size.height
@@ -404,7 +405,7 @@ struct ProfileLogOutAlerts: ViewModifier {
               }
               // Its own height, not the button's: the overlay proposes the button's size.
               .fixedSize(horizontal: false, vertical: true)
-              .padding(.horizontal, 6)
+              .padding(.horizontal, SidebarRow.sidebarPadding)
               // Bottom-aligned and lifted by the button's height: the panel's bottom edge sits 6 pt
               // above the button's top. (An alignment guide on the overlay was ignored.)
               .padding(.bottom, buttonHeight + 6)
@@ -424,6 +425,9 @@ struct ProfileLogOutAlerts: ViewModifier {
 
     // MARK: The button
 
+    /// What the chevrons' image leaves empty after their ink, to a quarter of a point.
+    private static let chevronBearing: CGFloat = 1.75
+
     private var profileButton: some View {
       Button {
         setMenu(open: !model.showProfileMenu)
@@ -440,6 +444,7 @@ struct ProfileLogOutAlerts: ViewModifier {
           Spacer(minLength: LLA.Space.xs)
           Image(systemName: "chevron.up.chevron.down")
             .font(LLAFont.caption).foregroundStyle(LLA.Color.muted)
+            .padding(.trailing, -Self.chevronBearing)
         }
         .padding(.horizontal, LLA.Space.s)
         .padding(.vertical, 6)

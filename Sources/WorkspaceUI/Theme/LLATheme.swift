@@ -114,7 +114,7 @@ public enum LLA {
     public static let tile: CGFloat = 20
   }
 
-  public enum Space {
+  public nonisolated enum Space {
     public static let xs: CGFloat = 4
     public static let s: CGFloat = 8
     public static let m: CGFloat = 12
@@ -123,7 +123,7 @@ public enum LLA {
     public static let xxl: CGFloat = 40
   }
 
-  public enum Metrics {
+  public nonisolated enum Metrics {
     #if os(macOS)
       public static let control: CGFloat = 30
       /// The least height of a tappable row. The Mac draws rows at their content height.
@@ -137,12 +137,8 @@ public enum LLA {
       /// The iPhone's system layout margin, 16 pt, so pages line up with lists and the navigation bar.
       public static let margin: CGFloat = Space.l
     #endif
-    /// The Mac sidebar column's fixed width.
-    public static let sidebarWidth: CGFloat = 240
-    /// What the Mac's split view puts between the sidebar column and the detail (macOS 26): the detail
-    /// starts at 248 beside the 240 pt sidebar. A window minimum that left it out was 8 pt short, and
-    /// the toolbar moved the sidebar's buttons out of the bar.
-    public static let sidebarGap: CGFloat = 8
+    /// The Mac sidebar column's width until it is resized.
+    public static let sidebarWidth = WindowColumns.leftDefault
     /// The box a thread's state mark is drawn in, at the default text size (`ThreadMark`).
     public static let mark: CGFloat = 12
     /// A background task tile's least side, the gap between tiles, and the padding inside one.
@@ -158,7 +154,7 @@ public enum LLA {
     #else
       public static let tileStop: CGFloat = 30
     #endif
-    /// The Mac's right panel: the rule between it and the detail, and the drag area over that rule.
+    /// The Mac's side columns: the rule on a side's inner edge, and the drag area over that rule.
     public static let panelRule: CGFloat = 1
     public static let panelHandle: CGFloat = 8
     /// A tiny mark's box: the phone's tab strip draws its marks in it.
@@ -167,7 +163,7 @@ public enum LLA {
     public static let column: CGFloat = 720
     /// The smallest window the macOS app allows; the thread detail must fit inside it at any
     /// content (`DetailMinimumSizeTests`).
-    public static let minimumWindow = CGSize(width: 900, height: 600)
+    public static let minimumWindow = WindowColumns.minimumWindow
     /// The most height the pending-request area takes before it scrolls, so a long command or
     /// several requests never push the composer off the window or collapse the split view.
     public static let requestsMaxHeight: CGFloat = 240

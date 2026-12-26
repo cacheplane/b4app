@@ -43,8 +43,8 @@ import WorkspaceUI
 
   var body: some Scene {
     WindowGroup {
-      // The root view sets the window's minimum itself (900 by 600, wider while the right panel is
-      // open), as in the shipped app; an outer frame here held it at 900 and hid the panel's minimum.
+      // The root view sets the window's minimum itself (740 by 600, `WindowColumns.minimumWindow`), as in
+      // the shipped app; an outer frame here would hide it.
       WorkspaceRootView(model: model)
         .preferredColorScheme(dark ? .dark : .light)
         .background(
@@ -54,6 +54,8 @@ import WorkspaceUI
           )
           .allowsHitTesting(false))
     }
+    // As the shipped app's window: the root view draws its own top rows to the window's top edge.
+    .windowStyle(.hiddenTitleBar)
     .defaultSize(width: size.width, height: size.height)
     .restorationBehavior(.disabled)
     .defaultLaunchBehavior(.presented)
@@ -69,6 +71,7 @@ import WorkspaceUI
           .keyboardShortcut(command.shortcut)
         }
       }
+      ViewMenuCommands()
       CommandMenu("Fixture") {
         Button("Show read observer") { ReadObserver.show(model) }
           .keyboardShortcut("o", modifiers: [.command, .option])
@@ -77,6 +80,25 @@ import WorkspaceUI
         }
         .keyboardShortcut("r", modifiers: [.command, .option])
       }
+    }
+  }
+}
+
+/// The shipped app's View menu items (`B4AppMac`'s own `ViewMenuCommands`, private to it), over the same
+/// focused value.
+private struct ViewMenuCommands: Commands {
+  @FocusedValue(\.chromeActions) private var chrome
+
+  var body: some Commands {
+    CommandGroup(replacing: .sidebar) {
+      Button(chrome?.sidebarShown == true ? "Hide Sidebar" : "Show Sidebar") { chrome?.toggleSidebar() }
+        .keyboardShortcut("s", modifiers: [.control, .command])
+        .disabled(chrome == nil)
+      Button(chrome?.backgroundShown == true ? "Hide Background" : "Show Background") {
+        chrome?.toggleBackground()
+      }
+      .keyboardShortcut("i", modifiers: [.control, .command])
+      .disabled(chrome == nil)
     }
   }
 }
@@ -126,7 +148,7 @@ private struct WindowSetup: NSViewRepresentable {
   let size: CGSize
   let socket: String
   /// Whether the window is put back to `size` after every layout. `SMOKE_HOLD_SIZE=0` sets it once,
-  /// for a journey that watches the app widen its own window (the right panel's minimum).
+  /// for a journey that moves or resizes the window itself, or takes it to full screen.
   let holdsSize: Bool
   func makeNSView(context: Context) -> NSView { SetupView(size: size, socket: socket, holdsSize: holdsSize) }
   func updateNSView(_ nsView: NSView, context: Context) {}
@@ -164,9 +186,9 @@ private struct WindowSetup: NSViewRepresentable {
 
     @objc private func reportGeometry() {
       if let window, let screen = window.screen, socket.hasPrefix("/tmp/b4smk-"), !adjustingSize {
-        let content = window.contentLayoutRect.size
+        // The content is the whole window: the app draws to its top edge.
+        let content = window.contentView?.frame.size ?? window.frame.size
         if holdsSize || !sized, abs(content.width - size.width) > 1 || abs(content.height - size.height) > 1 {
-          // Full-size content windows count the toolbar in setContentSize; reserve it explicitly.
           adjustingSize = true
           var frame = window.frame
           frame.size.width += size.width - content.width
@@ -175,7 +197,7 @@ private struct WindowSetup: NSViewRepresentable {
           adjustingSize = false
         }
         sized = true
-        let actual = window.contentLayoutRect.size
+        let actual = window.contentView?.frame.size ?? window.frame.size
         let geometry = [
           "contentWidth": actual.width, "contentHeight": actual.height,
           "frameWidth": window.frame.width, "frameHeight": window.frame.height,

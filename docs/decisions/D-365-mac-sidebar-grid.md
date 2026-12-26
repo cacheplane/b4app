@@ -1,0 +1,22 @@
+## 2026-12-25 (the Mac sidebar's grid)
+
+- **D-365 Every edge of the Mac window's columns sits on one margin per column, New thread is a button in the sidebar, and the list draws marks at the right with no time (amends D-364, D-341, D-343 and D-307).** The owner tried D-364's window by hand and found icons and edges off one grid, New thread lost as an icon in the title bar, and too many words and times in the list. The design is `docs/superpowers/specs/2026-12-25-mac-sidebar-grid-design.md`, which he approved; the plan is `docs/superpowers/plans/2026-12-25-mac-sidebar-grid.md`. The iPhone and iPad change in one word only (the task marker, below).
+  - **The grid.** The two sides' margin is 12 pt and the middle's 24. A toggle stays a 28 pt square, and its glyph, not its square, ends on the margin (`TopRow.toggleInset`). In the sidebar, New thread, the tiles, the cards' boxes, the rows' titles and marks, the headings, the notices and the footer all sit on the 12 pt. A selected or hovered row's fill reaches 8 pt past each margin.
+  - **The search is as wide as the transcript's words,** 672 pt at most (the 720 pt column less its two margins; it was 600), so the two share their edges until a hidden side's buttons need the room. The palette that opens from it is as wide.
+  - **New thread and view options (`SidebarActions`)** are a row over the tiles, 32 pt high, in the tiles' fill and corners: New thread fills the width and names ⌘N, and view options is a square. The owner chose this from four drawings, among them an ink button that outweighed the cards. The sidebar's top row is left with the traffic lights and its toggle.
+  - **A row** is its title, its task marker and its mark, which ends on the right margin; a quiet thread has no mark. There is no time. The owner chose titles on the margin with the fill reaching past it over titles lined up with the cards'.
+  - **A card** has no mark, time or ×: its title starts at the card's padding. A Hide button at the right end of its buttons does what the × did. It is never held or disabled, since it answers nothing, and takes a line of its own where the answers leave no room. The "Hide card" accessibility action stays.
+  - **The task marker has no word.** A failed background task is the glyph alone in the danger colour, on the iPhone and iPad too. What VoiceOver says for a marker, a row and a card is unchanged.
+  - **What it amends.** D-364: the search's 600 pt, and the top rows' contents. D-341: the row (mark first, time last) and the card's header on the Mac; the phone's, by D-347, stand. D-343: a chip has 27 columns in the 240 pt sidebar. D-307: the marker's "failed".
+  - **Calls made while building, which the owner has not seen on a screen.**
+    - With the sidebar hidden there is no New thread button; ⌘N, the File menu and the search start a thread. He did not choose between this and a small icon in the middle's row.
+    - The search's greater width, and the palette's with it.
+    - The word dropped from the phone's marker.
+    - A card keeps its task marker, alone, at the end of its title line.
+    - The room for Hide counts the spinner a pressed answer shows, so a press never moves it to another line. In a narrow sidebar it takes its own line a little sooner for that.
+    - A notice over the list is a rounded box on the margins, no longer a full-width band.
+    - A row's popover opens 4 pt further right, since it keeps 18 pt from the row's fill.
+    - View options shows no pressed state of its own; its face is drawn behind the system's menu button.
+    - A failure's red dot on the right panel's toggle hangs about 2 pt past the margin. The glyph is on it.
+  - **Tests.** `SidebarGridTests` (the margins, by drawn pixels, at 220, 240 and 400 pt, and with a scroll bar), `SidebarActionsTests`, `SidebarCardTests`, `SidebarMetricsTests`, `TopRowTests`, `MacShellTests`, `ThreadAccessoryTests`, and the pictures of `ListSnapshotTests`. In the smoke suite, `WindowChromeSmokeTests` clicks New thread and a card's Hide.
+  - **Not proven.** The smoke journeys have not run. The owner tried the harness window by hand on 2026-12-25 and reported that it works. The gate is `docs/verification/2026-12-25-mac-sidebar-grid.md`.

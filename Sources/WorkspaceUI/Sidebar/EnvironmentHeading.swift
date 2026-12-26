@@ -16,14 +16,14 @@ enum CollapsedEnvironments {
 /// the name says which: always on the phone; on the Mac under the pointer, where the name turns ink too
 /// and a new-thread button takes the mark's column. On the phone a long press offers "New thread here".
 /// Either opens the composer in the group's environment, or with no folder under "No folder". A collapsed
-/// group shows its roll-up at the trailing edge: the roll-up's mark, which never pulses, and its time.
-/// Without one (every thread in it is quiet) it shows no mark.
+/// group shows its roll-up at the trailing edge: the roll-up's mark, which never pulses, and on the phone
+/// its time. Without one (every thread in it is quiet) it shows no mark.
 struct EnvironmentHeading: View {
   @Bindable var model: WorkspaceModel
   let group: ListLayout.Group
   let isCollapsed: Bool
-  /// The roll-up (`SidebarLayout`): while collapsed, its thread's mark, and that thread's time before it
-  /// when it needs the owner.
+  /// The roll-up (`SidebarLayout`): while collapsed, its thread's mark, and where rows show times that
+  /// thread's before it when it needs the owner.
   let rollup: SidebarLayout.Rollup?
   let toggle: () -> Void
   @Environment(\.sidebarMetrics) private var metrics
@@ -117,7 +117,7 @@ struct EnvironmentHeading: View {
   @ViewBuilder private var trailing: some View {
     if isCollapsed, let rollup {
       HStack(spacing: LLA.Space.s) {
-        if rollup.needsOwner {
+        if metrics.showsTime, rollup.needsOwner {
           // The time is relative, so it is read again every minute, as the rows' are.
           TimelineView(.periodic(from: .now, by: 60)) { _ in
             if let time = SidebarTime.text(for: rollup.thread, now: model.now()) {
@@ -125,7 +125,7 @@ struct EnvironmentHeading: View {
             }
           }
         }
-        ThreadMark(state: rollup.state, acknowledged: true)
+        TrailingMark(state: rollup.state)
       }
     } else {
       ThreadMark(state: .quiet)
@@ -137,8 +137,12 @@ struct EnvironmentHeading: View {
   }
 
   #if os(macOS)
-    /// New thread here, then (for an environment, not "No folder") edit, as in the design's mockup; each 28
-    /// by 28, the last centred on the marks' column (the mark's 12 pt box ends 8 pt inside the heading).
+    /// What a symbol's image leaves empty after its ink, to half a point for the two the heading draws.
+    private static let glyphBearing: CGFloat = 1
+
+    /// New thread here, then (for an environment, not "No folder") edit; each 28 by 28, its glyph ending
+    /// `contentInset` before its side does, so the last one's ends on the margin, where the marks do, and
+    /// its target at the heading's own edge.
     private var hoverButtons: some View {
       HStack(spacing: 0) {
         hoverButton(
@@ -152,7 +156,6 @@ struct EnvironmentHeading: View {
         // The marks' column stays the mark's when no enabled button takes it.
         if !takesMarkColumn { Color.clear.frame(width: TopBarButton.side, height: TopBarButton.side) }
       }
-      .padding(.trailing, SidebarRow.contentInset + LLA.Metrics.mark / 2 - TopBarButton.side / 2)
     }
 
     private func hoverButton(
@@ -162,7 +165,8 @@ struct EnvironmentHeading: View {
       Button(action: action) {
         Image(systemName: symbol)
           .foregroundStyle(LLA.Color.ink)
-          .frame(width: TopBarButton.side, height: TopBarButton.side)
+          .padding(.trailing, metrics.contentInset - Self.glyphBearing)
+          .frame(width: TopBarButton.side, height: TopBarButton.side, alignment: .trailing)
           .contentShape(Rectangle())
       }
       .buttonStyle(.borderless)

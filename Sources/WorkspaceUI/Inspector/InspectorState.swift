@@ -1,7 +1,7 @@
 import Foundation
 
 /// One Mac window's right panel: open or closed, which pane it shows, and how wide it is. Kept per
-/// window by `WorkspaceShell` and stored on this device under `key` on every change, so a new window
+/// window by `ChromeState` and stored on this device under `key` on every change, so a new window
 /// and the next launch open as the last-changed window was left. Never synced.
 struct InspectorState: Codable, Equatable {
   var isOpen = false
@@ -9,10 +9,8 @@ struct InspectorState: Codable, Equatable {
   var width: Double = 300
 
   static let key = "inspector"
-  static let defaultWidth: CGFloat = 300
-  static let widthRange: ClosedRange<CGFloat> = 260...420
-  /// The detail's least width beside the open panel.
-  static let detailFloor: CGFloat = 480
+  static let defaultWidth = WindowColumns.rightDefault
+  static let widthRange = WindowColumns.rightRange
 
   init(isOpen: Bool = false, paneId: String = "tasks", width: Double = 300) {
     self.isOpen = isOpen
@@ -44,33 +42,13 @@ struct InspectorState: Codable, Equatable {
 
   /// A width inside `widthRange`; not a number is the default width.
   static func clamp(_ width: CGFloat) -> CGFloat {
-    guard !width.isNaN else { return defaultWidth }
-    return min(max(width, widthRange.lowerBound), widthRange.upperBound)
-  }
-
-  /// 900 closed; open, the sidebar (240) and the split view's gap after it (8) + detailFloor (480) +
-  /// the panel's width + its 1 pt rule, never under 900.
-  static func minimumWindowWidth(isOpen: Bool, width: CGFloat) -> CGFloat {
-    let closed = LLA.Metrics.minimumWindow.width
-    guard isOpen else { return closed }
-    let sidebar = LLA.Metrics.sidebarWidth + LLA.Metrics.sidebarGap
-    return max(closed, sidebar + detailFloor + clamp(width) + LLA.Metrics.panelRule)
+    WindowColumns.clamp(width, .right)
   }
 }
 
 #if os(macOS)
   import AppKit
   import SwiftUI
-
-  /// One window's `InspectorState`, held by `WorkspaceShell` as a `StateObject`, whose autoclosure runs
-  /// once per shell: the stored state is decoded when the window first appears, not on every `init`.
-  final class InspectorStore: ObservableObject {
-    @Published var state: InspectorState
-
-    init(preferences: any LocalPreferences) {
-      state = InspectorState.load(from: preferences)
-    }
-  }
 
   /// Which window takes the palette's "Show Background Tasks": the one in front, that is the key
   /// window or the window a key panel hangs from. The palette is a child panel that takes the keyboard
@@ -108,15 +86,6 @@ struct InspectorState: Codable, Equatable {
         super.viewDidMoveToWindow()
         host.window = window
       }
-    }
-  }
-
-  /// The least width the window's content asks for: `WorkspaceShell` publishes it from its panel and
-  /// `WorkspaceRootView` applies it, so a window too narrow for an opened panel widens.
-  struct MinimumWindowWidthKey: PreferenceKey {
-    static let defaultValue = LLA.Metrics.minimumWindow.width
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-      value = max(value, nextValue())
     }
   }
 #endif

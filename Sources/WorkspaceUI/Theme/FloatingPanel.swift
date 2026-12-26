@@ -67,12 +67,12 @@
       return eased >= 0.5 ? eased : 0
     }
 
-    /// Where a panel dragged to `topLeft` is drawn. Two lines cross the window, one down its middle
-    /// and one across it, and each draws the panel by itself: near the line down the middle the panel
-    /// drifts onto it and still moves freely up and down; near a line across (`heights`: the middle
-    /// of the window, and where the panel opens) it drifts to that height and still moves freely from
-    /// side to side. Where two cross, both draw it. `home`, where the panel opens, is a point as
-    /// well: it draws the panel first, from any direction, and the lines draw what that leaves.
+    /// Where a panel dragged to `topLeft` is drawn. Two lines cross the window, one down from where the
+    /// panel opens (`centre`) and one across it, and each draws the panel by itself: near the line down, the
+    /// panel drifts onto it and still moves freely up and down; near a line across (`heights`: the middle
+    /// of the window, and where the panel opens) it drifts to that height and still moves freely from side
+    /// to side. Where two cross, both draw it. `home`, where the panel opens, is a point as well: it draws
+    /// the panel first, from any direction, and the lines draw what that leaves.
     static func snapped(
       _ topLeft: CGPoint, centre: CGFloat, heights: [CGFloat], home: CGPoint? = nil
     ) -> CGPoint {
@@ -293,12 +293,12 @@
   /// held, and the window server draws its shadow, so nothing trails when a list grows or shrinks.
   /// Losing the keyboard (a click on the window, another app) calls `dismiss`.
   ///
-  /// Put it in a `background` of the view to open over. `size` is the content's width and its height
-  /// at its tallest, which places it. A `draggable` panel can be moved by its `WindowDragArea`s and by
-  /// the empty part of a text field. While it is dragged, the line down the middle of the window and
-  /// the lines across it (its middle, and where the panel opens) each draw it when it is near, and so does the point where it opens; a
-  /// double click on a drag area sends it back. With `remember`, it opens where it was last left
-  /// (`offset`, from where it would open otherwise); without, it opens at home every time.
+  /// Put it in a `background` of the view to open over. `size` is the content's width and its height at its
+  /// tallest, which places it. A `draggable` panel can be moved by its `WindowDragArea`s and by the empty
+  /// part of a text field. While it is dragged, the line down from where it opens and the lines across the
+  /// window (its middle, and where the panel opens) each draw it when it is near, and so does the point
+  /// where it opens; a double click on a drag area sends it back. With `remember`, it opens where it was
+  /// last left (`offset`, from where it would open otherwise); without, it opens at home every time.
   struct FloatingPanel<Content: View>: NSViewRepresentable {
     var isPresented: Bool
     var size: CGSize
@@ -311,9 +311,9 @@
     var offset: CGSize?
     /// The owner left it somewhere else (nil: at home), to be kept for the next time it opens.
     var remember: ((CGSize?) -> Void)?
-    /// A rectangle on screen to open over instead (a button in the title bar): the panel is centred on
+    /// A rectangle on screen to open over instead (the search in the top row): the panel is centred on
     /// it, with its middle `overInset` under the panel's top, so the panel's first row covers it.
-    /// Without one (full screen, a window too narrow for the button), `placement` stands.
+    /// Without one `placement` stands.
     var over: (@MainActor () -> CGRect?)?
     var overInset: CGFloat = 0
     /// False while something the content opened (a folder panel) has the keyboard: the panel stays.
@@ -451,8 +451,8 @@
         center.addObserver(forName: NSView.frameDidChangeNotification, object: anchor, queue: .main) {
           [weak self] _ in MainActor.assumeIsolated { self?.reposition() }
         },
-        // The title bar lays its items out again without the window changing size (the sidebar
-        // opening): home is asked for again whenever the window has drawn. Nothing moves when home has not.
+        // The target moves without the window changing size (a side opening): home is asked for again
+        // whenever the window has drawn. Nothing moves when home has not.
         center.addObserver(forName: NSWindow.didUpdateNotification, object: parent, queue: .main) {
           [weak self] _ in MainActor.assumeIsolated { self?.reposition() }
         },
@@ -492,7 +492,7 @@
     /// Where the panel opens: centred across the presenting view, its top where the placement says.
     var home: CGPoint? {
       guard let anchor, let parent = anchor.window else { return nil }
-      // Over its target while that is on screen (in full screen the title bar's button is hidden).
+      // Over its target while that is on screen.
       if let rect = target?(), rect.width > 0 {
         return CGPoint(x: rect.midX - size.width / 2, y: rect.midY + targetInset)
       }
@@ -587,12 +587,12 @@
 
     // MARK: Drag
 
-    /// The lines that draw a dragged panel, as places for its top-left corner: the line down the
-    /// middle of the window, and two heights, where it opens and where it would sit (at its tallest)
-    /// in the middle of the window.
+    /// The lines that draw a dragged panel, as places for its top-left corner: the line down from where it
+    /// opens, and two heights, where it opens and where it would sit (at its tallest) in the middle of the
+    /// window.
     private var lines: (centre: CGFloat, heights: [CGFloat], home: CGPoint)? {
       guard let home, let parent = panel?.parent else { return nil }
-      return (parent.frame.midX - size.width / 2, [home.y, parent.frame.midY + size.height / 2], home)
+      return (home.x, [home.y, parent.frame.midY + size.height / 2], home)
     }
 
     /// A drag would put the panel's origin at `origin`: the origin it is given, drawn towards the lines

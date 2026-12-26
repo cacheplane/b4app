@@ -40,8 +40,8 @@ private nonisolated func edited(
 @Suite(.serialized) @MainActor struct DetailMinimumSizeTests {
   /// The title bar and toolbar above the split view in the app window.
   private static let titleBar: CGFloat = 52
-  /// The detail column beside the fixed sidebar.
-  private static let detailWidth = LLA.Metrics.minimumWindow.width - LLA.Metrics.sidebarWidth
+  /// The least width the detail column is given, beside either side (`WindowColumns.middleFloor`).
+  private static let detailWidth = WindowColumns.middleFloor
   private static let availableHeight = LLA.Metrics.minimumWindow.height - titleBar
 
   struct Variant: CustomStringConvertible {
@@ -128,13 +128,13 @@ private nonisolated func edited(
     await model.disconnect()
   }
 
-  /// Beside the open right panel the detail keeps `InspectorState.detailFloor` (480 pt) of width, and
+  /// Beside the open right panel the detail keeps `WindowColumns.middleFloor` (480 pt) of width, and
   /// must still fit the window's height there.
   @Test(arguments: try variants())
   func threadDetailFitsBesideTheOpenPanel(_ variant: Variant) async throws {
     let model = try await openedModel(variant)
     let controller = NSHostingController(rootView: ThreadsView(model: model))
-    let width = InspectorState.detailFloor
+    let width = WindowColumns.middleFloor
     let height = controller.sizeThatFits(in: CGSize(width: width, height: 0)).height
     #expect(
       height <= Self.availableHeight,

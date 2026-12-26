@@ -16,6 +16,8 @@
     /// Where the panel was left, as the app keeps it between openings; nil while `remembers` is false.
     var offset: CGSize?
     var remembers = false
+    /// The rectangle on screen to open over, as the palette opens over the search.
+    var over: CGRect?
     /// The content is a text field, as a palette's header is, and not a drag area.
     var field = false
     var text = ""
@@ -71,6 +73,7 @@
             isPresented: state.shown, size: Self.size, placement: .top(96), draggable: true,
             offset: state.remembers ? state.offset : nil,
             remember: state.remembers ? { state.offset = $0 } : nil,
+            over: { state.over }, overInset: 20,
             dismiss: {
               state.dismissed += 1
               state.shown = false
@@ -309,6 +312,28 @@
       try await settle()
       #expect(abs(panel.frame.origin.x - home.x) < 0.5)
       #expect(abs(panel.frame.origin.y - home.y) < 0.5)
+      state.shown = false
+      try await settle()
+    }
+
+    /// Opened over something that is not in the window's middle, the panel's line down is where it opened.
+    @Test func thePanelsLineDownIsWhereItOpens() async throws {
+      let state = PanelState()
+      let host = try shortWindow(state)
+      defer { host.window.close() }
+      let window = host.window.frame
+      let search = CGRect(x: window.midX + 20, y: window.maxY - 44, width: 200, height: 36)
+      state.over = search
+      state.shown = true
+      try await settle()
+      let panel = try #require(host.window.childWindows?.first as? PalettePanel)
+      #expect(abs(panel.frame.midX - search.midX) < 0.5)
+      #expect(abs(panel.frame.maxY - search.midY - 20) < 0.5)
+      let home = panel.frame.origin
+      #expect(panel.snap(CGPoint(x: home.x + 2, y: home.y - 100)).x == home.x)
+      // The window's own middle draws nothing.
+      let middle = window.midX - panel.frame.width / 2
+      #expect(panel.snap(CGPoint(x: middle + 2, y: home.y - 100)).x == middle + 2)
       state.shown = false
       try await settle()
     }
@@ -563,57 +588,25 @@
 #endif
 
 #if os(macOS)
-  /// The title bar's resting control is the palette's top row, as wide as the palette where the
-  /// window has the room.
-  @Suite @MainActor struct CommandCenterTests {
-    private static func pump() { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
-
-    @Test func theRestingControlIsThePalettesWidthWhereTheWindowHasRoom() {
+  /// The palette at rest is the open palette's top row, and says where it is.
+  @Suite(.serialized) @MainActor struct CommandCenterTests {
+    @Test func theRestingControlIsAsTallAsThePalettesField() {
       #expect(CommandCenterButton.height == MacPalette.fieldHeight)
-      #expect(CommandCenterButton.width(inWindow: 1200) == MacPalette.width)
-      #expect(CommandCenterButton.width(inWindow: 1140) == 540)
-      // Narrower windows keep the title bar's own buttons clear: centred, its leading edge never
-      // comes before 300, past the detail's Background tasks button (which ends at 296).
-      #expect(CommandCenterButton.width(inWindow: 1000) == 400)
-      #expect(CommandCenterButton.width(inWindow: 900) == 300)
-      for window in stride(from: 900, through: 1400, by: 20) {
-        let width = CommandCenterButton.width(inWindow: CGFloat(window))
-        #expect((CGFloat(window) - width) / 2 >= 300)
-      }
-      #expect(CommandCenterButton.width(inWindow: 700) == CommandCenterButton.minWidth)
+      #expect(TopRow.searchMax == MacPalette.width)
     }
 
-    /// The button comes with its window even when nothing else changes after: a window opened while
-    /// the workspace is already showing (New Window in the screen-test harness, a window reopened from
-    /// the Dock) had no button, because the presenter's first try came before the view had a window
-    /// and nothing asked it again. The palette then opened where it sits without one.
-    /// Turns of the run loop and the main queue, as the app has between events.
-    private func turns(_ count: Int) async throws {
-      for _ in 0..<count {
-        Self.pump()
-        try await Task.sleep(for: .milliseconds(20))
-      }
-    }
-
-    @Test func theButtonComesWithAWindowThatArrivesLater() async throws {
-      let model = WorkspaceModel(transportProvider: { ScriptedTransport() })
+    @Test func theAnchorIsTheSearchsFrameOnScreen() async throws {
       let anchor = CommandCenterAnchor()
-      let host = NSHostingView(
-        rootView: CommandCenterPresenter(model: model, anchor: anchor, isActive: true)
-          .frame(width: 100, height: 20))
-      host.frame = CGRect(x: 0, y: 0, width: 100, height: 20)
-      host.layoutSubtreeIfNeeded()
-      try await turns(4)
-      #expect(anchor.panel == nil)
-      let window = NSWindow(
-        contentRect: CGRect(x: 0, y: 0, width: 1200, height: 800),
-        styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
-      window.isReleasedWhenClosed = false
-      defer { window.close() }
-      window.contentView = host
-      try await turns(8)
-      #expect(anchor.panel != nil, "no button panel for a window that came after the first update")
-      #expect(window.childWindows?.contains { $0 === anchor.panel } == true)
+      #expect(anchor.frameOnScreen == nil)
+      let host = SnapshotWindow(
+        rootView: CommandCenterAnchorReader(anchor: anchor).frame(width: 200, height: 36)
+          .frame(width: 600, height: 300, alignment: .topTrailing),
+        untitled: true, size: CGSize(width: 600, height: 300))
+      host.host.layoutSubtreeIfNeeded()
+      let frame = try #require(anchor.frameOnScreen)
+      let window = host.window.frame
+      #expect(frame == CGRect(x: window.maxX - 200, y: window.maxY - 36, width: 200, height: 36))
+      host.close()
     }
   }
 #endif

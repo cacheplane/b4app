@@ -68,8 +68,8 @@ extension View {
 
 /// Shows the top `fraction` of its content and takes only that much height. While it is partly open
 /// only the bottom is cut, where the reveal has reached; sideways and above, the clip reaches out to the
-/// sidebar's gutter, so a card's or a row's fill (2 pt past the item's frame on each side), its edge,
-/// its corners and its shadows are whole while it opens or closes.
+/// sidebar's gutter, so a row's fill (8 pt past the item's frame on each side) and a card's edge,
+/// corners and shadows are whole while it opens or closes.
 ///
 /// Every item keeps this layout and clip at rest too: `AnyTransition.modifier` applies its identity
 /// modifier for the item's whole life, and a modifier that came or went at the transition's end would
@@ -84,7 +84,7 @@ struct Reveal: ViewModifier {
   /// How far sideways the clip reaches: the sidebar's gutter, `SidebarRow.sidebarPadding` on the Mac,
   /// the only place the list is drawn (that constant is the Mac's alone, so the iPhone's build cannot
   /// name it; `SidebarCardTests` pins the two equal).
-  nonisolated static let sideReach: CGFloat = 10
+  nonisolated static let sideReach: CGFloat = 12
 
   func body(content: Content) -> some View {
     RevealLayout(fraction: fraction) { content }.clipShape(RevealClip(fraction: fraction))

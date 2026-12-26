@@ -15,16 +15,18 @@ import Testing
 
     #expect(m.tilesSide == 12 && m.tilesSpacing == 6 && m.tilesGap == 12 && m.tileRadius == 10)
     #expect(m.tilePadding == EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10))
+    #expect(m.actionHeight == 32 && m.actionsGap == 8)
+    #expect(m.notice == NoticeBox(side: 12, padding: 10, radius: 10))
     #expect(m.tileCount == 18 && m.tileLabel == 10.5)
 
-    #expect(m.fillPadding == -2 && m.contentInset == 8)
+    #expect(m.fillPadding == -8 && m.contentInset == 8 && m.cardInset == 0)
     #expect(m.markSlot == 12 && m.markGap == 8)
 
-    #expect(m.cardRadius == 10 && m.cardPadding == 11 && m.cardGap == 6 && m.headerLine == 18)
+    #expect(m.cardRadius == 10 && m.cardPadding == 10 && m.cardGap == 6 && m.headerLine == 18)
     #expect(m.askSize == 11.5 && m.askLine == 16 && m.askSpacing == 2)
     #expect(m.projectSize == 10.5 && m.projectLine == 14 && m.projectSpacing == 2)
     #expect(m.buttonsSpacing == 8 && m.buttonHeight == 24 && m.buttonSize == 11.5)
-    #expect(!m.buttonsFill && m.hidesByButton)
+    #expect(!m.buttonsFill && m.hidesByButton && !m.cardShowsMark && m.cardShowsTasks)
     #expect(m.chipSize == 10.5 && m.chipLine == 14 && m.chipSpacing == 4 && m.chipRadius == 6)
     #expect(m.chipPadding == CGSize(width: 6, height: 4))
     #expect(m.detailSize == 10.5 && m.detailLine == 14)
@@ -32,15 +34,21 @@ import Testing
     #expect(m.buttonGap == 4 && m.refusalSpacing == 6)
 
     #expect(m.rowHeight == 30 && m.titleSize == 13 && m.timeSize == 10.5)
+    #expect(!m.showsTime && m.markTrails)
     #expect(m.headingHeight == 28 && m.headingSize == 12)
   }
 
   /// Marks start 28 pt from the screen's edge in tiles, cards and rows, titles at 51.
   @Test func thePhonesColumnsLineUp() {
     let m = SidebarMetrics.phone
-    #expect(m.fillPadding + m.cardPadding == 28 && m.fillPadding + m.contentInset == 28)
+    #expect(m.fillPadding == 16 && m.cardInset == 16 && m.showsTime && !m.markTrails)
+    #expect(m.cardShowsMark && !m.cardShowsTasks && !m.hidesByButton)
+    #expect(m.cardInset + m.cardPadding == 28 && m.fillPadding + m.contentInset == 28)
     #expect(m.tilesSide + m.tilePadding.leading == 28)
     #expect(28 + m.markSlot + m.markGap == 51)
+    // Across the whole screen, its words on the phone's page margin. `NoticeBox.page` says the same there;
+    // in this process it is the Mac's page.
+    #expect(m.notice == NoticeBox(side: 0, padding: 16, radius: 0) && m.noticeGap == 0)
   }
 
   /// The columns of a phone card's chip follow the list's width and the text's size, and stop at 32.

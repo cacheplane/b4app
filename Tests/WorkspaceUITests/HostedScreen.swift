@@ -13,15 +13,19 @@
     private static let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
     private static var open = 0
     private static var oldValue: Any?
-    private let window: SnapshotWindow<AnyView>
+    /// Not private: the window chrome suites read its frame and send it mouse events of their own.
+    let window: SnapshotWindow<AnyView>
     private var closed = false
 
-    init<V: View>(_ view: V, size: CGSize) {
+    /// `titled` gives the window a title bar, as the app's has, and the view all of the window. `scale` is
+    /// the pixels a point has in it: a Retina display's on every Mac, unless a test asks for another's.
+    init<V: View>(_ view: V, size: CGSize, titled: Bool = false, scale: CGFloat = 2) {
       if Self.open == 0 { Self.oldValue = NSApplication.shared.accessibilityAttributeValue(Self.enhanced) }
       Self.open += 1
       NSApplication.shared.accessibilitySetValue(true, forAttribute: Self.enhanced)
       window = SnapshotWindow(
-        rootView: AnyView(view.frame(width: size.width, height: size.height)), untitled: true, size: size)
+        rootView: titled ? AnyView(view) : AnyView(view.frame(width: size.width, height: size.height)),
+        untitled: !titled, size: size, scale: scale)
       window.host.layoutSubtreeIfNeeded()
     }
 
@@ -183,8 +187,10 @@
 
     /// Returns once `condition` holds after a layout pass. The timeout only ends a test that would
     /// otherwise hang.
-    func until(_ what: String, _ condition: () -> Bool) async throws {
-      let deadline = ContinuousClock.now + .seconds(60)
+    func until(
+      _ what: String, timeout: Duration = .seconds(60), _ condition: () -> Bool
+    ) async throws {
+      let deadline = ContinuousClock.now + timeout
       while true {
         window.host.layoutSubtreeIfNeeded()
         if condition() { return }

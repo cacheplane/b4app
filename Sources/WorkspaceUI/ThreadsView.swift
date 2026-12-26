@@ -47,6 +47,8 @@ struct ThreadDetailView: View {
   let thread: ConversationThread
   #if os(iOS)
     @State private var previews = TabPreviews()
+  #else
+    @State private var requestsRoom = RequestsRoom()
   #endif
   @State private var renaming = false
   @State private var deleting: ConversationThread?
@@ -76,8 +78,11 @@ struct ThreadDetailView: View {
             .safeAreaBar(edge: .bottom, spacing: 0) { ThreadDock(model: model, detail: detail) }
         #else
           transcript(detail)
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) {
+              requestsRoom.measured(.transcript, $0)
+            }
           Hairline()
-          ThreadDock(model: model, detail: detail)
+          ThreadDock(model: model, detail: detail).environment(\.requestsRoom, requestsRoom)
         #endif
       } else if model.detailLoading {
         ProgressView("Loading thread…").llaSmallMuted().padding(LLA.Space.xxl)
@@ -98,13 +103,8 @@ struct ThreadDetailView: View {
       .navigationTitle(thread.title.isEmpty ? "Untitled" : thread.title)
     #endif
     .task(id: thread.id) { await model.openShownThread(id: thread.id) }
-    .toolbar {
-      #if os(macOS)
-        // At the trailing edge: the bar has no title to push them there, and its middle is the
-        // command centre's.
-        ToolbarSpacer(.flexible)
-        ToolbarItemGroup { threadActions }
-      #else
+    #if os(iOS)
+      .toolbar {
         // One overflow menu on the phone, so the inline title keeps the bar's width (HIG, Toolbars:
         // the most important items in the bar, the rest in a More menu). The Background capsule leads
         // it as a glass shape of its own, while the open thread holds task rows.
@@ -114,10 +114,10 @@ struct ThreadDetailView: View {
         }
         ToolbarItem {
           Menu("Thread actions", systemImage: "ellipsis") { threadActions }
-            .accessibilityIdentifier("thread-actions")
+          .accessibilityIdentifier("thread-actions")
         }
-      #endif
-    }
+      }
+    #endif
     .alert("Rename thread", isPresented: $renaming) {
       TextField("Title", text: $newTitle)
       Button("Rename") { Task { await model.updateThread(id: thread.id, title: newTitle) } }
@@ -160,8 +160,9 @@ struct ThreadDetailView: View {
       reveal: model.transcriptReveal)
   }
 
-  /// Rename, Pin, Archive, Delete: toolbar buttons on the Mac, the overflow menu's items on the phone.
-  @ViewBuilder private var threadActions: some View {
+  /// Rename, Pin, Archive, Delete: the items of the menu by the Mac header's title and of the phone's
+  /// overflow menu. Not private, so a test can read them.
+  @ViewBuilder var threadActions: some View {
     Button("Rename", systemImage: "pencil") {
       newTitle = thread.title
       renaming = true
@@ -222,9 +223,15 @@ struct ThreadDetailView: View {
     private var header: some View {
       VStack(alignment: .leading, spacing: LLA.Space.xs) {
         HStack(alignment: .firstTextBaseline, spacing: LLA.Space.m) {
-          Text(thread.title.isEmpty ? "Untitled" : thread.title).llaDisplay().lineLimit(1)
+          HStack(spacing: LLA.Space.s) {
+            Text(thread.title.isEmpty ? "Untitled" : thread.title).llaDisplay().lineLimit(1)
+              .accessibilityIdentifier("thread-title")
+              // The first to give up width: a long title is cut short before anything else moves.
+              .layoutPriority(-1)
+            actionsMenu
+          }
           if thread.archived { LLABadge("Archived") }
-          Spacer()
+          Spacer(minLength: 0).layoutPriority(-2)
           turnBadge
         }
         Text(subtitle).llaSmallMuted().lineLimit(1).truncationMode(.middle)
@@ -232,6 +239,29 @@ struct ThreadDetailView: View {
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(.horizontal, LLA.Metrics.margin)
       .padding(.vertical, LLA.Space.l)
+    }
+
+    /// The thread's actions, after its title: the window has no toolbar to hold them. A plain button, so
+    /// the whole 28 pt square takes the press; AppKit's borderless one is only as large as the symbol.
+    private var actionsMenu: some View {
+      Menu {
+        threadActions
+      } label: {
+        Image(systemName: "ellipsis")
+          .foregroundStyle(LLA.Color.muted)
+          .frame(width: TopBarButton.side, height: TopBarButton.side)
+          .contentShape(Rectangle())
+          .accessibilityLabel("Thread actions")
+      }
+      .menuIndicator(.hidden)
+      .menuStyle(.button)
+      .buttonStyle(.plain)
+      .tint(LLA.Color.muted)
+      .frame(width: TopBarButton.side, height: TopBarButton.side)
+      .fixedSize()
+      .help("Thread actions")
+      .accessibilityLabel("Thread actions")
+      .accessibilityIdentifier("thread-actions")
     }
   #else
     /// Where the thread runs and its state, under the navigation bar's title. The badges move below
@@ -329,6 +359,7 @@ private struct ThreadDock: View {
   let model: WorkspaceModel
   let detail: ThreadDetail
   var frozenDraft: String? = nil
+  @Environment(\.requestsRoom) private var requestsRoom
   private var thread: ConversationThread { detail.thread }
 
   /// Pending requests, the continuity banner, and the composer, under the transcript.
@@ -341,8 +372,9 @@ private struct ThreadDock: View {
         RuntimeRequestList(model: model, requests: RuntimeRequestList.docked(detail.requests))
           // Reserve the recovery row's height when continuity also needs attention. The requests
           // already scroll; the composer and recovery actions must still fit the smallest window.
+          // Once the Mac's column has been measured, the list's own cap leaves the banner its height.
           .frame(
-            maxHeight: thread.continuity == .available
+            maxHeight: thread.continuity == .available || requestsRoom?.cap != nil
               ? nil : LLA.Metrics.requestsMaxHeight - LLA.Metrics.control - LLA.Space.l)
         Hairline()
       }

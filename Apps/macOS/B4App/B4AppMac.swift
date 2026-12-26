@@ -31,7 +31,7 @@ struct B4AppMac: App {
 
   var body: some Scene {
     WindowGroup("Personal Agent Workspace") {
-      // The window's minimum (900 by 600, wider while the right panel is open) is the root view's.
+      // The window's minimum (`WindowColumns.minimumWindow`) is the root view's.
       WorkspaceRootView(model: sharedModel)
         .task { CoordinatorHost.wire(sharedModel) }
         // A `b4app*://auth` callback opened outside Apple's session (a stray or replayed redirect)
@@ -39,8 +39,10 @@ struct B4AppMac: App {
         .onOpenURL { url in sharedModel.openURL(url) }
         .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
     }
+    .windowStyle(.hiddenTitleBar)
     .defaultSize(width: 1200, height: 800)
     .commands {
+      ViewMenuCommands()
       // Nothing that needs an account is reachable from the menus while nobody is signed in. ⌘N, ⌘K, and ⇧⌘P
       // are declared here only, so they work with the sidebar (and its top bar) hidden.
       CommandGroup(replacing: .newItem) {
@@ -74,6 +76,24 @@ struct B4AppMac: App {
       WorkspaceSettingsView(model: sharedModel)
     }
     .windowResizability(.contentMinSize)
+  }
+}
+
+/// The View menu's two sides, for the workspace window in front. Off with none: signed out, or Settings.
+private struct ViewMenuCommands: Commands {
+  @FocusedValue(\.chromeActions) private var chrome
+
+  var body: some Commands {
+    CommandGroup(replacing: .sidebar) {
+      Button(chrome?.sidebarShown == true ? "Hide Sidebar" : "Show Sidebar") { chrome?.toggleSidebar() }
+        .keyboardShortcut("s", modifiers: [.control, .command])
+        .disabled(chrome == nil)
+      Button(chrome?.backgroundShown == true ? "Hide Background" : "Show Background") {
+        chrome?.toggleBackground()
+      }
+      .keyboardShortcut("i", modifiers: [.control, .command])
+      .disabled(chrome == nil)
+    }
   }
 }
 

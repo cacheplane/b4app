@@ -261,7 +261,7 @@ extension View {
   /// shape is a continuous rounded rectangle of `radius`. It draws the card's one edge line, the rest
   /// line giving way to the attention line as it comes up; the card's own shadows are left as they
   /// are, and the attention shadow adds to them. While `presence` is not in front, the window is not
-  /// visible (the Mac) or the card's row is off screen (iOS), nothing is redrawn.
+  /// visible or its sidebar is hidden (the Mac), or the card's row is off screen (iOS), nothing is redrawn.
   func calloutEdge(
     arrival: Arrival?, asksForAttention: Bool, radius: CGFloat, presence: ListPresence = ListPresence()
   ) -> some View {
@@ -324,6 +324,7 @@ private struct CalloutEdgeModifier: ViewModifier {
   let radius: CGFloat
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.sidebarShown) private var sidebarShown
   @State private var times: CalloutEdgeTimes
   /// Whether the card can be seen, its list apart: the Mac's window, or iOS's row on screen. It only stops
   /// the drawing; the times go on, so a row that comes back is where it would have been.
@@ -352,7 +353,7 @@ private struct CalloutEdgeModifier: ViewModifier {
       laps: arrival?.laps ?? false,
       asksForAttention: watched.asks,
       sinceAcknowledged: times.acknowledgedAt.map { now.timeIntervalSince($0) },
-      reduceMotion: reduceMotion, visible: visible && watched.presence.inFront)
+      reduceMotion: reduceMotion, visible: visible && sidebarShown && watched.presence.inFront)
     TimelineView(
       .animation(minimumInterval: cadence == .twelveASecond ? 1.0 / 12 : nil, paused: cadence == .still)
     ) { context in

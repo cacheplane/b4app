@@ -93,7 +93,8 @@ struct PaletteLead: View {
     @Namespace private var highlight
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    static let width: CGFloat = 600
+    /// The widest the search it opens over is drawn.
+    static let width = TopRow.searchMax
     /// Eight rows and their section labels fit before the list scrolls.
     static let listMaxHeight: CGFloat = 344
     /// The card at its tallest (the field, the list, the footer, and a notice's line), which is the

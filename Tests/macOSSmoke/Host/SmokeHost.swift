@@ -180,15 +180,16 @@ import WorkspaceStorage
         id: "smoke-reading", connectionId: connection.id, nativeThreadId: "thr_reading",
         nativeScope: connection.nativeScope ?? "", title: "Reading fixture",
         context: root.appendingPathComponent("work").path, archived: mode == "archived"))
-    if mode == "archived" {
+    if mode == "archived" || mode == "failed" {
       let turn = try database.insertTurn(
         Turn(
           id: "reading-reply", threadId: thread.id, operationId: "reading-op",
-          status: .terminal, submission: .acknowledged, outcome: .completed))
+          status: .terminal, submission: .acknowledged, outcome: mode == "failed" ? .failed : .completed))
       _ = try database.insertDisplayItem(
         DisplayItem(
           id: "reading-message", threadId: thread.id, turnId: turn.id, role: .assistant,
-          type: "agentMessage", payload: ["text": "Archived reply."], sequence: 1, provenance: .cache))
+          type: "agentMessage", payload: ["text": mode == "failed" ? "Failed reply." : "Archived reply."],
+          sequence: 1, provenance: .cache))
       return
     }
     let fence = "```"

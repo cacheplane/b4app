@@ -41,6 +41,9 @@ struct CardContent: Hashable {
   static func fallback(reason: String) -> CardContent {
     CardContent(ask: reason, buttons: [.open])
   }
+
+  /// What a failed thread's card says, whatever its brief holds.
+  static let turnFailed = CardContent(ask: "The turn failed.", buttons: [.open])
 }
 
 /// A button on a card.
@@ -101,8 +104,8 @@ extension CardContent {
   /// The longest question, in characters, whose choices are offered on the card.
   static let choiceQuestionLimit = 120
 
-  /// The chip's width in characters on the Mac, the most it has on the phone, where the card's width
-  /// decides (`SidebarMetrics.chipColumns`), and its most lines.
+  /// The chip's width in characters in the Mac's popover, the most it has on a card, where the list's
+  /// width decides on both platforms (`SidebarMetrics.chipColumns`), and its most lines.
   static let chipColumns = 24
   static let phoneChipColumns = 32
   static let chipLineLimit = 2
@@ -144,7 +147,7 @@ extension CardContent {
     state: ThreadState, reason: String, requests: [RuntimeRequest]?, runtime: CardRuntime,
     canAnswer: Bool, now: Date, columns: Int = chipColumns
   ) -> CardContent {
-    if state == .failed { return CardContent(ask: "The turn failed.", buttons: [.open]) }
+    if state == .failed { return .turnFailed }
     guard let requests else { return .fallback(reason: reason) }
     guard let request = shown(in: requests) else {
       return CardContent(ask: "Waiting for your reply.", buttons: [.open])

@@ -22,6 +22,15 @@ struct SidebarMetrics: Equatable, Sendable {
   var emptySpace: CGFloat
   var emptySize: CGFloat
 
+  // MARK: Over the tiles
+
+  /// A notice above the list, and the space under one.
+  var notice: NoticeBox
+  var noticeGap: CGFloat
+  /// The height of New thread and view options, and the space under them. The phone has neither.
+  var actionHeight: CGFloat
+  var actionsGap: CGFloat
+
   // MARK: Tiles
 
   /// From the list's sides to the tiles, between two tiles, and between the tiles and the list.
@@ -42,14 +51,16 @@ struct SidebarMetrics: Equatable, Sendable {
 
   // MARK: Columns
 
-  /// From the list's content edge to a card's or a row's fill. Negative on the Mac, where the fill
-  /// reaches past the padding the sidebar puts around the list (`SidebarRow.sidebarPadding`); the
-  /// phone's list has no padding of its own.
+  /// From the list's content edge to a row's or a heading's fill. Negative on the Mac, where the fill
+  /// reaches past the margin the sidebar puts around the list (`SidebarRow.sidebarPadding`), so what is in
+  /// it sits on the margin; the phone's list has no padding of its own.
   var fillPadding: CGFloat
-  /// From a row's fill to its mark and its time.
+  /// From the list's content edge to a card's box.
+  var cardInset: CGFloat
+  /// From a row's fill to what is in it, on both sides.
   var contentInset: CGFloat
-  /// The width a mark is centred in, and the space from it to the title, which is also the space between
-  /// the title, the task marker and the time.
+  /// The width a leading mark is centred in, and the space between any two of a row's mark, title, task
+  /// marker and time.
   var markSlot: CGFloat
   var markGap: CGFloat
 
@@ -59,7 +70,11 @@ struct SidebarMetrics: Equatable, Sendable {
   var cardPadding: CGFloat
   /// Between two cards.
   var cardGap: CGFloat
-  /// The height of the line with the mark, the title and the time.
+  /// Whether a card's title follows its thread's status mark, which its text is then indented under.
+  var cardShowsMark: Bool
+  /// Whether a card's title line ends with its thread's task marker.
+  var cardShowsTasks: Bool
+  /// The height of a card's title line.
   var headerLine: CGFloat
   /// The ask's text size and line height, and the space above it.
   var askSize: CGFloat
@@ -93,7 +108,7 @@ struct SidebarMetrics: Equatable, Sendable {
   /// Whether the buttons fill the width under the title, stacked where a label would be cut
   /// (`CardButtonRow`), rather than hugging their words.
   var buttonsFill: Bool
-  /// Whether the card draws the × that hides it.
+  /// Whether the card draws a Hide button in its button row.
   var hidesByButton: Bool
 
   // MARK: Rows and headings
@@ -102,6 +117,11 @@ struct SidebarMetrics: Equatable, Sendable {
   /// A title's and a time's text sizes, in rows and cards alike.
   var titleSize: CGFloat
   var timeSize: CGFloat
+  /// Whether a row, a card and a collapsed heading's roll-up draw their thread's time.
+  var showsTime: Bool
+  /// Whether a row's mark comes last, its disc ending where the row's content does, rather than first in
+  /// the marks' column.
+  var markTrails: Bool
   var headingHeight: CGFloat
   var headingSize: CGFloat
   /// From a heading's name to its chevron.
@@ -111,33 +131,37 @@ struct SidebarMetrics: Equatable, Sendable {
 
   static let mac = SidebarMetrics(
     cardsGap: 8, sectionGap: 14, archivedGap: 24, rowGap: 1, headingSpace: 6, emptySpace: 22, emptySize: 12,
+    notice: NoticeBox(side: 12, padding: 10, radius: 10), noticeGap: 8, actionHeight: 32, actionsGap: 8,
     tilesSide: 12, tilesSpacing: 6, tilesGap: 12, tileRadius: 10,
     tilePadding: EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10), tileLine: nil, tileCount: 18,
     tileCountScale: 1, tileLabel: 10.5, tileLabelScale: 1,
-    fillPadding: -2, contentInset: 8, markSlot: 12, markGap: 8,
-    cardRadius: 10, cardPadding: 11, cardGap: 6, headerLine: 18, askSize: 11.5, askLine: 16, askSpacing: 2,
+    fillPadding: -8, cardInset: 0, contentInset: 8, markSlot: 12, markGap: 8,
+    cardRadius: 10, cardPadding: 10, cardGap: 6, cardShowsMark: false, cardShowsTasks: true, headerLine: 18,
+    askSize: 11.5, askLine: 16, askSpacing: 2,
     projectSize: 10.5, projectLine: 14, projectSpacing: 2,
     chipSize: 10.5, chipLine: 14, chipSpacing: 4, chipPadding: CGSize(width: 6, height: 4), chipRadius: 6,
     detailSize: 10.5, detailLine: 14, directorySpacing: 3, moreSpacing: 2, refusalSpacing: 6,
     buttonGap: 4, buttonsSpacing: 8, buttonHeight: 24, buttonSize: 11.5, buttonsFill: false,
     hidesByButton: true,
-    rowHeight: 30, titleSize: 13, timeSize: 10.5, headingHeight: 28, headingSize: 12, chevronGap: 4,
-    chevronStays: false)
+    rowHeight: 30, titleSize: 13, timeSize: 10.5, showsTime: false, markTrails: true, headingHeight: 28,
+    headingSize: 12, chevronGap: 4, chevronStays: false)
 
   static let phone = SidebarMetrics(
     cardsGap: 16, sectionGap: 16, archivedGap: 24, rowGap: 0, headingSpace: 0, emptySpace: 44, emptySize: 14,
+    notice: NoticeBox(side: 0, padding: 16, radius: 0), noticeGap: 0, actionHeight: 0, actionsGap: 0,
     tilesSide: 16, tilesSpacing: 8, tilesGap: 14, tileRadius: 14,
     tilePadding: EdgeInsets(top: 10, leading: 12, bottom: 9, trailing: 12), tileLine: 26, tileCount: 22,
     tileCountScale: 0.7, tileLabel: 12.5, tileLabelScale: 0.7,
-    fillPadding: 16, contentInset: 12, markSlot: 14, markGap: 9,
-    cardRadius: 18, cardPadding: 12, cardGap: 10, headerLine: 22, askSize: 15, askLine: 20, askSpacing: 4,
+    fillPadding: 16, cardInset: 16, contentInset: 12, markSlot: 14, markGap: 9,
+    cardRadius: 18, cardPadding: 12, cardGap: 10, cardShowsMark: true, cardShowsTasks: false, headerLine: 22,
+    askSize: 15, askLine: 20, askSpacing: 4,
     projectSize: 12.5, projectLine: 16, projectSpacing: 3,
     chipSize: 13, chipLine: 18, chipSpacing: 8, chipPadding: CGSize(width: 8, height: 6), chipRadius: 8,
     detailSize: 12.5, detailLine: 16, directorySpacing: 4, moreSpacing: 3, refusalSpacing: 8,
     buttonGap: 8, buttonsSpacing: 12, buttonHeight: 44, buttonSize: 15, buttonsFill: true,
     hidesByButton: false,
-    rowHeight: 44, titleSize: 17, timeSize: 12.5, headingHeight: 44, headingSize: 14, chevronGap: 6,
-    chevronStays: true)
+    rowHeight: 44, titleSize: 17, timeSize: 12.5, showsTime: true, markTrails: false, headingHeight: 44,
+    headingSize: 14, chevronGap: 6, chevronStays: true)
 
   static var current: SidebarMetrics {
     #if os(iOS)
@@ -152,16 +176,27 @@ struct SidebarMetrics: Equatable, Sendable {
   /// less the chip's padding, and never more than `CardContent.phoneChipColumns`. Text is drawn at a
   /// whole point size, so the next one up is what is measured: a line of this many is never cut.
   func chipColumns(rowWidth: CGFloat, scale: CGFloat) -> Int {
-    let sides = 2 * (fillPadding + cardPadding + chipPadding.width)
-    let room = (rowWidth - sides - markSlot * scale - markGap).rounded(.down)
+    let sides = 2 * (cardInset + cardPadding + chipPadding.width)
+    let indent = cardShowsMark ? markSlot * scale + markGap : 0
+    let room = (rowWidth - sides - indent).rounded(.down)
     guard room > 0 else { return 0 }
     let column = LLAFont.monoAdvance((chipSize * scale).rounded(.up))
     return Int(min(room / column, CGFloat(CardContent.phoneChipColumns)))
   }
 }
 
-/// The room the phone's list gives its rows: how wide they are, and what their text has grown by
-/// (`BodyScale`).
+/// A notice's box: from the column's sides to it, from its sides to what is in it, and its corners.
+struct NoticeBox: Equatable, Sendable {
+  var side: CGFloat
+  var padding: CGFloat
+  var radius: CGFloat
+
+  /// Across the whole column, its words on the page's margin.
+  static let page = NoticeBox(side: 0, padding: LLA.Metrics.margin, radius: 0)
+}
+
+/// The room the list has: on the phone how wide its rows are and what their text has grown by
+/// (`BodyScale`), on the Mac the list's width and 1.
 nonisolated struct ListRoom: Equatable, Sendable {
   var width: CGFloat
   var scale: CGFloat
