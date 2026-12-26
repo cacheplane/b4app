@@ -64,6 +64,8 @@ struct LayoutApp: App {
   @State private var taskNotificationOpened = false
   /// Whether `openTabs` has opened the Background screens' tabs; the tests wait for its mark.
   @State private var tabsOpened = false
+  /// The message field's VoiceOver actions by name, as they were when a test last asked.
+  @State private var fieldActions = ""
   private let screen = ProcessInfo.processInfo.environment["LAYOUT_SCREEN"] ?? "list"
   private let notice = ProcessInfo.processInfo.environment["LAYOUT_NOTICE"] ?? "sync"
 
@@ -173,7 +175,8 @@ struct LayoutApp: App {
       _ = try! store.setViewSettings(arrangement: arrangement)
     }
     // The alert screen adds enough threads to scroll the pending approval off the leading edge.
-    let tabsFixture = screen == "tabs" || screen == "tab-alert" || screen.hasPrefix("background")
+    let tabsFixture =
+      screen == "tabs" || screen == "tab-alert" || screen.hasPrefix("background") || Self.newThreadOverTabs
     if screen == "scrolling" || tabsFixture,
       let template = changes[1].value?.objectValue
     {
@@ -504,6 +507,14 @@ struct LayoutApp: App {
               .accessibilityIdentifier("fixture.tabs-open")
           }
         }
+        .overlay(alignment: .topTrailing) {
+          if !fieldActions.isEmpty {
+            Color.clear.frame(width: 1, height: 1)
+              .accessibilityElement()
+              .accessibilityLabel(fieldActions)
+              .accessibilityIdentifier("fixture.field-actions")
+          }
+        }
         .background { FixtureTouchTrace() }
         // Reduce Motion as the views read it, without changing the Simulator's own setting.
         .environment(\._accessibilityReduceMotion, reduceMotion)
@@ -581,6 +592,10 @@ struct LayoutApp: App {
             UIApplication.shared.sendAction(
               #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
           }
+          listen("read-field-actions") {
+            fieldActions = "Actions: " + FieldActions.all().map(\.name).joined(separator: ", ")
+          }
+          listen("run-hide-keyboard") { FieldActions.run("Hide keyboard") }
           listen("sync-fails") {
             sync.status = MirrorSyncStatus(lastError: "The Internet connection appears to be offline.")
           }
@@ -657,7 +672,7 @@ struct LayoutApp: App {
 
   /// The fixture's state that needs a settled link, set up once, after the first hello.
   private func prepare() async {
-    if screen.hasPrefix("background") || screen == "tab-alert" { await openTabs() }
+    if screen.hasPrefix("background") || screen == "tab-alert" || Self.newThreadOverTabs { await openTabs() }
     if screen == "tab-alert", ProcessInfo.processInfo.environment["LAYOUT_TAB_FRAMES"] == "1" {
       await TabFrameProbe().run(model, sync: tabSync)
     }
@@ -722,6 +737,12 @@ struct LayoutApp: App {
 }
 
 extension LayoutApp {
+  /// The new-thread screen with tabs open under it: `LAYOUT_TABS` names them.
+  fileprivate static var newThreadOverTabs: Bool {
+    let environment = ProcessInfo.processInfo.environment
+    return environment["LAYOUT_SCREEN"] == "new-thread" && environment["LAYOUT_TABS"] != nil
+  }
+
   /// The Background screens' tabs, opened one after another as the owner would from the list:
   /// `LAYOUT_TABS` (thread ids, comma-separated; the last is on screen). `background` opens thread-1,
   /// thread-2 and thread-3, then thread-1 again (tabs 1, 2, 3, thread-1 on screen);

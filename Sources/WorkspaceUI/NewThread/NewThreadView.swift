@@ -11,8 +11,9 @@ import WorkspaceProtocol
 /// The Mac (and any regular width) centres the headline and the field in the reading column, the
 /// headline centred over the field (the thread list and environments design, "Starting a thread");
 /// a compact width pins them to the bottom, the field in glass (`GlassComposer`, D-288), above the keyboard
-/// or, while it is down, the open tabs, under the "New thread" title. The Mac's folder opens the place
-/// palette over this view, which it veils.
+/// or, while it is down, the open tabs, under the "New thread" title. There a tap or a drag down on the empty
+/// space or the headline puts the keyboard away, and it stays away until the field is tapped. The Mac's
+/// folder opens the place palette over this view, which it veils.
 struct NewThreadView: View {
   @Bindable var model: WorkspaceModel
   @FocusState private var focused: Bool
@@ -54,7 +55,13 @@ struct NewThreadView: View {
         HostNotice(message: notice)
         if notice.kind != .reconnecting { Hairline() }
       }
-      Spacer(minLength: 0)
+      #if os(iOS)
+        if compact {
+          // Takes only the room every other part leaves, as a `Spacer` does.
+          puttingKeyboardAway(Color.clear).accessibilityHidden(true).layoutPriority(-1)
+        }
+      #endif
+      if !compact { Spacer(minLength: 0) }
       composer(draft)
         .padding(.horizontal, LLA.Metrics.margin)
         .padding(.bottom, compact ? LLA.Space.s : 0)
@@ -170,8 +177,18 @@ struct NewThreadView: View {
 
   #if os(iOS)
     /// At the accessibility text sizes the phone's three lines of choices are the room the `/` list needs over
-    /// the field, and it lists the same choices: they step aside while it shows.
-    private var choicesStepAside: Bool { typeSize.isAccessibilitySize }
+    /// the field, and it lists the same choices: they step aside while it shows. With the keyboard down there
+    /// is room for both.
+    private var choicesStepAside: Bool { typeSize.isAccessibilitySize && focused }
+
+    /// The empty space and the headline: the two places with nothing to press. Everything else on the screen
+    /// lies beside or over them, never inside, so it keeps its own touches.
+    private func puttingKeyboardAway(_ content: some View) -> some View {
+      content
+        .contentShape(Rectangle())
+        .tapPutsKeyboardAway(while: focused)
+        .dragDownPutsKeyboardAway(while: focused)
+    }
   #endif
 
   private var compact: Bool {
@@ -190,20 +207,18 @@ struct NewThreadView: View {
   /// taller than the window (D-047). The texts still wrap whenever there is room.
   private func composer(_ draft: NewThreadDraft) -> some View {
     VStack(alignment: .leading, spacing: 0) {
-      Text(Self.headline)
-        .llaDisplay()
-        .multilineTextAlignment(compact ? .leading : .center)
-        .frame(maxWidth: .infinity, alignment: compact ? .leading : .center)
-        .padding(.horizontal, LLA.Space.xs)
-        .padding(.bottom, LLA.Space.l)
       #if os(iOS)
         if compact {
+          // Out to the screen's sides, past the composer's margins.
+          puttingKeyboardAway(heading.padding(.horizontal, LLA.Metrics.margin))
+            .padding(.horizontal, -LLA.Metrics.margin)
           // The iPhone (D-288): the field in glass with no ＋, and its choices in the row under it, whose
           // folder opens the "Start in" sheet.
           GlassComposer(
             text: Bindable(draft).text, placeholder: placeholder(draft), focused: $focused,
             onSlashKey: { slash.handle($0, text: Bindable(draft).text) { chooseSlash(draft) } },
-            onReturn: { if draft.canSend { Task { await draft.send() } } }, onSwipe: { _ in }
+            onReturn: { if draft.canSend { Task { await draft.send() } } }, onSwipe: { _ in },
+            hideKeyboard: putKeyboardAway
           ) {
             send(draft)
           }
@@ -225,9 +240,19 @@ struct NewThreadView: View {
         }
       #endif
       if !compact {
+        heading
         field(draft)
       }
     }
+  }
+
+  private var heading: some View {
+    Text(Self.headline)
+      .llaDisplay()
+      .multilineTextAlignment(compact ? .leading : .center)
+      .frame(maxWidth: .infinity, alignment: compact ? .leading : .center)
+      .padding(.horizontal, LLA.Space.xs)
+      .padding(.bottom, LLA.Space.l)
   }
 
   /// The field and, under it, the row of choices (the Mac's small menus, the iPad's pickers) and the start

@@ -1,4 +1,5 @@
 import XCTest
+import notify
 
 /// The iPhone's composer is Liquid Glass (D-288): a glass capsule holding the draft and its round
 /// control. In a thread a glass ＋ beside it holds the model and the permission. On a new thread there is no
@@ -633,6 +634,237 @@ final class GlassComposerTests: XCTestCase {
       XCTAssertLessThanOrEqual(card.maxY, editor(app).frame.minY, look)
       app.terminate()
     }
+  }
+
+  // MARK: Putting a new thread's keyboard away
+
+  /// The new-thread screen over two open tabs, the keyboard up.
+  @MainActor private func newThreadOverTabs(
+    size: String? = nil, extra: [String: String] = [:]
+  ) -> XCUIApplication {
+    let app = launch(
+      "new-thread", size: size, extra: ["LAYOUT_TABS": "thread-1,thread-2"].merging(extra) { $1 })
+    newThread(app)
+    return app
+  }
+
+  @MainActor private func headline(_ app: XCUIApplication) -> CGRect {
+    app.staticTexts["Let's get started"].frame
+  }
+
+  @MainActor private func point(_ app: XCUIApplication, _ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+    app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+  }
+
+  /// The middle of the empty space, between the navigation bar, or a notice under it, and the headline.
+  @MainActor private func emptySpace(_ app: XCUIApplication) -> XCUICoordinate {
+    let notice = app.descendants(matching: .any)["host-notice"].firstMatch
+    let top = notice.exists ? notice.frame.maxY : app.navigationBars.firstMatch.frame.maxY
+    return point(app, app.frame.midX, (top + headline(app).minY) / 2)
+  }
+
+  @MainActor private func drag(_ from: XCUICoordinate, _ dx: CGFloat, _ dy: CGFloat) {
+    from.press(
+      forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: dx, dy: dy)), withVelocity: .slow,
+      thenHoldForDuration: 0)
+  }
+
+  /// The keyboard has gone, and the open tabs are at rest under the row of choices.
+  @MainActor private func expectKeyboardDown(_ app: XCUIApplication, _ step: String, line: UInt = #line) {
+    XCTAssertTrue(app.keyboards.firstMatch.disappears(within: 10), "\(step): the keyboard goes", line: line)
+    let strip = app.descendants(matching: .any)["tab-strip"].firstMatch
+    XCTAssertTrue(strip.appears(within: 10), "\(step): the tabs show", line: line)
+    let tabs = settledFrame(strip)
+    let choices = app.buttons["picker-permission"].frame
+    XCTAssertLessThanOrEqual(choices.maxY, tabs.minY, "\(step): under the choices", line: line)
+    XCTAssertLessThanOrEqual(tabs.maxY, app.frame.maxY, step, line: line)
+  }
+
+  /// The keyboard is where it was a second later, too: one on its way out still exists for a moment.
+  @MainActor private func expectKeyboardStays(
+    _ app: XCUIApplication, at top: CGFloat, _ step: String, line: UInt = #line
+  ) {
+    pause(afterLookStartedAt: .now, atLeast: 1)
+    let keyboard = app.keyboards.firstMatch
+    XCTAssertTrue(keyboard.exists, "\(step): the keyboard stays", line: line)
+    guard keyboard.exists else { return }
+    XCTAssertEqual(keyboard.frame.minY, top, accuracy: 0.5, step, line: line)
+    XCTAssertFalse(app.descendants(matching: .any)["tab-strip"].exists, step, line: line)
+  }
+
+  /// A tap on the field brings the keyboard back. On its middle by position: `tap()` on the element itself
+  /// puts the cursor before the draft, where a finger there puts it after.
+  @MainActor private func writeAgain(_ app: XCUIApplication, _ step: String = "", line: UInt = #line) {
+    editor(app).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "A tap on the field \(step)", line: line)
+    _ = settledFrame(editor(app))
+  }
+
+  /// A tap on the empty space or the headline puts the keyboard away and keeps the draft; the field brings it
+  /// back, Send works without it, and a tab is one tap away.
+  @MainActor func testATapPutsTheNewThreadsKeyboardAway() {
+    for look in ["light", "dark"] {
+      let app = newThreadOverTabs(extra: look == "dark" ? ["LAYOUT_DARK": "1"] : [:])
+      editor(app).typeText("Hello")
+      shot(app, "new-thread-keyboard-up-\(look)")
+      emptySpace(app).tap()
+      expectKeyboardDown(app, "The empty space")
+      XCTAssertEqual(editor(app).value as? String, "Hello", "The draft stays")
+      shot(app, "new-thread-keyboard-down-\(look)")
+      writeAgain(app)
+      editor(app).typeText("!")
+      XCTAssertEqual(editor(app).value as? String, "Hello!", "The cursor is back after the draft")
+      let words = headline(app)
+      point(app, words.midX, words.midY).tap()
+      expectKeyboardDown(app, "The headline")
+      XCTAssertEqual(editor(app).value as? String, "Hello!")
+      if look == "light" {
+        app.buttons["tab-thread-1"].tap()
+        XCTAssertTrue(
+          app.navigationBars.staticTexts["Fix the login bug"].appears(within: 10), "One tap opens a tab")
+      } else {
+        app.buttons["send"].tap()
+        XCTAssertTrue(
+          app.descendants(matching: .any)["new-thread-status"].firstMatch.appears(within: 10), "Send works")
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "Send leaves the keyboard down")
+      }
+      app.terminate()
+    }
+  }
+
+  /// A drag down from the empty space or the headline puts it away, a short one too. One up or sideways, or
+  /// one that starts on the notice, the field or a choice, does not, and a swipe right is still Back.
+  @MainActor func testADragDownPutsTheNewThreadsKeyboardAway() {
+    // With a line at the top that this folder's Mac is offline.
+    let app = newThreadOverTabs(extra: ["LAYOUT_NOTICE": "host-offline"])
+    defer { app.terminate() }
+    chooseEnvironment(app)
+    XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "The sheet gives the keyboard back")
+    let notice = app.descendants(matching: .any)["host-notice"].firstMatch
+    XCTAssertTrue(notice.appears(within: 10))
+    _ = settledFrame(editor(app))
+    editor(app).typeText("Hello")
+    let top = settledFrame(app.keyboards.firstMatch).minY
+    let line = point(app, notice.frame.midX, notice.frame.midY)
+    line.tap()
+    expectKeyboardStays(app, at: top, "A tap on the notice")
+    drag(line, 0, 60)
+    expectKeyboardStays(app, at: top, "Down from the notice")
+    var words = headline(app)
+    let onHeadline = point(app, words.midX, words.midY)
+    drag(emptySpace(app), -150, 10)
+    expectKeyboardStays(app, at: top, "Sideways")
+    drag(onHeadline, -150, 10)
+    expectKeyboardStays(app, at: top, "Sideways on the headline")
+    drag(onHeadline, 0, -120)
+    expectKeyboardStays(app, at: top, "Up")
+    drag(editor(app).coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5)), 0, 60)
+    expectKeyboardStays(app, at: top, "From the field")
+    let permission = app.buttons["picker-permission"].frame
+    drag(point(app, permission.midX, permission.midY), 0, 60)
+    let open = item(app, "Read only")
+    if open.exists {
+      open.tap()
+      XCTAssertTrue(open.disappears(within: 10))
+    }
+    expectKeyboardStays(app, at: top, "From a choice")
+    drag(onHeadline, 0, 40)
+    expectKeyboardDown(app, "Down from the headline")
+    XCTAssertEqual(editor(app).value as? String, "Hello", "The draft stays")
+    writeAgain(app)
+    drag(emptySpace(app), 10, 150)
+    expectKeyboardDown(app, "Down from the empty space")
+    writeAgain(app)
+    words = headline(app)
+    swipeBack(app, fromX: app.frame.width * 0.15, y: words.midY)
+    XCTAssertTrue(app.buttons["new-thread-dock"].appears(within: 10), "A swipe right goes back")
+  }
+
+  /// A menu in the row, taken from or left by a tap beside it, leaves the keyboard as it was, up or down. So
+  /// does the "Start in" sheet.
+  @MainActor func testAMenuLeavesTheNewThreadsKeyboardAsItWas() {
+    let app = newThreadOverTabs()
+    defer { app.terminate() }
+    let top = settledFrame(app.keyboards.firstMatch).minY
+    /// Opens the permission's menu and taps beside it, on the empty space.
+    func leaveMenu(_ step: String) {
+      XCTAssertTrue(hittable(app.buttons["picker-permission"]), step)
+      app.buttons["picker-permission"].tap()
+      let option = item(app, "Full access")
+      XCTAssertTrue(hittable(option), step)
+      point(app, 40, app.navigationBars.firstMatch.frame.maxY + 40).tap()
+      XCTAssertTrue(option.disappears(within: 10), step)
+    }
+    choose(app, "Read only", from: "picker-permission")
+    expect(app, ["No folder", "Codex, Default", "Read only"], "A choice with the keyboard up")
+    expectKeyboardStays(app, at: top, "A choice")
+    leaveMenu("A menu left, the keyboard up")
+    expectKeyboardStays(app, at: top, "A menu left")
+    emptySpace(app).tap()
+    expectKeyboardDown(app, "The empty space")
+    choose(app, "Full access", from: "picker-permission")
+    expect(app, ["No folder", "Codex, Default", "Full access"], "A choice with the keyboard down")
+    leaveMenu("A menu left, the keyboard down")
+    pause(afterLookStartedAt: .now, atLeast: 1)
+    expectKeyboardDown(app, "The keyboard stays down")
+    chooseEnvironment(app)
+    pause(afterLookStartedAt: .now, atLeast: 1)
+    expectKeyboardDown(app, "The sheet leaves the keyboard down")
+  }
+
+  /// The `/` list keeps its own scrolling and taps. A tap beside it puts the keyboard away and leaves the list,
+  /// as in a thread, with the choices under the field at every text size.
+  @MainActor func testTheSlashListKeepsItsTouchesFromTheKeyboard() {
+    for (look, size) in [("default", nil), ("ax5", Self.largestText)] as [(String, String?)] {
+      let app = newThreadOverTabs(size: size, extra: ["LAYOUT_COMMANDS": "12"])
+      let top = settledFrame(app.keyboards.firstMatch).minY
+      editor(app).typeText("/")
+      let list = app.descendants(matching: .any)["slash-completions"]
+      XCTAssertTrue(list.appears(within: 10), look)
+      let card = settledFrame(list)
+      let bar = app.navigationBars.firstMatch.frame.maxY
+      let first = slashRows(app).first?.frame.minY ?? .nan
+      let inside = point(app, card.midX, (max(card.minY, bar) + card.maxY) / 2)
+      drag(inside, 0, -80)
+      XCTAssertLessThan(slashRows(app).first?.frame.minY ?? .nan, first - 20, "\(look): the list scrolls")
+      expectKeyboardStays(app, at: top, "\(look): the list scrolled up")
+      drag(inside, 0, 120)
+      expectKeyboardStays(app, at: top, "\(look): the list scrolled down")
+      // The footer's words take a tap and do nothing with it.
+      app.descendants(matching: .any)["slash-context"].firstMatch.tap()
+      expectKeyboardStays(app, at: top, "\(look): the footer")
+      point(app, 6, card.midY).tap()
+      expectKeyboardDown(app, "\(look): beside the list")
+      XCTAssertTrue(list.exists, "\(look): the list stays, as in a thread")
+      for id in Self.choices { XCTAssertTrue(hittable(app.buttons[id]), "\(look): \(id)") }
+      XCTAssertLessThanOrEqual(settledFrame(list).maxY, editor(app).frame.minY, look)
+      shot(app, "slash-keyboard-down-\(look)")
+      choose(app, "Read only", from: "picker-permission")
+      expect(app, ["No folder", "Codex, Default", "Read only"], "\(look): a choice under the list")
+      XCTAssertFalse(app.keyboards.firstMatch.exists, look)
+      writeAgain(app, look)
+      XCTAssertTrue(list.exists, look)
+      editor(app).typeText("p")
+      XCTAssertEqual(editor(app).value as? String, "/p", look)
+      app.terminate()
+    }
+  }
+
+  /// VoiceOver has its own way: an action on the field, there only while the field has the cursor.
+  @MainActor func testVoiceOverCanHideTheNewThreadsKeyboard() {
+    let app = newThreadOverTabs()
+    defer { app.terminate() }
+    func actions() -> String {
+      notify_post("com.cacheplane.b4app.layout.read-field-actions")
+      pause(afterLookStartedAt: .now, atLeast: 1)
+      return app.descendants(matching: .any)["fixture.field-actions"].firstMatch.label
+    }
+    XCTAssertTrue(actions().contains("Hide keyboard"), actions())
+    notify_post("com.cacheplane.b4app.layout.run-hide-keyboard")
+    expectKeyboardDown(app, "The action")
+    XCTAssertFalse(actions().contains("Hide keyboard"), actions())
+    writeAgain(app)
+    XCTAssertTrue(actions().contains("Hide keyboard"), actions())
   }
 
   @MainActor func testLargestTextKeepsControlsHittable() {

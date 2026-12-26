@@ -19,6 +19,8 @@
     let onSwipe: (ThreadTabs.Side) -> Void
     /// Turns the draft and its control off while the menu stays live (the phone's Mac unreachable).
     let fieldDisabled: Bool
+    /// See `ComposerEditor.hideKeyboard`.
+    let hideKeyboard: (() -> Void)?
     /// The ＋'s items; nil draws no ＋.
     let menu: Menu?
     let trailing: Trailing
@@ -36,14 +38,14 @@
     ) {
       self.init(
         text: text, placeholder: placeholder, focused: focused, onSlashKey: onSlashKey, onReturn: onReturn,
-        onSwipe: onSwipe, fieldDisabled: fieldDisabled, menu: menu(), trailing: trailing())
+        onSwipe: onSwipe, fieldDisabled: fieldDisabled, hideKeyboard: nil, menu: menu(), trailing: trailing())
     }
 
     private init(
       text: Binding<String>, placeholder: String, focused: FocusState<Bool>.Binding,
       onSlashKey: ((SlashKey) -> Bool)?, onReturn: @escaping () -> Void,
-      onSwipe: @escaping (ThreadTabs.Side) -> Void, fieldDisabled: Bool, menu: Menu?,
-      trailing: Trailing
+      onSwipe: @escaping (ThreadTabs.Side) -> Void, fieldDisabled: Bool, hideKeyboard: (() -> Void)?,
+      menu: Menu?, trailing: Trailing
     ) {
       _text = text
       self.placeholder = placeholder
@@ -52,6 +54,7 @@
       self.onReturn = onReturn
       self.onSwipe = onSwipe
       self.fieldDisabled = fieldDisabled
+      self.hideKeyboard = hideKeyboard
       self.menu = menu
       self.trailing = trailing
     }
@@ -106,7 +109,8 @@
     private var capsule: some View {
       ComposerLine(control: .trailing, spacing: LLA.Space.s) {
         ComposerEditor(
-          text: $text, placeholder: placeholder, focused: focused, onSlashKey: onSlashKey, onReturn: onReturn
+          text: $text, placeholder: placeholder, focused: focused, onSlashKey: onSlashKey, onReturn: onReturn,
+          hideKeyboard: hideKeyboard
         )
         .padding(.leading, ComposerField<EmptyView>.textLeading - insetSize)
         .padding(.vertical, textTop - insetSize)
@@ -131,11 +135,12 @@
     init(
       text: Binding<String>, placeholder: String, focused: FocusState<Bool>.Binding,
       onSlashKey: ((SlashKey) -> Bool)?, onReturn: @escaping () -> Void,
-      onSwipe: @escaping (ThreadTabs.Side) -> Void, @ViewBuilder trailing: () -> Trailing
+      onSwipe: @escaping (ThreadTabs.Side) -> Void, hideKeyboard: (() -> Void)? = nil,
+      @ViewBuilder trailing: () -> Trailing
     ) {
       self.init(
         text: text, placeholder: placeholder, focused: focused, onSlashKey: onSlashKey, onReturn: onReturn,
-        onSwipe: onSwipe, fieldDisabled: false, menu: nil, trailing: trailing())
+        onSwipe: onSwipe, fieldDisabled: false, hideKeyboard: hideKeyboard, menu: nil, trailing: trailing())
     }
   }
 
