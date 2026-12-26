@@ -15,7 +15,7 @@ The owner tried the new window by hand. It works, and three things looked wrong:
 - One margin per column that every edge sits on: 12 pt in the two sides, 24 pt in the middle.
 - New thread is a button above the tiles, with view options beside it.
 - A row is its title on the left margin and its mark on the right margin. No time, no status words.
-- A card's title starts where its text starts. No time, no ×.
+- A card's title starts where its text starts. No status mark, no time, no ×.
 
 ## Not goals
 
@@ -69,13 +69,14 @@ For where row titles start once marks end on the margin: flush to both margins w
 - A row is its title, then at the right its task marker (if any), then its status mark.
 - The title starts on the left margin. The mark's right edge is on the right margin. A thread with no mark has nothing at the right.
 - The selected or hovered row's highlight reaches 8 pt past each margin, so the title and mark have room inside it.
-- No time. The row's popover keeps whatever it shows today. What VoiceOver says for a row is unchanged.
+- No time. The row's popover keeps whatever it shows today. What VoiceOver says for a row or a card is unchanged, so a card still speaks its state though it draws no mark.
 - A project's heading follows the same two margins.
 
 ### Cards
 
 - A card's box sits on the margins. Inside, the title starts at the card's padding, with the ask, the chip and the buttons under it on the same line.
-- The status mark is at the right of the title line. No time, no ×.
+- No status mark, no time, no ×. Being a card already says the thread needs the owner; the sentence and the buttons say why. (The owner saw it with and without the mark and dropped it.)
+- A thread with a task marker (below) still shows it at the right of the title line, alone.
 - **Hide:** a plain text button, muted, at the right end of the button row, on every card. It does what the × did: the card leaves the list and the thread is untouched. It is never held by the one-second answer hold, like Open. When the answer buttons leave no room, Hide goes on a line of its own, right-aligned. The "Hide card" accessibility action stays.
 - A card that has already been answered keeps its face with its buttons disabled, as today; Hide stays enabled.
 
