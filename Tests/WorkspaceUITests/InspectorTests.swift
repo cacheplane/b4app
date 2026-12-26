@@ -50,7 +50,7 @@ import WorkspaceProtocol
   @Test func oneRegisteredPaneNamedTasks() {
     #expect(InspectorPanes.all.map(\.id) == ["tasks"])
     #expect(InspectorPanes.all.first?.title == "Background")
-    #expect(InspectorPanes.all.first?.systemImage == "play.circle")
+    #expect(InspectorPanes.all.first?.glyph == .backgroundTasks)
   }
 
   @Test func theTasksPanesDetailIsTheRunningCount() async throws {
@@ -81,7 +81,7 @@ import WorkspaceProtocol
     let model = try await PhoneFixture.model(transport, clock: TestClock())
     let definition = CommandCatalog.definition(.threadBackground)
     #expect(definition.title == "Show Background Tasks")
-    #expect(definition.symbol == "sidebar.trailing")
+    #expect(definition.symbol == .rightPanel)
     #expect(definition.aliases == ["background", "tasks", "dev server", "terminals", "inspector"])
     #expect(model.commands(for: .thread("t1")).contains(.threadBackground))
     #expect(model.availability(of: .threadBackground, target: .thread("t1")) == .available)
@@ -113,7 +113,7 @@ import WorkspaceProtocol
 #if os(macOS)
   @Suite @MainActor struct InspectorButtonTests {
     @Test func theButtonSpeaksTheBadgeAndItsHelpFollowsThePanel() {
-      #expect(InspectorButton.glyph == "sidebar.trailing")
+      #expect(InspectorButton.glyph == .rightPanel)
       #expect(SidebarToggle.glyph == .leftPanel)
       #expect(SidebarToggle.help(isShown: true) == "Hide Sidebar")
       #expect(SidebarToggle.help(isShown: false) == "Show Sidebar")

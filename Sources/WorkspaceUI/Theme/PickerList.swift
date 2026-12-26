@@ -36,11 +36,12 @@ struct PickerLead<Content: View>: View {
 
 /// A row's SF Symbol, at the size and colour every list draws it.
 struct PickerSymbol: View {
-  let name: String
+  let glyph: Glyph
 
   var body: some View {
     PickerLead {
-      Image(systemName: name).font(.system(size: 13, weight: .regular)).foregroundStyle(LLA.Color.muted)
+      Image(systemName: glyph.symbol).font(.system(size: 13, weight: .regular)).foregroundStyle(
+        LLA.Color.muted)
     }
   }
 }
@@ -151,7 +152,7 @@ struct PickerRow<Lead: View, Title: View>: View {
         }
       #endif
       if hasActions {
-        Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+        Image(systemName: Glyph.disclosureClosed.symbol).font(.system(size: 10, weight: .semibold))
           .foregroundStyle(LLA.Color.ghost).accessibilityHidden(true)
       }
     }
@@ -163,7 +164,7 @@ struct PickerRow<Lead: View, Title: View>: View {
 
   @ViewBuilder private var current: some View {
     Text("Current").llaCaption().fixedSize()
-    Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold))
+    Image(systemName: Glyph.tick.symbol).font(.system(size: 10, weight: .semibold))
       .foregroundStyle(LLA.Color.ink).accessibilityHidden(true)
   }
 }

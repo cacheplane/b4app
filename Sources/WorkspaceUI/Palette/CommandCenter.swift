@@ -45,7 +45,7 @@
         // The open palette's field row (`MacPalette.input`), piece for piece, but for the prompt, which
         // is a shorter one where the whole does not fit.
         HStack(spacing: LLA.Space.s) {
-          Image(systemName: "magnifyingglass").foregroundStyle(LLA.Color.muted)
+          Image(systemName: Glyph.search.symbol).foregroundStyle(LLA.Color.muted)
           ViewThatFits(in: .horizontal) {
             Text(PaletteModel.findPrompt)
             Text(PaletteModel.shortFindPrompt)

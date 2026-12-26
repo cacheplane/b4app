@@ -27,8 +27,8 @@ final class SlashController {
     var parts: ChoiceParts?
     /// A quieter note beside the title, as the palette shows it.
     var secondary: String?
-    /// The command's SF Symbol.
-    var symbol: String?
+    /// The command's symbol.
+    var symbol: Glyph?
     /// The heading the row is listed under while nothing is typed.
     var section: String?
     var trailing: String?
@@ -215,7 +215,7 @@ final class SlashController {
       ranks[rank].append(
         Item(
           id: "runtime:\(name)", command: "/\(name)", matchedPrefix: rank == 0 ? token.count + 1 : 0,
-          title: command.description, symbol: "terminal", section: connection.label,
+          title: command.description, symbol: .runtimeCommand, section: connection.label,
           trailing: command.argumentHint,
           primary: takesMore ? "Add to message" : "Run /\(name)", isRuntime: true,
           note: takesMore
@@ -437,7 +437,7 @@ struct SlashCompletions: View {
       trailingFont: item.isRuntime ? LLAFont.codeSmall : LLAFont.caption,
       isCurrent: item.isCurrent, shortcut: item.shortcut
     ) {
-      if let symbol = item.symbol { PickerSymbol(name: symbol) }
+      if let symbol = item.symbol { PickerSymbol(glyph: symbol) }
     } title: {
       layout {
         // What is typed, in the mono face: the one part the palette's row does not have.

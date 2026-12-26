@@ -26,7 +26,7 @@ enum TaskBadge: Equatable {
 /// The badge drawn: the working ring with a mono count, the glyph with a danger dot, or the glyph alone.
 struct TaskBadgeLabel: View {
   let badge: TaskBadge
-  let glyph: String
+  let glyph: Glyph
 
   /// How far the dot hangs past the glyph's box, to the right and above.
   static let dotOverhang = LLA.Metrics.badgeDot / 3
@@ -39,14 +39,14 @@ struct TaskBadgeLabel: View {
         Text("\(count)").font(LLAFont.badgeCount).foregroundStyle(LLA.Color.ink).monospacedDigit()
       }
     case .failed:
-      Image(systemName: glyph)
+      Image(systemName: glyph.symbol)
         .overlay(alignment: .topTrailing) {
           Circle().fill(LLA.Color.danger)
             .frame(width: LLA.Metrics.badgeDot, height: LLA.Metrics.badgeDot)
             .offset(x: Self.dotOverhang, y: -Self.dotOverhang)
         }
     case .plain:
-      Image(systemName: glyph)
+      Image(systemName: glyph.symbol)
     }
   }
 }

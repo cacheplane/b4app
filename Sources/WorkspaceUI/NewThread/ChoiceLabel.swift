@@ -58,7 +58,7 @@ struct ChoiceLabel: View {
         Text(text).lineLimit(1).truncationMode(cut)
       }
       if opens {
-        Image(systemName: "chevron.down")
+        Image(systemName: Glyph.opensMenu.symbol)
           .font(.system(size: 8 * growth, weight: .semibold))
           .opacity(0.65)
       }
@@ -71,15 +71,15 @@ struct ChoiceLabel: View {
 
   @ViewBuilder private var drawnIcon: some View {
     switch icon {
-    case .folder: symbol("folder")
-    case .shield: symbol("shield")
+    case .folder: symbol(.folder)
+    case .shield: symbol(.permission)
     case .mark(let kind): RuntimeMark(kind: kind, height: 12)
     case nil: EmptyView()
     }
   }
 
-  private func symbol(_ name: String) -> some View {
-    Image(systemName: name)
+  private func symbol(_ glyph: Glyph) -> some View {
+    Image(systemName: glyph.symbol)
       .font(.system(size: 12 * growth))
       .foregroundStyle(LLA.Color.ghost)
   }

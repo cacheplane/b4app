@@ -58,7 +58,7 @@ enum BackgroundPageLayout {
     @Bindable var model: WorkspaceModel
     let thread: ConversationThread
 
-    static let glyph = "play.circle"
+    static let glyph = Glyph.backgroundTasks
 
     private var badge: TaskBadge { model.taskBadge(forThread: thread.id) }
 

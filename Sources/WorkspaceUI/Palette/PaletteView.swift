@@ -72,7 +72,7 @@ struct PaletteLead: View {
       } else if item.isSlash {
         Text("/").font(LLAFont.code)
       } else if let symbol = item.symbol {
-        Image(systemName: symbol).font(.system(size: 13, weight: .regular))
+        Image(systemName: symbol.symbol).font(.system(size: 13, weight: .regular))
       }
     }
     .foregroundStyle(item.state == nil && !item.isSlash || selected ? LLA.Color.muted : LLA.Color.ghost)
@@ -176,7 +176,7 @@ struct PaletteLead: View {
       HStack(spacing: LLA.Space.s) {
         let crumbs = palette.crumbs
         if crumbs.isEmpty {
-          Image(systemName: "magnifyingglass").foregroundStyle(LLA.Color.muted).accessibilityHidden(true)
+          Image(systemName: Glyph.search.symbol).foregroundStyle(LLA.Color.muted).accessibilityHidden(true)
         }
         ForEach(Array(crumbs.enumerated()), id: \.offset) { _, crumb in
           // A long title is cut inside its chip; the chip never takes more than it needs.
@@ -186,7 +186,7 @@ struct PaletteLead: View {
             .background(Capsule().fill(LLA.Color.surfaceRaised))
             .frame(maxWidth: 200)
             .fixedSize(horizontal: true, vertical: false)
-          Image(systemName: "chevron.right")
+          Image(systemName: Glyph.crumb.symbol)
             .font(.system(size: 9, weight: .semibold)).foregroundStyle(LLA.Color.muted)
             .accessibilityHidden(true)
         }
@@ -411,7 +411,7 @@ struct PaletteNotice: View {
           .toolbar {
             ToolbarItem(placement: .cancellationAction) {
               if palette.depth > 1 {
-                Button("Back", systemImage: "chevron.backward") { palette.back() }
+                Button("Back", systemImage: Glyph.back.symbol) { palette.back() }
                   .accessibilityIdentifier("palette-back")
               } else {
                 Button("Cancel") { model.dismissPalette() }
@@ -521,8 +521,10 @@ struct PaletteNotice: View {
               Text(trailing).llaSmallMuted().lineLimit(1)
             }
             if item.isCurrent {
-              Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(LLA.Color.ink)
-                .accessibilityHidden(true)
+              Image(systemName: Glyph.tick.symbol).font(.body.weight(.semibold)).foregroundStyle(
+                LLA.Color.ink
+              )
+              .accessibilityHidden(true)
             }
           }
           .padding(.vertical, 6)
@@ -536,7 +538,7 @@ struct PaletteNotice: View {
         .accessibilityHint(item.isAvailable ? item.primary : "")
         .accessibilityIdentifier("palette-row")
         if item.hasActions {
-          Button("Actions for \(item.title)", systemImage: "ellipsis") {
+          Button("Actions for \(item.title)", systemImage: Glyph.more.symbol) {
             palette.select(item.id)
             palette.showActions()
           }

@@ -6,7 +6,7 @@ import WorkspaceProtocol
 @MainActor protocol InspectorPane {
   var id: String { get }
   var title: String { get }
-  var systemImage: String { get }
+  var glyph: Glyph { get }
   func isAvailable(model: WorkspaceModel, thread: ConversationThread?) -> Bool
   /// A few words beside the title ("2 running"), or none.
   func detail(model: WorkspaceModel, thread: ConversationThread?) -> String?
@@ -21,7 +21,7 @@ import WorkspaceProtocol
 struct TasksPane: InspectorPane {
   let id = "tasks"
   let title = "Background"
-  let systemImage = "play.circle"
+  let glyph = Glyph.backgroundTasks
 
   func isAvailable(model: WorkspaceModel, thread: ConversationThread?) -> Bool { true }
 

@@ -82,7 +82,7 @@
           Button {
             state.paneId = pane.id
           } label: {
-            Image(systemName: pane.systemImage)
+            Image(systemName: pane.glyph.symbol)
               .foregroundStyle(pane.id == state.paneId ? LLA.Color.ink : LLA.Color.muted)
               .frame(width: TopBarButton.side, height: TopBarButton.side)
               .contentShape(Rectangle())
@@ -106,7 +106,7 @@
     let isOpen: Bool
     let action: () -> Void
 
-    static let glyph = "sidebar.trailing"
+    static let glyph = Glyph.rightPanel
 
     private var badge: TaskBadge {
       model.selectedThreadId.map { model.taskBadge(forThread: $0) } ?? .plain
