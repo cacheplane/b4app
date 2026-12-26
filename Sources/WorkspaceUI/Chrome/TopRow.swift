@@ -4,8 +4,8 @@ import CoreGraphics
 /// wide that leaves the centred search.
 nonisolated enum TopRow {
   static let height: CGFloat = 52
-  /// The padding at a row's ends.
-  static let edge: CGFloat = 12
+  /// The padding at a row's ends: the sides' margin.
+  static let edge = LLA.Metrics.sideMargin
   /// Between buttons (`LLA.Space.xs`).
   static let gap: CGFloat = 4
   /// From the window's edge to past the traffic lights (they end at 79 pt).
@@ -14,7 +14,8 @@ nonisolated enum TopRow {
   /// that opens over it is this wide too (`MacPalette.width`).
   static let searchMax = LLA.Metrics.column - 2 * padding
 
-  private static let button: CGFloat = 28
+  /// A button's square target.
+  static let button: CGFloat = 28
   /// How wide a side's toggle draws its glyph, centred in its square.
   private static let toggleGlyph: CGFloat = 15
   /// From a row's end to a toggle's square, which puts its glyph on the margin (`edge`).

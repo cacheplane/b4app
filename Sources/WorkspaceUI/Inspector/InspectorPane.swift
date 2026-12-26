@@ -10,6 +10,8 @@ import WorkspaceProtocol
   func isAvailable(model: WorkspaceModel, thread: ConversationThread?) -> Bool
   /// A few words beside the title ("2 running"), or none.
   func detail(model: WorkspaceModel, thread: ConversationThread?) -> String?
+  /// The detail where that does not fit beside the title ("2").
+  func shortDetail(model: WorkspaceModel, thread: ConversationThread?) -> String?
   /// Trailing in the header.
   func actions(model: WorkspaceModel, thread: ConversationThread?) -> AnyView
   func body(model: WorkspaceModel, thread: ConversationThread?, isOnScreen: Bool) -> AnyView
@@ -25,6 +27,11 @@ struct TasksPane: InspectorPane {
 
   func detail(model: WorkspaceModel, thread: ConversationThread?) -> String? {
     BackgroundTasksContent.detail(running: thread?.activity?.runningTasks ?? 0)
+  }
+
+  func shortDetail(model: WorkspaceModel, thread: ConversationThread?) -> String? {
+    guard let running = thread?.activity?.runningTasks, running > 0 else { return nil }
+    return String(running)
   }
 
   func actions(model: WorkspaceModel, thread: ConversationThread?) -> AnyView {
