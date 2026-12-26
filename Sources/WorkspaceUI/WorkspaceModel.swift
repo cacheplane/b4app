@@ -725,7 +725,7 @@ public final class WorkspaceModel {
   /// Speaks to VoiceOver (`Announcement`); tests replace it to hear what would be said.
   @ObservationIgnored var announce: @MainActor (String) -> Void = { Announcement.post($0) }
   /// The keys of what has been announced, so a repeated event is heard once.
-  @ObservationIgnored private var announced: Set<String> = []
+  @ObservationIgnored var announced: Set<String> = []
 
   public init(
     transportProvider: @escaping TransportProvider, accountSource: AccountSource = .coordinator,
@@ -2367,11 +2367,12 @@ public final class WorkspaceModel {
       settle(answered, context: context)
       keepAnswer(answered, context: context)
     } catch {
-      guard generation == accountGeneration, WorkspaceError.from(error).code != .staleRuntimeRequest else {
+      let error = WorkspaceError.from(error)
+      guard generation == accountGeneration, error.code != .staleRuntimeRequest else {
         answerStates[id] = nil
         return
       }
-      refuseAnswer(requestId: id, .failed(Self.describe(error)))
+      refuseAnswer(requestId: id, .failed(Self.describe(error)), for: error)
     }
   }
 

@@ -522,6 +522,79 @@ private func connected(_ transport: ScriptedTransport) async throws -> Workspace
     await model.disconnect()
   }
 
+  /// The answer to an async question is sent as a message, so a refused one can leave a turn that failed.
+  /// Its end and the refusal are one thing that happened: the first to arrive is spoken, the other not.
+  @Test(arguments: [true, false])
+  func aRefusedAnswerAndItsFailedTurnAreSpokenOnce(turnFirst: Bool) async throws {
+    let transport = ScriptedTransport()
+    let model = try await openQuestion(transport)
+    var heard: [String] = []
+    model.announce = { heard.append($0) }
+    let refusal = WorkspaceError(.internalError, "Codex is not running.", details: ["turnId": "new"])
+    var failed = PhoneFixture.turn("new", in: "ap", operationId: "op-new", status: .terminal)
+    failed.outcome = .failed
+    failed.submission = .prepared
+    let end = PhoneFixture.turnEvent(.turnFinished, failed)
+
+    transport.script(.requestRespond, [.hold])
+    let press = Task { await model.answer(requestId: "r1", answers: ["q0": ["A"]]) }
+    try await waitUntil("answer sent") { transport.heldCount(.requestRespond) == 1 }
+    if turnFirst {
+      transport.emit(end)
+      try await waitUntil("the turn's end") { !heard.isEmpty }
+    }
+    #expect(transport.release(.requestRespond, with: .failure(refusal)))
+    await press.value
+    if !turnFirst { transport.emit(end) }
+    // A later turn's end is heard, so the first one's has been read.
+    transport.emit(
+      PhoneFixture.turnEvent(
+        .turnFinished, PhoneFixture.turn("later", in: "ap", operationId: "op-l", status: .terminal)))
+    try await waitUntil("the later turn's end") { heard.last == "Turn finished." }
+    #expect(heard == [turnFirst ? "Not sent." : WorkspaceModel.describe(refusal), "Turn finished."])
+    // The words are on the card either way.
+    #expect(model.answerStates["r1"] == .failed(WorkspaceModel.describe(refusal)))
+    await model.disconnect()
+  }
+
+  /// A refusal can name a turn whose end is still to come, or has nothing to do with it: one that was in
+  /// the way, or one the runtime may have taken. Both the refusal and that turn's end are heard.
+  @Test(
+    arguments: [
+      WorkspaceError(
+        .protocolInvalid, "A turn is still submitting.", details: ["reason": "turn_active", "turnId": "x"]),
+      WorkspaceError(.submissionUnknown, "Codex did not confirm.", details: ["turnId": "x"]),
+    ], [true, false])
+  func aRefusalDoesNotSilenceAnotherTurnsEnd(_ refusal: WorkspaceError, turnFirst: Bool) async throws {
+    let transport = ScriptedTransport()
+    let model = try await openQuestion(transport)
+    var heard: [String] = []
+    model.announce = { heard.append($0) }
+    let end = PhoneFixture.turnEvent(
+      .turnFinished, PhoneFixture.turn("x", in: "ap", operationId: "op-x", status: .terminal))
+    if turnFirst {
+      transport.emit(end)
+      try await waitUntil("the turn's end") { heard == ["Turn finished."] }
+    }
+    transport.script(.requestRespond, [.failure(refusal)])
+    await model.answer(requestId: "r1", answers: ["q0": ["A"]])
+    if !turnFirst { transport.emit(end) }
+    try await waitUntil("both") { heard.count == 2 }
+    #expect(Set(heard) == ["Turn finished.", WorkspaceModel.describe(refusal)])
+    await model.disconnect()
+  }
+
+  /// A thread on screen with an async question open and no turn running.
+  private func openQuestion(_ transport: ScriptedTransport) async throws -> WorkspaceModel {
+    let r1 = asyncQuestion("r1", in: "ap")
+    let thread = blocked("ap", approvals: 0)
+    let model = try await ready(transport, r1, thread: thread)
+    transport.setRead(ThreadRead.Result(thread: thread, turns: [], items: [], requests: [r1]))
+    await model.openThread(id: "ap")
+    try #require(model.detail?.requests.map(\.id) == ["r1"])
+    return model
+  }
+
   /// A refusal for an account that has signed out is not spoken.
   @Test func aRefusalAfterSigningOutIsNotSpoken() async throws {
     let transport = ScriptedTransport()
