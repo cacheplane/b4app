@@ -94,6 +94,15 @@ public nonisolated struct CommandChoice: Identifiable, Sendable, Equatable {
   public var detail: String?
   /// A technical value (a model id) is set in the mono face.
   public var isCode = false
+  /// What `title` is made of, where it is a name within another.
+  var parts: ChoiceParts?
+}
+
+/// A value's title made of two names: a runtime and its model, or an environment and its folder.
+nonisolated struct ChoiceParts: Sendable, Equatable {
+  var whole: String
+  var part: String
+  var title: String { "\(whole) \u{00B7} \(part)" }
 }
 
 public struct CommandDefinition: Identifiable {
@@ -544,15 +553,17 @@ extension WorkspaceModel {
       for environment in draft.environments {
         let folders = environment.folders.count > 1 ? environment.folders.map(\.path) : [nil]
         for folder in folders {
-          let name = folder.map { "\(environment.displayName) \u{00B7} \(PickerMenus.folderName($0))" }
+          let parts = folder.map {
+            ChoiceParts(whole: environment.displayName, part: PickerMenus.folderName($0))
+          }
           let value = [environment.id, folder ?? ""].joined(separator: Self.choiceSeparator)
           // Folders of one environment can share a last component; the path tells them apart.
           list.append(
             CommandChoice(
-              id: value, title: name ?? environment.displayName, value: value,
+              id: value, title: parts?.title ?? environment.displayName, value: value,
               isCurrent: draft.chosenFolder == nil && draft.environmentId == environment.id
                 && (folder == nil || draft.folder == folder),
-              detail: folder.map { PlacePalette.shownPath($0) }))
+              detail: folder.map { PlacePalette.shownPath($0) }, parts: parts))
         }
       }
       // A folder from "Choose folder…" that no environment has yet is where the draft starts, so it is
@@ -588,10 +599,10 @@ extension WorkspaceModel {
         connection, chosen: selected ? chosenModel : nil, isChosenConnection: selected, forThread: false)
       for model in models {
         let value = [connection.id, model.value ?? ""].joined(separator: Self.choiceSeparator)
+        let parts = ChoiceParts(whole: connection.label, part: model.title)
         list.append(
           CommandChoice(
-            id: value, title: "\(connection.label) \u{00B7} \(model.title)", value: value,
-            isCurrent: model.selected))
+            id: value, title: parts.title, value: value, isCurrent: model.selected, parts: parts))
       }
     }
     for agent in sections.local + sections.remote {

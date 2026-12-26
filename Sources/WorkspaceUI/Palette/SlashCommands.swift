@@ -23,6 +23,8 @@ final class SlashController {
     /// How many leading characters of `command` the typed token matched.
     var matchedPrefix = 0
     var title: String
+    /// The two names a value's title is made of, which stand on two lines where rows stack.
+    var parts: ChoiceParts?
     /// A quieter note beside the title, as the palette shows it.
     var secondary: String?
     /// The command's SF Symbol.
@@ -146,8 +148,8 @@ final class SlashController {
     let symbol = CommandCatalog.definition(id).symbol
     return workspace.choices(for: id, target: target).map { choice in
       Item(
-        id: "choice:\(choice.id)", title: choice.title, secondary: choice.detail, symbol: symbol,
-        isCurrent: choice.isCurrent,
+        id: "choice:\(choice.id)", title: choice.title, parts: choice.parts, secondary: choice.detail,
+        symbol: symbol, isCurrent: choice.isCurrent,
         primary: choice.isCurrent ? "Keep \(choice.title)" : "Use \(choice.title)",
         action: .choice(choice.value))
     }
@@ -448,10 +450,26 @@ struct SlashCompletions: View {
             .frame(minWidth: stacked ? nil : 104, alignment: .leading)
             .layoutPriority(1)
         }
-        Text(item.title).font(LLAFont.row)
-          .foregroundStyle(item.isAvailable && !item.isRuntime ? LLA.Color.ink : LLA.Color.muted)
+        if stacked, item.command == nil {
+          // Each name of a value has a line to itself, and a long one is drawn smaller before it is cut.
+          ForEach(Array(names(item).enumerated()), id: \.offset) { _, name in
+            title(name, of: item).minimumScaleFactor(PickerMetrics.leastScale)
+              .frame(height: heights.firstLine(item))
+          }
+        } else {
+          title(item.title, of: item)
+        }
       }
     }
+  }
+
+  private func title(_ words: String, of item: SlashController.Item) -> some View {
+    Text(words).font(LLAFont.row)
+      .foregroundStyle(item.isAvailable && !item.isRuntime ? LLA.Color.ink : LLA.Color.muted)
+  }
+
+  private func names(_ item: SlashController.Item) -> [String] {
+    item.parts.map { [$0.whole, $0.part] } ?? [item.title]
   }
 }
 
@@ -517,11 +535,9 @@ private struct SlashCompletionsLayer: View {
     GeometryReader { proxy in
       if let shown, shown.slash.isShowing {
         let field = proxy[shown.field]
-        let sections = shown.slash.sections
-        let heights = heights.failing(shown.slash.failure != nil)
-        let fit = SlashFit.of(
-          shown.placement, field: field, screen: proxy.size.height,
-          full: heights.full(sections), least: heights.least(sections), head: heights.head(sections))
+        let (fit, heights) = SlashFit.of(
+          shown.placement, field: field, screen: proxy.size.height, sections: shown.slash.sections,
+          heights: heights, failing: shown.slash.failure != nil)
         let above = fit.above
         SlashCompletions(slash: shown.slash, height: fit.height, heights: heights, choose: shown.choose)
           .frame(width: field.width)

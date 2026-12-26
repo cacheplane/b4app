@@ -251,6 +251,11 @@ struct PickerFooter<Hints: View>: View {
         .padding(.vertical, LLA.Space.xs)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier(contextIdentifier)
+        .overlay(alignment: .trailing) {
+          // What Return does is not drawn, and VoiceOver still finds it after the words.
+          HStack(spacing: LLA.Space.l) { hints }
+            .opacity(0).accessibilityHidden(false).allowsHitTesting(false)
+        }
     }
   #endif
 

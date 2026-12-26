@@ -53,6 +53,8 @@ struct LayoutApp: App {
   private let shellWidth = ProcessInfo.processInfo.environment["LAYOUT_WIDTH"].flatMap(Double.init).map {
     CGFloat($0)
   }
+  /// The shell starts this much lower, to stand in for a phone that much shorter.
+  private let shellShorter = ProcessInfo.processInfo.environment["LAYOUT_SHORTER"].flatMap(Double.init) ?? 0
   /// Reduce Motion as the views read it.
   @State private var reduceMotion = ProcessInfo.processInfo.environment["LAYOUT_REDUCE_MOTION"] == "1"
   private let relay: MirrorRelay
@@ -479,6 +481,7 @@ struct LayoutApp: App {
         .transformEnvironment(\.horizontalSizeClass) { if regularWidth { $0 = .regular } }
         .frame(width: narrow ? 240 : shellWidth)
         .frame(maxWidth: .infinity, alignment: shellWidth == nil ? .leading : .center)
+        .padding(.top, shellShorter)
         .overlay(alignment: .topLeading) { ReduceMotionProbe() }
         .overlay {
           if screen == "chip-fit", let thread = model.threads.first { ChipFit(thread: thread, model: model) }

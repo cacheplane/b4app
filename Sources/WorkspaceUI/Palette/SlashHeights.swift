@@ -3,7 +3,8 @@ import SwiftUI
 /// How tall the parts of the `/` list's card are at a text size. The card is drawn at these heights and
 /// placed by them (`SlashFit`), so the two agree. At the standard text sizes a row is one line in a fixed
 /// height, as in the palettes. At the accessibility sizes every part is as tall as its words, and a row
-/// stacks: the command, its title, then its note, value and "Current" on one line.
+/// stacks: the command, its title, then its note, value and "Current" on one line. A value whose title is made
+/// of two names (`ChoiceParts`) has a line for each.
 struct SlashHeights: Equatable {
   /// One line of each of the card's faces, as tall as it is drawn at the text size.
   struct Lines: Equatable {
@@ -41,7 +42,9 @@ struct SlashHeights: Equatable {
     let least = max(LLA.Metrics.row, PickerMetrics.rowHeight)
     guard let lines, let first = firstLine(item) else { return least }
     let hasNotes = item.secondary != nil || item.trailing != nil || item.isCurrent
-    let words = first + (item.command == nil ? 0 : lines.title) + (hasNotes ? lines.note : 0)
+    // Under a command its title, and under a value's first name its second.
+    let hasSecond = item.command != nil || item.parts != nil
+    let words = first + (hasSecond ? lines.title : 0) + (hasNotes ? lines.note : 0)
     return max(words + 2 * LLA.Space.xs, least)
   }
 
@@ -81,6 +84,27 @@ struct SlashHeights: Equatable {
   /// What stands over the first row: the card's inset and a heading.
   func head(_ sections: [SlashController.Section]) -> CGFloat {
     PickerMetrics.inset + (sections.first?.title == nil || failing ? 0 : heading)
+  }
+}
+
+extension SlashFit {
+  /// Where the card stands and the heights its parts are drawn at. `failing` says the footer has a failure to
+  /// say: its second line is there only where it puts no more of the card over the field. In a smaller room
+  /// the footer keeps its ordinary height, and the words are drawn smaller in it.
+  static func of(
+    _ placement: SlashPlacement, field: CGRect, screen: CGFloat, sections: [SlashController.Section],
+    heights: SlashHeights, failing: Bool
+  ) -> (fit: SlashFit, heights: SlashHeights) {
+    func fit(_ heights: SlashHeights) -> SlashFit {
+      of(
+        placement, field: field, screen: screen, full: heights.full(sections), least: heights.least(sections),
+        head: heights.head(sections))
+    }
+    let plain = fit(heights)
+    guard failing else { return (plain, heights) }
+    let failingHeights = heights.failing(true)
+    let withFailure = fit(failingHeights)
+    return withFailure.overField > plain.overField ? (plain, heights) : (withFailure, failingHeights)
   }
 }
 

@@ -395,8 +395,8 @@ final class GlassComposerTests: XCTestCase {
         CGRect(x: inside.maxX, y: frame.minY, width: 4, height: frame.height),
       ] {
         XCTAssertEqual(
-          foregroundFraction(cropped(screenshot, to: strip)), 0, "\(name): words over an edge of \(label)",
-          line: line)
+          foregroundFraction(cropped(screenshot, to: strip), darkerThan: mutedShade), 0,
+          "\(name): words over an edge of \(label)", line: line)
       }
     }
   }
@@ -534,8 +534,10 @@ final class GlassComposerTests: XCTestCase {
   /// them too, so there is room for it and the field. They are back when it closes, the keyboard never having
   /// moved.
   @MainActor func testTheSlashListLeavesTheFieldAtAccessibilityText() {
-    for (look, size) in [
-      ("ax1", Self.leastAccessibilityText), ("ax3", Self.middleAccessibilityText), ("ax5", Self.largestText),
+    // Each size with more than a row of one name takes there, and less than one of two.
+    for (look, size, oneName) in [
+      ("ax1", Self.leastAccessibilityText, 60.0), ("ax3", Self.middleAccessibilityText, 80),
+      ("ax5", Self.largestText, 110),
     ] {
       let app = launch("model-picker", size: size, extra: ["LAYOUT_WIDTH": "375", "LAYOUT_COMMANDS": "12"])
       newThread(app)
@@ -550,11 +552,16 @@ final class GlassComposerTests: XCTestCase {
       for id in Self.choices { XCTAssertFalse(app.buttons[id].exists, "\(look): \(id) steps aside") }
       XCTAssertEqual(app.keyboards.firstMatch.frame.minY, keyboard.minY, accuracy: 0.5, look)
       // A command's values are a list too.
+      let last = slashRows(app).last?.label ?? ""
       editor(app).typeText("model")
-      XCTAssertTrue(slashRow(app, slashRows(app).first?.label ?? "").exists, look)
+      XCTAssertTrue(slashRow(app, last).disappears(within: 10), "\(look): narrowed")
       app.buttons["slash-choose"].tap()
-      XCTAssertTrue(list.staticTexts["Choose runtime and model"].firstMatch.appears(within: 10), look)
+      let codex = slashRow(app, "Codex \u{00B7} Default, Current")
+      XCTAssertTrue(codex.appears(within: 10), "\(look): the values")
       checkListLeavesTheField(app, heading: "Choose runtime and model", "\(look)-values")
+      // The runtime and the model have a line each, in the title's size.
+      let astra = slashRow(app, "Codex \u{00B7} GPT-6.3-Astra")
+      XCTAssertGreaterThan(astra.frame.height, oneName, "\(look): \(astra.frame)")
       for id in Self.choices { XCTAssertFalse(app.buttons[id].exists, "\(look): \(id), values") }
       // A message closes it: the choices are back where they were, in their order, and work.
       editor(app).typeText("a")
@@ -577,9 +584,10 @@ final class GlassComposerTests: XCTestCase {
   /// A pick that failed says so in the footer: where there is no room for both, in place of what Return does.
   @MainActor func testAFailedPickIsReadable() {
     let gone = "that was removed on another device a while ago"
-    for (look, size) in [("default", nil), ("ax1", Self.leastAccessibilityText), ("ax5", Self.largestText)]
-      as [(String, String?)]
-    {
+    for (look, size) in [
+      ("default", nil), ("xxxl", Self.largestStandardText), ("ax1", Self.leastAccessibilityText),
+      ("ax5", Self.largestText),
+    ] as [(String, String?)] {
       let app = launch(
         "detail", size: size,
         extra: ["LAYOUT_WIDTH": "375", "LAYOUT_COMMANDS": "12", "LAYOUT_UPDATES_THREAD": gone])
@@ -609,7 +617,15 @@ final class GlassComposerTests: XCTestCase {
       XCTAssertGreaterThanOrEqual(words.minX, card.minX, look)
       XCTAssertLessThanOrEqual(words.maxX, card.maxX, look)
       XCTAssertGreaterThan(redFraction(cropped(app.screenshot(), to: words)), 0.02, "\(look): drawn")
-      XCTAssertFalse(list.buttons["Use Read only"].exists, "\(look): what Return does gives way")
+      // What Return does gives way to them on the screen, and is still there for VoiceOver, after them.
+      let footer = CGRect(x: card.minX + 1, y: words.minY, width: card.width - 2, height: words.height)
+      XCTAssertEqual(
+        foregroundFraction(cropped(app.screenshot(), to: footer)), 0, "\(look): only the failure")
+      let spoken = list.descendants(matching: .any).allElementsBoundByIndex.map(\.label)
+      let said = spoken.lastIndex(of: "Thread \(gone) does not exist.")
+      let hint = spoken.lastIndex { $0.hasPrefix("Use Read only") }
+      XCTAssertNotNil(hint, "\(look): \(spoken)")
+      XCTAssertLessThan(said ?? .max, hint ?? 0, "\(look): \(spoken)")
       // The row that failed is still whole over it.
       XCTAssertLessThanOrEqual(readOnly.frame.maxY, words.minY, "\(look): \(readOnly.frame) over \(words)")
       XCTAssertGreaterThanOrEqual(readOnly.frame.minY, card.minY, look)

@@ -168,7 +168,91 @@
       await model.disconnect()
     }
 
+    /// A room too small for the failure's second line keeps the footer's ordinary height: the words of a
+    /// failure never push the card over the field, nor further over it.
+    @Test func aFailureNeverPushesTheCardOverTheField() async throws {
+      let model = try await model()
+      let slash = opened(model)
+      for listed in ["/", "/tool"] {
+        slash.textChanged(from: "/", to: listed)
+        let sections = slash.sections
+        func fit(_ room: CGFloat, failing: Bool) -> (fit: SlashFit, heights: SlashHeights) {
+          SlashFit.of(
+            .above, field: CGRect(x: 0, y: room + SlashFit.gap, width: 400, height: 44), screen: 800,
+            sections: sections, heights: Self.large, failing: failing)
+        }
+        for room in stride(from: 0 as CGFloat, through: 400, by: 1) {
+          let plain = fit(room, failing: false)
+          let failed = fit(room, failing: true)
+          #expect(failed.fit.overField <= plain.fit.overField, "\(listed) in \(room)")
+        }
+        // With the room for it, the second line is there.
+        #expect(fit(300, failing: true).heights == Self.large.failing(true))
+        #expect(fit(150, failing: true).heights == Self.large)
+        #expect(fit(150, failing: true).fit == fit(150, failing: false).fit)
+      }
+      await model.disconnect()
+    }
+
+    /// A value made of two names has a line for each where rows stack, and one line at a standard size.
+    @Test func aValueOfTwoNamesHasALineForEach() async throws {
+      let model = try await model()
+      let slash = opened(model)
+      slash.select(CommandID.draftRuntime.rawValue)
+      _ = await slash.choose()
+      let items = slash.items
+      #expect(items.contains { $0.title == "Claude Code \u{00B7} Sonnet" })
+      for item in items {
+        #expect(item.parts?.whole == "Claude Code")
+        #expect(item.parts?.title == item.title)
+        // Two titles' lines, "Current" under the one in use, and 4 pt over and under them.
+        #expect(Self.large.row(item) == (item.isCurrent ? 134 : 100), "\(item.title)")
+        #expect(Self.large.firstLine(item) == 46)
+        #expect(Self.standard.row(item) == 32)
+      }
+      await model.disconnect()
+    }
+
     // MARK: The list drawn
+
+    /// In a list too narrow for a runtime and its model on one line, each model is still told apart.
+    @Test func valuesOfOneRuntimeAreToldApart() async throws {
+      let model = try await model()
+      let slash = opened(model)
+      slash.select(CommandID.draftRuntime.rawValue)
+      _ = await slash.choose()
+      let heights = Self.large
+      let height = heights.full(slash.sections)
+      let size = CGSize(width: 132, height: height)
+      let box = HeightBox(height)
+      let screen = HostedScreen(Resized(slash: slash, box: box, heights: heights), size: size)
+      defer { screen.close() }
+      try await screen.until("the list") { screen.has("slash-completions") }
+      let path = FileManager.default.temporaryDirectory.appending(path: "slash-values-\(UUID())").path
+      defer {
+        for look in ["light", "dark"] { try? FileManager.default.removeItem(atPath: "\(path)-\(look).png") }
+      }
+      try await screen.capture(to: path)
+      let data = try Data(contentsOf: URL(fileURLWithPath: "\(path)-light.png"))
+      let image = try #require(NSBitmapImageRep(data: data)?.cgImage)
+      let scale = CGFloat(image.width) / size.width
+      var drawn: [Data] = []
+      // The first is selected and one is in use; the rest differ by their model alone.
+      for item in slash.items.dropFirst() where !item.isCurrent {
+        let element = screen.elements.first { $0.identifier == "slash-row" && $0.label == item.title }
+        let row = try #require(element?.frame)
+        guard row.minY > heights.footer else { continue }
+        // Rows start on whole points, so the same words are the same pixels.
+        let part = CGRect(
+          x: row.minX * scale, y: (size.height - row.maxY) * scale, width: row.width * scale,
+          height: row.height * scale)
+        let pixels = try #require(image.cropping(to: part))
+        drawn.append(try #require(NSBitmapImageRep(cgImage: pixels).tiffRepresentation))
+      }
+      #expect(drawn.count >= 2)
+      #expect(Set(drawn).count == drawn.count)
+      await model.disconnect()
+    }
 
     /// The rows are drawn at the heights the card is placed by, one under the other, at both kinds of size.
     @Test func theRowsAreAsTallAsTheRuleSays() async throws {
