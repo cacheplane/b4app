@@ -31,7 +31,7 @@ So the preview opens at a size that already has room for the details, as the des
 - **The Mac changes in one place only:** "No messages yet" is no longer said of a thread whose first turn is known and not read yet (Task 2). Every other Mac number, picture, request sent and test stays.
 - **One set of rules.** What the preview says is `PopoverContent.of`; what the menu offers is `CardContent.of`'s buttons that answer (`CardButton.answers`); whether one can be pressed is `SidebarCard.disables`; an answer goes through `answerFromList`. No second rule.
 - **No hub change, no migration, no new relayed method, no new synced field.** `thread.brief` is served by the mirror, marks nothing read and never moves the relay's watch off the open thread.
-- **An answer from the menu is sent only if**, when it is pressed: no thread covers the list; neither the list's hold nor the row's own is on; the thread still asks the same request (thread, native id, generation) in the same words, with the same command and buttons; and `canPressInList` says so. Otherwise nothing is sent, nothing is said and the card stays hidden.
+- **An answer from the menu is sent only if**, when it is pressed: no thread covers the list; neither the list's hold nor the row's own is on; the thread still asks the same request (thread, native id, generation) in the same words, with the same command and buttons; and `canPressInList` says so. Otherwise nothing is sent, and the answer is never kept or tried again. If the thread still asks the very same thing, the card comes back all the same, so the owner sees it is unanswered; only when the request has gone or changed is nothing said and the card left as it was.
 - **An open preview never changes size and an open menu never moves.** The preview fills in at most once, into room it already has.
 - **Numbers:** the preview is as wide as a card (`listRoom` width less 2 × 16) and never wider than 400 pt; its padding is 16 on every side; status line, project and connection 12.5/16 in `subtle`; title 17 semibold, at most 2 lines (3 at accessibility sizes); body 15/20 in `muted`, at most 4 lines, a question the card draws whole not cut; spaces above title 3, body 4, chip 8, last line 8. The sizes are `SidebarMetrics.phone`'s and the spaces and line counts the Mac popover's; only the 400 and the 16 are new.
 - **Times:** a hold 1 s (`AnswerHold.interval`); a read ahead lasts 2 s, on the model's `clock` (`sleeper(_:)`).
@@ -47,7 +47,7 @@ So the preview opens at a size that already has room for the details, as the des
 1. **The request changes while its menu is open.** The menu still shows the old answers, and pressing one sends nothing, to the new request or the old. Task 3 (`anAnswerDrawnForAnotherRequestAnswersNothing`), Task 4 (`testAMenuOpenWhenItsRequestChangesAnswersNothing`).
 2. **The answer is refused, and the row had nowhere to say so.** The card is back, with the refusal and live buttons. Task 3 (`aRefusalShowsOnTheCardThatCameBack`), Task 4 (`testARefusalFromTheMenuShowsOnTheCard`).
 3. **The details come late** and move Delete under a finger. Task 4 (`testLateDetailsMoveNothing`).
-4. **A menu is still open when the list is covered, held, or its link is down,** and its items look live. Nothing is sent and the card stays hidden. Task 3 (`aHeldOrCoveredMenuAnswersNothing`, `anAnswerThatCannotArriveIsNotSent`).
+4. **A menu is still open when the list is covered, held, or its link is down,** and its items look live. Nothing is sent, and the card comes back, unanswered. Task 3 (`aHeldOrCoveredMenuAnswersNothing`, `anAnswerThatCannotArriveIsNotSent`).
 5. **A peek outlives its menu or its account:** a brief read for ever, or the next account's peek ended by the last one's timer. Task 2 (`aReadAheadLetsGoByItself`, `aReadAheadOfAnotherAccountEndsNothing`).
 
 ## File Structure
@@ -198,7 +198,7 @@ Decisions:
 - **Which rows offer answers:** one whose card is hidden (`isCardDismissed`), that needs the owner, is not archived, and whose content has a button that answers. An archived thread has no card to come back to, and a hidden failed one has only Open; both get the menu as it is today. Review, Answer and Open are not menu items, since a tap on the row opens the thread.
 - **When pressed,** the thread's answers are worked out again at `drawn.content.columns`, without asking whether the card is still hidden, and must be the same ask (`isSameAsk(as:)`) and the same content. So a card that newer activity brought back meanwhile can still be answered by the menu if it still asks the very same thing.
 - **Then, in one update,** `showCard` and `answerFromList`. The card is drawn already saying "Waiting for your Mac…", by the `answerStates` a card reads today; it leaves, or shows the refusal, with no code of its own. It does not show which button was pressed: that is the card's own `@State`, and the words are enough.
-- `showCard` comes only after every check. A press that sends nothing leaves the card hidden, which is how it "says nothing".
+- `showCard` comes once the ask is known to be the same, before what only stops the sending is asked (`held`, `listCovered`, `canPressInList`): a press that could not be sent shows its card, unanswered. A press for a request that has gone or changed leaves the card as it was, which is how it "says nothing". While no answer can reach the Mac the card offers Open in place of the same answers; that is the same ask.
 - `listCovered` is asked here, on the model, so a menu left open under a notification's thread answers nothing whatever its row last drew.
 
 - [ ] **Step 1: Write the failing tests**
@@ -217,9 +217,11 @@ Decisions:
   // r1 with another command; r1 resolved. Nothing recorded for .requestRespond, no words, and the card
   // is as hidden as it was
 @Test func anotherAskBehindItDoesNotStopTheAnswer()     // r1, then r1 and r2: allow is sent, for r1
-@Test func aHeldOrCoveredMenuAnswersNothing()           // held: true; listCovered = true
+@Test func aHeldOrCoveredMenuAnswersNothing()
+  // held: true; listCovered = true: nothing sent, then or later, and "card-t1" is there, live
 @Test func anAnswerThatCannotArriveIsNotSent()
-  // link coming up: SidebarCard.disables(allow), nothing sent, still hidden; settled: the same
+  // link coming up: SidebarCard.disables(allow), nothing sent, "card-t1" is there; its Mac gone, its brief
+  // being read again, settled: the same
 ```
 
 - [ ] **Step 2: Run** `--filter PhoneCardAnswerTests`. Expected: does not compile.

@@ -26,6 +26,9 @@ extension WorkspaceModel {
     endArrival(thread.id)
   }
 
+  /// Undoes `dismissCard`. Starts no arrival: the owner did it.
+  func showCard(_ threadId: String) { dismissedCards[threadId] = nil }
+
   /// The threads whose card the owner hid at their current activity.
   var dismissedCardIds: Set<String> { Set(threads.filter(isCardDismissed).map(\.id)) }
 
