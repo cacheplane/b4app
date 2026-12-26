@@ -29,7 +29,8 @@
 
   /// The palette at rest, in the middle column's top row (`TopRow.searchWidth`): the palette's own top row,
   /// drawn flat. The same height, corners, edge, glyph, and prompt as the open palette's field row, so that
-  /// opening the palette over it changes nothing but the shadow and the list beneath. It is a button,
+  /// opening the palette over it changes nothing but the shadow and the list beneath; in a middle too narrow
+  /// for the prompt this is narrower than the palette and has a shorter one. It is a button,
   /// not a field: a click (or ⌘K) opens the palette, whose field is drawn where this was. Where the
   /// open palette says "esc", this names the key that opens it.
   struct CommandCenterButton: View {
@@ -41,14 +42,18 @@
       Button {
         model.presentPalette(.find)
       } label: {
-        // The open palette's field row (`MacPalette.input`), piece for piece.
+        // The open palette's field row (`MacPalette.input`), piece for piece, but for the prompt, which
+        // is a shorter one where the whole does not fit.
         HStack(spacing: LLA.Space.s) {
           Image(systemName: "magnifyingglass").foregroundStyle(LLA.Color.muted)
-          Text(PaletteModel.findPrompt)
-            .font(LLAFont.body)
-            .foregroundStyle(Color(nsColor: .placeholderTextColor))
-            .lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: .leading)
+          ViewThatFits(in: .horizontal) {
+            Text(PaletteModel.findPrompt)
+            Text(PaletteModel.shortFindPrompt)
+          }
+          .font(LLAFont.body)
+          .foregroundStyle(Color(nsColor: .placeholderTextColor))
+          .lineLimit(1)
+          .frame(maxWidth: .infinity, alignment: .leading)
           KeyCaps(label: CommandCatalog.definition(.find).shortcutLabel ?? "")
             // The prompt is cut before the key is.
             .fixedSize()

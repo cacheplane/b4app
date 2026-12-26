@@ -237,8 +237,9 @@ struct ThreadDetailView: View {
         Text(subtitle).llaSmallMuted().lineLimit(1).truncationMode(.middle)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(.horizontal, LLA.Metrics.margin)
       .padding(.vertical, LLA.Space.l)
+      // Over the transcript and under the search, which have the same edges.
+      .transcriptColumn()
     }
 
     /// The thread's actions, after its title: the window has no toolbar to hold them. A plain button, so
