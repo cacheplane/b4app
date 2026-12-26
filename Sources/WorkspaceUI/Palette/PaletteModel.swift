@@ -572,6 +572,8 @@ final class PaletteModel {
 
   /// Find's prompt, which the title bar's resting control shows too.
   static let findPrompt = "Search threads, environments, and commands"
+  /// The Mac's search at rest, where the whole prompt does not fit.
+  static let shortFindPrompt = "Search"
 
   var placeholder: String {
     switch page {

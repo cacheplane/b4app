@@ -82,7 +82,7 @@ struct BackgroundTasksView: View {
   /// Whether the view is in front of the owner; the host decides.
   var isOnScreen: Bool
   var columns: Int? = nil
-  var margin: CGFloat = LLA.Space.m
+  var margin: CGFloat = LLA.Metrics.sideMargin
   /// An accessibility identifier for the scroll view while there are tiles (the empty state keeps its own).
   var scrollIdentifier: String? = nil
   /// Drawn first, full width, above the tiles or the empty text, and scrolled with them: the iPhone's
