@@ -118,7 +118,8 @@ nonisolated final class BriefReads: Sendable {
 }
 
 /// The mirror's transport, counting the briefs read through it. `LAYOUT_UPDATES_THREAD` sends every change of a
-/// thread to another one that does not exist, so the mirror refuses it, naming that one.
+/// thread to another one that does not exist, so the mirror refuses it, naming that one. `LAYOUT_UPDATES_FAIL`
+/// answers it as a server that is not there does, which has a remedy.
 nonisolated final class CountedTransport: LocalThreadTransport {
   private let mirror: any LocalThreadTransport
   private let reads: BriefReads
@@ -133,6 +134,11 @@ nonisolated final class CountedTransport: LocalThreadTransport {
 
   func send(_ line: Data) async throws {
     if line.range(of: Data("\"thread.brief\"".utf8)) != nil { reads.add() }
+    if ProcessInfo.processInfo.environment["LAYOUT_UPDATES_FAIL"] == "1",
+      line.range(of: Data("\"thread.update\"".utf8)) != nil
+    {
+      throw WorkspaceError(.endpointUnavailable, "The server at http://localhost:4123 did not answer.")
+    }
     try await mirror.send(misdirected(line))
   }
 

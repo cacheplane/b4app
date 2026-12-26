@@ -36,6 +36,32 @@ import WorkspaceProtocol
     }
   }
 
+  /// The iPhone's notice (`givesWay`): as tall as its parts with room for them, else exactly as tall as the
+  /// room, whatever it says and with its details open. The Mac's keeps its own least height.
+  @Test(arguments: [false, true]) func theNoticeGivesWayInASmallRoom(expanded: Bool) {
+    let message = String(repeating: "The server did not answer. ", count: 12)
+    let failure = WorkspaceError(
+      .endpointUnavailable, message, details: ["nativeMessage": "connection refused"])
+    func controller(_ givesWay: Bool) -> NSHostingController<ThreadErrorNotice> {
+      NSHostingController(
+        rootView: ThreadErrorNotice(
+          error: message, failure: failure,
+          remedy: Remediation(message: message, action: .checkAgain, actionTitle: "Check again"),
+          perform: { _ in }, dismiss: {}, detailsExpanded: expanded, givesWay: givesWay))
+    }
+    let fixed = controller(false)
+    let giving = controller(true)
+    let whole = fixed.sizeThatFits(in: CGSize(width: 343, height: 2000)).height
+    #expect(whole > 160)
+    for room in [whole, whole + 1, 2000] {
+      #expect(giving.sizeThatFits(in: CGSize(width: 343, height: room)).height == whole)
+    }
+    for room in [CGFloat(0), 44, 100, whole - 1] {
+      #expect(giving.sizeThatFits(in: CGSize(width: 343, height: room)).height == room, "\(room)")
+    }
+    #expect(fixed.sizeThatFits(in: CGSize(width: 343, height: 44)).height > 44)
+  }
+
   @Test(arguments: [CGFloat(340), 640], [false, true])
   func recoveryNoticeFitsAndRenders(_ width: CGFloat, expanded: Bool) async throws {
     let id = "01900000-0000-7000-8000-000000000001"

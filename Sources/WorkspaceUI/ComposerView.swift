@@ -79,11 +79,14 @@ struct ComposerView: View {
   /// The phone's Mac is offline or left the hub: the field is off, and its notice is the reason.
   private var unreachable: String? { model.controlsDisabledReason(for: thread) }
 
+  /// The error the notice over the field says, unless the continuity banner already does.
+  private var shownError: String? {
+    Remediation.coveredByContinuity(model.lastFailure, continuity: thread.continuity) ? nil : model.lastError
+  }
+
   var body: some View {
     VStack(alignment: .leading, spacing: LLA.Space.s) {
-      if let error = model.lastError,
-        !Remediation.coveredByContinuity(model.lastFailure, continuity: thread.continuity)
-      {
+      if let error = shownError {
         ThreadErrorNotice(error: error, failure: model.lastFailure, remedy: model.remediation) { action in
           Task { await model.perform(action) }
         } dismiss: {
@@ -117,7 +120,7 @@ struct ComposerView: View {
               frozenDraft == nil && slash.handle($0, text: $model.composerText) { chooseSlash() }
             },
             onReturn: { if canSend { send() } }, onSwipe: { side in Task { await model.moveTab(side) } },
-            fieldDisabled: unreachable != nil
+            fieldDisabled: unreachable != nil, sharesRoom: shownError != nil
           ) {
             ComposerPickerMenu(model: model, .thread(thread))
           } trailing: {

@@ -52,7 +52,7 @@ struct NewThreadView: View {
     let draft = self.draft
     VStack(spacing: 0) {
       if let notice {
-        HostNotice(message: notice)
+        hostNotice(notice)
         if notice.kind != .reconnecting { Hairline() }
       }
       #if os(iOS)
@@ -176,10 +176,11 @@ struct NewThreadView: View {
   #endif
 
   #if os(iOS)
-    /// At the accessibility text sizes the phone's three lines of choices are the room the `/` list needs over
-    /// the field, and it lists the same choices: they step aside while it shows. With the keyboard down there
-    /// is room for both.
-    private var choicesStepAside: Bool { typeSize.isAccessibilitySize && focused }
+    /// At the accessibility text sizes, while the keyboard is up. The phone's three lines of choices are then the
+    /// room the `/` list needs over the field, and it lists the same choices: they step aside while it shows.
+    /// The headline is the room the notice at the top needs, and steps aside for it. With the keyboard down
+    /// there is room for them all.
+    private var roomIsShort: Bool { typeSize.isAccessibilitySize && focused }
 
     /// The empty space and the headline: the two places with nothing to press. Everything else on the screen
     /// lies beside or over them, never inside, so it keeps its own touches.
@@ -202,6 +203,26 @@ struct NewThreadView: View {
   /// The phone's notice about the Mac that owns the environment: offline, left the hub, or reconnecting.
   private var notice: HostNoticeMessage? { draft.environment.flatMap(model.startNotice(for:)) }
 
+  /// On the phone it takes the room the composer leaves. With too little it scrolls there, so the field stays over
+  /// the keyboard, and a tap or a drag down on it puts the keyboard away, since no empty space is left for that.
+  @ViewBuilder private func hostNotice(_ notice: HostNoticeMessage) -> some View {
+    #if os(iOS)
+      if compact {
+        ViewThatFits(in: .vertical) {
+          HostNotice(message: notice)
+          puttingKeyboardAway(ScrollView { HostNotice(message: notice) })
+            // A line and a half at the largest size: the choices close up for it, and a long draft scrolls.
+            .frame(minHeight: roomIsShort ? 1.75 * LLA.Metrics.control : 0)
+        }
+        .layoutPriority(-0.5)
+      } else {
+        HostNotice(message: notice)
+      }
+    #else
+      HostNotice(message: notice)
+    #endif
+  }
+
   /// No text here is `fixedSize(vertical:)`: the split view measures this column at zero width, where a
   /// fixed-height wrapped line grows one character per line, and that minimum made the split view
   /// taller than the window (D-047). The texts still wrap whenever there is room.
@@ -210,23 +231,25 @@ struct NewThreadView: View {
       #if os(iOS)
         if compact {
           // Out to the screen's sides, past the composer's margins.
-          puttingKeyboardAway(heading.padding(.horizontal, LLA.Metrics.margin))
-            .padding(.horizontal, -LLA.Metrics.margin)
+          if notice == nil || !roomIsShort {
+            puttingKeyboardAway(heading.padding(.horizontal, LLA.Metrics.margin))
+              .padding(.horizontal, -LLA.Metrics.margin)
+          }
           // The iPhone (D-288): the field in glass with no ＋, and its choices in the row under it, whose
           // folder opens the "Start in" sheet.
           GlassComposer(
             text: Bindable(draft).text, placeholder: placeholder(draft), focused: $focused,
             onSlashKey: { slash.handle($0, text: Bindable(draft).text) { chooseSlash(draft) } },
             onReturn: { if draft.canSend { Task { await draft.send() } } }, onSwipe: { _ in },
-            hideKeyboard: putKeyboardAway
+            sharesRoom: notice != nil && roomIsShort, hideKeyboard: putKeyboardAway
           ) {
             send(draft)
           }
           // Above, as in a thread: a short list that fit below would cover the choices.
-          .slashCompletions(slash, placement: .above, leavesAtOnce: choicesStepAside) { chooseSlash(draft) }
+          .slashCompletions(slash, placement: .above, leavesAtOnce: roomIsShort) { chooseSlash(draft) }
           .onChange(of: draft.text) { old, new in slash.textChanged(from: old, to: new) }
           .placeSheet(for: .draft(draft), isPresented: $showingPlaces)
-          if !(choicesStepAside && slash.isShowing) {
+          if !(roomIsShort && slash.isShowing) {
             ComposerChoicesRow(
               model: model, .draft(draft), style: .phone, openPlaces: { showingPlaces = true }
             )
