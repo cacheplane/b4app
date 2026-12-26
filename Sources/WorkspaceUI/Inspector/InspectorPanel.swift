@@ -4,7 +4,7 @@
   import WorkspaceProtocol
 
   /// The right column's top row, in place of a header in the panel: the chosen pane's title and detail,
-  /// its actions, then the column's toggle. When space is short the detail is cut first.
+  /// its actions, then the column's toggle. When space is short the detail is its short one.
   struct InspectorTopRow: View {
     let model: WorkspaceModel
     let paneId: String
@@ -16,11 +16,17 @@
       let pane = InspectorPanes.chosen(paneId, model: model, thread: thread)
       let toggle = InspectorButton(model: model, isOpen: true, action: hide)
       HStack(spacing: LLA.Space.s) {
-        title(pane, thread: thread)
-          .font(LLAFont.smallStrong)
-          .lineLimit(1)
-          .accessibilityAddTraits(.isHeader)
-          .accessibilityIdentifier("inspector-header")
+        let detail = pane.detail(model: model, thread: thread)
+        ViewThatFits(in: .horizontal) {
+          title(pane, detail)
+          title(pane, pane.shortDetail(model: model, thread: thread))
+        }
+        .font(LLAFont.smallStrong)
+        .lineLimit(1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(detail.map { "\(pane.title) \u{00B7} \($0)" } ?? pane.title)
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("inspector-header")
         Spacer(minLength: 0)
         HStack(spacing: TopRow.gap) {
           pane.actions(model: model, thread: thread)
@@ -28,14 +34,14 @@
         }
         .fixedSize()
       }
-      .padding(.leading, LLA.Space.m)
+      .padding(.leading, TopRow.edge)
       .padding(.trailing, toggle.inset)
       .frame(height: TopRow.height)
     }
 
-    private func title(_ pane: any InspectorPane, thread: ConversationThread?) -> Text {
+    private func title(_ pane: any InspectorPane, _ detail: String?) -> Text {
       let title = Text(pane.title).foregroundStyle(LLA.Color.ink)
-      guard let detail = pane.detail(model: model, thread: thread) else { return title }
+      guard let detail else { return title }
       return title + Text(" \u{00B7} \(detail)").foregroundStyle(LLA.Color.muted)
     }
   }
@@ -88,7 +94,7 @@
         }
         Spacer(minLength: 0)
       }
-      .padding(.horizontal, LLA.Space.m)
+      .padding(.horizontal, TopRow.edge)
       .frame(height: LLA.Metrics.control + LLA.Space.s)
     }
   }
@@ -109,10 +115,19 @@
     /// The padding inside the button at each end of a count.
     private static let countPadding = LLA.Space.xs
 
-    /// From its row's end to the button, which puts what it draws on the margin: the glyph, or the count.
+    /// What the glyph's box leaves empty after its ink: measured from this symbol at the size it is drawn, so
+    /// another symbol or size needs another number.
+    /// `SidebarGridTests.whatThePanelsToggleDrawsEndsOnTheMargin` reads the drawn pixels.
+    private static let glyphBearing: CGFloat = 1.5
+
+    /// From its row's end to the button, which puts what it draws furthest right on the margin: the glyph,
+    /// a failure's dot, for which the glyph moves in, or the count.
     var inset: CGFloat {
-      if case .running = badge { return TopRow.edge - Self.countPadding }
-      return TopRow.toggleInset
+      switch badge {
+      case .plain: TopRow.toggleInset
+      case .failed: TopRow.toggleInset + Self.glyphBearing + TaskBadgeLabel.dotOverhang
+      case .running: TopRow.edge - Self.countPadding
+      }
     }
 
     static func help(isOpen: Bool) -> String { isOpen ? "Hide Background" : "Show Background" }

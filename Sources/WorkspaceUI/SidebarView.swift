@@ -418,6 +418,9 @@ struct MoreMenu: View {
   @Bindable var model: WorkspaceModel
   #if os(macOS)
     @Environment(\.sidebarMetrics) private var metrics
+    /// The pointer is over the square, and it is held or its menu open.
+    @State private var hovering = false
+    @State private var pressed = false
   #endif
 
   var body: some View {
@@ -454,6 +457,8 @@ struct MoreMenu: View {
       .buttonSizing(.flexible)
       .frame(width: metrics.actionHeight, height: metrics.actionHeight)
       .background { face }
+      .watchesPress($pressed)
+      .onHover { hovering = $0 }
       .help(TopBarButton.viewOptions.help(entryReason: nil))
       .accessibilityLabel(TopBarButton.viewOptions.accessibilityLabel)
       .accessibilityValue(activeFilter ?? "None")
@@ -464,13 +469,15 @@ struct MoreMenu: View {
   }
 
   #if os(macOS)
-    /// The square: its symbol is filled and in ink while a connection is picked.
+    /// The square, which answers the pointer and a press as a tile does: its symbol is filled and in ink
+    /// while a connection is picked.
     private var face: some View {
       let face = TopBarButton.viewOptions.face(filtered: model.viewOptionsFiltered)
       return Image(systemName: face.systemImage)
         .foregroundStyle(face.isInk ? LLA.Color.ink : LLA.Color.muted)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(LLA.Color.surfaceRaised, in: SidebarActions.shape(metrics))
+        .background { TileFill(hovering: hovering) }
+        .opacity(pressed ? TileFill.pressedOpacity : 1)
         .accessibilityHidden(true)
     }
   #endif
