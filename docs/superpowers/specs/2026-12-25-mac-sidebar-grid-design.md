@@ -51,7 +51,7 @@ For where row titles start once marks end on the margin: flush to both margins w
 
 - **Sides.** Every box and every bare glyph in the left and right columns sits on a 12 pt margin from the column's edges: New thread, view options, the tiles, the cards, headings, the empty line, the footer, the right panel's title, actions and tiles.
 - **Glyph buttons.** A top-row button is still a 28 pt square target. Its visible glyph, not its square, ends on the margin. This applies to the sidebar's toggle, the right panel's toggle, and the middle row's toggles when a side is hidden.
-- **Middle.** The search's left and right edges are the transcript column's edges: 24 pt in from each side of the middle, and no wider than the transcript's own column (720 pt). When a hidden side puts buttons in the middle's top row, the search gives up room to them as it does today and stays centred. (My call: this raises the search's widest from 600 to 720, and the palette that opens from it keeps the search's width.)
+- **Middle.** The search's left and right edges are the transcript column's edges: 24 pt in from each side of the middle, and no wider than the transcript's words (672 pt: its 720 pt column less the 24 pt margins), so the two share edges at every width. When a hidden side puts buttons in the middle's top row, the search gives up room to them as it does today and stays centred. (My call: this raises the search's widest from 600 to 672, and the palette that opens from it keeps the search's width.)
 - **Traffic lights** are where the system puts them. Nothing moves them.
 
 ### New thread and view options
