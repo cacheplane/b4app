@@ -120,8 +120,19 @@ final class HistoricalCacheSmokeTests: XCTestCase {
     // The thread opens at its end, and in a 600 pt window its first line is then under the header.
     app.scrollViews["transcript"].firstMatch.scroll(byDeltaX: 0, deltaY: 2000)
     XCTAssertTrue(historicalLine.wait(for: \.isHittable, toEqual: true, timeout: 5), "the line is covered")
-    historicalLine.click()
-    try requireElement(text("Historical cached text remains readable.", in: app), in: app)
+    // A click while the scroll settles opens nothing, and a short transcript draws the opened
+    // step only once it is scrolled to: press again if nothing came, then look further down.
+    let readable = text("Historical cached text remains readable.", in: app)
+    let stepRow = app.descendants(matching: .any).matching(identifier: "step-row").firstMatch
+    for _ in 0..<3 where !readable.exists && !stepRow.exists {
+      historicalLine.click()
+      _ = stepRow.waitForExistence(timeout: 3)
+    }
+    for _ in 0..<4 where !readable.exists {
+      app.scrollViews["transcript"].firstMatch.scroll(byDeltaX: 0, deltaY: -60)
+      _ = readable.waitForExistence(timeout: 1)
+    }
+    try requireElement(readable, in: app)
     try requireElement(app.descendants(matching: .any).matching(identifier: "task-list").firstMatch, in: app)
     try requireElement(
       app.descendants(matching: .any).matching(identifier: "step-row").matching(
