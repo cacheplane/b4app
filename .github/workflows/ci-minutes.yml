@@ -1,0 +1,43 @@
+name: CI runner minutes
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: read
+
+jobs:
+  minutes:
+    name: Report assigned runner time
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # No checkout. Only read jobs for the completed CI attempt. Never execute branch content.
+      - name: Sum job durations by operating system
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          STARTED: ${{ github.event.workflow_run.run_started_at }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" |
+            jq -er --arg start "$STARTED" '
+              [.[] | .jobs[] | select(.runner_name != null and .runner_name != "" and
+                .conclusion != "skipped" and .started_at >= $start and .completed_at >= $start)
+                | {os: (if any(.labels[]; startswith("macos")) then "macOS" else "Linux" end),
+                   seconds: ((.completed_at | fromdateiso8601) - (.started_at | fromdateiso8601))}]
+              | def minutes: ((map(.seconds) | add // 0) * 100 / 60 | round / 100);
+                "| Runner | Minutes |", "| --- | ---: |",
+                "| macOS | \(map(select(.os == "macOS")) | minutes) |",
+                "| Linux | \(map(select(.os == "Linux")) | minutes) |",
+                "| Total | \(minutes) |"' > "$RUNNER_TEMP/minutes.md"
+          {
+            echo "### [CI run $RUN_ID, attempt $ATTEMPT]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$ATTEMPT)"
+            echo
+            cat "$RUNNER_TEMP/minutes.md"
+            echo
+            echo "Includes assigned failed and cancelled work. Excludes runner waits, reused jobs and billing multipliers."
+          } | tee -a "$GITHUB_STEP_SUMMARY"
