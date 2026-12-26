@@ -1,0 +1,6 @@
+## 2026-12-25 (CI scope by suite)
+
+- **D-358 Select the suites that read a change on pull requests and merge groups (amends D-242, D-345 and D-348).** Main runs everything from clean. Use the checked-out merge tree against the event's base, with both sides of renames and NUL-delimited paths. An empty diff or unknown root requests every job. Shared fixtures, scripts and workflow changes still run everything.
+  - **Apple.** Keep package testing for all previous Apple inputs. Package test code alone needs no app or Simulator. Keep adapter fixtures with the desktop suite and the runtime lockfile with the package. The layout harness links only the iOS libraries, so Mac-only modules need no layout run. The smoke suite no longer starts the Node runtime. Keep its Linux job for runtime changes.
+  - **Gates.** An omitted parallel job must be skipped. On a partially scoped queue run require a successful Queue Mac and explicit skipped outcomes for the omitted steps. Keep the protected Hub (Rust) name on a gate that checks the Rust worker against its scope. Include that dependency in the retry classifier.
+  - **Maintenance.** Revisit Scripts/ci_scope.py when adding cross-tree inputs. The [replay](../verification/2026-12-25-ci-suite-scope.md) estimates job counts. Hosted timing and queue results remain to be measured.

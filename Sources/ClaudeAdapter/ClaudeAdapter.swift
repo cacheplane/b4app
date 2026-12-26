@@ -958,9 +958,10 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing, SessionD
   nonisolated static func seededTasks(sessionId: String, under root: String) async -> ClaudeTaskFold? {
     await Task.detached(priority: .userInitiated) { () -> ClaudeTaskFold? in
       guard let file = transcript(sessionId: sessionId, under: root),
-        let text = try? String(contentsOfFile: file, encoding: .utf8)
+        let handle = try? FileHandle(forReadingFrom: URL(fileURLWithPath: file))
       else { return nil }
-      return ClaudeTurnTracker.tasks(transcriptLines: text.split(separator: "\n").map(String.init))
+      defer { try? handle.close() }
+      return try? ClaudeTurnTracker.tasks(reading: handle)
     }.value
   }
 
