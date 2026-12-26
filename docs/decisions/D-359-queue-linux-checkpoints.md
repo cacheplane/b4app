@@ -1,0 +1,3 @@
+## 2026-12-25 (Merge group compute)
+
+- **D-359 Stop Queue Mac at phase boundaries when a required Linux check has already failed (amends D-348).** The queue never waits for Linux to start the Mac. Before compilation and each remaining UI phase, check the current run, attempt and commit once. A completed failure or timeout on lint, the Hub gate or runtime integration fails the Mac step. The existing gates still require successful execution. A missing, stale or inconclusive response keeps normal testing. Set the repository variable `B4APP_QUEUE_FULL=true` for full diagnostics, including failures that would have followed the first. PR and main runs do not consult sibling jobs.

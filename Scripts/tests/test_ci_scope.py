@@ -102,6 +102,21 @@ class WorkflowTests(unittest.TestCase):
                           self.jobs[name], name)
         self.assertIn("timeout-minutes: 90\n", self.jobs["queue-mac"])
 
+    def test_only_the_queue_checks_before_expensive_phases(self):
+        command = 'run: python3 Scripts/ci_queue_checkpoint.py'
+        queue = self.jobs["queue-mac"]
+        self.assertEqual(queue.count(command), 3)
+        self.assertIn("actions: read", queue)
+        for phase in ("swift-build", "install-xcodegen", "restore-layout"):
+            self.assertIn(command + "\n      - *" + phase, queue)
+        for name in ("package", "app-builds", "ios-layout"):
+            self.assertNotIn(command, self.jobs[name])
+        # These steps explicitly run on failure. A stopped queue must not restart them.
+        for anchor in ("build-mac", "smoke"):
+            step = self.jobs["app-builds"].split("      - &" + anchor + "\n")[1].split("      - ", 1)[0]
+            self.assertIn("github.event_name != 'merge_group' || steps.ios-app.outcome == 'success' "
+                          "|| steps.ios-app.outcome == 'failure'", step)
+
     def test_queue_reuses_the_full_parallel_step_set_in_order(self):
         # Every step except clean main cache publication must be shared. Repeated setup
         # appears once. A newly added unanchored test must fail this check.
@@ -189,8 +204,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("macos-app: ${{ steps.macos-app.outcome }}", builds)
         self.assertIn("-scheme B4App-iOS ", builds)
         self.assertIn("-scheme B4App-macOS ", builds)
-        # The macOS build runs whatever the iOS build did.
-        self.assertIn("        id: macos-app\n        if: ${{ !cancelled() && needs.scope.outputs.apps != 'false' }}", builds)
+        # Keep macOS evidence even when the iOS build failed. A stopped queue ran neither.
+        self.assertIn("id: macos-app\n        if: >-\n          !cancelled() && needs.scope.outputs.apps != 'false'", builds)
         for name, job in self.jobs.items():
             self.assertNotIn("-Beta", job, name)
 
@@ -207,7 +222,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(builds.count("key: " + key), 2)
         self.assertEqual(builds.count("if: success() && github.event_name == 'push'"), 2)
         self.assertIn("smoke: ${{ steps.smoke.outcome }}", builds)
-        self.assertIn("id: smoke\n        if: ${{ !cancelled() && needs.scope.outputs.apps", builds)
+        self.assertIn("id: smoke\n        if: >-\n          !cancelled() && needs.scope.outputs.apps", builds)
         self.assertIn("if: always() && needs.scope.outputs.apps != 'false'", builds)
 
     def test_a_push_to_main_is_never_cancelled_by_the_next(self):
