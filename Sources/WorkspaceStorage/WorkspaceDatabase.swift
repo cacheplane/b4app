@@ -82,7 +82,7 @@ public final class WorkspaceDatabase: Sendable {
   ) throws
     -> WorkspaceDatabase
   {
-    let endpoint = try EphemeralPostgres.endpoint()
+    let endpoint = try EphemeralPostgres.workspaceEndpoint()
     return try WorkspaceDatabase(endpoint: endpoint, binDir: endpoint.binDir!, wall: wall)
   }
 

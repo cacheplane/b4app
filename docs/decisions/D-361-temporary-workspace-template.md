@@ -1,0 +1,3 @@
+## 2026-12-25 (Temporary storage fixtures)
+
+- **D-361 Clone a migrated empty workspace for ordinary temporary databases.** The first `WorkspaceDatabase.temporary()` in a test process migrates an unexposed database, closes it and publishes its random name under a lock. Each caller gets a separate PostgreSQL database cloned from it and opens it through the normal migration checks with its own clock. A persistent test cluster never supplies a previous process's template. The first call costs one additional database. Raw endpoints, paths, owned A3 fixtures, migration and recovery entry points and production database creation retain their existing behaviour.

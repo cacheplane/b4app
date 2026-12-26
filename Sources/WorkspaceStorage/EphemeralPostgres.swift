@@ -36,6 +36,28 @@ public enum EphemeralPostgres {
 
   /// A fresh database on the shared cluster.
   public static func endpoint() throws -> PostgresEndpoint {
+    try endpoint(template: nil)
+  }
+
+  /// Publish the empty migrated database only after its connections have closed. Its name
+  /// lives for one process, even on a cluster shared by several builds. Never give it to a test.
+  private static let workspaceTemplate = Mutex<String?>(nil)
+
+  static func workspaceEndpoint() throws -> PostgresEndpoint {
+    // Owned resource fixtures exercise the complete creation and acknowledgement path.
+    if ProcessInfo.processInfo.environment["B4APP_A3_NONCE"] != nil { return try endpoint() }
+    let source = try workspaceTemplate.withLock { name -> String in
+      if let name { return name }
+      let base = try endpoint()
+      let db = try WorkspaceDatabase(endpoint: base, binDir: base.binDir!)
+      try db.close()
+      name = base.database
+      return base.database
+    }
+    return try endpoint(template: source)
+  }
+
+  private static func endpoint(template: String?) throws -> PostgresEndpoint {
     try OwnedEphemeralTestResources.prepare()
     let shared = try ensureStarted()
     let name = "t_" + UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(20)
@@ -45,7 +67,8 @@ public enum EphemeralPostgres {
       connectionString:
         "host=\(shared.cluster.socketDir) port=\(shared.cluster.port) dbname=postgres user=\(shared.cluster.user)"
     )
-    try admin.execute("CREATE DATABASE \(Rows.quote(String(name)))")
+    let source = template.map { " TEMPLATE \(Rows.quote($0))" } ?? ""
+    try admin.execute("CREATE DATABASE \(Rows.quote(String(name)))\(source)")
     let endpoint = PostgresEndpoint(
       socketDir: shared.cluster.socketDir, port: shared.cluster.port, database: String(name), dataDir: nil,
       logPath: shared.cluster.logPath, binDir: shared.cluster.binDir)
