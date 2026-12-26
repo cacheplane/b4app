@@ -7,10 +7,11 @@ import WorkspaceSync
 import WorkspaceUI
 
 /// The Mac's side of an answer given from a card on the "states" screen, by `LAYOUT_ANSWER`: `accept` (the
-/// default) replies and syncs the thread's rows a second later, `accept-only` replies and never syncs,
-/// `refuse` refuses, and `hold` never replies.
+/// default) replies and syncs the thread's rows a second later, `accept-on-signal` waits for the test
+/// before syncing, `accept-only` replies and never syncs, `refuse` refuses, and `hold` never replies.
 @MainActor struct FakeMac {
   private let answer = ProcessInfo.processInfo.environment["LAYOUT_ANSWER"] ?? "accept"
+  let answerSync = FixtureGate(isOpen: false)
   let sync: @MainActor ([StoredChange]) -> Void
 
   func answer(id: String, params: JSONValue, on socket: FakeHubLinkSocket) {
@@ -27,9 +28,13 @@ import WorkspaceUI
       id: requestId, nativeRequestId: "native-\(requestId)", threadId: threadId, adapterGeneration: 1,
       kind: .commandApproval, state: .resolved, payload: [:])
     socket.deliver(.reply(id: id, result: try! JSONValue(encoding: RequestRespond.Result(request: request))))
-    guard answer == "accept" else { return }
+    guard answer == "accept" || answer == "accept-on-signal" else { return }
     Task {
-      try? await Task.sleep(for: .seconds(1))
+      if answer == "accept-on-signal" {
+        await answerSync.opened()
+      } else {
+        try? await Task.sleep(for: .seconds(1))
+      }
       let turn = threadId.replacing("thread-", with: "state-turn-")
       let at = JSONValue.string(Timestamp.now())
       sync([
@@ -85,8 +90,8 @@ import WorkspaceUI
   }
 }
 
-/// Whether the fake hub greets the phone's links yet.
-@MainActor final class LinkGate {
+/// Let the test release a link greeting or an answer's synced rows, even if the signal arrives first.
+@MainActor final class FixtureGate {
   private(set) var isOpen: Bool
   /// The fixture's state was set up, after the first greeting.
   var prepared = false

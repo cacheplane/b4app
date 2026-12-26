@@ -293,11 +293,32 @@ extension WorkspaceDatabase {
           AND (g."threadId",g."pausedGeneration",g.namespace,g."interruptId",g."proposalHash")
             = (a."threadId",a."pausedGeneration",a.namespace,a."interruptId",a."proposalHash")
         """, [state.owner.threadId, id, stamp])
-      try c.execute(
+      let resolved = try c.execute(
         """
         UPDATE public."runtimeRequests" SET state='resolved',"updatedAt"=$3
           WHERE "threadId"=$1 AND state='pending' AND $2::jsonb ? id
         """, [state.owner.threadId, payload, stamp])
+      if resolved.affected > 0 {
+        try resumeProtocolTurn(c, state.owner, state.epoch, root.uuidString.lowercased(), stamp)
+      }
     }
+  }
+
+  /// A confirmed answer and an observed continuation can arrive in either order.
+  /// Neither may acknowledge a start, undo Stop or hide a newer permission batch.
+  func resumeProtocolTurn(
+    _ c: PostgresConnection, _ owner: ProtocolProjectionOwner, _ epoch: ProtocolProjectionEpoch,
+    _ root: String, _ stamp: String
+  ) throws {
+    guard case .b4(let generation) = epoch else { return }
+    try c.execute(
+      """
+      UPDATE public.turns SET status='running',"updatedAt"=$4
+      WHERE "threadId"=$1 AND "nativeTurnId"=$2 AND status='waiting_for_user' AND submission='acknowledged'
+        AND id IN (SELECT "localTurnId" FROM public."protocolRunSegments"
+          WHERE "threadId"=$1 AND "identityEpochKind"='b4' AND "identityEpochId"=$3
+            AND namespace='[]' AND "nativeRunId"=$2)
+        AND NOT EXISTS (SELECT 1 FROM public."runtimeRequests" WHERE "threadId"=$1 AND state='pending')
+      """, [owner.threadId, root, generation, stamp])
   }
 }

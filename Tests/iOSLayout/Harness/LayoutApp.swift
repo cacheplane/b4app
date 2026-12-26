@@ -43,7 +43,7 @@ struct LayoutApp: App {
   private let buttons: CardButtonProbe
   private let motion: CardMotionProbe
   private let briefs: BriefReads
-  @State private var gate: LinkGate
+  @State private var gate: FixtureGate
   /// The shell is 240 pt wide, the narrowest an iPad's list is, once a test asks for it.
   @State private var narrow = false
   /// The shell takes its width for a regular one, as in a wide iPad window: the list is a sidebar over the
@@ -390,7 +390,7 @@ struct LayoutApp: App {
     mac = FakeMac { transport.publish(try! store.apply($0)) }
     let briefs = BriefReads()
     self.briefs = briefs
-    _gate = State(initialValue: LinkGate(isOpen: notice != "connecting"))
+    _gate = State(initialValue: FixtureGate(isOpen: notice != "connecting"))
     completeNotificationSync = {
       guard screen == "protocol-tabs" else {
         transport.publish(try! store.apply(Array(rows.prefix(9))))
@@ -588,6 +588,7 @@ struct LayoutApp: App {
           listen("regular-width") { regularWidth = true }
           listen("compact-width") { regularWidth = false }
           listen("link-up") { gate.open() }
+          listen("sync-answer") { mac.answerSync.open() }
           listen("hide-keyboard") {
             UIApplication.shared.sendAction(
               #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)

@@ -615,6 +615,12 @@ private let acme = AuthSession(
     try await ProtocolOperationTests.verifyCoordinator(in: rig.accounts.scope(), finishFirst: finishFirst)
   }
 
+  @Test func protocolApprovalResumesWithOneStreamingReply() async throws {
+    let rig = try await Self.protocolRig()
+    defer { Task { await rig.close() } }
+    try await ProtocolPermissionTests.verifyResumedReply(in: rig.accounts.scope())
+  }
+
   @Test func protocolCoordinatorCollectsTheWholePermissionBatch() async throws {
     let rig = try await Self.protocolRig()
     defer { Task { await rig.close() } }
