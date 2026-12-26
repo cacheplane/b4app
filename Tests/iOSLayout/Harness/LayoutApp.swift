@@ -70,6 +70,11 @@ struct LayoutApp: App {
   private let notice = ProcessInfo.processInfo.environment["LAYOUT_NOTICE"] ?? "sync"
 
   init() {
+    // A symbol this iOS does not have draws nothing, and says nothing. The app's own check
+    // (`AppDelegate`) does not run here.
+    for glyph in Glyph.allCases {
+      precondition(UIImage(systemName: glyph.symbol) != nil, "missing symbol \(glyph.symbol)")
+    }
     FirstRows.watch()
     buttons = CardButtonProbe()
     motion = CardMotionProbe(buttons: buttons)
