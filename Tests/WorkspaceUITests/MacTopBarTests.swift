@@ -9,7 +9,7 @@ import WorkspaceProtocol
 @Suite @MainActor struct MacTopBarTests {
   @Test func theButtonsKeepTheirSymbolsAndIdentifiers() {
     let bar: [TopBarButton] = [.viewOptions, .newThread]
-    #expect(bar.map(\.systemImage) == ["line.3.horizontal.decrease", "plus"])
+    #expect(bar.map(\.systemImage) == [.viewOptions, .newThreadSidebar])
     #expect(bar.map(\.identifier) == ["view-options", "new-thread-toolbar"])
     // New thread in ink; view options muted.
     #expect(bar.map(\.isInk) == [false, true])
@@ -28,14 +28,14 @@ import WorkspaceProtocol
   /// it in ink; without one it is the plain symbol, muted. New thread does not change.
   @Test func viewOptionsShowsAnActiveFilter() {
     let plain = TopBarButton.viewOptions.face(filtered: false)
-    #expect(plain.systemImage == "line.3.horizontal.decrease")
+    #expect(plain.glyph == .viewOptions)
     #expect(!plain.isInk)
     let filtered = TopBarButton.viewOptions.face(filtered: true)
-    #expect(filtered.systemImage == "line.3.horizontal.decrease.circle.fill")
+    #expect(filtered.glyph == .viewOptionsFiltered)
     #expect(filtered.isInk)
     for on in [false, true] {
       let button = TopBarButton.newThread
-      #expect(button.face(filtered: on).systemImage == button.systemImage)
+      #expect(button.face(filtered: on).glyph == button.systemImage)
       #expect(button.face(filtered: on).isInk == button.isInk)
     }
     #expect(TopBarButton.side == 28)
@@ -49,8 +49,8 @@ import WorkspaceProtocol
     #expect(TopBarButton.newThread.accessibilityLabel == "New thread")
     // Whichever face view options shows, the label is the same; the faces' symbols differ.
     #expect(
-      TopBarButton.viewOptions.face(filtered: true).systemImage
-        != TopBarButton.viewOptions.face(filtered: false).systemImage)
+      TopBarButton.viewOptions.face(filtered: true).glyph
+        != TopBarButton.viewOptions.face(filtered: false).glyph)
   }
 
   /// C4: the Mac's view options list every environment by name, ignoring case, then id; none, no submenu.

@@ -64,10 +64,10 @@ import WorkspaceProtocol
     let connection = try #require(model.connection(id: asks.connectionId)?.label)
     let marks = [
       ThreadAccessory(
-        id: "low", priority: 1, symbol: "play.fill", text: "1", tint: .muted,
+        id: "low", priority: 1, symbol: .backgroundTasksAccessory, text: "1", tint: .muted,
         spokenLabel: "1 queued message"),
       ThreadAccessory(
-        id: "high", priority: 9, symbol: "play.fill", text: "2", tint: .running,
+        id: "high", priority: 9, symbol: .backgroundTasksAccessory, text: "2", tint: .running,
         spokenLabel: "2 background tasks running"),
     ]
     #expect(
@@ -99,7 +99,7 @@ import WorkspaceProtocol
     #expect(
       marks == [
         ThreadAccessory(
-          id: "tasks", priority: 100, symbol: "play.fill", text: "2", tint: .running,
+          id: "tasks", priority: 100, symbol: .backgroundTasksAccessory, text: "2", tint: .running,
           spokenLabel: "2 background tasks running")
       ])
   }
@@ -114,7 +114,7 @@ import WorkspaceProtocol
     let marks = try await model().accessories(for: thread(running: 2, failed: 1))
     #expect(marks.count == 1)
     #expect(marks.first?.id == "tasks")
-    #expect(marks.first?.symbol == "play.fill")
+    #expect(marks.first?.symbol == .backgroundTasksAccessory)
     #expect(marks.first?.text == "")
     #expect(marks.first?.tint == .danger)
     #expect(marks.first?.spokenLabel == "a background task failed")

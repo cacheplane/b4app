@@ -79,7 +79,7 @@ private struct ThreadRowActions: ViewModifier {
     content
       .contextMenu {
         if let hide {
-          Button("Hide card", systemImage: "eye.slash", action: hide)
+          Button("Hide card", systemImage: Glyph.hideCard.symbol, action: hide)
           Divider()
         }
         renameButton
@@ -87,7 +87,7 @@ private struct ThreadRowActions: ViewModifier {
         unreadButton
         archiveButton
         Divider()
-        Button("Delete…", systemImage: "trash", role: .destructive) { alerts.deleting = thread }
+        Button("Delete…", systemImage: Glyph.delete.symbol, role: .destructive) { alerts.deleting = thread }
       }
       #if os(iOS)
         // Listed last to first, so given in reverse to read in the menu's order.
@@ -106,13 +106,14 @@ private struct ThreadRowActions: ViewModifier {
             // first: `hide` takes it out of the list at once. The tint covers the role's red. The system
             // closes a destructive action's row by sliding the others, so under Reduce Motion it is plain.
             Button(
-              "Hide", systemImage: "eye.slash", role: reduceMotion ? nil : .destructive, action: hide
+              "Hide", systemImage: Glyph.hideCard.symbol, role: reduceMotion ? nil : .destructive,
+              action: hide
             )
             .tint(LLA.Color.muted)
             .accessibilityIdentifier("swipe-hide")
           } else if swipes {
             // Not `role: .destructive`, which would remove the row before the confirmation is answered.
-            Button("Delete", systemImage: "trash") { alerts.deleting = thread }
+            Button("Delete", systemImage: Glyph.delete.symbol) { alerts.deleting = thread }
             .tint(.red)
             .accessibilityIdentifier("swipe-delete")
             archiveButton.tint(LLA.Color.muted)
@@ -129,21 +130,21 @@ private struct ThreadRowActions: ViewModifier {
   }
 
   private var renameButton: some View {
-    Button("Rename…", systemImage: "pencil") {
+    Button("Rename…", systemImage: Glyph.rename.symbol) {
       alerts.newTitle = thread.title
       alerts.renaming = thread
     }
   }
 
   private var pinButton: some View {
-    Button(thread.pinned ? "Unpin" : "Pin", systemImage: thread.pinned ? "pin.slash" : "pin") {
+    Button(thread.pinned ? "Unpin" : "Pin", systemImage: (thread.pinned ? Glyph.unpin : .pin).symbol) {
       Task { await model.updateThread(id: thread.id, pinned: !thread.pinned) }
     }
   }
 
   @ViewBuilder private var unreadButton: some View {
     if model.canMarkUnread(thread) {
-      Button("Mark as Unread", systemImage: "circle.fill") {
+      Button("Mark as Unread", systemImage: Glyph.markUnread.symbol) {
         Task { await model.markUnread(id: thread.id) }
       }
     }
@@ -152,7 +153,7 @@ private struct ThreadRowActions: ViewModifier {
   private var archiveButton: some View {
     Button(
       thread.archived ? "Unarchive" : "Archive",
-      systemImage: thread.archived ? "tray.and.arrow.up" : "archivebox"
+      systemImage: (thread.archived ? Glyph.unarchive : .archive).symbol
     ) {
       Task { await model.updateThread(id: thread.id, archived: !thread.archived) }
     }

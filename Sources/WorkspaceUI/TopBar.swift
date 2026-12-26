@@ -14,10 +14,10 @@
       }
     }
 
-    var systemImage: String {
+    var systemImage: Glyph {
       switch self {
-      case .viewOptions: "line.3.horizontal.decrease"
-      case .newThread: "plus"
+      case .viewOptions: .viewOptions
+      case .newThread: .newThreadSidebar
       }
     }
 
@@ -38,9 +38,9 @@
     /// The symbol and its ink. While a filter is active (`WorkspaceModel.viewOptionsFiltered`), view
     /// options is the filled symbol in ink, so the narrowed list is never a surprise; new thread
     /// never changes.
-    func face(filtered: Bool) -> (systemImage: String, isInk: Bool) {
+    func face(filtered: Bool) -> (glyph: Glyph, isInk: Bool) {
       guard self == .viewOptions, filtered else { return (systemImage, isInk) }
-      return ("line.3.horizontal.decrease.circle.fill", true)
+      return (.viewOptionsFiltered, true)
     }
 
     /// What VoiceOver says: the title, whatever the symbol. The symbols carry descriptions of their own

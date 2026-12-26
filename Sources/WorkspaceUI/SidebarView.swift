@@ -289,7 +289,7 @@ struct SidebarView: View {
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
           MoreMenu(model: model)
-          Button("Search", systemImage: "magnifyingglass") { model.presentPalette(.find) }
+          Button("Search", systemImage: Glyph.search.symbol) { model.presentPalette(.find) }
             .accessibilityIdentifier("list-search")
         }
       }
@@ -322,7 +322,7 @@ struct SidebarView: View {
 /// when selected.
 struct SidebarRowLabel: View {
   let title: String
-  let systemImage: String
+  let systemImage: Glyph
   var trailing: String?
   var selected = false
   @Environment(\.isEnabled) private var isEnabled
@@ -332,7 +332,7 @@ struct SidebarRowLabel: View {
 
   var body: some View {
     HStack(spacing: LLA.Space.s) {
-      Image(systemName: systemImage)
+      Image(systemName: systemImage.symbol)
         .font(LLAFont.row)
         .foregroundStyle(LLA.Color.ink)
         .frame(width: symbolWidth)
@@ -360,13 +360,13 @@ struct SidebarRowLabel: View {
 /// A sidebar action: symbol, title, and the shortcut at the trailing edge.
 struct SidebarActionRow: View {
   let title: String
-  let systemImage: String
+  let systemImage: Glyph
   let shortcut: String?
   var selected = false
   let action: () -> Void
 
   init(
-    title: String, systemImage: String, shortcut: String?, selected: Bool = false,
+    title: String, systemImage: Glyph, shortcut: String?, selected: Bool = false,
     action: @escaping () -> Void
   ) {
     self.title = title
@@ -441,8 +441,7 @@ struct MoreMenu: View {
         // Filled while a connection filter narrows the list, as the iPhone's own apps show it.
         Label(
           "View options",
-          systemImage: activeFilter == nil
-            ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill"
+          systemImage: (activeFilter == nil ? Glyph.viewOptionsPhone : .viewOptionsFiltered).symbol
         )
         .accessibilityValue(activeFilter ?? "None")
       #endif
@@ -473,7 +472,7 @@ struct MoreMenu: View {
     /// while a connection is picked.
     private var face: some View {
       let face = TopBarButton.viewOptions.face(filtered: model.viewOptionsFiltered)
-      return Image(systemName: face.systemImage)
+      return Image(systemName: face.glyph.symbol)
         .foregroundStyle(face.isInk ? LLA.Color.ink : LLA.Color.muted)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { TileFill(hovering: hovering) }
@@ -529,7 +528,7 @@ struct MoreMenu: View {
     @ViewBuilder private var environmentActions: some View {
       if !model.filterEnvironments.isEmpty {
         Divider()
-        Menu("Edit Environment", systemImage: "pencil") {
+        Menu("Edit Environment", systemImage: Glyph.editEnvironmentPhone.symbol) {
           ForEach(model.filterEnvironments) { environment in
             Button("\(environment.displayName)\u{2026}") {
               model.environmentSheet = .edit(environmentId: environment.id)

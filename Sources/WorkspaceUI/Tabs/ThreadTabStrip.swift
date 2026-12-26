@@ -206,7 +206,7 @@
         }
       } label: {
         HStack(spacing: LLA.Space.xs) {
-          Image(systemName: "questionmark.circle.fill").accessibilityHidden(true)
+          Image(systemName: Glyph.question.symbol).accessibilityHidden(true)
           Text(alert.text).font(LLAFont.smallStrong).lineLimit(1)
         }
         .foregroundStyle(LLA.Color.bg)
@@ -264,13 +264,13 @@
       }
       .buttonStyle(.plain)
       .contextMenu {
-        Button("Open", systemImage: "arrow.up.forward.square") {
+        Button("Open", systemImage: Glyph.openElsewhere.symbol) {
           activate(label.id)
         }
-        Button("Close tab", systemImage: "xmark.square") {
+        Button("Close tab", systemImage: Glyph.closeTab.symbol) {
           Task { await model.closeTab(label.id) }
         }
-        Button("Close other tabs", systemImage: "square.on.square") {
+        Button("Close other tabs", systemImage: Glyph.closeOtherTabs.symbol) {
           Task { await model.closeOtherTabs(keeping: label.id) }
         }
       }

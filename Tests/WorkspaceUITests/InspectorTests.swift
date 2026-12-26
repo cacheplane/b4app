@@ -114,7 +114,7 @@ import WorkspaceProtocol
   @Suite @MainActor struct InspectorButtonTests {
     @Test func theButtonSpeaksTheBadgeAndItsHelpFollowsThePanel() {
       #expect(InspectorButton.glyph == "sidebar.trailing")
-      #expect(SidebarToggle.glyph == "sidebar.leading")
+      #expect(SidebarToggle.glyph == .leftPanel)
       #expect(SidebarToggle.help(isShown: true) == "Hide Sidebar")
       #expect(SidebarToggle.help(isShown: false) == "Show Sidebar")
       #expect(TaskBadge.running(2).accessibilityValue == "2 running")

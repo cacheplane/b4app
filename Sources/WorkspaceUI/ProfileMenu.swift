@@ -223,7 +223,7 @@ struct ProfileAvatar: View {
               .font(LLAFont.sans(fixed: size * 0.38, weight: .semibold)).foregroundStyle(LLA.Color.bg)
               .lineLimit(1).minimumScaleFactor(0.6)
           } else {
-            Image(systemName: "person.fill").font(.system(size: size * 0.45))
+            Image(systemName: Glyph.person.symbol).font(.system(size: size * 0.45))
               .foregroundStyle(LLA.Color.bg)
           }
         }
@@ -246,7 +246,7 @@ struct ProfileAvatar: View {
 /// One of the profile menu's items, shared by the Mac's panel and the iPhone's header menu.
 struct ProfileMenuItem {
   var title: String
-  var systemImage: String
+  var systemImage: Glyph
   var shortcut: String?
   var dividerBefore = false
   var choose: () -> Void
@@ -258,11 +258,11 @@ struct ProfileMenuItem {
     requestLogOut: @escaping () -> Void
   ) -> [ProfileMenuItem] {
     var items = [
-      ProfileMenuItem(title: "Settings", systemImage: "gearshape", shortcut: shortcut("⌘,")) {
+      ProfileMenuItem(title: "Settings", systemImage: .settings, shortcut: shortcut("⌘,")) {
         dismiss()
         model.openSettings()
       },
-      ProfileMenuItem(title: "GitHub", systemImage: "arrow.up.right.square", shortcut: nil) {
+      ProfileMenuItem(title: "GitHub", systemImage: .openElsewhereProfile, shortcut: nil) {
         dismiss()
         openURL(WorkspaceLinks.github)
       },
@@ -270,7 +270,7 @@ struct ProfileMenuItem {
     if model.canLogOut {
       items.append(
         ProfileMenuItem(
-          title: "Log out", systemImage: "rectangle.portrait.and.arrow.right", shortcut: nil,
+          title: "Log out", systemImage: .logOut, shortcut: nil,
           dividerBefore: true, choose: requestLogOut))
     }
     return items
@@ -354,7 +354,7 @@ struct ProfileLogOutAlerts: ViewModifier {
       Menu {
         ForEach(Array(items.enumerated()), id: \.offset) { _, item in
           if item.dividerBefore { Divider() }
-          Button(item.title, systemImage: item.systemImage, action: item.choose)
+          Button(item.title, systemImage: item.systemImage.symbol, action: item.choose)
         }
       } label: {
         ProfileAvatar(model: model, size: Self.avatarSize)
@@ -442,7 +442,7 @@ struct ProfileLogOutAlerts: ViewModifier {
               .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
           }
           Spacer(minLength: LLA.Space.xs)
-          Image(systemName: "chevron.up.chevron.down")
+          Image(systemName: Glyph.opensProfileMenu.symbol)
             .font(LLAFont.caption).foregroundStyle(LLA.Color.muted)
             .padding(.trailing, -Self.chevronBearing)
         }

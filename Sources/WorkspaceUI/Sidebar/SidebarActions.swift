@@ -29,7 +29,7 @@
         Task { await model.openNewThread() }
       } label: {
         HStack(spacing: metrics.actionMarkGap) {
-          Image(systemName: button.systemImage)
+          Image(systemName: button.systemImage.symbol)
           Text(button.title)
           Spacer(minLength: 0)
           // Named here only: the File menu's command is what answers it.

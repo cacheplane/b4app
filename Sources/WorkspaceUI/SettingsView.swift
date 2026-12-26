@@ -203,7 +203,7 @@ enum SettingsCopy {
       NavigationStack {
         List(SettingsPage.allCases) { page in
           NavigationLink(value: page) {
-            Label(page.title, systemImage: page.systemImage)
+            Label(page.title, systemImage: page.systemImage.symbol)
               .font(LLAFont.body)
               .foregroundStyle(LLA.Color.ink)
               // At accessibility sizes the symbol column left "Connections" a letter-by-letter wrap.
