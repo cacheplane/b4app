@@ -37,6 +37,14 @@ class ScopeTests(unittest.TestCase):
 
     all_jobs = {"apple", "apps", "layout", "runtime", "hub"}
 
+    def test_record_tooling_keeps_lint_and_takes_the_union_with_other_inputs(self):
+        records = ["Scripts/docs-index.sh", "Scripts/check_docs.py", "Scripts/tests/docs-index.bats"]
+        self.assertEqual(scope(records + ["docs/decisions/D-001-test.md"]), set())
+        self.assertEqual(scope(records + ["Hub/Cargo.lock"]), {"hub"})
+        self.assertEqual(scope(records + ["Sources/WorkspaceUI/File.swift"]), {"apple", "apps", "layout"})
+        for path in ["Scripts/check_docs.py.bak", "Scripts/tests/other.bats", "Scripts/build.sh"]:
+            self.assertEqual(scope(records + [path]), self.all_jobs)
+
     def test_a_rename_or_multiple_queued_changes_take_the_union(self):
         self.assertEqual(scope(["Hub/lib.rs", "Sources/WorkspaceUI/x.swift", "Tests/B4Runtime/x"]),
                          self.all_jobs)
