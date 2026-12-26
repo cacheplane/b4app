@@ -51,15 +51,27 @@ import XCTest
   return rect.minY + CGFloat(start) / part.scale...rect.minY + CGFloat(end) / part.scale
 }
 
-/// The share of the pixels inside `rect`, in points, that are plainly different in two screenshots.
-@MainActor func drawnDifference(_ one: XCUIScreenshot, _ other: XCUIScreenshot, in rect: CGRect) -> Double {
-  guard let one = cropped(one, to: rect).cgImage, let other = cropped(other, to: rect).cgImage,
-    let first = rgbaPixels(one), let second = rgbaPixels(other), first.count == second.count
-  else { return 1 }
-  let count = stride(from: 0, to: first.count, by: 4).filter { index in
-    (index...index + 2).contains { abs(Int(first[$0]) - Int(second[$0])) > 40 }
-  }.count
-  return Double(count) / Double(first.count / 4)
+/// Decode one crop per captured frame, after the last screenshot so the sampling cadence stays intact.
+@MainActor func drawnPixels(_ screenshot: XCUIScreenshot, in rect: CGRect) throws -> [UInt8] {
+  let image = try XCTUnwrap(cropped(screenshot, to: rect).cgImage)
+  return try XCTUnwrap(rgbaPixels(image))
+}
+
+/// Share of pixels differing by more than 40 on any RGB channel. Ignore alpha.
+func drawnDifference(_ first: [UInt8], _ second: [UInt8]) -> Double {
+  guard !first.isEmpty, first.count == second.count, first.count.isMultiple(of: 4) else { return 1 }
+  var changed = 0
+  var i = 0
+  while i < first.count {
+    if abs(Int(first[i]) - Int(second[i])) > 40
+      || abs(Int(first[i + 1]) - Int(second[i + 1])) > 40
+      || abs(Int(first[i + 2]) - Int(second[i + 2])) > 40
+    {
+      changed += 1
+    }
+    i += 4
+  }
+  return Double(changed) / Double(first.count / 4)
 }
 
 /// `image` as rows of red, green, blue and alpha bytes.
