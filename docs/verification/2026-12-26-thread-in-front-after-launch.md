@@ -1,0 +1,22 @@
+## 2026-12-26: The iPhone's thread in front after a launch into its Background page
+
+Checked on a Mac running macOS 26.5, in this branch's checkout, on 2026-12-26. The change amends D-353. The layout tests ran against the fixture app on an iPhone 17 Pro Simulator (iOS 26.5). No iPhone, iPad, live provider or hub was involved, and the app itself was not launched. The Mac was shared, at a load average between about 30 and 660.
+
+| Command | Result |
+| --- | --- |
+| `./Scripts/test-ios-layout.sh --without-building` with the two launch tests, main's code | 2 of 2 failed: "The thread does not count as in front", after Back and after a swipe back |
+| The same two tests, with the fix | 2 of 2 passed |
+| `testTheThreadIsInFrontAsTheWindowChangesWidthAfterALaunchIntoItsPage`, with the fix | passed |
+| `BackgroundPageTests`, `TabSwipeTests`, five `CardAnswerLayoutTests` of the covered list, `testOpeningACardAndComingBack`, `testNotificationOpenJourneys`, with the fix | 29 of 29 passed, none skipped |
+| `swift format lint --strict --recursive Sources Tests Apps Package.swift` | clean |
+
+- **Failing first.** On the first run on main's code the swipe test failed on the fault, but the Back test timed out reading the screen before it reached the check (the freeze below). On the second run, with temporary traces in the shell, both failed on the fault. The trace showed Back from the page setting the preferred column to the list while the list still counted as visible, from an `onAppear` at launch with no `onDisappear` after it.
+- **The width test's first version failed,** with the fix, because it expected the thread after the first narrowing. Back from the page leaves the list as the preferred column, so a window that narrows then shows the list; the thread is rightly not in front there. The test now says so. The width test was not run on main's code.
+- **The wide window** is the harness's stand-in on the iPhone Simulator (`regular-width`), not an iPad.
+
+### Found and left alone
+
+- **Opening a failed task's notification can freeze the iPhone app.** With the page pushed as its thread opens, UIKit logs "Observation tracking feedback loop detected" and the main thread is held on "Loading thread…". It is older than this change. Every launch into the page that was counted on main's code looped (5 of 5), and held the main thread from 18 s to 111 s at a load average over 400. In builds with temporary switches and traces, one warm open looped too (19 s, load 142), and launches with the load near 100 were held for about 2 s to 6 s. It did not happen on a plain launch into the thread (2 of 2), when the page was opened 6 s later, or without the thread's pager. The composer's capsule (`GlassComposer`) is redrawn on every turn of the loop. What drives it is not known. On a slow runner it can also fail the tests that open the page this way.
+- **The profile button is missing** from the list after the window goes wide, narrows over a thread, and Back returns to the list. It is there when the window narrows straight to the list. Seen in the harness only.
+
+Not checked: a real iPhone or iPad, a real notification, that a reply is then marked read or its banner held back on screen (both read `isDetailOnScreen`, which is what the tests check), and the Swift package's own tests, which do not build this shell's iOS code.
