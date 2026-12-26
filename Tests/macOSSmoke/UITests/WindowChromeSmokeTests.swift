@@ -2,8 +2,9 @@ import AppKit
 import XCTest
 
 /// The Mac window's three columns (`MacShell`) under real mouse events, in a window and in full screen:
-/// the top rows' buttons, the search, New thread and a card's Hide answer clicks, a divider and an empty stretch of a top row
-/// follow a drag, and a double click there zooms (`docs/superpowers/specs/2026-12-25-mac-window-chrome-design.md`).
+/// the top rows' buttons, the search, New thread and a card's Hide answer clicks, a divider and an empty
+/// stretch of a top row follow a drag, and a double click there zooms
+/// (`docs/superpowers/specs/2026-12-25-mac-window-chrome-design.md`).
 ///
 /// The windows are the suite's desktop size, 1000 by 600 in CI. The widths waited for are
 /// `WindowColumns`' at that size: both sides fit from 960, and the middle keeps 480.
