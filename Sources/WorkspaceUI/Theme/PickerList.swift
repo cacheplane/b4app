@@ -40,8 +40,8 @@ struct PickerSymbol: View {
 
   var body: some View {
     PickerLead {
-      Image(systemName: glyph.symbol).font(.system(size: 13, weight: .regular)).foregroundStyle(
-        LLA.Color.muted)
+      Image(systemName: glyph.symbol).font(.system(size: 13, weight: .regular))
+        .foregroundStyle(LLA.Color.muted)
     }
   }
 }

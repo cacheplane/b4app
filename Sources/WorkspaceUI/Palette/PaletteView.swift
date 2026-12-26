@@ -521,10 +521,9 @@ struct PaletteNotice: View {
               Text(trailing).llaSmallMuted().lineLimit(1)
             }
             if item.isCurrent {
-              Image(systemName: Glyph.tick.symbol).font(.body.weight(.semibold)).foregroundStyle(
-                LLA.Color.ink
-              )
-              .accessibilityHidden(true)
+              Image(systemName: Glyph.tick.symbol).font(.body.weight(.semibold))
+                .foregroundStyle(LLA.Color.ink)
+                .accessibilityHidden(true)
             }
           }
           .padding(.vertical, 6)
