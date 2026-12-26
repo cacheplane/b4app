@@ -7,6 +7,7 @@ setup() {
   export GH_LOG="$BATS_TEST_TMPDIR/gh.log"
   mkdir -p "$REPO/Scripts" "$REPO/docs/decisions" "$REPO/docs/verification" "$FIXTURE" "$BATS_TEST_TMPDIR/bin"
   cp "${DOCS_INDEX_TEST_TARGET:-$BATS_TEST_DIRNAME/../docs-index.sh}" "$REPO/Scripts/docs-index.sh"
+  cp "$BATS_TEST_DIRNAME/../check_docs.py" "$REPO/Scripts/"
   git -C "$REPO" init -q
   git -C "$REPO" config user.email fixture@example.invalid
   git -C "$REPO" config user.name Fixture
@@ -232,4 +233,54 @@ expect_refusal() {
 }
 @test "partial files page output followed by failure emits no candidate" {
   pr 1 1; touch "$FIXTURE/partial-1"; expect_refusal
+}
+
+prepare_records() {
+  cd "$REPO" || return 1
+  touch docs/decisions.md docs/verification.md
+  printf '## 2026-12-25 (original)\n\n- **D-010 Original.**\n' >docs/decisions/D-010-main.md
+  printf '## 2026-12-25 (next)\n\n- **D-020 Next.**\n' >docs/decisions/D-020-tree.md
+  printf '## 2026-12-25: Test\n' >docs/verification/2026-12-25-test.md
+}
+
+@test "check lists the main tree once for all decisions" {
+  prepare_records
+  run env GIT_TRACE="$REPO/trace" bash Scripts/docs-index.sh --check
+  [ "$status" -eq 0 ]
+  [ "$(grep -c 'built-in: git ls-tree' trace)" -eq 1 ]
+}
+
+@test "check accepts a pair already on main and refuses a third or renamed entry" {
+  prepare_records
+  cp docs/decisions/D-010-{main,second}.md
+  git add docs/decisions/D-010-*.md
+  git commit -qm pair
+  git update-ref refs/remotes/origin/main HEAD
+  run bash Scripts/docs-index.sh --check
+  [ "$status" -eq 0 ]
+  cp docs/decisions/D-010-{main,third}.md
+  run bash Scripts/docs-index.sh --check
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"D-010 is used by more than one file"* ]]
+  [[ "$output" == *"D-010 is taken on origin/main"* ]]
+  mv docs/decisions/D-010-main.md .
+  mv docs/decisions/D-010-second.md .
+  run bash Scripts/docs-index.sh --check
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"renumber D-010-third.md"* ]]
+}
+
+@test "check reports malformed records and mismatched numbers in one pass" {
+  prepare_records
+  printf 'bad\n- **D-011 Wrong.**\n' >docs/decisions/D-010-main.md
+  printf '%s\n' '- **D-020 Extra.**' >>docs/decisions/D-020-tree.md
+  printf '## 2026-12-24: Wrong\n' >docs/verification/2026-12-25-test.md
+  touch docs/decisions/D-030-BAD.md
+  run bash Scripts/docs-index.sh --check
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"dated topic heading"* ]]
+  [[ "$output" == *"D-011, not D-010"* ]]
+  [[ "$output" == *"holds 2 top-level"* ]]
+  [[ "$output" == *"2026-12-25: <title>"* ]]
+  [[ "$output" == *"D-030-BAD.md"* ]]
 }
