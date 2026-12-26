@@ -94,8 +94,8 @@
       bitmap(view, scheme: scheme).flatMap { inkColumns(of: $0, in: rect, scale: scale) }
     }
 
-    /// The same for what a hosted view draws, for one the renderer cannot draw (a scroll view).
-    static func inkColumns(of host: NSView, in rect: CGRect) -> ClosedRange<CGFloat>? {
+    /// What a hosted view draws, for one the renderer cannot draw (a scroll view, AppKit's own buttons).
+    private static func bitmap(of host: NSView) -> NSBitmapImageRep? {
       let size = host.bounds.size
       guard
         let rep = NSBitmapImageRep(
@@ -105,7 +105,32 @@
       else { return nil }
       rep.size = size
       host.cacheDisplay(in: host.bounds, to: rep)
-      return inkColumns(of: rep, in: rect, scale: scale)
+      return rep
+    }
+
+    /// `inkColumns` of what a hosted view draws.
+    static func inkColumns(of host: NSView, in rect: CGRect) -> ClosedRange<CGFloat>? {
+      bitmap(of: host).flatMap { inkColumns(of: $0, in: rect, scale: scale) }
+    }
+
+    /// The colours a hosted view draws at `points`, in its own points from its top-left.
+    static func rgb(of host: NSView, at points: [CGPoint]) -> [RGB?] {
+      let rep = bitmap(of: host)
+      return points.map { point in
+        rep?.colorAt(x: Int(point.x * scale), y: Int(point.y * scale)).map(rgb)
+      }
+    }
+
+    /// The darkest colour a hosted view draws inside `rect`.
+    static func darkest(of host: NSView, in rect: CGRect) -> RGB? {
+      guard let rep = bitmap(of: host) else { return nil }
+      var colours: [RGB] = []
+      for x in Int(rect.minX * scale)..<Int(rect.maxX * scale) {
+        for y in Int(rect.minY * scale)..<Int(rect.maxY * scale) {
+          if let colour = rep.colorAt(x: x, y: y) { colours.append(rgb(colour)) }
+        }
+      }
+      return colours.min { $0.red + $0.green + $0.blue < $1.red + $1.green + $1.blue }
     }
 
     private static func inkColumns(

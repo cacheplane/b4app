@@ -298,7 +298,7 @@
 
     private func sidebar(windowWidth: CGFloat) -> some View {
       VStack(spacing: 0) {
-        SidebarTopRow(model: model) { chrome.toggle(.left, windowWidth: windowWidth) }
+        SidebarTopRow { chrome.toggle(.left, windowWidth: windowWidth) }
         SidebarView(model: model)
       }
     }
@@ -348,28 +348,20 @@
 
   // MARK: Top rows
 
-  /// Over the thread list: room for the traffic lights, then view options, new thread and the list's own
-  /// toggle at the end.
+  /// Over the thread list: room for the traffic lights, and the list's own toggle at the end.
   private struct SidebarTopRow: View {
-    let model: WorkspaceModel
     let hide: () -> Void
-    @Environment(\.windowIsFullScreen) private var isFullScreen
 
     var body: some View {
-      HStack(spacing: TopRow.gap) {
-        Spacer(minLength: 0)
-        ForEach(TopBarButton.sidebar, id: \.self) { TopBarButtonView(model: model, button: $0) }
-        SidebarToggle(isShown: true, action: hide)
-      }
-      .padding(.leading, isFullScreen ? TopRow.edge : TopRow.lights)
-      .padding(.trailing, TopRow.edge)
-      .frame(height: TopRow.height)
-      .background { ChromeDragStrip() }
+      SidebarToggle(isShown: true, action: hide)
+        .padding(.trailing, TopRow.toggleInset)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .frame(height: TopRow.height)
+        .background { ChromeDragStrip() }
     }
   }
 
   /// Over the thread: the search, centred on the column, and the toggle of each side that does not show.
-  /// New thread stands beside the list's.
   private struct ThreadTopRow: View {
     let model: WorkspaceModel
     let width: CGFloat
@@ -390,20 +382,18 @@
     var body: some View {
       ZStack {
         if !leftShown {
-          HStack(spacing: TopRow.gap) {
-            SidebarToggle(isShown: false) { toggle(.left) }
-            TopBarButtonView(model: model, button: .newThread)
-          }
-          .padding(.leading, isFullScreen ? TopRow.edge : TopRow.lights)
-          .frame(maxWidth: .infinity, alignment: .leading)
+          SidebarToggle(isShown: false) { toggle(.left) }
+            .padding(.leading, isFullScreen ? TopRow.toggleInset : TopRow.lights)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         CommandCenterButton(model: model)
           .background { CommandCenterAnchorReader(anchor: anchor) }
           .frame(width: searchWidth)
         if !rightShown {
-          InspectorButton(model: model, isOpen: false) { toggle(.right) }
+          let button = InspectorButton(model: model, isOpen: false) { toggle(.right) }
+          button
             .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { inspectorToggle = $0 }
-            .padding(.trailing, TopRow.edge)
+            .padding(.trailing, button.inset)
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
       }

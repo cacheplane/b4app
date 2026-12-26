@@ -22,6 +22,15 @@ struct SidebarMetrics: Equatable, Sendable {
   var emptySpace: CGFloat
   var emptySize: CGFloat
 
+  // MARK: Over the tiles
+
+  /// A notice above the list, and the space under one.
+  var notice: NoticeBox
+  var noticeGap: CGFloat
+  /// The height of New thread and view options, and the space under them. The phone has neither.
+  var actionHeight: CGFloat
+  var actionsGap: CGFloat
+
   // MARK: Tiles
 
   /// From the list's sides to the tiles, between two tiles, and between the tiles and the list.
@@ -122,6 +131,7 @@ struct SidebarMetrics: Equatable, Sendable {
 
   static let mac = SidebarMetrics(
     cardsGap: 8, sectionGap: 14, archivedGap: 24, rowGap: 1, headingSpace: 6, emptySpace: 22, emptySize: 12,
+    notice: NoticeBox(side: 12, padding: 10, radius: 10), noticeGap: 8, actionHeight: 32, actionsGap: 8,
     tilesSide: 12, tilesSpacing: 6, tilesGap: 12, tileRadius: 10,
     tilePadding: EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10), tileLine: nil, tileCount: 18,
     tileCountScale: 1, tileLabel: 10.5, tileLabelScale: 1,
@@ -138,6 +148,7 @@ struct SidebarMetrics: Equatable, Sendable {
 
   static let phone = SidebarMetrics(
     cardsGap: 16, sectionGap: 16, archivedGap: 24, rowGap: 0, headingSpace: 0, emptySpace: 44, emptySize: 14,
+    notice: NoticeBox(side: 0, padding: 16, radius: 0), noticeGap: 0, actionHeight: 0, actionsGap: 0,
     tilesSide: 16, tilesSpacing: 8, tilesGap: 14, tileRadius: 14,
     tilePadding: EdgeInsets(top: 10, leading: 12, bottom: 9, trailing: 12), tileLine: 26, tileCount: 22,
     tileCountScale: 0.7, tileLabel: 12.5, tileLabelScale: 0.7,
@@ -172,6 +183,16 @@ struct SidebarMetrics: Equatable, Sendable {
     let column = LLAFont.monoAdvance((chipSize * scale).rounded(.up))
     return Int(min(room / column, CGFloat(CardContent.phoneChipColumns)))
   }
+}
+
+/// A notice's box: from the column's sides to it, from its sides to what is in it, and its corners.
+struct NoticeBox: Equatable, Sendable {
+  var side: CGFloat
+  var padding: CGFloat
+  var radius: CGFloat
+
+  /// Across the whole column, its words on the page's margin.
+  static let page = NoticeBox(side: 0, padding: LLA.Metrics.margin, radius: 0)
 }
 
 /// The room the list has: on the phone how wide its rows are and what their text has grown by

@@ -165,7 +165,7 @@
         middle: middle.width, leading: TopRow.leading(leftShown: left, fullScreen: false),
         trailing: TopRow.trailing(rightShown: right && width != 900, toggle: 28))
       #expect(abs(search.width - expected) <= 0.5)
-      for id in ["sidebar-toggle", "new-thread-toolbar", "inspector-toggle"] {
+      for id in ["sidebar-toggle", "inspector-toggle"] {
         let button = try #require(window.frame(id), "no \(id)")
         #expect(!button.intersects(search), "\(id) \(button), search \(search)")
         #expect(button.size == CGSize(width: 28, height: 28), "\(id)")
@@ -180,21 +180,25 @@
       let window = Window(model)
       defer { window.close() }
       try await window.until("the columns", left: true, right: true)
-      #expect(window.frame("sidebar-toggle")?.maxX == 240 - TopRow.edge)
-      #expect(window.frame("new-thread-toolbar")?.maxX == 240 - TopRow.edge - 28 - TopRow.gap)
-      #expect(window.frame("view-options")?.maxX == 240 - TopRow.edge - 2 * (28 + TopRow.gap))
-      #expect(window.frame("inspector-toggle")?.maxX == 1300 - TopRow.edge)
+      // Each square reaches past its glyph, which ends on the margin (`SidebarGridTests`).
+      let overhang = TopRow.edge - TopRow.toggleInset
+      #expect(overhang > 0)
+      #expect(window.frame("sidebar-toggle")?.maxX == 240 - TopRow.edge + overhang)
+      #expect(window.frame("inspector-toggle")?.maxX == 1300 - TopRow.edge + overhang)
+      // The list's toggle is alone in its row: New thread and view options are under it.
+      for id in ["new-thread-toolbar", "view-options"] {
+        #expect(window.frame(id)?.minY == TopRow.height, "\(id)")
+      }
       try window.press("sidebar-toggle")
       try await window.until("the closed sidebar", left: false, right: true)
       #expect(window.frame("sidebar-toggle")?.minX == TopRow.lights)
-      #expect(window.frame("new-thread-toolbar")?.minX == TopRow.lights + 28 + TopRow.gap)
       try window.press("inspector-toggle")
       try await window.until("the closed panel", left: false, right: false)
-      #expect(window.frame("inspector-toggle")?.maxX == 1300 - TopRow.edge)
+      #expect(window.frame("inspector-toggle")?.maxX == 1300 - TopRow.edge + overhang)
       await model.disconnect()
     }
 
-    @Test func closingTheSidebarMovesItsButtonsToTheMiddleRow() async throws {
+    @Test func closingTheSidebarMovesItsToggleAloneToTheMiddleRow() async throws {
       let model = try await ListFixture.model()
       let window = Window(model)
       defer { window.close() }
@@ -205,11 +209,14 @@
       try await window.until("the closed sidebar", left: false, right: false)
       let column = try #require(window.frame("thread-column"))
       #expect(column == CGRect(x: 0, y: 0, width: 1300, height: Self.height))
-      for id in ["sidebar-toggle", "new-thread-toolbar"] {
+      for id in ["sidebar-toggle", "command-center"] {
         #expect(column.contains(try #require(window.frame(id))), "\(id)")
       }
       #expect(window.screen.label("sidebar-toggle") == "Show Sidebar")
+      // Nothing else starts a thread by a button here; the File menu's command does.
+      #expect(!window.screen.has("new-thread-toolbar"))
       #expect(!window.screen.has("view-options"))
+      #expect(CommandCatalog.definition(.newThread).shortcut == KeyboardShortcut("n"))
       #expect(!window.screen.has("thread-row"))
       await model.disconnect()
     }
@@ -494,10 +501,20 @@
       try check([
         "view-options", "new-thread-toolbar", "sidebar-toggle", "command-center", "inspector-toggle",
       ])
-      // Left of view options; beside the search; between the pane's title and its toggle.
-      try empty(110)
-      try empty(260)
-      try empty(980)
+      // New thread and view options take a press at their edges too, where AppKit's title bar still is.
+      for id in ["view-options", "new-thread-toolbar"] {
+        let frame = try #require(window.frame(id))
+        for x in [frame.minX + 4, frame.maxX - 4] {
+          for y in [frame.minY + 4, frame.maxY - 4] {
+            let hit = try window.hit(CGPoint(x: x, y: y))
+            #expect(hit is NSControl && hit?.mouseDownCanMoveWindow == false, "\(id) at \(x), \(y)")
+          }
+        }
+      }
+      // Where view options and New thread were; beside the search; between the pane's title and its toggle.
+      for x in [CGFloat(110), 150, 182, 200] { try empty(x) }
+      try empty(255)
+      try empty(985)
       try empty(1200)
       // Each divider is found at its centre over the side's rule, in the top rows too.
       for id in ["sidebar-resize", "inspector-resize"] {
@@ -516,8 +533,9 @@
       try await window.until("the closed sidebar", left: false, right: true)
       try window.press("inspector-toggle")
       try await window.until("the closed panel", left: false, right: false)
-      try check(["sidebar-toggle", "new-thread-toolbar", "command-center", "inspector-toggle"])
-      try empty(200)
+      try check(["sidebar-toggle", "command-center", "inspector-toggle"])
+      // Where New thread was, beside the list's toggle.
+      for x in [CGFloat(122), 134, 146, 200] { try empty(x) }
       try empty(1200)
       try window.press("sidebar-toggle")
       try await window.until("the sidebar", left: true, right: false)

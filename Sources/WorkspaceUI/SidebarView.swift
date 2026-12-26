@@ -2,8 +2,8 @@ import SwiftUI
 import WorkspaceProtocol
 
 /// The sidebar on both platforms: the count tiles and the list under them, from one `SidebarLayout`. On
-/// the Mac, view options and new thread are icon buttons in the row over it (`TopBarButton`, drawn by
-/// `MacShell`), and the profile button is at the bottom. On the iPhone the profile menu leads the
+/// the Mac, new thread and view options are the buttons over the tiles (`SidebarActions`), and the profile
+/// button is at the bottom. On the iPhone the profile menu leads the
 /// navigation bar, the view-options menu and a search button (for the Search sheet) trail it, no title is
 /// drawn, and a "New thread" field sits at the bottom (D-053; the new-thread composer spec, "The iPhone").
 /// No surfaces: Connections, B4 projects, and Diagnostics live in Settings, reached from the profile menu.
@@ -16,10 +16,10 @@ struct SidebarView: View {
   @State private var filter: SidebarFilter?
   /// The collapsed projects (`CollapsedEnvironments`): per window, on this device.
   @SceneStorage("collapsedEnvironments") private var collapsedRaw = ""
+  @Environment(\.sidebarMetrics) private var metrics
   #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.workspaceStatusText) private var statusText
-    @Environment(\.sidebarMetrics) private var metrics
     @Environment(\.horizontalSizeClass) private var sizeClass
     @BodyScale() private var textScale: CGFloat
     /// When the list, or what is around it, last changed, which holds the cards' answers.
@@ -125,28 +125,31 @@ struct SidebarView: View {
   /// stays browsable (M8c; this replaced M8b's empty state).
   @ViewBuilder private var listNotice: some View {
     if let notice = model.accountNotice {
-      AccountNoticeBanner(text: notice) { Task { await model.dismissAccountNotice() } }
+      AccountNoticeBanner(text: notice, box: metrics.notice) { Task { await model.dismissAccountNotice() } }
+        .padding(.bottom, metrics.noticeGap)
     }
     if let notice = model.listNotice {
-      HostNotice(message: notice)
+      HostNotice(message: notice, box: metrics.notice)
         .accessibilityIdentifier(notice.kind == .leftHub ? "host-disconnected" : "host-notice")
+        .padding(.bottom, metrics.noticeGap)
     }
     #if os(iOS)
       if let notice = connectingNotice {
-        HostNotice(message: notice).accessibilityIdentifier("host-connecting")
+        HostNotice(message: notice, box: metrics.notice).accessibilityIdentifier("host-connecting")
       }
     #endif
   }
 
   #if os(macOS)
     // A scroll view and stacks rather than `List`, which the phone's swipes need and the Mac does not.
-    /// The notices, the three count tiles, then the list, which scrolls as one: the error line, the cards,
+    /// The notices, new thread and view options, the three count tiles, then the list, which scrolls as one: the error line, the cards,
     /// then the rows in the chosen arrangement (`SidebarLayout`).
     private func content(_ layout: SidebarLayout) -> some View {
       VStack(alignment: .leading, spacing: 0) {
         listNotice
+        SidebarActions(model: model)
+          .padding(.bottom, metrics.actionsGap)
         SidebarTiles(counts: layout.counts, filter: $filter)
-          .padding(.top, LLA.Space.s)
         ScrollView {
           VStack(alignment: .leading, spacing: 0) {
             SidebarErrorBanner(model: model)
@@ -170,8 +173,9 @@ struct SidebarView: View {
     }
 
     /// The words of what the sidebar draws around the list and can change its place: the two notices and
-    /// the error banner above it, and the footer's notices below. The tiles are not in it: their text is
-    /// one line each, so their height never changes with their counts or the pressed one. A new view above
+    /// the error banner above it, and the footer's notices below. New thread and view options are not
+    /// in it, whose height is one number, nor the tiles: their text is one line each, so their height never
+    /// changes with their counts or the pressed one. A new view above
     /// the list belongs here too. With them, the list's width and whether it is hidden.
     private var aroundTheList: SidebarList.Around {
       SidebarList.Around(
@@ -405,13 +409,16 @@ enum ViewOptions {
 }
 
 /// The list's view options, a menu behind a toolbar button on both platforms (decision 11): Arrange,
-/// "Show archived", and the connection filter. On the Mac it is the top bar's view-options button
-/// (`TopBarButton.viewOptions`), with an "Edit Environment" submenu last that opens an environment's form
+/// "Show archived", and the connection filter. On the Mac it is the square beside
+/// New thread (`SidebarActions`), with an "Edit Environment" submenu last that opens an environment's form
 /// (D-212), the way to one under "Needs you first"; on the iPhone the navigation bar's button, which keeps
 /// Edit Environment at its foot. The items check the stored values; choosing one writes it for every
 /// device.
 struct MoreMenu: View {
   @Bindable var model: WorkspaceModel
+  #if os(macOS)
+    @Environment(\.sidebarMetrics) private var metrics
+  #endif
 
   var body: some View {
     Menu {
@@ -425,9 +432,8 @@ struct MoreMenu: View {
       environmentActions
     } label: {
       #if os(macOS)
-        // Filled and in ink while a connection is picked; "View options" whatever the symbol.
-        TopBarLabel(button: .viewOptions, filtered: model.viewOptionsFiltered)
-          .accessibilityValue(activeFilter ?? "None")
+        // AppKit's menu button keeps only a label's symbol, and no fill, so its face is drawn behind it.
+        Color.clear
       #else
         // Filled while a connection filter narrows the list, as the iPhone's own apps show it.
         Label(
@@ -440,15 +446,34 @@ struct MoreMenu: View {
     }
     .menuIndicator(.hidden)
     #if os(macOS)
-      // The menu's button sizes itself to the symbol; this gives it the other buttons' 28 pt target.
-      .frame(width: TopBarButton.side, height: TopBarButton.side)
-      .contentShape(Rectangle())
+      // AppKit's own, as the top rows' buttons are: a plain one is the hosting view's to answer for, which
+      // lets a press where the title bar would be move the window. Flexible, or it takes its press only
+      // where a symbol would be.
+      .menuStyle(.button)
+      .buttonStyle(.borderless)
+      .buttonSizing(.flexible)
+      .frame(width: metrics.actionHeight, height: metrics.actionHeight)
+      .background { face }
+      .help(TopBarButton.viewOptions.help(entryReason: nil))
       .accessibilityLabel(TopBarButton.viewOptions.accessibilityLabel)
+      .accessibilityValue(activeFilter ?? "None")
       .accessibilityIdentifier(TopBarButton.viewOptions.identifier)
     #else
       .accessibilityIdentifier("sidebar-more")
     #endif
   }
+
+  #if os(macOS)
+    /// The square: its symbol is filled and in ink while a connection is picked.
+    private var face: some View {
+      let face = TopBarButton.viewOptions.face(filtered: model.viewOptionsFiltered)
+      return Image(systemName: face.systemImage)
+        .foregroundStyle(face.isInk ? LLA.Color.ink : LLA.Color.muted)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(LLA.Color.surfaceRaised, in: SidebarActions.shape(metrics))
+        .accessibilityHidden(true)
+    }
+  #endif
 
   private var arrangement: Binding<ViewSettings.Arrangement> {
     Binding(

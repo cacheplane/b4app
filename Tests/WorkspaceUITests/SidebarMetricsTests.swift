@@ -15,6 +15,8 @@ import Testing
 
     #expect(m.tilesSide == 12 && m.tilesSpacing == 6 && m.tilesGap == 12 && m.tileRadius == 10)
     #expect(m.tilePadding == EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10))
+    #expect(m.actionHeight == 32 && m.actionsGap == 8)
+    #expect(m.notice == NoticeBox(side: 12, padding: 10, radius: 10))
     #expect(m.tileCount == 18 && m.tileLabel == 10.5)
 
     #expect(m.fillPadding == -8 && m.contentInset == 8 && m.cardInset == 0)

@@ -114,7 +114,7 @@ public enum LLA {
     public static let tile: CGFloat = 20
   }
 
-  public enum Space {
+  public nonisolated enum Space {
     public static let xs: CGFloat = 4
     public static let s: CGFloat = 8
     public static let m: CGFloat = 12
@@ -123,7 +123,7 @@ public enum LLA {
     public static let xxl: CGFloat = 40
   }
 
-  public enum Metrics {
+  public nonisolated enum Metrics {
     #if os(macOS)
       public static let control: CGFloat = 30
       /// The least height of a tappable row. The Mac draws rows at their content height.

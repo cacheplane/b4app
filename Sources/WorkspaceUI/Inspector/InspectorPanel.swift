@@ -14,6 +14,7 @@
     var body: some View {
       let thread = model.threads.first { $0.id == model.selectedThreadId }
       let pane = InspectorPanes.chosen(paneId, model: model, thread: thread)
+      let toggle = InspectorButton(model: model, isOpen: true, action: hide)
       HStack(spacing: LLA.Space.s) {
         title(pane, thread: thread)
           .font(LLAFont.smallStrong)
@@ -23,12 +24,12 @@
         Spacer(minLength: 0)
         HStack(spacing: TopRow.gap) {
           pane.actions(model: model, thread: thread)
-          InspectorButton(model: model, isOpen: true, action: hide)
+          toggle
         }
         .fixedSize()
       }
       .padding(.leading, LLA.Space.m)
-      .padding(.trailing, TopRow.edge)
+      .padding(.trailing, toggle.inset)
       .frame(height: TopRow.height)
     }
 
@@ -105,6 +106,15 @@
       model.selectedThreadId.map { model.taskBadge(forThread: $0) } ?? .plain
     }
 
+    /// The padding inside the button at each end of a count.
+    private static let countPadding = LLA.Space.xs
+
+    /// From its row's end to the button, which puts what it draws on the margin: the glyph, or the count.
+    var inset: CGFloat {
+      if case .running = badge { return TopRow.edge - Self.countPadding }
+      return TopRow.toggleInset
+    }
+
     static func help(isOpen: Bool) -> String { isOpen ? "Hide Background" : "Show Background" }
 
     var body: some View {
@@ -113,7 +123,7 @@
         TaskBadgeLabel(badge: badge, glyph: Self.glyph)
           .foregroundStyle(isOpen ? LLA.Color.ink : LLA.Color.muted)
           // A square for the glyph; the count widens it.
-          .padding(.horizontal, badge == .plain || badge == .failed ? 0 : LLA.Space.xs)
+          .padding(.horizontal, badge == .plain || badge == .failed ? 0 : Self.countPadding)
           .frame(minWidth: TopBarButton.side, minHeight: TopBarButton.side)
           .contentShape(Rectangle())
       }

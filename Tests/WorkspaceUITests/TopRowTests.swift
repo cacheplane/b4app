@@ -14,19 +14,24 @@ import Testing
       trailing: TopRow.trailing(rightShown: rightShown, toggle: 28))
   }
 
-  @Test func theSearchIsThePalettesWidthWhenTheMiddleHasRoom() {
-    #expect(width(middle: 760, leftShown: true, rightShown: true) == 600)
+  /// As wide as the transcript's column, 24 pt in from the middle's edges.
+  @Test func theSearchIsTheTranscriptsWidth() {
+    #expect(TopRow.searchMax == LLA.Metrics.column)
+    #expect(TopRow.leading(leftShown: true, fullScreen: false) == 24)
+    #expect(TopRow.searchWidth(middle: 660, leading: 24, trailing: 24) == 612)
+    #expect(TopRow.searchWidth(middle: 1200, leading: 24, trailing: 24) == 720)
+    #expect(width(middle: 760, leftShown: true, rightShown: true) == 712)
   }
 
   @Test func theSearchKeepsClearOfTheWiderGroupOnBothSides() {
-    #expect(TopRow.leading(leftShown: false, fullScreen: false) == 160)
-    #expect(TopRow.trailing(rightShown: true, toggle: 28) == 16)
-    #expect(width(middle: 480, leftShown: false, rightShown: true) == 160)
+    #expect(TopRow.leading(leftShown: false, fullScreen: false) == 128)
+    #expect(TopRow.trailing(rightShown: true, toggle: 28) == 24)
+    #expect(width(middle: 480, leftShown: false, rightShown: true) == 224)
   }
 
   @Test func fullScreenGivesBackTheLightsRoom() {
-    #expect(TopRow.leading(leftShown: false, fullScreen: true) == 84)
-    #expect(width(middle: 480, leftShown: false, rightShown: true, fullScreen: true) == 312)
+    #expect(TopRow.leading(leftShown: false, fullScreen: true) == 52)
+    #expect(width(middle: 480, leftShown: false, rightShown: true, fullScreen: true) == 376)
   }
 
   @Test func aHiddenRightSideLeavesRoomForItsToggle() {

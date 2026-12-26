@@ -364,5 +364,215 @@
       #expect(Self.near(ink?.upperBound, Self.width - Self.margin), "\(ink?.upperBound ?? -1)")
       await model.disconnect()
     }
+
+    // MARK: Every width
+
+    /// The narrowest and the widest sidebar (`WindowColumns.leftRange`): the same margins as at 240.
+    @Test(arguments: [CGFloat(220), 400])
+    func theMarginsHoldAtEveryWidth(_ width: CGFloat) async throws {
+      let model = try await ListFixture.model()
+      let edge = width - Self.margin
+      let row = Self.inColumn(
+        SidebarRow(model: model, thread: try Self.thread("unread", in: model)), width: width)
+      let bearing = try Self.ink(of: "Hub", font: Self.title).lowerBound
+      let ink = Self.ink(row, to: width)
+      #expect(Self.near(ink?.lowerBound, Self.margin + bearing), "\(ink?.lowerBound ?? -1)")
+      #expect(Self.near(ink?.upperBound, edge), "\(ink?.upperBound ?? -1)")
+
+      let card = Self.inColumn(
+        SidebarCard(
+          model: model, thread: try Self.thread("asks", in: model), project: nil, content: Self.content,
+          edge: .rest), width: width)
+      let raised = SidebarPixels.RGB(LLA.Palette.surfaceRaised, .dark)
+      let white = SidebarPixels.RGB(red: 255, green: 255, blue: 255)
+      for (x, expected) in [
+        (Self.margin - 0.5, white), (Self.margin + 0.75, raised), (edge - 0.75, raised), (edge + 0.5, white),
+      ] {
+        #expect(
+          SidebarPixels.rgb(of: card, at: CGPoint(x: x, y: 30), scheme: .dark) == expected, "card \(x)")
+      }
+
+      let screen = try await Self.sidebar(model, width: width)
+      defer { screen.close() }
+      try Self.expectBox(
+        from: "new-thread-toolbar", to: "view-options", of: screen, width: width, "the buttons")
+      try Self.expectBox(
+        from: "sidebar-tile-needYou", to: "sidebar-tile-finished", of: screen, width: width, "the tiles")
+      await model.disconnect()
+    }
+
+    /// The whole sidebar, in light.
+    private static func sidebar(_ model: WorkspaceModel, width: CGFloat = width) async throws -> HostedScreen
+    {
+      let screen = HostedScreen(
+        SidebarView(model: model).frame(width: width).environment(SidebarPeek()),
+        size: CGSize(width: width, height: 500))
+      screen.window.appearance = NSAppearance(named: .aqua)
+      try await screen.until("the sidebar") { screen.has("profile-button") && screen.has("view-options") }
+      return screen
+    }
+
+    /// An element's frame from the hosted view's top-left corner.
+    private static func frame(_ id: String, in screen: HostedScreen) throws -> CGRect {
+      let frame = try #require(screen.frame(id), "no \(id)")
+      let window = screen.window.window.frame
+      return CGRect(
+        x: frame.minX - window.minX, y: window.maxY - frame.maxY, width: frame.width, height: frame.height)
+    }
+
+    /// The fill of the box `first` starts on the left margin, and that of the one `last` ends on the right.
+    private static func expectBox(
+      from first: String, to last: String, of screen: HostedScreen, width: CGFloat, _ what: String
+    ) throws {
+      let y = try frame(first, in: screen).midY
+      #expect(abs(try frame(last, in: screen).midY - y) <= 0.5)
+      let points = [margin - 0.5, margin + 0.5, width - margin - 0.5, width - margin + 0.5].map {
+        CGPoint(x: $0, y: y)
+      }
+      let drawn = SidebarPixels.rgb(of: screen.window.host, at: points)
+      #expect(drawn[0] == drawn[3] && drawn[1] == drawn[2] && drawn[0] != drawn[1], "\(what): \(drawn)")
+    }
+
+    // MARK: Notices and the footer
+
+    @Test(arguments: [CGFloat(220), 240, 400])
+    func aNoticesBoxSitsOnBothMargins(_ width: CGFloat) async throws {
+      let model = try await ListFixture.model()
+      model.accountNotice = "That session was left open there."
+      let screen = try await Self.sidebar(model, width: width)
+      defer { screen.close() }
+      try await screen.until("the notice") { screen.has("account-notice") }
+      try Self.expectBox(
+        from: "account-notice", to: "account-notice", of: screen, width: width, "the notice")
+      // It stands clear of the buttons under it.
+      let notice = try Self.frame("account-notice", in: screen)
+      let button = try Self.frame("new-thread-toolbar", in: screen)
+      #expect(button.minY == notice.maxY + 8)
+      await model.disconnect()
+    }
+
+    @Test func aHostNoticesBoxSitsOnBothMargins() throws {
+      let notice = HostNotice(
+        message: HostNoticeMessage(kind: .leftHub, text: "Left"), box: SidebarMetrics.mac.notice
+      ).frame(width: Self.width).background(Color.white)
+      let fill = SidebarPixels.RGB(LLA.Palette.surfaceRaised, .dark)
+      let white = SidebarPixels.RGB(red: 255, green: 255, blue: 255)
+      for (x, expected) in [(11.5, white), (12.5, fill), (227.5, fill), (228.5, white)] {
+        #expect(SidebarPixels.rgb(of: notice, at: CGPoint(x: x, y: 16), scheme: .dark) == expected, "\(x)")
+      }
+    }
+
+    @Test(arguments: [CGFloat(220), 240, 400])
+    func theFooterSitsOnBothMargins(_ width: CGFloat) async throws {
+      let model = try await ListFixture.model()
+      model.logOutFailure = "Hub"
+      let screen = try await Self.sidebar(model, width: width)
+      defer { screen.close() }
+      try await screen.until("the notice") { screen.has("logout-failure") }
+      // The avatar's disc, then the chevrons; short of the column's own edges.
+      func ink(_ id: String) throws -> ClosedRange<CGFloat>? {
+        let line = try Self.frame(id, in: screen)
+        return SidebarPixels.inkColumns(
+          of: screen.window.host,
+          in: CGRect(x: 7, y: line.midY - 5, width: width - 14, height: 10))
+      }
+      let profile = try ink("profile-button")
+      #expect(Self.near(profile?.lowerBound, Self.margin), "\(profile?.lowerBound ?? -1)")
+      #expect(Self.near(profile?.upperBound, width - Self.margin), "\(profile?.upperBound ?? -1)")
+      let text = try Self.frame("logout-failure", in: screen)
+      let notice = SidebarPixels.inkColumns(
+        of: screen.window.host, in: CGRect(x: 7, y: text.maxY - 13, width: width - 14, height: 12))
+      let bearing = try Self.ink(of: "Hub", font: LLAFont.caption).lowerBound
+      #expect(Self.near(notice?.lowerBound, Self.margin + bearing), "\(notice?.lowerBound ?? -1)")
+      #expect(Self.near(notice?.upperBound, width - Self.margin), "\(notice?.upperBound ?? -1)")
+      await model.disconnect()
+    }
+
+    // MARK: Top rows
+
+    /// The window's columns, `middle` wide between the sides that show.
+    private static func shell(
+      _ model: WorkspaceModel, middle: CGFloat, left: Bool, right: Bool, fullScreen: Bool = false
+    ) async throws -> HostedScreen {
+      SidebarState(isOpen: left).save(to: model.preferences)
+      InspectorState(isOpen: right).save(to: model.preferences)
+      let width = middle + (left ? 240 : 0) + (right ? 300 : 0)
+      let screen = HostedScreen(
+        MacShell(model: model).environment(SidebarPeek()).environment(\.windowIsFullScreen, fullScreen),
+        size: CGSize(width: width, height: 600))
+      screen.window.appearance = NSAppearance(named: .aqua)
+      try await screen.until("the columns") {
+        screen.has("sidebar-column") == left && screen.has("inspector-panel") == right
+          && screen.frame("thread-column")?.width == middle && screen.has("command-center")
+      }
+      return screen
+    }
+
+    /// The ink of the button `id` in a top row, across its 28 pt square and a little either side; the lower
+    /// half, under a badge's dot.
+    private static func glyph(_ id: String, in screen: HostedScreen) throws -> ClosedRange<CGFloat>? {
+      let frame = try frame(id, in: screen)
+      #expect(frame.height == 28 && frame.width >= 28, "\(id) \(frame)")
+      return SidebarPixels.inkColumns(
+        of: screen.window.host, in: CGRect(x: frame.minX, y: 26, width: frame.width, height: 12))
+    }
+
+    @Test(arguments: [false, true])
+    func theSidebarTogglesGlyphEndsOnTheMargin(_ fullScreen: Bool) async throws {
+      let model = try await ListFixture.model()
+      let shown = try await Self.shell(model, middle: 900, left: true, right: false, fullScreen: fullScreen)
+      defer { shown.close() }
+      let ink = try Self.glyph("sidebar-toggle", in: shown)
+      #expect(Self.near(ink?.upperBound, 240 - Self.margin), "\(ink?.upperBound ?? -1)")
+      // Hidden, it starts the middle's row: on the margin with no traffic lights, and past them with.
+      let hidden = try await Self.shell(model, middle: 900, left: false, right: false, fullScreen: fullScreen)
+      defer { hidden.close() }
+      if fullScreen {
+        let start = try Self.glyph("sidebar-toggle", in: hidden)?.lowerBound
+        #expect(Self.near(start, Self.margin), "\(start ?? -1)")
+      } else {
+        #expect(try Self.frame("sidebar-toggle", in: hidden).minX == TopRow.lights)
+      }
+      await model.disconnect()
+    }
+
+    /// Open and closed, and under each badge: plain, a failure's dot (which hangs off the glyph) and a count.
+    @Test(arguments: [(0, 0), (0, 1), (2, 0)])
+    func thePanelTogglesGlyphEndsOnTheMargin(_ running: Int, _ failed: Int) async throws {
+      let model = try await ListFixture.model()
+      model.threads = [try Self.thread("busy", running: running, failed: failed, in: model)]
+      model.selectedThreadId = "busy"
+      for open in [true, false] {
+        let screen = try await Self.shell(model, middle: 700, left: false, right: open)
+        defer { screen.close() }
+        // A count's box ends there, as the task marker's does in a row.
+        let count = try Self.ink(of: "2", font: LLAFont.badgeCount).upperBound
+        let after = running > 0 ? LLAFont.monoAdvance(11) - count : 0
+        let edge = screen.window.host.bounds.width - Self.margin - after
+        let ink = try Self.glyph("inspector-toggle", in: screen)
+        #expect(Self.near(ink?.upperBound, edge), "open \(open): \(ink?.upperBound ?? -1) of \(edge)")
+      }
+      await model.disconnect()
+    }
+
+    @Test func theSearchSitsOnTheTranscriptsEdges() async throws {
+      let model = try await ListFixture.model()
+      func search(middle: CGFloat, left: Bool) async throws -> (search: CGRect, toggle: CGRect) {
+        let screen = try await Self.shell(model, middle: middle, left: left, right: true)
+        defer { screen.close() }
+        let column = try Self.frame("thread-column", in: screen).minX
+        return (
+          try Self.frame("command-center", in: screen).offsetBy(dx: -column, dy: 0),
+          try Self.frame("sidebar-toggle", in: screen).offsetBy(dx: -column, dy: 0)
+        )
+      }
+      let narrow = try await search(middle: 660, left: true).search
+      #expect(narrow.minX == 24 && narrow.maxX == 636, "\(narrow)")
+      let wide = try await search(middle: 1000, left: true).search
+      #expect(wide.minX == 140 && wide.maxX == 860, "\(wide)")
+      let hidden = try await search(middle: 900, left: false)
+      #expect(hidden.search.midX == 450 && hidden.search.minX >= hidden.toggle.maxX, "\(hidden)")
+      await model.disconnect()
+    }
   }
 #endif

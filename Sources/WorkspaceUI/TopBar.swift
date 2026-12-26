@@ -1,15 +1,11 @@
 #if os(macOS)
   import SwiftUI
 
-  /// The buttons of the Mac window's top rows beside the two sides' toggles (`MacShell`): view options
-  /// (muted) and new thread (in ink) in the sidebar's row. With the sidebar hidden, new thread moves to
-  /// the middle row. The phone has none of these: its navigation bar and docked "New thread" field stand
-  /// in for them.
+  /// What the two buttons over the Mac sidebar's tiles say and when they are on: new thread (in ink) and
+  /// view options (muted), drawn by `SidebarActions`. With the sidebar hidden neither shows. The phone has
+  /// none of these: its navigation bar and docked "New thread" field stand in for them.
   public enum TopBarButton: Hashable, Sendable {
     case viewOptions, newThread
-
-    /// The sidebar's top row, in order, before its toggle.
-    static let sidebar: [TopBarButton] = [.viewOptions, .newThread]
 
     var title: String {
       switch self {
@@ -21,7 +17,7 @@
     var systemImage: String {
       switch self {
       case .viewOptions: "line.3.horizontal.decrease"
-      case .newThread: "square.and.pencil"
+      case .newThread: "plus"
       }
     }
 
@@ -33,10 +29,10 @@
       }
     }
 
-    /// Each button's square target, in points.
+    /// A top row's button's square target, in points.
     static let side: CGFloat = 28
 
-    /// New thread is the row's one ink button; view options is muted.
+    /// New thread is the one ink button; view options is muted.
     var isInk: Bool { self == .newThread }
 
     /// The symbol and its ink. While a filter is active (`WorkspaceModel.viewOptionsFiltered`), view
@@ -49,11 +45,11 @@
 
     /// What VoiceOver says: the title, whatever the symbol. The symbols carry descriptions of their own
     /// ("filter" for both of view options' faces), which AppKit spoke once a thread was open while the
-    /// label sat only on a wrapper outside the menu's own label; `TopBarLabel` sets this on the symbol.
+    /// menu's own label was the symbol; `MoreMenu` now gives its menu none.
     var accessibilityLabel: String { title }
 
     /// The shortcut, from the command catalog, declared once by the app's File menu (so it works with the sidebar hidden and
-    /// over the palette or the composer); the buttons only name it in their help.
+    /// over the palette or the composer); the button only names it, in its label and its help.
     public var shortcut: KeyboardShortcut? {
       switch self {
       case .viewOptions: nil
@@ -70,53 +66,6 @@
       if self == .newThread, let entryReason { return entryReason }
       guard let shortcut else { return title }
       return "\(title) (\u{2318}\(String(shortcut.key.character).uppercased()))"
-    }
-  }
-
-  /// One top-bar button. View options is the list's view menu (`MoreMenu`); new thread
-  /// opens the composer.
-  struct TopBarButtonView: View {
-    @Bindable var model: WorkspaceModel
-    let button: TopBarButton
-
-    var body: some View {
-      let face = button.face(filtered: model.viewOptionsFiltered)
-      Group {
-        switch button {
-        case .viewOptions:
-          MoreMenu(model: model)
-        case .newThread:
-          Button {
-            Task { await model.openNewThread() }
-          } label: {
-            TopBarLabel(button: button)
-          }
-        }
-      }
-      .buttonStyle(.borderless)
-      .menuStyle(.button)
-      .tint(face.isInk ? LLA.Color.ink : LLA.Color.muted)
-      .disabled(!button.isEnabled(entryReason: model.newThreadEntryReason))
-      .help(button.help(entryReason: model.newThreadEntryReason))
-      .accessibilityLabel(button.accessibilityLabel)
-      .accessibilityIdentifier(button.identifier)
-    }
-  }
-
-  /// A top-bar button's face: its symbol alone, in ink or muted (`TopBarButton.face`).
-  struct TopBarLabel: View {
-    let button: TopBarButton
-    var filtered = false
-
-    var body: some View {
-      let face = button.face(filtered: filtered)
-      Image(systemName: face.systemImage)
-        .foregroundStyle(face.isInk ? LLA.Color.ink : LLA.Color.muted)
-        .frame(width: TopBarButton.side, height: TopBarButton.side)
-        .contentShape(Rectangle())
-        // On the symbol itself, so no host of the button (the menu's) falls back on the
-        // symbol's own description.
-        .accessibilityLabel(button.accessibilityLabel)
     }
   }
 

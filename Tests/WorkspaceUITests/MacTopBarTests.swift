@@ -4,13 +4,12 @@ import WorkspaceProtocol
 
 @testable import WorkspaceUI
 
-/// The buttons of the Mac window's top rows: view options and new thread are icon buttons over the
-/// sidebar, not rows in it. Where they go while the sidebar is hidden is `MacShellTests`'.
+/// What the Mac's New thread and view options say and when they are on; how they are drawn over the
+/// sidebar's tiles is `SidebarActionsTests`'.
 @Suite @MainActor struct MacTopBarTests {
-  @Test func sidebarBarIsViewOptionsThenNewThread() {
-    let bar = TopBarButton.sidebar
-    #expect(bar == [.viewOptions, .newThread])
-    #expect(bar.map(\.systemImage) == ["line.3.horizontal.decrease", "square.and.pencil"])
+  @Test func theButtonsKeepTheirSymbolsAndIdentifiers() {
+    let bar: [TopBarButton] = [.viewOptions, .newThread]
+    #expect(bar.map(\.systemImage) == ["line.3.horizontal.decrease", "plus"])
     #expect(bar.map(\.identifier) == ["view-options", "new-thread-toolbar"])
     // New thread in ink; view options muted.
     #expect(bar.map(\.isInk) == [false, true])
