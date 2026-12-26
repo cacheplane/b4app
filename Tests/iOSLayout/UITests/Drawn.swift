@@ -4,11 +4,25 @@ import XCTest
 ///
 /// UIKit can expose an obscured large title to accessibility even when none of its text is drawn.
 /// Check the title's own screenshot too; geometry and `exists` alone missed the home-screen bug.
-@MainActor func foregroundFraction(_ image: UIImage) -> Double {
+///
+/// `shade` is what a pixel is darker than. The default takes the ink only; `mutedShade` takes the muted
+/// colour of notes and values (0x5D) too, and none of the card's own greys.
+@MainActor func foregroundFraction(_ image: UIImage, darkerThan shade: UInt8 = 80) -> Double {
   guard let image = image.cgImage, let pixels = rgbaPixels(image) else { return 0 }
   let count = stride(from: 0, to: pixels.count, by: 4).filter { index in
     let rgb = pixels[index...index + 2]
-    return rgb.allSatisfy { $0 < 80 }
+    return rgb.allSatisfy { $0 < shade }
+  }.count
+  return Double(count) / Double(image.width * image.height)
+}
+
+let mutedShade: UInt8 = 160
+
+/// The share of `image`'s pixels as red as the light fixture's words of a failure.
+@MainActor func redFraction(_ image: UIImage) -> Double {
+  guard let image = image.cgImage, let pixels = rgbaPixels(image) else { return 0 }
+  let count = stride(from: 0, to: pixels.count, by: 4).filter { index in
+    pixels[index] > 100 && pixels[index + 1] < 100 && pixels[index + 2] < 100
   }.count
   return Double(count) / Double(image.width * image.height)
 }
@@ -51,15 +65,27 @@ import XCTest
   return rect.minY + CGFloat(start) / part.scale...rect.minY + CGFloat(end) / part.scale
 }
 
-/// The share of the pixels inside `rect`, in points, that are plainly different in two screenshots.
-@MainActor func drawnDifference(_ one: XCUIScreenshot, _ other: XCUIScreenshot, in rect: CGRect) -> Double {
-  guard let one = cropped(one, to: rect).cgImage, let other = cropped(other, to: rect).cgImage,
-    let first = rgbaPixels(one), let second = rgbaPixels(other), first.count == second.count
-  else { return 1 }
-  let count = stride(from: 0, to: first.count, by: 4).filter { index in
-    (index...index + 2).contains { abs(Int(first[$0]) - Int(second[$0])) > 40 }
-  }.count
-  return Double(count) / Double(first.count / 4)
+/// Decode one crop per captured frame, after the last screenshot so the sampling cadence stays intact.
+@MainActor func drawnPixels(_ screenshot: XCUIScreenshot, in rect: CGRect) throws -> [UInt8] {
+  let image = try XCTUnwrap(cropped(screenshot, to: rect).cgImage)
+  return try XCTUnwrap(rgbaPixels(image))
+}
+
+/// Share of pixels differing by more than 40 on any RGB channel. Ignore alpha.
+func drawnDifference(_ first: [UInt8], _ second: [UInt8]) -> Double {
+  guard !first.isEmpty, first.count == second.count, first.count.isMultiple(of: 4) else { return 1 }
+  var changed = 0
+  var i = 0
+  while i < first.count {
+    if abs(Int(first[i]) - Int(second[i])) > 40
+      || abs(Int(first[i + 1]) - Int(second[i + 1])) > 40
+      || abs(Int(first[i + 2]) - Int(second[i + 2])) > 40
+    {
+      changed += 1
+    }
+    i += 4
+  }
+  return Double(changed) / Double(first.count / 4)
 }
 
 /// `image` as rows of red, green, blue and alpha bytes.

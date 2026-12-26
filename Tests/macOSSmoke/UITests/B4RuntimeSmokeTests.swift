@@ -228,7 +228,11 @@ final class HistoricalCacheSmokeTests: XCTestCase {
     ).firstMatch
     try requireElement(row, in: app, timeout: 30)
     row.click()
-    try requireElement(app.staticTexts[title], in: app)
+    // The thread's title is the window's own text, whose words are its value, not its label.
+    let shown = app.staticTexts.matching(
+      NSPredicate(format: "label == %@ OR value == %@ OR identifier == %@", title, title, title)
+    ).firstMatch
+    try requireElement(shown, in: app)
     let settled = NSPredicate(format: "value == %@", draft)
     let matchingComposer = app.textViews.matching(identifier: "composer").matching(settled).firstMatch
     try requireElement(matchingComposer, in: app)

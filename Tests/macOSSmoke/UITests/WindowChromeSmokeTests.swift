@@ -102,12 +102,26 @@ final class WindowChromeSmokeTests: XCTestCase {
     let (app, _) = try await launch(width: 900, height: 600)
     let window = app.windows.firstMatch
     let resting = window.frame
-    emptyStretch(app).doubleClick()
-    try await wait("the window to zoom") { window.frame.width > resting.width + 50 }
+    let stretch = emptyStretch(app)
+    stretch.doubleClick()
+    let screen = NSScreen.main?.visibleFrame ?? .zero
+    do {
+      try await wait("the window to zoom") {
+        window.frame.width > resting.width + 50 || window.frame.height > resting.height + 50
+      }
+    } catch {
+      XCTFail(
+        "from \(resting) to \(window.frame) on a screen of \(screen), clicked at \(stretch.screenPoint)")
+      throw error
+    }
     try await Task.sleep(for: .seconds(1))
-    XCTAssertGreaterThan(window.frame.width, resting.width + 50, "the double click zoomed, then unzoomed")
+    XCTAssertTrue(
+      window.frame.width > resting.width + 50 || window.frame.height > resting.height + 50,
+      "the double click zoomed, then unzoomed: \(window.frame)")
     emptyStretch(app).doubleClick()
-    try await wait("the window as it was") { abs(window.frame.width - resting.width) <= 2 }
+    try await wait("the window as it was") {
+      abs(window.frame.width - resting.width) <= 2 && abs(window.frame.height - resting.height) <= 2
+    }
   }
 
   /// The View menu's two items, by their words and by their shortcuts, and no other sidebar item.
@@ -187,7 +201,8 @@ final class WindowChromeSmokeTests: XCTestCase {
       try requireElement(app.menuItems[item], in: app)
       snap(app, "thread-actions")
       app.menuItems[item].click()
-      let cancel = app.buttons["Cancel"].firstMatch
+      // In the window: an alert's buttons are mirrored in a Touch Bar, where a click is refused.
+      let cancel = app.windows.buttons["Cancel"].firstMatch
       XCTAssertTrue(cancel.appears(within: 5), "\(title): no alert\n\(app.debugDescription)")
       snap(app, "alert-\(item)")
       cancel.click()

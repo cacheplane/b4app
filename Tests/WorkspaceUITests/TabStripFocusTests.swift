@@ -112,6 +112,20 @@ import Testing
     #expect(!swipe.lift)
   }
 
+  /// What puts a new thread's keyboard away: a drag down, past the slop, more down than sideways.
+  @Test func onlyADragDownCountsAsDown() {
+    func down(_ moves: [(dx: Double, dy: Double)]) -> [Bool] {
+      var touch = OffStripTouch()
+      return moves.map { touch.movedDown(dx: $0.dx, dy: $0.dy) }
+    }
+    #expect(down([(0, 10), (1, 11), (1, 90)]) == [false, true, false])
+    #expect(down([(9, 12)]) == [true])
+    // Up, or sideways first: turning down later changes nothing.
+    #expect(down([(0, -11), (0, 90)]) == [false, false])
+    #expect(down([(12, 5), (12, 90)]) == [false, false])
+    #expect(down([(-12, 11), (-12, 90)]) == [false, false])
+  }
+
   @Test func theFirstMovePastTheSlopDecides() {
     #expect(read([(9, -11)]).moves == [true])
     #expect(read([(11, -9), (11, -200)]).moves == [false, false])

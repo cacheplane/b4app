@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import Foundation
 import SwiftUI
 import Testing
@@ -103,6 +104,21 @@ private func withEmptyFontBundle(_ check: (Bundle) -> Void) throws {
   @Test func theMediumFaceIsBundledAndRegisters() {
     #expect(LLAFonts.register() == true)
     #expect(LLAFonts.isAvailable(LLAFonts.sansMedium))
+  }
+
+  /// The `/` list's rows are as tall as these say a line is (`SlashHeights`). Every sans face has the
+  /// same line, so Bold Text does not change it.
+  @Test func aLinesHeightIsTheBundledFaces() {
+    #expect(LLAFonts.register() == true)
+    for (face, line) in [
+      (LLAFonts.sansRegular, LLAFont.sansLine), (LLAFonts.sansMedium, LLAFont.sansLine),
+      (LLAFonts.sansSemiBold, LLAFont.sansLine), (LLAFonts.monoRegular, LLAFont.monoLine),
+    ] {
+      #expect(LLAFonts.isAvailable(face), "\(face)")
+      let font = CTFontCreateWithName(face as CFString, 1000, nil)
+      let drawn = (CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font)) / 1000
+      #expect(abs(drawn - line) < 0.001, "\(face): \(drawn)")
+    }
   }
 
   @Test func mediumWeightUsesTheMediumFace() {

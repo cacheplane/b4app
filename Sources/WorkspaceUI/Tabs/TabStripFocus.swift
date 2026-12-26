@@ -75,6 +75,9 @@ struct OffStripTouch: Equatable, Sendable {
     return abs(dy) >= abs(dx)
   }
 
+  /// As `moved`, for a drag down alone: one up or sideways decides the touch and says nothing.
+  mutating func movedDown(dx: Double, dy: Double) -> Bool { moved(dx: dx, dy: dy) && dy > 0 }
+
   /// The finger lifted. True when it never moved past the slop: a tap, or a press, somewhere else.
   mutating func lifted() -> Bool {
     defer { isOpen = false }

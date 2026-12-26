@@ -312,13 +312,7 @@ struct ThreadDetailView: View {
         // A tap on the thread puts the keyboard away, so the strip is one tap from the draft: a drag
         // has nothing to pull on a short transcript, or with a hardware keyboard. The thread's own
         // buttons and links keep their taps.
-        .gesture(
-          TapGesture().onEnded {
-            UIApplication.shared.sendAction(
-              #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-          },
-          isEnabled: composing
-        )
+        .tapPutsKeyboardAway(while: composing)
         .safeAreaBar(edge: .bottom, spacing: 0) {
           VStack(spacing: 0) {
             PageComposer(model: model, previews: previews)

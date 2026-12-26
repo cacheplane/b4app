@@ -117,7 +117,8 @@ nonisolated final class BriefReads: Sendable {
   func add() { count.withLock { $0 += 1 } }
 }
 
-/// The mirror's transport, counting the briefs read through it.
+/// The mirror's transport, counting the briefs read through it. `LAYOUT_UPDATES_THREAD` sends every change of a
+/// thread to another one that does not exist, so the mirror refuses it, naming that one.
 nonisolated final class CountedTransport: LocalThreadTransport {
   private let mirror: any LocalThreadTransport
   private let reads: BriefReads
@@ -132,7 +133,16 @@ nonisolated final class CountedTransport: LocalThreadTransport {
 
   func send(_ line: Data) async throws {
     if line.range(of: Data("\"thread.brief\"".utf8)) != nil { reads.add() }
-    try await mirror.send(line)
+    try await mirror.send(misdirected(line))
+  }
+
+  private func misdirected(_ line: Data) -> Data {
+    guard let id = ProcessInfo.processInfo.environment["LAYOUT_UPDATES_THREAD"],
+      line.range(of: Data("\"thread.update\"".utf8)) != nil
+    else { return line }
+    return Data(
+      String(decoding: line, as: UTF8.self)
+        .replacingOccurrences(of: "\"threadId\":\"thread-1\"", with: "\"threadId\":\"\(id)\"").utf8)
   }
 
   func close() async { await mirror.close() }

@@ -278,7 +278,7 @@ final class ThreadListLayoutTests: XCTestCase {
 
   /// Under Reduce Motion nothing slides: each picture taken as the card goes shows the items under it
   /// where they were or where they end.
-  @MainActor func testHidingACardUnderReduceMotion() {
+  @MainActor func testHidingACardUnderReduceMotion() throws {
     let app = launch(reduceMotion: true)
     XCTAssertTrue(app.descendants(matching: .any)["fixture.reduce-motion"].firstMatch.exists)
     drag(card(app, Self.approve), to: 0.55, .slow)
@@ -296,12 +296,23 @@ final class ThreadListLayoutTests: XCTestCase {
     let during = (0..<12).map { _ in XCUIScreen.main.screenshot() }
     assertHidden(app)
     let after = XCUIScreen.main.screenshot()
-    XCTAssertGreaterThan(drawnDifference(before, after, in: strip), 0.01, "The items moved up")
+    let start = try drawnPixels(before, in: strip)
+    let end = try drawnPixels(after, in: strip)
+    XCTAssertGreaterThan(drawnDifference(start, end), 0.01, "The items moved up")
     for (index, picture) in during.enumerated() {
-      let moved = min(
-        drawnDifference(picture, before, in: strip), drawnDifference(picture, after, in: strip))
+      let frame = try drawnPixels(picture, in: strip)
+      let moved = min(drawnDifference(frame, start), drawnDifference(frame, end))
       XCTAssertLessThan(moved, 0.001, "Picture \(index) shows the items on their way")
     }
+  }
+
+  func testDrawnDifferenceCountsEachChangedPixelOnce() {
+    let black = [UInt8](repeating: 0, count: 16)
+    let pixels: [UInt8] = [40, 40, 40, 255, 41, 90, 100, 0, 0, 41, 0, 0, 0, 0, 41, 0]
+    XCTAssertEqual(drawnDifference(black, pixels), 0.75)
+    XCTAssertEqual(drawnDifference(pixels, black), 0.75)
+    XCTAssertEqual(drawnDifference(black, black), 0)
+    XCTAssertEqual(drawnDifference(black, []), 1)
   }
 
   @MainActor func testAFullSwipeUnderReduceMotion() {
