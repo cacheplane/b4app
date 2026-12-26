@@ -27,9 +27,15 @@ struct SidebarMetrics: Equatable, Sendable {
   /// A notice above the list, and the space under one.
   var notice: NoticeBox
   var noticeGap: CGFloat
-  /// The height of New thread and view options, and the space under them. The phone has neither.
+  /// The height of New thread and view options, and the space under them; then New thread's own: from its
+  /// box to what is in it, from its plus to its words, and the words' and the shortcut's text sizes. The
+  /// phone has neither button.
   var actionHeight: CGFloat
   var actionsGap: CGFloat
+  var actionPadding: CGFloat
+  var actionMarkGap: CGFloat
+  var actionSize: CGFloat
+  var actionShortcutSize: CGFloat
 
   // MARK: Tiles
 
@@ -38,16 +44,20 @@ struct SidebarMetrics: Equatable, Sendable {
   var tilesSpacing: CGFloat
   var tilesGap: CGFloat
   var tileRadius: CGFloat
+  /// The wash over a tile's fill, and over New thread's and view options', under the pointer.
+  var tileHover: Double
   var tilePadding: EdgeInsets
   /// The height of the line with the mark leading and the count trailing; nil where the count follows
   /// the mark, on a line as tall as its text.
   var tileLine: CGFloat?
   /// The count's and the label's text sizes, and how small each is drawn when it does not fit, as a
-  /// share of its size, before it is cut.
+  /// share of its size, before it is cut. With `tileLabelNarrow` the three labels shrink together
+  /// instead, to the first of its sizes they all fit at.
   var tileCount: CGFloat
   var tileCountScale: CGFloat
   var tileLabel: CGFloat
   var tileLabelScale: CGFloat
+  var tileLabelNarrow: [CGFloat]
 
   // MARK: Columns
 
@@ -129,13 +139,19 @@ struct SidebarMetrics: Equatable, Sendable {
   /// Whether a heading always draws its chevron, rather than only under the pointer.
   var chevronStays: Bool
 
+  /// A Mac row's fill reaches past the margin by what its content is in from the fill, so the content is on
+  /// the margin.
+  private static let macRowInset: CGFloat = 8
+
   static let mac = SidebarMetrics(
     cardsGap: 8, sectionGap: 14, archivedGap: 24, rowGap: 1, headingSpace: 6, emptySpace: 22, emptySize: 12,
-    notice: NoticeBox(side: 12, padding: 10, radius: 10), noticeGap: 8, actionHeight: 32, actionsGap: 8,
-    tilesSide: 12, tilesSpacing: 6, tilesGap: 12, tileRadius: 10,
+    notice: NoticeBox(side: LLA.Metrics.sideMargin, padding: 10, radius: 10), noticeGap: 8, actionHeight: 32,
+    actionsGap: 8,
+    actionPadding: 10, actionMarkGap: 8, actionSize: 13, actionShortcutSize: 10.5,
+    tilesSide: LLA.Metrics.sideMargin, tilesSpacing: 6, tilesGap: 12, tileRadius: 10, tileHover: 0.06,
     tilePadding: EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10), tileLine: nil, tileCount: 18,
-    tileCountScale: 1, tileLabel: 10.5, tileLabelScale: 1,
-    fillPadding: -8, cardInset: 0, contentInset: 8, markSlot: 12, markGap: 8,
+    tileCountScale: 1, tileLabel: 10.5, tileLabelScale: 1, tileLabelNarrow: [10, 9.5],
+    fillPadding: -macRowInset, cardInset: 0, contentInset: macRowInset, markSlot: 12, markGap: 8,
     cardRadius: 10, cardPadding: 10, cardGap: 6, cardShowsMark: false, cardShowsTasks: true, headerLine: 18,
     askSize: 11.5, askLine: 16, askSpacing: 2,
     projectSize: 10.5, projectLine: 14, projectSpacing: 2,
@@ -149,9 +165,10 @@ struct SidebarMetrics: Equatable, Sendable {
   static let phone = SidebarMetrics(
     cardsGap: 16, sectionGap: 16, archivedGap: 24, rowGap: 0, headingSpace: 0, emptySpace: 44, emptySize: 14,
     notice: NoticeBox(side: 0, padding: 16, radius: 0), noticeGap: 0, actionHeight: 0, actionsGap: 0,
-    tilesSide: 16, tilesSpacing: 8, tilesGap: 14, tileRadius: 14,
+    actionPadding: 0, actionMarkGap: 0, actionSize: 0, actionShortcutSize: 0,
+    tilesSide: 16, tilesSpacing: 8, tilesGap: 14, tileRadius: 14, tileHover: 0,
     tilePadding: EdgeInsets(top: 10, leading: 12, bottom: 9, trailing: 12), tileLine: 26, tileCount: 22,
-    tileCountScale: 0.7, tileLabel: 12.5, tileLabelScale: 0.7,
+    tileCountScale: 0.7, tileLabel: 12.5, tileLabelScale: 0.7, tileLabelNarrow: [],
     fillPadding: 16, cardInset: 16, contentInset: 12, markSlot: 14, markGap: 9,
     cardRadius: 18, cardPadding: 12, cardGap: 10, cardShowsMark: true, cardShowsTasks: false, headerLine: 22,
     askSize: 15, askLine: 20, askSpacing: 4,
@@ -235,4 +252,6 @@ final class ChipWidth {
 extension EnvironmentValues {
   /// The numbers the thread list draws by.
   @Entry var sidebarMetrics: SidebarMetrics = .current
+  /// How often a relative time in the thread list is read again; only a test gives another.
+  @Entry var listMinute: TimeInterval = 60
 }

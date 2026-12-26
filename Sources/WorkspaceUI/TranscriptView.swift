@@ -310,6 +310,16 @@ private struct StreamFollower: View {
   }
 }
 
+extension View {
+  /// On the transcript's edges: the page's margin in from each side, and no wider than its column, which is
+  /// centred where there is more room.
+  func transcriptColumn() -> some View {
+    padding(.horizontal, LLA.Metrics.margin)
+      .frame(maxWidth: LLA.Metrics.column, alignment: .leading)
+      .frame(maxWidth: .infinity)
+  }
+}
+
 /// The transcript's rows, without the scroll view around them (so a test can measure them).
 struct TranscriptContent: View {
   let detail: ThreadDetail
@@ -324,10 +334,8 @@ struct TranscriptContent: View {
     // partway up it with the later messages never laid out, and a short thread could stop following
     // its stream. Every drawn row is laid out, and `DenseTranscript.window` bounds how many there are.
     VStack(alignment: .leading, spacing: LLA.Space.l) { rows }
-      .padding(.horizontal, LLA.Metrics.margin)
       .padding(.vertical, LLA.Metrics.margin)
-      .frame(maxWidth: LLA.Metrics.column, alignment: .leading)
-      .frame(maxWidth: .infinity)
+      .transcriptColumn()
   }
 
   /// Each turn's work folds into a line, an ended turn's open steps settle, and its note goes with it.

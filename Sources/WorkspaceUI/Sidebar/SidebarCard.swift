@@ -203,6 +203,8 @@ struct SidebarCard: View {
     /// The pressed button's answer is still awaited.
     var awaitsAnswer = false
     var label: String
+    /// What the label was made of, when the card had anything to say.
+    var given: CardContent?
     var selected: Bool
     var asksForAttention: Bool
     var arrival: Arrival?
@@ -233,14 +235,18 @@ struct SidebarCard: View {
       content: content, refusal: refusal,
       buttons: Self.drawn(content.buttons, model: model, held: answersHeld, pressed: pressed),
       awaitsAnswer: Self.awaitsAnswer(pressed, model: model),
-      // The list's own words are in the row's label already, and are not spoken twice.
-      label: Self.accessibilityLabel(
-        model: model, thread: thread, content: given ?? .fallback(reason: model.reasonLine(for: thread)),
-        refusal: refusal),
+      label: label(saying: given, refusal: refusal), given: given,
       selected: model.selectedThreadId == thread.id, asksForAttention: model.cardAsksForAttention(thread),
       arrival: model.arrival(for: thread)?.shown(by: presence))
     face.look = look
     return look
+  }
+
+  /// The list's own words are in the row's label already, and are not spoken twice.
+  private func label(saying given: CardContent?, refusal: ControlState?) -> String {
+    Self.accessibilityLabel(
+      model: model, thread: thread, content: given ?? .fallback(reason: model.reasonLine(for: thread)),
+      refusal: refusal)
   }
 
   /// What a card given nothing to say draws: the list's own words, and where no time is drawn the state's
@@ -258,9 +264,8 @@ struct SidebarCard: View {
     let shape = RoundedRectangle(cornerRadius: metrics.cardRadius, style: .continuous)
     let look = look()
     let content = look.content
-    // The phone's time is relative to `model.now()`, which nothing announces, so the card is read again
-    // every minute. The Mac's card draws no time.
-    TimelineView(.periodic(from: .now, by: 60)) { _ in
+    let timed = !presence.covered && SpokenLabel.isTimed(thread, in: model, metrics)
+    DrawsTime {
       VStack(alignment: .leading, spacing: 0) {
         if let project {
           Text(project)
@@ -320,7 +325,10 @@ struct SidebarCard: View {
     .accessibilityElement(children: .ignore)
     .accessibilityAddTraits(look.selected ? [.isButton, .isSelected] : .isButton)
     .accessibilityIdentifier("thread-card")
-    .accessibilityLabel(look.label)
+    .modifier(
+      SpokenLabel(
+        label: { timed ? label(saying: look.given, refusal: look.refusal) : look.label }, timed: timed)
+    )
     .accessibilityAction { open() }
     // The Mac's card has its Hide button in place of the menu's Hide card.
     .threadRowActions(

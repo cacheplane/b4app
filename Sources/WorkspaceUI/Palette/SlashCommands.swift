@@ -588,13 +588,13 @@ enum SlashKey: Equatable {
   /// Return: pick the selected row.
   case choose
 
-  /// From SwiftUI's key press (the phone's text field). Shift-Return is a new line, never a pick.
+  /// From SwiftUI's key press (the phone's text field). Return is not here: it reaches that field as a
+  /// submit too, which offers `.choose` itself.
   init?(_ press: KeyPress) {
     switch press.key {
     case .upArrow: self = .up
     case .downArrow: self = .down
     case .escape: self = .escape
-    case .return where !press.modifiers.contains(.shift): self = .choose
     default: return nil
     }
   }

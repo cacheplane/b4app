@@ -15,10 +15,14 @@ import Testing
 
     #expect(m.tilesSide == 12 && m.tilesSpacing == 6 && m.tilesGap == 12 && m.tileRadius == 10)
     #expect(m.tilePadding == EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10))
-    #expect(m.actionHeight == 32 && m.actionsGap == 8)
+    #expect(m.actionHeight == 32 && m.actionsGap == 8 && m.actionPadding == 10 && m.actionMarkGap == 8)
+    #expect(m.actionSize == 13 && m.actionShortcutSize == 10.5)
     #expect(m.notice == NoticeBox(side: 12, padding: 10, radius: 10))
-    #expect(m.tileCount == 18 && m.tileLabel == 10.5)
+    #expect(m.tileCount == 18 && m.tileLabel == 10.5 && m.tileHover == 0.06)
+    #expect(m.tileLabelNarrow == [10, 9.5])
 
+    // What is in a row is on the margin: its fill reaches past it by the row's own inset.
+    #expect(m.fillPadding == -m.contentInset)
     #expect(m.fillPadding == -8 && m.contentInset == 8 && m.cardInset == 0)
     #expect(m.markSlot == 12 && m.markGap == 8)
 
@@ -46,6 +50,8 @@ import Testing
     #expect(m.cardInset + m.cardPadding == 28 && m.fillPadding + m.contentInset == 28)
     #expect(m.tilesSide + m.tilePadding.leading == 28)
     #expect(28 + m.markSlot + m.markGap == 51)
+    // A tile there does not answer the pointer, and its label shrinks alone.
+    #expect(m.tileHover == 0 && m.tileLabelNarrow.isEmpty && m.tileLabelScale == 0.7)
     // Across the whole screen, its words on the phone's page margin. `NoticeBox.page` says the same there;
     // in this process it is the Mac's page.
     #expect(m.notice == NoticeBox(side: 0, padding: 16, radius: 0) && m.noticeGap == 0)

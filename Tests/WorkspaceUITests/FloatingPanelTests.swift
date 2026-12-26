@@ -297,17 +297,18 @@
       #expect(near.x > home.x + 4 && near.x < home.x + 8 && near.y == home.y - 140)
       // Near where it opens, from a diagonal: home.
       #expect(panel.snap(CGPoint(x: home.x + 25, y: home.y - 25)) == home)
-      // Left on the line down the middle, lower: it stays there.
-      panel.setFrameOrigin(panel.snap(CGPoint(x: home.x - 2, y: home.y - 150)))
+      // Left on the line down the middle, lower: it stays there. On a screen as low as CI's there are 119 pt
+      // under the panel, and one left lower is brought back whenever the window is laid out.
+      panel.setFrameOrigin(panel.snap(CGPoint(x: home.x - 2, y: home.y - 110)))
       panel.dragEnded()
       try await settle()
       #expect(abs(panel.frame.origin.x - home.x) < 0.5)
-      #expect(abs(panel.frame.origin.y - home.y + 150) < 0.5)
+      #expect(abs(panel.frame.origin.y - home.y + 110) < 0.5)
       // Far away it stays, until a double click on a drag area.
-      panel.setFrameOrigin(CGPoint(x: home.x - 260, y: home.y - 150))
+      panel.setFrameOrigin(CGPoint(x: home.x - 160, y: home.y - 110))
       panel.dragEnded()
       try await settle()
-      #expect(abs(panel.frame.origin.x - home.x + 260) < 0.5)
+      #expect(abs(panel.frame.origin.x - home.x + 160) < 0.5)
       panel.resetRequested()
       try await settle()
       #expect(abs(panel.frame.origin.x - home.x) < 0.5)

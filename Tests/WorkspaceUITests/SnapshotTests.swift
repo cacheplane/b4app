@@ -1538,8 +1538,8 @@ private final class BackgroundWindow: NSWindow {
   }
 
   /// The whole Mac window at each width, with every pair of wanted sides that draws differently there: under
-  /// 960 pt both do not fit, and wanting both is wanting the left. The traffic lights are the system's and
-  /// are not drawn.
+  /// 960 pt both do not fit, and wanting both is wanting the left. Each with a thread open and with the
+  /// new-thread screen. The traffic lights are the system's and are not drawn.
   @Test(arguments: [740.0, 900, 960, 1200, 1800])
   func macWindowAtEachWidth(_ width: Double) async throws {
     #if os(macOS)
@@ -1558,15 +1558,25 @@ private final class BackgroundWindow: NSWindow {
       await model.openThread(id: "tasks")
       try #require(model.detail?.backgroundTasks.count == 7)
       let size = CGSize(width: width, height: 760)
-      for (left, right) in [(true, true), (true, false), (false, true), (false, false)] {
-        if left, right, !WindowColumns.fitsBoth(width) { continue }
-        SidebarState(isOpen: left).save(to: model.preferences)
-        InspectorState(isOpen: right).save(to: model.preferences)
-        let sides = left ? (right ? "both" : "left") : (right ? "right" : "none")
-        try await render(
-          "macWindow-\(Int(width))-\(sides)", size: size, window: CGSize(width: width, height: 900)
-        ) { MacShell(model: model) }
+      func pictures(_ name: String) async throws {
+        for (left, right) in [(true, true), (true, false), (false, true), (false, false)] {
+          if left, right, !WindowColumns.fitsBoth(width) { continue }
+          SidebarState(isOpen: left).save(to: model.preferences)
+          InspectorState(isOpen: right).save(to: model.preferences)
+          let sides = left ? (right ? "both" : "left") : (right ? "right" : "none")
+          try await render(
+            "\(name)-\(Int(width))-\(sides)", size: size, window: CGSize(width: width, height: 900)
+          ) { MacShell(model: model) }
+        }
       }
+      try await pictures("macWindow")
+      // The new-thread screen, whose composer has all four menus: a long folder, and the longest permission.
+      await model.openNewThread()
+      let draft = model.newThreadDraft
+      draft.chooseFolder("/Users/brian/repos/a-long-folder-name-for-the-marketing-site")
+      draft.selectRuntime(connectionId: "c2", model: nil)
+      draft.selectPermission("bypassPermissions")
+      try await pictures("macWindowNew")
       await model.disconnect()
     #endif
   }
