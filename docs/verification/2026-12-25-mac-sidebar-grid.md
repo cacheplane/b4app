@@ -106,3 +106,5 @@ Run on `367a4a1e`, which holds D-364, D-365 and the polish together:
 | `./Scripts/test-ios-layout.sh` | Passed, 90 tests, none skipped |
 
 Not run on this code: the smoke journeys (CI runs them on the pull request) and the timing suite. Nobody has looked at this build on a real screen.
+
+After the rebase onto main at `c0a19875`, the package tests were run again: 897 storage and coordinator tests, 74 discovery and preview, and 3,213 others passed. The first discovery run failed one test, `knownWriterSurvivesPreviewShutdownTimeout`, on a Mac with a load average near 250; it passed alone and again with its batch. The app builds and the iOS layout tests were not repeated after the rebase.
