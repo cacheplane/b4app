@@ -74,3 +74,5 @@ The lines above that say no journey has run were true on this Mac, which asks fo
 - **Twenty hosted measurements were off by half a point to a point at 1x.** The tests were wrong in each case: the hosted window now renders at an explicit scale on a screen of its own, the margins are held at 1x and 2x, and the tolerance is one device pixel. At 1x the toggles' glyphs end one pixel past the margin.
 
 Real clicks on New thread, a card's Hide, both toggles, the search, the dividers and the thread's menu passed there. Nobody has yet looked at the pull request's last build on a real screen; the owner's hand check was of the build before these fixes.
+
+**The merge queue then failed one journey.** Its first run of pull request 432 passed 14 of 15: `HistoricalCacheSmokeTests` pressed the transcript's activity line right after a scroll and the line stayed closed. The cause was not proven; the journey now presses again when nothing opened, and looks further down for the opened step. The pull request merged on 2026-12-26 with that change.
