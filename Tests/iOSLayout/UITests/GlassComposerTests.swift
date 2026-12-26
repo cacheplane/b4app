@@ -1,4 +1,5 @@
 import XCTest
+import notify
 
 /// The iPhone's composer is Liquid Glass (D-288): a glass capsule holding the draft and its round
 /// control. In a thread a glass ＋ beside it holds the model and the permission. On a new thread there is no
@@ -288,9 +289,6 @@ final class GlassComposerTests: XCTestCase {
 
   // MARK: A long `/` list
 
-  /// What stands under the rows inside the list's card: a hairline and the footer.
-  private static let slashFooter: CGFloat = 41
-
   /// Every row of the `/` list by its label, with its frame, in one look.
   @MainActor private func slashRows(_ app: XCUIApplication) -> [(label: String, frame: CGRect)] {
     guard let list = try? app.descendants(matching: .any)["slash-completions"].snapshot() else { return [] }
@@ -303,18 +301,26 @@ final class GlassComposerTests: XCTestCase {
     return rows
   }
 
+  @MainActor private func slashRow(_ app: XCUIApplication, _ label: String) -> XCUIElement {
+    app.buttons.matching(NSPredicate(format: "identifier == 'slash-row' AND label == %@", label)).firstMatch
+  }
+
   /// Scrolls the list towards its end (`by` negative) or its start until every row named has been wholly in
-  /// `room`, looking once at each stop. Gives the rows that never were, when the list goes no further.
+  /// `room`, looking once at each stop. Gives the rows that never were, when the list goes no further. With
+  /// `whole` false a row's middle is enough: where one row fills the room, a stop is seldom just at one.
   @MainActor private func unreached(
-    _ labels: [String], in room: CGRect, by step: CGFloat, _ app: XCUIApplication
+    _ labels: [String], in room: CGRect, whole: Bool = true, by step: CGFloat, _ app: XCUIApplication
   ) -> [String] {
     var left = labels
     var top = CGFloat.nan
     var stuck = 0
     while true {
       let rows = slashRows(app)
-      for row in rows where row.frame.minY >= room.minY - 0.5 && row.frame.maxY <= room.maxY + 0.5 {
-        left.removeAll { $0 == row.label }
+      for row in rows {
+        let seen = whole ? row.frame.minY...row.frame.maxY : row.frame.midY...row.frame.midY
+        if seen.lowerBound >= room.minY - 0.5 && seen.upperBound <= room.maxY + 0.5 {
+          left.removeAll { $0 == row.label }
+        }
       }
       let now = rows.first?.frame.minY ?? .nan
       stuck = abs(now - top) < 1 ? stuck + 1 : 0
@@ -329,46 +335,95 @@ final class GlassComposerTests: XCTestCase {
     }
   }
 
+  /// The room the rows of the list's card have: over its footer and below the navigation bar.
+  @MainActor private func slashRoom(_ app: XCUIApplication, _ card: CGRect) -> CGRect {
+    // The footer's words stand in its middle, over the card's bottom edge and under a hairline.
+    let words = app.descendants(matching: .any)["slash-context"].firstMatch.frame
+    let top = max(card.minY, app.navigationBars.firstMatch.frame.maxY)
+    let bottom = 2 * words.midY - card.maxY - 1
+    return CGRect(x: card.minX, y: top, width: card.width, height: bottom - top)
+  }
+
+  /// "/" typed in the field, which has the cursor. Gives the list's card.
+  @MainActor private func typeSlash(_ app: XCUIApplication, _ name: String, line: UInt = #line) -> CGRect {
+    editor(app).typeText("/")
+    let list = app.descendants(matching: .any)["slash-completions"]
+    XCTAssertTrue(list.appears(within: 10), name, line: line)
+    let card = settledFrame(list)
+    shot(app, "slash-long-\(name)")
+    return card
+  }
+
+  /// A thread's field, tapped, with the keyboard up and at rest.
+  @MainActor private func writeInThread(_ app: XCUIApplication, _ name: String) {
+    XCTAssertTrue(app.navigationBars.staticTexts["Fix the login bug"].appears(within: 60), name)
+    XCTAssertTrue(hittable(editor(app)), name)
+    editor(app).tap()
+    XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "The keyboard is up: \(name)")
+    _ = settledFrame(editor(app))
+  }
+
+  /// The card is exactly as wide as the composer it stands over, 16 pt from each side of the screen. Its rows
+  /// stand one under the other inside it, each tall enough to tap, and nothing is drawn over the edges of one
+  /// that is wholly in `room`: words taller or wider than their row leave dark marks there.
+  @MainActor private func checkSlashList(
+    _ app: XCUIApplication, _ card: CGRect, room: CGRect, _ name: String, line: UInt = #line
+  ) {
+    let edge = (app.frame.width - 375) / 2
+    XCTAssertEqual(card.minX, edge + 16, accuracy: 0.5, "\(name): the card's side", line: line)
+    XCTAssertEqual(card.maxX, edge + 375 - 16, accuracy: 0.5, "\(name): the card's side", line: line)
+    let rows = slashRows(app)
+    let screenshot = app.screenshot()
+    for (row, next) in zip(rows, rows.dropFirst()) {
+      XCTAssertLessThanOrEqual(row.frame.maxY, next.frame.minY + 0.5, "\(name): \(row.label)", line: line)
+    }
+    for (label, frame) in rows {
+      XCTAssertGreaterThanOrEqual(frame.height, 44, "\(name): \(label)", line: line)
+      XCTAssertGreaterThanOrEqual(frame.minX, card.minX, "\(name): \(label)", line: line)
+      XCTAssertLessThanOrEqual(frame.maxX, card.maxX, "\(name): \(label)", line: line)
+      guard room.insetBy(dx: 0, dy: -0.5).contains(frame) else { continue }
+      let inside = frame.insetBy(dx: 4, dy: 2)
+      for strip in [
+        CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: 2),
+        CGRect(x: frame.minX, y: inside.maxY, width: frame.width, height: 2),
+        CGRect(x: frame.minX, y: frame.minY, width: 4, height: frame.height),
+        CGRect(x: inside.maxX, y: frame.minY, width: 4, height: frame.height),
+      ] {
+        XCTAssertEqual(
+          foregroundFraction(cropped(screenshot, to: strip), darkerThan: mutedShade), 0,
+          "\(name): words over an edge of \(label)", line: line)
+      }
+    }
+  }
+
   /// With more commands than there is room for over the field, the keyboard up, on a 375 pt phone: the list
   /// stays below the navigation bar, every command can be scrolled wholly into it, and the
   /// first can be tapped after the last has been.
   @MainActor func testALongSlashListScrollsInTheRoomOverTheField() {
-    for (name, screen, size, own) in [
-      ("new-thread", "model-picker", nil, 3), ("new-thread-ax", "model-picker", Self.largestText, 3),
-      ("thread", "detail", nil, 6),
-    ] as [(String, String, String?, Int)] {
-      let app = launch(screen, size: size, extra: ["LAYOUT_WIDTH": "375", "LAYOUT_COMMANDS": "12"])
-      if screen == "detail" {
-        XCTAssertTrue(app.navigationBars.staticTexts["Fix the login bug"].appears(within: 60), name)
-      } else {
-        newThread(app)
-      }
-      XCTAssertTrue(hittable(editor(app)), name)
-      editor(app).tap()
-      XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "The keyboard is up: \(name)")
-      editor(app).typeText("/")
-      let list = app.descendants(matching: .any)["slash-completions"]
-      XCTAssertTrue(list.appears(within: 10), name)
-      let card = settledFrame(list)
-      shot(app, "slash-long-\(name)")
+    for (name, screen, own) in [("new-thread", "model-picker", 3), ("thread", "detail", 6)] {
+      let app = launch(screen, extra: ["LAYOUT_WIDTH": "375", "LAYOUT_COMMANDS": "12"])
+      if screen == "detail" { writeInThread(app, name) } else { newThread(app) }
+      let card = typeSlash(app, name)
+      let room = slashRoom(app, card)
       let labels = slashRows(app).map(\.label)
       XCTAssertEqual(labels.count, own + 12, "\(name): \(labels)")
-      let bar = app.navigationBars.firstMatch.frame.maxY
-      let room = CGRect(
-        x: card.minX, y: bar, width: card.width, height: card.maxY - Self.slashFooter - bar)
       XCTAssertLessThanOrEqual(card.maxY, editor(app).frame.minY, name)
+      checkSlashList(app, card, room: room, name)
+      // At a standard text size a row is one line, 44 pt tall, and the footer 40.
+      for row in slashRows(app) {
+        XCTAssertEqual(row.frame.height, 44, accuracy: 0.5, "\(name): \(row.label)")
+      }
+      XCTAssertEqual(card.maxY - room.maxY, 41, accuracy: 0.5, "\(name): the hairline and the footer")
       // Down to the last command, and back up to the first. A stop moves less than the rows seen whole.
       let step = min(room.height * 0.4, room.height - 44)
       XCTAssertEqual(unreached(labels, in: room, by: -step, app), [], "\(name): out of reach in \(room)")
-      func row(_ label: String) -> XCUIElement {
-        app.buttons.matching(NSPredicate(format: "identifier == 'slash-row' AND label == %@", label))
-          .firstMatch
-      }
-      XCTAssertTrue(hittable(row(labels[labels.count - 1])), "\(name): the last can be tapped")
+      XCTAssertTrue(hittable(slashRow(app, labels[labels.count - 1])), "\(name): the last can be tapped")
       XCTAssertEqual(unreached([labels[0]], in: room, by: step, app), [], "\(name): back to the first")
-      XCTAssertGreaterThanOrEqual(list.frame.minY, bar - 0.5, "The list stays below the bar: \(name)")
+      XCTAssertGreaterThanOrEqual(
+        app.descendants(matching: .any)["slash-completions"].frame.minY,
+        app.navigationBars.firstMatch.frame.maxY - 0.5, "The list stays below the bar: \(name)")
       // The first command lists its values.
-      row(labels[0]).tap()
+      slashRow(app, labels[0]).tap()
       let commands = app.buttons.matching(
         NSPredicate(format: "identifier == 'slash-row' AND label BEGINSWITH '/'"))
       XCTAssertTrue(commands.firstMatch.disappears(within: 10), "\(name): \(labels[0]) was taken")
@@ -376,6 +431,436 @@ final class GlassComposerTests: XCTestCase {
       shot(app, "slash-long-\(name)-values")
       app.terminate()
     }
+  }
+
+  /// The list's card clears the navigation bar and the field, the field clears the keyboard, and the list's
+  /// heading and first row are whole in it.
+  @MainActor private func checkListLeavesTheField(
+    _ app: XCUIApplication, _ card: CGRect, heading: String, _ name: String, line: UInt = #line
+  ) {
+    let list = app.descendants(matching: .any)["slash-completions"]
+    shot(app, "slash-field-\(name)")
+    let bar = app.navigationBars.firstMatch.frame.maxY
+    let field = editor(app).frame
+    let words = app.descendants(matching: .any)["slash-context"].firstMatch.frame
+    // The footer can say the same words, and it stands lower.
+    let title =
+      list.staticTexts.matching(NSPredicate(format: "label == %@", heading)).allElementsBoundByIndex
+      .map(\.frame).min { $0.minY < $1.minY } ?? .null
+    let first = slashRows(app).first?.frame ?? .null
+    let found = "\(name): bar \(bar), card \(card), heading \(title), row \(first), field \(field)"
+    XCTAssertGreaterThanOrEqual(card.minY, bar - 0.5, "Under the bar: \(found)", line: line)
+    XCTAssertLessThanOrEqual(card.maxY, field.minY, "Over the field: \(found)", line: line)
+    XCTAssertLessThanOrEqual(
+      field.maxY, app.keyboards.firstMatch.frame.minY, "Under the keyboard: \(found)", line: line)
+    XCTAssertGreaterThanOrEqual(title.minY, card.minY, "The heading: \(found)", line: line)
+    XCTAssertLessThanOrEqual(title.maxY, first.minY + 0.5, "The heading: \(found)", line: line)
+    XCTAssertLessThanOrEqual(
+      first.maxY, 2 * words.midY - card.maxY - 0.5, "The first row: \(found)", line: line)
+  }
+
+  /// What the new-thread screen's elements are called, in the order they are read.
+  @MainActor private func readingOrder(_ app: XCUIApplication) -> [String] {
+    guard let screen = try? app.descendants(matching: .any)["new-thread"].firstMatch.snapshot() else {
+      return []
+    }
+    var names: [String] = []
+    func walk(_ element: XCUIElementSnapshot) {
+      if !element.identifier.isEmpty { names.append(element.identifier) }
+      element.children.forEach(walk)
+    }
+    walk(screen)
+    return names
+  }
+
+  /// A thread the mirror does not hold, which a pick then fails on (`LAYOUT_UPDATES_THREAD`).
+  private static let gone = "that was removed on another device a while ago"
+
+  /// The largest text size, which leaves the list the least room; `SlashListTests` checks how the heights add
+  /// up. A new thread's choices step aside while the list shows, since it lists them too, so there is room
+  /// for it and the field. A row is as tall as its words, and every command can be scrolled to. A tap beside the
+  /// list puts the keyboard away and leaves the list, with the choices under the field. When it closes the
+  /// choices are back where they were. Then the list in a thread, and a pick that fails.
+  @MainActor func testTheSlashListAtTheLargestText() {
+    let app = newThreadOverTabs(
+      size: Self.largestText,
+      extra: ["LAYOUT_WIDTH": "375", "LAYOUT_COMMANDS": "2", "LAYOUT_UPDATES_THREAD": Self.gone])
+    defer { app.terminate() }
+    let keyboard = settledFrame(app.keyboards.firstMatch).minY
+    let order = readingOrder(app)
+    let place = app.buttons["picker-place"].frame
+    XCTAssertEqual(order.filter(Self.choices.contains), Self.choices)
+    let list = app.descendants(matching: .any)["slash-completions"]
+    let card = typeSlash(app, "new-thread-ax5")
+    checkListLeavesTheField(app, card, heading: "New thread", "The commands")
+    for id in Self.choices { XCTAssertFalse(app.buttons[id].exists, "\(id) steps aside") }
+    checkKeyboardStays(app, at: keyboard, "The list opened")
+    // The room holds any one row whole, and each can be scrolled into it.
+    let room = slashRoom(app, card)
+    let rows = checkStackedRows(app, card, room: room, count: 3 + 2, "The commands")
+    let labels = rows.map(\.label)
+    XCTAssertEqual(
+      unreached(labels, in: room, whole: false, by: -room.height * 0.8, app), [], "Out of reach in \(room)")
+    checkSlashList(app, card, room: room, "The commands, at their end")
+    let last = slashRow(app, labels.last ?? "")
+    XCTAssertTrue(hittable(last), "The last can be tapped")
+    checkKeyboardStays(app, at: keyboard, "The list scrolled")
+    // Another list starts at its top, with its first row clear of the navigation bar. One scrolled by less than
+    // the bar covers is the hard one: its first row is then in the card, and under the bar.
+    editor(app).typeText("t")
+    XCTAssertTrue(slashRow(app, labels[0]).disappears(within: 10), "Narrowed")
+    let narrowed = slashRows(app)
+    XCTAssertEqual(narrowed.count, 2)
+    drag(point(app, room.midX, room.midY), 0, -60)
+    XCTAssertLessThan(
+      slashRows(app).first?.frame.minY ?? .nan, (narrowed.first?.frame.minY ?? .nan) - 20, "It scrolls")
+    editor(app).typeText(XCUIKeyboardKey.delete.rawValue)
+    XCTAssertTrue(slashRow(app, labels[0]).appears(within: 10), "All again")
+    XCTAssertEqual(
+      settledFrame(slashRow(app, labels[0])).minY, rows[0].frame.minY, accuracy: 0.5, "From the top again")
+    checkTapBesideTheList(app, card)
+    writeAgain(app)
+    // A command's values are a list too.
+    editor(app).typeText("model")
+    XCTAssertTrue(last.disappears(within: 10), "Narrowed to one")
+    XCTAssertEqual(editor(app).value as? String, "/model", "The cursor is back after the draft")
+    app.buttons["slash-choose"].tap()
+    XCTAssertTrue(slashRow(app, "Codex \u{00B7} Default, Current").appears(within: 10), "The values")
+    checkListLeavesTheField(app, settledFrame(list), heading: "Choose runtime and model", "The values")
+    // The runtime and the model have a line each, in the title's size: one name alone takes less.
+    let astra = slashRow(app, "Codex \u{00B7} GPT-6.3-Astra")
+    XCTAssertGreaterThan(astra.frame.height, 110, "\(astra.frame)")
+    for id in Self.choices { XCTAssertFalse(app.buttons[id].exists, "\(id), values") }
+    // A message closes it: the choices are back where they were, in their order.
+    editor(app).typeText("a")
+    XCTAssertTrue(list.disappears(within: 10))
+    XCTAssertTrue(app.buttons["picker-permission"].appears(within: 10), "The choices are back")
+    XCTAssertEqual(settledFrame(app.buttons["picker-place"]).minY, place.minY, accuracy: 0.5)
+    XCTAssertEqual(readingOrder(app), order)
+    checkKeyboardStays(app, at: keyboard, "The list closed")
+    // The cursor never left the field.
+    editor(app).typeText("b")
+    XCTAssertEqual(editor(app).value as? String, "ab")
+    let words = headline(app)
+    point(app, words.midX, words.midY).tap()
+    expectKeyboardDown(app, "The headline")
+    XCTAssertTrue(hittable(app.buttons["send"]) && app.buttons["send"].isEnabled, "Send can be pressed")
+    app.buttons["send"].tap()
+    XCTAssertTrue(
+      app.descendants(matching: .any)["new-thread-status"].firstMatch.appears(within: 10), "Send works")
+    XCTAssertFalse(app.keyboards.firstMatch.exists, "Send leaves the keyboard down")
+    openThread(app)
+    let whole = typeSlash(app, "thread-ax5")
+    XCTAssertLessThanOrEqual(whole.maxY, editor(app).frame.minY, "Over a thread's field")
+    let first = checkStackedRows(app, whole, room: slashRoom(app, whole), count: 6 + 2, "In a thread")[0]
+    XCTAssertGreaterThanOrEqual(
+      first.frame.minY, app.navigationBars.firstMatch.frame.maxY - 0.5, "The first row under the bar")
+    XCTAssertTrue(hittable(slashRow(app, first.label)), "The first can be tapped")
+    checkFailedPick(app, "ax5")
+  }
+
+  /// From the new-thread screen, its keyboard on its way out, to thread-1 by its tab, with the cursor in the
+  /// field.
+  @MainActor private func openThread(_ app: XCUIApplication) {
+    XCTAssertTrue(hittable(app.buttons["tab-thread-1"]), "The tab")
+    app.buttons["tab-thread-1"].tap()
+    writeInThread(app, "thread-1")
+  }
+
+  /// The rows of a list whose parts stand one under the other: the command has a line, and its title another,
+  /// and any one of them fits in `room`. Gives them.
+  @MainActor private func checkStackedRows(
+    _ app: XCUIApplication, _ card: CGRect, room: CGRect, count: Int, _ name: String, line: UInt = #line
+  ) -> [(label: String, frame: CGRect)] {
+    let rows = slashRows(app)
+    XCTAssertEqual(rows.count, count, "\(name): \(rows.map(\.label))", line: line)
+    for row in rows {
+      XCTAssertGreaterThan(row.frame.height, 80, "\(name): \(row.label)", line: line)
+      XCTAssertLessThanOrEqual(row.frame.height, room.height, "\(name): \(row.label)", line: line)
+    }
+    checkSlashList(app, card, room: room, name, line: line)
+    return rows
+  }
+
+  /// A tap beside the `/` list puts the keyboard away and leaves the list, as in a thread, with the choices
+  /// under the field.
+  @MainActor private func checkTapBesideTheList(
+    _ app: XCUIApplication, _ card: CGRect, line: UInt = #line
+  ) {
+    point(app, card.minX - 10, card.midY).tap()
+    expectKeyboardDown(app, "Beside the list", line: line)
+    checkTabsUnderTheChoices(app, line: line)
+    let list = app.descendants(matching: .any)["slash-completions"]
+    XCTAssertTrue(list.exists, "The list stays", line: line)
+    for id in Self.choices { XCTAssertTrue(hittable(app.buttons[id]), id, line: line) }
+    XCTAssertLessThanOrEqual(settledFrame(list).maxY, editor(app).frame.minY, line: line)
+    shot(app, "slash-keyboard-down")
+  }
+
+  /// At the largest standard text size a value too long for its row is cut: it never makes the card wider than
+  /// the field. The list keeps its own scrolling and taps, and a tap beside it puts the keyboard away. Then a
+  /// pick that fails in a thread.
+  @MainActor func testTheSlashListAtTheLargestStandardText() {
+    let app = newThreadOverTabs(
+      size: Self.largestStandardText,
+      extra: [
+        "LAYOUT_WIDTH": "375", "LAYOUT_COMMANDS": "12", "LAYOUT_LONG_PLACE": "1",
+        "LAYOUT_UPDATES_THREAD": Self.gone,
+      ])
+    defer { app.terminate() }
+    chooseEnvironment(app)
+    XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "The sheet gives the keyboard back")
+    let keyboard = settledFrame(app.keyboards.firstMatch).minY
+    let card = typeSlash(app, "long-value")
+    let room = slashRoom(app, card)
+    let first = slashRows(app).first
+    XCTAssertEqual(first?.label.contains("customer-portal-billing-service"), true, "Spoken whole")
+    checkSlashList(app, card, room: room, "A long value")
+    let inside = point(app, room.midX, room.midY)
+    drag(inside, 0, -80)
+    XCTAssertLessThan(
+      slashRows(app).first?.frame.minY ?? .nan, (first?.frame.minY ?? .nan) - 20, "The list scrolls")
+    checkKeyboardStays(app, at: keyboard, "The list scrolled up")
+    drag(inside, 0, 120)
+    checkKeyboardStays(app, at: keyboard, "The list scrolled down")
+    app.descendants(matching: .any)["slash-context"].firstMatch.tap()
+    expectKeyboardStays(app, at: keyboard, "The footer")
+    checkTapBesideTheList(app, card)
+    openThread(app)
+    _ = typeSlash(app, "thread-xxxl")
+    checkFailedPick(app, "xxxl")
+  }
+
+  /// A pick that failed says so in the footer: where there is no room for both, in place of what Return does.
+  /// The thread's list shows, for "/".
+  @MainActor private func checkFailedPick(_ app: XCUIApplication, _ look: String) {
+    let list = app.descendants(matching: .any)["slash-completions"]
+    editor(app).typeText("perm")
+    app.buttons["slash-choose"].tap()
+    // A tap, never an arrow key: that is a hardware keyboard's, and the one on screen goes away for it and
+    // comes back under the next tap.
+    let readOnly = app.buttons.matching(
+      NSPredicate(format: "identifier == 'slash-row' AND label BEGINSWITH 'Read only'")
+    ).firstMatch
+    XCTAssertTrue(hittable(readOnly), look)
+    readOnly.tap()
+    let failure = list.staticTexts["Thread \(Self.gone) does not exist."].firstMatch
+    XCTAssertTrue(failure.appears(within: 10), "\(look): the failure")
+    let card = settledFrame(list)
+    shot(app, "slash-failure-\(look)")
+    let words = app.descendants(matching: .any)["slash-context"].firstMatch.frame
+    XCTAssertGreaterThan(words.width, card.width * 0.75, "\(look): \(words) in \(card)")
+    XCTAssertGreaterThanOrEqual(words.minX, card.minX, look)
+    XCTAssertLessThanOrEqual(words.maxX, card.maxX, look)
+    let screenshot = app.screenshot()
+    XCTAssertGreaterThan(redFraction(cropped(screenshot, to: words)), 0.02, "\(look): drawn")
+    // What Return does gives way to them on the screen, and is still there for VoiceOver, after them.
+    let footer = CGRect(x: card.minX + 1, y: words.minY, width: card.width - 2, height: words.height)
+    XCTAssertEqual(
+      foregroundFraction(cropped(screenshot, to: footer)), 0, "\(look): only the failure")
+    // In one look: a query for each label took seconds.
+    var spoken: [String] = []
+    func walk(_ element: XCUIElementSnapshot) {
+      spoken.append(element.label)
+      element.children.forEach(walk)
+    }
+    if let list = try? list.snapshot() { walk(list) }
+    let said = spoken.lastIndex(of: "Thread \(Self.gone) does not exist.")
+    let hint = spoken.lastIndex { $0.hasPrefix("Use Read only") }
+    XCTAssertNotNil(hint, "\(look): \(spoken)")
+    XCTAssertLessThan(said ?? .max, hint ?? 0, "\(look): \(spoken)")
+    // The row that failed is still whole over it.
+    XCTAssertLessThanOrEqual(readOnly.frame.maxY, words.minY, "\(look): \(readOnly.frame) over \(words)")
+    XCTAssertGreaterThanOrEqual(readOnly.frame.minY, card.minY, look)
+    XCTAssertGreaterThanOrEqual(card.minY, app.navigationBars.firstMatch.frame.maxY - 0.5, look)
+    XCTAssertLessThanOrEqual(card.maxY, editor(app).frame.minY, look)
+  }
+
+  // MARK: Putting a new thread's keyboard away
+
+  /// The new-thread screen over two open tabs, the keyboard up.
+  @MainActor private func newThreadOverTabs(
+    size: String? = nil, extra: [String: String] = [:]
+  ) -> XCUIApplication {
+    let app = launch(
+      "new-thread", size: size, extra: ["LAYOUT_TABS": "thread-1,thread-2"].merging(extra) { $1 })
+    newThread(app)
+    return app
+  }
+
+  @MainActor private func headline(_ app: XCUIApplication) -> CGRect {
+    app.staticTexts["Let's get started"].frame
+  }
+
+  @MainActor private func point(_ app: XCUIApplication, _ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+    app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+  }
+
+  /// The middle of the empty space, between the navigation bar, or a notice under it, and the headline.
+  @MainActor private func emptySpace(_ app: XCUIApplication) -> XCUICoordinate {
+    let notice = app.descendants(matching: .any)["host-notice"].firstMatch
+    let top = notice.exists ? notice.frame.maxY : app.navigationBars.firstMatch.frame.maxY
+    return point(app, app.frame.midX, (top + headline(app).minY) / 2)
+  }
+
+  @MainActor private func drag(
+    _ from: XCUICoordinate, _ dx: CGFloat, _ dy: CGFloat, _ velocity: XCUIGestureVelocity = .slow
+  ) {
+    from.press(
+      forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: dx, dy: dy)), withVelocity: velocity,
+      thenHoldForDuration: 0)
+  }
+
+  /// The keyboard has gone, and the open tabs show.
+  @MainActor private func expectKeyboardDown(_ app: XCUIApplication, _ step: String, line: UInt = #line) {
+    XCTAssertTrue(app.keyboards.firstMatch.disappears(within: 10), "\(step): the keyboard goes", line: line)
+    let strip = app.descendants(matching: .any)["tab-strip"].firstMatch
+    XCTAssertTrue(strip.appears(within: 10), "\(step): the tabs show", line: line)
+  }
+
+  /// The open tabs are at rest under the row of choices, on the screen.
+  @MainActor private func checkTabsUnderTheChoices(_ app: XCUIApplication, line: UInt = #line) {
+    let tabs = settledFrame(app.descendants(matching: .any)["tab-strip"].firstMatch)
+    XCTAssertLessThanOrEqual(app.buttons["picker-permission"].frame.maxY, tabs.minY, line: line)
+    XCTAssertLessThanOrEqual(tabs.maxY, app.frame.maxY, line: line)
+  }
+
+  /// The keyboard is where it was, in one look. Nothing but the field raises it again, so after several touches
+  /// `expectKeyboardStays` waits once for them all, for one still on its way out.
+  @MainActor private func checkKeyboardStays(
+    _ app: XCUIApplication, at top: CGFloat, _ step: String, line: UInt = #line
+  ) {
+    let keyboard = app.keyboards.firstMatch
+    XCTAssertTrue(keyboard.exists, "\(step): the keyboard stays", line: line)
+    guard keyboard.exists else { return }
+    XCTAssertEqual(keyboard.frame.minY, top, accuracy: 0.5, step, line: line)
+    XCTAssertFalse(app.descendants(matching: .any)["tab-strip"].exists, step, line: line)
+  }
+
+  /// The keyboard is where it was a second later, too: one on its way out still exists for a moment.
+  @MainActor private func expectKeyboardStays(
+    _ app: XCUIApplication, at top: CGFloat, _ step: String, line: UInt = #line
+  ) {
+    pause(afterLookStartedAt: .now, atLeast: 1)
+    checkKeyboardStays(app, at: top, step, line: line)
+  }
+
+  /// A tap on the field brings the keyboard back. On its middle by position: `tap()` on the element itself
+  /// puts the cursor before the draft, where a finger there puts it after.
+  @MainActor private func writeAgain(_ app: XCUIApplication, _ step: String = "", line: UInt = #line) {
+    editor(app).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "A tap on the field \(step)", line: line)
+    _ = settledFrame(editor(app))
+  }
+
+  /// Opens the permission's menu and taps beside it, on the empty space.
+  @MainActor private func leaveMenu(_ app: XCUIApplication, _ step: String, line: UInt = #line) {
+    XCTAssertTrue(hittable(app.buttons["picker-permission"]), step, line: line)
+    app.buttons["picker-permission"].tap()
+    let option = item(app, "Full access")
+    XCTAssertTrue(hittable(option), step, line: line)
+    point(app, 40, app.navigationBars.firstMatch.frame.maxY + 40).tap()
+    XCTAssertTrue(option.disappears(within: 10), step, line: line)
+  }
+
+  /// The names of the field's VoiceOver actions, read now: the harness counts its answers, and this waits for
+  /// the next one.
+  @MainActor private func fieldActions(_ app: XCUIApplication, line: UInt = #line) -> String {
+    let answer = app.descendants(matching: .any)["fixture.field-actions"].firstMatch
+    func count() -> Int { answer.exists ? Int(answer.label.prefix { $0 != ":" }) ?? 0 : 0 }
+    let before = count()
+    notify_post("com.cacheplane.b4app.layout.read-field-actions")
+    let deadline = Date.now.addingTimeInterval(10)
+    while count() == before, Date.now < deadline { pause(afterLookStartedAt: .now, atLeast: 0.1) }
+    XCTAssertGreaterThan(count(), before, "The harness answers", line: line)
+    let actions = answer.label
+    XCTAssertFalse(actions.contains("no field"), "The harness finds the field: \(actions)", line: line)
+    return actions
+  }
+
+  /// A tap on the empty space or the headline puts the keyboard away and keeps the draft, and so do a drag down
+  /// from either, a drag so short that it is a tap, and an action on the field for VoiceOver, there only while
+  /// the field has the cursor. A longer drag up or sideways, or one that starts on the notice, the field or a
+  /// choice, does not, nor does a menu left by a tap beside it. The menus and the "Start in" sheet leave it down
+  /// too. The field brings it back, and a swipe right is still Back.
+  @MainActor func testATapOrADragDownPutsTheNewThreadsKeyboardAway() {
+    // Once a folder is chosen, with a line at the top that its Mac is offline.
+    let app = newThreadOverTabs(extra: ["LAYOUT_NOTICE": "host-offline"])
+    defer { app.terminate() }
+    editor(app).typeText("Hello")
+    shot(app, "new-thread-keyboard-up")
+    emptySpace(app).tap()
+    expectKeyboardDown(app, "The empty space")
+    checkTabsUnderTheChoices(app)
+    XCTAssertEqual(editor(app).value as? String, "Hello", "The draft stays")
+    shot(app, "new-thread-keyboard-down")
+    var actions = fieldActions(app)
+    XCTAssertFalse(actions.contains("Hide keyboard"), actions)
+    choose(app, "Read only", from: "picker-permission")
+    expect(app, ["No folder", "Codex, Default", "Read only"], "A choice with the keyboard down")
+    chooseEnvironment(app)
+    let notice = app.descendants(matching: .any)["host-notice"].firstMatch
+    XCTAssertTrue(notice.appears(within: 10))
+    pause(afterLookStartedAt: .now, atLeast: 1)
+    expectKeyboardDown(app, "The menu and the sheet leave the keyboard down")
+    writeAgain(app)
+    editor(app).typeText("!")
+    XCTAssertEqual(editor(app).value as? String, "Hello!", "The cursor is back after the draft")
+
+    // What leaves it up.
+    let top = settledFrame(app.keyboards.firstMatch).minY
+    // On the notice's upper half. Its background, and so its frame, goes on up under the navigation bar, and
+    // SwiftUI gives the empty space the touches up to about 15 pt over it.
+    let onNotice = notice.frame.maxY - 26
+    XCTAssertGreaterThan(onNotice, app.navigationBars.firstMatch.frame.maxY, "Under the bar")
+    let line = point(app, notice.frame.midX, onNotice)
+    line.tap()
+    checkKeyboardStays(app, at: top, "A tap on the notice")
+    drag(line, 0, 60, .default)
+    checkKeyboardStays(app, at: top, "Down from the notice")
+    let space = emptySpace(app)
+    let words = headline(app)
+    let onHeadline = point(app, words.midX, words.midY)
+    for (from, dx, dy, step) in [
+      (space, -60, 5, "Sideways"), (onHeadline, -150, 10, "Sideways on the headline"),
+      (onHeadline, 0, -60, "Up"),
+      (editor(app).coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5)), 0, 60, "From the field"),
+    ] as [(XCUICoordinate, CGFloat, CGFloat, String)] {
+      drag(from, dx, dy, .default)
+      checkKeyboardStays(app, at: top, step)
+    }
+    let permission = app.buttons["picker-permission"].frame
+    drag(point(app, permission.midX, permission.midY), 0, 60)
+    // The drag may open the menu, and on a slow runner late: this is also the time a keyboard on its way out
+    // after any touch above would need.
+    let open = item(app, "Read only")
+    if open.appears(within: 2) {
+      open.tap()
+      XCTAssertTrue(open.disappears(within: 10))
+    }
+    checkKeyboardStays(app, at: top, "From a choice")
+    // Taking from a menu with the keyboard up is `testNewThreadComposerShowsItsChoices`'.
+    leaveMenu(app, "A menu left")
+    expectKeyboardStays(app, at: top, "A menu left")
+
+    // What puts it away. A finger that hardly moves is a tap, as in a thread, whichever way it went: the drags
+    // down are longer than that. `testTheSlashListAtTheLargestText` taps the headline.
+    actions = fieldActions(app)
+    XCTAssertTrue(actions.contains("Hide keyboard"), actions)
+    for (step, away) in [
+      ("VoiceOver's action", { notify_post("com.cacheplane.b4app.layout.run-hide-keyboard") }),
+      ("A tap that slid up", { self.drag(space, 0, -15) }),
+      ("A tap that slid sideways", { self.drag(onHeadline, -15, 0) }),
+      ("Down from the headline", { self.drag(onHeadline, 0, 100) }),
+      ("Down from the empty space", { self.drag(space, 10, 150) }),
+    ] as [(String, () -> Void)] {
+      away()
+      expectKeyboardDown(app, step)
+      writeAgain(app, "after: \(step)")
+    }
+    XCTAssertEqual(editor(app).value as? String, "Hello!", "The draft stays")
+    swipeBack(app, fromX: app.frame.width * 0.15, y: words.midY)
+    XCTAssertTrue(app.buttons["new-thread-dock"].appears(within: 10), "A swipe right goes back")
   }
 
   @MainActor func testLargestTextKeepsControlsHittable() {

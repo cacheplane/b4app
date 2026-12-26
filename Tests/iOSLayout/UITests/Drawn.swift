@@ -4,11 +4,25 @@ import XCTest
 ///
 /// UIKit can expose an obscured large title to accessibility even when none of its text is drawn.
 /// Check the title's own screenshot too; geometry and `exists` alone missed the home-screen bug.
-@MainActor func foregroundFraction(_ image: UIImage) -> Double {
+///
+/// `shade` is what a pixel is darker than. The default takes the ink only; `mutedShade` takes the muted
+/// colour of notes and values (0x5D) too, and none of the card's own greys.
+@MainActor func foregroundFraction(_ image: UIImage, darkerThan shade: UInt8 = 80) -> Double {
   guard let image = image.cgImage, let pixels = rgbaPixels(image) else { return 0 }
   let count = stride(from: 0, to: pixels.count, by: 4).filter { index in
     let rgb = pixels[index...index + 2]
-    return rgb.allSatisfy { $0 < 80 }
+    return rgb.allSatisfy { $0 < shade }
+  }.count
+  return Double(count) / Double(image.width * image.height)
+}
+
+let mutedShade: UInt8 = 160
+
+/// The share of `image`'s pixels as red as the light fixture's words of a failure.
+@MainActor func redFraction(_ image: UIImage) -> Double {
+  guard let image = image.cgImage, let pixels = rgbaPixels(image) else { return 0 }
+  let count = stride(from: 0, to: pixels.count, by: 4).filter { index in
+    pixels[index] > 100 && pixels[index + 1] < 100 && pixels[index + 2] < 100
   }.count
   return Double(count) / Double(image.width * image.height)
 }

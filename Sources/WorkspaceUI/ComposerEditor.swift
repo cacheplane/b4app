@@ -10,6 +10,8 @@
     let onSlashKey: ((SlashKey) -> Bool)?
     /// See `ComposerField.onReturn`.
     let onReturn: () -> Void
+    /// What VoiceOver's "Hide keyboard" does, offered while the draft has the cursor; nil offers none.
+    var hideKeyboard: (() -> Void)?
 
     /// A vertical text field: it grows a line at a time to three, then scrolls, with no inner inset,
     /// so its text sits exactly at the padding above. The on-screen Return adds a line. A hardware
@@ -39,6 +41,9 @@
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .accessibilityLabel(placeholder)
+      .accessibilityActions {
+        if focused.wrappedValue, let hideKeyboard { Button("Hide keyboard", action: hideKeyboard) }
+      }
       .accessibilityIdentifier("composer")
     }
   }
