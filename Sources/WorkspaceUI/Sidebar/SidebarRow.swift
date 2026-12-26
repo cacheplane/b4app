@@ -232,19 +232,34 @@ struct SidebarRow: View {
   #endif
 }
 
-/// A row's line or a card, read again every minute where it draws a time (`SidebarMetrics.showsTime`): the
-/// time is relative to `model.now()`, which nothing announces.
+/// A row's line, a card or a heading's time, read again every minute where it draws a time
+/// (`SidebarMetrics.showsTime`): the time is relative to `model.now()`, which nothing announces. Under a
+/// thread it is not, and the list's return reads it at once.
 struct DrawsTime<Content: View>: View {
   @ViewBuilder let content: () -> Content
   @Environment(\.sidebarMetrics) private var metrics
   @Environment(\.listMinute) private var minute
+  @Environment(\.listPresence) private var presence
 
   var body: some View {
     if metrics.showsTime {
-      TimelineView(.periodic(from: .now, by: minute)) { _ in content() }
+      TimelineView(ListMinutes(start: .now, minute: minute, stopped: presence.covered)) { _ in content() }
     } else {
       content()
     }
+  }
+}
+
+/// Every minute from `start`, or `start` alone. One type for both, so what a timeline draws stays the same
+/// view when its minutes stop and go on.
+struct ListMinutes: TimelineSchedule {
+  let start: Date
+  let minute: TimeInterval
+  let stopped: Bool
+
+  func entries(from date: Date, mode: Mode) -> PrefixSequence<PeriodicTimelineSchedule.Entries> {
+    PeriodicTimelineSchedule(from: start, by: minute).entries(from: date, mode: mode)
+      .prefix(stopped ? 1 : .max)
   }
 }
 
