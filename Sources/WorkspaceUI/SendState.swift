@@ -814,8 +814,15 @@ extension WorkspaceModel {
       if error.code == .staleRuntimeRequest {
         settleAnswer(requestId: id, target: target, quiet: true)
       } else {
-        answerStates[id] = SendRules.control(error, now: now())
+        refuseAnswer(requestId: id, SendRules.control(error, now: now()))
       }
     }
+  }
+
+  /// Keeps on the request why the owner's answer was not taken, and speaks the words its cards draw. Both
+  /// ways to answer end here and no view posts them, so they are heard once however many cards show them.
+  func refuseAnswer(requestId id: String, _ state: ControlState) {
+    answerStates[id] = state
+    announce(state.label)
   }
 }

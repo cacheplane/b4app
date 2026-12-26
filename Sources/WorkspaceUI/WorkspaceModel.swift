@@ -1324,7 +1324,7 @@ public final class WorkspaceModel {
   private func lifecycle<C: WorkspaceCommand>(_ command: C.Type, id: String, force: Bool, restart: Bool) async
   where C.Params == ServerLifecycleParams, C.Result == ServerAdd.Result {
     guard let client else {
-      lastError = "Coordinator is not connected."
+      sayNotConnected()
       return
     }
     busy = true
@@ -2350,7 +2350,7 @@ public final class WorkspaceModel {
   private func localRespond(_ params: RequestRespond.Params) async {
     let id = params.requestId
     guard let client else {
-      lastError = "Coordinator is not connected."
+      sayNotConnected()
       return
     }
     let context = requestReplyContext(requestId: id)
@@ -2371,7 +2371,7 @@ public final class WorkspaceModel {
         answerStates[id] = nil
         return
       }
-      answerStates[id] = .failed(Self.describe(error))
+      refuseAnswer(requestId: id, .failed(Self.describe(error)))
     }
   }
 
@@ -2458,9 +2458,16 @@ public final class WorkspaceModel {
     RequestOptions(operationId: UUID().uuidString.lowercased(), timeout: timeout)
   }
 
+  /// Nothing was sent. An earlier failure goes first: its words and its fix are shown in place of
+  /// `lastError`'s while it stands.
+  private func sayNotConnected() {
+    lastFailure = nil
+    lastError = "Coordinator is not connected."
+  }
+
   func perform<T: Sendable>(_ body: (WorkspaceClient) async throws -> T) async -> T? {
     guard let client else {
-      lastError = "Coordinator is not connected."
+      sayNotConnected()
       return nil
     }
     busy = true
@@ -2802,6 +2809,8 @@ public final class WorkspaceModel {
     tasksSeenSent = [:]
     backgroundPage = nil
     dismissedCards = [:]
+    questionDrafts = [:]
+    acknowledgedActivity = [:]
     connections = []
     // Before the rows go, so emptying them prunes nothing into the store first.
     forgetTabs()

@@ -471,13 +471,95 @@ private func connected(_ transport: ScriptedTransport) async throws -> Workspace
     transport.script(
       .requestRespond, [.failure(WorkspaceError(.staleRuntimeRequest, "Already answered elsewhere."))])
     let model = try await ready(transport, r1)
+    var heard: [String] = []
+    model.announce = { heard.append($0) }
 
     await model.answerFromList(.allowOnce(requestId: "r1"))
     #expect(transport.recorded(.requestRespond).count == 1)
     #expect(model.answerStates["r1"] == nil)
     #expect(model.lastError == nil)
     #expect(model.lastFailure == nil)
+    #expect(heard.isEmpty)
     await model.disconnect()
+  }
+
+  /// VoiceOver hears a refusal's words when it arrives, once, and nothing while the answer is out: from
+  /// a card in the list, and from the thread's own card.
+  @Test(arguments: [true, false])
+  func aRefusedAnswerIsSpokenOnce(fromList: Bool) async throws {
+    let transport = ScriptedTransport()
+    let r1 = approval("r1", in: "ap")
+    let refusal = WorkspaceError(.internalError, "The runtime refused the answer.")
+    transport.script(.requestRespond, [.hold, try answered(r1)])
+    let model = try await ready(transport, r1)
+    if !fromList {
+      transport.setRead(ThreadRead.Result(thread: blocked("ap"), turns: [], items: [], requests: [r1]))
+      await model.openThread(id: "ap")
+      try #require(model.detail?.requests.map(\.id) == ["r1"])
+    }
+    var heard: [String] = []
+    model.announce = { heard.append($0) }
+    func press() async {
+      if fromList {
+        await model.answerFromList(.allowOnce(requestId: "r1"))
+      } else {
+        await model.respond(requestId: "r1", decision: .allowOnce)
+      }
+    }
+
+    let first = Task { await press() }
+    try await waitUntil("answer sent") { transport.heldCount(.requestRespond) == 1 }
+    #expect(heard.isEmpty)
+    #expect(transport.release(.requestRespond, with: .failure(refusal)))
+    await first.value
+    #expect(heard == [WorkspaceModel.describe(refusal)])
+
+    // The next press is taken: nothing more is said.
+    await press()
+    #expect(transport.recorded(.requestRespond).count == 2)
+    #expect(model.answerStates["r1"] == nil)
+    #expect(heard.count == 1)
+    await model.disconnect()
+  }
+
+  /// A refusal for an account that has signed out is not spoken.
+  @Test func aRefusalAfterSigningOutIsNotSpoken() async throws {
+    let transport = ScriptedTransport()
+    transport.script(.requestRespond, [.hold])
+    let model = try await ready(transport, approval("r1", in: "ap"))
+    var heard: [String] = []
+    model.announce = { heard.append($0) }
+    let press = Task { await model.answerFromList(.allowOnce(requestId: "r1")) }
+    try await waitUntil("answer sent") { transport.heldCount(.requestRespond) == 1 }
+    model.forgetWorkspace()
+    #expect(
+      transport.release(.requestRespond, with: .failure(WorkspaceError(.internalError, "Refused."))))
+    await press.value
+    #expect(heard.isEmpty)
+    await model.disconnect()
+  }
+
+  enum Unsent: CaseIterable { case answer, command, server }
+
+  /// "Coordinator is not connected." stands without an earlier failure, whose words and fix would
+  /// otherwise be shown in its place.
+  @Test(arguments: Unsent.allCases)
+  func notConnectedDropsAnEarlierFailure(_ unsent: Unsent) async throws {
+    let transport = ScriptedTransport()
+    let model = try await ready(transport, approval("r1", in: "ap"))
+    transport.script(.workspaceStopLocalWork, [.failure(WorkspaceError(.internalError, "Stop failed."))])
+    _ = await model.stopLocalWork()
+    await model.disconnect()
+    try #require(model.lastFailure?.code == .internalError)
+
+    switch unsent {
+    case .answer: await model.respond(requestId: "r1", decision: .allowOnce)
+    case .command: _ = await model.stopLocalWork()
+    case .server: await model.stopServer(id: "s1")
+    }
+    #expect(model.lastError == "Coordinator is not connected.")
+    #expect(model.lastFailure == nil)
+    #expect(model.sidebarError() == "Coordinator is not connected.")
   }
 
   @Test func theThreadsOwnCardRecordsTheSameState() async throws {
