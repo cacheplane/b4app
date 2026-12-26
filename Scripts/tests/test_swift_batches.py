@@ -1,6 +1,7 @@
 """Run the Swift test driver against a recording executable."""
 from pathlib import Path
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -44,6 +45,27 @@ case "$*" in *"$FAIL_ON"*) exit 1;; esac
         self.assertIn('SessionDiscoveryTests', local[1])
         self.assertIn('--skip ', local[2])
         self.assertTrue(all(line.startswith('2 0 test --skip-build ') for line in local[1:]))
+
+    def test_mirror_model_runs_once_in_the_bounded_batch(self):
+        for mode in [(), ('--ci',)]:
+            status, runs = self.drive(*mode)
+            self.assertEqual(status, 0)
+
+            def batches(name):
+                selected = []
+                for index, line in enumerate(runs):
+                    args = line.split()
+                    if '--filter' in args and not re.search(args[args.index('--filter') + 1], name):
+                        continue
+                    if '--skip' in args and re.search(args[args.index('--skip') + 1], name):
+                        continue
+                    selected.append(index)
+                return selected
+
+            self.assertEqual(batches('WorkspaceUITests.MirrorModelTests/aCatchUpAfterAMacRelinkResumesTheText()'), [1])
+            self.assertEqual(batches('WorkspaceUITests.MirrorModelTests/aDeltaDoesNotReassignTheOpenThreadsDetail()'), [1])
+            self.assertEqual(batches('WorkspaceUITests.WorkspaceModelTests/other()'), [2])
+            self.assertEqual(batches('WorkspaceMirrorTests.StoreTests/other()'), [2])
 
     def test_ci_preserves_failure_and_runs_remaining_batches(self):
         status, calls = self.drive('--ci', FAIL_ON='--skip ^(Codex')

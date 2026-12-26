@@ -11,8 +11,10 @@ usage() {
 
 # Real discovery and preview deadlines also run while UI tests hold the main actor.
 # Keep the browser tests with the discovery fixtures so a slow preview has time to finish.
+# Run the serialized mirror suite here too. Its relay catch-ups need several main actor turns
+# before their deadlines, which the unbounded UI batch can starve under load.
 # The coordinator preview also needs to run outside the PostgreSQL-heavy batch.
-discovery='^(CodexAdapterTests|ClaudeAdapterTests)\..*Session(Discovery|Preview)Tests|^WorkspaceUITests\.(ImportJourneyTests|SessionBrowserTests)|^CoordinatorTests\.SessionDiscoveryTests'
+discovery='^(CodexAdapterTests|ClaudeAdapterTests)\..*Session(Discovery|Preview)Tests|^WorkspaceUITests\.(ImportJourneyTests|SessionBrowserTests|MirrorModelTests)|^CoordinatorTests\.SessionDiscoveryTests'
 
 database='^(WorkspaceStorageTests|CoordinatorTests)\.'
 already_run="$database|$discovery"
