@@ -88,7 +88,7 @@ struct LLAInfoButton: View {
     Button {
       shown.toggle()
     } label: {
-      Image(systemName: "info.circle")
+      Image(systemName: Glyph.info.symbol)
         .resizable()
         .frame(width: size, height: size)
         .foregroundStyle(LLA.Color.muted)

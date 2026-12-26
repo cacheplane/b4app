@@ -12,7 +12,7 @@ struct QuestionChip: View {
     } label: {
       HStack(spacing: LLA.Space.xs) {
         Text(text).font(LLAFont.smallStrong).lineLimit(1)
-        Image(systemName: "chevron.up").font(LLAFont.caption).accessibilityHidden(true)
+        Image(systemName: Glyph.showQuestion.symbol).font(LLAFont.caption).accessibilityHidden(true)
       }
       .foregroundStyle(LLA.Color.bg)
       .padding(.horizontal, LLA.Space.m)

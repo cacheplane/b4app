@@ -23,7 +23,7 @@ struct AsyncQuestionCard: View {
           Button {
             model.hideQuestionCard(threadId: threadId)
           } label: {
-            Label("Hide", systemImage: "chevron.down").font(LLAFont.small)
+            Label("Hide", systemImage: Glyph.hideQuestion.symbol).font(LLAFont.small)
           }
           .buttonStyle(.llaLink)
           .accessibilityIdentifier("async-question-hide")
@@ -113,7 +113,7 @@ struct AsyncQuestionForm: View {
   private func optionRow(_ option: String, chosen: Bool, pick: @escaping () -> Void) -> some View {
     Button(action: pick) {
       HStack(spacing: LLA.Space.s) {
-        Image(systemName: chosen ? "largecircle.fill.circle" : "circle")
+        Image(systemName: (chosen ? Glyph.optionChosen : .optionNotChosen).symbol)
           .foregroundStyle(chosen ? LLA.Color.ink : LLA.Color.muted)
           .accessibilityHidden(true)
         Text(option).font(LLAFont.small).foregroundStyle(LLA.Color.ink)

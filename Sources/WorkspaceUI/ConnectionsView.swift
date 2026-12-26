@@ -74,7 +74,7 @@ struct ConnectionAddMenu: View {
       runtime(.claude, title: "Claude")
       Button("Agent Protocol or B4…", action: addB4)
     } label: {
-      Image(systemName: "plus")
+      Image(systemName: Glyph.add.symbol)
         .font(.system(size: 13, weight: .semibold))
         .foregroundStyle(LLA.Color.ink)
         .frame(width: LLA.Metrics.control, height: LLA.Metrics.control)

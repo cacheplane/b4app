@@ -220,7 +220,7 @@ struct ComposerView: View {
   @ViewBuilder private var sendOrStop: some View {
     if slash.isShowing {
       // While completions show, Return picks one: a typed slash is never sent, and never stops a turn.
-      Button(slash.selected?.primary ?? "Choose", systemImage: "return") { chooseSlash() }
+      Button(slash.selected?.primary ?? "Choose", systemImage: Glyph.choose.symbol) { chooseSlash() }
         .buttonStyle(ComposerCircleStyle(diameter: controlSize, glyph: 13 * scale))
         .disabled(slash.selected?.isAvailable != true)
         .accessibilityIdentifier("slash-choose")
@@ -245,14 +245,14 @@ struct ComposerView: View {
   }
 
   private func stopButton(disabled: Bool) -> some View {
-    Button("Stop", systemImage: "stop.fill") { Task { await model.stop() } }
+    Button("Stop", systemImage: Glyph.stop.symbol) { Task { await model.stop() } }
       .buttonStyle(ComposerCircleStyle(diameter: controlSize, glyph: 11 * scale))
       .disabled(disabled)
       .accessibilityIdentifier("stop")
   }
 
   private var sendButton: some View {
-    Button("Send", systemImage: "arrow.up", action: send)
+    Button("Send", systemImage: Glyph.send.symbol, action: send)
       .buttonStyle(ComposerCircleStyle(diameter: controlSize, glyph: 15 * scale))
       .disabled(!canSend)
       .accessibilityIdentifier("send")

@@ -145,9 +145,10 @@ struct HintKeyTests {
       for key in named {
         let symbol = try? #require(key.symbol)
         #expect(
-          symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) } != nil, "\(key)")
+          symbol.flatMap { NSImage(systemSymbolName: $0.symbol, accessibilityDescription: nil) } != nil,
+          "\(key)")
       }
-      #expect(HintKey.tab.symbol == "arrow.right.to.line.compact")
+      #expect(HintKey.tab.symbol == .keyTab)
       #expect(HintKey.character("K").symbol == nil)
       // Escape is the word on the key, and is still said in full.
       #expect(HintKey.escape.symbol == nil)

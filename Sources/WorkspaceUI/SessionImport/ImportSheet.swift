@@ -206,7 +206,7 @@
         Button {
           for source in browser.sources { browser.refresh(source) }
         } label: {
-          Image(systemName: "arrow.clockwise")
+          Image(systemName: Glyph.checkAgain.symbol)
         }.accessibilityLabel("Refresh sessions").accessibilityIdentifier("sessionImport.refresh")
       }
     }
@@ -242,7 +242,7 @@
         segment("Projects", selected: browser.projects, id: "projects") { switchView(true) }
           .help("Projects (⌘2)")
         HStack {
-          Image(systemName: "magnifyingglass")
+          Image(systemName: Glyph.search.symbol)
           TextField(
             browser.resolvedQuery == nil ? "Search sessions and projects" : "Resume command",
             text: Binding(get: { browser.query }, set: { browser.search($0) })
@@ -265,7 +265,7 @@
             Button {
               browser.clearSearch(); focus = .search
             } label: {
-              Image(systemName: "xmark.circle.fill")
+              Image(systemName: Glyph.clearField.symbol)
             }
             .buttonStyle(.plain).accessibilityLabel("Clear Search")
           }
@@ -305,7 +305,7 @@
         if browser.review != nil {
           Label(
             "Deleting this thread on any device can delete the original session and its subagent files. Archive it to keep the original.",
-            systemImage: "exclamationmark.triangle"
+            systemImage: Glyph.warning.symbol
           )
           .font(LLAFont.smallStrong).foregroundStyle(LLA.Color.danger).fixedSize(
             horizontal: false, vertical: true)

@@ -27,7 +27,7 @@ public struct RuntimeMark: View {
           .fixedSize()
           .frame(height: height)
       case .agentProtocol:
-        Image(systemName: "network")
+        Image(systemName: Glyph.agentProtocol.symbol)
           .font(.system(size: height * 0.8))
           .foregroundStyle(LLA.Color.ghost)
           .frame(height: height)

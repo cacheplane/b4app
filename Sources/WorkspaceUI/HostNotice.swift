@@ -258,7 +258,7 @@ struct AccountNoticeBanner: View {
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
       Button(action: dismiss) {
-        Image(systemName: "xmark")
+        Image(systemName: Glyph.close.symbol)
           .font(LLAFont.caption)
           .foregroundStyle(LLA.Color.muted)
           .frame(minWidth: LLA.Metrics.row, minHeight: LLA.Metrics.row)

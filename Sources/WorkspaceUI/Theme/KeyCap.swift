@@ -6,16 +6,16 @@ public enum HintKey: Hashable, Sendable {
   /// A printed key: a letter, a digit, a mark.
   case character(String)
 
-  /// The SF Symbol of a key that has one. Tab is the compact arrow, which sits in a cap with room
+  /// The symbol of a key that has one. Tab is the compact arrow, which sits in a cap with room
   /// either side where the full one touches its edges. Escape has none: it is the word on the key.
-  public var symbol: String? {
+  public var symbol: Glyph? {
     switch self {
-    case .command: "command"
-    case .shift: "shift"
-    case .option: "option"
-    case .control: "control"
-    case .tab: "arrow.right.to.line.compact"
-    case .return: "return"
+    case .command: .keyCommand
+    case .shift: .keyShift
+    case .option: .keyOption
+    case .control: .keyControl
+    case .tab: .keyTab
+    case .return: .keyReturn
     case .escape, .character: nil
     }
   }
@@ -77,7 +77,7 @@ public struct KeyCap: View {
   public var body: some View {
     Group {
       if let symbol = key.symbol {
-        Image(systemName: symbol).font(.system(size: 10.5, weight: .medium))
+        Image(systemName: symbol.symbol).font(.system(size: 10.5, weight: .medium))
       } else {
         Text(key.legend).font(.system(size: 11, weight: .medium))
       }

@@ -88,7 +88,7 @@
       SwiftUI.Menu {
         menu
       } label: {
-        Label("Options", systemImage: "plus")
+        Label("Options", systemImage: Glyph.add.symbol)
           .labelStyle(.iconOnly)
           .font(.system(size: 17 * scale, weight: .semibold))
           .foregroundStyle(LLA.Color.ink)
@@ -187,7 +187,7 @@
       let line = ComposerView.line * scale
       GlassEffectContainer(spacing: LLA.Space.s) {
         HStack(spacing: LLA.Space.s) {
-          Image(systemName: "plus")
+          Image(systemName: Glyph.add.symbol)
             .font(.system(size: 17 * scale, weight: .semibold))
             .foregroundStyle(LLA.Color.ink)
             .frame(width: line, height: line)
@@ -196,7 +196,7 @@
             Text(placeholder).font(LLAFont.composer).foregroundStyle(LLA.Color.muted).lineLimit(1)
             Spacer(minLength: 0)
             ComposerCircleStyle.face(
-              Image(systemName: "arrow.up"), diameter: ComposerView.control * scale,
+              Image(systemName: Glyph.send.symbol), diameter: ComposerView.control * scale,
               glyph: 15 * scale, enabled: false)
           }
           .padding(.leading, ComposerView.textLeading)

@@ -13,6 +13,64 @@ import Testing
     }
   }
 
+  /// Words in the apps' sources that share a symbol's name and are no icon, by the file they are in.
+  private static let notIcons: [String: [String: String]] = [
+    "AppDelegate.swift": ["key": "a notification's payload key"],
+    "B4AppMac.swift": ["wake": "a reason to reconcile"],
+    "B4ProjectsView.swift": ["stop": "part of an accessibility identifier"],
+    "CardContent.swift": ["command": "a payload key"],
+    "CommandCatalog.swift": [
+      "folder": "an alias", "k": "a shortcut's key", "pin": "a slash name", "terminal": "an alias",
+    ],
+    "ComposerView.swift": ["stop": "an accessibility identifier"],
+    "ConnectionCardView.swift": ["plus": "a plan's name"],
+    "DenseTranscript.swift": ["command": "a payload key"],
+    "GlassComposer.swift": ["capsule": "a glass effect's id", "plus": "a glass effect's id"],
+    "PasskeyCeremony.swift": ["signature": "a payload key"],
+    "RuntimeRequestView.swift": ["command": "a payload key"],
+    "StepRowView.swift": ["command": "a payload key"],
+    "ThreadsView.swift": ["pin": "an accessibility identifier"],
+    "UsageFormat.swift": ["k": "thousands"],
+    "WorkspaceModel.swift": ["message": "a payload key"],
+  ]
+
+  /// A symbol named by a string anywhere but `Glyph.swift` is an icon outside the rule. Every string the
+  /// system knows as a symbol counts, whatever it is passed to, so a name behind a ternary, a `switch` or a
+  /// parameter of our own is found too.
+  @Test func noSymbolIsNamedOutsideGlyph() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent()
+    // An allowed word is still an icon's name where it is given as one.
+    let namesASymbol = try Regex(#"(systemName|systemImage|symbol|glyph)\s*[:=]\s*""#)
+    var offenders: [String] = []
+    var allowed: Set<String> = []
+    for directory in ["Sources/WorkspaceUI", "Apps"] {
+      let files = try #require(
+        FileManager.default.enumerator(
+          at: root.appendingPathComponent(directory), includingPropertiesForKeys: nil))
+      for case let file as URL in files
+      where file.pathExtension == "swift" && file.lastPathComponent != "Glyph.swift" {
+        let name = file.lastPathComponent
+        let lines = try String(contentsOf: file, encoding: .utf8)
+          .split(separator: "\n", omittingEmptySubsequences: false)
+        for (index, line) in lines.enumerated() where !line.drop(while: \.isWhitespace).hasPrefix("//") {
+          for match in line.matches(of: /"([a-z0-9.]+)"/) {
+            let word = String(match.1)
+            if Self.notIcons[name]?[word] != nil, !line.contains(namesASymbol) {
+              allowed.insert("\(name) \(word)")
+            } else if NSImage(systemSymbolName: word, accessibilityDescription: nil) != nil {
+              offenders.append("\(name):\(index + 1) \(word)")
+            }
+          }
+        }
+      }
+    }
+    #expect(offenders.isEmpty, "\(offenders.joined(separator: ", "))")
+    // A word that has gone leaves the list with it, so the list never hides an icon added later.
+    let listed = Set(Self.notIcons.flatMap { file, words in words.keys.map { "\(file) \($0)" } })
+    #expect(allowed == listed, "\(listed.subtracting(allowed).sorted())")
+  }
+
   @Test func theRolesAreTheSpecs() {
     #expect(GlyphRole.control.spec(phone: false) == .init(size: 14, weight: .regular, textStyle: .body))
     #expect(GlyphRole.control.spec(phone: true) == .init(size: 18, weight: .regular, textStyle: .body))
