@@ -72,7 +72,7 @@ final class WindowChromeSmokeTests: XCTestCase {
     // Full screen, and back.
     let resting = window.buttons[XCUIIdentifierCloseWindow].frame
     let size = window.frame.size
-    app.typeKey("f", modifierFlags: [.command, .control])
+    try fullScreen(app, "Enter Full Screen")
     try await wait("full screen", timeout: .seconds(15)) { window.frame.width > size.width + 1 }
     try await Task.sleep(for: .seconds(1))
     snap(app, "full-screen")
@@ -81,7 +81,7 @@ final class WindowChromeSmokeTests: XCTestCase {
     XCTAssertTrue(panel.disappears(within: 5), "the panel's toggle in full screen")
     click(app.buttons["inspector-toggle"])
     try requireElement(panel, in: app)
-    app.typeKey("f", modifierFlags: [.command, .control])
+    try fullScreen(app, "Exit Full Screen")
     try await wait("the window again", timeout: .seconds(15)) {
       abs(window.frame.width - size.width) <= 1 && abs(window.frame.height - size.height) <= 1
     }
@@ -105,14 +105,9 @@ final class WindowChromeSmokeTests: XCTestCase {
     let stretch = emptyStretch(app)
     stretch.doubleClick()
     let screen = NSScreen.main?.visibleFrame ?? .zero
-    do {
-      try await wait("the window to zoom") {
-        window.frame.width > resting.width + 50 || window.frame.height > resting.height + 50
-      }
-    } catch {
-      XCTFail(
-        "from \(resting) to \(window.frame) on a screen of \(screen), clicked at \(stretch.screenPoint)")
-      throw error
+    let saw = "from \(resting) on a screen of \(screen), clicked at \(stretch.screenPoint)"
+    try await wait("the window to zoom \(saw)") {
+      window.frame.width > resting.width + 50 || window.frame.height > resting.height + 50
     }
     try await Task.sleep(for: .seconds(1))
     XCTAssertTrue(
@@ -184,6 +179,13 @@ final class WindowChromeSmokeTests: XCTestCase {
     try requireElement(row(app, "Reading fixture"), in: app)
     // Opening the thread would have taken its card away too.
     XCTAssertFalse(app.staticTexts["thread-title"].exists, "the click opened the thread")
+  }
+
+  /// By the View menu's own item: its key is fn F on this macOS and Control-Command-F before it.
+  @MainActor private func fullScreen(_ app: XCUIApplication, _ item: String) throws {
+    app.menuBars.menuBarItems["View"].click()
+    try requireElement(app.menuItems[item], in: app)
+    app.menuItems[item].click()
   }
 
   @MainActor private func row(_ app: XCUIApplication, _ title: String) -> XCUIElement {

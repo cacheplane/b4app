@@ -125,7 +125,8 @@ extension EnvironmentValues {
     }
   }
 
-  /// An empty stretch of a top row: drags the window; a double click follows the system's setting.
+  /// An empty stretch of a top row: a press that moves drags the window; a double click follows the
+  /// system's setting.
   /// Goes behind the row's controls, which keep their own clicks.
   struct ChromeDragStrip: NSViewRepresentable {
     func makeNSView(context: Context) -> Handle { Handle() }
@@ -143,15 +144,31 @@ extension EnvironmentValues {
       // As a title bar does, it drags a window that is not in front with the first press.
       override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+      /// A press that has not moved yet. The window follows only once the pointer moves: a drag begun
+      /// at the press outlives a quick click, and takes the second press of a double click with it.
+      private var pressed = false
+
       override func mouseDown(with event: NSEvent) {
         guard let window else { return }
-        guard event.clickCount == 2 else { return drag(window, event) }
+        guard event.clickCount == 2 else {
+          pressed = true
+          return
+        }
+        pressed = false
         switch doubleClick() {
         case .zoom: zoom(window)
         case .minimize: minimize(window)
         case .none: break
         }
       }
+
+      override func mouseDragged(with event: NSEvent) {
+        guard let window, pressed else { return }
+        pressed = false
+        drag(window, event)
+      }
+
+      override func mouseUp(with event: NSEvent) { pressed = false }
     }
   }
 #endif

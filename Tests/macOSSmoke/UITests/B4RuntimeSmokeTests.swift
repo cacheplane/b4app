@@ -117,6 +117,9 @@ final class HistoricalCacheSmokeTests: XCTestCase {
     try select("Historical B4 cache fixture", draft: Self.historicalDraft, app: app)
     let historicalLine = app.buttons["activity-line"].firstMatch
     try requireElement(historicalLine, in: app)
+    // The thread opens at its end, and in a 600 pt window its first line is then under the header.
+    app.scrollViews["transcript"].firstMatch.scroll(byDeltaX: 0, deltaY: 2000)
+    XCTAssertTrue(historicalLine.wait(for: \.isHittable, toEqual: true, timeout: 5), "the line is covered")
     historicalLine.click()
     try requireElement(text("Historical cached text remains readable.", in: app), in: app)
     try requireElement(app.descendants(matching: .any).matching(identifier: "task-list").firstMatch, in: app)

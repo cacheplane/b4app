@@ -177,8 +177,11 @@
       }
     }
 
-    /// What a press on the strip did, with the window's own actions replaced.
-    private func press(clicks: Int, setting value: String?) throws -> [String] {
+    /// What a press on the strip, and the mouse events after it, did, with the window's own actions
+    /// replaced.
+    private func press(
+      clicks: Int, setting value: String?, then later: [NSEvent.EventType] = []
+    ) throws -> [String] {
       let window = NSWindow(
         contentRect: CGRect(x: 0, y: 0, width: 200, height: 52),
         styleMask: [.titled, .miniaturizable, .resizable], backing: .buffered, defer: false)
@@ -193,16 +196,38 @@
       handle.minimize = { _ in done.append("minimize") }
       window.contentView = handle
       #expect(!handle.mouseDownCanMoveWindow)
-      let event = try #require(
-        NSEvent.mouseEvent(
-          with: .leftMouseDown, location: CGPoint(x: 100, y: 26), modifierFlags: [], timestamp: 0,
-          windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1))
-      handle.mouseDown(with: event)
+      func event(_ type: NSEvent.EventType) throws -> NSEvent {
+        try #require(
+          NSEvent.mouseEvent(
+            with: type, location: CGPoint(x: 100, y: 26), modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks,
+            pressure: type == .leftMouseUp ? 0 : 1))
+      }
+      handle.mouseDown(with: try event(.leftMouseDown))
+      for type in later {
+        switch type {
+        case .leftMouseDragged: handle.mouseDragged(with: try event(type))
+        case .leftMouseUp: handle.mouseUp(with: try event(type))
+        default: break
+        }
+      }
       return done
     }
 
-    @Test func aSinglePressDragsTheWindow() throws {
-      #expect(try press(clicks: 1, setting: "Maximize") == ["drag"])
+    @Test func aPressThatMovesDragsTheWindowOnce() throws {
+      #expect(
+        try press(clicks: 1, setting: "Maximize", then: [.leftMouseDragged, .leftMouseDragged]) == ["drag"])
+    }
+
+    /// A drag begun at the press outlived a quick click and took the next press, so a double click
+    /// zoomed nothing.
+    @Test func aPressAloneStartsNoDrag() throws {
+      #expect(try press(clicks: 1, setting: "Maximize") == [])
+      #expect(try press(clicks: 1, setting: "Maximize", then: [.leftMouseUp, .leftMouseDragged]) == [])
+    }
+
+    @Test func aDoublePressStartsNoDrag() throws {
+      #expect(try press(clicks: 2, setting: nil, then: [.leftMouseDragged]) == ["zoom"])
     }
 
     @Test func aDoublePressDoesWhatTheSettingSays() throws {
