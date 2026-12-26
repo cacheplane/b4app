@@ -81,10 +81,15 @@ final class WindowChromeSmokeTests: XCTestCase {
     XCTAssertTrue(panel.disappears(within: 5), "the panel's toggle in full screen")
     click(app.buttons["inspector-toggle"])
     try requireElement(panel, in: app)
-    try fullScreen(app, "Exit Full Screen")
-    try await wait("the window again", timeout: .seconds(15)) {
+    // Out by its key: full screen hides the menu bar, and a click where View was opens another menu.
+    // The key is fn F on this macOS and Control-Command-F before it.
+    func restored() -> Bool {
       abs(window.frame.width - size.width) <= 1 && abs(window.frame.height - size.height) <= 1
     }
+    app.typeKey("f", modifierFlags: .function)
+    for _ in 0..<80 where !restored() { try await Task.sleep(for: .milliseconds(100)) }
+    if !restored() { app.typeKey("f", modifierFlags: [.command, .control]) }
+    try await wait("the window again", timeout: .seconds(15)) { restored() }
     try await wait("the traffic lights in place") {
       let now = window.buttons[XCUIIdentifierCloseWindow].frame
       return abs(now.midX - resting.midX) <= 1 && abs(now.midY - resting.midY) <= 1
