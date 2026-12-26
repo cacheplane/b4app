@@ -305,9 +305,8 @@ struct SidebarCard: View {
       .contentShape(.contextMenuPreview, shape)
     #endif
     .onTapGesture(perform: open)
-    // The card spans what the rows' fills do. The phone's margin is outside everything the card is, so the
-    // shape its menu lifts is the card's own.
-    .padding(.horizontal, min(metrics.fillPadding, 0))
+    // The phone's margin is outside everything the card is, so the shape its menu lifts is the card's own.
+    .padding(.horizontal, min(metrics.cardInset, 0))
     .accessibilityElement(children: .ignore)
     .accessibilityAddTraits(look.selected ? [.isButton, .isSelected] : .isButton)
     .accessibilityIdentifier("thread-card")
@@ -330,7 +329,7 @@ struct SidebarCard: View {
     .modifier(
       ForgetsFrames(titles: content.buttons.map(\.title), threadId: thread.id, report: cardButtonFrames)
     )
-    .padding(.horizontal, max(metrics.fillPadding, 0))
+    .padding(.horizontal, max(metrics.cardInset, 0))
   }
 
   /// The mark, the title, the time and the Mac's ×; the selected card tints this line.

@@ -37,6 +37,22 @@ private let mac = ThreadAccessoryMetrics.mac
     }
   }
 
+  /// A failure is the glyph alone, and as wide; running tasks keep their count.
+  @MainActor @Test func aFailureIsTheGlyphAlone() async throws {
+    let model = try await ListFixture.model()
+    var thread = try #require(model.threads.first { $0.id == "quiet" })
+    thread.activity?.runningTasks = 2
+    let running = try #require(model.accessories(for: thread).first)
+    #expect(running.text == "2" && running.symbol == "play.fill" && running.tint == .running)
+    #expect(running.spokenLabel == "2 background tasks running")
+    thread.activity?.failedTasks = 1
+    let failed = try #require(model.accessories(for: thread).first)
+    #expect(failed.text.isEmpty && failed.symbol == "play.fill" && failed.tint == .danger)
+    #expect(failed.spokenLabel == "a background task failed")
+    #expect(ThreadAccessoryLayout.width(of: failed, metrics: mac) == mac.glyph)
+    await model.disconnect()
+  }
+
   @MainActor @Test func noThreadHasAnAccessoryYet() async throws {
     let model = try await ListFixture.model(extra: [ListFixture.approving])
     #expect(model.threads.allSatisfy { model.accessories(for: $0).isEmpty })

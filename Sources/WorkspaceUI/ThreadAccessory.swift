@@ -1,7 +1,8 @@
 import SwiftUI
 import WorkspaceProtocol
 
-/// One small marker in a thread's row, before its time: a glyph and, optionally, a figure or a word.
+/// One small marker in a thread's row, before its time or its trailing mark: a glyph and, optionally,
+/// a figure.
 struct ThreadAccessory: Identifiable, Equatable, Sendable {
   enum Tint: Sendable { case running, danger, muted }
   var id: String
@@ -9,7 +10,7 @@ struct ThreadAccessory: Identifiable, Equatable, Sendable {
   var priority: Int
   /// An SF Symbol name.
   var symbol: String
-  /// A figure or one word, drawn in JetBrains Mono; may be empty.
+  /// A figure, drawn in JetBrains Mono; empty for the glyph alone.
   var text: String
   /// The glyph's colour; the text is always muted.
   var tint: Tint
@@ -50,7 +51,10 @@ struct ThreadAccessoryRun: View {
           Image(systemName: item.symbol)
             .font(.system(size: metrics.glyph * scale))
             .foregroundStyle(Self.tint(item.tint))
-            .frame(width: metrics.glyph * scale, height: metrics.glyph * scale)
+            // Alone, the glyph ends where the accessory does, which can be on the list's margin.
+            .frame(
+              width: metrics.glyph * scale, height: metrics.glyph * scale,
+              alignment: item.text.isEmpty ? .trailing : .center)
           if !item.text.isEmpty {
             Text(item.text)
               .font(LLAFont.rowAccessory)
@@ -77,14 +81,15 @@ struct ThreadAccessoryRun: View {
 
 extension WorkspaceModel {
   /// What a thread's row carries in its accessories slot, any order: the background tasks' marker, by
-  /// `TaskBadge`. One id for the failure and the count, so a change swaps the marker in place.
+  /// `TaskBadge`: the count while tasks run, and the glyph alone, in danger, for a failure. One id for
+  /// both, so a change swaps the marker in place.
   func accessories(for thread: ConversationThread) -> [ThreadAccessory] {
     let running = thread.activity?.runningTasks ?? 0
     switch TaskBadge.of(runningTasks: running, failedTasks: thread.activity?.failedTasks ?? 0) {
     case .failed:
       return [
         ThreadAccessory(
-          id: "tasks", priority: 100, symbol: "play.fill", text: "failed", tint: .danger,
+          id: "tasks", priority: 100, symbol: "play.fill", text: "", tint: .danger,
           spokenLabel: "a background task failed")
       ]
     case .running(let count):

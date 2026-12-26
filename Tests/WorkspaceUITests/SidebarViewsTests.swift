@@ -10,7 +10,7 @@
 
   /// The Mac sidebar's views: the plain 30 pt row, the three tiles that filter and the eased list.
   @Suite(.serialized) @MainActor struct SidebarViewsTests {
-    /// A row as the sidebar draws it: the column's 10 pt padding around it, 240 pt wide.
+    /// A row as the sidebar draws it: the column's 12 pt margin around it, 240 pt wide.
     private static func inColumn(_ row: SidebarRow) -> some View {
       row.padding(.horizontal, SidebarRow.sidebarPadding).frame(width: LLA.Metrics.sidebarWidth)
     }
@@ -33,23 +33,6 @@
       #expect(SidebarRow.titleWeight(needsOwner: false) == .regular)
       #expect(SidebarRow.timeIsInk(needsOwner: true))
       #expect(!SidebarRow.timeIsInk(needsOwner: false))
-    }
-
-    /// The time sits at the row's trailing edge, x 200 to 224: a finished row draws ink there, a
-    /// working row draws nothing.
-    @Test func aWorkingRowDrawsNoTime() async throws {
-      let model = try await ListFixture.model()
-      let finished = try #require(model.threads.first { $0.id == "unread" })
-      let working = try #require(model.threads.first { $0.id == "busy" })
-      #expect(SidebarTime.text(for: finished, now: model.now()) == "3m")
-      func inked(_ thread: ConversationThread) -> CGFloat {
-        SidebarPixels.maxAlpha(
-          of: Self.inColumn(SidebarRow(model: model, thread: thread)),
-          in: CGRect(x: 200, y: 8, width: 24, height: 14))
-      }
-      #expect(inked(finished) > 0.5)
-      #expect(inked(working) == 0)
-      await model.disconnect()
     }
 
     @Test func theRowSpeaksItsLabel() async throws {
@@ -79,7 +62,7 @@
         Self.inColumn(row).frame(height: 100, alignment: .top), size: CGSize(width: 240, height: 100))
       defer { screen.close() }
       try await screen.until("the row's frame") { frame != nil }
-      #expect(frame == CGRect(x: 8, y: 0, width: 224, height: 30))
+      #expect(frame == CGRect(x: 4, y: 0, width: 232, height: 30))
       screen.move(to: CGPoint(x: 100, y: 15))
       try await screen.until("the enter") { hovers == [true] }
       screen.move(to: CGPoint(x: 100, y: 80))
@@ -1155,7 +1138,7 @@
     /// A Mac set to always show scroll bars gives the bar some of the list's width. A command that fits the
     /// chip without the bar is cut with it: from the pass that draws the bar it is not offered Allow once,
     /// and the answers are held. The chip's room is read from the card as it is drawn.
-    @Test(arguments: [(220.0, 22), (240.0, 25), (260.0, 28), (290.0, 32)])
+    @Test(arguments: [(220.0, 21), (240.0, 24), (260.0, 27), (290.0, 32)])
     func aScrollBarNarrowsTheChip(_ width: Double, _ longest: Int) async throws {
       func scroller(_ view: NSView) -> NSScrollView? {
         (view as? NSScrollView) ?? view.subviews.lazy.compactMap(scroller).first

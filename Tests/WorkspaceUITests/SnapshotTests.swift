@@ -967,7 +967,7 @@ private final class BackgroundWindow: NSWindow {
     }
   }
 
-  /// The arrival trace frozen at moments of its 10 s, on rows of the Mac's fill geometry (x 8–232,
+  /// The arrival trace frozen at moments of its 10 s, on rows of the Mac's fill geometry (x 4–236,
   /// 28 tall): the slide part-way, the light at several points of its two laps, the hairline alone,
   /// fading, and under Reduce Motion. Stills only; the motion itself is not judged here.
   @Test func arrivalTraceAtItsMoments() async throws {
@@ -1564,8 +1564,8 @@ private final class BackgroundWindow: NSWindow {
     #endif
   }
 
-  /// The Mac's sidebar with a quiet thread carrying two running tasks and another with a failed one: "2"
-  /// in lime and "failed" in danger before each row's time.
+  /// The Mac's sidebar with a quiet thread carrying two running tasks and another with a failed one: the
+  /// glyph in lime with "2", and the glyph alone in danger, at each row's right.
   @Test func rowsWithTaskAccessories() async throws {
     var failedOne = taskThread(running: 1, failed: 1)
     failedOne.id = "tasks-failed"

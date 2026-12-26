@@ -91,8 +91,27 @@
     )
       -> ClosedRange<CGFloat>?
     {
-      guard let rep = bitmap(view, scheme: scheme),
-        let ground = rep.colorAt(x: Int(rect.minX * scale), y: Int(rect.minY * scale)).map(rgb)
+      bitmap(view, scheme: scheme).flatMap { inkColumns(of: $0, in: rect, scale: scale) }
+    }
+
+    /// The same for what a hosted view draws, for one the renderer cannot draw (a scroll view).
+    static func inkColumns(of host: NSView, in rect: CGRect) -> ClosedRange<CGFloat>? {
+      let size = host.bounds.size
+      guard
+        let rep = NSBitmapImageRep(
+          bitmapDataPlanes: nil, pixelsWide: Int(size.width * scale), pixelsHigh: Int(size.height * scale),
+          bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+          colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+      else { return nil }
+      rep.size = size
+      host.cacheDisplay(in: host.bounds, to: rep)
+      return inkColumns(of: rep, in: rect, scale: scale)
+    }
+
+    private static func inkColumns(
+      of rep: NSBitmapImageRep, in rect: CGRect, scale: CGFloat
+    ) -> ClosedRange<CGFloat>? {
+      guard let ground = rep.colorAt(x: Int(rect.minX * scale), y: Int(rect.minY * scale)).map(rgb)
       else { return nil }
       let drawn = (Int(rect.minX * scale)..<Int(rect.maxX * scale)).filter { x in
         (Int(rect.minY * scale)..<Int(rect.maxY * scale)).contains { y in

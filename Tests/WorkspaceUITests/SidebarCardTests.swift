@@ -10,7 +10,7 @@
   /// The Mac sidebar's card for a thread that needs the owner, in its simple form: the header, the
   /// list's own words as the ask, and Open.
   @Suite(.serialized) @MainActor struct SidebarCardTests {
-    /// A card as the sidebar draws it: the column's 10 pt padding around it, 240 pt wide.
+    /// A card as the sidebar draws it: the column's 12 pt margin around it, 240 pt wide.
     private static func inColumn(_ card: SidebarCard) -> some View {
       card.padding(.horizontal, SidebarRow.sidebarPadding).frame(width: LLA.Metrics.sidebarWidth)
     }
@@ -36,7 +36,7 @@
       #expect(CardButton.open.isPrimary)
     }
 
-    /// In dark, where it casts no shadow: the fill is `surfaceRaised` just inside x 8 and x 232, and
+    /// In dark, where it casts no shadow: the fill is `surfaceRaised` just inside x 12 and x 228, and
     /// nothing is drawn just outside them.
     @Test func aCardFillsTheSidebarsColumn() async throws {
       let model = try await ListFixture.model()
@@ -44,14 +44,14 @@
       let card = Self.inColumn(SidebarCard(model: model, thread: thread, project: nil, edge: .rest))
       let middle = Self.height(SidebarCard(model: model, thread: thread, project: nil, edge: .rest)) / 2
       let fill = SidebarPixels.RGB(LLA.Palette.surfaceRaised, .dark)
-      #expect(SidebarPixels.rgb(of: card, at: CGPoint(x: 9, y: middle), scheme: .dark) == fill)
-      #expect(SidebarPixels.rgb(of: card, at: CGPoint(x: 231, y: middle), scheme: .dark) == fill)
+      #expect(SidebarPixels.rgb(of: card, at: CGPoint(x: 13, y: middle), scheme: .dark) == fill)
+      #expect(SidebarPixels.rgb(of: card, at: CGPoint(x: 227, y: middle), scheme: .dark) == fill)
       let outside = { (x: CGFloat) in
         SidebarPixels.maxAlpha(
           of: card, in: CGRect(x: x, y: middle - 4, width: 0.75, height: 8), scheme: .dark)
       }
-      #expect(outside(7) == 0)
-      #expect(outside(232.25) == 0)
+      #expect(outside(11) == 0)
+      #expect(outside(228.25) == 0)
       await model.disconnect()
     }
 
@@ -131,8 +131,8 @@
       let model = try await ListFixture.model()
       let thread = try #require(model.threads.first { $0.id == "asks" })
       let middle = Self.height(SidebarCard(model: model, thread: thread, project: nil, edge: .rest)) / 2
-      // x 8 is the card's edge; at 4x its first device pixel is 8 to 8.25.
-      let edge = CGPoint(x: 8.1, y: middle)
+      // x 12 is the card's edge; at 4x its first device pixel is 12 to 12.25.
+      let edge = CGPoint(x: 12.1, y: middle)
       func over(_ fill: SidebarPixels.RGB, _ line: SidebarPixels.RGB, _ alpha: Double) -> SidebarPixels.RGB {
         func mix(_ a: Int, _ b: Int) -> Int { Int((Double(a) * (1 - alpha) + Double(b) * alpha).rounded()) }
         return SidebarPixels.RGB(
@@ -165,8 +165,8 @@
       await model.disconnect()
     }
 
-    /// Half open, as it enters or leaves the list: the card keeps its fill at x 8 and x 232 (its sides
-    /// reach 2 pt past its frame), and only its bottom is cut where the reveal has reached.
+    /// Half open, as it enters or leaves the list: the card keeps its fill at x 12 and x 228, its
+    /// frame's own sides, and only its bottom is cut where the reveal has reached.
     @Test func aCardPartWayOpenKeepsItsSides() async throws {
       // The reveal's clip reaches to the sidebar's gutter sideways.
       #expect(Reveal.sideReach == SidebarRow.sidebarPadding)
@@ -181,9 +181,9 @@
       for (scheme, fill) in [(ColorScheme.light, LLA.Palette.bg), (.dark, LLA.Palette.surfaceRaised)] {
         let expected = SidebarPixels.RGB(fill, scheme)
         #expect(
-          SidebarPixels.rgb(of: opening, at: CGPoint(x: 8.5, y: y), scheme: scheme) == expected, "\(scheme)")
+          SidebarPixels.rgb(of: opening, at: CGPoint(x: 12.5, y: y), scheme: scheme) == expected, "\(scheme)")
         #expect(
-          SidebarPixels.rgb(of: opening, at: CGPoint(x: 231.5, y: y), scheme: scheme) == expected, "\(scheme)"
+          SidebarPixels.rgb(of: opening, at: CGPoint(x: 227.5, y: y), scheme: scheme) == expected, "\(scheme)"
         )
         #expect(
           SidebarPixels.rgb(of: opening, at: CGPoint(x: 120, y: full / 2 + 2), scheme: scheme) == nil,
@@ -212,7 +212,7 @@
     @Test func theSelectedCardIsDrawnSelected() async throws {
       let model = try await ListFixture.model()
       let thread = try #require(model.threads.first { $0.id == "asks" })
-      let point = CGPoint(x: 12, y: SidebarMetrics.mac.cardPadding + SidebarMetrics.mac.headerLine / 2)
+      let point = CGPoint(x: 16, y: SidebarMetrics.mac.cardPadding + SidebarMetrics.mac.headerLine / 2)
       for scheme in [ColorScheme.light, .dark] {
         model.selectedThreadId = nil
         let rest = SidebarPixels.rgb(
@@ -231,11 +231,11 @@
 
     // MARK: The brief
 
-    /// The card's fill starts at x 8: the sidebar's padding, less what the fill reaches past it.
-    private static let fillStart = SidebarRow.sidebarPadding + SidebarMetrics.mac.fillPadding
+    /// The card's fill starts at x 12, on the sidebar's margin.
+    private static let fillStart = SidebarRow.sidebarPadding + SidebarMetrics.mac.cardInset
 
     /// The width the text under the header has in the sidebar's fixed 240 pt column: the card's fill
-    /// from x 8 to 232, less its padding and the indent under the title.
+    /// from x 12 to 228, less its padding and the indent under the title.
     private static let textWidth =
       LLA.Metrics.sidebarWidth - 2 * fillStart - 2 * SidebarMetrics.mac.cardPadding
       - (SidebarMetrics.mac.markSlot + SidebarMetrics.mac.markGap)
@@ -307,7 +307,7 @@
     }
 
     @Test func theChipNeverHasMoreThan32Columns() {
-      #expect(Self.columns(sidebar: 240) == 25)
+      #expect(Self.columns(sidebar: 240) == 24)
       #expect(Self.columns(sidebar: 400) == 32)
       #expect(CardContent.phoneChipColumns == 32)
     }
@@ -486,7 +486,7 @@
       let content = CardContent(ask: "Change files", buttons: [.deny(requestId: "r1")], requestId: "r1")
       let card = SidebarCard(model: model, thread: thread, project: nil, content: content, edge: .rest)
       let y = Self.height(card) - SidebarMetrics.mac.cardPadding - SidebarMetrics.mac.buttonHeight / 2
-      // The button row starts at the card's x 8, its padding and the indent.
+      // The button row starts at the card's x 12, its padding and the indent.
       let start =
         Self.fillStart + SidebarMetrics.mac.cardPadding
         + (SidebarMetrics.mac.markSlot + SidebarMetrics.mac.markGap)
@@ -557,15 +557,15 @@
       let card = SidebarCard(model: model, thread: thread, project: nil, content: Self.command(), edge: .rest)
       let middle = Self.height(card) / 2
       let drawn = Self.inColumn(card)
-      for x in [6.5, 232.25] as [CGFloat] {
+      for x in [10.5, 228.25] as [CGFloat] {
         let shadow = SidebarPixels.maxAlpha(
           of: drawn, in: CGRect(x: x, y: middle - 4, width: 1.25, height: 8), scheme: .light)
         #expect(shadow > 0, "\(x)")
         #expect(shadow < 0.5, "\(x)")
       }
       let fill = SidebarPixels.RGB(LLA.Palette.bg, .light)
-      #expect(SidebarPixels.rgb(of: drawn, at: CGPoint(x: 9.5, y: middle), scheme: .light) == fill)
-      #expect(SidebarPixels.rgb(of: drawn, at: CGPoint(x: 230.5, y: middle), scheme: .light) == fill)
+      #expect(SidebarPixels.rgb(of: drawn, at: CGPoint(x: 13.5, y: middle), scheme: .light) == fill)
+      #expect(SidebarPixels.rgb(of: drawn, at: CGPoint(x: 226.5, y: middle), scheme: .light) == fill)
       await model.disconnect()
     }
 

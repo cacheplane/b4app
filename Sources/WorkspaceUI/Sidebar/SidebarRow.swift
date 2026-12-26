@@ -1,8 +1,9 @@
 import SwiftUI
 import WorkspaceProtocol
 
-/// A thread as one line in the thread list, inside the rows' radius-8 fill: `mark · title · task marker
-/// · time`, at the environment's `sidebarMetrics` (30 pt tall on the Mac, 44 on the phone). At
+/// A thread as one line in the thread list, inside the rows' radius-8 fill, at the environment's
+/// `sidebarMetrics`: `title · task marker · mark` on the Mac, 30 pt tall, where a quiet thread has no mark,
+/// and `mark · title · task marker · time` on the phone, 44 (`markTrails`, `showsTime`). At
 /// accessibility text sizes the title wraps to three lines, with the rest on its first. The mark never
 /// pulses and the title neither shimmers nor fades, so the working mark's turn is the row's only motion.
 /// The title is medium, and the time in ink, while the thread needs the owner (`Attention.needsOwner`).
@@ -57,10 +58,11 @@ struct SidebarRow: View {
   static let height = SidebarMetrics.mac.rowHeight
 
   #if os(macOS)
-    /// The horizontal padding the sidebar puts around the list (`SidebarView`); the row's fill reaches
-    /// past it (`SidebarMetrics.fillPadding`), to span x 8–232 of the 240 pt column.
-    static let sidebarPadding: CGFloat = 10
-    /// The mark's and the time's inset inside the fill.
+    /// The sidebar's margin: the horizontal padding it puts around the list (`SidebarView`). A card's box
+    /// is on it, and so are a row's title and mark, whose fill reaches past it
+    /// (`SidebarMetrics.fillPadding`), to span x 4–236 of the 240 pt column.
+    static let sidebarPadding: CGFloat = 12
+    /// The title's and the mark's inset inside the fill.
     static let contentInset = SidebarMetrics.mac.contentInset
   #endif
 
@@ -96,7 +98,9 @@ struct SidebarRow: View {
       // minute.
       TimelineView(.periodic(from: .now, by: 60)) { _ in
         HStack(alignment: large ? .top : .center, spacing: metrics.markGap) {
-          MarkSlot { ThreadMark(state: state, acknowledged: true) }.onTitleLine()
+          if !metrics.markTrails {
+            MarkSlot { ThreadMark(state: state, acknowledged: true) }.onTitleLine()
+          }
           Text(thread.title.isEmpty ? "Untitled" : thread.title)
             .font(LLAFont.sans(metrics.titleSize, weight: Self.titleWeight(needsOwner: needsOwner)))
             .foregroundStyle(LLA.Color.ink)
@@ -105,9 +109,10 @@ struct SidebarRow: View {
           if !accessories.isEmpty {
             ThreadAccessoryRun(items: accessories, scale: accessoryScale).onTitleLine()
           }
-          if let time = SidebarTime.text(for: thread, now: model.now()) {
+          if metrics.showsTime, let time = SidebarTime.text(for: thread, now: model.now()) {
             ListTime(text: time, ink: Self.timeIsInk(needsOwner: needsOwner)).onTitleLine()
           }
+          if metrics.markTrails, state != .quiet { TrailingMark(state: state).onTitleLine() }
         }
       }
       // One line is centred in the row's height; wrapped, the title keeps the space that leaves around it.
@@ -229,7 +234,8 @@ struct SidebarRow: View {
 }
 
 /// A mark centred in the marks' column (`SidebarMetrics.markSlot`), which grows with the text as the
-/// mark does. Tiles, cards and rows put their marks in one, so they line up and titles start together.
+/// mark does. Tiles, cards and the phone's rows put their marks in one, so they line up and titles start
+/// together.
 struct MarkSlot<Mark: View>: View {
   @ViewBuilder let mark: Mark
   @Environment(\.sidebarMetrics) private var metrics
@@ -238,7 +244,21 @@ struct MarkSlot<Mark: View>: View {
   var body: some View { mark.frame(width: metrics.markSlot * scale) }
 }
 
-/// A thread's compact time in mono, never cut: in a card, a row and a heading's roll-up.
+/// A mark at the trailing edge of a row or a heading. Where rows' marks trail (`SidebarMetrics.markTrails`)
+/// it takes its disc's width and not its 12 pt box's, so what is drawn ends on the margin.
+struct TrailingMark: View {
+  let state: ThreadState
+  @Environment(\.sidebarMetrics) private var metrics
+  @BodyScale() private var scale: CGFloat
+
+  var body: some View {
+    ThreadMark(state: state, acknowledged: true)
+      .frame(width: metrics.markTrails ? MarkMetrics.current.disc * scale : nil)
+  }
+}
+
+/// A thread's compact time in mono, never cut: in a card, and where `SidebarMetrics.showsTime` in a row and
+/// a heading's roll-up.
 struct ListTime: View {
   let text: String
   /// In ink, for a thread that needs the owner, rather than `subtle`.
