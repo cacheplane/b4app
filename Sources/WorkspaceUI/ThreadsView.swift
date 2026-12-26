@@ -47,6 +47,8 @@ struct ThreadDetailView: View {
   let thread: ConversationThread
   #if os(iOS)
     @State private var previews = TabPreviews()
+  #else
+    @State private var requestsRoom = RequestsRoom()
   #endif
   @State private var renaming = false
   @State private var deleting: ConversationThread?
@@ -76,8 +78,11 @@ struct ThreadDetailView: View {
             .safeAreaBar(edge: .bottom, spacing: 0) { ThreadDock(model: model, detail: detail) }
         #else
           transcript(detail)
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) {
+              requestsRoom.measured(.transcript, $0)
+            }
           Hairline()
-          ThreadDock(model: model, detail: detail)
+          ThreadDock(model: model, detail: detail).environment(\.requestsRoom, requestsRoom)
         #endif
       } else if model.detailLoading {
         ProgressView("Loading thread…").llaSmallMuted().padding(LLA.Space.xxl)
@@ -354,6 +359,7 @@ private struct ThreadDock: View {
   let model: WorkspaceModel
   let detail: ThreadDetail
   var frozenDraft: String? = nil
+  @Environment(\.requestsRoom) private var requestsRoom
   private var thread: ConversationThread { detail.thread }
 
   /// Pending requests, the continuity banner, and the composer, under the transcript.
@@ -366,8 +372,9 @@ private struct ThreadDock: View {
         RuntimeRequestList(model: model, requests: RuntimeRequestList.docked(detail.requests))
           // Reserve the recovery row's height when continuity also needs attention. The requests
           // already scroll; the composer and recovery actions must still fit the smallest window.
+          // Once the Mac's column has been measured, the list's own cap leaves the banner its height.
           .frame(
-            maxHeight: thread.continuity == .available
+            maxHeight: thread.continuity == .available || requestsRoom?.cap != nil
               ? nil : LLA.Metrics.requestsMaxHeight - LLA.Metrics.control - LLA.Space.l)
         Hairline()
       }

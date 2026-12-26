@@ -187,8 +187,10 @@
 
     /// Returns once `condition` holds after a layout pass. The timeout only ends a test that would
     /// otherwise hang.
-    func until(_ what: String, _ condition: () -> Bool) async throws {
-      let deadline = ContinuousClock.now + .seconds(60)
+    func until(
+      _ what: String, timeout: Duration = .seconds(60), _ condition: () -> Bool
+    ) async throws {
+      let deadline = ContinuousClock.now + timeout
       while true {
         window.host.layoutSubtreeIfNeeded()
         if condition() { return }
