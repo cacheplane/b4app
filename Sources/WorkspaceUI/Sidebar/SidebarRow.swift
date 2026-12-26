@@ -94,8 +94,8 @@ struct SidebarRow: View {
     Button {
       open()
     } label: {
-      // The time is relative to `model.now()`, which nothing announces, so the line is read again every
-      // minute.
+      // The phone's time is relative to `model.now()`, which nothing announces, so the line is read again
+      // every minute. The Mac draws no time, so there the reading changes nothing.
       TimelineView(.periodic(from: .now, by: 60)) { _ in
         HStack(alignment: large ? .top : .center, spacing: metrics.markGap) {
           if !metrics.markTrails {

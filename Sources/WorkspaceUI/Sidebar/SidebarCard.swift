@@ -247,8 +247,8 @@ struct SidebarCard: View {
     let shape = RoundedRectangle(cornerRadius: metrics.cardRadius, style: .continuous)
     let look = look()
     let content = look.content
-    // The time is relative to `model.now()`, which nothing announces, so the card is read again every
-    // minute.
+    // The phone's time is relative to `model.now()`, which nothing announces, so the card is read again
+    // every minute. The Mac's card draws no time.
     TimelineView(.periodic(from: .now, by: 60)) { _ in
       VStack(alignment: .leading, spacing: 0) {
         if let project {

@@ -117,6 +117,16 @@
       #expect(state.commits == [288])
     }
 
+    /// The dead zone ends at 5 pt: the first whole point past it is a drag.
+    @Test(arguments: [CGFloat(6), -6]) func aDragJustPastTheDeadZoneCommits(_ travel: CGFloat) async throws {
+      let state = State(width: 280)
+      let screen = try await host(state)
+      defer { screen.close() }
+      screen.drag(from: Self.centre, by: travel)
+      try await screen.until("the drag") { !state.commits.isEmpty }
+      #expect(state.commits == [280 + travel])
+    }
+
     /// Past the dead zone the divider follows the pointer all the way back to where the drag began.
     @Test func aDragThatComesBackIsStillADrag() async throws {
       let state = State(width: 240)

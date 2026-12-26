@@ -2,7 +2,7 @@ import AppKit
 import XCTest
 
 /// The Mac window's three columns (`MacShell`) under real mouse events, in a window and in full screen:
-/// the top rows' buttons and the search answer clicks, a divider and an empty stretch of a top row
+/// the top rows' buttons, the search, New thread and a card's Hide answer clicks, a divider and an empty stretch of a top row
 /// follow a drag, and a double click there zooms (`docs/superpowers/specs/2026-12-25-mac-window-chrome-design.md`).
 ///
 /// The windows are the suite's desktop size, 1000 by 600 in CI. The widths waited for are
@@ -11,7 +11,8 @@ final class WindowChromeSmokeTests: XCTestCase {
   @MainActor func testTheTopRowAnswersARealHand() async throws {
     continueAfterFailure = false
     let desktop = try desktopSize()
-    let (app, _) = try await launch(width: desktop.width, height: desktop.height)
+    let (app, _) = try await launch(
+      width: desktop.width, height: desktop.height, reading: .failed)
     let window = app.windows.firstMatch
     let sidebar = app.descendants(matching: .any)["sidebar-column"]
     let panel = app.descendants(matching: .any)["inspector-panel"]
@@ -19,8 +20,14 @@ final class WindowChromeSmokeTests: XCTestCase {
     XCTAssertEqual(lights.midY - window.frame.minY, 26, accuracy: 1, "the traffic lights' centre")
 
     try await toggleAndSearch(app, "in a window")
+    try await hideTheCard(app)
 
-    app.buttons.matching(identifier: "thread-row").firstMatch.click()
+    click(app.buttons["new-thread-toolbar"])
+    try requireElement(app.descendants(matching: .any)["new-thread"], in: app)
+    snap(app, "new-thread")
+
+    row(app, "Archived recovery fixture").click()
+    try requireElement(app.staticTexts["thread-title"], in: app)
     try requireElement(app.textViews["composer"], in: app)
     // The sidebar's divider, while the panel is closed: it then reaches 400 at any width from 880, but
     // with both sides open in a 1000 pt window the middle is already at 480 and it cannot widen.
@@ -136,6 +143,8 @@ final class WindowChromeSmokeTests: XCTestCase {
     click(app.buttons["sidebar-toggle"])
     XCTAssertTrue(sidebar.disappears(within: 5), "the sidebar's toggle \(place)")
     XCTAssertFalse(row.exists && row.isHittable, "a hidden row can be clicked \(place)")
+    let newThread = app.buttons["new-thread-toolbar"]
+    XCTAssertFalse(newThread.exists && newThread.isHittable, "New thread shows without the sidebar \(place)")
     snap(app, "sidebar-hidden \(place)")
     click(app.buttons["sidebar-toggle"])
     try requireElement(sidebar, in: app)
@@ -144,6 +153,28 @@ final class WindowChromeSmokeTests: XCTestCase {
     try requireElement(palette, in: app)
     app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
     XCTAssertTrue(palette.disappears(within: 5))
+  }
+
+  /// The failed thread's card, hidden by its Hide button, leaves the thread as a plain row. A card is one
+  /// element to accessibility, so the button cannot be found by its `card-hide`: it is clicked by
+  /// position, at the right end of the card's last line (10 pt of padding, a button 24 pt tall, the word
+  /// about 24 wide).
+  @MainActor private func hideTheCard(_ app: XCUIApplication) async throws {
+    let card = app.descendants(matching: .any)["thread-card"].firstMatch
+    try requireElement(card, in: app)
+    XCTAssertTrue(card.label.contains("Reading fixture"), card.label)
+    snap(app, "card")
+    card.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1)).withOffset(CGVector(dx: -22, dy: -22))
+      .click()
+    XCTAssertTrue(card.disappears(within: 5), "the card's Hide")
+    try requireElement(row(app, "Reading fixture"), in: app)
+    // Opening the thread would have taken its card away too.
+    XCTAssertFalse(app.staticTexts["thread-title"].exists, "the click opened the thread")
+  }
+
+  @MainActor private func row(_ app: XCUIApplication, _ title: String) -> XCUIElement {
+    app.buttons.matching(identifier: "thread-row")
+      .matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
   }
 
   /// The menu by the thread's title: beside it, and Rename and Delete each raise their alert.
@@ -165,7 +196,7 @@ final class WindowChromeSmokeTests: XCTestCase {
   }
 
   /// A point of the middle's top row with nothing on it, the sidebar showing: between its divider, which
-  /// ends 4 pt in, and the search, which begins 16 pt in at the nearest.
+  /// ends 4 pt in, and the search, which begins 24 pt in at the nearest.
   @MainActor private func emptyStretch(_ app: XCUIApplication) -> XCUICoordinate {
     let window = app.windows.firstMatch
     let column = app.descendants(matching: .any)["thread-column"].frame
@@ -187,8 +218,10 @@ final class WindowChromeSmokeTests: XCTestCase {
     return (width, height)
   }
 
-  @MainActor private func launch(width: Int, height: Int) async throws -> (XCUIApplication, SmokeFixture) {
-    let fixture = try await SmokeFixture.start(in: self)
+  @MainActor private func launch(
+    width: Int, height: Int, reading: SmokeFixture.Reading? = nil
+  ) async throws -> (XCUIApplication, SmokeFixture) {
+    let fixture = try await SmokeFixture.start(in: self, reading: reading)
     addTeardownBlock { @MainActor in try await fixture.stop(in: self) }
     let app = XCUIApplication()
     addTeardownBlock { @MainActor in

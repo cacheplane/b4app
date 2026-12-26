@@ -46,20 +46,23 @@ final class BackgroundPanelSmokeTests: XCTestCase {
     try requireElement(panel, in: app)
     XCTAssertFalse(palette.exists, "the click on the panel's button opened the palette")
     snap(app, "panel-open-at-minimum")
-    // One side fits at 740: the sidebar gives way, its toggle and New thread go to the thread's row, and
-    // the window stays as wide as it was.
+    // One side fits at 740: the sidebar gives way, its toggle goes to the thread's row, New thread
+    // leaves with it, and the window stays as wide as it was.
     XCTAssertTrue(sidebar.disappears(within: 5), "the sidebar did not give way")
     XCTAssertEqual(window.frame.width, 740, accuracy: 1)
-    for identifier in ["sidebar-toggle", "command-center", "new-thread-toolbar", "inspector-toggle"] {
+    for identifier in ["sidebar-toggle", "command-center", "inspector-toggle"] {
       let button = app.descendants(matching: .any)[identifier]
       XCTAssertTrue(button.exists && button.isHittable, "\(identifier) left the top row")
     }
+    let newThread = app.buttons["new-thread-toolbar"]
+    XCTAssertFalse(newThread.exists && newThread.isHittable, "New thread shows without the sidebar")
 
     // Closed from its button, then opened from the palette's Commands.
     toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
     XCTAssertTrue(panel.disappears(within: 5))
     // The side that gave way is back with the room.
     try requireElement(sidebar, in: app)
+    try requireElement(newThread, in: app)
     app.typeKey("p", modifierFlags: [.command, .shift])
     try requireElement(field, in: app)
     app.typeText("background")

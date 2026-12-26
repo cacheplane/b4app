@@ -46,6 +46,9 @@ import Testing
     #expect(m.cardInset + m.cardPadding == 28 && m.fillPadding + m.contentInset == 28)
     #expect(m.tilesSide + m.tilePadding.leading == 28)
     #expect(28 + m.markSlot + m.markGap == 51)
+    // Across the whole screen, its words on the phone's page margin. `NoticeBox.page` says the same there;
+    // in this process it is the Mac's page.
+    #expect(m.notice == NoticeBox(side: 0, padding: 16, radius: 0) && m.noticeGap == 0)
   }
 
   /// The columns of a phone card's chip follow the list's width and the text's size, and stop at 32.
