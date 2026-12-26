@@ -37,6 +37,14 @@ class ScopeTests(unittest.TestCase):
 
     all_jobs = {"apple", "apps", "layout", "runtime", "hub"}
 
+    def test_record_tooling_keeps_lint_and_takes_the_union_with_other_inputs(self):
+        records = ["Scripts/docs-index.sh", "Scripts/check_docs.py", "Scripts/tests/docs-index.bats"]
+        self.assertEqual(scope(records + ["docs/decisions/D-001-test.md"]), set())
+        self.assertEqual(scope(records + ["Hub/Cargo.lock"]), {"hub"})
+        self.assertEqual(scope(records + ["Sources/WorkspaceUI/File.swift"]), {"apple", "apps", "layout"})
+        for path in ["Scripts/check_docs.py.bak", "Scripts/tests/other.bats", "Scripts/build.sh"]:
+            self.assertEqual(scope(records + [path]), self.all_jobs)
+
     def test_a_rename_or_multiple_queued_changes_take_the_union(self):
         self.assertEqual(scope(["Hub/lib.rs", "Sources/WorkspaceUI/x.swift", "Tests/B4Runtime/x"]),
                          self.all_jobs)
@@ -101,6 +109,21 @@ class WorkflowTests(unittest.TestCase):
                           + op + " 'merge_group' && needs.scope.outputs." + key + " != 'false' }}\n",
                           self.jobs[name], name)
         self.assertIn("timeout-minutes: 90\n", self.jobs["queue-mac"])
+
+    def test_only_the_queue_checks_before_expensive_phases(self):
+        command = 'run: python3 Scripts/ci_queue_checkpoint.py'
+        queue = self.jobs["queue-mac"]
+        self.assertEqual(queue.count(command), 3)
+        self.assertIn("actions: read", queue)
+        for phase in ("swift-build", "install-xcodegen", "restore-layout"):
+            self.assertIn(command + "\n      - *" + phase, queue)
+        for name in ("package", "app-builds", "ios-layout"):
+            self.assertNotIn(command, self.jobs[name])
+        # These steps explicitly run on failure. A stopped queue must not restart them.
+        for anchor in ("build-mac", "smoke"):
+            step = self.jobs["app-builds"].split("      - &" + anchor + "\n")[1].split("      - ", 1)[0]
+            self.assertIn("github.event_name != 'merge_group' || steps.ios-app.outcome == 'success' "
+                          "|| steps.ios-app.outcome == 'failure'", step)
 
     def test_queue_reuses_the_full_parallel_step_set_in_order(self):
         # Every step except clean main cache publication must be shared. Repeated setup
@@ -189,8 +212,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("macos-app: ${{ steps.macos-app.outcome }}", builds)
         self.assertIn("-scheme B4App-iOS ", builds)
         self.assertIn("-scheme B4App-macOS ", builds)
-        # The macOS build runs whatever the iOS build did.
-        self.assertIn("        id: macos-app\n        if: ${{ !cancelled() && needs.scope.outputs.apps != 'false' }}", builds)
+        # Keep macOS evidence even when the iOS build failed. A stopped queue ran neither.
+        self.assertIn("id: macos-app\n        if: >-\n          !cancelled() && needs.scope.outputs.apps != 'false'", builds)
         for name, job in self.jobs.items():
             self.assertNotIn("-Beta", job, name)
 
@@ -207,7 +230,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(builds.count("key: " + key), 2)
         self.assertEqual(builds.count("if: success() && github.event_name == 'push'"), 2)
         self.assertIn("smoke: ${{ steps.smoke.outcome }}", builds)
-        self.assertIn("id: smoke\n        if: ${{ !cancelled() && needs.scope.outputs.apps", builds)
+        self.assertIn("id: smoke\n        if: >-\n          !cancelled() && needs.scope.outputs.apps", builds)
         self.assertIn("if: always() && needs.scope.outputs.apps != 'false'", builds)
 
     def test_a_push_to_main_is_never_cancelled_by_the_next(self):

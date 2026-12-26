@@ -283,14 +283,18 @@ jobs:
       - &build-mac
         name: Build macOS app
         id: macos-app
-        if: ${{ !cancelled() && needs.scope.outputs.apps != 'false' }}
+        if: >-
+          !cancelled() && needs.scope.outputs.apps != 'false' &&
+          (github.event_name != 'merge_group' || steps.ios-app.outcome == 'success' || steps.ios-app.outcome == 'failure')
         run: >
           xcodebuild build -project B4App.xcodeproj -scheme B4App-macOS -destination 'platform=macOS'
           -clonedSourcePackagesDirPath .spm -derivedDataPath .build/AppDerivedData CODE_SIGNING_ALLOWED=NO -showBuildTimingSummary
       - &smoke
         name: macOS recovery smoke tests
         id: smoke
-        if: ${{ !cancelled() && needs.scope.outputs.apps != 'false' }}
+        if: >-
+          !cancelled() && needs.scope.outputs.apps != 'false' &&
+          (github.event_name != 'merge_group' || steps.ios-app.outcome == 'success' || steps.ios-app.outcome == 'failure')
         timeout-minutes: 20
         # The virtual desktop is 1024 points wide; keep both journeys fully on-screen.
         run: ./Scripts/test-macos-smoke.sh B4APP_SMOKE_DESKTOP_WIDTH=1000 -clonedSourcePackagesDirPath .spm
@@ -430,6 +434,9 @@ jobs:
   queue-mac:
     name: Queue Mac
     runs-on: macos-26
+    permissions:
+      contents: read
+      actions: read
     # Leave 30 minutes of the queue's 120 for acquisition, scope and reporting.
     timeout-minutes: 90
     needs: scope
@@ -448,12 +455,22 @@ jobs:
       - *format-lint
       - *postgres-cache
       - *fetch-postgres
+      - name: Check required Linux jobs before Swift build
+        if: success() && vars.B4APP_QUEUE_FULL != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 Scripts/ci_queue_checkpoint.py
       - *swift-build
       - *start-postgres
       - *swift-tests
       - name: Stop the package database before UI testing
         if: always() && steps.start-db.outcome == 'success'
         run: .build/postgres/bin/pg_ctl -D "$RUNNER_TEMP/pg/data" -m fast -w stop
+      - name: Check required Linux jobs before app builds
+        if: success() && vars.B4APP_QUEUE_FULL != 'true' && (needs.scope.outputs.apps != 'false' || needs.scope.outputs.layout != 'false')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 Scripts/ci_queue_checkpoint.py
       - *install-xcodegen
       - *xcode-deps
       - *restore-apps
@@ -463,6 +480,11 @@ jobs:
       - *build-mac
       - *smoke
       - *upload-smoke
+      - name: Check required Linux jobs before Simulator setup
+        if: success() && vars.B4APP_QUEUE_FULL != 'true' && needs.scope.outputs.layout != 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 Scripts/ci_queue_checkpoint.py
       - *restore-layout
       - *boot-simulator
       - *build-layout
