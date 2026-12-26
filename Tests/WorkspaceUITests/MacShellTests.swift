@@ -222,11 +222,46 @@
         #expect(column.contains(try #require(window.frame(id))), "\(id)")
       }
       #expect(window.screen.label("sidebar-toggle") == "Show Sidebar")
-      // Nothing else starts a thread by a button here; the File menu's command does.
-      #expect(!window.screen.has("new-thread-toolbar"))
-      #expect(!window.screen.has("view-options"))
+      for id in ["new-thread-toolbar", "view-options", "thread-row"] {
+        #expect(!window.screen.has(id), "\(id)")
+      }
+      await model.disconnect()
+    }
+
+    /// With the sidebar hidden no button starts a thread. What the File menu's ⌘N runs does, and so does the
+    /// search's own "New thread": each puts the composer in the thread's place.
+    @Test func withTheSidebarHiddenAThreadCanStillBeStarted() async throws {
+      let model = try await ListFixture.model()
+      open(left: false, right: false, in: model)
+      let window = Window(model)
+      defer { window.close() }
+      try await window.until("the hidden sidebar", left: false, right: false)
       #expect(CommandCatalog.definition(.newThread).shortcut == KeyboardShortcut("n"))
-      #expect(!window.screen.has("thread-row"))
+      // The menu's button (`B4AppMac`) and the palette over the search, neither of them shown here.
+      let menu = {
+        guard case .completed = await model.run(.newThread, target: .workspace) else {
+          Issue.record("the command was refused")
+          return
+        }
+      }
+      let search = {
+        let palette = PaletteModel(workspace: model, purpose: .find)
+        let item = try #require(palette.items.first { $0.kind == .command(.newThread, .workspace) })
+        palette.select(item.id)
+        await palette.activate()
+      }
+      for (name, start) in [("the menu", menu), ("the search", search)] as [(String, () async throws -> Void)]
+      {
+        model.selectedThreadId = "quiet"
+        try await window.screen.until("the thread") {
+          window.screen.has("thread-title") && !window.screen.has("new-thread")
+        }
+        try await start()
+        try await window.screen.until("the composer, by \(name)") {
+          window.screen.has("new-thread") && !window.screen.has("thread-title")
+        }
+        #expect(!window.screen.has("new-thread-toolbar") && !window.screen.has("sidebar-column"))
+      }
       await model.disconnect()
     }
 

@@ -30,7 +30,7 @@
     }
 
     /// A top row's button's square target, in points.
-    static let side: CGFloat = 28
+    static let side = TopRow.button
 
     /// New thread is the one ink button; view options is muted.
     var isInk: Bool { self == .newThread }

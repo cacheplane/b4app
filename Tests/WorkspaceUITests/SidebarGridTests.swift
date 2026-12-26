@@ -41,9 +41,9 @@
     /// Where the ink of `text`, drawn by itself from x 0, starts and ends: a letter's own side bearings.
     private static func ink(of text: String, font: Font) throws -> ClosedRange<CGFloat> {
       let drawn = Text(text).font(font).foregroundStyle(LLA.Color.ink).fixedSize()
-        .frame(width: 200, height: 20, alignment: .leading).background(Color.white)
+        .frame(width: 400, height: 20, alignment: .leading).background(Color.white)
       return try #require(
-        SidebarPixels.inkColumns(of: drawn, in: CGRect(x: 0, y: 0, width: 200, height: 20)))
+        SidebarPixels.inkColumns(of: drawn, in: CGRect(x: 0, y: 0, width: 400, height: 20)))
     }
 
     private static func ink<V: View>(
@@ -208,6 +208,100 @@
       let bearing = try Self.ink(of: "Hub", font: Self.title).lowerBound
       #expect(Self.near(ink?.lowerBound, Self.margin + bearing), "\(ink?.lowerBound ?? -1)")
       #expect(Self.near(ink?.upperBound, list - Self.margin), "\(ink?.upperBound ?? -1) of \(list)")
+      await model.disconnect()
+    }
+
+    @MainActor private final class Wall {
+      var now: Date
+      init(_ now: Date) { self.now = now }
+    }
+
+    /// VoiceOver still hears how long ago a thread replied or failed, which no longer has a time drawn beside
+    /// it: a row's words and a card's follow the clock with nothing else changed.
+    @Test func aSpokenTimeFollowsTheClock() async throws {
+      let model = try await ListFixture.model()
+      // Moved with nothing announced, as real time is; setting the model's `now` is a change of the model.
+      let clock = Wall(model.now())
+      model.now = { MainActor.assumeIsolated { clock.now } }
+      let replied = try Self.thread("unread", in: model)
+      let failed = try Self.thread("failed", in: model)
+      let screen = HostedScreen(
+        VStack {
+          SidebarRow(model: model, thread: replied)
+          SidebarCard(model: model, thread: failed, project: nil, content: .turnFailed, edge: .rest)
+        }.environment(\.listMinute, 0.05),
+        size: CGSize(width: Self.width, height: 200))
+      defer { screen.close() }
+      func says(_ minutes: Int) -> Bool {
+        (screen.label("thread-row") ?? "").contains("Replied \(minutes) min. ago")
+          && (screen.label("thread-card") ?? "").contains("Failed \(minutes + 17) min. ago")
+      }
+      try await screen.until("the first words") { says(3) }
+      clock.now += 120
+      try await screen.until("the words two minutes on") { says(5) }
+      await model.disconnect()
+    }
+
+    private final class Tally { var count = 0 }
+
+    /// The words are read again once a tick and no more: a reading must not start the clock anew, whose
+    /// first tick would ask for another.
+    @Test func aSpokenTimeIsReadOnceATick() async throws {
+      let interval: TimeInterval = 0.5
+      let reads = Tally()
+      let label = SpokenLabel(
+        label: {
+          reads.count += 1
+          return "Replied"
+        }, timed: true)
+      let start = Date.now
+      let screen = HostedScreen(
+        Text("Hub").modifier(label).environment(\.listMinute, interval), size: CGSize(width: 100, height: 40))
+      defer { screen.close() }
+      try await screen.until("the first reading") { reads.count > 0 }
+      let first = reads.count
+      try await screen.until("four more") { reads.count >= first + 4 }
+      // A late tick is dropped, not made up for, so on a busy machine there can only be fewer.
+      let ticks = Int(Date.now.timeIntervalSince(start) / interval)
+      #expect(reads.count - first <= ticks, "\(reads.count - first) readings in \(ticks) ticks")
+    }
+
+    /// The Mac's rows and cards are drawn by no clock. What they draw is in a `DrawsTime`, with no timeline
+    /// around it or beside it, and that has one only where a time is drawn.
+    @Test func theMacsRowsAndCardsAreDrawnByNoClock() async throws {
+      let model = try await ListFixture.model()
+      let thread = try Self.thread("unread", in: model)
+      let row = String(reflecting: type(of: SidebarRow(model: model, thread: thread).body))
+      let card = String(
+        reflecting: type(of: SidebarCard(model: model, thread: thread, project: nil, edge: .rest).body))
+      for body in [row, card] {
+        #expect(body.contains("DrawsTime") && !body.contains("TimelineView"), "\(body)")
+      }
+
+      let (mac, phone, unspoken) = (Tally(), Tally(), Tally())
+      func drawn(_ tally: Tally, _ metrics: SidebarMetrics) -> some View {
+        DrawsTime {
+          tally.count += 1
+          return Text("Hub")
+        }.environment(\.sidebarMetrics, metrics)
+      }
+      let untimed = SpokenLabel(
+        label: {
+          unspoken.count += 1
+          return "Hub"
+        }, timed: false)
+      let screen = HostedScreen(
+        VStack {
+          drawn(mac, .mac)
+          drawn(phone, .phone)
+          Text("Hub").modifier(untimed)
+        }.environment(\.listMinute, 0.05), size: CGSize(width: 100, height: 100))
+      defer { screen.close() }
+      try await screen.until("the first drawing") { mac.count > 0 && phone.count > 0 && unspoken.count > 0 }
+      let first = (mac.count, unspoken.count)
+      let ticked = phone.count + 5
+      try await screen.until("five ticks where a time is drawn") { phone.count >= ticked }
+      #expect(mac.count == first.0 && unspoken.count == first.1, "\(mac.count), \(unspoken.count)")
       await model.disconnect()
     }
 
@@ -397,7 +491,7 @@
           SidebarPixels.rgb(of: card, at: CGPoint(x: x, y: 30), scheme: .dark) == expected, "card \(x)")
       }
 
-      let screen = try await Self.sidebar(model, width: width)
+      let screen = try await HostedScreen.sidebar(model, width: width)
       defer { screen.close() }
       try Self.expectBox(
         from: "new-thread-toolbar", to: "view-options", of: screen, width: width, "the buttons")
@@ -406,37 +500,46 @@
       await model.disconnect()
     }
 
-    /// The whole sidebar, in light.
-    private static func sidebar(
-      _ model: WorkspaceModel, width: CGFloat = width, display: CGFloat = 2
-    ) async throws -> HostedScreen {
-      let screen = HostedScreen(
-        SidebarView(model: model).frame(width: width).environment(SidebarPeek()),
-        size: CGSize(width: width, height: 500), scale: display)
-      screen.window.appearance = NSAppearance(named: .aqua)
-      try await screen.until("the sidebar") { screen.has("profile-button") && screen.has("view-options") }
-      return screen
-    }
-
-    /// An element's frame from the hosted view's top-left corner.
-    private static func frame(_ id: String, in screen: HostedScreen) throws -> CGRect {
-      let frame = try #require(screen.frame(id), "no \(id)")
-      let window = screen.window.window.frame
-      return CGRect(
-        x: frame.minX - window.minX, y: window.maxY - frame.maxY, width: frame.width, height: frame.height)
-    }
-
     /// The fill of the box `first` starts on the left margin, and that of the one `last` ends on the right.
     private static func expectBox(
       from first: String, to last: String, of screen: HostedScreen, width: CGFloat, _ what: String
     ) throws {
-      let y = try frame(first, in: screen).midY
-      #expect(abs(try frame(last, in: screen).midY - y) <= 0.5)
+      let y = try screen.place(first).midY
+      #expect(abs(try screen.place(last).midY - y) <= 0.5)
       let points = [margin - 0.5, margin + 0.5, width - margin - 0.5, width - margin + 0.5].map {
         CGPoint(x: $0, y: y)
       }
       let drawn = SidebarPixels.rgb(of: screen.window.host, at: points)
       #expect(drawn[0] == drawn[3] && drawn[1] == drawn[2] && drawn[0] != drawn[1], "\(what): \(drawn)")
+    }
+
+    /// The three labels are whole at every width, at one size: the largest of the metrics' that all fit at.
+    @Test(arguments: [CGFloat(220), 230, 240, 400], displays)
+    func theTilesLabelsAreWhole(_ width: CGFloat, _ display: CGFloat) async throws {
+      let model = try await ListFixture.model()
+      let screen = try await HostedScreen.sidebar(model, width: width, scale: display)
+      defer { screen.close() }
+      let drawn = try SidebarFilter.allCases.map { filter in
+        let tile = try screen.place("sidebar-tile-\(filter.rawValue)")
+        let ink = try #require(
+          SidebarPixels.inkColumns(
+            of: screen.window.host,
+            in: CGRect(x: tile.minX + 1, y: tile.maxY - 20, width: tile.width - 2, height: 12)))
+        // Inside the tile's padding, or a text cut at its edge.
+        #expect(ink.lowerBound >= tile.minX + 10 && ink.upperBound <= tile.maxX - 10, "\(filter) \(ink)")
+        return ink.upperBound - ink.lowerBound
+      }
+      let fonts: [(size: CGFloat, font: Font)] =
+        [(SidebarMetrics.mac.tileLabel, LLAFont.sans(SidebarMetrics.mac.tileLabel))]
+        + SidebarMetrics.mac.tileLabelNarrow.map { ($0, LLAFont.sans(fixed: $0)) }
+      let sizes = try fonts.filter { _, font in
+        try zip(SidebarFilter.allCases, drawn).allSatisfy { filter, drawn in
+          let whole = try Self.ink(of: filter.title, font: font)
+          return Self.near(drawn, whole.upperBound - whole.lowerBound, display: display)
+        }
+      }.map(\.size)
+      #expect(sizes == [width >= 240 ? 10.5 : width >= 230 ? 10 : 9.5], "\(sizes): \(drawn)")
+      await model.disconnect()
     }
 
     // MARK: Notices and the footer
@@ -445,14 +548,14 @@
     func aNoticesBoxSitsOnBothMargins(_ width: CGFloat) async throws {
       let model = try await ListFixture.model()
       model.accountNotice = "That session was left open there."
-      let screen = try await Self.sidebar(model, width: width)
+      let screen = try await HostedScreen.sidebar(model, width: width)
       defer { screen.close() }
       try await screen.until("the notice") { screen.has("account-notice") }
       try Self.expectBox(
         from: "account-notice", to: "account-notice", of: screen, width: width, "the notice")
       // It stands clear of the buttons under it.
-      let notice = try Self.frame("account-notice", in: screen)
-      let button = try Self.frame("new-thread-toolbar", in: screen)
+      let notice = try screen.place("account-notice")
+      let button = try screen.place("new-thread-toolbar")
       #expect(button.minY == notice.maxY + 8)
       await model.disconnect()
     }
@@ -475,12 +578,12 @@
       }
       let model = try await ListFixture.model()
       model.logOutFailure = "Hub"
-      let screen = try await Self.sidebar(model, width: width, display: display)
+      let screen = try await HostedScreen.sidebar(model, width: width, scale: display)
       defer { screen.close() }
       try await screen.until("the notice") { screen.has("logout-failure") }
       // The avatar's disc, then the chevrons; short of the column's own edges.
       func ink(_ id: String) throws -> ClosedRange<CGFloat>? {
-        let line = try Self.frame(id, in: screen)
+        let line = try screen.place(id)
         return SidebarPixels.inkColumns(
           of: screen.window.host,
           in: CGRect(x: 7, y: line.midY - 5, width: width - 14, height: 10))
@@ -488,7 +591,7 @@
       let profile = try ink("profile-button")
       #expect(near(profile?.lowerBound, Self.margin), "\(profile?.lowerBound ?? -1)")
       #expect(near(profile?.upperBound, width - Self.margin), "\(profile?.upperBound ?? -1)")
-      let text = try Self.frame("logout-failure", in: screen)
+      let text = try screen.place("logout-failure")
       let notice = SidebarPixels.inkColumns(
         of: screen.window.host, in: CGRect(x: 7, y: text.maxY - 13, width: width - 14, height: 12))
       let bearing = try Self.ink(of: "Hub", font: LLAFont.caption).lowerBound
@@ -518,13 +621,12 @@
       return screen
     }
 
-    /// The ink of the button `id` in a top row, across its 28 pt square and a little either side; the lower
-    /// half, under a badge's dot.
+    /// The ink of the button `id` in a top row, across its 28 pt square, a badge's dot included.
     private static func glyph(_ id: String, in screen: HostedScreen) throws -> ClosedRange<CGFloat>? {
-      let frame = try frame(id, in: screen)
+      let frame = try screen.place(id)
       #expect(frame.height == 28 && frame.width >= 28, "\(id) \(frame)")
       return SidebarPixels.inkColumns(
-        of: screen.window.host, in: CGRect(x: frame.minX, y: 26, width: frame.width, height: 12))
+        of: screen.window.host, in: CGRect(x: frame.minX, y: 13, width: frame.width, height: 26))
     }
 
     @Test(arguments: [false, true], displays)
@@ -543,14 +645,15 @@
         let start = try Self.glyph("sidebar-toggle", in: hidden)?.lowerBound
         #expect(Self.near(start, Self.margin, display: display), "\(start ?? -1)")
       } else {
-        #expect(try Self.frame("sidebar-toggle", in: hidden).minX == TopRow.lights)
+        #expect(try hidden.place("sidebar-toggle").minX == TopRow.lights)
       }
       await model.disconnect()
     }
 
-    /// Open and closed, and under each badge: plain, a failure's dot (which hangs off the glyph) and a count.
+    /// Open and closed, and under each badge: the plain glyph, a failure's dot, which hangs off the glyph,
+    /// and a count. What reaches furthest right ends on the margin.
     @Test(arguments: [(0, 0), (0, 1), (2, 0)], displays)
-    func thePanelTogglesGlyphEndsOnTheMargin(_ badge: (Int, Int), _ display: CGFloat) async throws {
+    func whatThePanelsToggleDrawsEndsOnTheMargin(_ badge: (Int, Int), _ display: CGFloat) async throws {
       let (running, failed) = badge
       let model = try await ListFixture.model()
       model.threads = [try Self.thread("busy", running: running, failed: failed, in: model)]
@@ -571,10 +674,9 @@
       await model.disconnect()
     }
 
-    /// Over a thread with a finished turn, whose activity line goes from one edge of the transcript's words
-    /// to the other: with no button beside it the search has the same edges, 24 pt in until the words are
-    /// as wide as they get.
-    @Test func theSearchSitsOnTheTranscriptsEdges() async throws {
+    /// A model with a thread open whose finished turn draws an activity line, from one edge of the
+    /// transcript's words to the other; `then` is a turn after it.
+    private static func modelWithAnOpenThread(then turn: Turn? = nil) async throws -> WorkspaceModel {
       let transport = ScriptedTransport()
       let model = try await ListFixture.model(transport)
       let thread = try #require(model.threads.first { $0.id == "quiet" })
@@ -591,22 +693,154 @@
           thread: thread,
           turns: [
             Turn(id: "t5", threadId: "quiet", operationId: "op", status: .terminal, outcome: .completed)
-          ],
+          ] + (turn.map { [$0] } ?? []),
           items: [
             item("u1", .user, "userMessage", ["text": .string("Run it")], 1),
             item("c1", .tool, "commandExecution", ["command": .string("true")], 2),
             item("a1", .assistant, "agentMessage", ["text": .string("Done")], 3),
           ], requests: []))
       await model.openThread(id: "quiet")
+      return model
+    }
+
+    /// With no button beside it the search has the transcript's edges, 24 pt in until the words are as wide
+    /// as they get.
+    @Test(arguments: displays) func theSearchSitsOnTheTranscriptsEdges(_ display: CGFloat) async throws {
+      let model = try await Self.modelWithAnOpenThread()
       for (middle, margin) in [(CGFloat(660), CGFloat(24)), (720, 24), (760, 44), (1000, 164)] {
-        let screen = try await Self.shell(model, middle: middle, left: true, right: true)
+        let screen = try await Self.shell(model, middle: middle, left: true, right: true, display: display)
         defer { screen.close() }
         try await screen.until("the transcript") { screen.has("activity-line") }
-        let column = try Self.frame("thread-column", in: screen).minX
-        let words = try Self.frame("activity-line", in: screen).offsetBy(dx: -column, dy: 0)
-        let search = try Self.frame("command-center", in: screen).offsetBy(dx: -column, dy: 0)
+        let column = try screen.place("thread-column").minX
+        let words = try screen.place("activity-line").offsetBy(dx: -column, dy: 0)
+        let search = try screen.place("command-center").offsetBy(dx: -column, dy: 0)
         #expect(words.minX == margin && words.maxX == middle - margin, "\(middle): \(words)")
         #expect(search.minX == words.minX && search.maxX == words.maxX, "\(middle): \(search), \(words)")
+      }
+      await model.disconnect()
+    }
+
+    /// The search's prompt is whole: the long one where it fits, else the short one. ⌘K is always there.
+    @Test(arguments: displays) func theSearchsPromptIsWhole(_ display: CGFloat) async throws {
+      let model = try await ListFixture.model()
+      // The window at its narrowest with the right side open: the middle at its floor, and the hidden
+      // sidebar's toggle beside the search.
+      for (middle, left, prompt) in [
+        (WindowColumns.middleFloor, false, PaletteModel.shortFindPrompt),
+        (1000, true, PaletteModel.findPrompt),
+      ] {
+        let screen = try await Self.shell(model, middle: middle, left: left, right: true, display: display)
+        defer { screen.close() }
+        let search = try screen.place("command-center")
+        let keys = try Self.keys(in: screen, search)
+        // After the glyph and its gap, up to the key.
+        let start = search.minX + 38
+        let ink = SidebarPixels.inkColumns(
+          of: screen.window.host, in: CGRect(x: start, y: 13, width: keys - start - 1, height: 26))
+        let whole = try Self.ink(of: prompt, font: LLAFont.body)
+        let width = ink.map { $0.upperBound - $0.lowerBound }
+        #expect(
+          Self.near(width, whole.upperBound - whole.lowerBound, display: display),
+          "\(middle): \(width ?? -1), \(whole)")
+        #expect(screen.label("command-center") == "Search or run a command")
+      }
+      await model.disconnect()
+    }
+
+    /// Where the key's caps start in the search at `frame`: as far from its end as `KeyCaps` is wide.
+    private static func keys(in screen: HostedScreen, _ frame: CGRect) throws -> CGFloat {
+      let caps = NSHostingView(
+        rootView: KeyCaps(label: CommandCatalog.definition(.find).shortcutLabel ?? "").fixedSize()
+      ).fittingSize.width
+      let start = frame.maxX - LLA.Space.l - caps
+      let ink = SidebarPixels.inkColumns(
+        of: screen.window.host, in: CGRect(x: start, y: 16, width: caps, height: 20))
+      #expect(ink != nil, "no key")
+      return start
+    }
+
+    /// A model with a thread open whose background tasks can be stopped.
+    private static func modelWithTasks(running: Int, failed: Int) async throws -> WorkspaceModel {
+      let transport = ScriptedTransport()
+      var thread = ListFixture.thread(
+        "tasks", "Start the dev server", environment: ListFixture.b4app, turn: "t20", status: .terminal,
+        outcome: .completed, read: "t20", at: 59)
+      thread.activity?.runningTasks = running
+      thread.activity?.failedTasks = failed
+      let model = try await ListFixture.model(transport, extra: [thread])
+      let tasks = (0..<running).map { BackgroundTaskFixture.task("r\($0)", thread: "tasks") }
+      transport.setRead(
+        ThreadRead.Result(thread: thread, turns: [], items: [], requests: [], backgroundTasks: tasks))
+      await model.openThread(id: "tasks")
+      return model
+    }
+
+    /// The right column's heading is whole at every width it can have: its title and its count, and at the
+    /// narrowest, beside Stop all and a failure's dot, the number alone.
+    @Test(arguments: [(CGFloat(260), 3, 1), (260, 12, 1), (260, 12, 0), (420, 3, 1)], displays)
+    func thePanelsHeadingIsWhole(_ row: (CGFloat, Int, Int), _ display: CGFloat) async throws {
+      let (width, running, failed) = row
+      let model = try await Self.modelWithTasks(running: running, failed: failed)
+      let screen = HostedScreen(
+        InspectorTopRow(model: model, paneId: "tasks") {}.frame(width: width),
+        size: CGSize(width: width, height: TopRow.height), scale: display)
+      screen.window.appearance = NSAppearance(named: .aqua)
+      defer { screen.close() }
+      try await screen.until("the row") {
+        screen.has("background-stop-all") && screen.has("inspector-header")
+      }
+      let stop = try screen.place("background-stop-all").minX
+      let ink = SidebarPixels.inkColumns(
+        of: screen.window.host, in: CGRect(x: 8, y: 13, width: stop - 10, height: 26))
+      let words = width == 260 ? "Background \u{00B7} \(running)" : "Background \u{00B7} \(running) running"
+      let whole = try Self.ink(of: words, font: LLAFont.smallStrong)
+      #expect(
+        Self.near(ink?.upperBound, Self.margin + whole.upperBound, display: display),
+        "\(ink?.upperBound ?? -1), \(whole)")
+      // Spoken whole at any width.
+      #expect(screen.label("inspector-header") == "Background \u{00B7} \(running) running")
+      await model.disconnect()
+    }
+
+    /// The thread's title starts, and the state at the end of its line ends, where the transcript's words do.
+    @Test(arguments: displays)
+    func theThreadsHeaderSitsOnTheTranscriptsEdges(_ display: CGFloat) async throws {
+      let model = try await Self.modelWithAnOpenThread(
+        then: Turn(id: "t6", threadId: "quiet", operationId: "op-2", status: .waitingForUser))
+      for (middle, margin) in [(CGFloat(480), CGFloat(24)), (720, 24), (724, 26), (760, 44), (1000, 164)] {
+        let screen = try await Self.shell(model, middle: middle, left: true, right: true, display: display)
+        defer { screen.close() }
+        try await screen.until("the transcript") { screen.has("activity-line") && screen.has("turn-status") }
+        let column = try screen.place("thread-column").minX
+        let words = try screen.place("activity-line").offsetBy(dx: -column, dy: 0)
+        #expect(words.minX == margin && words.maxX == middle - margin, "\(middle): \(words)")
+        let title = try screen.place("thread-title").offsetBy(dx: -column, dy: 0)
+        let badge = try screen.place("turn-status").offsetBy(dx: -column, dy: 0)
+        #expect(title.minX == words.minX, "\(middle): \(title), \(words)")
+        #expect(badge.maxX == words.maxX, "\(middle): \(badge), \(words)")
+        let actions = try screen.place("thread-actions").offsetBy(dx: -column, dy: 0)
+        #expect(
+          actions.minX == title.maxX + LLA.Space.s && actions.maxX < badge.minX, "\(middle): \(actions)")
+      }
+      await model.disconnect()
+    }
+
+    /// A title too long for its line is cut so that the thread's actions end where the transcript's words do.
+    @Test(arguments: displays)
+    func aLongTitlesActionsEndOnTheTranscriptsEdge(_ display: CGFloat) async throws {
+      let model = try await Self.modelWithAnOpenThread()
+      let index = try #require(model.threads.firstIndex { $0.id == "quiet" })
+      model.threads[index].title = String(repeating: "A long title ", count: 20)
+      for middle in [CGFloat(480), 724, 1000] {
+        let screen = try await Self.shell(model, middle: middle, left: true, right: true, display: display)
+        defer { screen.close() }
+        try await screen.until("the transcript") {
+          screen.has("activity-line") && screen.has("thread-actions")
+        }
+        let words = try screen.place("activity-line")
+        let actions = try screen.place("thread-actions")
+        let end = "\(middle): \(actions), \(words)"
+        #expect(actions.maxX <= words.maxX && actions.maxX > words.maxX - 2 * LLA.Space.m, "\(end)")
       }
       await model.disconnect()
     }
@@ -615,8 +849,8 @@
       let model = try await ListFixture.model()
       let screen = try await Self.shell(model, middle: 900, left: false, right: true)
       defer { screen.close() }
-      let search = try Self.frame("command-center", in: screen)
-      let toggle = try Self.frame("sidebar-toggle", in: screen)
+      let search = try screen.place("command-center")
+      let toggle = try screen.place("sidebar-toggle")
       #expect(search.midX == 450 && search.minX >= toggle.maxX, "\(search), \(toggle)")
       await model.disconnect()
     }
