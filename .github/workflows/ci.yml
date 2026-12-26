@@ -385,7 +385,7 @@ jobs:
           B4APP_LAYOUT_DERIVED_DATA: .build/DerivedData
         run: |
           set -euo pipefail
-          xcrun simctl bootstatus "$B4APP_LAYOUT_SIMULATOR_UDID" -b
+          python3 Scripts/wait_layout_boot.py "$B4APP_LAYOUT_SIMULATOR_UDID"
           # One launch of the harness before the tests. A booted Simulator's first launch of it took 10
           # to 83 s on a hosted runner, most of it before the app ran at all, and the test it fell in
           # stalled past XCTest's limits; once launched, it launches in seconds (D-283).

@@ -88,7 +88,7 @@ print((pro or phones)[0]["identifier"], runtime["identifier"])
   # Boot it and wait for the boot to finish before xcodebuild builds the harness. Left to
   # xcodebuild, a cold Simulator is still settling when the first tests run: on a hosted runner the
   # first two then failed to set the orientation and to launch the app (run 42770467156).
-  xcrun simctl bootstatus "$device" -b >/dev/null
+  python3 Scripts/wait_layout_boot.py "$device" >/dev/null
   destination="platform=iOS Simulator,id=$device"
 fi
 
