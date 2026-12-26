@@ -483,7 +483,7 @@ jobs:
       - *build-mac
       - *smoke
       - *upload-smoke
-      - name: Check required Linux jobs before Simulator setup
+      - name: Check required Linux jobs before the layout tests
         if: success() && vars.B4APP_QUEUE_FULL != 'true' && needs.scope.outputs.layout != 'false'
         env:
           GH_TOKEN: ${{ github.token }}
