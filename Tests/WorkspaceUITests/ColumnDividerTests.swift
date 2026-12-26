@@ -39,7 +39,10 @@
                 state.commits.append($0)
                 state.width = $0
               },
-              reset: { state.resets += 1 }
+              reset: {
+                state.resets += 1
+                state.width = 240
+              }
             )
             .disabled(!state.enabled)
           }
@@ -97,9 +100,9 @@
       #expect(state.lives.allSatisfy { (220...240).contains($0) }, "\(state.lives)")
     }
 
-    /// A hand moves a point or two in a click. A squeezed side is drawn under its chosen width, which a
+    /// A hand moves a few points in a click. A squeezed side is drawn under its chosen width, which a
     /// commit here would lose.
-    @Test(arguments: [0.0, 1, -1, 2, -2])
+    @Test(arguments: [0.0, 1, -1, 2, -2, 5, -5])
     func aClickWithALittleTravelMovesAndCommitsNothing(_ travel: Double) async throws {
       let state = State(width: 280)
       let screen = try await host(state)
@@ -109,9 +112,9 @@
       #expect(state.lives.isEmpty)
       #expect(state.commits.isEmpty)
       // The next press is a drag of its own.
-      screen.drag(from: Self.centre, by: 3)
+      screen.drag(from: Self.centre, by: 8)
       try await screen.until("the drag") { !state.commits.isEmpty }
-      #expect(state.commits == [283])
+      #expect(state.commits == [288])
     }
 
     /// Past the dead zone the divider follows the pointer all the way back to where the drag began.
@@ -163,7 +166,7 @@
     }
 
     /// The second click may move a little: its drag must not commit the old width over the reset.
-    @Test(arguments: [0.0, 1, 2, -2])
+    @Test(arguments: [0.0, 1, 2, -2, 3, 4.5])
     func aDoubleClickResets(_ travel: Double) async throws {
       let state = State(width: 320)
       let screen = try await host(state)
@@ -176,6 +179,7 @@
       try await screen.until("the reset") { state.resets == 1 }
       try await passes(screen)
       #expect(state.commits.isEmpty)
+      #expect(state.width == 240)
     }
 
     @Test func theAdjustableActionStepsTwentyPointsInsideTheRange() async throws {

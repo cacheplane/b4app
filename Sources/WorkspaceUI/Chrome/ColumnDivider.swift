@@ -19,8 +19,8 @@
 
     /// What one accessibility adjustment moves.
     static let step: CGFloat = 20
-    /// How far sideways a click may move: a hand moves a point or two between press and release.
-    static let deadZone: CGFloat = 2
+    /// How far sideways a click may move: a hand moves a few points between press and release.
+    static let deadZone: CGFloat = 5
 
     /// Non-nil while a drag is under way. Gesture state, so a drag the system cancels (onEnded never
     /// runs) still resets it, and the cursor and the live width with it.

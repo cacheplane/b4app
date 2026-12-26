@@ -1,6 +1,6 @@
 ## 2026-12-25: The Mac window's three columns
 
-The gate for D-358: the Mac's window as three full-height columns of our own (`Sources/WorkspaceUI/Chrome/`). **The pictures and the suites are done. No real mouse has touched the window, so the owner's hand check is still open.** The smoke suite, which clicks as a hand would, was built but could not run here.
+The gate for D-358: the Mac's window as three full-height columns of our own (`Sources/WorkspaceUI/Chrome/`). **The pictures and the suites are done. The owner tried the harness window by hand on 2026-12-25 (the build before the tab and divider fixes) and reported that it works; the smoke journeys still have not run.** The smoke suite, which clicks as a hand would, was built but could not run here.
 
 ### Commands
 
@@ -47,7 +47,7 @@ The smoke harness (the real `WorkspaceRootView` over the fixture host) was opene
 ### Found
 
 - **Fixed: the traffic lights came back 16 pt down after full screen, instead of 26.** AppKit left the returned toolbar hidden, which the design's throwaway app had not shown. `WindowChromeHost` now shows it once the window has left full screen; `WindowChromeTests.theToolbarIsShownAgainAfterFullScreen` fails without the line.
-- **Fixed after the branch's review, by tests only; nobody has looked at them on the screen.** The system's tab bar would have covered the content, so the window takes no tabs (`WindowChromeTests.theWindowTakesNoTabs`). A click on a divider with a point of travel changed the side's chosen width, and on a double click undid the reset: up to 2 pt sideways is now a click (`ColumnDividerTests`). The View menu was given new actions at every step of a resize, and now only when a side comes or goes (`MacShellTests.aResizeAloneGivesTheMenuNothingNew`).
+- **Fixed after the branch's review, by tests only; nobody has looked at them on the screen.** The system's tab bar would have covered the content, so the window takes no tabs (`WindowChromeTests.theWindowTakesNoTabs`). A click on a divider with a point of travel changed the side's chosen width, and on a double click undid the reset: up to 5 pt sideways is now a click (`ColumnDividerTests`). The View menu was given new actions at every step of a resize, and now only when a side comes or goes (`MacShellTests.aResizeAloneGivesTheMenuNothingNew`).
 - Not fixed, small: the cut tile label and search prompt above.
 
 ### For the owner
