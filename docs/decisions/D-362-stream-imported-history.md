@@ -1,0 +1,3 @@
+## 2026-12-25 (Full native history reads)
+
+- **D-362 Decode history records once while building the snapshot (amends D-284 and D-300).** Read the main JSONL file and each linked transcript in 64 KiB chunks. Complete the byte record before checking UTF-8, including a final unterminated line. Strict reads validate the same decoded value they project. They check every linked transcript and return nothing if any check fails. The first linked file in sorted order for a call supplies its steps, with its own task fold. Ordinary history continues past malformed JSON. The largest record, the item list, task state and validation sets still need memory.
