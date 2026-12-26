@@ -20,6 +20,8 @@ The Mac carried other work throughout, with load averages from 30 to 380. The pa
 | `xcodebuild build-for-testing` of the smoke project, `SDK_STAT_CACHE_ENABLE=NO` | Built. **No journey ran:** the suite needs the owner's password on this Mac |
 | `Scripts/docs-index.sh --check` | Passed |
 
+After the review's fixes (`83df6e0a`, which changed four files the phone shares), the table's rows were not all run again. Run again on that code: the focused suites for the changed files (272 tests in 12 suites, and the 25 list pictures), `swift build`, the lint, the `B4App-iOS` Simulator build (built), and `./Scripts/test-ios-layout.sh`: 79 of 80 passed under a load average near 96, with `GlassComposerTests.testNewThreadComposerIsAGlassCluster` failing to find a hit point on `composer-plus`; `GlassComposerTests` then passed alone, 4 of 4. The full package tests and the `B4App-macOS` build were not run again.
+
 Earlier full runs of `WorkspaceUITests` during this work each had a few failures, nearly all time-outs, in suites it does not touch (`SessionBrowserTests`, `ImportJourneyTests`, sign-in, transcript scrolling), and each passed alone. In the runs above `SessionBrowserTests` and `ImportJourneyTests` ran in a process of their own (the third row), so these runs do not show them passing beside the other UI tests.
 
 ### Pictures
