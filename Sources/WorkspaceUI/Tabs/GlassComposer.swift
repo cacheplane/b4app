@@ -42,8 +42,7 @@
       self.init(
         text: text, placeholder: placeholder, focused: focused, onSlashKey: onSlashKey, onReturn: onReturn,
         onSwipe: onSwipe, fieldDisabled: fieldDisabled, sharesRoom: sharesRoom, hideKeyboard: nil,
-        menu: menu(),
-        trailing: trailing())
+        menu: menu(), trailing: trailing())
     }
 
     private init(

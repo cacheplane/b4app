@@ -40,7 +40,10 @@ final class ErrorNoticeTests: XCTestCase {
     field.tap()
     XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "\(name): the keyboard")
     let before = settledFrame(field)
-    field.typeText("/perm")
+    // The list opens on a "/" alone in the field: with more after it, both could arrive as one change.
+    field.typeText("/")
+    XCTAssertTrue(element(app, "slash-completions").appears(within: 10), "\(name): the list")
+    field.typeText("perm")
     XCTAssertTrue(app.buttons["slash-choose"].appears(within: 10), name)
     app.buttons["slash-choose"].tap()
     let readOnly = app.buttons.matching(
@@ -101,6 +104,16 @@ final class ErrorNoticeTests: XCTestCase {
         reach(control, in: notice, app), "\(name): \(control.label) \(control.frame) in \(notice)")
     }
     _ = shot(app, "error-\(name)-end")
+    // Details open inside the same room.
+    XCTAssertTrue(reach(controls[0], in: notice, app), "\(name): Details again")
+    controls[0].tap()
+    let code = app.staticTexts[remedy ? "endpoint_unavailable" : "not_found"].firstMatch
+    XCTAssertTrue(code.appears(within: 10), "\(name): the details")
+    XCTAssertTrue(reach(code, in: notice, app), "\(name): the details in \(notice)")
+    XCTAssertEqual(
+      element(app, "error-banner").frame.height, notice.height, accuracy: 0.5,
+      "\(name): no taller with its details open")
+    _ = shot(app, "error-\(name)-details")
     checkLongDraft(app, bottom: field.maxY, name)
     app.buttons["recovery-dismiss"].tap()
     XCTAssertTrue(element(app, "error-banner").disappears(within: 10), "\(name): dismissed")

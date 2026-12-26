@@ -211,7 +211,7 @@ struct NewThreadView: View {
         ViewThatFits(in: .vertical) {
           HostNotice(message: notice)
           puttingKeyboardAway(ScrollView { HostNotice(message: notice) })
-            // A line and a half at the largest size: the choices close up for it, and a long draft scrolls.
+            // One whole line at the largest size: the choices close up for it, and a long draft scrolls.
             .frame(minHeight: roomIsShort ? 1.75 * LLA.Metrics.control : 0)
         }
         .layoutPriority(-0.5)
