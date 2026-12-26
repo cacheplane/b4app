@@ -261,9 +261,10 @@
       try await screen.until("the first reading") { reads.count > 0 }
       let first = reads.count
       try await screen.until("four more") { reads.count >= first + 4 }
-      // A late tick is dropped, not made up for, so on a busy machine there can only be fewer.
+      // A late tick is dropped, not made up for, so a busy machine only makes fewer. Two more allow for
+      // SwiftUI reading once or twice of its own accord; the fault this guards against read 14 a tick.
       let ticks = Int(Date.now.timeIntervalSince(start) / interval)
-      #expect(reads.count - first <= ticks, "\(reads.count - first) readings in \(ticks) ticks")
+      #expect(reads.count - first <= ticks + 2, "\(reads.count - first) readings in \(ticks) ticks")
     }
 
     /// The Mac's rows and cards are drawn by no clock. What they draw is in a `DrawsTime`, with no timeline
