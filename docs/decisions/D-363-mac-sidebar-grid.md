@@ -19,4 +19,4 @@
     - View options shows no pressed state of its own; its face is drawn behind the system's menu button.
     - A failure's red dot on the right panel's toggle hangs about 2 pt past the margin. The glyph is on it.
   - **Tests.** `SidebarGridTests` (the margins, by drawn pixels, at 220, 240 and 400 pt, and with a scroll bar), `SidebarActionsTests`, `SidebarCardTests`, `SidebarMetricsTests`, `TopRowTests`, `MacShellTests`, `ThreadAccessoryTests`, and the pictures of `ListSnapshotTests`. In the smoke suite, `WindowChromeSmokeTests` clicks New thread and a card's Hide.
-  - **Not proven.** Nobody has seen this on a screen, and the smoke journeys have not run. The gate is `docs/verification/2026-12-25-mac-sidebar-grid.md`.
+  - **Not proven.** The smoke journeys have not run. The owner tried the harness window by hand on 2026-12-25 and reported that it works. The gate is `docs/verification/2026-12-25-mac-sidebar-grid.md`.
