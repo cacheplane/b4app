@@ -730,12 +730,64 @@ public struct ClaudeTurnTracker: Sendable {
     seedTasks(Self.tasks(transcriptLines: transcriptLines))
   }
 
-  /// The list a transcript holds, folded as the history import folds it.
+  /// Resume needs the final list and pending uses, never the history of displayed items.
   static func tasks(transcriptLines: [String]) -> ClaudeTaskFold {
     var fold = ClaudeTaskFold()
-    _ = snapshotItems(transcriptLines: transcriptLines, tasks: &fold)
+    for line in transcriptLines { seed(Data(line.utf8), into: &fold) }
     fold.beginTurn()
     return fold
+  }
+
+  /// Keep at most one incomplete record between reads. A split UTF-8 scalar is
+  /// validated only when the record is complete. As with the whole-file read,
+  /// invalid UTF-8 invalidates the seed, while malformed JSON skips just that row.
+  static func tasks(reading handle: FileHandle) throws -> ClaudeTaskFold {
+    var fold = ClaudeTaskFold()
+    var pending = Data()
+    let newline = Data([10])
+    func consume() throws {
+      guard String(validating: pending, as: UTF8.self) != nil else {
+        throw CocoaError(.fileReadInapplicableStringEncoding)
+      }
+      seed(pending, into: &fold)
+      pending.removeAll(keepingCapacity: true)
+    }
+    // FileHandle can autorelease every read until the detached task finishes.
+    func readChunk() throws -> Data? {
+      try autoreleasepool { try handle.read(upToCount: 64 * 1024) }
+    }
+    while let chunk = try readChunk(), !chunk.isEmpty {
+      var start = chunk.startIndex
+      while let separator = chunk.range(of: newline, in: start..<chunk.endIndex) {
+        pending.append(chunk[start..<separator.lowerBound])
+        if !pending.isEmpty { try consume() }
+        start = separator.upperBound
+      }
+      pending.append(chunk[start...])
+    }
+    if !pending.isEmpty { try consume() }
+    fold.beginTurn()
+    return fold
+  }
+
+  private static func seed(_ line: Data, into tasks: inout ClaudeTaskFold) {
+    guard let row = try? JSONCoding.decoder.decode(JSONValue.self, from: line),
+      let type = row["type"]?.stringValue, type == "user" || type == "assistant",
+      row["isMeta"]?.boolValue != true, let blocks = row["message"]?["content"]?.arrayValue
+    else { return }
+    for block in blocks {
+      switch block["type"]?.stringValue {
+      case "tool_use":
+        tasks.recordUse(block)
+      case "tool_result":
+        guard let id = block["tool_use_id"]?.stringValue, tasks.owns(toolUseId: id) else { continue }
+        _ = tasks.apply(
+          toolUseId: id, text: text(of: block["content"]) ?? "", isError: block["is_error"]?.boolValue == true
+        )
+      default:
+        continue
+      }
+    }
   }
 
   mutating func seedTasks(_ fold: ClaudeTaskFold) { tasks = fold }
@@ -1124,10 +1176,7 @@ public struct ClaudeTurnTracker: Sendable {
         case "tool_use":
           guard let toolId = block["id"]?.stringValue else { continue }
           let name = block["name"]?.stringValue ?? "tool"
-          if ClaudeTaskFold.toolNames.contains(name) {
-            if parent == nil { tasks.use(id: toolId, name: name, input: block["input"] ?? .null) }
-            continue
-          }
+          if tasks.recordUse(block, parent: parent) { continue }
           var body: [String: JSONValue] = [
             "id": .string(toolId), "name": .string(name), "input": block["input"] ?? .null,
             "status": "inProgress",

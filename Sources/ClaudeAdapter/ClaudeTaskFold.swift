@@ -31,12 +31,28 @@ struct ClaudeTaskFold: Sendable {
     uses[id] = (name, input)
   }
 
+  /// Sub-agent calls belong to a separate task list. Neither kind makes a tool row.
+  @discardableResult
+  mutating func recordUse(_ block: JSONValue, parent: String? = nil) -> Bool {
+    guard let name = block["name"]?.stringValue, Self.toolNames.contains(name),
+      let id = block["id"]?.stringValue
+    else { return false }
+    if parent == nil { use(id: id, name: name, input: block["input"] ?? .null) }
+    return true
+  }
+
   /// The result of a use given to `use`. The turn's item when the list changed.
   mutating func result(toolUseId: String, text: String, isError: Bool) -> SnapshotItem? {
-    guard let use = uses.removeValue(forKey: toolUseId), !isError else { return nil }
+    guard apply(toolUseId: toolUseId, text: text, isError: isError) else { return nil }
+    return item(changedBy: toolUseId)
+  }
+
+  /// A resume applies the same changes without materializing a list after every update.
+  mutating func apply(toolUseId: String, text: String, isError: Bool) -> Bool {
+    guard let use = uses.removeValue(forKey: toolUseId), !isError else { return false }
     switch use.name {
     case "TodoWrite":
-      guard let todos = use.input["todos"]?.arrayValue else { return nil }
+      guard let todos = use.input["todos"]?.arrayValue else { return false }
       steps = todos.map {
         (
           nil,
@@ -45,12 +61,12 @@ struct ClaudeTaskFold: Sendable {
         )
       }
     case "TaskCreate":
-      guard let number = Self.taskNumber(in: text) else { return nil }
+      guard let number = Self.taskNumber(in: text) else { return false }
       steps.append((number, TaskList.Step(text: use.input["subject"]?.stringValue ?? "", status: .pending)))
     case "TaskUpdate":
       guard let taskId = use.input["taskId"]?.stringValue,
         let index = steps.firstIndex(where: { $0.id == taskId })
-      else { return nil }
+      else { return false }
       let before = steps[index].step
       if use.input["status"]?.stringValue == "deleted" {
         steps.remove(at: index)
@@ -59,12 +75,12 @@ struct ClaudeTaskFold: Sendable {
           steps[index].step.status = TaskList.status(status)
         }
         if let subject = use.input["subject"]?.stringValue { steps[index].step.text = subject }
-        if steps[index].step == before { return nil }
+        if steps[index].step == before { return false }
       }
     default:
-      return nil
+      return false
     }
-    return item(changedBy: toolUseId)
+    return true
   }
 
   private mutating func item(changedBy toolUseId: String) -> SnapshotItem {
