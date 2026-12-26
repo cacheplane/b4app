@@ -61,7 +61,11 @@ struct SidebarMetrics: Equatable, Sendable {
   var cardPadding: CGFloat
   /// Between two cards.
   var cardGap: CGFloat
-  /// The height of the line with the mark, the title and the time.
+  /// Whether a card's title follows its thread's status mark, which its text is then indented under.
+  var cardShowsMark: Bool
+  /// Whether a card's title line ends with its thread's task marker.
+  var cardShowsTasks: Bool
+  /// The height of a card's title line.
   var headerLine: CGFloat
   /// The ask's text size and line height, and the space above it.
   var askSize: CGFloat
@@ -95,7 +99,7 @@ struct SidebarMetrics: Equatable, Sendable {
   /// Whether the buttons fill the width under the title, stacked where a label would be cut
   /// (`CardButtonRow`), rather than hugging their words.
   var buttonsFill: Bool
-  /// Whether the card draws the × that hides it.
+  /// Whether the card draws a Hide button in its button row.
   var hidesByButton: Bool
 
   // MARK: Rows and headings
@@ -104,7 +108,7 @@ struct SidebarMetrics: Equatable, Sendable {
   /// A title's and a time's text sizes, in rows and cards alike.
   var titleSize: CGFloat
   var timeSize: CGFloat
-  /// Whether a row, and a collapsed heading's roll-up, draws its thread's time.
+  /// Whether a row, a card and a collapsed heading's roll-up draw their thread's time.
   var showsTime: Bool
   /// Whether a row's mark comes last, its disc ending where the row's content does, rather than first in
   /// the marks' column.
@@ -122,7 +126,8 @@ struct SidebarMetrics: Equatable, Sendable {
     tilePadding: EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10), tileLine: nil, tileCount: 18,
     tileCountScale: 1, tileLabel: 10.5, tileLabelScale: 1,
     fillPadding: -8, cardInset: 0, contentInset: 8, markSlot: 12, markGap: 8,
-    cardRadius: 10, cardPadding: 11, cardGap: 6, headerLine: 18, askSize: 11.5, askLine: 16, askSpacing: 2,
+    cardRadius: 10, cardPadding: 10, cardGap: 6, cardShowsMark: false, cardShowsTasks: true, headerLine: 18,
+    askSize: 11.5, askLine: 16, askSpacing: 2,
     projectSize: 10.5, projectLine: 14, projectSpacing: 2,
     chipSize: 10.5, chipLine: 14, chipSpacing: 4, chipPadding: CGSize(width: 6, height: 4), chipRadius: 6,
     detailSize: 10.5, detailLine: 14, directorySpacing: 3, moreSpacing: 2, refusalSpacing: 6,
@@ -137,7 +142,8 @@ struct SidebarMetrics: Equatable, Sendable {
     tilePadding: EdgeInsets(top: 10, leading: 12, bottom: 9, trailing: 12), tileLine: 26, tileCount: 22,
     tileCountScale: 0.7, tileLabel: 12.5, tileLabelScale: 0.7,
     fillPadding: 16, cardInset: 16, contentInset: 12, markSlot: 14, markGap: 9,
-    cardRadius: 18, cardPadding: 12, cardGap: 10, headerLine: 22, askSize: 15, askLine: 20, askSpacing: 4,
+    cardRadius: 18, cardPadding: 12, cardGap: 10, cardShowsMark: true, cardShowsTasks: false, headerLine: 22,
+    askSize: 15, askLine: 20, askSpacing: 4,
     projectSize: 12.5, projectLine: 16, projectSpacing: 3,
     chipSize: 13, chipLine: 18, chipSpacing: 8, chipPadding: CGSize(width: 8, height: 6), chipRadius: 8,
     detailSize: 12.5, detailLine: 16, directorySpacing: 4, moreSpacing: 3, refusalSpacing: 8,
@@ -160,7 +166,8 @@ struct SidebarMetrics: Equatable, Sendable {
   /// whole point size, so the next one up is what is measured: a line of this many is never cut.
   func chipColumns(rowWidth: CGFloat, scale: CGFloat) -> Int {
     let sides = 2 * (cardInset + cardPadding + chipPadding.width)
-    let room = (rowWidth - sides - markSlot * scale - markGap).rounded(.down)
+    let indent = cardShowsMark ? markSlot * scale + markGap : 0
+    let room = (rowWidth - sides - indent).rounded(.down)
     guard room > 0 else { return 0 }
     let column = LLAFont.monoAdvance((chipSize * scale).rounded(.up))
     return Int(min(room / column, CGFloat(CardContent.phoneChipColumns)))

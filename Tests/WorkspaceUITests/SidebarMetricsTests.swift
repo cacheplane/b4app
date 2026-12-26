@@ -20,11 +20,11 @@ import Testing
     #expect(m.fillPadding == -8 && m.contentInset == 8 && m.cardInset == 0)
     #expect(m.markSlot == 12 && m.markGap == 8)
 
-    #expect(m.cardRadius == 10 && m.cardPadding == 11 && m.cardGap == 6 && m.headerLine == 18)
+    #expect(m.cardRadius == 10 && m.cardPadding == 10 && m.cardGap == 6 && m.headerLine == 18)
     #expect(m.askSize == 11.5 && m.askLine == 16 && m.askSpacing == 2)
     #expect(m.projectSize == 10.5 && m.projectLine == 14 && m.projectSpacing == 2)
     #expect(m.buttonsSpacing == 8 && m.buttonHeight == 24 && m.buttonSize == 11.5)
-    #expect(!m.buttonsFill && m.hidesByButton)
+    #expect(!m.buttonsFill && m.hidesByButton && !m.cardShowsMark && m.cardShowsTasks)
     #expect(m.chipSize == 10.5 && m.chipLine == 14 && m.chipSpacing == 4 && m.chipRadius == 6)
     #expect(m.chipPadding == CGSize(width: 6, height: 4))
     #expect(m.detailSize == 10.5 && m.detailLine == 14)
@@ -40,6 +40,7 @@ import Testing
   @Test func thePhonesColumnsLineUp() {
     let m = SidebarMetrics.phone
     #expect(m.fillPadding == 16 && m.cardInset == 16 && m.showsTime && !m.markTrails)
+    #expect(m.cardShowsMark && !m.cardShowsTasks && !m.hidesByButton)
     #expect(m.cardInset + m.cardPadding == 28 && m.fillPadding + m.contentInset == 28)
     #expect(m.tilesSide + m.tilePadding.leading == 28)
     #expect(28 + m.markSlot + m.markGap == 51)

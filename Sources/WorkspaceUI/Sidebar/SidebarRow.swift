@@ -234,7 +234,7 @@ struct SidebarRow: View {
 }
 
 /// A mark centred in the marks' column (`SidebarMetrics.markSlot`), which grows with the text as the
-/// mark does. Tiles, cards and the phone's rows put their marks in one, so they line up and titles start
+/// mark does. Tiles and the phone's cards and rows put their marks in one, so they line up and titles start
 /// together.
 struct MarkSlot<Mark: View>: View {
   @ViewBuilder let mark: Mark
@@ -257,8 +257,8 @@ struct TrailingMark: View {
   }
 }
 
-/// A thread's compact time in mono, never cut: in a card, and where `SidebarMetrics.showsTime` in a row and
-/// a heading's roll-up.
+/// A thread's compact time in mono, never cut, where `SidebarMetrics.showsTime`: in a card, a row and a
+/// heading's roll-up.
 struct ListTime: View {
   let text: String
   /// In ink, for a thread that needs the owner, rather than `subtle`.

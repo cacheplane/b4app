@@ -207,6 +207,105 @@
       await model.disconnect()
     }
 
+    // MARK: Cards
+
+    private static let content = CardContent(
+      ask: "Hub", chip: "Hub", buttons: [.open], requestId: "r1")
+
+    private static func card(
+      _ model: WorkspaceModel, _ thread: ConversationThread, metrics: SidebarMetrics = .mac
+    ) -> some View {
+      inColumn(
+        SidebarCard(model: model, thread: thread, project: nil, content: content, edge: .rest)
+          .environment(\.sidebarMetrics, metrics))
+    }
+
+    /// The ink inside the card between `x` and `end`, on the line `height` tall whose top is `y`.
+    private static func ink<V: View>(
+      inCard card: V, y: CGFloat, height: CGFloat, from x: CGFloat = 14, to end: CGFloat = 226
+    ) -> ClosedRange<CGFloat>? {
+      SidebarPixels.inkColumns(of: card, in: CGRect(x: x, y: y, width: end - x, height: height))
+    }
+
+    private static let m = SidebarMetrics.mac
+    private static let cardText = margin + 10
+
+    @Test func aCardsBoxSitsOnBothMargins() async throws {
+      let model = try await ListFixture.model()
+      let card = Self.card(model, try Self.thread("asks", in: model))
+      let fill = SidebarPixels.RGB(LLA.Palette.surfaceRaised, .dark)
+      let white = SidebarPixels.RGB(red: 255, green: 255, blue: 255)
+      // Half a point inside is past the edge's line.
+      for (x, expected) in [(11.5, white), (12.75, fill), (227.25, fill), (228.5, white)] {
+        #expect(SidebarPixels.rgb(of: card, at: CGPoint(x: x, y: 30), scheme: .dark) == expected, "\(x)")
+      }
+      await model.disconnect()
+    }
+
+    @Test func aCardsTextStartsAtItsPadding() async throws {
+      let model = try await ListFixture.model()
+      let card = Self.card(model, try Self.thread("asks", in: model))
+      func bearing(_ font: Font) throws -> CGFloat { try Self.ink(of: "Hub", font: font).lowerBound }
+
+      let title = Self.ink(inCard: card, y: 10, height: Self.m.headerLine)?.lowerBound
+      let titleBearing = try bearing(LLAFont.sans(Self.m.titleSize, weight: .medium))
+      #expect(Self.near(title, Self.cardText + titleBearing), "\(title ?? -1)")
+
+      var y = 10 + Self.m.headerLine + Self.m.askSpacing
+      let ask = Self.ink(inCard: card, y: y, height: Self.m.askLine)?.lowerBound
+      #expect(Self.near(ask, Self.cardText + (try bearing(LLAFont.sans(Self.m.askSize)))), "\(ask ?? -1)")
+
+      // The chip's box, by its fill, and its words inside its padding.
+      y += Self.m.askLine + Self.m.chipSpacing
+      let chip = 2 * Self.m.chipPadding.height + Self.m.chipLine
+      let surface = SidebarPixels.RGB(LLA.Palette.surface, .light)
+      let bg = SidebarPixels.RGB(LLA.Palette.bg, .light)
+      for (x, expected) in [(Self.cardText - 0.5, bg), (Self.cardText + 0.5, surface)] {
+        let drawn = SidebarPixels.rgb(of: card, at: CGPoint(x: x, y: y + chip / 2), scheme: .light)
+        #expect(drawn == expected, "\(x)")
+      }
+
+      y += chip + Self.m.buttonsSpacing
+      let button = Self.ink(inCard: card, y: y, height: Self.m.buttonHeight)?.lowerBound
+      #expect(Self.near(button, Self.cardText), "\(button ?? -1)")
+      await model.disconnect()
+    }
+
+    @Test func aCardDrawsNoMarkTimeOrCross() async throws {
+      let model = try await ListFixture.model()
+      let thread = try Self.thread("asks", in: model)
+      #expect(SidebarTime.text(for: thread, now: model.now()) != nil)
+      let title = try Self.ink(of: "Hub", font: LLAFont.sans(Self.m.titleSize, weight: .medium))
+      let drawn = Self.ink(
+        inCard: Self.card(model, thread), y: 10, height: Self.m.headerLine)
+      // The title's ink is all there is on its line.
+      #expect(Self.near(drawn?.lowerBound, Self.cardText + title.lowerBound), "\(drawn?.lowerBound ?? -1)")
+      #expect(Self.near(drawn?.upperBound, Self.cardText + title.upperBound), "\(drawn?.upperBound ?? -1)")
+      await model.disconnect()
+    }
+
+    /// The task marker is alone at the right of the title's line, ending at the card's padding.
+    @Test func aCardWithATaskKeepsItsMarker() async throws {
+      let model = try await ListFixture.model()
+      let edge = Self.width - Self.cardText
+      let failed = Self.ink(
+        inCard: Self.card(model, try Self.thread("asks", failed: 1, in: model)), y: 10,
+        height: Self.m.headerLine, from: 100)
+      #expect(Self.near(failed?.upperBound, edge), "\(failed?.upperBound ?? -1)")
+      #expect((failed?.lowerBound ?? 0) >= edge - ThreadAccessoryMetrics.mac.glyph - 0.5)
+
+      let count = try Self.ink(of: "2", font: LLAFont.rowAccessory)
+      let after = LLAFont.monoAdvance(ThreadAccessoryMetrics.mac.text) - count.upperBound
+      let long = String(repeating: "Hub retention ", count: 5)
+      for title in ["Hub", long] {
+        let running = Self.card(model, try Self.thread("asks", title, running: 2, in: model))
+        let marker = Self.ink(
+          inCard: running, y: 10, height: Self.m.headerLine, from: title == long ? 200 : 100)
+        #expect(Self.near(marker?.upperBound, edge - after), "\(marker?.upperBound ?? -1)")
+      }
+      await model.disconnect()
+    }
+
     // MARK: Headings
 
     @Test func aHeadingSitsOnBothMargins() async throws {

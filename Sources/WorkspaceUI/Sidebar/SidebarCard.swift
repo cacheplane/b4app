@@ -2,12 +2,13 @@ import SwiftUI
 import WorkspaceProtocol
 
 /// A thread that needs the owner, as a card in the thread list, at the environment's `sidebarMetrics`: the
-/// project's name under "By environment", the header (mark, title on one line, the waiting time in ink,
-/// and on the Mac a × that hides the card until the thread has newer activity; at accessibility text
-/// sizes the title wraps to three lines), the ask in up to three muted lines under the title (whole for a
-/// question whose choices are on the card), then what `CardContent` adds: the command in a chip, the
-/// directory it runs in, "and N more", the buttons, which on the phone fill the width under the title,
-/// and the words of a refused answer or, on the phone, of one on its way. The card only draws what its
+/// project's name under "By environment", the header (the title on one line, on the Mac with the thread's
+/// task marker after it and on the phone between its mark and the waiting time in ink; at accessibility
+/// text sizes the title wraps to three lines), the ask in up to three muted lines under the title (whole
+/// for a question whose choices are on the card), then what `CardContent` adds: the command in a chip, the
+/// directory it runs in, "and N more", the buttons, which on the phone fill the width under the title and
+/// on the Mac have Hide at their right, which hides the card until the thread has newer activity, and the
+/// words of a refused answer or, on the phone, of one on its way. The card only draws what its
 /// content decided; an answer button forwards to `answerFromList`. The fill is `bg` in light, with two
 /// faint shadows on the shape only; in dark it is `surfaceRaised` with no shadow. `calloutEdge` draws the
 /// inset edge line (10% black in light, 10% white in dark, at rest) and the edge that asks for attention.
@@ -70,12 +71,10 @@ struct SidebarCard: View {
   /// A refusal's words take at most four lines, with all of them in its tooltip and in what the card
   /// speaks.
   static let refusalLines = 4
-  /// The ×'s square.
-  static let dismissSide: CGFloat = 14
   /// The selected card's header tint, of ink.
   static let selectionTint: Double = 0.08
 
-  /// Hides the thread's card: what the × and the "Hide card" action do.
+  /// Hides the thread's card: what the Mac's Hide button and the "Hide card" action do.
   static func hide(_ thread: ConversationThread, model: WorkspaceModel) {
     model.dismissCard(thread)
   }
@@ -195,7 +194,8 @@ struct SidebarCard: View {
     var look: Look?
   }
 
-  /// What one drawing of the card reads from the model, apart from its header's mark and time.
+  /// What one drawing of the card reads from the model, apart from its header's mark, time and
+  /// task marker.
   private struct Look {
     var content: CardContent
     var refusal: ControlState?
@@ -239,8 +239,9 @@ struct SidebarCard: View {
     return look
   }
 
-  /// Where the text under the header starts, from the card's padding: under the title.
-  private var indent: CGFloat { metrics.markSlot * scale + metrics.markGap }
+  /// Where the text under the header starts, from the card's padding: under the title, which
+  /// starts at the padding itself where no mark is before it.
+  private var indent: CGFloat { metrics.cardShowsMark ? metrics.markSlot * scale + metrics.markGap : 0 }
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: metrics.cardRadius, style: .continuous)
@@ -305,14 +306,12 @@ struct SidebarCard: View {
       .contentShape(.contextMenuPreview, shape)
     #endif
     .onTapGesture(perform: open)
-    // The phone's margin is outside everything the card is, so the shape its menu lifts is the card's own.
-    .padding(.horizontal, min(metrics.cardInset, 0))
     .accessibilityElement(children: .ignore)
     .accessibilityAddTraits(look.selected ? [.isButton, .isSelected] : .isButton)
     .accessibilityIdentifier("thread-card")
     .accessibilityLabel(look.label)
     .accessibilityAction { open() }
-    // The Mac's card has its × in place of the menu's Hide card.
+    // The Mac's card has its Hide button in place of the menu's Hide card.
     .threadRowActions(
       model: model, thread: thread,
       hide: metrics.hidesByButton ? nil : { Self.hide(thread, model: model) }
@@ -329,34 +328,29 @@ struct SidebarCard: View {
     .modifier(
       ForgetsFrames(titles: content.buttons.map(\.title), threadId: thread.id, report: cardButtonFrames)
     )
-    .padding(.horizontal, max(metrics.cardInset, 0))
+    // The phone's margin is outside everything the card is, so the shape its menu lifts is the card's own.
+    .padding(.horizontal, metrics.cardInset)
   }
 
-  /// The mark, the title, the time and the Mac's ×; the selected card tints this line.
+  /// The title, with what the platform puts on its line: the mark and the time, or the task marker. The
+  /// selected card tints this line.
   private func header(selected: Bool) -> some View {
     let large = typeSize.isAccessibilitySize
+    let accessories = metrics.cardShowsTasks ? model.accessories(for: thread) : []
     return HStack(alignment: large ? .top : .center, spacing: metrics.markGap) {
-      MarkSlot { ThreadMark(state: model.state(of: thread), acknowledged: true) }.onTitleLine()
+      if metrics.cardShowsMark {
+        MarkSlot { ThreadMark(state: model.state(of: thread), acknowledged: true) }.onTitleLine()
+      }
       Text(thread.title.isEmpty ? "Untitled" : thread.title)
         .font(LLAFont.sans(metrics.titleSize, weight: .medium))
         .foregroundStyle(LLA.Color.ink)
         .lineLimit(large ? 3 : 1)
         .frame(maxWidth: .infinity, alignment: .leading)
-      if let time = SidebarTime.text(for: thread, now: model.now()) {
-        ListTime(text: time, ink: true).onTitleLine()
+      if !accessories.isEmpty {
+        ThreadAccessoryRun(items: accessories, scale: scale).onTitleLine()
       }
-      if metrics.hidesByButton {
-        Button {
-          Self.hide(thread, model: model)
-        } label: {
-          Image(systemName: "xmark")
-            .font(.system(size: 8, weight: .semibold))
-            .foregroundStyle(LLA.Color.subtle)
-            .frame(width: Self.dismissSide, height: Self.dismissSide)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("Hide card")
+      if metrics.showsTime, let time = SidebarTime.text(for: thread, now: model.now()) {
+        ListTime(text: time, ink: true).onTitleLine()
       }
     }
     .frame(height: large ? nil : metrics.headerLine * scale)
@@ -375,12 +369,53 @@ struct SidebarCard: View {
   private func details(_ look: Look) -> some View {
     VStack(alignment: .leading, spacing: 0) {
       CardDetails(content: look.content, chipSpacing: metrics.chipSpacing)
-      CardButtons(
-        buttons: look.buttons, gap: metrics.buttonGap, press: press, report: report(from: look.content)
-      )
-      .padding(.top, metrics.buttonsSpacing)
+      buttonRow(look).padding(.top, metrics.buttonsSpacing)
       if let refusal = look.refusal { CardRefusal(refusal: refusal) }
     }
+  }
+
+  /// The buttons and, where `hidesByButton`, Hide at the right end of their line, or on a line of its own
+  /// under them when they leave it no room. Room is kept for the spinner a press puts in an answer button,
+  /// so the press never moves Hide to another line.
+  @ViewBuilder private func buttonRow(_ look: Look) -> some View {
+    let buttons = CardButtons(
+      buttons: look.buttons, gap: metrics.buttonGap, press: press, report: report(from: look.content))
+    if metrics.hidesByButton {
+      let awaitsSpinner =
+        look.buttons.contains { $0.button.answers } && !look.buttons.contains(where: \.progress)
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 0) {
+          buttons
+          Spacer(minLength: metrics.buttonGap + (awaitsSpinner ? CardCapsule.macSpinnerRoom : 0))
+          hideButton
+        }
+        VStack(alignment: .trailing, spacing: metrics.buttonGap) {
+          buttons.frame(maxWidth: .infinity, alignment: .leading)
+          hideButton
+        }
+      }
+    } else {
+      buttons
+    }
+  }
+
+  /// Plain muted text, so it does not read as an answer. It answers nothing, so neither the list's hold nor
+  /// an answer on its way disables it.
+  private var hideButton: some View {
+    Button {
+      Self.hide(thread, model: model)
+    } label: {
+      Text("Hide")
+        .font(LLAFont.sans(metrics.buttonSize, weight: .medium))
+        .foregroundStyle(LLA.Color.muted)
+        .fixedSize()
+        .padding(.leading, LLA.Space.xs)
+        .frame(height: metrics.buttonHeight)
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .help("Hide card")
+    .accessibilityIdentifier("card-hide")
   }
 
   /// Open, Review and Answer open the thread; an answer goes to the model, unless it is disabled. A
@@ -649,6 +684,8 @@ struct CardCapsule: View {
 
   /// The phone's spinner's side, which grows with the text; the Mac's keeps its own size.
   static let spinnerSide: CGFloat = 14
+  /// What the Mac's spinner adds to a button's width: its own size and the space after it.
+  static let macSpinnerRoom: CGFloat = 10 + LLA.Space.xs
 
   var body: some View {
     let fills = metrics.buttonsFill

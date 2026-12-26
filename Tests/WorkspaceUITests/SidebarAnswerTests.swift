@@ -610,6 +610,34 @@ private func connected(_ transport: ScriptedTransport) async throws -> Workspace
     await model.disconnect()
   }
 
+  /// The card draws a Hide button, which is no element of its own: its actions are its buttons, then Hide
+  /// card, before and after an answer.
+  @Test func aCardsActionsAreItsButtonsThenHideCard() async throws {
+    let transport = ScriptedTransport()
+    let r1 = approval("r1", in: "ap")
+    let model = try await ready(transport, r1)
+    let thread = try listed(model, "ap")
+    let screen = HostedScreen(
+      SidebarCard(model: model, thread: thread, project: nil, content: try face(model, "ap"), edge: .rest)
+        .frame(width: 216), size: CGSize(width: 216, height: 160))
+    defer { screen.close() }
+    try await screen.until("the card") { screen.has("thread-card") }
+    #expect(
+      screen.element("thread-card")?.customActions.map(\.name) == ["Allow once", "Deny", "Hide card"])
+    #expect(screen.element("thread-card")?.children.isEmpty == true)
+    model.answerStates["r1"] = .waiting
+    #expect(SidebarCard.disables(.deny(requestId: "r1"), model: model))
+    // Long enough for the card to be drawn again.
+    var turns = 0
+    try await screen.until("the waiting card") {
+      turns += 1
+      return turns > 40
+    }
+    #expect(
+      screen.element("thread-card")?.customActions.map(\.name) == ["Allow once", "Deny", "Hide card"])
+    await model.disconnect()
+  }
+
   @Test func openReviewAndAnswerSendNothing() async throws {
     let transport = ScriptedTransport()
     let r1 = approval("r1", in: "ap")

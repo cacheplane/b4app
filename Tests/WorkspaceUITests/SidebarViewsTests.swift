@@ -1138,7 +1138,7 @@
     /// A Mac set to always show scroll bars gives the bar some of the list's width. A command that fits the
     /// chip without the bar is cut with it: from the pass that draws the bar it is not offered Allow once,
     /// and the answers are held. The chip's room is read from the card as it is drawn.
-    @Test(arguments: [(220.0, 21), (240.0, 24), (260.0, 27), (290.0, 32)])
+    @Test(arguments: [(220.0, 24), (240.0, 27), (260.0, 30), (270.0, 32)])
     func aScrollBarNarrowsTheChip(_ width: Double, _ longest: Int) async throws {
       func scroller(_ view: NSView) -> NSScrollView? {
         (view as? NSScrollView) ?? view.subviews.lazy.compactMap(scroller).first
@@ -1169,7 +1169,7 @@
         let m = SidebarMetrics.mac
         /// What the drawn card leaves its chip, less the chip.
         func spare() -> CGFloat {
-          (screen.frame("thread-card")?.width ?? 0) - 2 * m.cardPadding - m.markSlot - m.markGap - chip
+          (screen.frame("thread-card")?.width ?? 0) - 2 * m.cardPadding - chip
         }
         #expect(spare() >= 0)
         show(.legacy)
