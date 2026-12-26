@@ -213,9 +213,15 @@ enum ProtocolOperationTests {
     #expect(await peer.commands.isEmpty)
     #expect(try db.draft(threadId: thread.id)?.text == "keep this")
 
-    // A concurrent start can still win after the GET. A definitive refusal must not leave a
-    // reconciling turn, nor allow this ID to be dispatched again when the thread becomes idle.
-    for code in [AgentProtocolDiagnostic.invalidArgument, .threadBusy] {
+    // A concurrent start can still win after the GET, and a peer can refuse for its own reasons
+    // (b4run 0.15.16 takes nothing after a failed turn: `not_supported`). A definitive refusal
+    // must not leave a reconciling turn, nor allow this ID to be dispatched again when the thread
+    // becomes idle, and the message keeps why.
+    let definitive: [AgentProtocolDiagnostic] = [
+      .invalidArgument, .threadBusy, .notSupported, .staleGeneration, .capacityExceeded, .notFound,
+      .permissionDenied, .authRequired,
+    ]
+    for code in definitive {
       let id = UUID()
       await peer.setHead(.empty)
       await peer.refuse(with: code)
@@ -223,12 +229,25 @@ enum ProtocolOperationTests {
       #expect(result.status == .notApplied && result.run == nil)
       let turn = try #require(try db.turn(operationId: id.uuidString.lowercased()))
       #expect(turn.status == .terminal && turn.outcome == .failed && turn.submission == .prepared)
+      let message = try #require(try db.displayItems(threadId: thread.id).first { $0.turnId == turn.id })
+      #expect(
+        message.payload == ["text": "keep this", "sendFailure": .string("protocol_" + code.rawValue)])
       #expect(try db.draft(threadId: thread.id)?.text == "keep this")
       await peer.setHead(.unreadable)
       #expect(try await send(id, .submit).status == .notApplied)
       #expect(try await send(id, .retry).status == .notApplied)
     }
-    #expect(await peer.commands.count == 2)
+    #expect(await peer.commands.count == definitive.count)
+
+    // The peer could not say whether it took this one, so it is still checked, never called unsent.
+    let id = UUID()
+    await peer.setHead(.empty)
+    await peer.refuse(with: .storageUnavailable)
+    #expect(try await send(id, .submit).status == .unknown)
+    let turn = try #require(try db.turn(operationId: id.uuidString.lowercased()))
+    #expect(turn.status == .reconciling && turn.submission == .unknown)
+    let message = try #require(try db.displayItems(threadId: thread.id).first { $0.turnId == turn.id })
+    #expect(message.payload == ["text": "keep this"])
   }
 
   static func verify(in scope: AccountScope, coverage: ProtocolProjectionCoverage) async throws {
@@ -552,6 +571,17 @@ private actor OperationPeer: ProtocolRecoveryTransport {
 
   func refuse(with diagnostic: AgentProtocolDiagnostic?) { refusal = diagnostic }
 
+  /// The closed error code b4run sends beside each diagnostic.
+  private static func wireCode(_ diagnostic: AgentProtocolDiagnostic) -> String {
+    switch diagnostic {
+    case .notSupported: "not_supported"
+    case .notFound: "no_such_run"
+    case .permissionDenied, .authRequired: "permission_denied"
+    case .storageUnavailable: "unknown_error"
+    default: "invalid_argument"
+    }
+  }
+
   nonisolated var link: StagedProtocolLink {
     StagedProtocolLink(
       online: { true }, observing: { _, _, _ in true }, receiptSeconds: 604_800, transport: { _ in self })
@@ -575,7 +605,7 @@ private actor OperationPeer: ProtocolRecoveryTransport {
       head = .running
       if let refusal {
         let body = """
-          {"type":"error","id":1,"error":"invalid_argument","message":"refused",
+          {"type":"error","id":1,"error":"\(Self.wireCode(refusal))","message":"refused",
            "meta":{"b4":{"v":1,"code":"\(refusal.rawValue)"}}}
           """
         return try AgentProtocolDecoder.decode(Data(body.utf8), policy: .negotiatedB4V1)
