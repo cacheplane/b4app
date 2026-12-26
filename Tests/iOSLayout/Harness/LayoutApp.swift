@@ -443,7 +443,10 @@ struct LayoutApp: App {
       model.requestOpenThread("thread-1")
     }
     // Before the root view mounts, as a notification's tap that launches the app asks.
-    if let id = ProcessInfo.processInfo.environment["LAYOUT_OPEN_AT_LAUNCH"] { model.requestOpenThread(id) }
+    if let id = ProcessInfo.processInfo.environment["LAYOUT_OPEN_AT_LAUNCH"] {
+      let page = ProcessInfo.processInfo.environment["LAYOUT_OPEN_PAGE_AT_LAUNCH"] == "1"
+      model.requestOpenThread(id, background: page)
+    }
     _model = State(initialValue: model)
     _sync = State(
       initialValue: FixtureSync(
@@ -516,6 +519,9 @@ struct LayoutApp: App {
               .accessibilityLabel(fieldActions)
               .accessibilityIdentifier("fixture.field-actions")
           }
+        }
+        .overlay(alignment: .topTrailing) {
+          if screen.hasPrefix("background") { DetailOnScreenMark(model: model) }
         }
         .background { FixtureTouchTrace() }
         // Reduce Motion as the views read it, without changing the Simulator's own setting.
@@ -913,6 +919,21 @@ extension LayoutApp {
     return StoredChange(
       hubSeq: seq, deviceId: "mac-1", deviceSeq: seq, wall: changes[8].wall, table: "runtimeRequests",
       rowId: id, op: "insert", column: nil, value: .object(value))
+  }
+}
+
+/// A 1 pt mark that says whether the open thread counts as in front of the owner. A view of its own, so the
+/// scene's root is not drawn again for it.
+private struct DetailOnScreenMark: View {
+  let model: WorkspaceModel
+
+  var body: some View {
+    Color.clear
+      .frame(width: 1, height: 1)
+      .accessibilityElement()
+      .accessibilityLabel("Thread in front")
+      .accessibilityValue(model.isDetailOnScreen ? "yes" : "no")
+      .accessibilityIdentifier("fixture.thread-in-front")
   }
 }
 
