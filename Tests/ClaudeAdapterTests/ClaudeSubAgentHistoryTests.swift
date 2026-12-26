@@ -78,6 +78,37 @@ import WorkspaceProtocol
     #expect(items.map(\.nativeItemId) == ["u1", "toolu_agent", "msg_2#0"])
   }
 
+  @Test func historyAcrossChunksValidatesThroughTheLastRecord() async throws {
+    let rig = try Rig()
+    let session = "33333333-3333-4333-8333-333333333333"
+    let project = rig.projects + "/-scratch-project"
+    try FileManager.default.createDirectory(atPath: project, withIntermediateDirectories: true)
+    let file = URL(fileURLWithPath: project + "/\(session).jsonl")
+    let cwd = URL(fileURLWithPath: rig.workDir).standardizedFileURL.resolvingSymlinksInPath().path
+    let ref = NativeSessionRef(
+      nativeSessionId: session, nativeScope: "owner@example.com", importDirectory: cwd)
+    let ordinary = NativeSessionRef(nativeSessionId: session, nativeScope: "owner@example.com")
+    let bound = main.map { #"{"cwd":"\#(cwd)","sessionId":"\#(session)","# + $0.dropFirst() }
+    let prefix = #"{"type":"attachment","data":""#
+    let padding = String(repeating: "x", count: 65535 - prefix.utf8.count)
+    let metadata = prefix + padding + "🦋\"}\r\n"
+    let text = metadata + bound.joined(separator: "\r\n")
+    let expected = ClaudeTurnTracker.snapshotItems(transcriptLines: bound)
+    try Data(text.utf8).write(to: file)
+    #expect(try await rig.adapter.loadSession(ordinary).items == expected)
+    #expect(try await rig.adapter.loadSession(ref).items == expected)
+    for tail in ["{broken", bound[0]] {
+      try Data((text + "\n" + tail).utf8).write(to: file)
+      let error = await #expect(throws: WorkspaceError.self) { _ = try await rig.adapter.loadSession(ref) }
+      #expect(error?.code == .protocolInvalid)
+      if tail == "{broken" { #expect(try await rig.adapter.loadSession(ordinary).items == expected) }
+    }
+    try (Data((text + "\n").utf8) + Data([0xff])).write(to: file)
+    let unreadable = await #expect(throws: WorkspaceError.self) { _ = try await rig.adapter.loadSession(ref) }
+    #expect(unreadable?.code == .endpointUnavailable)
+    await rig.adapter.dispose()
+  }
+
   /// `loadSession` reads `<session>/subagents/` beside the transcript: each `.meta.json` names its
   /// call; a transcript with no meta file, or a meta file with no `toolUseId`, is left out.
   @Test func loadSessionReadsTheSubagentFolder() async throws {
@@ -123,6 +154,13 @@ import WorkspaceProtocol
       await #expect(throws: WorkspaceError.self) { _ = try await rig.adapter.loadSession(ref) }
     }
     try transcript.write(toFile: project + "/\(session).jsonl", atomically: true, encoding: .utf8)
+    // A second file for the same call must be checked even though only the first contributes.
+    try #"{"toolUseId":"toolu_agent"}"#.write(
+      toFile: subagents + "/agent-a4.meta.json", atomically: true, encoding: .utf8)
+    try "{broken".write(toFile: subagents + "/agent-a4.jsonl", atomically: true, encoding: .utf8)
+    let duplicate = await #expect(throws: WorkspaceError.self) { _ = try await rig.adapter.loadSession(ref) }
+    #expect(duplicate?.code == .protocolInvalid)
+    try FileManager.default.removeItem(atPath: subagents + "/agent-a4.meta.json")
     try "{broken".write(toFile: subagents + "/agent-a1.jsonl", atomically: true, encoding: .utf8)
     await #expect(throws: WorkspaceError.self) { _ = try await rig.adapter.loadSession(ref) }
     await rig.adapter.dispose()

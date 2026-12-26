@@ -743,13 +743,19 @@ public struct ClaudeTurnTracker: Sendable {
   /// invalid UTF-8 invalidates the seed, while malformed JSON skips just that row.
   static func tasks(reading handle: FileHandle) throws -> ClaudeTaskFold {
     var fold = ClaudeTaskFold()
+    try forEachRecord(in: handle) { seed($0, into: &fold) }
+    fold.beginTurn()
+    return fold
+  }
+
+  private static func forEachRecord(in handle: FileHandle, _ visit: (Data) throws -> Void) throws {
     var pending = Data()
     let newline = Data([10])
     func consume() throws {
       guard String(validating: pending, as: UTF8.self) != nil else {
         throw CocoaError(.fileReadInapplicableStringEncoding)
       }
-      seed(pending, into: &fold)
+      try visit(pending)
       pending.removeAll(keepingCapacity: true)
     }
     // FileHandle can autorelease every read until the detached task finishes.
@@ -760,14 +766,13 @@ public struct ClaudeTurnTracker: Sendable {
       var start = chunk.startIndex
       while let separator = chunk.range(of: newline, in: start..<chunk.endIndex) {
         pending.append(chunk[start..<separator.lowerBound])
+        if pending.last == 13 { pending.removeLast() }
         if !pending.isEmpty { try consume() }
         start = separator.upperBound
       }
       pending.append(chunk[start...])
     }
     if !pending.isEmpty { try consume() }
-    fold.beginTurn()
-    return fold
   }
 
   private static func seed(_ line: Data, into tasks: inout ClaudeTaskFold) {
@@ -1035,20 +1040,18 @@ public struct ClaudeTurnTracker: Sendable {
     transcriptLines: [String], agents: [ClaudeAgentTranscript] = []
   ) -> [SnapshotItem] {
     var tasks = ClaudeTaskFold()
-    return snapshotItems(transcriptLines: transcriptLines, agents: agents, tasks: &tasks)
-  }
-
-  static func snapshotItems(
-    transcriptLines: [String], agents: [ClaudeAgentTranscript] = [], tasks: inout ClaudeTaskFold
-  ) -> [SnapshotItem] {
     let top = snapshotItems(lines: transcriptLines, parent: nil, tasks: &tasks)
-    guard !agents.isEmpty else { return top }
     var steps: [String: [SnapshotItem]] = [:]
     for agent in agents where steps[agent.toolUseId] == nil {
       // An agent's task tools are its own, never the thread's list (the live tracker drops them too).
       var ownTasks = ClaudeTaskFold()
       steps[agent.toolUseId] = snapshotItems(lines: agent.lines, parent: agent.toolUseId, tasks: &ownTasks)
     }
+    return attaching(steps, to: top)
+  }
+
+  static func attaching(_ steps: [String: [SnapshotItem]], to top: [SnapshotItem]) -> [SnapshotItem] {
+    guard !steps.isEmpty else { return top }
     var placed: Set<String> = []
     func splice(_ items: [SnapshotItem]) -> [SnapshotItem] {
       var out: [SnapshotItem] = []
@@ -1064,17 +1067,31 @@ public struct ClaudeTurnTracker: Sendable {
     return splice(top)
   }
 
-  /// The ordinary history projection skips unreadable records. A refresh of an import must instead
-  /// fail before any cached rows disappear. Non-message records (e.g. file history) are metadata.
-  static func validateImport(_ lines: [String], session: NativeSessionRef?) throws {
-    let invalid = WorkspaceError(.protocolInvalid, "The Claude Code transcript is incomplete or malformed.")
+  /// Strict imports validate each decoded row before projecting it. A failure anywhere in
+  /// the file discards the projection. Linked agents each have a separate set of message IDs.
+  static func snapshotItems(
+    file: URL, parent: String?, session: NativeSessionRef?, strict: Bool, tasks: inout ClaudeTaskFold
+  ) throws -> [SnapshotItem] {
+    let handle = try FileHandle(forReadingFrom: file)
+    defer { try? handle.close() }
+    var validation = ImportValidation()
+    return try snapshotItems(parent: parent, tasks: &tasks) { consume in
+      try forEachRecord(in: handle) { data in
+        let row = (try? JSONCoding.decoder.decode(JSONValue.self, from: data)) ?? .null
+        if strict { try validation.check(row, session: session) }
+        consume(row)
+      }
+    }
+  }
+
+  private struct ImportValidation {
     var checkedDirectories: Set<String> = []
     var seen: Set<String> = []
-    for line in lines {
-      guard let row = try? JSONCoding.decoder.decode(JSONValue.self, from: Data(line.utf8)),
-        let type = row["type"]?.stringValue, !type.isEmpty
-      else { throw invalid }
-      guard type == "user" || type == "assistant", row["isMeta"]?.boolValue != true else { continue }
+
+    mutating func check(_ row: JSONValue, session: NativeSessionRef?) throws {
+      let invalid = WorkspaceError(.protocolInvalid, "The Claude Code transcript is incomplete or malformed.")
+      guard let type = row["type"]?.stringValue, !type.isEmpty else { throw invalid }
+      guard type == "user" || type == "assistant", row["isMeta"]?.boolValue != true else { return }
       if let session {
         guard row["sessionId"]?.stringValue == session.nativeSessionId, let cwd = row["cwd"]?.stringValue
         else { throw invalid }
@@ -1084,7 +1101,7 @@ public struct ClaudeTurnTracker: Sendable {
         let message = row["message"], message["role"] == nil || message["role"]?.stringValue == type,
         let content = message["content"]
       else { throw invalid }
-      if type == "user", content.stringValue != nil { continue }
+      if type == "user", content.stringValue != nil { return }
       guard let blocks = content.arrayValue, !blocks.isEmpty else { throw invalid }
       for block in blocks {
         guard let kind = block["type"]?.stringValue, !kind.isEmpty else { throw invalid }
@@ -1117,6 +1134,16 @@ public struct ClaudeTurnTracker: Sendable {
   private static func snapshotItems(
     lines transcriptLines: [String], parent: String?, tasks: inout ClaudeTaskFold
   ) -> [SnapshotItem] {
+    snapshotItems(parent: parent, tasks: &tasks) { consume in
+      for line in transcriptLines {
+        if let row = try? JSONCoding.decoder.decode(JSONValue.self, from: Data(line.utf8)) { consume(row) }
+      }
+    }
+  }
+
+  private static func snapshotItems(
+    parent: String?, tasks: inout ClaudeTaskFold, read: (_ consume: (JSONValue) -> Void) throws -> Void
+  ) rethrows -> [SnapshotItem] {
     var items: [SnapshotItem] = []
     func place(_ list: SnapshotItem?, in items: inout [SnapshotItem]) {
       guard let list else { return }
@@ -1127,22 +1154,21 @@ public struct ClaudeTurnTracker: Sendable {
       }
     }
     var blocksSeen: [String: Int] = [:]
-    for line in transcriptLines {
-      guard let value = try? JSONCoding.decoder.decode(JSONValue.self, from: Data(line.utf8)),
-        let type = value["type"]?.stringValue, type == "user" || type == "assistant",
+    try read { value in
+      guard let type = value["type"]?.stringValue, type == "user" || type == "assistant",
         value["isMeta"]?.boolValue != true
-      else { continue }
+      else { return }
       let uuid = value["uuid"]?.stringValue ?? UUID().uuidString
       let content = value["message"]?["content"]
       // A compaction summary is a user line with text in the middle of a turn, not a turn.
       let beginsTurn = value["isCompactSummary"]?.boolValue != true
       if type == "user", let text = content?.stringValue {
-        if parent != nil { continue }
+        if parent != nil { return }
         if beginsTurn { tasks.beginTurn() }
         items.append(
           SnapshotItem(
             nativeItemId: uuid, role: "user", type: "userMessage", payload: ["text": .string(text)]))
-        continue
+        return
       }
       let messageId = type == "assistant" ? value["message"]?["id"]?.stringValue : nil
       for (index, block) in (content?.arrayValue ?? []).enumerated() {

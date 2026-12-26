@@ -945,10 +945,9 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing, SessionD
       throw WorkspaceError(
         .nativeSessionMissing, "No Claude Code transcript found for session \(ref.nativeSessionId).")
     }
-    let text = try String(contentsOfFile: file, encoding: .utf8)
-    let items = ClaudeTurnTracker.snapshotItems(
-      transcriptLines: text.split(separator: "\n").map(String.init),
-      agents: try Self.agentTranscripts(beside: file, sessionId: ref.nativeSessionId))
+    var tasks = ClaudeTaskFold()
+    let items = try Self.history(
+      file: URL(fileURLWithPath: file), session: ref, strict: false, tasks: &tasks)
     return SessionSnapshot(
       ref: ref, title: nil, items: items, activeTurn: nil, pendingRequests: [], truncated: false)
   }
@@ -1014,11 +1013,8 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing, SessionD
     let projects = try await checkedProjects(ref)
     do {
       let file = try Self.uniqueTranscript(id: id, root: projects)
-      let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n").map(String.init)
-      try ClaudeTurnTracker.validateImport(lines, session: ref)
-      let agents = try Self.agentTranscripts(beside: file.path, sessionId: id, strict: true)
       var tasks = ClaudeTaskFold()
-      let items = ClaudeTurnTracker.snapshotItems(transcriptLines: lines, agents: agents, tasks: &tasks)
+      let items = try Self.history(file: file, session: ref, strict: true, tasks: &tasks)
       guard !items.isEmpty else {
         throw WorkspaceError(.protocolInvalid, "This Claude Code session has no readable history.")
       }
@@ -1065,18 +1061,26 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing, SessionD
     return match
   }
 
+  private static func history(
+    file: URL, session: NativeSessionRef, strict: Bool, tasks: inout ClaudeTaskFold
+  ) throws -> [SnapshotItem] {
+    let top = try ClaudeTurnTracker.snapshotItems(
+      file: file, parent: nil, session: session, strict: strict, tasks: &tasks)
+    let steps = try agentSteps(beside: file, sessionId: session.nativeSessionId, strict: strict)
+    return ClaudeTurnTracker.attaching(steps, to: top)
+  }
+
   /// A file with no meta (older Claude Code) or no toolUseId names no call and is left out.
   /// A malformed or missing transcript with a known call cannot safely replace cached steps.
-  static func agentTranscripts(
-    beside transcript: String, sessionId: String, strict: Bool = false
-  ) throws -> [ClaudeAgentTranscript] {
-    let session = URL(fileURLWithPath: transcript).deletingLastPathComponent().appendingPathComponent(
-      sessionId)
+  private static func agentSteps(
+    beside transcript: URL, sessionId: String, strict: Bool
+  ) throws -> [String: [SnapshotItem]] {
+    let session = transcript.deletingLastPathComponent().appendingPathComponent(sessionId)
     let folder = session.appendingPathComponent("subagents")
     let fm = FileManager.default
     if strict {
       for directory in [session, folder] {
-        guard let type = try entryType(directory) else { return [] }
+        guard let type = try entryType(directory) else { return [:] }
         guard type == .typeDirectory else { throw unsafeSource }
       }
     }
@@ -1084,7 +1088,8 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing, SessionD
       strict
       ? try fm.contentsOfDirectory(atPath: folder.path)
       : (try? fm.contentsOfDirectory(atPath: folder.path)) ?? []
-    return try names.filter { $0.hasSuffix(".meta.json") }.sorted().compactMap { metaName in
+    var steps: [String: [SnapshotItem]] = [:]
+    for metaName in names.filter({ $0.hasSuffix(".meta.json") }).sorted() {
       let base = String(metaName.dropLast(".meta.json".count))
       let meta = folder.appendingPathComponent(metaName)
       let file = folder.appendingPathComponent("\(base).jsonl")
@@ -1093,18 +1098,24 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing, SessionD
         let value = try? JSONCoding.decoder.decode(JSONValue.self, from: data), value.objectValue != nil
       else {
         if strict { throw unsafeSource }
-        return nil
+        continue
       }
-      guard let call = value["toolUseId"]?.stringValue else { return nil }
+      guard let call = value["toolUseId"]?.stringValue else { continue }
       if strict, try entryType(file) != .typeRegular { throw unsafeSource }
-      guard let text = try? String(contentsOf: file, encoding: .utf8) else {
+      // Keep the first file per call, but validate every linked file on a strict import.
+      if !strict, steps[call] != nil { continue }
+      do {
+        var ownTasks = ClaudeTaskFold()
+        let items = try ClaudeTurnTracker.snapshotItems(
+          file: file, parent: call, session: nil, strict: strict, tasks: &ownTasks)
+        if steps[call] == nil { steps[call] = items }
+      } catch let error as WorkspaceError {
+        throw error
+      } catch {
         if strict { throw unsafeSource }
-        return nil
       }
-      let lines = text.split(separator: "\n").map(String.init)
-      if strict { try ClaudeTurnTracker.validateImport(lines, session: nil) }
-      return ClaudeAgentTranscript(toolUseId: call, lines: lines)
     }
+    return steps
   }
 
   static func transcript(sessionId: String, under root: String) -> String? {
