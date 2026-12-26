@@ -57,18 +57,6 @@ final class WindowChromeSmokeTests: XCTestCase {
 
     try await threadActions(app)
 
-    // An empty stretch of the middle's row, there and back: a 1000 pt window moved 80 pt hangs off CI's
-    // display.
-    let origin = window.frame.origin
-    for (dx, x) in [(80.0, origin.x + 80), (-80.0, origin.x)] {
-      let empty = emptyStretch(app)
-      empty.press(
-        forDuration: 0.1, thenDragTo: empty.withOffset(CGVector(dx: dx, dy: 0)), withVelocity: .slow,
-        thenHoldForDuration: 0.2)
-      try await wait("the window to follow the drag to \(x)") { abs(window.frame.minX - x) <= 3 }
-      XCTAssertEqual(window.frame.minY, origin.y, accuracy: 3)
-    }
-
     // Full screen, and back.
     let resting = window.buttons[XCUIIdentifierCloseWindow].frame
     let size = window.frame.size
@@ -95,6 +83,38 @@ final class WindowChromeSmokeTests: XCTestCase {
       return abs(now.midX - resting.midX) <= 1 && abs(now.midY - resting.midY) <= 1
     }
     snap(app, "after-full-screen")
+  }
+
+  /// Exercise an 80-point drag without putting the window off the runner's display.
+  /// Isolate this from alert dismissal, panel changes and double-click preferences.
+  @MainActor func testAnEmptyTopRowMovesTheWindowAndBack() async throws {
+    continueAfterFailure = false
+    let (app, _) = try await launch(width: 820, height: 600)
+    let window = app.windows.firstMatch
+    let screen = try XCTUnwrap(NSScreen.main).visibleFrame
+    let start = window.frame
+    let distance: CGFloat = screen.maxX - start.maxX >= start.minX - screen.minX ? 80 : -80
+    let target = start.offsetBy(dx: distance, dy: 0)
+    XCTAssertGreaterThanOrEqual(target.minX, screen.minX)
+    XCTAssertLessThanOrEqual(target.maxX, screen.maxX)
+    for expected in [target, start] {
+      let before = window.frame
+      let empty = emptyStretch(app)
+      let offset = CGVector(dx: expected.minX - before.minX, dy: 0)
+      empty.press(
+        forDuration: 0.1, thenDragTo: empty.withOffset(offset), withVelocity: .slow,
+        thenHoldForDuration: 0.2)
+      do {
+        try await wait("the window to move from \(before) to \(expected) on \(screen)") {
+          abs(window.frame.minX - expected.minX) <= 3
+        }
+      } catch {
+        snap(app, "drag-missed")
+        throw error
+      }
+      XCTAssertEqual(window.frame.minY, start.minY, accuracy: 3)
+      XCTAssertEqual(window.frame.size, start.size)
+    }
   }
 
   /// One double click zooms once and stays there; the next puts the window back. Only where the system's
