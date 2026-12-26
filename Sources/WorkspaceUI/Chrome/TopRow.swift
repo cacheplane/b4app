@@ -10,9 +10,9 @@ nonisolated enum TopRow {
   static let gap: CGFloat = 4
   /// From the window's edge to past the traffic lights (they end at 79 pt).
   static let lights: CGFloat = 88
-  /// The search at its widest: the transcript's column, its margins included. The palette that opens over
-  /// it is this wide too (`MacPalette.width`).
-  static let searchMax = LLA.Metrics.column
+  /// The search at its widest: the transcript's words, which are its column less its margins. The palette
+  /// that opens over it is this wide too (`MacPalette.width`).
+  static let searchMax = LLA.Metrics.column - 2 * padding
 
   private static let button: CGFloat = 28
   /// How wide a side's toggle draws its glyph, centred in its square.
@@ -20,7 +20,7 @@ nonisolated enum TopRow {
   /// From a row's end to a toggle's square, which puts its glyph on the margin (`edge`).
   static let toggleInset = edge - (button - toggleGlyph) / 2
   /// What a group with no button takes: the transcript's margin, so the search's edges are its edges.
-  private static let padding = LLA.Space.xl
+  private static let padding = LLA.Metrics.margin
 
   /// The leading group: padding while the left side shows; else the lights (not in full screen) and the
   /// left toggle.

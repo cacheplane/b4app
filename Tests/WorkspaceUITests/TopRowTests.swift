@@ -14,13 +14,15 @@ import Testing
       trailing: TopRow.trailing(rightShown: rightShown, toggle: 28))
   }
 
-  /// As wide as the transcript's column, 24 pt in from the middle's edges.
+  /// As wide as the transcript's words, which are 24 pt in from the middle's edges until its column is at
+  /// its widest.
   @Test func theSearchIsTheTranscriptsWidth() {
-    #expect(TopRow.searchMax == LLA.Metrics.column)
+    #expect(TopRow.searchMax == 672)
     #expect(TopRow.leading(leftShown: true, fullScreen: false) == 24)
     #expect(TopRow.searchWidth(middle: 660, leading: 24, trailing: 24) == 612)
-    #expect(TopRow.searchWidth(middle: 1200, leading: 24, trailing: 24) == 720)
-    #expect(width(middle: 760, leftShown: true, rightShown: true) == 712)
+    #expect(TopRow.searchWidth(middle: 1200, leading: 24, trailing: 24) == 672)
+    #expect(width(middle: 720, leftShown: true, rightShown: true) == 672)
+    #expect(width(middle: 760, leftShown: true, rightShown: true) == 672)
   }
 
   @Test func theSearchKeepsClearOfTheWiderGroupOnBothSides() {

@@ -555,23 +555,53 @@
       await model.disconnect()
     }
 
+    /// Over a thread with a finished turn, whose activity line goes from one edge of the transcript's words
+    /// to the other: with no button beside it the search has the same edges, 24 pt in until the words are
+    /// as wide as they get.
     @Test func theSearchSitsOnTheTranscriptsEdges() async throws {
-      let model = try await ListFixture.model()
-      func search(middle: CGFloat, left: Bool) async throws -> (search: CGRect, toggle: CGRect) {
-        let screen = try await Self.shell(model, middle: middle, left: left, right: true)
-        defer { screen.close() }
-        let column = try Self.frame("thread-column", in: screen).minX
-        return (
-          try Self.frame("command-center", in: screen).offsetBy(dx: -column, dy: 0),
-          try Self.frame("sidebar-toggle", in: screen).offsetBy(dx: -column, dy: 0)
-        )
+      let transport = ScriptedTransport()
+      let model = try await ListFixture.model(transport)
+      let thread = try #require(model.threads.first { $0.id == "quiet" })
+      func item(
+        _ id: String, _ role: DisplayItemRole, _ type: String, _ payload: [String: JSONValue], _ sequence: Int
+      ) -> DisplayItem {
+        DisplayItem(
+          id: id, threadId: "quiet", turnId: "t5", nativeItemId: id, role: role, type: type,
+          payload: .object(payload.merging(["status": .string("completed")]) { old, _ in old }),
+          sequence: sequence, provenance: .live)
       }
-      let narrow = try await search(middle: 660, left: true).search
-      #expect(narrow.minX == 24 && narrow.maxX == 636, "\(narrow)")
-      let wide = try await search(middle: 1000, left: true).search
-      #expect(wide.minX == 140 && wide.maxX == 860, "\(wide)")
-      let hidden = try await search(middle: 900, left: false)
-      #expect(hidden.search.midX == 450 && hidden.search.minX >= hidden.toggle.maxX, "\(hidden)")
+      transport.setRead(
+        ThreadRead.Result(
+          thread: thread,
+          turns: [
+            Turn(id: "t5", threadId: "quiet", operationId: "op", status: .terminal, outcome: .completed)
+          ],
+          items: [
+            item("u1", .user, "userMessage", ["text": .string("Run it")], 1),
+            item("c1", .tool, "commandExecution", ["command": .string("true")], 2),
+            item("a1", .assistant, "agentMessage", ["text": .string("Done")], 3),
+          ], requests: []))
+      await model.openThread(id: "quiet")
+      for (middle, margin) in [(CGFloat(660), CGFloat(24)), (720, 24), (760, 44), (1000, 164)] {
+        let screen = try await Self.shell(model, middle: middle, left: true, right: true)
+        defer { screen.close() }
+        try await screen.until("the transcript") { screen.has("activity-line") }
+        let column = try Self.frame("thread-column", in: screen).minX
+        let words = try Self.frame("activity-line", in: screen).offsetBy(dx: -column, dy: 0)
+        let search = try Self.frame("command-center", in: screen).offsetBy(dx: -column, dy: 0)
+        #expect(words.minX == margin && words.maxX == middle - margin, "\(middle): \(words)")
+        #expect(search.minX == words.minX && search.maxX == words.maxX, "\(middle): \(search), \(words)")
+      }
+      await model.disconnect()
+    }
+
+    @Test func theSearchStaysCentredBesideTheHiddenSidebarsToggle() async throws {
+      let model = try await ListFixture.model()
+      let screen = try await Self.shell(model, middle: 900, left: false, right: true)
+      defer { screen.close() }
+      let search = try Self.frame("command-center", in: screen)
+      let toggle = try Self.frame("sidebar-toggle", in: screen)
+      #expect(search.midX == 450 && search.minX >= toggle.maxX, "\(search), \(toggle)")
       await model.disconnect()
     }
   }
