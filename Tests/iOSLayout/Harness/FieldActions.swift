@@ -3,17 +3,26 @@ import UIKit
 /// The message field's VoiceOver actions, read from and run through the app's own accessibility tree: XCTest
 /// does not say what an element's custom actions are.
 @MainActor enum FieldActions {
-  static func all() -> [UIAccessibilityCustomAction] {
+  /// How often they were read, and their names, or that no field was found: a test tells a new answer from the
+  /// last by the count.
+  private(set) static var reads = 0
+  static func read() -> String {
+    reads += 1
+    return "\(reads): \(all().map { $0.map(\.name).joined(separator: ", ") } ?? "no field")"
+  }
+
+  /// Nil when there is no field. More than one element can carry its identifier, and one of them the actions.
+  private static func all() -> [UIAccessibilityCustomAction]? {
+    var fields: [NSObject] = []
     for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
-      for window in scene.windows {
-        if let field = field(in: window, depth: 0) { return field.accessibilityCustomActions ?? [] }
-      }
+      for window in scene.windows { collect(&fields, in: window, depth: 0) }
     }
-    return []
+    let actions = fields.map { $0.accessibilityCustomActions ?? [] }
+    return actions.first { !$0.isEmpty } ?? actions.first
   }
 
   static func run(_ name: String) {
-    guard let action = all().first(where: { $0.name == name }) else { return }
+    guard let action = all()?.first(where: { $0.name == name }) else { return }
     if let handler = action.actionHandler {
       _ = handler(action)
     } else if let target = action.target as? NSObject {
@@ -21,15 +30,14 @@ import UIKit
     }
   }
 
-  private static func field(in element: NSObject, depth: Int) -> NSObject? {
-    guard depth < 80 else { return nil }
+  private static func collect(_ fields: inout [NSObject], in element: NSObject, depth: Int) {
+    guard depth < 80 else { return }
     // SwiftUI's own elements answer to it without declaring `UIAccessibilityIdentification`.
     let identifier = #selector(getter: UIAccessibilityIdentification.accessibilityIdentifier)
     if element.responds(to: identifier),
-      element.perform(identifier)?.takeUnretainedValue() as? String == "composer",
-      element.accessibilityCustomActions?.isEmpty == false || !(element is UIView)
+      element.perform(identifier)?.takeUnretainedValue() as? String == "composer"
     {
-      return element
+      fields.append(element)
     }
     var inside = (element.accessibilityElements ?? []).compactMap { $0 as? NSObject }
     if inside.isEmpty {
@@ -39,6 +47,6 @@ import UIKit
       }
     }
     if let view = element as? UIView { inside += view.subviews }
-    return inside.lazy.compactMap { field(in: $0, depth: depth + 1) }.first
+    for element in inside { collect(&fields, in: element, depth: depth + 1) }
   }
 }

@@ -31,7 +31,7 @@ Failing first: the five new layout tests, run on the sources of 4b2909db, each f
 | `testTheSlashListKeepsItsTouchesFromTheKeyboard` | "default: beside the list: the keyboard goes" |
 | `testVoiceOverCanHideTheNewThreadsKeyboard` | the field had no actions |
 
-The gate, on the code of this commit:
+The gate, on adc8da12:
 
 | Command | Result |
 | --- | --- |
@@ -48,9 +48,50 @@ The gate, on the code of this commit:
 - **One failure on the way was the tests' own.** After `tap()` on the field's element XCTest leaves the cursor before the draft ("!Hello"). It does so on the old code too, in both screens. A tap at the field's middle by position leaves it after the draft, on both. The tests tap by position.
 - **One run hung** for ten minutes in a scratch test, with the app idle and the runner waiting, and was stopped. It is not counted; its cause is not known.
 
+### The layout tests made cheaper and firmer
+
+CI's layout job was near its limit of 60 minutes before this branch. With main's 86 tests nine hosted runs took 47 to 58 minutes and one was cancelled at 61, and the queue's one Mac took 84 of its 90. The nine tests this branch had added took 615 s here in one run of 95 tests, 248 of them in one test. They are now three, and took 128 s together:
+
+| Test | Seconds | In place of (seconds before) |
+| --- | --- | --- |
+| `testTheSlashListAtTheLargestText` | 41 | `testTheSlashListFitsAccessibilityText` (248), `testTheSlashListLeavesTheFieldAtAccessibilityText` (66), half of `testAFailedPickIsReadable` (75) |
+| `testTheSlashListAtTheLargestStandardText` | 29 | `testALongValueStaysInTheSlashList` (32), `testTheSlashListKeepsItsTouchesFromTheKeyboard` (56), the other half of `testAFailedPickIsReadable` |
+| `testATapOrADragDownPutsTheNewThreadsKeyboardAway` | 58 | `testATapPutsTheNewThreadsKeyboardAway` (40), `testADragDownPutsTheNewThreadsKeyboardAway` (39), `testAMenuLeavesTheNewThreadsKeyboardAsItWas` (40), `testVoiceOverCanHideTheNewThreadsKeyboard` (about 19) |
+
+Unchanged tests in the same two runs, before and now: `testModelPickerSwitchesBetweenMirroredRuntimes` 40 and 40, `testALongSlashListScrollsInTheRoomOverTheField` 58 and 60, `testNewThreadComposerShowsItsChoices` 31 and 25, `testLongNamesPutTheFolderOnItsOwnLine` 29 and 26. That run was `GlassComposerTests` and `CardAnswerLayoutTests` whole, on the final tests: 36 of 36 passed in 771 s, the load falling from 120 to 24. A run just before it, the same but for one step and with the load reaching 295, also passed 36 of 36, and the three took 175 s there.
+
+- **What went.** The first and third accessibility sizes, whose heights `SlashListTests` checks. The long value and the failed pick at the default size: both are now at the largest standard size, which has less room. Ten more commands than the room needs. A second launch in the dark, which only took pictures. Picking the last command at an accessibility size is now only that it can be hit.
+- **Failing first, again.** Behaviours taken out in four scratch builds, then put back:
+
+| Taken out | What failed |
+| --- | --- |
+| The tap | all three: "The empty space: the keyboard goes", and "Beside the list: the keyboard goes" in both list tests |
+| The drag down | the keyboard test: "Down from the headline: the keyboard goes" |
+| The choices stepping aside | the largest text: the card reached y 0, over the bar's 116 |
+| A failure having the footer to itself | the largest standard text: its words 187 pt wide where 257 were needed |
+| The VoiceOver action | the keyboard test: the actions read "2: " |
+| Words cut inside the card | both list tests: the card's side at -133 and -143, where 29.5 was due |
+| Another list starting at its top | the largest text: the first row at 132, where 189 was due |
+
+Two checks passed at first without what they guard, and were made stricter: a drag of 40 pt down from the headline, which the tap also takes (now 100), and a new list's top after one scrolled to its end (now after one scrolled a little).
+- **The VoiceOver steps** now wait for an answer with a new count, and fail when the harness finds no field.
+- **Short drags.** Up or to the left on the empty space and the headline, 15 and 30 pt closed the keyboard and 45 and 60 did not, at two speeds. It is the tap's own tolerance, a thread's too, and D-359 says so. The test holds one of 15 pt and one of 30, and that 60 pt or more does nothing.
+- **A hardware Return at the largest text size.** XCTest's `typeKey("\n")` reaches the field; `typeKey(.return)` does not (D-220). In a scratch run with the field's position read at every frame, a Return that submits picked "/model", the values stayed, the choices never came back meanwhile and the field never went above its place. It did go down and up once with the keyboard on screen, which leaves and returns for a hardware key in the Simulator (D-220). Nothing was changed.
+- **Found and left alone.** That same test key also came as a key press before the submit, against what D-220 saw with the Simulator panel's Return, so one press picked "/model" and then its first value, and the list closed. The code is older than this branch and no real keyboard was tried. The values staying, above, was seen with that key press ignored in scratch code.
+- **CI's limit** for the layout job is now 75 minutes. The queue's is unchanged.
+
+### The final gate
+
+<!-- FINAL GATE: the controller fills this in after the full run: the commit, each command, its result, failures included, and how long the whole layout suite took. -->
+Not run yet.
+
 ### Not checked
 
 - A real iPhone.
 - VoiceOver by ear. "Hide keyboard" was read from the app's accessibility tree and run through it.
 - An iPad. Its regular width keeps its old code path.
 - The Mac app was built and not opened. Its new-thread screen draws the same views in the same order.
+- VoiceOver's double tap on the footer's action while a failure has the footer to itself and the action is not drawn.
+- A phone on its side. The largest iPhones then have a regular width, which has no way to close the keyboard; the others keep this screen with little empty space.
+- The headline under Full Keyboard Access or Voice Control: whether its tap makes it look like something to press.
+- A real hardware keyboard.

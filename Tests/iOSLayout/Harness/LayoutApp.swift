@@ -64,7 +64,7 @@ struct LayoutApp: App {
   @State private var taskNotificationOpened = false
   /// Whether `openTabs` has opened the Background screens' tabs; the tests wait for its mark.
   @State private var tabsOpened = false
-  /// The message field's VoiceOver actions by name, as they were when a test last asked.
+  /// The message field's VoiceOver actions, as they were when a test last asked (`FieldActions.read`).
   @State private var fieldActions = ""
   private let screen = ProcessInfo.processInfo.environment["LAYOUT_SCREEN"] ?? "list"
   private let notice = ProcessInfo.processInfo.environment["LAYOUT_NOTICE"] ?? "sync"
@@ -457,7 +457,8 @@ struct LayoutApp: App {
   }
 
   /// A connection's row whose runtime lists `LAYOUT_COMMANDS` commands of its own, "/tool1" on, for the `/`
-  /// list. Each takes an argument, so choosing one completes it in the draft and sends nothing.
+  /// list, and a model, for its values. Each command takes an argument, so choosing one completes it in the
+  /// draft and sends nothing.
   private static func withCommands(_ connection: JSONValue?) -> JSONValue? {
     guard let count = ProcessInfo.processInfo.environment["LAYOUT_COMMANDS"].flatMap(Int.init), count > 0,
       var fields = connection?.objectValue
@@ -466,6 +467,7 @@ struct LayoutApp: App {
       encoding: (1...count).map {
         RuntimeCommand(name: "tool\($0)", description: "Runs tool \($0)", argumentHint: "[path]")
       })
+    fields["models"] = try! JSONValue(encoding: [RuntimeModel(id: "gpt-6.3-astra", label: "GPT-6.3-Astra")])
     return .object(fields)
   }
 
@@ -593,9 +595,7 @@ struct LayoutApp: App {
             UIApplication.shared.sendAction(
               #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
           }
-          listen("read-field-actions") {
-            fieldActions = "Actions: " + FieldActions.all().map(\.name).joined(separator: ", ")
-          }
+          listen("read-field-actions") { fieldActions = FieldActions.read() }
           listen("run-hide-keyboard") { FieldActions.run("Hide keyboard") }
           listen("sync-fails") {
             sync.status = MirrorSyncStatus(lastError: "The Internet connection appears to be offline.")
