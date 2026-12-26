@@ -8,10 +8,12 @@
 
   /// New thread and view options over the sidebar's tiles, read from the hosted sidebar.
   @Suite(.serialized) @MainActor struct SidebarActionsTests {
-    private static func sidebar(_ model: WorkspaceModel, width: CGFloat = 240) async throws -> HostedScreen {
+    private static func sidebar(
+      _ model: WorkspaceModel, width: CGFloat = 240, scale: CGFloat = 2
+    ) async throws -> HostedScreen {
       let screen = HostedScreen(
         SidebarView(model: model).frame(width: width).environment(SidebarPeek()),
-        size: CGSize(width: width, height: 500))
+        size: CGSize(width: width, height: 500), scale: scale)
       screen.window.appearance = NSAppearance(named: .aqua)
       try await screen.until("the sidebar") {
         screen.has("new-thread-toolbar") && screen.has("view-options") && screen.has("sidebar-tile-needYou")
@@ -144,26 +146,28 @@
       await model.disconnect()
     }
 
-    @Test func aFilterFillsViewOptionsInInk() async throws {
+    /// On a Retina display and on one that is not.
+    @Test(arguments: [CGFloat(2), 1])
+    func aFilterFillsViewOptionsInInk(_ scale: CGFloat) async throws {
       let model = try await ListFixture.model()
-      let screen = try await Self.sidebar(model)
+      let screen = try await Self.sidebar(model, scale: scale)
       defer { screen.close() }
       let box = try Self.frame("view-options", in: screen).insetBy(dx: 5, dy: 5)
-      // The filled symbol's disc reaches higher than the plain one's lines.
-      let above = CGRect(x: box.minX, y: box.midY - 7, width: box.width, height: 1)
-      func face() throws -> (disc: Bool, ink: Int) {
+      func face() throws -> (area: CGFloat, ink: Int) {
         let ink = try #require(SidebarPixels.inkColumns(of: screen.window.host, in: box))
         let darkest = try #require(SidebarPixels.darkest(of: screen.window.host, in: box))
         #expect(abs((ink.lowerBound + ink.upperBound) / 2 - box.midX) <= 0.5, "\(ink) in \(box)")
-        return (SidebarPixels.inkColumns(of: screen.window.host, in: above) != nil, darkest.red)
+        return (try #require(SidebarPixels.inkArea(of: screen.window.host, in: box)), darkest.red)
       }
       #expect(screen.label("view-options") == "View options")
       #expect(screen.value("view-options") == "None")
       let plain = try face()
-      #expect(!plain.disc && plain.ink > 60, "\(plain)")
+      #expect(plain.ink > 60, "\(plain)")
       model.connectionFilter = "c1"
       try await screen.until("the filled symbol") { (try? face().ink) ?? 255 < 40 }
-      #expect(try face().disc)
+      // The disc is drawn on far more of the button than the plain symbol's three lines.
+      let filled = try face()
+      #expect(filled.area > 2 * plain.area, "\(filled), \(plain)")
       #expect(screen.label("view-options") == "View options")
       #expect(screen.value("view-options") == "Codex")
       await model.disconnect()

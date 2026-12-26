@@ -94,6 +94,12 @@
       bitmap(view, scheme: scheme).flatMap { inkColumns(of: $0, in: rect, scale: scale) }
     }
 
+    /// Whether an edge read from what is drawn is where the layout puts it, on a display with `display`
+    /// pixels to a point: within one of its pixels, since a glyph is drawn on whole ones.
+    static func isNear(_ value: CGFloat?, _ expected: CGFloat, display: CGFloat = 2) -> Bool {
+      value.map { abs($0 - expected) <= 1 / display } ?? false
+    }
+
     /// What a hosted view draws, for one the renderer cannot draw (a scroll view, AppKit's own buttons).
     private static func bitmap(of host: NSView) -> NSBitmapImageRep? {
       let size = host.bounds.size
@@ -131,6 +137,21 @@
         }
       }
       return colours.min { $0.red + $0.green + $0.blue < $1.red + $1.green + $1.blue }
+    }
+
+    /// How much of `rect` a hosted view draws ink on, in square points: what differs from `rect`'s top-left
+    /// pixel, as in `inkColumns`.
+    static func inkArea(of host: NSView, in rect: CGRect) -> CGFloat? {
+      guard let rep = bitmap(of: host),
+        let ground = rep.colorAt(x: Int(rect.minX * scale), y: Int(rect.minY * scale)).map(rgb)
+      else { return nil }
+      var pixels = 0
+      for x in Int(rect.minX * scale)..<Int(rect.maxX * scale) {
+        for y in Int(rect.minY * scale)..<Int(rect.maxY * scale) {
+          if let colour = rep.colorAt(x: x, y: y), rgb(colour).distance(to: ground) > 32 { pixels += 1 }
+        }
+      }
+      return CGFloat(pixels) / (scale * scale)
     }
 
     private static func inkColumns(

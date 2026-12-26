@@ -58,7 +58,10 @@
       /// How many times it has given it something new.
       var offerCount: Int { offers.count }
 
-      init(_ model: WorkspaceModel, width: CGFloat = 1300, active: Bool = false, titled: Bool = false) {
+      init(
+        _ model: WorkspaceModel, width: CGFloat = 1300, active: Bool = false, titled: Bool = false,
+        scale: CGFloat = 2
+      ) {
         self.model = model
         self.size = Size(width: width)
         let shell = Shell(model: model, size: self.size, peek: peek, active: active) { [offers] in
@@ -67,8 +70,8 @@
         let window = CGSize(width: 1300, height: MacShellTests.height)
         screen =
           titled
-          ? HostedScreen(shell.modifier(WindowChromeHost()), size: window, titled: true)
-          : HostedScreen(shell, size: window)
+          ? HostedScreen(shell.modifier(WindowChromeHost()), size: window, titled: true, scale: scale)
+          : HostedScreen(shell, size: window, scale: scale)
         offers.window = self
       }
 
@@ -174,17 +177,23 @@
       await model.disconnect()
     }
 
-    @Test func theTopRowsButtonsStandByTheRowsNumbers() async throws {
+    /// On a Retina display and on one that is not, where a frame is rounded to a whole point.
+    @Test(arguments: [CGFloat(2), 1])
+    func theTopRowsButtonsStandByTheRowsNumbers(_ scale: CGFloat) async throws {
       let model = try await ListFixture.model()
       open(left: true, right: true, in: model)
-      let window = Window(model)
+      let window = Window(model, scale: scale)
       defer { window.close() }
       try await window.until("the columns", left: true, right: true)
       // Each square reaches past its glyph, which ends on the margin (`SidebarGridTests`).
       let overhang = TopRow.edge - TopRow.toggleInset
       #expect(overhang > 0)
-      #expect(window.frame("sidebar-toggle")?.maxX == 240 - TopRow.edge + overhang)
-      #expect(window.frame("inspector-toggle")?.maxX == 1300 - TopRow.edge + overhang)
+      func expectEnd(_ id: String, _ end: CGFloat) throws {
+        let drawn = try #require(window.frame(id), "no \(id)").maxX
+        #expect(abs(drawn - (end - TopRow.edge + overhang)) <= 0.5, "\(id) ends at \(drawn)")
+      }
+      try expectEnd("sidebar-toggle", 240)
+      try expectEnd("inspector-toggle", 1300)
       // The list's toggle is alone in its row: New thread and view options are under it.
       for id in ["new-thread-toolbar", "view-options"] {
         #expect(window.frame(id)?.minY == TopRow.height, "\(id)")
@@ -194,7 +203,7 @@
       #expect(window.frame("sidebar-toggle")?.minX == TopRow.lights)
       try window.press("inspector-toggle")
       try await window.until("the closed panel", left: false, right: false)
-      #expect(window.frame("inspector-toggle")?.maxX == 1300 - TopRow.edge + overhang)
+      try expectEnd("inspector-toggle", 1300)
       await model.disconnect()
     }
 
@@ -550,11 +559,13 @@
       let model = try await ListFixture.model()
       let window = MacShellTests.Window(model)
       defer { window.close() }
-      // The panel hangs below the window's top: give it room on the screen.
       let host = window.screen.window.window
       let visible = try #require(host.screen ?? NSScreen.main).visibleFrame
-      host.setFrameOrigin(NSPoint(x: visible.minX, y: visible.maxY - MacShellTests.height))
       try await window.screen.until("the search") { window.screen.has("command-center") }
+      // The palette is kept on the screen, which may be narrower than the window: the search goes to its
+      // middle, with room under it for the panel, so that nothing holds the palette back.
+      let across = try #require(window.screen.frame("command-center")).midX - host.frame.minX
+      host.setFrameOrigin(NSPoint(x: visible.midX - across, y: visible.maxY - MacShellTests.height))
       try window.press("command-center")
       #expect(model.showSearch)
       func panel() -> PalettePanel? {

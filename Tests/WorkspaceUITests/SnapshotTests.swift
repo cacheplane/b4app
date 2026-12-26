@@ -234,10 +234,16 @@ struct SnapshotShell: View {
 /// content view into a bitmap (no screen recording permission needed).
 /// A window for a render nobody sees. It never counts as the app's key or main window, so code under
 /// test that looks for a window to present in (the sign-in sheets) still finds none while a snapshot
-/// in another suite has one open.
+/// in another suite has one open. Nor is it cut to the width of the screen it happens to be on,
+/// as AppKit does to a titled window; and with a `scale`, SwiftUI snaps its glyphs and frames to those pixels
+/// and not the screen's.
 private final class BackgroundWindow: NSWindow {
+  /// The pixels a point has here; nil for the screen's own.
+  var scale: CGFloat?
+  override var backingScaleFactor: CGFloat { scale ?? super.backingScaleFactor }
   override var canBecomeKey: Bool { false }
   override var canBecomeMain: Bool { false }
+  override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
 @MainActor final class SnapshotWindow<Content: View> {
@@ -245,10 +251,11 @@ private final class BackgroundWindow: NSWindow {
   let host: NSHostingView<Content>
 
   /// `untitled` gives the window no title bar, so content laid out from y 0 has no top safe area for
-  /// a scroll view's edge to be drawn across.
+  /// a scroll view's edge to be drawn across. `scale` lays the content out for a screen with that many
+  /// pixels to a point, whatever this Mac's has (not `onScreen`).
   init(
     rootView: Content, onScreen: Bool = false, untitled: Bool = false,
-    size: CGSize = CGSize(width: 1200, height: 800)
+    size: CGSize = CGSize(width: 1200, height: 800), scale: CGFloat? = nil
   ) {
     host = NSHostingView(rootView: rootView)
     // Offscreen, the sidebar's `.toolbar` would be bridged into this plain window and its bottom edge
@@ -260,6 +267,7 @@ private final class BackgroundWindow: NSWindow {
       styleMask: untitled ? [.borderless] : [.titled, .closable, .resizable, .fullSizeContentView],
       backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
+    (window as? BackgroundWindow)?.scale = scale
     window.contentView = host
     // AppKit populates the split view's sidebar only once the window is on screen, so the window is
     // ordered in beneath the desktop picture: the window server draws it, nobody sees it.
