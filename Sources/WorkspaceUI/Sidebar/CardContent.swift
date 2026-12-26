@@ -41,6 +41,9 @@ struct CardContent: Hashable {
   static func fallback(reason: String) -> CardContent {
     CardContent(ask: reason, buttons: [.open])
   }
+
+  /// What a failed thread's card says, whatever its brief holds.
+  static let turnFailed = CardContent(ask: "The turn failed.", buttons: [.open])
 }
 
 /// A button on a card.
@@ -144,7 +147,7 @@ extension CardContent {
     state: ThreadState, reason: String, requests: [RuntimeRequest]?, runtime: CardRuntime,
     canAnswer: Bool, now: Date, columns: Int = chipColumns
   ) -> CardContent {
-    if state == .failed { return CardContent(ask: "The turn failed.", buttons: [.open]) }
+    if state == .failed { return .turnFailed }
     guard let requests else { return .fallback(reason: reason) }
     guard let request = shown(in: requests) else {
       return CardContent(ask: "Waiting for your reply.", buttons: [.open])

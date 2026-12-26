@@ -797,8 +797,9 @@ public final class WorkspaceModel {
   }
 
   /// One line under a thread's title saying why it sits where it does. Approve and reply threads name
-  /// the request kind when the thread is open (the list's `activity` only counts requests).
-  public func reasonLine(for thread: ConversationThread) -> String {
+  /// the request kind when the thread is open (the list's `activity` only counts requests). `timed` false
+  /// leaves out when a turn failed or ended.
+  public func reasonLine(for thread: ConversationThread, timed: Bool = true) -> String {
     let state = Attention.state(of: thread)
     switch state {
     case .approve, .reply:
@@ -811,7 +812,7 @@ public final class WorkspaceModel {
       case .unknown?, nil: return state == .approve ? "Waiting for your approval" : "Waiting for your input"
       }
     case .failed, .finished:
-      let when = relative(thread.activity?.lastActivityAt)
+      let when = timed ? relative(thread.activity?.lastActivityAt) : ""
       // Failed, read or not; a finished turn was stopped or replied.
       let word =
         state == .failed ? "Failed" : thread.activity?.latestTurnOutcome == .cancelled ? "Stopped" : "Replied"

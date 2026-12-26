@@ -501,7 +501,8 @@ private final class BackgroundWindow: NSWindow {
     model.account = WorkspaceAccount(username: "blove", displayName: "Brian Love")
     let size = CGSize(width: LLA.Metrics.sidebarWidth, height: 640)
     func list(_ filter: SidebarFilter?, collapsed: Set<String> = []) -> some View {
-      VStack(spacing: LLA.Space.m) {
+      VStack(spacing: 0) {
+        MacSidebarActions(model: model)
         SidebarTiles(
           counts: model.sidebarLayout(filter: filter, collapsed: collapsed).counts, filter: .constant(filter))
         ScrollView {
@@ -510,9 +511,9 @@ private final class BackgroundWindow: NSWindow {
             collapsed: .constant(collapsed)
           )
           .padding(.horizontal, SidebarRow.sidebarPadding)
+          .padding(.top, SidebarMetrics.mac.tilesGap)
         }
       }
-      .padding(.top, LLA.Space.s)
     }
     try await render("macSidebar-all", size: size) { SidebarView(model: model) }
     for filter in SidebarFilter.allCases {
@@ -1739,9 +1740,21 @@ private struct PopoversColumn: View {
   }
 }
 
-/// One column of the thread list as the capture draws it, at the environment's `sidebarMetrics`: the
-/// tiles, then the layout's items with the spacing the list gives them, the first card at the hold of its
-/// edge and the others at rest. The Mac's is as wide as its sidebar, the phone's as an iPhone.
+/// New thread and view options with the space under them, as the Mac's sidebar has them over its tiles.
+private struct MacSidebarActions: View {
+  let model: WorkspaceModel
+
+  var body: some View {
+    #if os(macOS)
+      SidebarActions(model: model).padding(.bottom, SidebarMetrics.mac.actionsGap)
+    #endif
+  }
+}
+
+/// One column of the thread list as the capture draws it, at the environment's `sidebarMetrics`: on the
+/// Mac New thread and view options, then the tiles, then the layout's items with the spacing the list gives
+/// them, each card with the model's content for its thread, the first at the hold of its edge and the
+/// others at rest. The Mac's is as wide as its sidebar, the phone's as an iPhone.
 private struct ShapeColumn: View {
   let model: WorkspaceModel
   let layout: SidebarLayout
@@ -1760,8 +1773,9 @@ private struct ShapeColumn: View {
     let isMac = metrics == .mac
     let firstCard = items.first { if case .card = $0 { true } else { false } }?.id
     VStack(alignment: .leading, spacing: 0) {
+      if isMac { MacSidebarActions(model: model) }
       SidebarTiles(counts: layout.counts, filter: .constant(filter))
-        .padding(.top, LLA.Space.s)
+        .padding(.top, isMac ? 0 : LLA.Space.s)
         .padding(.bottom, metrics.tilesGap)
       VStack(alignment: .leading, spacing: 0) {
         ForEach(Array(items.enumerated()), id: \.element.identity) { index, item in
@@ -1780,7 +1794,9 @@ private struct ShapeColumn: View {
   @ViewBuilder private func view(_ item: SidebarLayout.Item, holds: Bool) -> some View {
     switch item {
     case .card(let thread, let project):
-      SidebarCard(model: model, thread: thread, project: project, edge: holds ? hold : .rest)
+      SidebarCard(
+        model: model, thread: thread, project: project, content: model.cardContent(for: thread),
+        edge: holds ? hold : .rest)
     case .row(let thread, _):
       SidebarRow(model: model, thread: thread)
     case .gap(_, let height):

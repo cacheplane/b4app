@@ -105,7 +105,7 @@
     @Test func theCardSpeaksItsLabelThenItsAsk() async throws {
       let model = try await ListFixture.model(extra: [ListFixture.approving])
       let ask = "Run the migration against staging?"
-      for id in ["approving", "asks", "failed"] {
+      for id in ["approving", "asks", "failed", "unread"] {
         let thread = try #require(model.threads.first { $0.id == id })
         let label = SidebarRow.accessibilityLabel(model: model, thread: thread)
         for content in [nil, CardContent.fallback(reason: ask)] {
@@ -121,6 +121,40 @@
           #expect(card.children.isEmpty, "\(id)")
         }
       }
+      await model.disconnect()
+    }
+
+    /// A card given nothing to say, one that is leaving, draws its thread's state: on the Mac as a
+    /// sentence with no time, the same three hours later, and on the phone in the list's own words, which
+    /// have one. Read as the columns the ask's line draws in.
+    @Test(arguments: [("failed", "The turn failed."), ("unread", "Replied")])
+    func aCardWithNoContentDrawsATimeOnlyOnThePhone(_ id: String, _ sentence: String) async throws {
+      let model = try await ListFixture.model()
+      let thread = try #require(model.threads.first { $0.id == id })
+      let start = model.now()
+      func ask(_ metrics: SidebarMetrics, _ content: CardContent? = nil) throws -> ClosedRange<CGFloat> {
+        let width: CGFloat = metrics == .phone ? 390 : 216
+        let card = SidebarCard(model: model, thread: thread, project: nil, content: content, edge: .rest)
+          .environment(\.sidebarMetrics, metrics).frame(width: width).background(LLA.Color.bg)
+        let inset = metrics.cardInset + metrics.cardPadding
+        return try #require(
+          SidebarPixels.inkColumns(
+            of: card,
+            in: CGRect(
+              x: inset, y: metrics.cardPadding + metrics.headerLine + metrics.askSpacing,
+              width: width - 2 * inset, height: metrics.askLine)))
+      }
+      let soon = model.reasonLine(for: thread)
+      let mac = try ask(.mac)
+      let phone = try ask(.phone)
+      #expect(try mac == ask(.mac, .fallback(reason: sentence)))
+      #expect(try phone == ask(.phone, .fallback(reason: soon)))
+      model.now = { start + 3 * 60 * 60 }
+      let later = model.reasonLine(for: thread)
+      #expect(later != soon)
+      #expect(try ask(.mac) == mac)
+      #expect(try ask(.phone) == ask(.phone, .fallback(reason: later)))
+      #expect(try ask(.phone) != phone)
       await model.disconnect()
     }
 

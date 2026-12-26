@@ -43,6 +43,7 @@ struct ThreadAccessoryRun: View {
   /// Dynamic Type's scale; 1 on the Mac.
   let scale: CGFloat
   private let metrics = ThreadAccessoryMetrics.current
+  @Environment(\.sidebarMetrics) private var list
 
   var body: some View {
     HStack(spacing: metrics.spacing * scale) {
@@ -51,10 +52,11 @@ struct ThreadAccessoryRun: View {
           Image(systemName: item.symbol)
             .font(.system(size: metrics.glyph * scale))
             .foregroundStyle(Self.tint(item.tint))
-            // Alone, the glyph ends where the accessory does, which can be on the list's margin.
+            // Alone where marks trail, the glyph ends where the accessory does, which can be on the
+            // list's margin.
             .frame(
               width: metrics.glyph * scale, height: metrics.glyph * scale,
-              alignment: item.text.isEmpty ? .trailing : .center)
+              alignment: list.markTrails && item.text.isEmpty ? .trailing : .center)
           if !item.text.isEmpty {
             Text(item.text)
               .font(LLAFont.rowAccessory)

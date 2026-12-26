@@ -226,17 +226,28 @@ struct SidebarCard: View {
       return look
     }
     if let content { face.content = content }
-    let content = content ?? face.content ?? .fallback(reason: model.reasonLine(for: thread))
+    let given = content ?? face.content
+    let content = given ?? fallback
     let refusal = refusal ?? Self.answerState(of: content, model: model)
     let look = Look(
       content: content, refusal: refusal,
       buttons: Self.drawn(content.buttons, model: model, held: answersHeld, pressed: pressed),
       awaitsAnswer: Self.awaitsAnswer(pressed, model: model),
-      label: Self.accessibilityLabel(model: model, thread: thread, content: content, refusal: refusal),
+      // The list's own words are in the row's label already, and are not spoken twice.
+      label: Self.accessibilityLabel(
+        model: model, thread: thread, content: given ?? .fallback(reason: model.reasonLine(for: thread)),
+        refusal: refusal),
       selected: model.selectedThreadId == thread.id, asksForAttention: model.cardAsksForAttention(thread),
       arrival: model.arrival(for: thread)?.shown(by: presence))
     face.look = look
     return look
+  }
+
+  /// What a card given nothing to say draws: the list's own words, and where no time is drawn the state's
+  /// sentence without one.
+  private var fallback: CardContent {
+    if !metrics.showsTime, model.state(of: thread) == .failed { return .turnFailed }
+    return .fallback(reason: model.reasonLine(for: thread, timed: metrics.showsTime))
   }
 
   /// Where the text under the header starts, from the card's padding: under the title, which

@@ -53,6 +53,30 @@ private let mac = ThreadAccessoryMetrics.mac
     await model.disconnect()
   }
 
+  #if os(macOS)
+    /// The glyph alone ends where its box does only where marks trail, on the Mac; by the phone's numbers
+    /// it is centred in its box, as a glyph with a count is.
+    @MainActor @Test func theGlyphAloneIsCentredOnThePhone() throws {
+      let rect = CGRect(x: 0, y: 0, width: 29, height: 29)
+      func ink<V: View>(_ view: V) throws -> ClosedRange<CGFloat> {
+        try #require(
+          SidebarPixels.inkColumns(
+            of: view.padding(10).background(LLA.Color.bg), in: rect))
+      }
+      func run(_ metrics: SidebarMetrics) -> some View {
+        ThreadAccessoryRun(items: [item("x", 0, "")], scale: 1).environment(\.sidebarMetrics, metrics)
+      }
+      func glyph(_ alignment: Alignment) -> some View {
+        Image(systemName: "play.fill").font(.system(size: mac.glyph)).foregroundStyle(LLA.Color.muted)
+          .frame(width: mac.glyph, height: mac.glyph, alignment: alignment)
+      }
+      let (centred, trailing) = (try ink(glyph(.center)), try ink(glyph(.trailing)))
+      #expect(centred != trailing)
+      #expect(try ink(run(.phone)) == centred)
+      #expect(try ink(run(.mac)) == trailing)
+    }
+  #endif
+
   @MainActor @Test func noThreadHasAnAccessoryYet() async throws {
     let model = try await ListFixture.model(extra: [ListFixture.approving])
     #expect(model.threads.allSatisfy { model.accessories(for: $0).isEmpty })
