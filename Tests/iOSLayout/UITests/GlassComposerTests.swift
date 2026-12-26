@@ -287,6 +287,38 @@ final class GlassComposerTests: XCTestCase {
     }
   }
 
+  /// A hardware keyboard's Return picks one row of the `/` list: a command's values stay open to choose
+  /// from, and a command that takes more words waits in the draft for them. `typeKey(.return)` never
+  /// reaches the field; a newline does, as a key press and a submit, like a real key. The field is tapped before
+  /// more is typed: once, on a Mac so busy that iOS froze over the key for 13 s, it lost the focus it had taken back.
+  @MainActor func testOneHardwareReturnPicksOnce() {
+    for screen in ["new-thread", "detail"] {
+      let app = launch(screen, extra: ["LAYOUT_COMMANDS": "2"])
+      if screen == "detail" { writeInThread(app, screen) } else { newThread(app) }
+      _ = typeSlash(app, "return-\(screen)")
+      editor(app).typeText("model")
+      app.typeKey("\n", modifierFlags: [])
+      // A new thread's value names its runtime first.
+      let value = app.buttons.matching(
+        NSPredicate(format: "identifier == 'slash-row' AND label ENDSWITH 'GPT-6.3-Astra'")
+      ).firstMatch
+      XCTAssertTrue(value.appears(within: 5), "\(screen): the values")
+      XCTAssertFalse(value.disappears(within: 1), "\(screen): and they stay")
+      // A message closes them.
+      editor(app).tap()
+      editor(app).typeText("a")
+      XCTAssertTrue(value.disappears(within: 5), screen)
+      editor(app).typeText(XCUIKeyboardKey.delete.rawValue)
+      _ = typeSlash(app, "return-\(screen)-runtime")
+      editor(app).typeText("tool1")
+      app.typeKey("\n", modifierFlags: [])
+      XCTAssertTrue(
+        app.descendants(matching: .any)["slash-completions"].disappears(within: 5), "\(screen): picked")
+      XCTAssertEqual(editor(app).value as? String, "/tool1 ", "\(screen): completed for more words")
+      app.terminate()
+    }
+  }
+
   // MARK: A long `/` list
 
   /// Every row of the `/` list by its label, with its frame, in one look.

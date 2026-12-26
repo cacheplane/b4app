@@ -19,8 +19,9 @@
     /// field picks the `/` completion while they show, or else asks the caller to send, and takes focus
     /// back, so Return with nothing to send leaves the caret where it was (D-220). A Return shortcut on
     /// the round control would take the key first, but only while the control is on, and before an
-    /// input method could commit a candidate with it. (`onKeyPress` never sees a hardware Return
-    /// before the submit; the arrows and Escape reach it.)
+    /// input method could commit a candidate with it. `onKeyPress` takes the arrows and Escape and never
+    /// Return: it sees a hardware Return before the submit, which comes all the same when the key is
+    /// handled, so one press would pick twice.
     var body: some View {
       TextField(
         "", text: $text,
@@ -35,7 +36,7 @@
         focused.wrappedValue = true
       }
       .focused(focused)
-      .onKeyPress(keys: [.upArrow, .downArrow, .escape, .return]) { press in
+      .onKeyPress(keys: [.upArrow, .downArrow, .escape]) { press in
         guard let onSlashKey, let key = SlashKey(press) else { return .ignored }
         return onSlashKey(key) ? .handled : .ignored
       }

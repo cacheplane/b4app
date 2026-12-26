@@ -365,7 +365,7 @@ Exit gate status: the fixture gates pass (design exit items 4 to 6, locally: a c
 - [x] The composer is one rounded field in two shapes (line or box) with a round send button, and grows to three lines (D-061). `fixture-tested` (`ThemeTests.composerChoosesLineOrBox`; `Sources/WorkspaceUI/ComposerField.swift`) and measured in the Simulator (`docs/verification/2026-11-01-composer.md`, PR #30).
 - [x] The iPhone's list toolbar (D-131, amended by D-201): the filter menu and Search sit in the navigation bar and the list has no search field; Search now opens the command palette's Find page (D-207) and New thread is the bottom dock (`Sources/WorkspaceUI/SidebarView.swift`). `implemented`; D-131 checked in the Simulator (`docs/verification/2026-11-02-the-iphones-thread-list-toolbar.md`); no record for D-201.
 - [x] The failed mark is a danger disc with a cross cut in it (D-217, amends D-204). `superseded` by D-339 (the failed mark is an ink disc with a "!" cut out, and no danger colour); it was `fixture-tested` by snapshot (`SnapshotTests.rowShowsEachStateMark`; `Sources/WorkspaceUI/Theme/ThreadMark.swift`). No gate record.
-- [x] A hardware keyboard's Return in the phone composer sends through `onSubmit` and keeps focus (D-220). `implemented` (`ComposerField.swift`), checked by hand in the layout harness Simulator (`docs/verification/2026-11-13-phone-composer-return.md`, PR #191); no automated test.
+- [x] A hardware keyboard's Return in the phone composer sends through `onSubmit` and keeps focus (D-220). `implemented` (`ComposerField.swift`), checked by hand in the layout harness Simulator (`docs/verification/2026-11-13-phone-composer-return.md`, PR #191). One press picks one row of the `/` list (D-371), `fixture-tested` (`GlassComposerTests/testOneHardwareReturnPicksOnce`; `docs/verification/2026-12-26-hardware-return-picks-once.md`); no automated test of a send or of the kept focus, and no physical keyboard tried.
 
 ## Composer keys (D-219)
 
@@ -785,7 +785,7 @@ One row per checklist item above as audited, in order (280 items at the audit; 2
 | iPhone and composer shape | Composer is one rounded field (D-061) | Fixture-tested | `ThemeTests.composerChoosesLineOrBox`; `docs/verification/2026-11-01-composer.md` |
 | iPhone and composer shape | iPhone list toolbar (D-131, D-201) | Implemented only | `Sources/WorkspaceUI/SidebarView.swift`; `docs/verification/2026-11-02-the-iphones-thread-list-toolbar.md` |
 | iPhone and composer shape | Failed mark is a disc with a cross (D-217) | Superseded | `SnapshotTests.rowShowsEachStateMark`; superseded by D-339 |
-| iPhone and composer shape | Phone hardware Return keeps focus (D-220) | Implemented only | `docs/verification/2026-11-13-phone-composer-return.md`; no test |
+| iPhone and composer shape | Phone hardware Return keeps focus (D-220) | Implemented only | `docs/verification/2026-11-13-phone-composer-return.md`; its pick in the `/` list is tested (D-371), the send and the focus are not |
 | Composer keys | Mac Return sends; modified Return adds a line | Fixture-tested | `ComposerKeyTests`, `ComposerTextViewTests` |
 | Environment form | Mac environment form in the main view | Live-tested | `EnvironmentFormTests`; `docs/verification/2026-11-13-environment-form-local-app.md` |
 | Environment form | Folders move between environments; delete | Fixture-tested | `EnvironmentServiceTests`, `RelayExecutorTests` |
