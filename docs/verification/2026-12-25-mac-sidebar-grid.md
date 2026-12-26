@@ -20,7 +20,7 @@ The Mac carried other work throughout, with load averages from 30 to 380. The pa
 | `xcodebuild build-for-testing` of the smoke project, `SDK_STAT_CACHE_ENABLE=NO` | Built. **No journey ran:** the suite needs the owner's password on this Mac |
 | `Scripts/docs-index.sh --check` | Passed |
 
-Earlier full runs of `WorkspaceUITests` during this work each had a few failures, nearly all time-outs, in suites it does not touch (`SessionBrowserTests`, `ImportJourneyTests`, sign-in, transcript scrolling), and each passed alone. None came back in the runs above.
+Earlier full runs of `WorkspaceUITests` during this work each had a few failures, nearly all time-outs, in suites it does not touch (`SessionBrowserTests`, `ImportJourneyTests`, sign-in, transcript scrolling), and each passed alone. In the runs above `SessionBrowserTests` and `ImportJourneyTests` ran in a process of their own (the third row), so these runs do not show them passing beside the other UI tests.
 
 ### Pictures
 
@@ -29,6 +29,7 @@ Every Mac window and sidebar picture was looked at, light and dark, most of them
 - New thread, view options, the tiles, the cards' boxes, the rows' titles and marks, the headings and the footer share one margin on each side. The selected row's fill reaches past both.
 - No row and no card has a time, and no marker has a word. A failed task is a red glyph, two running tasks a lime one with "2".
 - Cards start at their own padding, with Hide at the right end of the buttons, in both appearances.
+- A failed card says "The turn failed.", with or without a brief. The first pictures had "Failed 20 min. ago" because the snapshot harness drew its cards with no content; it now gives them the model's own, and draws New thread and view options over the tiles. A Mac card given nothing to say, which in the app is only one already leaving, now draws its state with no time.
 - The search's edges are the transcript's and the composer's wherever no hidden side's button needs the room, at 1800 pt too. With a side hidden it is narrower and still centred.
 - Both toggles' glyphs end on the margin. A failure's dot reaches about 2 pt past it.
 - The phone's list and cards, drawn on the Mac, keep their marks at the left and their times.
@@ -36,7 +37,6 @@ Every Mac window and sidebar picture was looked at, light and dark, most of them
 Seen and left as they are:
 
 - At 960 pt with both sides the first tile still reads "Need…", and at 740 with the right panel the search's prompt is cut ("Search threads…").
-- A card that has no brief yet says "Failed 20 min. ago". That is the thread's status sentence, which the design keeps, but it is a time.
 - On a middle wider than its words, the thread's title stays 24 pt from the column's edge while the search and the transcript are centred. This is older than this work, and shows more now that those two line up.
 - The error banner over the list stands about 4 pt from the first card, where a notice stands 8 from what follows it. Also older.
 
@@ -47,7 +47,6 @@ Seen and left as they are:
 
 ### Not done
 
-- The phone's failed-task glyph sits about half a point further right than it did.
 - The Mac's rows and cards are still read again once a minute, for a time only the phone draws.
 - `NoticeBox.page` and the phone's own notice numbers say the same thing in two places; `SidebarMetricsTests` now pins the phone's.
 - `SidebarActions` borrows the rows' and tiles' numbers for its gaps and text.
