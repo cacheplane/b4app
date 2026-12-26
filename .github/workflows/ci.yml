@@ -580,25 +580,13 @@ jobs:
     defaults:
       run:
         working-directory: Hub
-    services:
-      postgres:
-        # The official image from ECR Public's copy of Docker Hub's library: anonymous Docker Hub
-        # pulls were refused (D-315).
-        image: public.ecr.aws/docker/library/postgres:17
-        env:
-          POSTGRES_PASSWORD: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     env:
       # The tests create a database per test, so they connect as the superuser.
       DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v5
+      - name: Start the Hub test database
+        run: bash ../Scripts/ci-postgres.sh
       - name: Install Rust 1.93.1
         run: |
           rustup toolchain install 1.93.1 --profile minimal --component rustfmt --component clippy
@@ -618,6 +606,10 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
+
+      - name: Stop the Hub test database
+        if: always()
+        run: docker rm -f b4-ci-postgres || true
 
   hub-result:
     name: Hub (Rust)
