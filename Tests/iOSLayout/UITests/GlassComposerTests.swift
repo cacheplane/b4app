@@ -7,9 +7,6 @@ import notify
 final class GlassComposerTests: XCTestCase {
   private static let largestStandardText = "UICTContentSizeCategoryXXXL"
   private static let largestText = "UICTContentSizeCategoryAccessibilityXXXL"
-  private static let leastAccessibilityText = "UICTContentSizeCategoryAccessibilityM"
-  /// The third of the five accessibility sizes.
-  private static let middleAccessibilityText = "UICTContentSizeCategoryAccessibilityXL"
 
   /// `size` is a content size category's name; `extra` adds to the harness's environment.
   @MainActor private func launch(
@@ -479,8 +476,8 @@ final class GlassComposerTests: XCTestCase {
   /// A thread the mirror does not hold, which a pick then fails on (`LAYOUT_UPDATES_THREAD`).
   private static let gone = "that was removed on another device a while ago"
 
-  /// The largest text size, which leaves the list the least room; `SlashListTests` checks the heights at every
-  /// other. A new thread's choices step aside while the list shows, since it lists them too, so there is room
+  /// The largest text size, which leaves the list the least room; `SlashListTests` checks how the heights add
+  /// up. A new thread's choices step aside while the list shows, since it lists them too, so there is room
   /// for it and the field. A row is as tall as its words, and every command can be scrolled to. A tap beside the
   /// list puts the keyboard away and leaves the list, with the choices under the field. When it closes the
   /// choices are back where they were. Then the list in a thread, and a pick that fails.
@@ -547,7 +544,11 @@ final class GlassComposerTests: XCTestCase {
     let words = headline(app)
     point(app, words.midX, words.midY).tap()
     expectKeyboardDown(app, "The headline")
-    XCTAssertTrue(hittable(app.buttons["send"]) && app.buttons["send"].isEnabled, "Send works without it")
+    XCTAssertTrue(hittable(app.buttons["send"]) && app.buttons["send"].isEnabled, "Send can be pressed")
+    app.buttons["send"].tap()
+    XCTAssertTrue(
+      app.descendants(matching: .any)["new-thread-status"].firstMatch.appears(within: 10), "Send works")
+    XCTAssertFalse(app.keyboards.firstMatch.exists, "Send leaves the keyboard down")
     openThread(app)
     let whole = typeSlash(app, "thread-ax5")
     XCTAssertLessThanOrEqual(whole.maxY, editor(app).frame.minY, "Over a thread's field")
@@ -808,7 +809,11 @@ final class GlassComposerTests: XCTestCase {
 
     // What leaves it up.
     let top = settledFrame(app.keyboards.firstMatch).minY
-    let line = point(app, notice.frame.midX, notice.frame.midY)
+    // On the notice's upper half. Its background, and so its frame, goes on up under the navigation bar, and
+    // SwiftUI gives the empty space the touches up to about 15 pt over it.
+    let onNotice = notice.frame.maxY - 26
+    XCTAssertGreaterThan(onNotice, app.navigationBars.firstMatch.frame.maxY, "Under the bar")
+    let line = point(app, notice.frame.midX, onNotice)
     line.tap()
     checkKeyboardStays(app, at: top, "A tap on the notice")
     drag(line, 0, 60, .default)
@@ -845,7 +850,7 @@ final class GlassComposerTests: XCTestCase {
     for (step, away) in [
       ("VoiceOver's action", { notify_post("com.cacheplane.b4app.layout.run-hide-keyboard") }),
       ("A tap that slid up", { self.drag(space, 0, -15) }),
-      ("A tap that slid sideways", { self.drag(onHeadline, -30, 0) }),
+      ("A tap that slid sideways", { self.drag(onHeadline, -15, 0) }),
       ("Down from the headline", { self.drag(onHeadline, 0, 100) }),
       ("Down from the empty space", { self.drag(space, 10, 150) }),
     ] as [(String, () -> Void)] {
