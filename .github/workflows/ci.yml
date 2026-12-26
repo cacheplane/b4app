@@ -431,6 +431,8 @@ jobs:
 
   # A queue entry loses the entire run if even one Mac never starts. Reuse the
   # parallel jobs' steps in order, sharing setup and leaving cache publication to main.
+  # Only the Simulator's boot moves: here it starts before the app builds, to be finished
+  # by the time the layout tests need it.
   queue-mac:
     name: Queue Mac
     runs-on: macos-26
@@ -476,6 +478,7 @@ jobs:
       - *restore-apps
       - *restore-smoke
       - *generate-project
+      - *boot-simulator
       - *build-ios
       - *build-mac
       - *smoke
@@ -486,7 +489,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 Scripts/ci_queue_checkpoint.py
       - *restore-layout
-      - *boot-simulator
       - *build-layout
       - *warm-symbols
       - *layout-tests
