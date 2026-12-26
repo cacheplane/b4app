@@ -32,28 +32,44 @@ extension WorkspaceModel {
     (state == .approve || state == .reply) && !thread.archived && thread.userDeletedAt == nil
   }
 
-  /// A blocked thread wants a brief for its card, and one a popover shows wants it in any state, archived
-  /// or not. A deleted thread never does.
+  /// A blocked thread wants a brief for its card, and one a popover or preview shows wants it in any
+  /// state, archived or not. A deleted thread never does.
   private func wantsBrief(_ thread: ConversationThread) -> Bool {
     guard !deletedThreadIds.contains(thread.id), thread.userDeletedAt == nil else { return false }
     return isPeeked(thread.id) || Self.isBlocked(thread, state: state(of: thread))
   }
 
-  /// A popover began showing the thread: counts it, and reads its brief with details unless a current
-  /// detailed one is stored. Does nothing while relaying through the hub.
+  /// How long a read ahead of a preview keeps its peek.
+  static let readAhead: Duration = .seconds(2)
+
+  /// A popover, or a held row's preview on the phone, began showing the thread: counts it, and reads its
+  /// brief with details unless a current detailed one is stored. The phone reads its own mirror.
   func beginPeek(_ threadId: String) {
-    guard !relaysThroughHub else { return }
     peeks[threadId, default: 0] += 1
     briefFailures[threadId] = nil
     refreshBriefs()
   }
 
-  /// The popover stopped showing it. At a count of zero the thread's brief is dropped unless the thread
-  /// is blocked.
+  /// The popover or preview stopped showing it. At a count of zero the thread's brief is dropped unless
+  /// the thread is blocked.
   func endPeek(_ threadId: String) {
     guard let count = peeks[threadId] else { return }
     peeks[threadId] = count > 1 ? count - 1 : nil
     if briefs[threadId] != nil, briefThread(threadId) == nil { briefs[threadId] = nil }
+  }
+
+  /// Peeks for `readAhead`: a finger is on the thread's row, and its preview may follow. One that does
+  /// takes a peek of its own. Signing out already cleared the counts, so a read ahead of an account that
+  /// left ends nothing.
+  func peekAhead(_ threadId: String) {
+    beginPeek(threadId)
+    let generation = accountGeneration
+    let sleep = sleeper(Self.readAhead)
+    Task { [weak self] in
+      try? await sleep()
+      guard let self, generation == accountGeneration else { return }
+      endPeek(threadId)
+    }
   }
 
   func isPeeked(_ threadId: String) -> Bool { peeks[threadId] != nil }

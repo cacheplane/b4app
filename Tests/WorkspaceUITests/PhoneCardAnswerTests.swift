@@ -129,6 +129,19 @@ private func drain() async {
     model.shownAnswerState(requestId: "r1")?.label
   }
 
+  // MARK: - A hidden card's row
+
+  @Test func aHiddenCardsPreviewSaysItsCardsWords() async throws {
+    let transport = ScriptedTransport()
+    let model = try await ready(transport)
+    let thread = try #require(model.threads.first)
+    model.dismissCard(thread)
+    let card = model.cardContent(for: thread, columns: 32)
+    #expect(card.columns == 32)
+    #expect(model.popoverContent(for: thread, columns: 32).body == .ask(card))
+    await model.disconnect()
+  }
+
   // MARK: - Once
 
   @Test func anAcceptedAnswerKeepsItsCardClosed() async throws {

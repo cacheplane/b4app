@@ -186,6 +186,16 @@ import WorkspaceProtocol
     }
   }
 
+  /// The row can name a thread's first turn before its details are read again: it has messages by then.
+  @Test func aFirstTurnNotReadYetIsNotNoMessages() {
+    var started = thread()
+    started.activity?.latestTurnId = "t2"
+    for state in [ThreadState.finished, .quiet] {
+      #expect(content(state, thread: started, details: details()).body == .none, "\(state)")
+      #expect(content(state, details: details()).body == .words("No messages yet"), "\(state)")
+    }
+  }
+
   /// Details read before the thread's latest turn say nothing of it: neither its start nor its words.
   /// With either turn not known they stand.
   @Test func detailsOfAnEarlierTurnAreIgnored() {
