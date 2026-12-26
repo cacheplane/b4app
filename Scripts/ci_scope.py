@@ -23,6 +23,9 @@ def jobs_for(path):
         return JOBS
     if path.startswith(("docs/", "Infra/")) or ("/" not in path and path.endswith(".md")):
         return set()
+    # Only the always-on lint job runs the record validator and its Bats tests.
+    if path in ("Scripts/docs-index.sh", "Scripts/check_docs.py", "Scripts/tests/docs-index.bats"):
+        return set()
     if path.startswith("Hub/"):
         return {"hub"}
     if path.startswith("Tests/Fixtures/"):
