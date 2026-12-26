@@ -23,8 +23,28 @@ The new tests ran on main's sources (c0a19875) with `./Scripts/test-swift.sh --f
 | The same on `AsyncQuestionModelTests`, `AsyncQuestionCardTests`, `AccountModelTests`, `AccountSettingsTests`, `SignInTests` (which also matches `AppleSignInTests`), `MarkGeometryTests` | 136 tests in 7 suites passed |
 | `swift format lint --strict --recursive Sources Tests Apps Package.swift` | clean |
 
+### After the review, and the covered list's minutes
+
+An independent review of the first commits found that a refused answer to a Codex async question could be heard twice, and that the phone could speak "Not confirmed" for a request that had already ended. CI had also failed another pull request on `PhoneListViewsTests.aCoveredListDoesNotFollowTheSelection`. Both were tested on this branch after merging main at 99653c60 (D-366).
+
+`./Scripts/test-swift.sh --filter 'PhoneListViewsTests|SidebarAnswerTests|PhoneCardAnswerTests'` on the code before the fixes: 102 tests, 8 issues.
+
+| Test | Before |
+| --- | --- |
+| `SidebarAnswerTests.aRefusedAnswerAndItsFailedTurnAreSpokenOnce`, the turn's end first and the refusal first | both were spoken, in either order |
+| `PhoneCardAnswerTests.anAnswerToARequestThatHasEndedIsNotSpoken` | "Not confirmed: your Mac may not have received this." was spoken |
+| `PhoneListViewsTests.aCoveredListDoesNotFollowTheSelection`, a card and a row, now with a covered list's minute of 0.01 s | the covered card and row were drawn again |
+| `PhoneListViewsTests.aCoveredListsTimesWaitForItsReturn`, a card and a row | 30 readings of the time in 0.3 s under the thread, one a minute |
+| The same, a project's heading | timed out waiting for its first short minute: it kept a 60 s clock of its own, which nothing could stop |
+
+`SidebarAnswerTests.aRefusalDoesNotSilenceAnotherTurnsEnd`, `PhoneListViewsTests.aReturningListReadsItsTimesAtOnce` and `.whatDrawsATimeStaysTheSameViewUnderAThread` passed before too. They guard the fixes.
+
+With the fixes, the three suites above and `SidebarGridTests`, `SidebarViewsTests`, `SidebarCardTests`, `CalloutEdgeTests`, `SidebarModelTests`, `SendStateTests`, `AnnouncementTests`, `AnnouncementModelTests`, `RequestAnswerTests`, `AsyncQuestionModelTests`, `AsyncQuestionCardTests`, `SidebarMetricsTests` and `SidebarPopoverTests`: 361 tests in 16 suites passed. `swift format lint` was clean.
+
 ### Not checked
 
 - VoiceOver by ear, on either platform. The tests replace `announce`, so they show what is posted and how often, not that it is heard over the focus moving.
 - The full suites, which CI runs, and an Xcode build of either app.
+- The covered list in the Simulator or on an iPhone. The phone's views were hosted on the Mac at the phone's sizes.
+- The refused question against a real Codex or through the coordinator: the test gives the model the event and the error that `SessionService.send` makes.
 - `ComposerMenusSmokeTests`, where a failure message and a comment changed: the file was parsed and linted, not built or run.
