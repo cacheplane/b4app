@@ -105,8 +105,9 @@ extension SessionService {
     }
     let prompts = try Self.prompts(
       recovery, policy: policy, threadId: threadId, genericInterrupt: genericInterrupt, fence: fence)
+    let running = recovery?.runningSegment
     let messages = try Self.recoveryMessages(
-      image.messages ?? [], coverage, activity: recovery?.activity ?? [])
+      image.messages ?? [], coverage, activity: recovery?.activity ?? [], running: running)
     let coversMessages =
       image.messages != nil && coverage.channels.contains("messages") && coverage.namespaces.contains([])
     let page = ProtocolHistoryPage(
@@ -118,7 +119,7 @@ extension SessionService {
     do {
       state = try db.installProtocolRecovery(
         fence, admission: admission, epoch: epoch, coverage: coverage, through: replay.through, page: page,
-        segments: segments, prompts: prompts,
+        segments: segments, prompts: prompts, runningRoot: running?.turnID.rawValue.uuidString.lowercased(),
         effectsUncertain: recovery?.hasUncertainEffects == true)
     } catch {
       // An answer can win while the observer awaits GET. Resubscribe only if the same
@@ -158,7 +159,7 @@ extension SessionService {
 
   private static func recoveryMessages(
     _ messages: [AgentProtocol.Message], _ coverage: ProtocolProjectionCoverage,
-    activity: [AgentProtocol.Activity]
+    activity: [AgentProtocol.Activity], running: AgentProtocol.RunSummary? = nil
   ) throws -> [ProtocolProjectionPresentation] {
     guard coverage.channels.contains("messages"), coverage.namespaces.contains([]) else { return [] }
     var seen = Set<Data>()
@@ -183,6 +184,25 @@ extension SessionService {
           nativeItemId: id, role: role, content: content,
           partial: fact?.state == .open || fact?.state == .interrupted,
           effectsUncertain: fact?.effectsUncertain == true))
+    }
+    // A checkpoint can get ahead of the last buffered deltas. Until the host supplies
+    // the final messageId, show the live draft only. Keep the entire private image
+    // and never merge identities or deduplicate settled messages by their text.
+    if let running, let live = result.dropLast().last, let tail = result.last,
+      live.role == .assistant, tail.role == .assistant,
+      case .text(let prefix) = live.content, !prefix.isEmpty,
+      case .text(let body) = tail.content, body.utf8.starts(with: prefix.utf8),
+      let draftID = messages.dropLast().last?.id, let tailID = messages.last?.id,
+      let draft = facts[Data(draftID.utf8)], draft.state == .open,
+      draft.runID == running.runID, draft.turnID == running.turnID,
+      case .string(let target) = draft.payload["messageId"], target.utf8.elementsEqual(draftID.utf8),
+      facts[Data(tailID.utf8)] == nil,
+      !facts.values.contains(where: { item in
+        guard case .string(let id) = item.payload["messageId"] else { return false }
+        return id.utf8.elementsEqual(tailID.utf8)
+      })
+    {
+      result.removeLast()
     }
     return result
   }
@@ -373,6 +393,15 @@ extension SessionService {
 }
 
 extension AgentProtocol.Recovery {
+  fileprivate var runningSegment: AgentProtocol.RunSummary? {
+    guard let run, let turn, turn.state == .running, turn.turnID == run.turnID,
+      turn.currentRunID == run.runID, run.status == .pending, run.phase != .settled,
+      run.reason == nil, run.continuation == .none, turn.continuation == .none,
+      pending.isEmpty, maintenance == nil
+    else { return nil }
+    return run
+  }
+
   /// B4 marks open tools uncertain even while parked for consent. A resume writes the
   /// completion on another run and leaves the parked record in the activity history.
   var hasUncertainEffects: Bool {

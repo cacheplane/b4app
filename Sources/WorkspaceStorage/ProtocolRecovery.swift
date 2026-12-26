@@ -92,7 +92,8 @@ extension WorkspaceDatabase {
   package func installProtocolRecovery(
     _ fence: ProtocolRecoveryFence, admission: ProtocolProjectionAdmission, epoch: ProtocolProjectionEpoch,
     coverage: ProtocolProjectionCoverage, through: UInt64, page: ProtocolHistoryPage,
-    segments: [ProtocolProjectionSegment], prompts: [ProtocolPrompt], effectsUncertain: Bool
+    segments: [ProtocolProjectionSegment], prompts: [ProtocolPrompt], runningRoot: String?,
+    effectsUncertain: Bool
   ) throws -> ProtocolProjectionPrecondition {
     try ProjectionStore.transaction(self, admission: admission) { c in
       let owner = fence.owner
@@ -155,6 +156,9 @@ extension WorkspaceDatabase {
         try saveEffectsWarning(c, owner.threadId, effectsUncertain, stamp)
       }
       try saveProtocolPrompts(c, owner, prompts, stamp)
+      if let runningRoot {
+        try resumeProtocolTurn(c, owner, epoch, runningRoot, stamp)
+      }
       try refuseGrantEchoes(c, owner, page, prompts)
       try ProjectionStore.text(page.anchor)
       try ProjectionStore.text(page.revision)
