@@ -24,13 +24,9 @@ pub const UNMATCHED_ROUTE: &str = "(unmatched)";
 /// The longest caller id recorded.
 const MAX_CLIENT_REQUEST_ID_LEN: usize = 64;
 
-/// The request's id, in the request extensions for anything that wants to echo it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RequestId(pub String);
-
 /// The middleware on every route: mints the request id, opens the `request` span, runs the rest
 /// of the stack inside it, sets `X-Request-Id` on the response, and logs the completion event.
-pub async fn trace_request(mut request: Request, next: Next) -> Response {
+pub async fn trace_request(request: Request, next: Next) -> Response {
     let id = b4hub_core::ids::new_uuid().to_string();
     let client_request_id = client_request_id(request.headers().get(&REQUEST_ID_HEADER));
     let path = request
@@ -49,8 +45,6 @@ pub async fn trace_request(mut request: Request, next: Next) -> Response {
     if let Some(client_id) = &client_request_id {
         span.record("client_request_id", client_id.as_str());
     }
-    request.extensions_mut().insert(RequestId(id.clone()));
-
     let started = Instant::now();
     async move {
         let mut response = next.run(request).await;

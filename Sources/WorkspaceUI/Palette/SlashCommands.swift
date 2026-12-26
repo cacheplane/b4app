@@ -330,6 +330,8 @@ final class SlashController {
 /// The completions, drawn as one floating panel tied to the composer's edges.
 struct SlashCompletions: View {
   let slash: SlashController
+  /// How tall the card is; the rows scroll inside it.
+  let height: CGFloat
   /// Runs a pick and applies what it does to the draft's text.
   let choose: () -> Void
   @Namespace private var highlight
@@ -340,8 +342,8 @@ struct SlashCompletions: View {
     let sections = slash.sections
     let selected = slash.selected?.id
     VStack(alignment: .leading, spacing: 0) {
-      // A runtime can list a hundred commands: the rows scroll past `visibleRows`, following the
-      // selection, and the panel never grows beyond that.
+      // A runtime can list a hundred commands: the rows scroll, following the selection, and the
+      // panel never grows past `visibleRows` or the room it has (`SlashFit`).
       ScrollViewReader { proxy in
         ScrollView {
           VStack(alignment: .leading, spacing: 0) {
@@ -375,11 +377,17 @@ struct SlashCompletions: View {
             }
           }
           .padding(PickerMetrics.inset)
+          .padding(.top, -Self.edge)
         }
         .scrollBounceBehavior(.basedOnSize)
-        .frame(height: Self.listHeight(sections))
+        .frame(height: max(height - Self.footerHeight - Self.edge, 0))
+        .padding(.top, Self.edge)
         .onChange(of: selected) { _, id in
           if byPointer { byPointer = false } else if let id { proxy.scrollTo(id) }
+        }
+        // A list that gets shorter keeps the row that was picked in view.
+        .onChange(of: height) {
+          if let picked = slash.selection { proxy.scrollTo(picked) }
         }
       }
       Hairline()
@@ -401,18 +409,33 @@ struct SlashCompletions: View {
   static let visibleRows = 8
   static var rowHeight: CGFloat { max(LLA.Metrics.row, PickerMetrics.rowHeight) }
 
-  /// The list's height: its rows and headings, up to `visibleRows` rows under three headings (the
-  /// thread's commands, the workspace's and the runtime's).
-  static func listHeight(_ sections: [SlashController.Section]) -> CGFloat {
+  /// The rows scroll under the card's top edge line, never on it: on iOS a scroll view that touches the
+  /// navigation bar's edge reaches on under the bar.
+  private static let edge: CGFloat = 1
+
+  /// The hairline and the footer under the rows.
+  private static let footerHeight = 1 + PickerMetrics.footerHeight
+
+  /// The whole card's height with room to spare, for placing it before it is drawn: its rows and
+  /// headings, up to `visibleRows` rows under three headings (the thread's commands, the workspace's
+  /// and the runtime's), and its footer.
+  static func fullHeight(_ sections: [SlashController.Section]) -> CGFloat {
     let rows = CGFloat(sections.reduce(0) { $0 + $1.items.count })
     let headings = CGFloat(sections.filter { $0.title != nil }.count)
     let most = CGFloat(visibleRows) * rowHeight + 3 * PickerMetrics.sectionHeight
     return min(rows * rowHeight + headings * PickerMetrics.sectionHeight, most) + 2 * PickerMetrics.inset
+      + footerHeight
   }
 
-  /// The whole card's height, for placing it before it is drawn.
-  static func height(_ sections: [SlashController.Section]) -> CGFloat {
-    listHeight(sections) + 1 + PickerMetrics.footerHeight
+  /// The least the card is cut to: one heading and one whole row over the footer, so the first command
+  /// can always be read and picked.
+  static var leastHeight: CGFloat {
+    PickerMetrics.sectionHeight + rowHeight + 2 * PickerMetrics.inset + footerHeight
+  }
+
+  /// What stands over the first row: the card's inset and a heading.
+  static func headHeight(_ sections: [SlashController.Section]) -> CGFloat {
+    PickerMetrics.inset + (sections.first?.title == nil ? 0 : PickerMetrics.sectionHeight)
   }
 
   private func row(_ item: SlashController.Item, selected: Bool) -> some View {
@@ -442,6 +465,36 @@ struct SlashCompletions: View {
 /// Where the completions sit relative to the field.
 nonisolated enum SlashPlacement: Sendable { case above, below }
 
+/// Which side of its field the list stands on, and how tall its card is: never taller than the room on
+/// that side, between the field and the edge of the screen that hosts it, down to a least height.
+struct SlashFit: Equatable {
+  var above: Bool
+  var height: CGFloat
+  /// How far the card stands over the field, in a room too small for the least height.
+  var overField: CGFloat = 0
+
+  /// Between the field and the card.
+  static let gap = LLA.Space.s
+
+  /// `field` is the field's frame in the screen that hosts the list, `screen` that screen's height, and
+  /// `full` the card's height with room to spare. With less room than `least` the card keeps `least`: it
+  /// goes past the screen's edge by `head` at most, what stands over its first row, and then over the field.
+  /// Past the edge there may be a navigation bar, which takes the touches; so a phone on its side with the
+  /// keyboard up still shows a row that can be tapped and scrolled.
+  static func of(
+    _ placement: SlashPlacement, field: CGRect, screen: CGFloat, full: CGFloat, least: CGFloat, head: CGFloat
+  ) -> SlashFit {
+    let roomAbove = field.minY - gap
+    let roomBelow = screen - field.maxY - gap
+    // Below the field when it was asked for and fits; a short window puts the list above where that has
+    // more room.
+    let above = placement == .above || (roomBelow < full + LLA.Space.l && roomAbove > roomBelow)
+    let room = above ? roomAbove : roomBelow
+    let height = min(full, max(room, least))
+    return SlashFit(above: above, height: height, overField: max(height - room - head, 0))
+  }
+}
+
 /// What a composer field asks its screen to present: its completions, tied to where the field is.
 nonisolated struct SlashPresentation {
   var field: Anchor<CGRect>
@@ -458,7 +511,7 @@ nonisolated enum SlashPresentationKey: PreferenceKey {
 }
 
 /// The completions, placed over the screen that hosts them: 8 pt from the field's edge, exactly as
-/// wide, and moving nothing in the layout.
+/// wide, no taller than the room there (`SlashFit`), and moving nothing in the layout.
 private struct SlashCompletionsLayer: View {
   let shown: SlashPresentation?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -467,21 +520,21 @@ private struct SlashCompletionsLayer: View {
     GeometryReader { proxy in
       if let shown, shown.slash.isShowing {
         let field = proxy[shown.field]
-        // Below the field when it was asked for and fits; a short window puts the list above instead
-        // of cutting it.
-        let needed = SlashCompletions.height(shown.slash.sections) + LLA.Space.l
-        let roomBelow = proxy.size.height - field.maxY - LLA.Space.s
-        let above =
-          shown.placement == .above || (roomBelow < needed && field.minY - LLA.Space.s > roomBelow)
-        SlashCompletions(slash: shown.slash, choose: shown.choose)
+        let fit = SlashFit.of(
+          shown.placement, field: field, screen: proxy.size.height,
+          full: SlashCompletions.fullHeight(shown.slash.sections), least: SlashCompletions.leastHeight,
+          head: SlashCompletions.headHeight(shown.slash.sections))
+        let above = fit.above
+        SlashCompletions(slash: shown.slash, height: fit.height, choose: shown.choose)
           .frame(width: field.width)
           .transition(
             .opacity.combined(with: .scale(scale: 0.98, anchor: above ? .bottomLeading : .topLeading))
           )
           .padding(.leading, field.minX)
-          .padding(.top, above ? 0 : field.maxY + LLA.Space.s)
+          .padding(.top, above ? 0 : field.maxY + SlashFit.gap - fit.overField)
           .frame(maxWidth: .infinity, alignment: .leading)
-          .frame(height: above ? max(field.minY - LLA.Space.s, 0) : nil, alignment: .bottom)
+          .frame(
+            height: above ? max(field.minY - SlashFit.gap + fit.overField, 0) : nil, alignment: .bottom)
       }
     }
     .animation(

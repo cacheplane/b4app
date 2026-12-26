@@ -363,6 +363,37 @@ private func lists(_ events: [AdapterEvent]) -> [(id: String?, list: TaskList)] 
 }
 
 @Suite struct ClaudeSeededTasksTests {
+  @Test func resumeReadsLongRecordsAndKeepsOnlyCompletedTaskChanges() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("seed-\(UUID().uuidString)")
+    let project = root.appendingPathComponent("-tmp-project")
+    try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = project.appendingPathComponent("s1.jsonl")
+    let longText = String(repeating: "📚", count: 40_000)
+    let lines =
+      [
+        use("one", "TaskCreate", #"{"subject":"\#(longText)"}"#),
+        "malformed", "", result("one", "Task #1 created successfully"),
+        use("bad", "TaskUpdate", #"{"taskId":"1","status":"deleted"}"#),
+        result("bad", "denied", error: true),
+        use("shell", "Bash", "{}"), result("shell", longText),
+        use("waiting", "TaskList", "{}"),
+      ] + Array(twoTasks.suffix(2))
+    // CRLF separators and a final record without a terminator.
+    try lines.joined(separator: "\r\n").write(to: file, atomically: true, encoding: .utf8)
+    var fold = try #require(await ClaudeAdapter.seededTasks(sessionId: "s1", under: root.path))
+    #expect(fold.owns(toolUseId: "waiting"))
+    #expect(!fold.owns(toolUseId: "shell"))
+    let change = update(&fold, "new", ["taskId": "1", "status": "in_progress"])
+    #expect(change?.nativeItemId == "tasks:new")
+    #expect(
+      steps(change) == [.init(text: longText, status: .inProgress), .init(text: "Write", status: .pending)])
+
+    // A read failure anywhere must discard the entire seed, including earlier valid rows.
+    try (Data(lines.joined(separator: "\n").utf8) + Data([10, 255])).write(to: file)
+    #expect(await ClaudeAdapter.seededTasks(sessionId: "s1", under: root.path) == nil)
+  }
+
   /// What a session started again reads back: its transcript's list, or nothing to seed.
   @Test func aSessionsTranscriptGivesItsList() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("seed-\(UUID().uuidString)")
@@ -407,4 +438,36 @@ private func lists(_ events: [AdapterEvent]) -> [(id: String?, list: TaskList)] 
         == [.init(text: "Read", status: .completed), .init(text: "Write", status: .pending)])
     await restarted.dispose()
   }
+}
+
+/// Opt in for the synthetic memory check. A process-wide peak needs a fresh runner.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["B4APP_RESUME_BENCHMARK"] == "1"))
+func syntheticResumeMeasurement() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent("measure-\(UUID().uuidString)")
+  let project = root.appendingPathComponent("-tmp-project")
+  try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let file = project.appendingPathComponent("s1.jsonl")
+  try (twoTasks.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+  let writer = try FileHandle(forWritingTo: file)
+  try writer.seekToEnd()
+  let payload = String(repeating: "x", count: 8192)
+  for i in 0..<10000 {
+    try writer.write(
+      contentsOf: Data((use("shell\(i)", "Bash", "{}") + "\n" + result("shell\(i)", payload) + "\n").utf8))
+  }
+  let size = try writer.offset()
+  try writer.close()
+  let start = Date()
+  let seeded = await ClaudeAdapter.seededTasks(sessionId: "s1", under: root.path)
+  let elapsed = Date().timeIntervalSince(start)
+  var usage = rusage()
+  getrusage(RUSAGE_SELF, &usage)
+  print(
+    "Resume bytes", size, "seconds", elapsed, "peak RSS bytes", usage.ru_maxrss,
+    "process user CPU", usage.ru_utime.tv_sec, "s", usage.ru_utime.tv_usec, "µs")
+  var fold = try #require(seeded)
+  let change = update(&fold, "verify", ["taskId": "1", "status": "in_progress"])
+  #expect(
+    steps(change) == [.init(text: "Read", status: .inProgress), .init(text: "Write", status: .pending)])
 }

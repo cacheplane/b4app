@@ -41,6 +41,20 @@ swift build
 swift test
 ```
 
+When several worktrees are active, limit both compiler jobs and simultaneous Swift Testing cases.
+For a compile-only check, `swift build -j 2 --target WorkspaceUITests` builds the named target
+and its dependencies. A test filter still builds unrelated test targets on a cold checkout.
+Use a single filter for related suites. With no arguments the driver builds once and
+runs database, discovery and remaining tests in separate processes using CI’s filters.
+The default is two build jobs and two cases per invocation. A build job can launch
+multiple compiler processes. The cap does not limit tasks inside a test or other worktrees. A lower cap can increase elapsed time.
+Run timing checks separately on an idle machine.
+
+```bash
+./Scripts/test-swift.sh --filter 'InlineProjectionTests|LeafBlockTests'
+B4APP_TEST_JOBS=1 ./Scripts/test-swift.sh
+```
+
 Render every screen of the app offscreen (both appearances) into PNGs, over a real coordinator and the fixture runtimes:
 
 ```bash

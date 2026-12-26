@@ -67,6 +67,11 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
   func failAgentLookup(_ value: Bool) { unavailable = value }
   func echoGrant(_ value: Bool) { unsafeMessage = value }
   func advanceHead() { advanced = true }
+  private var reply: (draft: String?, checkpoint: String, independent: Bool)?
+  func showReply(_ draft: String?, checkpoint: String = "ready", independent: Bool = false) {
+    reply = (draft, checkpoint, independent)
+    sequence += 1
+  }
   func rollback() { rolledBack = true; sequence += 1 }
   func repeatGrant(_ value: Bool) { leaking = value }
 
@@ -133,6 +138,36 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
       image["revision"] = .string("rollback")
       image["checkpoint"] = nil
       source["messages"] = .array([])
+    }
+    if let reply {
+      let run = AgentProtocol.Value.string("f6698de1-057b-47be-87e1-6e7ba95706ad")
+      let open = reply.draft != nil
+      image["pending"] = .array([])
+      image["turn"]?["currentRunId"] = run
+      image["turn"]?["state"] = .string(open ? "running" : "completed")
+      image["turn"]?["continuation"] = .string("none")
+      image["run"]?["previousRunId"] = .string(native)
+      image["run"]?["runId"] = run
+      image["run"]?["phase"] = .string(open ? "running" : "settled")
+      image["run"]?["status"] = .string(open ? "pending" : "success")
+      image["run"]?["reason"] = open ? nil : .string("completed")
+      image["run"]?["continuation"] = .string("none")
+      let draft = AgentProtocol.Value.object([
+        "id": .string("draft"), "runId": run, "turnId": .string(native),
+        "type": .string("message"), "namespace": .array([]),
+        "state": .string(open ? "open" : "completed"), "sourceSeq": .integer(Int64(sequence)),
+        "effectsUncertain": .bool(false),
+        "payload": .object(["messageId": .string(open ? "draft" : "checkpoint")]),
+      ])
+      var earlier = draft
+      earlier["id"] = .string("other")
+      earlier["state"] = .string("completed")
+      earlier["sourceSeq"] = .integer(1)
+      earlier["payload"]?["messageId"] = .string("checkpoint")
+      image["activity"] = .array(reply.independent ? [earlier, draft] : [draft])
+      var messages = [message("checkpoint", reply.checkpoint)]
+      if let draft = reply.draft { messages.insert(message("draft", draft), at: 0) }
+      source["messages"] = .array(messages)
     }
     source["metadata"] = .object(["b4": image])
     return try JSONDecoder().decode(AgentProtocol.Thread.self, from: JSONEncoder().encode(source))
@@ -283,6 +318,73 @@ enum ProtocolPermissionTests {
     #expect(try warning([tool, pause, completed]))
     image["run"]?["effectsUncertain"] = .bool(true)
     #expect(try warning([]))
+  }
+
+  static func verifyResumedReply(in scope: AccountScope) async throws {
+    let peer = RecoveryPeer()
+    let db = scope.database
+    let sessions = scope.sessions
+    let thread = "resume"
+    try insertThread(thread, in: scope, peer)
+    func read() async throws -> RecoveredProtocolThread {
+      try await sessions.recoverStagedProtocolThread(
+        connectionId: profile.id, threadId: thread, coverage: coverage(), via: peer.link)
+    }
+    let paused = try await read()
+    let state = paused.projection
+    let root = try #require(UUID(uuidString: peer.native))
+    let start = ProtocolIntent(
+      id: UUID(), kind: .start, target: nil, payload: Data("{}".utf8), optimistic: (UUID(), "hello"))
+    for status in [ProtocolOperationState.Status.unknown, .accepted, .waiting] {
+      _ = try db.protocolOperation(
+        state.precondition, intent: start, admission: state.admission, insertIfMissing: status == .unknown,
+        resolution: status == .unknown ? nil : ProtocolResolution(status, run: root, root: root))
+    }
+    let turn = try #require(try db.activeTurn(threadId: thread))
+    let prompts = try db.pendingRuntimeRequests(threadId: thread)
+    let first = try #require(prompts.first)
+    let last = try #require(prompts.last)
+    _ = try await sessions.answerStagedProtocolRequest(
+      paused, request: first.id, decision: .once, via: peer.link)
+    let sent = try await sessions.answerStagedProtocolRequest(
+      paused, request: last.id, decision: .deny, via: peer.link)
+    guard case .uncertain(let id) = sent else { throw SessionService.recoveryRefusal }
+    #expect(try db.turn(id: turn.id)?.status == .waitingForUser)
+    let fresh = try await read()
+    let result = try await sessions.checkStagedProtocolAnswer(fresh, id: id, via: peer.link)
+    #expect(result == .accepted(id))
+    #expect(try db.pendingRuntimeRequests(threadId: thread).isEmpty)
+    #expect(try db.turn(id: turn.id)?.status == .running)
+    // An older run lookup can finish after the response receipt.
+    _ = try db.protocolOperation(
+      fresh.projection.precondition, intent: start, admission: state.admission,
+      resolution: ProtocolResolution(.waiting, run: root, root: root))
+    #expect(try db.turn(id: turn.id)?.status == .running)
+
+    // A restart can also find an old waiting turn before receipt lookup catches up.
+    _ = try db.updateTurn(id: turn.id) { $0.status = .waitingForUser }
+    func replies() async throws -> [DisplayItem] {
+      _ = try await read()
+      return try db.displayItems(threadId: thread).filter { $0.role == .assistant }
+    }
+    for text in ["rea", "ready"] {
+      await peer.showReply(text)
+      let items = try await replies()
+      #expect(items.map { $0.payload["text"]?.stringValue } == [text])
+      #expect(items.first?.payload["partial"] == true)
+      #expect(try db.turn(id: turn.id)?.status == .running)
+    }
+    await peer.showReply("ready", independent: true)
+    #expect(try await replies().map { $0.payload["text"]?.stringValue } == ["ready", "ready"])
+    _ = try db.updateTurn(id: turn.id) { $0.status = .stopping }
+    await peer.showReply("rea", checkpoint: "other")
+    #expect(try await replies().map { $0.payload["text"]?.stringValue } == ["rea", "other"])
+    #expect(try db.turn(id: turn.id)?.status == .stopping)
+    await peer.showReply(nil)
+    let final = try await replies()
+    #expect(final.map { $0.payload["text"]?.stringValue } == ["ready"])
+    #expect(final.first?.payload["partial"] == nil)
+    #expect(await peer.commands == 1)
   }
 
   static func verifyCoordinator(in scope: AccountScope) async throws {

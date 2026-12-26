@@ -114,12 +114,12 @@
 ### Task 4: The divider's double click, and the records
 
 **Files:**
-- Modify: `Sources/WorkspaceUI/Chrome/ColumnDivider.swift`, `docs/decisions/D-362-mac-window-columns.md`, `docs/verification/2026-12-25-mac-window-columns.md`, `docs/milestones.md`
+- Modify: `Sources/WorkspaceUI/Chrome/ColumnDivider.swift`, `docs/decisions/D-364-mac-window-columns.md`, `docs/verification/2026-12-25-mac-window-columns.md`, `docs/milestones.md`
 - Test: `Tests/WorkspaceUITests/ColumnDividerTests.swift`
 
 - [ ] **Step 1: Failing tests.** Extend `aDoubleClickResets` with a second click that travels 3 pt and 4.5 pt (the width ends at the default both times); in `aClickWithALittleTravelMovesAndCommitsNothing`, cases at ±5 pt commit nothing and the closing drag is 8 pt.
 - [ ] **Step 2: See them fail, set `deadZone` to 5, see them pass.** `swift test --filter ColumnDividerTests`.
-- [ ] **Step 3: Records.** Where D-362 and the gate record say "2 pt", say 5. Where they say no real mouse has touched the window, say: the owner tried the harness window by hand on 2026-12-25 (the build before the tab and divider fixes) and reported that it works; the smoke journeys still have not run. `docs/milestones.md` follows. `Scripts/docs-index.sh --check`.
+- [ ] **Step 3: Records.** Where D-364 and the gate record say "2 pt", say 5. Where they say no real mouse has touched the window, say: the owner tried the harness window by hand on 2026-12-25 (the build before the tab and divider fixes) and reported that it works; the smoke journeys still have not run. `docs/milestones.md` follows. `Scripts/docs-index.sh --check`.
 - [ ] **Step 4: Lint and commit.** "A divider ignores 5 pt of travel; record the owner's hand check".
 
 ### Task 5: Pictures, suites and records

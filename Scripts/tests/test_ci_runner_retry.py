@@ -25,7 +25,7 @@ def job(id, name, conclusion="success", runner="GitHub Actions 1"):
 
 def ci_jobs(**changes):
     """The jobs of one CI attempt on a pull request, all passed unless `changes` says otherwise."""
-    names = ["Change scope", "Workflow and shell lint", "Hub (Rust)", "B4 runtime integration (aimock)",
+    names = ["Change scope", "Workflow and shell lint", "Hub checks", "Hub (Rust)", "B4 runtime integration (aimock)",
              "Swift package tests", "App builds", "iOS layout tests", "Queue Mac",
              "Package build and tests",
              "macOS and iOS app builds", "iOS navigation and banner regression tests"]
@@ -136,11 +136,11 @@ class RetryTests(unittest.TestCase):
     def test_a_merge_group_that_lost_runners_comments_on_its_pull_request(self):
         jobs = ci_jobs(**{"Queue Mac": ("cancelled", ""),
                           **{name: ("skipped", "") for name in ("Swift package tests", "App builds", "iOS layout tests")},
-                          **{name: ("failure", "linux") for name in GATES}})
+                          **{name: ("failure", "linux") for name in GATES if "Queue Mac" in GATES[name]}})
         group = run("merge_group", branch="gh-readonly-queue/main/pr-340-68b770abfeac3110fab0468cc6b651343fb08d31")
         decision = decide(group, jobs, notes(jobs, **{"Queue Mac": LOST}), None)
         self.assertEqual((decision["action"], decision["pull_request"]), ("comment", 340))
-        self.assertEqual(set(decision["gates"]), set(GATES))
+        self.assertEqual(set(decision["gates"]), {name for name in GATES if "Queue Mac" in GATES[name]})
         self.assertEqual(decide(group, jobs, {}, None)["action"], "none")
 
     def test_package_gate_is_retried_only_for_a_lost_package_runner(self):

@@ -253,7 +253,7 @@ private final class WriteCounter: Sendable {
     let report = try await client.request(DiagnosticsRead.self, EmptyParams())
     #expect(report.sync?.pendingUploads == 3)
     #expect(report.sync?.refusedUploads == 3)
-    try store.removeOutbox(through: 2)
+    try store.completeUpload(through: 2, refused: 0)
     #expect(try await client.request(DiagnosticsRead.self, EmptyParams()).sync?.pendingUploads == 1)
 
     // An older sync section, from before uploads, reads as zero.

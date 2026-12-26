@@ -14,50 +14,39 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
-  # Whether this change needs the macOS jobs. A pull request that touches only Hub/, Infra/, docs/ or
-  # a root Markdown file does not: nothing those jobs build or test reads them (Scripts/ci_scope.py).
-  # PRs and main use three Macs in parallel. Each merge group runs the same steps on one Mac.
-  # A push to main always runs everything, and so does any change
-  # this job is not sure about: the jobs below skip only on an explicit "false". A merge group is
-  # judged on its whole change from main (every pull request queued so far), from git's own diff.
+  # Scope the exact tree under test against its base. With rename detection off
+  # both names contribute, including every change already in a merge group.
   scope:
     name: Change scope
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
-      pull-requests: read
     outputs:
       apple: ${{ steps.scope.outputs.apple }}
+      apps: ${{ steps.scope.outputs.apps }}
+      layout: ${{ steps.scope.outputs.layout }}
+      hub: ${{ steps.scope.outputs.hub }}
+      runtime: ${{ steps.scope.outputs.runtime }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Decide
         id: scope
         env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
-          GROUP_BASE: ${{ github.event.merge_group.base_sha }}
-          GROUP_HEAD: ${{ github.event.merge_group.head_sha }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
-            git fetch --no-tags --depth=1 origin "$GROUP_BASE"
-            git diff --no-renames --name-only "$GROUP_BASE" "$GROUP_HEAD" > "$RUNNER_TEMP/changed.txt"
-            python3 Scripts/ci_scope.py --expected "$(wc -l < "$RUNNER_TEMP/changed.txt")" \
-              < "$RUNNER_TEMP/changed.txt" | tee -a "$GITHUB_OUTPUT"
-            exit 0
+          if [[ "$GITHUB_EVENT_NAME" == push || -z "$BASE" ]]; then
+            python3 Scripts/ci_scope.py < /dev/null | tee -a "$GITHUB_OUTPUT"
+          else
+            git fetch --no-tags --depth=1 origin "$BASE"
+            git diff --no-renames --name-only -z "$BASE" "$GITHUB_SHA" > "$RUNNER_TEMP/changed"
+            python3 Scripts/ci_scope.py < "$RUNNER_TEMP/changed" | tee -a "$GITHUB_OUTPUT"
           fi
-          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
-            echo "apple=true" | tee -a "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" \
-            --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/changed.txt"
-          python3 Scripts/ci_scope.py --expected "$CHANGED_FILES" < "$RUNNER_TEMP/changed.txt" \
-            | tee -a "$GITHUB_OUTPUT"
 
   b4-runtime:
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.runtime != 'false' }}
     name: B4 runtime integration (aimock)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -121,7 +110,7 @@ jobs:
       - name: shellcheck
         run: |
           shopt -s nullglob
-          shellcheck .github/scripts/*.sh Hub/scripts/*.sh Hub/chart/scripts/*.sh Infra/scripts/*.sh Infra/scripts/tests/stubs/* Infra/scripts/tests/helpers.bash Scripts/docs-index.sh Scripts/fix-app-registrations.sh Scripts/package-dist.sh Scripts/test-ios-layout.sh Scripts/test-macos-smoke.sh Scripts/tests/stubs/*
+          shellcheck .github/scripts/*.sh Hub/scripts/*.sh Hub/chart/scripts/*.sh Infra/scripts/*.sh Infra/scripts/tests/stubs/* Infra/scripts/tests/helpers.bash Scripts/docs-index.sh Scripts/fix-app-registrations.sh Scripts/package-dist.sh Scripts/test-ios-layout.sh Scripts/test-macos-smoke.sh Scripts/test-swift.sh Scripts/tests/stubs/*
       - name: Fetch main for the decision-number check
         run: git fetch --no-tags --depth=1 origin main
       - name: Decision and verification records
@@ -220,19 +209,7 @@ jobs:
         id: swift-tests
         env:
           B4APP_TEST_POSTGRES_DIR: ${{ runner.temp }}/pg
-        run: |
-          status=0
-          # Real discovery and preview deadlines also run while UI tests hold the main actor.
-          # Keep the browser tests with the discovery fixtures so a slow preview has time to finish.
-          # The coordinator preview also needs to run outside the PostgreSQL-heavy batch.
-          discovery='^(CodexAdapterTests|ClaudeAdapterTests)\..*Session(Discovery|Preview)Tests|^WorkspaceUITests\.(ImportJourneyTests|SessionBrowserTests)|^CoordinatorTests\.SessionDiscoveryTests'
-          SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=8 \
-            swift test --skip-build --filter '^(WorkspaceStorageTests|CoordinatorTests)\.' --skip "$discovery" || status=1
-          SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=4 \
-            swift test --skip-build --filter "$discovery" || status=1
-          swift test --skip-build --skip "^(WorkspaceStorageTests|CoordinatorTests)\.|$discovery" || status=1
-          B4APP_TIMING=1 swift test --skip-build --filter 'ParserTimingTests|CodeColouringTimingTests' || status=1
-          exit "$status"
+        run: ./Scripts/test-swift.sh --ci
       - name: Save the SwiftPM build
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -250,7 +227,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 35
     needs: scope
-    if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.scope.outputs.apple != 'false' }}
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.scope.outputs.apps != 'false' }}
     outputs:
       ios-app: ${{ steps.ios-app.outcome }}
       macos-app: ${{ steps.macos-app.outcome }}
@@ -258,18 +235,13 @@ jobs:
     steps:
       - *checkout-mac
       - *select-xcode
-      - &setup-node
-        name: Set up Node.js 24.20.0
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.20.0
-          cache: npm
-          cache-dependency-path: Tests/B4Runtime/package-lock.json
       - &install-xcodegen
         name: Install XcodeGen
+        if: needs.scope.outputs.apps != 'false'
         run: brew install xcodegen
       - &xcode-deps
         name: Cache SwiftPM (xcodebuild)
+        if: needs.scope.outputs.apps != 'false'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .spm
@@ -279,7 +251,7 @@ jobs:
       - *file-times
       - &restore-apps
         name: Restore DerivedData
-        if: github.event_name != 'push'
+        if: github.event_name != 'push' && needs.scope.outputs.apps != 'false'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -289,7 +261,7 @@ jobs:
           restore-keys: dd-apps-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-
       - &restore-smoke
         name: Restore smoke DerivedData
-        if: github.event_name != 'push'
+        if: github.event_name != 'push' && needs.scope.outputs.apps != 'false'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -299,9 +271,11 @@ jobs:
           restore-keys: dd-macos-smoke-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-
       - &generate-project
         name: Generate project
+        if: needs.scope.outputs.apps != 'false'
         run: ./Scripts/generate-project.sh
       - &build-ios
         name: Build iOS app (simulator)
+        if: needs.scope.outputs.apps != 'false'
         id: ios-app
         run: >
           xcodebuild build -project B4App.xcodeproj -scheme B4App-iOS -destination 'generic/platform=iOS Simulator'
@@ -309,20 +283,20 @@ jobs:
       - &build-mac
         name: Build macOS app
         id: macos-app
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.scope.outputs.apps != 'false' }}
         run: >
           xcodebuild build -project B4App.xcodeproj -scheme B4App-macOS -destination 'platform=macOS'
           -clonedSourcePackagesDirPath .spm -derivedDataPath .build/AppDerivedData CODE_SIGNING_ALLOWED=NO -showBuildTimingSummary
       - &smoke
         name: macOS recovery smoke tests
         id: smoke
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.scope.outputs.apps != 'false' }}
         timeout-minutes: 20
         # The virtual desktop is 1024 points wide; keep both journeys fully on-screen.
         run: ./Scripts/test-macos-smoke.sh B4APP_SMOKE_DESKTOP_WIDTH=1000 -clonedSourcePackagesDirPath .spm
       - &upload-smoke
         name: Save macOS screenshots and test results
-        if: always()
+        if: always() && needs.scope.outputs.apps != 'false'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-smoke-results
@@ -353,7 +327,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 60
     needs: scope
-    if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.scope.outputs.apple != 'false' }}
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.scope.outputs.layout != 'false' }}
     outputs:
       layout-tests: ${{ steps.layout-tests.outcome }}
     steps:
@@ -364,7 +338,7 @@ jobs:
       - *file-times
       - &restore-layout
         name: Restore DerivedData
-        if: github.event_name != 'push'
+        if: github.event_name != 'push' && needs.scope.outputs.layout != 'false'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -374,6 +348,7 @@ jobs:
           restore-keys: dd-ios-layout-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-
       - &boot-simulator
         name: Begin iOS Simulator boot
+        if: needs.scope.outputs.layout != 'false'
         id: simulator
         # The listing may take 5 minutes on a cold runner and the boot call 1.
         timeout-minutes: 7
@@ -382,6 +357,7 @@ jobs:
       # the build each take two to three minutes on a hosted runner.
       - &build-layout
         name: Build the layout tests
+        if: needs.scope.outputs.layout != 'false'
         env:
           B4APP_LAYOUT_DERIVED_DATA: .build/DerivedData
         run: ./Scripts/test-ios-layout.sh --build-only -clonedSourcePackagesDirPath .spm
@@ -390,11 +366,13 @@ jobs:
       # the press came as a tap. Read whole once, the catalogs are cached before any test (D-324).
       - &warm-symbols
         name: Read the Simulator's symbol catalogs
+        if: needs.scope.outputs.layout != 'false'
         env:
           B4APP_LAYOUT_SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
         run: python3 Scripts/read_symbol_catalogs.py "$B4APP_LAYOUT_SIMULATOR_UDID"
       - &layout-tests
         name: iOS navigation and banner regression tests
+        if: needs.scope.outputs.layout != 'false'
         id: layout-tests
         env:
           B4APP_LAYOUT_SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
@@ -421,7 +399,7 @@ jobs:
         name: Collect the fixture app's trace
         # The fixture app's own account of the run (Tests/iOSLayout/Harness/FixtureTrace.swift): when
         # its main thread stalled and when each touch reached it, to read a failed gesture test by.
-        if: always() && steps.simulator.outputs.udid != ''
+        if: always() && needs.scope.outputs.layout != 'false' && steps.simulator.outputs.udid != ''
         env:
           B4APP_LAYOUT_SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
         run: |
@@ -429,7 +407,7 @@ jobs:
             --predicate 'eventMessage CONTAINS "LAYOUT-TRACE"' > .build/iOSLayout/layout-trace.log || true
       - &upload-layout
         name: Save iOS layout screenshots and test results
-        if: always()
+        if: always() && needs.scope.outputs.layout != 'false'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ios-layout-results
@@ -475,7 +453,6 @@ jobs:
       - name: Stop the package database before UI testing
         if: always() && steps.start-db.outcome == 'success'
         run: .build/postgres/bin/pg_ctl -D "$RUNNER_TEMP/pg/data" -m fast -w stop
-      - *setup-node
       - *install-xcodegen
       - *xcode-deps
       - *restore-apps
@@ -505,6 +482,7 @@ jobs:
     steps:
       - name: Verify execution
         env:
+          REQUIRED: ${{ needs.scope.outputs.apple }}
           APPLE: ${{ needs.scope.outputs.apple }}
           PARALLEL: ${{ needs.package.result }}
           PARALLEL_STEPS: "${{ needs.package.outputs.swift-tests }}"
@@ -513,8 +491,13 @@ jobs:
           EXPECTED: "success"
         run: &apple-gate |
           set -euo pipefail
-          echo "scope=$APPLE parallel=$PARALLEL ($PARALLEL_STEPS) queue=$QUEUE ($QUEUE_STEPS)"
-          if [[ "$APPLE" == false ]]; then
+          echo "scope=$APPLE required=$REQUIRED parallel=$PARALLEL ($PARALLEL_STEPS) queue=$QUEUE ($QUEUE_STEPS)"
+          if [[ "$REQUIRED" == false && "$APPLE" != false && "$GITHUB_EVENT_NAME" == merge_group ]]; then
+            # The queue Mac still runs package tests. Only this suite's steps may be skipped.
+            test "$PARALLEL" = skipped
+            test "$QUEUE" = success
+            test "$QUEUE_STEPS" = "${EXPECTED//success/skipped}"
+          elif [[ "$REQUIRED" == false ]]; then
             test "$PARALLEL" = skipped
             test "$QUEUE" = skipped
           elif [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
@@ -537,6 +520,7 @@ jobs:
     steps:
       - name: Verify execution
         env:
+          REQUIRED: ${{ needs.scope.outputs.apps }}
           APPLE: ${{ needs.scope.outputs.apple }}
           PARALLEL: ${{ needs.app-builds.result }}
           PARALLEL_STEPS: "${{ needs.app-builds.outputs.ios-app }} ${{ needs.app-builds.outputs.macos-app }} ${{ needs.app-builds.outputs.smoke }}"
@@ -555,6 +539,7 @@ jobs:
     steps:
       - name: Verify execution
         env:
+          REQUIRED: ${{ needs.scope.outputs.layout }}
           APPLE: ${{ needs.scope.outputs.apple }}
           PARALLEL: ${{ needs.ios-layout.result }}
           PARALLEL_STEPS: "${{ needs.ios-layout.outputs.layout-tests }}"
@@ -564,7 +549,9 @@ jobs:
         run: *apple-gate
 
   hub:
-    name: Hub (Rust)
+    name: Hub checks
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.hub != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -608,3 +595,22 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
+
+  hub-result:
+    name: Hub (Rust)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [scope, hub]
+    if: always()
+    permissions: {}
+    steps:
+      - name: Verify execution
+        env:
+          HUB: ${{ needs.scope.outputs.hub }}
+          RESULT: ${{ needs.hub.result }}
+        run: |
+          if [[ "$HUB" == false ]]; then
+            test "$RESULT" = skipped
+          else
+            test "$RESULT" = success
+          fi

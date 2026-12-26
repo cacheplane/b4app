@@ -141,35 +141,50 @@ final class BannerLayoutTests: XCTestCase {
     return frames.isEmpty ? element.frame : frames.reduce(CGRect.null) { $0.union($1) }
   }
 
-  /// The glass cluster (D-288): the ＋ at the page's 16 pt gutter, the draft 16 pt into the capsule
-  /// that follows it, and Send at the capsule's trailing end. The picker row is gone.
+  /// The composer's glass: in a thread the ＋ at the page's 16 pt gutter and the capsule after it, with no
+  /// row of choices; on a new thread no ＋, the capsule at the gutter, and the choices under it. Either way
+  /// the draft is 16 pt into the capsule and Send at its trailing end.
   @MainActor
-  func checkComposerAlignment(_ app: XCUIApplication) {
+  func checkComposerAlignment(_ app: XCUIApplication, plus hasPlus: Bool) {
     let editor = app.textFields["composer"]
     XCTAssertTrue(editor.appears(within: 5))
     let plus = app.buttons["composer-plus"]
-    XCTAssertTrue(plus.isHittable)
-    XCTAssertEqual(plus.frame.minX, 16, accuracy: 0.5, "The ＋ uses the page gutter")
-    XCTAssertEqual(
-      editor.frame.minX, plus.frame.maxX + 8 + 16, accuracy: 0.5, "Draft text is 16 pt into the capsule")
+    let place = app.buttons["picker-place"]
+    if hasPlus {
+      XCTAssertTrue(plus.isHittable)
+      XCTAssertEqual(plus.frame.minX, 16, accuracy: 0.5, "The ＋ uses the page gutter")
+      XCTAssertEqual(
+        editor.frame.minX, plus.frame.maxX + 8 + 16, accuracy: 0.5, "Draft text is 16 pt into the capsule")
+      XCTAssertFalse(place.exists)
+    } else {
+      XCTAssertFalse(plus.exists, "The choices have no ＋")
+      // A new thread takes the cursor as it opens, and the keyboard carries the choices up. XCTest fails a
+      // test that asks whether a moving element can be hit, so they are at rest first.
+      XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "The keyboard is up")
+      _ = settledFrame(place)
+      XCTAssertEqual(editor.frame.minX, 32, accuracy: 0.5, "Draft text is 16 pt into the capsule")
+      XCTAssertTrue(place.isHittable)
+      // The target reaches 8 pt past its icon, which starts under the draft's text.
+      XCTAssertEqual(place.frame.minX, 24, accuracy: 0.5, "The folder starts under the draft's text")
+      XCTAssertEqual(
+        app.frame.maxX - app.buttons["picker-permission"].frame.maxX, 24, accuracy: 0.5,
+        "The permission ends as far from the edge")
+    }
     // Send's frame is its 44 pt target, which reaches the capsule's edge: the circle is 6 pt inside it.
     let send = app.buttons["send"]
     XCTAssertEqual(app.frame.maxX - send.frame.maxX, 16, accuracy: 0.5, "Send ends at the capsule's edge")
-    XCTAssertFalse(app.descendants(matching: .any)["picker-place"].exists)
   }
 
-  /// The ＋ menu's place opens the "Start in" sheet (D-209): the environment, then "No folder"
-  /// (checked, the fresh default), and no "Choose folder…". Choosing the environment closes it and
-  /// names it in the menu.
+  /// The folder opens the "Start in" sheet (D-209): the environment, then "No folder" (checked, the
+  /// fresh default), and no "Choose folder…". Choosing the environment closes it and names it in the row.
   @MainActor
   func checkPlaceSheet(_ app: XCUIApplication) {
-    app.buttons["composer-plus"].tap()
-    let place = app.buttons["menu-place"]
-    XCTAssertTrue(place.appears(within: 5))
-    XCTAssertEqual(place.label, "Environment, No folder")
+    let place = app.buttons["picker-place"]
+    XCTAssertEqual(place.label, "Folder")
+    XCTAssertEqual(place.value as? String, "No folder")
     place.tap()
     let sheet = app.descendants(matching: .any).matching(identifier: "place-sheet").firstMatch
-    XCTAssertTrue(sheet.appears(within: 5), "The place opens the Start in sheet")
+    XCTAssertTrue(sheet.appears(within: 5), "The folder opens the Start in sheet")
     XCTAssertTrue(app.navigationBars["Start in"].exists)
     let environment = app.buttons["place-row-project-1"]
     XCTAssertTrue(environment.exists)
@@ -177,8 +192,7 @@ final class BannerLayoutTests: XCTestCase {
     XCTAssertFalse(app.buttons["choose-folder"].exists)
     environment.tap()
     XCTAssertTrue(sheet.disappears(within: 5), "Choosing closes the sheet")
-    app.buttons["composer-plus"].tap()
     XCTAssertTrue(place.appears(within: 5))
-    XCTAssertEqual(place.label, "Environment, Layout environment")
+    XCTAssertEqual(place.value as? String, "Layout environment")
   }
 }

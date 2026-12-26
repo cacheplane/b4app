@@ -158,7 +158,7 @@ pub enum SendError {
 pub enum Outbound {
     /// A frame the link task encodes when it writes it.
     Message(RelayMessage),
-    /// A live `event`, encoded once by [`Relay::fan_out`] for every link watching its thread. Its
+    /// A live `event`, encoded once for every link watching its thread. Its
     /// bytes count toward the link's [`EVENT_BYTES_MAX`] until the link task has written it.
     Event(Arc<str>),
     /// Production frames retain compatibility facts only, never a DB lease or wire extension.
@@ -241,7 +241,7 @@ impl Drop for Envelope {
 
 impl Outbound {
     /// The frame as a message (an encoded event decoded again); `None` for an encoded event that
-    /// does not decode, which `fan_out` never queues.
+    /// does not decode.
     pub fn message(&self) -> Option<RelayMessage> {
         match self {
             Outbound::Message(message) => Some(message.clone()),
@@ -1519,32 +1519,6 @@ impl Relay {
         (self.watched_by(host), refresh)
     }
 
-    /// Sends `event` to every client link watching `thread_id` of `host`. A link whose queue is
-    /// full loses it and gets a `stream_gap` later. Returns how many links watch the thread.
-    pub fn fan_out(&self, host: Uuid, thread_id: &str, event: &RelayMessage) -> usize {
-        let watching: Vec<Uuid> = self
-            .watchers()
-            .by_host
-            .get(&host)
-            .and_then(|threads| threads.get(thread_id))
-            .map(|clients| clients.iter().copied().collect())
-            .unwrap_or_default();
-        if watching.is_empty() {
-            return 0;
-        }
-        // Encoded once for every watcher, not once per link.
-        let Ok(text) = serde_json::to_string(event) else {
-            return 0;
-        };
-        let text: Arc<str> = text.into();
-        for client in &watching {
-            if let Some(handle) = self.handle(*client) {
-                handle.deliver_event(thread_id, Arc::clone(&text));
-            }
-        }
-        watching.len()
-    }
-
     pub(super) fn fan_out_checked(
         &self,
         host: Uuid,
@@ -2418,7 +2392,7 @@ mod tests {
         }
     }
 
-    /// [`event`] as `fan_out` hands it to a link: encoded once.
+    /// [`event`] as the relay hands it to a link: encoded once.
     fn encoded(thread: &str) -> Arc<str> {
         serde_json::to_string(&event(thread)).unwrap().into()
     }

@@ -1,6 +1,6 @@
 ## 2026-12-25: The Mac sidebar's grid
 
-The gate for D-363: one margin per column, New thread and view options over the tiles, rows and cards without times, and a card's Hide. **The pictures, the suites and the app builds are done. The owner tried the harness window by hand on 2026-12-25, on the build with the review's fixes and on fixture data, and reported that it works; the smoke journeys that click it have not run.** He was asked to click New thread and view options near their top edges, which lie inside the title bar's area, and a card's Hide; what else he looked at is not known. The same day's earlier hand check was of a build before this work.
+The gate for D-365: one margin per column, New thread and view options over the tiles, rows and cards without times, and a card's Hide. **The pictures, the suites and the app builds are done. The owner tried the harness window by hand on 2026-12-25, on the build with the review's fixes and on fixture data, and reported that it works; the smoke journeys that click it have not run.** He was asked to click New thread and view options near their top edges, which lie inside the title bar's area, and a card's Hide; what else he looked at is not known. The same day's earlier hand check was of a build before this work.
 
 ### Commands
 

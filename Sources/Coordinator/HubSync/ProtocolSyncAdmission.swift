@@ -5,6 +5,9 @@ import WorkspaceSync
 
 /// The original account, native proof and installed client's credential for one sync operation.
 struct ProtocolSyncAdmission: Sendable {
+  static let comparisonFailure = WorkspaceError(
+    .internalError, "The protocol verification comparison could not be completed.")
+
   let snapshot: ProtocolVerificationSnapshot
   let origin: HubSync.ConfiguredClientOrigin
   let checkOwner: @Sendable () throws -> Void
@@ -39,7 +42,7 @@ struct ProtocolSyncAdmission: Sendable {
     try requireCurrent()
     guard let user = me.userId, user.utf8.elementsEqual(userID.utf8),
       me.deviceId.utf8.elementsEqual(deviceID.utf8), let org = me.orgId, !org.isEmpty
-    else { throw HubOwnerCarrier.comparisonFailure }
+    else { throw Self.comparisonFailure }
     return (readiness, org)
   }
 }

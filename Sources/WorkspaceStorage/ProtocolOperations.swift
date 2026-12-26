@@ -319,10 +319,14 @@ extension WorkspaceDatabase {
     case .stopping: state = .stopping
     default: state = .reconciling
     }
+    // A permission lookup can finish after the answer committed or the observer
+    // advanced. Only an outstanding prompt can put this turn back into waiting.
     try c.execute(
       """
       UPDATE public.turns SET status=$3,outcome=$4,"updatedAt"=$5
       WHERE "threadId"=$1 AND "nativeTurnId"=$2 AND status<>'terminal'
+        AND ($3<>'waiting_for_user' OR (status<>'stopping' AND EXISTS (
+          SELECT 1 FROM public."runtimeRequests" WHERE "threadId"=$1 AND state='pending')))
         AND id IN (SELECT "localTurnId" FROM public."protocolRunSegments"
           WHERE "threadId"=$1 AND "identityEpochKind"=$6 AND "identityEpochId"=$7
             AND namespace='[]' AND "nativeRunId"=$2)

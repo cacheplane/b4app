@@ -1,4 +1,5 @@
 import XCTest
+import notify
 
 /// The iPhone's tab strip (D-288, amended by the Codex async questions design): a glass strip of the
 /// open threads under the composer, the one on screen an expanded glass pill (`tab-current`); a tap switches to
@@ -281,6 +282,44 @@ final class TabStripTests: XCTestCase {
     swipeBack(app, fromX: app.frame.width * 0.15, y: app.frame.height * 0.4)
     XCTAssertTrue(app.buttons["new-thread-dock"].appears(within: 10), "No tab is left of it")
     app.terminate()
+  }
+
+  /// On a new thread the open tabs are under the row of choices, once the keyboard is down, and what became
+  /// of the start is between them.
+  @MainActor func testNewThreadShowsTheTabsUnderTheChoices() {
+    for dark in [false, true] {
+      let app = launch(dark: dark)
+      open(app, first)
+      back(app)
+      app.buttons["new-thread-dock"].tap()
+      let permission = app.buttons["picker-permission"]
+      XCTAssertTrue(permission.appears(within: 30), "The choices show")
+      let strip = element(app, "tab-strip")
+      XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "The keyboard is up")
+      XCTAssertFalse(strip.exists, "No strip while the keyboard is up")
+      notify_post("com.cacheplane.b4app.layout.hide-keyboard")
+      XCTAssertTrue(strip.appears(within: 10), "The strip shows once the keyboard is down")
+      XCTAssertTrue(app.keyboards.firstMatch.disappears(within: 10))
+      XCTAssertTrue(element(app, "tab-\(first.0)").exists)
+      for id in ["picker-place", "picker-runtime", "picker-permission"] {
+        XCTAssertTrue(app.buttons[id].isHittable, id)
+        XCTAssertLessThanOrEqual(app.buttons[id].frame.maxY, strip.frame.minY, id)
+      }
+      shot(app, dark ? "new-thread-tabs-dark" : "new-thread-tabs-light")
+      // The fixture's Mac never answers a start, so it stays "Starting…".
+      let editor = element(app, "composer")
+      editor.tap()
+      editor.typeText("Hello")
+      app.buttons["send"].tap()
+      let status = element(app, "new-thread-status")
+      XCTAssertTrue(status.appears(within: 10), "The start's status shows")
+      notify_post("com.cacheplane.b4app.layout.hide-keyboard")
+      XCTAssertTrue(strip.appears(within: 10))
+      XCTAssertLessThanOrEqual(permission.frame.maxY, status.frame.minY, "The status is under the choices")
+      XCTAssertLessThanOrEqual(status.frame.maxY, strip.frame.minY, "and over the tabs")
+      shot(app, dark ? "new-thread-starting-dark" : "new-thread-starting-light")
+      app.terminate()
+    }
   }
 
   /// A single open thread still shows the strip, with itself as the current tab (so the owner sees

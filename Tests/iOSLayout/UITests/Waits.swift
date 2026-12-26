@@ -33,6 +33,20 @@ extension XCUIElement {
   RunLoop.current.run(until: Date.now.addingTimeInterval(max(minimum, look)))
 }
 
+/// The element's frame once two looks agree: the keyboard carries the field up, and the list with it.
+@MainActor func settledFrame(_ element: XCUIElement) -> CGRect {
+  let deadline = Date.now.addingTimeInterval(10)
+  var last = CGRect.null
+  while Date.now < deadline {
+    let began = Date.now
+    let frame = element.frame
+    if frame == last { return frame }
+    last = frame
+    pause(afterLookStartedAt: began, atLeast: 0.25)
+  }
+  return last
+}
+
 /// A swipe right that the system's Back takes from the content area: a slow drag from `fromX` to 95%
 /// of the screen's width at height `y`, in points.
 ///

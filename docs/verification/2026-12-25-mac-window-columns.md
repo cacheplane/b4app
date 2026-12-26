@@ -1,6 +1,6 @@
 ## 2026-12-25: The Mac window's three columns
 
-The gate for D-362: the Mac's window as three full-height columns of our own (`Sources/WorkspaceUI/Chrome/`). **The pictures and the suites are done. The owner tried the harness window by hand on 2026-12-25 (the build before the tab and divider fixes) and reported that it works; the smoke journeys still have not run.**
+The gate for D-364: the Mac's window as three full-height columns of our own (`Sources/WorkspaceUI/Chrome/`). **The pictures and the suites are done. The owner tried the harness window by hand on 2026-12-25 (the build before the tab and divider fixes) and reported that it works; the smoke journeys still have not run.**
 
 ### Commands
 
