@@ -8,12 +8,13 @@ import WorkspaceProtocol
 /// pulses and the title neither shimmers nor fades, so the working mark's turn is the row's only motion.
 /// The title is medium, and the time in ink, while the thread needs the owner (`Attention.needsOwner`).
 /// It opens its thread and offers the thread's actions (`threadRowActions`); its pin, state, status phrase
-/// and connection are spoken, not drawn. It reports the pointer, its click and its place for the window's
-/// popover. The popover is the Mac's, so there alone the row offers "Show details" and what the popover's
-/// buttons do as its accessibility actions, and while those answer the thread's request it speaks its
-/// card's label, so what they answer, and a refusal, is heard. While a thread covers the list it reads
-/// neither the selection nor the open thread, which change as the thread's pager moves: its frames depend
-/// on it.
+/// and connection are spoken, not drawn. On the Mac it reports the pointer, its click and its place for the
+/// window's popover, and offers "Show details" and what the popover's buttons do as its accessibility
+/// actions. On the phone holding it shows its preview (`SidebarPreview`) over its menu, which a hidden card's
+/// answers lead, and that card's buttons are its accessibility actions; its thread's details are read from
+/// the touch. A row whose thread needs the owner speaks its card's label, so what its actions answer, and a
+/// refusal, is heard. While a thread covers the list it reads neither the selection nor the open thread,
+/// which change as the thread's pager moves: its frames depend on it.
 struct SidebarRow: View {
   @Bindable var model: WorkspaceModel
   let thread: ConversationThread
@@ -22,6 +23,9 @@ struct SidebarRow: View {
   @Environment(\.sidebarMetrics) private var metrics
   @Environment(\.listPresence) private var presence
   @Environment(\.dynamicTypeSize) private var typeSize
+  #if os(iOS)
+    @Environment(\.listRoom) private var room
+  #endif
   /// What the task marker's text has grown by; 1 on the Mac.
   @ScaledMetric(relativeTo: ThreadAccessoryMetrics.current.style) private var accessoryScale: CGFloat = 1
   /// The pointer is over the row.
@@ -31,6 +35,9 @@ struct SidebarRow: View {
   @State private var pressed: CardButton?
   /// Whether the list holds its answers because it has just changed.
   private let answersHeld: Bool
+  /// The same hold, asked again when an answer is pressed: a menu stays as it opened, whatever the list has
+  /// done since. The phone's; nil on the Mac.
+  private let listHold: AnswerHoldBox?
   private let onHover: (Bool) -> Void
   private let onDetails: () -> Void
   private let onClick: () -> Void
@@ -40,13 +47,14 @@ struct SidebarRow: View {
   /// `holdInterval` is how long a change holds the answers; only a test gives another.
   init(
     model: WorkspaceModel, thread: ConversationThread, answersHeld: Bool = false,
-    holdInterval: TimeInterval = AnswerHold.interval, onHover: @escaping (Bool) -> Void = { _ in },
-    onDetails: @escaping () -> Void = {}, onClick: @escaping () -> Void = {},
-    onFrame: @escaping (CGRect) -> Void = { _ in }
+    listHold: AnswerHoldBox? = nil, holdInterval: TimeInterval = AnswerHold.interval,
+    onHover: @escaping (Bool) -> Void = { _ in }, onDetails: @escaping () -> Void = {},
+    onClick: @escaping () -> Void = {}, onFrame: @escaping (CGRect) -> Void = { _ in }
   ) {
     self.model = model
     self.thread = thread
     self.answersHeld = answersHeld
+    self.listHold = listHold
     self.onHover = onHover
     self.onDetails = onDetails
     self.onClick = onClick
@@ -87,9 +95,10 @@ struct SidebarRow: View {
       let actions = content.map(popoverActions) ?? []
       let label = { content.map { spokenLabel($0, accessories: accessories) } ?? thread.title }
     #else
-      let spoken =
-        covered
-        ? thread.title : Self.accessibilityLabel(model: model, thread: thread, accessories: accessories)
+      let columns = metrics.previewColumns(listWidth: room?.width ?? 0, scale: room?.scale ?? 1)
+      let held = covered ? nil : HeldRow(model: model, thread: thread, columns: columns)
+      let answers = held.map(menuAnswers) ?? []
+      let spoken = held.map { spokenLabel($0.content, accessories: accessories) } ?? thread.title
       let label = { spoken }
     #endif
     Button {
@@ -137,7 +146,7 @@ struct SidebarRow: View {
         onHover(inside)
       }
     }
-    .buttonStyle(.llaRow(inset: max(metrics.fillPadding, 0)))
+    .buttonStyle(.llaRow(inset: max(metrics.fillPadding, 0), onPress: onPress))
     .padding(.horizontal, min(metrics.fillPadding, 0))
     .accessibilityIdentifier("thread-row")
     .accessibilityValue(covered ? "" : model.threadState(thread).rawValue)
@@ -153,8 +162,21 @@ struct SidebarRow: View {
         // The selected thread has no popover: it is open beside the list.
         if !selected { Button("Show details", action: onDetails) }
       }
+      .threadRowActions(model: model, thread: thread, swipes: true)
+    #else
+      .threadRowActions(
+        model: model, thread: thread, swipes: true, answers: answers,
+        preview: SidebarPreview(
+          model: model, thread: thread, drawn: held?.content, reserves: held?.reserves ?? true,
+          width: metrics.previewWidth(listWidth: room?.width ?? 0), columns: columns)
+      )
+      // Outside the menu's, so listed before them, and last to first.
+      .accessibilityActions {
+        ForEach(Array((held.map(cardActions) ?? []).enumerated()).reversed(), id: \.offset) { _, action in
+          Button(action.title, action: action.run)
+        }
+      }
     #endif
-    .threadRowActions(model: model, thread: thread, swipes: true)
   }
 
   /// What the row says: whether it is pinned, the title, the state its mark draws, the reason it sits
@@ -190,24 +212,60 @@ struct SidebarRow: View {
     model.openFromSidebar(thread, showDetail: showDetail)
   }
 
-  #if os(macOS)
-    /// The card's label for a thread that needs the owner, else the thread's own.
-    private func spokenLabel(_ content: PopoverContent, accessories: [ThreadAccessory]) -> String {
-      if case .ask(let card) = content.body {
-        return SidebarCard.accessibilityLabel(model: model, thread: thread, content: card)
+  /// The card's label for a thread that needs the owner, else the thread's own.
+  private func spokenLabel(_ content: PopoverContent, accessories: [ThreadAccessory]) -> String {
+    if case .ask(let card) = content.body {
+      return SidebarCard.accessibilityLabel(model: model, thread: thread, content: card)
+    }
+    return Self.accessibilityLabel(model: model, thread: thread, accessories: accessories)
+  }
+
+  /// Notes what the row's answers are to, a refusal's words among it, for the hold.
+  private func note(_ content: PopoverContent) {
+    var refusal: String?
+    if case .ask(let card) = content.body, let id = card.requestId {
+      refusal = model.shownAnswerState(requestId: id)?.label
+    }
+    hold.note(.popover(threadId: thread.id, content: content, refusal: refusal))
+  }
+
+  #if os(iOS)
+    private var onPress: (() -> Void)? { { [model, id = thread.id] in model.peekAhead(id) } }
+
+    /// A hidden card's answers for the menu, noting what they answer: the list's hold watches its cards,
+    /// and this thread has none.
+    private func menuAnswers(_ held: HeldRow) -> [RowAnswer] {
+      note(held.content)
+      guard let answers = held.answers else { return [] }
+      return answers.buttons.map { button in
+        RowAnswer(
+          button: button, disabled: SidebarCard.disables(button, model: model, held: answersHeld),
+          press: { answer(button, drawn: answers) })
       }
-      return Self.accessibilityLabel(model: model, thread: thread, accessories: accessories)
     }
 
-    /// The words of the refused answer to the request the popover shows, which the row speaks.
-    private func refusal(in content: PopoverContent) -> String? {
-      guard case .ask(let card) = content.body, let id = card.requestId else { return nil }
-      return model.shownAnswerState(requestId: id)?.label
+    /// What the hidden card's buttons do: an answer as the menu gives it, the others open the thread.
+    private func cardActions(_ held: HeldRow) -> [(title: String, run: () -> Void)] {
+      (held.ask?.buttons ?? []).compactMap { button in
+        guard button.answers else { return (button.title, open) }
+        guard let answers = held.answers, answers.buttons.contains(button) else { return nil }
+        return (button.title, { answer(button, drawn: answers) })
+      }
     }
+
+    /// The holds, and whether a thread covers the list, are asked as the answer is pressed: the menu may
+    /// have been open since before any of them.
+    private func answer(_ button: CardButton, drawn: MenuAnswers) {
+      let list = listHold.map { $0.holds || $0.covered } ?? answersHeld
+      let held = list || hold.holds
+      Task { await model.answerFromMenu(button, drawn: drawn, held: held) }
+    }
+  #else
+    private var onPress: (() -> Void)? { nil }
 
     /// What the popover's buttons do, noting what they answer for the hold.
     private func popoverActions(_ content: PopoverContent) -> [(title: String, run: () -> Void)] {
-      hold.note(.popover(threadId: thread.id, content: content, refusal: refusal(in: content)))
+      note(content)
       switch content.actions {
       case .card(let buttons):
         return buttons.map { button in

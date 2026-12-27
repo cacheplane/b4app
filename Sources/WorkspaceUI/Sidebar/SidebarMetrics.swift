@@ -200,6 +200,20 @@ struct SidebarMetrics: Equatable, Sendable {
     let column = LLAFont.monoAdvance((chipSize * scale).rounded(.up))
     return Int(min(room / column, CGFloat(CardContent.phoneChipColumns)))
   }
+
+  /// The most a held row's preview is wide: a card on a phone held sideways is far wider than its words
+  /// need.
+  static let previewMost: CGFloat = 400
+
+  /// How wide a held row's preview is in a list `listWidth` wide: as a card, up to `previewMost`.
+  func previewWidth(listWidth: CGFloat) -> CGFloat {
+    max(min(listWidth - 2 * cardInset, Self.previewMost), 0)
+  }
+
+  /// The columns of a command in that preview, and in the answers of its menu: a card's of the same width.
+  func previewColumns(listWidth: CGFloat, scale: CGFloat) -> Int {
+    chipColumns(rowWidth: previewWidth(listWidth: listWidth) + 2 * cardInset, scale: scale)
+  }
 }
 
 /// A notice's box: from the column's sides to it, from its sides to what is in it, and its corners.

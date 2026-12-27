@@ -352,6 +352,9 @@ final class AnswerHoldBox {
   /// The growths still owed, which hold the answers past the interval, however late they start or end.
   /// Only the phone's cards owe any (`EasedHeight`).
   let growths = OwedGrowths()
+  /// Whether a thread covers this window's list, for an answer pressed in a menu that opened before it did:
+  /// that menu's closures keep the presence they were made with. Only `SidebarView.updatePresence` sets it.
+  var covered = false
 
   init(interval: TimeInterval) { value = AnswerHold(interval: interval) }
 

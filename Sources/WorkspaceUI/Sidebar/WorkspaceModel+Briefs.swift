@@ -109,6 +109,11 @@ extension WorkspaceModel {
     return briefIsCurrent(for: thread, key: briefKey(of: thread))
   }
 
+  /// Whether the thread's details were read at what its row says now.
+  func hasCurrentDetails(_ threadId: String) -> Bool {
+    brief(for: threadId)?.details != nil && isBriefCurrent(threadId)
+  }
+
   /// Whether a read already out at `key` will bring what the thread wants: a peeked thread wants details,
   /// so a plain read does not do for it.
   private func briefReadIsOut(for threadId: String, key: BriefKey) -> Bool {

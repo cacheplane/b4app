@@ -890,6 +890,169 @@
       await model.disconnect()
     }
 
+    // MARK: A held row's preview
+
+    /// Stores a brief of `thread` as a read of its details would.
+    private static func store(
+      _ thread: ConversationThread, in model: WorkspaceModel, requests: [RuntimeRequest] = [],
+      excerpt: String? = nil
+    ) {
+      model.recordRequestTargets(of: thread.id, from: requests)
+      model.briefs[thread.id] = StoredBrief(
+        requests: requests, key: BriefKey(lastActivityAt: thread.activity?.lastActivityAt, epoch: 0),
+        details: BriefDetails(turn: nil, steps: [], excerpt: excerpt))
+    }
+
+    /// A model whose own reads never answer, so none takes the place of a brief a test stores.
+    private static func unread(extra: [ConversationThread] = []) async throws -> WorkspaceModel {
+      let transport = ScriptedTransport()
+      transport.script(.threadBrief, Array(repeating: .hold, count: 8))
+      return try await ListFixture.model(transport, extra: extra)
+    }
+
+    /// The row's preview as the row gives it, at an iPhone's width.
+    private static func preview(_ model: WorkspaceModel, _ thread: ConversationThread) -> SidebarPreview {
+      let columns = phone.previewColumns(listWidth: 402, scale: 1)
+      let held = HeldRow(model: model, thread: thread, columns: columns)
+      return SidebarPreview(
+        model: model, thread: thread, drawn: held.content, reserves: held.reserves, width: 370,
+        columns: columns)
+    }
+
+    /// The preview's height, read as it is laid out.
+    private final class Laid { var height: CGFloat = 0 }
+
+    private static func open(_ preview: SidebarPreview, _ laid: Laid) -> HostedScreen {
+      HostedScreen(
+        preview.onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { laid.height = $0 },
+        size: CGSize(width: 402, height: 400))
+    }
+
+    private static func says(_ screen: HostedScreen, _ words: String) -> Bool {
+      screen.elements.contains { $0.label == words }
+    }
+
+    private static let long = String(repeating: "The reply goes on and on. ", count: 16)
+
+    /// The status, the title and the project's line take 16, 25 and 24 pt inside 16 on each side; four
+    /// lines of a reply take 84 more, 181 in all, and one 24.
+    @Test func aPreviewKeepsTheHeightItOpensWith() async throws {
+      for words in ["One line.", Self.long] {
+        let model = try await Self.unread()
+        let thread = try Self.thread("unread", in: model)
+        let laid = Laid()
+        let screen = Self.open(Self.preview(model, thread), laid)
+        try await screen.until("the preview") { Self.says(screen, "Hub retention question") }
+        #expect(abs(laid.height - 181) < 0.1)
+        Self.store(thread, in: model, excerpt: words)
+        try await screen.until("the words") { Self.says(screen, words) }
+        try await Self.settle(screen)
+        #expect(abs(laid.height - 181) < 0.1, "\(words)")
+        screen.close()
+        await model.disconnect()
+      }
+      let model = try await Self.unread()
+      let thread = try Self.thread("unread", in: model)
+      Self.store(thread, in: model, excerpt: "One line.")
+      let laid = Laid()
+      let screen = Self.open(Self.preview(model, thread), laid)
+      defer { screen.close() }
+      try await screen.until("the words") { Self.says(screen, "One line.") }
+      #expect(abs(laid.height - 121) < 0.1)
+      await model.disconnect()
+    }
+
+    @Test func aPreviewIgnoresWhatComesAfterItsWords() async throws {
+      for readBefore in [true, false] {
+        let model = try await Self.unread()
+        let thread = try Self.thread("unread", in: model)
+        if readBefore { Self.store(thread, in: model, excerpt: "The first.") }
+        let screen = Self.open(Self.preview(model, thread), Laid())
+        if !readBefore {
+          try await screen.until("the preview") { Self.says(screen, "Hub retention question") }
+          Self.store(thread, in: model, excerpt: "The first.")
+        }
+        try await screen.until("the words") { Self.says(screen, "The first.") }
+        Self.store(thread, in: model, excerpt: "The second.")
+        try await Self.settle(screen)
+        #expect(Self.says(screen, "The first.") && !Self.says(screen, "The second."))
+        screen.close()
+        await model.disconnect()
+      }
+    }
+
+    /// A preview that is open wants its thread's details, and lets go of them as it closes.
+    @Test func aPreviewPeeksWhileItIsOpen() async throws {
+      let model = try await Self.unread()
+      let thread = try Self.thread("unread", in: model)
+      let shown = CoveredCard()
+      let preview = Self.preview(model, thread)
+      let screen = HostedScreen(
+        PreviewProbe(preview: preview, shown: shown), size: CGSize(width: 402, height: 400))
+      defer { screen.close() }
+      try await screen.until("the peek") { model.isPeeked(thread.id) }
+      shown.presence = CoveredCard.covered
+      try await screen.until("its end") { !model.isPeeked(thread.id) }
+      await model.disconnect()
+    }
+
+    /// The menu's answers are to the very command the preview draws whole, at every width: the same
+    /// columns go to both.
+    @Test func aHeldRowOffersWhatItsPreviewSays() async throws {
+      let model = try await Self.unread(extra: [ListFixture.approving])
+      let thread = try Self.thread("approving", in: model)
+      Self.store(
+        thread, in: model,
+        requests: [
+          RuntimeRequest(
+            id: "r1", nativeRequestId: "n-r1", threadId: thread.id, adapterGeneration: 1,
+            kind: .commandApproval, state: .pending,
+            payload: ["answerable": true, "request": ["command": "npm run deploy --workspace site"]],
+            createdAt: ListFixture.stamp(56), updatedAt: ListFixture.stamp(56))
+        ])
+      model.dismissCard(thread)
+      var offered: Set<Bool> = []
+      for columns in [8, 16, 24, 32] {
+        let held = HeldRow(model: model, thread: thread, columns: columns)
+        let ask = try #require(held.ask)
+        let answers = try #require(held.answers)
+        #expect(ask.columns == columns && answers.content == ask)
+        #expect(answers.buttons.contains(Self.allow) == (ask.chipLines != nil))
+        offered.insert(answers.buttons.contains(Self.allow))
+      }
+      #expect(offered == [true, false])
+      await model.disconnect()
+    }
+
+    /// On a phone held sideways the system gives a preview about three quarters of what it asks for: all
+    /// of it is drawn there, smaller, and none is cut.
+    @Test func aPreviewWithLessRoomIsDrawnWhole() throws {
+      let drawn = DrawnWhole {
+        ZStack {
+          LLA.Color.bg
+          HStack {
+            LLA.Color.ink.frame(width: 4)
+            Spacer()
+            LLA.Color.ink.frame(width: 4)
+          }
+          .padding(.horizontal, 20)
+        }
+        .frame(width: 370, height: 188)
+      }
+      let sizes: [(room: CGSize, ink: ClosedRange<CGFloat>)] = [
+        (CGSize(width: 370, height: 188), 20...350), (CGSize(width: 281, height: 143), 15.2...265.8),
+        (CGSize(width: 370, height: 94), 102.5...267.5), (CGSize(width: 500, height: 400), 85...415),
+      ]
+      for (room, ink) in sizes {
+        let found = try #require(
+          SidebarPixels.inkColumns(
+            of: drawn.frame(width: room.width, height: room.height).background(LLA.Color.bg),
+            in: CGRect(origin: .zero, size: room)))
+        #expect(abs(found.lowerBound - ink.lowerBound) <= 1, "\(room): \(found)")
+        #expect(abs(found.upperBound - ink.upperBound) <= 1, "\(room): \(found)")
+      }
+    }
+
     // MARK: The largest text
 
     /// At an accessibility size the tiles are full-width lines, one under another, with the count at the
@@ -971,6 +1134,14 @@
     var presence = ListPresence()
     /// Under an open thread.
     static let covered = ListPresence(onScreen: false, compact: true)
+  }
+
+  /// A preview until the list is covered.
+  private struct PreviewProbe: View {
+    let preview: SidebarPreview
+    let shown: CoveredCard
+
+    var body: some View { if !shown.presence.covered { preview } }
   }
 
   /// A card whose content, and whether a thread covers its list, a test changes while it is on screen.

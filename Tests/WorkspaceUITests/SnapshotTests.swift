@@ -885,6 +885,127 @@ private final class BackgroundWindow: NSWindow {
     await model.disconnect()
   }
 
+  /// What held rows of the iPhone's list show above their menus, for the records, at the width an iPhone and
+  /// an iPad's narrowest column give: a hidden approval, a question, a working thread, a reply, one whose
+  /// reply is not read yet, with its room kept, and a thread with no messages.
+  @Test func thePhonesRowPreviews() async throws {
+    var release = ListFixture.thread(
+      "release", "Build the release", environment: ListFixture.b4app, turn: "t-release",
+      status: .waitingForUser, pending: 1, at: 56)
+    release.activity?.pendingApprovals = 1
+    let threads = [
+      release,
+      ListFixture.thread(
+        "schema", "Plan the schema migration and the order its steps run in", environment: ListFixture.b4app,
+        turn: "t-schema", status: .waitingForUser, pending: 1, at: 55),
+      ListFixture.thread(
+        "suite", "Run the sidebar tests", environment: ListFixture.b4app, turn: "t-suite", status: .running,
+        at: 58),
+      ListFixture.thread(
+        "reply", "Tidy the settings page", environment: nil, turn: "t-reply", status: .terminal,
+        outcome: .completed, at: 45),
+      ListFixture.thread(
+        "unread", "Check the backups", environment: ListFixture.b4app, turn: "t-unread", status: .terminal,
+        outcome: .completed, at: 41),
+      ListFixture.thread("notes", "Draft the release notes", environment: ListFixture.marketing, at: 0),
+    ]
+    let transport = ScriptedTransport()
+    // No read answers, so none replaces a brief stored below.
+    transport.script(.threadBrief, Array(repeating: .hold, count: 20))
+    let model = try await ListFixture.model(transport, extra: threads)
+    for thread in threads.prefix(2) { model.dismissCard(thread) }
+    func store(
+      _ index: Int, request: (RuntimeRequestKind, JSONValue)? = nil, turn: Turn? = nil,
+      steps: [DisplayItem] = [],
+      excerpt: String? = nil
+    ) {
+      let thread = threads[index]
+      let requests = request.map { kind, payload in
+        [
+          RuntimeRequest(
+            id: "r-\(thread.id)", nativeRequestId: "n-\(thread.id)", threadId: thread.id,
+            adapterGeneration: 1, kind: kind, state: .pending, payload: payload,
+            createdAt: ListFixture.stamp(55), updatedAt: ListFixture.stamp(55))
+        ]
+      }
+      model.recordRequestTargets(of: thread.id, from: requests ?? [])
+      model.briefs[thread.id] = StoredBrief(
+        requests: requests ?? [], key: BriefKey(lastActivityAt: thread.activity?.lastActivityAt, epoch: 0),
+        details: BriefDetails(turn: turn, steps: steps, excerpt: excerpt))
+    }
+    func storeAll() {
+      store(
+        0,
+        request: (
+          .commandApproval,
+          [
+            "answerable": true,
+            "request": ["command": "npm run build", "cwd": "/Users/dev/app", "reason": "Build it."],
+          ]
+        ))
+      store(
+        1,
+        request: (
+          .userQuestion,
+          [
+            "kind": "user_question", "method": "request_user_input_async", "answerable": true,
+            "request": AsyncQuestions.requestPayload(
+              itemId: "n-schema",
+              questions: [
+                [
+                  "title": "Keep the old column for one more release, or drop it now?",
+                  "options": ["Keep it", "Drop it"],
+                ]
+              ]),
+          ]
+        ))
+      store(
+        2,
+        turn: Turn(
+          id: "t-suite", threadId: "suite", operationId: "op-suite", status: .running,
+          submission: .acknowledged, createdAt: ListFixture.stamp(54), updatedAt: ListFixture.stamp(58)),
+        steps: [
+          DisplayItem(
+            id: "step", threadId: "suite", turnId: "t-suite", role: .tool, type: "commandExecution",
+            payload: ["command": "swift test --filter Sidebar", "status": "inProgress"], sequence: 1,
+            provenance: .live)
+        ])
+      store(
+        3,
+        excerpt: "The settings are in three groups now, and the old page is gone. Each group keeps what was "
+          + "set before, and a setting that no longer does anything is not shown. The search finds them all by "
+          + "their old names too, so nobody has to learn where they went.")
+      store(5)
+    }
+
+    for (list, width, height) in [(402, 370, 1100), (240, 208, 1330)] as [(CGFloat, CGFloat, CGFloat)] {
+      // Each time: a preview that closes lets its thread's details go.
+      storeAll()
+      #expect(SidebarMetrics.phone.previewWidth(listWidth: list) == width)
+      let columns = SidebarMetrics.phone.previewColumns(listWidth: list, scale: 1)
+      let held = threads.map { HeldRow(model: model, thread: $0, columns: columns) }
+      #expect(held.map(\.reserves) == [false, false, false, false, true, false])
+      #expect(held.map { $0.answers?.buttons.count } == [2, 2, nil, nil, nil, nil])
+      #expect(held[5].content.body == .words("No messages yet"))
+      try renderPicture("phone-row-preview-\(Int(width))", size: CGSize(width: list, height: height)) {
+        VStack(spacing: LLA.Space.l) {
+          ForEach(Array(threads.enumerated()), id: \.offset) { index, thread in
+            SidebarPreview(
+              model: model, thread: thread, drawn: held[index].content, reserves: held[index].reserves,
+              width: width, columns: columns
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+          }
+          Spacer(minLength: 0)
+        }
+        .padding(.top, LLA.Space.l)
+        .frame(maxWidth: .infinity)
+        .background(LLA.Color.surfaceRaised)
+      }
+    }
+    await model.disconnect()
+  }
+
   /// The iPhone list (new-thread composer spec, "The iPhone"; mockup screen 1): the header's avatar,
   /// view options, and search, the list, and the "New thread" field at the bottom; then the same with a
   /// notice above the field. The header is the iOS navigation bar, which macOS cannot draw, so a row of
