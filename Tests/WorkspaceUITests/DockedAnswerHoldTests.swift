@@ -179,6 +179,38 @@
       await model.disconnect()
     }
 
+    /// Three approvals in the one scroll, the owner at the Allow once of one that is answered: the next one, or the one
+    /// before it where that was the last, is seen from its top, held, and not under the same point.
+    @Test(arguments: [(0, 0), (1, 1), (2, 1)]) func theNextInTheOneScrollIsSeenFromItsTop(
+      _ answered: Int, _ next: Int
+    ) async throws {
+      let store = Store(["a", "b", "c"].map { Self.approval($0, Self.long) })
+      let (model, screen) = try await Self.hostOneScroll(store, height: 200)
+      defer { screen.close() }
+      let view = screen.window.host.bounds
+      func allows() -> [HostedScreen.Element] { screen.elements.filter { $0.label == "Allow once" } }
+      func headings() -> [CGRect] {
+        screen.elements.filter { $0.label == "The agent wants to run a command" }.compactMap(\.frame)
+      }
+      try await screen.until("they can be answered") { allows().count == 3 && allows()[answered].enabled }
+      try screen.scroll(by: abs(try #require(allows()[answered].frame).midY - view.midY))
+      try await screen.until("at its buttons") {
+        allows()[answered].frame.map { view.contains($0) } == true
+      }
+      let button = try #require(allows()[answered].frame)
+      let changed = ContinuousClock.now
+      store.requests.remove(at: answered)
+      try await screen.until("the next from its top") {
+        headings().count == 2 && allows().count == 2 && abs(view.maxY - headings()[next].maxY) < 40
+      }
+      let live = allows()[next].enabled
+      if ContinuousClock.now - changed < .seconds(1) { #expect(!live, "Held") }
+      try await screen.until("then live") { allows()[next].enabled }
+      #expect(abs(view.maxY - headings()[next].maxY) < 40, "Still")
+      #expect(try #require(allows()[next].frame).intersects(button) == false, "Not under the same point")
+      await model.disconnect()
+    }
+
     /// The question at whose Send the owner is goes, the continuity banner over it too, in one update. The next
     /// question is seen from its own top, not from where the one before it started.
     @Test func whatIsOverAQuestionGoesWithIt() async throws {

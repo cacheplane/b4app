@@ -88,11 +88,7 @@ import WorkspaceUI
   }
 
   /// Another approval comes to thread-2 while its question waits, or in the same update in which that is answered.
-  func askOverQuestion(_ next: StoredChange, answered: Bool) {
-    sync(
-      (answered ? [Self.update("runtimeRequests", "state-question", "state", "resolved", seq: 1430)] : [])
-        + [next])
-  }
+  func askOverQuestion(_ next: StoredChange) { sync([next]) }
 
   /// The sequence of the last `ask` or `touch`: a change is applied only over older ones.
   private static var asks = 1500
@@ -165,10 +161,12 @@ nonisolated final class BriefReads: Sendable {
 }
 
 /// The mirror's transport, counting the briefs read through it. `LAYOUT_UPDATES_THREAD` sends every change of a
-/// thread to another one that does not exist, so the mirror refuses it, naming that one. `LAYOUT_UPDATES_FAIL`
-/// answers it as a server that is not there does, which has a remedy. `LAYOUT_BRIEF_DELAY` is how many seconds a
-/// read of a brief waits before the mirror hears of it.
+/// thread to another one that does not exist, so the mirror refuses it, naming that one. A change of `unanswered`
+/// ends as with a server that is not there, which has a remedy. `LAYOUT_BRIEF_DELAY` is how many seconds a read of a
+/// brief waits before the mirror hears of it.
 nonisolated final class CountedTransport: LocalThreadTransport {
+  /// A thread no server answers for.
+  static let unanswered = "thread-unanswered"
   private let mirror: any LocalThreadTransport
   private let reads: BriefReads
 
@@ -181,9 +179,7 @@ nonisolated final class CountedTransport: LocalThreadTransport {
   var unavailableReason: String? { mirror.unavailableReason }
 
   func send(_ line: Data) async throws {
-    if ProcessInfo.processInfo.environment["LAYOUT_UPDATES_FAIL"] == "1",
-      line.range(of: Data("\"thread.update\"".utf8)) != nil
-    {
+    if line.range(of: Data("\"\(Self.unanswered)\"".utf8)) != nil {
       throw WorkspaceError(.endpointUnavailable, "The server at http://localhost:4123 did not answer.")
     }
     if line.range(of: Data("\"thread.brief\"".utf8)) != nil {
@@ -278,6 +274,7 @@ struct CardButtonMarks: View {
       TimelineView(.periodic(from: .now, by: 0.1)) { _ in mark("fixture.brief-reads", "\(briefs.total)") }
       mark("fixture.answers", "\(answers.total)")
       mark("fixture.answered", answers.last)
+      mark("fixture.touch-after", LiftedTouch.shared.after)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .ignoresSafeArea()

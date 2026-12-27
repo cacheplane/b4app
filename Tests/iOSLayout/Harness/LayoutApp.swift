@@ -57,7 +57,8 @@ struct LayoutApp: App {
     CGFloat($0)
   }
   /// The shell starts this much lower, to stand in for a phone that much shorter.
-  private let shellShorter = ProcessInfo.processInfo.environment["LAYOUT_SHORTER"].flatMap(Double.init) ?? 0
+  @State private var shellShorter =
+    ProcessInfo.processInfo.environment["LAYOUT_SHORTER"].flatMap(Double.init) ?? 0
   /// Reduce Motion as the views read it.
   @State private var reduceMotion = ProcessInfo.processInfo.environment["LAYOUT_REDUCE_MOTION"] == "1"
   private let relay: MirrorRelay
@@ -645,9 +646,17 @@ struct LayoutApp: App {
           listen("touch-finished") { mac.touch("thread-4") }
           listen("open-finished") { model.requestOpenThread("thread-4") }
           listen("replace-ask") { mac.replaceAsk(with: nextAsk) }
-          listen("ask-over-question") { mac.askOverQuestion(askOverQuestion, answered: false) }
-          listen("ask-for-question") { mac.askOverQuestion(askOverQuestion, answered: true) }
-          listen("end-turn") { mac.endTurn(of: "thread-1") }
+          listen("ask-over-question") {
+            LiftedTouch.shared.change()
+            mac.askOverQuestion(askOverQuestion)
+          }
+          listen("change-unanswered") { changeAThread(CountedTransport.unanswered) }
+          listen("change-refused") { changeAThread("that was removed on another device a while ago") }
+          listen("full-height") { shellShorter = 0 }
+          listen("end-turn") {
+            LiftedTouch.shared.change()
+            mac.endTurn(of: "thread-1")
+          }
           listen("grow-ask") { mac.ask(long: true) }
           listen("shrink-ask") { mac.ask(long: false) }
           await relay.start()
@@ -675,6 +684,11 @@ struct LayoutApp: App {
     SyncBanner(
       status: sync.status, relayRefused: notice == "refused" ? SyncBanner.signInRequiredMessage : nil,
       syncPaused: notice == "blocked")
+  }
+
+  /// Picks a permission for a thread, as the `/` list does, whose change then fails.
+  private func changeAThread(_ id: String) {
+    Task { await model.setThreadRuntime(threadId: id, model: nil, permission: "read-only") }
   }
 
   /// Runs `action` when a test posts `com.cacheplane.b4app.layout.<name>`, a Darwin notification: a button
@@ -968,8 +982,7 @@ extension LayoutApp {
     }
     let more = Int(ProcessInfo.processInfo.environment["LAYOUT_MORE_ASKS"] ?? "") ?? 0
     for (index, ask) in [
-      ("-second", "git push --force origin main", "Replace the branch."),
-      ("-third", "rm -rf ~/Documents/reports", "Clear the old ones."),
+      ("-second", "git push --force origin main", "Replace the branch.")
     ].prefix(more).enumerated() {
       rows.append(
         approval(
