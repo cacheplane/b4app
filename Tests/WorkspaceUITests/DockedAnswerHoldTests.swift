@@ -41,10 +41,10 @@
       }
     }
 
-    /// The Mac's window: the list is scrolled to the first approval's buttons, which goes. The second's command is
+    /// Cards taller than the list. The list is scrolled to the first approval's buttons, which goes. The second's command is
     /// at the top, and its Allow once is off, then on.
     @Test func theNextRequestStartsAtItsTopWithItsAnswersHeld() async throws {
-      let long = String(repeating: "git log --oneline --graph --decorate --all ", count: 12)
+      let long = String(repeating: "git log --oneline --graph --decorate --all ", count: 60)
       let store = Store([Self.approval("a", long), Self.approval("b", long)])
       let model = try await PhoneFixture.model(
         PhoneFixture.transport(threads: [PhoneFixture.thread()], requests: store.requests),
@@ -54,7 +54,7 @@
       func allows() -> [HostedScreen.Element] { screen.elements.filter { $0.label == "Allow once" } }
       try await screen.until("the first can be answered") { allows().first?.enabled == true }
       let top = try #require(allows().first?.frame?.minY)
-      try screen.scroll(by: 260)
+      try screen.scroll(by: 300)
       try await screen.until("scrolled down") { abs((allows().first?.frame?.minY ?? top) - top) > 40 }
       store.requests.removeFirst()
       try await screen.until("the second alone") { allows().count == 1 }
