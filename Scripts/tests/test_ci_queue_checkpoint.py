@@ -1,4 +1,4 @@
-"""Only the same attempt's terminal Linux failures can end a queue worker early."""
+"""Stop only for a retired group or a terminal failure in this attempt."""
 from pathlib import Path
 import json
 import os
@@ -17,7 +17,7 @@ class QueueCheckpointTests(unittest.TestCase):
         output.start()
         self.addCleanup(output.stop)
         env = dict(GITHUB_RUN_ID="17", GITHUB_RUN_ATTEMPT="2", GITHUB_SHA="abc",
-                   GITHUB_REPOSITORY="example/app", GITHUB_EVENT_NAME="merge_group")
+                   GITHUB_REPOSITORY="example/app", GITHUB_REF="", GITHUB_EVENT_NAME="merge_group")
         patcher = patch.dict(os.environ, env)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -56,3 +56,36 @@ class QueueCheckpointTests(unittest.TestCase):
             with patch.dict(os.environ, GITHUB_EVENT_NAME=event):
                 self.assertEqual(checkpoint.main(), 0)
         self.api.assert_not_called()
+
+    def group(self, ref, entry, number=42):
+        self.api.return_value = json.dumps({"data": {"repository": {
+            "ref": ref, "pullRequest": {"number": number, "mergeQueueEntry": entry}
+        }}})
+        with patch.dict(os.environ, GITHUB_REF="refs/heads/gh-readonly-queue/main/pr-42-" + "a"*40,
+                        GITHUB_SHA="b"*40):
+            return checkpoint.main()
+
+    def test_retired_queue_group(self):
+        current = {"target": {"oid": "b"*40}}
+        replaced = {"target": {"oid": "c"*40}}
+        active = {"headCommit": {"oid": "b"*40}}
+        self.assertEqual(self.group(None, None), 1)
+        self.assertEqual(self.group(None, {"headCommit": {"oid": "c"*40}}), 1)
+        self.assertEqual(self.group(replaced, {"headCommit": {"oid": "c"*40}}), 1)
+        self.assertEqual(self.group(current, None), 0)
+        self.assertEqual(self.group(None, active), 0)
+        self.assertEqual(self.group(current, active), 0)
+        self.assertEqual(self.group(None, None, number=43), 0)
+
+    def test_uncertain_queue_state_runs_normally(self):
+        for ref, entry in [({}, None), (None, {}), (None, {"headCommit": None}),
+                           ({"target": {"oid": "bad"}}, None)]:
+            self.assertEqual(self.group(ref, entry), 0)
+        with patch.dict(os.environ, GITHUB_REF="refs/heads/gh-readonly-queue/main/pr-42-" + "a"*40,
+                        GITHUB_SHA="b"*40):
+            for body in ["{}", '{"data":{"repository":{"pullRequest":{"number":42}}}}',
+                         '{"errors":[{}],"data":{"repository":{"ref":null,"pullRequest":{"number":42,"mergeQueueEntry":null}}}}']:
+                self.api.return_value = body
+                self.assertEqual(checkpoint.main(), 0)
+            self.api.side_effect = subprocess.TimeoutExpired("gh", 10)
+            self.assertEqual(checkpoint.main(), 0)
