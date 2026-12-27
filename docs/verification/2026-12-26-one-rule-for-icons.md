@@ -14,9 +14,10 @@ This Mac carried other work throughout, with load averages from 30 to 340. The p
 | `./Scripts/test-ios-layout.sh`, `GlassComposerTests` and `ThreadListLayoutTests` (iPhone Simulator) | 637d86c1 | 32 passed, none skipped. `GlassComposerTests` opens the screen that checks every symbol exists |
 | The same, `TabStripTests`, `BackgroundPageTests` and `BannerLayoutTests` | 637d86c1 | 30 passed, none skipped |
 | `./Scripts/test-swift.sh`, `GlyphTests` and `MacTopBarTests` | 1852baf2 | 15 in 2 passed |
-| `swift format lint --strict --recursive Sources Tests Apps Package.swift` | 637d86c1 and 1852baf2 | Clean |
+| `./Scripts/test-swift.sh`, the icon, palette, thread list, card, popover, preview and row menu suites | 3452b2d6 | 427 in 24 passed |
+| `swift format lint --strict --recursive Sources Tests Apps Package.swift` | 637d86c1, 1852baf2 and 3452b2d6 | Clean |
 
-After 637d86c1 came a merge of main (f52e0f31, up to #447), the folder back on an environment's row in the palette (ec06ea1a), and the review's fixes (1852baf2: the role test also counts `systemImage:`, comments and these records; no drawing changed).
+After 637d86c1 came a merge of main (f52e0f31, up to #447), the folder back on an environment's row in the palette (ec06ea1a), and the review's fixes (1852baf2: the role test also counts `systemImage:`, comments and these records; no drawing changed). 3452b2d6 merges main again, up to #449: the held row's menu and preview (D-380), whose two symbols, Hide card and Delete, now come from `Glyph` and look as they did.
 
 The full package suite, the `B4App-macOS` and `B4App-iOS` builds and the other layout suites were left to CI.
 
