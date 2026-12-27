@@ -704,32 +704,15 @@ public final class MirrorTransport: LocalThreadTransport {
     var brief = ThreadBrief.Result(
       threadId: thread.id, requests: try read(thread, overlay: overlay, peek: ThreadPeek()).requests)
     guard details else { return brief }
-    let turn: Turn?
-    let items: [DisplayItem]
-    let reply: String?
-    if let overlay, !overlay.turns.isEmpty || !overlay.items.isEmpty {
-      // Only a thread with held rows (the open one, or one started here) is read whole, so they are
-      // merged by the one rule a thread read has.
-      let whole = try read(thread, overlay: overlay)
-      turn = whole.turns.last
-      items = whole.items.filter { $0.turnId == turn?.id }
-      reply = whole.items.reversed().lazy.compactMap(Self.replyText).first
-    } else {
-      (turn, items, reply) = try store.briefDetails(threadId: thread.id)
+    let held = overlay.map {
+      MirrorStore.HeldRows(turns: Array($0.turns.values), items: Array($0.items.values))
     }
+    let (turn, items, reply) = try store.briefDetails(
+      threadId: thread.id, held: held ?? MirrorStore.HeldRows())
     brief.turn = turn
     brief.steps = turn.map(BriefRules.isWorking) == true ? BriefRules.stepsInProgress(items) : []
     brief.excerpt = reply.flatMap(PreviewText.replyExcerpt)
     return brief
-  }
-
-  /// The item's text when it is a reply: the same test as `MirrorStore.briefDetails` makes in SQL.
-  private static func replyText(_ item: DisplayItem) -> String? {
-    guard item.role == .assistant, item.type == "agentMessage",
-      item.payload["parentNativeItemId"]?.stringValue == nil, let text = item.payload["text"]?.stringValue,
-      text.unicodeScalars.contains(where: { $0 != " " && !(9...13).contains($0.value) })
-    else { return nil }
-    return text
   }
 
   /// Makes `threadId` the open thread: the one whose items are published and the one watched. The

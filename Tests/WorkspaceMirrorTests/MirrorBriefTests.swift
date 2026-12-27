@@ -140,6 +140,84 @@ import WorkspaceSync
     await h.relay.stop()
   }
 
+  /// The open thread's held rows are merged without reading the thread whole, or its requests twice.
+  @Test func aHeldThreadsBriefReadsOnlyWhatItSays() async throws {
+    let (store, h, socket) = try await relayedMirror()
+    let client = WorkspaceClient(transport: MirrorTransport(store: store, version: "test", relay: h.relay))
+    _ = try await client.ready()
+    var events = (await client.events()).makeAsyncIterator()
+    _ = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+    var reply = try #require(try store.item(threadId: "thread-1", nativeItemId: "native-item-4")).item
+    reply.payload = ["text": "Found it, and fixed it."]
+    let step = DisplayItem(
+      id: "item-6", threadId: "thread-1", turnId: "turn-2", nativeItemId: "native-item-6", role: .tool,
+      type: "commandExecution", payload: ["command": "swift test", "status": "inProgress"], sequence: 6,
+      provenance: .live, createdAt: "2026-11-01T10:00:03.000Z")
+    socket.deliver(.event(try itemEvent(.messageCompleted, reply)))
+    socket.deliver(.event(try itemEvent(.toolStarted, step)))
+    _ = try await collect(&events, until: .toolStarted)
+
+    store.recordStatements()
+    let working = try await brief(client, "thread-1", details: true)
+    let statements = store.recordedStatements()
+    #expect(working.turn?.id == "turn-2" && working.turn?.status == .running)
+    #expect(working.steps == [step])
+    #expect(working.excerpt == "Found it, and fixed it.")
+    #expect(statements.count { $0.hasPrefix(#"SELECT * FROM "runtimeRequests""#) } == 1)
+
+    // The statements that read a thread whole.
+    store.recordStatements()
+    _ = try store.turns(threadId: "thread-1")
+    _ = try store.items(threadId: "thread-1")
+    let whole = store.recordedStatements()
+    #expect(whole.count == 2)
+    #expect(!statements.contains(where: whole.contains))
+    await client.close()
+    await h.relay.stop()
+  }
+
+  /// A held item says more than its row only once it is complete, and only while the row's turn runs.
+  @Test func aHeldRowNeverReplacesAFinalOne() async throws {
+    let (store, h, socket) = try await relayedMirror()
+    let client = WorkspaceClient(transport: MirrorTransport(store: store, version: "test", relay: h.relay))
+    _ = try await client.ready()
+    var events = (await client.events()).makeAsyncIterator()
+    _ = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+    let stored = "Found it: the hash comparison trims the password."
+    var held = try #require(try store.item(threadId: "thread-1", nativeItemId: "native-item-4")).item
+    held.payload = ["text": "Found"]
+    socket.deliver(.event(try itemEvent(.messageStarted, held)))
+    _ = try await collect(&events, until: .messageStarted)
+    #expect(try await brief(client, "thread-1", details: true).excerpt == stored)
+
+    held.payload = ["text": "Found it, and fixed it."]
+    socket.deliver(.event(try itemEvent(.messageCompleted, held)))
+    _ = try await collect(&events, until: .messageCompleted)
+    #expect(try await brief(client, "thread-1", details: true).excerpt == "Found it, and fixed it.")
+
+    _ = try store.apply([change("turns", "turn-2", "update", column: "status", value: "terminal")])
+    #expect(try await brief(client, "thread-1", details: true).excerpt == stored)
+    await client.close()
+    await h.relay.stop()
+  }
+
+  @Test func aHeldSubAgentsMessageIsNotTheReply() async throws {
+    let (store, h, socket) = try await relayedMirror()
+    let client = WorkspaceClient(transport: MirrorTransport(store: store, version: "test", relay: h.relay))
+    _ = try await client.ready()
+    var events = (await client.events()).makeAsyncIterator()
+    _ = try await client.request(ThreadRead.self, .init(threadId: "thread-1"))
+    var message = agent("item-5", native: "native-item-5", text: "I am the sub-agent.", sequence: 5)
+    message.payload = ["text": "I am the sub-agent.", "parentNativeItemId": "native-item-3"]
+    socket.deliver(.event(try itemEvent(.messageCompleted, message)))
+    _ = try await collect(&events, until: .messageCompleted)
+    #expect(
+      try await brief(client, "thread-1", details: true).excerpt
+        == "Found it: the hash comparison trims the password.")
+    await client.close()
+    await h.relay.stop()
+  }
+
   /// A thread started here is served before its row syncs, and the brief leaves its placeholder unread:
   /// its events stay held for the first read.
   @Test func aStartedThreadsBriefLeavesItsPlaceholderUnread() async throws {

@@ -129,6 +129,309 @@ private func drain() async {
     model.shownAnswerState(requestId: "r1")?.label
   }
 
+  // MARK: - A hidden card's row
+
+  @Test func aHiddenCardsPreviewSaysItsCardsWords() async throws {
+    let transport = ScriptedTransport()
+    let model = try await ready(transport)
+    let thread = try #require(model.threads.first)
+    model.dismissCard(thread)
+    let card = model.cardContent(for: thread, columns: 32)
+    #expect(card.columns == 32)
+    #expect(model.popoverContent(for: thread, columns: 32).body == .ask(card))
+    await model.disconnect()
+  }
+
+  private func listed(_ model: WorkspaceModel) throws -> ConversationThread {
+    try #require(model.threads.first { $0.id == "t1" })
+  }
+
+  /// Hides the card and opens its row's menu.
+  private func hide(_ model: WorkspaceModel) throws -> MenuAnswers {
+    let thread = try listed(model)
+    model.dismissCard(thread)
+    #expect(!showsCard(model))
+    return try #require(model.menuAnswers(for: thread, columns: 32))
+  }
+
+  private func showsCard(_ model: WorkspaceModel) -> Bool {
+    model.sidebarLayout(filter: nil, collapsed: []).items.contains { $0.id == "card-t1" }
+  }
+
+  private func sent(_ transport: ScriptedTransport) throws -> [RequestRespond.Params] {
+    try transport.calls(.requestRespond).map { try $0.decode(RequestRespond.Params.self) }
+  }
+
+  @Test func aHiddenCardsRowOffersItsAnswers() async throws {
+    var long = approval()
+    long.payload = [
+      "answerable": true, "request": ["command": .string("echo " + String(repeating: "x", count: 80))],
+    ]
+    let question = AsyncQuestions.questions(asyncQuestion.payload)[0].id
+    let cases: [(request: RuntimeRequest, buttons: [CardButton])] = [
+      (approval(), [allow, deny]), (long, [deny]),
+      (
+        asyncQuestion,
+        ["A", "B"].map { .choice(requestId: "r1", questionId: question, label: $0) }
+      ),
+    ]
+    for (request, buttons) in cases {
+      let model = try await ready(ScriptedTransport(), request: request)
+      let thread = try listed(model)
+      #expect(model.menuAnswers(for: thread, columns: 32) == nil, "its card is shown")
+      #expect(try hide(model).buttons == buttons)
+
+      var archived = thread
+      archived.archived = true
+      #expect(model.menuAnswers(for: archived, columns: 32) == nil)
+      var failed = thread
+      failed.activity?.pendingRequests = 0
+      failed.activity?.pendingApprovals = 0
+      failed.activity?.latestTurnId = "turn-1"
+      failed.activity?.latestTurnStatus = .terminal
+      failed.activity?.latestTurnOutcome = .failed
+      #expect(model.isCardDismissed(failed) && model.state(of: failed) == .failed)
+      #expect(model.menuAnswers(for: failed, columns: 32) == nil)
+      await model.disconnect()
+    }
+  }
+
+  @Test func anAnswerFromTheMenuBringsTheCardBack() async throws {
+    let transport = ScriptedTransport()
+    let model = try await ready(transport)
+    let drawn = try hide(model)
+    transport.script(.requestRespond, [.hold])
+    let press = Task { await model.answerFromMenu(allow, drawn: drawn, held: false) }
+    try await waitUntil("answer sent") { transport.heldCount(.requestRespond) == 1 }
+    #expect(showsCard(model))
+    #expect(words(model) == "Waiting for your Mac…")
+    #expect(model.arrival(for: try listed(model)) == nil)
+    let params = try sent(transport)
+    #expect(params.map(\.requestId) == ["r1"])
+    #expect(params.map(\.decision) == [.allowOnce])
+    #expect(transport.release(.requestRespond, with: try accepted()))
+    await press.value
+    await model.disconnect()
+  }
+
+  @Test func aRefusalShowsOnTheCardThatCameBack() async throws {
+    let transport = ScriptedTransport()
+    let model = try await ready(transport)
+    let drawn = try hide(model)
+    transport.script(.requestRespond, [refusal])
+    await model.answerFromMenu(allow, drawn: drawn, held: false)
+    #expect(showsCard(model))
+    #expect(words(model) == "The agent is not running.")
+    #expect(isLive(model))
+    await model.disconnect()
+  }
+
+  /// The menu stays as it opened while the thread's request changes under it. Its card is hidden again
+  /// at the new activity, so one that came back would show.
+  @Test func anAnswerDrawnForAnotherRequestAnswersNothing() async throws {
+    var renamed = approval()
+    renamed.nativeRequestId = "n-other"
+    var changed = approval()
+    changed.payload = ["answerable": true, "request": ["command": "rm -r build"]]
+    for later in [[approval("r2")], [renamed], [approval(generation: 2)], [changed], []] {
+      let transport = ScriptedTransport()
+      let model = try await ready(transport, laterBriefs: [try brief(later)])
+      let drawn = try hide(model)
+      transport.emit(try .threadUpdated(waiting(at: 3)))
+      try await waitUntil("read again") {
+        model.threads.first?.activity?.lastActivityAt == PhoneFixture.at(3) && model.isBriefCurrent("t1")
+      }
+      model.dismissCard(try listed(model))
+      for button in [allow, deny] {
+        await model.answerFromMenu(button, drawn: drawn, held: false)
+        await model.answerFromMenu(button, drawn: drawn, held: true)
+      }
+      #expect(transport.recorded(.requestRespond).isEmpty, "\(later)")
+      #expect(words(model) == nil, "\(later)")
+      #expect(!showsCard(model), "\(later)")
+      await model.disconnect()
+    }
+  }
+
+  /// A read of the open thread learned that the request was asked again, before the brief did.
+  @Test func anAnswerToAnAskTheModelKnowsHasChangedAnswersNothing() async throws {
+    for known in [[approval(generation: 2)], []] {
+      let transport = ScriptedTransport()
+      let model = try await ready(transport)
+      let drawn = try hide(model)
+      model.recordRequestTargets(of: "t1", from: known)
+      await model.answerFromMenu(allow, drawn: drawn, held: false)
+      #expect(transport.recorded(.requestRespond).isEmpty)
+      #expect(!showsCard(model))
+      await model.disconnect()
+    }
+  }
+
+  @Test func anotherAskBehindItDoesNotStopTheAnswer() async throws {
+    let transport = ScriptedTransport()
+    let model = try await ready(transport, laterBriefs: [try brief([approval(), approval("r2")])])
+    let drawn = try hide(model)
+    transport.emit(try .threadUpdated(waiting(at: 3)))
+    try await waitUntil("next ask") { model.brief(for: "t1")?.requests.count == 2 }
+    #expect(try content(model).more == 1)
+    transport.script(.requestRespond, [try accepted()])
+    await model.answerFromMenu(allow, drawn: drawn, held: false)
+    let params = try sent(transport)
+    #expect(params.map(\.requestId) == ["r1"])
+    #expect(params.map(\.decision) == [.allowOnce])
+    await model.disconnect()
+  }
+
+  /// The request still waits, so its card comes back unanswered; the press is not kept for later.
+  @Test func aHeldOrCoveredMenuAnswersNothing() async throws {
+    for covered in [false, true] {
+      let transport = ScriptedTransport()
+      let model = try await ready(transport)
+      let drawn = try hide(model)
+      model.listCovered = covered
+      await model.answerFromMenu(allow, drawn: drawn, held: !covered)
+      #expect(showsCard(model))
+      #expect(words(model) == nil)
+      model.listCovered = false
+      await drain()
+      #expect(transport.recorded(.requestRespond).isEmpty)
+      #expect(isLive(model))
+      await model.disconnect()
+    }
+  }
+
+  /// What the row of the hidden card gives its menu and VoiceOver, its preview having said `previewed`.
+  private func rowAnswers(
+    _ model: WorkspaceModel, previewed: MenuAnswers?, list: AnswerHoldBox? = nil,
+    own: AnswerHoldBox = AnswerHoldBox(interval: 3600)
+  ) throws -> RowAnswers {
+    let box = PreviewedAnswers()
+    box.answers = previewed
+    return RowAnswers(
+      model: model, held: HeldRow(model: model, thread: try listed(model), columns: 32), listHold: list,
+      answersHeld: false, hold: own, previewed: box)
+  }
+
+  private enum Late: CaseIterable { case nothing, list, growth, cover, own }
+
+  /// A menu and VoiceOver's actions keep the closures they were given. What has held the answers, or
+  /// covered the list, since then is asked as one is pressed.
+  @Test(arguments: [true, false]) func whatRefusesAnAnswerIsAskedAsItIsPressed(menu: Bool) async throws {
+    for late in Late.allCases {
+      let transport = ScriptedTransport()
+      let model = try await ready(transport)
+      let drawn = try hide(model)
+      let list = AnswerHoldBox(interval: 3600)
+      let own = AnswerHoldBox(interval: 3600)
+      let answers = try rowAnswers(model, previewed: drawn, list: list, own: own)
+      let press = menu ? answers.menu[0].press : answers.actions(open: {})[0].run
+      let change = AnswerHold.Watched.list(SidebarList.motion([], contents: [:]), around: .init())
+      switch late {
+      case .nothing: transport.script(.requestRespond, [.hold])
+      case .list: list.note(change)
+      case .growth: list.growths.add(ObjectIdentifier(list))
+      case .cover: list.covered = true
+      case .own: own.note(change)
+      }
+      press()
+      try await waitUntil("the card, \(late)") { showsCard(model) }
+      if late == .nothing {
+        try await waitUntil("the answer") { transport.heldCount(.requestRespond) == 1 }
+      } else {
+        await drain()
+        #expect(transport.recorded(.requestRespond).isEmpty, "\(late)")
+        #expect(words(model) == nil, "\(late)")
+      }
+      await model.disconnect()
+    }
+  }
+
+  /// The system makes the preview and the menu. Were the preview over one from before, or none drawn, the
+  /// owner has not read what the menu answers: it is not sent, and the card, still asking it, comes back.
+  /// VoiceOver has no preview: the row's label says the ask.
+  @Test func aMenuAnswersOnlyWhatItsPreviewSaid() async throws {
+    var changed = approval()
+    changed.payload = ["answerable": true, "request": ["command": "rm -r build"]]
+    let transport = ScriptedTransport()
+    let model = try await ready(transport, laterBriefs: [try brief([changed])])
+    let before = try hide(model)
+    transport.emit(try .threadUpdated(waiting(at: 3)))
+    try await waitUntil("read again") {
+      model.threads.first?.activity?.lastActivityAt == PhoneFixture.at(3) && model.isBriefCurrent("t1")
+    }
+    let now = try hide(model)
+    for previewed in [before, nil] {
+      let menu = try rowAnswers(model, previewed: previewed).menu
+      #expect(menu.map(\.button) == [allow, deny])
+      for answer in menu {
+        model.dismissCard(try listed(model))
+        answer.press()
+        try await waitUntil("the card") { showsCard(model) }
+        await drain()
+        #expect(transport.recorded(.requestRespond).isEmpty && words(model) == nil)
+      }
+      model.dismissCard(try listed(model))
+    }
+    transport.script(.requestRespond, [refusal, .hold])
+    try rowAnswers(model, previewed: now).menu[0].press()
+    try await waitUntil("the menu's answer") { words(model) == "The agent is not running." }
+    model.dismissCard(try listed(model))
+    try rowAnswers(model, previewed: nil).actions(open: {})[0].run()
+    try await waitUntil("VoiceOver's answer") { transport.heldCount(.requestRespond) == 1 }
+    #expect(try sent(transport).map(\.requestId) == ["r1", "r1"])
+    await model.disconnect()
+  }
+
+  @Test func anAnswerThatCannotArriveIsNotSent() async throws {
+    // The link is coming up, then is there again: nothing waited for it.
+    var transport = ScriptedTransport()
+    var model = try await ready(transport)
+    var drawn = try hide(model)
+    transport.emit(PhoneFixture.link(.connecting))
+    try await waitUntil("link down") { model.hubLinkPhase == .connecting }
+    #expect(SidebarCard.disables(allow, model: model))
+    await model.answerFromMenu(allow, drawn: drawn, held: false)
+    #expect(showsCard(model))
+    transport.emit(PhoneFixture.presence(online: true))
+    try await waitUntil("link up") { model.hubLinkPhase == .connected && isLive(model) }
+    await drain()
+    #expect(transport.recorded(.requestRespond).isEmpty)
+
+    // Its Mac has left the hub: the card offers Open, and the request is the same.
+    drawn = try hide(model)
+    transport.emit(try AdapterEvent.hostPresence(hosts: [], link: .connected))
+    try await waitUntil("no Mac") { model.hostPresence.isEmpty }
+    #expect(try content(model).buttons == [.open])
+    await model.answerFromMenu(allow, drawn: drawn, held: false)
+    #expect(transport.recorded(.requestRespond).isEmpty)
+    #expect(showsCard(model))
+    await model.disconnect()
+
+    // Its row moved and the brief is not read again yet.
+    transport = ScriptedTransport()
+    model = try await ready(transport, laterBriefs: [.hold])
+    drawn = try hide(model)
+    transport.emit(try .threadUpdated(waiting(at: 3)))
+    try await waitUntil("read held") { transport.heldCount(.threadBrief) == 1 }
+    model.dismissCard(try listed(model))
+    await model.answerFromMenu(allow, drawn: drawn, held: false)
+    #expect(transport.recorded(.requestRespond).isEmpty)
+    #expect(showsCard(model))
+    await model.disconnect()
+
+    // The Mac already has an answer, and the row has not followed.
+    transport = ScriptedTransport()
+    model = try await ready(transport)
+    drawn = try hide(model)
+    await answer(model, transport, try accepted())
+    #expect(!showsCard(model))
+    await model.answerFromMenu(deny, drawn: drawn, held: false)
+    #expect(transport.recorded(.requestRespond).count == 1)
+    #expect(showsCard(model))
+    #expect(words(model) == "Waiting for your Mac…")
+    await model.disconnect()
+  }
+
   // MARK: - Once
 
   @Test func anAcceptedAnswerKeepsItsCardClosed() async throws {
