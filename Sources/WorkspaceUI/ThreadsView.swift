@@ -382,12 +382,15 @@ private struct ThreadDock: View {
 
 /// What waits for the owner between the transcript and the composer. Its answers are held for a moment whenever
 /// the cards, the continuity banner or the error under them change (`AnswerHold`), as the thread list holds its
-/// cards'. A line under them that comes or goes, or a draft that grows, moves them by that much and holds nothing.
+/// cards'. A line under them that comes or goes, or a draft that grows, moves them by that much and holds nothing,
+/// unless a scroll around them then moves itself (`DockedScroll`).
 struct DockedCards: View {
   let model: WorkspaceModel
   let thread: ConversationThread
   let requests: [RuntimeRequest]
   @Environment(\.requestsRoom) private var requestsRoom
+  /// By the scroll around them all.
+  @Environment(\.answersHeld) private var heldAround
   @State private var hold = AnswerHoldBox(interval: AnswerHold.interval)
   /// The change whose hold has run out: set only to draw the cards again with their buttons live.
   @State private var holdEnded: Date?
@@ -436,7 +439,7 @@ struct DockedCards: View {
       .docked(
         all, answers: all.map { model.shownAnswerState(requestId: $0.id)?.label },
         continuity: thread.continuity, error: model.lastError))
-    return hold.holds
+    return hold.holds || heldAround
   }
 }
 

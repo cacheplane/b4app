@@ -72,6 +72,16 @@ import WorkspaceUI
     sync([Self.update("turns", turn, "updatedAt", .string(Timestamp.now()), seq: Self.asks)])
   }
 
+  /// The turn ends, and what the thread asks still waits.
+  func endTurn(of threadId: String) {
+    let turn = threadId.replacing("thread-", with: "state-turn-")
+    sync([
+      Self.update("turns", turn, "status", "terminal", seq: 1440),
+      Self.update("turns", turn, "outcome", "completed", seq: 1441),
+      Self.update("turns", turn, "updatedAt", .string(Timestamp.now()), seq: 1442),
+    ])
+  }
+
   /// The approval is answered elsewhere, and the thread asks to run `next`, another request, at once.
   func replaceAsk(with next: StoredChange) {
     sync([Self.update("runtimeRequests", "state-approval-thread-1", "state", "resolved", seq: 1420), next])

@@ -74,41 +74,82 @@ nonisolated struct DockedDrawing: Equatable {
     requests.first { $0.top < offset - 0.5 && $0.bottom > offset + 0.5 }
   }
 
-  /// The request is in view, with its first line or past it: its start has been seen.
-  func hasShownTheStart(of id: String) -> Bool {
-    requests.contains {
-      let top = max(offset, $0.list.lowerBound)
-      let bottom = min(offset + room, $0.list.upperBound)
-      let line = min(LLA.Metrics.control, (bottom - top) / 2)
-      return $0.id == id && top < bottom && $0.bottom > top + 0.5 && $0.top + line <= bottom + 0.5
-    }
+  /// The requests that are whole in view, or that fill it from their start or from further down, each as its own list
+  /// shows it. What another leaves room for the heading of is not one.
+  var shown: Set<String> {
+    Set(
+      requests.filter {
+        let top = max(offset, $0.list.lowerBound)
+        let bottom = min(offset + room, $0.list.upperBound)
+        let isWhole = $0.top >= top - 0.5 && $0.bottom <= bottom + 0.5
+        // The first has the list's margin over it.
+        let fills = $0.top <= top + LLA.Space.l + 0.5 && $0.bottom >= bottom - 0.5
+        return top < bottom && (isWhole || fills)
+      }.map(\.id))
   }
 
-  /// Where the scroll goes when this is drawn after `old`, so that no request's buttons are in view without its
-  /// words: to the top of the one the edge cuts. Nil leaves it alone: the edge cuts none, or the one it cut before,
-  /// which stands where it stood or has only got more or less room, or nothing changed but the offset, which is the
-  /// owner's own scrolling. A new error is gone to, over a request whose start had been seen. One that had not is
-  /// stopped at, with the error under it.
-  func next(after old: DockedDrawing) -> CGFloat? {
-    if let newError {
-      let error = min(newError, end)
-      guard let cut = cut(at: error), !old.hasShownTheStart(of: cut.id) else { return error }
-      return max(0, cut.top)
-    }
-    let sameContent = requests == old.requests && height == old.height
-    guard !sameContent || room != old.room else { return nil }
+  /// A move that is not the owner's.
+  enum Move: Equatable {
+    case goes(to: CGFloat)
+    /// It stood further down than there is anything now, and ends up at the end by itself.
+    case rests
+  }
+
+  /// What the scroll does when this is drawn after `old`, so that no request's buttons are in view without its words:
+  /// it goes to the top of the one the edge cuts. It stays where the edge cuts none, or one that it cut before, that
+  /// had been read (`DockedMemory`), and that stands where it stood or is as it was with only something else changed.
+  /// A change of the offset alone is the owner's own scrolling. A new error is gone to, unless that would cut a
+  /// request that had not been read: that one is stopped at, with the error under it.
+  func move(after old: DockedDrawing, read: Set<String>) -> Move? {
     // Where it stood. If it can stay, whatever the offset did in this pass is the owner's. If it cannot, it ends up
     // at the end. Past either end it only bounces.
     let stood = min(max(old.offset, 0), old.end)
-    let after = min(stood > end ? stood : max(offset, 0), end)
-    let before = stood > end ? stood : after
-    guard let cut = cut(at: after) else { return nil }
-    if let same = old.cut(at: before), same.id == cut.id,
-      sameContent || abs((same.top - before) - (cut.top - after)) <= 0.5
-    {
+    let rests = stood > end + 0.5
+    let after = rests ? end : min(max(offset, 0), end)
+    let before = rests ? stood : after
+    var goal: CGFloat?
+    if let newError {
+      let error = min(newError, end)
+      goal = cut(at: error).flatMap { read.contains($0.id) ? nil : $0.top } ?? error
+    } else if requests == old.requests, height == old.height, room == old.room {
       return nil
+    } else if let cut = cut(at: after) {
+      let was = old.cut(at: before)
+      let stands =
+        was.map {
+          $0.id == cut.id
+            && (requests == old.requests || abs(($0.top - before) - (cut.top - after)) <= 0.5)
+        } ?? false
+      if !stands || !read.contains(cut.id) { goal = cut.top }
     }
-    return max(0, cut.top)
+    if let goal = goal.map({ max(0, $0) }), abs(goal - after) > 0.5 { return .goes(to: goal) }
+    return rests ? .rests : nil
+  }
+}
+
+/// What a scroll around docked requests remembers from one drawing to the next.
+nonisolated struct DockedMemory: Equatable {
+  /// The requests that have ever been in view (`DockedDrawing.shown`).
+  private var seen: Set<String> = []
+  /// Those the owner had just read when this was drawn last: in view, or past their start with their words seen.
+  private var read: Set<String> = []
+  /// Where the scroll stood when it was sent somewhere else. What is laid out before it gets there is never on screen.
+  private var leaving: CGFloat?
+
+  /// What the scroll does now that `new` is drawn after `old`.
+  mutating func move(from old: DockedDrawing, to new: DockedDrawing) -> DockedDrawing.Move? {
+    if old.offset != leaving { leaving = nil }
+    // Nor has what came with a new error been read.
+    if old.newError == nil, leaving == nil {
+      read = old.shown
+      seen.formUnion(read)
+      if let cut = old.cut(at: min(max(old.offset, 0), old.end)), seen.contains(cut.id) {
+        read.insert(cut.id)
+      }
+    }
+    let move = new.move(after: old, read: read)
+    if case .goes = move { leaving = new.offset }
+    return move
   }
 }
 
@@ -126,16 +167,20 @@ private struct DockedFrames: PreferenceKey {
 }
 
 /// A scroll around docked requests. Whenever they are laid out anew it goes at once, by one rule
-/// (`DockedDrawing.next`), to where what a request asks is seen over its buttons.
+/// (`DockedDrawing.move`), to where what a request asks is seen over its buttons. A move of its own holds the answers
+/// in it for a second, since another request's may have come under the finger; the owner's scrolling holds nothing.
 struct DockedScroll<Content: View>: View {
   @ViewBuilder let content: Content
   @State private var position = ScrollPosition(edge: .top)
-  /// The last drawing before a new error's.
-  @State private var beforeError: DockedDrawing?
+  @State private var memory = DockedMemory()
+  /// Its last move of its own, for a second.
+  @State private var movedAt: Date?
+  @Environment(\.answersHeld) private var held
 
   var body: some View {
     ScrollView {
-      content.backgroundPreferenceValue(DockedFrames.self) { frames in
+      content.environment(\.answersHeld, held || movedAt != nil).backgroundPreferenceValue(DockedFrames.self)
+      { frames in
         // The requests, the room and the offset are read from one layout and come in one value, so nothing is
         // compared with where something was before.
         Color.clear.onGeometryChange(for: DockedDrawing.self) { place in
@@ -152,15 +197,24 @@ struct DockedScroll<Content: View>: View {
             newError: frames.first { $0.request == nil }.map { place[$0.bounds].minY },
             height: place.size.height, room: view.height, offset: view.minY)
         } action: { old, new in
+          var memory = memory
+          let move = memory.move(from: old, to: new)
+          // The owner's scrolling changes it a few times at most, and draws nothing again.
+          if memory != self.memory { self.memory = memory }
+          guard let move else { return }
+          movedAt = .now
           // By offset: going to a request by its id is lost when the list gets shorter than where it stood, and
           // moves only the innermost scroll.
-          if new.newError != nil, old.newError == nil { beforeError = old }
-          let last = new.newError == nil ? old : beforeError ?? old
-          if let next = new.next(after: last) { position.scrollTo(y: next) }
+          if case .goes(let to) = move { position.scrollTo(y: to) }
         }
       }
     }
     .scrollPosition($position)
+    .task(id: movedAt) {
+      guard movedAt != nil else { return }
+      try? await Task.sleep(for: .seconds(AnswerHold.interval))
+      if !Task.isCancelled { movedAt = nil }
+    }
     .transformAnchorPreference(key: DockedFrames.self, value: .bounds) { frames, view in
       for index in frames.indices where frames[index].list == nil { frames[index].list = view }
     }

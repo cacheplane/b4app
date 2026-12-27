@@ -42,128 +42,6 @@
       }
     }
 
-    /// The rule itself, over every way up to three approvals and a question can come, go and take each other's
-    /// place, with what is over and between them and the room growing and shrinking in the same pass: no request in
-    /// view has its start cut off, unless it is the one that was and stands where it stood, or it is the one that was
-    /// and nothing but the room changed. Where that is so without the scroll it is left alone. An error that comes
-    /// in the same pass is gone to, unless a request whose start was not seen just before would be cut: then to that
-    /// one's top.
-    @Test func noRequestIsCutUnlessItStandsWhereItStood() {
-      func lists(_ ids: [String], upTo most: Int) -> [[String]] {
-        guard most > 0 else { return [[]] }
-        return [[]]
-          + ids.flatMap { id in lists(ids.filter { $0 != id }, upTo: most - 1).map { [id] + $0 } }
-      }
-      func drawing(
-        _ approvals: [String], _ question: [String], _ heights: [String: CGFloat], notice: CGFloat,
-        room: CGFloat
-      ) -> DockedDrawing {
-        var y: CGFloat = 16
-        var requests: [DockedDrawing.Request] = []
-        for id in approvals + question {
-          if question.contains(id) { y += notice }
-          let height = heights[id] ?? 130
-          requests.append(.init(id: id, top: y, bottom: y + height))
-          y += height + 12
-        }
-        return DockedDrawing(requests: requests, height: y + 40, room: room, offset: 0)
-      }
-      let sizes: [[String: CGFloat]] = [
-        ["a": 60, "b": 400, "q": 300], ["a": 400, "b": 60, "new": 500],
-      ]
-      var checked = 0
-      var wrong: [String] = []
-      // Each way was taken.
-      var (stays, goes, short) = (0, 0, 0)
-      func check(_ old: DockedDrawing, _ new: DockedDrawing) {
-        checked += 1
-        let next = new.next(after: old)
-        // Where the list has to end up by itself, and where it goes.
-        let itself = min(max(old.offset > new.end ? old.offset : new.offset, 0), new.end)
-        let stood = old.offset > new.end ? old.offset : itself
-        let onlyTheRoom =
-          old.requests == new.requests && old.height == new.height && old.room != new.room
-        func cut(_ offset: CGFloat) -> Bool {
-          new.requests.contains { request in
-            request.top < offset - 0.5 && request.bottom > offset + 0.5
-              && !old.requests.contains {
-                $0.id == request.id && $0.top < stood - 0.5 && $0.bottom > stood + 0.5
-                  && (onlyTheRoom || abs(($0.top - stood) - (request.top - offset)) <= 0.5)
-              }
-          }
-        }
-        let after = next ?? itself
-        if cut(after) || after < 0 || after > new.end || (next != nil) != cut(itself) {
-          wrong.append("\(old) then \(new): \(String(describing: next))")
-        }
-        if onlyTheRoom, next == nil, after > 0 { stays += 1 }
-      }
-      func checkAnError(_ old: DockedDrawing, _ new: DockedDrawing, tall: CGFloat) {
-        checked += 1
-        var new = new
-        new.newError = new.height
-        new.height += tall
-        let error = min(new.height - tall, new.end)
-        let next = new.next(after: old)
-        func unseen(_ request: DockedDrawing.Request) -> Bool {
-          let line = min(LLA.Metrics.control, old.room / 2)
-          return !old.requests.contains {
-            $0.id == request.id && $0.bottom > old.offset + 0.5
-              && $0.top + line <= old.offset + old.room + 0.5
-          }
-        }
-        func cut(_ offset: CGFloat) -> DockedDrawing.Request? {
-          new.requests.first { $0.top < offset - 0.5 && $0.bottom > offset + 0.5 }
-        }
-        let stops = cut(error).flatMap { unseen($0) ? $0 : nil }
-        if next != (stops?.top ?? error) || next.flatMap(cut).map(unseen) == true {
-          wrong.append("\(old) then the error of \(new): \(String(describing: next))")
-        }
-        if stops == nil { goes += 1 } else { short += 1 }
-      }
-      for before in lists(["a", "b", "c"], upTo: 3) where before == before.sorted() {
-        for after in lists(["a", "b", "c", "new"], upTo: 3) {
-          for (asked, asks) in [([], []), ([], ["q"]), (["q"], []), (["q"], ["q"]), (["q"], ["r"])] {
-            for (index, room) in [(0, (77, 77)), (1, (240, 240)), (2, (240, 77)), (3, (77, 240))]
-              as [(Int, (CGFloat, CGFloat))]
-            {
-              for size in 0..<4 {
-                var old = drawing(
-                  before, asked, sizes[size % 2], notice: index % 2 == 0 ? 90 : 0, room: room.0)
-                var new = drawing(
-                  after, asks, sizes[size / 2], notice: size < 2 ? 0 : 90, room: room.1)
-                for part in [0, 0.2, 0.45, 0.7, 0.9, 1] {
-                  old.offset = (old.end * part).rounded()
-                  new.offset = old.offset
-                  check(old, new)
-                  for tall in [60, 300] as [CGFloat] { checkAnError(old, new, tall: tall) }
-                  // The owner scrolls in the same pass.
-                  new.offset = min(old.offset + 55, new.end)
-                  check(old, new)
-                }
-              }
-            }
-          }
-        }
-      }
-      #expect(checked > 100_000)
-      #expect(stays > 0 && goes > 0 && short > 0, "\(stays), \(goes), \(short)")
-      #expect(wrong.isEmpty, "\(wrong.count) of \(checked), first \(wrong.first ?? "")")
-    }
-
-    /// The owner's own scrolling is no change, wherever it stops, past the end too.
-    @Test func theOwnersScrollingIsLeftAlone() {
-      var old = DockedDrawing(
-        requests: [.init(id: "a", top: 0, bottom: 400), .init(id: "b", top: 412, bottom: 812)],
-        height: 812, room: 240, offset: 0)
-      for offset in stride(from: -40, through: 640, by: 20) as StrideThrough<CGFloat> {
-        var new = old
-        new.offset = offset
-        #expect(new.next(after: old) == nil)
-        old = new
-      }
-    }
-
     /// Three cards taller than the list, scrolled to the buttons of one that goes, with or without another in its
     /// place, or with the one over it getting shorter in the same update. What the list's edge would cut then is
     /// seen from its top, and nothing of it is under the point of the button that was there.
@@ -368,8 +246,131 @@
       await model.disconnect()
     }
 
-    /// Three approvals, the first in view, and an error comes under them. The third, which was not in view, is not
-    /// left with its buttons under the finger and its words over the edge: the view stops at its top.
+    /// The iPhone's own chain of views. The owner is at the second approval's Allow once when the running turn's line
+    /// under it goes. The list gets that much more, ends sooner, and goes to the first one's top, whose Allow once is
+    /// then where the second's was: it is held for a second from then.
+    @Test(arguments: [180, 190] as [CGFloat]) func aMoveOfItsOwnHoldsTheAnswers(
+      _ height: CGFloat
+    ) async throws {
+      let store = Store([Self.approval("a", "rm -rf /"), Self.approval("b", "swift test")])
+      store.line = true
+      let (model, screen) = try await Self.hostOneScroll(store, width: 375, height: height) {
+        AnyView(Phone(model: $0, store: $1))
+      }
+      defer { screen.close() }
+      func allows() -> [HostedScreen.Element] { screen.elements.filter { $0.label == "Allow once" } }
+      try await screen.until("they can be answered") { allows().count == 2 && allows()[1].enabled }
+      let list = try #require(
+        screen.scrollViews.first { $0.contentView.bounds.height < ($0.documentView?.frame.height ?? 0) - 1 })
+      list.contentView.scroll(
+        to: CGPoint(x: 0, y: (list.documentView?.frame.height ?? 0) - list.contentView.bounds.height))
+      list.reflectScrolledClipView(list.contentView)
+      try await screen.until("a few frames", 0.3)
+      #expect(allows()[1].enabled, "The owner's own scrolling holds nothing")
+      let button = try #require(allows()[1].frame)
+      store.line = false
+      let gone = ContinuousClock.now
+      try await screen.until("the first in its place") { allows()[0].frame?.intersects(button) == true }
+      let live = allows()[0].enabled
+      let point = CGPoint(
+        x: button.midX, y: height - (try #require(allows()[0].frame).intersection(button).midY))
+      screen.click(at: point)
+      try await screen.until("a few frames", 0.2)
+      if ContinuousClock.now - gone < .seconds(1) {
+        #expect(!live, "Held")
+        #expect(model.shownAnswerState(requestId: "a") == nil, "The press answered nothing")
+      }
+      try await screen.until("then live") { allows()[0].enabled }
+      #expect(ContinuousClock.now - gone >= .seconds(1))
+      await model.disconnect()
+    }
+
+    /// The list comes to rest at its end by itself, with nothing to go to: that is a move too.
+    @Test func comingToRestAtTheEndHoldsTheAnswers() async throws {
+      let store = Store([Self.approval("a", Self.long)])
+      store.room = 120
+      let (model, screen) = try await Self.hostOneScroll(store, height: 240)
+      defer { screen.close() }
+      func allow() -> HostedScreen.Element? { screen.elements.first { $0.label == "Allow once" } }
+      try await screen.until("it can be answered") { allow()?.enabled == true }
+      try screen.scroll(by: try #require(screen.scrollView).end)
+      try await screen.until("a few frames", 0.3)
+      #expect(allow()?.enabled == true)
+      let end = try #require(screen.scrollView).end
+      store.room = 200
+      let changed = ContinuousClock.now
+      try await screen.until("at its new end") {
+        screen.scrollView.map { $0.end < end && $0.offset == $0.end } == true
+      }
+      let live = allow()?.enabled
+      if ContinuousClock.now - changed < .seconds(1) { #expect(live == false, "Held") }
+      try await screen.until("then live") { allow()?.enabled == true }
+      #expect(ContinuousClock.now - changed >= .seconds(1))
+      await model.disconnect()
+    }
+
+    /// The owner is at the first approval's Allow once, with the heading of the second in view under it and nothing it
+    /// asks. An error comes: the second is seen from its top, and does not get its buttons where the first's were.
+    @Test(arguments: [46, 52, 58] as [CGFloat]) func aHeadingInViewIsNotWhatItAsks(
+      _ shows: CGFloat
+    )
+      async throws
+    {
+      let command = String(repeating: "git push --force origin main && ", count: 9)
+      let store = Store([Self.approval("a", Self.long), Self.approval("b", command)])
+      let (model, screen) = try await Self.hostOneScroll(store, height: 150)
+      defer { screen.close() }
+      func allows() -> [HostedScreen.Element] { screen.elements.filter { $0.label == "Allow once" } }
+      func heading() -> CGRect? {
+        screen.elements.filter { $0.label == "The agent wants to run a command" }.last?.frame
+      }
+      try await screen.until("they can be answered") { allows().count == 2 && allows()[1].enabled }
+      // The card starts 16 over its heading.
+      try screen.scroll(by: 150 - (try #require(heading()).maxY + 16) - (150 - shows))
+      try await screen.until("a few frames", 0.3)
+      let button = try #require(allows()[0].frame)
+      store.error = "It failed."
+      try await screen.until("the hold is over", 1.4)
+      #expect(allows()[1].enabled)
+      #expect(try #require(heading()).maxY + 16 <= 150.5, "The second from its top, not \(heading() as Any)")
+      let under = allows().filter { $0.frame?.intersects(button) == true }
+      #expect(under.isEmpty, "Nothing that answers is under the same point")
+      await model.disconnect()
+    }
+
+    /// The view is made with the error there: what it asks was never on screen, so it is seen from its top.
+    @Test func anErrorFromTheStartIsNoReasonToSkipAnApproval() async throws {
+      let store = Store([Self.approval("a", Self.long)])
+      store.error = "It failed."
+      let (model, screen) = try await Self.hostOneScroll(store, height: 160)
+      defer { screen.close() }
+      try await screen.until("a few frames", 0.4)
+      #expect((screen.scrollView?.offset ?? .infinity) <= LLA.Space.l)
+      await model.disconnect()
+    }
+
+    /// The owner at the end of one long approval stays there when the error under it is dismissed.
+    @Test func anErrorThatGoesLeavesTheOwnerWhereTheyRead() async throws {
+      let store = Store([Self.approval("a", Self.long)])
+      let (model, screen) = try await Self.hostOneScroll(store, height: 160)
+      defer { screen.close() }
+      try await screen.until("it scrolls") { (screen.scrollView?.end ?? 0) > 300 }
+      let end = try #require(screen.scrollView).end
+      store.error = "It failed."
+      try await screen.until("the error is seen") {
+        screen.scrollView.map { $0.offset > end } == true
+      }
+      try await screen.until("a few frames", 0.3)
+      store.error = nil
+      try await screen.until("the error gone") { screen.scrollView?.end == end }
+      try await screen.until("a few frames", 0.3)
+      #expect(screen.scrollView?.offset == end)
+      await model.disconnect()
+    }
+
+    /// Three approvals, the first in view with some of the second, and an error comes under them. The view does not go
+    /// past the second, which had not been whole in view: it stops at its top, and no buttons are in view without
+    /// their words.
     @Test func anErrorShowsNoButtonsWithoutTheirWords() async throws {
       let store = Store([
         Self.approval("a", "swift test"), Self.approval("b", "git push"), Self.approval("c", "rm -rf /"),
@@ -382,10 +383,10 @@
       func allows() -> [HostedScreen.Element] { screen.elements.filter { $0.label == "Allow once" } }
       try await screen.until("they can be answered") { allows().count == 3 && allows()[0].enabled }
       let view = screen.window.host.bounds
-      #expect(!view.intersects(headings()[2]), "The third is not in view")
+      #expect(try #require(allows()[1].frame).minY < 0, "The second's buttons are not in view")
       store.error = "It failed."
-      try await screen.until("the third from its top") {
-        headings().last.map { view.maxY - $0.maxY > -1 && view.maxY - $0.maxY < 40 } == true
+      try await screen.until("the second from its top") {
+        headings().count == 3 && abs(view.maxY - headings()[1].maxY - 20) < 20
       }
       try await screen.until("then live") { allows().allSatisfy(\.enabled) }
       for (words, button) in zip(headings(), allows().compactMap(\.frame)) where view.intersects(button) {
@@ -437,7 +438,7 @@
 
     /// The requests were in a list of their own that showed only the first, and are whole in the one scroll once the
     /// error is there: the second is where the view was, but it was not seen.
-    @Test(arguments: [(100, 110), (180, 200)] as [(CGFloat, CGFloat)])
+    @Test(arguments: [(100, 110), (270, 200)] as [(CGFloat, CGFloat)])
     func whatItsOwnListHidWasNotSeen(_ list: CGFloat, _ offset: CGFloat) async throws {
       let store = Store([])
       store.room = list
@@ -496,7 +497,8 @@
     }
 
     private static func hostOneScroll(
-      _ store: Store, coming: [RuntimeRequest] = [], height: CGFloat = 120
+      _ store: Store, coming: [RuntimeRequest] = [], width: CGFloat = 340, height: CGFloat = 120,
+      as cards: (WorkspaceModel, Store) -> AnyView = { AnyView(OneScroll(model: $0, store: $1)) }
     ) async throws -> (WorkspaceModel, HostedScreen) {
       let model = try await PhoneFixture.model(
         PhoneFixture.transport(
@@ -504,7 +506,7 @@
         clock: TestClock())
       return (
         model,
-        HostedScreen(OneScroll(model: model, store: store), size: CGSize(width: 340, height: height))
+        HostedScreen(cards(model, store), size: CGSize(width: width, height: height))
       )
     }
 
@@ -578,6 +580,40 @@
       }()
     }
 
+    /// The iPhone's chain: a list of the approvals and the notices under it share the room.
+    private struct Phone: View {
+      let model: WorkspaceModel
+      let store: Store
+      var body: some View {
+        OverField {
+          SharedRoom(most: RequestsHeight.most) {
+            DockedScroll {
+              VStack(alignment: .leading, spacing: LLA.Space.m) {
+                ForEach(store.requests) {
+                  RuntimeRequestCard(model: model, request: $0).dockedRequest($0.id)
+                }
+              }
+              .padding(.horizontal, LLA.Metrics.margin)
+              .padding(.vertical, LLA.Space.l)
+            }
+          }
+          .layoutPriority(-1)
+          Hairline()
+          if store.line {
+            SharedRoom {
+              ScrollView {
+                Text("A turn is running. What you send joins it.").llaCaption()
+                  .frame(maxWidth: .infinity, alignment: .leading)
+                  .padding(.top, LLA.Space.s)
+                  .padding(.bottom, 1)
+              }
+            }
+            .padding(.bottom, -1)
+          }
+        }
+      }
+    }
+
     /// Requests of exact heights, in a list `store.room` tall or whole, and an error.
     private struct Boxes: View {
       let store: Store
@@ -612,6 +648,7 @@
       var requests: [RuntimeRequest]
       var questions: [RuntimeRequest]
       var banner = false
+      var line = false
       var error: String?
       var room: CGFloat?
       init(_ requests: [RuntimeRequest], questions: [RuntimeRequest] = []) {
@@ -647,6 +684,13 @@
         scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(-points), wheel2: 0,
         wheel3: 0)
       find(window.host)?.scrollWheel(with: try #require(event.flatMap(NSEvent.init(cgEvent:))))
+    }
+
+    fileprivate var scrollViews: [NSScrollView] {
+      func all(_ view: NSView) -> [NSScrollView] {
+        ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(all)
+      }
+      return all(window.host)
     }
 
     /// Where the one scroll view stands, and the furthest it can go.

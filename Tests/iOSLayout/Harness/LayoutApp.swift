@@ -647,6 +647,7 @@ struct LayoutApp: App {
           listen("replace-ask") { mac.replaceAsk(with: nextAsk) }
           listen("ask-over-question") { mac.askOverQuestion(askOverQuestion, answered: false) }
           listen("ask-for-question") { mac.askOverQuestion(askOverQuestion, answered: true) }
+          listen("end-turn") { mac.endTurn(of: "thread-1") }
           listen("grow-ask") { mac.ask(long: true) }
           listen("shrink-ask") { mac.ask(long: false) }
           await relay.start()

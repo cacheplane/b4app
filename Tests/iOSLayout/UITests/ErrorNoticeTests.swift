@@ -443,6 +443,54 @@ final class ErrorNoticeTests: XCTestCase {
     }
   }
 
+  /// The owner is at the second approval's Allow once when the running turn's line under it goes. The list gets that
+  /// much more, ends sooner and goes to the first one's top, whose Allow once may be under the same finger: it is
+  /// held for a second from then.
+  @MainActor func testALineThatGoesPutsNoLiveAnswerUnderTheFinger() {
+    let name = "line-goes"
+    let app = launch(
+      "L", shorter: 82,
+      extra: [
+        "LAYOUT_SCREEN": "states", "LAYOUT_OPEN_AT_LAUNCH": "thread-1", "LAYOUT_MORE_ASKS": "1",
+        "LAYOUT_ANSWER": "accept-only",
+      ])
+    defer { app.terminate() }
+    XCTAssertTrue(app.navigationBars.staticTexts["Fix the login bug"].appears(within: 60), name)
+    element(app, "composer").tap()
+    XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "\(name): the keyboard")
+    _ = settledFrame(element(app, "composer"))
+    let list = settledFrame(element(app, "runtime-requests"))
+    let allows = app.buttons.matching(identifier: "allow-once")
+    let (first, second) = (allows.element(boundBy: 0), allows.element(boundBy: 1))
+    XCTAssertTrue(reach(second, in: list, app), "\(name): the second's Allow once in \(list)")
+    drag(app, in: list, by: -list.height * 0.45, times: 2)
+    wait(
+      for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: second)], timeout: 30)
+    let button = settledFrame(second)
+    let point = app.coordinate(withNormalizedOffset: .zero)
+      .withOffset(CGVector(dx: button.midX, dy: button.midY))
+    _ = shot(app, "\(name)-before")
+    let posted = Date.now
+    XCTAssertEqual(notify_post("com.cacheplane.b4app.layout.end-turn"), 0)
+    while Date.now.timeIntervalSince(posted) < 10, first.frame.minY < list.minY {}
+    let live = first.isEnabled
+    let read = Date.now.timeIntervalSince(posted)
+    point.tap()
+    let tapped = Date.now.timeIntervalSince(posted)
+    XCTContext.runActivity(
+      named:
+        "\(name): \(first.frame) for \(button), \(live ? "live" : "held") \(read) s after, tapped by \(tapped) s"
+    ) { _ in }
+    _ = shot(app, "\(name)-after")
+    XCTAssertGreaterThanOrEqual(first.frame.minY, list.minY - 30, "\(name): the first is seen")
+    // A second from the move, which came after the post.
+    if read < 1 { XCTAssertFalse(live, "\(name): held") }
+    if tapped < 1 {
+      XCTAssertFalse(element(app, "answer-state").exists, "\(name): the touch answered nothing")
+    }
+    wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: first)], timeout: 30)
+  }
+
   /// Two approvals and a question are in the one scroll, the first in view, when an error comes under them all. The
   /// question was not in view: the way to the error stops at its top, with the error one scroll away.
   @MainActor func testAnErrorShowsNoButtonsWithoutTheirWords() {
