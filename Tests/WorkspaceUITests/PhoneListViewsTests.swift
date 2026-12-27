@@ -129,7 +129,11 @@
       }
       defer { model.now = { fixed } }
       let screen = HostedScreen(
-        onPhone(view.environment(\.listPresence, presence)), size: CGSize(width: 390, height: 300))
+        onPhone(
+          view.environment(\.listPresence, presence)
+            // Many of a covered list's minutes pass in here, as one can on a slow machine: none may count.
+            .environment(\.listMinute, presence.covered ? 0.01 : 60)),
+        size: CGSize(width: 390, height: 300))
       defer { screen.close() }
       func settle() async throws {
         var turns = 0
@@ -173,6 +177,111 @@
       #expect(try await redraws(ListPresence()) > 0)
       #expect(try await redraws(ListPresence(active: false)) > 0)
       #expect(try await redraws(CoveredCard.covered) == 0)
+    }
+
+    /// The times are read again each minute while the list shows, the app in front or not, never under a
+    /// thread, and again once the list is back.
+    @Test(arguments: ["thread-card", "thread-row", "environment-header"])
+    func aCoveredListsTimesWaitForItsReturn(_ id: String) async throws {
+      let model = try await ListFixture.model()
+      let counted = Self.countsReads(of: model)
+      let shown = CoveredCard()
+      shown.minute = 0.01
+      let screen = HostedScreen(
+        Self.onPhone(try Self.timed(id, in: model, shown: shown)), size: CGSize(width: 390, height: 300))
+      defer { screen.close() }
+      func ticks(_ what: String) async throws {
+        let first = counted.count
+        try await screen.until(what) { counted.count >= first + 5 }
+      }
+      try await screen.until("the view") { screen.has(id) }
+      try await ticks("minutes with the list in front")
+      shown.presence = ListPresence(active: false)
+      try await ticks("minutes with the app away")
+
+      shown.presence = CoveredCard.covered
+      try await Self.settle(screen)
+      let covered = counted.count
+      let start = ContinuousClock.now
+      try await screen.until("thirty minutes") { .now - start > .milliseconds(300) }
+      #expect(counted.count == covered)
+
+      shown.presence = ListPresence(since: Date())
+      try await ticks("minutes with the list back")
+      await model.disconnect()
+    }
+
+    /// The list's return reads the times at once: the next minute is an hour away here.
+    @Test(arguments: ["thread-card", "thread-row", "environment-header"])
+    func aReturningListReadsItsTimesAtOnce(_ id: String) async throws {
+      let model = try await ListFixture.model()
+      let counted = Self.countsReads(of: model)
+      let shown = CoveredCard()
+      shown.minute = 3600
+      shown.presence = CoveredCard.covered
+      let screen = HostedScreen(
+        Self.onPhone(try Self.timed(id, in: model, shown: shown)), size: CGSize(width: 390, height: 300))
+      defer { screen.close() }
+      try await screen.until("the view") { screen.has(id) }
+      try await Self.settle(screen)
+      let covered = counted.count
+      shown.presence = ListPresence(since: Date())
+      try await screen.until("the time") { counted.count > covered }
+      await model.disconnect()
+    }
+
+    /// Covering a list and coming back keeps what it draws: the same views, with their state.
+    @Test func whatDrawsATimeStaysTheSameViewUnderAThread() async throws {
+      let shown = CoveredCard()
+      let appeared = Counter()
+      let drawn = Counter()
+      let screen = HostedScreen(
+        Self.onPhone(
+          ListProbe(shown: shown) {
+            DrawsTime {
+              drawn.add()
+              return Text("4m").onAppear { appeared.add() }
+            }
+          }), size: CGSize(width: 390, height: 44))
+      defer { screen.close() }
+      try await screen.until("the time") { appeared.count == 1 }
+      for presence in [CoveredCard.covered, ListPresence(since: Date())] {
+        let before = drawn.count
+        shown.presence = presence
+        try await screen.until("another drawing") { drawn.count > before }
+        try await Self.settle(screen)
+      }
+      #expect(appeared.count == 1)
+    }
+
+    private static func countsReads(of model: WorkspaceModel) -> Counter {
+      let fixed = model.now()
+      let counted = Counter()
+      model.now = {
+        counted.add()
+        return fixed
+      }
+      return counted
+    }
+
+    /// The part of the list `id` names, one that draws a time, in the list `shown` describes.
+    private static func timed(
+      _ id: String, in model: WorkspaceModel, shown: CoveredCard
+    ) throws -> some View {
+      let asks = try thread("asks", in: model)
+      return ListProbe(shown: shown) {
+        switch id {
+        case "thread-card":
+          SidebarCard(model: model, thread: asks, project: nil, content: .fallback(reason: "Waiting"))
+        case "thread-row": SidebarRow(model: model, thread: asks)
+        default:
+          EnvironmentHeading(
+            model: model,
+            group: ListLayout.Group(id: "p", title: "Docs", environmentId: "p", threads: [asks]),
+            isCollapsed: true, rollup: SidebarLayout.Rollup(thread: asks, state: .reply, needsOwner: true)
+          ) {}
+        }
+      }
     }
 
     /// A covered card keeps the face it had, whether or not the list gives it content, and shows what
@@ -890,6 +999,221 @@
       await model.disconnect()
     }
 
+    // MARK: A held row's preview
+
+    /// Stores a brief of `thread` as a read of its details would.
+    private static func store(
+      _ thread: ConversationThread, in model: WorkspaceModel, requests: [RuntimeRequest] = [],
+      excerpt: String? = nil
+    ) {
+      model.recordRequestTargets(of: thread.id, from: requests)
+      model.briefs[thread.id] = StoredBrief(
+        requests: requests, key: BriefKey(lastActivityAt: thread.activity?.lastActivityAt, epoch: 0),
+        details: BriefDetails(turn: nil, steps: [], excerpt: excerpt))
+    }
+
+    /// A model whose own reads never answer, so none takes the place of a brief a test stores.
+    private static func unread(extra: [ConversationThread] = []) async throws -> WorkspaceModel {
+      let transport = ScriptedTransport()
+      transport.script(.threadBrief, Array(repeating: .hold, count: 8))
+      return try await ListFixture.model(transport, extra: extra)
+    }
+
+    /// The row's preview as the row gives it, at an iPhone's width.
+    private static func preview(_ model: WorkspaceModel, _ thread: ConversationThread) -> SidebarPreview {
+      let columns = phone.previewColumns(listWidth: 402, scale: 1)
+      let held = HeldRow(model: model, thread: thread, columns: columns)
+      return SidebarPreview(
+        model: model, thread: thread, held: held, width: 370, columns: columns)
+    }
+
+    /// The preview's height, read as it is laid out.
+    private final class Laid { var height: CGFloat = 0 }
+
+    private static func open(_ preview: SidebarPreview, _ laid: Laid) -> HostedScreen {
+      HostedScreen(
+        preview.onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { laid.height = $0 },
+        size: CGSize(width: 402, height: 400))
+    }
+
+    private static func says(_ screen: HostedScreen, _ words: String) -> Bool {
+      screen.elements.contains { $0.label == words }
+    }
+
+    private static let long = String(repeating: "The reply goes on and on. ", count: 16)
+
+    /// The status, the title and the project's line take 16, 25 and 24 pt inside 16 on each side; four
+    /// lines of a reply take 84 more, 181 in all, and one 24.
+    @Test func aPreviewKeepsTheHeightItOpensWith() async throws {
+      for words in ["One line.", Self.long] {
+        let model = try await Self.unread()
+        let thread = try Self.thread("unread", in: model)
+        let laid = Laid()
+        let screen = Self.open(Self.preview(model, thread), laid)
+        try await screen.until("the preview") { Self.says(screen, "Hub retention question") }
+        #expect(abs(laid.height - 181) < 0.1)
+        Self.store(thread, in: model, excerpt: words)
+        try await screen.until("the words") { Self.says(screen, words) }
+        try await Self.settle(screen)
+        #expect(abs(laid.height - 181) < 0.1, "\(words)")
+        screen.close()
+        await model.disconnect()
+      }
+      let model = try await Self.unread()
+      let thread = try Self.thread("unread", in: model)
+      Self.store(thread, in: model, excerpt: "One line.")
+      let laid = Laid()
+      let screen = Self.open(Self.preview(model, thread), laid)
+      defer { screen.close() }
+      try await screen.until("the words") { Self.says(screen, "One line.") }
+      #expect(abs(laid.height - 121) < 0.1)
+      await model.disconnect()
+    }
+
+    @Test func aPreviewIgnoresWhatComesAfterItsWords() async throws {
+      for readBefore in [true, false] {
+        let model = try await Self.unread()
+        let thread = try Self.thread("unread", in: model)
+        if readBefore { Self.store(thread, in: model, excerpt: "The first.") }
+        let screen = Self.open(Self.preview(model, thread), Laid())
+        if !readBefore {
+          try await screen.until("the preview") { Self.says(screen, "Hub retention question") }
+          Self.store(thread, in: model, excerpt: "The first.")
+        }
+        try await screen.until("the words") { Self.says(screen, "The first.") }
+        Self.store(thread, in: model, excerpt: "The second.")
+        try await Self.settle(screen)
+        #expect(Self.says(screen, "The first.") && !Self.says(screen, "The second."))
+        screen.close()
+        await model.disconnect()
+      }
+    }
+
+    /// A preview that is open wants its thread's details, and lets go of them as it closes.
+    @Test func aPreviewPeeksWhileItIsOpen() async throws {
+      let model = try await Self.unread()
+      let thread = try Self.thread("unread", in: model)
+      let shown = CoveredCard()
+      let preview = Self.preview(model, thread)
+      let screen = HostedScreen(
+        PreviewProbe(preview: preview, shown: shown), size: CGSize(width: 402, height: 400))
+      defer { screen.close() }
+      try await screen.until("the peek") { model.isPeeked(thread.id) }
+      shown.presence = CoveredCard.covered
+      try await screen.until("its end") { !model.isPeeked(thread.id) }
+      await model.disconnect()
+    }
+
+    /// A preview notes the answers to what it opened with, which a later pass of its row does not change; a
+    /// row under a thread has worked none out, so its preview notes none.
+    @Test func aPreviewNotesWhatItOpenedWith() async throws {
+      let model = try await Self.unread(extra: [ListFixture.approving])
+      let thread = try Self.thread("approving", in: model)
+      func held(_ command: String) -> HeldRow {
+        Self.store(
+          thread, in: model,
+          requests: [
+            RuntimeRequest(
+              id: "r1", nativeRequestId: "n-r1", threadId: thread.id, adapterGeneration: 1,
+              kind: .commandApproval, state: .pending,
+              payload: ["answerable": true, "request": ["command": .string(command)]],
+              createdAt: ListFixture.stamp(56), updatedAt: ListFixture.stamp(56))
+          ])
+        model.dismissCard(thread)
+        return HeldRow(model: model, thread: thread, columns: 32)
+      }
+      let previewed = PreviewedAnswers()
+      let opened = held("npm test")
+      let row = HeldProbe.Row(held: opened)
+      let screen = HostedScreen(
+        HeldProbe(model: model, thread: thread, row: row, previewed: previewed),
+        size: CGSize(width: 402, height: 400))
+      let first = try #require(row.held?.answers)
+      try await screen.until("the preview") { Self.says(screen, "npm test") }
+      #expect(previewed.speaks(for: first))
+      row.held = held("rm -r build")
+      try await Self.settle(screen)
+      let second = try #require(row.held?.answers)
+      #expect(Self.says(screen, "npm test") && !previewed.speaks(for: second))
+      screen.close()
+
+      // Were the system to open it again over what it first opened with, which no host here does.
+      let (drawn, answers) = SidebarPreview.drawn(opened: opened, held: row.held) { held("ls") }
+      #expect(drawn.answers == first && answers == first)
+
+      let next = HostedScreen(
+        HeldProbe(model: model, thread: thread, row: row, previewed: previewed),
+        size: CGSize(width: 402, height: 400))
+      try await next.until("the next preview") { Self.says(next, "rm -r build") }
+      #expect(previewed.speaks(for: second))
+      next.close()
+
+      let covered = HostedScreen(
+        HeldProbe(model: model, thread: thread, row: .init(held: nil), previewed: previewed),
+        size: CGSize(width: 402, height: 400))
+      try await covered.until("a covered row's") { Self.says(covered, "rm -r build") }
+      #expect(!previewed.speaks(for: second))
+      covered.close()
+      await model.disconnect()
+    }
+
+    /// The menu's answers are to the very command the preview draws whole, at every width: the same
+    /// columns go to both.
+    @Test func aHeldRowOffersWhatItsPreviewSays() async throws {
+      let model = try await Self.unread(extra: [ListFixture.approving])
+      let thread = try Self.thread("approving", in: model)
+      Self.store(
+        thread, in: model,
+        requests: [
+          RuntimeRequest(
+            id: "r1", nativeRequestId: "n-r1", threadId: thread.id, adapterGeneration: 1,
+            kind: .commandApproval, state: .pending,
+            payload: ["answerable": true, "request": ["command": "npm run deploy --workspace site"]],
+            createdAt: ListFixture.stamp(56), updatedAt: ListFixture.stamp(56))
+        ])
+      model.dismissCard(thread)
+      var offered: Set<Bool> = []
+      for columns in [8, 16, 24, 32] {
+        let held = HeldRow(model: model, thread: thread, columns: columns)
+        let ask = try #require(held.ask)
+        let answers = try #require(held.answers)
+        #expect(ask.columns == columns && answers.content == ask)
+        #expect(answers.buttons.contains(Self.allow) == (ask.chipLines != nil))
+        offered.insert(answers.buttons.contains(Self.allow))
+      }
+      #expect(offered == [true, false])
+      await model.disconnect()
+    }
+
+    /// On a phone held sideways the system gives a preview about three quarters of what it asks for: all
+    /// of it is drawn there, smaller, and none is cut.
+    @Test func aPreviewWithLessRoomIsDrawnWhole() throws {
+      let drawn = DrawnWhole {
+        ZStack {
+          LLA.Color.bg
+          HStack {
+            LLA.Color.ink.frame(width: 4)
+            Spacer()
+            LLA.Color.ink.frame(width: 4)
+          }
+          .padding(.horizontal, 20)
+        }
+        .frame(width: 370, height: 188)
+      }
+      let sizes: [(room: CGSize, ink: ClosedRange<CGFloat>)] = [
+        (CGSize(width: 370, height: 188), 20...350), (CGSize(width: 281, height: 143), 15.2...265.8),
+        (CGSize(width: 370, height: 94), 102.5...267.5), (CGSize(width: 500, height: 400), 85...415),
+      ]
+      for (room, ink) in sizes {
+        let found = try #require(
+          SidebarPixels.inkColumns(
+            of: drawn.frame(width: room.width, height: room.height).background(LLA.Color.bg),
+            in: CGRect(origin: .zero, size: room)))
+        #expect(abs(found.lowerBound - ink.lowerBound) <= 1, "\(room): \(found)")
+        #expect(abs(found.upperBound - ink.upperBound) <= 1, "\(room): \(found)")
+      }
+    }
+
     // MARK: The largest text
 
     /// At an accessibility size the tiles are full-width lines, one under another, with the count at the
@@ -963,14 +1287,44 @@
   /// How often the model's time was read.
   private final class Counter: Sendable {
     let reads = Mutex(0)
+    nonisolated var count: Int { reads.withLock { $0 } }
+    nonisolated func add() { reads.withLock { $0 += 1 } }
   }
 
-  /// What `CoveredProbe` gives its card.
+  /// What `CoveredProbe` gives its card, and `ListProbe` its part of the list.
   @MainActor @Observable private final class CoveredCard {
     var content: CardContent?
     var presence = ListPresence()
+    /// How long the list's minute is.
+    var minute: TimeInterval = 60
     /// Under an open thread.
     static let covered = ListPresence(onScreen: false, compact: true)
+  }
+
+  /// A preview whose row is drawn again with what a test gives it.
+  private struct HeldProbe: View {
+    @MainActor @Observable final class Row {
+      var held: HeldRow?
+      init(held: HeldRow?) { self.held = held }
+    }
+
+    let model: WorkspaceModel
+    let thread: ConversationThread
+    let row: Row
+    let previewed: PreviewedAnswers
+
+    var body: some View {
+      SidebarPreview(
+        model: model, thread: thread, held: row.held, previewed: previewed, width: 370, columns: 32)
+    }
+  }
+
+  /// A preview until the list is covered.
+  private struct PreviewProbe: View {
+    let preview: SidebarPreview
+    let shown: CoveredCard
+
+    var body: some View { if !shown.presence.covered { preview } }
   }
 
   /// A card whose content, and whether a thread covers its list, a test changes while it is on screen.
@@ -984,6 +1338,16 @@
     var body: some View {
       SidebarCard(model: model, thread: thread, project: nil, content: shown.content, edge: edge)
         .environment(\.listPresence, shown.presence)
+    }
+  }
+
+  /// Part of a list whose presence a test changes while it is on screen.
+  private struct ListProbe<Content: View>: View {
+    let shown: CoveredCard
+    @ViewBuilder let content: Content
+
+    var body: some View {
+      content.environment(\.listPresence, shown.presence).environment(\.listMinute, shown.minute)
     }
   }
 #endif

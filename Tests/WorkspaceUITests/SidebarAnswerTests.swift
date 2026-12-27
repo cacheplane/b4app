@@ -471,13 +471,168 @@ private func connected(_ transport: ScriptedTransport) async throws -> Workspace
     transport.script(
       .requestRespond, [.failure(WorkspaceError(.staleRuntimeRequest, "Already answered elsewhere."))])
     let model = try await ready(transport, r1)
+    var heard: [String] = []
+    model.announce = { heard.append($0) }
 
     await model.answerFromList(.allowOnce(requestId: "r1"))
     #expect(transport.recorded(.requestRespond).count == 1)
     #expect(model.answerStates["r1"] == nil)
     #expect(model.lastError == nil)
     #expect(model.lastFailure == nil)
+    #expect(heard.isEmpty)
     await model.disconnect()
+  }
+
+  /// VoiceOver hears a refusal's words when it arrives, once, and nothing while the answer is out: from
+  /// a card in the list, and from the thread's own card.
+  @Test(arguments: [true, false])
+  func aRefusedAnswerIsSpokenOnce(fromList: Bool) async throws {
+    let transport = ScriptedTransport()
+    let r1 = approval("r1", in: "ap")
+    let refusal = WorkspaceError(.internalError, "The runtime refused the answer.")
+    transport.script(.requestRespond, [.hold, try answered(r1)])
+    let model = try await ready(transport, r1)
+    if !fromList {
+      transport.setRead(ThreadRead.Result(thread: blocked("ap"), turns: [], items: [], requests: [r1]))
+      await model.openThread(id: "ap")
+      try #require(model.detail?.requests.map(\.id) == ["r1"])
+    }
+    var heard: [String] = []
+    model.announce = { heard.append($0) }
+    func press() async {
+      if fromList {
+        await model.answerFromList(.allowOnce(requestId: "r1"))
+      } else {
+        await model.respond(requestId: "r1", decision: .allowOnce)
+      }
+    }
+
+    let first = Task { await press() }
+    try await waitUntil("answer sent") { transport.heldCount(.requestRespond) == 1 }
+    #expect(heard.isEmpty)
+    #expect(transport.release(.requestRespond, with: .failure(refusal)))
+    await first.value
+    #expect(heard == [WorkspaceModel.describe(refusal)])
+
+    // The next press is taken: nothing more is said.
+    await press()
+    #expect(transport.recorded(.requestRespond).count == 2)
+    #expect(model.answerStates["r1"] == nil)
+    #expect(heard.count == 1)
+    await model.disconnect()
+  }
+
+  /// The answer to an async question is sent as a message, so a refused one can leave a turn that failed.
+  /// Its end and the refusal are one thing that happened: the first to arrive is spoken, the other not.
+  @Test(arguments: [true, false])
+  func aRefusedAnswerAndItsFailedTurnAreSpokenOnce(turnFirst: Bool) async throws {
+    let transport = ScriptedTransport()
+    let model = try await openQuestion(transport)
+    var heard: [String] = []
+    model.announce = { heard.append($0) }
+    let refusal = WorkspaceError(.internalError, "Codex is not running.", details: ["turnId": "new"])
+    var failed = PhoneFixture.turn("new", in: "ap", operationId: "op-new", status: .terminal)
+    failed.outcome = .failed
+    failed.submission = .prepared
+    let end = PhoneFixture.turnEvent(.turnFinished, failed)
+
+    transport.script(.requestRespond, [.hold])
+    let press = Task { await model.answer(requestId: "r1", answers: ["q0": ["A"]]) }
+    try await waitUntil("answer sent") { transport.heldCount(.requestRespond) == 1 }
+    if turnFirst {
+      transport.emit(end)
+      try await waitUntil("the turn's end") { !heard.isEmpty }
+    }
+    #expect(transport.release(.requestRespond, with: .failure(refusal)))
+    await press.value
+    if !turnFirst { transport.emit(end) }
+    // A later turn's end is heard, so the first one's has been read.
+    transport.emit(
+      PhoneFixture.turnEvent(
+        .turnFinished, PhoneFixture.turn("later", in: "ap", operationId: "op-l", status: .terminal)))
+    try await waitUntil("the later turn's end") { heard.last == "Turn finished." }
+    #expect(heard == [turnFirst ? "Not sent." : WorkspaceModel.describe(refusal), "Turn finished."])
+    // The words are on the card either way.
+    #expect(model.answerStates["r1"] == .failed(WorkspaceModel.describe(refusal)))
+    await model.disconnect()
+  }
+
+  /// A refusal can name a turn whose end is still to come, or has nothing to do with it: one that was in
+  /// the way, or one the runtime may have taken. Both the refusal and that turn's end are heard.
+  @Test(
+    arguments: [
+      WorkspaceError(
+        .protocolInvalid, "A turn is still submitting.", details: ["reason": "turn_active", "turnId": "x"]),
+      WorkspaceError(.submissionUnknown, "Codex did not confirm.", details: ["turnId": "x"]),
+    ], [true, false])
+  func aRefusalDoesNotSilenceAnotherTurnsEnd(_ refusal: WorkspaceError, turnFirst: Bool) async throws {
+    let transport = ScriptedTransport()
+    let model = try await openQuestion(transport)
+    var heard: [String] = []
+    model.announce = { heard.append($0) }
+    let end = PhoneFixture.turnEvent(
+      .turnFinished, PhoneFixture.turn("x", in: "ap", operationId: "op-x", status: .terminal))
+    if turnFirst {
+      transport.emit(end)
+      try await waitUntil("the turn's end") { heard == ["Turn finished."] }
+    }
+    transport.script(.requestRespond, [.failure(refusal)])
+    await model.answer(requestId: "r1", answers: ["q0": ["A"]])
+    if !turnFirst { transport.emit(end) }
+    try await waitUntil("both") { heard.count == 2 }
+    #expect(Set(heard) == ["Turn finished.", WorkspaceModel.describe(refusal)])
+    await model.disconnect()
+  }
+
+  /// A thread on screen with an async question open and no turn running.
+  private func openQuestion(_ transport: ScriptedTransport) async throws -> WorkspaceModel {
+    let r1 = asyncQuestion("r1", in: "ap")
+    let thread = blocked("ap", approvals: 0)
+    let model = try await ready(transport, r1, thread: thread)
+    transport.setRead(ThreadRead.Result(thread: thread, turns: [], items: [], requests: [r1]))
+    await model.openThread(id: "ap")
+    try #require(model.detail?.requests.map(\.id) == ["r1"])
+    return model
+  }
+
+  /// A refusal for an account that has signed out is not spoken.
+  @Test func aRefusalAfterSigningOutIsNotSpoken() async throws {
+    let transport = ScriptedTransport()
+    transport.script(.requestRespond, [.hold])
+    let model = try await ready(transport, approval("r1", in: "ap"))
+    var heard: [String] = []
+    model.announce = { heard.append($0) }
+    let press = Task { await model.answerFromList(.allowOnce(requestId: "r1")) }
+    try await waitUntil("answer sent") { transport.heldCount(.requestRespond) == 1 }
+    model.forgetWorkspace()
+    #expect(
+      transport.release(.requestRespond, with: .failure(WorkspaceError(.internalError, "Refused."))))
+    await press.value
+    #expect(heard.isEmpty)
+    await model.disconnect()
+  }
+
+  enum Unsent: CaseIterable { case answer, command, server }
+
+  /// "Coordinator is not connected." stands without an earlier failure, whose words and fix would
+  /// otherwise be shown in its place.
+  @Test(arguments: Unsent.allCases)
+  func notConnectedDropsAnEarlierFailure(_ unsent: Unsent) async throws {
+    let transport = ScriptedTransport()
+    let model = try await ready(transport, approval("r1", in: "ap"))
+    transport.script(.workspaceStopLocalWork, [.failure(WorkspaceError(.internalError, "Stop failed."))])
+    _ = await model.stopLocalWork()
+    await model.disconnect()
+    try #require(model.lastFailure?.code == .internalError)
+
+    switch unsent {
+    case .answer: await model.respond(requestId: "r1", decision: .allowOnce)
+    case .command: _ = await model.stopLocalWork()
+    case .server: await model.stopServer(id: "s1")
+    }
+    #expect(model.lastError == "Coordinator is not connected.")
+    #expect(model.lastFailure == nil)
+    #expect(model.sidebarError() == "Coordinator is not connected.")
   }
 
   @Test func theThreadsOwnCardRecordsTheSameState() async throws {

@@ -39,6 +39,8 @@ struct LayoutApp: App {
   private let store: MirrorStore
   private let tabSync: (@Sendable (Int) -> Void)?
   private let raiseApproval: (_ long: Bool) -> Void
+  /// What thread-1 asks next, once `replace-ask` says.
+  private let nextAsk: StoredChange
   private let mac: FakeMac
   private let buttons: CardButtonProbe
   private let motion: CardMotionProbe
@@ -93,7 +95,11 @@ struct LayoutApp: App {
           needsOnboarding: screen == "onboarding"))
     }
     let url = Bundle.main.url(forResource: "changes", withExtension: "json")!
-    let changes = try! JSONCoding.decoder.decode([SyncChange].self, from: Data(contentsOf: url))
+    var json = try! String(contentsOf: url, encoding: .utf8)
+    if screen.hasPrefix("background") {
+      json = json.replacingOccurrences(of: "\"thread-1\"", with: "\"\(Self.backgroundThread)\"")
+    }
+    let changes = try! JSONCoding.decoder.decode([SyncChange].self, from: Data(json.utf8))
     let count =
       screen == "no-ready-detail" || screen.hasPrefix("notification")
       ? 0
@@ -356,7 +362,7 @@ struct LayoutApp: App {
     // The Background screens: thread-1's three background tasks, synced as the Mac pushes them.
     if screen.hasPrefix("background") {
       _ = try! store.apply(
-        Self.fixtureTasks(threadId: "thread-1").enumerated().map { index, task in
+        Self.fixtureTasks(threadId: Self.backgroundThread).enumerated().map { index, task in
           StoredChange(
             hubSeq: 4000 + index, deviceId: "mac-1", deviceSeq: 4000 + index, wall: changes[1].wall,
             table: "backgroundTasks", rowId: task.id, op: "insert", column: nil,
@@ -365,6 +371,7 @@ struct LayoutApp: App {
     }
     self.store = store
     FixtureTrace.watchMainThread()
+    if screen.hasPrefix("background") { NavigationLayouts.watch() }
     let connection = FakeHubLinkConnection()
     self.connection = connection
     let relay = MirrorRelay(
@@ -395,6 +402,10 @@ struct LayoutApp: App {
         from: changes)
       transport.publish(try! store.apply([approval]))
     }
+    nextAsk = Self.approval(
+      thread: "thread-1", suffix: "-next", seq: 1421,
+      payload: ["answerable": true, "request": ["command": "rm -r build", "reason": "Clear the build."]],
+      from: changes)
     mac = FakeMac { transport.publish(try! store.apply($0)) }
     let briefs = BriefReads()
     self.briefs = briefs
@@ -451,7 +462,10 @@ struct LayoutApp: App {
       model.requestOpenThread("thread-1")
     }
     // Before the root view mounts, as a notification's tap that launches the app asks.
-    if let id = ProcessInfo.processInfo.environment["LAYOUT_OPEN_AT_LAUNCH"] { model.requestOpenThread(id) }
+    if let id = ProcessInfo.processInfo.environment["LAYOUT_OPEN_AT_LAUNCH"] {
+      let page = ProcessInfo.processInfo.environment["LAYOUT_OPEN_PAGE_AT_LAUNCH"] == "1"
+      model.requestOpenThread(id, background: page)
+    }
     _model = State(initialValue: model)
     _sync = State(
       initialValue: FixtureSync(
@@ -500,7 +514,11 @@ struct LayoutApp: App {
           if screen == "chip-fit", let thread = model.threads.first { ChipFit(thread: thread, model: model) }
         }
         .overlay { if screen == "choices-fit" { ChoicesFit(model: model) } }
-        .overlay { if screen == "states" { CardButtonMarks(model: model, probe: buttons, briefs: briefs) } }
+        .overlay {
+          if screen == "states" {
+            CardButtonMarks(model: model, probe: buttons, briefs: briefs, answers: mac.answers)
+          }
+        }
         .overlay(alignment: .topLeading) {
           if screen == "states" {
             HStack(spacing: 0) {
@@ -524,6 +542,12 @@ struct LayoutApp: App {
               .accessibilityLabel(fieldActions)
               .accessibilityIdentifier("fixture.field-actions")
           }
+        }
+        .overlay(alignment: .topTrailing) {
+          if screen.hasPrefix("background") { DetailOnScreenMark(model: model) }
+        }
+        .overlay(alignment: .topTrailing) {
+          if screen.hasPrefix("background") { NavigationLayoutsMark().frame(width: 1, height: 1) }
         }
         .background { FixtureTouchTrace() }
         // Reduce Motion as the views read it, without changing the Simulator's own setting.
@@ -557,12 +581,12 @@ struct LayoutApp: App {
             // A failed task's notification, opened as `AppDelegate` opens it, beside a reply's. The
             // reply's stays after the task's is opened, so a test can open it over the page.
             VStack {
-              Button("Open notification") { model.requestOpenThread("thread-1") }
+              Button("Open notification") { model.requestOpenThread(Self.backgroundThread) }
                 .accessibilityIdentifier("fixture.open-notification")
               if !taskNotificationOpened {
                 Button("Open task notification") {
                   taskNotificationOpened = true
-                  model.requestOpenThread("thread-1", background: true)
+                  model.requestOpenThread(Self.backgroundThread, background: true)
                 }
                 .accessibilityIdentifier("fixture.open-task-notification")
               }
@@ -597,6 +621,12 @@ struct LayoutApp: App {
           listen("narrow") { narrow = true }
           listen("regular-width") { regularWidth = true }
           listen("compact-width") { regularWidth = false }
+          listen("sideways") {
+            // Asked of the scene: a Simulator does not always turn for `XCUIDevice.orientation`.
+            for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+              scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
+            }
+          }
           listen("link-up") { gate.open() }
           listen("sync-answer") { mac.answerSync.open() }
           listen("hide-keyboard") {
@@ -604,12 +634,16 @@ struct LayoutApp: App {
               #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
           }
           listen("read-field-actions") { fieldActions = FieldActions.read() }
+          listen("read-row-actions") { fieldActions = FieldActions.read(row: "Fix the login bug") }
           listen("run-hide-keyboard") { FieldActions.run("Hide keyboard") }
           listen("sync-fails") {
             sync.status = MirrorSyncStatus(lastError: "The Internet connection appears to be offline.")
           }
           listen("rename") { mac.rename("thread-1", to: "Fix the login bug that signs everybody out") }
           listen("delete-working") { mac.delete("thread-5") }
+          listen("touch-finished") { mac.touch("thread-4") }
+          listen("open-finished") { model.requestOpenThread("thread-4") }
+          listen("replace-ask") { mac.replaceAsk(with: nextAsk) }
           listen("grow-ask") { mac.ask(long: true) }
           listen("shrink-ask") { mac.ask(long: false) }
           await relay.start()
@@ -752,6 +786,10 @@ extension LayoutApp {
     return environment["LAYOUT_SCREEN"] == "new-thread" && environment["LAYOUT_TABS"] != nil
   }
 
+  /// Thread-1's id on the Background screens: as long as a real one. Swift keeps a string of more than 15
+  /// bytes on the heap, and SwiftUI compares the pushed page, which holds the id, with its last value.
+  fileprivate static let backgroundThread = "4F6B1C52-8D3E-4A97-B0C5-2E71D9A6F384"
+
   /// The Background screens' tabs, opened one after another as the owner would from the list:
   /// `LAYOUT_TABS` (thread ids, comma-separated; the last is on screen). `background` opens thread-1,
   /// thread-2 and thread-3, then thread-1 again (tabs 1, 2, 3, thread-1 on screen);
@@ -760,7 +798,7 @@ extension LayoutApp {
     let fallback =
       screen == "tab-alert"
       ? (2...12).map { "thread-\($0)" }.joined(separator: ",")
-      : screen == "background" ? "thread-1,thread-2,thread-3,thread-1" : ""
+      : screen == "background" ? "\(Self.backgroundThread),thread-2,thread-3,\(Self.backgroundThread)" : ""
     let ids = (ProcessInfo.processInfo.environment["LAYOUT_TABS"] ?? fallback)
       .split(separator: ",").map(String.init)
     guard !ids.isEmpty else {
@@ -883,6 +921,14 @@ extension LayoutApp {
           "nativeItemId": .string("native-item-\(number)"), "createdAt": at,
           "payload": ["text": .string("\(state.title), please.")],
         ]) { _, new in new })
+      if number == 4 {
+        add(
+          5, "state-reply-4",
+          owner.merging([
+            "nativeItemId": "native-reply-4", "createdAt": at,
+            "payload": ["text": .string(settingsReply)],
+          ]) { _, new in new })
+      }
       if number == 2 {
         add(
           8, "state-question",
@@ -905,12 +951,16 @@ extension LayoutApp {
     ]
   }
 
+  /// What "Tidy the settings page" replied.
+  private static let settingsReply = "The settings are in three groups now, and the old page is gone."
+
   /// An approval on one of the "states" screen's threads, with the fixture's payload unless given one.
   fileprivate static func approval(
-    thread: String, at: Date = Date(), seq: Int, payload: JSONValue? = nil, from changes: [SyncChange]
+    thread: String, suffix: String = "", at: Date = Date(), seq: Int, payload: JSONValue? = nil,
+    from changes: [SyncChange]
   ) -> StoredChange {
     var value = changes[8].value!.objectValue!
-    let id = "state-approval-\(thread)"
+    let id = "state-approval-\(thread)\(suffix)"
     value["id"] = .string(id)
     value["nativeRequestId"] = .string("native-\(id)")
     value["threadId"] = .string(thread)
@@ -921,6 +971,21 @@ extension LayoutApp {
     return StoredChange(
       hubSeq: seq, deviceId: "mac-1", deviceSeq: seq, wall: changes[8].wall, table: "runtimeRequests",
       rowId: id, op: "insert", column: nil, value: .object(value))
+  }
+}
+
+/// A 1 pt mark that says whether the open thread counts as in front of the owner. A view of its own, so the
+/// scene's root is not drawn again for it.
+private struct DetailOnScreenMark: View {
+  let model: WorkspaceModel
+
+  var body: some View {
+    Color.clear
+      .frame(width: 1, height: 1)
+      .accessibilityElement()
+      .accessibilityLabel("Thread in front")
+      .accessibilityValue(model.isDetailOnScreen ? "yes" : "no")
+      .accessibilityIdentifier("fixture.thread-in-front")
   }
 }
 

@@ -195,6 +195,7 @@ struct SidebarView: View {
       presence = changed
       hiddenList = changed.covered ? hiddenList ?? (model.link == .connecting ? nil : drawn) : nil
       model.listCovered = changed.covered
+      hold.covered = changed.covered
     }
 
     /// What the list draws now. It is noted for the hold in the same pass, so a changed card, or one that

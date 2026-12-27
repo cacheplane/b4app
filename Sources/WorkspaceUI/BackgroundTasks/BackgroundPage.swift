@@ -13,7 +13,24 @@ enum BackgroundPageLayout {
 #if os(iOS)
   /// The Background page: the thread's task tiles, pushed in the thread's own navigation stack.
   /// Back, or the swipe from any tab, returns to the thread; the system draws the bar's glass.
+  ///
+  /// It holds only the model and the thread's id because it is a `navigationDestination`. While a push
+  /// is under way SwiftUI compares the destination with its last value on every layout, and one it
+  /// cannot find equal (a view that reads the environment, or holds the whole thread) it sends again,
+  /// which lays the stack out again. That went round for seconds with the main queue, and so the end
+  /// of the push, waiting: the app stood still. What the page reads belongs in `BackgroundPageContent`.
   struct BackgroundPage: View {
+    let model: WorkspaceModel
+    let threadId: String
+
+    var body: some View {
+      if let thread = model.threads.first(where: { $0.id == threadId }) {
+        BackgroundPageContent(model: model, thread: thread)
+      }
+    }
+  }
+
+  private struct BackgroundPageContent: View {
     @Bindable var model: WorkspaceModel
     let thread: ConversationThread
     @Environment(\.dynamicTypeSize) private var typeSize

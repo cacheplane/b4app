@@ -1,11 +1,13 @@
 import XCTest
+import notify
 
 /// The iPhone's Background page: the capsule that leads the thread's ⋯ menu and pushes it, its tiles
 /// in two columns, Stop and Stop all, Back to the thread from any tab, and a task notification's open.
 /// The `background` screen opens thread-1 (tabs thread-1, thread-2, thread-3) with three task rows: two
 /// running, one failed.
 final class BackgroundPageTests: XCTestCase {
-  private let first = ("thread-1", "Fix the login bug")
+  /// Thread-1, whose id on these screens is as long as a real one (`LayoutApp.backgroundThread`).
+  private let first = ("4F6B1C52-8D3E-4A97-B0C5-2E71D9A6F384", "Fix the login bug")
   private let second = ("thread-2", "Layout thread 02")
   private let third = ("thread-3", "Layout thread 03")
 
@@ -201,7 +203,7 @@ final class BackgroundPageTests: XCTestCase {
 
   @MainActor func testBackReturnsToTheThreadFromTheSecondTab() {
     // Tabs thread-2, thread-1, thread-3, with thread-3 on screen; the strip opens thread-1, the second.
-    let app = launch(tabs: "thread-2,thread-1,thread-3")
+    let app = launch(tabs: "thread-2,\(first.0),thread-3")
     XCTAssertTrue(element(app, "fixture.tabs-open").appears(within: 60), "The fixture's tabs are open")
     XCTAssertTrue(title(app, third).appears(within: 30), "Thread-3 is open")
     let tab = element(app, "tab-\(first.0)")
@@ -341,6 +343,139 @@ final class BackgroundPageTests: XCTestCase {
     app.terminate()
   }
 
+  // MARK: The thread in front, after a launch into it
+
+  /// The app launched into thread-1 with its Background page on top, as a failed task's notification does
+  /// when its tap starts the app.
+  @MainActor private func launchIntoThePage() -> XCUIApplication {
+    continueAfterFailure = false
+    if XCUIDevice.shared.orientation.isLandscape { XCUIDevice.shared.orientation = .portrait }
+    let app = XCUIApplication()
+    app.launchEnvironment = [
+      "LAYOUT_SCREEN": "background-notification", "LAYOUT_NOTICE": "healthy",
+      "LAYOUT_OPEN_AT_LAUNCH": first.0, "LAYOUT_OPEN_PAGE_AT_LAUNCH": "1",
+    ]
+    app.launch()
+    XCTAssertTrue(pageTitle(app).appears(within: 60), "The launch opens the Background page")
+    XCTAssertTrue(element(app, "background-page").appears(within: 10))
+    return app
+  }
+
+  /// Whether the thread counts as in front of the owner, once the screen has settled.
+  @MainActor private func assertInFront(
+    _ app: XCUIApplication, _ inFront: Bool, _ when: String, file: StaticString = #filePath,
+    line: UInt = #line
+  ) {
+    pause(afterLookStartedAt: .now, atLeast: 1.5)
+    XCTAssertTrue(
+      value(of: element(app, "fixture.thread-in-front"), is: inFront ? "yes" : "no"),
+      "The thread \(inFront ? "does not count" : "counts") as in front, \(when)", file: file, line: line)
+  }
+
+  @MainActor private func post(_ name: String) {
+    XCTAssertEqual(notify_post("com.cacheplane.b4app.layout.\(name)"), 0)
+  }
+
+  @MainActor private func openFirstFromTheList(_ app: XCUIApplication) {
+    let row = app.buttons.matching(
+      NSPredicate(format: "identifier IN {'thread-row', 'thread-card'} AND label CONTAINS %@", first.1)
+    ).firstMatch
+    XCTAssertTrue(row.appears(within: 30), "The list has thread-1")
+    row.tap()
+    XCTAssertTrue(title(app, first).appears(within: 30), "Thread-1 opens from the list")
+  }
+
+  /// The page pushed as the app launches, then by hand, never has the navigation stack ask for layout
+  /// after layout. A count of what it asked for, so a slow Mac does not change it: 3, and 59 to 153 while
+  /// the page was a destination SwiftUI could not find equal to its last value.
+  @MainActor func testPushingThePageSettles() throws {
+    let app = launchIntoThePage()
+    tapBack(app)
+    onThread(app, "Back returns to thread-1")
+    push(app)
+    tapBack(app)
+    onThread(app, "Back returns to thread-1 again")
+    let value = try XCTUnwrap(element(app, "fixture.navigation-layouts").value as? String)
+    let counts = value.components(separatedBy: " of ").compactMap(Int.init)
+    XCTAssertEqual(counts.count, 2, "The layouts are counted: \(value)")
+    XCTAssertGreaterThan(counts[1], 0, "The pushes themselves are not seen, so nothing is measured")
+    XCTAssertLessThan(counts[0], 20, "The stack asked for layouts while the main queue waited: \(value)")
+  }
+
+  @MainActor func testTheThreadIsInFrontAfterALaunchIntoItsPage() {
+    let app = launchIntoThePage()
+    assertInFront(app, false, "under its page")
+    tapBack(app)
+    onThread(app, "Back returns to thread-1")
+    assertInFront(app, true, "after Back from its page")
+    shot(app, "in-front-after-launch")
+    push(app)
+    assertInFront(app, false, "under its page again")
+    tapBack(app)
+    onThread(app, "Back returns to thread-1")
+    assertInFront(app, true, "after a second Back from its page")
+    tapBack(app)
+    XCTAssertTrue(app.buttons["new-thread-dock"].appears(within: 30), "Back again returns to the list")
+    assertInFront(app, false, "at the list")
+    openFirstFromTheList(app)
+    assertInFront(app, true, "opened from the list")
+  }
+
+  @MainActor func testTheThreadIsInFrontAfterASwipeBackFromThePageItLaunchedInto() {
+    let app = launchIntoThePage()
+    swipeBack(app, fromX: 2, y: app.frame.height * 0.5)
+    onThread(app, "A swipe returns to thread-1")
+    assertInFront(app, true, "after a swipe back from its page")
+    swipeBack(app, fromX: 2, y: app.frame.height * 0.5)
+    XCTAssertTrue(app.buttons["new-thread-dock"].appears(within: 30), "A second swipe returns to the list")
+    assertInFront(app, false, "at the list")
+  }
+
+  /// Makes the window wide, where the thread is always in front.
+  @MainActor private func widen(_ app: XCUIApplication, _ when: String) {
+    post("regular-width")
+    // Widening the harness's window can hold its main thread for 20 s on a loaded Mac.
+    XCTAssertTrue(app.buttons["Hide Sidebar"].firstMatch.appears(within: 60), "The window is not wide")
+    assertInFront(app, true, when)
+  }
+
+  /// The window made wide and narrow again, with the list beside the thread and with it hidden.
+  @MainActor func testTheThreadIsInFrontAsTheWindowChangesWidthAfterALaunchIntoItsPage() {
+    let app = launchIntoThePage()
+    let list = app.buttons["new-thread-dock"]
+    tapBack(app)
+    onThread(app, "Back returns to thread-1")
+    assertInFront(app, true, "after Back from its page")
+    widen(app, "in a wide window")
+    post("compact-width")
+    XCTAssertTrue(app.buttons["Hide Sidebar"].firstMatch.disappears(within: 60), "The window is not narrow")
+    // Back from the page leaves the list as the column a narrow window prefers.
+    XCTAssertTrue(list.appears(within: 30), "The narrowed window shows the list")
+    assertInFront(app, false, "narrowed to the list")
+
+    openFirstFromTheList(app)
+    assertInFront(app, true, "opened from the list")
+    widen(app, "in a wide window again")
+    post("compact-width")
+    XCTAssertTrue(list.disappears(within: 60), "The thread does not cover the list")
+    assertInFront(app, true, "narrowed to the thread")
+    tapBack(app)
+    XCTAssertTrue(list.appears(within: 30), "Back returns to the list")
+    assertInFront(app, false, "at the list, after a narrowed window")
+    shot(app, "list-after-narrowing")
+
+    openFirstFromTheList(app)
+    widen(app, "in a wide window, a third time")
+    // The thread's own is under the list; the list's is the one further to the right.
+    let hide = app.buttons.matching(identifier: "Hide Sidebar").allElementsBoundByIndex
+      .max { $0.frame.midX < $1.frame.midX }
+    hide?.tap()
+    XCTAssertTrue(list.disappears(within: 60), "The list did not hide")
+    post("compact-width")
+    assertInFront(app, true, "narrowed with its list hidden")
+    XCTAssertFalse(list.exists, "The thread is on screen")
+  }
+
   /// A reply's notification for the thread under its page shows the transcript: a plain open drops the
   /// page.
   @MainActor func testAPlainNotificationOverThePageShowsTheTranscript() {
@@ -362,7 +497,7 @@ final class BackgroundPageTests: XCTestCase {
 
   /// From the second tab, a swipe right from mid-screen pops the page, not the column or a tab.
   @MainActor func testASwipeFromMidScreenReturnsToTheThreadFromTheSecondTab() {
-    let app = launch(tabs: "thread-2,thread-1,thread-3")
+    let app = launch(tabs: "thread-2,\(first.0),thread-3")
     XCTAssertTrue(element(app, "fixture.tabs-open").appears(within: 60), "The fixture's tabs are open")
     XCTAssertTrue(title(app, third).appears(within: 30), "Thread-3 is open")
     let tab = element(app, "tab-\(first.0)")
