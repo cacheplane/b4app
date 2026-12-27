@@ -9,7 +9,7 @@ final class DeviceLayoutTests: XCTestCase {
     let explanation = app.staticTexts.containing(
       NSPredicate(format: "label CONTAINS %@", "archived in Codex")
     ).firstMatch
-    XCTAssertTrue(explanation.waitForExistence(timeout: 20))
+    XCTAssertTrue(explanation.appears(within: 20))
     let command = app.buttons["Copy command"]
     let message = app.buttons["Copy message"]
     XCTAssertTrue(command.isHittable)
@@ -24,10 +24,10 @@ final class DeviceLayoutTests: XCTestCase {
     app.launchEnvironment = ["LAYOUT_SCREEN": "devices", "LAYOUT_NOTICE": "none"]
     app.launch()
     let account = app.buttons["Account"]
-    XCTAssertTrue(account.waitForExistence(timeout: 20))
+    XCTAssertTrue(account.appears(within: 20))
     account.tap()
     let refresh = app.buttons["Refresh devices"]
-    XCTAssertTrue(refresh.waitForExistence(timeout: 10))
+    XCTAssertTrue(refresh.appears(within: 10))
     for _ in 0..<5 where !refresh.isHittable { app.swipeUp() }
     XCTAssertTrue(refresh.isHittable)
     let oldPhone = app.buttons["account.device.remove.old-00000002"]
@@ -40,7 +40,7 @@ final class DeviceLayoutTests: XCTestCase {
     XCTAssertLessThan(current.frame.minY, oldPhone.frame.minY)
     oldPhone.tap()
     let dialog = app.alerts.firstMatch
-    XCTAssertTrue(dialog.waitForExistence(timeout: 5))
+    XCTAssertTrue(dialog.appears(within: 5))
     XCTAssertTrue(
       dialog.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "00000002")).firstMatch.exists)
     let warning = dialog.staticTexts.containing(
@@ -50,7 +50,7 @@ final class DeviceLayoutTests: XCTestCase {
     XCTAssertTrue(warning.label.contains("Synced history stays in your account"))
     XCTAssertTrue(warning.label.contains("offline"))
     dialog.buttons["Cancel"].tap()
-    XCTAssertTrue(dialog.waitForNonExistence(timeout: 5))
+    XCTAssertTrue(dialog.disappears(within: 5))
     XCTAssertTrue(oldPhone.isHittable)
     let y = refresh.frame.midY
     refresh.tap()

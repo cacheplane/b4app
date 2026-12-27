@@ -31,6 +31,19 @@ import Testing
     #expect(Flavor.resolve(environment: [:], executableURL: app.executable) == .prod)
   }
 
+  /// `Scripts/install-cli.sh` puts the CLI on PATH as a symlink into the app: run through it, the CLI
+  /// is the app's flavour, not the default.
+  @Test func resolvesThroughASymlinkIntoTheApp() throws {
+    let app = try makeApp(flavor: "prod")
+    defer { try? FileManager.default.removeItem(at: app.root) }
+    try Data().write(to: app.executable)
+    let link = app.root.appendingPathComponent("agent-workspace")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: app.executable)
+    #expect(
+      Flavor.resolution(environment: [:], executableURL: link)
+        == Flavor.Resolution(flavor: .prod, source: .bundle))
+  }
+
   @Test func anUnknownEnvironmentValueFallsThroughToTheBundle() throws {
     let app = try makeApp(flavor: "beta")
     defer { try? FileManager.default.removeItem(at: app.root) }

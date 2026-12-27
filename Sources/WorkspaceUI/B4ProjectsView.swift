@@ -34,10 +34,20 @@ enum B4ProjectSummary {
 /// rows to connect. Attaching is the button in the Settings heading (`AttachB4ProjectSheet`).
 struct B4ProjectsView: View {
   @Bindable var model: WorkspaceModel
+  #if os(macOS)
+    @State private var reviewingPackage = false
+  #endif
 
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: LLA.Space.m) {
+        #if os(macOS)
+          Button("Inspect LangSmith package…") { reviewingPackage = true }
+            .buttonStyle(.llaSecondary)
+            .disabled(model.link != .ready || model.relaysThroughHub)
+            .accessibilityIdentifier("inspect-langsmith-package")
+            .sheet(isPresented: $reviewingPackage) { DeploymentReviewView(model: model) }
+        #endif
         if !WorkspaceDevice.managesWorkspace {
           Text(WorkspaceDevice.managedOnMac).llaSmallMuted().fixedSize(horizontal: false, vertical: true)
         }

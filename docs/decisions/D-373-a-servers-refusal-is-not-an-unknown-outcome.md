@@ -1,0 +1,9 @@
+## 2026-12-26 (a B4 server's refusal)
+
+- **D-373 A start that a B4 server refuses before accepting it is a message that was not sent, and the thread says why (amends D-270).**
+  - **The fault.** After a failed turn, b4run 0.15.16 answers the thread's next `run.start` with `not_supported`. The coordinator took only `invalid_argument` and `thread_busy` for refusals and filed every other answer as an unknown outcome, so the turn stayed `reconciling`. Checking it again found no run and changed nothing. The message looked stuck, and the thread took no other.
+  - **The change.** On the first dispatch of a start, with no receipt, eight codes are now definitive: `invalid_argument`, `thread_busy`, `not_supported`, `stale_generation`, `capacity_exceeded`, `not_found`, `permission_denied` and `auth_required`. The diagnostic decides; the closed error code beside it, which differs between them, no longer has to be `invalid_argument`. The turn ends failed and `prepared`, as D-270's unsent send does, and the draft is kept.
+  - **What stays unknown.** `storage_unavailable`, an internal error, a code this app does not know and a lost response can each follow a commit. The submission and receipt codes speak of an earlier submission. These are still checked, and never called unsent.
+  - **The reason.** The user message keeps `sendFailure`, `protocol_` and the code, as an archived Codex session's refusal already does. It is synced with the payload, so the phone reads the same words. `ServerRefusal` holds the words; an unknown code reads "Not sent." and a server's own text is never stored or shown.
+  - **The other half is b4run's.** A failed turn no longer closes a thread there once its own change is released. Until a server has it, the app says to start a new thread.
+  - **Tests.** `stagedProtocolStartsRespectBusyThreadsAndPreserveRefusedDrafts` (every definitive code, and `storage_unavailable` left unknown) and `aServersRefusalSaysWhyTheMessageWasNotSent`.

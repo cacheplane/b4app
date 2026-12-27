@@ -485,10 +485,10 @@ private func sha256Hex(_ text: String) -> String {
     let phone = try await SignInPhone()
     defer { Task { await phone.close() } }
     try await phone.signIn()
-    try await waitUntil("the sync's first push", timeout: .seconds(10)) { phone.account.sync != nil }
+    try await waitUntil("the sync's first push") { phone.account.sync != nil }
     // The hub ends the session (another device removed this one): the next sync call is a 401.
     try await phone.fake.endSession()
-    try await waitUntil("signed out", timeout: .seconds(10)) { phone.model.rootScreen == .signIn }
+    try await waitUntil("signed out") { phone.model.rootScreen == .signIn }
     #expect(phone.model.accountState == .signedOut(reason: "This iPhone was signed out of Brian's Org."))
     #expect(SignInContent(model: phone.model).reason?.text == "This iPhone was signed out of Brian's Org.")
     #expect(try phone.store.link() == nil)

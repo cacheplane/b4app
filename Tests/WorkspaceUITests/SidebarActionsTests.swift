@@ -232,21 +232,22 @@
     /// ends the test process.
     private static func held(
       _ face: Face, in screen: HostedScreen, by begin: () -> Void
-    ) async throws -> Face.Drawn {
+    ) throws -> Face.Drawn {
       let rest = try face.drawn(in: screen)
       let window = screen.window.window
       let content = try #require(window.contentView)
       let point = CGPoint(x: face.fill.x, y: window.frame.height - face.words.midY)
       func button() -> NSButton? { (content.superview ?? content).hitTest(point) as? NSButton }
       // Again each pass until it is seen: a late update of the view gives the button its state anew.
-      try await screen.until("\(face.id) held") {
+      // The main actor is not given up between them, where another test's run loop could end the press.
+      try screen.layout("\(face.id) held") {
         button()?.isHighlighted = true
         begin()
         return (try? face.drawn(in: screen) != rest) ?? false
       }
       let held = try face.drawn(in: screen)
       button()?.isHighlighted = false
-      try await screen.until("\(face.id) at rest") { (try? face.drawn(in: screen) == rest) ?? false }
+      try screen.layout("\(face.id) at rest") { (try? face.drawn(in: screen) == rest) ?? false }
       return held
     }
 
@@ -258,12 +259,9 @@
       defer { screen.close() }
       let new = try Face("new-thread-toolbar", in: screen)
       let rest = try new.drawn(in: screen)
-      // The application gives the press to its monitors, the last of which keeps it from the button.
-      let held = try await Self.held(new, in: screen) {
-        let last = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { _ in nil }
-        (try? Self.mouse(.leftMouseDown, on: new, in: screen)).map(NSApp.sendEvent)
-        last.map(NSEvent.removeMonitor)
-      }
+      // The application gives the press to its monitors, and the window keeps it from the button.
+      let press = try Self.mouse(.leftMouseDown, on: new, in: screen)
+      let held = try Self.held(new, in: screen) { screen.window.sendToMonitors(press) }
       let tile = try Self.heldTile(in: screen)
       #expect(tile.ink.red > rest.ink.red + 30, "\(tile)")
       #expect(
