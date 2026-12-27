@@ -12,11 +12,15 @@ import WorkspaceUI
 @MainActor struct FakeMac {
   private let answer = ProcessInfo.processInfo.environment["LAYOUT_ANSWER"] ?? "accept"
   let answerSync = FixtureGate(isOpen: false)
+  /// How many answers were relayed to it.
+  let answers = AnswerCount()
   let sync: @MainActor ([StoredChange]) -> Void
 
   func answer(id: String, params: JSONValue, on socket: FakeHubLinkSocket) {
-    guard answer != "hold", let requestId = (try? params.decode(RequestRespond.Params.self))?.requestId
-    else { return }
+    answers.total += 1
+    guard let requestId = (try? params.decode(RequestRespond.Params.self))?.requestId else { return }
+    answers.last = requestId
+    guard answer != "hold" else { return }
     guard answer != "refuse" else {
       socket.deliver(
         .reply(id: id, error: RelayWireError(.internalError, "The agent is not running.")))
@@ -53,7 +57,19 @@ import WorkspaceUI
     sync([Self.update("threads", threadId, "userDeletedAt", .string(Timestamp.now()), seq: 1410)])
   }
 
-  /// The sequence of the last `ask`: a change is applied only over older ones.
+  /// The thread's last turn moves, so its row does, and a brief of it is old.
+  func touch(_ threadId: String) {
+    Self.asks += 1
+    let turn = threadId.replacing("thread-", with: "state-turn-")
+    sync([Self.update("turns", turn, "updatedAt", .string(Timestamp.now()), seq: Self.asks)])
+  }
+
+  /// The approval is answered elsewhere, and the thread asks to run `next`, another request, at once.
+  func replaceAsk(with next: StoredChange) {
+    sync([Self.update("runtimeRequests", "state-approval-thread-1", "state", "resolved", seq: 1420), next])
+  }
+
+  /// The sequence of the last `ask` or `touch`: a change is applied only over older ones.
   private static var asks = 1500
 
   /// The approval gives its reason in three lines, or in one again.
@@ -110,6 +126,12 @@ import WorkspaceUI
   }
 }
 
+/// How many answers to a request were relayed to the fake Mac, and the last one's request.
+@MainActor @Observable final class AnswerCount {
+  var total = 0
+  var last = ""
+}
+
 /// How many times the model asked what a thread's requests are (`thread.brief`).
 nonisolated final class BriefReads: Sendable {
   private let count = Mutex(0)
@@ -118,7 +140,8 @@ nonisolated final class BriefReads: Sendable {
 }
 
 /// The mirror's transport, counting the briefs read through it. `LAYOUT_UPDATES_THREAD` sends every change of a
-/// thread to another one that does not exist, so the mirror refuses it, naming that one.
+/// thread to another one that does not exist, so the mirror refuses it, naming that one. `LAYOUT_BRIEF_DELAY`
+/// is how many seconds a read of a brief waits before the mirror hears of it.
 nonisolated final class CountedTransport: LocalThreadTransport {
   private let mirror: any LocalThreadTransport
   private let reads: BriefReads
@@ -132,7 +155,17 @@ nonisolated final class CountedTransport: LocalThreadTransport {
   var unavailableReason: String? { mirror.unavailableReason }
 
   func send(_ line: Data) async throws {
-    if line.range(of: Data("\"thread.brief\"".utf8)) != nil { reads.add() }
+    if line.range(of: Data("\"thread.brief\"".utf8)) != nil {
+      reads.add()
+      if let delay = ProcessInfo.processInfo.environment["LAYOUT_BRIEF_DELAY"].flatMap(Double.init) {
+        // Apart from the others, which do not wait for it.
+        Task { [mirror] in
+          try await Task.sleep(for: .seconds(delay))
+          try await mirror.send(line)
+        }
+        return
+      }
+    }
     try await mirror.send(misdirected(line))
   }
 
@@ -195,6 +228,7 @@ struct CardButtonMarks: View {
   let model: WorkspaceModel
   let probe: CardButtonProbe
   let briefs: BriefReads
+  let answers: AnswerCount
 
   var body: some View {
     ZStack(alignment: .topLeading) {
@@ -211,6 +245,8 @@ struct CardButtonMarks: View {
       mark("fixture.card-button-log", probe.log.joined(separator: "\n"))
       // Counted outside the view's state, so read again every tenth of a second.
       TimelineView(.periodic(from: .now, by: 0.1)) { _ in mark("fixture.brief-reads", "\(briefs.total)") }
+      mark("fixture.answers", "\(answers.total)")
+      mark("fixture.answered", answers.last)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .ignoresSafeArea()

@@ -119,8 +119,10 @@ struct PopoverContent: Equatable {
     case .finished, .quiet:
       if let excerpt = details.excerpt { return .words(excerpt) }
       // A reply the excerpt's screen refused comes as none too, so only a thread with no turn and no
-      // messages is said to have none.
-      let isEmpty = details.turn == nil && input.thread.activity?.hasMessagesWithoutTurn != true
+      // messages is said to have none. The row may name the first turn before these details have it.
+      let activity = input.thread.activity
+      let isEmpty =
+        details.turn == nil && activity?.latestTurnId == nil && activity?.hasMessagesWithoutTurn != true
       return isEmpty ? .words("No messages yet") : .none
     // Approve and reply always need the owner, and failed is answered above.
     case .approve, .reply, .failed:

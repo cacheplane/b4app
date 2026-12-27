@@ -34,7 +34,7 @@
 
     @Bindable var model: WorkspaceModel
     let shown: Shown
-    /// The hold `shown` was noted in, for a card the `List` does not draw again.
+    /// The hold `shown` was noted in, for a card the `List` does not draw again and a row's open menu.
     let hold: AnswerHoldBox
     @Binding var filter: SidebarFilter?
     /// The collapsed projects' group ids: the window's own, stored on this device.
@@ -123,7 +123,8 @@
         .padding(.top, above)
         .padding(.bottom, metrics.cardGap / 2)
       case .row(let thread, _):
-        SidebarRow(model: model, thread: thread).padding(.top, above)
+        SidebarRow(model: model, thread: thread, answersHeld: answersHeld, listHold: hold)
+          .padding(.top, above)
       case .gap(_, let height):
         Color.clear.frame(height: height + above).accessibilityHidden(true)
       case .heading(let group, let isCollapsed, let rollup):

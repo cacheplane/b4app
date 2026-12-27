@@ -26,6 +26,9 @@ extension WorkspaceModel {
     endArrival(thread.id)
   }
 
+  /// Undoes `dismissCard`. Starts no arrival: the owner did it.
+  func showCard(_ threadId: String) { dismissedCards[threadId] = nil }
+
   /// The threads whose card the owner hid at their current activity.
   var dismissedCardIds: Set<String> { Set(threads.filter(isCardDismissed).map(\.id)) }
 
@@ -51,14 +54,17 @@ extension WorkspaceModel {
       now: now(), columns: columns)
   }
 
-  /// What the thread's popover says and offers now. Whether the thread needs the owner is the list's own
-  /// rule, so a row and its popover agree.
-  func popoverContent(for thread: ConversationThread) -> PopoverContent {
+  /// What the thread's popover, or its preview on the phone, says and offers now, with a chip of
+  /// `columns`. Whether the thread needs the owner is the list's own rule, so a row and its popover agree.
+  func popoverContent(
+    for thread: ConversationThread, columns: Int = CardContent.chipColumns
+  ) -> PopoverContent {
     let needsOwner = SidebarLayout.needsOwner(thread, heldCard: heldCardThreadId)
     return PopoverContent.of(
       PopoverContent.Input(
         thread: thread, state: state(of: thread), needsOwner: needsOwner,
-        card: needsOwner ? cardContent(for: thread) : nil, details: brief(for: thread.id)?.details,
+        card: needsOwner ? cardContent(for: thread, columns: columns) : nil,
+        details: brief(for: thread.id)?.details,
         project: environments.first { $0.id == thread.environmentId }?.displayName,
         agent: connection(id: thread.connectionId)?.label, now: now()))
   }
