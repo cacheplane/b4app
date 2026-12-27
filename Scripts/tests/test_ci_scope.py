@@ -143,12 +143,15 @@ class WorkflowTests(unittest.TestCase):
                 self.assertIn(key, definitions)
                 if key not in expected:
                     expected.append(key)
+        # One step moves: the queue's Simulator boots while the apps build.
+        expected.remove("boot-simulator")
+        expected.insert(expected.index("generate-project") + 1, "boot-simulator")
         queue = self.jobs["queue-mac"]
         self.assertEqual(re.findall(r"^      - \*(\S+)", queue, re.M), expected)
         self.assertNotIn("actions/cache/save", queue)
         self.assertLess(queue.index("*swift-tests"), queue.index("pg_ctl"))
         self.assertLess(queue.index("pg_ctl"), queue.index("*build-ios"))
-        self.assertLess(queue.index("*smoke"), queue.index("*boot-simulator"))
+        self.assertLess(queue.index("*boot-simulator"), queue.index("*build-ios"))
         self.assertEqual(sum("actions/checkout@" in s for s in definitions.values()), 1)
         self.assertEqual(sum("brew install xcodegen" in s for s in definitions.values()), 1)
         self.assertEqual(sum("path: .spm" in s for s in definitions.values()), 1)

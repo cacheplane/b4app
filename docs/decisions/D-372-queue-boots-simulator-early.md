@@ -1,0 +1,6 @@
+## 2026-12-26 (the queue's Simulator)
+
+- **D-372 The Queue Mac starts its Simulator before the app builds (amends D-348).** D-348 had it run the parallel jobs' steps in their order, so the boot began only after the app builds and the smoke tests. It was unfinished when the layout step began in every [measured job](../verification/2026-12-26-queue-boots-simulator-early.md), and one job was cancelled at the 90-minute limit.
+  - **Order.** In `queue-mac` alone, "Begin iOS Simulator boot" comes right after "Generate project". It is the same step, with the same scope and outputs. Every other step keeps its place, every test stays, and the limit stays 90 minutes. `Scripts/tests/test_ci_scope.py` allows this one move and no other.
+  - **When it goes wrong.** A Simulator that cannot be booted now stops the job before the app builds and the smoke tests, so that run says nothing about them. The merge group failed in that case before too. When the job stops between the boot and the layout build, the trace step now runs, finds no results folder and does nothing.
+  - **Tradeoff.** The app builds and the macOS smoke tests now share the runner with a Simulator. If the smoke tests fail more often in the queue, put the step back.
