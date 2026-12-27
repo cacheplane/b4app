@@ -336,17 +336,59 @@ final class ErrorNoticeTests: XCTestCase {
     XCTAssertTrue(reach(app.buttons["async-question-hide"], in: room, app), "\(name): Hide in \(room)")
   }
 
-  /// Two approvals in a small room. The first is answered at the end of its card, and the next one takes its place:
-  /// it is at its top, and a touch still on the same point answers nothing. In a list of their own beside an error,
-  /// and in the one scroll of the largest size.
+  /// Two approvals in a small room, the first answered at the end of its card.
   @MainActor func testTheNextApprovalIsReadBeforeItCanBeAnswered() {
+    answer(0, with: ["swift test --filter LoginTests", "git push --force origin main"], "two-approvals")
+  }
+
+  /// Three, the second answered: the first stays where it is, over what is in view.
+  @MainActor func testTheApprovalAfterALaterOneIsReadBeforeItCanBeAnswered() {
+    answer(
+      1,
+      with: [
+        "swift test --filter LoginTests", "git push --force origin main", "rm -rf ~/Documents/reports",
+      ], "three-approvals")
+  }
+
+  /// Where the next one is shorter than the list it is whole, at the list's end: the list does not scroll past it.
+  @MainActor func testTheApprovalAfterALaterOneIsWholeWhereItFits() {
+    let app = launch(
+      "L", shorter: 0,
+      extra: [
+        "LAYOUT_SCREEN": "states", "LAYOUT_OPEN_AT_LAUNCH": "thread-1", "LAYOUT_MORE_ASKS": "2",
+        "LAYOUT_ANSWER": "accept-on-signal",
+      ])
+    defer { app.terminate() }
+    XCTAssertTrue(app.navigationBars.staticTexts["Fix the login bug"].appears(within: 60))
+    let list = settledFrame(element(app, "runtime-requests"))
+    let allow = app.buttons.matching(identifier: "allow-once").element(boundBy: 1)
+    XCTAssertTrue(reach(allow, in: list, app), "The second's Allow once in \(list)")
+    wait(
+      for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: allow)], timeout: 10)
+    allow.tap()
+    XCTAssertTrue(
+      app.descendants(matching: .any).matching(identifier: "answer-state").firstMatch.appears(within: 10))
+    XCTAssertEqual(notify_post("com.cacheplane.b4app.layout.sync-answer"), 0)
+    XCTAssertTrue(app.staticTexts["git push --force origin main"].disappears(within: 10))
+    let button = settledFrame(allow)
+    _ = shot(app, "three-approvals-whole")
+    let command = app.staticTexts["rm -rf ~/Documents/reports"].frame
+    XCTAssertGreaterThanOrEqual(command.minY, list.minY, "Its command, \(command), in \(list)")
+    XCTAssertLessThanOrEqual(button.maxY, list.maxY, "Its buttons, \(button), in \(list)")
+    XCTAssertGreaterThan(button.maxY, list.maxY - 60, "At the list's end")
+  }
+
+  /// Answers the approval at `index` and the next one takes its place: it is at its top, and touches still on the
+  /// same point answer nothing, in the second it is held for or after. In a list of their own beside an error, and
+  /// in the one scroll of the largest size.
+  @MainActor private func answer(_ index: Int, with commands: [String], _ prefix: String) {
     for (size, id) in [("L", "runtime-requests"), ("AccessibilityXXXL", "over-field")] {
-      let name = "two-approvals-\(size)"
+      let name = "\(prefix)-\(size)"
       let app = launch(
         size, shorter: 82,
         extra: [
           "LAYOUT_SCREEN": "states", "LAYOUT_OPEN_AT_LAUNCH": "thread-1", "LAYOUT_UPDATES_FAIL": "1",
-          "LAYOUT_SECOND_ASK": "1", "LAYOUT_ANSWER": "accept-on-signal",
+          "LAYOUT_MORE_ASKS": "\(commands.count - 1)", "LAYOUT_ANSWER": "accept-on-signal",
         ])
       defer { app.terminate() }
       if size == "L" {
@@ -358,39 +400,42 @@ final class ErrorNoticeTests: XCTestCase {
         _ = settledFrame(element(app, "composer"))
       }
       let list = settledFrame(element(app, id))
-      let allow = app.buttons["allow-once"].firstMatch
-      XCTAssertTrue(reach(allow, in: list, app), "\(name): the first's Allow once in \(list)")
+      let allow = app.buttons.matching(identifier: "allow-once").element(boundBy: index)
+      XCTAssertTrue(reach(allow, in: list, app), "\(name): its Allow once in \(list)")
       let live = NSPredicate(format: "isEnabled == true")
       wait(for: [expectation(for: live, evaluatedWith: allow)], timeout: 10)
       let button = settledFrame(allow)
       let point = app.coordinate(withNormalizedOffset: .zero)
         .withOffset(CGVector(dx: button.midX, dy: button.midY))
-      _ = shot(app, "\(name)-first")
+      _ = shot(app, "\(name)-before")
       point.tap()
       let waiting = app.descendants(matching: .any).matching(identifier: "answer-state").firstMatch
-      XCTAssertTrue(waiting.appears(within: 10), "\(name): the first is answered")
-      let first = app.staticTexts["swift test --filter LoginTests"]
-      let second = app.staticTexts["git push --force origin main"]
+      XCTAssertTrue(waiting.appears(within: 10), "\(name): it is answered")
+      let answered = app.staticTexts[commands[index]]
+      let next = app.staticTexts[commands[index + 1]]
       XCTAssertEqual(notify_post("com.cacheplane.b4app.layout.sync-answer"), 0)
-      XCTAssertTrue(first.disappears(within: 10), "\(name): the first is gone")
+      XCTAssertTrue(answered.disappears(within: 10), "\(name): it is gone")
       for _ in 0..<3 { point.tap() }
-      _ = shot(app, "\(name)-second")
-      XCTAssertTrue(second.exists, "\(name): the second still waits")
-      XCTAssertFalse(waiting.exists, "\(name): the second is not answered by the same touch")
-      let title = app.staticTexts["The agent wants to run a command"].firstMatch.frame
-      XCTAssertGreaterThanOrEqual(title.minY, list.minY - 0.5, "\(name): the second is at its top in \(list)")
-      XCTAssertLessThan(title.minY, list.midY, "\(name): the second is at its top in \(list)")
+      _ = shot(app, "\(name)-after")
+      XCTAssertTrue(next.exists, "\(name): the next still waits")
+      XCTAssertFalse(waiting.exists, "\(name): the next is not answered by the same touch")
+      // The hold is over: the same point still answers nothing.
+      wait(for: [expectation(for: live, evaluatedWith: allow)], timeout: 10)
+      point.tap()
+      XCTAssertFalse(waiting.appears(within: 2), "\(name): nor by one after the hold")
+      XCTAssertTrue(next.exists, "\(name): the next still waits")
+      let title = app.staticTexts.matching(
+        NSPredicate(format: "label == 'The agent wants to run a command'")
+      ).element(boundBy: index).frame
+      XCTAssertGreaterThanOrEqual(title.minY, list.minY - 0.5, "\(name): the next is at its top in \(list)")
+      XCTAssertLessThan(title.minY, list.midY, "\(name): the next is at its top in \(list)")
       if size == "L" {
         XCTAssertLessThanOrEqual(
-          second.frame.maxY, list.maxY, "\(name): the whole command, \(second.frame), is seen in \(list)")
+          next.frame.maxY, list.maxY, "\(name): the whole command, \(next.frame), is seen in \(list)")
       }
-      XCTAssertFalse(
-        allow.frame.contains(CGPoint(x: button.midX, y: button.midY)),
-        "\(name): its Allow once, \(allow.frame), is not under the same point")
       XCTAssertTrue(reach(allow, in: list, app), "\(name): it is reached")
-      wait(for: [expectation(for: live, evaluatedWith: allow)], timeout: 10)
       allow.tap()
-      XCTAssertTrue(waiting.appears(within: 10) || !second.exists, "\(name): and answered then")
+      XCTAssertTrue(waiting.appears(within: 10) || !next.exists, "\(name): and answered then")
     }
   }
 

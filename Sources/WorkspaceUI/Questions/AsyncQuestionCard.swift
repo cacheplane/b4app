@@ -31,14 +31,13 @@ struct AsyncQuestionCard: View {
         if movedOn {
           Text(Self.movedOnNote).llaCaption().fixedSize(horizontal: false, vertical: true)
         }
-        ScrollView {
+        DockedList(part: .questions, ids: requests.map(\.id)) {
           VStack(alignment: .leading, spacing: LLA.Space.l) {
             ForEach(requests) { request in
-              AsyncQuestionForm(model: model, request: request)
+              AsyncQuestionForm(model: model, request: request).dockedRequest(request.id)
             }
           }
         }
-        .dockedList(.questions, first: requests.first?.id)
       }
     }
     .shadow(color: .black.opacity(0.12), radius: 16, y: 6)

@@ -44,36 +44,96 @@ extension EnvironmentValues {
 extension EnvironmentValues {
   /// The answers of the cards docked over a thread's composer wait: something there has just changed (`AnswerHold`).
   @Entry var answersHeld = false
+  /// Every scroll around a docked request, each to be told where the request starts in it.
+  @Entry var dockedTops: [DockedTops] = []
 }
 
-extension View {
-  /// A scroll view docked under the transcript: as tall as its content up to its cap. On iOS it also gives way
-  /// to the message field (`SharedRoom`). It goes to its top when `first`, its first request, is another one: what
-  /// a request asks is seen before its buttons.
-  func dockedList(_ part: RequestsRoom.Part, first: String?) -> some View {
-    modifier(DockedList(part: part, first: first))
+/// Which docked request is read next, by one rule wherever they scroll.
+nonisolated enum DockedPlaces {
+  /// The first place that another request has come to, because the one there went or a new one came over it. The
+  /// scroll goes to that place's top: what is in view from there down has its words over its buttons. Nil when
+  /// requests only went from the end of `lists`, or were added at the end of one of them.
+  static func taken(from old: [[String]], to new: [[String]]) -> Int? {
+    let place = zip(old.joined(), new.joined()).enumerated().first { $0.element.0 != $0.element.1 }?.offset
+    guard let place, let before = old.first, let after = new.first else { return place }
+    return place >= before.count && place < after.count ? nil : place
   }
 }
 
-private struct DockedList: ViewModifier {
-  let part: RequestsRoom.Part
-  let first: String?
-  @Environment(\.requestsRoom) private var room
-  #if os(macOS)
-    @State private var position = ScrollPosition(edge: .top)
-  #endif
+/// Where each docked request starts in one scroll. Read only when a request goes, so nothing is drawn from it.
+final class DockedTops {
+  var tops: [String: CGFloat] = [:]
+  var scrolls = false
+}
+
+/// A scroll around docked requests, `lists` of them one over the other. When a request takes another's place it goes
+/// to that place's top at once: what the request asks is seen before its buttons.
+struct DockedScroll<Content: View>: View {
+  let lists: [[String]]
+  @ViewBuilder let content: Content
+  @Environment(\.dockedTops) private var outer
+  @State private var tops = DockedTops()
+  @State private var position = ScrollPosition(edge: .top)
+
+  var body: some View {
+    ScrollView {
+      content
+        .coordinateSpace(.named(ObjectIdentifier(tops)))
+        .environment(\.dockedTops, outer + [tops])
+    }
+    .scrollPosition($position)
+    .onScrollGeometryChange(for: Bool.self) {
+      $0.contentSize.height > $0.containerSize.height + 0.5
+    } action: {
+      tops.scrolls = $1
+    }
+    // To where the last one in that place started, which nothing over it has moved. Going to the request itself
+    // (`scrollTo` with its id) is lost when the list gets shorter than where it was scrolled to, and moves only the
+    // innermost scroll.
+    .onChange(of: lists) { old, new in
+      guard let place = DockedPlaces.taken(from: old, to: new) else { return }
+      if place == 0 {
+        position.scrollTo(edge: .top)
+      } else if tops.scrolls, let top = tops.tops[Array(old.joined())[place]] {
+        position.scrollTo(y: top)
+      }
+    }
+  }
+}
+
+extension View {
+  /// One request in a `DockedScroll`.
+  func dockedRequest(_ id: String) -> some View { modifier(DockedRequest(id: id)) }
+}
+
+private struct DockedRequest: ViewModifier {
+  let id: String
+  @Environment(\.dockedTops) private var around
 
   func body(content: Content) -> some View {
+    let spaces = around.map(ObjectIdentifier.init)
+    content.onGeometryChange(for: [CGFloat].self) { place in
+      spaces.map { place.frame(in: .named($0)).minY }
+    } action: {
+      for (scroll, top) in zip(around, $0) { scroll.tops[id] = top }
+    }
+  }
+}
+
+/// A list docked under the transcript: as tall as its content up to its cap. On iOS it also gives way to the message
+/// field (`SharedRoom`).
+struct DockedList<Content: View>: View {
+  let part: RequestsRoom.Part
+  let ids: [String]
+  @ViewBuilder let content: Content
+  @Environment(\.requestsRoom) private var room
+
+  var body: some View {
+    let list = DockedScroll(lists: [ids]) { content }
     #if os(iOS)
-      ScrollViewReader { scroll in
-        SharedRoom(most: RequestsHeight.most) { content }
-          // To the card and not the space over it: the least height has room for the command then.
-          .onChange(of: first) { if let first { scroll.scrollTo(first, anchor: .top) } }
-      }
+      SharedRoom(most: RequestsHeight.most) { list }
     #else
-      content
-        .scrollPosition($position)
-        .onChange(of: first) { position.scrollTo(edge: .top) }
+      list
         .frame(maxHeight: room?.cap ?? RequestsHeight.most)
         .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { room?.measured(part, $0) }

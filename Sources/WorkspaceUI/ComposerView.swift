@@ -320,7 +320,7 @@ struct ComposerView: View {
     private var overField: some View {
       ScrollViewReader { scroll in
         OverField(
-          first: docked?.requests.first?.id ?? model.asyncQuestions(threadId: thread.id).first?.id
+          requests: docked?.requests.map(\.id) ?? [], questions: docked?.questions.map(\.id) ?? []
         ) {
           docked
           Group(subviews: notices) { parts in

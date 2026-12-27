@@ -902,16 +902,17 @@ extension LayoutApp {
       approval(
         thread: "thread-1", at: asked, seq: 1100 + rows.count, payload: FakeMac.loginTests(long: false),
         from: changes))
-    if ProcessInfo.processInfo.environment["LAYOUT_SECOND_ASK"] == "1" {
+    let more = Int(ProcessInfo.processInfo.environment["LAYOUT_MORE_ASKS"] ?? "") ?? 0
+    for (index, ask) in [
+      ("-second", "git push --force origin main", "Replace the branch."),
+      ("-third", "rm -rf ~/Documents/reports", "Clear the old ones."),
+    ].prefix(more).enumerated() {
       rows.append(
         approval(
-          "-second", thread: "thread-1", at: asked.addingTimeInterval(1), seq: 1100 + rows.count,
+          ask.0, thread: "thread-1", at: asked.addingTimeInterval(Double(index + 1)), seq: 1100 + rows.count,
           payload: [
             "answerable": true,
-            "request": [
-              "command": "git push --force origin main", "cwd": "/Users/dev/app",
-              "reason": "Replace the branch.",
-            ],
+            "request": ["command": .string(ask.1), "cwd": "/Users/dev/app", "reason": .string(ask.2)],
           ], from: changes))
     }
     return rows

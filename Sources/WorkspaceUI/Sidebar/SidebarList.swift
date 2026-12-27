@@ -311,7 +311,7 @@ struct AnswerHold {
     case popover(
       threadId: String, title: String, body: PopoverContent.Body, footer: String?,
       actions: PopoverContent.Actions, refusal: String?)
-    /// The cards docked over a thread's composer, and what beside them moves them: each one's answer on its
+    /// The cards docked over a thread's composer, and what can move them far: each one's answer on its
     /// way or refused, the continuity banner and the error over the field.
     case docked(
       _ requests: [RuntimeRequest], answers: [String?], continuity: ThreadContinuity, error: String?)

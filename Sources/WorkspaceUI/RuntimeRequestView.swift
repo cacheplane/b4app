@@ -17,10 +17,10 @@ struct RuntimeRequestList: View {
   }
 
   var body: some View {
-    ScrollView {
+    DockedList(part: .requests, ids: requests.map(\.id)) {
       VStack(alignment: .leading, spacing: LLA.Space.m) {
         ForEach(requests) { request in
-          RuntimeRequestCard(model: model, request: request)
+          RuntimeRequestCard(model: model, request: request).dockedRequest(request.id)
         }
       }
       .padding(.horizontal, LLA.Metrics.margin)
@@ -28,7 +28,6 @@ struct RuntimeRequestList: View {
       .frame(maxWidth: LLA.Metrics.column)
       .frame(maxWidth: .infinity)
     }
-    .dockedList(.requests, first: requests.first?.id)
     .accessibilityIdentifier("runtime-requests")
   }
 }

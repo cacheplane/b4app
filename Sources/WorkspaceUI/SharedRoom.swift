@@ -73,22 +73,20 @@ struct FieldFirst: Layout {
 /// one scroll as tall as the room, however little (a phone on its side), so the field is never pushed. The same
 /// views stand in both, so what the owner has typed in a request stays.
 struct OverField<Content: View>: View {
-  /// The first request there. The scroll goes to its top when it is another one, as the request's own list does.
-  let first: String?
+  /// The docked requests, then Codex's questions (`DockedScroll`).
+  let requests: [String]
+  let questions: [String]
   @ViewBuilder let content: Content
   /// What the field leaves. It does not depend on what is drawn here: the field comes first.
   @State private var room: CGFloat?
   /// The parts are in one scroll.
   @State private var scrolls = false
-  @State private var position = ScrollPosition(edge: .top)
 
   var body: some View {
     SharedRoom(least: 0) {
-      ScrollView {
+      DockedScroll(lists: [requests, questions]) {
         PartsInRoom(room: room) { VStack(spacing: 0) { content } }
       }
-      .scrollPosition($position)
-      .onChange(of: first) { position.scrollTo(edge: .top) }
       .scrollBounceBehavior(.basedOnSize)
       // Nothing is over its edges while the parts share the room, but a card's shadow is.
       .scrollClipDisabled(!scrolls)

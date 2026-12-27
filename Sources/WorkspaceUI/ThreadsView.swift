@@ -381,7 +381,8 @@ private struct ThreadDock: View {
 }
 
 /// What waits for the owner between the transcript and the composer. Its answers are held for a moment whenever
-/// the cards change or something under them moves them (`AnswerHold`), as the thread list holds its cards'.
+/// the cards, the continuity banner or the error under them change (`AnswerHold`), as the thread list holds its
+/// cards'. A line under them that comes or goes, or a draft that grows, moves them by that much and holds nothing.
 struct DockedCards: View {
   let model: WorkspaceModel
   let thread: ConversationThread
@@ -399,9 +400,7 @@ struct DockedCards: View {
   #endif
 
   var body: some View {
-    // Codex's async questions, raised over the composer until hidden into its bar.
-    let questions =
-      model.isQuestionCardHidden(threadId: thread.id) ? [] : model.asyncQuestions(threadId: thread.id)
+    let questions = questions
     Group {
       if !requests.isEmpty {
         RuntimeRequestList(model: model, requests: requests)
@@ -426,6 +425,11 @@ struct DockedCards: View {
     }
     .environment(\.answersHeld, held(questions))
     .redraws(atEndOf: hold, ended: $holdEnded)
+  }
+
+  /// Codex's async questions, raised over the composer until hidden into its bar.
+  var questions: [RuntimeRequest] {
+    model.isQuestionCardHidden(threadId: thread.id) ? [] : model.asyncQuestions(threadId: thread.id)
   }
 
   private func held(_ questions: [RuntimeRequest]) -> Bool {
