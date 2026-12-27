@@ -374,10 +374,10 @@ extension SessionService {
       // Another client can start between the GET and this command. A refusal of an exact replay
       // cannot disprove an earlier acceptance. A receipt always goes through reconciliation.
       if current.inserted, generation != nil, case .start = action, case .failure(let error) = frame,
-        error.id == command.id, error.receipt == nil, error.code == .invalidArgument,
-        error.diagnostic == .invalidArgument || error.diagnostic == .threadBusy
+        error.id == command.id, error.receipt == nil, let reason = error.diagnostic,
+        Self.definitiveRefusals.contains(reason)
       {
-        resolution = ProtocolResolution(.notApplied)
+        resolution = ProtocolResolution(.notApplied, refusal: "protocol_" + reason.rawValue)
       } else {
         resolution = try Self.resolution(outgoing.acknowledge(frame))
       }
@@ -387,6 +387,13 @@ extension SessionService {
     // A failed local commit must escape. In particular it must never become an acknowledgement.
     return try await accepted(resolution)
   }
+
+  /// What b4run answers before it accepts a start, so nothing ran. Storage and internal errors can
+  /// follow a commit, and the submission and receipt codes speak of an earlier one: those are checked.
+  private static let definitiveRefusals: Set<AgentProtocolDiagnostic> = [
+    .invalidArgument, .threadBusy, .notSupported, .staleGeneration, .capacityExceeded, .notFound,
+    .permissionDenied, .authRequired,
+  ]
 
   private static func unresolved(_ error: any Error) -> ProtocolResolution {
     let code = (error as? AgentProtocolRESTFailure)?.diagnostic ?? (error as? AgentProtocolDiagnostic)

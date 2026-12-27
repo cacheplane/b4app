@@ -1,6 +1,6 @@
 ## 2026-12-26: The iPhone's freeze on opening a thread's Background page
 
-Checked on a Mac running macOS 26.5, in this branch's checkout, on 2026-12-26. The change amends D-310. Everything ran against the fixture app on an iPhone 17 Pro Simulator (iOS 26.5). No iPhone, iPad, live provider or hub was involved, and the app itself was not launched. The Mac was shared, at a load average between about 20 and 250.
+Checked on a Mac running macOS 26.5, in this branch's checkout, on 2026-12-26. The change is D-377, which amends D-310. Everything ran against the fixture app on an iPhone 17 Pro Simulator (iOS 26.5). No iPhone, iPad, live provider or hub was involved, and the app itself was not launched. The Mac was shared, at a load average between about 20 and 250.
 
 | Command | Result |
 | --- | --- |

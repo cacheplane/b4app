@@ -1,0 +1,3 @@
+## 2026-12-26: Recover the CI database from a registry outage
+
+[Queue job 160493066022](https://github.com/cacheplane/b4app/actions/runs/51910021950/job/160493066022) made three unsuccessful pulls of the official PostgreSQL 17 image from ECR Public. A data limit prevented any Hub step from starting. In a deterministic Docker command fixture the new path attempts the mirror once, pulls the official image from Docker Hub on refusal and reaches TCP readiness. A healthy primary path needs one pull. Two refusals, a failed launch or an unready server still fail. The replay measures request counts and readiness control flow. Hosted CI exercises the real database and Rust suite.

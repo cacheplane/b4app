@@ -54,10 +54,11 @@ public actor Router {
     let requestId = command.envelope.requestId
     // Import replay belongs to the account gate and must re-read the current owner.
     // A read of another profile must never see a previously cached discovery result.
+    // A local package can change between requests, even with the same operation ID.
     let cacheable =
       command.method != .hubPair && command.method != .threadPreview && command.method != .threadDiscover
       && command.method != .threadImport && command.method != .accountDevices
-      && command.method != .accountRevokeDevice
+      && command.method != .accountRevokeDevice && command.method != .deploymentInspect
     let operationState = context.accounts.operationState
     let operationKey =
       cacheable
@@ -159,7 +160,7 @@ public actor Router {
       .settingsRead, .settingsUpdate, .environmentList, .environmentCreate, .environmentUpdate,
       .environmentRename, .environmentDelete, .threadMarkRead, .usageRead, .connectionUpdate,
       .credentialRemove, .threadDelete, .threadStart, .viewSettingsGet, .viewSettingsSet,
-      .backgroundTaskStop:
+      .backgroundTaskStop, .deploymentInspect:
       return true
     }
   }
@@ -425,6 +426,9 @@ public actor Router {
     case .serverInspect:
       return try JSONValue(
         encoding: try await servers.inspect(id: try command.params(for: ServerInspect.self).serverId))
+    case .deploymentInspect:
+      let params = try command.params(for: DeploymentInspect.self)
+      return try JSONValue(encoding: try await DeploymentPlan.inspect(params))
     case .serverLogs:
       return try JSONValue(encoding: try await servers.logs(try command.params(for: ServerLogs.self)))
     case .serverStop:

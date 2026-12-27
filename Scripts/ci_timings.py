@@ -49,7 +49,9 @@ def runner_class(labels):
 def rows(run, jobs):
     """One observation per job of one attempt. `run` and `jobs` are GitHub's API objects."""
     out = []
-    for job in jobs:
+    # A workflow cancelled before dispatch can have zero jobs. Preserve the run
+    # without inventing a runner or any timestamps for it.
+    for job in jobs or [{"id": None, "name": "(no jobs)"}]:
         # Either stamp before this attempt began means an earlier attempt ran the job.
         reused = any(job.get(key) and parse(job[key]) < parse(run["run_started_at"])
                      for key in ("started_at", "completed_at"))
@@ -114,7 +116,13 @@ def collect(workflow, limit):
     for run in listed:
         for attempt in range(1, run["run_attempt"] + 1):
             base = f"repos/{repo}/actions/runs/{run['id']}/attempts/{attempt}"
-            out.extend(rows(gh(base), gh(f"{base}/jobs?per_page=100")["jobs"]))
+            # The listing already describes the latest attempt. Earlier attempts have their
+            # own start and conclusion, even when the rerun reused most of their jobs.
+            info = run if attempt == run["run_attempt"] and run.get("run_started_at") else gh(base)
+            jobs = gh(f"{base}/jobs?per_page=100")
+            if jobs.get("total_count", 0) > len(jobs["jobs"]):
+                raise ValueError(f"Incomplete job listing for {base}")
+            out.extend(rows({**info, "created_at": run["created_at"]}, jobs["jobs"]))
     return out
 
 

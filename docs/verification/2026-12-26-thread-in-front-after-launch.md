@@ -1,10 +1,11 @@
 ## 2026-12-26: The iPhone's thread in front after a launch into its Background page
 
-Checked on a Mac running macOS 26.5, in this branch's checkout, on 2026-12-26. The change amends D-353. The layout tests ran against the fixture app on an iPhone 17 Pro Simulator (iOS 26.5). No iPhone, iPad, live provider or hub was involved, and the app itself was not launched. The Mac was shared, at a load average between about 30 and 660.
+Checked on a Mac running macOS 26.5, in this branch's checkout, on 2026-12-26. The change is D-376, which amends D-353. The layout tests ran against the fixture app on an iPhone 17 Pro Simulator (iOS 26.5). No iPhone, iPad, live provider or hub was involved, and the app itself was not launched. The Mac was shared, at a load average between about 30 and 660.
 
 | Command | Result |
 | --- | --- |
-| `./Scripts/test-ios-layout.sh --without-building` with the two launch tests, main's code | 2 of 2 failed: "The thread does not count as in front", after Back and after a swipe back |
+| `./Scripts/test-ios-layout.sh --without-building` with the two launch tests, main's code | 2 of 2 failed: the swipe test on "The thread does not count as in front", the Back test timed out before its check |
+| The same, main's code with temporary traces in the shell | 2 of 2 failed: "The thread does not count as in front", after Back and after a swipe back |
 | The same two tests, with the fix | 2 of 2 passed |
 | `testTheThreadIsInFrontAsTheWindowChangesWidthAfterALaunchIntoItsPage`, with the fix | passed |
 | `BackgroundPageTests`, `TabSwipeTests`, five `CardAnswerLayoutTests` of the covered list, `testOpeningACardAndComingBack`, `testNotificationOpenJourneys`, with the fix | 29 of 29 passed, none skipped |
@@ -16,7 +17,7 @@ Checked on a Mac running macOS 26.5, in this branch's checkout, on 2026-12-26. T
 
 ### Found and left alone
 
-- **Opening a failed task's notification can freeze the iPhone app.** With the page pushed as its thread opens, UIKit logs "Observation tracking feedback loop detected" and the main thread is held on "Loading thread…". It is older than this change. Every launch into the page that was counted on main's code looped (5 of 5), and held the main thread from 18 s to 111 s at a load average over 400. In builds with temporary switches and traces, one warm open looped too (19 s, load 142), and launches with the load near 100 were held for about 2 s to 6 s. It did not happen on a plain launch into the thread (2 of 2), when the page was opened 6 s later, or without the thread's pager. The composer's capsule (`GlassComposer`) is redrawn on every turn of the loop. What drives it is not known. On a slow runner it can also fail the tests that open the page this way.
+- **Opening a failed task's notification can freeze the iPhone app.** With the page pushed as its thread opens, UIKit logs "Observation tracking feedback loop detected" and the main thread is held on "Loading thread…". It is older than this change. Every launch into the page that was counted on main's code looped (5 of 5), and held the main thread from 18 s to 111 s at a load average over 400. In builds with temporary switches and traces, one warm open looped too (19 s, load 142), and launches with the load near 100 were held for about 2 s to 6 s. It did not happen on a plain launch into the thread (2 of 2), when the page was opened 6 s later, or without the thread's pager (read from UIKit's message, which D-377 found is not a sure sign). The composer's capsule (`GlassComposer`) is redrawn on every turn of the loop. Its cause was found and fixed afterwards (D-377). On a slow runner it can also fail the tests that open the page this way.
 - **The profile button is missing** from the list after the window goes wide, narrows over a thread, and Back returns to the list. It is there when the window narrows straight to the list. Seen in the harness only.
 
 Not checked: a real iPhone or iPad, a real notification, that a reply is then marked read or its banner held back on screen (both read `isDetailOnScreen`, which is what the tests check), and the Swift package's own tests, which do not build this shell's iOS code.

@@ -94,6 +94,20 @@ private final class WriteCounter: Sendable {
     await client.close()
   }
 
+  @Test func deploymentInspectionIsNeverServedOrRelayedByThePhone() async throws {
+    #expect(!MirrorTransport.served.contains(.deploymentInspect))
+    #expect(MirrorTransport.relayed[.deploymentInspect] == nil)
+    let client = WorkspaceClient(
+      transport: MirrorTransport(store: try MirrorStore.inMemory(), version: "0.2.0"))
+    _ = try await client.ready()
+    let refused = await #expect(throws: WorkspaceError.self) {
+      try await client.request(DeploymentInspect.self, .init(stage: "/private", report: "/private/report"))
+    }
+    #expect(refused?.code == .unsupportedCapability)
+    #expect(refused?.message.contains("the Mac") == true)
+    await client.close()
+  }
+
   @Test func transportRefusesEnvironmentCreateNamingTheMac() async throws {
     let client = WorkspaceClient(
       transport: MirrorTransport(store: try MirrorStore.inMemory(), version: "0.2.0"))

@@ -706,7 +706,11 @@ public final class WorkspaceModel {
   /// Callers of `settledLink()` waiting for the link to leave `.connecting`.
   @ObservationIgnored private var linkWaiters: [CheckedContinuation<LinkState, Never>] = []
   @ObservationIgnored private var lastComposerChange = Date.distantPast
-  @ObservationIgnored private var remoteDraftTask: Task<Void, Never>?
+  // internal for tests
+  @ObservationIgnored private(set) var remoteDraftTask: Task<Void, Never>?
+  /// Threads whose draft may have changed elsewhere since it was last read. Kept until a read lands, so a
+  /// change that met an unanswered save is read once the save is acknowledged.
+  @ObservationIgnored private var draftReadsOwed: Set<String> = []
   /// Threads with a `thread.read` already scheduled; further events inside the window join it.
   // internal for tests
   @ObservationIgnored var refetchTasks: [String: Task<Void, Never>] = [:]
@@ -1208,16 +1212,14 @@ public final class WorkspaceModel {
     guard generation == accountGeneration else { return }
     await client.resetCursor(epoch: snapshot.epoch, sequence: snapshot.sequence)
     snapshotPosition = (snapshot.epoch, snapshot.sequence)
-    if let id = selectedThreadId, detail != nil {
-      let alreadyOpen = detail?.thread.id == id
-      await loadDetail(id: id)
-      // The snapshot cursor covers missed draft events. Keep the same typing and local-edit
-      // guards as for a live update when refreshing an already open thread.
-      if alreadyOpen, generation == accountGeneration, self.client === client,
-        selectedThreadId == id, detail?.thread.id == id
-      {
-        reloadRemoteDraftIfIdle(threadId: id)
-      }
+    // The snapshot cursor covers missed draft events: the thread in the composer, behind another pane too,
+    // and the one being opened are owed a read, under the same guards as for a live update.
+    for id in [detail?.thread.id, selectedThreadId].compactMap(\.self) { draftReadsOwed.insert(id) }
+    if let id = selectedThreadId, detail != nil { await loadDetail(id: id) }
+    if generation == accountGeneration, self.client === client, let id = detail?.thread.id,
+      draftReadsOwed.contains(id)
+    {
+      reloadRemoteDraftIfIdle(threadId: id)
     }
     if tabsEnabled, generation == accountGeneration { readNeighbours(neighbourIds) }
     await refreshUsage()
@@ -1585,16 +1587,26 @@ public final class WorkspaceModel {
       // wake, a connection change) keeps whatever is being typed: restoring from disk there would
       // overwrite it, and the save already scheduled would then persist the overwrite.
       if detail?.thread.id != id {
+        // From here a change is owed a read of its own: this one may be answered from before it.
+        draftReadsOwed.remove(id)
+        var failed = false
         let draft: Draft?
         if let ready {
           draft = ready.draft
         } else if whilePresented != nil {
           draft = try await client.request(DraftRead.self, DraftRead.Params(threadId: id)).draft
         } else {
-          draft = try? await client.request(DraftRead.self, DraftRead.Params(threadId: id)).draft
+          let answer = try? await client.request(DraftRead.self, DraftRead.Params(threadId: id))
+          failed = answer == nil
+          draft = answer?.draft
         }
         guard currentRead(), !deletedThreadIds.contains(id) else { return true }
-        let text = pendingDrafts[id]?.text ?? draft?.text ?? ""
+        // Another load of this thread can have opened it during the read: the composer's text stays.
+        let opened = detail?.thread.id == id
+        if opened || failed || pendingDrafts[id] != nil { draftReadsOwed.insert(id) }
+        // The composer turns to another thread: a read of the one before must not land in it.
+        remoteDraftTask?.cancel()
+        let text = opened ? composerText : pendingDrafts[id]?.text ?? draft?.text ?? ""
         if composerText != text {
           restoringDraft = true
           composerText = text
@@ -1613,6 +1625,7 @@ public final class WorkspaceModel {
       // to it, and only a completion or the turn's end ends it, as without the reload.
       keepStreams(from: detail, to: next)
       detail = next
+      if draftReadsOwed.contains(id) { reloadRemoteDraftIfIdle(threadId: id) }
       store(thread)
       resolvePendingSends(with: read.turns)
       prunePendingSends()
@@ -1652,6 +1665,7 @@ public final class WorkspaceModel {
       pendingDrafts[threadId]?.id == edit.id
     else { return false }
     pendingDrafts[threadId] = nil
+    if draftReadsOwed.contains(threadId) { reloadRemoteDraftIfIdle(threadId: threadId) }
     return true
   }
 
@@ -2019,6 +2033,7 @@ public final class WorkspaceModel {
   func forget(threadId: String) {
     if pendingThreadOpen == threadId { stopThreadOpen() }
     pendingDrafts[threadId] = nil
+    draftReadsOwed.remove(threadId)
     deletedThreadIds.insert(threadId)
     // Before the list changes: a pending send keeps its thread's tab (`syncTabs`), so cleared later the
     // shown tab would not give way to its neighbour.
@@ -2160,25 +2175,29 @@ public final class WorkspaceModel {
   }
 
   /// A single change can be the last one the hub sends. Defer the read until typing stops
-  /// instead of dropping that change. A later keystroke or newer notification supersedes it.
+  /// instead of dropping that change. A later keystroke or newer notification supersedes it, and a read
+  /// that cannot be made or shown now stays owed. Another pane over the thread does not stop it: the
+  /// composer is still this thread's.
   private func reloadRemoteDraftIfIdle(threadId: String) {
+    draftReadsOwed.insert(threadId)
+    guard let client, detail?.thread.id == threadId else { return }
     remoteDraftTask?.cancel()
-    guard let client else { return }
     let generation = accountGeneration
-    let navigation = navigationGeneration
     let delay = Self.remoteDraftIdle - max(0, now().timeIntervalSince(lastComposerChange))
+    let idle = delay > 0 ? sleeper(.seconds(delay)) : nil
     remoteDraftTask = Task { [weak self] in
-      if delay > 0 {
-        try? await Task.sleep(for: .seconds(delay))
-      }
+      try? await idle?()
       guard !Task.isCancelled, let self, self.client === client,
-        self.accountGeneration == generation, self.navigationGeneration == navigation,
-        self.detail?.thread.id == threadId, self.pendingDrafts[threadId] == nil,
-        let draft = try? await client.request(DraftRead.self, DraftRead.Params(threadId: threadId)).draft,
+        self.accountGeneration == generation, self.detail?.thread.id == threadId,
+        self.pendingDrafts[threadId] == nil,
+        let read = try? await client.request(DraftRead.self, DraftRead.Params(threadId: threadId)),
         !Task.isCancelled, self.client === client, self.accountGeneration == generation,
-        self.navigationGeneration == navigation, self.detail?.thread.id == threadId,
-        draft.threadId == threadId, self.composerText != draft.text
+        self.detail?.thread.id == threadId
       else { return }
+      self.draftReadsOwed.remove(threadId)
+      guard let draft = read.draft, draft.threadId == threadId, self.composerText != draft.text else {
+        return
+      }
       self.restoringDraft = true
       self.composerText = draft.text
       self.restoringDraft = false
@@ -2545,7 +2564,9 @@ public final class WorkspaceModel {
     case .threadUpdated:
       if let thread = try? event.payload["thread"]?.decode(ConversationThread.self) {
         store(thread)
-        if detail?.thread.id == thread.id { reloadRemoteDraftIfIdle(threadId: thread.id) }
+        if detail?.thread.id == thread.id || selectedThreadId == thread.id {
+          reloadRemoteDraftIfIdle(threadId: thread.id)
+        }
         scheduleRefetch(threadId: thread.id)
       }
     case .backgroundTaskChanged, .backgroundTaskRemoved:
@@ -2787,6 +2808,7 @@ public final class WorkspaceModel {
     ownSendCounts = [:]
     remoteDraftTask?.cancel()
     remoteDraftTask = nil
+    draftReadsOwed.removeAll()
     pendingDrafts.removeAll()
     draftSaveTask?.cancel()
     draftSaveTask = nil

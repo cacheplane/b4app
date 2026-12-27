@@ -378,7 +378,7 @@ import WorkspaceSync
     #expect(model.detail == nil)
 
     mirror.publish(try store.apply([fixture[9]]))  // the title update
-    try await waitUntil("renamed", timeout: .seconds(10)) { model.threads.first?.title == "Renamed" }
+    try await waitUntil("renamed") { model.threads.first?.title == "Renamed" }
     #expect(model.detail == nil, "the open had not finished when the event was applied")
 
     held.release()

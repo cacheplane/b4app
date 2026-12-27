@@ -50,11 +50,16 @@ package struct ProtocolResolution: Sendable {
   let run: String?
   let root: String?
   let receipt: String?
+  /// Why the peer took nothing, kept with a refused message as its `sendFailure`. Only a code this app
+  /// knows, never the peer's own words.
+  let refusal: String?
 
   package init(
-    _ status: ProtocolOperationState.Status, run: UUID? = nil, root: UUID? = nil, receipt: Data? = nil
+    _ status: ProtocolOperationState.Status, run: UUID? = nil, root: UUID? = nil, receipt: Data? = nil,
+    refusal: String? = nil
   ) {
     self.status = status
+    self.refusal = refusal
     self.run = run?.uuidString.lowercased()
     self.root = root?.uuidString.lowercased()
     self.receipt = receipt.map { String(decoding: $0, as: UTF8.self) }
@@ -250,6 +255,14 @@ extension WorkspaceDatabase {
           AND submission='unknown' AND "nativeTurnId" IS NULL
         """, [owner.threadId, intent.id, stamp])
       guard refused.affected == 1 else { throw ProjectionStore.failure() }
+      if let refusal = resolution.refusal {
+        try c.execute(
+          """
+          UPDATE public."displayItems" SET payload=payload || jsonb_build_object('sendFailure',$3::text)
+          WHERE role='user' AND "threadId"=$1 AND "turnId"=(
+            SELECT id FROM public.turns WHERE "threadId"=$1 AND "operationId"=$2)
+          """, [owner.threadId, intent.id, refusal])
+      }
     }
     if intent.kind == .start, prior == nil, let epoch, let run = resolution.run {
       try linkSubmission(c, owner, epoch, intent, run, resolution.root, stamp)

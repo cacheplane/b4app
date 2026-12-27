@@ -197,7 +197,7 @@ private func fixtureAsStored(file: StaticString = #filePath) throws -> [StoredCh
     model.accountSource = .host
     model.connect()
     try #require(await model.settledLink() == .ready)
-    try await waitUntil("presence", timeout: .seconds(10)) {
+    try await waitUntil("presence") {
       model.hostPhase(deviceId: "mac-1") == .connected
     }
     #expect(model.hubLinkPhase == .connected)
@@ -214,15 +214,15 @@ private func fixtureAsStored(file: StaticString = #filePath) throws -> [StoredCh
     let mac = RelayHostPresence(deviceId: "mac-1", name: "Brian's MacBook Pro", online: true)
     let studio = RelayHostPresence(deviceId: "mac-2", name: "Studio", online: true)
     socket.deliver(.presence(hosts: [mac, studio]))
-    try await waitUntil("both Macs", timeout: .seconds(10)) {
+    try await waitUntil("both Macs") {
       Set(model.hostPresence.keys) == ["mac-1", "mac-2"]
     }
     socket.deliver(.presence(hosts: [studio]))
-    try await waitUntil("the revoked Mac dropped", timeout: .seconds(10)) {
+    try await waitUntil("the revoked Mac dropped") {
       Set(model.hostPresence.keys) == ["mac-2"]
     }
     socket.deliver(.presence(hosts: []))
-    try await waitUntil("no Macs", timeout: .seconds(10)) { model.hostPresence.isEmpty }
+    try await waitUntil("no Macs") { model.hostPresence.isEmpty }
     await model.disconnect()
   }
 
@@ -237,7 +237,7 @@ private func fixtureAsStored(file: StaticString = #filePath) throws -> [StoredCh
     socket.deliver(.presence(hosts: [RelayHostPresence(deviceId: "mac-1", name: "Mac", online: true)]))
     try await waitUntil("card") { model.detail?.requests.map(\.id) == ["request-1"] }
     let pending = try #require(model.detail?.requests.first)
-    try await waitUntil("answerable", timeout: .seconds(10)) { model.canAnswer(pending) }
+    try await waitUntil("answerable") { model.canAnswer(pending) }
 
     let answer = Task { await model.respond(requestId: "request-1", decision: .allowOnce) }
     var commandId: String?
@@ -506,17 +506,17 @@ private func fixtureAsStored(file: StaticString = #filePath) throws -> [StoredCh
     try await waitUntil("streamed") { live(model) == "Hel" }
 
     socket.deliver(catchUp("Hello"))
-    try await waitUntil("resumed", timeout: .seconds(10)) { live(model) == "Hello" }
+    try await waitUntil("resumed") { live(model) == "Hello" }
     socket.deliver(catchUp("Hello"))
     socket.deliver(delta(" there"))
-    try await waitUntil("streaming on", timeout: .seconds(10)) { live(model) == "Hello there" }
+    try await waitUntil("streaming on") { live(model) == "Hello there" }
     #expect(count(model, "item-9") == 1)
 
     // A catch-up that does not start with what is shown replaces it.
     socket.deliver(catchUp("Howdy"))
-    try await waitUntil("replaced", timeout: .seconds(10)) { live(model) == "Howdy" }
+    try await waitUntil("replaced") { live(model) == "Howdy" }
     socket.deliver(delta("!"))
-    try await waitUntil("appended", timeout: .seconds(10)) { live(model) == "Howdy!" }
+    try await waitUntil("appended") { live(model) == "Howdy!" }
     #expect(model.streams.isStreaming("native-9"))
     #expect(count(model, "item-9") == 1)
     await model.disconnect()
@@ -535,11 +535,11 @@ private func fixtureAsStored(file: StaticString = #filePath) throws -> [StoredCh
     #expect(drawn(model) == "Hel")
 
     socket.deliver(catchUp("Hello"))
-    try await waitUntil("caught up", timeout: .seconds(10)) {
+    try await waitUntil("caught up") {
       live(model) == "Hello" && model.streams.isStreaming("native-9")
     }
     socket.deliver(delta(" there"))
-    try await waitUntil("appended", timeout: .seconds(10)) { live(model) == "Hello there" }
+    try await waitUntil("appended") { live(model) == "Hello there" }
     #expect(count(model, "item-9") == 1)
     await model.disconnect()
   }
