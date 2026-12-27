@@ -396,7 +396,7 @@ struct TranscriptContent: View {
       }
       .id(entry.id)
     case .note(let turn):
-      TurnNoteRow(turn: turn, recovery: ArchivedSendRecovery(turn: turn, detail: detail)).id(entry.id)
+      TurnNoteRow(turn: turn, detail: detail).id(entry.id)
     case .output(let row):
       AgentOutputRow(row: row).id(entry.id)
     }
@@ -846,13 +846,15 @@ enum Clipboard {
 struct TurnNoteRow: View {
   let turn: Turn
   var recovery: ArchivedSendRecovery? = nil
+  /// Why a B4 server refused the message, for a turn it never took.
+  var refusal: String? = nil
 
   /// Failed before the runtime took it: the coordinator marks every turn it hands over `acknowledged`,
   /// or `unknown` when the answer was lost.
   var neverSent: Bool { DenseTranscript.isNeverSent(turn) }
 
   var text: String {
-    if neverSent { return recovery == nil ? "Not sent." : ArchivedSendRecovery.explanation }
+    if neverSent { return recovery == nil ? refusal ?? "Not sent." : ArchivedSendRecovery.explanation }
     switch turn.outcome {
     case .failed: return "Turn failed."
     case .cancelled: return "Turn stopped."
@@ -871,5 +873,13 @@ struct TurnNoteRow: View {
         ArchivedSendActions(recovery: recovery)
       }
     }
+  }
+}
+
+extension TurnNoteRow {
+  init(turn: Turn, detail: ThreadDetail) {
+    self.init(
+      turn: turn, recovery: ArchivedSendRecovery(turn: turn, detail: detail),
+      refusal: ServerRefusal.explanation(of: turn, in: detail))
   }
 }
