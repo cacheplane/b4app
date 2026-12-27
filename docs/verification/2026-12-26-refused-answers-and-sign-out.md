@@ -1,6 +1,6 @@
 ## 2026-12-26: A refused answer is spoken, and sign-out forgets the rest
 
-Checked on a Mac running macOS 26.5 with Swift 6.3.3, on this branch. The decision is D-378. The tests use the scripted transport. No Simulator, iPhone, live provider or hub was involved, and neither app was launched. The Mac was shared with other builds.
+Checked on a Mac running macOS 26.5 with Swift 6.3.3, on this branch. The decisions are D-378 and D-379. The tests use the scripted transport. No Simulator, iPhone, live provider or hub was involved, and neither app was launched. The Mac was shared with other builds.
 
 ### Failing first
 

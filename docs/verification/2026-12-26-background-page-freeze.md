@@ -34,4 +34,25 @@ In the app itself the page's own animation hides that number, so the times its d
 - **The test's first version failed once in 4 with the fix.** It counted every layout while the main queue waited, and one run at a load average over 110 reached 68. Three launches before the fix and one after it, traced, showed why that count will not do: before, the navigation stack asked for 63 to 110 layouts in the wait; after, it asked for none and the layouts were 16 ms apart, an animation's frames. The failed run itself was not traced. The test now counts only what the navigation stack asks for.
 - **Two tests failed once in the run before the last,** at a load average over 110: `testSwipesPageBetweenTabs` ("A swipe while writing does not page") and `testTheThreadIsInFrontAsTheWindowChangesWidthAfterALaunchIntoItsPage` (a UI query timed out). Both passed in the full run after it and in 3 more runs of the two alone. The first was seen once before this change too (`2026-12-14-tab-gesture-tests-on-hosted-runners.md`).
 
+### The joined branch
+
+On 2026-12-27, with the answers lane (D-378, D-379) and main at 76f00091 merged in.
+
+| Command | Result |
+| --- | --- |
+| `./Scripts/test-swift.sh --filter '^WorkspaceUITests\.'` | 1,862 tests in 149 suites passed; the opt-in timing and picture tests are skipped as usual |
+| `./Scripts/test-ios-layout.sh --without-building` with `BackgroundPageTests` and `TabSwipeTests` | 23 of 23 passed |
+| The same with `TabStripTests` and `ThreadListLayoutTests` | 30 of 30 passed |
+| The same with `CardAnswerLayoutTests` and `BannerLayoutTests` | 26 of 27 passed, 1 skipped |
+
+The skipped test, `testACardGrownUnderAThreadDoesNotEase`, skips itself when the Mac is slow to read an ask (0.32 s after the list was back). Run again alone, it passed. The package tests ran on the merge (4812ab7a), the layout tests on the commit after it, which changed only the layout tests and their harness.
+
+### After the review: a real id, Settings and a deleted thread
+
+On 2026-12-27, on the same Simulator, with temporary switches and counters that are not committed.
+
+- **A 36-character id does not loop.** The runs above used the id `thread-1`, which Swift keeps inside the string; a real one is on the heap. With a UUID as the id, `testPushingThePageSettles` counted 3 in 6 of 6 launches. In 4 of them the thread's row was replaced about every 50 ms, 93 to 106 times a run, by an equal one decoded afresh, so the page's id was equal but not the same storage. The destination was made once for each replacement, and the stack did not ask for more. The Background screens now always use such an id.
+- **Settings does not loop.** Its pages are pushed with `navigationDestination(for:)`, whose content is a `switch` over views. Connections, Account and Diagnostics, one after another: each destination was made once, and the stack never asked for more than 1 layout of any view while the main queue waited (one launch; B4 projects was not opened).
+- **A thread deleted under its page** (one look): the page goes blank as it slides away, for about a tenth of a second, then the new-thread screen shows for about a second before the list. The blank page is accepted. The new-thread screen in between was not compared with main.
+
 Not checked: a real iPhone or iPad, a real notification, other iOS versions, and the Swift package's own tests, which do not build this page's iOS code. SwiftUI's source is not public: that it compares the destination with its last value is read from which destinations loop.
