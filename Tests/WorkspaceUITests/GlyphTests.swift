@@ -74,6 +74,8 @@ import Testing
   /// A symbol named by a string anywhere but `Glyph.swift` is an icon outside the rule. Every string the
   /// system knows as a symbol counts, whatever it is passed to, so a name behind a ternary, a `switch` or a
   /// parameter of our own is found too.
+  /// The list of symbols is this Mac's: one that a macOS update adds under a word used here fails this test
+  /// with no change of ours, and the word then joins `notIcons`.
   @Test func noSymbolIsNamedOutsideGlyph() throws {
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
       .deletingLastPathComponent()
@@ -168,20 +170,45 @@ import Testing
     "TaskBadge.swift": (1, "the iPhone's bar item, which the system sizes"),
   ]
 
-  /// An `Image` of a symbol is `GlyphImage`'s to draw: anywhere else it is an icon sized by hand.
+  /// Where a symbol's name goes to a `Label`, `Button` or `Menu`: how many a file has, and what draws it.
+  private static let drawnForUs: [String: (count: Int, why: String)] = [
+    "ComposerView.swift": (3, "Send, Stop and Choose, which `ComposerCircleStyle` sizes"),
+    "EnvironmentHeading.swift": (1, "the system: the iPhone's context menu"),
+    "NewThreadView.swift": (2, "Send and Choose, which `ComposerCircleStyle` sizes"),
+    "PaletteView.swift": (1, "the system: the iPhone's bar item"),
+    "ProfileMenu.swift": (1, "the system: the iPhone's menu"),
+    "SidebarList.swift": (2, "the system: a heading's context menu"),
+    "SidebarView.swift": (3, "the system: the iPhone's two bar items and Edit Environment in the menu"),
+    "ThreadRowActions.swift": (8, "the system: a row's context menu and swipes"),
+    "ThreadTabStrip.swift": (3, "the system: a tab's menu"),
+    "ThreadsView.swift": (6, "the system: the iPhone's bar item and the thread's menu"),
+  ]
+
+  /// An `Image` of a symbol is `GlyphImage`'s to draw: anywhere else it is an icon sized by hand. So is a
+  /// label that takes the name, unless the system or the composer's button style draws it. Colour is not
+  /// checked: that rule is the call site's to follow.
   @Test func noSymbolIsDrawnOutsideARole() throws {
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
       .deletingLastPathComponent()
-    var found: [String: Int] = [:]
+    var images: [String: Int] = [:]
+    var labels: [String: Int] = [:]
     for directory in ["Sources/WorkspaceUI", "Apps"] {
       let files = try #require(
         FileManager.default.enumerator(
           at: root.appendingPathComponent(directory), includingPropertiesForKeys: nil))
       for case let file as URL in files where file.pathExtension == "swift" {
-        let count = try String(contentsOf: file, encoding: .utf8).matches(of: /\bImage\(systemName:/).count
-        if count > 0 { found[file.lastPathComponent] = count }
+        let code = try String(contentsOf: file, encoding: .utf8)
+          .split(separator: "\n").filter { !$0.drop(while: \.isWhitespace).hasPrefix("//") }
+          .joined(separator: "\n")
+        let name = file.lastPathComponent
+        let drawn = code.matches(of: /\bImage\(\s*systemName:/).count
+        if drawn > 0 { images[name] = drawn }
+        // Our own views take a `Glyph` under the same word; only the system's take its name.
+        let named = code.matches(of: /\bsystemImage:\s*[^,\n]*\.symbol\b/).count
+        if named > 0 { labels[name] = named }
       }
     }
-    #expect(found == Self.withoutRole.mapValues(\.count))
+    #expect(images == Self.withoutRole.mapValues(\.count))
+    #expect(labels == Self.drawnForUs.mapValues(\.count))
   }
 }

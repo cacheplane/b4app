@@ -1,7 +1,9 @@
 import SwiftUI
 
-/// What an icon the app draws is for, which fixes its size and weight; its colour is the call site's.
-/// Sizes are points at the default text size.
+/// What an icon the app draws is for, which fixes its size and weight. Sizes are points at the default
+/// text size. Colour is the call site's to follow, and no test holds it: muted, ink for a surface's main
+/// action or a state that is on, danger for delete and failure, and the label's own beside one in the accent
+/// or in danger.
 public enum GlyphRole: Equatable, Sendable {
   /// A button that is only an icon.
   case control
@@ -46,7 +48,8 @@ public enum GlyphRole: Equatable, Sendable {
     Spec(size: metrics.glyph, weight: .regular, textStyle: metrics.style)
   }
 
-  /// Whether Dynamic Type grows the glyph here. A size the container gives has that growth in it already,
+  /// Whether Dynamic Type grows the glyph here. A size the container gives has that growth in it already
+  /// where the container grows (a constant one is a button only the Mac draws, where text does not grow),
   /// and a cap does not grow.
   var growsWithText: Bool {
     switch self {
