@@ -39,6 +39,8 @@ struct LayoutApp: App {
   private let store: MirrorStore
   private let tabSync: (@Sendable (Int) -> Void)?
   private let raiseApproval: (_ long: Bool) -> Void
+  /// What thread-1 asks next, once `replace-ask` says.
+  private let nextAsk: StoredChange
   private let mac: FakeMac
   private let buttons: CardButtonProbe
   private let motion: CardMotionProbe
@@ -387,6 +389,10 @@ struct LayoutApp: App {
         from: changes)
       transport.publish(try! store.apply([approval]))
     }
+    nextAsk = Self.approval(
+      thread: "thread-1", suffix: "-next", seq: 1421,
+      payload: ["answerable": true, "request": ["command": "rm -r build", "reason": "Clear the build."]],
+      from: changes)
     mac = FakeMac { transport.publish(try! store.apply($0)) }
     let briefs = BriefReads()
     self.briefs = briefs
@@ -492,7 +498,11 @@ struct LayoutApp: App {
           if screen == "chip-fit", let thread = model.threads.first { ChipFit(thread: thread, model: model) }
         }
         .overlay { if screen == "choices-fit" { ChoicesFit(model: model) } }
-        .overlay { if screen == "states" { CardButtonMarks(model: model, probe: buttons, briefs: briefs) } }
+        .overlay {
+          if screen == "states" {
+            CardButtonMarks(model: model, probe: buttons, briefs: briefs, answers: mac.answers)
+          }
+        }
         .overlay(alignment: .topLeading) {
           if screen == "states" {
             HStack(spacing: 0) {
@@ -589,6 +599,12 @@ struct LayoutApp: App {
           listen("narrow") { narrow = true }
           listen("regular-width") { regularWidth = true }
           listen("compact-width") { regularWidth = false }
+          listen("sideways") {
+            // Asked of the scene: a Simulator does not always turn for `XCUIDevice.orientation`.
+            for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+              scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
+            }
+          }
           listen("link-up") { gate.open() }
           listen("sync-answer") { mac.answerSync.open() }
           listen("hide-keyboard") {
@@ -596,12 +612,16 @@ struct LayoutApp: App {
               #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
           }
           listen("read-field-actions") { fieldActions = FieldActions.read() }
+          listen("read-row-actions") { fieldActions = FieldActions.read(row: "Fix the login bug") }
           listen("run-hide-keyboard") { FieldActions.run("Hide keyboard") }
           listen("sync-fails") {
             sync.status = MirrorSyncStatus(lastError: "The Internet connection appears to be offline.")
           }
           listen("rename") { mac.rename("thread-1", to: "Fix the login bug that signs everybody out") }
           listen("delete-working") { mac.delete("thread-5") }
+          listen("touch-finished") { mac.touch("thread-4") }
+          listen("open-finished") { model.requestOpenThread("thread-4") }
+          listen("replace-ask") { mac.replaceAsk(with: nextAsk) }
           listen("grow-ask") { mac.ask(long: true) }
           listen("shrink-ask") { mac.ask(long: false) }
           await relay.start()
@@ -883,6 +903,14 @@ extension LayoutApp {
           "nativeItemId": .string("native-item-\(number)"), "createdAt": at,
           "payload": ["text": .string("\(state.title), please.")],
         ]) { _, new in new })
+      if number == 4 {
+        add(
+          5, "state-reply-4",
+          owner.merging([
+            "nativeItemId": "native-reply-4", "createdAt": at,
+            "payload": ["text": .string(settingsReply)],
+          ]) { _, new in new })
+      }
       if number == 2 {
         add(
           8, "state-question",
@@ -909,7 +937,8 @@ extension LayoutApp {
     ].prefix(more).enumerated() {
       rows.append(
         approval(
-          ask.0, thread: "thread-1", at: asked.addingTimeInterval(Double(index + 1)), seq: 1100 + rows.count,
+          thread: "thread-1", suffix: ask.0, at: asked.addingTimeInterval(Double(index + 1)),
+          seq: 1100 + rows.count,
           payload: [
             "answerable": true,
             "request": ["command": .string(ask.1), "cwd": "/Users/dev/app", "reason": .string(ask.2)],
@@ -918,9 +947,12 @@ extension LayoutApp {
     return rows
   }
 
+  /// What "Tidy the settings page" replied.
+  private static let settingsReply = "The settings are in three groups now, and the old page is gone."
+
   /// An approval on one of the "states" screen's threads, with the fixture's payload unless given one.
   fileprivate static func approval(
-    _ suffix: String = "", thread: String, at: Date = Date(), seq: Int, payload: JSONValue? = nil,
+    thread: String, suffix: String = "", at: Date = Date(), seq: Int, payload: JSONValue? = nil,
     from changes: [SyncChange]
   ) -> StoredChange {
     var value = changes[8].value!.objectValue!

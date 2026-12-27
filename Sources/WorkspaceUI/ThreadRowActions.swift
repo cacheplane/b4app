@@ -20,6 +20,13 @@ import WorkspaceProtocol
   }
 }
 
+/// An answer in a row's menu. An open menu never changes, so `press` is what asks whether it can be sent.
+struct RowAnswer {
+  let button: CardButton
+  let disabled: Bool
+  let press: () -> Void
+}
+
 extension View {
   /// The rename alert and the delete confirmation for `alerts`.
   func threadAlerts(_ alerts: ThreadAlerts, model: WorkspaceModel) -> some View {
@@ -33,11 +40,15 @@ extension View {
   /// `hide` is a phone card's: "Hide card" leads its menu, and a swipe to the left shows Hide, or hides at
   /// once when it goes all the way. `swipes` is a plain row's, which on the phone has Pin, Archive and
   /// Delete to its left and Mark as Unread to its right. On the phone the menu's items are accessibility
-  /// actions too, but for those a row's swipes already are.
+  /// actions too, but for those a row's swipes already are. `answers` are a hidden card's, first in its
+  /// row's menu, and `preview` is what a held row of the phone's shows above it.
   func threadRowActions(
-    model: WorkspaceModel, thread: ConversationThread, hide: (() -> Void)? = nil, swipes: Bool = false
+    model: WorkspaceModel, thread: ConversationThread, hide: (() -> Void)? = nil, swipes: Bool = false,
+    answers: [RowAnswer] = [], preview: SidebarPreview? = nil
   ) -> some View {
-    modifier(ThreadRowActions(model: model, thread: thread, hide: hide, swipes: swipes))
+    modifier(
+      ThreadRowActions(
+        model: model, thread: thread, hide: hide, swipes: swipes, answers: answers, preview: preview))
   }
 }
 
@@ -68,6 +79,8 @@ private struct ThreadRowActions: ViewModifier {
   let thread: ConversationThread
   let hide: (() -> Void)?
   let swipes: Bool
+  let answers: [RowAnswer]
+  let preview: SidebarPreview?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   #if os(iOS)
     @Environment(ThreadAlerts.self) private var alerts
@@ -76,19 +89,7 @@ private struct ThreadRowActions: ViewModifier {
   #endif
 
   func body(content: Content) -> some View {
-    content
-      .contextMenu {
-        if let hide {
-          Button("Hide card", systemImage: "eye.slash", action: hide)
-          Divider()
-        }
-        renameButton
-        pinButton
-        unreadButton
-        archiveButton
-        Divider()
-        Button("Delete…", systemImage: "trash", role: .destructive) { alerts.deleting = thread }
-      }
+    held(content)
       #if os(iOS)
         // Listed last to first, so given in reverse to read in the menu's order.
         .accessibilityActions {
@@ -126,6 +127,34 @@ private struct ThreadRowActions: ViewModifier {
       #if os(macOS)
         .threadAlerts(alerts, model: model)
       #endif
+  }
+
+  /// A row always has a preview and a card never one, so neither changes what it is.
+  @ViewBuilder private func held(_ content: Content) -> some View {
+    if let preview {
+      content.contextMenu(menuItems: { menu }, preview: { preview })
+    } else {
+      content.contextMenu { menu }
+    }
+  }
+
+  @ViewBuilder private var menu: some View {
+    if let hide {
+      Button("Hide card", systemImage: "eye.slash", action: hide)
+      Divider()
+    }
+    if !answers.isEmpty {
+      ForEach(Array(answers.enumerated()), id: \.offset) { _, answer in
+        Button(answer.button.title, action: answer.press).disabled(answer.disabled)
+      }
+      Divider()
+    }
+    renameButton
+    pinButton
+    unreadButton
+    archiveButton
+    Divider()
+    Button("Delete…", systemImage: "trash", role: .destructive) { alerts.deleting = thread }
   }
 
   private var renameButton: some View {

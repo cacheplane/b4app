@@ -822,16 +822,94 @@ private func drain(until condition: () -> Bool = { false }) async {
     await model.disconnect()
   }
 
-  @Test func aPeekSendsNothingWhileRelaying() async throws {
+  @Test func aPeekReadsTheMirrorWhileRelaying() async throws {
     let transport = ScriptedTransport()
     transport.set(connections: [codex], threads: [finished("fi")])
+    transport.script(.threadBrief, [try detailed("fi", excerpt: "Done.")])
     let model = try await connected(transport, accountSource: .host)
     #expect(model.relaysThroughHub)
     model.beginPeek("fi")
+    try await waitUntil("brief stored") { model.brief(for: "fi")?.details?.excerpt == "Done." }
+    #expect(briefCalls(transport) == ["fi"])
+    #expect(detailsAsked(transport) == [true])
+    model.endPeek("fi")
+    #expect(model.brief(for: "fi") == nil)
+    await model.disconnect()
+  }
+
+  /// The phone's model on `clock`, with the finished thread "fi".
+  private func phone(
+    _ transport: ScriptedTransport, clock: TestClock, reads: Int = 1
+  ) async throws -> WorkspaceModel {
+    transport.set(connections: [codex], threads: [finished("fi")])
+    transport.script(.threadBrief, try (0..<reads).map { _ in try detailed("fi", excerpt: "Done.") })
+    let model = try await connected(transport, accountSource: .host)
+    model.clock = clock
+    return model
+  }
+
+  @Test func aReadAheadLetsGoByItself() async throws {
+    let clock = TestClock()
+    let transport = ScriptedTransport()
+    let model = try await phone(transport, clock: clock)
+    model.peekAhead("fi")
+    #expect(model.isPeeked("fi"))
+    try await waitUntil("brief stored") { model.brief(for: "fi")?.details?.excerpt == "Done." }
+    clock.advance(by: .milliseconds(1_900))
+    await drain()
+    #expect(model.isPeeked("fi"))
+
+    clock.advance(by: .milliseconds(100))
+    try await waitUntil("let go") { model.brief(for: "fi") == nil }
     #expect(!model.isPeeked("fi"))
+    #expect(briefCalls(transport) == ["fi"])
+    await model.disconnect()
+  }
+
+  @Test func aPreviewOutlivesItsReadAhead() async throws {
+    let clock = TestClock()
+    let transport = ScriptedTransport()
+    let model = try await phone(transport, clock: clock)
+    model.peekAhead("fi")
+    model.beginPeek("fi")
+    try await waitUntil("brief stored") { model.brief(for: "fi") != nil }
+    clock.advance(by: .seconds(2))
+    // No observer sees the count, so this turns the main actor over until the read ahead has let go.
+    let deadline = ContinuousClock.now + .seconds(60)
+    while model.peeks["fi"] != 1, ContinuousClock.now < deadline { await Task.yield() }
+    #expect(model.peeks["fi"] == 1)
+    #expect(model.brief(for: "fi")?.details?.excerpt == "Done.")
+    #expect(briefCalls(transport) == ["fi"])
+    model.endPeek("fi")
+    #expect(model.brief(for: "fi") == nil)
+    await model.disconnect()
+  }
+
+  @Test func aReadAheadOfAnotherAccountEndsNothing() async throws {
+    let clock = TestClock()
+    let transport = ScriptedTransport()
+    let model = try await phone(transport, clock: clock, reads: 2)
+    model.peekAhead("fi")
+    model.accountGeneration += 1
+    model.forgetBriefs()
+    #expect(!model.isPeeked("fi"))
+    model.beginPeek("fi")
+    clock.advance(by: .seconds(2))
+    await drain()
+    #expect(model.isPeeked("fi"))
+    await model.disconnect()
+  }
+
+  @Test func aPeekUnderAThreadWaitsForTheList() async throws {
+    let transport = ScriptedTransport()
+    let model = try await phone(transport, clock: TestClock())
+    model.listCovered = true
+    model.beginPeek("fi")
     await drain()
     #expect(transport.recorded(.threadBrief).isEmpty)
-    #expect(model.brief(for: "fi") == nil)
+    model.listCovered = false
+    try await waitUntil("brief stored") { model.brief(for: "fi")?.details?.excerpt == "Done." }
+    #expect(briefCalls(transport) == ["fi"])
     await model.disconnect()
   }
 

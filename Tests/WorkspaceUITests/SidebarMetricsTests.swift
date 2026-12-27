@@ -88,4 +88,25 @@ import Testing
       }
     }
   }
+  @Test func aPreviewIsAsWideAsACardUpToItsMost() {
+    let widths = [402, 240, 874, 0].map { SidebarMetrics.phone.previewWidth(listWidth: $0) }
+    #expect(widths == [370, 208, 400, 0])
+  }
+
+  /// The menu offers Allow once for a command of the columns a preview is given, so a full line of them
+  /// fits its chip.
+  @Test func aPreviewsColumnsFitItsWidth() {
+    let m = SidebarMetrics.phone
+    for width: CGFloat in [240, 402, 874] {
+      for scale: CGFloat in [1, 1.35, 3.1] {
+        let columns = m.previewColumns(listWidth: width, scale: scale)
+        let room =
+          m.previewWidth(listWidth: width) - 2 * SidebarPreview.padding - 2 * m.chipPadding.width
+        #expect(columns > 0, "\(width) at \(scale)")
+        #expect(
+          CGFloat(columns) * LLAFont.monoAdvance((m.chipSize * scale).rounded(.up)) <= room,
+          "\(width) at \(scale)")
+      }
+    }
+  }
 }

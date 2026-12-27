@@ -374,35 +374,104 @@ public final class MirrorStore: @unchecked Sendable {
     }
   }
 
+  /// Rows a relayed event brought that the mirror's own may not have yet.
+  struct HeldRows {
+    var turns: [Turn] = []
+    /// Each item, and whether a relayed completion carried it.
+    var items: [(item: DisplayItem, completed: Bool)] = []
+  }
+
   /// What `thread.brief` says beside the requests: the latest turn (greatest `createdAt`, ties by
   /// greatest `id`), its items in sequence order, and the text of the last reply, which is the last
   /// assistant message that is not blank and is not a sub-agent's. Never decodes the rest of the history.
-  func briefDetails(threadId: String) throws -> (turn: Turn?, items: [DisplayItem], reply: String?) {
+  /// `held` counts as in a thread read: a turn that is newer than its row, and an item with no row, or a
+  /// completed one whose row's turn has not finished.
+  func briefDetails(
+    threadId: String, held: HeldRows = HeldRows()
+  ) throws -> (turn: Turn?, items: [DisplayItem], reply: String?) {
     try locked {
-      let turn = try one(
+      var turn = try one(
         Turn.self, "turns",
         #"SELECT * FROM "turns" WHERE "threadId" = ? ORDER BY "createdAt" DESC, "id" DESC LIMIT 1"#,
         [.text(threadId)])
-      let items =
-        try turn.map {
-          try all(
-            DisplayItem.self, "displayItems",
-            #"SELECT * FROM "displayItems" WHERE "threadId" = ? AND "turnId" = ? ORDER BY "sequence""#,
-            [.text(threadId), .text($0.id)])
-        } ?? []
+      for other in held.turns {
+        if let current = turn {
+          let isNewer =
+            other.id == current.id
+            ? other.updatedAt > current.updatedAt
+            : (other.createdAt, other.id) > (current.createdAt, current.id)
+          guard isNewer else { continue }
+        }
+        turn = other
+      }
+      let final = try heldItemsFinality(threadId: threadId, ids: held.items.map(\.item.id))
+      let counted = held.items.filter { held in
+        final[held.item.id].map { held.completed && !$0 } ?? true
+      }.map(\.item)
+      let countedIds = Set(counted.map(\.id))
+      var items: [DisplayItem] = []
+      if let turn {
+        items = try all(
+          DisplayItem.self, "displayItems",
+          #"SELECT * FROM "displayItems" WHERE "threadId" = ? AND "turnId" = ? ORDER BY "sequence""#,
+          [.text(threadId), .text(turn.id)]
+        ).filter { !countedIds.contains($0.id) }
+        items += counted.filter { $0.turnId == turn.id }
+        items.sort { ($0.sequence, $0.id) < ($1.sequence, $1.id) }
+      }
       // Blank is only the characters PostgreSQL's `[:space:]` has, as in the Mac's query.
-      let reply = try query(
+      let replaced = countedIds.filter { final[$0] != nil }
+      let marks = Array(repeating: "?", count: replaced.count).joined(separator: ",")
+      let stored = try query(
         """
-        SELECT json_extract("payload", '$.text') AS "text" FROM "displayItems"
+        SELECT "sequence", "id", json_extract("payload", '$.text') AS "text" FROM "displayItems"
         WHERE "threadId" = ? AND "role" = 'assistant' AND "type" = 'agentMessage'
           AND json_extract("payload", '$.parentNativeItemId') IS NULL
           AND trim(json_extract("payload", '$.text'), char(9,10,11,12,13,32)) <> ''
+          \(replaced.isEmpty ? "" : "AND \"id\" NOT IN (\(marks))")
         ORDER BY "sequence" DESC LIMIT 1
-        """, [.text(threadId)]
-      ).first?["text"]
-      if case .text(let text)? = reply { return (turn, items, text) }
-      return (turn, items, nil)
+        """, [.text(threadId)] + replaced.map(Bind.text)
+      ).first
+      var reply: String?
+      var last: (Int, String)?
+      if case .text(let text)? = stored?["text"], case .integer(let sequence)? = stored?["sequence"],
+        case .text(let id)? = stored?["id"]
+      {
+        (reply, last) = (text, (Int(sequence), id))
+      }
+      for item in counted {
+        guard let text = Self.replyText(item) else { continue }
+        if let last, (item.sequence, item.id) < last { continue }
+        (reply, last) = (text, (item.sequence, item.id))
+      }
+      return (turn, items, reply)
     }
+  }
+
+  /// The item's text when it is a reply: the same test as `briefDetails` makes in SQL.
+  private static func replyText(_ item: DisplayItem) -> String? {
+    guard item.role == .assistant, item.type == "agentMessage",
+      item.payload["parentNativeItemId"]?.stringValue == nil, let text = item.payload["text"]?.stringValue,
+      text.unicodeScalars.contains(where: { $0 != " " && !(9...13).contains($0.value) })
+    else { return nil }
+    return text
+  }
+
+  /// Of `ids`, the stored items, and whether each is final: it belongs to no turn, or to one that has
+  /// finished. Call inside `locked`.
+  private func heldItemsFinality(threadId: String, ids: [String]) throws -> [String: Bool] {
+    guard !ids.isEmpty else { return [:] }
+    let marks = Array(repeating: "?", count: ids.count).joined(separator: ",")
+    let rows = try query(
+      """
+      SELECT i."id", i."turnId" IS NULL OR t."status" = 'terminal' AS "final" FROM "displayItems" i
+      LEFT JOIN "turns" t ON t."id" = i."turnId" WHERE i."threadId" = ? AND i."id" IN (\(marks))
+      """, [.text(threadId)] + ids.map(Bind.text))
+    var final: [String: Bool] = [:]
+    for row in rows {
+      if case .text(let id)? = row["id"] { final[id] = row["final"] == .integer(1) }
+    }
+    return final
   }
 
   /// Catch-up only compares the versions of rows still held by the relay.
