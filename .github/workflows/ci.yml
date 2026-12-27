@@ -439,6 +439,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     # Leave 30 minutes of the queue's 120 for acquisition, scope and reporting.
     timeout-minutes: 90
     needs: scope
@@ -457,7 +458,7 @@ jobs:
       - *format-lint
       - *postgres-cache
       - *fetch-postgres
-      - name: Check required Linux jobs before Swift build
+      - name: Check queue membership and Linux jobs before Swift build
         if: success() && vars.B4APP_QUEUE_FULL != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -468,7 +469,7 @@ jobs:
       - name: Stop the package database before UI testing
         if: always() && steps.start-db.outcome == 'success'
         run: .build/postgres/bin/pg_ctl -D "$RUNNER_TEMP/pg/data" -m fast -w stop
-      - name: Check required Linux jobs before app builds
+      - name: Check queue membership and Linux jobs before app builds
         if: success() && vars.B4APP_QUEUE_FULL != 'true' && (needs.scope.outputs.apps != 'false' || needs.scope.outputs.layout != 'false')
         env:
           GH_TOKEN: ${{ github.token }}
@@ -483,7 +484,7 @@ jobs:
       - *build-mac
       - *smoke
       - *upload-smoke
-      - name: Check required Linux jobs before the layout tests
+      - name: Check queue membership and Linux jobs before the layout tests
         if: success() && vars.B4APP_QUEUE_FULL != 'true' && needs.scope.outputs.layout != 'false'
         env:
           GH_TOKEN: ${{ github.token }}
