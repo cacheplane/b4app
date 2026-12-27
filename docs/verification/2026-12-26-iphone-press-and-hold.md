@@ -22,7 +22,11 @@ An earlier run of the three layout suites, on 6c9e66c4, passed 51, skipped one a
 
 ### After the review
 
-A review found that the preview noted what its row held at that moment, and not what it was drawing. e7e93b4c corrects that, and a press the preview did not speak for now brings the card back while the thread still asks the same. origin/main (b31c1792) was merged in before it. The unit suites of the gate, `RowPreviewLayoutTests`, `CardAnswerLayoutTests` and the format lint were run again on the branch with that commit; the app builds and `ThreadListLayoutTests` were not. The pull request says how they went.
+A review found that the preview noted what its row held at that moment, and not what it was drawing. e7e93b4c corrects that, and a press the preview did not speak for now brings the card back while the thread still asks the same. origin/main (b31c1792) was merged in before it. Run again on 108b1d8a, which has that code:
+
+- The unit suites of the gate: 432 tests in 17 suites passed. The format lint is clean.
+- `RowPreviewLayoutTests` and `CardAnswerLayoutTests`: 34 passed, 1 failed, none skipped. The failure is `testANarrowerCardOffersReview`: as the list was made narrower, the approval's card was first drawn at its old height and then eased by about 16 pt to its new one, where the test wants the height at once. Its answers were disabled meanwhile. The Mac's load was above 200 within minutes of it. The same build then passed that test eight times out of eight, at loads of 85 to 125. The easing, the card and the test are the same as on main, and nothing was changed for it; it was not run on main.
+- Not run again: the app builds and `ThreadListLayoutTests`.
 
 ### What the tests hold
 
