@@ -94,7 +94,7 @@ import WorkspaceProtocol
         rootView: VStack(spacing: 0) {
           measured(
             0,
-            OverField {
+            OverField(first: nil) {
               measured(1, SharedRoom(most: 240) { ScrollView { Color.red.frame(height: 400) } })
                 .layoutPriority(-1)
               Color.green.frame(height: 30)
@@ -113,7 +113,7 @@ import WorkspaceProtocol
     #expect(heights(in: 60 + 30 + 2 * least) == [30 + 2 * least, least, least, 60])
     // One point less than their least heights take.
     #expect(heights(in: 60 + 29 + 2 * least) == [29 + 2 * least, 400, 160, 60])
-    #expect(heights(in: 60 + least) == [least, 400, 160, 60])
+    #expect(heights(in: 60 + 44) == [44, 400, 160, 60], "A phone on its side")
   }
 
   private func turn() { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }

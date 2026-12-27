@@ -35,20 +35,25 @@ struct SharedRoom: Layout {
 
 /// Everything over a thread's message field, top to bottom. Each part that scrolls has a `SharedRoom` of its own
 /// and they share what the field leaves. Where even their least heights are more than that, they are all whole in
-/// one scroll, itself no shorter than `SharedRoom.least`, so the field is never pushed. The same views stand in
-/// both, so what the owner has typed in a request stays.
+/// one scroll as tall as the room, however little (a phone on its side), so the field is never pushed. The same
+/// views stand in both, so what the owner has typed in a request stays.
 struct OverField<Content: View>: View {
+  /// The first request there. The scroll goes to its top when it is another one, as the request's own list does.
+  let first: String?
   @ViewBuilder let content: Content
   /// What the field leaves. It does not depend on what is drawn here: the field comes first.
   @State private var room: CGFloat?
   /// The parts are in one scroll.
   @State private var scrolls = false
+  @State private var position = ScrollPosition(edge: .top)
 
   var body: some View {
-    SharedRoom {
+    SharedRoom(least: 0) {
       ScrollView {
         PartsInRoom(room: room) { VStack(spacing: 0) { content } }
       }
+      .scrollPosition($position)
+      .onChange(of: first) { position.scrollTo(edge: .top) }
       .scrollBounceBehavior(.basedOnSize)
       // Nothing is over its edges while the parts share the room, but a card's shadow is.
       .scrollClipDisabled(!scrolls)

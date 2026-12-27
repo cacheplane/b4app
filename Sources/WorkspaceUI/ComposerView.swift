@@ -313,11 +313,16 @@ struct ComposerView: View {
   }
 
   #if os(iOS)
+    /// What the composer says, to scroll to.
+    private static let noticesID = "composer-notices"
+
     /// The requests, then what the composer says, from the error, its first part, down: each scrolls in its share
     /// of the room, or all of it in one (`OverField`).
     private var overField: some View {
       ScrollViewReader { scroll in
-        OverField {
+        OverField(
+          first: docked?.requests.first?.id ?? model.asyncQuestions(threadId: thread.id).first?.id
+        ) {
           docked
           Group(subviews: notices) { parts in
             if !parts.isEmpty {
@@ -336,18 +341,18 @@ struct ComposerView: View {
               .padding(.bottom, -1)
               .frame(maxWidth: LLA.Metrics.column)
               .frame(maxWidth: .infinity)
+              .id(Self.noticesID)
             }
           }
         }
         .onChange(of: openedDetails) {
           withAnimation { scroll.scrollTo(ThreadErrorNotice.detailsID, anchor: .top) }
         }
-        // A new error is seen, once it is laid out, and so is what a new first request asks.
+        // A new error is seen once it is laid out: in the scroll of its own place, or in the one around all.
         .task(id: shownError) {
-          if shownError != nil { scroll.scrollTo(ThreadErrorNotice.id, anchor: .top) }
-        }
-        .onChange(of: docked?.requests.first?.id) { _, id in
-          if let id { scroll.scrollTo(id, anchor: .top) }
+          guard shownError != nil else { return }
+          scroll.scrollTo(Self.noticesID, anchor: .top)
+          scroll.scrollTo(ThreadErrorNotice.id, anchor: .top)
         }
       }
     }

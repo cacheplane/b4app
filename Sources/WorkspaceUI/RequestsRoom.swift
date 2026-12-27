@@ -59,15 +59,21 @@ private struct DockedList: ViewModifier {
   let part: RequestsRoom.Part
   let first: String?
   @Environment(\.requestsRoom) private var room
-  @State private var position = ScrollPosition(edge: .top)
+  #if os(macOS)
+    @State private var position = ScrollPosition(edge: .top)
+  #endif
 
   func body(content: Content) -> some View {
-    let list = content.scrollPosition($position)
-      .onChange(of: first) { position.scrollTo(edge: .top) }
     #if os(iOS)
-      SharedRoom(most: RequestsHeight.most) { list }
+      ScrollViewReader { scroll in
+        SharedRoom(most: RequestsHeight.most) { content }
+          // To the card and not the space over it: the least height has room for the command then.
+          .onChange(of: first) { if let first { scroll.scrollTo(first, anchor: .top) } }
+      }
     #else
-      list
+      content
+        .scrollPosition($position)
+        .onChange(of: first) { position.scrollTo(edge: .top) }
         .frame(maxHeight: room?.cap ?? RequestsHeight.most)
         .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { room?.measured(part, $0) }

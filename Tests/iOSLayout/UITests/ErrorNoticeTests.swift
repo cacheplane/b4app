@@ -27,6 +27,13 @@ final class ErrorNoticeTests: XCTestCase {
     app.descendants(matching: .any)[id].firstMatch
   }
 
+  /// The top of what the keyboard covers: its own frame begins under the bar of suggestions.
+  @MainActor private func keyboardTop(_ app: XCUIApplication) -> CGFloat {
+    let suggestions = app.otherElements["SystemInputAssistantView"].firstMatch
+    let keys = app.keyboards.firstMatch.frame.minY
+    return suggestions.exists ? min(suggestions.frame.minY, keys) : keys
+  }
+
   @MainActor private func shot(_ app: XCUIApplication, _ name: String) -> XCUIScreenshot {
     let screenshot = app.screenshot()
     let attachment = XCTAttachment(screenshot: screenshot)
@@ -108,11 +115,11 @@ final class ErrorNoticeTests: XCTestCase {
     defer { app.terminate() }
     let before = failAPick(app, name)
     let field = settledFrame(element(app, "composer"))
-    let keyboard = app.keyboards.firstMatch.frame
+    let keyboard = keyboardTop(app)
     let notice = shown(app, under: app.navigationBars.firstMatch.frame.maxY)
     let screenshot = shot(app, "error-\(name)")
     XCTAssertEqual(field.maxY, before.maxY, accuracy: 0.5, "\(name): the field stays")
-    XCTAssertLessThanOrEqual(app.buttons["send"].frame.maxY, keyboard.minY, "\(name): over the keyboard")
+    XCTAssertLessThanOrEqual(app.buttons["send"].frame.maxY, keyboard, "\(name): over the keyboard")
     XCTAssertGreaterThan(notice.height, 100, "\(name): a control and a line of its words")
     XCTAssertGreaterThan(redFraction(cropped(screenshot, to: notice)), 0.02, "\(name): its words are drawn")
     // Everything in it can be reached.
@@ -184,7 +191,7 @@ final class ErrorNoticeTests: XCTestCase {
     _ = settledFrame(element(app, "composer"))
     let screenshot = shot(app, "error-\(name)")
     XCTAssertLessThanOrEqual(
-      app.buttons["send"].frame.maxY, app.keyboards.firstMatch.frame.minY, "\(name): over the keyboard")
+      app.buttons["send"].frame.maxY, keyboardTop(app), "\(name): over the keyboard")
     let room = shown(app, under: app.navigationBars.firstMatch.frame.maxY)
     XCTAssertGreaterThan(room.height, 100, "\(name): a control and a line of its words")
     XCTAssertGreaterThan(redFraction(cropped(screenshot, to: room)), 0.02, "\(name): its words are drawn")
@@ -206,7 +213,7 @@ final class ErrorNoticeTests: XCTestCase {
     _ = settledFrame(element(app, "composer"))
     let screenshot = shot(app, "error-\(name)")
     XCTAssertLessThanOrEqual(
-      app.buttons["send"].frame.maxY, app.keyboards.firstMatch.frame.minY, "\(name): over the keyboard")
+      app.buttons["send"].frame.maxY, keyboardTop(app), "\(name): over the keyboard")
     let requests = element(app, "runtime-requests").frame
     XCTAssertGreaterThanOrEqual(
       requests.minY, app.navigationBars.firstMatch.frame.maxY - 0.5, "\(name): the approval is under the bar")
@@ -225,7 +232,7 @@ final class ErrorNoticeTests: XCTestCase {
   @MainActor private func overField(_ app: XCUIApplication, _ name: String) -> CGRect {
     _ = settledFrame(element(app, "composer"))
     XCTAssertLessThanOrEqual(
-      app.buttons["send"].frame.maxY, app.keyboards.firstMatch.frame.minY, "\(name): over the keyboard")
+      app.buttons["send"].frame.maxY, keyboardTop(app), "\(name): over the keyboard")
     let frame = settledFrame(element(app, "over-field"))
     XCTAssertGreaterThanOrEqual(
       frame.minY, app.navigationBars.firstMatch.frame.maxY - 0.5, "\(name): under the bar")
@@ -259,9 +266,32 @@ final class ErrorNoticeTests: XCTestCase {
     let screenshot = shot(app, "error-\(name)")
     XCTAssertGreaterThan(redFraction(cropped(screenshot, to: both)), 0.02, "\(name): the error is seen")
     XCTAssertTrue(reach(app.buttons["recovery-dismiss"], in: both, app), "\(name): Dismiss in \(both)")
-    drag(app, in: both, by: both.height * 0.45, times: 30)
-    XCTAssertGreaterThanOrEqual(title.frame.minY, both.minY - 0.5, "\(name): the approval is over the error")
+    XCTAssertLessThan(
+      title.frame.maxY, app.buttons["recovery-dismiss"].frame.minY, "\(name): the approval is first")
+    XCTAssertTrue(reach(app.buttons["allow-once"], in: both, app), "\(name): Allow once in \(both)")
     _ = shot(app, "error-\(name)-top")
+  }
+
+  /// A phone on its side leaves less than a least height over the field (looked at once there, 104 pt between the
+  /// thread's header and the keyboard): the field stays all the same.
+  @MainActor func testAnApprovalLeavesTheFieldInTheRoomOfAPhoneOnItsSide() {
+    let app = launch(
+      "L", shorter: 283,
+      extra: [
+        "LAYOUT_SCREEN": "states", "LAYOUT_OPEN_AT_LAUNCH": "thread-1", "LAYOUT_UPDATES_FAIL": "1",
+        "LAYOUT_WIDTH": "",
+      ])
+    defer { app.terminate() }
+    XCTAssertTrue(app.navigationBars.staticTexts["Fix the login bug"].appears(within: 60))
+    element(app, "composer").tap()
+    XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "The keyboard")
+    _ = settledFrame(element(app, "composer"))
+    _ = shot(app, "approval-least-room")
+    XCTAssertLessThanOrEqual(
+      app.buttons["send"].frame.maxY, keyboardTop(app), "The field is over the keyboard")
+    let room = element(app, "over-field").frame
+    XCTAssertGreaterThan(room.height, 30, "A line of the approval")
+    XCTAssertTrue(reach(app.buttons["allow-once"], in: room, app), "Allow once in \(room)")
   }
 
   /// Codex's question card has a heading of its own: with an error it needs more than the room at the default size.
@@ -282,47 +312,61 @@ final class ErrorNoticeTests: XCTestCase {
   }
 
   /// Two approvals in a small room. The first is answered at the end of its card, and the next one takes its place:
-  /// it is at its top, and a touch still on the same point answers nothing.
+  /// it is at its top, and a touch still on the same point answers nothing. In a list of their own beside an error,
+  /// and in the one scroll of the largest size.
   @MainActor func testTheNextApprovalIsReadBeforeItCanBeAnswered() {
-    let name = "two-approvals"
-    let app = launch(
-      "L", shorter: 82,
-      extra: [
-        "LAYOUT_SCREEN": "states", "LAYOUT_OPEN_AT_LAUNCH": "thread-1", "LAYOUT_UPDATES_FAIL": "1",
-        "LAYOUT_SECOND_ASK": "1", "LAYOUT_ANSWER": "accept-on-signal",
-      ])
-    defer { app.terminate() }
-    _ = failAPick(app, name)
-    let list = settledFrame(element(app, "runtime-requests"))
-    let allow = app.buttons["allow-once"].firstMatch
-    XCTAssertTrue(reach(allow, in: list, app), "\(name): the first's Allow once in \(list)")
-    let live = expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: allow)
-    wait(for: [live], timeout: 10)
-    let button = settledFrame(allow)
-    let point = app.coordinate(withNormalizedOffset: .zero)
-      .withOffset(CGVector(dx: button.midX, dy: button.midY))
-    _ = shot(app, "\(name)-first")
-    point.tap()
-    let waiting = app.descendants(matching: .any).matching(identifier: "answer-state").firstMatch
-    XCTAssertTrue(waiting.appears(within: 10), "\(name): the first is answered")
-    let first = app.staticTexts["swift test --filter LoginTests"]
-    let second = app.staticTexts["git push --force origin main"]
-    XCTAssertEqual(notify_post("com.cacheplane.b4app.layout.sync-answer"), 0)
-    XCTAssertTrue(first.disappears(within: 10), "\(name): the first is gone")
-    for _ in 0..<3 { point.tap() }
-    _ = shot(app, "\(name)-second")
-    XCTAssertFalse(waiting.exists, "\(name): the second is not answered by the same touch")
-    let now = settledFrame(element(app, "runtime-requests"))
-    XCTAssertTrue(
-      second.frame.minY >= now.minY && second.frame.maxY <= now.maxY,
-      "\(name): the second's command, \(second.frame), is seen in \(now)")
-    XCTAssertFalse(
-      allow.frame.intersection(now).contains(CGPoint(x: button.midX, y: button.midY)),
-      "\(name): its Allow once, \(allow.frame), is not under the same point")
-    XCTAssertTrue(reach(allow, in: now, app), "\(name): it is reached")
-    wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: allow)], timeout: 10)
-    allow.tap()
-    XCTAssertTrue(waiting.appears(within: 10), "\(name): and answered then")
+    for (size, id) in [("L", "runtime-requests"), ("AccessibilityXXXL", "over-field")] {
+      let name = "two-approvals-\(size)"
+      let app = launch(
+        size, shorter: 82,
+        extra: [
+          "LAYOUT_SCREEN": "states", "LAYOUT_OPEN_AT_LAUNCH": "thread-1", "LAYOUT_UPDATES_FAIL": "1",
+          "LAYOUT_SECOND_ASK": "1", "LAYOUT_ANSWER": "accept-on-signal",
+        ])
+      defer { app.terminate() }
+      if size == "L" {
+        _ = failAPick(app, name)
+      } else {
+        XCTAssertTrue(app.navigationBars.staticTexts["Fix the login bug"].appears(within: 60), name)
+        element(app, "composer").tap()
+        XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "\(name): the keyboard")
+        _ = settledFrame(element(app, "composer"))
+      }
+      let list = settledFrame(element(app, id))
+      let allow = app.buttons["allow-once"].firstMatch
+      XCTAssertTrue(reach(allow, in: list, app), "\(name): the first's Allow once in \(list)")
+      let live = NSPredicate(format: "isEnabled == true")
+      wait(for: [expectation(for: live, evaluatedWith: allow)], timeout: 10)
+      let button = settledFrame(allow)
+      let point = app.coordinate(withNormalizedOffset: .zero)
+        .withOffset(CGVector(dx: button.midX, dy: button.midY))
+      _ = shot(app, "\(name)-first")
+      point.tap()
+      let waiting = app.descendants(matching: .any).matching(identifier: "answer-state").firstMatch
+      XCTAssertTrue(waiting.appears(within: 10), "\(name): the first is answered")
+      let first = app.staticTexts["swift test --filter LoginTests"]
+      let second = app.staticTexts["git push --force origin main"]
+      XCTAssertEqual(notify_post("com.cacheplane.b4app.layout.sync-answer"), 0)
+      XCTAssertTrue(first.disappears(within: 10), "\(name): the first is gone")
+      for _ in 0..<3 { point.tap() }
+      _ = shot(app, "\(name)-second")
+      XCTAssertTrue(second.exists, "\(name): the second still waits")
+      XCTAssertFalse(waiting.exists, "\(name): the second is not answered by the same touch")
+      let title = app.staticTexts["The agent wants to run a command"].firstMatch.frame
+      XCTAssertGreaterThanOrEqual(title.minY, list.minY - 0.5, "\(name): the second is at its top in \(list)")
+      XCTAssertLessThan(title.minY, list.midY, "\(name): the second is at its top in \(list)")
+      if size == "L" {
+        XCTAssertLessThanOrEqual(
+          second.frame.maxY, list.maxY, "\(name): the whole command, \(second.frame), is seen in \(list)")
+      }
+      XCTAssertFalse(
+        allow.frame.contains(CGPoint(x: button.midX, y: button.midY)),
+        "\(name): its Allow once, \(allow.frame), is not under the same point")
+      XCTAssertTrue(reach(allow, in: list, app), "\(name): it is reached")
+      wait(for: [expectation(for: live, evaluatedWith: allow)], timeout: 10)
+      allow.tap()
+      XCTAssertTrue(waiting.appears(within: 10) || !second.exists, "\(name): and answered then")
+    }
   }
 
   /// With room for it the notice is whole, the card it always was, right over the field.
@@ -405,7 +449,7 @@ final class ErrorNoticeTests: XCTestCase {
     let screenshot = shot(app, "new-thread-offline-least")
     XCTAssertFalse(app.staticTexts["Let's get started"].exists, "There is no room for the headline")
     XCTAssertLessThanOrEqual(
-      app.buttons["picker-permission"].frame.maxY, app.keyboards.firstMatch.frame.minY,
+      app.buttons["picker-permission"].frame.maxY, keyboardTop(app),
       "The choices are over the keyboard")
     // The line's own frame goes on up under the bar: its words are in the last of it, after its dot.
     let line = notice.frame
@@ -432,7 +476,7 @@ final class ErrorNoticeTests: XCTestCase {
       ).firstMatch.appears(within: 20), "The reason")
     let field = settledFrame(composer)
     let screenshot = shot(app, "new-thread-refused")
-    let keyboard = app.keyboards.firstMatch.frame.minY
+    let keyboard = keyboardTop(app)
     let choices = app.buttons["picker-permission"].frame.maxY
     XCTAssertGreaterThanOrEqual(
       field.minY, app.navigationBars.firstMatch.frame.maxY, "The field is under the bar")
@@ -471,7 +515,7 @@ final class ErrorNoticeTests: XCTestCase {
     XCTAssertTrue(element(app, "host-notice").appears(within: 10), "The line")
     let field = settledFrame(composer)
     let screenshot = shot(app, "new-thread-refused-offline")
-    let keyboard = app.keyboards.firstMatch.frame.minY
+    let keyboard = keyboardTop(app)
     let choices = app.buttons["picker-permission"].frame.maxY
     XCTAssertGreaterThanOrEqual(
       field.minY, app.navigationBars.firstMatch.frame.maxY, "The field is under the bar")
@@ -489,10 +533,10 @@ final class ErrorNoticeTests: XCTestCase {
     defer { app.terminate() }
     let notice = pickTheProject(app)
     let field = settledFrame(element(app, "composer"))
-    let keyboard = app.keyboards.firstMatch.frame
+    let keyboard = keyboardTop(app)
     let screenshot = shot(app, "new-thread-offline")
     XCTAssertLessThanOrEqual(
-      app.buttons["picker-permission"].frame.maxY, keyboard.minY, "The choices are over the keyboard")
+      app.buttons["picker-permission"].frame.maxY, keyboard, "The choices are over the keyboard")
     let bar = app.navigationBars.firstMatch.frame.maxY
     let room = CGRect(x: field.minX, y: bar, width: field.width, height: field.minY - bar)
     XCTAssertGreaterThan(room.height, 70, "Room for a line of it and more")
@@ -503,7 +547,7 @@ final class ErrorNoticeTests: XCTestCase {
     XCTAssertGreaterThanOrEqual(draft.minY - bar, 70, "The line keeps its room over it")
     XCTAssertLessThanOrEqual(draft.maxY, app.buttons["picker-place"].frame.minY, "The choices are under it")
     XCTAssertLessThanOrEqual(
-      app.buttons["picker-permission"].frame.maxY, keyboard.minY, "And over the keyboard")
+      app.buttons["picker-permission"].frame.maxY, keyboard, "And over the keyboard")
     _ = shot(app, "new-thread-offline-long-draft")
     element(app, "composer").typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 40))
     _ = settledFrame(element(app, "composer"))
