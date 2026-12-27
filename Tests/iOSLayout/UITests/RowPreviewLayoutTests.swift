@@ -256,10 +256,11 @@ final class RowPreviewLayoutTests: XCTestCase {
   /// An answer pressed while the list holds its cards', another card having just come. A touch waits until
   /// the app is still, so the finger is on Deny before the card comes, and lifts within the second. When it
   /// lifts is a loaded Mac's to say, but the card comes back as it does, which the harness writes down: only
-  /// a try that shows it within the second is judged.
+  /// a try that shows it within the second is judged, and each one after it is timed by the last.
   @MainActor func testAnAnswerPressedAsTheListChangesIsNotSent() throws {
     var late: [String] = []
-    for wait in [1.6, 1.9, 1.3, 2.2, 1] {
+    var wait = 1.6
+    for _ in 0..<5 {
       let app = launch()
       hideCard(app)
       hold(app)
@@ -276,6 +277,7 @@ final class RowPreviewLayoutTests: XCTestCase {
       let pressed = drawn(app, "thread-1", after: began) ?? 0
       guard came < pressed, pressed < came + 0.9 else {
         late.append("\(pressed - came)")
+        wait = max(wait + pressed - came - 0.45, 0)
         continue
       }
       XCTAssertEqual(mark(app, "answers"), "0", "Pressed \(pressed - came) s after the card came")
