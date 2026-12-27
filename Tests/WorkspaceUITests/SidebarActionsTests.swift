@@ -46,6 +46,24 @@
       await model.disconnect()
     }
 
+    /// New thread's plus starts where the marks of the tiles under it do, and its words 8 pt after it. The
+    /// words' start is what a Retina display draws, and one that is not.
+    @Test(arguments: [(CGFloat(2), CGFloat(44)), (1, 45.5)])
+    func thePlusStandsOverTheTilesMarks(_ scale: CGFloat, _ start: CGFloat) async throws {
+      let model = try await ListFixture.model()
+      let screen = try await HostedScreen.sidebar(model, scale: scale)
+      defer { screen.close() }
+      let line = try screen.place("new-thread-toolbar")
+      let tile = try screen.place("sidebar-tile-needYou")
+      let mark = SidebarPixels.inkColumns(
+        of: screen.window.host, in: CGRect(x: 14, y: tile.minY + 8, width: 20, height: 18))
+      let plus = Self.ink(screen, line, from: 14, to: 40)?.lowerBound
+      #expect(SidebarPixels.isNear(plus, try #require(mark).lowerBound, display: scale), "\(plus ?? -1)")
+      let words = Self.ink(screen, line, from: 40, to: 120)?.lowerBound
+      #expect(SidebarPixels.isNear(words, start, display: scale), "\(words ?? -1)")
+      await model.disconnect()
+    }
+
     @Test func theWordsAndTheShortcutAreWholeAtTheNarrowest() async throws {
       let model = try await ListFixture.model()
       let wide = try await HostedScreen.sidebar(model, width: 400)
