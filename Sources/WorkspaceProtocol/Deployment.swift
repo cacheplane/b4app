@@ -1,5 +1,43 @@
 import Foundation
 
+/// Compare the two local inputs selected on this Mac. Neither path leaves the local socket.
+public enum DeploymentInspect: WorkspaceCommand {
+  public struct Params: Codable, Sendable, Equatable {
+    public let stage: String
+    public let report: String
+
+    public init(stage: String, report: String) {
+      self.stage = stage
+      self.report = report
+    }
+  }
+
+  public typealias Result = DeploymentInspection
+  public static let method = Method.deploymentInspect
+}
+
+/// Only the inventory summary crosses back to the app. The recipe digest is supplied
+/// by the builder. Local file agreement provides no evidence about a hosted deployment.
+public struct DeploymentInspection: Codable, Sendable, Equatable {
+  public let graphs: [String]
+  public let fileCount: Int
+  public let treeSha256: String
+  public let recipeSha256: String
+  public let stageSha256: String
+  public let verification: String
+
+  public init(
+    graphs: [String], fileCount: Int, treeSha256: String, recipeSha256: String, stageSha256: String
+  ) {
+    self.graphs = graphs
+    self.fileCount = fileCount
+    self.treeSha256 = treeSha256
+    self.recipeSha256 = recipeSha256
+    self.stageSha256 = stageSha256
+    verification = "unverified"
+  }
+}
+
 /// The project CLI's unverified report. A valid report still requires a trusted
 /// review of the staged bytes before any transfer.
 package struct LangSmithPack: Sendable {

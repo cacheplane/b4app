@@ -15,9 +15,10 @@ Read [the roadmap](../../roadmaps/2026-12-26-B4run-projects.md),
 [repository instructions](../../../AGENTS.md) and the companion framework plan
 `b4run/docs/superpowers/plans/2026-12-26-agent-releases.md`. The [first offline check](../../verification/2026-12-26-langsmith-package-review.md)
 covers the A0 package decoder, A1 evidence transitions, A3 stage review and
-A5 CLI inspection. Run `agent-workspace deployment inspect --stage <directory> --report <file> --json`.
-The command uses the coordinator library locally. The provider client,
-ledger, submission, Mac UI and hosted gates remain future work. Pin one branch per PR. Start with a failing fixture, record the
+A5 Mac and CLI inspection. Run `agent-workspace deployment inspect --stage <directory> --report <file> --json`.
+The command uses the coordinator library locally. Settings → B4 Projects uses the coordinator's
+local-only `deployment.inspect` command. The provider client, ledger,
+submission UI and hosted gates remain future work. Pin one branch per PR. Start with a failing fixture, record the
 failure, implement the smallest change, run the named tests and commit the
 scoped change with its evidence. Keep live provider calls out of CI.
 

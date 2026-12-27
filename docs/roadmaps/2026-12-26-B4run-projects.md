@@ -27,7 +27,7 @@ another submission.
 | G5 | Trust repeat deployments. | Verify update and recovery limits, deletion, cost controls, signed builds and unaided repeat use. |
 
 **First local prototype.** [Inspect a package](../verification/2026-12-26-langsmith-package-review.md)
-with the CLI. It compares staged files to the framework report without
+in Settings → B4 Projects or with the CLI. It compares staged files to the framework report without
 running project code. A successful comparison leaves G0 open.
 
 **Lower priority, future design only.** Revisit independent conversations

@@ -10,6 +10,11 @@
     displays the recipe digest supplied by the builder. A match means the
     supplied files agree with that report. A different builder or an
     untrusted author can produce another consistent pair.
+  - Settings → B4 Projects offers the same inspection. The Mac picker
+    supplies paths to an account-scoped, read-only `deployment.inspect`
+    command. The coordinator rechecks the files on every call, even if
+    the operation ID repeats, and returns only a summary. The phone mirror
+    refuses the operation. The selected paths stay on the Mac.
   - The result always says `unverified`. A future provider client must
     independently correlate the specific attempt, workspace, deployment,
     revision and assistants. It must verify authenticated tool behavior and

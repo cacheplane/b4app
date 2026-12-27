@@ -7,7 +7,7 @@ import WorkspaceProtocol
 @testable import Coordinator
 
 struct DeploymentPlanTests {
-  private struct Fixture {
+  struct Fixture {
     let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
       .appending(path: UUID().uuidString)
     var stage: URL { root.appending(path: "stage") }

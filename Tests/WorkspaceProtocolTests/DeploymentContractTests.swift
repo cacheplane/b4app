@@ -8,6 +8,16 @@ struct DeploymentContractTests {
     return try Data(contentsOf: tests.appending(path: "Fixtures/deployments/qualification-v1.json"))
   }
 
+  @Test func inspectionIsTypedAndNeedsNoOperationID() throws {
+    let line =
+      #"{"protocolVersion":1,"kind":"command","requestId":"r","method":"deployment.inspect","params":{"stage":"/package","report":"/report.json"}}"#
+    let command = try parseCommand(Data(line.utf8))
+    #expect(command.method == .deploymentInspect)
+    #expect(!command.method.isMutation)
+    #expect(
+      try command.params(for: DeploymentInspect.self) == .init(stage: "/package", report: "/report.json"))
+  }
+
   @Test func readsTheFrameworkReport() throws {
     let pack = try LangSmithPack(json: fixture())
     #expect(pack.graphs["/hello#agent"] == "./.b4/build/hello.ts:graph")

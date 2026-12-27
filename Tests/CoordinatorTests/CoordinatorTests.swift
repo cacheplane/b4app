@@ -193,6 +193,46 @@ private func connect(_ coordinator: RunningCoordinator) async throws -> Workspac
     await coordinator.close()
   }
 
+  @Test func deploymentInspectionRechecksTheStageEvenWithARepeatedOperationID() async throws {
+    #expect(Router.needsAccount(.deploymentInspect))
+    let fixture = DeploymentPlanTests.Fixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    try fixture.prepare()
+    let coordinator = try await startIsolated()
+    let client = try await connect(coordinator)
+    defer {
+      Task {
+        await client.close()
+        await coordinator.close()
+      }
+    }
+
+    let params = DeploymentInspect.Params(stage: fixture.stage.path, report: fixture.report.path)
+    let options = RequestOptions(operationId: "inspect")
+    let inspection = try await client.request(DeploymentInspect.self, params, options: options)
+    let expected = try fixture.review()
+    #expect(inspection.graphs == ["/hello#agent"])
+    #expect(inspection.verification == "unverified")
+    #expect(inspection.fileCount == expected.files.count)
+    #expect(inspection.treeSha256 == expected.treeSha256)
+    #expect(inspection.recipeSha256 == expected.recipeSha256)
+    #expect(inspection.stageSha256 == expected.stageSha256)
+    let encoded = String(decoding: try JSONCoding.encoder.encode(inspection), as: UTF8.self)
+    #expect(!encoded.contains(fixture.root.path) && !encoded.contains("auth.ts"))
+
+    try Data("changed".utf8).write(to: fixture.route)
+    let stale = await #expect(throws: WorkspaceError.self) {
+      try await client.request(DeploymentInspect.self, params, options: options)
+    }
+    #expect(stale?.code == .protocolInvalid)
+    #expect(stale?.message.contains(fixture.root.path) == false)
+    let invalid = await #expect(throws: WorkspaceError.self) {
+      try await client.request(DeploymentInspect.self, .init(stage: ".", report: "private-report"))
+    }
+    #expect(invalid?.code == .protocolInvalid)
+    #expect(invalid?.message.contains("private-report") == false)
+  }
+
   @Test func streamsEventsInOrderAndReplaysOrDemandsSnapshot() async throws {
     let coordinator = try await startIsolated()
     let client = try await connect(coordinator)

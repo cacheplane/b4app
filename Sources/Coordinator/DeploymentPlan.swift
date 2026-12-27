@@ -11,6 +11,34 @@ package enum DeploymentPlan {
 
   private static let flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_NONBLOCK | O_NOCTTY
 
+  /// Reading and hashing a selected folder runs off the router actor, inside
+  /// the current account's admission gate. Never echo local paths or file data.
+  @concurrent
+  static func inspect(_ params: DeploymentInspect.Params) async throws -> DeploymentInspection {
+    for path in [params.stage, params.report] {
+      guard path.hasPrefix("/"), path.utf8.count <= 4096,
+        path.rangeOfCharacter(from: .controlCharacters) == nil
+      else {
+        throw WorkspaceError(.protocolInvalid, "Select the package folder and report on this Mac.")
+      }
+    }
+    let pack: LangSmithPack
+    do {
+      pack = try review(
+        stage: URL(filePath: params.stage, directoryHint: .isDirectory),
+        report: URL(filePath: params.report, directoryHint: .notDirectory))
+    } catch Invalid.report {
+      throw WorkspaceError(.protocolInvalid, "Select the original JSON report from b4 pack.")
+    } catch {
+      throw WorkspaceError(
+        .protocolInvalid,
+        "The package is unreadable or differs from the report. Check both inputs or pack again.")
+    }
+    return DeploymentInspection(
+      graphs: pack.graphs.keys.sorted(), fileCount: pack.files.count, treeSha256: pack.treeSha256,
+      recipeSha256: pack.recipeSha256, stageSha256: pack.stageSha256)
+  }
+
   package static func review(stage: URL, report: URL) throws -> LangSmithPack {
     let pack: LangSmithPack
     do {
