@@ -1,4 +1,5 @@
 import Foundation
+import WorkspaceProtocol
 
 struct CloudDestination: Sendable {
   let workspaceID: UUID
@@ -6,6 +7,7 @@ struct CloudDestination: Sendable {
   let apiKey: String
   var authorize: @Sendable () throws -> Void = {}
   var expectedRevision: UUID? = nil
+  var profile: DeploymentProfile = .hello
 }
 
 struct CloudBindings: Sendable {

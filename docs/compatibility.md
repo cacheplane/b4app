@@ -7,9 +7,13 @@ Recorded on 2026-10-30 (M0 baseline, updated for M1 the same day, M2 to M6 and M
 Both development clients require the coordinator with account migration
 0019 for deployment commands. The US client uses the hosted v2 deployment
 API, private Small Serverless, signed Google Storage uploads, npm lockfile
-v3 and the `hello` hosted graph. Only the trusted 12-file v2 Hello example
-with the pinned two-principal auth policy can be submitted. Both package
-versions remain inspectable. Receipt recovery requires the same local
+v3 and the `hello` and `release-notes` hosted graphs. The Mac can pack
+trusted standalone projects using Node 24 and
+the installed v2 project CLI (tested with 0.15.18). Hosted submission
+accepts a single qualified 12-file Hello or Release Notes example with
+the pinned two-principal auth policy. Both package versions remain
+inspectable. See the [packaging checks](verification/2026-12-27-release-notes-deployment.md).
+Receipt recovery requires the same local
 account data and secret store. Older clients and the phone have no
 deployment controls. See [verification](verification/2026-12-27-langsmith-deployment.md).
 

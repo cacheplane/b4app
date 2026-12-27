@@ -22,6 +22,7 @@ extension LangSmithCloud {
     guard Set(tokens).count == tokens.count, tokens.allSatisfy(Self.validCredential) else {
       throw CloudFailure.refused
     }
+    let probe = Probe(destination.profile)
     let endpoint = try await serving(destination, revision)
     let owner = bindings.owner
     let peer = bindings.peer
@@ -49,13 +50,14 @@ extension LangSmithCloud {
     }
 
     func discover(_ token: String) async throws -> UUID {
-      let result = try await call("POST", "assistants/search", token, ["graph_id": "hello", "limit": 2])
-      guard let matches = result.arrayValue, matches.count == 1, matches[0]["graph_id"] == "hello",
+      let result = try await call("POST", "assistants/search", token, ["graph_id": probe.graph, "limit": 2])
+      guard let matches = result.arrayValue, matches.count == 1, matches[0]["graph_id"] == probe.graph,
         let id = matches[0]["assistant_id"]?.stringValue.flatMap(UUID.init(uuidString:))
       else { throw CloudFailure.verification }
       return id
     }
 
+    var directCall: String?
     let assistant = try await discover(owner)
     // Peer denial only counts after authenticating it against the same graph.
     guard try await discover(peer) == assistant else { throw CloudFailure.verification }
@@ -78,11 +80,9 @@ extension LangSmithCloud {
       _ = try await call("PATCH", path, nil, update, denied: 401)
       _ = try await call("PATCH", path, peer, update, denied: 404)
 
-      let prompt =
-        "Use the greet tool once with name Ada. Respond with just the greeting it returns, without the marker."
       var invocation: [String: JSONValue] = [
         "assistant_id": .string(assistant.uuidString.lowercased()),
-        "input": ["messages": [["role": "user", "content": .string(prompt)]]],
+        "input": ["messages": [["role": "user", "content": .string(probe.prompt)]]],
         "config": ["recursion_limit": 8], "if_not_exists": "reject",
       ]
       _ = try await call("POST", path + "/runs/wait", nil, .object(invocation), denied: 401)
@@ -92,7 +92,7 @@ extension LangSmithCloud {
       // can then be recovered from this exact thread without issuing a run.
       invocation["metadata"] = ["b4_access_checked_v1": revisionID]
       let result = try await call("POST", path + "/runs/wait", owner, .object(invocation))
-      try Self.checkGreeting(result, marker: marker)
+      directCall = try Self.checkTurn(result, probe: probe, marker: marker)
     }
 
     let runs = try await call("GET", path + "/runs", owner)
@@ -106,11 +106,50 @@ extension LangSmithCloud {
     }
     guard history[0]["status"] == "success" else { throw CloudFailure.verification }
     let state = try await call("GET", path + "/state", owner)
-    try Self.checkGreeting(state["values"], marker: marker)
+    let savedCall = try Self.checkTurn(state["values"], probe: probe, marker: marker)
+    guard recover || directCall == savedCall else { throw CloudFailure.verification }
     guard try await serving(destination, revision) == endpoint else { throw CloudFailure.drift }
     return LangSmithDeployment.Smoke(
       discovered: [assistant], invoked: assistant, marker: marker, authenticated: true,
       toolObserved: true, replyVerified: true, denied: Set(LangSmithDeployment.AccessProbe.allCases))
+  }
+
+  /// Select the proof from the reviewed package, never a server name or
+  /// provider response. Neither the marker nor the changes enter the prompt.
+  private struct Probe {
+    let graph: JSONValue
+    let prompt: String
+    let tool: JSONValue
+    let arguments: JSONValue
+    let resultKey: String
+    let resultValue: JSONValue
+    let reply: String
+
+    init(_ profile: DeploymentProfile) {
+      graph = .string(profile.rawValue)
+      switch profile {
+      case .hello:
+        prompt =
+          "Use the greet tool once with name Ada. Respond with just the greeting it returns, without the marker."
+        tool = "greet"
+        arguments = ["name": "Ada"]
+        resultKey = "message"
+        resultValue = "Hello, Ada!"
+        reply = "Hello, Ada!"
+      case .releaseNotes:
+        prompt = """
+          Call the changelog tool exactly once with version "1.0.0". Return only a three-line release notes draft.
+          First line: Release 1.0.0
+          Next two lines: copy each returned change verbatim in order, prefixed with "- " (hyphen and space).
+          Do not include the marker, extra punctuation, blank lines, headings, or code fences.
+          """
+        tool = "changelog"
+        arguments = ["version": "1.0.0"]
+        resultKey = "changes"
+        resultValue = ["Fixed import retries", "Added CSV export"]
+        reply = "Release 1.0.0\n- Fixed import retries\n- Added CSV export"
+      }
+    }
   }
 
   /// LangChain serializes messages as plain values, {type,data}, or constructors.
@@ -136,7 +175,7 @@ extension LangSmithCloud {
     }
   }
 
-  private static func checkGreeting(_ values: JSONValue?, marker: UUID) throws {
+  private static func checkTurn(_ values: JSONValue?, probe: Probe, marker: UUID) throws -> String {
     guard let messages = values?["messages"]?.arrayValue, messages.count == 4,
       values?["__error__"] == nil
     else { throw CloudFailure.verification }
@@ -144,15 +183,17 @@ extension LangSmithCloud {
     let ai = ["AIMessage", "ai", "assistant"]
     guard ["HumanMessage", "human", "user"].contains(row[0].role),
       ai.contains(row[1].role), let calls = row[1].fields["tool_calls"]?.arrayValue,
-      calls.count == 1, calls[0]["name"] == "greet", calls[0]["args"] == ["name": "Ada"],
+      calls.count == 1, calls[0]["name"] == probe.tool, calls[0]["args"] == probe.arguments,
       let id = calls[0]["id"]?.stringValue, !id.isEmpty,
       ["ToolMessage", "tool"].contains(row[2].role), row[2].fields["tool_call_id"]?.stringValue == id,
+      row[2].fields["name"] == nil || row[2].fields["name"] == probe.tool,
       row[2].fields["status"] != "error", let content = row[2].content,
       let result = try? JSONCoding.decoder.decode(JSONValue.self, from: Data(content.utf8)),
       result["marker"]?.stringValue.flatMap(UUID.init(uuidString:)) == marker,
-      result["message"] == "Hello, Ada!", ai.contains(row[3].role),
+      result.objectValue?.count == 2, result[probe.resultKey] == probe.resultValue, ai.contains(row[3].role),
       (row[3].fields["tool_calls"]?.arrayValue ?? []).isEmpty,
-      row[3].content?.trimmingCharacters(in: .whitespacesAndNewlines) == "Hello, Ada!"
+      row[3].content?.trimmingCharacters(in: .whitespacesAndNewlines) == probe.reply
     else { throw CloudFailure.verification }
+    return id
   }
 }

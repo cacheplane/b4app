@@ -45,6 +45,147 @@
       return session
     }
 
+    private func project(_ model: WorkspaceModel) -> DeploymentSession {
+      let session = DeploymentSession(model: model)
+      session.source = .project
+      session.project = URL(filePath: "/work/agent")
+      session.outputParent = URL(filePath: "/work")
+      session.outputName = "review"
+      return session
+    }
+
+    private func packed(_ profile: DeploymentProfile?) -> DeploymentPacked {
+      DeploymentPacked(
+        stage: "/work/review/stage", report: "/work/review/report.json",
+        inspection: .init(
+          graphs: ["/release-notes#agent"], fileCount: 1,
+          treeSha256: "source", recipeSha256: "recipe", stageSha256: "stage"),
+        files: ["package.json"], profile: profile)
+    }
+
+    @Test func packagingAcceptsTheMacTemporaryFolderAlias() async throws {
+      let transport = ScriptedTransport()
+      let model = try await connected(transport)
+      let session = project(model)
+      session.outputParent = URL(filePath: "/tmp")
+      let sample = packed(.releaseNotes)
+      let package = DeploymentPacked(
+        stage: "/private/tmp/review/stage", report: "/private/tmp/review/report.json",
+        inspection: sample.inspection, files: sample.files, profile: sample.profile)
+      transport.script(.deploymentPack, [.result(try JSONValue(encoding: package))])
+      session.trustProject = true
+      await session.pack()
+      #expect(session.packed == package && session.failure == nil)
+      await model.disconnect()
+    }
+
+    @Test func packagingIsLocalAndPrefillsOnlyAQualifiedPlan() async throws {
+      let transport = ScriptedTransport()
+      let model = try await connected(transport)
+      let session = project(model)
+      await session.pack()
+      #expect(transport.recorded(.deploymentPack).isEmpty)
+      let package = packed(.releaseNotes)
+      transport.script(.deploymentPack, [.result(try JSONValue(encoding: package))])
+      session.trustProject = true
+      await session.pack()
+      let call = try #require(transport.recorded(.deploymentPack).first)
+      #expect(call.operationId != nil)
+      #expect(call.params["project"] == "/work/agent" && call.params["output"] == "/work/review")
+      #expect(call.params["workspaceID"] == nil)
+      #expect(session.packed?.stage == package.stage && !session.trustProject && !session.canPack)
+      #expect(transport.recorded(.deploymentPrepare).isEmpty)
+      session.workspace = workspace.uuidString
+      #expect(session.canPlan)
+      let reviewed = DeploymentReceipt(
+        id: id, workspaceID: workspace, name: "release-notes-1234", phase: .planned,
+        inspection: package.inspection, files: package.files, configured: true, updatedAt: Date(),
+        message: "Fixture")
+      transport.script(.deploymentPrepare, [.result(try JSONValue(encoding: reviewed))])
+      await session.plan()
+      let plan = try #require(transport.recorded(.deploymentPrepare).first)
+      #expect(
+        plan.params["stage"] == "/work/review/stage" && plan.params["report"] == "/work/review/report.json")
+      #expect(session.selected?.profile == .releaseNotes)
+      #expect(transport.recorded(.deploymentSubmit).isEmpty)
+      await model.disconnect()
+    }
+
+    @Test func localOnlyPackagesCannotReuseAStaleStage() async throws {
+      let transport = ScriptedTransport()
+      let model = try await connected(transport)
+      let session = project(model)
+      session.workspace = workspace.uuidString
+      session.prefix = "project"
+      session.stage = folder
+      session.report = report
+      session.trustProject = true
+      transport.script(.deploymentPack, [.result(try JSONValue(encoding: packed(nil)))])
+      await session.pack()
+      #expect(session.packed != nil && !session.canPlan)
+      await session.plan()
+      #expect(transport.recorded(.deploymentPrepare).isEmpty)
+      await model.disconnect()
+    }
+
+    @Test func packagingRequiresFreshTrustAndRejectsUnsafeSelections() async throws {
+      let transport = ScriptedTransport()
+      let model = try await connected(transport)
+      let session = project(model)
+      session.trustProject = true
+      #expect(session.canPack)
+      for invalid in ["../escape", "..", "two/levels", "name\n", ""] {
+        session.outputName = invalid
+        #expect(!session.trustProject)
+        session.trustProject = true
+        #expect(!session.canPack)
+      }
+      session.outputName = "review"
+      session.outputParent = session.project
+      session.trustProject = true
+      await session.pack()
+      session.project = URL(string: "https://example.com/untrusted")
+      session.trustProject = true
+      await session.pack()
+      #expect(transport.recorded(.deploymentPack).isEmpty)
+      await model.disconnect()
+    }
+
+    @Test func packagingRefusalsAreRedactedAndNeverRetriedAutomatically() async throws {
+      let transport = ScriptedTransport()
+      let model = try await connected(transport)
+      let session = project(model)
+      session.trustProject = true
+      transport.script(.deploymentPack, [.failure(.init(.authRequired, "private workspace key"))])
+      await session.pack()
+      #expect(!session.trustProject && session.packed == nil)
+      #expect(session.failure?.contains("private workspace key") == false && model.lastError == nil)
+      await session.pack()
+      #expect(transport.recorded(.deploymentPack).count == 1)
+      await model.disconnect()
+    }
+
+    @Test(arguments: ["close", "switch", "edit"])
+    func latePackageCannotFollowDismissalAccountChangeOrEditedSelection(action: String) async throws {
+      let transport = ScriptedTransport()
+      let model = try await connected(transport)
+      let session = project(model)
+      session.trustProject = true
+      transport.script(.deploymentPack, [.hold])
+      let operation = Task { await session.pack() }
+      try await waitUntil("pending pack") { transport.heldCount(.deploymentPack) == 1 }
+      switch action {
+      case "close": session.close()
+      case "switch": model.forgetWorkspace()
+      default: session.outputName = "another"
+      }
+      transport.release(.deploymentPack, with: .result(try JSONValue(encoding: packed(.releaseNotes))))
+      await operation.value
+      #expect(!session.trustProject && session.packed == nil && !session.canPlan)
+      #expect(transport.recorded(.deploymentPrepare).isEmpty)
+      await model.disconnect()
+    }
+
     @Test func planningCannotSubmitAndMissingBindingsRequireANewReview() async throws {
       let transport = ScriptedTransport()
       let model = try await connected(transport)

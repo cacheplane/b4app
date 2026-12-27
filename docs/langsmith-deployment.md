@@ -1,33 +1,46 @@
-# Deploy and recover Hello on LangSmith
+# Package a B4 project and deploy on LangSmith
 
-Use a Mac to try **one private Hello agent in a US LangSmith workspace**. Every deployment gets a new name and its own local review ID. Start in Terminal and finish in Settings, or switch between them on the same Mac and account. Keep the coordinator running and the Mac awake through verification and cleanup.
+Use **Settings → B4 projects → LangSmith deployments…** or `agent-workspace deploy` on a signed-in Mac. You can switch between them on the same Mac and account.
 
-The pilot supports the synthetic v2 Hello example. General projects, updates to existing servers, iPhone controls and deployment recovery through the hub are outside this pilot.
+**Packaging is local.** You can build and inspect supported standalone B4 projects, including several agents in one package. The Mac can deploy the qualified **Hello** and **Release Notes** examples individually to a new private server in a US workspace. Other packages can be exported and inspected. An unverified package is never proof of a hosted run.
 
-**Before you approve**, check your [LangSmith billing terms](https://docs.langchain.com/langsmith/billing) and model budget. The review estimates US Small Serverless at $0.072 per running hour, about $0.006 for five running minutes, plus model and tracing costs. This estimate sets no spending limit. Closing the window leaves the hosted server in place. [Remove it](#remove-the-server) when you finish.
+**Before deploying**, check your [LangSmith billing terms](https://docs.langchain.com/langsmith/billing) and model budget. The review estimates US Small Serverless at $0.072 per running hour plus model and tracing costs. This estimate sets no spending limit. Keep the coordinator running and the Mac awake through verification and cleanup. Closing the window leaves the hosted server in place. [Remove it](#remove-the-server) when you finish.
 
-## 1. Prepare the package
+## 1. Pack a trusted project
 
-If you already have a trusted v2 Hello folder and its original JSON report, skip to step 2. Otherwise, in a trusted **B4.run framework checkout** with Node 24 and pnpm dependencies installed, run the following from the repository root. The example needs access to the public npm registry or a populated cache. Use a shell without provider credentials. Packing executes project code.
+Use a standalone npm project with Node 24, one `package-lock.json`, installed dependencies, `b4.config.ts`, static agent routes under `src/app`, approved authentication and `ownedThreads()`. The project must have its own `@b4run/cli` with v2 LangSmith packaging. Version 0.15.18 was tested. A project that restricts its build targets must include LangSmith.
+
+**Only approve code you trust.** Packing runs the project’s CLI and imports code on your Mac with your permissions. The coordinator gives the process a temporary home and a limited environment without deployment keys. The process can still read files accessible to your user. Keep credentials out of your source. Review the entire package before uploading.
+
+**On the Mac**, choose **New deployment… → Project folder**. Select the project, a save location outside it and a new folder name. Confirm that you trust the project and dependencies, select **Pack project…** and approve the Mac prompt. The result lists the included files, routes and digests. A qualified example can continue to review in the same sheet.
+
+**In Terminal**, choose a new output folder outside your project. The parent folder must exist.
 
 ```sh
-pnpm build
-scratch=$(mktemp -d)
-scratch=$(cd "$scratch" && pwd -P)
-env -i PATH="$PATH" HOME="$scratch" node test/agent-releases/create-project.mjs "$scratch/project" hello
-env -i PATH="$PATH" HOME="$scratch" npm ci --prefix "$scratch/project" --ignore-scripts --no-audit --no-fund
-env -i PATH="$PATH" HOME="$scratch" npm --prefix "$scratch/project" run typecheck
-env -i PATH="$PATH" HOME="$scratch" node packages/cli/dist/index.js pack \
-  --target langsmith --cwd "$scratch/project" --output "$scratch/stage" --json > "$scratch/report.json"
-printf 'Folder  %s\nReport  %s\n' "$scratch/stage" "$scratch/report.json"
+project="$HOME/Projects/my-agent"
+package="$HOME/Desktop/my-agent-package"
+agent-workspace deploy pack --project "$project" --output "$package" --trust-project
+agent-workspace deploy inspect --stage "$package/stage" --report "$package/report.json"
 ```
 
-The last Node command runs the built `b4 pack` CLI. Keep the original 12 files in `stage` unchanged and leave `report.json` outside it. Review the source, generated code, authentication rules and dependencies. The v2 report checks for changes to the package. Anyone who can change both files and report can produce matching hashes.
+Add `--json` for automation. Check `result.canPlan` and `result.profile` before proceeding. Repacking needs a new folder. A missing CLI or rejected build leaves deployment credentials untouched. Check Node, install dependencies with `npm ci --ignore-scripts`, and check the project’s build targets and authentication. Run the trusted project’s own `b4 pack` locally to see its full diagnostics.
 
-For an offline comparison, use **Settings → B4 projects → Inspect LangSmith package…** or run the command below. This step leaves hosted execution unverified.
+Already packed? Choose **Existing package** and select the unchanged `stage` folder and the separate `report.json`. **Inspect LangSmith package…** also supports earlier v1 inputs for local inspection.
+
+### Try Release Notes
+
+In a trusted B4.run framework checkout, run these commands from the repository root with Node 24. They generate a synthetic project with a fresh test marker and select the same versions as the trial. Switch the last argument of the first Node command to `hello` for the greeting example.
 
 ```sh
-agent-workspace deploy inspect --stage "$scratch/stage" --report "$scratch/report.json"
+scratch=$(mktemp -d)
+scratch=$(cd "$scratch" && pwd -P)
+project="$scratch/project"
+package="$scratch/package"
+env -i PATH="$PATH" HOME="$scratch" node test/agent-releases/create-project.mjs "$project" release-notes
+env -i PATH="$PATH" HOME="$scratch" npm install --prefix "$project" --ignore-scripts --no-audit --no-fund \
+  --save-exact @b4run/cli@0.15.18 @b4run/sdk@0.15.18 @b4run/langchain@0.15.18
+env -i PATH="$PATH" HOME="$scratch" npm --prefix "$project" run typecheck
+agent-workspace deploy pack --project "$project" --output "$package" --trust-project
 ```
 
 ## 2. Configure this Mac
@@ -43,13 +56,13 @@ Enter the LangSmith API key at the first hidden prompt, then the OpenAI key at t
 
 ## 3. Review and deploy
 
-**On the Mac**, choose **Settings → B4 projects → LangSmith deployments… → New deployment…**. Pick the stage folder and JSON report. Enter the workspace UUID and a name prefix such as `hello`, then choose **Review package**. Use **Deploy…** only after checking the review.
+**On the Mac**, choose **Settings → B4 projects → LangSmith deployments… → New deployment…**. Continue from **Pack project…** or use **Existing package** to pick the stage folder and JSON report. Enter the workspace UUID and a name prefix such as `release-notes`, then choose **Review package**. Use **Deploy…** only after checking the review.
 
 **In Terminal**, use the same two paths from step 1.
 
 ```sh
-agent-workspace deploy plan --workspace "$workspace" --name hello \
-  --stage "$scratch/stage" --report "$scratch/report.json"
+agent-workspace deploy plan --workspace "$workspace" --name release-notes \
+  --stage "$package/stage" --report "$package/report.json"
 ```
 
 Planning stays local. Check the workspace, unique name, included files, bindings, estimate and stage SHA-256. Record the **review** UUID. If the plan says keys are missing, configure them and create a new plan. To approve from Terminal, use the exact submit command printed on the plan, or fill in both values below.
@@ -63,7 +76,10 @@ agent-workspace deploy status "$review"
 
 Both paths prompt for Mac owner authentication. The coordinator checks the package again, creates a private server, uploads the reviewed files and waits for the submitted revision. Submission starts work in the background. Open the receipt or repeat `status` to track progress.
 
-**Verified** means the coordinator matched the serving revision, checked the authenticated owner’s saved greeting and the `greet` tool result with this package’s marker, and checked that a second user and an anonymous caller could neither read, change nor run on the owner’s thread. The expected reply is `Hello, Ada!`.
+**Verified** means the coordinator matched the serving revision and assistant, validated the saved tool call and result with this build’s marker, and checked the final reply. Anonymous and other users must be unable to read, change or run on the owner's thread.
+
+- **Hello** calls `greet` for Ada and replies “Hello, Ada!”.
+- **Release Notes** calls `changelog` once for version 1.0.0. The draft must contain the heading “Release 1.0.0” and the two changes “Fixed import retries” and “Added CSV export” in that order.
 
 ## Recover an interrupted attempt
 

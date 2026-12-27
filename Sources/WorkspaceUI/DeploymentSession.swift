@@ -20,6 +20,73 @@
     var stage: URL?
     var report: URL?
 
+    enum Source { case project, package }
+    var source: Source = .package {
+      didSet { if oldValue != source { resetPacking() } }
+    }
+    var project: URL? {
+      didSet { resetPacking() }
+    }
+    var outputParent: URL? {
+      didSet { resetPacking() }
+    }
+    var outputName = "b4-package" {
+      didSet { resetPacking() }
+    }
+    var trustProject = false
+    private var selectionID = UUID()
+    private(set) var packed: DeploymentPacked?
+
+    var packIssue: String? {
+      guard !outputName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        !outputName.hasPrefix("."), !outputName.contains("/"), !outputName.contains(":"),
+        outputName.rangeOfCharacter(from: .controlCharacters) == nil
+      else { return "Enter a single new folder name." }
+      guard let project, let outputParent else { return nil }
+      guard
+        [project, outputParent].allSatisfy({
+          $0.isFileURL && ($0.host ?? "").isEmpty && $0.path.rangeOfCharacter(from: .controlCharacters) == nil
+        })
+      else { return "Choose two local folders." }
+      guard project.path != "/", outputParent.path != project.path,
+        !outputParent.path.hasPrefix(project.path + "/"),
+        outputParent.appending(path: outputName).path != project.path
+      else { return "Choose a new output folder outside this project." }
+      return nil
+    }
+
+    var canPack: Bool {
+      !closed && !working && source == .project && selected == nil && packed == nil
+        && project != nil && outputParent != nil && trustProject && packIssue == nil
+    }
+
+    func resetPacking() {
+      selectionID = UUID()
+      trustProject = false
+      packed = nil
+      failure = nil
+    }
+
+    func pack() async {
+      guard canPack, let project, let outputParent else { return }
+      let selection = selectionID
+      let output = DeploymentPack.localPath(
+        outputParent.appending(path: outputName, directoryHint: .isDirectory).path)
+      trustProject = false
+      guard let result = await send(DeploymentPack.self, .init(project: project.path, output: output)),
+        selection == selectionID
+      else { return }
+      guard result.inspection.verification == "unverified", result.inspection.fileCount == result.files.count,
+        result.stage == output + "/stage", result.report == output + "/report.json"
+      else {
+        failure =
+          "The package differs from the requested output. Inspect the folder and report before continuing."
+        return
+      }
+      packed = result
+      if prefix.isEmpty, let profile = result.profile { prefix = profile.rawValue }
+    }
+
     init(model: WorkspaceModel) {
       self.model = model
       generation = model.accountGeneration
@@ -40,15 +107,24 @@
     }
 
     private var inputs: DeploymentPrepare.Params? {
-      guard let stage, stage.isFileURL, let report, report.isFileURL,
-        let id = UUID(uuidString: workspace.trimmingCharacters(in: .whitespacesAndNewlines)),
+      guard let id = UUID(uuidString: workspace.trimmingCharacters(in: .whitespacesAndNewlines)),
         prefix.wholeMatch(of: #/[a-z][a-z0-9-]{1,26}[a-z0-9]/#) != nil
       else { return nil }
-      return .init(stage: stage.path, report: report.path, workspaceID: id, name: prefix)
+      switch source {
+      case .project:
+        guard let packed, packed.profile != nil else { return nil }
+        return .init(stage: packed.stage, report: packed.report, workspaceID: id, name: prefix)
+      case .package:
+        guard let stage, stage.isFileURL, let report, report.isFileURL else { return nil }
+        return .init(stage: stage.path, report: report.path, workspaceID: id, name: prefix)
+      }
     }
 
     func close() {
       closed = true
+      project = nil
+      outputParent = nil
+      outputName = "b4-package"
       invalidated.removeAll()
       history = []
       selected = nil
@@ -62,6 +138,7 @@
 
     func list() async {
       guard !working else { return }
+      resetPacking()
       selected = nil
       guard let result = await send(DeploymentList.self, EmptyParams()) else {
         history = []
@@ -80,6 +157,11 @@
       guard !working else { return }
       if let selected {
         workspace = selected.workspaceID.uuidString
+        if packed?.inspection != selected.inspection { resetPacking() }
+      } else {
+        source = .project
+        resetPacking()
+        prefix = ""
       }
       selected = nil
       failure = nil
@@ -87,7 +169,17 @@
     }
 
     func plan() async {
-      guard let inputs, let result = await send(DeploymentPrepare.self, inputs) else { return }
+      let selection = selectionID
+      guard let inputs, let result = await send(DeploymentPrepare.self, inputs),
+        selection == selectionID
+      else { return }
+      if let packed,
+        result.inspection != packed.inspection || result.files != packed.files
+          || result.profile != packed.profile
+      {
+        failure = "The local files changed after packaging. Pack the project again before reviewing."
+        return
+      }
       accept(result)
     }
 

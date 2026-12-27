@@ -2,6 +2,40 @@ import Foundation
 import WorkspaceProtocol
 
 enum DeploymentOutput {
+  static func packed(_ result: DeploymentPacked, json: Bool) throws -> String {
+    if json {
+      var fields = try JSONValue(encoding: result).objectValue ?? [:]
+      fields["profile"] = result.profile.map { .string($0.rawValue) } ?? .null
+      fields["canPlan"] = .bool(result.profile != nil)
+      return try Format.jsonOk(JSONValue.object(fields))
+    }
+    let inspection = result.inspection
+    var lines = [
+      "LangSmith package · \(inspection.fileCount) local files · unverified",
+      "  stage       \(result.stage)",
+      "  report      \(result.report)",
+      "  graphs      \(inspection.graphs.joined(separator: ", "))",
+      "  source      \(inspection.treeSha256)",
+      "  recipe      \(inspection.recipeSha256)",
+      "  stage hash  \(inspection.stageSha256)",
+      "Included files",
+    ]
+    lines += result.files.map { "  \($0)" }
+    if let profile = result.profile {
+      func quoted(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+      }
+      lines.append("\(profile.title) is ready for review. Nothing was uploaded.")
+      lines.append("Set WORKSPACE_ID to your US LangSmith workspace UUID, then run")
+      lines.append(
+        "agent-workspace deploy plan --workspace \"$WORKSPACE_ID\" --name \(profile.rawValue) --stage \(quoted(result.stage)) --report \(quoted(result.report))"
+      )
+    } else {
+      lines.append("Local package only. This Mac can deploy the qualified Hello and Release Notes examples.")
+    }
+    return lines.joined(separator: "\n")
+  }
+
   static func history(_ result: DeploymentListing, json: Bool) throws -> String {
     if json {
       return try Format.jsonOk(["receipts": result.receipts.map(fields)])
@@ -32,7 +66,7 @@ enum DeploymentOutput {
     if let url = result.consoleURL { lines.append("  console     \(url.absoluteString)") }
     lines += [
       "  graphs      \(package.graphs.joined(separator: ", "))",
-      "  test        Owner greets Ada through Hello. A second user and an anonymous caller must be denied thread access.",
+      "  test        \(result.profile.probeDescription)",
       "  bindings    \(result.bindings.joined(separator: ", "))",
       "  estimate    \(result.cost)",
       "  source      \(package.treeSha256)",
@@ -68,6 +102,8 @@ enum DeploymentOutput {
   private static func fields(_ result: DeploymentReceipt) throws -> JSONValue {
     var fields = try JSONValue(encoding: result).objectValue ?? [:]
     fields["updatedAt"] = .string(result.updatedAt.ISO8601Format())
+    fields["profile"] = .string(result.profile.rawValue)
+    fields["test"] = .string(result.profile.probeDescription)
     fields["cost"] = .string(result.cost)
     fields["bindings"] = .array(result.bindings.map(JSONValue.string))
     fields["canSubmit"] = .bool(result.canSubmit)

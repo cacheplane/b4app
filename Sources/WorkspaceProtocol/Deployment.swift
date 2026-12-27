@@ -64,6 +64,7 @@ package struct LangSmithPack: Sendable {
     case v2 = "b4-langsmith-pack-v2"
   }
 
+  package let isV2: Bool
   package let treeSha256: String
   package let recipeSha256: String
   package let stageSha256: String
@@ -140,6 +141,7 @@ package struct LangSmithPack: Sendable {
       }
       guard configGraphs.updateValue(entry, forKey: key) == nil else { throw Invalid.report }
     }
+    self.isV2 = schema == .v2
     self.treeSha256 = tree
     self.recipeSha256 = recipe
     self.stageSha256 = stage
