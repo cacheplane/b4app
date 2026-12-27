@@ -55,8 +55,8 @@ extension SessionService {
     let image: AgentProtocol.Thread
     do {
       image = try await peer.thread(id: native)
-    } catch AgentProtocolTransportError.unavailable(let code) where observer != nil {
-      throw AgentProtocolTransportError.unavailable(code: code)
+    } catch  where observer != nil && Self.reconnectDelay(for: error, attempt: 0) != nil {
+      throw error
     } catch { throw Self.recoveryRefusal }
     guard image.threadID == native, !closing,
       !Task.isCancelled, link.online(), observer == nil || protocolObservers[Data(threadId.utf8)] == observer
@@ -264,7 +264,7 @@ extension SessionService {
         throw failure
       }
       throw AgentProtocolDiagnostic.resyncRequired
-    } catch AgentProtocolTransportError.http(let status) where status == 409 || status == 410 {
+    } catch AgentProtocolTransportError.http(let status, _) where status == 409 || status == 410 {
       throw AgentProtocolDiagnostic.resyncRequired
     }
     guard !closing, !Task.isCancelled, let last = rows.last else { throw Self.recoveryRefusal }
@@ -310,8 +310,11 @@ extension SessionService {
     protocolObservers[key] = token
     defer { if protocolObservers[key] == token { protocolObservers[key] = nil } }
     var expected: ProtocolProjectionPrecondition?
-    for attempt in 0..<Self.observeAttempts {
-      let retry = attempt < Self.observeAttempts - 1
+    var resyncs = 0
+    var reconnects = 0
+    while true {
+      guard !closing, !Task.isCancelled, protocolObservers[key] == token else { throw Self.recoveryRefusal }
+      let retry = resyncs < Self.observeAttempts - 1
       do {
         var image = try await recoverProtocolImage(
           connectionId: connectionId, threadId: threadId, coverage: coverage, via: link,
@@ -331,7 +334,7 @@ extension SessionService {
         guard !closing, protocolObservers[key] == token else { throw Self.recoveryRefusal }
         protocolObserverCancellations[key] = stream.cancel
         conversation?.update(image)
-        if attempt > 0, let conversation, image.recovery?.run?.phase == .settled {
+        if resyncs > 0 || reconnects > 0, let conversation, image.recovery?.run?.phase == .settled {
           try? await reconcileProtocolReceipts(image, via: conversation)
         }
         for try await event in stream.events {
@@ -351,6 +354,8 @@ extension SessionService {
           current = image.thread
           expected = current.projection.precondition
           if current.replay.generation != replay.generation { throw AgentProtocolDiagnostic.resyncRequired }
+          // Reset only after verified progress. Repeated empty streams must exhaust the budget.
+          reconnects = 0
           if let conversation {
             conversation.update(image)
             if image.recovery?.run?.phase == .settled {
@@ -359,31 +364,47 @@ extension SessionService {
           }
         }
         // A passive subscription has no successful end while its owner is still open.
-        if conversation != nil, retry, !closing, !Task.isCancelled, protocolObservers[key] == token {
-          throw AgentProtocolTransportError.unavailable(code: nil)
-        }
+        if conversation != nil { throw AgentProtocolTransportError.unavailable(code: nil) }
         return
-      } catch AgentProtocolTransportError.unavailable where retry && conversation != nil {
-        guard !closing, !Task.isCancelled, protocolObservers[key] == token,
-          case .b4 = expected?.epoch
-        else { throw Self.recoveryRefusal }
-        try await Task.sleep(for: Self.observeBackoff(attempt))
       } catch let failure as AgentProtocolRESTFailure
-        where retry && Self.observeRetried.contains(failure.diagnostic)
+        where retry && failure.status == 409 && Self.observeRetried.contains(failure.diagnostic)
       {
-        // The thread moved between the GET and the subscribe (b4run answers `resync_required`
-        // when its look-back finds no `values` fact) or its generation turned over: read again.
+        // The thread moved between the GET and subscribe, or its generation turned over.
         guard case .b4 = expected?.epoch else { throw Self.recoveryRefusal }
-        try await Task.sleep(for: Self.observeBackoff(attempt))
-        continue
-      } catch AgentProtocolTransportError.http(status: 409) where retry {
+        try await Task.sleep(for: Self.observeBackoff(resyncs))
+      } catch AgentProtocolTransportError.http(status: 409, _) where retry {
         guard case .b4 = expected?.epoch else { throw Self.recoveryRefusal }
-        try await Task.sleep(for: Self.observeBackoff(attempt))
-        continue
+        try await Task.sleep(for: Self.observeBackoff(resyncs))
       } catch AgentProtocolDiagnostic.resyncRequired where retry {
+        // A concurrent image won. Read it again without delaying.
+      } catch {
+        guard conversation != nil, case .b4 = expected?.epoch, !closing, !Task.isCancelled,
+          protocolObservers[key] == token, let delay = Self.reconnectDelay(for: error, attempt: reconnects)
+        else { throw error }
+        reconnects += 1
+        try await Task.sleep(for: delay)
         continue
       }
+      resyncs += 1
     }
+  }
+
+  /// Only transient failures of passive reads qualify. Honor the server's minimum wait or
+  /// give up if it exceeds our limit. Seven retries cover a short restart even without a hint.
+  static func reconnectDelay(for error: any Error, attempt: Int) -> Duration? {
+    guard (0..<7).contains(attempt) else { return nil }
+    let floor = min(observeBackoff(attempt), .seconds(2))
+    let hint: Duration?
+    switch error {
+    case AgentProtocolTransportError.unavailable: return floor
+    case AgentProtocolTransportError.http(status: 503, let delay): hint = delay
+    case let failure as AgentProtocolRESTFailure
+    where failure.status == 503 && failure.diagnostic == .storageUnavailable:
+      hint = failure.retryAfter
+    default: return nil
+    }
+    let delay = max(floor, hint ?? .zero)
+    return delay <= .seconds(5) ? delay : nil
   }
 
   /// A subscribe refused as stale is read again and retried, at most this many times in all.

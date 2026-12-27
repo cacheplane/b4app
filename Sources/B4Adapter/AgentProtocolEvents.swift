@@ -1,6 +1,6 @@
 import Foundation
 
-/// Transport diagnostics contain only locally defined codes and numeric status values.
+/// Transport diagnostics contain only local codes, status values and parsed retry durations.
 /// Neither a peer response body nor Foundation's potentially credential-bearing cause is retained.
 public enum AgentProtocolTransportError: Error, Sendable, Equatable, CustomStringConvertible,
   CustomDebugStringConvertible, LocalizedError
@@ -13,7 +13,7 @@ public enum AgentProtocolTransportError: Error, Sendable, Equatable, CustomStrin
   case invalidResponse
   case correlationMismatch
   case b4NotNegotiated
-  case http(status: Int)
+  case http(status: Int, retryAfter: Duration? = nil)
   case unavailable(code: Int?)
 
   public var description: String {
@@ -26,7 +26,7 @@ public enum AgentProtocolTransportError: Error, Sendable, Equatable, CustomStrin
     case .invalidResponse: "agent_protocol.invalid_response"
     case .correlationMismatch: "agent_protocol.correlation_mismatch"
     case .b4NotNegotiated: "agent_protocol.b4_not_negotiated"
-    case .http(let status): "agent_protocol.http_\(status)"
+    case .http(let status, _): "agent_protocol.http_\(status)"
     case .unavailable(let code): "agent_protocol.unavailable\(code.map { "_\($0)" } ?? "")"
     }
   }
@@ -72,12 +72,13 @@ public enum AgentProtocolDiagnostic: String, Codable, Sendable, CaseIterable {
 }
 
 /// Negotiated REST errors use a top-level code, unlike ASP meta.b4.code. Only validated
-/// machine classification and numeric HTTP status survive; peer text and causes do not.
+/// machine classification, status and retry duration survive; peer text and causes do not.
 public struct AgentProtocolRESTFailure: Error, Sendable, Equatable, CustomStringConvertible,
   CustomDebugStringConvertible, LocalizedError
 {
   public let status: Int
   public let diagnostic: AgentProtocolDiagnostic
+  package var retryAfter: Duration?
 
   private struct Carrier: Decodable {
     let code: String
