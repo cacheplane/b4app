@@ -8,7 +8,8 @@ import WorkspaceUI
 
 /// The Mac's side of an answer given from a card on the "states" screen, by `LAYOUT_ANSWER`: `accept` (the
 /// default) replies and syncs the thread's rows a second later, `accept-on-signal` waits for the test
-/// before syncing, `accept-only` replies and never syncs, `refuse` refuses, and `hold` never replies.
+/// before syncing, `accept-only` replies and never syncs, `refuse` refuses, and `hold` never replies. Only
+/// `refuse` answers a new thread's start.
 @MainActor struct FakeMac {
   private let answer = ProcessInfo.processInfo.environment["LAYOUT_ANSWER"] ?? "accept"
   let answerSync = FixtureGate(isOpen: false)
@@ -26,7 +27,9 @@ import WorkspaceUI
         .reply(id: id, error: RelayWireError(.internalError, "The agent is not running.")))
       return
     }
-    let threadId = requestId.replacing("state-approval-", with: "").replacing(
+    let threadId = requestId.replacing("state-approval-", with: "").replacing("-second", with: "").replacing(
+      "-third", with: ""
+    ).replacing(
       "state-question", with: "thread-2")
     let request = RuntimeRequest(
       id: requestId, nativeRequestId: "native-\(requestId)", threadId: threadId, adapterGeneration: 1,
@@ -49,6 +52,11 @@ import WorkspaceUI
     }
   }
 
+  func start(id: String, on socket: FakeHubLinkSocket) {
+    guard answer == "refuse" else { return }
+    socket.deliver(.reply(id: id, error: RelayWireError(.internalError, "The agent is not running.")))
+  }
+
   func rename(_ threadId: String, to title: String) {
     sync([Self.update("threads", threadId, "title", .string(title), seq: 1400)])
   }
@@ -64,10 +72,23 @@ import WorkspaceUI
     sync([Self.update("turns", turn, "updatedAt", .string(Timestamp.now()), seq: Self.asks)])
   }
 
+  /// The turn ends, and what the thread asks still waits.
+  func endTurn(of threadId: String) {
+    let turn = threadId.replacing("thread-", with: "state-turn-")
+    sync([
+      Self.update("turns", turn, "status", "terminal", seq: 1440),
+      Self.update("turns", turn, "outcome", "completed", seq: 1441),
+      Self.update("turns", turn, "updatedAt", .string(Timestamp.now()), seq: 1442),
+    ])
+  }
+
   /// The approval is answered elsewhere, and the thread asks to run `next`, another request, at once.
   func replaceAsk(with next: StoredChange) {
     sync([Self.update("runtimeRequests", "state-approval-thread-1", "state", "resolved", seq: 1420), next])
   }
+
+  /// Another approval comes to thread-2 while its question waits, or in the same update in which that is answered.
+  func askOverQuestion(_ next: StoredChange) { sync([next]) }
 
   /// The sequence of the last `ask` or `touch`: a change is applied only over older ones.
   private static var asks = 1500
@@ -140,9 +161,12 @@ nonisolated final class BriefReads: Sendable {
 }
 
 /// The mirror's transport, counting the briefs read through it. `LAYOUT_UPDATES_THREAD` sends every change of a
-/// thread to another one that does not exist, so the mirror refuses it, naming that one. `LAYOUT_BRIEF_DELAY`
-/// is how many seconds a read of a brief waits before the mirror hears of it.
+/// thread to another one that does not exist, so the mirror refuses it, naming that one. A change of `unanswered`
+/// ends as with a server that is not there, which has a remedy. `LAYOUT_BRIEF_DELAY` is how many seconds a read of a
+/// brief waits before the mirror hears of it.
 nonisolated final class CountedTransport: LocalThreadTransport {
+  /// A thread no server answers for.
+  static let unanswered = "thread-unanswered"
   private let mirror: any LocalThreadTransport
   private let reads: BriefReads
 
@@ -155,6 +179,9 @@ nonisolated final class CountedTransport: LocalThreadTransport {
   var unavailableReason: String? { mirror.unavailableReason }
 
   func send(_ line: Data) async throws {
+    if line.range(of: Data("\"\(Self.unanswered)\"".utf8)) != nil {
+      throw WorkspaceError(.endpointUnavailable, "The server at http://localhost:4123 did not answer.")
+    }
     if line.range(of: Data("\"thread.brief\"".utf8)) != nil {
       reads.add()
       if let delay = ProcessInfo.processInfo.environment["LAYOUT_BRIEF_DELAY"].flatMap(Double.init) {
@@ -247,10 +274,17 @@ struct CardButtonMarks: View {
       TimelineView(.periodic(from: .now, by: 0.1)) { _ in mark("fixture.brief-reads", "\(briefs.total)") }
       mark("fixture.answers", "\(answers.total)")
       mark("fixture.answered", answers.last)
+      mark("fixture.touch-after", LiftedTouch.shared.after)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .ignoresSafeArea()
     .allowsHitTesting(false)
+    .onChange(of: open) { LiftedTouch.shared.drawn() }
+  }
+
+  /// What a test changes of the open thread and then touches (`LiftedTouch`).
+  private var open: [String?] {
+    [model.detail?.turns.last?.status.rawValue] + (model.detail?.requests.map(\.id) ?? [])
   }
 
   private func mark(_ identifier: String, _ value: String) -> some View {

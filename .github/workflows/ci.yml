@@ -325,12 +325,12 @@ jobs:
 
   # The fixture app builds from the package, not from the app builds, so it runs beside them.
   # "ios-layout-result" below reports it under the name the branch protection requires.
-  # With main's 86 tests nine hosted runs took 47 to 58 minutes, and one was cancelled at 61, the limit then
-  # being 60 (2026-12-25).
+  # Main at 50f5b638 took 55 and 56 minutes in the test step, 66 for the job. A branch that added 15 minutes of
+  # tests (measured on a Mac; more on a hosted one) was cancelled at 75, the limit then (2026-12-27).
   ios-layout:
     name: iOS layout tests
     runs-on: macos-26
-    timeout-minutes: 75
+    timeout-minutes: 90
     needs: scope
     if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.scope.outputs.layout != 'false' }}
     outputs:

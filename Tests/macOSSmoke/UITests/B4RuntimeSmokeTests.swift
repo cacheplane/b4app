@@ -84,7 +84,9 @@ final class HistoricalCacheSmokeTests: XCTestCase {
     try send(app)
     let allow = app.buttons["allow-once"]
     try requireElement(allow, in: app, timeout: 15)
-    XCTAssertTrue(allow.isEnabled)
+    // A card's answers wait a second after it comes (D-381).
+    XCTAssertTrue(
+      allow.wait(for: \.isEnabled, toEqual: true, timeout: 5), "Allow once is still held or disabled")
     let pending = try await read(fixture, id: currentId)
     XCTAssertEqual(pending.requests.count, 1)
     let request = try XCTUnwrap(pending.requests.first)

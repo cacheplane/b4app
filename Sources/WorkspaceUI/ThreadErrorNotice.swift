@@ -9,7 +9,20 @@ struct ThreadErrorNotice: View {
   let remedy: Remediation?
   let perform: (Remediation.Action) -> Void
   let dismiss: () -> Void
+  /// The details have just opened: in a small room they may be out of sight.
+  var detailsOpened: () -> Void = {}
   @State var detailsExpanded = false
+  /// The whole notice, and its Details row, to scroll to.
+  static let id = "recovery-notice"
+  static let detailsID = "recovery-details"
+
+  #if os(iOS)
+    /// The notice is in a scroll view, which asks for ideal heights: the one the open details take in a room
+    /// that has it.
+    private static let diagnosticsIdealHeight: CGFloat? = LLA.Metrics.diagnosticsMaxHeight
+  #else
+    private static let diagnosticsIdealHeight: CGFloat? = nil
+  #endif
 
   private var message: String { remedy?.message ?? failure?.message ?? error }
 
@@ -25,7 +38,7 @@ struct ThreadErrorNotice: View {
           .layoutPriority(1)
           .accessibilityIdentifier("recovery-message")
         if let failure {
-          DisclosureGroup("Details", isExpanded: $detailsExpanded) {
+          DisclosureGroup(isExpanded: $detailsExpanded) {
             // A split view also measures us at zero width. Keep wrapped, selectable diagnostics
             // inside a bounded scroll region so expansion cannot become the window's minimum size.
             ScrollView {
@@ -42,11 +55,22 @@ struct ThreadErrorNotice: View {
               .textSelection(.enabled)
               .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(minHeight: LLA.Metrics.control, maxHeight: LLA.Metrics.diagnosticsMaxHeight)
+            .frame(
+              minHeight: LLA.Metrics.control, idealHeight: Self.diagnosticsIdealHeight,
+              maxHeight: LLA.Metrics.diagnosticsMaxHeight)
+          } label: {
+            #if os(iOS)
+              // Up to the words above and the buttons below: 44 pt to touch, and the row no taller.
+              Text("Details").contentShape(Rectangle().inset(by: -LLA.Space.m))
+            #else
+              Text("Details")
+            #endif
           }
           .font(LLAFont.small)
           .foregroundStyle(LLA.Color.muted)
           .accessibilityIdentifier("recovery-details")
+          .id(Self.detailsID)
+          .onChange(of: detailsExpanded) { if detailsExpanded { detailsOpened() } }
         }
         RecoveryNoticeActions {
           if let remedy, let title = remedy.actionTitle, remedy.action != .none {

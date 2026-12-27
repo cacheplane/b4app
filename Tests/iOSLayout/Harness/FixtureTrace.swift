@@ -287,6 +287,7 @@ private final class TouchLog: UIGestureRecognizer {
 
   override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
     note("up", touches)
+    LiftedTouch.shared.lifted()
     state = .failed
   }
 
@@ -297,6 +298,28 @@ private final class TouchLog: UIGestureRecognizer {
 
   override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
   override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+}
+
+/// How long after the change that a test asked for was drawn the last touch lifted, by the app's own clock: a test's
+/// tap can take longer to reach the app than the second a change holds the answers. Empty for one that came before.
+@MainActor @Observable final class LiftedTouch {
+  static let shared = LiftedTouch()
+  private(set) var after = ""
+  @ObservationIgnored private var isAsked = false
+  @ObservationIgnored private var changed: ContinuousClock.Instant?
+
+  func ask() { isAsked = true }
+
+  func drawn() {
+    guard isAsked else { return }
+    isAsked = false
+    changed = .now
+  }
+
+  func lifted() {
+    guard let changed else { return }
+    after = String(format: "%.3f", (ContinuousClock.now - changed) / .seconds(1))
+  }
 }
 
 /// Puts the touch log on the window it is drawn in.

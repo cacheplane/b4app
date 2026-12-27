@@ -52,13 +52,22 @@ struct NewThreadView: View {
     let draft = self.draft
     VStack(spacing: 0) {
       if let notice {
-        HostNotice(message: notice)
+        hostNotice(notice)
         if notice.kind != .reconnecting { Hairline() }
       }
       #if os(iOS)
         if compact {
           // Takes only the room every other part leaves, as a `Spacer` does.
           puttingKeyboardAway(Color.clear).accessibilityHidden(true).layoutPriority(-1)
+          // Whole, on one line, or not at all: the field, its choices and the notice have the room first.
+          let headline = heading.padding(.horizontal, LLA.Metrics.margin)
+          ViewThatFits(in: .vertical) {
+            puttingKeyboardAway(headline)
+            puttingKeyboardAway(headline.lineLimit(1))
+            Color.clear.frame(height: 0).accessibilityHidden(true)
+          }
+          .frame(maxWidth: LLA.Metrics.column)
+          .layoutPriority(-0.75)
         }
       #endif
       if !compact { Spacer(minLength: 0) }
@@ -202,6 +211,27 @@ struct NewThreadView: View {
   /// The phone's notice about the Mac that owns the environment: offline, left the hub, or reconnecting.
   private var notice: HostNoticeMessage? { draft.environment.flatMap(model.startNotice(for:)) }
 
+  /// On the phone it takes the room the composer leaves. With too little it scrolls there, so the field stays over
+  /// the keyboard, and a tap on it puts the keyboard away, since no empty space is left for that. Why a start
+  /// failed is the newer word: with that under the choices this has only what is left, however little.
+  @ViewBuilder private func hostNotice(_ notice: HostNoticeMessage) -> some View {
+    #if os(iOS)
+      if compact {
+        SharedRoom(least: draft.statusIsFailure ? 0 : SharedRoom.least) {
+          ViewThatFits(in: .vertical) {
+            HostNotice(message: notice)
+            ScrollView { HostNotice(message: notice) }.tapPutsKeyboardAway(while: focused)
+          }
+        }
+        .layoutPriority(-0.5)
+      } else {
+        HostNotice(message: notice)
+      }
+    #else
+      HostNotice(message: notice)
+    #endif
+  }
+
   /// No text here is `fixedSize(vertical:)`: the split view measures this column at zero width, where a
   /// fixed-height wrapped line grows one character per line, and that minimum made the split view
   /// taller than the window (D-047). The texts still wrap whenever there is room.
@@ -209,16 +239,13 @@ struct NewThreadView: View {
     VStack(alignment: .leading, spacing: 0) {
       #if os(iOS)
         if compact {
-          // Out to the screen's sides, past the composer's margins.
-          puttingKeyboardAway(heading.padding(.horizontal, LLA.Metrics.margin))
-            .padding(.horizontal, -LLA.Metrics.margin)
           // The iPhone (D-288): the field in glass with no ＋, and its choices in the row under it, whose
           // folder opens the "Start in" sheet.
           GlassComposer(
             text: Bindable(draft).text, placeholder: placeholder(draft), focused: $focused,
             onSlashKey: { slash.handle($0, text: Bindable(draft).text) { chooseSlash(draft) } },
             onReturn: { if draft.canSend { Task { await draft.send() } } }, onSwipe: { _ in },
-            hideKeyboard: putKeyboardAway
+            sharesRoom: notice != nil || draft.statusIsFailure, hideKeyboard: putKeyboardAway
           ) {
             send(draft)
           }
@@ -232,7 +259,10 @@ struct NewThreadView: View {
             )
             .padding(.top, LLA.Space.xs)
           }
-          statusLine(draft)
+          // Next to the keyboard, so in a small room it scrolls there.
+          Group(subviews: statusLine(draft)) { line in
+            if !line.isEmpty { SharedRoom { ScrollView { line }.scrollBounceBehavior(.basedOnSize) } }
+          }
           // The open threads, with no gap: no tab is on screen here.
           if model.tabsEnabled {
             ThreadTabStrip(model: model, hidden: focused, topPadding: LLA.Space.s)

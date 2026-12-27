@@ -19,6 +19,9 @@
     let onSwipe: (ThreadTabs.Side) -> Void
     /// Turns the draft and its control off while the menu stays live (the phone's Mac unreachable).
     let fieldDisabled: Bool
+    /// Something over the field may need its room: a long draft then shows only the lines its share of a small
+    /// room holds, and scrolls.
+    let sharesRoom: Bool
     /// See `ComposerEditor.hideKeyboard`.
     let hideKeyboard: (() -> Void)?
     /// The ＋'s items; nil draws no ＋.
@@ -33,19 +36,20 @@
     init(
       text: Binding<String>, placeholder: String, focused: FocusState<Bool>.Binding,
       onSlashKey: ((SlashKey) -> Bool)?, onReturn: @escaping () -> Void,
-      onSwipe: @escaping (ThreadTabs.Side) -> Void, fieldDisabled: Bool = false,
+      onSwipe: @escaping (ThreadTabs.Side) -> Void, fieldDisabled: Bool = false, sharesRoom: Bool = false,
       @ViewBuilder menu: () -> Menu, @ViewBuilder trailing: () -> Trailing
     ) {
       self.init(
         text: text, placeholder: placeholder, focused: focused, onSlashKey: onSlashKey, onReturn: onReturn,
-        onSwipe: onSwipe, fieldDisabled: fieldDisabled, hideKeyboard: nil, menu: menu(), trailing: trailing())
+        onSwipe: onSwipe, fieldDisabled: fieldDisabled, sharesRoom: sharesRoom, hideKeyboard: nil,
+        menu: menu(), trailing: trailing())
     }
 
     private init(
       text: Binding<String>, placeholder: String, focused: FocusState<Bool>.Binding,
       onSlashKey: ((SlashKey) -> Bool)?, onReturn: @escaping () -> Void,
-      onSwipe: @escaping (ThreadTabs.Side) -> Void, fieldDisabled: Bool, hideKeyboard: (() -> Void)?,
-      menu: Menu?, trailing: Trailing
+      onSwipe: @escaping (ThreadTabs.Side) -> Void, fieldDisabled: Bool, sharesRoom: Bool,
+      hideKeyboard: (() -> Void)?, menu: Menu?, trailing: Trailing
     ) {
       _text = text
       self.placeholder = placeholder
@@ -54,6 +58,7 @@
       self.onReturn = onReturn
       self.onSwipe = onSwipe
       self.fieldDisabled = fieldDisabled
+      self.sharesRoom = sharesRoom
       self.hideKeyboard = hideKeyboard
       self.menu = menu
       self.trailing = trailing
@@ -68,7 +73,7 @@
     var body: some View {
       GlassEffectContainer(spacing: LLA.Space.s) {
         if let menu {
-          ComposerLine(control: .leading, spacing: LLA.Space.s) {
+          ComposerLine(control: .leading, spacing: LLA.Space.s, sharesRoom: sharesRoom) {
             plus(menu)
             capsule
           }
@@ -107,7 +112,7 @@
     /// The draft on the leading side, the control at the trailing end, both at the line's bottom so
     /// the control stays by the last line as the draft grows.
     private var capsule: some View {
-      ComposerLine(control: .trailing, spacing: LLA.Space.s) {
+      ComposerLine(control: .trailing, spacing: LLA.Space.s, sharesRoom: sharesRoom) {
         ComposerEditor(
           text: $text, placeholder: placeholder, focused: focused, onSlashKey: onSlashKey, onReturn: onReturn,
           hideKeyboard: hideKeyboard
@@ -135,28 +140,33 @@
     init(
       text: Binding<String>, placeholder: String, focused: FocusState<Bool>.Binding,
       onSlashKey: ((SlashKey) -> Bool)?, onReturn: @escaping () -> Void,
-      onSwipe: @escaping (ThreadTabs.Side) -> Void, hideKeyboard: (() -> Void)? = nil,
+      onSwipe: @escaping (ThreadTabs.Side) -> Void, sharesRoom: Bool = false,
+      hideKeyboard: (() -> Void)? = nil,
       @ViewBuilder trailing: () -> Trailing
     ) {
       self.init(
         text: text, placeholder: placeholder, focused: focused, onSlashKey: onSlashKey, onReturn: onReturn,
-        onSwipe: onSwipe, fieldDisabled: false, hideKeyboard: hideKeyboard, menu: nil, trailing: trailing())
+        onSwipe: onSwipe, fieldDisabled: false, sharesRoom: sharesRoom, hideKeyboard: hideKeyboard, menu: nil,
+        trailing: trailing())
     }
   }
 
   /// Both rows have one fixed control group and one flexible child. Give
   /// the multiline editor its actual width instead of repeatedly measuring
-  /// its text at the minimum and maximum widths of two nested stacks.
+  /// its text at the minimum and maximum widths of two nested stacks. The
+  /// height it is offered reaches the editor only while it shares its room.
   private struct ComposerLine: Layout {
     let control: HorizontalEdge
     let spacing: CGFloat
+    let sharesRoom: Bool
     private var flexible: Int { control == .leading ? 1 : 0 }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
       let fixed = subviews[1 - flexible].sizeThatFits(.unspecified)
       let reserved = fixed.width + spacing
       let width = proposal.width.flatMap { $0.isFinite ? max(0, $0 - reserved) : nil }
-      let content = subviews[flexible].sizeThatFits(ProposedViewSize(width: width, height: nil))
+      let content = subviews[flexible].sizeThatFits(
+        ProposedViewSize(width: width, height: sharesRoom ? proposal.height : nil))
       return CGSize(width: reserved + (width ?? content.width), height: max(fixed.height, content.height))
     }
 
@@ -172,7 +182,7 @@
         proposal: .unspecified)
       subviews[flexible].place(
         at: flexible == 0 ? left : right, anchor: flexible == 0 ? .bottomLeading : .bottomTrailing,
-        proposal: ProposedViewSize(width: width, height: nil))
+        proposal: ProposedViewSize(width: width, height: sharesRoom ? bounds.height : nil))
     }
   }
 

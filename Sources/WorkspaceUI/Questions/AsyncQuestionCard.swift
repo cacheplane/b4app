@@ -31,14 +31,13 @@ struct AsyncQuestionCard: View {
         if movedOn {
           Text(Self.movedOnNote).llaCaption().fixedSize(horizontal: false, vertical: true)
         }
-        ScrollView {
+        DockedList(part: .questions) {
           VStack(alignment: .leading, spacing: LLA.Space.l) {
             ForEach(requests) { request in
-              AsyncQuestionForm(model: model, request: request)
+              AsyncQuestionForm(model: model, request: request).dockedRequest(request.id)
             }
           }
         }
-        .dockedList(.questions)
       }
     }
     .shadow(color: .black.opacity(0.12), radius: 16, y: 6)
@@ -56,6 +55,7 @@ struct AsyncQuestionCard: View {
 struct AsyncQuestionForm: View {
   @Bindable var model: WorkspaceModel
   let request: RuntimeRequest
+  @Environment(\.answersHeld) private var held
 
   private var questions: [AsyncQuestion] { AsyncQuestions.questions(request.payload) }
 
@@ -93,11 +93,11 @@ struct AsyncQuestionForm: View {
       HStack(spacing: LLA.Space.s) {
         Button("Send answer") { Task { await model.sendQuestionAnswer(request) } }
           .buttonStyle(.llaPrimary)
-          .disabled(!model.canAnswer(request) || current.answers(for: questions).isEmpty)
+          .disabled(held || !model.canAnswer(request) || current.answers(for: questions).isEmpty)
           .accessibilityIdentifier("async-question-send")
         Button("Dismiss") { Task { await model.dismissQuestion(requestId: request.id) } }
           .buttonStyle(.llaSecondary)
-          .disabled(!model.canAnswer(request))
+          .disabled(held || !model.canAnswer(request))
           .accessibilityIdentifier("async-question-dismiss")
       }
       .padding(.top, LLA.Space.xs)
