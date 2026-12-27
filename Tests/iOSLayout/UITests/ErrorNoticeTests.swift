@@ -5,9 +5,13 @@ import XCTest
 /// where it is, over the keyboard.
 final class ErrorNoticeTests: XCTestCase {
   /// `shorter` is how much shorter than this Simulator the phone is.
-  @MainActor private func launch(_ size: String, shorter: Int, extra: [String: String]) -> XCUIApplication {
+  @MainActor private func launch(
+    _ size: String, shorter: Int, extra: [String: String]
+  ) -> XCUIApplication {
     continueAfterFailure = false
-    if XCUIDevice.shared.orientation.isLandscape { XCUIDevice.shared.orientation = .portrait }
+    if XCUIDevice.shared.orientation.isLandscape {
+      XCUIDevice.shared.orientation = .portrait
+    }
     let app = XCUIApplication()
     app.launchEnvironment = [
       "LAYOUT_SCREEN": "detail", "LAYOUT_NOTICE": "healthy", "LAYOUT_WIDTH": "375",
@@ -33,8 +37,10 @@ final class ErrorNoticeTests: XCTestCase {
 
   /// Fails a pick from the `/` list in the open thread, then closes the list with a letter. Gives the field's
   /// frame before it.
-  @MainActor private func failAPick(_ app: XCUIApplication, _ name: String) -> CGRect {
-    XCTAssertTrue(app.navigationBars.staticTexts["Fix the login bug"].appears(within: 60), name)
+  @MainActor private func failAPick(
+    _ app: XCUIApplication, _ name: String, title: String = "Fix the login bug"
+  ) -> CGRect {
+    XCTAssertTrue(app.navigationBars.staticTexts[title].appears(within: 60), name)
     let field = element(app, "composer")
     XCTAssertTrue(field.appears(within: 10), name)
     field.tap()
@@ -61,7 +67,7 @@ final class ErrorNoticeTests: XCTestCase {
   @MainActor private func reach(_ target: XCUIElement, in room: CGRect, _ app: XCUIApplication) -> Bool {
     let middle = app.coordinate(withNormalizedOffset: .zero)
       .withOffset(CGVector(dx: room.midX, dy: room.midY))
-    for _ in 0..<12 {
+    for _ in 0..<40 {
       let frame = settledFrame(target)
       if frame.minY >= room.minY - 0.5, frame.maxY <= room.maxY + 0.5 { return target.isHittable }
       let by = min(max(room.midY - frame.midY, -room.height * 0.45), room.height * 0.45)
@@ -70,6 +76,17 @@ final class ErrorNoticeTests: XCTestCase {
         thenHoldForDuration: 0.1)
     }
     return false
+  }
+
+  /// Drags `room`'s middle by `distance` over and over, to an end of what scrolls there.
+  @MainActor private func drag(_ app: XCUIApplication, in room: CGRect, by distance: CGFloat, times: Int) {
+    let middle = app.coordinate(withNormalizedOffset: .zero)
+      .withOffset(CGVector(dx: room.midX, dy: room.midY - distance / 2))
+    for _ in 0..<times {
+      middle.press(
+        forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: distance)), withVelocity: .slow,
+        thenHoldForDuration: 0.1)
+    }
   }
 
   @MainActor private func check(_ size: String, shorter: Int, remedy: Bool) {
@@ -83,13 +100,11 @@ final class ErrorNoticeTests: XCTestCase {
     let before = failAPick(app, name)
     let field = settledFrame(element(app, "composer"))
     let keyboard = app.keyboards.firstMatch.frame
-    let notice = element(app, "error-banner").frame
+    let notice = shown(app, under: app.navigationBars.firstMatch.frame.maxY)
     let screenshot = shot(app, "error-\(name)")
     XCTAssertEqual(field.maxY, before.maxY, accuracy: 0.5, "\(name): the field stays")
     XCTAssertLessThanOrEqual(app.buttons["send"].frame.maxY, keyboard.minY, "\(name): over the keyboard")
-    XCTAssertLessThanOrEqual(notice.maxY, field.minY, "\(name): the notice is over the field")
-    XCTAssertGreaterThanOrEqual(
-      notice.minY, app.navigationBars.firstMatch.frame.maxY - 0.5, "\(name): under the bar")
+    XCTAssertGreaterThan(notice.height, 100, "\(name): a control and a line of its words")
     XCTAssertGreaterThan(redFraction(cropped(screenshot, to: notice)), 0.02, "\(name): its words are drawn")
     // Everything in it can be reached.
     let message = element(app, "recovery-message")
@@ -109,10 +124,10 @@ final class ErrorNoticeTests: XCTestCase {
     controls[0].tap()
     let code = app.staticTexts[remedy ? "endpoint_unavailable" : "not_found"].firstMatch
     XCTAssertTrue(code.appears(within: 10), "\(name): the details")
-    XCTAssertTrue(reach(code, in: notice, app), "\(name): the details in \(notice)")
-    XCTAssertEqual(
-      element(app, "error-banner").frame.height, notice.height, accuracy: 0.5,
-      "\(name): no taller with its details open")
+    let opened = settledFrame(code)
+    XCTAssertTrue(
+      opened.minY >= notice.minY - 0.5 && min(opened.maxY, opened.minY + 44) <= notice.maxY + 0.5,
+      "\(name): the details' first line, \(opened), comes into view in \(notice)")
     _ = shot(app, "error-\(name)-details")
     checkLongDraft(app, bottom: field.maxY, name)
     app.buttons["recovery-dismiss"].tap()
@@ -124,11 +139,10 @@ final class ErrorNoticeTests: XCTestCase {
   @MainActor private func checkLongDraft(_ app: XCUIApplication, bottom: CGFloat, _ name: String) {
     element(app, "composer").typeText(" draft of several lines at any size")
     let field = settledFrame(element(app, "composer"))
-    let notice = element(app, "error-banner").frame
+    let notice = shown(app, under: app.navigationBars.firstMatch.frame.maxY)
     _ = shot(app, "error-\(name)-long-draft")
     XCTAssertEqual(field.maxY, bottom, accuracy: 0.5, "\(name): a long draft stays")
-    XCTAssertLessThanOrEqual(notice.maxY, field.minY, "\(name): the notice is over a long draft")
-    XCTAssertGreaterThanOrEqual(notice.height, 44, "\(name): a control still fits in it")
+    XCTAssertGreaterThan(notice.height, 60, "\(name): a control still fits in it")
     XCTAssertTrue(
       reach(app.buttons["recovery-dismiss"], in: notice, app), "\(name): Dismiss over a long draft \(notice)")
   }
@@ -139,13 +153,104 @@ final class ErrorNoticeTests: XCTestCase {
     check("AccessibilityXXXL", shorter: 82, remedy: true)
   }
 
-  /// A new thread has no error notice of its own; the line that its Mac is offline is the one over its field.
-  /// It scrolls in the room left, where the headline was, and moves neither the field nor its choices.
-  @MainActor func testTheOfflineLineLeavesANewThreadsFieldOverTheKeyboard() {
+  /// What the notice has of the room between `top` and the field, as drawn.
+  @MainActor private func shown(_ app: XCUIApplication, under top: CGFloat) -> CGRect {
+    let banner = element(app, "error-banner").frame
+    let field = element(app, "composer").frame
+    let bottom = min(banner.maxY, field.minY - 8)
+    return CGRect(
+      x: banner.minX, y: max(banner.minY, top), width: banner.width,
+      height: max(0, bottom - max(banner.minY, top)))
+  }
+
+  /// A turn's line stands between the notice and the field: neither the field nor the error is lost to it.
+  @MainActor func testARunningTurnsLineLeavesTheErrorAndTheField() {
+    let name = "running-turn"
     let app = launch(
       "AccessibilityXXXL", shorter: 82,
-      extra: ["LAYOUT_SCREEN": "new-thread", "LAYOUT_NOTICE": "host-offline"])
+      extra: ["LAYOUT_SCREEN": "states", "LAYOUT_OPEN_AT_LAUNCH": "thread-5", "LAYOUT_UPDATES_FAIL": "1"])
     defer { app.terminate() }
+    _ = failAPick(app, name, title: "Draft the release notes")
+    _ = settledFrame(element(app, "composer"))
+    let screenshot = shot(app, "error-\(name)")
+    XCTAssertLessThanOrEqual(
+      app.buttons["send"].frame.maxY, app.keyboards.firstMatch.frame.minY, "\(name): over the keyboard")
+    let room = shown(app, under: app.navigationBars.firstMatch.frame.maxY)
+    XCTAssertGreaterThan(room.height, 100, "\(name): a control and a line of its words")
+    XCTAssertGreaterThan(redFraction(cropped(screenshot, to: room)), 0.02, "\(name): its words are drawn")
+    let line = app.staticTexts["A turn is running. What you send joins it."]
+    XCTAssertTrue(reach(app.buttons["recovery-dismiss"], in: room, app), "\(name): Dismiss in \(room)")
+    drag(app, in: room, by: -room.height * 0.45, times: 6)
+    XCTAssertLessThanOrEqual(line.frame.maxY, room.maxY + 0.5, "\(name): the end of the turn's line")
+    _ = shot(app, "error-\(name)-end")
+  }
+
+  /// An approval waits over the notice: both keep some of the room, and all of each can be scrolled to.
+  @MainActor func testAPendingApprovalLeavesTheErrorAndTheField() {
+    let name = "approval"
+    let app = launch(
+      "L", shorter: 82,
+      extra: ["LAYOUT_SCREEN": "states", "LAYOUT_OPEN_AT_LAUNCH": "thread-1", "LAYOUT_UPDATES_FAIL": "1"])
+    defer { app.terminate() }
+    _ = failAPick(app, name)
+    _ = settledFrame(element(app, "composer"))
+    let screenshot = shot(app, "error-\(name)")
+    XCTAssertLessThanOrEqual(
+      app.buttons["send"].frame.maxY, app.keyboards.firstMatch.frame.minY, "\(name): over the keyboard")
+    let requests = element(app, "runtime-requests").frame
+    XCTAssertGreaterThanOrEqual(
+      requests.minY, app.navigationBars.firstMatch.frame.maxY - 0.5, "\(name): the approval is under the bar")
+    XCTAssertGreaterThan(requests.height, 70, "\(name): the approval keeps some of the room")
+    let room = shown(app, under: requests.maxY)
+    XCTAssertGreaterThan(room.height, 70, "\(name): a control and a line of its words")
+    XCTAssertGreaterThan(redFraction(cropped(screenshot, to: room)), 0.005, "\(name): its words are drawn")
+    XCTAssertTrue(reach(app.buttons["recovery-dismiss"], in: room, app), "\(name): Dismiss in \(room)")
+    XCTAssertTrue(reach(app.buttons["allow-once"], in: requests, app), "\(name): Allow once in \(requests)")
+    _ = shot(app, "error-\(name)-end")
+    let command = app.staticTexts["swift test --filter LoginTests"]
+    XCTAssertTrue(reach(command, in: requests, app), "\(name): its command in the same list")
+  }
+
+  /// With room for it the notice is whole, the card it always was, right over the field.
+  @MainActor func testNothingChangesWhereThereIsRoom() {
+    for remedy in [false, true] {
+      let name = "room\(remedy ? "-remedy" : "")"
+      let app = launch(
+        "L", shorter: 0,
+        extra: remedy
+          ? ["LAYOUT_UPDATES_FAIL": "1"]
+          : ["LAYOUT_UPDATES_THREAD": "that was removed on another device a while ago"])
+      defer { app.terminate() }
+      let before = failAPick(app, name)
+      let field = settledFrame(element(app, "composer"))
+      _ = shot(app, "error-\(name)")
+      let notice = element(app, "error-banner").frame
+      let words = element(app, "recovery-message").frame
+      let dismiss = app.buttons["recovery-dismiss"].frame
+      XCTContext.runActivity(named: "FRAMES \(name) notice \(notice) words \(words) dismiss \(dismiss)") {
+        _ in
+      }
+      XCTAssertEqual(field.minY, before.minY, accuracy: 0.5, "\(name): the field stays")
+      XCTAssertEqual(field.maxY, before.maxY, accuracy: 0.5, "\(name): the field stays")
+      // The + is as tall as the field's capsule.
+      XCTAssertEqual(
+        element(app, "composer-plus").frame.minY - notice.maxY, 8, accuracy: 0.5,
+        "\(name): right over the field")
+      XCTAssertEqual(words.minY, notice.minY + 12, accuracy: 0.5, "\(name): its first line")
+      XCTAssertEqual(dismiss.maxY, notice.maxY - 12, accuracy: 0.5, "\(name): its last control")
+      // Details take a touch 44 pt tall, up to what stands over and under them.
+      let details = app.buttons["Details"].firstMatch.frame
+      app.coordinate(withNormalizedOffset: .zero)
+        .withOffset(CGVector(dx: details.midX, dy: details.midY - 20)).tap()
+      XCTAssertTrue(
+        app.staticTexts[remedy ? "endpoint_unavailable" : "not_found"].firstMatch.appears(within: 10),
+        "\(name): the details, by a touch at the edge")
+      _ = shot(app, "error-\(name)-details")
+    }
+  }
+
+  /// Opens "Start in" and picks the project, whose Mac is offline, on the new-thread screen.
+  @MainActor private func pickTheProject(_ app: XCUIApplication) -> XCUIElement {
     XCTAssertTrue(app.navigationBars.staticTexts["New thread"].appears(within: 60))
     XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "The keyboard is up")
     _ = settledFrame(app.buttons["picker-place"])
@@ -157,6 +262,85 @@ final class ErrorNoticeTests: XCTestCase {
     let notice = element(app, "host-notice")
     XCTAssertTrue(notice.appears(within: 10), "The line")
     XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "The keyboard is back")
+    return notice
+  }
+
+  /// A larger size alone takes nothing away: with room for the offline line and the headline, both are there.
+  @MainActor func testTheHeadlineStaysWhereThereIsRoom() {
+    let app = launch(
+      "AccessibilityM", shorter: 0, extra: ["LAYOUT_SCREEN": "new-thread", "LAYOUT_NOTICE": "host-offline"])
+    defer { app.terminate() }
+    let notice = pickTheProject(app)
+    let field = settledFrame(element(app, "composer"))
+    _ = shot(app, "new-thread-offline-room")
+    let headline = app.staticTexts["Let's get started"]
+    XCTAssertTrue(headline.exists, "The headline")
+    XCTAssertLessThanOrEqual(notice.frame.maxY, headline.frame.minY)
+    XCTAssertLessThanOrEqual(headline.frame.maxY, field.minY)
+  }
+
+  /// A phone on its side leaves about this much room (by arithmetic): the default size is short of it too, and
+  /// the offline line keeps its words over the field.
+  @MainActor func testTheOfflineLineIsReadInTheLeastRoomAtTheDefaultSize() {
+    let app = launch(
+      "L", shorter: 280,
+      extra: ["LAYOUT_SCREEN": "new-thread", "LAYOUT_NOTICE": "host-offline", "LAYOUT_WIDTH": ""])
+    defer { app.terminate() }
+    let notice = pickTheProject(app)
+    let field = settledFrame(element(app, "composer"))
+    let screenshot = shot(app, "new-thread-offline-least")
+    // The bar's own frame ends higher than what is drawn of it when the app starts this low.
+    let bar = app.navigationBars.buttons.firstMatch.frame.maxY
+    let keyboard = app.keyboards.firstMatch.frame.minY
+    XCTAssertLessThan(keyboard - bar, 150, "As little room as that")
+    XCTAssertLessThanOrEqual(
+      app.buttons["picker-permission"].frame.maxY, keyboard, "The choices are over the keyboard")
+    let room = CGRect(
+      x: field.minX, y: bar, width: field.width, height: max(0, min(notice.frame.maxY, field.minY) - bar))
+    XCTAssertGreaterThan(room.height, 20, "A line of it")
+    XCTAssertGreaterThan(foregroundFraction(cropped(screenshot, to: room)), 0.005, "Its words are drawn")
+  }
+
+  /// Why a start did not go through stands under the choices, next to the keyboard: it can be read there.
+  @MainActor func testARefusedStartIsReadOverTheKeyboard() {
+    let app = launch(
+      "AccessibilityXXXL", shorter: 82, extra: ["LAYOUT_SCREEN": "new-thread", "LAYOUT_ANSWER": "refuse"])
+    defer { app.terminate() }
+    XCTAssertTrue(app.navigationBars.staticTexts["New thread"].appears(within: 60))
+    let composer = element(app, "composer")
+    XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "The keyboard is up")
+    composer.typeText("Hi")
+    _ = settledFrame(composer)
+    app.buttons["send"].tap()
+    let status = element(app, "new-thread-status")
+    XCTAssertTrue(
+      app.descendants(matching: .any).matching(
+        NSPredicate(format: "identifier == 'new-thread-status' AND label CONTAINS 'not running'")
+      ).firstMatch.appears(within: 20), "The reason")
+    let field = settledFrame(composer)
+    let screenshot = shot(app, "new-thread-refused")
+    let keyboard = app.keyboards.firstMatch.frame.minY
+    let choices = app.buttons["picker-permission"].frame.maxY
+    XCTAssertGreaterThanOrEqual(
+      field.minY, app.navigationBars.firstMatch.frame.maxY, "The field is under the bar")
+    XCTAssertLessThanOrEqual(app.buttons["send"].frame.maxY, keyboard, "The field is over the keyboard")
+    let room = CGRect(x: field.minX, y: choices, width: field.width, height: keyboard - choices)
+    XCTAssertGreaterThan(room.height, 60, "Room for a line of it")
+    XCTAssertGreaterThan(redFraction(cropped(screenshot, to: room)), 0.02, "Its words are drawn")
+    XCTAssertGreaterThan(status.frame.height, 90, "All its words, on two lines or more, none cut")
+    drag(app, in: room, by: -room.height * 0.45, times: 6)
+    XCTAssertLessThanOrEqual(status.frame.maxY, keyboard, "Its end can be scrolled to")
+    _ = shot(app, "new-thread-refused-end")
+  }
+
+  /// On a new thread the line over the field is the one that its Mac is offline.
+  /// It scrolls in the room left, where the headline was, and moves neither the field nor its choices.
+  @MainActor func testTheOfflineLineLeavesANewThreadsFieldOverTheKeyboard() {
+    let app = launch(
+      "AccessibilityXXXL", shorter: 82,
+      extra: ["LAYOUT_SCREEN": "new-thread", "LAYOUT_NOTICE": "host-offline"])
+    defer { app.terminate() }
+    let notice = pickTheProject(app)
     let field = settledFrame(element(app, "composer"))
     let keyboard = app.keyboards.firstMatch.frame
     let screenshot = shot(app, "new-thread-offline")

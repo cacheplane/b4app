@@ -362,6 +362,12 @@ private struct ThreadDock: View {
   var frozenDraft: String? = nil
   @Environment(\.requestsRoom) private var requestsRoom
   private var thread: ConversationThread { detail.thread }
+  #if os(iOS)
+    /// The lists of requests are the first to give way (`SharedRoom`), then what the composer says over its field.
+    private static let listPriority = -1.0
+  #else
+    private static let listPriority = 0.0
+  #endif
 
   /// Pending requests, the continuity banner, and the composer, under the transcript.
   var body: some View {
@@ -376,7 +382,9 @@ private struct ThreadDock: View {
           // Once the Mac's column has been measured, the list's own cap leaves the banner its height.
           .frame(
             maxHeight: thread.continuity == .available || requestsRoom?.cap != nil
-              ? nil : LLA.Metrics.requestsMaxHeight - LLA.Metrics.control - LLA.Space.l)
+              ? nil : LLA.Metrics.requestsMaxHeight - LLA.Metrics.control - LLA.Space.l
+          )
+          .layoutPriority(Self.listPriority)
         Hairline()
       }
       if thread.continuity != .available {
@@ -385,7 +393,7 @@ private struct ThreadDock: View {
       // Codex's async questions, raised over the composer until hidden into its bar.
       if !model.asyncQuestions(threadId: thread.id).isEmpty, !model.isQuestionCardHidden(threadId: thread.id)
       {
-        AsyncQuestionCard(model: model, threadId: thread.id)
+        AsyncQuestionCard(model: model, threadId: thread.id).layoutPriority(Self.listPriority)
       }
       ComposerView(model: model, detail: detail, frozenDraft: frozenDraft)
     }

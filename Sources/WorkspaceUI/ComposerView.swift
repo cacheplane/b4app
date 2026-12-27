@@ -19,10 +19,13 @@ struct ComposerView: View {
   @FocusState private var focused: Bool
   /// The `/` completions for this thread.
   @State private var slash: SlashController
+  /// Counts the times the error's details were opened, to scroll to them.
+  @State private var openedDetails = 0
   /// How far Dynamic Type has grown the draft text; the button follows it like the field does.
   @ScaledMetric(relativeTo: .callout) private var growth: CGFloat = 1
   #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
   #endif
 
   init(model: WorkspaceModel, detail: ThreadDetail, frozenDraft: String? = nil) {
@@ -86,30 +89,11 @@ struct ComposerView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: LLA.Space.s) {
-      if let error = shownError {
-        ThreadErrorNotice(error: error, failure: model.lastFailure, remedy: model.remediation) { action in
-          Task { await model.perform(action) }
-        } dismiss: {
-          model.lastError = nil
-        }
-      }
-      relayLines
-      if let reason = model.runtimeUnavailableReason(for: thread) {
-        Text(reason)
-          .llaCaption()
-          .lineLimit(2)
-          .padding(.horizontal, Self.textLeading)
-          .accessibilityLabel(reason)
-          .accessibilityIdentifier(
-            model.connection(id: thread.connectionId)?.kind == .b4
-              ? "historical-read-only-reason" : "runtime-unavailable-reason")
-        if WorkspaceDevice.managesWorkspace {
-          Button("Open Connections") { model.openSettings(.connections) }
-            .buttonStyle(.llaLink)
-            .padding(.horizontal, Self.textLeading)
-        }
-      }
-      if let turn = activeTurn { turnRow(turn) }
+      #if os(iOS)
+        overField
+      #else
+        notices
+      #endif
       if glass {
         // The iPhone (D-288): the field and the picker row's menus in one glass cluster.
         #if os(iOS)
@@ -120,7 +104,7 @@ struct ComposerView: View {
               frozenDraft == nil && slash.handle($0, text: $model.composerText) { chooseSlash() }
             },
             onReturn: { if canSend { send() } }, onSwipe: { side in Task { await model.moveTab(side) } },
-            fieldDisabled: unreachable != nil, sharesRoom: shownError != nil
+            fieldDisabled: unreachable != nil, sharesRoom: shownError != nil || typeSize.isAccessibilitySize
           ) {
             ComposerPickerMenu(model: model, .thread(thread))
           } trailing: {
@@ -267,6 +251,59 @@ struct ComposerView: View {
   }
 
   // MARK: Above the field
+
+  /// What the field cannot say itself: an error, the phone's relay, why nothing can be sent, the running turn.
+  @ViewBuilder private var notices: some View {
+    if let error = shownError {
+      ThreadErrorNotice(error: error, failure: model.lastFailure, remedy: model.remediation) { action in
+        Task { await model.perform(action) }
+      } dismiss: {
+        model.lastError = nil
+      } detailsOpened: {
+        openedDetails += 1
+      }
+    }
+    relayLines
+    if let reason = model.runtimeUnavailableReason(for: thread) {
+      Text(reason)
+        .llaCaption()
+        .lineLimit(2)
+        .padding(.horizontal, Self.textLeading)
+        .accessibilityLabel(reason)
+        .accessibilityIdentifier(
+          model.connection(id: thread.connectionId)?.kind == .b4
+            ? "historical-read-only-reason" : "runtime-unavailable-reason")
+      if WorkspaceDevice.managesWorkspace {
+        Button("Open Connections") { model.openSettings(.connections) }
+          .buttonStyle(.llaLink)
+          .padding(.horizontal, Self.textLeading)
+      }
+    }
+    if let turn = activeTurn { turnRow(turn) }
+  }
+
+  #if os(iOS)
+    /// All of it in one place, which gives way to the field and scrolls: from the error, its first part, down.
+    private var overField: some View {
+      Group(subviews: notices) { parts in
+        if !parts.isEmpty {
+          ScrollViewReader { scroll in
+            SharedRoom {
+              ScrollView {
+                VStack(alignment: .leading, spacing: LLA.Space.s) { parts }
+                  .frame(maxWidth: .infinity, alignment: .leading)
+              }
+              .scrollBounceBehavior(.basedOnSize)
+              .scrollIndicatorsFlash(trigger: shownError)
+            }
+            .onChange(of: openedDetails) {
+              withAnimation { scroll.scrollTo(ThreadErrorNotice.detailsID, anchor: .top) }
+            }
+          }
+        }
+      }
+    }
+  #endif
 
   /// The line above the field while a turn is active, in the thread header's words: what is sent now
   /// joins a turn that takes a message (`steers`, running or waiting), else the draft waits for it.

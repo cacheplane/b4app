@@ -8,7 +8,8 @@ import WorkspaceUI
 
 /// The Mac's side of an answer given from a card on the "states" screen, by `LAYOUT_ANSWER`: `accept` (the
 /// default) replies and syncs the thread's rows a second later, `accept-on-signal` waits for the test
-/// before syncing, `accept-only` replies and never syncs, `refuse` refuses, and `hold` never replies.
+/// before syncing, `accept-only` replies and never syncs, `refuse` refuses, and `hold` never replies. Only
+/// `refuse` answers a new thread's start.
 @MainActor struct FakeMac {
   private let answer = ProcessInfo.processInfo.environment["LAYOUT_ANSWER"] ?? "accept"
   let answerSync = FixtureGate(isOpen: false)
@@ -43,6 +44,11 @@ import WorkspaceUI
         Self.update("turns", turn, "updatedAt", at, seq: 1302),
       ])
     }
+  }
+
+  func start(id: String, on socket: FakeHubLinkSocket) {
+    guard answer == "refuse" else { return }
+    socket.deliver(.reply(id: id, error: RelayWireError(.internalError, "The agent is not running.")))
   }
 
   func rename(_ threadId: String, to title: String) {

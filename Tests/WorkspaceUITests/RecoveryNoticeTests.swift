@@ -36,31 +36,51 @@ import WorkspaceProtocol
     }
   }
 
-  /// The iPhone's notice (`givesWay`): as tall as its parts with room for them, else exactly as tall as the
-  /// room, whatever it says and with its details open. The Mac's keeps its own least height.
-  @Test(arguments: [false, true]) func theNoticeGivesWayInASmallRoom(expanded: Bool) {
-    let message = String(repeating: "The server did not answer. ", count: 12)
-    let failure = WorkspaceError(
-      .endpointUnavailable, message, details: ["nativeMessage": "connection refused"])
-    func controller(_ givesWay: Bool) -> NSHostingController<ThreadErrorNotice> {
-      NSHostingController(
-        rootView: ThreadErrorNotice(
-          error: message, failure: failure,
-          remedy: Remediation(message: message, action: .checkAgain, actionTitle: "Check again"),
-          perform: { _ in }, dismiss: {}, detailsExpanded: expanded, givesWay: givesWay))
+  /// What stands over the iPhone's field (`SharedRoom`): as tall as its content with room for it, else exactly as
+  /// tall as the room, never under one control and a line unless its content is, and never over its cap.
+  @Test func whatStandsOverTheFieldSharedRoomDownToALeastHeight() {
+    func height(_ content: CGFloat, most: CGFloat = .infinity, in room: CGFloat) -> CGFloat {
+      let view = SharedRoom(most: most) { ScrollView { Color.red.frame(width: 100, height: content) } }
+      return NSHostingController(rootView: view).sizeThatFits(in: CGSize(width: 343, height: room)).height
     }
-    let fixed = controller(false)
-    let giving = controller(true)
-    let whole = fixed.sizeThatFits(in: CGSize(width: 343, height: 2000)).height
-    #expect(whole > 160)
-    for room in [whole, whole + 1, 2000] {
-      #expect(giving.sizeThatFits(in: CGSize(width: 343, height: room)).height == whole)
-    }
-    for room in [CGFloat(0), 44, 100, whole - 1] {
-      #expect(giving.sizeThatFits(in: CGSize(width: 343, height: room)).height == room, "\(room)")
-    }
-    #expect(fixed.sizeThatFits(in: CGSize(width: 343, height: 44)).height > 44)
+    let least = SharedRoom.least
+    for room in [CGFloat(300), 301, 2000] { #expect(height(300, in: room) == 300, "\(room)") }
+    #expect(height(300, in: 299) == 299)
+    #expect(height(300, in: least + 1) == least + 1)
+    #expect(height(300, in: 0) == least)
+    #expect(height(20, in: 0) == 20, "Its content is less than the least")
+    #expect(height(300, most: 240, in: 2000) == 240)
+    #expect(height(300, most: 240, in: 100) == 100)
   }
+
+  /// Two of them over one field, the first the first to give way: the field keeps its height, the one next to it
+  /// what it needs, and the first the rest.
+  @Test func theFieldComesFirstThenWhatIsNextToIt() {
+    func heights(in room: CGFloat) -> [CGFloat] {
+      let seen = Seen()
+      func part(_ index: Int, _ content: CGFloat) -> some View {
+        SharedRoom { ScrollView { Color.red.frame(height: content) } }
+          .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { seen.heights[index] = $0 }
+      }
+      let host = NSHostingView(
+        rootView: VStack(spacing: 0) {
+          part(0, 240).layoutPriority(-1)
+          part(1, 120)
+          Color.blue.frame(height: 60)
+        }
+        .frame(width: 343, height: room))
+      host.frame = CGRect(x: 0, y: 0, width: 343, height: room)
+      host.layoutSubtreeIfNeeded()
+      RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+      return seen.heights
+    }
+    #expect(heights(in: 500) == [240, 120])
+    #expect(heights(in: 290) == [110, 120])
+    let least = SharedRoom.least
+    #expect(heights(in: 60 + 100 + least) == [least, 100])
+  }
+
+  @MainActor private final class Seen { var heights: [CGFloat] = [0, 0] }
 
   @Test(arguments: [CGFloat(340), 640], [false, true])
   func recoveryNoticeFitsAndRenders(_ width: CGFloat, expanded: Bool) async throws {

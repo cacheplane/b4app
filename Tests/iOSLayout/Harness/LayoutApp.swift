@@ -653,7 +653,7 @@ struct LayoutApp: App {
           lastSeenAt: Timestamp.string(from: Date().addingTimeInterval(-120)))
       ]))
     // The fake Mac answers a relayed Stop with the named rows `stopping`, as the Mac's reply does, and an
-    // answer to a request as `LAYOUT_ANSWER` says.
+    // answer to a request, or a new thread's start, as `LAYOUT_ANSWER` says.
     Task { [store, mac] in
       while let frame = try? await socket.nextSent() {
         switch frame {
@@ -662,6 +662,7 @@ struct LayoutApp: App {
           socket.deliver(.reply(id: id, result: Self.stopped(params, store: store)))
         case .command(let id, .requestRespond, let params, _, _):
           mac.answer(id: id, params: params, on: socket)
+        case .command(let id, .threadStart, _, _, _): mac.start(id: id, on: socket)
         default: break
         }
       }

@@ -42,7 +42,8 @@ extension EnvironmentValues {
 }
 
 extension View {
-  /// A scroll view docked under the transcript: as tall as its content up to its cap.
+  /// A scroll view docked under the transcript: as tall as its content up to its cap. On iOS it also gives way
+  /// to the message field (`SharedRoom`).
   func dockedList(_ part: RequestsRoom.Part) -> some View { modifier(DockedList(part: part)) }
 }
 
@@ -51,10 +52,14 @@ private struct DockedList: ViewModifier {
   @Environment(\.requestsRoom) private var room
 
   func body(content: Content) -> some View {
-    content
-      .frame(maxHeight: room?.cap ?? RequestsHeight.most)
-      .fixedSize(horizontal: false, vertical: true)
-      .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { room?.measured(part, $0) }
-      .onDisappear { room?.measured(part, nil) }
+    #if os(iOS)
+      SharedRoom(most: RequestsHeight.most) { content }
+    #else
+      content
+        .frame(maxHeight: room?.cap ?? RequestsHeight.most)
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { room?.measured(part, $0) }
+        .onDisappear { room?.measured(part, nil) }
+    #endif
   }
 }

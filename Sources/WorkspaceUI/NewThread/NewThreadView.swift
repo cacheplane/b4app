@@ -59,6 +59,15 @@ struct NewThreadView: View {
         if compact {
           // Takes only the room every other part leaves, as a `Spacer` does.
           puttingKeyboardAway(Color.clear).accessibilityHidden(true).layoutPriority(-1)
+          // Whole, on one line, or not at all: the field, its choices and the notice have the room first.
+          let headline = heading.padding(.horizontal, LLA.Metrics.margin)
+          ViewThatFits(in: .vertical) {
+            puttingKeyboardAway(headline)
+            puttingKeyboardAway(headline.lineLimit(1))
+            Color.clear.frame(height: 0).accessibilityHidden(true)
+          }
+          .frame(maxWidth: LLA.Metrics.column)
+          .layoutPriority(-0.75)
         }
       #endif
       if !compact { Spacer(minLength: 0) }
@@ -176,11 +185,10 @@ struct NewThreadView: View {
   #endif
 
   #if os(iOS)
-    /// At the accessibility text sizes, while the keyboard is up. The phone's three lines of choices are then the
-    /// room the `/` list needs over the field, and it lists the same choices: they step aside while it shows.
-    /// The headline is the room the notice at the top needs, and steps aside for it. With the keyboard down
-    /// there is room for them all.
-    private var roomIsShort: Bool { typeSize.isAccessibilitySize && focused }
+    /// At the accessibility text sizes the phone's three lines of choices are the room the `/` list needs over
+    /// the field, and it lists the same choices: they step aside while it shows. With the keyboard down there
+    /// is room for both.
+    private var choicesStepAside: Bool { typeSize.isAccessibilitySize && focused }
 
     /// The empty space and the headline: the two places with nothing to press. Everything else on the screen
     /// lies beside or over them, never inside, so it keeps its own touches.
@@ -204,15 +212,15 @@ struct NewThreadView: View {
   private var notice: HostNoticeMessage? { draft.environment.flatMap(model.startNotice(for:)) }
 
   /// On the phone it takes the room the composer leaves. With too little it scrolls there, so the field stays over
-  /// the keyboard, and a tap or a drag down on it puts the keyboard away, since no empty space is left for that.
+  /// the keyboard, and a tap on it puts the keyboard away, since no empty space is left for that.
   @ViewBuilder private func hostNotice(_ notice: HostNoticeMessage) -> some View {
     #if os(iOS)
       if compact {
-        ViewThatFits(in: .vertical) {
-          HostNotice(message: notice)
-          puttingKeyboardAway(ScrollView { HostNotice(message: notice) })
-            // One whole line at the largest size: the choices close up for it, and a long draft scrolls.
-            .frame(minHeight: roomIsShort ? 1.75 * LLA.Metrics.control : 0)
+        SharedRoom {
+          ViewThatFits(in: .vertical) {
+            HostNotice(message: notice)
+            ScrollView { HostNotice(message: notice) }.tapPutsKeyboardAway(while: focused)
+          }
         }
         .layoutPriority(-0.5)
       } else {
@@ -230,32 +238,30 @@ struct NewThreadView: View {
     VStack(alignment: .leading, spacing: 0) {
       #if os(iOS)
         if compact {
-          // Out to the screen's sides, past the composer's margins.
-          if notice == nil || !roomIsShort {
-            puttingKeyboardAway(heading.padding(.horizontal, LLA.Metrics.margin))
-              .padding(.horizontal, -LLA.Metrics.margin)
-          }
           // The iPhone (D-288): the field in glass with no ＋, and its choices in the row under it, whose
           // folder opens the "Start in" sheet.
           GlassComposer(
             text: Bindable(draft).text, placeholder: placeholder(draft), focused: $focused,
             onSlashKey: { slash.handle($0, text: Bindable(draft).text) { chooseSlash(draft) } },
             onReturn: { if draft.canSend { Task { await draft.send() } } }, onSwipe: { _ in },
-            sharesRoom: notice != nil && roomIsShort, hideKeyboard: putKeyboardAway
+            sharesRoom: notice != nil || draft.statusIsFailure, hideKeyboard: putKeyboardAway
           ) {
             send(draft)
           }
           // Above, as in a thread: a short list that fit below would cover the choices.
-          .slashCompletions(slash, placement: .above, leavesAtOnce: roomIsShort) { chooseSlash(draft) }
+          .slashCompletions(slash, placement: .above, leavesAtOnce: choicesStepAside) { chooseSlash(draft) }
           .onChange(of: draft.text) { old, new in slash.textChanged(from: old, to: new) }
           .placeSheet(for: .draft(draft), isPresented: $showingPlaces)
-          if !(roomIsShort && slash.isShowing) {
+          if !(choicesStepAside && slash.isShowing) {
             ComposerChoicesRow(
               model: model, .draft(draft), style: .phone, openPlaces: { showingPlaces = true }
             )
             .padding(.top, LLA.Space.xs)
           }
-          statusLine(draft)
+          // Next to the keyboard, so in a small room it scrolls there.
+          Group(subviews: statusLine(draft)) { line in
+            if !line.isEmpty { SharedRoom { ScrollView { line }.scrollBounceBehavior(.basedOnSize) } }
+          }
           // The open threads, with no gap: no tab is on screen here.
           if model.tabsEnabled {
             ThreadTabStrip(model: model, hidden: focused, topPadding: LLA.Space.s)

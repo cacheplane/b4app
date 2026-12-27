@@ -9,99 +9,81 @@ struct ThreadErrorNotice: View {
   let remedy: Remediation?
   let perform: (Remediation.Action) -> Void
   let dismiss: () -> Void
+  /// The details have just opened: in a small room they may be out of sight.
+  var detailsOpened: () -> Void = {}
   @State var detailsExpanded = false
-  /// In a room too small for it the notice is as tall as the room, and all of it scrolls there, so the message
-  /// field under it stays over the keyboard. The bar that holds both on the iPhone and the iPad offers it that
-  /// room. The Mac's smallest window holds the notice.
-  var givesWay = Self.givesWayHere
+  /// The Details row, to scroll to.
+  static let detailsID = "recovery-details"
 
   #if os(iOS)
-    private static let givesWayHere = true
+    /// The notice is in a scroll view, which asks for ideal heights: the one the open details take in a room
+    /// that has it.
+    private static let diagnosticsIdealHeight: CGFloat? = LLA.Metrics.diagnosticsMaxHeight
   #else
-    private static let givesWayHere = false
+    private static let diagnosticsIdealHeight: CGFloat? = nil
   #endif
 
   private var message: String { remedy?.message ?? failure?.message ?? error }
 
   var body: some View {
-    Group {
-      if givesWay {
-        ViewThatFits(in: .vertical) {
-          card
-          scrollingCard
+    LLACard(fill: .surface, padding: LLA.Space.m) {
+      VStack(alignment: .leading, spacing: LLA.Space.m) {
+        Text(message)
+          .font(LLAFont.small)
+          .foregroundStyle(LLA.Color.danger)
+          .textSelection(.enabled)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          // Reserve the instructions' wrapped height before flexible diagnostics take space.
+          .layoutPriority(1)
+          .accessibilityIdentifier("recovery-message")
+        if let failure {
+          DisclosureGroup(isExpanded: $detailsExpanded) {
+            // A split view also measures us at zero width. Keep wrapped, selectable diagnostics
+            // inside a bounded scroll region so expansion cannot become the window's minimum size.
+            ScrollView {
+              VStack(alignment: .leading, spacing: LLA.Space.xs) {
+                Text(failure.code.rawValue).llaCodeMuted()
+                if let native = failure.details?["nativeMessage"]?.stringValue
+                  ?? failure.details?["cause"]?["nativeMessage"]?.stringValue
+                {
+                  Text(native).llaSmallMuted()
+                } else if failure.message != message {
+                  Text(failure.message).llaSmallMuted()
+                }
+              }
+              .textSelection(.enabled)
+              .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(
+              minHeight: LLA.Metrics.control, idealHeight: Self.diagnosticsIdealHeight,
+              maxHeight: LLA.Metrics.diagnosticsMaxHeight)
+          } label: {
+            #if os(iOS)
+              // Up to the words above and the buttons below: 44 pt to touch, and the row no taller.
+              Text("Details").contentShape(Rectangle().inset(by: -LLA.Space.m))
+            #else
+              Text("Details")
+            #endif
+          }
+          .font(LLAFont.small)
+          .foregroundStyle(LLA.Color.muted)
+          .accessibilityIdentifier("recovery-details")
+          .id(Self.detailsID)
+          .onChange(of: detailsExpanded) { if detailsExpanded { detailsOpened() } }
         }
-      } else {
-        card
+        RecoveryNoticeActions {
+          if let remedy, let title = remedy.actionTitle, remedy.action != .none {
+            Button(title) { perform(remedy.action) }
+              .buttonStyle(.llaSecondary)
+              .accessibilityIdentifier("remediation")
+          }
+          Button("Dismiss", action: dismiss).buttonStyle(.llaSecondary)
+            .accessibilityIdentifier("recovery-dismiss")
+        }
       }
     }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("error-banner")
-  }
-
-  private var card: some View {
-    LLACard(fill: .surface, padding: LLA.Space.m) { parts(scrolling: false) }
-  }
-
-  private var scrollingCard: some View {
-    LLACard(fill: .surface, padding: 0) {
-      ScrollView { parts(scrolling: true).padding(LLA.Space.m) }
-        .scrollIndicatorsFlash(onAppear: true)
-        .clipShape(RoundedRectangle(cornerRadius: LLA.Radius.card, style: .continuous))
-    }
-  }
-
-  private func parts(scrolling: Bool) -> some View {
-    VStack(alignment: .leading, spacing: LLA.Space.m) {
-      Text(message)
-        .font(LLAFont.small)
-        .foregroundStyle(LLA.Color.danger)
-        .textSelection(.enabled)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        // Reserve the instructions' wrapped height before flexible diagnostics take space.
-        .layoutPriority(1)
-        .accessibilityIdentifier("recovery-message")
-      if let failure {
-        DisclosureGroup(isExpanded: $detailsExpanded) {
-          if scrolling {
-            diagnostics(failure)
-          } else {
-            // A split view also measures us at zero width. Keep wrapped, selectable diagnostics
-            // inside a bounded scroll region so expansion cannot become the window's minimum size.
-            ScrollView { diagnostics(failure) }
-              .frame(minHeight: LLA.Metrics.control, maxHeight: LLA.Metrics.diagnosticsMaxHeight)
-          }
-        } label: {
-          Text("Details").frame(minHeight: scrolling ? LLA.Metrics.control : nil)
-        }
-        .font(LLAFont.small)
-        .foregroundStyle(LLA.Color.muted)
-        .accessibilityIdentifier("recovery-details")
-      }
-      RecoveryNoticeActions {
-        if let remedy, let title = remedy.actionTitle, remedy.action != .none {
-          Button(title) { perform(remedy.action) }
-            .buttonStyle(.llaSecondary)
-            .accessibilityIdentifier("remediation")
-        }
-        Button("Dismiss", action: dismiss).buttonStyle(.llaSecondary)
-          .accessibilityIdentifier("recovery-dismiss")
-      }
-    }
-  }
-
-  private func diagnostics(_ failure: WorkspaceError) -> some View {
-    VStack(alignment: .leading, spacing: LLA.Space.xs) {
-      Text(failure.code.rawValue).llaCodeMuted()
-      if let native = failure.details?["nativeMessage"]?.stringValue
-        ?? failure.details?["cause"]?["nativeMessage"]?.stringValue
-      {
-        Text(native).llaSmallMuted()
-      } else if failure.message != message {
-        Text(failure.message).llaSmallMuted()
-      }
-    }
-    .textSelection(.enabled)
-    .frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 
