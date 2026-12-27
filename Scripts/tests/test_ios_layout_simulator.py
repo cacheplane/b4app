@@ -159,6 +159,8 @@ class SimulatorWorkflowTests(unittest.TestCase):
             wrapper = root / 'Scripts/test-ios-layout.sh'
             wrapper.write_text('#!/bin/sh\nprintf "%s\\n" "$B4APP_LAYOUT_DESTINATION" > ran-tests\n')
             wrapper.chmod(0o755)
+            reporter = Path('Scripts/ci_resources.py')
+            (root / reporter).write_text((ROOT / reporter).read_text())
             for status in [0, 29]:
                 with self.subTest(readiness_exit=status):
                     marker = root / 'ran-tests'
