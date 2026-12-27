@@ -21,6 +21,18 @@ new tests failed on the old model, three with "local" and one with "older" where
 `aRemoteDraftThatLandsWhileTheThreadOpensIsShown`. They pass with the fix.
 `aReadFromBeforeAnotherThreadOpenedNeverReplacesItsDraft` passed before and after.
 
+A review found that a snapshot could lose the draft too. Seven more tests failed
+first, each for its own order: a snapshot on the new-thread page, one while the first
+thread opens and one while another does, a second load ending after text was typed
+and saved, a draft read that fails while the thread opens, text typed after such a
+failure, and a thread reopened over an unanswered save. For the last, which the fix
+already covered, the line it checks was taken out for that run.
+
+Twenty-one waits of 3 to 10 real seconds for something an event brings now have
+`waitUntil`'s own limit of 60, which only ends a test that would hang. One of them,
+in `snapshotRecoversAMissedDraftChangeWithoutEchoingIt`, was of 5 seconds in a test
+that had taken 6.0 on CI.
+
 **The press test** kept the press from the button with a local event monitor of its
 own, added last. AppKit calls the monitors in no stated order, and when the test's
 came first the app's never saw the press. In a logged run the two cases took 2 and
