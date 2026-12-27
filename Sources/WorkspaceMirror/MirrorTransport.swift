@@ -158,6 +158,8 @@ public final class MirrorTransport: LocalThreadTransport {
     case .serverAdd, .serverStart, .serverStatus, .serverLogs, .serverRestart, .serverStop, .serverInspect,
       .serverRemove:
       return "Running local servers is done on the Mac."
+    case .deploymentInspect:
+      return "Inspecting a deployment package is done on the Mac."
     case .databaseStatus, .databaseBackup, .databaseRestore, .databaseImportSQLite:
       return "Managing the workspace database is done on the Mac."
     case .hubJoin, .hubStatus, .hubLeave, .hubPair, .hubPairStatus, .settingsRead, .settingsUpdate:
