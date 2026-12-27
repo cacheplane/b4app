@@ -40,8 +40,8 @@ import Testing
   @Test func noSymbolIsNamedOutsideGlyph() throws {
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
       .deletingLastPathComponent()
-    // An allowed word is still an icon's name where it is given as one.
-    let namesASymbol = try Regex(#"(systemName|systemImage|symbol|glyph)\s*[:=]\s*""#)
+    // An allowed word is still an icon's name where it is given as one, behind a ternary too.
+    let namesASymbol = try Regex(#"system(Name|Image):|(symbol|glyph)\s*[:=]\s*""#)
     var offenders: [String] = []
     var allowed: Set<String> = []
     for directory in ["Sources/WorkspaceUI", "Apps"] {
