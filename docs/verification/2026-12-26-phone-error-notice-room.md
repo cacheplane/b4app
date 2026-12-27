@@ -1,33 +1,46 @@
 ## 2026-12-26: What stands over the iPhone's message field in a small room
 
-Checked on a Mac running macOS 26.5, against the layout harness on one Simulator, an iPhone 17 Pro on iOS 26.5. No iPhone, live provider or hub was involved, and neither app was launched. A 667 pt phone is an estimate: `LAYOUT_SHORTER=82` and `LAYOUT_WIDTH=375` (D-363). A phone on its side is one too, `LAYOUT_SHORTER=280`: the Simulator did not turn.
+Checked on a Mac running macOS 26.5, against the layout harness on one Simulator, an iPhone 17 Pro on iOS 26.5. No iPhone, live provider or hub was involved, and neither app was launched. A 667 pt phone is an estimate: `LAYOUT_SHORTER=82` and `LAYOUT_WIDTH=375` (D-363). The room of a phone on its side is one too, `LAYOUT_SHORTER=283`; it was also looked at once on its side, by a temporary change to the harness that is not committed.
+
+This record is for dbf1fe62, with main merged up to 76f00091. It replaces the ones written for the first two versions.
+
+**Correction.** The checks "the field is over the keyboard" behind those two records were 44 pt too lax: the keyboard's own frame leaves out the bar of suggestions over its keys. They passed with a field partly covered. Every check now takes the top of that bar.
 
 ### Before
 
 Main at c0a19875:
 
 - At the largest text size, with a pick from the `/` list that fails, the bar over the keyboard was offered 257 pt and took 317. The notice was offered 155 of it and could not be shorter than 215. The field went partly under the keyboard.
-- On a new thread whose Mac is offline, the notice went under the navigation bar and the last choice under the keyboard (616 pt against 583).
+- On a new thread whose Mac is offline, the notice went under the navigation bar and the last choice under the keyboard.
 
-A first version (a9547612) let the notice alone scroll. An independent review found cases it did not cover, and each was run on that version, merged with main, before anything was changed:
+The first version (a9547612) let the notice alone scroll. Seen failing on it:
 
-- **A running turn, largest size:** the field was under the keyboard before there was any error, and stayed there.
+- **A running turn, largest size:** the field was under the keyboard before there was any error.
 - **A pending approval, default size, keyboard up:** the notice was given no height. No error was seen at all.
 - **The headline, medium accessibility size, a phone with room:** it went away though it fitted.
-- **A refused start, largest size:** the reason was one cut line, half under the keyboard. The test's first form passed on this and was tightened.
+- **A refused start, largest size:** the reason was one cut line, half under the keyboard.
+
+The second version gave each part a least height. Seen failing on it (c4a533e2):
+
+- **Two approvals in a small room:** touches on one point answered the first and then the second, `git push --force origin main`, whose command had not been drawn. **The Mac had this fault too**, shown in a hosted window: without the hold the second one's buttons were live at once, and without the scroll its heading was 268 pt out of view.
+- **The least heights added up past the room**, and the field went under the keyboard, whose top was at 539: Send ended at 559 with an approval alone at the largest size, at 545 with a Codex question and an error at the default size, and at 567 in the room of a phone on its side.
+- **Details opened from the room's bottom edge:** what they show was out of view.
+
+With all of it in one scroll but no share kept from a long draft (this commit's sources without `FieldFirst`), a long draft at the largest size left the error 44.5 pt.
 
 ### Tests
 
 | Command | Result |
 | --- | --- |
-| `ErrorNoticeTests`' running turn, approval and headline cases, first version's sources merged with main | each failed, as above |
-| Its refused start, offline line at the least room, and thread error cases, those sources, the final tests | the first two failed: one cut line of 50 pt, and the headline drawn where the offline line should be, with none of the line in the picture; the third passed, as it should |
-| `./Scripts/test-ios-layout.sh --without-building` with `ErrorNoticeTests` and `GlassComposerTests`, a38c1623 | 21 of 21 passed |
-| `./Scripts/test-swift.sh --filter 'RecoveryNoticeTests\|RecoveryCompressionTests\|RecoveryModelTests\|DetailMinimumSizeTests\|NewThread\|SlashListTests\|ComposerTests\|RequestsHeight\|AsyncQuestion'`, on 302833e0 (a38c1623 changes one Simulator test and two documents) | 154 tests in 25 suites passed |
+| `ErrorNoticeTests/testAnErrorOnAShortPhoneLeavesTheFieldOverTheKeyboard`, main merged, the sources without `FieldFirst` | failed for its own reason: 44.5 pt left beside a long draft, 60 asked |
+| The same with `FieldFirst` | passed |
+| `ErrorNoticeTests/testALongDraftAloneIsAsTallAsItWas`' measure, on main's sources at 76f00091 | 179.7 pt on both phones |
+| `./Scripts/test-ios-layout.sh --without-building`, once on dbf1fe62 in three turns: `ErrorNoticeTests` (14), `BannerLayoutTests` (3), `GlassComposerTests` (13), `CardAnswerLayoutTests` (24), `TabStripTests` (11), `TabSwipeTests` (3), `BackgroundPageTests` (16) | 84 of 84 passed, none skipped |
+| `./Scripts/test-swift.sh --filter` with the changed views' suites and the Mac's docked requests (`RecoveryNoticeTests`, `DockedAnswerHoldTests`, `RequestsHeightTests`, `MacShellTests` and the composer's, new thread's, questions' and cards'), on 7be46a60, whose sources dbf1fe62 has unchanged | 406 tests in 48 suites passed |
 | `swift format lint --strict --recursive Sources Tests Apps Package.swift` | nothing printed |
 
-Where there is room nothing moves: at the default size the thread's notice has the same frame before and after (y 319.5, 160 pt tall), 8 pt over the ＋.
-
-- **Failures on the way.** The first version of the shared rule still failed the running turn: the page of a tab far from the one on screen had a least height that made the pager taller than its room. That is fixed in `ThreadPager`. The headline did not come back with the keyboard down, since main drew it there on one cut line; it now has a one-line form. The rest were the tests': two exact comparisons of frames, a drag count too small for the largest size, and the offline line's room measured from a frame that goes on under the navigation bar, which now reads the picture.
-- **Not shown by a test: that opened details scroll into view.** The test opens Details once it is at the top of the room, where its text is in view on the first version's sources too. The code that scrolls to it was read, not proved.
-- **Not checked.** A real iPhone, a phone 667 pt tall or on its side, an iPad, VoiceOver by ear, the time a tab switch takes, and the Mac's pictures. The full suites, the apps and the Simulator's other layout suites were left to CI; the docked cards and the pager, which those suites cover, did change.
+- **Where there is room nothing moves.** At the default size the thread's notice has the frame it had (y 319.5, 160 pt tall). With no error a long draft at the largest size is 179.7 pt tall, as on main at 76f00091, on this phone and on one 82 pt shorter.
+- **Known limit, accepted.** On its side with the keyboard up a phone leaves about 104 pt under the thread's header, and the field takes about 60. The field is whole. What stands over it is a strip that shows a card's edge and no words until it is scrolled or the keyboard is put away.
+- **A refused start on an offline Mac, largest size:** the reason has the room, and the offline line almost none.
+- **Failures on the way.** A far tab's page made the pager taller than its room (`ThreadPager`). In the one scroll a new error was not scrolled to, since `scrollTo` moves only the innermost scroll around its target. The least-room case twice failed by the test's own fault: a limit of 30 pt where the strip is 29.3, and a drag that began under the strip, on the field.
+- **Not run.** A real iPhone, a real 667 pt phone, an iPad (its thread uses the same view), and VoiceOver by ear. Nor were the Mac's pictures, the apps' builds and the full suites, which are left to CI.
