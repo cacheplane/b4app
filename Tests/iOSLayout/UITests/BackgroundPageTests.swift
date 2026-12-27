@@ -6,7 +6,8 @@ import notify
 /// The `background` screen opens thread-1 (tabs thread-1, thread-2, thread-3) with three task rows: two
 /// running, one failed.
 final class BackgroundPageTests: XCTestCase {
-  private let first = ("thread-1", "Fix the login bug")
+  /// Thread-1, whose id on these screens is as long as a real one (`LayoutApp.backgroundThread`).
+  private let first = ("4F6B1C52-8D3E-4A97-B0C5-2E71D9A6F384", "Fix the login bug")
   private let second = ("thread-2", "Layout thread 02")
   private let third = ("thread-3", "Layout thread 03")
 
@@ -202,7 +203,7 @@ final class BackgroundPageTests: XCTestCase {
 
   @MainActor func testBackReturnsToTheThreadFromTheSecondTab() {
     // Tabs thread-2, thread-1, thread-3, with thread-3 on screen; the strip opens thread-1, the second.
-    let app = launch(tabs: "thread-2,thread-1,thread-3")
+    let app = launch(tabs: "thread-2,\(first.0),thread-3")
     XCTAssertTrue(element(app, "fixture.tabs-open").appears(within: 60), "The fixture's tabs are open")
     XCTAssertTrue(title(app, third).appears(within: 30), "Thread-3 is open")
     let tab = element(app, "tab-\(first.0)")
@@ -444,6 +445,7 @@ final class BackgroundPageTests: XCTestCase {
     let list = app.buttons["new-thread-dock"]
     tapBack(app)
     onThread(app, "Back returns to thread-1")
+    assertInFront(app, true, "after Back from its page")
     widen(app, "in a wide window")
     post("compact-width")
     XCTAssertTrue(app.buttons["Hide Sidebar"].firstMatch.disappears(within: 60), "The window is not narrow")
@@ -495,7 +497,7 @@ final class BackgroundPageTests: XCTestCase {
 
   /// From the second tab, a swipe right from mid-screen pops the page, not the column or a tab.
   @MainActor func testASwipeFromMidScreenReturnsToTheThreadFromTheSecondTab() {
-    let app = launch(tabs: "thread-2,thread-1,thread-3")
+    let app = launch(tabs: "thread-2,\(first.0),thread-3")
     XCTAssertTrue(element(app, "fixture.tabs-open").appears(within: 60), "The fixture's tabs are open")
     XCTAssertTrue(title(app, third).appears(within: 30), "Thread-3 is open")
     let tab = element(app, "tab-\(first.0)")
