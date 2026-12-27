@@ -376,7 +376,7 @@ private func clocks(_ db: WorkspaceDatabase, table: String, rowId: String) throw
       Array(try db.appliedMigrations().dropFirst(10)) == [
         "0011_environments", "0012_app_folders", "0013_view_settings", "0014_connection_commands",
         "0015_density",
-        "0016_turn_open_work", "0017_agent_protocol", "0018_background_tasks",
+        "0016_turn_open_work", "0017_agent_protocol", "0018_background_tasks", "0019_deployments",
       ])
     func scalar(_ sql: String) throws -> Int {
       try db.read { c in try c.execute(sql).rows.first?.text("n").flatMap(Int.init) ?? -1 }

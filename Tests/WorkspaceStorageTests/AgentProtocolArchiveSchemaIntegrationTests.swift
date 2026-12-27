@@ -113,6 +113,17 @@ struct AgentProtocolArchiveSchemaIntegrationTests {
     }
   }
 
+  @Test func deploymentRecordsAreNeverAcceptedFromAnArchive() throws {
+    for ledger in [F.eighteen, F.nineteen] {
+      let schema = try WorkspaceArchive.schema(ledger)
+      for table in ["deploymentProfiles", "deployments"] {
+        #expect(!schema.tables.contains(table))
+        let injected = try F.v4(names: ledger, records: [["table": table, "row": ["id": "injected"]]])
+        #expect(throws: WorkspaceArchive.Rejection.self) { try WorkspaceArchive.read(injected) }
+      }
+    }
+  }
+
   @Test func encodedInsertKeysPreservePostgresNumbersAndRejectEscapedDoubleAliases() throws {
     // PostgreSQL numeric/jsonb supports these exponent ranges; Foundation JSON numbers need not.
     // They remain TEXT inside the archive, never parsed as Foundation numbers by the reader.
@@ -172,8 +183,9 @@ private enum ArchiveSchemaIntegrationFixture {
   static let sixteen = fifteen + ["0016_turn_open_work"]
   static let seventeen = sixteen + ["0017_agent_protocol"]
   static let eighteen = seventeen + ["0018_background_tasks"]
+  static let nineteen = eighteen + ["0019_deployments"]
   static let sourceLedgers = [
-    nine, ten, eleven, twelve, thirteen, fourteen, fifteen, sixteen, seventeen, eighteen,
+    nine, ten, eleven, twelve, thirteen, fourteen, fifteen, sixteen, seventeen, eighteen, nineteen,
   ]
   static let environmentTables = preProtocolTables.map {
     $0 == "projects" ? "environments" : ($0 == "projectFolders" ? "environmentFolders" : $0)

@@ -125,7 +125,7 @@ import WorkspaceProtocol
     let db = try WorkspaceDatabase(
       endpoint: endpoint, binDir: endpoint.binDir!, backupDirectory: backupDirectory(endpoint))
     defer { try? db.close() }
-    #expect(try db.appliedMigrations().last == "0018_background_tasks")
+    #expect(try db.appliedMigrations().last == "0019_deployments")
     try db.read { (raw: PostgresConnection) throws -> Void in
       #expect(try raw.execute(#"SELECT 1 FROM connections WHERE models IS NOT NULL"#).rows.isEmpty)
       #expect(

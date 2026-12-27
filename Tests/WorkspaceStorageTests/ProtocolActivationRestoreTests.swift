@@ -12,7 +12,7 @@ struct ProtocolActivationRestoreTests {
     "0006_usage", "0007_connection_usage", "0008_thread_delete", "0009_thread_runtime_choice",
     "0010_owned_rows", "0011_environments", "0012_app_folders", "0013_view_settings",
     "0014_connection_commands", "0015_density", "0016_turn_open_work", "0017_agent_protocol",
-    "0018_background_tasks",
+    "0018_background_tasks", "0019_deployments",
   ]
 
   // Independent literal inventory includes empty tables and every private obligation table.
@@ -23,6 +23,7 @@ struct ProtocolActivationRestoreTests {
     "settings", "usageReadings", "tokenUsage", "connectionUsage", "threadDeletes", "viewSettings",
     "protocolSubscriptions", "protocolRunSegments", "protocolOperations", "protocolGrantSecrets",
     "protocolGrants", "protocolPromptAnswers", "protocolHistoryAnchors",
+    "deploymentProfiles", "deployments",
   ]
 
   private static func snapshot(_ db: WorkspaceDatabase) throws -> [String: [Data]] {

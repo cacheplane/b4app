@@ -95,7 +95,10 @@ private final class WriteCounter: Sendable {
   }
 
   @Test func deploymentInspectionIsNeverServedOrRelayedByThePhone() async throws {
-    #expect(!MirrorTransport.served.contains(.deploymentInspect))
+    for method in WorkspaceProtocol.Method.allCases where method.rawValue.hasPrefix("deployment.") {
+      #expect(!MirrorTransport.served.contains(method))
+      #expect(MirrorTransport.relayed[method] == nil)
+    }
     #expect(MirrorTransport.relayed[.deploymentInspect] == nil)
     let client = WorkspaceClient(
       transport: MirrorTransport(store: try MirrorStore.inMemory(), version: "0.2.0"))

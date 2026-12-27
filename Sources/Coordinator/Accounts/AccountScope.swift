@@ -128,6 +128,7 @@ public final class AccountScope: Sendable {
   /// The account's background tasks; the only writer of their rows.
   public let backgroundTasks: BackgroundTaskService
   public let servers: LocalServerService
+  let deployments: DeploymentService
   public let environments: EnvironmentService
   public let hub: HubSync
   public let relay: RelayExecutor
@@ -148,7 +149,7 @@ public final class AccountScope: Sendable {
   private init(
     row: AccountRow, instance: UUID, gate: ScopeGate, database: WorkspaceDatabase,
     sessions: SessionService, backgroundTasks: BackgroundTaskService, servers: LocalServerService,
-    environments: EnvironmentService, hub: HubSync, relay: RelayExecutor
+    environments: EnvironmentService, hub: HubSync, relay: RelayExecutor, deployments: DeploymentService
   ) {
     self.row = Mutex(row)
     self.instance = instance
@@ -157,6 +158,7 @@ public final class AccountScope: Sendable {
     self.sessions = sessions
     self.backgroundTasks = backgroundTasks
     self.servers = servers
+    self.deployments = deployments
     self.environments = environments
     self.hub = hub
     self.relay = relay
@@ -257,9 +259,15 @@ public final class AccountScope: Sendable {
       makeAPI: context.hubAPIFactory, makeLink: makeLink,
       powerAssertions: context.powerAssertions ?? IOKitPowerAssertions(), flavor: context.flavor,
       currentAccount: currentAccount, onUnauthorized: onUnauthorized)
+    let deployments = DeploymentService(
+      database: database, secrets: context.secretStore, gate: gate, account: row.id)
+    do { try await deployments.recoverInterrupted() } catch {
+      logger.error("Unable to mark interrupted deployments for reconciliation.")
+    }
     return AccountScope(
       row: row, instance: instance, gate: gate, database: database, sessions: sessions,
-      backgroundTasks: backgroundTasks, servers: servers, environments: environments, hub: hub, relay: relay)
+      backgroundTasks: backgroundTasks, servers: servers, environments: environments, hub: hub, relay: relay,
+      deployments: deployments)
   }
 
   /// Close the scope, in this order: refuse new work (before anything suspends, so no command, relayed
@@ -285,6 +293,7 @@ public final class AccountScope: Sendable {
     }
     guard first else { return }
     gate.close()
+    await deployments.shutdown()
     await hub.close()
     if await !gate.drain(timeout: drainTimeout) {
       Log.logger("accounts").warning(

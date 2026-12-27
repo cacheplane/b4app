@@ -58,7 +58,7 @@ public actor Router {
     let cacheable =
       command.method != .hubPair && command.method != .threadPreview && command.method != .threadDiscover
       && command.method != .threadImport && command.method != .accountDevices
-      && command.method != .accountRevokeDevice && command.method != .deploymentInspect
+      && command.method != .accountRevokeDevice && !command.method.rawValue.hasPrefix("deployment.")
     let operationState = context.accounts.operationState
     let operationKey =
       cacheable
@@ -160,7 +160,8 @@ public actor Router {
       .settingsRead, .settingsUpdate, .environmentList, .environmentCreate, .environmentUpdate,
       .environmentRename, .environmentDelete, .threadMarkRead, .usageRead, .connectionUpdate,
       .credentialRemove, .threadDelete, .threadStart, .viewSettingsGet, .viewSettingsSet,
-      .backgroundTaskStop, .deploymentInspect:
+      .backgroundTaskStop, .deploymentInspect, .deploymentConfigure, .deploymentPrepare, .deploymentSubmit,
+      .deploymentList, .deploymentStatus, .deploymentReconcile, .deploymentCleanup:
       return true
     }
   }
@@ -426,6 +427,30 @@ public actor Router {
     case .serverInspect:
       return try JSONValue(
         encoding: try await servers.inspect(id: try command.params(for: ServerInspect.self).serverId))
+    case .deploymentConfigure:
+      return try JSONValue(
+        encoding: try await scope.deployments.configure(command.params(for: DeploymentConfigure.self)))
+    case .deploymentPrepare:
+      guard let id = command.envelope.operationId.flatMap(UUID.init(uuidString:)) else {
+        throw WorkspaceError(.protocolInvalid, "Planning requires a UUID operation ID.")
+      }
+      return try JSONValue(
+        encoding: try await scope.deployments.plan(command.params(for: DeploymentPrepare.self), id: id))
+    case .deploymentSubmit:
+      return try JSONValue(
+        encoding: try await scope.deployments.submit(command.params(for: DeploymentSubmit.self)))
+    case .deploymentStatus:
+      return try JSONValue(
+        encoding: try await scope.deployments.status(id: command.params(for: DeploymentStatus.self).id))
+    case .deploymentList:
+      _ = try command.params(for: DeploymentList.self)
+      return try JSONValue(encoding: try await scope.deployments.list())
+    case .deploymentReconcile:
+      return try JSONValue(
+        encoding: try await scope.deployments.reconcile(id: command.params(for: DeploymentReconcile.self).id))
+    case .deploymentCleanup:
+      return try JSONValue(
+        encoding: try await scope.deployments.cleanup(id: command.params(for: DeploymentCleanup.self).id))
     case .deploymentInspect:
       let params = try command.params(for: DeploymentInspect.self)
       return try JSONValue(encoding: try await DeploymentPlan.inspect(params))

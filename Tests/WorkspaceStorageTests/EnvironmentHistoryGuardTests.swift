@@ -233,7 +233,7 @@ struct EnvironmentHistoryGuardTests {
       (name: $0.deletingPathExtension().lastPathComponent, bytes: try Data(contentsOf: $0))
     }
     let files = try Migrator.files()
-    #expect(raw.count == 18)
+    #expect(raw.count == 19)
     #expect(files.map(\.name) == raw.map(\.name))
     #expect(try files.map(\.sql) == raw.map { try #require(String(data: $0.bytes, encoding: .utf8)) })
     let eleven = try #require(raw.first { $0.name == "0011_environments" })
@@ -263,7 +263,7 @@ struct EnvironmentHistoryGuardTests {
     #expect(throws: WorkspaceError.self) {
       try StoreMigrationResource(name: eleven.name, bytes: Data([0xff])).sql()
     }
-    #expect(files.last?.name == "0018_background_tasks")
+    #expect(files.last?.name == "0019_deployments")
   }
 
   @Test func opaqueAndStructuralHistoryStayDistinct() throws {
@@ -893,6 +893,7 @@ extension EnvironmentHistoryGuardTests {
         try Migrator.migrate(owner) == [
           "0011_environments", "0012_app_folders", "0013_view_settings", "0014_connection_commands",
           "0015_density", "0016_turn_open_work", "0017_agent_protocol", "0018_background_tasks",
+          "0019_deployments",
         ])
       #expect(try historyPreserved(owner))
     }

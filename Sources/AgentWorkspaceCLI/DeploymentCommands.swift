@@ -1,12 +1,16 @@
 import ArgumentParser
 import Coordinator
 import Foundation
+import WorkspaceClient
 import WorkspaceProtocol
 
 struct DeploymentCommand: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
-    commandName: "deployment", abstract: "Inspect a local LangSmith deployment package.",
-    subcommands: [Inspect.self])
+    commandName: "deployment", abstract: "Review, deploy and recover a private LangSmith agent.",
+    subcommands: [
+      Inspect.self, Configure.self, Plan.self, Submit.self, Status.self, List.self, Reconcile.self,
+      Cleanup.self,
+    ], aliases: ["deploy"])
 
   struct Inspect: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
@@ -61,6 +65,162 @@ struct DeploymentCommand: AsyncParsableCommand {
       } catch {
         Output.fail(error, json: global.json)
       }
+    }
+  }
+}
+
+extension DeploymentCommand {
+  static func identifier(_ text: String) throws -> UUID {
+    guard let id = UUID(uuidString: text) else { throw ValidationError("Enter a UUID.") }
+    return id
+  }
+
+  struct Configure: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "Store keys for one US LangSmith workspace on this Mac.",
+      discussion:
+        "Enter the LangSmith API key and then the OpenAI model key at the hidden prompts, or pipe one per line. Review the package again after changing keys."
+    )
+    @OptionGroup var global: GlobalOptions
+    @Option(help: "LangSmith workspace UUID.", transform: DeploymentCommand.identifier) var workspace: UUID
+
+    func run() async throws {
+      await DeploymentCommand.request(
+        DeploymentConfigure.self,
+        try .init(
+          workspaceID: workspace, apiKey: HiddenPrompt.read("LangSmith API key: "),
+          modelKey: HiddenPrompt.read("OpenAI model key: ")),
+        json: global.json
+      ) { result in
+        global.json
+          ? try Format.jsonOk(result)
+          : "Configured LangSmith workspace \(result.workspaceID). Run agent-workspace deploy plan to review a package."
+      }
+    }
+  }
+
+  struct Plan: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "Review a private deployment of a staged Hello agent (v2) without uploading it.")
+    @OptionGroup var global: GlobalOptions
+    @Option(help: "Package directory from b4 pack.") var stage: String
+    @Option(help: "JSON report from b4 pack, outside the stage.") var report: String
+    @Option(help: "LangSmith workspace UUID.", transform: DeploymentCommand.identifier) var workspace: UUID
+    @Option(
+      help:
+        "Name prefix, 3–28 lowercase letters, digits or hyphens, starting with a letter. A unique suffix is added."
+    )
+    var name: String
+
+    var params: DeploymentPrepare.Params {
+      .init(
+        stage: Server.absolute(stage), report: Server.absolute(report), workspaceID: workspace, name: name)
+    }
+
+    func run() async throws {
+      await DeploymentCommand.receipt(DeploymentPrepare.self, params, json: global.json)
+    }
+  }
+
+  struct Submit: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "Ask the Mac owner to approve the reviewed package. Use status to track verification.")
+    @OptionGroup var global: GlobalOptions
+    @Argument(help: "Review UUID from plan.", transform: DeploymentCommand.identifier) var id: UUID
+    @Option(help: "Exact stage SHA-256 from your reviewed plan.") var confirmStage: String
+
+    mutating func validate() throws {
+      guard confirmStage.wholeMatch(of: #/[0-9a-f]{64}/#) != nil else {
+        throw ValidationError("Pass the full lowercase stage SHA-256 from deploy plan.")
+      }
+    }
+
+    var params: DeploymentSubmit.Params { .init(id: id, stageSha256: confirmStage) }
+
+    func run() async throws {
+      await DeploymentCommand.receipt(DeploymentSubmit.self, params, json: global.json)
+    }
+  }
+
+  struct Status: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "Read the latest local receipt for this deployment attempt.")
+    @OptionGroup var global: GlobalOptions
+    @Argument(help: "Review UUID.", transform: DeploymentCommand.identifier) var id: UUID
+
+    func run() async throws {
+      await DeploymentCommand.receipt(DeploymentStatus.self, .init(id: id), json: global.json)
+    }
+  }
+
+  struct Reconcile: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "Check LangSmith for the original attempt without creating a new deployment.")
+    @OptionGroup var global: GlobalOptions
+    @Argument(help: "Review UUID.", transform: DeploymentCommand.identifier) var id: UUID
+
+    func run() async throws {
+      await DeploymentCommand.receipt(DeploymentReconcile.self, .init(id: id), json: global.json)
+    }
+  }
+
+  struct Cleanup: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "Ask the Mac owner to remove this review’s identified deployment from LangSmith.")
+    @OptionGroup var global: GlobalOptions
+    @Argument(help: "Review UUID.", transform: DeploymentCommand.identifier) var id: UUID
+    @Flag(help: "Confirm the removal request. The Mac will ask for owner approval.") var confirm = false
+
+    mutating func validate() throws {
+      guard confirm else {
+        throw ValidationError("Review deploy status first, then pass --confirm to remove.")
+      }
+    }
+
+    func run() async throws {
+      await DeploymentCommand.receipt(DeploymentCleanup.self, .init(id: id), json: global.json)
+    }
+  }
+
+  struct List: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "List this account’s local deployment reviews and receipts.")
+    @OptionGroup var global: GlobalOptions
+
+    func run() async throws {
+      await DeploymentCommand.request(DeploymentList.self, EmptyParams(), json: global.json) {
+        try DeploymentOutput.history($0, json: global.json)
+      }
+    }
+  }
+
+  private static func receipt<C: WorkspaceCommand>(
+    _ command: C.Type, _ params: C.Params, json: Bool
+  ) async where C.Result == DeploymentReceipt {
+    await request(command, params, json: json) { try DeploymentOutput.receipt($0, json: json) }
+  }
+
+  private static func request<C: WorkspaceCommand>(
+    _ command: C.Type, _ params: @autoclosure () throws -> C.Params, json: Bool,
+    render: (C.Result) throws -> String
+  ) async {
+    do {
+      let input = try params()
+      let client = try await Link.open()
+      let result: C.Result
+      do {
+        let options = C.method.isMutation ? Link.mutation(timeout: .seconds(180)) : RequestOptions()
+        result = try await client.request(command, input, options: options)
+      } catch {
+        await client.close()
+        throw error
+      }
+      await client.close()
+      print(try render(result))
+    } catch {
+      // Transport messages and decoder diagnostics can include private request fields.
+      let code = WorkspaceError.from(error).code
+      Output.fail(WorkspaceError(code, DeploymentFailure.describe(code, method: C.method)), json: json)
     }
   }
 }

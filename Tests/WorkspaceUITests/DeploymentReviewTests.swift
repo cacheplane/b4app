@@ -24,6 +24,167 @@
       return model
     }
 
+    private let workspace = UUID()
+    private let id = UUID()
+    private let deployment = UUID()
+
+    private func receipt(_ phase: DeploymentPhase, configured: Bool = true) -> DeploymentReceipt {
+      DeploymentReceipt(
+        id: id, workspaceID: workspace, name: "hello-1234", phase: phase,
+        inspection: summary, files: ["package.json", "src/hello.ts"], configured: configured,
+        updatedAt: Date(), message: "Fixture", deploymentID: phase == .planned ? nil : deployment,
+        revisionID: phase == .verified ? UUID() : nil, assistantID: phase == .verified ? UUID() : nil)
+    }
+
+    private func setup(_ model: WorkspaceModel) -> DeploymentSession {
+      let session = DeploymentSession(model: model)
+      session.stage = folder
+      session.report = report
+      session.workspace = workspace.uuidString
+      session.prefix = "hello"
+      return session
+    }
+
+    @Test func planningCannotSubmitAndMissingBindingsRequireANewReview() async throws {
+      let transport = ScriptedTransport()
+      let model = try await connected(transport)
+      let session = setup(model)
+      session.prefix = "invalid!"
+      await session.plan()
+      #expect(transport.recorded(.deploymentPrepare).isEmpty)
+      session.prefix = "hello"
+      transport.script(
+        .deploymentPrepare, [.result(try JSONValue(encoding: receipt(.planned, configured: false)))])
+      await session.plan()
+      let call = try #require(transport.recorded(.deploymentPrepare).first)
+      #expect(call.operationId != nil)
+      #expect(call.params["stage"] == "/private/stage" && call.params["report"] == "/private/report.json")
+      #expect(call.params["workspaceID"]?.stringValue == workspace.uuidString)
+      #expect(session.selected?.canSubmit == false)
+      await session.submit()
+      #expect(transport.recorded(.deploymentSubmit).isEmpty)
+      await model.disconnect()
+    }
+
+    @Test func aLostReplyPreservesTheReviewAndRequiresStatusBeforeAnotherAction() async throws {
+      let transport = ScriptedTransport()
+      let model = try await connected(transport)
+      let session = setup(model)
+      transport.script(.deploymentPrepare, [.result(try JSONValue(encoding: receipt(.planned)))])
+      await session.plan()
+      transport.script(.deploymentSubmit, [.hold])
+      let first = Task { await session.submit() }
+      try await waitUntil("waiting for owner confirmation") { transport.heldCount(.deploymentSubmit) == 1 }
+      await session.submit()
+      let call = try #require(transport.recorded(.deploymentSubmit).first)
+      #expect(call.operationId != nil && call.params["id"]?.stringValue == id.uuidString)
+      #expect(call.params["stageSha256"]?.stringValue == summary.stageSha256)
+      transport.release(
+        .deploymentSubmit, with: .failure(WorkspaceError(.endpointUnavailable, "/private/key")))
+      await first.value
+      #expect(session.needsRefresh && session.selected?.id == id)
+      #expect(session.failure?.contains("private") == false && model.lastError == nil)
+      await session.submit()
+      #expect(transport.recorded(.deploymentSubmit).count == 1)
+
+      transport.script(.deploymentStatus, [.result(try JSONValue(encoding: receipt(.unconfirmed)))])
+      await session.refresh()
+      let status = try #require(transport.recorded(.deploymentStatus).first)
+      #expect(status.operationId == nil && status.params["id"]?.stringValue == id.uuidString)
+      #expect(!session.needsRefresh && session.selected?.phase == .unconfirmed)
+      transport.script(.deploymentReconcile, [.result(try JSONValue(encoding: receipt(.verified)))])
+      await session.reconcile()
+      #expect(session.selected?.phase == .verified)
+      #expect(transport.recorded(.deploymentReconcile).first?.operationId != nil)
+      #expect(transport.recorded(.deploymentSubmit).count == 1)
+      await model.disconnect()
+    }
+
+    @Test func aCanceledPromptAllowsFreshConsentButAChangedStageNeedsANewPlan() async throws {
+      let transport = ScriptedTransport()
+      let model = try await connected(transport)
+      let session = setup(model)
+      transport.script(.deploymentPrepare, [.result(try JSONValue(encoding: receipt(.planned)))])
+      await session.plan()
+      transport.script(
+        .deploymentSubmit,
+        [
+          .failure(.init(.authRequired, "private prompt contents")),
+          .failure(.init(.identityChanged, "private path")),
+        ])
+      await session.submit()
+      #expect(session.selected?.phase == .planned && session.canSubmit)
+      #expect(session.failure?.contains("private") == false)
+      await session.submit()
+      #expect(!session.canSubmit)
+      #expect(session.failure?.contains("private") == false)
+      let calls = transport.recorded(.deploymentSubmit)
+      try #require(calls.count == 2)
+      #expect(calls[0].operationId != calls[1].operationId)
+      transport.script(.deploymentStatus, [.result(try JSONValue(encoding: receipt(.planned)))])
+      await session.refresh()
+      await session.submit()
+      #expect(transport.recorded(.deploymentSubmit).count == 2)
+      await model.disconnect()
+    }
+
+    @Test func closingTheSheetDropsLateAcceptanceWithoutAttemptingCleanup() async throws {
+      let transport = ScriptedTransport()
+      let model = try await connected(transport)
+      let session = setup(model)
+      transport.script(.deploymentPrepare, [.result(try JSONValue(encoding: receipt(.planned)))])
+      await session.plan()
+      transport.script(.deploymentSubmit, [.hold])
+      let submit = Task { await session.submit() }
+      try await waitUntil("pending submission") { transport.heldCount(.deploymentSubmit) == 1 }
+      session.close()
+      transport.release(.deploymentSubmit, with: .result(try JSONValue(encoding: receipt(.submitting))))
+      await submit.value
+      #expect(session.selected == nil && session.history.isEmpty)
+      #expect(transport.recorded(.deploymentCleanup).isEmpty)
+      #expect(transport.recorded(.deploymentSubmit).count == 1)
+      await model.disconnect()
+    }
+
+    @Test func historyAndCleanupUseOnlyTheChosenReceipt() async throws {
+      let transport = ScriptedTransport()
+      let model = try await connected(transport)
+      let session = DeploymentSession(model: model)
+      let history = DeploymentListing(receipts: [receipt(.failed)])
+      transport.script(.deploymentList, [.result(try JSONValue(encoding: history))])
+      await session.list()
+      #expect(transport.recorded(.deploymentList).first?.operationId == nil)
+      #expect(session.history.map(\.id) == [id])
+      session.open(id)
+      transport.script(.deploymentCleanup, [.result(try JSONValue(encoding: receipt(.removed)))])
+      await session.cleanup()
+      let call = try #require(transport.recorded(.deploymentCleanup).first)
+      #expect(call.operationId != nil && call.params["id"]?.stringValue == id.uuidString)
+      #expect(session.selected?.phase == .removed && session.history.first?.phase == .removed)
+      await session.cleanup()
+      #expect(transport.recorded(.deploymentCleanup).count == 1)
+      await model.disconnect()
+    }
+
+    @Test func accountChangeDropsHistoryAndLateResultsAndRejectsStaleActions() async throws {
+      let transport = ScriptedTransport()
+      let model = try await connected(transport)
+      let session = setup(model)
+      transport.script(.deploymentPrepare, [.result(try JSONValue(encoding: receipt(.planned)))])
+      await session.plan()
+      transport.script(.deploymentStatus, [.hold])
+      let read = Task { await session.refresh() }
+      try await waitUntil("waiting for receipt") { transport.heldCount(.deploymentStatus) == 1 }
+      model.forgetWorkspace()
+      transport.release(.deploymentStatus, with: .result(try JSONValue(encoding: receipt(.verified))))
+      await read.value
+      await session.submit()
+      #expect(session.history.isEmpty && session.selected == nil && session.failure == nil)
+      #expect(session.workspace.isEmpty && session.stage == nil)
+      #expect(transport.recorded(.deploymentSubmit).isEmpty)
+      await model.disconnect()
+    }
+
     @Test func comparesOnlyThePickedPairWithoutAnAttachedProject() async throws {
       let transport = ScriptedTransport()
       let model = try await connected(transport)

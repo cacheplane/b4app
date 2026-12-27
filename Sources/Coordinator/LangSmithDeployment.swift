@@ -31,6 +31,11 @@ struct LangSmithDeployment: Sendable {
     var toolObserved: Bool
     var replyVerified: Bool
     var denied: Set<AccessProbe>
+
+    func matches(marker expected: UUID) -> Bool {
+      discovered == [invoked] && marker == expected && authenticated && toolObserved && replyVerified
+        && denied == Set(AccessProbe.allCases)
+    }
   }
 
   enum Observation: Sendable {
@@ -118,11 +123,7 @@ struct LangSmithDeployment: Sendable {
       }
       guard Set(evidence.keys) == routes,
         Set(evidence.values.map(\.invoked)).count == routes.count,
-        evidence.values.allSatisfy({ result in
-          result.discovered == [result.invoked] && result.marker == marker
-            && result.authenticated && result.toolObserved && result.replyVerified
-            && result.denied == Set(AccessProbe.allCases)
-        })
+        evidence.values.allSatisfy({ $0.matches(marker: marker) })
       else {
         status = .failed
         return

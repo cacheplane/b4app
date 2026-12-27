@@ -2,6 +2,17 @@
 
 Recorded on 2026-10-30 (M0 baseline, updated for M1 the same day, M2 to M6 and M8a on 2026-10-31, M8b on 2026-11-01, hosted-hub tooling, M8c, sign-in, M8f, and M8f APNs on 2026-11-02). Update whenever a pinned version, a verified behavior, or a known limit changes. "Verified" means exercised on the target Mac or against the real published artifact; "reviewed" means read in source or docs only.
 
+## LangSmith deployment pilot (2026-12-27)
+
+Both development clients require the coordinator with account migration
+0019 for deployment commands. The US client uses the hosted v2 deployment
+API, private Small Serverless, signed Google Storage uploads, npm lockfile
+v3 and the `hello` hosted graph. Only the trusted 12-file v2 Hello example
+with the pinned two-principal auth policy can be submitted. Both package
+versions remain inspectable. Receipt recovery requires the same local
+account data and secret store. Older clients and the phone have no
+deployment controls. See [verification](verification/2026-12-27-langsmith-deployment.md).
+
 ## LangSmith package review (2026-12-27)
 
 The development Mac app and CLI inspect `b4-langsmith-pack-v1` and
