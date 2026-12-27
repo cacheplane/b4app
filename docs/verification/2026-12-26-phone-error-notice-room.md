@@ -2,7 +2,7 @@
 
 Checked on a Mac running macOS 26.5, against the layout harness on one Simulator, an iPhone 17 Pro on iOS 26.5. No iPhone, live provider or hub was involved, and neither app was launched. A 667 pt phone is an estimate: `LAYOUT_SHORTER=82` and `LAYOUT_WIDTH=375` (D-363). The room of a phone on its side is one too, `LAYOUT_SHORTER=283`; it was also looked at once on its side, by a temporary change to the harness that is not committed.
 
-This record is for dbf1fe62, with main merged up to 76f00091. It replaces the ones written for the first two versions.
+This record is for d7d18b98, with main merged up to 76f00091. It replaces the ones written for the first two versions. Rows that name an earlier commit were run on that one.
 
 **Correction.** The checks "the field is over the keyboard" behind those two records were 44 pt too lax: the keyboard's own frame leaves out the bar of suggestions over its keys. They passed with a field partly covered. Every check now takes the top of that bar.
 
@@ -26,7 +26,9 @@ The second version gave each part a least height. Seen failing on it (c4a533e2):
 - **The least heights added up past the room**, and the field went under the keyboard, whose top was at 539: Send ended at 559 with an approval alone at the largest size, at 545 with a Codex question and an error at the default size, and at 567 in the room of a phone on its side.
 - **Details opened from the room's bottom edge:** what they show was out of view.
 
-With all of it in one scroll but no share kept from a long draft (this commit's sources without `FieldFirst`), a long draft at the largest size left the error 44.5 pt.
+The third version read only the first request (dbf1fe62). Seen failing on it, with three approvals and the second answered: on the Simulator, touches on the same point answered the third, `rm -rf ~/Documents/reports`; in the Mac's hosted window the third one's heading was 566 pt out of view.
+
+With all of it in one scroll but no share kept from a long draft (dbf1fe62's sources without `FieldFirst`), a long draft at the largest size left the error 44.5 pt.
 
 ### Tests
 
@@ -36,11 +38,13 @@ With all of it in one scroll but no share kept from a long draft (this commit's 
 | The same with `FieldFirst` | passed |
 | `ErrorNoticeTests/testALongDraftAloneIsAsTallAsItWas`' measure, on main's sources at 76f00091 | 179.7 pt on both phones |
 | `./Scripts/test-ios-layout.sh --without-building`, once on dbf1fe62 in three turns: `ErrorNoticeTests` (14), `BannerLayoutTests` (3), `GlassComposerTests` (13), `CardAnswerLayoutTests` (24), `TabStripTests` (11), `TabSwipeTests` (3), `BackgroundPageTests` (16) | 84 of 84 passed, none skipped |
-| `./Scripts/test-swift.sh --filter` with the changed views' suites and the Mac's docked requests (`RecoveryNoticeTests`, `DockedAnswerHoldTests`, `RequestsHeightTests`, `MacShellTests` and the composer's, new thread's, questions' and cards'), on 7be46a60, whose sources dbf1fe62 has unchanged | 406 tests in 48 suites passed |
+| `./Scripts/test-ios-layout.sh --without-building`, once on d7d18b98 in two turns: `ErrorNoticeTests` (16), `TabStripTests` (11), `GlassComposerTests` (13), `CardAnswerLayoutTests` (24) | 64 of 64 passed, none skipped |
+| `./Scripts/test-swift.sh --filter` with the changed views' suites and the Mac's docked requests (`RecoveryNoticeTests`, `DockedAnswerHoldTests`, `RequestsHeightTests`, `MacShellTests` and the composer's, new thread's, questions' and cards'), on d7d18b98 | 409 tests in 48 suites passed |
 | `swift format lint --strict --recursive Sources Tests Apps Package.swift` | nothing printed |
 
 - **Where there is room nothing moves.** At the default size the thread's notice has the frame it had (y 319.5, 160 pt tall). With no error a long draft at the largest size is 179.7 pt tall, as on main at 76f00091, on this phone and on one 82 pt shorter.
 - **Known limit, accepted.** On its side with the keyboard up a phone leaves about 104 pt under the thread's header, and the field takes about 60. The field is whole. What stands over it is a strip that shows a card's edge and no words until it is scrolled or the keyboard is put away.
 - **A refused start on an offline Mac, largest size:** the reason has the room, and the offline line almost none.
-- **Failures on the way.** A far tab's page made the pager taller than its room (`ThreadPager`). In the one scroll a new error was not scrolled to, since `scrollTo` moves only the innermost scroll around its target. The least-room case twice failed by the test's own fault: a limit of 30 pt where the strip is 29.3, and a drag that began under the strip, on the field.
+- **The last request goes, with none after it.** The rule moves nothing, by design, but the list then ends on the one before. Measured in a hosted Mac window with three tall approvals scrolled to the end: B's buttons came to the end of the list, where C's had been, held for a second and then live.
+- **Failures on the way.** Going to the next request by its id was lost on the Mac when the list had to end sooner than where it was scrolled to; by offset it is not. A far tab's page made the pager taller than its room (`ThreadPager`). In the one scroll a new error was not scrolled to, since `scrollTo` moves only the innermost scroll around its target. The least-room case twice failed by the test's own fault: a limit of 30 pt where the strip is 29.3, and a drag that began under the strip, on the field.
 - **Not run.** A real iPhone, a real 667 pt phone, an iPad (its thread uses the same view), and VoiceOver by ear. Nor were the Mac's pictures, the apps' builds and the full suites, which are left to CI.
