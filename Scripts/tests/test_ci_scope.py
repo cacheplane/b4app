@@ -115,6 +115,7 @@ class WorkflowTests(unittest.TestCase):
         queue = self.jobs["queue-mac"]
         self.assertEqual(queue.count(command), 3)
         self.assertIn("actions: read", queue)
+        self.assertIn("pull-requests: read", queue)
         for phase in ("swift-build", "install-xcodegen", "restore-layout"):
             self.assertIn(command + "\n      - *" + phase, queue)
         for name in ("package", "app-builds", "ios-layout"):

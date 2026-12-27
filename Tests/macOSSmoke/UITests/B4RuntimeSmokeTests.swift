@@ -46,6 +46,7 @@ final class HistoricalCacheSmokeTests: XCTestCase {
 
     try launchWithWindow(app)
     try await checkContentSize(app, root: fixture.root, width: width, height: height)
+    try waitForHistoricalCard(in: app)
     try select("Current native fixture", draft: "partial", app: app)
     let composer = app.textViews["composer"]
     try requireElement(composer, in: app)
@@ -139,6 +140,7 @@ final class HistoricalCacheSmokeTests: XCTestCase {
     try FileManager.default.removeItem(at: fixture.root.appendingPathComponent("window.json"))
     try launchWithWindow(app)
     try await checkContentSize(app, root: fixture.root, width: width, height: height)
+    try waitForHistoricalCard(in: app)
     try select("Historical B4 cache fixture", draft: Self.editedDraft, app: app)
     try requireElement(composer, in: app)
     XCTAssertEqual(composer.value as? String, Self.editedDraft)
@@ -220,6 +222,17 @@ final class HistoricalCacheSmokeTests: XCTestCase {
     XCTAssertFalse(app.buttons["send"].exists, "The unresolved historical turn is preserved")
     try assertJournal(
       fixture, nativeId: nativeId, prompts: ["partial", "approve", Self.continuation], interrupted: true)
+  }
+
+  /// The historical card initially shows only its status. Its brief adds the command and moves
+  /// the current thread down by more than a row. Wait for that content before locating either
+  /// click target after launch. A click measured too early opens the card instead of the row.
+  @MainActor private func waitForHistoricalCard(in app: XCUIApplication) throws {
+    let ready = app.buttons.matching(identifier: "thread-card").matching(
+      NSPredicate(
+        format: "label CONTAINS %@ AND label CONTAINS %@", "Historical B4 cache fixture", "cached approval")
+    ).firstMatch
+    try requireElement(ready, in: app, timeout: 30)
   }
 
   @MainActor private func select(_ title: String, draft: String, app: XCUIApplication) throws {
