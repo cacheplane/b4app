@@ -256,6 +256,24 @@ private func connected(_ transport: ScriptedTransport) async throws -> Workspace
     #expect(model.heldCardThreadId == nil)
   }
 
+  /// Signing out forgets what the owner had typed for a question, and which threads they had seen.
+  @Test func signingOutForgetsQuestionDraftsAndSeenThreads() async throws {
+    let transport = ScriptedTransport()
+    let ap = approving("ap")
+    transport.set(threads: [ap])
+    transport.setRead(read(ap))
+    let model = try await connected(transport)
+    await model.openThread(id: "ap")
+    var draft = QuestionDraft(questions: [])
+    draft.typed["q0"] = "Half an answer"
+    model.setQuestionDraft(draft, requestId: "r1")
+    try #require(model.isAcknowledged(ap))
+
+    model.forgetWorkspace()
+    #expect(model.questionDrafts.isEmpty)
+    #expect(!model.isAcknowledged(ap))
+  }
+
   /// A click on a row or a card selects after the click's own update, never in it: inside the clicked
   /// button that update carries no animation, so a list change made in it (the held card turning back
   /// into a row) would move the clicked row without the list's easing.

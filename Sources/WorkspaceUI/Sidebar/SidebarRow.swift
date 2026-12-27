@@ -61,7 +61,7 @@ struct SidebarRow: View {
     /// The sidebar's margin: the horizontal padding it puts around the list (`SidebarView`). A card's box
     /// is on it, and so are a row's title and mark, whose fill reaches past it
     /// (`SidebarMetrics.fillPadding`), to span x 4–236 of the 240 pt column.
-    static let sidebarPadding: CGFloat = 12
+    static let sidebarPadding = LLA.Metrics.sideMargin
     /// The title's and the mark's inset inside the fill.
     static let contentInset = SidebarMetrics.mac.contentInset
   #endif
@@ -85,18 +85,17 @@ struct SidebarRow: View {
     #if os(macOS)
       let content = covered ? nil : model.popoverContent(for: thread)
       let actions = content.map(popoverActions) ?? []
-      let label = content.map { spokenLabel($0, accessories: accessories) } ?? thread.title
+      let label = { content.map { spokenLabel($0, accessories: accessories) } ?? thread.title }
     #else
-      let label =
+      let spoken =
         covered
         ? thread.title : Self.accessibilityLabel(model: model, thread: thread, accessories: accessories)
+      let label = { spoken }
     #endif
     Button {
       open()
     } label: {
-      // The phone's time is relative to `model.now()`, which nothing announces, so the line is read again
-      // every minute. The Mac draws no time, so there the reading changes nothing.
-      TimelineView(.periodic(from: .now, by: 60)) { _ in
+      DrawsTime {
         HStack(alignment: large ? .top : .center, spacing: metrics.markGap) {
           if !metrics.markTrails {
             MarkSlot { ThreadMark(state: state, acknowledged: true) }.onTitleLine()
@@ -142,7 +141,7 @@ struct SidebarRow: View {
     .padding(.horizontal, min(metrics.fillPadding, 0))
     .accessibilityIdentifier("thread-row")
     .accessibilityValue(covered ? "" : model.threadState(thread).rawValue)
-    .accessibilityLabel(label)
+    .modifier(SpokenLabel(label: label, timed: !covered && SpokenLabel.isTimed(thread, in: model, metrics)))
     #if os(macOS)
       // Listed last to first, so given in reverse; the outer modifier's action is listed before them.
       .accessibilityActions {
@@ -231,6 +230,71 @@ struct SidebarRow: View {
       Task { await model.archiveFromList(thread, archived: archived) }
     }
   #endif
+}
+
+/// A row's line, a card or a heading's time, read again every minute where it draws a time
+/// (`SidebarMetrics.showsTime`): the time is relative to `model.now()`, which nothing announces. Under a
+/// thread it is not, and the list's return reads it at once.
+struct DrawsTime<Content: View>: View {
+  @ViewBuilder let content: () -> Content
+  @Environment(\.sidebarMetrics) private var metrics
+  @Environment(\.listMinute) private var minute
+  @Environment(\.listPresence) private var presence
+
+  var body: some View {
+    if metrics.showsTime {
+      TimelineView(ListMinutes(start: .now, minute: minute, stopped: presence.covered)) { _ in content() }
+    } else {
+      content()
+    }
+  }
+}
+
+/// Every minute from `start`, or `start` alone. One type for both, so what a timeline draws stays the same
+/// view when its minutes stop and go on.
+struct ListMinutes: TimelineSchedule {
+  let start: Date
+  let minute: TimeInterval
+  let stopped: Bool
+
+  func entries(from date: Date, mode: Mode) -> PrefixSequence<PeriodicTimelineSchedule.Entries> {
+    PeriodicTimelineSchedule(from: start, by: minute).entries(from: date, mode: mode)
+      .prefix(stopped ? 1 : .max)
+  }
+}
+
+/// What a row or a card speaks. Where it is `timed` ("Replied 3 min. ago") it is read again every minute,
+/// and nothing that is drawn is.
+struct SpokenLabel: ViewModifier {
+  let label: () -> String
+  let timed: Bool
+  @Environment(\.listMinute) private var minute
+  @State private var readings = 0
+  /// The minutes are counted from here. Counted from the body's own `now`, each reading would start a new
+  /// timeline, whose new date would ask for another reading.
+  @State private var start = Date.now
+
+  /// Whether what the list says of `thread` has a time in it that no drawn one keeps current. The phone's
+  /// words are read with the row or the card, as they were.
+  static func isTimed(
+    _ thread: ConversationThread, in model: WorkspaceModel, _ metrics: SidebarMetrics
+  ) -> Bool {
+    !metrics.showsTime && model.reasonLine(for: thread) != model.reasonLine(for: thread, timed: false)
+  }
+
+  func body(content: Content) -> some View {
+    // Read so that a new minute asks for the words again.
+    _ = readings
+    return content.accessibilityLabel(label()).background {
+      if timed {
+        TimelineView(.periodic(from: start, by: minute)) { context in
+          Color.clear.onChange(of: context.date) { readings += 1 }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+      }
+    }
+  }
 }
 
 /// A mark centred in the marks' column (`SidebarMetrics.markSlot`), which grows with the text as the

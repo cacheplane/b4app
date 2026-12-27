@@ -171,6 +171,14 @@ enum SendRules {
     }
   }
 
+  /// The turn a message made and that ended with this error. Not the turn in the message's way
+  /// (`turn_active`), nor one the runtime may have taken: those have an end of their own to come.
+  static func failedTurn(of error: WorkspaceError) -> String? {
+    guard error.code != .submissionUnknown, error.details?["reason"]?.stringValue != "turn_active"
+    else { return nil }
+    return error.details?["turnId"]?.stringValue
+  }
+
   /// The phone's link was down: nothing left the phone.
   static func notSent(_ error: WorkspaceError) -> Bool {
     error.code == .endpointUnavailable && error.details?["reason"]?.stringValue == "not_connected"
@@ -814,8 +822,29 @@ extension WorkspaceModel {
       if error.code == .staleRuntimeRequest {
         settleAnswer(requestId: id, target: target, quiet: true)
       } else {
-        answerStates[id] = SendRules.control(error, now: now())
+        let state = SendRules.control(error, now: now())
+        // The request may have ended meanwhile, by this very answer if its reply was lost with the link:
+        // its card is gone, and nothing is said.
+        if pendingRequestTargets[id]?.isSameAsk(as: target) == true {
+          refuseAnswer(requestId: id, state, for: error)
+        } else {
+          answerStates[id] = state
+        }
       }
     }
+  }
+
+  /// Keeps on the request why the owner's answer was not taken, and speaks the words its cards draw. No
+  /// view posts them, so however many cards show them they are heard once. An async question's answer is
+  /// sent as a message, which can leave a failed turn whose end is spoken too (`applyToDetail`): of that
+  /// end and the refusal only the first to arrive is.
+  func refuseAnswer(requestId id: String, _ state: ControlState, for error: WorkspaceError) {
+    answerStates[id] = state
+    if let turnId = SendRules.failedTurn(of: error),
+      !announced.insert(Announcement.key(ofTurn: turnId)).inserted
+    {
+      return
+    }
+    announce(state.label)
   }
 }

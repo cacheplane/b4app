@@ -6,9 +6,10 @@ import WorkspaceProtocol
 /// two ends on the phone) and its title under it, on a `surfaceRaised` fill; a zero count is `subtle`.
 /// At accessibility text sizes the tiles stack, each one full-width line: mark, title, count. A tile is
 /// a toggle: pressing it filters the list to its threads, pressing it again shows everything, and at
-/// most one is on. The pressed tile fills with ink and draws its mark and text in `surface`. Pressing
-/// one changes only the list, never the selection. The three are one height at every width and text size.
-/// The sizes are the environment's `sidebarMetrics`.
+/// most one is on. The pressed tile fills with ink and draws its mark and text in `surface`. On the Mac a
+/// tile's fill is a step stronger under the pointer (`TileFill`). Pressing one changes only the list, never
+/// the selection. The three are one height at every width and text size. The sizes are the environment's
+/// `sidebarMetrics`.
 struct SidebarTiles: View {
   let counts: SidebarLayout.Counts
   @Binding var filter: SidebarFilter?
@@ -16,6 +17,8 @@ struct SidebarTiles: View {
   @Environment(\.dynamicTypeSize) private var typeSize
   /// What the text has grown by; 1 on the Mac.
   @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
+  /// The tile the pointer is over.
+  @State private var hovered: SidebarFilter?
 
   init(counts: SidebarLayout.Counts, filter: Binding<SidebarFilter?>) {
     self.counts = counts
@@ -49,17 +52,19 @@ struct SidebarTiles: View {
   private func tile(_ tile: SidebarFilter) -> some View {
     let count = counts[tile]
     let on = filter == tile
-    let shape = RoundedRectangle(cornerRadius: metrics.tileRadius, style: .continuous)
     return Button {
       filter = Self.next(current: filter, pressed: tile)
     } label: {
       face(tile, count: count, on: on)
         .padding(metrics.tilePadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(shape.fill(on ? LLA.Color.ink : LLA.Color.surfaceRaised))
-        .contentShape(shape)
+        .background { TileFill(on: on, hovering: hovered == tile) }
+        .contentShape(TileFill.shape(metrics))
     }
     .buttonStyle(.plain)
+    .onHover { inside in
+      if inside { hovered = tile } else if hovered == tile { hovered = nil }
+    }
     .accessibilityLabel(Self.accessibilityLabel(tile, count: count))
     .accessibilityHint(Self.accessibilityHint(on: on))
     .accessibilityAddTraits(on ? [.isToggle, .isSelected] : .isToggle)
@@ -82,11 +87,9 @@ struct SidebarTiles: View {
       .lineLimit(1)
       .minimumScaleFactor(metrics.tileCountScale)
     let labelFont = LLAFont.sans(metrics.tileLabel)
-    let label = Text(tile.title)
-      .font(labelFont)
+    let label = label(tile, font: labelFont)
       .foregroundStyle(on ? LLA.Color.surface : LLA.Color.muted)
       .lineLimit(1)
-      .minimumScaleFactor(metrics.tileLabelScale)
     if typeSize.isAccessibilitySize {
       HStack(spacing: metrics.markGap) {
         mark
@@ -111,6 +114,25 @@ struct SidebarTiles: View {
           }
         }
         fullLine(labelFont) { label }
+      }
+    }
+  }
+
+  /// A tile's title. Where the metrics give sizes for a narrow tile it is drawn at the first that the widest
+  /// of the three titles fits at, so the three, whose tiles are one width, are one size.
+  @ViewBuilder private func label(_ tile: SidebarFilter, font: Font) -> some View {
+    if metrics.tileLabelNarrow.isEmpty {
+      Text(tile.title).font(font).minimumScaleFactor(metrics.tileLabelScale)
+    } else {
+      ViewThatFits(in: .horizontal) {
+        // The narrow sizes are fixed ones: text that follows the text size is drawn at a whole point.
+        ForEach([font] + metrics.tileLabelNarrow.map { LLAFont.sans(fixed: $0) }, id: \.self) { font in
+          ZStack(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {
+            ForEach(SidebarFilter.allCases, id: \.self) { Text($0.title).hidden() }
+            Text(tile.title)
+          }
+          .font(font)
+        }
       }
     }
   }

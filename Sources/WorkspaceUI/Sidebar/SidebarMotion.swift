@@ -81,10 +81,8 @@ struct Reveal: ViewModifier {
 
   /// How far past an item at rest its drawing can reach.
   nonisolated static let restReach: CGFloat = 24
-  /// How far sideways the clip reaches: the sidebar's gutter, `SidebarRow.sidebarPadding` on the Mac,
-  /// the only place the list is drawn (that constant is the Mac's alone, so the iPhone's build cannot
-  /// name it; `SidebarCardTests` pins the two equal).
-  nonisolated static let sideReach: CGFloat = 12
+  /// How far sideways the clip reaches: the sidebar's gutter on the Mac, the only place the list is drawn.
+  nonisolated static let sideReach = LLA.Metrics.sideMargin
 
   func body(content: Content) -> some View {
     RevealLayout(fraction: fraction) { content }.clipShape(RevealClip(fraction: fraction))

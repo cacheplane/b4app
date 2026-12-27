@@ -28,6 +28,9 @@ struct TaskBadgeLabel: View {
   let badge: TaskBadge
   let glyph: String
 
+  /// How far the dot hangs past the glyph's box, to the right and above.
+  static let dotOverhang = LLA.Metrics.badgeDot / 3
+
   var body: some View {
     switch badge {
     case .running(let count):
@@ -40,7 +43,7 @@ struct TaskBadgeLabel: View {
         .overlay(alignment: .topTrailing) {
           Circle().fill(LLA.Color.danger)
             .frame(width: LLA.Metrics.badgeDot, height: LLA.Metrics.badgeDot)
-            .offset(x: LLA.Metrics.badgeDot / 3, y: -LLA.Metrics.badgeDot / 3)
+            .offset(x: Self.dotOverhang, y: -Self.dotOverhang)
         }
     case .plain:
       Image(systemName: glyph)

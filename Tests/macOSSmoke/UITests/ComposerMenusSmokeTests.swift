@@ -169,8 +169,8 @@ final class ComposerMenusSmokeTests: XCTestCase {
     try requireElement(app.textViews["composer"], in: app)
   }
 
-  /// One look at an element; nil when it is not on screen. Asking whether it exists and then for its value
-  /// is two looks, and one that goes between them fails the test at once.
+  /// One look at an element; nil when it is not on screen, or when more than one matches. Asking whether it
+  /// exists and then for its value is two looks, and one that goes between them fails the test at once.
   @MainActor private func look(_ element: XCUIElement) -> XCUIElementSnapshot? { try? element.snapshot() }
 
   @MainActor private func look(_ id: String, in app: XCUIApplication) -> XCUIElementSnapshot? {
@@ -221,7 +221,7 @@ final class ComposerMenusSmokeTests: XCTestCase {
       if condition(read) { return read }
       guard ContinuousClock.now < deadline else {
         let seen = Self.choices.map { id in
-          guard let element = look(id, in: app) else { return "\(id): not on screen" }
+          guard let element = look(id, in: app) else { return "\(id): not on screen, or several match" }
           return "\(id): label \"\(element.label)\", value \(String(describing: element.value))"
         }
         XCTFail("\(what)\n\(seen.joined(separator: "\n"))")
