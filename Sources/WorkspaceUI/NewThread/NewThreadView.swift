@@ -212,11 +212,12 @@ struct NewThreadView: View {
   private var notice: HostNoticeMessage? { draft.environment.flatMap(model.startNotice(for:)) }
 
   /// On the phone it takes the room the composer leaves. With too little it scrolls there, so the field stays over
-  /// the keyboard, and a tap on it puts the keyboard away, since no empty space is left for that.
+  /// the keyboard, and a tap on it puts the keyboard away, since no empty space is left for that. Why a start
+  /// failed is the newer word: with that under the choices this has only what is left, however little.
   @ViewBuilder private func hostNotice(_ notice: HostNoticeMessage) -> some View {
     #if os(iOS)
       if compact {
-        SharedRoom {
+        SharedRoom(least: draft.statusIsFailure ? 0 : SharedRoom.least) {
           ViewThatFits(in: .vertical) {
             HostNotice(message: notice)
             ScrollView { HostNotice(message: notice) }.tapPutsKeyboardAway(while: focused)

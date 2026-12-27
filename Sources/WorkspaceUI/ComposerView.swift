@@ -16,6 +16,10 @@ struct ComposerView: View {
   private let openWork: Int
   /// The previous draft is display-only while its title leaves the screen.
   private let frozenDraft: String?
+  #if os(iOS)
+    /// What waits for the owner stands over the field too, in one place with what the composer says there.
+    private let docked: DockedCards?
+  #endif
   @FocusState private var focused: Bool
   /// The `/` completions for this thread.
   @State private var slash: SlashController
@@ -28,14 +32,28 @@ struct ComposerView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
   #endif
 
-  init(model: WorkspaceModel, detail: ThreadDetail, frozenDraft: String? = nil) {
-    self.frozenDraft = frozenDraft
-    self.model = model
-    thread = detail.thread
-    activeTurn = detail.activeTurn
-    openWork = detail.openWork
-    _slash = State(initialValue: SlashController(workspace: model, target: .thread(detail.thread.id)))
-  }
+  #if os(iOS)
+    init(
+      model: WorkspaceModel, detail: ThreadDetail, frozenDraft: String? = nil, docked: DockedCards? = nil
+    ) {
+      self.docked = docked
+      self.frozenDraft = frozenDraft
+      self.model = model
+      thread = detail.thread
+      activeTurn = detail.activeTurn
+      openWork = detail.openWork
+      _slash = State(initialValue: SlashController(workspace: model, target: .thread(detail.thread.id)))
+    }
+  #else
+    init(model: WorkspaceModel, detail: ThreadDetail, frozenDraft: String? = nil) {
+      self.frozenDraft = frozenDraft
+      self.model = model
+      thread = detail.thread
+      activeTurn = detail.activeTurn
+      openWork = detail.openWork
+      _slash = State(initialValue: SlashController(workspace: model, target: .thread(detail.thread.id)))
+    }
+  #endif
 
   /// The iPhone's glass cluster (D-288) in place of the field and the picker row: a compact width only.
   private var glass: Bool {
@@ -88,10 +106,21 @@ struct ComposerView: View {
   }
 
   var body: some View {
+    #if os(iOS)
+      // The field first: what stands over it has the room it leaves.
+      VStack(spacing: 0) {
+        overField.layoutPriority(-1)
+        field
+      }
+    #else
+      field
+    #endif
+  }
+
+  /// The field and its choices; on the Mac also what the composer says over them.
+  private var field: some View {
     VStack(alignment: .leading, spacing: LLA.Space.s) {
-      #if os(iOS)
-        overField
-      #else
+      #if os(macOS)
         notices
       #endif
       if glass {
@@ -262,6 +291,7 @@ struct ComposerView: View {
       } detailsOpened: {
         openedDetails += 1
       }
+      .id(ThreadErrorNotice.id)
     }
     relayLines
     if let reason = model.runtimeUnavailableReason(for: thread) {
@@ -283,23 +313,41 @@ struct ComposerView: View {
   }
 
   #if os(iOS)
-    /// All of it in one place, which gives way to the field and scrolls: from the error, its first part, down.
+    /// The requests, then what the composer says, from the error, its first part, down: each scrolls in its share
+    /// of the room, or all of it in one (`OverField`).
     private var overField: some View {
-      Group(subviews: notices) { parts in
-        if !parts.isEmpty {
-          ScrollViewReader { scroll in
-            SharedRoom {
-              ScrollView {
-                VStack(alignment: .leading, spacing: LLA.Space.s) { parts }
-                  .frame(maxWidth: .infinity, alignment: .leading)
+      ScrollViewReader { scroll in
+        OverField {
+          docked
+          Group(subviews: notices) { parts in
+            if !parts.isEmpty {
+              SharedRoom {
+                ScrollView {
+                  VStack(alignment: .leading, spacing: LLA.Space.s) { parts }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    // Inside, so that a card's border is whole.
+                    .padding(.horizontal, LLA.Metrics.margin)
+                    .padding(.top, LLA.Space.s)
+                    .padding(.bottom, 1)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollIndicatorsFlash(trigger: shownError)
               }
-              .scrollBounceBehavior(.basedOnSize)
-              .scrollIndicatorsFlash(trigger: shownError)
-            }
-            .onChange(of: openedDetails) {
-              withAnimation { scroll.scrollTo(ThreadErrorNotice.detailsID, anchor: .top) }
+              .padding(.bottom, -1)
+              .frame(maxWidth: LLA.Metrics.column)
+              .frame(maxWidth: .infinity)
             }
           }
+        }
+        .onChange(of: openedDetails) {
+          withAnimation { scroll.scrollTo(ThreadErrorNotice.detailsID, anchor: .top) }
+        }
+        // A new error is seen, and so is what a new first request asks.
+        .onChange(of: shownError) {
+          if shownError != nil { scroll.scrollTo(ThreadErrorNotice.id, anchor: .top) }
+        }
+        .onChange(of: docked?.requests.first?.id) { _, id in
+          if let id { scroll.scrollTo(id, anchor: .top) }
         }
       }
     }

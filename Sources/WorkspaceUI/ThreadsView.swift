@@ -360,8 +360,37 @@ private struct ThreadDock: View {
   let model: WorkspaceModel
   let detail: ThreadDetail
   var frozenDraft: String? = nil
+
+  /// Pending requests, the continuity banner, and the composer, under the transcript.
+  var body: some View {
+    let docked = DockedCards(
+      model: model, thread: detail.thread, requests: RuntimeRequestList.docked(detail.requests))
+    ThreadControls(
+      prioritizingRecovery: model.lastError != nil
+        && !Remediation.coveredByContinuity(model.lastFailure, continuity: detail.thread.continuity)
+    ) {
+      #if os(iOS)
+        // One place over the field with what the composer says there (`OverField`).
+        ComposerView(model: model, detail: detail, frozenDraft: frozenDraft, docked: docked)
+      #else
+        docked
+        ComposerView(model: model, detail: detail, frozenDraft: frozenDraft)
+      #endif
+    }
+  }
+}
+
+/// What waits for the owner between the transcript and the composer. Its answers are held for a moment whenever
+/// the cards change or something under them moves them (`AnswerHold`), as the thread list holds its cards'.
+struct DockedCards: View {
+  let model: WorkspaceModel
+  let thread: ConversationThread
+  let requests: [RuntimeRequest]
   @Environment(\.requestsRoom) private var requestsRoom
-  private var thread: ConversationThread { detail.thread }
+  @State private var hold = AnswerHoldBox(interval: AnswerHold.interval)
+  /// The change whose hold has run out: set only to draw the cards again with their buttons live.
+  @State private var holdEnded: Date?
+
   #if os(iOS)
     /// The lists of requests are the first to give way (`SharedRoom`), then what the composer says over its field.
     private static let listPriority = -1.0
@@ -369,36 +398,45 @@ private struct ThreadDock: View {
     private static let listPriority = 0.0
   #endif
 
-  /// Pending requests, the continuity banner, and the composer, under the transcript.
   var body: some View {
-    ThreadControls(
-      prioritizingRecovery: model.lastError != nil
-        && !Remediation.coveredByContinuity(model.lastFailure, continuity: detail.thread.continuity)
-    ) {
-      if !RuntimeRequestList.docked(detail.requests).isEmpty {
-        RuntimeRequestList(model: model, requests: RuntimeRequestList.docked(detail.requests))
-          // Reserve the recovery row's height when continuity also needs attention. The requests
-          // already scroll; the composer and recovery actions must still fit the smallest window.
-          // Once the Mac's column has been measured, the list's own cap leaves the banner its height.
-          .frame(
-            maxHeight: thread.continuity == .available || requestsRoom?.cap != nil
-              ? nil : LLA.Metrics.requestsMaxHeight - LLA.Metrics.control - LLA.Space.l
-          )
+    // Codex's async questions, raised over the composer until hidden into its bar.
+    let questions =
+      model.isQuestionCardHidden(threadId: thread.id) ? [] : model.asyncQuestions(threadId: thread.id)
+    Group {
+      if !requests.isEmpty {
+        RuntimeRequestList(model: model, requests: requests)
+          #if os(macOS)
+            // Reserve the recovery row's height when continuity also needs attention. The requests
+            // already scroll; the composer and recovery actions must still fit the smallest window.
+            // Once the column has been measured, the list's own cap leaves the banner its height.
+            .frame(
+              maxHeight: thread.continuity == .available || requestsRoom?.cap != nil
+                ? nil : LLA.Metrics.requestsMaxHeight - LLA.Metrics.control - LLA.Space.l
+            )
+          #endif
           .layoutPriority(Self.listPriority)
         Hairline()
       }
       if thread.continuity != .available {
         ContinuityBanner(model: model, thread: thread)
       }
-      // Codex's async questions, raised over the composer until hidden into its bar.
-      if !model.asyncQuestions(threadId: thread.id).isEmpty, !model.isQuestionCardHidden(threadId: thread.id)
-      {
+      if !questions.isEmpty {
         AsyncQuestionCard(model: model, threadId: thread.id).layoutPriority(Self.listPriority)
       }
-      ComposerView(model: model, detail: detail, frozenDraft: frozenDraft)
     }
+    .environment(\.answersHeld, held(questions))
+    .redraws(atEndOf: hold, ended: $holdEnded)
   }
 
+  private func held(_ questions: [RuntimeRequest]) -> Bool {
+    _ = holdEnded
+    let all = requests + questions
+    hold.note(
+      .docked(
+        all, answers: all.map { model.shownAnswerState(requestId: $0.id)?.label },
+        continuity: thread.continuity, error: model.lastError))
+    return hold.holds
+  }
 }
 
 /// Reserve the controls' bounded ideal height before the flexible transcript takes the rest.

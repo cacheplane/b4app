@@ -652,6 +652,13 @@ struct LayoutApp: App {
           deviceId: "mac-1", name: "Fixture Mac", online: notice != "host-offline",
           lastSeenAt: Timestamp.string(from: Date().addingTimeInterval(-120)))
       ]))
+    listen("mac-offline") {
+      socket.deliver(
+        .presence(hosts: [
+          RelayHostPresence(
+            deviceId: "mac-1", name: "Fixture Mac", online: false, lastSeenAt: Timestamp.now())
+        ]))
+    }
     // The fake Mac answers a relayed Stop with the named rows `stopping`, as the Mac's reply does, and an
     // answer to a request, or a new thread's start, as `LAYOUT_ANSWER` says.
     Task { [store, mac] in
@@ -891,19 +898,32 @@ extension LayoutApp {
       }
     }
     let asked = now.addingTimeInterval(-60 * threads[0].minutes)
-    return rows + [
+    rows.append(
       approval(
         thread: "thread-1", at: asked, seq: 1100 + rows.count, payload: FakeMac.loginTests(long: false),
-        from: changes)
-    ]
+        from: changes))
+    if ProcessInfo.processInfo.environment["LAYOUT_SECOND_ASK"] == "1" {
+      rows.append(
+        approval(
+          "-second", thread: "thread-1", at: asked.addingTimeInterval(1), seq: 1100 + rows.count,
+          payload: [
+            "answerable": true,
+            "request": [
+              "command": "git push --force origin main", "cwd": "/Users/dev/app",
+              "reason": "Replace the branch.",
+            ],
+          ], from: changes))
+    }
+    return rows
   }
 
   /// An approval on one of the "states" screen's threads, with the fixture's payload unless given one.
   fileprivate static func approval(
-    thread: String, at: Date = Date(), seq: Int, payload: JSONValue? = nil, from changes: [SyncChange]
+    _ suffix: String = "", thread: String, at: Date = Date(), seq: Int, payload: JSONValue? = nil,
+    from changes: [SyncChange]
   ) -> StoredChange {
     var value = changes[8].value!.objectValue!
-    let id = "state-approval-\(thread)"
+    let id = "state-approval-\(thread)\(suffix)"
     value["id"] = .string(id)
     value["nativeRequestId"] = .string("native-\(id)")
     value["threadId"] = .string(thread)

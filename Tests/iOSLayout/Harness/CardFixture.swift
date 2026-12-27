@@ -23,7 +23,7 @@ import WorkspaceUI
         .reply(id: id, error: RelayWireError(.internalError, "The agent is not running.")))
       return
     }
-    let threadId = requestId.replacing("state-approval-", with: "").replacing(
+    let threadId = requestId.replacing("state-approval-", with: "").replacing("-second", with: "").replacing(
       "state-question", with: "thread-2")
     let request = RuntimeRequest(
       id: requestId, nativeRequestId: "native-\(requestId)", threadId: threadId, adapterGeneration: 1,

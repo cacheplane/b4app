@@ -154,6 +154,7 @@
         return read?() as? String
       }
       var frame: CGRect? { object.accessibilityFrame?() }
+      var enabled: Bool { object.isAccessibilityEnabled?() ?? false }
       var children: [Element] {
         ((object.accessibilityChildren?() ?? nil) ?? []).map { Element(object: $0 as AnyObject) }
       }

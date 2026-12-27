@@ -12,7 +12,8 @@ struct ThreadErrorNotice: View {
   /// The details have just opened: in a small room they may be out of sight.
   var detailsOpened: () -> Void = {}
   @State var detailsExpanded = false
-  /// The Details row, to scroll to.
+  /// The whole notice, and its Details row, to scroll to.
+  static let id = "recovery-notice"
   static let detailsID = "recovery-details"
 
   #if os(iOS)

@@ -41,21 +41,33 @@ extension EnvironmentValues {
   @Entry var requestsRoom: RequestsRoom?
 }
 
+extension EnvironmentValues {
+  /// The answers of the cards docked over a thread's composer wait: something there has just changed (`AnswerHold`).
+  @Entry var answersHeld = false
+}
+
 extension View {
   /// A scroll view docked under the transcript: as tall as its content up to its cap. On iOS it also gives way
-  /// to the message field (`SharedRoom`).
-  func dockedList(_ part: RequestsRoom.Part) -> some View { modifier(DockedList(part: part)) }
+  /// to the message field (`SharedRoom`). It goes to its top when `first`, its first request, is another one: what
+  /// a request asks is seen before its buttons.
+  func dockedList(_ part: RequestsRoom.Part, first: String?) -> some View {
+    modifier(DockedList(part: part, first: first))
+  }
 }
 
 private struct DockedList: ViewModifier {
   let part: RequestsRoom.Part
+  let first: String?
   @Environment(\.requestsRoom) private var room
+  @State private var position = ScrollPosition(edge: .top)
 
   func body(content: Content) -> some View {
+    let list = content.scrollPosition($position)
+      .onChange(of: first) { position.scrollTo(edge: .top) }
     #if os(iOS)
-      SharedRoom(most: RequestsHeight.most) { content }
+      SharedRoom(most: RequestsHeight.most) { list }
     #else
-      content
+      list
         .frame(maxHeight: room?.cap ?? RequestsHeight.most)
         .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { room?.measured(part, $0) }

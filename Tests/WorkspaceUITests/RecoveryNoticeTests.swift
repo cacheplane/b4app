@@ -80,6 +80,44 @@ import WorkspaceProtocol
     #expect(heights(in: 60 + 100 + least) == [least, 100])
   }
 
+  /// The parts over a thread's field share its room while their least heights fit in it. In less they are whole in
+  /// one scroll as tall as the room, and the field is never pushed.
+  @Test func partsThatCannotShareTheRoomAreInOneScroll() {
+    let least = SharedRoom.least
+    func heights(in room: CGFloat) -> [CGFloat] {
+      let seen = Seen()
+      seen.heights = [0, 0, 0, 0]
+      func measured(_ index: Int, _ view: some View) -> some View {
+        view.onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { seen.heights[index] = $0 }
+      }
+      let host = SnapshotWindow(
+        rootView: VStack(spacing: 0) {
+          measured(
+            0,
+            OverField {
+              measured(1, SharedRoom(most: 240) { ScrollView { Color.red.frame(height: 400) } })
+                .layoutPriority(-1)
+              Color.green.frame(height: 30)
+              measured(2, SharedRoom { ScrollView { Color.red.frame(height: 160) } })
+            }
+          ).layoutPriority(-1)
+          measured(3, Color.blue.frame(height: 60))
+        }
+        .frame(width: 343, height: room).ignoresSafeArea(), size: CGSize(width: 343, height: room))
+      defer { host.close() }
+      for _ in 0..<4 { turn() }
+      return seen.heights
+    }
+    #expect(heights(in: 700) == [430, 240, 160, 60])
+    #expect(heights(in: 60 + 300) == [300, 110, 160, 60])
+    #expect(heights(in: 60 + 30 + 2 * least) == [30 + 2 * least, least, least, 60])
+    // One point less than their least heights take.
+    #expect(heights(in: 60 + 29 + 2 * least) == [29 + 2 * least, 400, 160, 60])
+    #expect(heights(in: 60 + least) == [least, 400, 160, 60])
+  }
+
+  private func turn() { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+
   @MainActor private final class Seen { var heights: [CGFloat] = [0, 0] }
 
   @Test(arguments: [CGFloat(340), 640], [false, true])

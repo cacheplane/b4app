@@ -28,7 +28,7 @@ struct RuntimeRequestList: View {
       .frame(maxWidth: LLA.Metrics.column)
       .frame(maxWidth: .infinity)
     }
-    .dockedList(.requests)
+    .dockedList(.requests, first: requests.first?.id)
     .accessibilityIdentifier("runtime-requests")
   }
 }
@@ -38,6 +38,7 @@ struct RuntimeRequestList: View {
 struct RuntimeRequestCard: View {
   @Bindable var model: WorkspaceModel
   let request: RuntimeRequest
+  @Environment(\.answersHeld) private var held
   @State private var answers: [String: String] = [:]
   /// The options ticked in each question that takes several, by question id.
   @State private var chosen: [String: Set<Int>] = [:]  // ticked options by position, per question
@@ -96,7 +97,7 @@ struct RuntimeRequestCard: View {
             }
           }
           .padding(.top, LLA.Space.xs)
-          .disabled(!model.canAnswer(request))
+          .disabled(held || !model.canAnswer(request))
           answerState
         } else {
           Text("This request type cannot be answered here and was declined automatically.").llaCaption()
@@ -122,7 +123,7 @@ struct RuntimeRequestCard: View {
             HStack { ForEach(choices) { choiceButton($0) } }
             VStack(alignment: .leading) { ForEach(choices) { choiceButton($0) } }
           }
-          .disabled(!model.canAnswer(request))
+          .disabled(held || !model.canAnswer(request))
           if model.saysAccessIsUnverified(request) {
             Text("Saved request. Your Mac must verify access before you can respond.").llaCaption()
           }
@@ -202,7 +203,7 @@ struct RuntimeRequestCard: View {
       Task { await model.answer(requestId: request.id, answers: payload) }
     }
     .buttonStyle(.llaPrimary)
-    .disabled(!model.canAnswer(request) || answerPayload(list).isEmpty)
+    .disabled(held || !model.canAnswer(request) || answerPayload(list).isEmpty)
     answerState
   }
 
