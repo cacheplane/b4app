@@ -78,11 +78,28 @@ final class CardAnswerLayoutTests: XCTestCase {
     XCTAssertTrue(condition(), what, file: file, line: line)
   }
 
-  /// Waits until both of the approval's answers can be pressed.
+  /// Read the approval's marks together. Separate queries can straddle a change to the answers and
+  /// each makes the app walk the whole accessibility tree. Never keep a snapshot across a poll or a tap.
+  @MainActor private func approvalMarks(_ app: XCUIApplication) -> [XCUIElementSnapshot] {
+    guard let screen = try? app.snapshot() else { return [] }
+    var marks: [XCUIElementSnapshot] = []
+    func walk(_ element: XCUIElementSnapshot) {
+      if element.identifier == "fixture.card-button", element.label.hasSuffix(", " + Self.approve) {
+        marks.append(element)
+      }
+      element.children.forEach(walk)
+    }
+    walk(screen)
+    return marks
+  }
+
+  /// Both answers must be enabled in the same screen.
   @MainActor private func waitForLiveAnswers(_ app: XCUIApplication) {
     wait("The answers did not come alive") {
-      button(app, "Allow once").exists && isEnabled(button(app, "Allow once"))
-        && isEnabled(button(app, "Deny"))
+      let marks = approvalMarks(app)
+      return ["Allow once", "Deny"].allSatisfy { title in
+        marks.contains { $0.label == title + ", " + Self.approve && $0.value as? String == "enabled" }
+      }
     }
   }
 
@@ -96,11 +113,14 @@ final class CardAnswerLayoutTests: XCTestCase {
     }
   }
 
-  @MainActor private func shot(_ app: XCUIApplication, _ name: String) {
-    let attachment = XCTAttachment(screenshot: app.screenshot())
+  @discardableResult
+  @MainActor private func shot(_ app: XCUIApplication, _ name: String) -> XCUIScreenshot {
+    let screen = app.screenshot()
+    let attachment = XCTAttachment(screenshot: screen)
     attachment.name = name
     attachment.lifetime = .keepAlways
     add(attachment)
+    return screen
   }
 
   @MainActor private func post(_ name: String) {
@@ -163,14 +183,14 @@ final class CardAnswerLayoutTests: XCTestCase {
   @MainActor func testACardSaysWhatIsAsked() {
     let app = launch()
     waitForLiveAnswers(app)
-    shot(app, "asking")
+    let screen = shot(app, "asking")
     let label = card(app, Self.approve).label
     XCTAssertTrue(label.contains("Run the login tests."), label)
     XCTAssertTrue(label.contains(Self.command), label)
     XCTAssertTrue(label.contains("in /Users/dev/app"), label)
     let allow = button(app, "Allow once").frame
     let deny = button(app, "Deny").frame
-    let card = drawnCard(app.screenshot(), in: card(app, Self.approve).frame)
+    let card = drawnCard(screen, in: card(app, Self.approve).frame)
     XCTAssertEqual(buttons(app).count, 2)
     XCTAssertEqual(allow.height, 44, accuracy: 0.5)
     XCTAssertEqual(deny.height, 44, accuracy: 0.5)
@@ -197,7 +217,8 @@ final class CardAnswerLayoutTests: XCTestCase {
     let app = launch(textSize: "UICTContentSizeCategoryAccessibilityXXXL")
     // The command does not fit at this size, so the card offers Review.
     wait("Review and Deny are not shown") {
-      buttons(app).count == 2 && button(app, "Review").exists && button(app, "Deny").exists
+      let labels = approvalMarks(app).map(\.label)
+      return labels.count == 2 && Set(labels) == ["Review, " + Self.approve, "Deny, " + Self.approve]
     }
     for _ in 0..<4 where card(app, Self.approve).frame.maxY > app.buttons["new-thread-dock"].frame.minY - 40 {
       let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
