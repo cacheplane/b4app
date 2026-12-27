@@ -240,11 +240,11 @@
       defer { screen.close() }
       let new = try Face("new-thread-toolbar", in: screen)
       let rest = try new.drawn(in: screen)
-      // The application gives the press to its monitors, the last of which keeps it from the button.
+      // The application gives the press to its monitors, and the window keeps it from the button.
       let held = try await Self.held(new, in: screen) {
-        let last = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { _ in nil }
-        (try? Self.mouse(.leftMouseDown, on: new, in: screen)).map(NSApp.sendEvent)
-        last.map(NSEvent.removeMonitor)
+        screen.window.droppingPresses {
+          (try? Self.mouse(.leftMouseDown, on: new, in: screen)).map(NSApp.sendEvent)
+        }
       }
       let tile = try Self.heldTile(in: screen)
       #expect(tile.ink.red > rest.ink.red + 30, "\(tile)")

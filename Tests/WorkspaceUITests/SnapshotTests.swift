@@ -238,6 +238,15 @@ struct SnapshotShell: View {
 /// as AppKit does to a titled window; and with a `scale`, SwiftUI snaps its glyphs and frames to those pixels
 /// and not the screen's.
 private final class BackgroundWindow: NSWindow {
+  /// Drops a press the application hands to this window, so no control follows it. The application's
+  /// monitors have all seen it by then; a monitor that stopped it could be called before the others.
+  var dropsPresses = false
+
+  override func sendEvent(_ event: NSEvent) {
+    if dropsPresses, event.type == .leftMouseDown { return }
+    super.sendEvent(event)
+  }
+
   /// The pixels a point has here; nil for the screen's own.
   var scale: CGFloat?
   override var backingScaleFactor: CGFloat { scale ?? super.backingScaleFactor }
@@ -278,6 +287,14 @@ private final class BackgroundWindow: NSWindow {
     window.setFrameOrigin(NSPoint(x: 0, y: 0))
     window.orderFrontRegardless()
     window.layoutIfNeeded()
+  }
+
+  /// Runs `body` with a press sent through the application reaching its monitors and no control.
+  func droppingPresses(_ body: () -> Void) {
+    let window = window as? BackgroundWindow
+    window?.dropsPresses = true
+    body()
+    window?.dropsPresses = false
   }
 
   var appearance: NSAppearance? {
