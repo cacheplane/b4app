@@ -8,6 +8,19 @@ import WorkspaceProtocol
 
 /// A single linked account exercises both the A5 event writer and A6 receipt writer.
 enum ProtocolOperationTests {
+  @Test static func passiveObservationRespectsRetryAfterAndStopsAtItsLimit() {
+    let retry = AgentProtocolTransportError.http(status: 503, retryAfter: .seconds(1))
+    let excessive = AgentProtocolTransportError.http(status: 503, retryAfter: .seconds(6))
+    let denied = AgentProtocolRESTFailure(status: 403, diagnostic: .permissionDenied)
+    #expect(SessionService.reconnectDelay(for: retry, attempt: 0) == .seconds(1))
+    #expect(SessionService.reconnectDelay(for: retry, attempt: 6) == .seconds(2))
+    #expect(SessionService.reconnectDelay(for: retry, attempt: 7) == nil)
+    #expect(SessionService.reconnectDelay(for: excessive, attempt: 0) == nil)
+    #expect(SessionService.reconnectDelay(for: denied, attempt: 0) == nil)
+    #expect(
+      SessionService.reconnectDelay(for: AgentProtocolTransportError.http(status: 401), attempt: 0) == nil)
+  }
+
   static func verifyCoordinator(in scope: AccountScope, finishFirst: Bool) async throws {
     let peer = OperationPeer()
     let id = UUID().uuidString.lowercased()
@@ -140,6 +153,19 @@ enum ProtocolOperationTests {
     #expect(recovered.turn.id == started.turn.id)
     #expect(await peer.commands.count == 1)
     #expect(await peer.observations == observations + 1)
+    // On the next disconnect both the replacement snapshot and subscription return 503.
+    // Leave the thread open. Only the passive observer can restore the same owner.
+    await peer.disconnect(owner: owner, refuseRead: .http(status: 503), refuseSubscription: true)
+    let deadline503 = ContinuousClock.now + .seconds(10)
+    while await peer.observations == observations + 1 && ContinuousClock.now < deadline503 {
+      if await sessions.protocolObservers[Data(id.utf8)] == nil { break }
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(await peer.observations == observations + 2)
+    await owner.waitForSubscription()
+    #expect(owner.image?.recovery?.run?.phase == .running)
+    #expect(await peer.commands.count == 1)
+    #expect(await peer.cancelled.isEmpty)
     // A long stream can starve thread snapshots while exact Run control is still available.
     await peer.setHead(.unreadable)
     let reads = await peer.threadReads
@@ -175,6 +201,21 @@ enum ProtocolOperationTests {
     #expect(await peer.creations.count == 3)
     #expect(await peer.cancelled.map { $0.uuidString.lowercased() } == [peer.runID])
     #expect(await peer.commands.count == 1)
+
+    // Closing the conversation during backoff cancels the observer before any further GET.
+    let subscription = await sessions.protocolConversations[Data(id.utf8)]
+    let observer = try #require(subscription?.task)
+    let priorReads = await peer.threadReads
+    await peer.disconnect(owner: owner, refuseRead: .http(status: 503, retryAfter: .seconds(5)))
+    let refusalDeadline = ContinuousClock.now + .seconds(10)
+    while await peer.threadReads == priorReads && ContinuousClock.now < refusalDeadline {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(await peer.threadReads == priorReads + 1)
+    await sessions.closeProtocolConversation(Data(id.utf8))
+    await observer.value
+    #expect(observer.isCancelled)
+    #expect(await peer.threadReads == priorReads + 1)
   }
 
   static func verifyBusyStarts(in scope: AccountScope) async throws {
@@ -486,9 +527,26 @@ private actor OperationPeer: ProtocolRecoveryTransport {
 
   var observations = 0
   private var disconnectStream: (@Sendable () -> Void)?
-  func disconnect() { disconnectStream?() }
+  private weak var outageOwner: ProtocolConversation?
+  private var refuseRead: AgentProtocolTransportError?
+  private var refuseSubscription = false
+
+  func disconnect(
+    owner: ProtocolConversation? = nil, refuseRead: AgentProtocolTransportError? = nil,
+    refuseSubscription: Bool = false
+  ) {
+    outageOwner = owner
+    self.refuseRead = refuseRead
+    self.refuseSubscription = refuseSubscription
+    disconnectStream?()
+  }
 
   func observe(threadID: String, body: AgentProtocol.Value) async throws -> AgentProtocolClient.Observation {
+    if refuseSubscription {
+      #expect(refuseRead == nil)
+      refuseSubscription = false
+      throw AgentProtocolRESTFailure(status: 503, diagnostic: .storageUnavailable)
+    }
     guard mayObserve else { throw AgentProtocolTransportError.invalidResponse }
     #expect(body["b4"]?["generation"] == .string(generation))
     #expect(body["channels"] == .array([.string("messages"), .string("input"), .string("lifecycle")]))
@@ -629,6 +687,11 @@ private actor OperationPeer: ProtocolRecoveryTransport {
 
   func thread(id: UUID) async throws -> AgentProtocol.Thread {
     threadReads += 1
+    // Don't consume the simulated outage on a liveness read while the owner is still subscribed.
+    if let refuseRead, outageOwner?.image == nil {
+      self.refuseRead = nil
+      throw refuseRead
+    }
     guard head != .unreadable else { throw AgentProtocolTransportError.invalidResponse }
     let generation = head == .stale ? UUID().uuidString.lowercased() : self.generation
     let summary: String
