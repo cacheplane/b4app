@@ -2,7 +2,7 @@
 
 Checked on a Mac running macOS 26.5, against the layout harness on one Simulator, an iPhone 17 Pro on iOS 26.5. No iPhone, live provider or hub was involved, and neither app was launched. A 667 pt phone is an estimate: `LAYOUT_SHORTER=82` and `LAYOUT_WIDTH=375` (D-363). The room of a phone on its side is one too, `LAYOUT_SHORTER=283`; it was also looked at once on its side, by a temporary change to the harness that is not committed.
 
-This record is for d7d18b98, with main merged up to 76f00091. It replaces the ones written for the first two versions. Rows that name an earlier commit were run on that one.
+This record is for 22693ddf, with main merged up to 75654086. It replaces the ones written for the first two versions. Rows that name an earlier commit were run on that one.
 
 **Correction.** The checks "the field is over the keyboard" behind those two records were 44 pt too lax: the keyboard's own frame leaves out the bar of suggestions over its keys. They passed with a field partly covered. Every check now takes the top of that bar.
 
@@ -38,8 +38,8 @@ With all of it in one scroll but no share kept from a long draft (dbf1fe62's sou
 | The same with `FieldFirst` | passed |
 | `ErrorNoticeTests/testALongDraftAloneIsAsTallAsItWas`' measure, on main's sources at 76f00091 | 179.7 pt on both phones |
 | `./Scripts/test-ios-layout.sh --without-building`, once on dbf1fe62 in three turns: `ErrorNoticeTests` (14), `BannerLayoutTests` (3), `GlassComposerTests` (13), `CardAnswerLayoutTests` (24), `TabStripTests` (11), `TabSwipeTests` (3), `BackgroundPageTests` (16) | 84 of 84 passed, none skipped |
-| `./Scripts/test-ios-layout.sh --without-building`, once on d7d18b98 in two turns: `ErrorNoticeTests` (16), `TabStripTests` (11), `GlassComposerTests` (13), `CardAnswerLayoutTests` (24) | 64 of 64 passed, none skipped |
-| `./Scripts/test-swift.sh --filter` with the changed views' suites and the Mac's docked requests (`RecoveryNoticeTests`, `DockedAnswerHoldTests`, `RequestsHeightTests`, `MacShellTests` and the composer's, new thread's, questions' and cards'), on d7d18b98 | 409 tests in 48 suites passed |
+| `./Scripts/test-ios-layout.sh --without-building`, on 22693ddf in two turns, and before it on d7d18b98: `ErrorNoticeTests` (16), `TabStripTests` (11), `GlassComposerTests` (13), `CardAnswerLayoutTests` (24) | 64 of 64 passed both times, none skipped |
+| `./Scripts/test-swift.sh --filter` with the changed views' suites and the Mac's docked requests (`RecoveryNoticeTests`, `DockedAnswerHoldTests`, `RequestsHeightTests`, `MacShellTests` and the composer's, new thread's, questions' and cards'), on 22693ddf | 420 tests in 48 suites passed |
 | `swift format lint --strict --recursive Sources Tests Apps Package.swift` | nothing printed |
 
 - **Where there is room nothing moves.** At the default size the thread's notice has the frame it had (y 319.5, 160 pt tall). With no error a long draft at the largest size is 179.7 pt tall, as on main at 76f00091, on this phone and on one 82 pt shorter.
