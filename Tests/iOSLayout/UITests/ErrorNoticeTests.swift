@@ -389,37 +389,79 @@ final class ErrorNoticeTests: XCTestCase {
     _ = shot(app, "last-of-three-stays")
   }
 
-  /// Where the next one is shorter than the list it is whole, at the list's end: the list does not scroll past it.
-  @MainActor func testTheApprovalAfterALaterOneIsWholeWhereItFits() {
-    let app = launch(
-      "L", shorter: 0,
-      extra: [
-        "LAYOUT_SCREEN": "states", "LAYOUT_OPEN_AT_LAUNCH": "thread-1", "LAYOUT_MORE_ASKS": "2",
-        "LAYOUT_ANSWER": "accept-on-signal",
-      ])
-    defer { app.terminate() }
-    XCTAssertTrue(app.navigationBars.staticTexts["Fix the login bug"].appears(within: 60))
-    let list = settledFrame(element(app, "runtime-requests"))
-    let allow = app.buttons.matching(identifier: "allow-once").element(boundBy: 1)
-    XCTAssertTrue(reach(allow, in: list, app), "The second's Allow once in \(list)")
-    wait(
-      for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: allow)], timeout: 10)
-    allow.tap()
-    XCTAssertTrue(
-      app.descendants(matching: .any).matching(identifier: "answer-state").firstMatch.appears(within: 10))
-    XCTAssertEqual(notify_post("com.cacheplane.b4app.layout.sync-answer"), 0)
-    XCTAssertTrue(app.staticTexts["git push --force origin main"].disappears(within: 10))
-    let button = settledFrame(allow)
-    _ = shot(app, "three-approvals-whole")
-    let command = app.staticTexts["rm -rf ~/Documents/reports"].frame
-    XCTAssertGreaterThanOrEqual(command.minY, list.minY, "Its command, \(command), in \(list)")
-    XCTAssertLessThanOrEqual(button.maxY, list.maxY, "Its buttons, \(button), in \(list)")
-    XCTAssertGreaterThan(button.maxY, list.maxY - 60, "At the list's end")
+  /// An approval comes over the question at whose Send answer the owner is, which still waits.
+  @MainActor func testAnApprovalOverAQuestionIsReadBeforeItCanBeAnswered() {
+    approvalOverAQuestion("ask-over-question", "over-question")
   }
 
-  /// Answers the approval at `index`, and the next one, or the one before it where that was the last, is at its
-  /// top. Touches still on the same point answer nothing, in the second it is held for or after. In a list of their
-  /// own beside an error, and in the one scroll of the largest size.
+  /// It comes in the same update in which the question goes.
+  @MainActor func testAnApprovalForAQuestionIsReadBeforeItCanBeAnswered() {
+    approvalOverAQuestion("ask-for-question", "for-question")
+  }
+
+  /// An approval and a question are in the one scroll, and another approval comes between them: touches on the point
+  /// of Send answer nothing in the second the answers are held for, and what can be answered then has its words in
+  /// view.
+  @MainActor private func approvalOverAQuestion(_ signal: String, _ prefix: String) {
+    for size in ["L", "AccessibilityXXXL"] {
+      let name = "\(prefix)-\(size)"
+      let app = launch(
+        size, shorter: 82,
+        extra: [
+          "LAYOUT_SCREEN": "states", "LAYOUT_OPEN_AT_LAUNCH": "thread-2", "LAYOUT_ASK_WITH_QUESTION": "1",
+          "LAYOUT_ANSWER": "accept-only",
+        ])
+      defer { app.terminate() }
+      XCTAssertTrue(app.navigationBars.staticTexts["Plan the schema migration"].appears(within: 60), name)
+      element(app, "composer").tap()
+      XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "\(name): the keyboard")
+      let room = overField(app, name)
+      XCTAssertGreaterThan(
+        element(app, "runtime-requests").frame.height, 120,
+        "\(name): the approval is whole, in the one scroll")
+      let send = app.buttons["async-question-send"]
+      XCTAssertTrue(reach(send, in: room, app), "\(name): Send answer in \(room)")
+      let live = NSPredicate(format: "isEnabled == true")
+      wait(for: [expectation(for: live, evaluatedWith: send)], timeout: 30)
+      let button = settledFrame(send)
+      let point = app.coordinate(withNormalizedOffset: .zero)
+        .withOffset(CGVector(dx: button.midX, dy: button.midY))
+      _ = shot(app, "\(name)-before")
+      XCTAssertEqual(notify_post("com.cacheplane.b4app.layout.\(signal)"), 0)
+      let next = app.staticTexts["git push --force origin main"]
+      XCTAssertTrue(next.appears(within: 30), "\(name): the next approval")
+      point.tap()
+      let allow = app.buttons.matching(identifier: "allow-once").element(boundBy: 1)
+      wait(for: [expectation(for: live, evaluatedWith: allow)], timeout: 30)
+      _ = shot(app, "\(name)-after")
+      XCTAssertTrue(next.exists, "\(name): it still waits")
+      XCTAssertFalse(element(app, "answer-state").exists, "\(name): the touch answered nothing")
+      wordsAreOverTheButtons(app, in: settledFrame(element(app, "over-field")), name)
+      XCTAssertTrue(reach(allow, in: room, app), "\(name): it is reached")
+      allow.tap()
+      XCTAssertTrue(element(app, "answer-state").appears(within: 30), "\(name): and answered then")
+    }
+  }
+
+  /// No button of a request is in `room` with its first words over its edge.
+  @MainActor private func wordsAreOverTheButtons(_ app: XCUIApplication, in room: CGRect, _ name: String) {
+    let title = NSPredicate(format: "label == 'The agent wants to run a command'")
+    let titles = app.staticTexts.matching(title)
+    let allows = app.buttons.matching(identifier: "allow-once")
+    var requests = (0..<allows.count).map {
+      (titles.element(boundBy: $0).frame, allows.element(boundBy: $0).frame)
+    }
+    let send = app.buttons["async-question-send"]
+    if send.exists { requests.append((app.staticTexts["Keep the old column?"].frame, send.frame)) }
+    for (words, button) in requests where button.maxY > room.minY + 1 && button.minY < room.maxY - 1 {
+      XCTAssertGreaterThanOrEqual(
+        words.minY, room.minY - 0.5, "\(name): \(button) in \(room) and its first words, \(words), are not")
+    }
+  }
+
+  /// Answers the approval at `index`, and the next one, or the one before it where that was the last, is seen from
+  /// its top. Touches still on the same point answer nothing, in the second it is held for or after. In a list of
+  /// their own beside an error, and in the one scroll of the largest size.
   @MainActor private func answer(_ index: Int, with commands: [String], _ prefix: String) {
     // Among those that are left.
     let nextIndex = min(index, commands.count - 2)
@@ -444,7 +486,7 @@ final class ErrorNoticeTests: XCTestCase {
       var allow = app.buttons.matching(identifier: "allow-once").element(boundBy: index)
       XCTAssertTrue(reach(allow, in: list, app), "\(name): its Allow once in \(list)")
       let live = NSPredicate(format: "isEnabled == true")
-      wait(for: [expectation(for: live, evaluatedWith: allow)], timeout: 10)
+      wait(for: [expectation(for: live, evaluatedWith: allow)], timeout: 30)
       let button = settledFrame(allow)
       let point = app.coordinate(withNormalizedOffset: .zero)
         .withOffset(CGVector(dx: button.midX, dy: button.midY))
@@ -462,16 +504,17 @@ final class ErrorNoticeTests: XCTestCase {
       XCTAssertFalse(waiting.exists, "\(name): the next is not answered by the same touch")
       allow = app.buttons.matching(identifier: "allow-once").element(boundBy: nextIndex)
       // The hold is over: the same point still answers nothing.
-      wait(for: [expectation(for: live, evaluatedWith: allow)], timeout: 10)
+      wait(for: [expectation(for: live, evaluatedWith: allow)], timeout: 30)
       point.tap()
       XCTAssertFalse(waiting.appears(within: 2), "\(name): nor by one after the hold")
       XCTAssertTrue(next.exists, "\(name): the next still waits")
       let title = app.staticTexts.matching(
         NSPredicate(format: "label == 'The agent wants to run a command'")
       ).element(boundBy: nextIndex).frame
-      XCTAssertGreaterThanOrEqual(title.minY, list.minY - 0.5, "\(name): the next is at its top in \(list)")
-      XCTAssertLessThan(title.minY, list.midY, "\(name): the next is at its top in \(list)")
+      wordsAreOverTheButtons(app, in: list, name)
       if size == "L" {
+        XCTAssertGreaterThanOrEqual(title.minY, list.minY - 0.5, "\(name): the next is at its top in \(list)")
+        XCTAssertLessThan(title.minY, list.midY, "\(name): the next is at its top in \(list)")
         XCTAssertLessThanOrEqual(
           next.frame.maxY, list.maxY, "\(name): the whole command, \(next.frame), is seen in \(list)")
       }

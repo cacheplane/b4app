@@ -17,7 +17,7 @@ struct RuntimeRequestList: View {
   }
 
   var body: some View {
-    DockedList(part: .requests, ids: requests.map(\.id)) {
+    DockedList(part: .requests) {
       VStack(alignment: .leading, spacing: LLA.Space.m) {
         ForEach(requests) { request in
           RuntimeRequestCard(model: model, request: request).dockedRequest(request.id)

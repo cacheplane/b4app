@@ -73,9 +73,6 @@ struct FieldFirst: Layout {
 /// one scroll as tall as the room, however little (a phone on its side), so the field is never pushed. The same
 /// views stand in both, so what the owner has typed in a request stays.
 struct OverField<Content: View>: View {
-  /// The docked requests, then Codex's questions (`DockedScroll`).
-  let requests: [String]
-  let questions: [String]
   @ViewBuilder let content: Content
   /// What the field leaves. It does not depend on what is drawn here: the field comes first.
   @State private var room: CGFloat?
@@ -84,7 +81,7 @@ struct OverField<Content: View>: View {
 
   var body: some View {
     SharedRoom(least: 0) {
-      DockedScroll(lists: [requests, questions]) {
+      DockedScroll {
         PartsInRoom(room: room) { VStack(spacing: 0) { content } }
       }
       .scrollBounceBehavior(.basedOnSize)

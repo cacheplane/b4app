@@ -77,6 +77,13 @@ import WorkspaceUI
     sync([Self.update("runtimeRequests", "state-approval-thread-1", "state", "resolved", seq: 1420), next])
   }
 
+  /// Another approval comes to thread-2 while its question waits, or in the same update in which that is answered.
+  func askOverQuestion(_ next: StoredChange, answered: Bool) {
+    sync(
+      (answered ? [Self.update("runtimeRequests", "state-question", "state", "resolved", seq: 1430)] : [])
+        + [next])
+  }
+
   /// The sequence of the last `ask` or `touch`: a change is applied only over older ones.
   private static var asks = 1500
 

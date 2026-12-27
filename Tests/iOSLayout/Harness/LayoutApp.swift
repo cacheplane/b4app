@@ -41,6 +41,7 @@ struct LayoutApp: App {
   private let raiseApproval: (_ long: Bool) -> Void
   /// What thread-1 asks next, once `replace-ask` says.
   private let nextAsk: StoredChange
+  private let askOverQuestion: StoredChange
   private let mac: FakeMac
   private let buttons: CardButtonProbe
   private let motion: CardMotionProbe
@@ -398,6 +399,14 @@ struct LayoutApp: App {
       thread: "thread-1", suffix: "-next", seq: 1421,
       payload: ["answerable": true, "request": ["command": "rm -r build", "reason": "Clear the build."]],
       from: changes)
+    askOverQuestion = Self.approval(
+      thread: "thread-2", suffix: "-second", seq: 1431,
+      payload: [
+        "answerable": true,
+        "request": [
+          "command": "git push --force origin main", "cwd": "/Users/dev/app", "reason": "Replace the branch.",
+        ],
+      ], from: changes)
     mac = FakeMac { transport.publish(try! store.apply($0)) }
     let briefs = BriefReads()
     self.briefs = briefs
@@ -636,6 +645,8 @@ struct LayoutApp: App {
           listen("touch-finished") { mac.touch("thread-4") }
           listen("open-finished") { model.requestOpenThread("thread-4") }
           listen("replace-ask") { mac.replaceAsk(with: nextAsk) }
+          listen("ask-over-question") { mac.askOverQuestion(askOverQuestion, answered: false) }
+          listen("ask-for-question") { mac.askOverQuestion(askOverQuestion, answered: true) }
           listen("grow-ask") { mac.ask(long: true) }
           listen("shrink-ask") { mac.ask(long: false) }
           await relay.start()
@@ -948,6 +959,12 @@ extension LayoutApp {
       approval(
         thread: "thread-1", at: asked, seq: 1100 + rows.count, payload: FakeMac.loginTests(long: false),
         from: changes))
+    if ProcessInfo.processInfo.environment["LAYOUT_ASK_WITH_QUESTION"] == "1" {
+      rows.append(
+        approval(
+          thread: "thread-2", at: asked, seq: 1100 + rows.count, payload: FakeMac.loginTests(long: false),
+          from: changes))
+    }
     let more = Int(ProcessInfo.processInfo.environment["LAYOUT_MORE_ASKS"] ?? "") ?? 0
     for (index, ask) in [
       ("-second", "git push --force origin main", "Replace the branch."),

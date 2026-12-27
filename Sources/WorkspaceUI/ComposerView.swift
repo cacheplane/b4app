@@ -319,9 +319,7 @@ struct ComposerView: View {
     /// of the room, or all of it in one (`OverField`).
     private var overField: some View {
       ScrollViewReader { scroll in
-        OverField(
-          requests: docked?.requests.map(\.id) ?? [], questions: docked?.questions.map(\.id) ?? []
-        ) {
+        OverField {
           docked
           Group(subviews: notices) { parts in
             if !parts.isEmpty {

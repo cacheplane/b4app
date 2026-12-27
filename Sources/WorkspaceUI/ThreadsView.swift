@@ -400,7 +400,9 @@ struct DockedCards: View {
   #endif
 
   var body: some View {
-    let questions = questions
+    // Codex's async questions, raised over the composer until hidden into its bar.
+    let questions =
+      model.isQuestionCardHidden(threadId: thread.id) ? [] : model.asyncQuestions(threadId: thread.id)
     Group {
       if !requests.isEmpty {
         RuntimeRequestList(model: model, requests: requests)
@@ -425,11 +427,6 @@ struct DockedCards: View {
     }
     .environment(\.answersHeld, held(questions))
     .redraws(atEndOf: hold, ended: $holdEnded)
-  }
-
-  /// Codex's async questions, raised over the composer until hidden into its bar.
-  var questions: [RuntimeRequest] {
-    model.isQuestionCardHidden(threadId: thread.id) ? [] : model.asyncQuestions(threadId: thread.id)
   }
 
   private func held(_ questions: [RuntimeRequest]) -> Bool {
