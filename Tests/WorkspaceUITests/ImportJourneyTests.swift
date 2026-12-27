@@ -138,7 +138,7 @@
       #expect(browser.query.isEmpty)
       #expect(browser.selected?.id.nativeID == expected)
       search.insertText("work", replacementRange: search.markedRange())
-      try await waitUntil("committed search", timeout: .seconds(3)) { browser.query == "work" }
+      try await waitUntil("committed search") { browser.query == "work" }
       #expect(!search.hasMarkedText())
       #expect(browser.review == nil)
       try await press("review")
@@ -153,7 +153,7 @@
       #expect(screen.has("sessionImport.name"))
       editor.insertText(name, replacementRange: editor.markedRange())
       #expect(!editor.hasMarkedText())
-      try await waitUntil("edited title", timeout: .seconds(3)) { browser.name == name }
+      try await waitUntil("edited title") { browser.name == name }
       try await press("finishEditing")
       try await screen.until("returned to title") { screen.has("sessionImport.edit") }
       #expect(!screen.has("sessionImport.name"))
@@ -163,7 +163,7 @@
       try await screen.until("review controls") { screen.has("sessionImport.confirm") }
       if screen.has("sessionImport.consequences") { try await press("consequences") }
       try await waitUntil(
-        projects ? "project review warnings" : "recent review warnings", timeout: .seconds(6)
+        projects ? "project review warnings" : "recent review warnings"
       ) { browser.consequencesSeen }
       try #require(browser.canConfirm)
       let other = NSWindow()
@@ -198,14 +198,14 @@
           browser.beginReview()
           try await screen.until("review after composition") { screen.has("sessionImport.confirm") }
           if screen.has("sessionImport.consequences") { try await press("consequences") }
-          try await waitUntil("review ready again", timeout: .seconds(6)) { browser.canConfirm }
+          try await waitUntil("review ready again") { browser.canConfirm }
         }
         try #require(browser.canConfirm)
         try commandReturn(in: window)
       } else {
         try await press("confirm")
       }
-      try await waitUntil("confirm action", timeout: .seconds(6)) {
+      try await waitUntil("confirm action") {
         browser.phase != .browsing || model.importBrowser == nil
       }
       try await waitUntil("import outcome", timeout: .seconds(45)) {
