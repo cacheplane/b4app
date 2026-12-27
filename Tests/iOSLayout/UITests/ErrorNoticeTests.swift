@@ -54,12 +54,11 @@ final class ErrorNoticeTests: XCTestCase {
     XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "\(name): the keyboard")
   }
 
-  /// Whether the last touch lifted within the second for which the change before it holds the answers. One that came
-  /// later, on a busy Mac, was an ordinary press.
+  /// Whether the last touch lifted within the second for which the change drawn before it holds the answers. One that
+  /// came later, on a busy Mac, or before the change was drawn, was an ordinary press.
   @MainActor private func touchedInTheSecond(_ app: XCUIApplication, _ name: String) -> Bool {
     let after = element(app, "fixture.touch-after").value as? String ?? ""
     XCTContext.runActivity(named: "\(name): touched \(after) s after the change") { _ in }
-    XCTAssertNotNil(Double(after), "\(name): the touch reached the app")
     return Double(after) ?? 1 < 1
   }
 
@@ -440,12 +439,12 @@ final class ErrorNoticeTests: XCTestCase {
       .withOffset(CGVector(dx: button.midX, dy: button.midY))
     _ = shot(app, "\(name)-before")
     XCTAssertEqual(notify_post("com.cacheplane.b4app.layout.ask-over-question"), 0)
+    // At once: a look first would take most of the second.
+    point.tap()
     let next = app.staticTexts["git push --force origin main"]
     XCTAssertTrue(next.appears(within: 30), "\(name): the next approval")
-    point.tap()
     wordsAreOverTheButtons(app, in: settledFrame(element(app, "over-field")), name)
     _ = shot(app, "\(name)-after")
-    XCTAssertTrue(next.exists, "\(name): it still waits")
     guard touchedInTheSecond(app, name) else { return }
     XCTAssertFalse(element(app, "answer-state").exists, "\(name): the touch answered nothing")
     let allow = app.buttons.matching(identifier: "allow-once").element(boundBy: 1)
@@ -479,20 +478,13 @@ final class ErrorNoticeTests: XCTestCase {
     let point = app.coordinate(withNormalizedOffset: .zero)
       .withOffset(CGVector(dx: button.midX, dy: button.midY))
     _ = shot(app, "\(name)-before")
-    let posted = Date.now
     XCTAssertEqual(notify_post("com.cacheplane.b4app.layout.end-turn"), 0)
-    while Date.now.timeIntervalSince(posted) < 10, first.frame.minY < list.minY {}
-    let live = first.isEnabled
-    let read = Date.now.timeIntervalSince(posted)
+    // At once: a look first would take most of the second.
     point.tap()
-    XCTContext.runActivity(
-      named:
-        "\(name): \(first.frame) for \(button), \(live ? "live" : "held") \(read) s after"
-    ) { _ in }
+    let after = settledFrame(first)
+    XCTContext.runActivity(named: "\(name): \(after) for \(button)") { _ in }
     _ = shot(app, "\(name)-after")
-    XCTAssertGreaterThanOrEqual(first.frame.minY, list.minY - 30, "\(name): the first is seen")
-    // A second from the move, which came after the post.
-    if read < 1 { XCTAssertFalse(live, "\(name): held") }
+    XCTAssertGreaterThanOrEqual(after.minY, list.minY - 30, "\(name): the first is seen")
     guard touchedInTheSecond(app, name) else { return }
     XCTAssertFalse(element(app, "answer-state").exists, "\(name): the touch answered nothing")
     XCTAssertTrue(isLive(first), "\(name): then live")

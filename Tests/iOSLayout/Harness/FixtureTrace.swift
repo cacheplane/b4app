@@ -300,16 +300,20 @@ private final class TouchLog: UIGestureRecognizer {
   override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
 }
 
-/// How long after the last change that a test asked for the last touch lifted, by the app's own clock: a test's tap
-/// can take longer to reach the app than the second a change holds the answers.
+/// How long after the change that a test asked for was drawn the last touch lifted, by the app's own clock: a test's
+/// tap can take longer to reach the app than the second a change holds the answers. Empty for one that came before.
 @MainActor @Observable final class LiftedTouch {
   static let shared = LiftedTouch()
   private(set) var after = ""
+  @ObservationIgnored private var isAsked = false
   @ObservationIgnored private var changed: ContinuousClock.Instant?
 
-  func change() {
+  func ask() { isAsked = true }
+
+  func drawn() {
+    guard isAsked else { return }
+    isAsked = false
     changed = .now
-    after = ""
   }
 
   func lifted() {

@@ -647,14 +647,14 @@ struct LayoutApp: App {
           listen("open-finished") { model.requestOpenThread("thread-4") }
           listen("replace-ask") { mac.replaceAsk(with: nextAsk) }
           listen("ask-over-question") {
-            LiftedTouch.shared.change()
+            LiftedTouch.shared.ask()
             mac.askOverQuestion(askOverQuestion)
           }
           listen("change-unanswered") { changeAThread(CountedTransport.unanswered) }
           listen("change-refused") { changeAThread("that was removed on another device a while ago") }
           listen("full-height") { shellShorter = 0 }
           listen("end-turn") {
-            LiftedTouch.shared.change()
+            LiftedTouch.shared.ask()
             mac.endTurn(of: "thread-1")
           }
           listen("grow-ask") { mac.ask(long: true) }

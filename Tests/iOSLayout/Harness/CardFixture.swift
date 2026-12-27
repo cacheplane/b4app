@@ -279,6 +279,12 @@ struct CardButtonMarks: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .ignoresSafeArea()
     .allowsHitTesting(false)
+    .onChange(of: open) { LiftedTouch.shared.drawn() }
+  }
+
+  /// What a test changes of the open thread and then touches (`LiftedTouch`).
+  private var open: [String?] {
+    [model.detail?.turns.last?.status.rawValue] + (model.detail?.requests.map(\.id) ?? [])
   }
 
   private func mark(_ identifier: String, _ value: String) -> some View {
