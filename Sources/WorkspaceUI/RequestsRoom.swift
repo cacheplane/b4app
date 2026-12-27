@@ -66,6 +66,9 @@ nonisolated struct DockedDrawing: Equatable {
   var room: CGFloat
   var offset: CGFloat
 
+  /// There is more than is in view.
+  var scrolls: Bool { height > room + 0.5 }
+
   /// The furthest it can go.
   var end: CGFloat { max(0, height - room) }
 
@@ -170,6 +173,9 @@ private struct DockedFrames: PreferenceKey {
 /// (`DockedDrawing.move`), to where what a request asks is seen over its buttons. A move of its own holds the answers
 /// in it for a second, since another request's may have come under the finger; the owner's scrolling holds nothing.
 struct DockedScroll<Content: View>: View {
+  /// For a scroll whose content is arranged another way once there is more than is in view (`OverField`): whether
+  /// there is. That moves the requests though nothing scrolls, so it holds the answers as a move does.
+  var scrolls: Binding<Bool>?
   @ViewBuilder let content: Content
   @State private var position = ScrollPosition(edge: .top)
   @State private var memory = DockedMemory()
@@ -201,7 +207,9 @@ struct DockedScroll<Content: View>: View {
           let move = memory.move(from: old, to: new)
           // The owner's scrolling changes it a few times at most, and draws nothing again.
           if memory != self.memory { self.memory = memory }
-          guard let move else { return }
+          let isRearranged = scrolls.map { $0.wrappedValue != new.scrolls } ?? false
+          if isRearranged { scrolls?.wrappedValue = new.scrolls }
+          guard move != nil || isRearranged else { return }
           movedAt = .now
           // By offset: going to a request by its id is lost when the list gets shorter than where it stood, and
           // moves only the innermost scroll.

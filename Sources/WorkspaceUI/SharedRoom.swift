@@ -71,7 +71,7 @@ struct FieldFirst: Layout {
 /// Everything over a thread's message field, top to bottom. Each part that scrolls has a `SharedRoom` of its own
 /// and they share what the field leaves. Where even their least heights are more than that, they are all whole in
 /// one scroll as tall as the room, however little (a phone on its side), so the field is never pushed. The same
-/// views stand in both, so what the owner has typed in a request stays.
+/// views stand in both, so what the owner has typed in a request stays. Going from one to the other holds the answers.
 struct OverField<Content: View>: View {
   @ViewBuilder let content: Content
   /// What the field leaves. It does not depend on what is drawn here: the field comes first.
@@ -81,17 +81,12 @@ struct OverField<Content: View>: View {
 
   var body: some View {
     SharedRoom(least: 0) {
-      DockedScroll {
+      DockedScroll(scrolls: $scrolls) {
         PartsInRoom(room: room) { VStack(spacing: 0) { content } }
       }
       .scrollBounceBehavior(.basedOnSize)
       // Nothing is over its edges while the parts share the room, but a card's shadow is.
       .scrollClipDisabled(!scrolls)
-      .onScrollGeometryChange(for: Bool.self) {
-        $0.contentSize.height > $0.containerSize.height + 0.5
-      } action: {
-        scrolls = $1
-      }
       .accessibilityIdentifier("over-field")
       Color.clear
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { room = $0 }

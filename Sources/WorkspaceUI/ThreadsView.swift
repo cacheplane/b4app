@@ -383,7 +383,7 @@ private struct ThreadDock: View {
 /// What waits for the owner between the transcript and the composer. Its answers are held for a moment whenever
 /// the cards, the continuity banner or the error under them change (`AnswerHold`), as the thread list holds its
 /// cards'. A line under them that comes or goes, or a draft that grows, moves them by that much and holds nothing,
-/// unless a scroll around them then moves itself (`DockedScroll`).
+/// unless a scroll around them then moves itself, or they go into one scroll or out of it (`DockedScroll`).
 struct DockedCards: View {
   let model: WorkspaceModel
   let thread: ConversationThread

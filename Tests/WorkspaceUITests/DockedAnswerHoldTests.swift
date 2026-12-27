@@ -317,6 +317,64 @@
       await model.disconnect()
     }
 
+    /// An approval and a question wait, each in its own list, the owner at the question's Send answer. A line comes
+    /// under them, there is no room for each to have its least, and all of it is in one scroll: the approval is whole
+    /// there, its Allow once where Send answer was, though no scroll has moved. Then the line goes, and each has its
+    /// list again. Both times every answer is held in the layout that changes, for a second.
+    @Test(arguments: [(298, 6), (304, 6), (310, 6)] as [(CGFloat, Int)])
+    func anotherArrangementHoldsTheAnswers(_ height: CGFloat, _ length: Int) async throws {
+      var approval = Self.approval("a", "rm -rf ~/Documents/reports")
+      approval.payload = [
+        "answerable": true,
+        "request": [
+          "command": "rm -rf ~/Documents/reports", "cwd": "/work",
+          "reason": .string(
+            String(repeating: "Clear the old ones that nobody reads any more now. ", count: length)),
+        ],
+      ]
+      let store = Store([approval], questions: [Self.question("q")])
+      let (model, screen) = try await Self.hostOneScroll(store, width: 375, height: height) { model, store in
+        AnyView(OverField { Lists(model: model, store: store) })
+      }
+      defer { screen.close() }
+      func button(_ label: String) -> HostedScreen.Element? { screen.elements.first { $0.label == label } }
+      func areInOneScroll() -> Bool {
+        screen.scrollViews.first.map { ($0.documentView?.frame.height ?? 0) > height + 1 } == true
+      }
+      func areLive() -> [Bool?] { ["Allow once", "Send answer"].map { button($0)?.enabled } }
+      try await screen.until("they can be answered") { areLive() == [true, true] }
+      #expect(!areInOneScroll())
+      let list = try #require(screen.scrollViews.last)
+      list.contentView.scroll(
+        to: CGPoint(x: 0, y: (list.documentView?.frame.height ?? 0) - list.contentView.bounds.height))
+      list.reflectScrolledClipView(list.contentView)
+      try await screen.until("a few frames", 0.3)
+      #expect(areLive() == [true, true], "The owner's own scrolling holds nothing")
+      let send = try #require(button("Send answer")?.frame)
+
+      store.line = true
+      var changed = ContinuousClock.now
+      try screen.layout("one scroll", until: areInOneScroll)
+      #expect(areLive() == [false, false], "Held in that layout")
+      let under = try #require(button("Allow once")?.frame).intersection(send)
+      try #require(under.height > 2, "Allow once is where Send answer was")
+      screen.click(at: CGPoint(x: under.midX, y: height - under.midY))
+      try await screen.until("a few frames", 0.2)
+      if ContinuousClock.now - changed < .seconds(1) {
+        #expect(model.shownAnswerState(requestId: "a") == nil, "The press answered nothing")
+      }
+      try await screen.until("then live") { areLive() == [true, true] }
+      #expect(ContinuousClock.now - changed >= .seconds(1))
+
+      store.line = false
+      changed = ContinuousClock.now
+      try screen.layout("lists of their own") { !areInOneScroll() }
+      #expect(areLive() == [false, false], "Held in that layout")
+      try await screen.until("live again") { areLive() == [true, true] }
+      #expect(ContinuousClock.now - changed >= .seconds(1))
+      await model.disconnect()
+    }
+
     /// The list comes to rest at its end by itself, with nothing to go to: that is a move too.
     @Test func comingToRestAtTheEndHoldsTheAnswers() async throws {
       let store = Store([Self.approval("a", Self.long)])
@@ -642,6 +700,64 @@
             }
             .padding(.bottom, -1)
           }
+        }
+      }
+    }
+
+    /// The iPhone's approvals and question, each with its list and the iPhone's least height, and a line under them.
+    private struct Lists: View {
+      let model: WorkspaceModel
+      let store: Store
+      @State private var hold = AnswerHoldBox(interval: AnswerHold.interval)
+      @State private var ended: Date?
+      @Environment(\.answersHeld) private var heldAround
+      private static let least: CGFloat = 77
+      var body: some View {
+        let _ = ended
+        let _ = hold.note(
+          .docked(store.requests + store.questions, answers: [], continuity: .available, error: nil))
+        Group {
+          SharedRoom(most: RequestsHeight.most, least: Self.least) {
+            DockedScroll {
+              VStack(alignment: .leading, spacing: LLA.Space.m) {
+                ForEach(store.requests) {
+                  RuntimeRequestCard(model: model, request: $0).dockedRequest($0.id)
+                }
+              }
+              .padding(.horizontal, LLA.Metrics.margin)
+              .padding(.vertical, LLA.Space.l)
+            }
+          }
+          .layoutPriority(-1)
+          Hairline()
+          LLACard(fill: .bg) {
+            VStack(alignment: .leading, spacing: LLA.Space.m) {
+              Text("Codex is asking").font(LLAFont.bodyStrong)
+              SharedRoom(most: RequestsHeight.most, least: Self.least) {
+                DockedScroll {
+                  ForEach(store.questions) {
+                    AsyncQuestionForm(model: model, request: $0).dockedRequest($0.id)
+                  }
+                }
+              }
+            }
+          }
+          .padding(.horizontal, LLA.Metrics.margin)
+          .padding(.top, LLA.Space.s)
+          .layoutPriority(-1)
+        }
+        .environment(\.answersHeld, hold.holds || heldAround)
+        .redraws(atEndOf: hold, ended: $ended)
+        if store.line {
+          SharedRoom(least: Self.least) {
+            ScrollView {
+              Text("A turn is running. What you send joins it.").llaCaption()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, LLA.Space.s)
+                .padding(.bottom, 1)
+            }
+          }
+          .padding(.bottom, -1)
         }
       }
     }
