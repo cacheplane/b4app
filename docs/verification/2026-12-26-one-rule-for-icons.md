@@ -1,10 +1,10 @@
 ## 2026-12-26: One rule for icons
 
-The gate for the icon decision, "One rule for icons" (`docs/decisions/`): every icon's name in `Glyph`, its size and weight from a `GlyphRole`, and one symbol per meaning on the Mac and the iPhone. Colour is the call site's to follow and no test holds it. The spec is `docs/superpowers/specs/2026-12-19-icon-system-design.md`. **The last gate, on the commit that merges, has not run yet: every result below names the commit it is for, and none of them covers what came after it.** Neither app was opened by hand; everything seen is a capture or a Simulator picture on fixture data.
+The gate for the icon decision, "One rule for icons" (`docs/decisions/`): every icon's name in `Glyph`, its size and weight from a `GlyphRole`, and one symbol per meaning on the Mac and the iPhone. Colour is the call site's to follow and no test holds it. The spec is `docs/superpowers/specs/2026-12-19-icon-system-design.md`. **The last gate ran on 810dcd7a, which merges main (34b81521) and the error notice's branch (0bf53a11, #450) before it landed, and nothing failed.** Every result below names the commit it is for. Neither app was opened by hand; everything seen is a capture or a Simulator picture on fixture data.
 
 ### Commands
 
-This Mac carried other work throughout, with load averages from 30 to 340. The package tests ran two at a time.
+This Mac carried other work throughout, with load averages from 30 to over 1,000. The package tests ran two at a time.
 
 | Check | On | Result |
 |---|---|---|
@@ -15,9 +15,17 @@ This Mac carried other work throughout, with load averages from 30 to 340. The p
 | The same, `TabStripTests`, `BackgroundPageTests` and `BannerLayoutTests` | 637d86c1 | 30 passed, none skipped |
 | `./Scripts/test-swift.sh`, `GlyphTests` and `MacTopBarTests` | 1852baf2 | 15 in 2 passed |
 | `./Scripts/test-swift.sh`, the icon, palette, thread list, card, popover, preview and row menu suites | 3452b2d6 | 427 in 24 passed |
-| `swift format lint --strict --recursive Sources Tests Apps Package.swift` | 637d86c1, 1852baf2 and 3452b2d6 | Clean |
+| **Last gate:** `./Scripts/test-swift.sh --filter '^WorkspaceUITests\.'` | 810dcd7a | 1,922 in 152 passed |
+| **Last gate:** `B4APP_SNAPSHOT_DIR=<dir> ./Scripts/test-swift.sh`, `SnapshotTests` and `ListSnapshotTests` | 810dcd7a | 28 in 2 passed, 280 pictures |
+| **Last gate:** `./Scripts/test-ios-layout.sh`, `GlassComposerTests` and `ThreadListLayoutTests` | 810dcd7a | 32 passed, none skipped |
+| **Last gate:** the same, `TabStripTests`, `BackgroundPageTests` and `BannerLayoutTests` | 810dcd7a | 34 passed, none skipped |
+| **Last gate:** the same, `RowPreviewLayoutTests` | 810dcd7a | 11 passed, none skipped |
+| `./Scripts/test-swift.sh --filter '^WorkspaceUITests\.'`, again after #450, #453 and #456 landed on main | 68e8987d | 1,922 in 152 passed |
+| `swift format lint --strict --recursive Sources Tests Apps Package.swift` | 637d86c1, 1852baf2, 3452b2d6, 810dcd7a and 68e8987d | Clean |
 
-After 637d86c1 came a merge of main (f52e0f31, up to #447), the folder back on an environment's row in the palette (ec06ea1a), and the review's fixes (1852baf2: the role test also counts `systemImage:`, comments and these records; no drawing changed). 3452b2d6 merges main again, up to #449: the held row's menu and preview (D-380), whose two symbols, Hide card and Delete, now come from `Glyph` and look as they did.
+After 637d86c1 came a merge of main (f52e0f31, up to #447), the folder back on an environment's row in the palette (ec06ea1a), and the review's fixes (1852baf2: the role test also counts `systemImage:`, comments and these records; no drawing changed). 3452b2d6 merges main again, up to #449: the held row's menu and preview (D-380), whose two symbols, Hide card and Delete, now come from `Glyph` and look as they did. 810dcd7a merges main and the error notice's branch, which name no new symbol. 68e8987d merges main as it was once that branch had landed: nothing in `Sources/WorkspaceUI` or `Apps` differs from 810dcd7a, so the snapshots and the Simulator were not run again there.
+
+What the first of the last gate's runs skips by its settings: `SnapshotTests`, which the second runs; the timing suites; `IdealSizeTests` and `renderDeploymentReview`, which only print or draw; and `aRealMenuDimsViewOptions`, which opens a real menu on the Mac.
 
 The full package suite, the `B4App-macOS` and `B4App-iOS` builds and the other layout suites were left to CI.
 
@@ -39,6 +47,8 @@ What was seen:
 - An environment's row in the palette was tried with New thread's pencil. It is titled by the environment ("work, Environment"), and nothing else on it said it was a place, so it keeps the folder.
 - At the largest text the palette and the `/` list cut a long title one or two letters sooner.
 
+All 280 pictures of the last gate were looked at on contact sheets, light and dark, and compared by script with those of 637d86c1. No icon is cut, out of line or missing, and no picture changed size. One thing is wrong in one of them and is the capture's: in the dark picture of "Add an agent" the two system pop-ups are drawn for light, so their words cannot be read. On 637d86c1 the light picture had the same fault the other way round and the dark one was right.
+
 **The iPhone's square Back button is not this change's.** In dark the system now and then draws the bar's Back button square instead of round. Main's app (86462bfc) and this branch's (637d86c1) were launched in turn on one Simulator, and a script read the shape from each picture:
 
 | Screen, in dark | main | This change |
@@ -56,6 +66,7 @@ Before this, a few longer walks had shown it 1 time in 4 before the change and 4
 - The Mac app in use: hover and press on the changed buttons, apart from a heading's, and the system's own menus on the Mac.
 - The ⓘ button and the passkey button at the largest text.
 - Stop turn in the iPhone's palette: the fixtures have no running turn there. Its row was seen on the Mac.
+- `CardAnswerLayoutTests` and the other layout suites, on 810dcd7a or 68e8987d.
 - The snapshot suite's palette pages ("commands", "actions", "model", "rename", "no matches") all draw the first page, "re", and did so before this work. The rows that changed were drawn in a window of their own instead.
 
 ### For the owner
