@@ -619,6 +619,8 @@ struct LayoutApp: App {
           }
           listen("rename") { mac.rename("thread-1", to: "Fix the login bug that signs everybody out") }
           listen("delete-working") { mac.delete("thread-5") }
+          listen("touch-finished") { mac.touch("thread-4") }
+          listen("open-finished") { model.requestOpenThread("thread-4") }
           listen("replace-ask") { mac.replaceAsk(with: nextAsk) }
           listen("grow-ask") { mac.ask(long: true) }
           listen("shrink-ask") { mac.ask(long: false) }

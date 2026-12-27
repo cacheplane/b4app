@@ -18,8 +18,9 @@ import WorkspaceUI
 
   func answer(id: String, params: JSONValue, on socket: FakeHubLinkSocket) {
     answers.total += 1
-    guard answer != "hold", let requestId = (try? params.decode(RequestRespond.Params.self))?.requestId
-    else { return }
+    guard let requestId = (try? params.decode(RequestRespond.Params.self))?.requestId else { return }
+    answers.last = requestId
+    guard answer != "hold" else { return }
     guard answer != "refuse" else {
       socket.deliver(
         .reply(id: id, error: RelayWireError(.internalError, "The agent is not running.")))
@@ -56,12 +57,19 @@ import WorkspaceUI
     sync([Self.update("threads", threadId, "userDeletedAt", .string(Timestamp.now()), seq: 1410)])
   }
 
+  /// The thread's last turn moves, so its row does, and a brief of it is old.
+  func touch(_ threadId: String) {
+    Self.asks += 1
+    let turn = threadId.replacing("thread-", with: "state-turn-")
+    sync([Self.update("turns", turn, "updatedAt", .string(Timestamp.now()), seq: Self.asks)])
+  }
+
   /// The approval is answered elsewhere, and the thread asks to run `next`, another request, at once.
   func replaceAsk(with next: StoredChange) {
     sync([Self.update("runtimeRequests", "state-approval-thread-1", "state", "resolved", seq: 1420), next])
   }
 
-  /// The sequence of the last `ask`: a change is applied only over older ones.
+  /// The sequence of the last `ask` or `touch`: a change is applied only over older ones.
   private static var asks = 1500
 
   /// The approval gives its reason in three lines, or in one again.
@@ -118,8 +126,11 @@ import WorkspaceUI
   }
 }
 
-/// How many answers to a request were relayed to the fake Mac.
-@MainActor @Observable final class AnswerCount { var total = 0 }
+/// How many answers to a request were relayed to the fake Mac, and the last one's request.
+@MainActor @Observable final class AnswerCount {
+  var total = 0
+  var last = ""
+}
 
 /// How many times the model asked what a thread's requests are (`thread.brief`).
 nonisolated final class BriefReads: Sendable {
@@ -235,6 +246,7 @@ struct CardButtonMarks: View {
       // Counted outside the view's state, so read again every tenth of a second.
       TimelineView(.periodic(from: .now, by: 0.1)) { _ in mark("fixture.brief-reads", "\(briefs.total)") }
       mark("fixture.answers", "\(answers.total)")
+      mark("fixture.answered", answers.last)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .ignoresSafeArea()

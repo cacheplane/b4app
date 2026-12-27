@@ -96,9 +96,15 @@ final class RowPreviewLayoutTests: XCTestCase {
     Thread.sleep(forTimeInterval: 0.5)
   }
 
+  /// Closes the menu by a touch outside it.
+  @MainActor private func closeMenu(_ app: XCUIApplication) {
+    app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+    XCTAssertTrue(app.buttons["Rename…"].disappears(within: 10), "The menu stays")
+  }
+
   /// Hides the approval's card from its own menu, once it says what is asked.
-  @MainActor private func hideCard(_ app: XCUIApplication) {
-    wait("The card does not say what is asked") { card(app).label.contains(Self.command) }
+  @MainActor private func hideCard(_ app: XCUIApplication, asking command: String = command) {
+    wait("The card does not say what is asked") { card(app).label.contains(command) }
     // Near its top: at the largest text its middle is under the field.
     card(app).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).press(forDuration: 1)
     let hide = app.buttons["Hide card"]
@@ -119,8 +125,7 @@ final class RowPreviewLayoutTests: XCTestCase {
     XCTAssertLessThan(line(app, Self.finished).frame.maxY, reply.frame.minY + 1)
     XCTAssertLessThan(reply.frame.maxY, app.buttons["Rename…"].frame.minY)
     XCTAssertFalse(item(app, "Allow once").exists || app.buttons["Hide card"].exists)
-    app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
-    XCTAssertTrue(app.buttons["Rename…"].disappears(within: 10), "The menu stays")
+    closeMenu(app)
     XCTAssertFalse(app.navigationBars.staticTexts[Self.finished].exists, "Closing the menu opened the thread")
     row(app, Self.finished).tap()
     XCTAssertTrue(app.navigationBars.staticTexts[Self.finished].appears(within: 30), "A tap opens the thread")
@@ -141,6 +146,22 @@ final class RowPreviewLayoutTests: XCTestCase {
     XCTAssertEqual(before.minY, after.minY, accuracy: 0.5)
     XCTAssertEqual(before.minX, after.minX, accuracy: 0.5)
     XCTAssertEqual(before.height, after.height, accuracy: 0.5)
+  }
+
+  /// An open preview's thread is read again as it moves; a closed one's is not.
+  @MainActor func testClosingTheMenuEndsItsReads() {
+    let app = launch()
+    hold(app, Self.finished)
+    let open = Int(mark(app, "brief-reads")) ?? 0
+    post("touch-finished")
+    wait("An open preview's thread is not read again") { Int(mark(app, "brief-reads")) ?? 0 > open }
+    closeMenu(app)
+    // The read from the touch keeps its thread for two seconds.
+    Thread.sleep(forTimeInterval: 3)
+    let closed = mark(app, "brief-reads")
+    post("touch-finished")
+    Thread.sleep(forTimeInterval: 2)
+    XCTAssertEqual(mark(app, "brief-reads"), closed, "A closed preview's thread is read")
   }
 
   // MARK: A hidden card
@@ -185,19 +206,111 @@ final class RowPreviewLayoutTests: XCTestCase {
     XCTAssertEqual(mark(app, "answers"), "1")
   }
 
+  /// The thread asks for another command, or gives the same request another reason. The first could not be
+  /// answered anyway, its request being resolved; the second could, but for what the menu was drawn for.
   @MainActor func testAMenuOpenWhenItsRequestChangesAnswersNothing() {
+    for (change, asks) in [("replace-ask", "rm -r build"), ("grow-ask", "now that a session is kept")] {
+      let app = launch()
+      hideCard(app)
+      hold(app)
+      post(change)
+      wait("The next ask is not shown") { card(app).exists && card(app).label.contains(asks) }
+      Thread.sleep(forTimeInterval: 1.5)
+      shot(app, change)
+      item(app, "Allow once").tap()
+      XCTAssertTrue(app.buttons["Rename…"].disappears(within: 10), "The answer was not pressed")
+      Thread.sleep(forTimeInterval: 1.5)
+      XCTAssertEqual(mark(app, "answers"), "0", change)
+      XCTAssertTrue(card(app).label.contains(asks), change)
+      XCTAssertFalse(card(app).label.contains(Self.waiting), change)
+    }
+  }
+
+  /// The row stays while its thread is renamed, and leaves for a card and comes back while it asks for
+  /// another command. Either way a new hold starts afresh.
+  @MainActor func testASecondHoldSaysAndAnswersWhatIsAskedNow() {
+    let app = launch(answer: "refuse")
+    hideCard(app)
+    hold(app)
+    XCTAssertTrue(line(app, Self.command).exists)
+    closeMenu(app)
+    let renamed = "Fix the login bug that signs everybody out"
+    post("rename")
+    XCTAssertTrue(row(app, renamed).appears(within: 10), "The row is not renamed")
+    hold(app)
+    shot(app, "second-hold-renamed")
+    XCTAssertTrue(line(app, renamed).exists, "The preview kept its last words")
+    closeMenu(app)
+
+    post("replace-ask")
+    hideCard(app, asking: "rm -r build")
+    hold(app)
+    shot(app, "second-hold-asks")
+    XCTAssertTrue(line(app, "rm -r build").exists, "The preview does not say the new command")
+    XCTAssertFalse(line(app, Self.command).exists, "The preview says the old command")
+    item(app, "Allow once").tap()
+    wait("No answer was sent") { mark(app, "answers") == "1" }
+    XCTAssertEqual(mark(app, "answered"), "state-approval-thread-1-next")
+  }
+
+  /// An answer pressed while the list holds its cards', another card having just come. A touch waits until
+  /// the app is still, so the finger is on Deny before the card comes, and lifts within the second. When it
+  /// lifts is a loaded Mac's to say, but the card comes back as it does, which the harness writes down: only
+  /// a try that shows it within the second is judged.
+  @MainActor func testAnAnswerPressedAsTheListChangesIsNotSent() throws {
+    var late: [String] = []
+    for wait in [1.6, 1.9, 1.3, 2.2, 1] {
+      let app = launch()
+      hideCard(app)
+      hold(app)
+      let deny = item(app, "Deny")
+      let began = ProcessInfo.processInfo.systemUptime
+      DispatchQueue.global().asyncAfter(deadline: .now() + wait) {
+        notify_post("com.cacheplane.b4app.layout.raise-approval")
+      }
+      deny.press(forDuration: 1.5)
+      self.wait("A card did not come") {
+        drawn(app, "thread-5", after: began) != nil && drawn(app, "thread-1", after: began) != nil
+      }
+      let came = drawn(app, "thread-5", after: began) ?? 0
+      let pressed = drawn(app, "thread-1", after: began) ?? 0
+      guard came < pressed, pressed < came + 0.9 else {
+        late.append("\(pressed - came)")
+        continue
+      }
+      XCTAssertEqual(mark(app, "answers"), "0", "Pressed \(pressed - came) s after the card came")
+      XCTAssertTrue(card(app).exists, "The card did not come back")
+      XCTAssertFalse(card(app).label.contains(Self.waiting))
+      return
+    }
+    throw XCTSkip("No finger lifted within the second the list holds its answers: \(late)")
+  }
+
+  /// When a button of the thread's card was first drawn after a time, both on this Mac's clock.
+  @MainActor private func drawn(_ app: XCUIApplication, _ threadId: String, after time: Double) -> Double? {
+    for line in mark(app, "card-button-log").split(separator: "\n") {
+      let words = line.split(separator: " ")
+      guard words.count > 2, words[1] == threadId, let at = Double(words[0]) else { continue }
+      if at / 1000 > time { return at / 1000 }
+    }
+    return nil
+  }
+
+  /// A notification's thread opens over the list while the menu is open.
+  @MainActor func testAnAnswerPressedUnderAThreadIsNotSent() {
     let app = launch()
     hideCard(app)
     hold(app)
-    post("replace-ask")
+    post("open-finished")
     Thread.sleep(forTimeInterval: 2.5)
-    shot(app, "replaced")
-    XCTAssertTrue(item(app, "Allow once").exists, "The menu closed")
-    item(app, "Allow once").tap()
-    wait("The next ask is not shown") { card(app).exists && card(app).label.contains("rm -r build") }
+    shot(app, "covered-menu")
+    XCTAssertTrue(item(app, "Deny").exists, "The menu closed")
+    item(app, "Deny").tap()
     Thread.sleep(forTimeInterval: 1.5)
-    shot(app, "replaced-after")
+    shot(app, "covered-pressed")
     XCTAssertEqual(mark(app, "answers"), "0")
+    app.navigationBars.buttons.element(boundBy: 0).tap()
+    XCTAssertTrue(card(app).appears(within: 20), "The card did not come back")
     XCTAssertFalse(card(app).label.contains(Self.waiting))
   }
 

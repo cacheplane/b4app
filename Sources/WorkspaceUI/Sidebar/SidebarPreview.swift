@@ -21,62 +21,131 @@ struct HeldRow {
   var ask: CardContent? { if case .ask(let card) = content.body { card } else { nil } }
 }
 
+/// The answers the preview over a row's menu speaks for, which it notes as it opens. The system makes the
+/// preview and the menu, each when it likes, so that both are about one ask is checked, not trusted.
+final class PreviewedAnswers {
+  var answers: MenuAnswers?
+
+  func speaks(for drawn: MenuAnswers) -> Bool { answers?.asksTheSame(as: drawn) == true }
+}
+
+/// A held row's answers as its menu and its accessibility actions give them. Everything that may refuse one
+/// is asked as it is pressed: the menu may have been open since before any of it.
+struct RowAnswers {
+  let model: WorkspaceModel
+  let held: HeldRow
+  /// The list's hold and cover; without them `answersHeld`, the hold the row was drawn with.
+  let listHold: AnswerHoldBox?
+  let answersHeld: Bool
+  /// The row's own hold: the list's watches its cards, and this thread has none.
+  let hold: AnswerHoldBox
+  let previewed: PreviewedAnswers
+
+  /// A hidden card's answers. One is sent only if the preview over the menu said what it answers; else it
+  /// is an answer to an ask that has changed.
+  var menu: [RowAnswer] {
+    guard let answers = held.answers else { return [] }
+    return answers.buttons.map { button in
+      RowAnswer(
+        button: button, disabled: SidebarCard.disables(button, model: model, held: answersHeld),
+        press: { if previewed.speaks(for: answers) { answer(button, drawn: answers) } })
+    }
+  }
+
+  /// What the hidden card's buttons do for VoiceOver, which has no preview: the row's label says the ask.
+  /// The buttons that answer nothing `open` the thread.
+  func actions(open: @escaping () -> Void) -> [(title: String, run: () -> Void)] {
+    (held.ask?.buttons ?? []).compactMap { button in
+      guard button.answers else { return (button.title, open) }
+      guard let answers = held.answers, answers.buttons.contains(button) else { return nil }
+      return (button.title, { answer(button, drawn: answers) })
+    }
+  }
+
+  private func answer(_ button: CardButton, drawn: MenuAnswers) {
+    let refused = (listHold?.refuses ?? answersHeld) || hold.holds
+    Task { await model.answerFromMenu(button, drawn: drawn, held: refused) }
+  }
+}
+
 /// What a held row of the phone's list shows above its menu: the Mac popover's lines without its buttons,
 /// by the phone's numbers. The system gives its shape and shadow, and its text size and appearance; of the
 /// list's own values it has none, so what it needs is given to it. It opens at the size it keeps, since
 /// one that grew would move the menu under a finger: words not read yet have room for the most lines they
-/// can take, which they fill once. Nothing it has said changes after that.
+/// can take, which they fill once. Nothing it has said changes after that, until it closes.
 struct SidebarPreview: View {
   private let model: WorkspaceModel
   private let thread: ConversationThread
   private let width: CGFloat
   private let columns: Int
-  /// What it opened with; nil until it is first drawn for a row under a thread, which had worked out none.
-  @State private var opened: PopoverContent?
-  @State private var reserves: Bool
+  private let held: HeldRow?
+  /// What it opened with. The system keeps a closed preview's state for the row's next hold, so closing
+  /// lets go of this and of `read`.
+  @State private var opened: HeldRow?
   /// What filled the room it kept.
   @State private var read: PopoverContent?
   /// The account its peek was begun in.
   @State private var generation: Int?
+  private let previewed: PreviewedAnswers?
+  @Environment(\.colorScheme) private var colorScheme
   @Environment(\.dynamicTypeSize) private var typeSize
   @BodyScale() private var scale: CGFloat
 
   static let padding: CGFloat = 16
+  /// The corners the system gives an iPhone's preview, which its line follows. A shape named on the preview
+  /// is ignored, and one named on the row moves the menu to its other side.
+  private static let shape = RoundedRectangle(cornerRadius: 32, style: .continuous)
   private static let metrics = SidebarMetrics.phone
 
-  /// `drawn` is what the row's own pass says, nil under a thread; `reserves` that its details are not read.
+  private static var isPhone: Bool {
+    #if os(iOS)
+      UIDevice.current.userInterfaceIdiom == .phone
+    #else
+      true
+    #endif
+  }
+
+  /// `held` is what the row's own pass says, nil under a thread, where the row works out none.
   init(
-    model: WorkspaceModel, thread: ConversationThread, drawn: PopoverContent?, reserves: Bool,
+    model: WorkspaceModel, thread: ConversationThread, held: HeldRow?, previewed: PreviewedAnswers? = nil,
     width: CGFloat, columns: Int
   ) {
     self.model = model
     self.thread = thread
     self.width = width
     self.columns = columns
-    _opened = State(initialValue: drawn)
-    _reserves = State(initialValue: reserves)
+    self.held = held
+    self.previewed = previewed
   }
 
   var body: some View {
-    let opened = opened ?? model.popoverContent(for: thread, columns: columns)
-    let waits = reserves && opened.body == .none
-    let read = read ?? (waits ? arrived(for: opened) : nil)
+    let drawn = opened ?? held ?? HeldRow(model: model, thread: thread, columns: columns)
+    let read = read ?? (drawn.reserves ? arrived(for: drawn.content) : nil)
     DrawnWhole {
-      lines(opened, read: read, waits: waits)
+      lines(drawn.content, read: read, waits: drawn.reserves)
         .padding(Self.padding)
         .frame(width: width, alignment: .leading)
     }
     .background(LLA.Color.bg)
+    // `bg` is darker than the dimmed list, where the system's shadow does not show. Not on an iPad, whose
+    // corners are not known to be these.
+    .overlay {
+      if colorScheme == .dark, Self.isPhone {
+        Self.shape.strokeBorder(PopoverChrome.line(.dark).color, lineWidth: PopoverChrome.lineWidth)
+      }
+    }
     .environment(\.sidebarMetrics, Self.metrics)
-    .onChange(of: read, initial: true) { if self.read == nil { self.read = $1 } }
+    .onChange(of: read) { if opened != nil, self.read == nil { self.read = $1 } }
     .onAppear {
-      self.opened = opened
+      opened = drawn
+      self.read = read
+      previewed?.answers = held?.answers
       generation = model.accountGeneration
       model.beginPeek(thread.id)
     }
     .onDisappear {
       if generation == model.accountGeneration { model.endPeek(thread.id) }
-      generation = nil
+      (opened, self.read, generation) = (nil, nil, nil)
     }
   }
 

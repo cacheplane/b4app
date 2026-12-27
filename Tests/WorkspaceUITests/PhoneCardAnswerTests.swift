@@ -300,6 +300,83 @@ private func drain() async {
     }
   }
 
+  /// What the row of the hidden card gives its menu and VoiceOver, its preview having said `previewed`.
+  private func rowAnswers(
+    _ model: WorkspaceModel, previewed: MenuAnswers?, list: AnswerHoldBox? = nil,
+    own: AnswerHoldBox = AnswerHoldBox(interval: 3600)
+  ) throws -> RowAnswers {
+    let box = PreviewedAnswers()
+    box.answers = previewed
+    return RowAnswers(
+      model: model, held: HeldRow(model: model, thread: try listed(model), columns: 32), listHold: list,
+      answersHeld: false, hold: own, previewed: box)
+  }
+
+  private enum Late: CaseIterable { case nothing, list, growth, cover, own }
+
+  /// A menu and VoiceOver's actions keep the closures they were given. What has held the answers, or
+  /// covered the list, since then is asked as one is pressed.
+  @Test(arguments: [true, false]) func whatRefusesAnAnswerIsAskedAsItIsPressed(menu: Bool) async throws {
+    for late in Late.allCases {
+      let transport = ScriptedTransport()
+      let model = try await ready(transport)
+      let drawn = try hide(model)
+      let list = AnswerHoldBox(interval: 3600)
+      let own = AnswerHoldBox(interval: 3600)
+      let answers = try rowAnswers(model, previewed: drawn, list: list, own: own)
+      let press = menu ? answers.menu[0].press : answers.actions(open: {})[0].run
+      let change = AnswerHold.Watched.list(SidebarList.motion([], contents: [:]), around: .init())
+      switch late {
+      case .nothing: transport.script(.requestRespond, [.hold])
+      case .list: list.note(change)
+      case .growth: list.growths.add(ObjectIdentifier(list))
+      case .cover: list.covered = true
+      case .own: own.note(change)
+      }
+      press()
+      try await waitUntil("the card, \(late)") { showsCard(model) }
+      if late == .nothing {
+        try await waitUntil("the answer") { transport.heldCount(.requestRespond) == 1 }
+      } else {
+        await drain()
+        #expect(transport.recorded(.requestRespond).isEmpty, "\(late)")
+        #expect(words(model) == nil, "\(late)")
+      }
+      await model.disconnect()
+    }
+  }
+
+  /// The system makes the preview and the menu. Were the preview over one from before, or none drawn, the
+  /// owner has not read what the menu answers. VoiceOver has no preview: the row's label says the ask.
+  @Test func aMenuAnswersOnlyWhatItsPreviewSaid() async throws {
+    var changed = approval()
+    changed.payload = ["answerable": true, "request": ["command": "rm -r build"]]
+    let transport = ScriptedTransport()
+    let model = try await ready(transport, laterBriefs: [try brief([changed])])
+    let before = try hide(model)
+    transport.emit(try .threadUpdated(waiting(at: 3)))
+    try await waitUntil("read again") {
+      model.threads.first?.activity?.lastActivityAt == PhoneFixture.at(3) && model.isBriefCurrent("t1")
+    }
+    let now = try hide(model)
+    for previewed in [before, nil] {
+      let menu = try rowAnswers(model, previewed: previewed).menu
+      #expect(menu.map(\.button) == [allow, deny])
+      for answer in menu { answer.press() }
+      await drain()
+      #expect(transport.recorded(.requestRespond).isEmpty)
+      #expect(!showsCard(model) && words(model) == nil)
+    }
+    transport.script(.requestRespond, [refusal, .hold])
+    try rowAnswers(model, previewed: now).menu[0].press()
+    try await waitUntil("the menu's answer") { words(model) == "The agent is not running." }
+    model.dismissCard(try listed(model))
+    try rowAnswers(model, previewed: nil).actions(open: {})[0].run()
+    try await waitUntil("VoiceOver's answer") { transport.heldCount(.requestRespond) == 1 }
+    #expect(try sent(transport).map(\.requestId) == ["r1", "r1"])
+    await model.disconnect()
+  }
+
   @Test func anAnswerThatCannotArriveIsNotSent() async throws {
     // The link is coming up, then is there again: nothing waited for it.
     var transport = ScriptedTransport()

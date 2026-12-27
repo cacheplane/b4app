@@ -991,8 +991,7 @@ private final class BackgroundWindow: NSWindow {
         VStack(spacing: LLA.Space.l) {
           ForEach(Array(threads.enumerated()), id: \.offset) { index, thread in
             SidebarPreview(
-              model: model, thread: thread, drawn: held[index].content, reserves: held[index].reserves,
-              width: width, columns: columns
+              model: model, thread: thread, held: held[index], width: width, columns: columns
             )
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
           }

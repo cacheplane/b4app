@@ -915,8 +915,7 @@
       let columns = phone.previewColumns(listWidth: 402, scale: 1)
       let held = HeldRow(model: model, thread: thread, columns: columns)
       return SidebarPreview(
-        model: model, thread: thread, drawn: held.content, reserves: held.reserves, width: 370,
-        columns: columns)
+        model: model, thread: thread, held: held, width: 370, columns: columns)
     }
 
     /// The preview's height, read as it is laid out.
@@ -993,6 +992,54 @@
       try await screen.until("the peek") { model.isPeeked(thread.id) }
       shown.presence = CoveredCard.covered
       try await screen.until("its end") { !model.isPeeked(thread.id) }
+      await model.disconnect()
+    }
+
+    /// A preview notes the answers to what it opened with, which a later pass of its row does not change; a
+    /// row under a thread has worked none out, so its preview notes none.
+    @Test func aPreviewNotesWhatItOpenedWith() async throws {
+      let model = try await Self.unread(extra: [ListFixture.approving])
+      let thread = try Self.thread("approving", in: model)
+      func held(_ command: String) -> HeldRow {
+        Self.store(
+          thread, in: model,
+          requests: [
+            RuntimeRequest(
+              id: "r1", nativeRequestId: "n-r1", threadId: thread.id, adapterGeneration: 1,
+              kind: .commandApproval, state: .pending,
+              payload: ["answerable": true, "request": ["command": .string(command)]],
+              createdAt: ListFixture.stamp(56), updatedAt: ListFixture.stamp(56))
+          ])
+        model.dismissCard(thread)
+        return HeldRow(model: model, thread: thread, columns: 32)
+      }
+      let previewed = PreviewedAnswers()
+      let row = HeldProbe.Row(held: held("npm test"))
+      let screen = HostedScreen(
+        HeldProbe(model: model, thread: thread, row: row, previewed: previewed),
+        size: CGSize(width: 402, height: 400))
+      let first = try #require(row.held?.answers)
+      try await screen.until("the preview") { Self.says(screen, "npm test") }
+      #expect(previewed.speaks(for: first))
+      row.held = held("rm -r build")
+      try await Self.settle(screen)
+      let second = try #require(row.held?.answers)
+      #expect(Self.says(screen, "npm test") && !previewed.speaks(for: second))
+      screen.close()
+
+      let next = HostedScreen(
+        HeldProbe(model: model, thread: thread, row: row, previewed: previewed),
+        size: CGSize(width: 402, height: 400))
+      try await next.until("the next preview") { Self.says(next, "rm -r build") }
+      #expect(previewed.speaks(for: second))
+      next.close()
+
+      let covered = HostedScreen(
+        HeldProbe(model: model, thread: thread, row: .init(held: nil), previewed: previewed),
+        size: CGSize(width: 402, height: 400))
+      try await covered.until("a covered row's") { Self.says(covered, "rm -r build") }
+      #expect(!previewed.speaks(for: second))
+      covered.close()
       await model.disconnect()
     }
 
@@ -1134,6 +1181,24 @@
     var presence = ListPresence()
     /// Under an open thread.
     static let covered = ListPresence(onScreen: false, compact: true)
+  }
+
+  /// A preview whose row is drawn again with what a test gives it.
+  private struct HeldProbe: View {
+    @MainActor @Observable final class Row {
+      var held: HeldRow?
+      init(held: HeldRow?) { self.held = held }
+    }
+
+    let model: WorkspaceModel
+    let thread: ConversationThread
+    let row: Row
+    let previewed: PreviewedAnswers
+
+    var body: some View {
+      SidebarPreview(
+        model: model, thread: thread, held: row.held, previewed: previewed, width: 370, columns: 32)
+    }
   }
 
   /// A preview until the list is covered.

@@ -362,6 +362,9 @@ final class AnswerHoldBox {
 
   /// The interval is asked first: while it holds, a growth that begins or ends draws nothing again.
   var holds: Bool { value.holds(now: .now) || growths.areOwed }
+
+  /// Whether an answer pressed now, in a row's menu, is one the list lets nothing be sent for.
+  var refuses: Bool { holds || covered }
 }
 
 /// The cards that have yet to come to the height of what they say. Whoever adds one takes it away again

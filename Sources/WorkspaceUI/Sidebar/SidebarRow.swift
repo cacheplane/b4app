@@ -25,6 +25,7 @@ struct SidebarRow: View {
   @Environment(\.dynamicTypeSize) private var typeSize
   #if os(iOS)
     @Environment(\.listRoom) private var room
+    @State private var previewed = PreviewedAnswers()
   #endif
   /// What the task marker's text has grown by; 1 on the Mac.
   @ScaledMetric(relativeTo: ThreadAccessoryMetrics.current.style) private var accessoryScale: CGFloat = 1
@@ -97,7 +98,7 @@ struct SidebarRow: View {
     #else
       let columns = metrics.previewColumns(listWidth: room?.width ?? 0, scale: room?.scale ?? 1)
       let held = covered ? nil : HeldRow(model: model, thread: thread, columns: columns)
-      let answers = held.map(menuAnswers) ?? []
+      let answers = held.map(rowAnswers)
       let spoken = held.map { spokenLabel($0.content, accessories: accessories) } ?? thread.title
       let label = { spoken }
     #endif
@@ -165,14 +166,15 @@ struct SidebarRow: View {
       .threadRowActions(model: model, thread: thread, swipes: true)
     #else
       .threadRowActions(
-        model: model, thread: thread, swipes: true, answers: answers,
+        model: model, thread: thread, swipes: true, answers: answers?.menu ?? [],
         preview: SidebarPreview(
-          model: model, thread: thread, drawn: held?.content, reserves: held?.reserves ?? true,
+          model: model, thread: thread, held: held, previewed: previewed,
           width: metrics.previewWidth(listWidth: room?.width ?? 0), columns: columns)
       )
       // Outside the menu's, so listed before them, and last to first.
       .accessibilityActions {
-        ForEach(Array((held.map(cardActions) ?? []).enumerated()).reversed(), id: \.offset) { _, action in
+        ForEach(Array((answers?.actions(open: open) ?? []).enumerated()).reversed(), id: \.offset) {
+          _, action in
           Button(action.title, action: action.run)
         }
       }
@@ -230,35 +232,21 @@ struct SidebarRow: View {
   }
 
   #if os(iOS)
-    private var onPress: (() -> Void)? { { [model, id = thread.id] in model.peekAhead(id) } }
+    /// What the last preview spoke for says nothing of the next.
+    private var onPress: (() -> Void)? {
+      { [model, previewed, id = thread.id] in
+        previewed.answers = nil
+        model.peekAhead(id)
+      }
+    }
 
-    /// A hidden card's answers for the menu, noting what they answer: the list's hold watches its cards,
-    /// and this thread has none.
-    private func menuAnswers(_ held: HeldRow) -> [RowAnswer] {
+    /// The row's answers, noting what they answer: the list's hold watches its cards, and this thread has
+    /// none.
+    private func rowAnswers(_ held: HeldRow) -> RowAnswers {
       note(held.content)
-      guard let answers = held.answers else { return [] }
-      return answers.buttons.map { button in
-        RowAnswer(
-          button: button, disabled: SidebarCard.disables(button, model: model, held: answersHeld),
-          press: { answer(button, drawn: answers) })
-      }
-    }
-
-    /// What the hidden card's buttons do: an answer as the menu gives it, the others open the thread.
-    private func cardActions(_ held: HeldRow) -> [(title: String, run: () -> Void)] {
-      (held.ask?.buttons ?? []).compactMap { button in
-        guard button.answers else { return (button.title, open) }
-        guard let answers = held.answers, answers.buttons.contains(button) else { return nil }
-        return (button.title, { answer(button, drawn: answers) })
-      }
-    }
-
-    /// The holds, and whether a thread covers the list, are asked as the answer is pressed: the menu may
-    /// have been open since before any of them.
-    private func answer(_ button: CardButton, drawn: MenuAnswers) {
-      let list = listHold.map { $0.holds || $0.covered } ?? answersHeld
-      let held = list || hold.holds
-      Task { await model.answerFromMenu(button, drawn: drawn, held: held) }
+      return RowAnswers(
+        model: model, held: held, listHold: listHold, answersHeld: answersHeld, hold: hold,
+        previewed: previewed)
     }
   #else
     private var onPress: (() -> Void)? { nil }
