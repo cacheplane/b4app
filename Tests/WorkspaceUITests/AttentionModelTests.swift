@@ -1033,29 +1033,134 @@ private struct AttentionDocument: Decodable {
     #expect(transport.calls(.draftSave).isEmpty)
   }
 
-  @Test func singleRemoteDraftChangeDuringIdleWindowIsNotLost() async throws {
-    let transport = ScriptedTransport()
+  /// A model on a test clock with thread `t1` open, for the orders a remote draft can arrive in.
+  private func openDraft(
+    _ transport: ScriptedTransport, _ clock: TestClock, others: [ConversationThread] = []
+  ) async throws -> WorkspaceModel {
     let t = thread("t1")
-    transport.set(threads: [t])
-    transport.setRead(read(t))
+    transport.set(threads: [t] + others)
+    for each in [t] + others { transport.setRead(read(each)) }
     let model = WorkspaceModel(transportProvider: { transport })
+    model.clock = clock
+    model.now = { clock.date }
+    model.draftSaveDelay = .seconds(600)
     model.connect()
     try #require(await model.settledLink() == .ready)
     await model.openThread(id: "t1")
-    let saved = DraftSave.Result(draft: Draft(threadId: "t1", text: "local"))
-    transport.script(.draftSave, [.result(try JSONValue(encoding: saved))])
+    return model
+  }
+
+  private func reply(_ text: String) throws -> ScriptedTransport.Reply {
+    .result(try JSONValue(encoding: DraftSave.Result(draft: Draft(threadId: "t1", text: text))))
+  }
+
+  /// The local edit "local" is saved, then "remote" arrives from another device: the read waits.
+  private func remoteDraftWaits(
+    _ transport: ScriptedTransport, _ clock: TestClock, _ model: WorkspaceModel
+  ) async throws {
+    transport.script(.draftSave, [try reply("local")])
     model.composerText = "local"
     await model.persistDraftNow()
-    let saves = transport.calls(.draftSave).count
-    #expect(saves == 1)
     transport.setDraft(Draft(threadId: "t1", text: "remote"))
-    transport.emit(try .threadUpdated(t))
+    transport.emit(try .threadUpdated(thread("t1")))
+    try await waitUntil("the read waits for the idle time") { clock.sleepingCount == 1 }
     #expect(model.composerText == "local")
-    try await waitUntil("single remote edit after typing stops", timeout: .seconds(6)) {
-      model.composerText == "remote"
-    }
-    #expect(transport.calls(.draftSave).count == saves)
+  }
+
+  @Test func singleRemoteDraftChangeDuringIdleWindowIsNotLost() async throws {
+    let transport = ScriptedTransport()
+    let clock = TestClock()
+    let model = try await openDraft(transport, clock)
+    let reads = transport.calls(.draftRead).count
+    try await remoteDraftWaits(transport, clock, model)
+    clock.advance(by: .milliseconds(1999))
+    #expect(clock.sleepingCount == 1)
+    #expect(transport.calls(.draftRead).count == reads)
+    clock.advance(by: .milliseconds(1))
+    await model.remoteDraftTask?.value
+    #expect(model.composerText == "remote")
+    #expect(transport.calls(.draftSave).count == 1)
     #expect(model.draftSaveTask == nil)
+  }
+
+  @Test func aSaveAnsweredAfterTheIdleTimeStillBringsTheRemoteDraft() async throws {
+    let transport = ScriptedTransport()
+    let clock = TestClock()
+    let model = try await openDraft(transport, clock)
+    transport.script(.draftSave, [.hold])
+    model.composerText = "local"
+    let save = Task { await model.persistDraftNow() }
+    try await waitUntil("the save is out") { transport.heldCount(.draftSave) == 1 }
+    // The store took the save and then the other device's newer text; only the save's answer is late.
+    transport.setDraft(Draft(threadId: "t1", text: "remote"))
+    model.apply(try .threadUpdated(thread("t1")))
+    try await waitUntil("the read waits for the idle time") { clock.sleepingCount == 1 }
+    clock.advance(by: .seconds(2))
+    await model.remoteDraftTask?.value
+    #expect(model.composerText == "local")
+    try #require(transport.release(.draftSave, with: try reply("local")))
+    await save.value
+    await model.remoteDraftTask?.value
+    #expect(model.composerText == "remote")
+    #expect(transport.calls(.draftSave).count == 1)
+  }
+
+  @Test func leavingForAnotherPaneAndBackKeepsTheRemoteDraftComing() async throws {
+    let transport = ScriptedTransport()
+    let clock = TestClock()
+    let model = try await openDraft(transport, clock)
+    try await remoteDraftWaits(transport, clock, model)
+    await model.openNewThread()
+    await model.openThread(id: "t1")
+    clock.advance(by: .seconds(2))
+    await model.remoteDraftTask?.value
+    #expect(model.composerText == "remote")
+  }
+
+  @Test func theEnvironmentFormKeepsTheRemoteDraftComing() async throws {
+    let transport = ScriptedTransport()
+    let clock = TestClock()
+    let model = try await openDraft(transport, clock)
+    try await remoteDraftWaits(transport, clock, model)
+    model.openEnvironmentForm(id: "p1")
+    clock.advance(by: .seconds(2))
+    await model.remoteDraftTask?.value
+    model.closeEnvironmentForm()
+    #expect(model.composerText == "remote")
+  }
+
+  @Test func aRemoteDraftThatLandsWhileTheThreadOpensIsShown() async throws {
+    let transport = ScriptedTransport()
+    let clock = TestClock()
+    let model = try await openDraft(transport, clock, others: [thread("t2")])
+    await model.openThread(id: "t2")
+    transport.script(.draftRead, [.hold])
+    let open = Task { await model.openThread(id: "t1") }
+    try await waitUntil("the draft's read is out") { transport.heldCount(.draftRead) == 1 }
+    transport.setDraft(Draft(threadId: "t1", text: "remote"))
+    model.apply(try .threadUpdated(thread("t1")))
+    try #require(transport.release(.draftRead, with: try reply("older")))
+    await open.value
+    await model.remoteDraftTask?.value
+    #expect(model.composerText == "remote")
+  }
+
+  @Test func aReadFromBeforeAnotherThreadOpenedNeverReplacesItsDraft() async throws {
+    let transport = ScriptedTransport()
+    let clock = TestClock()
+    let model = try await openDraft(transport, clock, others: [thread("t2")])
+    transport.script(.draftRead, [.hold])
+    model.apply(try .threadUpdated(thread("t1")))
+    try await waitUntil("the draft's read is out") { transport.heldCount(.draftRead) == 1 }
+    let late = model.remoteDraftTask
+    transport.setDraft(Draft(threadId: "t1", text: "remote"))
+    await model.openThread(id: "t2")
+    #expect(model.composerText.isEmpty)
+    await model.openThread(id: "t1")
+    #expect(model.composerText == "remote")
+    try #require(transport.release(.draftRead, with: try reply("older")))
+    await late?.value
+    #expect(model.composerText == "remote")
   }
 
   @Test func typingWhileARemoteDraftReadIsInFlightKeepsTheNewText() async throws {
