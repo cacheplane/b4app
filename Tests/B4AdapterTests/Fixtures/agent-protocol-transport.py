@@ -66,6 +66,9 @@ class Handler(BaseHTTPRequestHandler):
             self.requests.append(record)
         if "/redirect/" in self.path:
             self.respond(307, {"code": "redirect"}, {"Location": "/other/agents/search"})
+        elif "/outage/" in self.path:
+            failure = {"code": "storage_unavailable", "message": "synthetic-only"}
+            self.respond(503, failure if self.command == "POST" else None, {"Retry-After": "1"})
         elif "/http-error/" in self.path:
             self.respond(401, {"code": "auth_required", "message": "synthetic-only"})
         elif "/rest-failure/" in self.path:

@@ -132,6 +132,28 @@ import WorkspacePlatform
     }
   }
 
+  @Test func snapshotAndSubscriptionKeep503DelayWithoutRepeatingRequests() async throws {
+    try await withProtocolPeer { peer in
+      let client = try AgentProtocolClient(
+        baseURL: peer.baseURL + "/outage", authentication: .none, decodingPolicy: .negotiatedB4V1)
+      await #expect(throws: AgentProtocolTransportError.http(status: 503, retryAfter: .seconds(1))) {
+        _ = try await client.thread(id: UUID())
+      }
+      do {
+        _ = try await client.observe(threadID: "id", body: .object([:]))
+        Issue.record("Expected a refused subscription")
+      } catch let failure as AgentProtocolRESTFailure {
+        #expect(failure.status == 503 && failure.diagnostic == .storageUnavailable)
+        #expect(failure.retryAfter == .seconds(1))
+        expectRedacted(failure)
+      }
+      #expect(try await peer.records().count == 2)
+    }
+    let epoch = Date(timeIntervalSince1970: 0)
+    #expect(AgentProtocolClient.retryAfter("Thu, 01 Jan 1970 00:00:03 GMT", now: epoch) == .seconds(3))
+    #expect(AgentProtocolClient.retryAfter("synthetic-only") == nil)
+  }
+
   @Test func deploymentRejectsUserInfoQueryFragmentAndPathEscape() {
     for base in [
       "https://user:password@example.com/base", "https://example.com/base?token=private",
