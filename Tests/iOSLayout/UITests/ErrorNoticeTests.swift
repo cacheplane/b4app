@@ -170,6 +170,26 @@ final class ErrorNoticeTests: XCTestCase {
     check("AccessibilityXXXL", shorter: 82, remedy: true)
   }
 
+  /// With no error a long draft at the largest size is as tall as it was before the field came first.
+  @MainActor func testALongDraftAloneIsAsTallAsItWas() {
+    for shorter in [82, 0] {
+      let name = "draft-alone-\(shorter)"
+      let app = launch("AccessibilityXXXL", shorter: shorter, extra: [:])
+      XCTAssertTrue(app.navigationBars.staticTexts["Fix the login bug"].appears(within: 60), name)
+      let composer = element(app, "composer")
+      composer.tap()
+      XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "\(name): the keyboard")
+      let empty = settledFrame(composer)
+      composer.typeText("a draft of several lines at any size, and then some more of it")
+      let field = settledFrame(composer)
+      _ = shot(app, name)
+      XCTAssertEqual(field.height, 179.7, accuracy: 0.5, "\(name): three lines, as on main at 76f00091")
+      XCTAssertEqual(field.maxY, empty.maxY, accuracy: 0.5, "\(name): it grows upward")
+      XCTAssertLessThanOrEqual(app.buttons["send"].frame.maxY, keyboardTop(app), "\(name): over the keyboard")
+      app.terminate()
+    }
+  }
+
   /// What the notice has of the room between `top` and the field, as drawn.
   @MainActor private func shown(_ app: XCUIApplication, under top: CGFloat) -> CGRect {
     let banner = element(app, "error-banner").frame
