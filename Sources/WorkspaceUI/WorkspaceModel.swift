@@ -1212,16 +1212,14 @@ public final class WorkspaceModel {
     guard generation == accountGeneration else { return }
     await client.resetCursor(epoch: snapshot.epoch, sequence: snapshot.sequence)
     snapshotPosition = (snapshot.epoch, snapshot.sequence)
-    if let id = selectedThreadId, detail != nil {
-      let alreadyOpen = detail?.thread.id == id
-      await loadDetail(id: id)
-      // The snapshot cursor covers missed draft events. Keep the same typing and local-edit
-      // guards as for a live update when refreshing an already open thread.
-      if alreadyOpen, generation == accountGeneration, self.client === client,
-        selectedThreadId == id, detail?.thread.id == id
-      {
-        reloadRemoteDraftIfIdle(threadId: id)
-      }
+    // The snapshot cursor covers missed draft events: the thread in the composer, behind another pane too,
+    // and the one being opened are owed a read, under the same guards as for a live update.
+    for id in [detail?.thread.id, selectedThreadId].compactMap(\.self) { draftReadsOwed.insert(id) }
+    if let id = selectedThreadId, detail != nil { await loadDetail(id: id) }
+    if generation == accountGeneration, self.client === client, let id = detail?.thread.id,
+      draftReadsOwed.contains(id)
+    {
+      reloadRemoteDraftIfIdle(threadId: id)
     }
     if tabsEnabled, generation == accountGeneration { readNeighbours(neighbourIds) }
     await refreshUsage()
@@ -1591,19 +1589,24 @@ public final class WorkspaceModel {
       if detail?.thread.id != id {
         // From here a change is owed a read of its own: this one may be answered from before it.
         draftReadsOwed.remove(id)
+        var failed = false
         let draft: Draft?
         if let ready {
           draft = ready.draft
         } else if whilePresented != nil {
           draft = try await client.request(DraftRead.self, DraftRead.Params(threadId: id)).draft
         } else {
-          draft = try? await client.request(DraftRead.self, DraftRead.Params(threadId: id)).draft
+          let answer = try? await client.request(DraftRead.self, DraftRead.Params(threadId: id))
+          failed = answer == nil
+          draft = answer?.draft
         }
         guard currentRead(), !deletedThreadIds.contains(id) else { return true }
+        // Another load of this thread can have opened it during the read: the composer's text stays.
+        let opened = detail?.thread.id == id
+        if opened || failed || pendingDrafts[id] != nil { draftReadsOwed.insert(id) }
         // The composer turns to another thread: a read of the one before must not land in it.
         remoteDraftTask?.cancel()
-        if pendingDrafts[id] != nil { draftReadsOwed.insert(id) }
-        let text = pendingDrafts[id]?.text ?? draft?.text ?? ""
+        let text = opened ? composerText : pendingDrafts[id]?.text ?? draft?.text ?? ""
         if composerText != text {
           restoringDraft = true
           composerText = text
