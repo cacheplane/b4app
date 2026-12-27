@@ -87,14 +87,14 @@ struct DockedScroll<Content: View>: View {
     } action: {
       tops.scrolls = $1
     }
-    // To where the last one in that place started, which nothing over it has moved. Going to the request itself
+    // To where the last one in that place started, which nothing over it has moved, and not to the space over it: the
+    // least height has room for the command then. Going to the request itself
     // (`scrollTo` with its id) is lost when the list gets shorter than where it was scrolled to, and moves only the
     // innermost scroll.
     .onChange(of: lists) { old, new in
-      guard let place = DockedPlaces.taken(from: old, to: new) else { return }
-      if place == 0 {
-        position.scrollTo(edge: .top)
-      } else if tops.scrolls, let top = tops.tops[Array(old.joined())[place]] {
+      if tops.scrolls, let place = DockedPlaces.taken(from: old, to: new),
+        let top = tops.tops[Array(old.joined())[place]]
+      {
         position.scrollTo(y: top)
       }
     }
