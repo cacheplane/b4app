@@ -384,6 +384,23 @@ final class BackgroundPageTests: XCTestCase {
     XCTAssertTrue(title(app, first).appears(within: 30), "Thread-1 opens from the list")
   }
 
+  /// The page pushed as the app launches, then by hand, never has the navigation stack ask for layout
+  /// after layout. A count of what it asked for, so a slow Mac does not change it: 3, and 59 to 153 while
+  /// the page was a destination SwiftUI could not find equal to its last value.
+  @MainActor func testPushingThePageSettles() throws {
+    let app = launchIntoThePage()
+    tapBack(app)
+    onThread(app, "Back returns to thread-1")
+    push(app)
+    tapBack(app)
+    onThread(app, "Back returns to thread-1 again")
+    let value = try XCTUnwrap(element(app, "fixture.navigation-layouts").value as? String)
+    let counts = value.components(separatedBy: " of ").compactMap(Int.init)
+    XCTAssertEqual(counts.count, 2, "The layouts are counted: \(value)")
+    XCTAssertGreaterThan(counts[1], 0, "The pushes themselves are not seen, so nothing is measured")
+    XCTAssertLessThan(counts[0], 20, "The stack asked for layouts while the main queue waited: \(value)")
+  }
+
   @MainActor func testTheThreadIsInFrontAfterALaunchIntoItsPage() {
     let app = launchIntoThePage()
     assertInFront(app, false, "under its page")

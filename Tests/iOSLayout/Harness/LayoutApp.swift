@@ -357,6 +357,7 @@ struct LayoutApp: App {
     }
     self.store = store
     FixtureTrace.watchMainThread()
+    if screen.hasPrefix("background") { NavigationLayouts.watch() }
     let connection = FakeHubLinkConnection()
     self.connection = connection
     let relay = MirrorRelay(
@@ -522,6 +523,9 @@ struct LayoutApp: App {
         }
         .overlay(alignment: .topTrailing) {
           if screen.hasPrefix("background") { DetailOnScreenMark(model: model) }
+        }
+        .overlay(alignment: .topTrailing) {
+          if screen.hasPrefix("background") { NavigationLayoutsMark().frame(width: 1, height: 1) }
         }
         .background { FixtureTouchTrace() }
         // Reduce Motion as the views read it, without changing the Simulator's own setting.
