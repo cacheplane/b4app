@@ -25,7 +25,9 @@ A review found that a snapshot could lose the draft too. Seven more tests failed
 first, each for its own order: a snapshot on the new-thread page, one while the first
 thread opens and one while another does, a second load ending after text was typed
 and saved, a draft read that fails while the thread opens, text typed after such a
-failure, and a thread reopened over an unanswered save. For the last, which the fix
+failure, and a thread reopened over an unanswered save. The one with text typed after a
+failure failed because no second read was made; typed text was not replaced before
+the change either. For the last, which the fix
 already covered, the line it checks was taken out for that run.
 
 Twenty-one waits of 3 to 10 real seconds for something an event brings now have
@@ -41,3 +43,6 @@ failed 1 run in 10 with CI's message. The window now keeps the press, after ever
 monitor has had it, and the wait does not give up the main actor. Beside the same
 load it passed 30 of 30. Timed in 10 more runs, the press was drawn within 3 passes
 every time and 3.9 seconds at the most, of the 30 allowed.
+
+Not run here: the full suite, an iOS build, the real app, and two real devices. CI
+runs the first two.
