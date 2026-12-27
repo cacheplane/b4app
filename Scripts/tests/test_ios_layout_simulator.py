@@ -151,6 +151,8 @@ class SimulatorWorkflowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / 'Scripts').mkdir()
+            helper = Path('Scripts/wait_layout_boot.py')
+            (root / helper).write_text((ROOT / helper).read_text())
             fake = root / 'xcrun'
             fake.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$SIM_CALLS"\nexit "$SIM_FAIL_STATUS"\n')
             fake.chmod(0o755)
@@ -188,7 +190,7 @@ class SimulatorWorkflowTests(unittest.TestCase):
         job = workflow.index('\n  ios-layout:')
         setup = workflow.index('python3 Scripts/prepare_ios_layout_simulator.py')
         build = workflow.index('./Scripts/test-ios-layout.sh --build-only -clonedSourcePackagesDirPath .spm')
-        readiness = workflow.index('xcrun simctl bootstatus "$B4APP_LAYOUT_SIMULATOR_UDID" -b')
+        readiness = workflow.index('python3 Scripts/wait_layout_boot.py "$B4APP_LAYOUT_SIMULATOR_UDID"')
         wrapper = workflow.index('./Scripts/test-ios-layout.sh --without-building -clonedSourcePackagesDirPath .spm')
         self.assertLess(job, setup)
         self.assertLess(setup, build)
@@ -197,7 +199,7 @@ class SimulatorWorkflowTests(unittest.TestCase):
         self.assertLess(wrapper, workflow.index('\n  hub:'))
         self.assertIn('B4APP_LAYOUT_SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}', workflow)
         self.assertIn('B4APP_LAYOUT_DESTINATION: ${{ steps.simulator.outputs.destination }}', workflow)
-        self.assertIn('set -euo pipefail\n          xcrun simctl bootstatus', workflow)
+        self.assertIn('set -euo pipefail\n          python3 Scripts/wait_layout_boot.py', workflow)
         self.assertIn('timeout-minutes: 75', workflow[job:setup])
 
     def test_the_wrapper_builds_and_tests_in_separate_runs(self):
