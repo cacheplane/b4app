@@ -47,7 +47,7 @@ import Testing
 
     #expect(CommandCatalog.definition(.threadStop).symbol == .stop)
     #expect(CommandCatalog.definition(.threadMarkUnread).symbol == .markUnread)
-    #expect(CommandCatalog.definition(.environmentNewThread).symbol == .newThread)
+    #expect(CommandCatalog.definition(.environmentNewThread).symbol == .folder)
   }
 
   /// Words in the apps' sources that share a symbol's name and are no icon, by the file they are in.

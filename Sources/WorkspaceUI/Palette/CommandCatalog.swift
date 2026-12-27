@@ -157,7 +157,7 @@ public enum CommandCatalog {
       .showArchived, "Show archived threads", symbol: .archive, aliases: ["archive", "hidden"]),
     CommandDefinition(.useAsMessage, "Use as message", symbol: .useAsMessage, aliases: ["send", "ask"]),
     CommandDefinition(.openSettings, "Settings", symbol: .settings, aliases: ["settings", "preferences"]),
-    CommandDefinition(.environmentNewThread, "New thread here", symbol: .newThread, aliases: ["environment"]),
+    CommandDefinition(.environmentNewThread, "New thread here", symbol: .folder, aliases: ["environment"]),
     CommandDefinition(
       .connectionOpen, "Open connection", symbol: .connections, aliases: ["connection", "runtime"]),
     CommandDefinition(.threadOpen, "Open thread", symbol: .openThread, aliases: ["go", "show"]),

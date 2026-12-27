@@ -30,7 +30,7 @@ What was seen:
 
 - The palette's and pickers' icons are muted, and labels under each other start together.
 - "Mark as unread" is the heaviest icon in the palette, a solid disc among line drawings.
-- An environment's row in the palette is titled by the environment ("work, Environment"), so with New thread's pencil it no longer has a folder to say what it is.
+- An environment's row in the palette was tried with New thread's pencil. It is titled by the environment ("work, Environment"), and nothing else on it said it was a place, so it keeps the folder.
 - At the largest text the palette and the `/` list cut a long title one or two letters sooner.
 
 **The iPhone's square Back button is not this change's.** In dark the system now and then draws the bar's Back button square instead of round. Main's app and this branch's were launched in turn on one Simulator, and a script read the shape from each picture:
@@ -54,6 +54,6 @@ Before this, a few longer walks had shown it 1 time in 4 before the change and 4
 
 ### For the owner
 
-1. In the palette, look at "Mark as unread" and at an environment's row, and say if either should go back (a hollow circle, a folder).
+1. In the palette, look at "Mark as unread" and say if it should go back to a hollow circle.
 2. On the iPhone, look at the list's view options button, a tab's menu, and a heading's larger chevron.
 3. Look at Send and Stop, which are a step lighter.
