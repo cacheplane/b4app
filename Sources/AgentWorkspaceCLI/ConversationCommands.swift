@@ -376,12 +376,20 @@ struct TurnCommand: AsyncParsableCommand {
           print(global.json ? try Format.jsonOk(sent) : "turn \(sent.turn.id) \(sent.turn.status.rawValue)")
           Foundation.exit(Exit.ok)
         }
-        let printer = EventPrinter(threadId: threadId, turnId: sent.turn.id, json: global.json)
+        let printer = EventPrinter(turn: sent.turn, snapshot: snapshot, json: global.json)
         let outcome = try await printer.follow(events, timeout: .seconds(timeout))
+        if !global.json, printer.protocolConnectionId != nil, let outcome {
+          // Protocol peers publish the saved transcript instead of message deltas.
+          if let read = try? await client.request(ThreadRead.self, .init(threadId: threadId, peek: true)) {
+            for reply in printer.protocolReplies(read.items) { print(reply) }
+          }
+          print("[turn \(outcome.rawValue)]")
+        }
         await client.close()
         if global.json {
           let final = try await Link.open()
-          let read = try await final.request(ThreadRead.self, ThreadRead.Params(threadId: threadId))
+          let read = try await final.request(
+            ThreadRead.self, ThreadRead.Params(threadId: threadId, peek: printer.protocolConnectionId != nil))
           await final.close()
           print(
             try Format.jsonOk(
@@ -500,11 +508,35 @@ extension ConnectionKind: ExpressibleByArgument {}
 /// Streams one turn's events to the terminal: assistant text as it arrives, tool cards, and pending
 /// runtime requests with the command that answers them.
 struct EventPrinter: Sendable {
-  let threadId: String
-  let turnId: String
+  let turn: Turn
+  let protocolConnectionId: String?
   let json: Bool
+  private var threadId: String { turn.threadId }
+  private var turnId: String { turn.id }
+
+  init(turn: Turn, snapshot: EventsSnapshot.Result, json: Bool) {
+    self.turn = turn
+    self.json = json
+    let connectionId = snapshot.threads.first { $0.id == turn.threadId }?.connectionId
+    protocolConnectionId =
+      snapshot.connections.first {
+        $0.id == connectionId && $0.kind == .agentProtocol
+      }?.id
+  }
+
+  func protocolReplies(_ items: [DisplayItem]) -> [String] {
+    // As in the transcript, a turnless reply follows the preceding user message.
+    var current: String?
+    return items.compactMap { item in
+      guard item.threadId == threadId else { return nil }
+      if item.turnId != nil || item.role == .user { current = item.turnId }
+      guard current == turnId, item.role == .assistant, item.type == "agentMessage" else { return nil }
+      return item.payload["text"]?.stringValue
+    }
+  }
 
   func follow(_ events: AsyncStream<EventEnvelope>, timeout: Duration) async throws -> TurnOutcome? {
+    if protocolConnectionId != nil, turn.status == .terminal, let outcome = turn.outcome { return outcome }
     let deadline = ContinuousClock.now + timeout
     return try await withThrowingTaskGroup(of: TurnOutcome?.self) { group in
       group.addTask { try await followEvents(events, deadline: deadline) }
@@ -572,6 +604,16 @@ struct EventPrinter: Sendable {
         default:
           break
         }
+      }
+      // Agent Protocol publishes only the committed thread projection. Other adapters
+      // can update the thread before their turn.finished event carries the final error.
+      if event.kind == .threadUpdated, event.connectionId == protocolConnectionId,
+        let thread = try? event.payload["thread"]?.decode(ConversationThread.self),
+        thread.id == threadId, thread.connectionId == event.connectionId,
+        let activity = thread.activity, activity.latestTurnId == turnId,
+        activity.latestTurnStatus == .terminal, let outcome = activity.latestTurnOutcome
+      {
+        return outcome
       }
       if event.kind == .turnFinished, event.turnId == turnId {
         let outcome = event.payload["outcome"]?.stringValue.flatMap(TurnOutcome.init(rawValue:))

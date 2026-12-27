@@ -23,7 +23,7 @@ import WorkspaceProtocol
     let (events, continuation) = AsyncStream<EventEnvelope>.makeStream()
     let completion = Completion()
     let follow = Task {
-      let outcome = try await EventPrinter(threadId: "thread", turnId: "turn", json: true)
+      let outcome = try await Self.printer(.codex, json: true)
         .follow(events, timeout: .milliseconds(50))
       await completion.markReturned()
       return outcome
@@ -45,5 +45,89 @@ import WorkspaceProtocol
     let outcome = try await follow.value
     #expect(returnedBeforeStreamClosed)
     #expect(outcome == nil)
+  }
+}
+
+extension TurnSendCommandTests {
+  private static func printer(
+    _ kind: ConnectionKind, json: Bool = false, outcome: TurnOutcome? = nil
+  ) -> EventPrinter {
+    let connection = Connection(id: "b4", kind: kind, label: "Test", target: "test")
+    let thread = ConversationThread(id: "thread", connectionId: connection.id, nativeThreadId: "native")
+    let turn = Turn(
+      id: "turn", threadId: thread.id, operationId: "op",
+      status: outcome == nil ? .running : .terminal, outcome: outcome)
+    return EventPrinter(
+      turn: turn,
+      snapshot: .init(epoch: "epoch", sequence: 0, connections: [connection], threads: [thread]),
+      json: json)
+  }
+
+  private func update(
+    _ status: TurnStatus, _ outcome: TurnOutcome? = nil, threadId: String = "thread",
+    turnId: String = "turn", connectionId: String = "b4"
+  ) throws -> AdapterEvent {
+    try .threadUpdated(
+      ConversationThread(
+        id: threadId, connectionId: connectionId, nativeThreadId: "native",
+        activity: ThreadActivity(
+          latestTurnId: turnId, latestTurnStatus: status, latestTurnOutcome: outcome,
+          lastActivityAt: Timestamp.now())))
+  }
+
+  @Test(arguments: TurnOutcome.allCases)
+  func protocolThreadUpdateFinishesTheSentTurn(outcome: TurnOutcome) async throws {
+    let (events, continuation) = AsyncStream<EventEnvelope>.makeStream()
+    defer { continuation.finish() }
+    let updates = try [
+      update(.terminal, .failed, threadId: "other"),
+      update(.terminal, .failed, turnId: "previous"),
+      update(.terminal, .failed, connectionId: "other"),
+      update(.running), update(.waitingForUser), update(.stopping), update(.terminal),
+      update(.terminal, outcome),
+    ]
+    for (index, event) in updates.enumerated() {
+      continuation.yield(EventEnvelope(epoch: "epoch", sequence: index + 1, event: event))
+    }
+    let printer = Self.printer(.agentProtocol)
+    let result = try await printer.follow(events, timeout: .seconds(5))
+    #expect(result == outcome)
+  }
+
+  @Test func harnessWaitsForItsOwnFinishEvent() async throws {
+    let (events, continuation) = AsyncStream<EventEnvelope>.makeStream()
+    defer { continuation.finish() }
+    let early = try update(.terminal, .completed, connectionId: "b4")
+    let finished = AdapterEvent(
+      kind: .turnFinished, connectionId: "b4", threadId: "thread", turnId: "turn",
+      payload: ["outcome": "failed"])
+    continuation.yield(EventEnvelope(epoch: "epoch", sequence: 1, event: early))
+    continuation.yield(EventEnvelope(epoch: "epoch", sequence: 2, event: finished))
+    let printer = Self.printer(.codex, json: true)
+    let result = try await printer.follow(events, timeout: .seconds(5))
+    #expect(result == .failed)
+  }
+
+  @Test func protocolSendAlreadySettled() async throws {
+    let (events, continuation) = AsyncStream<EventEnvelope>.makeStream()
+    defer { continuation.finish() }
+    let printer = Self.printer(.agentProtocol, json: true, outcome: .failed)
+    let result = try await printer.follow(events, timeout: .zero)
+    #expect(result == .failed)
+  }
+
+  @Test func protocolRepliesStayWithinTheSentTurn() {
+    func item(_ index: Int, _ role: DisplayItemRole, _ turnId: String? = nil) -> DisplayItem {
+      DisplayItem(
+        id: String(index), threadId: "thread", turnId: turnId, role: role,
+        type: role == .user ? "userMessage" : "agentMessage",
+        payload: ["text": .string(String(index))], sequence: index, provenance: .snapshot)
+    }
+    let items = [
+      item(1, .user, "previous"), item(2, .assistant),
+      item(3, .user, "turn"), item(4, .assistant), item(5, .assistant, "turn"),
+      item(6, .user), item(7, .assistant),
+    ]
+    #expect(Self.printer(.agentProtocol).protocolReplies(items) == ["4", "5"])
   }
 }
