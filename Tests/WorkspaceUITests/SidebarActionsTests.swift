@@ -220,11 +220,13 @@
       let content = try #require(window.contentView)
       let point = CGPoint(x: face.fill.x, y: window.frame.height - face.words.midY)
       func button() -> NSButton? { (content.superview ?? content).hitTest(point) as? NSButton }
-      // Again each pass until it is seen: a late update of the view gives the button its state anew.
-      // The main actor is not given up between them, where another test's run loop could end the press.
+      // Send one mouse-down. A layout pass can reset the highlight, so maintain the hold while
+      // waiting for the app's monitor to draw it. Another mouse-down could hide a missed press.
+      try #require(button()).isHighlighted = true
+      defer { button()?.isHighlighted = false }
+      begin()
       try screen.layout("\(face.id) held") {
         button()?.isHighlighted = true
-        begin()
         return (try? face.drawn(in: screen) != rest) ?? false
       }
       let held = try face.drawn(in: screen)
@@ -243,7 +245,12 @@
       let rest = try new.drawn(in: screen)
       // The application gives the press to its monitors, and the window keeps it from the button.
       let press = try Self.mouse(.leftMouseDown, on: new, in: screen)
-      let held = try Self.held(new, in: screen) { screen.window.sendToMonitors(press) }
+      var deliveries = 0
+      let held = try Self.held(new, in: screen) {
+        deliveries += 1
+        screen.window.sendToMonitors(press)
+      }
+      #expect(deliveries == 1)
       let tile = try Self.heldTile(in: screen)
       #expect(tile.ink.red > rest.ink.red + 30, "\(tile)")
       #expect(
