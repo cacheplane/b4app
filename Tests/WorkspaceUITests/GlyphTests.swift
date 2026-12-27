@@ -13,6 +13,43 @@ import Testing
     }
   }
 
+  /// One drawing for a meaning, on the Mac and the iPhone.
+  @Test func theVocabularyIsTheSpecs() {
+    let vocabulary: [Glyph: String] = [
+      .viewOptions: "line.3.horizontal.decrease",
+      .viewOptionsFiltered: "line.3.horizontal.decrease.circle.fill",
+      .leftPanel: "sidebar.leading", .rightPanel: "sidebar.trailing",
+      .newThread: "square.and.pencil", .newThreadSidebar: "plus",
+      .editEnvironment: "slider.horizontal.3", .rename: "pencil",
+      .pin: "pin", .unpin: "pin.slash",
+      .openThread: "arrow.right", .openElsewhere: "arrow.up.forward.square",
+      .markUnread: "circle.fill", .close: "xmark", .clearField: "xmark.circle.fill",
+      .add: "plus", .play: "play.fill", .stop: "stop.fill", .abandonTurn: "xmark.circle",
+      .optionChosen: "largecircle.fill.circle", .optionNotChosen: "circle",
+      .backgroundTasks: "play.circle", .backgroundTasksAccessory: "play.fill",
+      .warning: "exclamationmark.triangle", .keyTab: "arrow.right.to.line.compact",
+    ]
+    for (glyph, symbol) in vocabulary { #expect(glyph.symbol == symbol, "\(glyph)") }
+    let pages: [SettingsPage: String] = [
+      .account: "person.crop.circle", .connections: "link", .servers: "server.rack",
+      .remoteAccess: "iphone", .diagnostics: "waveform.path.ecg",
+    ]
+    for page in SettingsPage.allCases { #expect(page.systemImage.symbol == pages[page], "\(page)") }
+
+    // The second drawings are gone. A hollow circle is a radio's alone.
+    let retired = [
+      "line.3.horizontal.decrease.circle", "stop", "xmark.square", "arrow.up.right.square", "plus.circle",
+    ]
+    let drawn = Glyph.allCases.map(\.symbol)
+    for symbol in retired { #expect(!drawn.contains(symbol), "\(symbol)") }
+    #expect(Glyph.allCases.filter { $0.symbol == "circle" } == [.optionNotChosen])
+    #expect(Glyph.allCases.filter { $0.symbol == "pencil" } == [.rename])
+
+    #expect(CommandCatalog.definition(.threadStop).symbol == .stop)
+    #expect(CommandCatalog.definition(.threadMarkUnread).symbol == .markUnread)
+    #expect(CommandCatalog.definition(.environmentNewThread).symbol == .newThread)
+  }
+
   /// Words in the apps' sources that share a symbol's name and are no icon, by the file they are in.
   private static let notIcons: [String: [String: String]] = [
     "AppDelegate.swift": ["key": "a notification's payload key"],

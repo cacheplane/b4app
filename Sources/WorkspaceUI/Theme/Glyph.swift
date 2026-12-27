@@ -1,28 +1,28 @@
 /// Every system symbol the app draws, named for what it means. A view asks for a glyph in a role
 /// (`GlyphImage`); a menu, a bar item or a swipe action, which the system draws, takes `symbol` alone.
-///
-/// The cases that end in where they are used are second drawings of a meaning that has a case already.
+/// One meaning has one symbol, on the Mac and the iPhone.
 public nonisolated enum Glyph: String, CaseIterable, Sendable {
   // MARK: The window and its lists
 
-  case viewOptions, viewOptionsFiltered, viewOptionsPhone
+  case viewOptions, viewOptionsFiltered
   case leftPanel, rightPanel
   case search, clearField
+  /// The Mac's sidebar draws New thread as a plus, the owner's choice for that button (D-365).
   case newThread, newThreadSidebar
-  case editEnvironment, editEnvironmentPhone
+  case editEnvironment
   case more, back, close
 
   // MARK: A thread
 
   case openThread, rename, pin, unpin, archive, unarchive, delete, hideCard
-  case markUnread, markUnreadCommand
-  case closeTab, closeOtherTabs, openElsewhere, openElsewhereProfile
+  case markUnread
+  case closeOtherTabs, openElsewhere
 
   // MARK: A message and its turn
 
-  case add, addFolderPhone
+  case add
   case send, choose
-  case stop, stopTurnCommand, abandonTurn, checkAgain
+  case stop, abandonTurn, checkAgain
   case question, showQuestion, hideQuestion, optionChosen, optionNotChosen
   case taskDone, taskNotDone
 
@@ -52,7 +52,6 @@ public nonisolated enum Glyph: String, CaseIterable, Sendable {
     switch self {
     case .viewOptions: "line.3.horizontal.decrease"
     case .viewOptionsFiltered: "line.3.horizontal.decrease.circle.fill"
-    case .viewOptionsPhone: "line.3.horizontal.decrease.circle"
     case .leftPanel: "sidebar.leading"
     case .rightPanel: "sidebar.trailing"
     case .search: "magnifyingglass"
@@ -60,7 +59,6 @@ public nonisolated enum Glyph: String, CaseIterable, Sendable {
     case .newThread: "square.and.pencil"
     case .newThreadSidebar: "plus"
     case .editEnvironment: "slider.horizontal.3"
-    case .editEnvironmentPhone: "pencil"
     case .more: "ellipsis"
     case .back: "chevron.backward"
     case .close: "xmark"
@@ -74,18 +72,13 @@ public nonisolated enum Glyph: String, CaseIterable, Sendable {
     case .delete: "trash"
     case .hideCard: "eye.slash"
     case .markUnread: "circle.fill"
-    case .markUnreadCommand: "circle"
-    case .closeTab: "xmark.square"
     case .closeOtherTabs: "square.on.square"
     case .openElsewhere: "arrow.up.forward.square"
-    case .openElsewhereProfile: "arrow.up.right.square"
 
     case .add: "plus"
-    case .addFolderPhone: "plus.circle"
     case .send: "arrow.up"
     case .choose: "return"
     case .stop: "stop.fill"
-    case .stopTurnCommand: "stop"
     case .abandonTurn: "xmark.circle"
     case .checkAgain: "arrow.clockwise"
     case .question: "questionmark.circle.fill"

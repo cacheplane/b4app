@@ -157,7 +157,7 @@ public enum CommandCatalog {
       .showArchived, "Show archived threads", symbol: .archive, aliases: ["archive", "hidden"]),
     CommandDefinition(.useAsMessage, "Use as message", symbol: .useAsMessage, aliases: ["send", "ask"]),
     CommandDefinition(.openSettings, "Settings", symbol: .settings, aliases: ["settings", "preferences"]),
-    CommandDefinition(.environmentNewThread, "New thread here", symbol: .folder, aliases: ["environment"]),
+    CommandDefinition(.environmentNewThread, "New thread here", symbol: .newThread, aliases: ["environment"]),
     CommandDefinition(
       .connectionOpen, "Open connection", symbol: .connections, aliases: ["connection", "runtime"]),
     CommandDefinition(.threadOpen, "Open thread", symbol: .openThread, aliases: ["go", "show"]),
@@ -167,7 +167,7 @@ public enum CommandCatalog {
     CommandDefinition(
       .threadArchive, "Archive", symbol: .archive, aliases: ["unarchive", "hide"], slash: "archive"),
     CommandDefinition(
-      .threadMarkUnread, "Mark as unread", symbol: .markUnreadCommand, aliases: ["unread"], slash: "unread"),
+      .threadMarkUnread, "Mark as unread", symbol: .markUnread, aliases: ["unread"], slash: "unread"),
     CommandDefinition(
       .threadModel, "Choose model\u{2026}", symbol: .model, aliases: ["model", "switch model"],
       slash: "model", argument: .choice),
@@ -178,7 +178,7 @@ public enum CommandCatalog {
     CommandDefinition(
       .threadNewWithRuntime, "New thread with another runtime\u{2026}", symbol: .newThread,
       aliases: ["switch runtime", "codex", "claude", "connection"], argument: .choice),
-    CommandDefinition(.threadStop, "Stop turn", symbol: .stopTurnCommand, aliases: ["interrupt", "cancel"]),
+    CommandDefinition(.threadStop, "Stop turn", symbol: .stop, aliases: ["interrupt", "cancel"]),
     CommandDefinition(
       .threadCheckAgain, "Check again", symbol: .checkAgain, aliases: ["reconcile", "retry", "turn"]),
     CommandDefinition(

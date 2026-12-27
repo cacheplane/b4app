@@ -181,7 +181,7 @@ struct ThreadDetailView: View {
     .accessibilityIdentifier("archive")
     #if os(iOS)
       if model.tabsEnabled {
-        Button("Close tab", systemImage: Glyph.closeTab.symbol) { Task { await model.closeTab(thread.id) } }
+        Button("Close tab", systemImage: Glyph.close.symbol) { Task { await model.closeTab(thread.id) } }
           .accessibilityIdentifier("close-tab")
       }
       Divider()

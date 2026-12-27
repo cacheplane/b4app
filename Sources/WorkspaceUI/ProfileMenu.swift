@@ -262,7 +262,7 @@ struct ProfileMenuItem {
         dismiss()
         model.openSettings()
       },
-      ProfileMenuItem(title: "GitHub", systemImage: .openElsewhereProfile, shortcut: nil) {
+      ProfileMenuItem(title: "GitHub", systemImage: .openElsewhere, shortcut: nil) {
         dismiss()
         openURL(WorkspaceLinks.github)
       },

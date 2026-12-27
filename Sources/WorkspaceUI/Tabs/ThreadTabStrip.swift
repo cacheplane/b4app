@@ -266,10 +266,10 @@
       }
       .buttonStyle(.plain)
       .contextMenu {
-        Button("Open", systemImage: Glyph.openElsewhere.symbol) {
+        Button("Open", systemImage: Glyph.openThread.symbol) {
           activate(label.id)
         }
-        Button("Close tab", systemImage: Glyph.closeTab.symbol) {
+        Button("Close tab", systemImage: Glyph.close.symbol) {
           Task { await model.closeTab(label.id) }
         }
         Button("Close other tabs", systemImage: Glyph.closeOtherTabs.symbol) {

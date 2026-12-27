@@ -49,8 +49,8 @@ import WorkspaceProtocol
     #expect(TopBarButton.newThread.accessibilityLabel == "New thread")
     // Whichever face view options shows, the label is the same; the faces' symbols differ.
     #expect(
-      TopBarButton.viewOptions.face(filtered: true).glyph
-        != TopBarButton.viewOptions.face(filtered: false).glyph)
+      TopBarButton.viewOptions.face(filtered: true).glyph.symbol
+        != TopBarButton.viewOptions.face(filtered: false).glyph.symbol)
   }
 
   /// C4: the Mac's view options list every environment by name, ignoring case, then id; none, no submenu.

@@ -437,7 +437,7 @@ struct MoreMenu: View {
         // Filled while a connection filter narrows the list, as the iPhone's own apps show it.
         Label(
           "View options",
-          systemImage: (activeFilter == nil ? Glyph.viewOptionsPhone : .viewOptionsFiltered).symbol
+          systemImage: (activeFilter == nil ? Glyph.viewOptions : .viewOptionsFiltered).symbol
         )
         .accessibilityValue(activeFilter ?? "None")
       #endif
@@ -524,7 +524,7 @@ struct MoreMenu: View {
     @ViewBuilder private var environmentActions: some View {
       if !model.filterEnvironments.isEmpty {
         Divider()
-        Menu("Edit Environment", systemImage: Glyph.editEnvironmentPhone.symbol) {
+        Menu("Edit Environment", systemImage: Glyph.editEnvironment.symbol) {
           ForEach(model.filterEnvironments) { environment in
             Button("\(environment.displayName)\u{2026}") {
               model.environmentSheet = .edit(environmentId: environment.id)
