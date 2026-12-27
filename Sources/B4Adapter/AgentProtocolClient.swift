@@ -196,6 +196,34 @@ public struct AgentProtocolClient: Sendable {
     return configuration
   }
 
+  /// Share the same sanitized failure between a snapshot and a refused subscription.
+  /// Retry decisions belong to the observer. No HTTP request is repeated here.
+  private func refusal(_ response: HTTPURLResponse, data: Data?) -> any Error {
+    let status = response.statusCode
+    let delay = status == 503 ? Self.retryAfter(response.value(forHTTPHeaderField: "Retry-After")) : nil
+    if decodingPolicy == .negotiatedB4V1, let data,
+      var failure = AgentProtocolRESTFailure.decode(status: status, data: data)
+    {
+      failure.retryAfter = delay
+      return failure
+    }
+    return AgentProtocolTransportError.http(status: status, retryAfter: delay)
+  }
+
+  static func retryAfter(_ header: String?, now: Date = Date()) -> Duration? {
+    guard let raw = header?.trimmingCharacters(in: .whitespaces), !raw.isEmpty else { return nil }
+    if raw.utf8.allSatisfy({ (48...57).contains($0) }) {
+      // Overflow still means a delay outside the observer's budget.
+      return .seconds(Int64(raw) ?? Int64.max)
+    }
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = TimeZone(secondsFromGMT: 0)
+    formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+    guard let date = formatter.date(from: raw) else { return nil }
+    return .seconds(max(0, date.timeIntervalSince(now)))
+  }
+
   public func request(
     _ method: Method, _ resource: Resource, body: AgentProtocol.Value? = nil, query: [URLQueryItem] = []
   ) async throws -> AgentProtocol.Value {
@@ -208,12 +236,7 @@ public struct AgentProtocolClient: Sendable {
         throw AgentProtocolTransportError.invalidResponse
       }
       guard (200..<300).contains(response.statusCode) else {
-        if decodingPolicy == .negotiatedB4V1,
-          let failure = AgentProtocolRESTFailure.decode(status: response.statusCode, data: data)
-        {
-          throw failure
-        }
-        throw AgentProtocolTransportError.http(status: response.statusCode)
+        throw refusal(response, data: data)
       }
       // A deferred DELETE is not evidence the thread has gone away.
       if method == .delete, case .thread = resource, response.statusCode == 202 {
@@ -272,7 +295,7 @@ public struct AgentProtocolClient: Sendable {
   }
 
   private static func status(_ error: any Error) -> Int? {
-    if case AgentProtocolTransportError.http(let status) = error { return status }
+    if case AgentProtocolTransportError.http(let status, _) = error { return status }
     return (error as? AgentProtocolRESTFailure)?.status
   }
 
@@ -339,13 +362,9 @@ public struct AgentProtocolClient: Sendable {
             data.append(byte)
             if data.count > Self.maximumFailureBody { break }
           }
-          if data.count <= Self.maximumFailureBody,
-            let failure = AgentProtocolRESTFailure.decode(status: response.statusCode, data: data)
-          {
-            throw failure
-          }
+          if data.count <= Self.maximumFailureBody { throw refusal(response, data: data) }
         }
-        throw AgentProtocolTransportError.http(status: response.statusCode)
+        throw refusal(response, data: nil)
       }
       guard
         response.value(forHTTPHeaderField: "Content-Type")?.split(separator: ";").first?.trimmingCharacters(
