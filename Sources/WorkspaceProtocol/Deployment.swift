@@ -38,7 +38,8 @@ package struct LangSmithPack: Sendable {
       let recipe = Self.hash(report["recipeSha256"]),
       let stage = Self.hash(report["stageSha256"]),
       let routes = report["graphs"]?.objectValue, !routes.isEmpty,
-      let entries = report["files"]?.arrayValue, entries.count <= 10_000
+      let entries = report["files"]?.arrayValue, entries.count <= 10_000,
+      Self.hasMemberCount(report.count + routes.count + 4 * entries.count, in: json)
     else { throw Invalid.report }
 
     var files: [File] = []
@@ -82,6 +83,28 @@ package struct LangSmithPack: Sendable {
     self.stageSha256 = stage
     self.graphs = graphs
     self.files = files
+  }
+
+  // JSONDecoder can collapse duplicate keys. After decoding a closed shape,
+  // count all member separators outside quoted strings, including nested keys.
+  package static func hasMemberCount(_ expected: Int, in bytes: Data) -> Bool {
+    // Only scan UTF-8 JSON. UTF-16 and UTF-32 can hide punctuation inside code units.
+    guard !bytes.contains(0) else { return false }
+    var members = 0
+    var quoted = false
+    var escaped = false
+    for byte in bytes {
+      if escaped {
+        escaped = false
+      } else if byte == 0x5C {
+        escaped = true
+      } else if byte == 0x22 {
+        quoted.toggle()
+      } else if !quoted && byte == 0x3A {
+        members += 1
+      }
+    }
+    return members == expected
   }
 
   private static func hash(_ value: JSONValue?) -> String? {

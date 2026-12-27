@@ -44,6 +44,24 @@ struct DeploymentContractTests {
     }
   }
 
+  @Test func rejectsDuplicateMembersInReportsRoutesAndFiles() throws {
+    let data = try fixture()
+    let report = try LangSmithPack(json: data)
+    let text = String(decoding: data, as: UTF8.self)
+    let hash = try #require(report.files.first?.sha256)
+    for (member, duplicate) in [
+      (#""verification": "unverified""#, #""verification": "verified""#),
+      (#""/hello#agent": "./.b4/build/hello.ts:graph""#, #""/hello#agent": "private-test-value""#),
+      ("\"sha256\": \"\(hash)\"", "\"sha256\": \"\(report.stageSha256)\""),
+    ] {
+      let ambiguous = text.replacingOccurrences(of: member, with: "\(member), \(duplicate)")
+      #expect(ambiguous != text)
+      #expect(throws: LangSmithPack.Invalid.report) {
+        try LangSmithPack(json: Data(ambiguous.utf8))
+      }
+    }
+  }
+
   @Test func rejectsUntrustedFileMetadata() throws {
     let report = try #require(
       JSONCoding.decoder.decode(JSONValue.self, from: fixture()).objectValue)

@@ -73,23 +73,8 @@ package enum DeploymentPlan {
     guard (try? JSONCoding.decoder.decode(JSONValue.self, from: bytes)) == expected else {
       throw Invalid.stage
     }
-    // JSONDecoder can silently collapse duplicate keys. Count member separators
-    // outside quoted strings: four root members, two in auth, one per route.
-    var members = 0
-    var quoted = false
-    var escaped = false
-    for byte in bytes {
-      if escaped {
-        escaped = false
-      } else if byte == 0x5C {
-        escaped = true
-      } else if byte == 0x22 {
-        quoted.toggle()
-      } else if !quoted && byte == 0x3A {
-        members += 1
-      }
-    }
-    guard members == 6 + graphs.count else { throw Invalid.stage }
+    // Four root members, two in auth, one per route.
+    guard LangSmithPack.hasMemberCount(6 + graphs.count, in: bytes) else { throw Invalid.stage }
   }
 
   private static func verifyFiles(_ pack: LangSmithPack, root: Int32) throws {
