@@ -202,7 +202,7 @@ class SimulatorWorkflowTests(unittest.TestCase):
         self.assertIn('B4APP_LAYOUT_SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}', workflow)
         self.assertIn('B4APP_LAYOUT_DESTINATION: ${{ steps.simulator.outputs.destination }}', workflow)
         self.assertIn('set -euo pipefail\n          python3 Scripts/wait_layout_boot.py', workflow)
-        self.assertIn('timeout-minutes: 75', workflow[job:setup])
+        self.assertIn('timeout-minutes: 90', workflow[job:setup])
 
     def test_the_wrapper_builds_and_tests_in_separate_runs(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -134,7 +134,9 @@ struct TabPageBuffer {
               // thread is read. A position that is no longer a tab is the current tab's.
               .allowsHitTesting(id == resting)
               .containerRelativeFrame(.horizontal)
-              .frame(maxHeight: .infinity)
+              // No page, a placeholder's words at a large size included, makes the pager taller than its room:
+              // the composer under it would go under the keyboard.
+              .frame(minHeight: 0, maxHeight: .infinity)
               // Under Reduce Motion every page is held where the screen is while the pager scrolls,
               // and fades by how far it has moved: the finger cross-fades the pages.
               .visualEffect { [reduceMotion] content, proxy in

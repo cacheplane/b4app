@@ -41,6 +41,7 @@ struct LayoutApp: App {
   private let raiseApproval: (_ long: Bool) -> Void
   /// What thread-1 asks next, once `replace-ask` says.
   private let nextAsk: StoredChange
+  private let askOverQuestion: StoredChange
   private let mac: FakeMac
   private let buttons: CardButtonProbe
   private let motion: CardMotionProbe
@@ -56,7 +57,8 @@ struct LayoutApp: App {
     CGFloat($0)
   }
   /// The shell starts this much lower, to stand in for a phone that much shorter.
-  private let shellShorter = ProcessInfo.processInfo.environment["LAYOUT_SHORTER"].flatMap(Double.init) ?? 0
+  @State private var shellShorter =
+    ProcessInfo.processInfo.environment["LAYOUT_SHORTER"].flatMap(Double.init) ?? 0
   /// Reduce Motion as the views read it.
   @State private var reduceMotion = ProcessInfo.processInfo.environment["LAYOUT_REDUCE_MOTION"] == "1"
   private let relay: MirrorRelay
@@ -406,6 +408,14 @@ struct LayoutApp: App {
       thread: "thread-1", suffix: "-next", seq: 1421,
       payload: ["answerable": true, "request": ["command": "rm -r build", "reason": "Clear the build."]],
       from: changes)
+    askOverQuestion = Self.approval(
+      thread: "thread-2", suffix: "-second", seq: 1431,
+      payload: [
+        "answerable": true,
+        "request": [
+          "command": "git push --force origin main", "cwd": "/Users/dev/app", "reason": "Replace the branch.",
+        ],
+      ], from: changes)
     mac = FakeMac { transport.publish(try! store.apply($0)) }
     let briefs = BriefReads()
     self.briefs = briefs
@@ -644,6 +654,17 @@ struct LayoutApp: App {
           listen("touch-finished") { mac.touch("thread-4") }
           listen("open-finished") { model.requestOpenThread("thread-4") }
           listen("replace-ask") { mac.replaceAsk(with: nextAsk) }
+          listen("ask-over-question") {
+            LiftedTouch.shared.ask()
+            mac.askOverQuestion(askOverQuestion)
+          }
+          listen("change-unanswered") { changeAThread(CountedTransport.unanswered) }
+          listen("change-refused") { changeAThread("that was removed on another device a while ago") }
+          listen("full-height") { shellShorter = 0 }
+          listen("end-turn") {
+            LiftedTouch.shared.ask()
+            mac.endTurn(of: "thread-1")
+          }
           listen("grow-ask") { mac.ask(long: true) }
           listen("shrink-ask") { mac.ask(long: false) }
           await relay.start()
@@ -673,6 +694,11 @@ struct LayoutApp: App {
       syncPaused: notice == "blocked")
   }
 
+  /// Picks a permission for a thread, as the `/` list does, whose change then fails.
+  private func changeAThread(_ id: String) {
+    Task { await model.setThreadRuntime(threadId: id, model: nil, permission: "read-only") }
+  }
+
   /// Runs `action` when a test posts `com.cacheplane.b4app.layout.<name>`, a Darwin notification: a button
   /// for it would take a tap from what is under it.
   private func listen(_ name: String, _ action: @escaping @MainActor () -> Void) {
@@ -694,8 +720,15 @@ struct LayoutApp: App {
           deviceId: "mac-1", name: "Fixture Mac", online: notice != "host-offline",
           lastSeenAt: Timestamp.string(from: Date().addingTimeInterval(-120)))
       ]))
+    listen("mac-offline") {
+      socket.deliver(
+        .presence(hosts: [
+          RelayHostPresence(
+            deviceId: "mac-1", name: "Fixture Mac", online: false, lastSeenAt: Timestamp.now())
+        ]))
+    }
     // The fake Mac answers a relayed Stop with the named rows `stopping`, as the Mac's reply does, and an
-    // answer to a request as `LAYOUT_ANSWER` says.
+    // answer to a request, or a new thread's start, as `LAYOUT_ANSWER` says.
     Task { [store, mac] in
       while let frame = try? await socket.nextSent() {
         switch frame {
@@ -704,6 +737,7 @@ struct LayoutApp: App {
           socket.deliver(.reply(id: id, result: Self.stopped(params, store: store)))
         case .command(let id, .requestRespond, let params, _, _):
           mac.answer(id: id, params: params, on: socket)
+        case .command(let id, .threadStart, _, _, _): mac.start(id: id, on: socket)
         default: break
         }
       }
@@ -944,11 +978,30 @@ extension LayoutApp {
       }
     }
     let asked = now.addingTimeInterval(-60 * threads[0].minutes)
-    return rows + [
+    rows.append(
       approval(
         thread: "thread-1", at: asked, seq: 1100 + rows.count, payload: FakeMac.loginTests(long: false),
-        from: changes)
-    ]
+        from: changes))
+    if ProcessInfo.processInfo.environment["LAYOUT_ASK_WITH_QUESTION"] == "1" {
+      rows.append(
+        approval(
+          thread: "thread-2", at: asked, seq: 1100 + rows.count, payload: FakeMac.loginTests(long: false),
+          from: changes))
+    }
+    let more = Int(ProcessInfo.processInfo.environment["LAYOUT_MORE_ASKS"] ?? "") ?? 0
+    for (index, ask) in [
+      ("-second", "git push --force origin main", "Replace the branch.")
+    ].prefix(more).enumerated() {
+      rows.append(
+        approval(
+          thread: "thread-1", suffix: ask.0, at: asked.addingTimeInterval(Double(index + 1)),
+          seq: 1100 + rows.count,
+          payload: [
+            "answerable": true,
+            "request": ["command": .string(ask.1), "cwd": "/Users/dev/app", "reason": .string(ask.2)],
+          ], from: changes))
+    }
+    return rows
   }
 
   /// What "Tidy the settings page" replied.
