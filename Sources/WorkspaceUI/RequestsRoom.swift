@@ -50,6 +50,22 @@ extension EnvironmentValues {
 
 /// Which docked request is read next, by one rule wherever they scroll.
 nonisolated enum DockedPlaces {
+  /// Where a scroll goes when `old` requests have become `new` ones, `offset` being where it stood and `end` the
+  /// furthest it can now go: to the place another request has come to, or, where requests only went from the end and
+  /// it cannot stay, to the one now last. A request is at its top, or whole at `end`. Nil leaves the scroll alone:
+  /// nobody is taken away from a request because another went out of view.
+  static func next(
+    from old: [[String]], to new: [[String]], tops: [String: CGFloat], offset: CGFloat, end: CGFloat
+  ) -> CGFloat? {
+    var next: String?
+    if let place = taken(from: old, to: new) {
+      next = Array(old.joined())[place]
+    } else if new.joined().count < old.joined().count, offset > end {
+      next = Array(new.joined()).last
+    }
+    return next.flatMap { tops[$0] }.map { min($0, end) }
+  }
+
   /// The first place that another request has come to, because the one there went or a new one came over it. The
   /// scroll goes to that place's top: what is in view from there down has its words over its buttons. Nil when
   /// requests only went from the end of `lists`, or were added at the end of one of them.
@@ -60,20 +76,25 @@ nonisolated enum DockedPlaces {
   }
 }
 
-/// Where each docked request starts in one scroll. Read only when a request goes, so nothing is drawn from it.
+/// Where each docked request starts in one scroll. Read only when requests change, so nothing is drawn from it.
 final class DockedTops {
   var tops: [String: CGFloat] = [:]
-  var scrolls = false
 }
 
-/// A scroll around docked requests, `lists` of them one over the other. When a request takes another's place it goes
-/// to that place's top at once: what the request asks is seen before its buttons.
+/// A scroll around docked requests, `lists` of them one over the other. When they change it goes at once to the one
+/// that is read next (`DockedPlaces`): what a request asks is seen before its buttons.
 struct DockedScroll<Content: View>: View {
   let lists: [[String]]
   @ViewBuilder let content: Content
   @Environment(\.dockedTops) private var outer
   @State private var tops = DockedTops()
   @State private var position = ScrollPosition(edge: .top)
+
+  private struct Drawn: Equatable {
+    var lists: [[String]]
+    var offset: CGFloat
+    var end: CGFloat
+  }
 
   var body: some View {
     ScrollView {
@@ -82,20 +103,20 @@ struct DockedScroll<Content: View>: View {
         .environment(\.dockedTops, outer + [tops])
     }
     .scrollPosition($position)
-    .onScrollGeometryChange(for: Bool.self) {
-      $0.contentSize.height > $0.containerSize.height + 0.5
-    } action: {
-      tops.scrolls = $1
-    }
-    // To where the last one in that place started, which nothing over it has moved, and not to the space over it: the
-    // least height has room for the command then. Going to the request itself
-    // (`scrollTo` with its id) is lost when the list gets shorter than where it was scrolled to, and moves only the
-    // innermost scroll.
-    .onChange(of: lists) { old, new in
-      if tops.scrolls, let place = DockedPlaces.taken(from: old, to: new),
-        let top = tops.tops[Array(old.joined())[place]]
+    // The requests with the size they give the scroll: how far it can go is known as soon as they change, and where
+    // it stood is not yet lost. To where a request starts, and not to the space over it: the least height has room
+    // for the command then. Going to the request itself (`scrollTo` with its id) is lost when the list gets shorter
+    // than where it was scrolled to, and moves only the innermost scroll.
+    .onScrollGeometryChange(for: Drawn.self) { [lists] in
+      Drawn(
+        lists: lists, offset: $0.contentOffset.y, end: max(0, $0.contentSize.height - $0.containerSize.height)
+      )
+    } action: { old, new in
+      if old.lists != new.lists,
+        let next = DockedPlaces.next(
+          from: old.lists, to: new.lists, tops: tops.tops, offset: old.offset, end: new.end)
       {
-        position.scrollTo(y: top)
+        position.scrollTo(y: next)
       }
     }
   }
