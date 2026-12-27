@@ -289,16 +289,15 @@ final class ErrorNoticeTests: XCTestCase {
     let notice = pickTheProject(app)
     let field = settledFrame(element(app, "composer"))
     let screenshot = shot(app, "new-thread-offline-least")
-    // The bar's own frame ends higher than what is drawn of it when the app starts this low.
-    let bar = app.navigationBars.buttons.firstMatch.frame.maxY
-    let keyboard = app.keyboards.firstMatch.frame.minY
-    XCTAssertLessThan(keyboard - bar, 150, "As little room as that")
+    XCTAssertFalse(app.staticTexts["Let's get started"].exists, "There is no room for the headline")
     XCTAssertLessThanOrEqual(
-      app.buttons["picker-permission"].frame.maxY, keyboard, "The choices are over the keyboard")
-    let room = CGRect(
-      x: field.minX, y: bar, width: field.width, height: max(0, min(notice.frame.maxY, field.minY) - bar))
-    XCTAssertGreaterThan(room.height, 20, "A line of it")
-    XCTAssertGreaterThan(foregroundFraction(cropped(screenshot, to: room)), 0.005, "Its words are drawn")
+      app.buttons["picker-permission"].frame.maxY, app.keyboards.firstMatch.frame.minY,
+      "The choices are over the keyboard")
+    // The line's own frame goes on up under the bar: its words are in the last of it, after its dot.
+    let line = notice.frame
+    let words = CGRect(x: line.minX + 26, y: line.maxY - 34, width: 200, height: 30)
+    XCTAssertLessThanOrEqual(line.maxY, field.minY, "The line is over the field")
+    XCTAssertGreaterThan(foregroundFraction(cropped(screenshot, to: words)), 0.05, "Its words are drawn")
   }
 
   /// Why a start did not go through stands under the choices, next to the keyboard: it can be read there.
