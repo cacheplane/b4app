@@ -94,13 +94,14 @@ final class ErrorNoticeTests: XCTestCase {
     return false
   }
 
-  /// Drags `room`'s middle by `distance` over and over, to an end of what scrolls there.
+  /// Drags `room`'s middle by `distance` over and over, to scroll what is there.
   @MainActor private func drag(_ app: XCUIApplication, in room: CGRect, by distance: CGFloat, times: Int) {
-    let middle = app.coordinate(withNormalizedOffset: .zero)
-      .withOffset(CGVector(dx: room.midX, dy: room.midY - distance / 2))
+    // It starts inside, however low the room is.
+    let from = min(max(room.midY - distance / 2, room.minY + 6), room.maxY - 6)
+    let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: room.midX, dy: from))
     for _ in 0..<times {
-      middle.press(
-        forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: distance)), withVelocity: .slow,
+      start.press(
+        forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)), withVelocity: .slow,
         thenHoldForDuration: 0.1)
     }
   }
