@@ -262,6 +262,29 @@
       #expect(measured("native_session_archived") > measured("unknown"))
     }
 
+    /// A B4 server's refusal is kept with the message, and its note says why and what to do.
+    @Test func aServersRefusalSaysWhyTheMessageWasNotSent() {
+      var refused = turn(.terminal, .failed)
+      refused.submission = .prepared
+      func note(_ reason: String, turn: Turn) -> String {
+        let message = item(
+          "u1", role: .user, type: "userMessage",
+          payload: ["text": "continue", "sendFailure": .string(reason)])
+        return TurnNoteRow(turn: turn, detail: detail([message], turns: [turn])).text
+      }
+      #expect(
+        note("protocol_not_supported", turn: refused)
+          == "Not sent. The server can't continue this thread. Start a new one.")
+      #expect(
+        note("protocol_thread_busy", turn: refused)
+          == "Not sent. The server is running another turn in this thread. Try again when it ends.")
+      // A reason this build does not know is never shown raw.
+      #expect(note("protocol_something_new", turn: refused) == "Not sent.")
+      #expect(note("private diagnostic", turn: refused) == "Not sent.")
+      // One the server took and then failed is not called unsent.
+      #expect(note("protocol_not_supported", turn: turn(.terminal, .failed)) == "Turn failed.")
+    }
+
     @Test func archiveRecoveryOnlyUsesTheMatchingRefusalAndCanonicalID() throws {
       var refused = turn(.terminal, .failed)
       refused.submission = .prepared
