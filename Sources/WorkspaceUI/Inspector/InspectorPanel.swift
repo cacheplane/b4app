@@ -82,7 +82,7 @@
           Button {
             state.paneId = pane.id
           } label: {
-            Image(systemName: pane.glyph.symbol)
+            GlyphImage(pane.glyph, role: .control)
               .foregroundStyle(pane.id == state.paneId ? LLA.Color.ink : LLA.Color.muted)
               .frame(width: TopBarButton.side, height: TopBarButton.side)
               .contentShape(Rectangle())
@@ -118,7 +118,7 @@
     /// What the glyph's box leaves empty after its ink: measured from this symbol at the size it is drawn, so
     /// another symbol or size needs another number.
     /// `SidebarGridTests.whatThePanelsToggleDrawsEndsOnTheMargin` reads the drawn pixels.
-    private static let glyphBearing: CGFloat = 1.5
+    private static let glyphBearing: CGFloat = 1.75
 
     /// From its row's end to the button, which puts what it draws furthest right on the margin: the glyph,
     /// a failure's dot, for which the glyph moves in, or the count.

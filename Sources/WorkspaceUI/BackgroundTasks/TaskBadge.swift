@@ -39,14 +39,23 @@ struct TaskBadgeLabel: View {
         Text("\(count)").font(LLAFont.badgeCount).foregroundStyle(LLA.Color.ink).monospacedDigit()
       }
     case .failed:
-      Image(systemName: glyph.symbol)
+      image
         .overlay(alignment: .topTrailing) {
           Circle().fill(LLA.Color.danger)
             .frame(width: LLA.Metrics.badgeDot, height: LLA.Metrics.badgeDot)
             .offset(x: Self.dotOverhang, y: -Self.dotOverhang)
         }
     case .plain:
-      Image(systemName: glyph.symbol)
+      image
     }
+  }
+
+  /// The iPhone's is a bar item, whose symbol the system sizes.
+  private var image: some View {
+    #if os(macOS)
+      GlyphImage(glyph, role: .control)
+    #else
+      Image(systemName: glyph.symbol)
+    #endif
   }
 }

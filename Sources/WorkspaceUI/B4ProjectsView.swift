@@ -203,8 +203,7 @@ struct B4ProjectCard: View {
         if running { await model.stopServer(id: server.id) } else { await model.startServer(id: server.id) }
       }
     } label: {
-      Image(systemName: (running ? Glyph.stop : .play).symbol)
-        .font(.system(size: 11, weight: .semibold))
+      GlyphImage(running ? .stop : .play, role: .controlOnFill(11))
         .foregroundStyle(LLA.Color.ink)
         .frame(width: LLA.Metrics.control, height: LLA.Metrics.control)
         .background(Circle().fill(LLA.Color.bg))
@@ -227,8 +226,7 @@ struct B4ProjectCard: View {
         .disabled(model.busy)
         .accessibilityIdentifier("server-remove-\(server.name)")
     } label: {
-      Image(systemName: Glyph.more.symbol)
-        .font(.system(size: 13, weight: .semibold))
+      GlyphImage(.more, role: .control)
         .foregroundStyle(LLA.Color.muted)
         .frame(width: LLA.Metrics.control, height: LLA.Metrics.control)
         .contentShape(Rectangle())
@@ -243,8 +241,12 @@ struct B4ProjectCard: View {
   @ViewBuilder private var agents: some View {
     ForEach(model.enabledConnections.filter { $0.localServerId == server.id && $0.kind == .agentProtocol }) {
       connection in
-      Label(connection.agentId ?? connection.label, systemImage: Glyph.tick.symbol)
-        .font(LLAFont.small).foregroundStyle(LLA.Color.muted)
+      Label {
+        Text(connection.agentId ?? connection.label)
+      } icon: {
+        GlyphImage(.tick, role: .indicator)
+      }
+      .font(LLAFont.small).foregroundStyle(LLA.Color.muted)
     }
     if WorkspaceDevice.managesWorkspace {
       if server.health == .ready {

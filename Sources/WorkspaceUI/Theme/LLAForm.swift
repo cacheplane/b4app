@@ -82,14 +82,14 @@ struct LLAInfo: Sendable {
 struct LLAInfoButton: View {
   let info: LLAInfo
   @State private var shown = false
+  /// The side of what it takes in the row and, with the reach around it, of its target.
   @ScaledMetric(relativeTo: .caption) private var size: CGFloat = 14
 
   var body: some View {
     Button {
       shown.toggle()
     } label: {
-      Image(systemName: Glyph.info.symbol)
-        .resizable()
+      GlyphImage(.info, role: .inline)
         .frame(width: size, height: size)
         .foregroundStyle(LLA.Color.muted)
         .contentShape(Rectangle().inset(by: -LLA.Space.s))

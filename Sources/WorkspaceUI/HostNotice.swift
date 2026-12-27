@@ -258,8 +258,7 @@ struct AccountNoticeBanner: View {
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
       Button(action: dismiss) {
-        Image(systemName: Glyph.close.symbol)
-          .font(LLAFont.caption)
+        GlyphImage(.close, role: .control)
           .foregroundStyle(LLA.Color.muted)
           .frame(minWidth: LLA.Metrics.row, minHeight: LLA.Metrics.row)
           .contentShape(Rectangle())

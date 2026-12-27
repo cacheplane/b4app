@@ -59,25 +59,23 @@ struct MatchedTitle: View {
   }
 }
 
-/// A row's leading slot: a thread's mark, a command's symbol at the text's weight in the muted
+/// A row's leading slot: a thread's mark, a command's symbol at the text's size in the muted
 /// colour, or the typed slash.
 struct PaletteLead: View {
   let item: PaletteItem
   var selected = false
 
   var body: some View {
-    Group {
+    PickerLead {
       if let state = item.state {
         ThreadMark(state: state, acknowledged: item.acknowledged)
       } else if item.isSlash {
         Text("/").font(LLAFont.code)
       } else if let symbol = item.symbol {
-        Image(systemName: symbol.symbol).font(.system(size: 13, weight: .regular))
+        GlyphImage(symbol, role: .inline).font(LLAFont.row)
       }
     }
     .foregroundStyle(item.state == nil && !item.isSlash || selected ? LLA.Color.muted : LLA.Color.ghost)
-    .frame(width: LLA.Space.l, height: LLA.Space.l)
-    .accessibilityHidden(true)
   }
 }
 
@@ -176,7 +174,8 @@ struct PaletteLead: View {
       HStack(spacing: LLA.Space.s) {
         let crumbs = palette.crumbs
         if crumbs.isEmpty {
-          Image(systemName: Glyph.search.symbol).foregroundStyle(LLA.Color.muted).accessibilityHidden(true)
+          GlyphImage(.search, role: .inline).font(LLAFont.body)
+            .foregroundStyle(LLA.Color.muted).accessibilityHidden(true)
         }
         ForEach(Array(crumbs.enumerated()), id: \.offset) { _, crumb in
           // A long title is cut inside its chip; the chip never takes more than it needs.
@@ -186,8 +185,7 @@ struct PaletteLead: View {
             .background(Capsule().fill(LLA.Color.surfaceRaised))
             .frame(maxWidth: 200)
             .fixedSize(horizontal: true, vertical: false)
-          Image(systemName: Glyph.crumb.symbol)
-            .font(.system(size: 9, weight: .semibold)).foregroundStyle(LLA.Color.muted)
+          GlyphImage(.crumb, role: .indicator).foregroundStyle(LLA.Color.muted)
             .accessibilityHidden(true)
         }
         TextField(palette.placeholder, text: query, selection: $selection)
@@ -521,7 +519,7 @@ struct PaletteNotice: View {
               Text(trailing).llaSmallMuted().lineLimit(1)
             }
             if item.isCurrent {
-              Image(systemName: Glyph.tick.symbol).font(.body.weight(.semibold))
+              GlyphImage(.tick, role: .indicator)
                 .foregroundStyle(LLA.Color.ink)
                 .accessibilityHidden(true)
             }
@@ -537,11 +535,13 @@ struct PaletteNotice: View {
         .accessibilityHint(item.isAvailable ? item.primary : "")
         .accessibilityIdentifier("palette-row")
         if item.hasActions {
-          Button("Actions for \(item.title)", systemImage: Glyph.more.symbol) {
+          Button {
             palette.select(item.id)
             palette.showActions()
+          } label: {
+            GlyphImage(.more, role: .control)
           }
-          .labelStyle(.iconOnly)
+          .accessibilityLabel("Actions for \(item.title)")
           .buttonStyle(.borderless)
           .tint(LLA.Color.muted)
           .frame(width: LLA.Metrics.control, height: LLA.Metrics.control, alignment: .trailing)

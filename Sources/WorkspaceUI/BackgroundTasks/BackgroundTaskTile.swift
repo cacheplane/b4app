@@ -110,7 +110,7 @@ struct BackgroundTaskTile: View {
       Button(action: stop) {
         ZStack {
           Circle().fill(LLA.Color.surfaceRaised)
-          Image(systemName: Glyph.stop.symbol).font(.system(size: LLA.Metrics.tileStop * 0.4))
+          GlyphImage(.stop, role: .fitted(LLA.Metrics.tileStop * 0.4))
             .foregroundStyle(LLA.Color.ink)
         }
         .frame(width: LLA.Metrics.tileStop, height: LLA.Metrics.tileStop)

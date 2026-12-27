@@ -83,7 +83,8 @@ import WorkspaceProtocol
 
     private func field(_ rows: [PlacePalette.Row]) -> some View {
       HStack(spacing: LLA.Space.s) {
-        Image(systemName: Glyph.search.symbol).foregroundStyle(LLA.Color.muted).accessibilityHidden(true)
+        GlyphImage(.search, role: .inline).font(LLAFont.body)
+          .foregroundStyle(LLA.Color.muted).accessibilityHidden(true)
         TextField("Start in…", text: $filter)
           .textFieldStyle(.plain)
           .font(LLAFont.body)
@@ -164,7 +165,7 @@ import WorkspaceProtocol
         PickerRow(
           selected: highlighted, highlight: highlight, trailing: row.path.map { PlacePalette.shownPath($0) },
           trailingFont: LLAFont.codeSmall, trailingTruncation: .head, trailingWidth: nil,
-          isCurrent: row.checked, indent: row.indented ? LLA.Space.l + LLA.Space.s : 0
+          isCurrent: row.checked, indent: row.indented ? GlyphRole.leadColumn + LLA.Space.s : 0
         ) {
           PickerSymbol(glyph: .folder)
         } title: {
@@ -267,7 +268,7 @@ import WorkspaceProtocol
             .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
           Spacer(minLength: LLA.Space.s)
           if checked {
-            Image(systemName: Glyph.tick.symbol).foregroundStyle(LLA.Color.ink).accessibilityHidden(true)
+            GlyphImage(.tick, role: .indicator).foregroundStyle(LLA.Color.ink).accessibilityHidden(true)
           }
         }
         .padding(.leading, indented ? LLA.Space.l : 0)

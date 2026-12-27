@@ -248,7 +248,7 @@ struct ThreadDetailView: View {
       Menu {
         threadActions
       } label: {
-        Image(systemName: Glyph.more.symbol)
+        GlyphImage(.more, role: .control)
           .foregroundStyle(LLA.Color.muted)
           .frame(width: TopBarButton.side, height: TopBarButton.side)
           .contentShape(Rectangle())

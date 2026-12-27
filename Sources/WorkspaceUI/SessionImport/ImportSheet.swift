@@ -242,7 +242,7 @@
         segment("Projects", selected: browser.projects, id: "projects") { switchView(true) }
           .help("Projects (⌘2)")
         HStack {
-          Image(systemName: Glyph.search.symbol)
+          GlyphImage(.search, role: .inline).foregroundStyle(LLA.Color.muted)
           TextField(
             browser.resolvedQuery == nil ? "Search sessions and projects" : "Resume command",
             text: Binding(get: { browser.query }, set: { browser.search($0) })
@@ -265,7 +265,7 @@
             Button {
               browser.clearSearch(); focus = .search
             } label: {
-              Image(systemName: Glyph.clearField.symbol)
+              GlyphImage(.clearField, role: .inline).foregroundStyle(LLA.Color.muted)
             }
             .buttonStyle(.plain).accessibilityLabel("Clear Search")
           }
@@ -303,10 +303,13 @@
     private var footer: some View {
       VStack(alignment: .leading, spacing: LLA.Space.s) {
         if browser.review != nil {
-          Label(
-            "Deleting this thread on any device can delete the original session and its subagent files. Archive it to keep the original.",
-            systemImage: Glyph.warning.symbol
-          )
+          Label {
+            Text(
+              "Deleting this thread on any device can delete the original session and its subagent files. Archive it to keep the original."
+            )
+          } icon: {
+            GlyphImage(.warning, role: .inline)
+          }
           .font(LLAFont.smallStrong).foregroundStyle(LLA.Color.danger).fixedSize(
             horizontal: false, vertical: true)
         }

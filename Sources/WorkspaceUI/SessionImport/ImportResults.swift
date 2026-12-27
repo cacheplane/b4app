@@ -106,7 +106,8 @@
                 browser.chooseFolder(folder)
               } label: {
                 HStack {
-                  Image(systemName: (selected ? Glyph.folderChosen : .folder).symbol)
+                  GlyphImage(selected ? .folderChosen : .folder, role: .inline)
+                    .foregroundStyle(LLA.Color.muted)
                   Text(verbatim: browser.catalog.folderNames[folder] ?? folder.leaf).lineLimit(2)
                     .truncationMode(.middle)
                   Spacer()

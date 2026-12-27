@@ -48,8 +48,7 @@ struct ThreadAccessoryRun: View {
     HStack(spacing: metrics.spacing * scale) {
       ForEach(items) { item in
         HStack(spacing: metrics.innerGap * scale) {
-          Image(systemName: item.symbol.symbol)
-            .font(.system(size: metrics.glyph * scale))
+          GlyphImage(item.symbol, role: .accessory)
             .foregroundStyle(Self.tint(item.tint))
             // Alone where marks trail, the glyph ends where the accessory does, which can be on the
             // list's margin.

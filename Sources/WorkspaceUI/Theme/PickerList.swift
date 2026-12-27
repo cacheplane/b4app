@@ -26,21 +26,22 @@ enum PickerMetrics {
 /// What leads a row: a symbol or a mark, in a square the titles line up after.
 struct PickerLead<Content: View>: View {
   @ViewBuilder var content: Content
+  @ScaledMetric(relativeTo: .body) private var side = GlyphRole.leadColumn
 
   var body: some View {
     content
-      .frame(width: LLA.Space.l, height: LLA.Space.l)
+      .frame(width: side, height: side)
       .accessibilityHidden(true)
   }
 }
 
-/// A row's SF Symbol, at the size and colour every list draws it.
+/// A row's symbol, in the colour every list draws it and at the size of the titles.
 struct PickerSymbol: View {
   let glyph: Glyph
 
   var body: some View {
     PickerLead {
-      Image(systemName: glyph.symbol).font(.system(size: 13, weight: .regular))
+      GlyphImage(glyph, role: .inline).font(LLAFont.row)
         .foregroundStyle(LLA.Color.muted)
     }
   }
@@ -152,7 +153,7 @@ struct PickerRow<Lead: View, Title: View>: View {
         }
       #endif
       if hasActions {
-        Image(systemName: Glyph.disclosureClosed.symbol).font(.system(size: 10, weight: .semibold))
+        GlyphImage(.disclosureClosed, role: .indicator)
           .foregroundStyle(LLA.Color.ghost).accessibilityHidden(true)
       }
     }
@@ -164,7 +165,7 @@ struct PickerRow<Lead: View, Title: View>: View {
 
   @ViewBuilder private var current: some View {
     Text("Current").llaCaption().fixedSize()
-    Image(systemName: Glyph.tick.symbol).font(.system(size: 10, weight: .semibold))
+    GlyphImage(.tick, role: .indicator)
       .foregroundStyle(LLA.Color.ink).accessibilityHidden(true)
   }
 }

@@ -58,6 +58,7 @@ struct ChoiceLabel: View {
         Text(text).lineLimit(1).truncationMode(cut)
       }
       if opens {
+        // Under the indicator role's size: the line's widths were fitted to it (D-356).
         Image(systemName: Glyph.opensMenu.symbol)
           .font(.system(size: 8 * growth, weight: .semibold))
           .opacity(0.65)
@@ -79,8 +80,7 @@ struct ChoiceLabel: View {
   }
 
   private func symbol(_ glyph: Glyph) -> some View {
-    Image(systemName: glyph.symbol)
-      .font(.system(size: 12 * growth))
+    GlyphImage(glyph, role: .fitted(12 * growth))
       .foregroundStyle(LLA.Color.ghost)
   }
 }

@@ -77,7 +77,7 @@ public struct KeyCap: View {
   public var body: some View {
     Group {
       if let symbol = key.symbol {
-        Image(systemName: symbol.symbol).font(.system(size: 10.5, weight: .medium))
+        GlyphImage(symbol, role: .keyCap)
       } else {
         Text(key.legend).font(.system(size: 11, weight: .medium))
       }

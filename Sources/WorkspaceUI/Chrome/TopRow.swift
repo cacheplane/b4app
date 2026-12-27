@@ -17,7 +17,7 @@ nonisolated enum TopRow {
   /// A button's square target.
   static let button: CGFloat = 28
   /// How wide a side's toggle draws its glyph, centred in its square.
-  private static let toggleGlyph: CGFloat = 15
+  private static let toggleGlyph: CGFloat = 16
   /// From a row's end to a toggle's square, which puts its glyph on the margin (`edge`).
   static let toggleInset = edge - (button - toggleGlyph) / 2
   /// What a group with no button takes: the transcript's margin, so the search's edges are its edges.

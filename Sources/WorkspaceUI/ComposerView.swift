@@ -396,7 +396,7 @@ struct ComposerCircleStyle: ButtonStyle {
   static func face(_ label: some View, diameter: CGFloat, glyph: CGFloat, enabled: Bool) -> some View {
     label
       .labelStyle(.iconOnly)
-      .font(.system(size: glyph, weight: .bold))
+      .font(.system(size: glyph, weight: GlyphRole.controlOnFill(glyph).spec.weight))
       .foregroundStyle(enabled ? LLA.Color.bg : LLA.Color.ghost)
       .frame(width: diameter, height: diameter)
       .background(Circle().fill(enabled ? LLA.Color.ink : LLA.Color.surfaceRaised))

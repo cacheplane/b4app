@@ -77,6 +77,8 @@
     @Namespace private var glass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var scrolledUnder = ScrolledUnder()
+    /// An alert's glyph is as large as its words.
+    @ScaledMetric(relativeTo: .subheadline) private var alertGlyph = LLAFont.scale.small
     /// Read only by the faces, the glass and the timer, so a wake during a switch rebuilds no menu.
     @State private var attention = TabStripAttention()
     private static let fade: CGFloat = 18
@@ -206,7 +208,7 @@
         }
       } label: {
         HStack(spacing: LLA.Space.xs) {
-          Image(systemName: Glyph.question.symbol).accessibilityHidden(true)
+          GlyphImage(.question, role: .controlOnFill(alertGlyph)).accessibilityHidden(true)
           Text(alert.text).font(LLAFont.smallStrong).lineLimit(1)
         }
         .foregroundStyle(LLA.Color.bg)

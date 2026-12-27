@@ -223,7 +223,7 @@ struct ProfileAvatar: View {
               .font(LLAFont.sans(fixed: size * 0.38, weight: .semibold)).foregroundStyle(LLA.Color.bg)
               .lineLimit(1).minimumScaleFactor(0.6)
           } else {
-            Image(systemName: Glyph.person.symbol).font(.system(size: size * 0.45))
+            GlyphImage(.person, role: .fitted(size * 0.45))
               .foregroundStyle(LLA.Color.bg)
           }
         }
@@ -426,7 +426,7 @@ struct ProfileLogOutAlerts: ViewModifier {
     // MARK: The button
 
     /// What the chevrons' image leaves empty after their ink, to a quarter of a point.
-    private static let chevronBearing: CGFloat = 1.75
+    private static let chevronBearing: CGFloat = 1.5
 
     private var profileButton: some View {
       Button {
@@ -442,8 +442,7 @@ struct ProfileLogOutAlerts: ViewModifier {
               .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
           }
           Spacer(minLength: LLA.Space.xs)
-          Image(systemName: Glyph.opensProfileMenu.symbol)
-            .font(LLAFont.caption).foregroundStyle(LLA.Color.muted)
+          GlyphImage(.opensProfileMenu, role: .indicator).foregroundStyle(LLA.Color.muted)
             .padding(.trailing, -Self.chevronBearing)
         }
         .padding(.horizontal, LLA.Space.s)

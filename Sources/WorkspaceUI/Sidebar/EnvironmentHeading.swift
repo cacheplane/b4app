@@ -27,8 +27,6 @@ struct EnvironmentHeading: View {
   let rollup: SidebarLayout.Rollup?
   let toggle: () -> Void
   @Environment(\.sidebarMetrics) private var metrics
-  /// What the text has grown by; 1 on the Mac.
-  @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
   #if os(macOS)
     @State private var hovering = false
   #endif
@@ -61,8 +59,7 @@ struct EnvironmentHeading: View {
           .foregroundStyle(highlighted ? LLA.Color.ink : LLA.Color.muted)
           .lineLimit(1)
         if highlighted || metrics.chevronStays {
-          Image(systemName: (isCollapsed ? Glyph.disclosureClosed : .disclosureOpen).symbol)
-            .font(.system(size: 9 * scale, weight: .semibold))
+          GlyphImage(isCollapsed ? .disclosureClosed : .disclosureOpen, role: .indicator)
             .foregroundStyle(highlighted ? LLA.Color.ink : LLA.Color.muted)
         }
         Spacer(minLength: LLA.Space.s)
@@ -163,8 +160,8 @@ struct EnvironmentHeading: View {
       action: @escaping () -> Void
     ) -> some View {
       Button(action: action) {
-        Image(systemName: glyph.symbol)
-          .foregroundStyle(LLA.Color.ink)
+        GlyphImage(glyph, role: .control)
+          .foregroundStyle(LLA.Color.muted)
           .padding(.trailing, metrics.contentInset - Self.glyphBearing)
           .frame(width: TopBarButton.side, height: TopBarButton.side, alignment: .trailing)
           .contentShape(Rectangle())

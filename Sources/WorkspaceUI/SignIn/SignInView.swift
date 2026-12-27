@@ -191,9 +191,8 @@ public struct SignInView: View {
   private func pillLabel(_ title: String, systemImage: Glyph) -> some View {
     HStack(spacing: 7) {
       // Apple's logo from the system (SF Symbols), never a drawn copy; sized to the title.
-      Image(systemName: systemImage.symbol)
+      GlyphImage(systemImage, role: .inline)
         .font(LLAFont.button)
-        .imageScale(.medium)
         .accessibilityHidden(true)
       Text(title)
     }

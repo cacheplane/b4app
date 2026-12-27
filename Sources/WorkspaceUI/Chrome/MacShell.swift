@@ -414,7 +414,7 @@
 
     var body: some View {
       Button(action: action) {
-        Image(systemName: Self.glyph.symbol)
+        GlyphImage(Self.glyph, role: .control)
           .foregroundStyle(isShown ? LLA.Color.ink : LLA.Color.muted)
           .frame(width: TopBarButton.side, height: TopBarButton.side)
           .contentShape(Rectangle())

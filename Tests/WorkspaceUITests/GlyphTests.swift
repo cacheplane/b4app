@@ -54,6 +54,8 @@ import Testing
         let lines = try String(contentsOf: file, encoding: .utf8)
           .split(separator: "\n", omittingEmptySubsequences: false)
         for (index, line) in lines.enumerated() where !line.drop(while: \.isWhitespace).hasPrefix("//") {
+          // A name written out there is one of ours, whether or not it is put together from parts.
+          if line.contains(/system(Name|Image):\s*"/) { offenders.append("\(name):\(index + 1)") }
           for match in line.matches(of: /"([a-z0-9.]+)"/) {
             let word = String(match.1)
             if Self.notIcons[name]?[word] != nil, !line.contains(namesASymbol) {
@@ -101,5 +103,47 @@ import Testing
     #expect(inline.fittingSize.width == GlyphRole.leadColumn)
     let indicator = NSHostingView(rootView: GlyphImage(.disclosureClosed, role: .indicator))
     #expect(indicator.fittingSize.width > 0 && indicator.fittingSize.width < GlyphRole.leadColumn)
+  }
+
+  /// Every list's lead is as wide, whatever leads its rows, so the titles under each other start together.
+  @Test func theLeadColumnIsEighteenEverywhere() {
+    #expect(NSHostingView(rootView: PickerSymbol(glyph: .rename)).fittingSize.width == GlyphRole.leadColumn)
+    let row = PaletteItem(id: "row", kind: .runtime("row"), title: "Row", primary: "Open")
+    var (symbol, slash, thread) = (row, row, row)
+    symbol.symbol = .rename
+    slash.isSlash = true
+    thread.state = .finished
+    for item in [symbol, slash, thread] {
+      #expect(NSHostingView(rootView: PaletteLead(item: item)).fittingSize.width == GlyphRole.leadColumn)
+    }
+  }
+
+  /// Where a symbol is drawn with no role: how many a file has, and why.
+  private static let withoutRole: [String: (count: Int, why: String)] = [
+    "BackgroundTaskTile.swift": (1, "Copy URL, after the address: the lead column would shrink the address"),
+    "ChoiceLabel.swift": (1, "the small menus' arrow, at the size its row was fitted to (D-356)"),
+    "GlassComposer.swift": (1, "Send, which `ComposerCircleStyle` sizes"),
+    "GlyphRole.swift": (1, "the role's own drawing"),
+    "ImportInspector.swift": (1, "a bordered button, as tall as its symbol: 14 pt would grow it"),
+    "ImportSheet.swift": (1, "a bordered button, as tall as its symbol: 14 pt would grow it"),
+    "NewThreadDock.swift": (1, "Send, which `ComposerCircleStyle` sizes"),
+    "TaskBadge.swift": (1, "the iPhone's bar item, which the system sizes"),
+  ]
+
+  /// An `Image` of a symbol is `GlyphImage`'s to draw: anywhere else it is an icon sized by hand.
+  @Test func noSymbolIsDrawnOutsideARole() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent()
+    var found: [String: Int] = [:]
+    for directory in ["Sources/WorkspaceUI", "Apps"] {
+      let files = try #require(
+        FileManager.default.enumerator(
+          at: root.appendingPathComponent(directory), includingPropertiesForKeys: nil))
+      for case let file as URL in files where file.pathExtension == "swift" {
+        let count = try String(contentsOf: file, encoding: .utf8).matches(of: /\bImage\(systemName:/).count
+        if count > 0 { found[file.lastPathComponent] = count }
+      }
+    }
+    #expect(found == Self.withoutRole.mapValues(\.count))
   }
 }

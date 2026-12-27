@@ -318,8 +318,8 @@ struct SidebarView: View {
   }
 #endif
 
-/// A sidebar row's face: an SF Symbol in ink, the title, and an optional muted trailing note. Raised
-/// when selected.
+/// A sidebar row's face: a muted glyph, the title, and an optional muted trailing note. Raised when
+/// selected.
 struct SidebarRowLabel: View {
   let title: String
   let systemImage: Glyph
@@ -327,17 +327,12 @@ struct SidebarRowLabel: View {
   var selected = false
   @Environment(\.isEnabled) private var isEnabled
   @Environment(\.dynamicTypeSize) private var typeSize
-  /// The symbol's column grows with the text, so a large size never runs the symbol into the title.
-  @ScaledMetric(relativeTo: .body) private var symbolWidth: CGFloat = 18
 
   var body: some View {
     HStack(spacing: LLA.Space.s) {
-      Image(systemName: systemImage.symbol)
-        .font(LLAFont.row)
-        .foregroundStyle(LLA.Color.ink)
-        .frame(width: symbolWidth)
+      GlyphImage(systemImage, role: .inline)
+        .foregroundStyle(LLA.Color.muted)
       Text(title)
-        .font(selected ? LLAFont.rowStrong : LLAFont.row)
         .foregroundStyle(LLA.Color.ink)
         .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
       Spacer(minLength: LLA.Space.s)
@@ -345,6 +340,7 @@ struct SidebarRowLabel: View {
         Text(trailing).font(LLAFont.caption).foregroundStyle(LLA.Color.muted).lineLimit(1)
       }
     }
+    .font(selected ? LLAFont.rowStrong : LLAFont.row)
     .opacity(isEnabled ? 1 : 0.45)
     .padding(.horizontal, 10)
     .padding(.vertical, 6)
@@ -472,7 +468,7 @@ struct MoreMenu: View {
     /// while a connection is picked.
     private var face: some View {
       let face = TopBarButton.viewOptions.face(filtered: model.viewOptionsFiltered)
-      return Image(systemName: face.glyph.symbol)
+      return GlyphImage(face.glyph, role: .control)
         .foregroundStyle(face.isInk ? LLA.Color.ink : LLA.Color.muted)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { TileFill(hovering: hovering) }

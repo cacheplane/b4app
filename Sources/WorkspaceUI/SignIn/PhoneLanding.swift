@@ -409,8 +409,7 @@ extension EnvironmentValues {
 
     var body: some View {
       HStack(spacing: LLA.Space.s) {
-        Image(systemName: systemImage.symbol)
-          .imageScale(.medium)
+        GlyphImage(systemImage, role: .inline)
           .accessibilityHidden(true)
         Text(title)
       }
