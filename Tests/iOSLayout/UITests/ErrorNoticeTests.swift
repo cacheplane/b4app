@@ -443,6 +443,45 @@ final class ErrorNoticeTests: XCTestCase {
     }
   }
 
+  /// Two approvals and a question are in the one scroll, the first in view, when an error comes under them all. The
+  /// question was not in view: the way to the error stops at its top, with the error one scroll away.
+  @MainActor func testAnErrorShowsNoButtonsWithoutTheirWords() {
+    let name = "error-under-three"
+    let app = launch(
+      "L", shorter: 82,
+      extra: [
+        "LAYOUT_SCREEN": "states", "LAYOUT_OPEN_AT_LAUNCH": "thread-2", "LAYOUT_ASK_WITH_QUESTION": "1",
+        "LAYOUT_UPDATES_FAIL": "1",
+      ])
+    defer { app.terminate() }
+    XCTAssertTrue(app.navigationBars.staticTexts["Plan the schema migration"].appears(within: 60), name)
+    XCTAssertEqual(notify_post("com.cacheplane.b4app.layout.ask-over-question"), 0)
+    XCTAssertTrue(app.staticTexts["git push --force origin main"].appears(within: 30), "\(name): the second")
+    _ = failAPick(app, name, title: "Plan the schema migration")
+    let room = overField(app, name)
+    _ = shot(app, name)
+    wordsAreOverTheButtons(app, in: room, name)
+    XCTAssertTrue(reach(app.buttons["recovery-dismiss"], in: room, app), "\(name): Dismiss in \(room)")
+  }
+
+  /// The owner is at the end of the one approval when an error comes under it: it is seen.
+  @MainActor func testAnErrorIsSeenFromTheEndOfTheOnlyApproval() {
+    let name = "error-from-the-end"
+    let app = launch(
+      "AccessibilityXXXL", shorter: 82,
+      extra: ["LAYOUT_SCREEN": "states", "LAYOUT_OPEN_AT_LAUNCH": "thread-1", "LAYOUT_UPDATES_FAIL": "1"])
+    defer { app.terminate() }
+    XCTAssertTrue(app.navigationBars.staticTexts["Fix the login bug"].appears(within: 60), name)
+    element(app, "composer").tap()
+    XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), "\(name): the keyboard")
+    let room = overField(app, name)
+    XCTAssertTrue(reach(app.buttons["allow-once"], in: room, app), "\(name): Allow once in \(room)")
+    _ = failAPick(app, name)
+    let after = overField(app, name)
+    let screenshot = shot(app, name)
+    XCTAssertGreaterThan(redFraction(cropped(screenshot, to: after)), 0.02, "\(name): the error is seen")
+  }
+
   /// No button of a request is in `room` with its first words over its edge.
   @MainActor private func wordsAreOverTheButtons(_ app: XCUIApplication, in room: CGRect, _ name: String) {
     let title = NSPredicate(format: "label == 'The agent wants to run a command'")

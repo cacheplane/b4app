@@ -53,9 +53,13 @@ nonisolated struct DockedDrawing: Equatable {
     var id: String
     var top: CGFloat
     var bottom: CGFloat
+    /// What its own list shows of it, where that scrolls by itself inside this one.
+    var list: ClosedRange<CGFloat> = -.infinity ... .infinity
   }
   /// From the top down.
   var requests: [Request]
+  /// Where an error that has just come starts, under them all.
+  var newError: CGFloat?
   /// Of all that is in the scroll.
   var height: CGFloat
   /// Of what is in view, from `offset` down.
@@ -70,11 +74,29 @@ nonisolated struct DockedDrawing: Equatable {
     requests.first { $0.top < offset - 0.5 && $0.bottom > offset + 0.5 }
   }
 
+  /// The request is in view, with its first line or past it: its start has been seen.
+  func hasShownTheStart(of id: String) -> Bool {
+    requests.contains {
+      let top = max(offset, $0.list.lowerBound)
+      let bottom = min(offset + room, $0.list.upperBound)
+      let line = min(LLA.Metrics.control, (bottom - top) / 2)
+      return $0.id == id && top < bottom && $0.bottom > top + 0.5 && $0.top + line <= bottom + 0.5
+    }
+  }
+
   /// Where the scroll goes when this is drawn after `old`, so that no request's buttons are in view without its
   /// words: to the top of the one the edge cuts. Nil leaves it alone: the edge cuts none, or the one it cut before,
-  /// which stands where it stood, or nothing changed but the offset, which is the owner's own scrolling.
+  /// which stands where it stood or has only got more or less room, or nothing changed but the offset, which is the
+  /// owner's own scrolling. A new error is gone to, over a request whose start had been seen. One that had not is
+  /// stopped at, with the error under it.
   func next(after old: DockedDrawing) -> CGFloat? {
-    guard requests != old.requests || height != old.height || room != old.room else { return nil }
+    if let newError {
+      let error = min(newError, end)
+      guard let cut = cut(at: error), !old.hasShownTheStart(of: cut.id) else { return error }
+      return max(0, cut.top)
+    }
+    let sameContent = requests == old.requests && height == old.height
+    guard !sameContent || room != old.room else { return nil }
     // Where it stood. If it can stay, whatever the offset did in this pass is the owner's. If it cannot, it ends up
     // at the end. Past either end it only bounces.
     let stood = min(max(old.offset, 0), old.end)
@@ -82,7 +104,7 @@ nonisolated struct DockedDrawing: Equatable {
     let before = stood > end ? stood : after
     guard let cut = cut(at: after) else { return nil }
     if let same = old.cut(at: before), same.id == cut.id,
-      abs((same.top - before) - (cut.top - after)) <= 0.5
+      sameContent || abs((same.top - before) - (cut.top - after)) <= 0.5
     {
       return nil
     }
@@ -90,11 +112,14 @@ nonisolated struct DockedDrawing: Equatable {
   }
 }
 
-/// Where each docked request is, for every scroll around it.
+/// Where each docked request and a new error are, for every scroll around them.
 private struct DockedFrames: PreferenceKey {
   struct Frame: Equatable {
-    var id: String
+    /// Nil is the error.
+    var request: String?
     var bounds: Anchor<CGRect>
+    /// The view of the nearest scroll around it, for the scrolls around that.
+    var list: Anchor<CGRect>?
   }
   static let defaultValue: [Frame] = []
   static func reduce(value: inout [Frame], nextValue: () -> [Frame]) { value += nextValue() }
@@ -105,6 +130,8 @@ private struct DockedFrames: PreferenceKey {
 struct DockedScroll<Content: View>: View {
   @ViewBuilder let content: Content
   @State private var position = ScrollPosition(edge: .top)
+  /// The last drawing before a new error's.
+  @State private var beforeError: DockedDrawing?
 
   var body: some View {
     ScrollView {
@@ -114,19 +141,29 @@ struct DockedScroll<Content: View>: View {
         Color.clear.onGeometryChange(for: DockedDrawing.self) { place in
           let view = place.bounds(of: .scrollView) ?? .zero
           return DockedDrawing(
-            requests: frames.map {
+            requests: frames.compactMap {
+              guard let id = $0.request else { return nil }
               let frame = place[$0.bounds]
-              return DockedDrawing.Request(id: $0.id, top: frame.minY, bottom: frame.maxY)
+              let list = $0.list.map { place[$0] }
+              return DockedDrawing.Request(
+                id: id, top: frame.minY, bottom: frame.maxY,
+                list: list.map { $0.minY...$0.maxY } ?? -.infinity ... .infinity)
             }.sorted { $0.top < $1.top },
+            newError: frames.first { $0.request == nil }.map { place[$0.bounds].minY },
             height: place.size.height, room: view.height, offset: view.minY)
         } action: { old, new in
           // By offset: going to a request by its id is lost when the list gets shorter than where it stood, and
           // moves only the innermost scroll.
-          if let next = new.next(after: old) { position.scrollTo(y: next) }
+          if new.newError != nil, old.newError == nil { beforeError = old }
+          let last = new.newError == nil ? old : beforeError ?? old
+          if let next = new.next(after: last) { position.scrollTo(y: next) }
         }
       }
     }
     .scrollPosition($position)
+    .transformAnchorPreference(key: DockedFrames.self, value: .bounds) { frames, view in
+      for index in frames.indices where frames[index].list == nil { frames[index].list = view }
+    }
   }
 }
 
@@ -134,7 +171,14 @@ extension View {
   /// One request in a `DockedScroll`.
   func dockedRequest(_ id: String) -> some View {
     anchorPreference(key: DockedFrames.self, value: .bounds) {
-      [DockedFrames.Frame(id: id, bounds: $0)]
+      [DockedFrames.Frame(request: id, bounds: $0)]
+    }
+  }
+
+  /// The place of an error in a `DockedScroll`, which goes to it while it is new.
+  func dockedError(isNew: Bool) -> some View {
+    anchorPreference(key: DockedFrames.self, value: .bounds) {
+      isNew ? [DockedFrames.Frame(bounds: $0)] : []
     }
   }
 }

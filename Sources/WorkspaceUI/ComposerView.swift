@@ -25,6 +25,8 @@ struct ComposerView: View {
   @State private var slash: SlashController
   /// Counts the times the error's details were opened, to scroll to them.
   @State private var openedDetails = 0
+  /// The last error that was laid out. Another is new.
+  @State private var seenError: String?
   /// How far Dynamic Type has grown the draft text; the button follows it like the field does.
   @ScaledMetric(relativeTo: .callout) private var growth: CGFloat = 1
   #if os(iOS)
@@ -312,9 +314,6 @@ struct ComposerView: View {
   }
 
   #if os(iOS)
-    /// What the composer says, to scroll to.
-    private static let noticesID = "composer-notices"
-
     /// The requests, then what the composer says, from the error, its first part, down: each scrolls in its share
     /// of the room, or all of it in one (`OverField`).
     private var overField: some View {
@@ -338,17 +337,18 @@ struct ComposerView: View {
               .padding(.bottom, -1)
               .frame(maxWidth: LLA.Metrics.column)
               .frame(maxWidth: .infinity)
-              .id(Self.noticesID)
+              .dockedError(isNew: shownError != nil && shownError != seenError)
             }
           }
         }
         .onChange(of: openedDetails) {
           withAnimation { scroll.scrollTo(ThreadErrorNotice.detailsID, anchor: .top) }
         }
-        // A new error is seen once it is laid out: in the scroll of its own place, or in the one around all.
+        // A new error is seen once it is laid out: in the scroll of its own place, and in the one around all
+        // (`DockedDrawing.next`).
         .task(id: shownError) {
+          seenError = shownError
           guard shownError != nil else { return }
-          scroll.scrollTo(Self.noticesID, anchor: .top)
           scroll.scrollTo(ThreadErrorNotice.id, anchor: .top)
         }
       }
