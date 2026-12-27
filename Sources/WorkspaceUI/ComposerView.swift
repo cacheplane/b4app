@@ -345,7 +345,7 @@ struct ComposerView: View {
           withAnimation { scroll.scrollTo(ThreadErrorNotice.detailsID, anchor: .top) }
         }
         // A new error is seen once it is laid out: in the scroll of its own place, and in the one around all
-        // (`DockedDrawing.next`).
+        // (`DockedDrawing.move`).
         .task(id: shownError) {
           seenError = shownError
           guard shownError != nil else { return }
