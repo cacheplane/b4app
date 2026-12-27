@@ -15,9 +15,9 @@ import WorkspaceProtocol
     return try #require(command as? DeploymentCommand.Inspect)
   }
 
-  private func pack() throws -> LangSmithPack {
+  private func pack(_ version: String = "v1") throws -> LangSmithPack {
     let tests = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-    let url = tests.appending(path: "Fixtures/deployments/qualification-v1.json")
+    let url = tests.appending(path: "Fixtures/deployments/qualification-\(version).json")
     return try LangSmithPack(json: Data(contentsOf: url))
   }
 
@@ -44,8 +44,9 @@ import WorkspaceProtocol
     #expect(!text.contains("auth.ts"))
   }
 
-  @Test func jsonOutputContainsOnlyTheSummaryInTheStandardEnvelope() throws {
-    let pack = try pack()
+  @Test(arguments: ["v1", "v2"])
+  func jsonOutputContainsOnlyTheSummaryInTheStandardEnvelope(version: String) throws {
+    let pack = try pack(version)
     let stage = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
       .appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: stage) }
@@ -56,13 +57,14 @@ import WorkspaceProtocol
       try FileManager.default.createDirectory(
         at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
       if file.path == "langgraph.json" {
-        try FileManager.default.copyItem(at: fixtures.appending(path: "langgraph-v1.json"), to: url)
+        try FileManager.default.copyItem(at: fixtures.appending(path: "langgraph-\(version).json"), to: url)
       } else {
         try Data(file.path.utf8).write(to: url)
       }
     }
     let command = try DeploymentCommand.Inspect.parse([
-      "--stage", stage.path, "--report", fixtures.appending(path: "qualification-v1.json").path, "--json",
+      "--stage", stage.path, "--report", fixtures.appending(path: "qualification-\(version).json").path,
+      "--json",
     ])
     let output = try command.output()
     let value = try JSONCoding.decoder.decode(JSONValue.self, from: Data(output.utf8))

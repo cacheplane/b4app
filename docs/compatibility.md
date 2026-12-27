@@ -2,6 +2,14 @@
 
 Recorded on 2026-10-30 (M0 baseline, updated for M1 the same day, M2 to M6 and M8a on 2026-10-31, M8b on 2026-11-01, hosted-hub tooling, M8c, sign-in, M8f, and M8f APNs on 2026-11-02). Update whenever a pinned version, a verified behavior, or a known limit changes. "Verified" means exercised on the target Mac or against the real published artifact; "reviewed" means read in source or docs only.
 
+## LangSmith package review (2026-12-27)
+
+The development Mac app and CLI inspect `b4-langsmith-pack-v1` and
+`b4-langsmith-pack-v2` for Node 24. Both display B4 route keys. Only v2
+expects URL-safe graph keys in the hosted config. Earlier inspectors reject
+v2. The [Hello trial](verification/2026-12-27-langsmith-hello.md) records
+the pinned packages and remaining deployment checks.
+
 ## Mac 0.1.0 (2026-12-21)
 
 [Production build 1](verification/2026-12-21-mac-010-release.md) requires Apple silicon and macOS 26 or later. The live walkthrough used b4run 0.15.14. The published Homebrew cask installed the notarized app on macOS 26.5 and linked CLI 0.1.0.
