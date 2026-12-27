@@ -2,6 +2,13 @@
 
 States: `implemented` (code exists), `fixture-tested` (covered by tests with fixtures or fake executables), `live-tested` (exercised on the target Mac against the real runtime), `blocked` (needs an external action, named). Never mark a mocked path as live.
 
+## LangSmith graph lookup (2026-12-27)
+
+Mac package review is implemented and fixture-tested for v1 and v2.
+[Hello ran in a private workspace](verification/2026-12-27-langsmith-hello.md)
+through a temporary client. G0 remains open for the product client and
+runtime checks. Mac submission, recovery and iOS status are pending.
+
 ## Device lifecycle (2026-12-17)
 
 Implemented and fixture-tested on Mac and iPhone. Account → Devices identifies the current registration and removes a different one with step-up and stale-selection protection. The [local integration gate](verification/2026-12-17-device-lifecycle.md) verified pairing, returning IDs, revocation and history recovery across a real loopback hub, coordinator and Simulator mirror. The [beta gate](verification/2026-12-18-device-lifecycle-beta.md) covers the test hub deployment and both beta builds. On the physical iPhone the owner verified the same-account preview, re-pairing and passkey removal of an isolated Mac. The coordinator confirmed the same watch and a renewed phone registration, followed by loss of access on the removed Mac. The follow-up keeps device rows in place during refresh, protects the current device and wakes draft sync without waiting for another action. The signed package passed two-way draft and lifecycle checks with the Simulator. Cancellation preserved both phones on the installed Mac beta. The [recovery beta gate](verification/2026-12-18-beta-device-recovery.md) verified Apple-only device removal in both directions with a simulated Apple service and a real local hub. The [release readiness check](verification/2026-12-19-p0-release-readiness.md) verified the populated 0025 to 0026 upgrade locally. Production still needs recovery coverage, a verified 0026 ledger entry and an updated hub on both instances. Live Apple-only step-up remains deferred.

@@ -3,9 +3,9 @@ import Testing
 import WorkspaceProtocol
 
 struct DeploymentContractTests {
-  private func fixture() throws -> Data {
+  private func fixture(_ version: String = "v1") throws -> Data {
     let tests = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-    return try Data(contentsOf: tests.appending(path: "Fixtures/deployments/qualification-v1.json"))
+    return try Data(contentsOf: tests.appending(path: "Fixtures/deployments/qualification-\(version).json"))
   }
 
   @Test func inspectionIsTypedAndNeedsNoOperationID() throws {
@@ -18,26 +18,29 @@ struct DeploymentContractTests {
       try command.params(for: DeploymentInspect.self) == .init(stage: "/package", report: "/report.json"))
   }
 
-  @Test func readsTheFrameworkReport() throws {
-    let pack = try LangSmithPack(json: fixture())
+  @Test(arguments: ["v1", "v2"])
+  func readsTheFrameworkReport(version: String) throws {
+    let pack = try LangSmithPack(json: fixture(version))
     #expect(pack.graphs["/hello#agent"] == "./.b4/build/hello.ts:graph")
     #expect(pack.files.contains { $0.path == "langgraph.json" })
     #expect(pack.treeSha256 != pack.stageSha256)
   }
 
-  @Test func rejectsInvalidReportsWithoutReflectingTheirContents() throws {
+  @Test(arguments: ["v1", "v2"])
+  func rejectsInvalidReportsWithoutReflectingTheirContents(version: String) throws {
     let report = try #require(
-      JSONCoding.decoder.decode(JSONValue.self, from: fixture()).objectValue)
+      JSONCoding.decoder.decode(JSONValue.self, from: fixture(version)).objectValue)
     let files = try #require(report["files"]?.arrayValue)
     var secret = try #require(files.first?.objectValue)
     secret["token"] = "private-test-value"
     let mutations: [[String: JSONValue]] = [
-      ["schema": "future"], ["target": "node"], ["nodeVersion": "22"],
+      ["schema": "future"], ["schema": "b4-langsmith-pack-v3"], ["target": "node"], ["nodeVersion": "22"],
       ["verification": "verified"], ["auth": false], ["recipeSha256": "abc"],
       ["stageSha256": .string(String(repeating: "A", count: 64))],
       ["apiKey": "private-test-value"], ["files": .array([.object(secret)] + files.dropFirst())],
       ["files": .array(files.reversed())], ["files": .array(files + files)],
       ["files": []], ["graphs": .object([:])],
+      ["graphs": ["hello": "./.b4/build/hello.ts:graph"]],
       ["graphs": ["/hello#agent": "./.b4/build/missing.ts:graph"]],
       ["graphs": ["/hello#agent": "./.b4/build/auth.ts:graph"]],
       ["graphs": ["/other#agent": "./.b4/build/hello.ts:graph"]],

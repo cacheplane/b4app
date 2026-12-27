@@ -16,16 +16,17 @@ struct DeploymentPlanTests {
 
     // Only the host config is real. Every other file contains its own path,
     // deliberately invalid as project code. A review never executes it.
-    func prepare() throws {
+    func prepare(_ version: String = "v1") throws {
       let tests = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-      let data = try Data(contentsOf: tests.appending(path: "Fixtures/deployments/qualification-v1.json"))
+      let data = try Data(
+        contentsOf: tests.appending(path: "Fixtures/deployments/qualification-\(version).json"))
       for file in try LangSmithPack(json: data).files {
         let url = stage.appending(path: file.path)
         try FileManager.default.createDirectory(
           at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         if file.path == "langgraph.json" {
           try FileManager.default.copyItem(
-            at: tests.appending(path: "Fixtures/deployments/langgraph-v1.json"), to: url)
+            at: tests.appending(path: "Fixtures/deployments/langgraph-\(version).json"), to: url)
         } else {
           try Data(file.path.utf8).write(to: url)
         }
@@ -35,7 +36,7 @@ struct DeploymentPlanTests {
 
     /// Recompute the report after changing the stage so the inventory still
     /// matches every byte. Only comparing the decoded config catches the change.
-    func replaceConfig(_ bytes: Data, aliasRoute: Bool = false) throws {
+    func replaceConfig(_ bytes: Data, adding routes: [String: String] = [:]) throws {
       let original = try Data(contentsOf: report)
       let value = try JSONCoding.decoder.decode(JSONValue.self, from: original)
       var fields = try #require(value.objectValue)
@@ -47,15 +48,21 @@ struct DeploymentPlanTests {
         "executable": false,
       ]
       try bytes.write(to: stage.appending(path: "langgraph.json"))
-      if aliasRoute {
-        let old = ".b4/build/hello.ts"
-        let new = ".b4/build/hello-world.ts"
-        try FileManager.default.moveItem(at: stage.appending(path: old), to: stage.appending(path: new))
-        let graphIndex = try #require(entries.firstIndex { $0["path"]?.stringValue == old })
-        var entry = try #require(entries[graphIndex].objectValue)
-        entry["path"] = .string(new)
-        entries[graphIndex] = .object(entry)
-        fields["graphs"] = ["/hello/world#agent": "./.b4/build/hello-world.ts:graph"]
+      if !routes.isEmpty {
+        var graphs = try #require(fields["graphs"]?.objectValue)
+        let template = ".b4/build/hello.ts"
+        let file = try #require(entries.first { $0["path"]?.stringValue == template }?.objectValue)
+        for (route, slug) in routes {
+          let path = ".b4/build/\(slug).ts"
+          try FileManager.default.copyItem(
+            at: stage.appending(path: template), to: stage.appending(path: path))
+          var entry = file
+          entry["path"] = .string(path)
+          entries.append(.object(entry))
+          graphs[route] = .string("./\(path):graph")
+        }
+        entries.sort { ($0["path"]?.stringValue ?? "") < ($1["path"]?.stringValue ?? "") }
+        fields["graphs"] = .object(graphs)
       }
       fields["files"] = .array(entries)
       let files = try LangSmithPack(json: JSONCoding.encoder.encode(JSONValue.object(fields))).files
@@ -121,27 +128,63 @@ struct DeploymentPlanTests {
     #expect(throws: DeploymentPlan.Invalid.stage) { try fixture.review() }
   }
 
-  @Test func rejectsAReportClaimingADifferentRouteWithTheSameSlug() throws {
+  @Test func v2KeepsCanonicalRoutesDistinctFromEscapedHostKeys() async throws {
     let fixture = Fixture()
     defer { try? FileManager.default.removeItem(at: fixture.root) }
-    try fixture.prepare()
+    try fixture.prepare("v2")
     let data = try Data(contentsOf: fixture.stage.appending(path: "langgraph.json"))
     let value = try JSONCoding.decoder.decode(JSONValue.self, from: data)
     var config = try #require(value.objectValue)
-    config["graphs"] = ["/hello-world#agent": "./.b4/build/hello-world.ts:graph"]
-    try fixture.replaceConfig(JSONCoding.encoder.encode(JSONValue.object(config)), aliasRoute: true)
+    var graphs = try #require(config["graphs"]?.objectValue)
+    let routes = [
+      "/#agent": "index", "/_r#agent": "_r",
+      "/hello/world#agent": "hello-world", "/hello_sworld#agent": "hello_sworld",
+    ]
+    graphs["_r"] = "./.b4/build/index.ts:graph"
+    graphs["_ur"] = "./.b4/build/_r.ts:graph"
+    graphs["hello_sworld"] = "./.b4/build/hello-world.ts:graph"
+    graphs["hello_usworld"] = "./.b4/build/hello_sworld.ts:graph"
+    config["graphs"] = .object(graphs)
+    try fixture.replaceConfig(JSONCoding.encoder.encode(JSONValue.object(config)), adding: routes)
+    let summary = try await DeploymentPlan.inspect(
+      .init(stage: fixture.stage.path, report: fixture.report.path))
+    #expect(summary.graphs == (Array(routes.keys) + ["/hello#agent"]).sorted())
+
+    graphs["/#agent"] = graphs.removeValue(forKey: "_r")
+    config["graphs"] = .object(graphs)
+    try fixture.replaceConfig(JSONCoding.encoder.encode(JSONValue.object(config)))
     #expect(throws: DeploymentPlan.Invalid.stage) { try fixture.review() }
   }
 
-  @Test func rejectsMalformedOrExpandedHostConfigurationEvenWhenDigestMatches() throws {
+  @Test(arguments: ["v1", "v2"])
+  func rejectsAReportClaimingADifferentRouteWithTheSameSlug(version: String) throws {
     let fixture = Fixture()
     defer { try? FileManager.default.removeItem(at: fixture.root) }
-    try fixture.prepare()
+    try fixture.prepare(version)
+    let data = try Data(contentsOf: fixture.stage.appending(path: "langgraph.json"))
+    let value = try JSONCoding.decoder.decode(JSONValue.self, from: data)
+    var config = try #require(value.objectValue)
+    var graphs = try #require(config["graphs"]?.objectValue)
+    graphs[version == "v1" ? "/hello-world#agent" : "hello-world"] = "./.b4/build/hello-world.ts:graph"
+    config["graphs"] = .object(graphs)
+    try fixture.replaceConfig(
+      JSONCoding.encoder.encode(JSONValue.object(config)), adding: ["/hello/world#agent": "hello-world"])
+    #expect(throws: DeploymentPlan.Invalid.stage) { try fixture.review() }
+  }
+
+  @Test(arguments: ["v1", "v2"])
+  func rejectsMalformedOrExpandedHostConfigurationEvenWhenDigestMatches(version: String) throws {
+    let fixture = Fixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    try fixture.prepare(version)
     let data = try Data(contentsOf: fixture.stage.appending(path: "langgraph.json"))
     let value = try JSONCoding.decoder.decode(JSONValue.self, from: data)
     let original = try #require(value.objectValue)
+    let key = version == "v1" ? "/hello#agent" : "hello"
+    let wrongKey = version == "v1" ? "hello" : "/hello#agent"
     let changes: [(String, JSONValue?)] = [
-      ("graphs", ["/hello#agent": "./other.ts:graph"]),
+      ("graphs", .object([key: "./other.ts:graph"])),
+      ("graphs", .object([wrongKey: "./.b4/build/hello.ts:graph"])),
       ("dependencies", [".", "other"]), ("node_version", "22"), ("env", ".env"),
       ("auth", nil), ("auth", ["path": "./.b4/build/auth.ts:auth", "disable_studio_auth": false]),
       ("auth", ["path": "./other.ts:auth", "disable_studio_auth": true]),
