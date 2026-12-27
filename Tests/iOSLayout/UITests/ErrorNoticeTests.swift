@@ -290,8 +290,12 @@ final class ErrorNoticeTests: XCTestCase {
     XCTAssertLessThanOrEqual(
       app.buttons["send"].frame.maxY, keyboardTop(app), "The field is over the keyboard")
     let room = element(app, "over-field").frame
-    XCTAssertGreaterThan(room.height, 30, "A line of the approval")
-    XCTAssertTrue(reach(app.buttons["allow-once"], in: room, app), "Allow once in \(room)")
+    // Less than Allow once is tall: what does not fit is scrolled to.
+    XCTAssertGreaterThan(room.height, 20, "Some of the approval")
+    let allow = app.buttons["allow-once"]
+    let before = allow.frame.minY
+    drag(app, in: room, by: -40, times: 3)
+    XCTAssertLessThan(allow.frame.minY, before - 40, "It scrolls")
   }
 
   /// Codex's question card has a heading of its own: with an error it needs more than the room at the default size.
@@ -522,6 +526,8 @@ final class ErrorNoticeTests: XCTestCase {
     XCTAssertGreaterThan(keyboard - choices, 60, "Room for a line of the reason")
     let room = CGRect(x: field.minX, y: choices, width: field.width, height: keyboard - choices)
     XCTAssertGreaterThan(redFraction(cropped(screenshot, to: room)), 0.02, "Its words are drawn")
+    XCTAssertGreaterThan(status.frame.height, 90, "None cut")
+    XCTAssertLessThanOrEqual(status.frame.maxY, keyboard, "All its words are over the keyboard")
   }
 
   /// On a new thread the line over the field is the one that its Mac is offline.

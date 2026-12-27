@@ -84,14 +84,14 @@ import WorkspaceProtocol
   /// one scroll as tall as the room, and the field is never pushed.
   @Test func partsThatCannotShareTheRoomAreInOneScroll() {
     let least = SharedRoom.least
-    func heights(in room: CGFloat) -> [CGFloat] {
+    func heights(in room: CGFloat, draft: CGFloat = 60) -> [CGFloat] {
       let seen = Seen()
       seen.heights = [0, 0, 0, 0]
       func measured(_ index: Int, _ view: some View) -> some View {
         view.onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { seen.heights[index] = $0 }
       }
       let host = SnapshotWindow(
-        rootView: VStack(spacing: 0) {
+        rootView: FieldFirst {
           measured(
             0,
             OverField(first: nil) {
@@ -99,9 +99,8 @@ import WorkspaceProtocol
                 .layoutPriority(-1)
               Color.green.frame(height: 30)
               measured(2, SharedRoom { ScrollView { Color.red.frame(height: 160) } })
-            }
-          ).layoutPriority(-1)
-          measured(3, Color.blue.frame(height: 60))
+            })
+          measured(3, Color.blue.frame(minHeight: 60, idealHeight: draft, maxHeight: draft))
         }
         .frame(width: 343, height: room).ignoresSafeArea(), size: CGSize(width: 343, height: room))
       defer { host.close() }
@@ -114,6 +113,10 @@ import WorkspaceProtocol
     // One point less than their least heights take.
     #expect(heights(in: 60 + 29 + 2 * least) == [29 + 2 * least, 400, 160, 60])
     #expect(heights(in: 60 + 44) == [44, 400, 160, 60], "A phone on its side")
+    // A long draft leaves them a least height, and has no more than its first line where there is not that much.
+    #expect(heights(in: 700, draft: 120) == [430, 240, 160, 120])
+    #expect(heights(in: 90 + least, draft: 120) == [least, 400, 160, 90])
+    #expect(heights(in: 104, draft: 120) == [44, 400, 160, 60])
   }
 
   private func turn() { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }

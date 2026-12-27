@@ -33,6 +33,41 @@ struct SharedRoom: Layout {
   }
 }
 
+/// What stands over the message field (`OverField`), and the field, which comes first: a long draft leaves the
+/// other a least height, and a field that cannot be that short has the room it needs.
+struct FieldFirst: Layout {
+  /// The room the field leaves, and the height of each.
+  private func share(
+    _ proposal: ProposedViewSize, _ subviews: Subviews
+  ) -> (
+    room: CGFloat, over: CGFloat, field: CGFloat
+  ) {
+    func height(_ index: Int, in room: CGFloat) -> CGFloat {
+      subviews[index].sizeThatFits(ProposedViewSize(width: proposal.width, height: room)).height
+    }
+    let all = proposal.height ?? .infinity
+    let field = height(1, in: max(0, all - height(0, in: SharedRoom.least)))
+    let room = max(0, all - field)
+    return (room, height(0, in: room), field)
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let share = share(proposal, subviews)
+    return CGSize(
+      width: proposal.width ?? subviews[1].sizeThatFits(.unspecified).width, height: share.over + share.field)
+  }
+
+  func placeSubviews(
+    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+  ) {
+    let share = share(ProposedViewSize(width: bounds.width, height: proposal.height), subviews)
+    subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: share.room))
+    subviews[1].place(
+      at: CGPoint(x: bounds.minX, y: bounds.minY + share.over),
+      proposal: ProposedViewSize(width: bounds.width, height: share.field))
+  }
+}
+
 /// Everything over a thread's message field, top to bottom. Each part that scrolls has a `SharedRoom` of its own
 /// and they share what the field leaves. Where even their least heights are more than that, they are all whole in
 /// one scroll as tall as the room, however little (a phone on its side), so the field is never pushed. The same

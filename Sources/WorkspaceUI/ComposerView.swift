@@ -107,9 +107,8 @@ struct ComposerView: View {
 
   var body: some View {
     #if os(iOS)
-      // The field first: what stands over it has the room it leaves.
-      VStack(spacing: 0) {
-        overField.layoutPriority(-1)
+      FieldFirst {
+        overField
         field
       }
     #else
