@@ -75,10 +75,11 @@ extension TurnSendCommandTests {
           lastActivityAt: Timestamp.now())))
   }
 
+  // Close these fixtures so a missed event fails immediately. Leave room for a busy
+  // runner to schedule the reader. The open-stream test covers the actual deadline.
   @Test(arguments: TurnOutcome.allCases)
   func protocolThreadUpdateFinishesTheSentTurn(outcome: TurnOutcome) async throws {
     let (events, continuation) = AsyncStream<EventEnvelope>.makeStream()
-    defer { continuation.finish() }
     let updates = try [
       update(.terminal, .failed, threadId: "other"),
       update(.terminal, .failed, turnId: "previous"),
@@ -89,22 +90,23 @@ extension TurnSendCommandTests {
     for (index, event) in updates.enumerated() {
       continuation.yield(EventEnvelope(epoch: "epoch", sequence: index + 1, event: event))
     }
+    continuation.finish()
     let printer = Self.printer(.agentProtocol)
-    let result = try await printer.follow(events, timeout: .seconds(5))
+    let result = try await printer.follow(events, timeout: .seconds(120))
     #expect(result == outcome)
   }
 
   @Test func harnessWaitsForItsOwnFinishEvent() async throws {
     let (events, continuation) = AsyncStream<EventEnvelope>.makeStream()
-    defer { continuation.finish() }
     let early = try update(.terminal, .completed, connectionId: "b4")
     let finished = AdapterEvent(
       kind: .turnFinished, connectionId: "b4", threadId: "thread", turnId: "turn",
       payload: ["outcome": "failed"])
     continuation.yield(EventEnvelope(epoch: "epoch", sequence: 1, event: early))
     continuation.yield(EventEnvelope(epoch: "epoch", sequence: 2, event: finished))
+    continuation.finish()
     let printer = Self.printer(.codex, json: true)
-    let result = try await printer.follow(events, timeout: .seconds(5))
+    let result = try await printer.follow(events, timeout: .seconds(120))
     #expect(result == .failed)
   }
 
