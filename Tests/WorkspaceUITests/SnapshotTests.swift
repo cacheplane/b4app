@@ -238,20 +238,16 @@ struct SnapshotShell: View {
 /// as AppKit does to a titled window; and with a `scale`, SwiftUI snaps its glyphs and frames to those pixels
 /// and not the screen's.
 private final class BackgroundWindow: NSWindow {
-  /// Drops a press the application hands to this window, so no control follows it. The application's
-  /// monitors have all seen it by then; a monitor that stopped it could be called before the others.
-  var dropsPresses = false
-
-  override func sendEvent(_ event: NSEvent) {
-    if dropsPresses, event.type == .leftMouseDown { return }
-    super.sendEvent(event)
-  }
-
   /// The pixels a point has here; nil for the screen's own.
   var scale: CGFloat?
   override var backingScaleFactor: CGFloat { scale ?? super.backingScaleFactor }
   override var canBecomeKey: Bool { false }
   override var canBecomeMain: Bool { false }
+  /// Keeps a press from the views, so AppKit never follows one in an event loop of its own.
+  var keepsPresses = false
+  override func sendEvent(_ event: NSEvent) {
+    if !keepsPresses || event.type != .leftMouseDown { super.sendEvent(event) }
+  }
   override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
@@ -289,12 +285,13 @@ private final class BackgroundWindow: NSWindow {
     window.layoutIfNeeded()
   }
 
-  /// Runs `body` with a press sent through the application reaching its monitors and no control.
-  func droppingPresses(_ body: () -> Void) {
-    let window = window as? BackgroundWindow
-    window?.dropsPresses = true
-    body()
-    window?.dropsPresses = false
+  /// Sends `press` through the application, which gives it to every local monitor and then to this window,
+  /// which keeps it. A monitor that kept it would not do: AppKit calls them in no stated order.
+  func sendToMonitors(_ press: NSEvent) {
+    let background = window as? BackgroundWindow
+    background?.keepsPresses = true
+    defer { background?.keepsPresses = false }
+    NSApp.sendEvent(press)
   }
 
   var appearance: NSAppearance? {
