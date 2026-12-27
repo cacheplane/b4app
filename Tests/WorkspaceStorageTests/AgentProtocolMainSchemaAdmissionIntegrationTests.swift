@@ -137,7 +137,7 @@ private enum MainSchemaAdmissionFixture {
     ten + [
       "0011_environments", "0012_app_folders", "0013_view_settings", "0014_connection_commands",
       "0015_density",
-      "0016_turn_open_work", "0017_agent_protocol", "0018_background_tasks",
+      "0016_turn_open_work", "0017_agent_protocol", "0018_background_tasks", "0019_deployments",
     ]
   static let oldTables = [
     "localServers", "projects", "projectFolders", "connections", "threads", "turns", "displayItems",
@@ -353,7 +353,9 @@ private enum MainSchemaAdmissionFixture {
     try AgentProtocolFoundationFixture.requireNativeJSONRetained(
       before.archiveFacts,
       after: after.archiveFacts, tables: (oldTables + ["hubLink"]).filter { $0 != "changes" })
-    #expect(Set(after.rows.keys) == Set(allTables + ["schemaMigrations", "hubLink"]))
+    #expect(
+      Set(after.rows.keys)
+        == Set(allTables + ["schemaMigrations", "hubLink", "deploymentProfiles", "deployments"]))
     for table in oldTables + ["hubLink"] {
       try AgentProtocolFoundationFixture.requireIntroducedSQLDefaults(
         raw, source: source,
@@ -390,7 +392,7 @@ private enum MainSchemaAdmissionFixture {
     let oldLedger = try #require(before.rows["schemaMigrations"])
     let newLedger = try #require(after.rows["schemaMigrations"])
     #expect(Set(oldLedger).isSubset(of: Set(newLedger)))
-    #expect(newLedger.count == oldLedger.count + 8)
+    #expect(newLedger.count == oldLedger.count + 9)
     let addedNames = try Set(newLedger).subtracting(oldLedger).map { text in
       let row = try #require(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
       return try #require(row["name"] as? String)
@@ -400,7 +402,7 @@ private enum MainSchemaAdmissionFixture {
         == Set([
           "0011_environments", "0012_app_folders", "0013_view_settings", "0014_connection_commands",
           "0015_density",
-          "0016_turn_open_work", "0017_agent_protocol", "0018_background_tasks",
+          "0016_turn_open_work", "0017_agent_protocol", "0018_background_tasks", "0019_deployments",
         ]))
     #expect(after.sequences == before.sequences)
     for table in protocolTables { #expect(after.rows[table]?.isEmpty == true) }
@@ -453,7 +455,8 @@ private enum MainSchemaAdmissionFixture {
     #expect(footer["format"] as? String == "b4app-export-end")
     #expect(footer["version"] as? Int == 4)
     #expect(footer["rows"] as? Int == lines.count)
-    var actual = Dictionary(uniqueKeysWithValues: source.rows.keys.map { ($0, [String]()) })
+    let archived = source.rows.filter { !["deploymentProfiles", "deployments"].contains($0.key) }
+    var actual = Dictionary(uniqueKeysWithValues: archived.keys.map { ($0, [String]()) })
     for bytes in lines {
       let line = try object(bytes)
       let table = try #require(line["table"] as? String), row = try #require(line["row"] as? [String: Any])
@@ -461,9 +464,9 @@ private enum MainSchemaAdmissionFixture {
       actual[table, default: []].append(try canonical(row))
     }
     for table in actual.keys { actual[table]?.sort() }
-    let completeRowsMatch = actual == source.rows
+    let completeRowsMatch = actual == archived
     #expect(completeRowsMatch, "Archive data and source context must match the independent raw snapshot.")
-    #expect(footer["tableRows"] as? [String: Int] == source.rows.mapValues { $0.count })
+    #expect(footer["tableRows"] as? [String: Int] == archived.mapValues { $0.count })
     let permissions = try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? NSNumber
     #expect(permissions?.intValue == 0o600)
   }

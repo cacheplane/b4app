@@ -297,7 +297,8 @@ struct PhoneEnvironmentSheet: View {
             draft.add(path)
           } label: {
             HStack(spacing: LLA.Space.s) {
-              Image(systemName: "plus.circle").foregroundStyle(LLA.Color.accent).accessibilityHidden(true)
+              GlyphImage(.add, role: .inline).font(LLAFont.codeSmall)
+                .foregroundStyle(LLA.Color.accent).accessibilityHidden(true)
               Text(path).llaCodeMuted().lineLimit(1).truncationMode(.head)
               Spacer(minLength: 0)
             }

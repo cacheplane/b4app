@@ -1,6 +1,7 @@
 import UIKit
 import UserNotifications
 import WorkspaceProtocol
+import WorkspaceUI
 import os
 
 /// The UIKit side of attention (M8f): the APNs token, the background wake a `content-available` push
@@ -14,6 +15,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
     UNUserNotificationCenter.current().delegate = self
+    #if DEBUG
+      // A symbol this iOS does not have draws nothing, and says nothing.
+      for glyph in Glyph.allCases {
+        assert(UIImage(systemName: glyph.symbol) != nil, "missing symbol \(glyph.symbol)")
+      }
+    #endif
     return true
   }
 

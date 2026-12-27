@@ -75,6 +75,7 @@ private func parse(_ json: String) throws -> ParsedCommand { try parseCommand(Da
       .accountAddPasskeyFinish, .accountRemoveIdentity, .accountRevokeDevice, .accountDelete,
       .accountDismissNotice,
       .accountAppleLinkFinish, .credentialRemove, .threadDelete, .viewSettingsSet, .backgroundTaskStop,
+      .deploymentConfigure, .deploymentPrepare, .deploymentSubmit, .deploymentReconcile, .deploymentCleanup,
     ]
     for method in WorkspaceProtocol.Method.allCases {
       #expect(method.isMutation == mutations.contains(method), "\(method)")

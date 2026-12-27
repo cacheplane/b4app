@@ -1,0 +1,87 @@
+{
+  "schema": "b4-langsmith-pack-v2",
+  "target": "langsmith",
+  "nodeVersion": "24",
+  "treeSha256": "5886dc0e466cc71494d1a3bb0cdd624801de790ac1d643fb22c6e6cb7f3fd759",
+  "recipeSha256": "3928c85d0aa37601d9639854d989fdd64fdb987608926c6a2e2cbdae5060ba38",
+  "stageSha256": "149624da18a7ea35b0fabdbe63de099adf1cb6e41e0fe3b26c98dae3a5d81790",
+  "graphs": {
+    "/hello#agent": "./.b4/build/hello.ts:graph"
+  },
+  "auth": true,
+  "verification": "unverified",
+  "files": [
+    {
+      "path": ".b4/build/auth.ts",
+      "sha256": "3145fadd4f71fbf55fdac0cdb83bb78428663dfa6b17410ef61fd7652dae6c38",
+      "size": 381,
+      "executable": false
+    },
+    {
+      "path": ".b4/build/hello.ts",
+      "sha256": "e50150f8396d97ac7a38ba6ef4210cac5ec68bf7f33d9d84d5e9f93a970ccebd",
+      "size": 378,
+      "executable": false
+    },
+    {
+      "path": ".b4/routes/hello/tools.json",
+      "sha256": "c6b082638c128463f1bd3281cad79d8424666bc355cdd6e0df5c3fe54705b72e",
+      "size": 282,
+      "executable": false
+    },
+    {
+      "path": "b4.config.ts",
+      "sha256": "25e8b7210ada50a5d85cf4a8b0555227b8d13e55abd34eb3b147423dfcb6255a",
+      "size": 63,
+      "executable": false
+    },
+    {
+      "path": "langgraph.json",
+      "sha256": "18dce5e2c42e09ed8bf10c86c29b5aa06a41bef7a0240584df3f7a6422b6c2a0",
+      "size": 210,
+      "executable": false
+    },
+    {
+      "path": "package-lock.json",
+      "sha256": "efc390842df944f0bac092efa267cb83f745a7d8e5097435d6a7968a3dc0ca1e",
+      "size": 44925,
+      "executable": false
+    },
+    {
+      "path": "package.json",
+      "sha256": "fa3dee44a3359679f55e2147888d310381c03d0630e1f7108cbaea1a730ea4dd",
+      "size": 414,
+      "executable": false
+    },
+    {
+      "path": "src/app/hello/index.ts",
+      "sha256": "f25316c56bcf86327cef9974bd918bd2da7d68bcb0ea85309e0116e4735f7f95",
+      "size": 171,
+      "executable": false
+    },
+    {
+      "path": "src/app/hello/tools/greet.ts",
+      "sha256": "9b406fd243b1ba33e9e6e15c319c5eafb6b0a6919505f9fc4591655d5768b051",
+      "size": 187,
+      "executable": false
+    },
+    {
+      "path": "src/auth.ts",
+      "sha256": "44edec0c406fa28e2ee215e2ac01f742586e3b3786b0091623e68e6c49ca9d2f",
+      "size": 509,
+      "executable": false
+    },
+    {
+      "path": "src/thread-access.ts",
+      "sha256": "9b77dc5c91e8e57c0a2ff16e8e343d17ad92378926d10eb89c595af9e504f73f",
+      "size": 72,
+      "executable": false
+    },
+    {
+      "path": "tsconfig.json",
+      "sha256": "5829030866a7dabf86b0691ad56a54f51ca9d5ca5e490f816ae405d7d5305720",
+      "size": 219,
+      "executable": false
+    }
+  ]
+}

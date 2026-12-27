@@ -20,8 +20,18 @@ The command uses the coordinator library locally. Settings → B4 Projects uses 
 local-only `deployment.inspect` command. The [Hello trial](../../verification/2026-12-27-langsmith-hello.md)
 confirmed the hosted key `hello` for `/hello#agent` with a temporary
 API client. The inspector now validates the exact keys for both package
-versions. The product provider client, ledger,
-submission UI and hosted gates remain future work. Pin one branch per PR. Start with a failing fixture, record the
+versions.
+
+The [Mac deployment pilot](../../langsmith-deployment.md) adds account migration
+0019, typed commands, the US control API client and a shared receipt for
+Settings and Terminal. See the [acceptance record](../../verification/2026-12-27-langsmith-deployment.md).
+For A3, the user supplies an already packed v2 Hello folder and report.
+The coordinator builds its archive in memory after checking the files again.
+A4 marks interrupted work unconfirmed and waits for explicit reconciliation.
+A5 stores keys through the CLI's hidden prompts. Signed Mac acceptance,
+in-app packing, Release Notes, repeat deployment and Hub projection remain open.
+
+Pin one branch per PR. Start with a failing fixture, record the
 failure, implement the smallest change, run the named tests and commit the
 scoped change with its evidence. Keep live provider calls out of CI.
 
@@ -70,7 +80,7 @@ scoped change with its evidence. Keep live provider calls out of CI.
   controlled transport and clock. Require failure on successful upload
   without an exact revision, latest-only matches, missing assistant, a bad
   marker, cross-workspace identity, authentication failure and lost reply.
-- [ ] Create `Sources/Coordinator/LangSmithDeployment.swift` for submit,
+- [x] Create `Sources/Coordinator/LangSmithDeployment.swift` for submit,
   inspect, verify and cleanup. Pin a trusted provider tool or client and
   approved regional origins. Inspect the actual archive. No shell strings,
   redirects carrying credentials, project-supplied executables or dotenv
@@ -80,7 +90,7 @@ scoped change with its evidence. Keep live provider calls out of CI.
   without explicit authorization, workspace, region, synthetic data, cost
   cap, credentials in a trusted store and teardown ownership. Never run
   this test as ordinary CI. Record the attempt before making a request.
-- [ ] Run the F4 trial together once. Correlate the private deployment and
+- [x] Run the F4 trial together once. Correlate the private deployment and
   serving revision, discover the exact assistant, invoke the starter and
   verify its marker, tool call and response. Reject anonymous and unrelated
   principals on the actual API. Inventory and clean up only trial resources.
@@ -94,12 +104,12 @@ scoped change with its evidence. Keep live provider calls out of CI.
 - [ ] Add `Tests/WorkspaceStorageTests/DeploymentStoreTests.swift` for
   duplicate operation IDs, changed payload, two submissions to one target,
   account switching, restart and restore. Run the focused Swift command below.
-- [ ] Add the next free migration after 0018 in `Sources/WorkspaceStorage/SQL/`.
+- [x] Add the next free migration after 0018 in `Sources/WorkspaceStorage/SQL/`.
   Create local-only profile, reviewed plan and attempt tables. Store reference
   IDs, prior inventory and outcomes. Enforce unique operation IDs per account
   and at most one unresolved submission per destination. Keep secrets, opaque
   credentials and deployment rows out of the synced tables.
-- [ ] Implement `Sources/WorkspaceStorage/DeploymentStore.swift` with
+- [x] Implement `Sources/WorkspaceStorage/DeploymentStore.swift` with
   conditional transitions and atomic intent recording. Update
   `ArchiveCodec.swift` and `Export.swift` for the fixed archive inventory.
   Extend `Tests/WorkspaceStorageTests/AgentProtocolArchiveSchemaIntegrationTests.swift`.
@@ -116,7 +126,7 @@ scoped change with its evidence. Keep live provider calls out of CI.
   a disposable copy. Validate report and actual stage independently. Test
   a missing dependency, unsupported policy, Navlog's target restriction and
   a packaging failure. All must prevent submission.
-- [ ] Use `Sources/WorkspaceSecrets/Secrets.swift` for scoped references.
+- [x] Use `Sources/WorkspaceSecrets/Secrets.swift` for scoped references.
   Keep credential entry in the existing hidden prompt or protected system
   flow. No raw secrets in CLI options, child build state, logs or UI. Bind
   confirmation to immutable review facts. Revalidate before transfer and
@@ -127,11 +137,11 @@ scoped change with its evidence. Keep live provider calls out of CI.
 - [ ] Start with `Tests/CoordinatorTests/DeploymentServiceTests.swift`.
   Inject a crash at each boundary below. Verify both persisted state and
   call counts. Include sign-out and scope replacement during observation.
-- [ ] Create `Sources/Coordinator/DeploymentService.swift` beside
+- [x] Create `Sources/Coordinator/DeploymentService.swift` beside
   `LocalServerService.swift` and wire through `Accounts/AccountScope.swift`.
   Drain on close. Resume observation only for the same authorized account.
   Never start or stop the project's local runtime as a deploy side effect.
-- [ ] Add typed plan, submit, status and reconcile methods and mutation
+- [x] Add typed plan, submit, status and reconcile methods and mutation
   classification to `Sources/WorkspaceProtocol/Commands.swift`. In
   `Sources/Coordinator/Router.swift` enforce account admission and bypass
   the early response cache for these calls. Use A2's ledger. Return an
@@ -154,7 +164,7 @@ scoped change with its evidence. Keep live provider calls out of CI.
 - [ ] Add `Tests/AgentWorkspaceCLITests/DeploymentCommandsTests.swift`
   and `Tests/WorkspaceUITests/DeploymentReviewTests.swift`. Use the same
   A0 traces for pending, rejected, failed, unconfirmed and verified states.
-- [ ] Register `Sources/AgentWorkspaceCLI/DeploymentCommands.swift` in
+- [x] Register `Sources/AgentWorkspaceCLI/DeploymentCommands.swift` in
   `Main.swift`. Follow `ServerCommands.swift` for typed mutation IDs.
   Expose `agent-workspace deploy plan|submit|status|reconcile` with
   `--json` and stable errors. Receipt acceptance and verification are

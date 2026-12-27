@@ -37,6 +37,13 @@ public enum Method: String, Codable, Sendable, CaseIterable {
   case serverStop = "server.stop"
   case serverInspect = "server.inspect"
   case deploymentInspect = "deployment.inspect"
+  case deploymentConfigure = "deployment.configure"
+  case deploymentPrepare = "deployment.plan"
+  case deploymentSubmit = "deployment.submit"
+  case deploymentStatus = "deployment.status"
+  case deploymentList = "deployment.list"
+  case deploymentReconcile = "deployment.reconcile"
+  case deploymentCleanup = "deployment.cleanup"
   case serverRemove = "server.remove"
   case workspaceActiveWork = "workspace.activeWork"
   case workspaceStopLocalWork = "workspace.stopLocalWork"
@@ -107,7 +114,8 @@ public enum Method: String, Codable, Sendable, CaseIterable {
       .accountAddPasskeyFinish, .accountRemoveIdentity, .accountRevokeDevice, .accountDelete,
       .accountDismissNotice,
       .accountAppleLinkFinish, .credentialRemove, .threadDelete, .viewSettingsSet,
-      .backgroundTaskStop:
+      .backgroundTaskStop, .deploymentConfigure, .deploymentPrepare, .deploymentSubmit,
+      .deploymentReconcile, .deploymentCleanup:
       return true
     case .systemPing, .diagnosticsRead, .connectionList, .connectionCatalog, .threadPreview, .threadDiscover,
       .threadList,
@@ -118,7 +126,7 @@ public enum Method: String, Codable, Sendable, CaseIterable {
       .usageRead, .accountStatus, .accountPasskeyBegin, .accountAppleStart, .accountIdentities,
       .accountDevices,
       .accountAddPasskeyBegin, .accountAppleLinkStart, .accountStepUpBegin, .accountStepUpAppleStart,
-      .viewSettingsGet, .deploymentInspect:
+      .viewSettingsGet, .deploymentInspect, .deploymentStatus, .deploymentList:
       return false
     }
   }

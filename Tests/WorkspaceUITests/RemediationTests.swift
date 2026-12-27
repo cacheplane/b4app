@@ -123,7 +123,7 @@ import WorkspaceProtocol
       ])
     #expect(
       SettingsPage.allCases.map(\.systemImage) == [
-        "person.crop.circle", "link", "server.rack", "iphone", "waveform.path.ecg",
+        .account, .connections, .servers, .remoteAccess, .diagnostics,
       ])
   }
 

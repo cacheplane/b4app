@@ -1,0 +1,19 @@
+{
+  "name": "b4-trial-hello",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@b4run/cli": "0.15.16",
+    "@b4run/langchain": "0.15.16",
+    "@b4run/sdk": "0.15.16",
+    "@langchain/langgraph-sdk": "1.11.2"
+  },
+  "devDependencies": {
+    "@types/node": "25.6.0",
+    "tsx": "4.23.16",
+    "typescript": "npm:@typescript/typescript6@6.0.2"
+  }
+}

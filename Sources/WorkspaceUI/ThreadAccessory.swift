@@ -8,8 +8,7 @@ struct ThreadAccessory: Identifiable, Equatable, Sendable {
   var id: String
   /// Larger is spoken first. Ties are broken by `id`, smaller first.
   var priority: Int
-  /// An SF Symbol name.
-  var symbol: String
+  var symbol: Glyph
   /// A figure, drawn in JetBrains Mono; empty for the glyph alone.
   var text: String
   /// The glyph's colour; the text is always muted.
@@ -49,8 +48,7 @@ struct ThreadAccessoryRun: View {
     HStack(spacing: metrics.spacing * scale) {
       ForEach(items) { item in
         HStack(spacing: metrics.innerGap * scale) {
-          Image(systemName: item.symbol)
-            .font(.system(size: metrics.glyph * scale))
+          GlyphImage(item.symbol, role: .accessory)
             .foregroundStyle(Self.tint(item.tint))
             // Alone where marks trail, the glyph ends where the accessory does, which can be on the
             // list's margin.
@@ -91,13 +89,13 @@ extension WorkspaceModel {
     case .failed:
       return [
         ThreadAccessory(
-          id: "tasks", priority: 100, symbol: "play.fill", text: "", tint: .danger,
+          id: "tasks", priority: 100, symbol: .backgroundTasksAccessory, text: "", tint: .danger,
           spokenLabel: "a background task failed")
       ]
     case .running(let count):
       return [
         ThreadAccessory(
-          id: "tasks", priority: 100, symbol: "play.fill", text: "\(count)", tint: .running,
+          id: "tasks", priority: 100, symbol: .backgroundTasksAccessory, text: "\(count)", tint: .running,
           spokenLabel: count == 1 ? "1 background task running" : "\(count) background tasks running")
       ]
     case .plain:

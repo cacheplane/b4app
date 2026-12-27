@@ -24,7 +24,7 @@ private func thread(
       "0007_connection_usage", "0008_thread_delete", "0009_thread_runtime_choice", "0010_owned_rows",
       "0011_environments", "0012_app_folders", "0013_view_settings",
       "0014_connection_commands", "0015_density", "0016_turn_open_work", "0017_agent_protocol",
-      "0018_background_tasks",
+      "0018_background_tasks", "0019_deployments",
     ]
     #expect(try db.appliedMigrations() == expectedMigrations)
     // Reopening the same database applies nothing further and keeps the data.

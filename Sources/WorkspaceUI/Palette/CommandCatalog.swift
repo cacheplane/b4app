@@ -111,7 +111,7 @@ public struct CommandDefinition: Identifiable {
   public let title: String
   /// Other words that find it. An alias typed whole ranks with the title.
   public let aliases: [String]
-  public let symbol: String
+  public let symbol: Glyph
   /// Its name after `/` in the composer, when it is offered there.
   public let slash: String?
   public let slashAliases: [String]
@@ -121,7 +121,7 @@ public struct CommandDefinition: Identifiable {
   public let argument: CommandArgument
 
   init(
-    _ id: CommandID, _ title: String, symbol: String, aliases: [String] = [], slash: String? = nil,
+    _ id: CommandID, _ title: String, symbol: Glyph, aliases: [String] = [], slash: String? = nil,
     slashAliases: [String] = [], shortcut: KeyboardShortcut? = nil, shortcutLabel: String? = nil,
     argument: CommandArgument = .none
   ) {
@@ -141,64 +141,64 @@ public struct CommandDefinition: Identifiable {
 public enum CommandCatalog {
   public static let all: [CommandDefinition] = [
     CommandDefinition(
-      .find, "Find", symbol: "magnifyingglass", aliases: ["search", "go to"],
+      .find, "Find", symbol: .search, aliases: ["search", "go to"],
       shortcut: KeyboardShortcut("k"), shortcutLabel: "\u{2318}K"),
     CommandDefinition(
-      .commands, "Commands", symbol: "slash.circle", aliases: ["actions", "command palette"],
+      .commands, "Commands", symbol: .commands, aliases: ["actions", "command palette"],
       // The row shows the slash that opens Commands from inside the palette; Shift-Command-P still
       // opens it from anywhere (D-226).
       shortcut: KeyboardShortcut("p", modifiers: [.command, .shift]), shortcutLabel: "/"),
     CommandDefinition(
-      .newThread, "New thread", symbol: "square.and.pencil", aliases: ["compose", "start", "new chat"],
+      .newThread, "New thread", symbol: .newThread, aliases: ["compose", "start", "new chat"],
       slash: "new", shortcut: KeyboardShortcut("n"), shortcutLabel: "\u{2318}N"),
     CommandDefinition(
-      .importSession, "Import Session", symbol: "square.and.arrow.down", aliases: ["resume", "terminal"]),
+      .importSession, "Import Session", symbol: .importSession, aliases: ["resume", "terminal"]),
     CommandDefinition(
-      .showArchived, "Show archived threads", symbol: "archivebox", aliases: ["archive", "hidden"]),
-    CommandDefinition(.useAsMessage, "Use as message", symbol: "text.bubble", aliases: ["send", "ask"]),
-    CommandDefinition(.openSettings, "Settings", symbol: "gearshape", aliases: ["settings", "preferences"]),
-    CommandDefinition(.environmentNewThread, "New thread here", symbol: "folder", aliases: ["environment"]),
+      .showArchived, "Show archived threads", symbol: .archive, aliases: ["archive", "hidden"]),
+    CommandDefinition(.useAsMessage, "Use as message", symbol: .useAsMessage, aliases: ["send", "ask"]),
+    CommandDefinition(.openSettings, "Settings", symbol: .settings, aliases: ["settings", "preferences"]),
+    CommandDefinition(.environmentNewThread, "New thread here", symbol: .folder, aliases: ["environment"]),
     CommandDefinition(
-      .connectionOpen, "Open connection", symbol: "link", aliases: ["connection", "runtime"]),
-    CommandDefinition(.threadOpen, "Open thread", symbol: "arrow.right", aliases: ["go", "show"]),
+      .connectionOpen, "Open connection", symbol: .connections, aliases: ["connection", "runtime"]),
+    CommandDefinition(.threadOpen, "Open thread", symbol: .openThread, aliases: ["go", "show"]),
     CommandDefinition(
-      .threadRename, "Rename\u{2026}", symbol: "pencil", aliases: ["title", "name"], argument: .text),
-    CommandDefinition(.threadPin, "Pin", symbol: "pin", aliases: ["unpin", "favorite"], slash: "pin"),
+      .threadRename, "Rename\u{2026}", symbol: .rename, aliases: ["title", "name"], argument: .text),
+    CommandDefinition(.threadPin, "Pin", symbol: .pin, aliases: ["unpin", "favorite"], slash: "pin"),
     CommandDefinition(
-      .threadArchive, "Archive", symbol: "archivebox", aliases: ["unarchive", "hide"], slash: "archive"),
+      .threadArchive, "Archive", symbol: .archive, aliases: ["unarchive", "hide"], slash: "archive"),
     CommandDefinition(
-      .threadMarkUnread, "Mark as unread", symbol: "circle", aliases: ["unread"], slash: "unread"),
+      .threadMarkUnread, "Mark as unread", symbol: .markUnread, aliases: ["unread"], slash: "unread"),
     CommandDefinition(
-      .threadModel, "Choose model\u{2026}", symbol: "cube", aliases: ["model", "switch model"],
+      .threadModel, "Choose model\u{2026}", symbol: .model, aliases: ["model", "switch model"],
       slash: "model", argument: .choice),
     CommandDefinition(
-      .threadPermission, "Choose permissions\u{2026}", symbol: "shield",
+      .threadPermission, "Choose permissions\u{2026}", symbol: .permission,
       aliases: ["permissions", "permission", "mode", "approvals", "sandbox"], slash: "permissions",
       slashAliases: ["permission", "perm", "mode", "approvals"], argument: .choice),
     CommandDefinition(
-      .threadNewWithRuntime, "New thread with another runtime\u{2026}", symbol: "square.and.pencil",
+      .threadNewWithRuntime, "New thread with another runtime\u{2026}", symbol: .newThread,
       aliases: ["switch runtime", "codex", "claude", "connection"], argument: .choice),
-    CommandDefinition(.threadStop, "Stop turn", symbol: "stop", aliases: ["interrupt", "cancel"]),
+    CommandDefinition(.threadStop, "Stop turn", symbol: .stop, aliases: ["interrupt", "cancel"]),
     CommandDefinition(
-      .threadCheckAgain, "Check again", symbol: "arrow.clockwise", aliases: ["reconcile", "retry", "turn"]),
+      .threadCheckAgain, "Check again", symbol: .checkAgain, aliases: ["reconcile", "retry", "turn"]),
     CommandDefinition(
-      .threadAbandon, "Abandon turn", symbol: "xmark.circle", aliases: ["give up", "unknown"]),
+      .threadAbandon, "Abandon turn", symbol: .abandonTurn, aliases: ["give up", "unknown"]),
     CommandDefinition(
-      .threadBackground, "Show Background Tasks", symbol: "sidebar.trailing",
+      .threadBackground, "Show Background Tasks", symbol: .rightPanel,
       aliases: ["background", "tasks", "dev server", "terminals", "inspector"]),
     CommandDefinition(
-      .draftEnvironment, "Choose where it starts\u{2026}", symbol: "folder",
+      .draftEnvironment, "Choose where it starts\u{2026}", symbol: .folder,
       aliases: ["environment", "folder", "place"], slash: "environment", slashAliases: ["env", "folder"],
       argument: .choice),
     CommandDefinition(
-      .draftChooseFolder, "Choose folder\u{2026}", symbol: "folder.badge.plus",
+      .draftChooseFolder, "Choose folder\u{2026}", symbol: .chooseFolder,
       aliases: ["browse", "open folder", "other folder"], slash: "browse"),
     CommandDefinition(
-      .draftRuntime, "Choose runtime and model\u{2026}", symbol: "cube",
+      .draftRuntime, "Choose runtime and model\u{2026}", symbol: .model,
       aliases: ["model", "runtime", "codex", "claude"], slash: "model", slashAliases: ["runtime"],
       argument: .choice),
     CommandDefinition(
-      .draftPermission, "Choose permissions\u{2026}", symbol: "shield",
+      .draftPermission, "Choose permissions\u{2026}", symbol: .permission,
       aliases: ["permissions", "permission", "mode", "approvals"], slash: "permissions",
       slashAliases: ["permission", "perm", "mode", "approvals"], argument: .choice),
   ]
@@ -207,7 +207,7 @@ public enum CommandCatalog {
 
   public static func definition(_ id: CommandID) -> CommandDefinition {
     // Every id is declared above; an unknown one is a programming error caught by the catalog test.
-    byId[id] ?? CommandDefinition(id, id.rawValue, symbol: "questionmark")
+    byId[id] ?? CommandDefinition(id, id.rawValue, symbol: .unknownCommand)
   }
 
   /// A title without its trailing ellipsis, for the primary-action label.

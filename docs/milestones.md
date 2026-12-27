@@ -2,12 +2,20 @@
 
 States: `implemented` (code exists), `fixture-tested` (covered by tests with fixtures or fake executables), `live-tested` (exercised on the target Mac against the real runtime), `blocked` (needs an external action, named). Never mark a mocked path as live.
 
+## Private Hello deployment (2026-12-27)
+
+The [Mac and CLI pilot](langsmith-deployment.md) implements local
+review, device-owner approval, a private US deployment, access and greeting
+checks, receipt recovery and confirmed cleanup. See the
+[acceptance record](verification/2026-12-27-langsmith-deployment.md) for
+the exact verification boundary. Signed release acceptance, Release Notes
+and cross-device status remain open.
+
 ## LangSmith graph lookup (2026-12-27)
 
 Mac package review is implemented and fixture-tested for v1 and v2.
 [Hello ran in a private workspace](verification/2026-12-27-langsmith-hello.md)
-through a temporary client. G0 remains open for the product client and
-runtime checks. Mac submission, recovery and iOS status are pending.
+through a temporary client. Hosted runtime version checks remain open.
 
 ## Device lifecycle (2026-12-17)
 
@@ -106,6 +114,7 @@ Every item that is open, blocked or partial, and the parts of finished items tha
 - The Mac window's three columns (D-364, amends D-053, D-216 and D-307): the sidebar, the thread and the right panel each from the window's top edge, the search centred over the thread, sides that hide, resize and give way, a 740 by 600 minimum, the ••• menu by the thread's title and the View menu's ⌃⌘S and ⌃⌘I. `implemented` and `fixture-tested` (`WindowColumnsTests`, `ChromeStateTests`, `TopRowTests`, `WindowChromeTests`, `MacShellTests`, `ColumnDividerTests`, `ThreadHeaderTests`; captures `docs/screenshots/mac-window-light.png` and `-dark.png`; `docs/verification/2026-12-25-mac-window-columns.md`). Driven on screen in the smoke harness by events posted inside the app. The owner tried the harness window by hand on 2026-12-25 (the build before the tab and divider fixes) and reported that it works. CI ran all 15 smoke journeys on 2026-12-26 (pull request 432, head `65b18d11`, a 1x 1024 by 768 virtual Mac) and they passed; the merge queue's first run then failed one, the history journey, and its second passed all (`WindowChromeSmokeTests`, `BackgroundPanelSmokeTests`). Not `live-tested`: the journeys and the hand check use the harness's fixture host.
 - The Mac sidebar's grid (D-365, amends D-364, D-341, D-343 and D-307): one margin per column, New thread and view options over the tiles, rows as title and trailing mark with no time, cards with a Hide button and no mark, time or ×, the task marker without its word (the phone too), and the search as wide as the transcript's words. `implemented` and `fixture-tested` (`SidebarGridTests`, `SidebarActionsTests`, `SidebarCardTests`, `SidebarMetricsTests`, `TopRowTests`, `MacShellTests`; `docs/verification/2026-12-25-mac-sidebar-grid.md`). The owner tried the harness window by hand on 2026-12-25 and reported that it works. CI ran all 15 smoke journeys on 2026-12-26 (pull request 432, head `65b18d11`, a 1x 1024 by 768 virtual Mac) and they passed; the merge queue's first run then failed one, the history journey, and its second passed all. Not `live-tested`: both use the harness's fixture host.
 - The Mac window's polish (D-366, amends D-364 and D-365): one hover and press look for New thread, view options and the tiles; tile labels whole at every width; the failure dot on the margin; the thread's header on the transcript's edges; a search prompt and panel heading that fit; no clock in the Mac's list; a window drag that begins at the first movement; docked requests that give up height in a short window. `implemented` and `fixture-tested` (`SidebarActionsTests`, `SidebarGridTests`, `ThreadHeaderTests`, `MacShellTests`, `WindowChromeTests`, `RequestsHeightTests`, at 1x and 2x). Not seen on a real screen by anyone.
+- One rule for icons (D-385, refines D-036; `docs/verification/2026-12-26-one-rule-for-icons.md`): every system symbol is named in `Glyph`, takes its size and weight from a `GlyphRole`, and has one drawing per meaning on the Mac and the iPhone; its colour is the call site's to follow, and no test holds it. `implemented` and `fixture-tested` (`GlyphTests`, whose two source tests refuse a symbol named anywhere else and, counting by file, one drawn outside a role, the listed exceptions and what the system draws; `SidebarActionsTests`, `SidebarGridTests`). Seen in captures and in the Simulator; neither app was opened by hand.
 - VoiceOver hears a refused answer (D-378, amends D-344, extends D-279): the words drawn under a request's buttons are spoken once when its answer is refused, or may have been lost, on the Mac and the phone. A question's refused answer that leaves a failed turn is heard once, by whichever arrives first. Signing out also forgets a question's half-written answer and which threads were seen, and "Coordinator is not connected." no longer shows an earlier failure in its place. `implemented` and `fixture-tested` (`SidebarAnswerTests`, `PhoneCardAnswerTests`, `SidebarModelTests`; `docs/verification/2026-12-26-refused-answers-and-sign-out.md`). Not checked: VoiceOver by ear.
 - The iPhone's covered list reads no times (D-379, completes D-347): under a thread the minutes of its rows, cards and collapsed projects stop, and its return reads the times at once. `implemented` and `fixture-tested` (`PhoneListViewsTests`; `docs/verification/2026-12-26-refused-answers-and-sign-out.md`). Not looked at in the Simulator.
 - The [B4 Thread stream reader](verification/2026-12-24-thread-stream-compatibility.md) accepts 0.0.20 through 0.0.22 (D-355, fixture-tested). Signed phone verification remains deferred.
@@ -117,7 +126,7 @@ Every item that is open, blocked or partial, and the parts of finished items tha
 
 | Increment | State | What exists | Evidence |
 | --- | --- | --- | --- |
-| B4 deployment recipe | `open`, not started | Register, start, stop, inspect and remove local B4 projects; no deploy target or command | `Sources/AgentWorkspaceCLI/ServerCommands.swift`; no `deploy` method in `Sources/WorkspaceProtocol/Commands.swift` |
+| B4 deployment recipe | `implemented` for private v2 Hello | Local projects plus account-scoped US LangSmith plan, submit, verify, recover and remove | [Operator guide](langsmith-deployment.md) and `Sources/Coordinator/DeploymentService.swift` |
 | Lightweight boards | `open`, not started | No columns; grouping by environment and the two arrangements (D-202, D-208), pin and archive | `Sources/WorkspaceUI/ListLayout.swift`; no board type in `Sources` |
 | Execution conveniences | `partial` | No automatic worktrees; a known Codex or Claude Code session is imported from the CLI (`agent-workspace thread import`, D-296, D-300, local socket discovery under D-305, inline Mac review under D-314); opened steps show input, output and diffs with Copy | `Sources/WorkspaceProtocol/Commands.swift` (`ThreadImport`), `Tests/CoordinatorTests/ThreadImportTests.swift`, `docs/verification/2026-12-15-thread-import-live.md` |
 | iOS companion | `live-tested` (built in M8a to M8f) | Mirror, relay with send, Stop, approvals and streaming, accounts and pairing, notifications, widget and badge, steering from the phone | `docs/verification/2026-11-03-m8c-pairing-and-relay-on-a-physical.md`, `docs/verification/2026-11-03-m8f-apns-on-prod.md`, `docs/verification/2026-12-11-send-during-turn-live.md` |

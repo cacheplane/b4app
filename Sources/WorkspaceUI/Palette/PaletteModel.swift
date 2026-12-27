@@ -67,7 +67,7 @@ struct PaletteItem: Identifiable, Equatable {
   /// A thread's state mark; other rows carry a symbol.
   var state: ThreadState?
   var acknowledged = false
-  var symbol: String?
+  var symbol: Glyph?
   /// The Commands row leads with a typed slash.
   var isSlash = false
   var isActLevel = false
@@ -209,7 +209,7 @@ struct PaletteResults {
     return PaletteItem(
       id: "runtime:\(connection.id):\(command.name)", kind: .runtime(text), title: "/\(command.name)",
       matched: matched, secondary: command.description.isEmpty ? nil : command.description,
-      trailing: command.argumentHint, symbol: "terminal", isCode: true,
+      trailing: command.argumentHint, symbol: .runtimeCommand, isCode: true,
       availability: model.availability(of: .useAsMessage, target: .workspace, text: text),
       primary: "Add to draft", context: "\(connection.label) runs it when you send the message")
   }
