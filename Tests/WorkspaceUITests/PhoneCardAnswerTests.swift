@@ -347,7 +347,8 @@ private func drain() async {
   }
 
   /// The system makes the preview and the menu. Were the preview over one from before, or none drawn, the
-  /// owner has not read what the menu answers. VoiceOver has no preview: the row's label says the ask.
+  /// owner has not read what the menu answers: it is not sent, and the card, still asking it, comes back.
+  /// VoiceOver has no preview: the row's label says the ask.
   @Test func aMenuAnswersOnlyWhatItsPreviewSaid() async throws {
     var changed = approval()
     changed.payload = ["answerable": true, "request": ["command": "rm -r build"]]
@@ -362,10 +363,14 @@ private func drain() async {
     for previewed in [before, nil] {
       let menu = try rowAnswers(model, previewed: previewed).menu
       #expect(menu.map(\.button) == [allow, deny])
-      for answer in menu { answer.press() }
-      await drain()
-      #expect(transport.recorded(.requestRespond).isEmpty)
-      #expect(!showsCard(model) && words(model) == nil)
+      for answer in menu {
+        model.dismissCard(try listed(model))
+        answer.press()
+        try await waitUntil("the card") { showsCard(model) }
+        await drain()
+        #expect(transport.recorded(.requestRespond).isEmpty && words(model) == nil)
+      }
+      model.dismissCard(try listed(model))
     }
     transport.script(.requestRespond, [refusal, .hold])
     try rowAnswers(model, previewed: now).menu[0].press()

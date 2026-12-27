@@ -227,7 +227,7 @@ final class RowPreviewLayoutTests: XCTestCase {
   }
 
   /// The row stays while its thread is renamed, and leaves for a card and comes back while it asks for
-  /// another command. Either way a new hold starts afresh.
+  /// another command. Either way a new hold starts afresh, and its answer is sent.
   @MainActor func testASecondHoldSaysAndAnswersWhatIsAskedNow() {
     let app = launch(answer: "refuse")
     hideCard(app)
@@ -240,7 +240,10 @@ final class RowPreviewLayoutTests: XCTestCase {
     hold(app)
     shot(app, "second-hold-renamed")
     XCTAssertTrue(line(app, renamed).exists, "The preview kept its last words")
-    closeMenu(app)
+    item(app, "Deny").tap()
+    wait("The renamed row's answer was not sent") { mark(app, "answers") == "1" }
+    XCTAssertEqual(mark(app, "answered"), "state-approval-thread-1")
+    wait("The refusal is not said") { card(app).exists && card(app).label.contains("is not running") }
 
     post("replace-ask")
     hideCard(app, asking: "rm -r build")
@@ -249,7 +252,7 @@ final class RowPreviewLayoutTests: XCTestCase {
     XCTAssertTrue(line(app, "rm -r build").exists, "The preview does not say the new command")
     XCTAssertFalse(line(app, Self.command).exists, "The preview says the old command")
     item(app, "Allow once").tap()
-    wait("No answer was sent") { mark(app, "answers") == "1" }
+    wait("No answer was sent") { mark(app, "answers") == "2" }
     XCTAssertEqual(mark(app, "answered"), "state-approval-thread-1-next")
   }
 

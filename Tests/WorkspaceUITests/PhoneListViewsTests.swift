@@ -1014,7 +1014,8 @@
         return HeldRow(model: model, thread: thread, columns: 32)
       }
       let previewed = PreviewedAnswers()
-      let row = HeldProbe.Row(held: held("npm test"))
+      let opened = held("npm test")
+      let row = HeldProbe.Row(held: opened)
       let screen = HostedScreen(
         HeldProbe(model: model, thread: thread, row: row, previewed: previewed),
         size: CGSize(width: 402, height: 400))
@@ -1026,6 +1027,10 @@
       let second = try #require(row.held?.answers)
       #expect(Self.says(screen, "npm test") && !previewed.speaks(for: second))
       screen.close()
+
+      // Were the system to open it again over what it first opened with, which no host here does.
+      let (drawn, answers) = SidebarPreview.drawn(opened: opened, held: row.held) { held("ls") }
+      #expect(drawn.answers == first && answers == first)
 
       let next = HostedScreen(
         HeldProbe(model: model, thread: thread, row: row, previewed: previewed),

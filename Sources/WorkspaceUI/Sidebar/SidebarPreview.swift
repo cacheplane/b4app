@@ -42,13 +42,13 @@ struct RowAnswers {
   let previewed: PreviewedAnswers
 
   /// A hidden card's answers. One is sent only if the preview over the menu said what it answers; else it
-  /// is an answer to an ask that has changed.
+  /// is refused as the holds refuse one.
   var menu: [RowAnswer] {
     guard let answers = held.answers else { return [] }
     return answers.buttons.map { button in
       RowAnswer(
         button: button, disabled: SidebarCard.disables(button, model: model, held: answersHeld),
-        press: { if previewed.speaks(for: answers) { answer(button, drawn: answers) } })
+        press: { answer(button, drawn: answers, unread: !previewed.speaks(for: answers)) })
     }
   }
 
@@ -62,8 +62,8 @@ struct RowAnswers {
     }
   }
 
-  private func answer(_ button: CardButton, drawn: MenuAnswers) {
-    let refused = (listHold?.refuses ?? answersHeld) || hold.holds
+  private func answer(_ button: CardButton, drawn: MenuAnswers, unread: Bool = false) {
+    let refused = unread || (listHold?.refuses ?? answersHeld) || hold.holds
     Task { await model.answerFromMenu(button, drawn: drawn, held: refused) }
   }
 }
@@ -118,8 +118,17 @@ struct SidebarPreview: View {
     self.previewed = previewed
   }
 
+  /// What a preview draws, which is what it opened with, and the answers that speaks for, whatever its row
+  /// has come to hold since. A row under a thread offers none, so its preview speaks for none.
+  static func drawn(opened: HeldRow?, held: HeldRow?, now: () -> HeldRow) -> (HeldRow, MenuAnswers?) {
+    let row = opened ?? held ?? now()
+    return (row, held == nil ? nil : row.answers)
+  }
+
   var body: some View {
-    let drawn = opened ?? held ?? HeldRow(model: model, thread: thread, columns: columns)
+    let (drawn, answers) = Self.drawn(opened: opened, held: held) {
+      HeldRow(model: model, thread: thread, columns: columns)
+    }
     let read = read ?? (drawn.reserves ? arrived(for: drawn.content) : nil)
     DrawnWhole {
       lines(drawn.content, read: read, waits: drawn.reserves)
@@ -139,7 +148,7 @@ struct SidebarPreview: View {
     .onAppear {
       opened = drawn
       self.read = read
-      previewed?.answers = held?.answers
+      previewed?.answers = answers
       generation = model.accountGeneration
       model.beginPeek(thread.id)
     }
