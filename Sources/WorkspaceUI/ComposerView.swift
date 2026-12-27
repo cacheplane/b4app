@@ -342,8 +342,8 @@ struct ComposerView: View {
         .onChange(of: openedDetails) {
           withAnimation { scroll.scrollTo(ThreadErrorNotice.detailsID, anchor: .top) }
         }
-        // A new error is seen, and so is what a new first request asks.
-        .onChange(of: shownError) {
+        // A new error is seen, once it is laid out, and so is what a new first request asks.
+        .task(id: shownError) {
           if shownError != nil { scroll.scrollTo(ThreadErrorNotice.id, anchor: .top) }
         }
         .onChange(of: docked?.requests.first?.id) { _, id in

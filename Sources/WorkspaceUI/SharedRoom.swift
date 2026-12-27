@@ -62,6 +62,8 @@ struct OverField<Content: View>: View {
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { room = $0 }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+        // Under the parts: it must not come between them and a touch.
+        .zIndex(-1)
     }
   }
 }
