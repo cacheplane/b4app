@@ -1,0 +1,59 @@
+## 2026-12-26: One rule for icons
+
+The gate for the icon decision, "One rule for icons" (`docs/decisions/`): every icon's name in `Glyph`, its size, weight and colour from a `GlyphRole`, and one symbol per meaning on the Mac and the iPhone. The spec is `docs/superpowers/specs/2026-12-19-icon-system-design.md`. **The package tests, the captures and five layout suites are done. Neither app was opened by hand; everything seen is a capture or a Simulator picture on fixture data.**
+
+### Commands
+
+This Mac carried other work throughout, with load averages from 30 to 340. The package tests ran two at a time.
+
+| Check | Result |
+|---|---|
+| `swift test`, every WorkspaceUITests suite but the three below | 1,798 tests in 146 suites passed |
+| `swift test`, `ImportJourneyTests`, `SessionBrowserTests` and `MirrorModelTests` | 44 in 3 passed |
+| `B4APP_SNAPSHOT_DIR=<dir> swift test`, `SnapshotTests` and `ListSnapshotTests` | 27 in 2 passed |
+| `swift format lint --strict --recursive Sources Tests Apps Package.swift` | Clean |
+| `./Scripts/test-ios-layout.sh`, `GlassComposerTests` and `ThreadListLayoutTests` (iPhone Simulator) | 32 passed, none skipped. `GlassComposerTests` opens the screen that checks every symbol exists |
+| The same, `TabStripTests`, `BackgroundPageTests` and `BannerLayoutTests` | 30 passed, none skipped |
+
+The full package suite, the `B4App-macOS` and `B4App-iOS` builds and the other layout suites were left to CI.
+
+Each new test was seen failing first: the source tests before the names and sizes moved, `theVocabularyIsTheSpecs` on the old drawings (10 failures), and `SidebarActionsTests.thePlusStandsOverTheTilesMarks` on the plus in the lead column (2.5 pt right of the tiles' marks, its title 4.5 pt right of where it was).
+
+### Pictures
+
+Looked at, before and after, light and dark:
+
+- On the Mac: the window, the sidebar, the palette, the panel's tiles, Settings, a question, a heading under the pointer, and each palette and profile menu row whose symbol changed.
+- On the iPhone, at the default text size and the largest: the list, the palette and its commands, Settings, the environment sheet, a new thread, the `/` list, a question shown and hidden, the Background page, and sign-in. At the default size only: view options and its menu, the profile menu, a tab's menu, a thread's menu, a known folder in the environment sheet, and the palette's New thread here and Mark as unread.
+
+What was seen:
+
+- The palette's and pickers' icons are muted, and labels under each other start together.
+- "Mark as unread" is the heaviest icon in the palette, a solid disc among line drawings.
+- An environment's row in the palette is titled by the environment ("work, Environment"), so with New thread's pencil it no longer has a folder to say what it is.
+- At the largest text the palette and the `/` list cut a long title one or two letters sooner.
+
+**The iPhone's square Back button is not this change's.** In dark the system now and then draws the bar's Back button square instead of round. Main's app and this branch's were launched in turn on one Simulator, and a script read the shape from each picture:
+
+| Screen, in dark | main | This change |
+|---|---|---|
+| New thread at the largest text | 3 of 12 square | 1 of 12 |
+| The same, after opening the environment sheet | 1 of 8 | 1 of 8 |
+| A thread, at the default size | 2 of 8 | 0 of 8 |
+
+Before this, a few longer walks had shown it 1 time in 4 before the change and 4 in 5 after, which is why it was counted; these 28 launches a side do not bear that out. Why the system draws it is not known.
+
+### Not looked at
+
+- A real iPhone, an iPad, landscape, and a right-to-left language. That GitHub's arrow turns round there rests on Apple's symbol, not on a picture.
+- Bold Text, Increase Contrast and Reduce Transparency.
+- The Mac app in use: hover and press on the changed buttons, apart from a heading's, and the system's own menus on the Mac.
+- The ⓘ button and the passkey button at the largest text.
+- Stop turn in the iPhone's palette: the fixtures have no running turn there. Its row was seen on the Mac.
+- The snapshot suite's palette pages ("commands", "actions", "model", "rename", "no matches") all draw the first page, "re", and did so before this work. The rows that changed were drawn in a window of their own instead.
+
+### For the owner
+
+1. In the palette, look at "Mark as unread" and at an environment's row, and say if either should go back (a hollow circle, a folder).
+2. On the iPhone, look at the list's view options button, a tab's menu, and a heading's larger chevron.
+3. Look at Send and Stop, which are a step lighter.
