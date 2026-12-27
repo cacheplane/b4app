@@ -729,7 +729,7 @@ public final class WorkspaceModel {
   /// Speaks to VoiceOver (`Announcement`); tests replace it to hear what would be said.
   @ObservationIgnored var announce: @MainActor (String) -> Void = { Announcement.post($0) }
   /// The keys of what has been announced, so a repeated event is heard once.
-  @ObservationIgnored private var announced: Set<String> = []
+  @ObservationIgnored var announced: Set<String> = []
 
   public init(
     transportProvider: @escaping TransportProvider, accountSource: AccountSource = .coordinator,
@@ -1326,7 +1326,7 @@ public final class WorkspaceModel {
   private func lifecycle<C: WorkspaceCommand>(_ command: C.Type, id: String, force: Bool, restart: Bool) async
   where C.Params == ServerLifecycleParams, C.Result == ServerAdd.Result {
     guard let client else {
-      lastError = "Coordinator is not connected."
+      sayNotConnected()
       return
     }
     busy = true
@@ -2369,7 +2369,7 @@ public final class WorkspaceModel {
   private func localRespond(_ params: RequestRespond.Params) async {
     let id = params.requestId
     guard let client else {
-      lastError = "Coordinator is not connected."
+      sayNotConnected()
       return
     }
     let context = requestReplyContext(requestId: id)
@@ -2386,11 +2386,12 @@ public final class WorkspaceModel {
       settle(answered, context: context)
       keepAnswer(answered, context: context)
     } catch {
-      guard generation == accountGeneration, WorkspaceError.from(error).code != .staleRuntimeRequest else {
+      let error = WorkspaceError.from(error)
+      guard generation == accountGeneration, error.code != .staleRuntimeRequest else {
         answerStates[id] = nil
         return
       }
-      answerStates[id] = .failed(Self.describe(error))
+      refuseAnswer(requestId: id, .failed(Self.describe(error)), for: error)
     }
   }
 
@@ -2477,9 +2478,16 @@ public final class WorkspaceModel {
     RequestOptions(operationId: UUID().uuidString.lowercased(), timeout: timeout)
   }
 
+  /// Nothing was sent. An earlier failure goes first: its words and its fix are shown in place of
+  /// `lastError`'s while it stands.
+  private func sayNotConnected() {
+    lastFailure = nil
+    lastError = "Coordinator is not connected."
+  }
+
   func perform<T: Sendable>(_ body: (WorkspaceClient) async throws -> T) async -> T? {
     guard let client else {
-      lastError = "Coordinator is not connected."
+      sayNotConnected()
       return nil
     }
     busy = true
@@ -2824,6 +2832,8 @@ public final class WorkspaceModel {
     tasksSeenSent = [:]
     backgroundPage = nil
     dismissedCards = [:]
+    questionDrafts = [:]
+    acknowledgedActivity = [:]
     connections = []
     // Before the rows go, so emptying them prunes nothing into the store first.
     forgetTabs()

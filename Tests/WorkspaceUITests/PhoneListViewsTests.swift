@@ -129,7 +129,11 @@
       }
       defer { model.now = { fixed } }
       let screen = HostedScreen(
-        onPhone(view.environment(\.listPresence, presence)), size: CGSize(width: 390, height: 300))
+        onPhone(
+          view.environment(\.listPresence, presence)
+            // Many of a covered list's minutes pass in here, as one can on a slow machine: none may count.
+            .environment(\.listMinute, presence.covered ? 0.01 : 60)),
+        size: CGSize(width: 390, height: 300))
       defer { screen.close() }
       func settle() async throws {
         var turns = 0
@@ -173,6 +177,111 @@
       #expect(try await redraws(ListPresence()) > 0)
       #expect(try await redraws(ListPresence(active: false)) > 0)
       #expect(try await redraws(CoveredCard.covered) == 0)
+    }
+
+    /// The times are read again each minute while the list shows, the app in front or not, never under a
+    /// thread, and again once the list is back.
+    @Test(arguments: ["thread-card", "thread-row", "environment-header"])
+    func aCoveredListsTimesWaitForItsReturn(_ id: String) async throws {
+      let model = try await ListFixture.model()
+      let counted = Self.countsReads(of: model)
+      let shown = CoveredCard()
+      shown.minute = 0.01
+      let screen = HostedScreen(
+        Self.onPhone(try Self.timed(id, in: model, shown: shown)), size: CGSize(width: 390, height: 300))
+      defer { screen.close() }
+      func ticks(_ what: String) async throws {
+        let first = counted.count
+        try await screen.until(what) { counted.count >= first + 5 }
+      }
+      try await screen.until("the view") { screen.has(id) }
+      try await ticks("minutes with the list in front")
+      shown.presence = ListPresence(active: false)
+      try await ticks("minutes with the app away")
+
+      shown.presence = CoveredCard.covered
+      try await Self.settle(screen)
+      let covered = counted.count
+      let start = ContinuousClock.now
+      try await screen.until("thirty minutes") { .now - start > .milliseconds(300) }
+      #expect(counted.count == covered)
+
+      shown.presence = ListPresence(since: Date())
+      try await ticks("minutes with the list back")
+      await model.disconnect()
+    }
+
+    /// The list's return reads the times at once: the next minute is an hour away here.
+    @Test(arguments: ["thread-card", "thread-row", "environment-header"])
+    func aReturningListReadsItsTimesAtOnce(_ id: String) async throws {
+      let model = try await ListFixture.model()
+      let counted = Self.countsReads(of: model)
+      let shown = CoveredCard()
+      shown.minute = 3600
+      shown.presence = CoveredCard.covered
+      let screen = HostedScreen(
+        Self.onPhone(try Self.timed(id, in: model, shown: shown)), size: CGSize(width: 390, height: 300))
+      defer { screen.close() }
+      try await screen.until("the view") { screen.has(id) }
+      try await Self.settle(screen)
+      let covered = counted.count
+      shown.presence = ListPresence(since: Date())
+      try await screen.until("the time") { counted.count > covered }
+      await model.disconnect()
+    }
+
+    /// Covering a list and coming back keeps what it draws: the same views, with their state.
+    @Test func whatDrawsATimeStaysTheSameViewUnderAThread() async throws {
+      let shown = CoveredCard()
+      let appeared = Counter()
+      let drawn = Counter()
+      let screen = HostedScreen(
+        Self.onPhone(
+          ListProbe(shown: shown) {
+            DrawsTime {
+              drawn.add()
+              return Text("4m").onAppear { appeared.add() }
+            }
+          }), size: CGSize(width: 390, height: 44))
+      defer { screen.close() }
+      try await screen.until("the time") { appeared.count == 1 }
+      for presence in [CoveredCard.covered, ListPresence(since: Date())] {
+        let before = drawn.count
+        shown.presence = presence
+        try await screen.until("another drawing") { drawn.count > before }
+        try await Self.settle(screen)
+      }
+      #expect(appeared.count == 1)
+    }
+
+    private static func countsReads(of model: WorkspaceModel) -> Counter {
+      let fixed = model.now()
+      let counted = Counter()
+      model.now = {
+        counted.add()
+        return fixed
+      }
+      return counted
+    }
+
+    /// The part of the list `id` names, one that draws a time, in the list `shown` describes.
+    private static func timed(
+      _ id: String, in model: WorkspaceModel, shown: CoveredCard
+    ) throws -> some View {
+      let asks = try thread("asks", in: model)
+      return ListProbe(shown: shown) {
+        switch id {
+        case "thread-card":
+          SidebarCard(model: model, thread: asks, project: nil, content: .fallback(reason: "Waiting"))
+        case "thread-row": SidebarRow(model: model, thread: asks)
+        default:
+          EnvironmentHeading(
+            model: model,
+            group: ListLayout.Group(id: "p", title: "Docs", environmentId: "p", threads: [asks]),
+            isCollapsed: true, rollup: SidebarLayout.Rollup(thread: asks, state: .reply, needsOwner: true)
+          ) {}
+        }
+      }
     }
 
     /// A covered card keeps the face it had, whether or not the list gives it content, and shows what
@@ -1178,12 +1287,16 @@
   /// How often the model's time was read.
   private final class Counter: Sendable {
     let reads = Mutex(0)
+    nonisolated var count: Int { reads.withLock { $0 } }
+    nonisolated func add() { reads.withLock { $0 += 1 } }
   }
 
-  /// What `CoveredProbe` gives its card.
+  /// What `CoveredProbe` gives its card, and `ListProbe` its part of the list.
   @MainActor @Observable private final class CoveredCard {
     var content: CardContent?
     var presence = ListPresence()
+    /// How long the list's minute is.
+    var minute: TimeInterval = 60
     /// Under an open thread.
     static let covered = ListPresence(onScreen: false, compact: true)
   }
@@ -1225,6 +1338,16 @@
     var body: some View {
       SidebarCard(model: model, thread: thread, project: nil, content: shown.content, edge: edge)
         .environment(\.listPresence, shown.presence)
+    }
+  }
+
+  /// Part of a list whose presence a test changes while it is on screen.
+  private struct ListProbe<Content: View>: View {
+    let shown: CoveredCard
+    @ViewBuilder let content: Content
+
+    var body: some View {
+      content.environment(\.listPresence, shown.presence).environment(\.listMinute, shown.minute)
     }
   }
 #endif

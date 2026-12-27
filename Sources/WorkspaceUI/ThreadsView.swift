@@ -128,7 +128,7 @@ struct ThreadDetailView: View {
     .deleteThreadAlert(model: model, thread: $deleting)
     #if os(iOS)
       .navigationDestination(isPresented: backgroundPageOpen) {
-        BackgroundPage(model: model, thread: thread)
+        BackgroundPage(model: model, threadId: thread.id)
       }
     #endif
   }

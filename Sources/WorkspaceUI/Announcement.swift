@@ -14,6 +14,9 @@ enum Announcement {
   /// Posts `text` to VoiceOver (and to any other assistive technology listening).
   @MainActor static func post(_ text: String) { AccessibilityNotification.Announcement(text).post() }
 
+  /// The key of a turn's end.
+  static func key(ofTurn id: String) -> String { "turn:\(id)" }
+
   static func of(_ event: AdapterEvent) -> Spoken? {
     switch event.kind {
     case .runtimeRequestOpened:
@@ -28,10 +31,10 @@ enum Announcement {
       if DenseTranscript.isNeverSent(turn),
         event.payload["sendFailure"]?.stringValue == "native_session_archived"
       {
-        return Spoken(key: "turn:\(turn.id)", text: ArchivedSendRecovery.explanation)
+        return Spoken(key: key(ofTurn: turn.id), text: ArchivedSendRecovery.explanation)
       }
       let text = turn.outcome == .completed ? "Turn finished." : TurnNoteRow(turn: turn).text
-      return Spoken(key: "turn:\(turn.id)", text: text)
+      return Spoken(key: key(ofTurn: turn.id), text: text)
     default:
       return nil
     }

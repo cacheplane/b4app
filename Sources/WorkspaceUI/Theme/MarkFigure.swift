@@ -10,9 +10,9 @@ enum MarkFigure: CaseIterable, Sendable {
     var path = Path()
     switch self {
     case .pause:
-      // A bar is a 1.2-wide round-capped line from y 4.6 to 7.4 (centres 4.75 and 7.25), so 4.0 tall with a 0.6 radius. It is
-      // built as an outline, not `addRoundedRect`, whose stored shape answers `contains` wrongly
-      // for two bars in one path.
+      // The bars are centred on x 4.75 and 7.25. Each is a 1.2-wide round-capped line from y 4.6 to
+      // 7.4, so 4.0 tall with a 0.6 radius. It is built as an outline, not `addRoundedRect`, whose
+      // stored shape answers `contains` wrongly for two bars in one path.
       for x in [4.75, 7.25] {
         var bar = Path()
         bar.move(to: CGPoint(x: x, y: 4.6))

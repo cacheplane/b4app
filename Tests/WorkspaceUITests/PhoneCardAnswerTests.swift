@@ -604,6 +604,59 @@ private func drain() async {
     await model.disconnect()
   }
 
+  /// VoiceOver hears why an answer was not taken when the Mac says so, once: a refusal, or an answer the
+  /// link may have lost. Nothing while it waits, and nothing for one taken or already given elsewhere.
+  @Test func aRefusedAnswerIsSpokenOnce() async throws {
+    let replies: [(ScriptedTransport.Reply, [String])] = [
+      (refusal, ["The agent is not running."]),
+      (
+        PhoneFixture.notConfirmed("link_dropped"),
+        ["Not confirmed: your Mac may not have received this."]
+      ),
+      (answeredElsewhere, []),
+      (try accepted(), []),
+    ]
+    for (reply, spoken) in replies {
+      let transport = ScriptedTransport()
+      let model = try await ready(transport)
+      var heard: [String] = []
+      model.announce = { heard.append($0) }
+      transport.script(.requestRespond, [.hold])
+      let press = Task { await model.answerFromList(allow) }
+      try await waitUntil("answer sent") { transport.heldCount(.requestRespond) == 1 }
+      #expect(words(model) == "Waiting for your Mac…")
+      #expect(heard.isEmpty)
+      #expect(transport.release(.requestRespond, with: reply))
+      await press.value
+      #expect(heard == spoken)
+      await model.disconnect()
+    }
+  }
+
+  /// A request that ended while its answer was out has no card left to say anything about: the answer that
+  /// ended it may have been this one, its reply lost with the link.
+  @Test func anAnswerToARequestThatHasEndedIsNotSpoken() async throws {
+    let transport = ScriptedTransport()
+    let model = try await ready(transport)
+    var heard: [String] = []
+    model.announce = { heard.append($0) }
+    transport.script(.requestRespond, [.hold])
+    let press = Task { await model.answerFromList(allow) }
+    try await waitUntil("answer sent") { transport.heldCount(.requestRespond) == 1 }
+    var resolved = approval()
+    resolved.state = .resolved
+    transport.emit(
+      AdapterEvent(
+        kind: .runtimeRequestResolved, connectionId: "c1", threadId: "t1",
+        nativeIds: ["requestId": resolved.nativeRequestId], adapterGeneration: resolved.adapterGeneration,
+        payload: ["runtimeRequest": try JSONValue(encoding: resolved)]))
+    try await waitUntil("the end") { model.pendingRequestTargets["r1"] == nil }
+    #expect(transport.release(.requestRespond, with: PhoneFixture.notConfirmed("link_dropped")))
+    await press.value
+    #expect(heard.isEmpty)
+    await model.disconnect()
+  }
+
   /// An answer refused as already given may have lost to one that then failed: 10 s later the thread's
   /// own card can answer, while the list's offers Open. An accepted answer stays closed in both.
   @Test func onlyAStaleAnswerCanBeTriedAgainFromTheThread() async throws {
@@ -700,11 +753,14 @@ private func drain() async {
       let transport = ScriptedTransport()
       let model = try await ready(transport)
       transport.script(.requestRespond, [.hold])
+      var heard: [String] = []
+      model.announce = { heard.append($0) }
       let press = Task { await model.answerFromList(allow) }
       try await waitUntil("answer sent") { transport.heldCount(.requestRespond) == 1 }
       model.forgetWorkspace()
       #expect(transport.release(.requestRespond, with: reply))
       await press.value
+      #expect(heard.isEmpty)
       #expect(model.answerStates.isEmpty)
       #expect(model.settledAnswers.isEmpty && model.settledTimers.isEmpty)
       await model.disconnect()
