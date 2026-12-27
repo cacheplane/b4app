@@ -189,8 +189,7 @@ struct ConnectionCardView: View {
         }
       }
     } label: {
-      Image(systemName: "ellipsis")
-        .font(.system(size: 13, weight: .semibold))
+      GlyphImage(.more, role: .control)
         .foregroundStyle(LLA.Color.muted)
         .frame(width: LLA.Metrics.control, height: LLA.Metrics.control)
         .contentShape(Rectangle())

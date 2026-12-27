@@ -356,12 +356,12 @@ struct NewThreadView: View {
       diameter: ComposerField<EmptyView>.control * scale, glyph: (slash.isShowing ? 13 : 15) * scale)
     if slash.isShowing {
       // While completions show, Return picks one: a typed slash never starts a thread.
-      Button(slash.selected?.primary ?? "Choose", systemImage: "return") { chooseSlash(draft) }
+      Button(slash.selected?.primary ?? "Choose", systemImage: Glyph.choose.symbol) { chooseSlash(draft) }
         .buttonStyle(style)
         .disabled(slash.selected?.isAvailable != true)
         .accessibilityIdentifier("slash-choose")
     } else {
-      Button("Send", systemImage: "arrow.up") { Task { await draft.send() } }
+      Button("Send", systemImage: Glyph.send.symbol) { Task { await draft.send() } }
         .buttonStyle(style)
         .disabled(!draft.canSend)
         .accessibilityIdentifier("send")

@@ -6,7 +6,8 @@ import Testing
 @testable import WorkspaceUI
 
 private func item(_ id: String, _ priority: Int, _ text: String) -> ThreadAccessory {
-  ThreadAccessory(id: id, priority: priority, symbol: "play.fill", text: text, tint: .muted, spokenLabel: id)
+  ThreadAccessory(
+    id: id, priority: priority, symbol: .backgroundTasksAccessory, text: text, tint: .muted, spokenLabel: id)
 }
 private let mac = ThreadAccessoryMetrics.mac
 
@@ -43,11 +44,11 @@ private let mac = ThreadAccessoryMetrics.mac
     var thread = try #require(model.threads.first { $0.id == "quiet" })
     thread.activity?.runningTasks = 2
     let running = try #require(model.accessories(for: thread).first)
-    #expect(running.text == "2" && running.symbol == "play.fill" && running.tint == .running)
+    #expect(running.text == "2" && running.symbol == .backgroundTasksAccessory && running.tint == .running)
     #expect(running.spokenLabel == "2 background tasks running")
     thread.activity?.failedTasks = 1
     let failed = try #require(model.accessories(for: thread).first)
-    #expect(failed.text.isEmpty && failed.symbol == "play.fill" && failed.tint == .danger)
+    #expect(failed.text.isEmpty && failed.symbol == .backgroundTasksAccessory && failed.tint == .danger)
     #expect(failed.spokenLabel == "a background task failed")
     #expect(ThreadAccessoryLayout.width(of: failed, metrics: mac) == mac.glyph)
     await model.disconnect()
@@ -67,7 +68,8 @@ private let mac = ThreadAccessoryMetrics.mac
         ThreadAccessoryRun(items: [item("x", 0, "")], scale: 1).environment(\.sidebarMetrics, metrics)
       }
       func glyph(_ alignment: Alignment) -> some View {
-        Image(systemName: "play.fill").font(.system(size: mac.glyph)).foregroundStyle(LLA.Color.muted)
+        Image(systemName: Glyph.backgroundTasksAccessory.symbol).font(.system(size: mac.glyph))
+          .foregroundStyle(LLA.Color.muted)
           .frame(width: mac.glyph, height: mac.glyph, alignment: alignment)
       }
       let (centred, trailing) = (try ink(glyph(.center)), try ink(glyph(.trailing)))

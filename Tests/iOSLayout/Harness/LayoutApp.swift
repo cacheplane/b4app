@@ -79,6 +79,14 @@ struct LayoutApp: App {
     motion = CardMotionProbe(buttons: buttons)
     let screen = ProcessInfo.processInfo.environment["LAYOUT_SCREEN"] ?? "list"
     let notice = ProcessInfo.processInfo.environment["LAYOUT_NOTICE"] ?? "sync"
+    if screen == "choices-fit" {
+      // A symbol this iOS does not have draws nothing, and says nothing; the app's own check
+      // (`AppDelegate`) does not run here. On this screen only: looked up at every launch, the symbols
+      // would be ready before a tab's first long press, and hide the stall D-324 traces there.
+      for glyph in Glyph.allCases {
+        precondition(UIImage(systemName: glyph.symbol) != nil, "missing symbol \(glyph.symbol)")
+      }
+    }
     let store = try! MirrorStore.inMemory()
     if !screen.hasPrefix("sign-in") {
       try! store.saveLink(

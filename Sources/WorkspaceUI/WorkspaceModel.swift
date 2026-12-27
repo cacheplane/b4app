@@ -51,13 +51,13 @@ public enum SettingsPage: String, CaseIterable, Identifiable, Sendable {
     }
   }
 
-  public var systemImage: String {
+  public var systemImage: Glyph {
     switch self {
-    case .account: return "person.crop.circle"
-    case .connections: return "link"
-    case .servers: return "server.rack"
-    case .remoteAccess: return "iphone"
-    case .diagnostics: return "waveform.path.ecg"
+    case .account: return .account
+    case .connections: return .connections
+    case .servers: return .servers
+    case .remoteAccess: return .remoteAccess
+    case .diagnostics: return .diagnostics
     }
   }
 }

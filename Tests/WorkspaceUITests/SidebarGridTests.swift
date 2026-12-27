@@ -160,7 +160,8 @@
         mark - 8
         - ThreadAccessoryLayout.width(
           of: ThreadAccessory(
-            id: "tasks", priority: 0, symbol: "play.fill", text: "2", tint: .running, spokenLabel: ""),
+            id: "tasks", priority: 0, symbol: .backgroundTasksAccessory, text: "2", tint: .running,
+            spokenLabel: ""),
           metrics: .mac)
       let short = Self.row(model, try Self.thread("busy", running: 2, in: model))
       let cut = Self.row(model, try Self.thread("busy", String(long), running: 2, in: model))

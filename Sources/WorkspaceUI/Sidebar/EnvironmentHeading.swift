@@ -27,8 +27,6 @@ struct EnvironmentHeading: View {
   let rollup: SidebarLayout.Rollup?
   let toggle: () -> Void
   @Environment(\.sidebarMetrics) private var metrics
-  /// What the text has grown by; 1 on the Mac.
-  @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
   #if os(macOS)
     @State private var hovering = false
   #endif
@@ -61,8 +59,7 @@ struct EnvironmentHeading: View {
           .foregroundStyle(highlighted ? LLA.Color.ink : LLA.Color.muted)
           .lineLimit(1)
         if highlighted || metrics.chevronStays {
-          Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-            .font(.system(size: 9 * scale, weight: .semibold))
+          GlyphImage(isCollapsed ? .disclosureClosed : .disclosureOpen, role: .indicator)
             .foregroundStyle(highlighted ? LLA.Color.ink : LLA.Color.muted)
         }
         Spacer(minLength: LLA.Space.s)
@@ -93,7 +90,7 @@ struct EnvironmentHeading: View {
       }
     #else
       .contextMenu {
-        Button("New thread here", systemImage: "square.and.pencil") { openNewThread() }
+        Button("New thread here", systemImage: Glyph.newThread.symbol) { openNewThread() }
         .disabled(model.newThreadEntryReason != nil)
       }
     #endif
@@ -145,10 +142,10 @@ struct EnvironmentHeading: View {
     private var hoverButtons: some View {
       HStack(spacing: 0) {
         hoverButton(
-          "square.and.pencil", label: Self.newThreadTitle(group), id: "environment-new-thread",
+          .newThread, label: Self.newThreadTitle(group), id: "environment-new-thread",
           disabledReason: model.newThreadEntryReason, action: openNewThread)
         if let id = group.environmentId {
-          hoverButton("slider.horizontal.3", label: Self.editTitle(group), id: "environment-edit") {
+          hoverButton(.editEnvironment, label: Self.editTitle(group), id: "environment-edit") {
             model.openEnvironmentForm(id: id)
           }
         }
@@ -158,12 +155,12 @@ struct EnvironmentHeading: View {
     }
 
     private func hoverButton(
-      _ symbol: String, label: String, id: String, disabledReason: String? = nil,
+      _ glyph: Glyph, label: String, id: String, disabledReason: String? = nil,
       action: @escaping () -> Void
     ) -> some View {
       Button(action: action) {
-        Image(systemName: symbol)
-          .foregroundStyle(LLA.Color.ink)
+        GlyphImage(glyph, role: .control)
+          .foregroundStyle(LLA.Color.muted)
           .padding(.trailing, metrics.contentInset - Self.glyphBearing)
           .frame(width: TopBarButton.side, height: TopBarButton.side, alignment: .trailing)
           .contentShape(Rectangle())

@@ -164,7 +164,7 @@ extension EnvironmentValues {
           Button {
             hooks?.scan()
           } label: {
-            PhoneLabel(scan.text, systemImage: "viewfinder")
+            PhoneLabel(scan.text, systemImage: .scan)
           }
           .buttonStyle(PhonePillStyle())
           .accessibilityIdentifier(scan.id)
@@ -230,7 +230,7 @@ extension EnvironmentValues {
       PhoneLandingLayout(content: content) {
         if let scan = content.scan {
           Button(action: onScan) {
-            PhoneLabel(scan.text, systemImage: "viewfinder")
+            PhoneLabel(scan.text, systemImage: .scan)
           }
           .buttonStyle(PhonePillStyle())
           .accessibilityIdentifier(scan.id)
@@ -337,7 +337,7 @@ extension EnvironmentValues {
               }
             } label: {
               // Apple's logo from the system (SF Symbols), never a drawn copy.
-              PhoneLabel(apple.text, systemImage: "apple.logo")
+              PhoneLabel(apple.text, systemImage: .appleAccount)
             }
             .buttonStyle(PhoneRowStyle(kind: .plain))
             .accessibilityLabel(apple.text)
@@ -400,17 +400,16 @@ extension EnvironmentValues {
   /// A title with its glyph, sized to the title.
   private struct PhoneLabel: View {
     let title: String
-    let systemImage: String
+    let systemImage: Glyph
 
-    init(_ title: String, systemImage: String) {
+    init(_ title: String, systemImage: Glyph) {
       self.title = title
       self.systemImage = systemImage
     }
 
     var body: some View {
       HStack(spacing: LLA.Space.s) {
-        Image(systemName: systemImage)
-          .imageScale(.medium)
+        GlyphImage(systemImage, role: .inline)
           .accessibilityHidden(true)
         Text(title)
       }

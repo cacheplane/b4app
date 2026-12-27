@@ -123,7 +123,7 @@ private struct MarkdownListView: View {
 
   @ViewBuilder private func marker(index: Int, task: Bool?) -> some View {
     if let done = task {
-      Image(systemName: done ? "checkmark.square" : "square")
+      GlyphImage(done ? .taskDone : .taskNotDone, role: .inline)
         .foregroundStyle(LLA.Color.muted)
         .accessibilityLabel(done ? "Done" : "Not done")
     } else if list.ordered {

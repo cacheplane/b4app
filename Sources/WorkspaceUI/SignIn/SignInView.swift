@@ -168,7 +168,7 @@ public struct SignInView: View {
           // The Mac opens Apple's page in a browser session; the phone shows Apple's own sheet.
           Task { await model.signInWithApple(using: SystemAppleCeremony(session: webAuthenticationSession)) }
         } label: {
-          pillLabel(apple.text, systemImage: "apple.logo")
+          pillLabel(apple.text, systemImage: .appleAccount)
         }
         .buttonStyle(SignInPillStyle(kind: .apple))
         .accessibilityLabel(apple.text)
@@ -178,7 +178,7 @@ public struct SignInView: View {
         Button {
           Task { await model.signInWithPasskey(using: SystemPasskeyCeremony()) }
         } label: {
-          pillLabel(passkey.text, systemImage: "person.badge.key")
+          pillLabel(passkey.text, systemImage: .passkey)
         }
         .buttonStyle(SignInPillStyle(kind: .passkey))
         .accessibilityLabel(passkey.text)
@@ -188,12 +188,11 @@ public struct SignInView: View {
     .disabled(!content.buttonsEnabled)
   }
 
-  private func pillLabel(_ title: String, systemImage: String) -> some View {
+  private func pillLabel(_ title: String, systemImage: Glyph) -> some View {
     HStack(spacing: 7) {
       // Apple's logo from the system (SF Symbols), never a drawn copy; sized to the title.
-      Image(systemName: systemImage)
+      GlyphImage(systemImage, role: .inline)
         .font(LLAFont.button)
-        .imageScale(.medium)
         .accessibilityHidden(true)
       Text(title)
     }

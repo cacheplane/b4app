@@ -93,7 +93,7 @@
             Button {
               editing = true
             } label: {
-              Image(systemName: "pencil")
+              Image(systemName: Glyph.rename.symbol)
             }
             .help("Edit thread name (⌘R)")
             .accessibilityLabel("Edit thread name").accessibilityIdentifier("sessionImport.edit")

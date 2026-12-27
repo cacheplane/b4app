@@ -113,7 +113,7 @@ struct ThreadDetailView: View {
           ToolbarSpacer(.fixed)
         }
         ToolbarItem {
-          Menu("Thread actions", systemImage: "ellipsis") { threadActions }
+          Menu("Thread actions", systemImage: Glyph.more.symbol) { threadActions }
           .accessibilityIdentifier("thread-actions")
         }
       }
@@ -163,30 +163,30 @@ struct ThreadDetailView: View {
   /// Rename, Pin, Archive, Delete: the items of the menu by the Mac header's title and of the phone's
   /// overflow menu. Not private, so a test can read them.
   @ViewBuilder var threadActions: some View {
-    Button("Rename", systemImage: "pencil") {
+    Button("Rename", systemImage: Glyph.rename.symbol) {
       newTitle = thread.title
       renaming = true
     }
     .accessibilityIdentifier("rename")
-    Button(thread.pinned ? "Unpin" : "Pin", systemImage: thread.pinned ? "pin.slash" : "pin") {
+    Button(thread.pinned ? "Unpin" : "Pin", systemImage: (thread.pinned ? Glyph.unpin : .pin).symbol) {
       Task { await model.updateThread(id: thread.id, pinned: !thread.pinned) }
     }
     .accessibilityIdentifier("pin")
     Button(
       thread.archived ? "Unarchive" : "Archive",
-      systemImage: thread.archived ? "tray.and.arrow.up" : "archivebox"
+      systemImage: (thread.archived ? Glyph.unarchive : .archive).symbol
     ) {
       Task { await model.updateThread(id: thread.id, archived: !thread.archived) }
     }
     .accessibilityIdentifier("archive")
     #if os(iOS)
       if model.tabsEnabled {
-        Button("Close tab", systemImage: "xmark.square") { Task { await model.closeTab(thread.id) } }
+        Button("Close tab", systemImage: Glyph.close.symbol) { Task { await model.closeTab(thread.id) } }
           .accessibilityIdentifier("close-tab")
       }
       Divider()
     #endif
-    Button("Delete…", systemImage: "trash", role: .destructive) { deleting = thread }
+    Button("Delete…", systemImage: Glyph.delete.symbol, role: .destructive) { deleting = thread }
       .accessibilityIdentifier("delete")
   }
 
@@ -248,7 +248,7 @@ struct ThreadDetailView: View {
       Menu {
         threadActions
       } label: {
-        Image(systemName: "ellipsis")
+        GlyphImage(.more, role: .control)
           .foregroundStyle(LLA.Color.muted)
           .frame(width: TopBarButton.side, height: TopBarButton.side)
           .contentShape(Rectangle())

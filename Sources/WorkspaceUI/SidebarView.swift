@@ -290,7 +290,7 @@ struct SidebarView: View {
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
           MoreMenu(model: model)
-          Button("Search", systemImage: "magnifyingglass") { model.presentPalette(.find) }
+          Button("Search", systemImage: Glyph.search.symbol) { model.presentPalette(.find) }
             .accessibilityIdentifier("list-search")
         }
       }
@@ -319,26 +319,21 @@ struct SidebarView: View {
   }
 #endif
 
-/// A sidebar row's face: an SF Symbol in ink, the title, and an optional muted trailing note. Raised
-/// when selected.
+/// A sidebar row's face: a muted glyph, the title, and an optional muted trailing note. Raised when
+/// selected.
 struct SidebarRowLabel: View {
   let title: String
-  let systemImage: String
+  let systemImage: Glyph
   var trailing: String?
   var selected = false
   @Environment(\.isEnabled) private var isEnabled
   @Environment(\.dynamicTypeSize) private var typeSize
-  /// The symbol's column grows with the text, so a large size never runs the symbol into the title.
-  @ScaledMetric(relativeTo: .body) private var symbolWidth: CGFloat = 18
 
   var body: some View {
     HStack(spacing: LLA.Space.s) {
-      Image(systemName: systemImage)
-        .font(LLAFont.row)
-        .foregroundStyle(LLA.Color.ink)
-        .frame(width: symbolWidth)
+      GlyphImage(systemImage, role: .inline)
+        .foregroundStyle(LLA.Color.muted)
       Text(title)
-        .font(selected ? LLAFont.rowStrong : LLAFont.row)
         .foregroundStyle(LLA.Color.ink)
         .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
       Spacer(minLength: LLA.Space.s)
@@ -346,6 +341,7 @@ struct SidebarRowLabel: View {
         Text(trailing).font(LLAFont.caption).foregroundStyle(LLA.Color.muted).lineLimit(1)
       }
     }
+    .font(selected ? LLAFont.rowStrong : LLAFont.row)
     .opacity(isEnabled ? 1 : 0.45)
     .padding(.horizontal, 10)
     .padding(.vertical, 6)
@@ -361,13 +357,13 @@ struct SidebarRowLabel: View {
 /// A sidebar action: symbol, title, and the shortcut at the trailing edge.
 struct SidebarActionRow: View {
   let title: String
-  let systemImage: String
+  let systemImage: Glyph
   let shortcut: String?
   var selected = false
   let action: () -> Void
 
   init(
-    title: String, systemImage: String, shortcut: String?, selected: Bool = false,
+    title: String, systemImage: Glyph, shortcut: String?, selected: Bool = false,
     action: @escaping () -> Void
   ) {
     self.title = title
@@ -442,8 +438,7 @@ struct MoreMenu: View {
         // Filled while a connection filter narrows the list, as the iPhone's own apps show it.
         Label(
           "View options",
-          systemImage: activeFilter == nil
-            ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill"
+          systemImage: (activeFilter == nil ? Glyph.viewOptions : .viewOptionsFiltered).symbol
         )
         .accessibilityValue(activeFilter ?? "None")
       #endif
@@ -474,7 +469,7 @@ struct MoreMenu: View {
     /// while a connection is picked.
     private var face: some View {
       let face = TopBarButton.viewOptions.face(filtered: model.viewOptionsFiltered)
-      return Image(systemName: face.systemImage)
+      return GlyphImage(face.glyph, role: .control)
         .foregroundStyle(face.isInk ? LLA.Color.ink : LLA.Color.muted)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { TileFill(hovering: hovering) }
@@ -530,7 +525,7 @@ struct MoreMenu: View {
     @ViewBuilder private var environmentActions: some View {
       if !model.filterEnvironments.isEmpty {
         Divider()
-        Menu("Edit Environment", systemImage: "pencil") {
+        Menu("Edit Environment", systemImage: Glyph.editEnvironment.symbol) {
           ForEach(model.filterEnvironments) { environment in
             Button("\(environment.displayName)\u{2026}") {
               model.environmentSheet = .edit(environmentId: environment.id)

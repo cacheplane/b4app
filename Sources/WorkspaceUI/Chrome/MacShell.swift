@@ -408,13 +408,13 @@
     let isShown: Bool
     let action: () -> Void
 
-    static let glyph = "sidebar.leading"
+    static let glyph = Glyph.leftPanel
 
     static func help(isShown: Bool) -> String { isShown ? "Hide Sidebar" : "Show Sidebar" }
 
     var body: some View {
       Button(action: action) {
-        Image(systemName: Self.glyph)
+        GlyphImage(Self.glyph, role: .control)
           .foregroundStyle(isShown ? LLA.Color.ink : LLA.Color.muted)
           .frame(width: TopBarButton.side, height: TopBarButton.side)
           .contentShape(Rectangle())

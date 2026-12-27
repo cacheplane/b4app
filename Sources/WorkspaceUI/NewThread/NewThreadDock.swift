@@ -51,7 +51,7 @@ private struct DockField: View {
         .lineLimit(1)
       Spacer(minLength: 0)
       ComposerCircleStyle.face(
-        Image(systemName: "arrow.up"), diameter: ComposerField<EmptyView>.control * scale,
+        Image(systemName: Glyph.send.symbol), diameter: ComposerField<EmptyView>.control * scale,
         glyph: 15 * scale, enabled: false)
     }
     .opacity(isEnabled ? 1 : 0.45)

@@ -252,11 +252,11 @@ struct SidebarList: View {
     }
     .contextMenu {
       if let id = group.environmentId {
-        Button("New Thread Here", systemImage: "square.and.pencil") {
+        Button("New Thread Here", systemImage: Glyph.newThread.symbol) {
           Task { await model.openNewThread(in: group) }
         }
         .disabled(model.newThreadEntryReason != nil)
-        Button("Edit Environment\u{2026}", systemImage: "slider.horizontal.3") {
+        Button("Edit Environment\u{2026}", systemImage: Glyph.editEnvironment.symbol) {
           model.openEnvironmentForm(id: id)
         }
       }

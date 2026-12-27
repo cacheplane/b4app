@@ -203,11 +203,15 @@ enum SettingsCopy {
       NavigationStack {
         List(SettingsPage.allCases) { page in
           NavigationLink(value: page) {
-            Label(page.title, systemImage: page.systemImage)
-              .font(LLAFont.body)
-              .foregroundStyle(LLA.Color.ink)
-              // At accessibility sizes the symbol column left "Connections" a letter-by-letter wrap.
-              .labelStyle(SettingsRowLabelStyle())
+            Label {
+              Text(page.title)
+            } icon: {
+              GlyphImage(page.systemImage, role: .inline).foregroundStyle(LLA.Color.muted)
+            }
+            .font(LLAFont.body)
+            .foregroundStyle(LLA.Color.ink)
+            // At accessibility sizes the symbol column left "Connections" a letter-by-letter wrap.
+            .labelStyle(SettingsRowLabelStyle())
           }
           .listRowBackground(LLA.Color.surface)
         }
