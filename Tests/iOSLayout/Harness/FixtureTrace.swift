@@ -23,7 +23,10 @@ enum FixtureTrace {
       while true {
         let answered = DispatchSemaphore(value: 0)
         let asked = Date.now
-        DispatchQueue.main.async { answered.signal() }
+        DispatchQueue.main.async {
+          NavigationLayouts.served()
+          answered.signal()
+        }
         if answered.wait(timeout: .now() + 0.25) == .timedOut {
           NSLog("LAYOUT-TRACE main thread stalled")
           MainStack.log()
@@ -34,6 +37,77 @@ enum FixtureTrace {
       }
     }
   }
+}
+
+/// How often the navigation stack asked for the window to be laid out again while one block waited on
+/// the main queue: the most for any block since the launch, and the sum. A push asks a few times. One
+/// whose destination SwiftUI never finds equal to its last value asks at every layout, so the layouts
+/// follow one another and the block is not served, which is a freeze: the queue also carries the end of
+/// the push. Neither the layouts themselves nor the time say so on a slow Mac, where an animation's
+/// frames follow one another too, and UIKit's own message ("Observation tracking feedback loop
+/// detected") misses most of them.
+enum NavigationLayouts {
+  private(set) static var most = 0
+  private(set) static var sum = 0
+  private static var count = 0
+  private static var isNavigation: [UInt: Bool] = [:]
+
+  /// Called on the main thread. Reads the stack of each request, so only for a screen that needs it.
+  static func watch() {
+    let selector = #selector(UIView.setNeedsLayout)
+    guard let method = class_getInstanceMethod(UIView.self, selector) else {
+      NSLog("LAYOUT-TRACE navigation layouts not counted")
+      return
+    }
+    typealias Ask = @convention(c) (UIView, Selector) -> Void
+    let original = unsafeBitCast(method_getImplementation(method), to: Ask.self)
+    let counted: @convention(block) (UIView) -> Void = { view in
+      if view === view.window?.rootViewController?.view,
+        Thread.callStackReturnAddresses.contains(where: named)
+      {
+        count += 1
+        sum += 1
+        most = max(most, count)
+      }
+      original(view, selector)
+    }
+    method_setImplementation(method, imp_implementationWithBlock(counted))
+  }
+
+  /// The block that waited, on the main queue.
+  static func served() { count = 0 }
+
+  private static func named(_ address: NSNumber) -> Bool {
+    let address = address.uintValue
+    if let known = isNavigation[address] { return known }
+    var info = Dl_info()
+    let found = dladdr(UnsafeRawPointer(bitPattern: address), &info) != 0
+    let named = found && info.dli_sname.map { String(cString: $0).contains("NavigationAuthority") } == true
+    isNavigation[address] = named
+    return named
+  }
+}
+
+/// Says `NavigationLayouts` ("2 of 9") when a test reads its value, so nothing has to draw for it to
+/// be right.
+struct NavigationLayoutsMark: UIViewRepresentable {
+  final class Mark: UIView {
+    override var accessibilityValue: String? {
+      get { "\(NavigationLayouts.most) of \(NavigationLayouts.sum)" }
+      set {}
+    }
+  }
+
+  func makeUIView(context: Context) -> Mark {
+    let mark = Mark()
+    mark.isUserInteractionEnabled = false
+    mark.isAccessibilityElement = true
+    mark.accessibilityLabel = "Navigation layouts"
+    mark.accessibilityIdentifier = "fixture.navigation-layouts"
+    return mark
+  }
+
+  func updateUIView(_ view: Mark, context: Context) {}
 }
 
 /// Logs how long each context menu took to make when UIKit asked for it, and where the main thread

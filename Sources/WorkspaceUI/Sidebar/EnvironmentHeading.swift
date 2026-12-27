@@ -118,8 +118,7 @@ struct EnvironmentHeading: View {
     if isCollapsed, let rollup {
       HStack(spacing: LLA.Space.s) {
         if metrics.showsTime, rollup.needsOwner {
-          // The time is relative, so it is read again every minute, as the rows' are.
-          TimelineView(.periodic(from: .now, by: 60)) { _ in
+          DrawsTime {
             if let time = SidebarTime.text(for: rollup.thread, now: model.now()) {
               ListTime(text: time, ink: true)
             }

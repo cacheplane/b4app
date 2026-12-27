@@ -106,9 +106,10 @@ private struct TopEdgeDragsWindow: ViewModifier {
     var body: some View {
       NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $compactColumn) {
         SidebarView(model: model)
+          // Not by `onAppear` and `onDisappear`: a list made under a thread, as when a notification's tap
+          // launches the app, appears without being on screen (`SidebarView` watches the same way).
+          .background { WindowWatch { sidebarVisible = $0 } }
           .navigationSplitViewColumnWidth(min: 240, ideal: 290)
-          .onAppear { sidebarVisible = true }
-          .onDisappear { sidebarVisible = false }
       } detail: {
         // The detail column's own stack, so the thread can push its Background page over itself: a
         // `navigationDestination` in a split view's last column with no stack of its own is ignored.
