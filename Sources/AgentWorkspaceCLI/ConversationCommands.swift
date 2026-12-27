@@ -379,10 +379,10 @@ struct TurnCommand: AsyncParsableCommand {
         let printer = EventPrinter(turn: sent.turn, snapshot: snapshot, json: global.json)
         let outcome = try await printer.follow(events, timeout: .seconds(timeout))
         if !global.json, printer.protocolConnectionId != nil, let outcome {
-          // Protocol peers publish the saved transcript instead of message deltas.
-          if let read = try? await client.request(ThreadRead.self, .init(threadId: threadId, peek: true)) {
-            for reply in printer.protocolReplies(read.items) { print(reply) }
+          let replies = try await printer.finalProtocolReplies(outcome: outcome) { params in
+            try await client.request(ThreadReconcile.self, params, options: Link.mutation()).items
           }
+          for reply in replies { print(reply) }
           print("[turn \(outcome.rawValue)]")
         }
         await client.close()
@@ -522,6 +522,20 @@ struct EventPrinter: Sendable {
       snapshot.connections.first {
         $0.id == connectionId && $0.kind == .agentProtocol
       }?.id
+  }
+
+  /// A receipt can settle the turn before the observer has saved the last message.
+  /// Reconcile even when the send itself returned a terminal turn.
+  func finalProtocolReplies(
+    outcome: TurnOutcome, reconcile: (ThreadReconcile.Params) async throws -> [DisplayItem]
+  ) async throws -> [String] {
+    do {
+      return protocolReplies(try await reconcile(.init(threadId: threadId)))
+    } catch {
+      // A transcript read failure cannot turn a cancellation or a failed send into another exit code.
+      if outcome == .completed { throw error }
+      return []
+    }
   }
 
   func protocolReplies(_ items: [DisplayItem]) -> [String] {

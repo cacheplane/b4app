@@ -116,6 +116,36 @@ extension TurnSendCommandTests {
     #expect(result == .failed)
   }
 
+  @Test func settledSendReadsTheReconciledReply() async throws {
+    let printer = Self.printer(.agentProtocol, outcome: .completed)
+    let (events, continuation) = AsyncStream<EventEnvelope>.makeStream()
+    defer { continuation.finish() }
+    let outcome = try await printer.follow(events, timeout: .zero)
+    #expect(outcome == .completed)
+    let replies = try await printer.finalProtocolReplies(outcome: .completed) { params in
+      #expect(params.threadId == "thread")
+      return [
+        DisplayItem(
+          id: "reply", threadId: params.threadId, turnId: "turn", role: .assistant,
+          type: "agentMessage", payload: ["text": .string("final reply")], sequence: 2,
+          provenance: .snapshot)
+      ]
+    }
+    #expect(replies == ["final reply"])
+  }
+
+  @Test func missingTranscriptDoesNotMaskTheOutcome() async throws {
+    let printer = Self.printer(.agentProtocol)
+    await #expect(throws: CancellationError.self) {
+      try await printer.finalProtocolReplies(outcome: .completed) { _ in throw CancellationError() }
+    }
+    for outcome in [TurnOutcome.cancelled, .failed] {
+      let replies = try await printer.finalProtocolReplies(outcome: outcome) { _ in throw CancellationError()
+      }
+      #expect(replies.isEmpty)
+    }
+  }
+
   @Test func protocolRepliesStayWithinTheSentTurn() {
     func item(_ index: Int, _ role: DisplayItemRole, _ turnId: String? = nil) -> DisplayItem {
       DisplayItem(
