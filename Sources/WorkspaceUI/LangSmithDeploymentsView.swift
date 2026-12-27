@@ -128,8 +128,8 @@
                   }
                   Spacer(minLength: LLA.Space.s)
                   DeploymentStatusLabel(receipt: receipt)
-                  Image(systemName: "chevron.right").foregroundStyle(LLA.Color.muted)
-                    .accessibilityHidden(true)
+                  GlyphImage(.disclosureClosed, role: .indicator)
+                    .foregroundStyle(LLA.Color.muted).accessibilityHidden(true)
                 }
                 .padding(LLA.Space.m)
                 .contentShape(Rectangle())
