@@ -68,7 +68,7 @@ import WorkspaceProtocol
       model.hostPhase(deviceId: "mac-1") == .disconnected(lastSeen: TestClock.start.addingTimeInterval(-120)))
     // Events after the snapshot still arrive: the model subscribed before asking for it.
     transport.emit(PhoneFixture.presence(online: true))
-    try await waitUntil("online", timeout: .seconds(10)) { model.hostPhase(deviceId: "mac-1") == .connected }
+    try await waitUntil("online") { model.hostPhase(deviceId: "mac-1") == .connected }
     await model.disconnect()
   }
 

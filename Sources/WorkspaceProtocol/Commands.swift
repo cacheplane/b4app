@@ -36,6 +36,7 @@ public enum Method: String, Codable, Sendable, CaseIterable {
   case serverRestart = "server.restart"
   case serverStop = "server.stop"
   case serverInspect = "server.inspect"
+  case deploymentInspect = "deployment.inspect"
   case serverRemove = "server.remove"
   case workspaceActiveWork = "workspace.activeWork"
   case workspaceStopLocalWork = "workspace.stopLocalWork"
@@ -117,7 +118,7 @@ public enum Method: String, Codable, Sendable, CaseIterable {
       .usageRead, .accountStatus, .accountPasskeyBegin, .accountAppleStart, .accountIdentities,
       .accountDevices,
       .accountAddPasskeyBegin, .accountAppleLinkStart, .accountStepUpBegin, .accountStepUpAppleStart,
-      .viewSettingsGet:
+      .viewSettingsGet, .deploymentInspect:
       return false
     }
   }
