@@ -1,6 +1,6 @@
 # Schema
 
-Written on 2026-12-15 from the migrations up to: coordinator `0018` (registry `0002`), hub `0024`, mirror schema 13; brought up to hub `0025` on 2026-12-16. Everything here is read from the migrations and the code that applies them; where they do not say, this file says so. When a migration lands after these, the migration is right and this file is stale.
+Written on 2026-12-15 from the migrations up to: coordinator `0019` (registry `0002`), hub `0024`, mirror schema 13; brought up to hub `0025` on 2026-12-16. Everything here is read from the migrations and the code that applies them; where they do not say, this file says so. When a migration lands after these, the migration is right and this file is stale.
 
 There are three stores:
 
@@ -181,6 +181,14 @@ The hub this account's Mac is linked to, at most one row. Created by `0003`; `ow
 | `tokenUsage` | `0006` | tokens of one finished B4 turn | `turnId` PK (no FK); `connectionId` FK CASCADE; `recordedAt`; `totalTokens` bigint; index (`connectionId`, `recordedAt`) |
 | `threadDeletes` | `0008` | progress deleting the runtime's copy of a deleted thread | `threadId` PK, FK `threads` CASCADE; `state` CHECK `waiting`/`done`/`unsupported`; `attempts`; `nextAttemptAt`; `lastError`; `updatedAt` |
 | `appFolders` | `0012` | a folder the app made for a thread started with no folder (D-203) | `path` PK; `threadId` UNIQUE (no FK); `createdAt` |
+
+#### LangSmith deployments (local, `0019`)
+
+`deploymentProfiles` pairs a LangSmith workspace (`workspaceID`, UUID primary key) with a credential version (`credentialVersion`, UUID). The credentials live in Keychain.
+
+`deployments` holds the reviewed inputs, the evolving receipt and the recovery flags in one JSONB `record`. PostgreSQL extracts the operation UUID (`id`, primary key) and `version` (bigint) from this record. Each update compares the stored version before advancing it by one. A partial unique index on workspace and lowercased deployment name allows only one row with `reserved` set for that destination. Unconfirmed attempts retain their reservation.
+
+Neither table feeds the change log. Exports and pre-migration backups exclude both tables' rows. These rows alone do not require `--replace`. Both ordinary restore and `--replace` preserve the destination account’s receipts, pending attempts and credential references so the original Mac can still reconcile or remove a hosted server. A new Mac cannot recover these records from an archive. A restore cannot start a deployment or remove a remote resource.
 
 #### Agent Protocol tables (local, `0017`)
 

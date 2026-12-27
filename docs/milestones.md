@@ -2,12 +2,20 @@
 
 States: `implemented` (code exists), `fixture-tested` (covered by tests with fixtures or fake executables), `live-tested` (exercised on the target Mac against the real runtime), `blocked` (needs an external action, named). Never mark a mocked path as live.
 
+## Private Hello deployment (2026-12-27)
+
+The [Mac and CLI pilot](langsmith-deployment.md) implements local
+review, device-owner approval, a private US deployment, access and greeting
+checks, receipt recovery and confirmed cleanup. See the
+[acceptance record](verification/2026-12-27-langsmith-deployment.md) for
+the exact verification boundary. Signed release acceptance, Release Notes
+and cross-device status remain open.
+
 ## LangSmith graph lookup (2026-12-27)
 
 Mac package review is implemented and fixture-tested for v1 and v2.
 [Hello ran in a private workspace](verification/2026-12-27-langsmith-hello.md)
-through a temporary client. G0 remains open for the product client and
-runtime checks. Mac submission, recovery and iOS status are pending.
+through a temporary client. Hosted runtime version checks remain open.
 
 ## Device lifecycle (2026-12-17)
 
@@ -116,7 +124,7 @@ Every item that is open, blocked or partial, and the parts of finished items tha
 
 | Increment | State | What exists | Evidence |
 | --- | --- | --- | --- |
-| B4 deployment recipe | `open`, not started | Register, start, stop, inspect and remove local B4 projects; no deploy target or command | `Sources/AgentWorkspaceCLI/ServerCommands.swift`; no `deploy` method in `Sources/WorkspaceProtocol/Commands.swift` |
+| B4 deployment recipe | `implemented` for private v2 Hello | Local projects plus account-scoped US LangSmith plan, submit, verify, recover and remove | [Operator guide](langsmith-deployment.md) and `Sources/Coordinator/DeploymentService.swift` |
 | Lightweight boards | `open`, not started | No columns; grouping by environment and the two arrangements (D-202, D-208), pin and archive | `Sources/WorkspaceUI/ListLayout.swift`; no board type in `Sources` |
 | Execution conveniences | `partial` | No automatic worktrees; a known Codex or Claude Code session is imported from the CLI (`agent-workspace thread import`, D-296, D-300, local socket discovery under D-305, inline Mac review under D-314); opened steps show input, output and diffs with Copy | `Sources/WorkspaceProtocol/Commands.swift` (`ThreadImport`), `Tests/CoordinatorTests/ThreadImportTests.swift`, `docs/verification/2026-12-15-thread-import-live.md` |
 | iOS companion | `live-tested` (built in M8a to M8f) | Mirror, relay with send, Stop, approvals and streaming, accounts and pairing, notifications, widget and badge, steering from the phone | `docs/verification/2026-11-03-m8c-pairing-and-relay-on-a-physical.md`, `docs/verification/2026-11-03-m8f-apns-on-prod.md`, `docs/verification/2026-12-11-send-during-turn-live.md` |

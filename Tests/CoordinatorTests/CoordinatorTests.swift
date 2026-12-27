@@ -193,8 +193,56 @@ private func connect(_ coordinator: RunningCoordinator) async throws -> Workspac
     await coordinator.close()
   }
 
+  @Test func deploymentPlansSurviveClientReconnectsWithoutReplayingStaleApprovals() async throws {
+    let coordinator = try await startIsolated()
+    defer { Task { await coordinator.close() } }
+    let first = try await connect(coordinator)
+    defer { Task { await first.close() } }
+    let fixture = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+      .appending(path: "Fixtures/deployments/hello-v2")
+    let workspace = UUID()
+    let plan = DeploymentPrepare.Params(
+      stage: fixture.appending(path: "stage").path, report: fixture.appending(path: "report.json").path,
+      workspaceID: workspace, name: "hello")
+    let operation = UUID()
+    let options = RequestOptions(operationId: operation.uuidString)
+    let receipt = try await first.request(DeploymentPrepare.self, plan, options: options)
+    #expect(receipt.id == operation && !receipt.canSubmit)
+    await first.close()
+
+    let second = try await connect(coordinator)
+    defer { Task { await second.close() } }
+    let configured = try await second.request(
+      DeploymentConfigure.self,
+      .init(workspaceID: workspace, apiKey: "fixture-control", modelKey: "fixture-model"),
+      options: .init(operationId: UUID().uuidString))
+    #expect(configured.workspaceID == workspace)
+    let history = try await second.request(DeploymentList.self, EmptyParams())
+    #expect(history.receipts == [receipt])
+    let stale = await #expect(throws: WorkspaceError.self) {
+      try await second.request(DeploymentPrepare.self, plan, options: options)
+    }
+    #expect(stale?.code == .identityChanged)
+    let fresh = try await second.request(
+      DeploymentPrepare.self, plan, options: .init(operationId: UUID().uuidString))
+    #expect(fresh.id != receipt.id && fresh.canSubmit)
+    let request = RequestOptions(operationId: UUID().uuidString)
+    let refused = await #expect(throws: WorkspaceError.self) {
+      try await second.request(
+        DeploymentSubmit.self, .init(id: fresh.id, stageSha256: "changed"), options: request)
+    }
+    #expect(refused?.code == .identityChanged)
+    let status = try await second.request(DeploymentStatus.self, .init(id: fresh.id))
+    #expect(status == fresh)
+    let pending = try await second.request(DeploymentReconcile.self, .init(id: fresh.id), options: request)
+    let untouched = try await second.request(DeploymentCleanup.self, .init(id: fresh.id), options: request)
+    #expect(pending == fresh && untouched == fresh)
+  }
+
   @Test func deploymentInspectionRechecksTheStageEvenWithARepeatedOperationID() async throws {
-    #expect(Router.needsAccount(.deploymentInspect))
+    for method in WorkspaceProtocol.Method.allCases where method.rawValue.hasPrefix("deployment.") {
+      #expect(Router.needsAccount(method))
+    }
     let fixture = DeploymentPlanTests.Fixture()
     defer { try? FileManager.default.removeItem(at: fixture.root) }
     try fixture.prepare()

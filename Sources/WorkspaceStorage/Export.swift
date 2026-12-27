@@ -74,7 +74,9 @@ extension WorkspaceDatabase {
 
   /// View settings and the local protocol comparison record do not make a destination nonempty.
   /// Restore replaces the view rows and invalidates comparison facts in the same transaction.
-  /// Every other business/private row still requires explicit replace.
+  /// Deployment receipts and binding references are outside the archive. They survive
+  /// replacement so an outstanding operation can still be reconciled or cleaned up.
+  /// Every other archived business/private row still requires explicit replace.
   @discardableResult
   public func restore(from path: String, replace: Bool = false) throws -> ArchiveSummary {
     do {

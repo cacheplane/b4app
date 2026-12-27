@@ -36,17 +36,24 @@ struct B4ProjectsView: View {
   @Bindable var model: WorkspaceModel
   #if os(macOS)
     @State private var reviewingPackage = false
+    @State private var showingDeployments = false
   #endif
 
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: LLA.Space.m) {
         #if os(macOS)
-          Button("Inspect LangSmith package…") { reviewingPackage = true }
-            .buttonStyle(.llaSecondary)
-            .disabled(model.link != .ready || model.relaysThroughHub)
-            .accessibilityIdentifier("inspect-langsmith-package")
-            .sheet(isPresented: $reviewingPackage) { DeploymentReviewView(model: model) }
+          HStack(spacing: LLA.Space.m) {
+            Button("LangSmith deployments…") { showingDeployments = true }
+              .buttonStyle(.llaSecondary)
+              .accessibilityIdentifier("langsmith-deployments")
+              .sheet(isPresented: $showingDeployments) { LangSmithDeploymentsView(model: model) }
+            Button("Inspect LangSmith package…") { reviewingPackage = true }
+              .buttonStyle(.llaLink)
+              .accessibilityIdentifier("inspect-langsmith-package")
+              .sheet(isPresented: $reviewingPackage) { DeploymentReviewView(model: model) }
+          }
+          .disabled(model.link != .ready || model.relaysThroughHub)
         #endif
         if !WorkspaceDevice.managesWorkspace {
           Text(WorkspaceDevice.managedOnMac).llaSmallMuted().fixedSize(horizontal: false, vertical: true)

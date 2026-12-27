@@ -16,6 +16,9 @@ enum WorkspaceArchive {
     "protocolOperations", "protocolGrantSecrets", "protocolGrants", "protocolPromptAnswers",
     "protocolHistoryAnchors",
   ]
+  // Validate these local tables against the database catalog. Their contents never
+  // appear in the archive header, body or footer, even for pre-migration backups.
+  static let privateTables = ["deploymentProfiles", "deployments"]
   static let contextTables = [Migrator.table, "hubLink"]
   static let legacyTables = [
     "localServers", "projects", "projectFolders", "connections", "threads", "turns", "displayItems",
@@ -26,6 +29,7 @@ enum WorkspaceArchive {
     "0007_connection_usage", "0008_thread_delete", "0009_thread_runtime_choice", "0010_owned_rows",
     "0011_environments", "0012_app_folders", "0013_view_settings", "0014_connection_commands",
     "0015_density", "0016_turn_open_work", "0017_agent_protocol", "0018_background_tasks",
+    "0019_deployments",
   ]
   enum Rejection: Error { case invalid, future, joined, notEmpty }
   struct Schema {
@@ -34,7 +38,7 @@ enum WorkspaceArchive {
     let context: [String]
     var tables: [String] { context + data }
   }
-  // Fixed inventory from bundled0001–0018 column declarations; no SQL parser runs in production.
+  // Fixed inventory from bundled 0001–0019 column declarations; no SQL parser runs in production.
   // Missing/unknown columns fail closed rather than silently discarding owner obligations.
   private static let currentColumns: [String: String] = [
     "appFolders": "path threadId createdAt",
@@ -45,6 +49,8 @@ enum WorkspaceArchive {
     "connectionUsage": "connectionId reading tokens updatedAt",
     "connections":
       "id kind label enabled profileRevision target routeKey b4Mode localServerId authReference nativeScope capabilities status authStatus createdAt updatedAt environmentId models commands peerProfile agentId authMode authHeaderName protocolRetiredAt protocolRetiredReason",
+    "deploymentProfiles": "workspaceID credentialVersion",
+    "deployments": "record reserved id version",
     "devices": "id name createdAt",
     "displayItems": "id threadId turnId nativeItemId role type payload sequence provenance createdAt",
     "drafts": "threadId text updatedAt",
@@ -87,6 +93,8 @@ enum WorkspaceArchive {
     "columnClocks": 4,
     "connectionUsage": 7,
     "connections": 1,
+    "deploymentProfiles": 19,
+    "deployments": 19,
     "devices": 2,
     "displayItems": 1,
     "drafts": 1,
@@ -223,9 +231,10 @@ enum WorkspaceArchive {
   static func captureSchema(_ c: PostgresConnection, present: Set<String>) throws -> Schema {
     guard try Migrator.files().map(\.name) == migrations else { throw Rejection.future }
     let schema = try schema(Migrator.recorded(c))
-    guard present == Set(schema.tables) else { throw Rejection.invalid }
+    let catalog = schema.tables + privateTables.filter { tableSince[$0]! <= schema.migrations.count }
+    guard present == Set(catalog) else { throw Rejection.invalid }
     if schema.migrations.count >= 17 { try Migrator.validateProtocolGenerationSchema(c) }
-    for table in schema.tables {
+    for table in catalog {
       let actual = Set(
         try c.execute(
           "SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name=$1",

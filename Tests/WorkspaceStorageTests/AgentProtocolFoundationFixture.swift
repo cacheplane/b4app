@@ -16,7 +16,7 @@ enum AgentProtocolFoundationFixture {
     "0006_usage", "0007_connection_usage", "0008_thread_delete", "0009_thread_runtime_choice",
     "0010_owned_rows", "0011_environments", "0012_app_folders", "0013_view_settings",
     "0014_connection_commands", "0015_density", "0016_turn_open_work", "0017_agent_protocol",
-    "0018_background_tasks",
+    "0018_background_tasks", "0019_deployments",
   ]
 
   static let protocolTables = [
@@ -245,7 +245,7 @@ enum AgentProtocolFoundationFixture {
   }
 
   static func preservationPrefix(_ originalNames: [String], expectedCount: Int) throws -> PreservationPrefix {
-    guard (8...18).contains(expectedCount), originalNames.count == expectedCount,
+    guard (8...19).contains(expectedCount), originalNames.count == expectedCount,
       Set(originalNames).count == expectedCount,
       originalNames == Array(migrations.prefix(expectedCount))
     else { throw Failure.canonicalSet }
@@ -306,6 +306,7 @@ enum AgentProtocolFoundationFixture {
     let expectedTables =
       sourceTables + (source.count >= 17 ? protocolTables : [])
       + (source.count >= 18 ? ["backgroundTasks"] : [])
+      + (source.count >= 19 ? ["deploymentProfiles", "deployments"] : [])
       + ["schemaMigrations", "hubLink"]
     guard tables == Set(expectedTables) else { throw Failure.schema }
     for table in protocolTables {
@@ -322,7 +323,7 @@ enum AgentProtocolFoundationFixture {
   static func requireIntroducedSQLDefaults(
     _ raw: PostgresConnection, source: PreservationPrefix, table: String, originalRows: [String]
   ) throws {
-    _ = try preservationPrefix(raw, expectedCount: 18)
+    _ = try preservationPrefix(raw, expectedCount: 19)
     let destination = currentTable(old: table)
     let columns = introducedColumns(after: source, table: table)
     guard !columns.isEmpty else { return }

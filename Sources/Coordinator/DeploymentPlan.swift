@@ -4,8 +4,7 @@ import Foundation
 import WorkspaceProtocol
 
 /// A read-only comparison of one local stage against an external pack report.
-/// This neither runs project code nor authorizes transfer. Any future uploader
-/// must check the actual archive against the owner's approved inventory again.
+/// Capture the verified bytes once. Only this in-memory snapshot can be archived.
 package enum DeploymentPlan {
   package enum Invalid: Error { case report, stage }
 
@@ -40,6 +39,15 @@ package enum DeploymentPlan {
   }
 
   package static func review(stage: URL, report: URL) throws -> LangSmithPack {
+    try capture(stage: stage, report: report).pack
+  }
+
+  struct Snapshot: Sendable {
+    let pack: LangSmithPack
+    let contents: [String: Data]
+  }
+
+  static func capture(stage: URL, report: URL) throws -> Snapshot {
     let pack: LangSmithPack
     do {
       let bytes = try readFile(in: AT_FDCWD, name: path(report), expected: nil)
@@ -53,14 +61,14 @@ package enum DeploymentPlan {
     guard root >= 0 else { throw Invalid.stage }
     defer { close(root) }
     let start = try metadata(root)
-    try verifyFiles(pack, root: root)
+    let contents = try verifyFiles(pack, root: root)
     try checkUnchanged(root, before: start)
     let current = open(stagePath, flags | O_DIRECTORY)
     guard current >= 0 else { throw Invalid.stage }
     defer { close(current) }
     let end = try metadata(current)
     guard start.st_ino == end.st_ino, start.st_dev == end.st_dev else { throw Invalid.stage }
-    return pack
+    return Snapshot(pack: pack, contents: contents)
   }
 
   private static func path(_ url: URL) throws -> String {
@@ -105,7 +113,8 @@ package enum DeploymentPlan {
     guard LangSmithPack.hasMemberCount(6 + graphs.count, in: bytes) else { throw Invalid.stage }
   }
 
-  private static func verifyFiles(_ pack: LangSmithPack, root: Int32) throws {
+  private static func verifyFiles(_ pack: LangSmithPack, root: Int32) throws -> [String: Data] {
+    var contents: [String: Data] = [:]
     let inventory = pack.files
     var files = Dictionary(uniqueKeysWithValues: inventory.map { ($0.path, $0) })
     var folders = Set<String>()
@@ -147,12 +156,14 @@ package enum DeploymentPlan {
           let data = try readFile(in: fd, name: name, expected: file)
           let sha = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
           guard sha == file.sha256 else { throw Invalid.stage }
+          contents[path] = data
           if path == "langgraph.json" { try validateConfig(data, graphs: pack.configGraphs) }
         }
       }
       try checkUnchanged(fd, before: before)
     }
     guard files.isEmpty, folders.isEmpty else { throw Invalid.stage }
+    return contents
   }
 
   private static func readFile(

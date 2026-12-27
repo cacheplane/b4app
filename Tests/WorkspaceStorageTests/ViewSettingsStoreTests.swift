@@ -279,7 +279,7 @@ func expectViewSettingsUpdate(_ db: WorkspaceDatabase, column: String, value: JS
       endpoint: endpoint, binDir: endpoint.binDir!, backupDirectory: root + "/backups")
     let outcome = Result<Void, any Error> { () throws -> Void in
       let ledger = try db.appliedMigrations()
-      #expect(ledger.contains("0015_density") && ledger.last == "0018_background_tasks")
+      #expect(ledger.contains("0015_density") && ledger.last == "0019_deployments")
       #expect(ledger == AgentProtocolFoundationFixture.migrations)
       let stored = try #require(try storedRow(db))
       #expect(stored["quietThreads"] == .some(row.quietThreads))
