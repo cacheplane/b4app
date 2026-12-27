@@ -147,7 +147,7 @@ package enum DeploymentPlan {
           let data = try readFile(in: fd, name: name, expected: file)
           let sha = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
           guard sha == file.sha256 else { throw Invalid.stage }
-          if path == "langgraph.json" { try validateConfig(data, graphs: pack.graphs) }
+          if path == "langgraph.json" { try validateConfig(data, graphs: pack.configGraphs) }
         }
       }
       try checkUnchanged(fd, before: before)

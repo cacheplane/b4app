@@ -59,17 +59,25 @@ package struct LangSmithPack: Sendable {
   // output, which may contain credentials, into a deployment receipt.
   package enum Invalid: Error { case report }
 
+  private enum Schema: String {
+    case v1 = "b4-langsmith-pack-v1"
+    case v2 = "b4-langsmith-pack-v2"
+  }
+
   package let treeSha256: String
   package let recipeSha256: String
   package let stageSha256: String
+  /// Canonical route IDs for inspection and replay.
   package let graphs: [String: String]
+  /// Keys expected only in the staged langgraph.json.
+  package let configGraphs: [String: String]
   package let files: [File]
 
   package init(json: Data) throws {
     guard
       let report = try? JSONCoding.decoder.decode(JSONValue.self, from: json).objectValue,
       report.count == 10,
-      report["schema"] == "b4-langsmith-pack-v1",
+      let schema = report["schema"]?.stringValue.flatMap(Schema.init(rawValue:)),
       report["target"] == "langsmith", report["nodeVersion"] == "24",
       report["verification"] == "unverified", report["auth"] == true,
       let tree = Self.hash(report["treeSha256"]),
@@ -104,6 +112,7 @@ package struct LangSmithPack: Sendable {
     ]
     guard required.isSubset(of: paths) else { throw Invalid.report }
     var graphs: [String: String] = [:]
+    var configGraphs: [String: String] = [:]
     var exports: Set<String> = []
     for (route, value) in routes {
       guard route.wholeMatch(of: #/\/(?:[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*)?#agent/#) != nil
@@ -115,11 +124,27 @@ package struct LangSmithPack: Sendable {
         let entry = value.stringValue, entry == "./\(path):graph"
       else { throw Invalid.report }
       graphs[route] = entry
+
+      // A slug loses the distinction between a slash and a hyphen. Escape
+      // the canonical name itself, reserving _r for the root route.
+      let key: String
+      switch schema {
+      case .v1:
+        key = route
+      case .v2:
+        key =
+          name.isEmpty
+          ? "_r"
+          : name.replacingOccurrences(of: "_", with: "_u")
+            .replacingOccurrences(of: "/", with: "_s")
+      }
+      guard configGraphs.updateValue(entry, forKey: key) == nil else { throw Invalid.report }
     }
     self.treeSha256 = tree
     self.recipeSha256 = recipe
     self.stageSha256 = stage
     self.graphs = graphs
+    self.configGraphs = configGraphs
     self.files = files
   }
 

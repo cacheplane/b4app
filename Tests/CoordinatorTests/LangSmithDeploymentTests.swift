@@ -18,9 +18,9 @@ struct LangSmithDeploymentTests {
     return try Data(contentsOf: tests.appending(path: "Fixtures/deployments/\(name).json"))
   }
 
-  private func prepared() throws -> Deployment {
+  private func prepared(_ version: String = "v1") throws -> Deployment {
     try Deployment(
-      pack: LangSmithPack(json: fixture("qualification-v1")),
+      pack: LangSmithPack(json: fixture("qualification-\(version)")),
       accountInstance: UUID(), workspaceId: UUID(), operationId: UUID(), marker: marker)
   }
 
@@ -58,8 +58,9 @@ struct LangSmithDeploymentTests {
     }
   }
 
-  @Test func lostReplyCanOnlyResumeByLookup() throws {
-    var deployment = try prepared()
+  @Test(arguments: ["v1", "v2"])
+  func lostReplyCanOnlyResumeByLookup(version: String) throws {
+    var deployment = try prepared(version)
     let attempt = deployment.attempt
     let began = deployment.begin()
     #expect(began && deployment.status == .submitting)
@@ -76,6 +77,9 @@ struct LangSmithDeploymentTests {
     #expect(deployment.nextRead == .verify(revision))
     #expect(deployment.status == .verifying)
     deployment.observe(.correlated(revision), for: attempt, at: start + 3)
+    var wrongRoute = deployment
+    wrongRoute.observe(.smoke(revision, ["hello": smoke]), for: attempt, at: start + 4)
+    #expect(wrongRoute.status == .failed)
     deployment.observe(.smoke(revision, ["/hello#agent": smoke]), for: attempt, at: start + 4)
     #expect(deployment.status == .verified)
     #expect(deployment.assistants == ["/hello#agent": assistant])
