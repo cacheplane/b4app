@@ -72,7 +72,9 @@ final class HistoricalCacheSmokeTests: XCTestCase {
     XCTAssertEqual(streaming.turns.first?.nativeTurnId, "turn_1")
     let stop = app.buttons["stop"]
     try requireElement(stop, in: app)
-    XCTAssertTrue(stop.isEnabled)
+    // It takes no press for a second after it took Send's place.
+    let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: stop)
+    XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
     stop.click()
     let cancelled = try await waitForTurns(fixture, id: currentId, completed: 0, cancelled: 1)
     XCTAssertEqual(cancelled.turns.first?.outcome, .cancelled)

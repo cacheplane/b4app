@@ -1,13 +1,14 @@
 import SwiftUI
 import WorkspaceProtocol
 
-/// The composer's choices as small menus under its field: the folder on the left, and against the right
+/// A new thread's choices as small menus under its field: the folder on the left, and against the right
 /// edge the provider, the model and the permission (the composer small menus design). `ComposerChoices` says
 /// the words, and every menu's items are `ComposerPickerMenu`'s. The folder calls `openPlaces`, whose list
 /// or sheet the caller shows.
 ///
 /// The Mac has a menu each for the provider and the model. The iPhone, too narrow for four, has one for
-/// both, the model behind its provider's logo. A thread draws no folder, and its provider is text.
+/// both, the model behind its provider's logo. For a thread it draws no folder, and its provider is text; no
+/// screen asks for that since the Mac's thread has its two choices in the field (`FieldPickers`).
 ///
 /// When room runs out the folder is cut first, down to its floor. Then the Mac's provider drops to its
 /// logo and its model is cut. The iPhone's folder takes a line of its own instead, and when the model and
@@ -174,16 +175,12 @@ struct ComposerChoicesRow: View {
 
   /// A system menu whose face is `label`, or the label alone, read as text, when there is nothing to open.
   @ViewBuilder private func choice<Items: View>(
-    opens: Bool, title: String, spoken: String, id: String, @ViewBuilder items: () -> Items,
+    opens: Bool, title: String, spoken: String, id: String, @ViewBuilder items: @escaping () -> Items,
     label: ChoiceLabel
   ) -> some View {
     if opens {
-      Menu(content: items) { label }
-        .pickerMenu()
+      ChoiceMenu(title: title, spoken: spoken, id: id, label: label, items: items)
         .modifier(Hover(style: style))
-        .accessibilityLabel(title)
-        .accessibilityValue(spoken)
-        .accessibilityIdentifier(id)
     } else {
       label
         .accessibilityLabel(title)

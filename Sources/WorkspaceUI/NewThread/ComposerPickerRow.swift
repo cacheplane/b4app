@@ -520,8 +520,9 @@ extension View {
   }
 
   /// A live picker's hover: the raised fill and ink text while the pointer is over it.
-  func quietPicker() -> some View {
-    modifier(QuietPicker())
+  /// `ink` keeps its words in ink without it, and `round` fits the fill to a round field.
+  func quietPicker(ink: Bool = false, round: Bool = false) -> some View {
+    modifier(QuietPicker(ink: ink, round: round))
   }
 
   /// However narrow its container, this view keeps its ideal width up to `floor`: a stack short of
@@ -532,15 +533,21 @@ extension View {
 }
 
 private struct QuietPicker: ViewModifier {
+  let ink: Bool
+  let round: Bool
   @State private var hovering = false
 
   func body(content: Content) -> some View {
     content
-      .foregroundStyle(hovering ? LLA.Color.ink : LLA.Color.muted)
-      .background(
-        RoundedRectangle(cornerRadius: 6, style: .continuous)
-          .fill(hovering ? LLA.Color.surfaceRaised : .clear)
-      )
+      .foregroundStyle(hovering || ink ? LLA.Color.ink : LLA.Color.muted)
+      .background {
+        let fill = hovering ? LLA.Color.surfaceRaised : .clear
+        if round {
+          Capsule().fill(fill)
+        } else {
+          RoundedRectangle(cornerRadius: 6, style: .continuous).fill(fill)
+        }
+      }
       .onHover { hovering = $0 }
   }
 }

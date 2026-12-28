@@ -8,10 +8,7 @@ import XCTest
 final class ComposerMenusSmokeTests: XCTestCase {
   private static let choices = ["picker-place", "picker-provider", "picker-model", "picker-permission"]
   /// What the fixture's thread says before anything is chosen.
-  private static let thread = [
-    "picker-provider": "Fixture runtime", "picker-model": "Default model",
-    "picker-permission": "As configured",
-  ]
+  private static let thread = ["picker-model": "Default model", "picker-permission": "As configured"]
 
   @MainActor func testTheMenusChangeTheDraftAndTypingGoesOn() async throws {
     let (app, fixture, environment) = try await launch(dark: false)
@@ -109,16 +106,14 @@ final class ComposerMenusSmokeTests: XCTestCase {
     escapeMenu(showing: "Other fixture", in: app)
 
     app.buttons.matching(identifier: "thread-row").firstMatch.click()
-    // No folder: a thread's place is already on screen.
+    // The model and the permission alone, in the field: neither the folder nor the provider is named.
     var expected = Self.thread
     try await expect(expected, "the thread's choices", in: app)
     try await expectField(SmokeFixture.draft, in: app)
-    // The provider is words, not a menu.
-    XCTAssertTrue(app.staticTexts["picker-provider"].exists)
 
     // Opening a thread puts no cursor in its field, and nothing here clicks it: a choice does.
     try choose("GPT Fake", from: "picker-model", in: app)
-    // The row is drawn again when the thread comes back; the next menu waits for that.
+    // The field is drawn again when the thread comes back; the next menu waits for that.
     expected["picker-model"] = "GPT Fake"
     try await expect(expected, "the model alone changes", in: app)
     app.typeKey(XCUIKeyboardKey.downArrow.rawValue, modifierFlags: .command)
@@ -131,7 +126,7 @@ final class ComposerMenusSmokeTests: XCTestCase {
       return thread.model == "gpt-fake" && thread.permission == CodexPermission.readOnly.rawValue
     }
     expected["picker-permission"] = "Read only"
-    try await expect(expected, "the row follows the thread", in: app)
+    try await expect(expected, "the field follows the thread", in: app)
     try await type(" b", reading: SmokeFixture.draft + " a b", in: app)
     _ = try fixture.resumeCount()
   }

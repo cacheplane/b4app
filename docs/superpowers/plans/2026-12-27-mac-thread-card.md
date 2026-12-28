@@ -37,6 +37,8 @@
 
 ## Pull request 2: the field
 
+Built as written, but for: `ComposerField` measures its own trailing control when asked (`measuresTrailing`) instead of being given a width; a very long model name is also cut beside the shield, so that the text keeps 120 pt.
+
 **What a turn was sent with**
 
 - `SentWith` (`Sources/WorkspaceProtocol/SentWith.swift`): `struct SentWith: Codable, Equatable { var model: String?; var permission: String? }`, stored under `sentWith` in the payload of the user message that made a turn, by `SessionService.send`, from the same `TurnInput`. `DisplayItem.sentWith: SentWith?`; nil means not recorded. A steer records nothing: the turn keeps what it was made with. Nor does an Agent Protocol or B4 send, which has neither.

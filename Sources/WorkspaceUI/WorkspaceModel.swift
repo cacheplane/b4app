@@ -624,6 +624,9 @@ public final class WorkspaceModel {
   /// leaves a reader who scrolled back where they are (D-254).
   private var ownSendCounts: [String: Int] = [:]
 
+  /// The thread this Mac's message is on its way in, until the coordinator has answered.
+  private(set) var sendingThreadId: String?
+
   /// The reader pressed send in this thread, on the Mac or the phone.
   func countOwnSend(in threadId: String) { ownSendCounts[threadId, default: 0] += 1 }
 
@@ -2220,6 +2223,8 @@ public final class WorkspaceModel {
     let generation = accountGeneration
     composerText = ""
     countOwnSend(in: detail.thread.id)
+    sendingThreadId = detail.thread.id
+    defer { if sendingThreadId == detail.thread.id { sendingThreadId = nil } }
     let sent: Turn? = await perform {
       try await $0.request(
         TurnSend.self,

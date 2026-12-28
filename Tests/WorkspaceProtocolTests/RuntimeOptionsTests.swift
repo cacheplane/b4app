@@ -25,6 +25,18 @@ import Testing
     #expect(RuntimeOptions.permissionLabel("plan", kind: .codex) == "plan")
   }
 
+  @Test func onlyBypassAndFullAccessNeverAsk() {
+    func never(_ kind: ConnectionKind) -> [String] {
+      RuntimeOptions.permissions(for: kind).map(\.id).filter { RuntimeOptions.neverAsks($0, kind: kind) }
+    }
+    #expect(never(.claude) == ["bypassPermissions"])
+    #expect(never(.codex) == ["full-access"])
+    // As configured, another runtime's and an unknown one are not known to.
+    #expect(!RuntimeOptions.neverAsks(nil, kind: .codex))
+    #expect(!RuntimeOptions.neverAsks("bypassPermissions", kind: .codex))
+    #expect(!RuntimeOptions.neverAsks("full-access", kind: .b4))
+  }
+
   @Test func claudeModelsAreTheThreeAliases() {
     #expect(RuntimeOptions.claudeModels.map(\.id) == ["opus", "sonnet", "haiku"])
     #expect(RuntimeOptions.claudeModels.map(\.label) == ["Opus", "Sonnet", "Haiku"])
