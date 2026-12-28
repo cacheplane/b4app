@@ -271,7 +271,10 @@ extension WorkspaceDatabase {
     var fields = prompts.flatMap { [$0.label, $0.detail] }
     for message in page.messages {
       fields.append(message.nativeItemId)
-      if case .text(let body) = message.content { fields.append(body) }
+      switch message.content {
+      case .text(let body), .tool(let body, _): fields.append(body)
+      case .unknown: break
+      }
     }
     let binding = ProtocolGrantSecretStore.Owner(connectionId: owner.connectionId, threadId: owner.threadId)
     try ProtocolGrantSecretStore.borrow(c, owner: binding) { try $0.refuseEchoes(in: fields) }

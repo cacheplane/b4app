@@ -143,6 +143,7 @@ enum DenseTranscript {
   /// The title a tool item's step row draws.
   static func title(of item: DisplayItem) -> String {
     switch item.type {
+    case "unknown" where item.role == .tool: return "Tool"
     case "commandExecution": return item.payload["command"]?.stringValue ?? "Command"
     case "fileChange":
       let count = item.payload["changes"]?.arrayValue?.count ?? 0
