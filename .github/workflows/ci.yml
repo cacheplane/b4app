@@ -464,7 +464,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 Scripts/ci_queue_checkpoint.py
       - *swift-build
+      - name: Check queue membership and Linux jobs before test bundle build
+        if: success() && vars.B4APP_QUEUE_FULL != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 Scripts/ci_queue_checkpoint.py
       - *start-postgres
+      - name: Check queue membership and Linux jobs before Swift test batch
+        if: success() && vars.B4APP_QUEUE_FULL != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 Scripts/ci_queue_checkpoint.py
       - *swift-tests
       - name: Stop the package database before UI testing
         if: always() && steps.start-db.outcome == 'success'
