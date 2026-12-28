@@ -237,16 +237,37 @@ struct SnapshotShell: View {
 /// in another suite has one open. Nor is it cut to the width of the screen it happens to be on,
 /// as AppKit does to a titled window; and with a `scale`, SwiftUI snaps its glyphs and frames to those pixels
 /// and not the screen's.
-private final class BackgroundWindow: NSWindow {
+final class BackgroundWindow: NSWindow, WindowPressState {
+  // A synthetic mouse-down reaches local monitors without changing the physical pointer.
+  var simulatedButton: Bool? {
+    didSet { sampledButton = false }
+  }
+  private(set) var sampledButton = false
+  var leftButtonDown: Bool? {
+    sampledButton = true
+    return simulatedButton
+  }
+
   /// The pixels a point has here; nil for the screen's own.
   var scale: CGFloat?
   override var backingScaleFactor: CGFloat { scale ?? super.backingScaleFactor }
   override var canBecomeKey: Bool { false }
   override var canBecomeMain: Bool { false }
-  /// Keeps a press from the views, so AppKit never follows one in an event loop of its own.
-  var keepsPresses = false
+  // Send the down to this window's monitors without entering AppKit's button tracking loop
+  // or routing a synthetic event through a different test's menu.
+  private var monitors: [UUID: (NSEvent) -> Void] = [:]
+  func monitorPress(_ receive: @escaping (NSEvent) -> Void) -> () -> Void {
+    let id = UUID()
+    monitors[id] = receive
+    return { [weak self] in self?.monitors[id] = nil }
+  }
+
   override func sendEvent(_ event: NSEvent) {
-    if !keepsPresses || event.type != .leftMouseDown { super.sendEvent(event) }
+    if simulatedButton != nil && event.type == .leftMouseDown {
+      for receive in monitors.values { receive(event) }
+    } else {
+      super.sendEvent(event)
+    }
   }
   override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
@@ -283,15 +304,6 @@ private final class BackgroundWindow: NSWindow {
     window.setFrameOrigin(NSPoint(x: 0, y: 0))
     window.orderFrontRegardless()
     window.layoutIfNeeded()
-  }
-
-  /// Sends `press` through the application, which gives it to every local monitor and then to this window,
-  /// which keeps it. A monitor that kept it would not do: AppKit calls them in no stated order.
-  func sendToMonitors(_ press: NSEvent) {
-    let background = window as? BackgroundWindow
-    background?.keepsPresses = true
-    defer { background?.keepsPresses = false }
-    NSApp.sendEvent(press)
   }
 
   var appearance: NSAppearance? {
