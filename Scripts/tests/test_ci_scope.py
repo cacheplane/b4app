@@ -108,7 +108,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn("    needs: scope\n    if: ${{ !cancelled() && github.event_name "
                           + op + " 'merge_group' && needs.scope.outputs." + key + " != 'false' }}\n",
                           self.jobs[name], name)
-        self.assertIn("timeout-minutes: 90\n", self.jobs["queue-mac"])
+        self.assertIn("timeout-minutes: 120\n", self.jobs["queue-mac"])
 
     def test_only_the_queue_checks_before_expensive_phases(self):
         command = 'run: python3 Scripts/ci_queue_checkpoint.py'
