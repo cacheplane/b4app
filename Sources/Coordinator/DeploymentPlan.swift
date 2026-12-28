@@ -166,7 +166,7 @@ package enum DeploymentPlan {
     return contents
   }
 
-  private static func readFile(
+  static func readFile(
     in directory: Int32, name: String, expected: LangSmithPack.File?
   ) throws -> Data {
     var listed = stat()

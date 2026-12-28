@@ -711,6 +711,7 @@ public actor AccountManager {
       onUnauthorized: { [weak self] in await self?.hubRejected(instance: instance) })
     slot.set(scope)
     await scope.hub.start()
+    try? await scope.projectSync.restore()
     await scopeContext.diagnostics.invalidate()
     if refreshNames { refreshProfile(scope) }
     return scope

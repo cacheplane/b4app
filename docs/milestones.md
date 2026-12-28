@@ -2,6 +2,14 @@
 
 States: `implemented` (code exists), `fixture-tested` (covered by tests with fixtures or fake executables), `live-tested` (exercised on the target Mac against the real runtime), `blocked` (needs an external action, named). Never mark a mocked path as live.
 
+## Project sync and private previews (2026-12-28)
+
+One Mac can back up a trusted project to a local Hub companion and opt into
+automatic previews. A separate worker restores the approved revision, runs
+the isolated build and checks private assistant discovery. The [pilot](verification/2026-12-28-project-sync-preview.md)
+live-tested one private preview, recovery and removal. A local provider
+fixture tested replacement. Hosted rollout, restore and phone status remain open.
+
 ## Private project deployments (2026-12-28)
 
 The Mac and CLI show the reviewed graph mapping and last successful
@@ -144,6 +152,7 @@ Every item that is open, blocked or partial, and the parts of finished items tha
 
 | Increment | State | What exists | Evidence |
 | --- | --- | --- | --- |
+| B4 project sync | `implemented` for a local pilot, `live-tested` for one private preview | Single Mac writer, immutable revisions, approved isolated builds and verified private discovery | [Operator guide](../Preview/README.md) and [decision](decisions/D-395-project-sync-private-previews.md) |
 | B4 deployment recipe | `implemented` for private v2 single- and multi-agent deployments | Local projects plus account-scoped US LangSmith plan, submit, verify, recover and remove | [Operator guide](langsmith-deployment.md) and `Sources/Coordinator/DeploymentService.swift` |
 | Lightweight boards | `open`, not started | No columns; grouping by environment and the two arrangements (D-202, D-208), pin and archive | `Sources/WorkspaceUI/ListLayout.swift`; no board type in `Sources` |
 | Execution conveniences | `partial` | No automatic worktrees; a known Codex or Claude Code session is imported from the CLI (`agent-workspace thread import`, D-296, D-300, local socket discovery under D-305, inline Mac review under D-314); opened steps show input, output and diffs with Copy | `Sources/WorkspaceProtocol/Commands.swift` (`ThreadImport`), `Tests/CoordinatorTests/ThreadImportTests.swift`, `docs/verification/2026-12-15-thread-import-live.md` |

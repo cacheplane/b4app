@@ -37,12 +37,18 @@ struct B4ProjectsView: View {
   #if os(macOS)
     @State private var reviewingPackage = false
     @State private var showingDeployments = false
+    @State private var showingProjectSync = false
   #endif
 
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: LLA.Space.m) {
         #if os(macOS)
+          Button("Project sync…") { showingProjectSync = true }
+            .buttonStyle(.llaSecondary)
+            .accessibilityIdentifier("b4-project-sync")
+            .sheet(isPresented: $showingProjectSync) { ProjectSyncView(model: model) }
+            .disabled(model.link != .ready || model.relaysThroughHub)
           HStack(spacing: LLA.Space.m) {
             Button("LangSmith deployments…") { showingDeployments = true }
               .buttonStyle(.llaSecondary)
@@ -61,7 +67,8 @@ struct B4ProjectsView: View {
         if model.servers.isEmpty {
           Text(
             WorkspaceDevice.managesWorkspace
-              ? "No B4 projects yet. Attach one to run it from here." : "No B4 projects on your Mac."
+              ? "No local B4 servers yet. Attach a project to run it from here."
+              : "No B4 projects on your Mac."
           )
           .llaSmallMuted()
         }

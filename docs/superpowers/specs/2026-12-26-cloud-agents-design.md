@@ -186,6 +186,34 @@ compatible conversation endpoint.
   Distinguish source restore, provider rollback, revocation and deletion.
   Test signed Mac builds, CLI parity, accessible iOS status and cleanup.
 
+## 28 December 2026 · P0 server design
+
+The opt-in path extends G3 and G4. The coordinator polls a registered
+root and hashes a stable input set. A trusted Mac sends a manifest to the
+Hub project API and supplies only missing content on commit. The companion
+authenticates against the Hub database. It delegates blob writes to a
+loopback service, leaving AWS and provider credentials off the Hub. Start
+with a bounded payload instead of direct object signing on the Mac.
+
+The server compares the parent generation under lock. A single PostgreSQL
+transaction records the immutable revision, advances the project, stores
+the retry receipt and replaces any queued preview. Only this commit can
+schedule work. A separate operator authorizes a project, a reviewed set
+of editable files, an image, a private workspace, a deadline and a limit
+on deployments. The server checks both that grant and current device
+authority before submission. Build code runs offline outside the trusted
+process. Recheck the exact bytes against the approved inventory before
+transferring a package. Credentials never enter the build.
+
+There are three independent outcomes. A stored source revision can exist
+without a preview. Discovery and private access checks can establish preview
+readiness without an invocation. Neither grants permission to publish.
+A failed preview leaves the last ready target intact. The provider receipt
+is the recovery record. A lost response cannot authorize a fresh submission.
+
+See the [pilot runbook](../../../Preview/README.md) for process boundaries,
+local verification, limitations and removal.
+
 ## Future design only
 
 Independent conversations while the Mac is asleep and B4-hosted runners on

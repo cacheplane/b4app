@@ -41,7 +41,7 @@ public struct DeploymentInspection: Codable, Sendable, Equatable {
 /// The project CLI's unverified report. A valid report still requires a trusted
 /// review of the staged bytes before any transfer.
 package struct LangSmithPack: Sendable {
-  package struct File: Sendable {
+  package struct File: Sendable, Encodable {
     package let path: String
     package let sha256: String
     package let size: Int
@@ -179,7 +179,7 @@ package struct LangSmithPack: Sendable {
     return text
   }
 
-  private static func validPath(_ path: String) -> Bool {
+  package static func validPath(_ path: String) -> Bool {
     guard path.utf8.count <= 1024,
       path.wholeMatch(of: #/[A-Za-z0-9._ /\[\]()-]+/#) != nil
     else { return false }
@@ -198,7 +198,7 @@ package struct LangSmithPack: Sendable {
 
   // Group file and directory aliases by folded segments, bounding the
   // comparison to adjacent entries even for deeply nested projects.
-  private static func checkConflicts(_ files: [File]) throws {
+  package static func checkConflicts(_ files: [File]) throws {
     let paths = files.map { $0.path.split(separator: "/") }
       .sorted { lhs, rhs in
         lhs.lexicographicallyPrecedes(rhs) { $0.lowercased() < $1.lowercased() }

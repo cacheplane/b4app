@@ -571,6 +571,7 @@ extension AccountManager {
     case .success: break
     }
     let row = scope.account
+    await scope.projectSync.shutdown(deleting: true)
     await scope.deployments.forgetAccountSecrets()
     // The hub has already ended every session of the account.
     await performSignOut(reason: nil, closeBudget: Self.switchCloseBudget, publishing: false)

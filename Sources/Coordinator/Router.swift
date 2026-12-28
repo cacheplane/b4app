@@ -160,6 +160,7 @@ public actor Router {
       .settingsRead, .settingsUpdate, .environmentList, .environmentCreate, .environmentUpdate,
       .environmentRename, .environmentDelete, .threadMarkRead, .usageRead, .connectionUpdate,
       .credentialRemove, .threadDelete, .threadStart, .viewSettingsGet, .viewSettingsSet,
+      .projectSyncStart, .projectSyncStatus, .projectSyncStop,
       .backgroundTaskStop, .deploymentInspect, .deploymentPack, .deploymentConfigure, .deploymentPrepare,
       .deploymentSubmit,
       .deploymentList, .deploymentStatus, .deploymentReconcile, .deploymentCleanup:
@@ -428,6 +429,15 @@ public actor Router {
     case .serverInspect:
       return try JSONValue(
         encoding: try await servers.inspect(id: try command.params(for: ServerInspect.self).serverId))
+    case .projectSyncStart:
+      return try JSONValue(
+        encoding: try await scope.projectSync.start(command.params(for: ProjectSyncStart.self)))
+    case .projectSyncStop:
+      return try JSONValue(
+        encoding: try await scope.projectSync.stop(command.params(for: ProjectSyncStop.self).id))
+    case .projectSyncStatus:
+      _ = try command.params(for: ProjectSyncStatus.self)
+      return try JSONValue(encoding: try await scope.projectSync.status())
     case .deploymentPack:
       return try JSONValue(
         encoding: try await scope.deployments.pack(command.params(for: DeploymentPack.self)))

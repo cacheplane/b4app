@@ -26,6 +26,30 @@ another submission.
 | G4 | Opt into automatic private previews. | A burst creates bounded work with test-only privileges. A failed preview leaves the published deployment alone. |
 | G5 | Trust repeat deployments. | Verify update and recovery limits, deletion, cost controls, signed builds and unaided repeat use. |
 
+## 28 December 2026 · Project sync and private previews
+
+The [three-agent trial](../verification/2026-12-28-langsmith-project.md) shipped
+manual deployment from the Mac. Advance G3 and the private preview portion
+of G4 in parallel. Keep the existing manual workflow available. A developer
+can enroll one trusted folder, edit a prompt and see a new private preview
+without pushing a branch. B4 coordinates the deployment. LangSmith runs the
+agents. The project is the unit of revision, even when it contains many agents.
+
+| Priority | Parallel work | Acceptance |
+| --- | --- | --- |
+| P0 Mac | Watch approved source, record pending changes and retry. | An editor save uploads a stable revision. Offline edits survive restart. Neither secrets nor agent workspace output belong in the project tree. |
+| P0 Hub | Authenticate one writer, transfer missing objects to private storage and commit the inventory with a durable preview job. | A retry returns the same revision. A partial upload, stale base or revoked writer cannot advance it. Backup alone queues nothing. |
+| P0 Build | Recreate a revision in an isolated build with pinned dependencies. | The build sees no deployment keys or network. A change outside the approved inputs pauses automatic deployment. |
+| P0 Deploy | Check the sealed package, submit a fresh private preview and verify the serving revision and assistants. | Coalesce pending saves. Preserve the previous preview on failure. Reconcile ambiguous submissions and remove only proven preview resources. |
+
+The first pilot uses disposable services with an optional Hub companion and
+its own database schema. Rollout to a hosted environment needs separate
+approval and migration, restore, retention, secret rotation and cost drills.
+G2 phone summaries, a product restore flow, multi-writer conflict handling,
+custom behavior checks and automatic production updates remain outside P0.
+A preview requires Mac opt-in and a scoped, expiring operator grant.
+Publication still requires owner confirmation.
+
 **First local prototype.** [Inspect a package](../verification/2026-12-26-langsmith-package-review.md)
 in Settings → B4 Projects or with the CLI. It compares staged files to the framework report without
 running project code. A successful comparison leaves G0 open.

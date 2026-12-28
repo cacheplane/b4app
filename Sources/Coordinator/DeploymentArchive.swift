@@ -215,7 +215,7 @@ struct DeploymentPackage: Sendable {
   // Match the standalone source capture's text, root and exclusion rules.
   // DeploymentPlan has already limited generated files to graph exports,
   // auth, tool schemas and the exact langgraph.json.
-  private static func safeFile(_ path: String, bytes: Data?) -> Bool {
+  static func safeFile(_ path: String, bytes: Data?) -> Bool {
     guard let bytes, !bytes.contains(0), let text = String(data: bytes, encoding: .utf8),
       text.range(
         of:
@@ -249,7 +249,7 @@ struct DeploymentPackage: Sendable {
 
   // Check the locked registry URLs themselves. A registry prefix test
   // alone can miss links, alternate hosts, query strings or mismatched names.
-  private static func standaloneNpm(_ contents: [String: Data]) -> Bool {
+  static func standaloneNpm(_ contents: [String: Data]) -> Bool {
     func memberCount(_ value: JSONValue) -> Int {
       switch value {
       case .object(let object): object.values.reduce(object.count) { $0 + memberCount($1) }
