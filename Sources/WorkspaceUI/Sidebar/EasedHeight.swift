@@ -8,8 +8,8 @@ import SwiftUI
   ///
   /// New content is laid out at its own height from the first and is cut at the height the card has. While
   /// the `List` moves its own rows it takes no new height from one, so a growth waits for that to end
-  /// (`ListMotion`). Nothing eases on a card's first drawing, when the list gets another room, or while
-  /// the list itself does not animate: under Reduce Motion, or as Back shows it.
+  /// (`ListMotion`, then `ListRows`). Nothing eases on a card's first drawing, when the list gets another
+  /// room, or while the list itself does not animate: under Reduce Motion, or as Back shows it.
   ///
   /// From the pass that measures another height until the card has been drawn at it, the card is one of
   /// `growths`, so no answer can be pressed while it is still to move. That does not go by a clock: a main
@@ -71,6 +71,7 @@ import SwiftUI
     /// What the card is given; the content's own height without one.
     @State private var given: Measure?
     @State private var drawn = Drawn()
+    @State private var rows = ListRows()
     @Environment(\.listMotion) private var listMotion
     @Environment(\.listRoom) private var room
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -91,6 +92,7 @@ import SwiftUI
           }
         }
         .modifier(HeightFrame(height: height, drawn: drawn))
+        .background { if listMotion != nil { ListRowsWatch(rows: rows) } }
         // A card that is given its first height does not open from nothing.
         .animation(nil, value: height == nil)
         .onChange(of: listMotion?.moves) { rest() }
@@ -111,10 +113,11 @@ import SwiftUI
     /// Goes to the content's height, once the `List` has moved its rows.
     private func ease() async {
       if let end = listMotion?.endsAt { try? await Task.sleep(until: end, clock: .continuous) }
+      if natural != given { await rows.settle() }
       // Cancelled, it has gone off the screen, or another of these has begun for a newer height or move.
       guard !Task.isCancelled, let natural else { return }
       guard natural != given else {
-        if !drawn.isGrowing { drawn.settle() }
+        if drawn.isGrowing { await seeOut(to: natural) } else { drawn.settle() }
         return
       }
       guard eases else { return settle(at: natural) }
@@ -124,6 +127,22 @@ import SwiftUI
       } completion: {
         ended(growth)
       }
+      await seeOut(to: natural)
+    }
+
+    /// Ends the growth that runs once the card has been drawn at its new height, where SwiftUI has not: in a slow app,
+    /// after Back, it can draw an animation to its end and call its completion many seconds later or not at
+    /// all, and the answers would be held all that time. One that is not there after ten looks, each a growth's
+    /// time apart, never will be, and has its height at once: counted and not timed, so a main thread that is
+    /// stuck has not used them up.
+    private func seeOut(to measure: Measure) async {
+      let growth = drawn.begun
+      for _ in 0..<10 {
+        try? await Task.sleep(for: .seconds(SidebarMotion.height))
+        guard !Task.isCancelled, drawn.isGrowing, drawn.begun == growth else { return }
+        if drawn.height == measure.height { return ended(growth) }
+      }
+      settle(at: measure)
     }
 
     /// The card was drawn at the height `growth` went to. With yet another one to go to it still owes.
@@ -178,6 +197,43 @@ import SwiftUI
     }
   }
 
+  /// The rows of the `List` a card is in, as UIKit moves them. The `List` starts to move them only once it has
+  /// been laid out, which a main thread that is late does well after the pass that `ListMotion` counts from:
+  /// a growth begun by that time alone would be drawn over the next card, and jump.
+  final class ListRows {
+    /// A growth is not held back for longer, whatever the rows do.
+    private static let longest: Duration = .seconds(2)
+
+    fileprivate weak var view: UIView?
+
+    private var areMoving: Bool {
+      var above = view?.superview
+      while let view = above, !(view is UICollectionView) { above = view.superview }
+      guard let list = above as? UICollectionView else { return false }
+      return list.visibleCells.contains { $0.layer.animationKeys()?.isEmpty == false }
+    }
+
+    /// Returns once no row moves, or the task is cancelled.
+    func settle() async {
+      let limit = ContinuousClock.now + Self.longest
+      while areMoving, !Task.isCancelled, .now < limit { try? await Task.sleep(for: .milliseconds(8)) }
+    }
+  }
+
+  /// Behind a card, tells `rows` where it is.
+  private struct ListRowsWatch: UIViewRepresentable {
+    let rows: ListRows
+
+    func makeUIView(context: Context) -> UIView {
+      let view = UIView()
+      view.isUserInteractionEnabled = false
+      rows.view = view
+      return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) { rows.view = view }
+  }
+
   extension EnvironmentValues {
     /// The phone's list's; nil for a card drawn on its own.
     @Entry var listMotion: ListMotion?
@@ -190,7 +246,7 @@ import SwiftUI
 /// draws in the same pass as the change.
 @Observable final class ListMotion {
   /// How long a `List` takes to insert, remove or move rows, whatever animation it is given: 0.45 to
-  /// 0.48 s, measured.
+  /// 0.48 s, measured from when it starts: `ListRows` sees to one that starts late.
   static let duration: TimeInterval = 0.5
 
   @ObservationIgnored private var identities: [String]?
