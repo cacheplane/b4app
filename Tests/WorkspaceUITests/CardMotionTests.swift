@@ -99,14 +99,17 @@
       }
     }
 
-    /// The reader scrolls the conversation, the tallest of the thread's scroll views, back.
-    private func goBack(_ screen: HostedScreen, by points: CGFloat) {
+    /// The conversation, the tallest of the thread's scroll views.
+    private func conversation(_ screen: HostedScreen) -> NSScrollView? {
       func all(_ view: NSView) -> [NSScrollView] {
         (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(all)
       }
-      guard let scroll = all(screen.window.host).max(by: { $0.frame.height < $1.frame.height }) else {
-        return
-      }
+      return all(screen.window.host).max { $0.frame.height < $1.frame.height }
+    }
+
+    /// The reader scrolls the conversation back.
+    private func goBack(_ screen: HostedScreen, by points: CGFloat) {
+      guard let scroll = conversation(screen) else { return }
       var origin = scroll.contentView.bounds.origin
       origin.y -= points
       scroll.contentView.setBoundsOrigin(origin)
@@ -271,9 +274,16 @@
       let read = try #require(text(screen, "Some words"))
       try end(model, transport)
       let seen = try await follow(screen, for: 1.4, until: { $0["card"] == nil }) {
-        ["read": text(screen, "Some words"), "card": frame(screen, "thread-card")].compactMapValues { $0 }
+        [
+          "read": text(screen, "Some words"), "card": frame(screen, "thread-card"),
+          "view": conversation(screen)?.contentView.bounds,
+        ].compactMapValues { $0 }
       }
-      #expect(seen.allSatisfy { abs(($0["read"]?.minY ?? 0) - read.minY) <= 1 })
+      // A frame in which the text could not be read says nothing of where it is.
+      let places = seen.compactMap { $0["read"]?.minY }
+      #expect(
+        seen.last?["read"] != nil && places.allSatisfy { abs($0 - read.minY) <= 1 },
+        "\(read) \(seen.map(\.frames))")
       #expect(seen.last?["card"] == nil && !screen.has("turn-line"))
       try await press(screen, "jump-to-latest")
       try await screen.until("its line") { screen.has("turn-line") }
