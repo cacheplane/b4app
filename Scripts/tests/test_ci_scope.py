@@ -113,11 +113,16 @@ class WorkflowTests(unittest.TestCase):
     def test_only_the_queue_checks_before_expensive_phases(self):
         command = 'run: python3 Scripts/ci_queue_checkpoint.py'
         queue = self.jobs["queue-mac"]
-        self.assertEqual(queue.count(command), 3)
+        self.assertEqual(queue.count(command), 5)
         self.assertIn("actions: read", queue)
         self.assertIn("pull-requests: read", queue)
-        for phase in ("swift-build", "install-xcodegen", "restore-layout"):
+        for phase in ("swift-build", "start-postgres", "swift-tests", "install-xcodegen", "restore-layout"):
             self.assertIn(command + "\n      - *" + phase, queue)
+        for phase in ("start-postgres", "swift-tests"):
+            check = queue.split("      - *" + phase, 1)[0].rsplit("      - name:", 1)[1]
+            self.assertIn("if: success() && vars.B4APP_QUEUE_FULL != 'true'\n", check)
+            self.assertIn("GH_TOKEN: ${{ github.token }}", check)
+        self.assertIn("if: always() && steps.start-db.outcome == 'success'", queue)
         for name in ("package", "app-builds", "ios-layout"):
             self.assertNotIn(command, self.jobs[name])
         # These steps explicitly run on failure. A stopped queue must not restart them.
