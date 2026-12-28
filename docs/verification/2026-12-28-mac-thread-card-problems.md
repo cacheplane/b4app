@@ -1,6 +1,6 @@
 ## 2026-12-28: Problems in the card, behind the switch
 
-The gate for D-395, the sixth stage of the Mac thread's redesign. **Fixture-tested and looked at in pictures. No real sign-out, lost runtime or retry has been seen in it yet.**
+The gate for D-396, the sixth stage of the Mac thread's redesign. **Fixture-tested and looked at in pictures. No real sign-out, lost runtime or retry has been seen in it yet.**
 
 | Check | Result |
 |---|---|
