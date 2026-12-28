@@ -27,7 +27,8 @@ async fn main() -> Result<(), &'static str> {
     if !ready {
         return Err("apply project schema and use the unprivileged Hub role");
     }
-    let app = b4_project_hub::router(db, &url, token)?;
+    let restore_token = std::env::var("B4HUB_PROJECT_RESTORE_TOKEN").ok();
+    let app = b4_project_hub::router(db, &url, token, restore_token)?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
         .map_err(|_| "cannot bind project listener")?;

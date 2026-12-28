@@ -41,7 +41,7 @@ public struct DeploymentInspection: Codable, Sendable, Equatable {
 /// The project CLI's unverified report. A valid report still requires a trusted
 /// review of the staged bytes before any transfer.
 package struct LangSmithPack: Sendable {
-  package struct File: Sendable, Encodable {
+  package struct File: Sendable, Codable {
     package let path: String
     package let sha256: String
     package let size: Int

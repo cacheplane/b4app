@@ -327,3 +327,119 @@ actor ProjectWatcher {
     record.message = "The Hub has this snapshot."
   }
 }
+
+extension ProjectWatcher {
+  /// Reads belong to the current Hub account. A new Mac may have no local record of this UUID.
+  func backups(_ request: ProjectSyncBackups.Params) async throws -> ProjectBackupPage {
+    let page = try await readBackup { try await $0.projectBackups(after: request.after) }
+    guard page.backups.count <= 25 else { throw ProjectRestore.invalidRevision }
+    var lower = request.after?.uuidString ?? ""
+    for backup in page.backups {
+      try validate(backup.latest)
+      guard backup.id.uuidString > lower else { throw ProjectRestore.invalidRevision }
+      lower = backup.id.uuidString
+    }
+    if let next = page.nextAfter {
+      guard next == page.backups.last?.id else { throw ProjectRestore.invalidRevision }
+    }
+    return page
+  }
+
+  private func validate(_ entry: ProjectRevisionSummary) throws {
+    let timestamp = Date.ISO8601FormatStyle()
+    guard (1..<Int.max).contains(entry.generation), entry.treeSha256.wholeMatch(of: /[0-9a-f]{64}/) != nil,
+      (1...ProjectSourceRoot.maxFiles).contains(entry.fileCount),
+      (1...ProjectSourceRoot.maxTotalBytes).contains(entry.byteCount),
+      ProjectJournal.previewStates.contains(entry.previewState),
+      entry.createdAt.utf8.count == 20, let created = try? timestamp.parse(entry.createdAt),
+      timestamp.format(created) == entry.createdAt
+    else { throw ProjectRestore.invalidRevision }
+  }
+
+  func history(_ request: ProjectSyncHistory.Params) async throws -> ProjectHistoryPage {
+    try check()
+    var upper = request.before ?? Int.max
+    guard upper > 0 else { throw ProjectRestore.invalidRevision }
+    let page = try await readBackup { try await $0.projectHistory(request.id, before: request.before) }
+    guard page.revisions.count <= 25 else { throw ProjectRestore.invalidRevision }
+    for entry in page.revisions {
+      try validate(entry)
+      guard entry.generation < upper else { throw ProjectRestore.invalidRevision }
+      upper = entry.generation
+    }
+    if let next = page.nextBefore {
+      guard next > 1, next == page.revisions.last?.generation else { throw ProjectRestore.invalidRevision }
+    }
+    return page
+  }
+
+  func restoreRevision(_ request: ProjectSyncRestore.Params) async throws -> ProjectRestoreReceipt {
+    try check()
+    guard !confirming else {
+      throw WorkspaceError(.workRunning, "Finish the other project approval or restore first.")
+    }
+    // Starting a watcher must not race the destination checks or the private staging directory.
+    confirming = true
+    defer { confirming = false }
+    let destination = try ProjectRestore(
+      request, journal: journal, watched: records.values.filter { $0.phase != .stopped }.map(\.root))
+    let url = try HubURL.validate(hubURL)
+    guard url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
+      throw Self.conflict
+    }
+    let reason = """
+      Restore revision \(request.generation) of project \(request.id.uuidString) from \(url.absoluteString).
+      New folder: \(destination.path)
+      Source digest: \(request.treeSha256)
+      This saves files only. No code runs and sync stays off for this copy.
+      """
+    let approved = await approve(reason)
+    try check()
+    guard approved else { throw WorkspaceError(.authRequired, "The Mac owner declined the restore.") }
+    let revision = try await readBackup {
+      try await $0.projectRevision(request.id, generation: request.generation)
+    }
+    return try await destination.publish(revision, gate: gate) {
+      // A cached protocol check cannot observe revocation during download or staging.
+      // A newer save need not invalidate an explicit request for an older snapshot.
+      let page = try await self.history(.init(id: request.id, before: request.generation + 1))
+      guard let saved = page.revisions.first, saved.generation == request.generation,
+        saved.treeSha256 == request.treeSha256, saved.fileCount == revision.files.count,
+        saved.byteCount == revision.files.reduce(0, { $0 + $1.size })
+      else { throw ProjectRestore.invalidRevision }
+    }
+  }
+
+  /// Never pass through Hub, storage or transport details, including during re-admission.
+  private func backupClient() async throws -> any ProjectSyncAPI {
+    try check()
+    do {
+      let api = try await client()
+      try check()
+      return api
+    } catch {
+      try check()
+      throw WorkspaceError(.authRequired, "Sign in to the original Hub on this Mac.")
+    }
+  }
+
+  private func readBackup<T: Sendable>(
+    _ read: @Sendable (any ProjectSyncAPI) async throws -> T
+  ) async throws -> T {
+    let api = try await backupClient()
+    let result: T
+    do {
+      result = try await read(api)
+    } catch {
+      try check()
+      switch (error as? HubError)?.status {
+      case 404: throw WorkspaceError(.notFound, "No matching backup was found in this account.")
+      case 401, 403: throw WorkspaceError(.authRequired, "Check this Mac’s access to the backup.")
+      case 400, 409, 413: throw ProjectRestore.invalidRevision
+      default: throw WorkspaceError(.endpointUnavailable, "Could not read the backup. Try again later.")
+      }
+    }
+    _ = try await backupClient()
+    return result
+  }
+}

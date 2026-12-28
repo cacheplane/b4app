@@ -222,6 +222,14 @@ records the integrated result.
 - [x] **Deploy** — serialize by project, bound submissions and reconcile receipts. Check private discovery and remove only known previews.
 - [x] **Join** — prove one source edit with a new private preview and clean up. Test burst saves and replacement locally without more provider calls.
 
+### Private beta recovery increment
+
+- [x] Give a signed-in Mac access to the owner's backup list, paginated save history and a single immutable revision. Keep preview jobs and writer authority separate.
+- [x] Allow restored bytes only over authenticated, bounded reads and a distinct loopback object credential. Require fresh Mac approval and recheck access before publishing to a new folder.
+- [x] Surface backup browsing, history and restore through Settings and the CLI. Keep source bytes out of account sync, phone messages and command output.
+- [x] Count outstanding private servers across grants, expose the remaining submission count and permit mounted control-key rotation.
+- [ ] Qualify signed prompts on two physical Macs, exercise the operator-free experience and complete the hosted recovery gates below.
+
 ## Follow-on work
 
 ### A7 · G2 read-only Hub summary

@@ -15,13 +15,26 @@
     private(set) var folder: URL?
     var preview = false
 
+    struct History {
+      let id: UUID
+      var revisions: [ProjectRevisionSummary]
+      var nextBefore: Int?
+    }
+    private(set) var backups: ProjectBackupPage?
+    private(set) var history: History?
+    private(set) var selection: ProjectRevisionSummary?
+    private(set) var restored: ProjectRestoreReceipt?
+    var restoreParent: URL?
+    var restoreName = ""
+    var isCurrent: Bool { !closed && model.accountGeneration == generation }
+
     init(model: WorkspaceModel) {
       self.model = model
       generation = model.accountGeneration
     }
 
     func choose(_ url: URL?) {
-      guard !closed, !working else { return }
+      guard !closed, !working, history == nil, backups == nil else { return }
       folder = url
       preview = false
       failure = nil
@@ -37,6 +50,14 @@
     var canStart: Bool { !closed && !working && path != nil }
 
     func refresh() async {
+      if let history {
+        await showHistory(history.id)
+        return
+      }
+      if backups != nil {
+        await browse()
+        return
+      }
       guard let listing = await send(ProjectSyncStatus.self, EmptyParams()) else { return }
       guard Set(listing.projects.map(\.id)).count == listing.projects.count else {
         failure = Self.mismatch
@@ -75,9 +96,131 @@
       projects[index] = result
     }
 
+    func browse(more: Bool = false) async {
+      guard folder == nil, history == nil else { return }
+      let after = more ? backups?.nextAfter : nil
+      guard !more || after != nil,
+        let page = await send(ProjectSyncBackups.self, .init(after: after))
+      else { return }
+      var previous = after
+      for backup in page.backups {
+        guard previous.map({ $0.uuidString < backup.id.uuidString }) ?? true else {
+          failure = Self.mismatch
+          return
+        }
+        previous = backup.id
+      }
+      guard page.nextAfter == nil || page.nextAfter == page.backups.last?.id else {
+        failure = Self.mismatch
+        return
+      }
+      let existing = more ? (backups?.backups ?? []) : []
+      backups = ProjectBackupPage(backups: existing + page.backups, nextAfter: page.nextAfter)
+    }
+
+    /// A project ID from another Mac works even when this Mac has no local projects.
+    func showHistory(_ id: UUID, older: Bool = false) async {
+      guard folder == nil, selection == nil else { return }
+      let before = older ? history?.nextBefore : nil
+      guard !older || (history?.id == id && before != nil),
+        let page = await send(ProjectSyncHistory.self, .init(id: id, before: before))
+      else { return }
+      var previous = before
+      for revision in page.revisions {
+        guard revision.generation > 0, previous.map({ revision.generation < $0 }) ?? true,
+          revision.treeSha256.wholeMatch(of: /[0-9a-f]{64}/) != nil,
+          revision.fileCount > 0, revision.byteCount >= 0
+        else {
+          failure = Self.mismatch
+          return
+        }
+        previous = revision.generation
+      }
+      guard page.nextBefore == nil || page.nextBefore == page.revisions.last?.generation else {
+        failure = Self.mismatch
+        return
+      }
+      if older {
+        history?.revisions.append(contentsOf: page.revisions)
+        history?.nextBefore = page.nextBefore
+      } else {
+        history = History(id: id, revisions: page.revisions, nextBefore: page.nextBefore)
+      }
+    }
+
+    func review(_ revision: ProjectRevisionSummary) {
+      guard !closed, !working, selection == nil, history?.revisions.contains(revision) == true else { return }
+      selection = revision
+      restoreName = "b4-restore-\(revision.generation)"
+      failure = nil
+    }
+
+    var restoreIssue: String? {
+      guard !restoreName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        !restoreName.hasPrefix("."), !restoreName.contains("/"), !restoreName.contains(":"),
+        restoreName.rangeOfCharacter(from: .controlCharacters) == nil
+      else { return "Enter a single new folder name." }
+      guard let restoreParent else { return nil }
+      guard restoreParent.isFileURL, (restoreParent.host ?? "").isEmpty,
+        restoreParent.path.rangeOfCharacter(from: .controlCharacters) == nil
+      else { return "Choose a local folder." }
+      let parent = DeploymentPack.localPath(restoreParent.path)
+      if projects.contains(where: { parent == $0.project || parent.hasPrefix($0.project + "/") }) {
+        return "Choose a folder outside your synced projects."
+      }
+      return nil
+    }
+
+    var canRestore: Bool {
+      !closed && !working && selection != nil && restoreParent != nil && restoreIssue == nil
+        && restored == nil
+    }
+
+    func restore() async {
+      guard canRestore, let selection, let history, let restoreParent else { return }
+      let destination = DeploymentPack.localPath(
+        restoreParent.appending(path: restoreName, directoryHint: .isDirectory).path)
+      let request = ProjectSyncRestore.Params(
+        id: history.id, generation: selection.generation, treeSha256: selection.treeSha256,
+        destination: destination)
+      guard let receipt = await send(ProjectSyncRestore.self, request) else { return }
+      guard receipt.id == history.id, receipt.generation == selection.generation,
+        receipt.treeSha256 == selection.treeSha256, receipt.destination == destination,
+        receipt.fileCount == selection.fileCount, receipt.byteCount == selection.byteCount
+      else {
+        failure = "Could not confirm this copy. Check the destination before trying again."
+        return
+      }
+      restored = receipt
+    }
+
+    func back() {
+      guard !working else { return }
+      if selection != nil {
+        clearRestore()
+      } else if history != nil {
+        history = nil
+      } else if backups != nil {
+        backups = nil
+      } else {
+        choose(nil)
+      }
+      failure = nil
+    }
+
+    private func clearRestore() {
+      restoreName = ""
+      restoreParent = nil
+      selection = nil
+      restored = nil
+    }
+
     func close() {
       closed = true
       projects = []
+      backups = nil
+      history = nil
+      clearRestore()
       folder = nil
       preview = false
       failure = nil
@@ -95,7 +238,9 @@
       }
       working = true
       defer { working = false }
-      let options = C.method.isMutation ? WorkspaceModel.mutation(timeout: .seconds(180)) : RequestOptions()
+      let options =
+        C.method.isMutation
+        ? WorkspaceModel.mutation(timeout: .seconds(180)) : RequestOptions(timeout: .seconds(45))
       let response: Result<C.Result, WorkspaceError>
       do {
         response = .success(try await client.request(command, params, options: options))
@@ -116,6 +261,29 @@
         return result
       case .failure(let error):
         // Transport failures can include a local path or a provider diagnostic.
+        if C.method == .projectSyncRestore || C.method == .projectSyncHistory
+          || C.method == .projectSyncBackups
+        {
+          failure =
+            switch error.code {
+            case .signedOut: "Sign in to the same Hub account as the original Mac."
+            case .authRequired:
+              C.method == .projectSyncRestore
+                ? "Approve the copy on this Mac." : "Check your Hub account access."
+            case .workRunning: "Complete the other Mac approval or restore first."
+            case .notFound: "No matching backup was found. Check the project ID and Hub account."
+            case .identityChanged: "Source verification failed. Check the selected snapshot."
+            case .unsupportedCapability, .methodUnknown: "Update the Mac coordinator and Hub to use history."
+            case .ownedProcessConflict where C.method == .projectSyncRestore,
+              .protocolInvalid where C.method == .projectSyncRestore:
+              "Choose a new folder in a writable location outside your synced projects."
+            default:
+              C.method == .projectSyncRestore
+                ? "Could not confirm this copy. Check the destination before trying again."
+                : "Could not load snapshots. Check your Hub connection and try again."
+            }
+          return nil
+        }
         failure =
           switch error.code {
           case .authRequired: "The Mac owner needs to approve sync."

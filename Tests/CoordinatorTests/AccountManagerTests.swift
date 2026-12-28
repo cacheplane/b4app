@@ -136,7 +136,7 @@ private struct AccountRig {
   let coordinator: RunningCoordinator
   let client: WorkspaceClient
   let paths: PlatformPaths
-  let secrets: MemorySecretStore
+  let secrets: any SecretStore
   let hub: AccountsHub
   let links: FakeHubLinkConnection
 
@@ -149,7 +149,7 @@ private struct AccountRig {
   }
 
   static func start(
-    paths: PlatformPaths? = nil, secrets: MemorySecretStore = MemorySecretStore(), hub: AccountsHub? = nil,
+    paths: PlatformPaths? = nil, secrets: any SecretStore = MemorySecretStore(), hub: AccountsHub? = nil,
     environment: [String: String]? = nil, adapterFactory: SessionService.AdapterFactory? = nil,
     legacySecrets: (any SecretStore)? = nil
   ) async throws -> AccountRig {
@@ -264,6 +264,23 @@ private let acme = AuthSession(
     }
     let before = await #expect(throws: WorkspaceError.self) { try await status() }
     #expect(before?.code == .signedOut)
+    let backups = await #expect(throws: WorkspaceError.self) {
+      try await rig.client.request(ProjectSyncBackups.self, .init())
+    }
+    #expect(backups?.code == .signedOut)
+    let history = await #expect(throws: WorkspaceError.self) {
+      try await rig.client.request(ProjectSyncHistory.self, .init(id: UUID()))
+    }
+    #expect(history?.code == .signedOut)
+    let restore = await #expect(throws: WorkspaceError.self) {
+      try await rig.client.request(
+        ProjectSyncRestore.self,
+        .init(
+          id: UUID(), generation: 1, treeSha256: String(repeating: "a", count: 64),
+          destination: "/private/tmp/recovery-test-\(UUID())"),
+        options: .init(operationId: UUID().uuidString))
+    }
+    #expect(restore?.code == .signedOut)
     _ = try await rig.accounts.signIn(session: ann, hubURL: hubURL)
     let scope = try rig.accounts.scope()
     let row = scope.account
@@ -568,7 +585,8 @@ private let acme = AuthSession(
   }
 
   @Test func protocolSettingsBindDiscoveryAndCredentialChangesToTheOwner() async throws {
-    let rig = try await AccountRig.start()
+    let secrets = MemorySecretStore()
+    let rig = try await AccountRig.start(secrets: secrets)
     defer { Task { await rig.close() } }
     let fake = await rig.hub.add(ann)
     await fake.setReadiness(Self.protocolReadiness(minimum: 2))
@@ -590,7 +608,7 @@ private let acme = AuthSession(
     let preserved = try await rig.secrets.read(durable) != nil
     let retained = try await rig.secrets.read(committed) != nil
     #expect(discarded && preserved && retained)
-    try await ProtocolSettingsChecks.verifyAfterSignIn(saved, in: reopened, secrets: rig.secrets)
+    try await ProtocolSettingsChecks.verifyAfterSignIn(saved, in: reopened, secrets: secrets)
   }
 
   @Test func stagedProtocolPermissionTestsRecoverAfterRestart() async throws {
@@ -779,6 +797,38 @@ private let acme = AuthSession(
     #expect(try await second.threadIds() == ["kept"])
     // Nothing during the boot said "signed out".
     #expect(await second.accountEvents().allSatisfy { $0.state != .signedOut })
+  }
+
+  @Test(arguments: [false, true])
+  func detachedAccountRefusesProjectWorkWhileForgettingItsToken(switchAccount: Bool) async throws {
+    let secrets = CountingSecretStore()
+    let rig = try await AccountRig.start(secrets: secrets)
+    defer { Task { await rig.close() } }
+    await rig.hub.add(ann)
+    await rig.hub.add(bob)
+    _ = try await rig.accounts.signIn(session: ann, hubURL: hubURL)
+    let scope = try rig.accounts.scope()
+    #expect(try await scope.projectSync.status().projects.isEmpty)
+
+    // Hold credential removal before AccountScope.close. A restore that already downloaded
+    // its files must see the closed publication gate as soon as the manager detaches the scope.
+    let release = Gate()
+    defer { release.open() }
+    await secrets.holdRemovals(until: release)
+    let transition = Task {
+      if switchAccount {
+        _ = try await rig.accounts.signIn(session: bob, hubURL: hubURL)
+      } else {
+        await rig.accounts.hubRejected(instance: scope.instance)
+      }
+    }
+    try await eventually("token removal") { await secrets.removes > 0 }
+    #expect(rig.accounts.current == nil)
+    #expect(scope.isClosing)
+    let error = await #expect(throws: WorkspaceError.self) { try await scope.projectSync.status() }
+    #expect(error?.code == .signedOut)
+    release.open()
+    try await transition.value
   }
 
   @Test func hub401SignsOut() async throws {
@@ -1220,6 +1270,12 @@ private actor CountingSecretStore: SecretStore {
   private(set) var reads = 0
   private(set) var writes = 0
   private(set) var removes = 0
+  private var removalGate: Gate?
+
+  func holdRemovals(until gate: Gate) {
+    removes = 0
+    removalGate = gate
+  }
 
   func put(_ ref: SecretRef, value: String) async throws {
     writes += 1
@@ -1231,6 +1287,7 @@ private actor CountingSecretStore: SecretStore {
   }
   func remove(_ ref: SecretRef) async throws -> Bool {
     removes += 1
+    await removalGate?.wait()
     return try await inner.remove(ref)
   }
   func resetCounts() {

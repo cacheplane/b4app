@@ -2,6 +2,16 @@
 
 Recorded on 2026-10-30 (M0 baseline, updated for M1 the same day, M2 to M6 and M8a on 2026-10-31, M8b on 2026-11-01, hosted-hub tooling, M8c, sign-in, M8f, and M8f APNs on 2026-11-02). Update whenever a pinned version, a verified behavior, or a known limit changes. "Verified" means exercised on the target Mac or against the real published artifact; "reviewed" means read in source or docs only.
 
+## Project source recovery (2026-12-28)
+
+The Mac and CLI require the companion's [backup read routes](../Preview/hub/API.md)
+for discovery, history and restore. Existing schema and Hub protocol versions
+are unchanged. Enable the separate loopback read credential for downloads.
+The original single-token setup still supports uploads and metadata. Read
+commands remain local to the coordinator. A phone cannot request a restore.
+The [rehearsal](verification/2026-12-28-project-recovery.md) covers the
+supported versions and local fixture.
+
 ## Project sync pilot (2026-12-28)
 
 The opt-in Mac coordinator and CLI use [project routes](../Preview/hub/API.md)

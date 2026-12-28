@@ -61,7 +61,7 @@ package enum DeploymentPlan {
     guard root >= 0 else { throw Invalid.stage }
     defer { close(root) }
     let start = try metadata(root)
-    let contents = try verifyFiles(pack, root: root)
+    let contents = try verifyFiles(pack.files, root: root, configGraphs: pack.configGraphs)
     try checkUnchanged(root, before: start)
     let current = open(stagePath, flags | O_DIRECTORY)
     guard current >= 0 else { throw Invalid.stage }
@@ -113,9 +113,11 @@ package enum DeploymentPlan {
     guard LangSmithPack.hasMemberCount(6 + graphs.count, in: bytes) else { throw Invalid.stage }
   }
 
-  private static func verifyFiles(_ pack: LangSmithPack, root: Int32) throws -> [String: Data] {
+  /// Both callers validate conflicts before reaching this exact comparison of all staged entries.
+  static func verifyFiles(
+    _ inventory: [LangSmithPack.File], root: Int32, configGraphs: [String: String]? = nil
+  ) throws -> [String: Data] {
     var contents: [String: Data] = [:]
-    let inventory = pack.files
     var files = Dictionary(uniqueKeysWithValues: inventory.map { ($0.path, $0) })
     var folders = Set<String>()
     for file in inventory {
@@ -157,7 +159,10 @@ package enum DeploymentPlan {
           let sha = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
           guard sha == file.sha256 else { throw Invalid.stage }
           contents[path] = data
-          if path == "langgraph.json" { try validateConfig(data, graphs: pack.configGraphs) }
+          if path == "langgraph.json" {
+            guard let configGraphs else { throw Invalid.stage }
+            try validateConfig(data, graphs: configGraphs)
+          }
         }
       }
       try checkUnchanged(fd, before: before)

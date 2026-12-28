@@ -1,14 +1,17 @@
 //! Loopback companion to a local B4 Hub, using that Hub's device sessions
 //! and protocol floor. No new authentication scheme or public listener.
 mod capture;
+mod history;
 mod registry;
 
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, State};
 use axum::http::{header, request::Parts, StatusCode};
+use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use b4hub::error::{ApiError, ApiJson};
@@ -17,6 +20,7 @@ use b4hub_db::{
     devices::{self, Platform},
     Db,
 };
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use reqwest::{redirect::Policy, Client};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -38,10 +42,11 @@ struct Storage {
     client: Client,
     origin: String,
     token: String,
+    restore_token: Option<String>,
 }
 
 impl Storage {
-    fn new(url: &str, token: String) -> Result<Self, &'static str> {
+    fn new(url: &str, token: String, restore_token: Option<String>) -> Result<Self, &'static str> {
         let invalid = "invalid B4HUB_PROJECT_STORAGE_URL";
         let url = Url::parse(url).map_err(|_| invalid)?;
         let local = url
@@ -58,8 +63,18 @@ impl Storage {
         {
             return Err(invalid);
         }
-        if !(32..=4096).contains(&token.len()) || !token.bytes().all(|c| c.is_ascii_graphic()) {
+        let valid =
+            |s: &str| (32..=4096).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_graphic());
+        if !valid(&token) {
             return Err("invalid B4HUB_PROJECT_STORAGE_TOKEN");
+        }
+        if restore_token
+            .as_ref()
+            .is_some_and(|read| !local || read == &token || !valid(read))
+        {
+            return Err(
+                "restore requires a distinct B4HUB_PROJECT_RESTORE_TOKEN and loopback storage",
+            );
         }
         let client = Client::builder()
             .no_proxy()
@@ -71,19 +86,62 @@ impl Storage {
             client,
             origin: url.origin().ascii_serialization(),
             token,
+            restore_token,
         })
     }
 
+    fn object_url(&self, scope: &Scope, sha: &str) -> String {
+        let d = scope.account.device;
+        format!(
+            "{}/v1/objects/{}/{}/{}/{}",
+            self.origin, d.org_id, d.user_id, scope.project, sha
+        )
+    }
+
+    async fn get(
+        &self,
+        scope: &Scope,
+        inventory: BTreeMap<String, u32>,
+    ) -> Result<BTreeMap<String, String>, ApiError> {
+        let token = self.restore_token.as_ref().ok_or_else(unavailable)?;
+        let mut blobs = BTreeMap::new();
+        for (sha, size) in inventory {
+            let mut response = self
+                .client
+                .get(self.object_url(scope, &sha))
+                .bearer_auth(token)
+                .header(header::CACHE_CONTROL, "no-store")
+                .send()
+                .await
+                .map_err(|_| unavailable())?;
+            if response.status() != StatusCode::OK
+                || response
+                    .content_length()
+                    .is_some_and(|n| n != u64::from(size))
+            {
+                return Err(unavailable());
+            }
+            let size = size as usize;
+            let mut bytes = Vec::with_capacity(size);
+            while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
+                if chunk.len() > size - bytes.len() {
+                    return Err(unavailable());
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            if !capture::valid_content(&bytes, size, &sha) {
+                return Err(unavailable());
+            }
+            blobs.insert(sha, STANDARD.encode(bytes));
+        }
+        Ok(blobs)
+    }
+
     async fn put(&self, scope: &Scope, blobs: Vec<(String, Vec<u8>)>) -> Result<(), ApiError> {
-        let d = scope.device;
         for (sha, bytes) in blobs {
-            let path = format!(
-                "{}/v1/objects/{}/{}/{}/{}",
-                self.origin, d.org_id, d.user_id, scope.project, sha
-            );
             let response = self
                 .client
-                .put(path)
+                .put(self.object_url(scope, &sha))
                 .bearer_auth(&self.token)
                 .header(header::CONTENT_TYPE, "application/octet-stream")
                 .body(bytes)
@@ -108,13 +166,21 @@ fn storage_requires_an_explicit_secret_and_a_safe_origin() {
         "https://service.invalid/?query",
         "https://service.invalid/#fragment",
     ] {
-        assert!(Storage::new(url, token.clone()).is_err());
+        assert!(Storage::new(url, token.clone(), None).is_err());
     }
     let local = "http://127.0.0.1:8082";
-    assert!(Storage::new(local, String::new()).is_err());
-    assert!(Storage::new(local, format!("{token}\n")).is_err());
-    assert!(Storage::new(local, token.clone()).is_ok());
-    assert!(Storage::new("https://service.invalid/", token).is_ok());
+    assert!(Storage::new(local, String::new(), None).is_err());
+    assert!(Storage::new(local, format!("{token}\n"), None).is_err());
+    assert!(Storage::new(local, token.clone(), None).is_ok());
+    assert!(Storage::new(local, token.clone(), Some(token.clone())).is_err());
+    assert!(Storage::new(local, token.clone(), Some("short".into())).is_err());
+    assert!(Storage::new(
+        "https://service.invalid/",
+        token.clone(),
+        Some("r".repeat(32))
+    )
+    .is_err());
+    assert!(Storage::new("https://service.invalid/", token, None).is_ok());
 }
 
 fn unavailable() -> ApiError {
@@ -125,20 +191,47 @@ fn unavailable() -> ApiError {
     )
 }
 
-// Admission and a concurrency bound happen before buffering the JSON body.
+#[derive(Deserialize)]
+struct ProjectPath {
+    project: Uuid,
+    generation: Option<i64>,
+}
+
 struct Caller {
     scope: Scope,
-    _slot: OwnedSemaphorePermit,
+    generation: Option<i64>,
 }
+
 impl FromRequestParts<Service> for Caller {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &Service) -> Result<Self, ApiError> {
-        let Path(project) = Path::<String>::from_request_parts(parts, state)
+        let Path(ProjectPath {
+            project,
+            generation,
+        }) = Path::<ProjectPath>::from_request_parts(parts, state)
             .await
-            .map_err(|_| ApiError::not_found())?;
-        let project = Uuid::parse_str(&project)
-            .map_err(|_| ApiError::invalid_request("expected project UUID"))?;
+            .map_err(|_| ApiError::invalid_request("invalid project UUID or generation"))?;
+        let account = Account::from_request_parts(parts, state).await?;
+        Ok(Self {
+            scope: Scope { account, project },
+            generation,
+        })
+    }
+}
+
+// Both account-wide and project routes authenticate before buffering a body.
+struct Account {
+    device: devices::AuthedDevice,
+    protocol: ClientProtocol,
+    token_hash: [u8; 32],
+    _slot: OwnedSemaphorePermit,
+}
+
+impl FromRequestParts<Service> for Account {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &Service) -> Result<Self, ApiError> {
         let (scheme, token) = parts
             .headers
             .get(header::AUTHORIZATION)
@@ -172,12 +265,9 @@ impl FromRequestParts<Service> for Caller {
             .try_acquire_owned()
             .map_err(|_| ApiError::rate_limited())?;
         Ok(Self {
-            scope: Scope {
-                device,
-                project,
-                protocol,
-                token_hash: hash_token(token),
-            },
+            device,
+            protocol,
+            token_hash: hash_token(token),
             _slot: slot,
         })
     }
@@ -248,13 +338,19 @@ async fn status(State(service): State<Service>, caller: Caller) -> Result<Json<R
 }
 
 /// Serve the project routes only after explicit operator configuration.
-pub fn router(db: Db, url: &str, token: String) -> Result<Router, &'static str> {
+pub fn router(
+    db: Db,
+    url: &str,
+    token: String,
+    restore_token: Option<String>,
+) -> Result<Router, &'static str> {
     let state = Service {
         db,
-        storage: Arc::new(Storage::new(url, token)?),
+        storage: Arc::new(Storage::new(url, token, restore_token)?),
         slots: Arc::new(Semaphore::new(4)),
     };
     Ok(Router::new()
+        .route("/v1/projects/backups", get(history::backups))
         .route("/v1/projects/{project}/plan", post(plan))
         .route(
             "/v1/projects/{project}/commit",
@@ -262,6 +358,20 @@ pub fn router(db: Db, url: &str, token: String) -> Result<Router, &'static str> 
         )
         .route("/v1/projects/{project}/pause", post(pause))
         .route("/v1/projects/{project}/status", get(status))
+        .route("/v1/projects/{project}/history", get(history::list))
+        .route(
+            "/v1/projects/{project}/revisions/{generation}",
+            get(history::restore),
+        )
         .fallback(|| async { ApiError::not_found() })
+        .layer(axum::middleware::map_response(
+            |mut response: Response| async move {
+                response.headers_mut().insert(
+                    header::CACHE_CONTROL,
+                    header::HeaderValue::from_static("no-store"),
+                );
+                response
+            },
+        ))
         .with_state(state))
 }

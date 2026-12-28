@@ -2,13 +2,21 @@
 
 States: `implemented` (code exists), `fixture-tested` (covered by tests with fixtures or fake executables), `live-tested` (exercised on the target Mac against the real runtime), `blocked` (needs an external action, named). Never mark a mocked path as live.
 
+## Project source recovery (2026-12-28)
+
+The Mac and CLI can discover the owner's backups, inspect history and
+restore a verified copy without enrolling it. The [local recovery rehearsal](verification/2026-12-28-project-recovery.md)
+uses a second Mac session. The worker limits outstanding servers across
+grants and supports control credential rotation. Physical device handoff,
+hosted storage, billing alerts and production rollback remain open.
+
 ## Project sync and private previews (2026-12-28)
 
 One Mac can back up a trusted project to a local Hub companion and opt into
 automatic previews. A separate worker restores the approved revision, runs
 the isolated build and checks private assistant discovery. The [pilot](verification/2026-12-28-project-sync-preview.md)
 live-tested one private preview, recovery and removal. A local provider
-fixture tested replacement. Hosted rollout, restore and phone status remain open.
+fixture tested replacement. Hosted rollout and phone status remain open.
 
 ## Private project deployments (2026-12-28)
 

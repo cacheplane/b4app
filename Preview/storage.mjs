@@ -1,5 +1,5 @@
-// Write-only on the Hub-facing socket. The preview worker uses its own
-// read-only credentials to reassemble a revision in a private directory.
+// The companion gets a separate, optional read credential for restores.
+// The worker still uses its own read-only credentials for isolated builds.
 import { createServer } from 'node:http'
 import { timingSafeEqual } from 'node:crypto'
 import {
@@ -59,20 +59,38 @@ export async function connectObjects(env = process.env) {
   check(versioning.Status === 'Enabled')
   return objectStore(client, bucket)
 }
-export function storageServer(store, token) {
-  check(/^[!-~]{32,4096}$/.test(required(token)))
-  const expected = Buffer.from('Bearer ' + token)
+function credential(value) {
+  check(/^[!-~]{32,4096}$/.test(required(value)))
+  return Buffer.from('Bearer ' + value)
+}
+
+export function storageServer(store, token, restoreToken) {
+  const write = credential(token)
+  const read = restoreToken === undefined ? null : credential(restoreToken)
+  check(restoreToken !== token)
   let active = 0
   const server = createServer(async (req, res) => {
     if (active >= 8) return res.writeHead(503).end()
     active++
     try {
+      res.setHeader('Cache-Control', 'no-store')
+      const expected = req.method === 'PUT' ? write : req.method === 'GET' ? read : null
+      check(expected && req.url.startsWith('/v1/objects/'))
       const given = Buffer.from(req.headers.authorization || '')
       check(given.length === expected.length && timingSafeEqual(given, expected))
-      check(req.method === 'PUT' && req.url.startsWith('/v1/objects/'))
       const parts = req.url.slice('/v1/objects/'.length).split('/')
       check(parts.length === 4)
       const key = objectKey(...parts)
+      if (req.method === 'GET') {
+        const bytes = await store.get(key)
+        check(bytes.length <= maxBytes && sha(bytes) === parts[3])
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': bytes.length,
+        })
+        res.end(bytes)
+        return
+      }
       const data = await bounded(req, maxBytes)
       check(parts[3] === sha(data))
       await store.put(key, data)
@@ -89,10 +107,11 @@ export function storageServer(store, token) {
 if (import.meta.main) {
   try {
     const store = await connectObjects()
-    storageServer(store, process.env.B4HUB_PROJECT_STORAGE_TOKEN).listen(
-      Number(process.env.B4_PREVIEW_STORAGE_PORT || 8082),
-      '127.0.0.1',
-    )
+    storageServer(
+      store,
+      process.env.B4HUB_PROJECT_STORAGE_TOKEN,
+      process.env.B4HUB_PROJECT_RESTORE_TOKEN,
+    ).listen(Number(process.env.B4_PREVIEW_STORAGE_PORT || 8082), '127.0.0.1')
   } catch {
     console.error(
       'Cannot start project storage. Check private versioned bucket and credential settings.',

@@ -237,6 +237,13 @@ public actor AccountManager {
     // Nothing is published: no client is connected before the socket opens, and the first one asks.
   }
 
+  /// Close the publication gate before clearing the current account. A restore may already
+  /// have its files staged while ending the session or removing the token is still pending.
+  private func detach(_ scope: AccountScope) {
+    scope.refuseNewWork()
+    slot.set(nil)
+  }
+
   /// Close the scope as the coordinator stops. The account stays signed in, and the managed servers
   /// keep running for the next start to adopt.
   public func shutdown() async {
@@ -245,7 +252,7 @@ public actor AccountManager {
     refresh?.cancel()
     refresh = nil
     if let scope = slot.get() {
-      slot.set(nil)
+      detach(scope)
       await scope.close(stoppingServers: false)
     }
     registry.close()
@@ -396,7 +403,7 @@ public actor AccountManager {
       }
       refresh?.cancel()
       refresh = nil
-      slot.set(nil)
+      detach(previous)
       // Adapter disposal can stall. Reuse the existing close bound without claiming its canceled
       // tasks joined; the already-drained gate needs no second wait. Preserve managed servers.
       migrationObserver?(.scopeCloseAwaitEntered, nil)
@@ -456,7 +463,7 @@ public actor AccountManager {
     // cannot write the link below, and its servers stay running for the new scope to adopt.
     if reopening, let previous, !migrationQuiesced {
       refresh?.cancel()
-      slot.set(nil)
+      detach(previous)
       await previous.close(stoppingServers: false)
     }
 
@@ -518,7 +525,7 @@ public actor AccountManager {
     // closes (servers included), and its token is forgotten.
     if let previous, !reopening {
       refresh?.cancel()
-      slot.set(nil)
+      detach(previous)
       let ended = await Self.endHubSession(of: previous, within: .seconds(3))
       await forgetToken(of: previous.account, deactivate: true, hubSessionLeftOpen: !ended)
       await Self.close(previous, within: Self.switchCloseBudget)
@@ -644,7 +651,7 @@ public actor AccountManager {
     refresh = nil
     // Commands see "signed out" from here on, not a closing store; the status says so once the scope
     // is closed and the token forgotten.
-    slot.set(nil)
+    detach(scope)
     await forgetToken(of: scope.account, deactivate: true, hubSessionLeftOpen: hubSessionLeftOpen)
     await Self.close(
       scope, stoppingServers: stoppingServers, drainTimeout: drainTimeout, serverBudget: serverBudget,
