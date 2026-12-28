@@ -534,6 +534,7 @@ struct LayoutApp: App {
             HStack(spacing: 0) {
               CardMotionMark(probe: motion).frame(width: 1, height: 1)
               CardMotionMark(probe: motion, firstRows: true).frame(width: 1, height: 1)
+              CardMotionMark(probe: motion, listShown: true).frame(width: 1, height: 1)
             }
           }
         }
@@ -762,6 +763,10 @@ struct LayoutApp: App {
     if screen == "states" {
       listen("raise-approval") { raiseApproval(false) }
       listen("raise-long-approval") { raiseApproval(true) }
+      listen("raise-drawn-late") {
+        buttons.drawsLate = "thread-5"
+        raiseApproval(true)
+      }
       listen("grow-then-raise") {
         motion.onceGrowing { raiseApproval(false) }
         mac.ask(long: true)

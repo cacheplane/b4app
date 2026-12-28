@@ -114,9 +114,11 @@ import UIKit
   }
 }
 
-/// How many rows the list had as it first came on the screen, before anything could tell it that it had.
+/// How many rows the list had as it first came on the screen, before anything could tell it that it had, and
+/// when it last came on the screen, which the app tells it in the turn of the main thread after that.
 enum FirstRows {
   private(set) static var count: Int?
+  private(set) static var shownAt: TimeInterval?
 
   static func watch() {
     let selector = #selector(UIView.didMoveToWindow)
@@ -126,6 +128,7 @@ enum FirstRows {
     let watched: @convention(block) (UICollectionView) -> Void = { list in
       original(list, selector)
       func rows() -> Int { (0..<list.numberOfSections).reduce(0) { $0 + list.numberOfItems(inSection: $1) } }
+      if list.window != nil { shownAt = ProcessInfo.processInfo.systemUptime }
       if list.window != nil, count == nil { count = rows() }
     }
     class_replaceMethod(
@@ -134,14 +137,18 @@ enum FirstRows {
 }
 
 /// The probe's log as an accessibility element (`fixture.card-motion`), and the first rows as another
-/// (`fixture.first-rows`). Views of their own, which give their values only when they are asked for: drawing
+/// (`fixture.first-rows`, and `fixture.list-shown` in milliseconds). Views of their own, which give their values only when they are asked for: drawing
 /// the log would take time from the frames it is about.
 struct CardMotionMark: UIViewRepresentable {
   let probe: CardMotionProbe
   var firstRows = false
+  var listShown = false
 
   func makeUIView(context: Context) -> Mark {
     if firstRows { return Mark("fixture.first-rows") { FirstRows.count.map(String.init) ?? "" } }
+    if listShown {
+      return Mark("fixture.list-shown") { FirstRows.shownAt.map { "\(Int($0 * 1000))" } ?? "" }
+    }
     probe.start()
     return Mark("fixture.card-motion") { [probe] in probe.log.joined(separator: "\n") }
   }

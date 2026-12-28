@@ -230,7 +230,15 @@ nonisolated final class CountedTransport: LocalThreadTransport {
   /// One line for each change: milliseconds, the thread's id, the state, and the button's title.
   private(set) var log: [String] = []
 
+  /// The thread whose new card holds the main thread for a quarter of a second as it is first laid out, before
+  /// anything of it is on the screen.
+  var drawsLate: String?
+
   func note(threadId: String, title: String, frame: CGRect, enabled: Bool) {
+    if threadId == drawsLate {
+      drawsLate = nil
+      Thread.sleep(forTimeInterval: 0.25)
+    }
     let index = buttons.firstIndex { $0.threadId == threadId && $0.title == title }
     guard !frame.isNull else {
       guard let index else { return }

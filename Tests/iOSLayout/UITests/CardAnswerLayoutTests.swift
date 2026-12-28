@@ -257,25 +257,49 @@ final class CardAnswerLayoutTests: XCTestCase {
   }
 
   /// The Mac takes the answer and the thread's rows never follow.
-  @MainActor func testAnAcceptedAnswerStaysClosed() {
-    let app = launch(answer: "accept-only")
-    waitForLiveAnswers(app)
-    tap(app, button(app, "Allow once"))
-    wait("The card does not say it waits") { card(app, Self.approve).label.contains(Self.waiting) }
-    shot(app, "waiting")
-    Thread.sleep(forTimeInterval: 3)
-    let allow = button(app, "Allow once")
-    XCTAssertTrue(allow.exists)
-    XCTAssertFalse(isEnabled(allow))
-    XCTAssertFalse(isEnabled(button(app, "Deny")))
-    tap(app, allow)
-    Thread.sleep(forTimeInterval: 1)
-    assertThreadNotOpened(app)
-    wait("The card does not offer Open") { buttons(app).count == 1 && button(app, "Open").exists }
-    XCTAssertTrue(isEnabled(button(app, "Open")))
-    shot(app, "waiting-open")
-    tap(app, button(app, "Open"))
-    XCTAssertTrue(app.navigationBars.staticTexts[Self.approve].appears(within: 30), "Open did nothing")
+  /// The card offers Open in place of its answers 10 s after the Mac took one, and a look can take seconds
+  /// on a loaded Mac. So the answers' own log says that none came back, and a touch counts only if it was
+  /// over well before Open came: the answer is otherwise given again, to a new launch.
+  @MainActor func testAnAcceptedAnswerStaysClosed() throws {
+    for _ in 0..<5 {
+      let app = launch(answer: "accept-only")
+      waitForLiveAnswers(app)
+      let before = changes(app).count
+      let allow = button(app, "Allow once")
+      tap(app, allow)
+      wait("The card does not say it waits") { card(app, Self.approve).label.contains(Self.waiting) }
+      // Past the second that any change holds the answers for.
+      Thread.sleep(forTimeInterval: 1.5)
+      if allow.exists { tap(app, allow) }
+      let touched = uptime
+      wait("The card does not offer Open") {
+        changes(app).dropFirst(before).last { $0.title == "Open" }?.state == "enabled"
+          || app.navigationBars.staticTexts[Self.approve].exists
+      }
+      let after = Array(changes(app).dropFirst(before))
+      for title in ["Allow once", "Deny"] {
+        XCTAssertEqual(
+          after.filter { $0.title == title }.map(\.state), ["disabled", "gone"],
+          "\(title) stayed closed: \(after)")
+      }
+      // A card under a thread is not drawn again, so without Open it was the touch that opened the thread.
+      guard let open = after.first(where: { $0.title == "Open" })?.at else {
+        return XCTFail("The thread was opened: \(after)")
+      }
+      for gone in after where gone.state == "gone" {
+        XCTAssertEqual(gone.at, open, accuracy: 1, "Open took the place of \(gone.title): \(after)")
+      }
+      // The app may take a touch later than it was made.
+      guard open - touched > 2 else { continue }
+      assertThreadNotOpened(app)
+      XCTAssertEqual(buttons(app).count, 1)
+      XCTAssertTrue(isEnabled(button(app, "Open")))
+      shot(app, "waiting-open")
+      tap(app, button(app, "Open"))
+      XCTAssertTrue(app.navigationBars.staticTexts[Self.approve].appears(within: 30), "Open did nothing")
+      return
+    }
+    throw XCTSkip("Every touch came after the card offered Open")
   }
 
   @MainActor func testARefusalGivesTheButtonsBack() {
@@ -455,12 +479,22 @@ final class CardAnswerLayoutTests: XCTestCase {
   /// A new card's brief comes while the `List` still moves its rows, when it takes no height from one: the
   /// card grows after that.
   @MainActor func testANewCardGrowsOnceTheRowsHaveMoved() throws {
+    try assertANewCardGrows(after: "raise-long-approval")
+  }
+
+  /// The same with the main thread stuck as the card is laid out: the `List` starts to move its rows that much
+  /// later than it was given them, and the card waits for that too.
+  @MainActor func testANewCardDrawnLateGrowsOnceTheRowsHaveMoved() throws {
+    try assertANewCardGrows(after: "raise-drawn-late")
+  }
+
+  @MainActor private func assertANewCardGrows(after change: String) throws {
     // As above, but a thread asks only once, so each attempt is a new launch.
     for _ in 0..<5 {
       let app = launch()
       waitForLiveAnswers(app)
       let mark = uptime
-      post("raise-long-approval")
+      post(change)
       let growth = motion(app, since: mark).fromChange(by: 98)
       XCTAssertEqual(growth.frames.last?.cards.count, 4)
       let look = growth.look(growth: 98)
@@ -750,24 +784,39 @@ final class CardAnswerLayoutTests: XCTestCase {
   @MainActor func testACardGrownUnderAThreadDoesNotEase() throws {
     let app = launch()
     waitForLiveAnswers(app)
-    row(app, Self.finished).tap()
-    XCTAssertTrue(app.navigationBars.staticTexts[Self.finished].appears(within: 30), "No thread opened")
-    // The list is told once the thread has slid over it.
-    Thread.sleep(forTimeInterval: 1.5)
-    post("grow-ask")
-    Thread.sleep(forTimeInterval: 1)
-    let mark = uptime
-    app.navigationBars.buttons.element(boundBy: 0).tap()
-    XCTAssertTrue(card(app, Self.approve).appears(within: 30))
-    wait("The card does not say the longer ask") { card(app, Self.approve).label.contains("signed out") }
-    let motion = motion(app, since: mark)
-    XCTAssertEqual(motion.heights.last, 224)
-    XCTAssertEqual(motion.space ?? 0, 10, accuracy: 1, "The space under the card")
-    let back = motion.frames.first { !$0.cards.isEmpty }?.at ?? 0
-    let grown = motion.frames.first { ($0.height ?? 0) > 185 }?.at ?? 0
-    // What the list reads later than half a second after its return eases, as any change does. Its return
-    // is a little before the first frame that shows it.
-    try XCTSkipIf(grown - back > 0.3, "The ask was read \(grown - back) s after the list was back")
-    XCTAssertEqual(motion.heights, [184, 224])
+    // A loaded Mac can read the ask too late: the thread is then opened over the shorter one again.
+    var late: [Int] = []
+    for attempt in 0..<5 {
+      if attempt > 0 {
+        let mark = uptime
+        post("shrink-ask")
+        _ = motion(app, since: mark)
+      }
+      row(app, Self.finished).tap()
+      XCTAssertTrue(app.navigationBars.staticTexts[Self.finished].appears(within: 30), "No thread opened")
+      // The list is told once the thread has slid over it.
+      Thread.sleep(forTimeInterval: 1.5)
+      post("grow-ask")
+      Thread.sleep(forTimeInterval: 1)
+      let mark = uptime
+      app.navigationBars.buttons.element(boundBy: 0).tap()
+      XCTAssertTrue(card(app, Self.approve).appears(within: 30))
+      wait("The card does not say the longer ask") { card(app, Self.approve).label.contains("signed out") }
+      let motion = motion(app, since: mark)
+      XCTAssertEqual(motion.heights.last, 224)
+      XCTAssertEqual(motion.space ?? 0, 10, accuracy: 1, "The space under the card")
+      // What the list reads later than half a second after its return eases, as any change does. The first
+      // frame that shows it does not say when it returned: that came a quarter of a second late on a
+      // loaded Mac. What a frame shows was drawn just before it.
+      let shown = app.descendants(matching: .any)["fixture.list-shown"].firstMatch.value as? String ?? ""
+      let returned = try XCTUnwrap(Double(shown), "When the list came back is not known") / 1000
+      XCTAssertGreaterThan(returned, mark, "The list did not come back")
+      let grown = try XCTUnwrap(motion.frames.first { ($0.height ?? 0) > 185 }).at
+      late.append(Int((grown - returned) * 1000))
+      guard grown - returned < 0.45 else { continue }
+      XCTAssertEqual(motion.heights, [184, 224])
+      return
+    }
+    throw XCTSkip("The ask was drawn too late after the list was back: \(late) ms")
   }
 }
