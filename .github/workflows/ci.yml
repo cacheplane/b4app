@@ -8,7 +8,7 @@ on:
   merge_group:
 
 # A newer push to a pull request cancels its older run; a push to main never cancels the one before
-# it, which saves the build caches at its end (D-244).
+# it, which publishes clean build caches (D-244, D-388).
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
@@ -124,9 +124,9 @@ jobs:
       - name: Launch Services script tests
         run: bats Scripts/tests
 
-  # Build caches (D-244). A push to main builds from clean, runs everything, and only then saves its
-  # build output under its commit; pull requests and merge groups restore the newest of main's and
-  # never save, so a stale cache can touch only those runs and main is proven from clean every merge.
+  # A push to main always builds from clean and runs all suites. SwiftPM saves
+  # after the test build and database smoke check (D-388), Xcode after its
+  # suites pass (D-244). PRs and merge groups only restore main's output.
   # Scripts/restore_mtimes.py sets each file's time from its content first: a checkout gives every
   # file the checkout's time, which would make a restored build rebuild everything.
   # The SwiftPM key carries a version (`v2`): bump it when a restored build links stale objects. Adding
@@ -197,6 +197,18 @@ jobs:
         env:
           B4APP_TEST_POSTGRES_DIR: ${{ runner.temp }}/pg
         run: python3 Scripts/ci_resources.py Swift-test-build swift test --filter 'AccountRegistryTests/aLedgerIsCreatedOnlyWhenMissing'
+      # The clean test bundle linked and the database smoke test passed. Publish
+      # before the long suite so a later test failure cannot strand PRs on an
+      # older module graph. Cache service errors must never skip the suite.
+      - name: Save the SwiftPM build
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .build
+            ~/Library/Caches/org.swift.swiftpm
+          key: spm-v9-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
       # The parser's and the code colouring's linearity checks (ParserTimingTests,
       # CodeColouringTimingTests) compare CPU times, so they run only with
       # B4APP_TIMING, in a process of their own after the others, with no other test running.
@@ -210,14 +222,6 @@ jobs:
         env:
           B4APP_TEST_POSTGRES_DIR: ${{ runner.temp }}/pg
         run: python3 Scripts/ci_resources.py Swift-tests ./Scripts/test-swift.sh --ci
-      - name: Save the SwiftPM build
-        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            .build
-            ~/Library/Caches/org.swift.swiftpm
-          key: spm-v9-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
 
   # Share one Mac and one package checkout across the debug builds and recovery suite.
   # Separate DerivedData keeps each project's incremental state independent. Both together

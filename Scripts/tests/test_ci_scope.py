@@ -242,6 +242,20 @@ class WorkflowTests(unittest.TestCase):
         text = (Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml").read_text()
         self.assertIn("  cancel-in-progress: ${{ github.event_name != 'push' }}\n", text)
 
+    def test_swift_cache_contains_a_clean_test_build_before_the_suite_runs(self):
+        job = self.jobs["package"]
+        start = job.index("      - &start-postgres")
+        save = job.index("      - name: Save the SwiftPM build")
+        tests = job.index("      - &swift-tests")
+        self.assertLess(start, save)
+        self.assertLess(save, tests)
+        self.assertIn("Swift-test-build swift test --filter", job[start:save])
+        self.assertIn("if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'",
+                      job[save:tests])
+        self.assertIn("continue-on-error: true", job[save:tests])
+        self.assertIn("Swift-tests ./Scripts/test-swift.sh --ci", job[tests:])
+        self.assertNotIn("continue-on-error", job[tests:])
+
     def test_build_caches_are_saved_from_main_only(self):
         for name in ["package", "app-builds", "ios-layout"]:
             job = self.jobs[name]
