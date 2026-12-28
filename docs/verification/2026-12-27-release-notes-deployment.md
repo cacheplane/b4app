@@ -20,8 +20,10 @@ was absent. Only the single-agent build qualified for the Release Notes
 hosted check. We generated both projects from the framework's synthetic
 fixtures following the [operator guide](../langsmith-deployment.md).
 
-**Local checks.** The focused Swift run passed 163 tests across 18 suites,
-plus the two opt-in project builds. Tests include refusing untrusted code,
+**Local checks.** The focused Swift run discovered 163 tests across 18
+suites. All 161 enabled tests passed. The two opt-in tests ran separately
+to build both projects and render the Mac components. The checks cover
+refusing untrusted code,
 changed selection, new and nested paths, output collision, symlinks,
 timeout, cancellation during a build, account changes, key isolation,
 marker substitution, tool arguments, draft mismatch and access denials.
