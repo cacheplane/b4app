@@ -419,9 +419,15 @@
       try screen.scroll(by: 150 - (try #require(heading()).maxY + 16) - (150 - shows))
       try await screen.until("a few frames", 0.3)
       let button = try #require(allows()[0].frame)
+      let changed = ContinuousClock.now
       store.error = "It failed."
-      try await screen.until("the hold is over", 1.4)
-      #expect(allows()[1].enabled)
+      // The hold starts when the cards redraw. A busy main actor can defer that first frame.
+      try await screen.until("the error is present") { screen.has("recovery-message") }
+      try await screen.until("the second approval is live again") {
+        let buttons = allows()
+        return buttons.count == 2 && buttons[1].enabled
+      }
+      #expect(ContinuousClock.now - changed >= .seconds(1))
       #expect(try #require(heading()).maxY + 16 <= 150.5, "The second from its top, not \(heading() as Any)")
       let under = allows().filter { $0.frame?.intersects(button) == true }
       #expect(under.isEmpty, "Nothing that answers is under the same point")
