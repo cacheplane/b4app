@@ -374,7 +374,7 @@ private struct ThreadDock: View {
     let docked = DockedCards(
       model: model, thread: detail.thread, requests: RuntimeRequestList.docked(detail.requests))
     ThreadControls(
-      prioritizingRecovery: model.lastError != nil
+      prioritizingRecovery: !model.drawsThreadCard && model.lastError != nil
         && !Remediation.coveredByContinuity(model.lastFailure, continuity: detail.thread.continuity)
     ) {
       #if os(iOS)
@@ -382,7 +382,6 @@ private struct ThreadDock: View {
         ComposerView(model: model, detail: detail, frozenDraft: frozenDraft, docked: docked)
       #else
         if model.drawsThreadCard {
-          if detail.thread.continuity != .available { ContinuityBanner(model: model, thread: detail.thread) }
           ThreadCardView(model: model, detail: detail)
         } else {
           docked
@@ -499,15 +498,21 @@ struct ContinuityBanner: View {
   }
 
   private var explanation: String {
+    ContinuityWords.explanation(thread, nowAs: model.connection(id: thread.connectionId)?.nativeScope)
+  }
+}
+
+/// Why a thread is no longer the runtime's, or the account's, to go on with.
+enum ContinuityWords {
+  static func explanation(_ thread: ConversationThread, nowAs scope: String?) -> String {
     switch thread.continuity {
     case .available: return ""
     case .missing:
       return
         "The runtime no longer has this thread's native session. The cached transcript stays; nothing was re-sent."
     case .identityChanged:
-      let now = model.connection(id: thread.connectionId)?.nativeScope ?? "another identity"
       return
-        "This thread was created under \(thread.nativeScope); the connection is now \(now). Old threads are never retargeted to a different account or server."
+        "This thread was created under \(thread.nativeScope); the connection is now \(scope ?? "another identity"). Old threads are never retargeted to a different account or server."
     }
   }
 }

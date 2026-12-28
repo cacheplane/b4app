@@ -29,12 +29,14 @@ import WorkspaceProtocol
         case .step(.working): mark = "*"
         case .step(.bar): mark = "-"
         case .step: mark = "o"
+        case .problem: mark = "x"
         }
         return "\(mark) \(step.text)"
       case .earlier(let earlier): return "+ \(earlier.text)"
       case .work(let entry): return "| \(entry.id)"
       case .doing(let doing): return "  \(doing.text)"
       case .request(let request): return "! \(request.title)"
+      case .problem(let problem): return "# \(problem.title)"
       }
     }
   }
@@ -291,9 +293,13 @@ import WorkspaceProtocol
     let turn = F.turn("t1", .reconciling)
     #expect(
       drawn(made([turn], F.working)) == [
-        "✓ Find the slow query", "✓ Add an index", "o Run the sync tests", ". Compare the timings",
+        "✓ Find the slow query", "✓ Add an index", "o Run the sync tests",
+        "# Lost contact with Codex", ". Compare the timings",
       ])
-    #expect(drawn(made([turn], [F.user(), F.runs("c1", status: "inProgress")])) == ["o Outcome unknown"])
+    #expect(
+      drawn(made([turn], [F.user(), F.runs("c1", status: "inProgress")])) == [
+        "o Lost contact with Codex", "# Lost contact with Codex",
+      ])
   }
 
   @Test func commandsAreNamedPlainly() {

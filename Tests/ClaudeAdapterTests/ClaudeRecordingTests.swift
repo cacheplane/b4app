@@ -82,6 +82,17 @@ import WorkspaceProtocol
     #expect(failure(nil) == nil)
   }
 
+  @Test func aRetrySaysWhy() {
+    func cause(_ fields: String) -> String? {
+      var t = tracker()
+      return run(&t, #"{"type":"system","subtype":"api_retry","attempt":1,\#(fields),"session_id":"s1"}"#)
+        .first { $0.kind == .adapterError }?.payload["turnFailure"]?.stringValue
+    }
+    #expect(cause(#""error":"unknown","error_status":null"#) == "connection")
+    #expect(cause(#""error":"server_error","error_status":529"#) == "provider_busy")
+    #expect(cause(#""error":"rate_limit","error_status":429"#) == "rate_limit")
+  }
+
   /// A plan's limit and a short burst are the same error; the plan's own state tells them apart.
   @Test func aRateLimitIsThePlansOnlyWhenThePlanRefuses() {
     #expect(failure("rate_limit") == "rate_limit")

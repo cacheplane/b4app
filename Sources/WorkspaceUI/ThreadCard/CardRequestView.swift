@@ -93,7 +93,7 @@
   }
 
   /// Buttons in a line, or under one another where they leave no room.
-  private struct AnswerButtons<Content: View>: View {
+  struct AnswerButtons<Content: View>: View {
     @ViewBuilder var content: () -> Content
 
     var body: some View {
@@ -186,10 +186,10 @@
         } else {
           line.accessibilityIdentifier("card-file")
         }
-        if let to = file.movedTo {
-          Text("Moves to \(to)").font(LLAFont.small).foregroundStyle(LLA.Color.muted)
+        if let what = file.isDeleted ? "Deletes the file" : file.movedTo.map({ "Moves to \($0)" }) {
+          Text(what).font(LLAFont.small).foregroundStyle(LLA.Color.muted)
             .fixedSize(horizontal: false, vertical: true)
-            .accessibilityIdentifier("card-file-moves")
+            .accessibilityIdentifier("card-file-note")
         }
         if open, let diff = file.diff { StepOutputBlock(text: diff, copyLabel: "Copy diff") }
       }

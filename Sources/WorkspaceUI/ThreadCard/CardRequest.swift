@@ -111,6 +111,7 @@ struct FileChange: Equatable, Sendable {
   var path: String
   /// Where a file that is moved goes.
   var movedTo: String? = nil
+  var isDeleted = false
   var diff: String?
   var added = 0
   var removed = 0
@@ -144,6 +145,7 @@ struct FileChange: Equatable, Sendable {
       var file = FileChange(
         path: path, diff: change["diff"]?.stringValue, isWhole: kind == "add" || kind == "delete",
         isRemoval: kind == "delete")
+      file.isDeleted = kind == "delete"
       file.movedTo = change["kind"]?["move_path"]?.stringValue
       return file
     }
@@ -156,6 +158,7 @@ struct FileChange: Equatable, Sendable {
       var file = FileChange(
         path: path, diff: (change["unified_diff"] ?? change["content"])?.stringValue,
         isWhole: kind == "add" || kind == "delete", isRemoval: kind == "delete")
+      file.isDeleted = kind == "delete"
       file.movedTo = change["move_path"]?.stringValue
       return file
     }
@@ -281,9 +284,9 @@ extension CardRequest {
     var card = CardRequest(id: request.id, title: "", ask: .tool(nil))
     card.buttons = choices.choices.map(Button.init)
     // Claude's own words for a command, and why it has to ask: both.
-    let why = text(details?["decisionReason"])
+    let why = text(details?["decisionReason"]).flatMap { $0 == Self.plainAsk ? nil : $0 }
     card.reason = text(details?["reason"]) ?? why
-    if let why, why != card.reason, why != Self.plainAsk { card.notes.append(why) }
+    if let why, why != card.reason { card.notes.append(why) }
     let tool = text(details?["toolName"]) ?? ""
     if tool == "ExitPlanMode" {
       card.title = "Go ahead with this plan?"
@@ -308,7 +311,8 @@ extension CardRequest {
         card.notes.append("Runs outside the sandbox.")
       }
       if let folder = text(details?["cwd"]), !isSame(folder, context.folder) {
-        card.notes.append("Runs in \(folder)")
+        // Input goes to a terminal that may have changed its folder since.
+        card.notes.append(isTyped ? "The terminal was started in \(folder)" : "Runs in \(folder)")
       }
       if let host { card.notes.append("It wants to reach \(host).") }
     } else if request.kind == .commandApproval, let host {

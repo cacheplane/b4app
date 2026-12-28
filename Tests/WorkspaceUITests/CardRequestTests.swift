@@ -58,6 +58,11 @@ import WorkspaceProtocol
             "input": .object(input),
           ]))
     }
+    let alone = made(
+      F.request(
+        kind: .toolPermission,
+        ["toolName": "Bash", "command": "make", "decisionReason": "This command requires approval"]))
+    #expect(alone.reason == nil && alone.notes == [])
     let plain = bash("This command requires approval")
     #expect(plain.reason == "Build it" && plain.notes == [])
     let out = bash("It writes outside the folder.", ["dangerouslyDisableSandbox": true])
@@ -71,6 +76,10 @@ import WorkspaceProtocol
         F.request(kind: .commandApproval, command.merging(["kind": "writeStdin"]) { $1 }))
       #expect(card.title == "Type into a running terminal" && card.saysTitle)
     }
+    // Its folder may be another by now.
+    let elsewhere = made(
+      F.request(kind: .commandApproval, ["command": "ls", "kind": "writeStdin", "cwd": "/tmp"]))
+    #expect(elsewhere.notes == ["The terminal was started in /tmp"])
   }
 
   /// Another tool's "command" is not run here, and where it goes is in the rest of its input.
@@ -133,6 +142,7 @@ import WorkspaceProtocol
     #expect(card.title == "Change 3 files")
     #expect(files.map(\.path) == ["Sources/a.swift", "/tmp/b.sql", "c.txt"])
     #expect(files.map(\.counts) == ["+2 −1", "+3", "−1"])
+    #expect(files.map(\.isDeleted) == [false, false, true])
     #expect(card.notes == ["It may then change anything in /tmp until this session ends."])
     // Neither the item nor the request has them.
     let bare = made(F.request(kind: .fileChangeApproval, ["itemId": "n-f1"]))
@@ -145,11 +155,13 @@ import WorkspaceProtocol
           "callId": "x",
           "fileChanges": [
             "/work/app/n.txt": ["type": "add", "content": "one\ntwo\n"],
+            "y.txt": ["type": "delete", "content": "gone\n"],
             "z.txt": ["type": "update", "unified_diff": "@@ -1 +1 @@\n-a\n+b\n"],
           ],
         ]))
     guard case .files(let list) = older.ask else { Issue.record("no files"); return }
-    #expect(list.map(\.path) == ["n.txt", "z.txt"] && list.map(\.counts) == ["+2", "+1 −1"])
+    #expect(list.map(\.path) == ["n.txt", "y.txt", "z.txt"] && list.map(\.counts) == ["+2", "−1", "+1 −1"])
+    #expect(list.map(\.isDeleted) == [false, true, false])
   }
 
   @Test func claudesEditsAreFilesToo() {

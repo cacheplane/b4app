@@ -428,7 +428,16 @@ struct ComposerView: View {
   // MARK: Above the field
 
   /// What the field cannot say itself: an error, the phone's relay, why nothing can be sent, the running turn.
+  /// The Mac's card says all but the phone's part (`CardProblem`).
   @ViewBuilder private var notices: some View {
+    if model.drawsThreadCard {
+      relayLines
+    } else {
+      ownNotices
+    }
+  }
+
+  @ViewBuilder private var ownNotices: some View {
     if let error = shownError {
       ThreadErrorNotice(error: error, failure: model.lastFailure, remedy: model.remediation) { action in
         Task { await model.perform(action) }
@@ -455,8 +464,7 @@ struct ComposerView: View {
           .padding(.horizontal, Self.textLeading)
       }
     }
-    // The card says what a turn is doing; what to do about one whose outcome is unknown is still said here.
-    if let turn = activeTurn, !model.drawsThreadCard || turn.status == .reconciling { turnRow(turn) }
+    if let turn = activeTurn { turnRow(turn) }
   }
 
   #if os(iOS)

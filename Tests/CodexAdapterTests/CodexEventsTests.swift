@@ -106,6 +106,15 @@ private let turnStream = """
     #expect(interrupted[0].payload["turnFailure"] == nil)
   }
 
+  /// One it tries again after says why, in our words.
+  @Test func anErrorItTriesAgainAfterSaysWhy() {
+    let retry = events(
+      #"{"method":"error","params":{"threadId":"t","turnId":"u","willRetry":true,"error":{"message":"stream lost","codexErrorInfo":{"responseStreamDisconnected":{"httpStatusCode":null}}}}}"#
+    )
+    #expect(retry[0].kind == .adapterError && retry[0].payload["willRetry"]?.boolValue == true)
+    #expect(retry[0].payload["turnFailure"]?.stringValue == "connection")
+  }
+
   /// One error code covers a usage limit, a rate limit and a bill; the cause tells them apart.
   @Test func aFailuresCauseIsFinerThanItsCode() {
     let causes: [(JSONValue, TurnFailure?)] = [

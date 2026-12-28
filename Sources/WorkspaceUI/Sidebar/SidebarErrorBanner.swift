@@ -5,7 +5,25 @@ extension WorkspaceModel {
   /// composer (or in place of the transcript). No thread, or one still loading, prints nothing.
   var detailShowsError: Bool {
     guard let id = selectedThreadId, threads.contains(where: { $0.id == id }) else { return false }
-    return !detailLoading
+    return !detailLoading && cardSaysError
+  }
+
+  /// The Mac's card says one thing at a time, so a standing problem or a request can keep an error out of it.
+  private var cardSaysError: Bool {
+    #if os(macOS)
+      guard drawsThreadCard, let detail, detail.thread.id == selectedThreadId else { return true }
+      let card = WorkCard.of(detail, asking: asking(in: detail.thread))
+      return CardProblem.isErrorSaid(
+        card?.problem, isAsked: card?.asked?.isBlocking == true, in: detail, facts: cardFacts(detail.thread))
+    #else
+      return true
+    #endif
+  }
+
+  /// The open thread's card has no room for the last error. While the list is hidden the thread's column says it.
+  var openThreadLeavesErrorOut: Bool {
+    guard let id = selectedThreadId, detail?.thread.id == id, !detailLoading else { return false }
+    return sidebarError() != nil
   }
 
   /// The failure the list prints where the action happened: an environment or thread action failed and

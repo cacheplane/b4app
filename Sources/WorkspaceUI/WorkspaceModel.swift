@@ -185,10 +185,15 @@ public final class WorkspaceModel {
   /// sidebar shows per-thread state without opening each thread (spec 3.1).
   public private(set) var activeTurns: [String: Turn] = [:]
   public var lastError: String? {
-    didSet { if lastError == nil { lastFailure = nil } }
+    didSet { if lastError == nil { (lastFailure, failedTurnId) = (nil, nil) } }
   }
   /// The typed error behind `lastError`, when the failure came from the coordinator.
   public private(set) var lastFailure: WorkspaceError?
+  /// The turn that `lastError` ended, when it is one's: the Mac thread's line says it then.
+  private(set) var failedTurnId: String?
+  /// The threads whose runtime is trying again by itself, each with why, until its work moves on. Only for the
+  /// Mac thread's card (`drawsThreadCard`); elsewhere such an error stays until it is dismissed.
+  private(set) var retrying: [String: TurnFailure?] = [:]
   public var composerText = "" {
     didSet {
       if composerText != oldValue, !restoringDraft {
@@ -2509,7 +2514,7 @@ public final class WorkspaceModel {
   /// Nothing was sent. An earlier failure goes first: its words and its fix are shown in place of
   /// `lastError`'s while it stands.
   private func sayNotConnected() {
-    lastFailure = nil
+    (lastFailure, failedTurnId) = (nil, nil)
     lastError = "Coordinator is not connected."
   }
 
@@ -2525,7 +2530,8 @@ public final class WorkspaceModel {
       lastError = nil
       return value
     } catch {
-      lastFailure = WorkspaceError.from(error)
+      let failure = WorkspaceError.from(error)
+      (lastFailure, failedTurnId) = (failure, SendRules.failedTurn(of: failure))
       lastError = Self.describe(error)
       return nil
     }
@@ -2745,6 +2751,7 @@ public final class WorkspaceModel {
   }
 
   private func applyToDetail(_ event: AdapterEvent) {
+    if drawsThreadCard, noteRetry(event) { return }
     guard var current = detail, event.threadId == current.thread.id else { return }
     if let spoken = Announcement.of(event), announced.insert(spoken.key).inserted { announce(spoken.text) }
     switch event.kind {
@@ -2793,12 +2800,32 @@ public final class WorkspaceModel {
       let message = event.payload["message"]?.stringValue ?? "The runtime reported an error."
       let code = event.payload["errorCode"]?.stringValue.flatMap(ErrorCode.init(rawValue:)) ?? .internalError
       lastFailure = WorkspaceError(code, message, details: ["nativeMessage": .string(message)])
+      // A stop that failed, and a warning about how the account pays, are not how the turn ends.
+      let isTurns = event.payload["backgroundTaskId"] == nil && code != .authModeConflict
+      failedTurnId = isTurns ? event.turnId : nil
       lastError = message
     default:
       break
     }
     detail = current
     prunePendingSends()
+  }
+
+  /// Keeps that a thread's runtime is trying again, until something else of its work arrives. True for an event
+  /// that says nothing more.
+  private func noteRetry(_ event: AdapterEvent) -> Bool {
+    guard let id = event.threadId else { return false }
+    switch event.kind {
+    case .adapterError where event.payload["willRetry"]?.boolValue == true:
+      retrying[id] = .some(
+        event.payload[TurnFailure.payloadKey]?.stringValue.flatMap(TurnFailure.init(rawValue:)))
+      return true
+    case .turnAcknowledged, .messageStarted, .messageDelta, .messageCompleted, .toolStarted, .toolCompleted,
+      .toolOutputDelta, .runtimeRequestOpened, .turnFinished, .adapterError:
+      if retrying[id] != nil { retrying[id] = nil }
+    default: break
+    }
+    return false
   }
 
   /// The streams of the open thread, as `detail` changes from `old` to `new`: another thread (or none)
@@ -2834,6 +2861,7 @@ public final class WorkspaceModel {
     requestTargetRevisions = [:]
     forgetBriefs()
     ownSendCounts = [:]
+    retrying = [:]
     remoteDraftTask?.cancel()
     remoteDraftTask = nil
     draftReadsOwed.removeAll()
