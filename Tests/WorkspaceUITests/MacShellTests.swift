@@ -163,15 +163,19 @@
       let search = try #require(window.frame("command-center"))
       #expect(abs(search.midX - middle.midX) <= 0.5, "search \(search), column \(middle)")
       #expect(abs(search.midY - TopRow.height / 2) <= 0.5)
-      // As wide as the row's numbers give it, and clear of every button beside it.
+      // As wide as the row's numbers give it, and clear of every button beside it. The hidden list's toggle
+      // is its count: the fixture has threads that wait.
+      let toggle = try #require(window.frame("sidebar-toggle")).width
+      #expect((toggle > 28) == !left)
       let expected = TopRow.searchWidth(
-        middle: middle.width, leading: TopRow.leading(leftShown: left, fullScreen: false),
+        middle: middle.width,
+        leading: TopRow.leading(leftShown: left, fullScreen: false, toggle: toggle),
         trailing: TopRow.trailing(rightShown: right && width != 900, toggle: 28))
       #expect(abs(search.width - expected) <= 0.5)
       for id in ["sidebar-toggle", "inspector-toggle"] {
         let button = try #require(window.frame(id), "no \(id)")
         #expect(!button.intersects(search), "\(id) \(button), search \(search)")
-        #expect(button.size == CGSize(width: 28, height: 28), "\(id)")
+        #expect(button.height == 28 && (button.width == 28 || id == "sidebar-toggle" && !left), "\(id)")
         #expect(abs(button.midY - TopRow.height / 2) <= 0.5, "\(id)")
       }
       await model.disconnect()
@@ -265,6 +269,59 @@
       await model.disconnect()
     }
 
+    /// The fixture's cards: a question, `asks`, and a failure, `failed`.
+    @Test func theHiddenSidebarsToggleCountsTheOtherThreadsThatWait() async throws {
+      let transport = ScriptedTransport()
+      let model = try await ListFixture.model(transport, extra: [ListFixture.approving])
+      transport.setRead(
+        ThreadRead.Result(thread: ListFixture.approving, turns: [], items: [], requests: []))
+      open(left: false, right: false, in: model)
+      let window = Window(model)
+      defer { window.close() }
+      try await window.until("the hidden sidebar", left: false, right: false)
+      func says() -> String? { window.screen.element("sidebar-toggle")?.value }
+      #expect(says() == "Approve the deploy needs your approval, and 2 more")
+      #expect(window.screen.label("sidebar-toggle") == "Show Sidebar")
+      // The open thread does not count itself.
+      await model.openThread(id: "approving")
+      #expect(model.selectedThreadId == "approving")
+      try await window.screen.until("the open thread left out") {
+        says() == "Approve the migration run needs your reply, and 1 more"
+      }
+      // Nor does a card the owner hid, and at none it is the plain toggle.
+      for id in ["asks", "failed"] { model.dismissCard(try #require(model.threads.first { $0.id == id })) }
+      try await window.screen.until("the plain toggle") {
+        (says() ?? "").isEmpty && window.frame("sidebar-toggle")?.width == 28
+      }
+      // While the list shows it says nothing of them.
+      model.showCard("asks")
+      try await window.screen.until("the count again") {
+        says() == "Approve the migration run needs your reply"
+      }
+      try window.press("sidebar-toggle")
+      try await window.until("the sidebar", left: true, right: false)
+      #expect((says() ?? "").isEmpty && window.frame("sidebar-toggle")?.width == 28)
+      await model.disconnect()
+    }
+
+    @Test func pressingTheCountLetsGoOfThePressedTile() async throws {
+      let model = try await ListFixture.model()
+      let window = Window(model)
+      defer { window.close() }
+      func rows() -> Int { window.screen.elements.filter { $0.identifier == "thread-row" }.count }
+      func cards() -> Int { window.screen.elements.filter { $0.identifier == "thread-card" }.count }
+      try await window.screen.until("the list") { rows() > 2 && cards() == 2 }
+      try window.press("sidebar-tile-working")
+      try await window.screen.until("the filtered list") { rows() == 2 && cards() == 0 }
+      try window.press("sidebar-toggle")
+      try await window.until("the closed sidebar", left: false, right: false)
+      try window.press("sidebar-toggle")
+      try await window.until("the sidebar", left: true, right: false)
+      try await window.screen.until("the counted cards") { cards() == 2 && rows() > 2 }
+      await model.disconnect()
+    }
+
+    /// With no card to show, the toggle only toggles.
     @Test func theHiddenSidebarKeepsItsPressedTile() async throws {
       let model = try await ListFixture.model()
       let window = Window(model)
@@ -274,6 +331,7 @@
       try window.press("sidebar-tile-working")
       // The fixture's two working threads.
       try await window.screen.until("the filtered list") { rows() == 2 }
+      for id in ["asks", "failed"] { model.dismissCard(try #require(model.threads.first { $0.id == id })) }
       try window.press("sidebar-toggle")
       try await window.until("the closed sidebar", left: false, right: false)
       try window.press("sidebar-toggle")

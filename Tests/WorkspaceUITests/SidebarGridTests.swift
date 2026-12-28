@@ -639,7 +639,8 @@
       defer { shown.close() }
       let ink = try Self.glyph("sidebar-toggle", in: shown)
       #expect(Self.near(ink?.upperBound, 240 - Self.margin, display: display), "\(ink?.upperBound ?? -1)")
-      // Hidden, it starts the middle's row: on the margin with no traffic lights, and past them with.
+      for id in ["asks", "failed"] { model.dismissCard(try #require(model.threads.first { $0.id == id })) }
+      // Hidden, and with no thread to count, it starts the middle's row: on the margin with no traffic lights, and past them with.
       let hidden = try await Self.shell(
         model, middle: 900, left: false, right: false, fullScreen: fullScreen, display: display)
       defer { hidden.close() }

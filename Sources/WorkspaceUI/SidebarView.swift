@@ -43,6 +43,9 @@ struct SidebarView: View {
   #else
     @Environment(SidebarPeek.self) private var peek: SidebarPeek?
     @Environment(\.sidebarShown) private var sidebarShown
+    /// The Mac window's count of waiting threads was pressed: every card is wanted in view.
+    @Environment(\.cardsRequest) private var cardsRequest
+    @State private var scroll = ScrollPosition(edge: .top)
     /// The list's width in the scroll view, once it has been laid out.
     @State private var listWidth: CGFloat?
   #endif
@@ -164,6 +167,12 @@ struct SidebarView: View {
           .padding(.top, SidebarMetrics.mac.tilesGap)
           .padding(.bottom, LLA.Space.l)
           .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .scrollPosition($scroll)
+        // The count that was pressed counted the cards, which a pressed tile or a scrolled list hides.
+        .onChange(of: cardsRequest) {
+          filter = nil
+          scroll.scrollTo(edge: .top)
         }
         // A scroll takes the rows from under the pointer, and closes a row's popover.
         .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y }) { _, _ in

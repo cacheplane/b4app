@@ -1,0 +1,8 @@
+## 2026-12-27 (the Mac thread: one card, one line, one field)
+
+- **D-389 With the Mac's sidebar hidden, its button in the top row is a mark and a number: how many other threads wait for the owner, and the most pressing one's mark (amends D-364 and D-365).** Nothing in the window said that another thread was waiting once the sidebar was hidden. The owner chose a count on the sidebar's own button over a line in the thread or a second search badge, with the click opening the sidebar to answer. It is the first stage of the Mac thread's redesign (`docs/superpowers/specs/2026-12-27-mac-thread-card-design.md`, approved on 2026-12-27; the plan is `docs/superpowers/plans/2026-12-27-mac-thread-card.md`).
+  - **It counts the cards the list would show, but the open thread's:** `SidebarLayout.isCard` under the chosen connection. A card the owner hid is not counted, since the click must show what was counted (the builder's call, in the approved design).
+  - **The mark is the most pressing thread's**, in `ThreadState`'s order: approval, question, failure. It is still, as the tiles' marks are.
+  - **The tooltip and the spoken value name that thread and what it wants:** "Release checklist wants to run a command, and 2 more". The kind of request comes from the brief the list reads anyway. The words never hold a command or a path. The label stays "Show Sidebar".
+  - **The click lets go of a pressed tile and scrolls the list to its top**, so the cards are in view. With no thread to count, the button is the plain glyph and the list keeps its tile, as before.
+  - **The search gives way** to the button's real width on both sides, as it does for the right toggle's count. The mark and the glyph fade into each other over 0.2 s.
