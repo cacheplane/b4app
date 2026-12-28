@@ -791,6 +791,17 @@ public final class WorkspaceDatabase: Sendable {
     }
   }
 
+  /// The message that made a turn. Nil for a turn the runtime started itself, which can still hold a message
+  /// that joined it (one whose own `operationId` is not the turn's).
+  public func sentItem(of turn: Turn) throws -> DisplayItem? {
+    try read {
+      try one(
+        $0, DisplayItem.self,
+        "SELECT * FROM \"displayItems\" WHERE \"threadId\" = $1 AND \"turnId\" = $2 AND \"role\" = 'user' AND (\"payload\"->>'operationId' IS NULL OR \"payload\"->>'operationId' = $3) ORDER BY \"sequence\" LIMIT 1",
+        [turn.threadId, turn.id, turn.operationId])
+    }
+  }
+
   /// The user item of a thread that a send during a running turn was stored as: it keeps the send's
   /// operationId in its payload (a send that made a turn keeps it on the turn instead).
   public func userItem(threadId: String, operationId: String) throws -> DisplayItem? {

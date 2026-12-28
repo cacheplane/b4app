@@ -124,6 +124,8 @@ public actor SessionService {
   private var liveOutput: [String: [String: String]] = [:]
   private var outputFlushDue: Set<String> = []  // "<thread id> <native item id>"
   static let outputFlushDelay: Duration = .milliseconds(250)
+  /// The step of its plan each running turn is at, by turn id: what the turn's next item is filed under.
+  private var planSteps: [String: PlanStep] = [:]
   /// The most of a running tool's output its item keeps (the end of it); its completion stores the whole.
   static let liveOutputLimit = 64_000
   /// Deleted threads whose runtime copy is being deleted right now, so two sweeps never both try one.
@@ -1327,6 +1329,9 @@ public actor SessionService {
         }
         if let updated { await publishUserItem(updated, thread: thread) }
       }
+      if turn.outcome == .failed {
+        await keepFailure(TurnFailure(failure.code), turn: turn, thread: thread)
+      }
       await publishTurn(
         unknown ? .turnStateChanged : .turnFinished, turn, thread: thread, payload: .object(payload))
       await noteTurnFailure(code: failure.code, message: failure.message, connection: connection)
@@ -1987,6 +1992,7 @@ public actor SessionService {
     var thread: ConversationThread?
     var turn: Turn?
     var recount: String?  // the turn whose open work an agent item just changed
+    var restep: [DisplayItem] = []  // calls a change to the plan moved to the step it began
     do {
       // Only harness adapters can project runtime events. A queued event cannot change retained
       // history or project runtime work for a protocol connection that has no admitted adapter.
@@ -2105,6 +2111,10 @@ public actor SessionService {
         }
         if let item = try environmentItem(raw, thread: thread, turn: turn) {
           event.payload = merge(raw.payload, ["displayItem": try JSONValue(encoding: item)])
+          if let list = TaskList(payload: item.payload) {
+            restep = try followPlan(
+              list, turn: turn, sentTogether: raw.payload[PlanStep.sentTogetherKey], thread: thread)
+          }
           // A completion replaces the payload, so one that leaves out `agent` still recounts a turn
           // whose count is above zero.
           if raw.kind == .toolStarted || raw.kind == .toolCompleted, let turnId = item.turnId {
@@ -2139,6 +2149,7 @@ public actor SessionService {
         guard let thread, let turn else { break }
         try await completeStreamedItems(thread: thread)
         liveOutput[thread.id] = nil
+        planSteps[turn.id] = nil
         let outcome = raw.payload["outcome"]?.stringValue.flatMap(TurnOutcome.init(rawValue:))
         let updated = try db.updateTurn(id: turn.id) {
           if $0.nativeTurnId == nil { $0.nativeTurnId = raw.nativeIds["turnId"] }
@@ -2149,6 +2160,13 @@ public actor SessionService {
           if $0.origin != nil, let origin = raw.payload["origin"]?.stringValue { $0.origin = origin }
         }
         if let updated { event.payload = merge(raw.payload, ["turn": try JSONValue(encoding: updated)]) }
+        if outcome == .failed {
+          let code = raw.payload["errorCode"]?.stringValue.flatMap(ErrorCode.init(rawValue:))
+          let cause =
+            raw.payload[TurnFailure.payloadKey]?.stringValue.flatMap(TurnFailure.init(rawValue:))
+            ?? code.flatMap(TurnFailure.init)
+          await keepFailure(cause, turn: turn, thread: thread)
+        }
         if let touched = try db.updateThread(id: thread.id, { _ in }), touched.userDeletedAt == nil {
           await publishVisibleEvent(try AdapterEvent.threadUpdated(touched))
         }
@@ -2230,6 +2248,10 @@ public actor SessionService {
     }
     // A deleted thread's rows still follow its runtime, but nothing about it reaches a client.
     if thread?.userDeletedAt == nil { await publishVisibleEvent(event) }
+    // After the plan's own event, so a client sees the step before the calls moved to it.
+    if let thread, thread.userDeletedAt == nil {
+      for item in restep { await publishStep(item, thread: thread) }
+    }
     // After the item's own event, so a client sees the agent before the turn's count of it.
     if let thread, let recount {
       do {
@@ -2239,6 +2261,23 @@ public actor SessionService {
         await context.diagnostics.recordError(
           scope: "projection", code: "internal", message: String(describing: error))
       }
+    }
+  }
+
+  private func publishStep(_ item: DisplayItem, thread: ConversationThread) async {
+    do {
+      var ids = ["threadId": thread.nativeThreadId]
+      ids["itemId"] = item.nativeItemId
+      await publishVisibleEvent(
+        AdapterEvent(
+          kind: item.payload["endedAt"] == nil ? .toolStarted : .toolCompleted,
+          connectionId: thread.connectionId, threadId: thread.id, turnId: item.turnId, nativeIds: ids,
+          payload: [
+            "item": item.payload, "role": .string(item.role.rawValue), "type": .string(item.type),
+            "displayItem": try JSONValue(encoding: item),
+          ]))
+    } catch {
+      logger.error("step publication failed: \(String(describing: error), privacy: .public)")
     }
   }
 
@@ -2451,18 +2490,72 @@ public actor SessionService {
       fields["endedAt"] = .string(Timestamp.now())
       payload = .object(fields)
     }
-    // A step that launched a background task keeps the task's id through the runtime's later writes.
-    if role == .tool, let nativeItemId, payload["backgroundTaskId"] == nil, var fields = payload.objectValue,
-      let taskId = try db.displayItem(threadId: thread.id, nativeItemId: nativeItemId)?
-        .payload["backgroundTaskId"]
-    {
-      fields["backgroundTaskId"] = taskId
+    // A runtime's later write replaces the payload, so what the coordinator put there is put back: the
+    // task a step launched, and the step of the plan the item belongs to.
+    if role == .tool || role == .assistant, var fields = payload.objectValue {
+      let before = try nativeItemId.flatMap { try db.displayItem(threadId: thread.id, nativeItemId: $0) }
+      if role == .tool, fields["backgroundTaskId"] == nil, let taskId = before?.payload["backgroundTaskId"] {
+        fields["backgroundTaskId"] = taskId
+      }
+      fields[PlanStep.payloadKey] = try planStep(for: item, before: before, turn: turn, thread: thread)?.json
       payload = .object(fields)
     }
     return try db.upsertDisplayItem(
       threadId: thread.id, turnId: turn?.id, nativeItemId: nativeItemId, role: role, type: type,
       payload: payload,
       provenance: .live)
+  }
+
+  /// The step a new item is filed under, or the one it already has. A sub-agent's work follows the call that
+  /// started it, whatever step the turn has reached meanwhile. The plan's own row belongs to no step.
+  private func planStep(
+    for item: JSONValue, before: DisplayItem?, turn: Turn?, thread: ConversationThread
+  ) throws -> PlanStep? {
+    if item["type"]?.stringValue == TaskList.itemType { return nil }
+    if let parent = item["parentNativeItemId"]?.stringValue {
+      return try db.displayItem(threadId: thread.id, nativeItemId: parent)?.planStep
+    }
+    if let before { return before.planStep }
+    return turn.flatMap { planSteps[$0.id] }
+  }
+
+  /// The turn's plan changed: its next items go under the step it now gives. Returns the calls sent in the
+  /// same message as the change that were filed under the step before it, moved to the new one.
+  private func followPlan(
+    _ list: TaskList, turn: Turn?, sentTogether: JSONValue?, thread: ConversationThread
+  ) throws -> [DisplayItem] {
+    guard let turn, let step = list.currentStep(after: planSteps[turn.id]) else { return [] }
+    planSteps[turn.id] = step
+    return try (sentTogether?.arrayValue ?? []).compactMap(\.stringValue).compactMap { native in
+      guard let item = try db.displayItem(threadId: thread.id, nativeItemId: native), item.turnId == turn.id,
+        item.role == .tool, item.planStep != step
+      else { return nil }
+      return try db.updateDisplayItem(id: item.id) {
+        var fields = $0.payload.objectValue ?? [:]
+        fields[PlanStep.payloadKey] = step.json
+        $0.payload = .object(fields)
+      }
+    }
+  }
+
+  /// Keeps why a turn failed with the owner's message that made it, before its end is announced. A turn the
+  /// runtime started has no such message. Never fatal: the turn's end matters more than its cause.
+  private func keepFailure(_ cause: TurnFailure?, turn: Turn, thread: ConversationThread) async {
+    guard let cause else { return }
+    do {
+      guard let message = try db.sentItem(of: turn),
+        let kept = try db.updateDisplayItem(
+          id: message.id,
+          {
+            var fields = $0.payload.objectValue ?? [:]
+            fields[TurnFailure.payloadKey] = .string(cause.rawValue)
+            $0.payload = .object(fields)
+          })
+      else { return }
+      if thread.userDeletedAt == nil { await publishUserItem(kept, thread: thread) }
+    } catch {
+      logger.error("a failed turn's cause was not kept: \(String(describing: error), privacy: .public)")
+    }
   }
 
   private func environmentConnectionChanged(_ raw: AdapterEvent) async throws {

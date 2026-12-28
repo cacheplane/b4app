@@ -24,6 +24,13 @@ import WorkspaceProtocol
     #expect(detail.raw == nil)
   }
 
+  /// The step of the plan an item was filed under is ours: the raw payload is the runtime's.
+  @Test func theRecordedStepIsNotShown() {
+    let step = PlanStep(index: 0, text: "Read")
+    let detail = ToolEvidence.detail(of: tool("webSearch", ["query": "b4", PlanStep.payloadKey: step.json]))
+    #expect(detail.raw == "{\n  \"query\" : \"b4\"\n}")
+  }
+
   /// Missing output and an empty result are different.
   @Test func anEmptyResultIsNotAMissingOne() {
     let open = ToolEvidence.detail(

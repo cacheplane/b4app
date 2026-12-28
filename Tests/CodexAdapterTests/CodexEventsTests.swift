@@ -102,6 +102,22 @@ private let turnStream = """
     #expect(
       CodexProtocol.errorCode(codexErrorInfo: ["httpConnectionFailed": ["httpStatusCode": 502]])
         == .endpointUnavailable)
+    #expect(failed[0].payload["turnFailure"]?.stringValue == "usage_limit")
+    #expect(interrupted[0].payload["turnFailure"] == nil)
+  }
+
+  /// One error code covers a usage limit, a rate limit and a bill; the cause tells them apart.
+  @Test func aFailuresCauseIsFinerThanItsCode() {
+    let causes: [(JSONValue, TurnFailure?)] = [
+      ("usageLimitExceeded", .usageLimit), ("rateLimitExceeded", .rateLimit),
+      ("projectSpendLimitExceeded", .billing), ("sessionBudgetExceeded", .runtimeLimit),
+      ("unauthorized", .signedOut), ("modelNotFound", .modelUnavailable),
+      ("contextWindowExceeded", .tooLong), ("serverOverloaded", .providerBusy),
+      ("cyberPolicy", .policyRefused), ("tooManyDenials", .tooManyDenials),
+      (["responseStreamDisconnected": ["httpStatusCode": nil]], .connection),
+      ("other", nil), (["activeTurnNotSteerable": ["turnKind": "review"]], nil), (.null, nil),
+    ]
+    for (info, cause) in causes { #expect(CodexProtocol.turnFailure(codexErrorInfo: info) == cause) }
   }
 
   @Test func toolItemsBecomeToolEvents() {

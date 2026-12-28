@@ -293,15 +293,7 @@ public enum CodexProtocol {
 
   /// Map Codex's `codexErrorInfo` to the app's stable error codes.
   public static func errorCode(codexErrorInfo: JSONValue?) -> ErrorCode {
-    let name: String?
-    if let text = codexErrorInfo?.stringValue {
-      name = text
-    } else if let object = codexErrorInfo?.objectValue {
-      name = object.keys.first
-    } else {
-      name = nil
-    }
-    switch name {
+    switch errorName(codexErrorInfo) {
     case "usageLimitExceeded", "rateLimitExceeded", "sessionBudgetExceeded": return .allowanceExceeded
     case "unauthorized": return .authRequired
     case "httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected",
@@ -309,6 +301,35 @@ public enum CodexProtocol {
       return .endpointUnavailable
     default: return .internalError
     }
+  }
+
+  /// The cause a failed turn is kept with, finer than the code (Codex 0.178.0's `CodexErrorInfo`).
+  static func turnFailure(codexErrorInfo: JSONValue?) -> TurnFailure? {
+    switch errorName(codexErrorInfo) {
+    case "usageLimitExceeded": return .usageLimit
+    case "rateLimitExceeded": return .rateLimit
+    case "apiKeySpendLimitExceeded", "projectSpendLimitExceeded", "organizationSpendLimitExceeded",
+      "gatewaySpendLimitExceeded":
+      return .billing
+    case "sessionBudgetExceeded": return .runtimeLimit
+    case "unauthorized": return .signedOut
+    case "modelNotFound": return .modelUnavailable
+    case "contextWindowExceeded": return .tooLong
+    case "serverOverloaded", "internalServerError", "flexUnavailable", "policyCapacityUnavailable":
+      return .providerBusy
+    case "httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected",
+      "responseTooManyFailedAttempts":
+      return .connection
+    case "cyberPolicy", "bioPolicy", "misalignmentPolicyViolation", "inferenceHookDenied":
+      return .policyRefused
+    case "tooManyDenials": return .tooManyDenials
+    default: return nil
+    }
+  }
+
+  /// `codexErrorInfo` is a name, or an object whose one key is the name.
+  private static func errorName(_ info: JSONValue?) -> String? {
+    info?.stringValue ?? info?.objectValue?.keys.first
   }
 }
 
