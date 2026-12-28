@@ -262,6 +262,10 @@ import WorkspaceProtocol
       $0.unavailable = "Connection inactive."
     }
     #expect(said(failed, F.detail([F.ended(.failed)], [F.user(failure: .usageLimit)])))
+    // Which it has not while its agents work: its card says it, unless there is something else to say.
+    let agents = F.detail([F.ended(.failed, openWork: 1)], [F.user(failure: .usageLimit), F.agent("a1")])
+    let own = facts(error) { $0.failedTurn = "t1" }
+    #expect(said(own, agents) && !said(own, agents, asked: true) && !said(failed, agents))
   }
 
   @Test func tryingAgainIsTheCommandsRow() {

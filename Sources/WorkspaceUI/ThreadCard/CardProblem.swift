@@ -119,7 +119,12 @@ struct CardProblem: Equatable, Sendable {
   static func isErrorSaid(
     _ problem: CardProblem?, isAsked: Bool, in detail: ThreadDetail, facts: Facts
   ) -> Bool {
-    if let id = facts.failedTurn, detail.turns.contains(where: { $0.id == id }) { return true }
+    if let id = facts.failedTurn, let turn = detail.turns.first(where: { $0.id == id }),
+      // One whose agents still work has no line yet.
+      turn.status != .terminal || !DenseTranscript.hasOpenWork(turn)
+    {
+      return true
+    }
     switch problem?.kind {
     case .other?, .folder?, .restart?: return true
     case .signedOut?: return facts.failure?.code == .authRequired
