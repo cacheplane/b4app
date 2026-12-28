@@ -2,6 +2,13 @@
   import AppKit
   import SwiftUI
 
+  /// A window following its own pointer can supply the button state for that window.
+  /// Ordinary windows use the hardware state, even when a drag leaves the control.
+  @MainActor protocol WindowPressState: AnyObject {
+    var leftButtonDown: Bool? { get }
+    func monitorPress(_ receive: @escaping (NSEvent) -> Void) -> () -> Void
+  }
+
   extension View {
     /// Says in `pressed` whether the AppKit control drawn here is held, or its menu open. SwiftUI's
     /// borderless button and menu are AppKit's own, which take a press where the title bar would be, but
@@ -25,7 +32,7 @@
     final class Watch: NSView {
       var changed: (Bool) -> Void = { _ in }
       private var pressed = false
-      private var presses: Any?
+      private var stopPresses: (() -> Void)?
       private var menus: [NSObjectProtocol] = []
       private var timer: Timer?
       private var highlighted = false
@@ -39,11 +46,19 @@
         super.viewDidMoveToWindow()
         stop()
         guard window != nil else { return }
-        presses = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+        let receive: (NSEvent) -> Void = { [weak self] event in
           if let self, event.window === window, bounds.contains(convert(event.locationInWindow, from: nil)) {
             follow()
           }
-          return event
+        }
+        if let source = window as? any WindowPressState {
+          stopPresses = source.monitorPress(receive)
+        } else {
+          let token = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
+            receive(event)
+            return event
+          }
+          if let token { stopPresses = { NSEvent.removeMonitor(token) } }
         }
         menus = [
           (NSMenu.didBeginTrackingNotification, true), (NSMenu.didEndTrackingNotification, false),
@@ -66,9 +81,9 @@
       }
 
       func stop() {
-        if let presses { NSEvent.removeMonitor(presses) }
+        stopPresses?()
         menus.forEach(NotificationCenter.default.removeObserver)
-        (presses, menus, openMenu) = (nil, [], nil)
+        (stopPresses, menus, openMenu) = (nil, [], nil)
         end()
       }
 
@@ -86,7 +101,10 @@
         highlighted = control?.isHighlighted ?? false
         say()
         // Dragged off, a held button is not highlighted, and is again when the pointer comes back.
-        if !highlighted, NSEvent.pressedMouseButtons & 1 == 0 { end() }
+        guard !highlighted else { return }
+        let down =
+          (window as? any WindowPressState)?.leftButtonDown ?? (NSEvent.pressedMouseButtons & 1 != 0)
+        if !down { end() }
       }
 
       private func end() {
