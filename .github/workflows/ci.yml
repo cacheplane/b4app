@@ -440,8 +440,9 @@ jobs:
       contents: read
       actions: read
       pull-requests: read
-    # Leave 30 minutes of the queue's 120 for acquisition, scope and reporting.
-    timeout-minutes: 90
+    # The queue's own limit (check_response_timeout_minutes, a repository setting) also covers
+    # acquisition, scope and reporting, so it should be 30 minutes longer than this (D-387).
+    timeout-minutes: 120
     needs: scope
     if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.scope.outputs.apple != 'false' }}
     outputs:

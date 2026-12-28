@@ -1,0 +1,6 @@
+## 2026-12-27 (merge queue)
+
+- **D-387 The Queue Mac may run for 120 minutes (amends D-348 and D-372).** D-348 gave it 90, and said to look again if execution came near that. It has: the parallel jobs of [cacheplane/b4app#461](https://github.com/cacheplane/b4app/pull/461), whose steps the Queue Mac runs one after another, took 62 minutes for the iPhone's layout tests, 21 for the package tests and 13 for the app builds, about 96 in all. In [cacheplane/b4app#458](https://github.com/cacheplane/b4app/pull/458) they took about 106. The owner chose the longer limit.
+  - **The queue's own limit.** GitHub drops a group when its checks have not reported within `check_response_timeout_minutes`, which was 120 when this was written and also covers the wait for a Mac. It is a repository setting, not in this repository. It should be 150, which keeps D-348's 30 minutes for assignment and reporting; at 120 the queue would drop a long run before this job's limit did.
+  - **Not chosen.** Two Macs per group would finish sooner, and would take a second runner from the few that pull requests wait for (D-348). Every test stays.
+  - **Not proven.** No queue run has finished with today's suites. The sums above count each job's setup, which the Queue Mac does once, so a real run may be shorter.
