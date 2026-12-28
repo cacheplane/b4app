@@ -238,18 +238,28 @@
       let content = try #require(window.contentView)
       let point = CGPoint(x: face.fill.x, y: window.frame.height - face.words.midY)
       func button() -> NSButton? { (content.superview ?? content).hitTest(point) as? NSButton }
-      // Send one mouse-down. A layout pass can reset the highlight, so maintain the hold while
-      // waiting for the app's monitor to draw it. Another mouse-down could hide a missed press.
-      try #require(button()).isHighlighted = true
-      defer { button()?.isHighlighted = false }
+      // Keep the button down even through a frame without a highlight, as when the pointer
+      // leaves the button and comes back. Wait for an actual sample before restoring it.
+      let background = try #require(window as? BackgroundWindow)
+      let control = try #require(button())
+      background.simulatedButton = true
+      defer {
+        background.simulatedButton = nil
+        button()?.isHighlighted = false
+      }
+      control.isHighlighted = false
       begin()
+      try screen.layout("\(face.id) tracking the press") { background.sampledButton }
       try screen.layout("\(face.id) held") {
         button()?.isHighlighted = true
         return (try? face.drawn(in: screen) != rest) ?? false
       }
       let held = try face.drawn(in: screen)
+      background.simulatedButton = false
       button()?.isHighlighted = false
-      try screen.layout("\(face.id) at rest") { (try? face.drawn(in: screen) == rest) ?? false }
+      try screen.layout("\(face.id) at rest") {
+        background.sampledButton && ((try? face.drawn(in: screen)) == rest)
+      }
       return held
     }
 

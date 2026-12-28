@@ -2,6 +2,12 @@
   import AppKit
   import SwiftUI
 
+  /// A window following its own pointer can supply the button state for that window.
+  /// Ordinary windows use the hardware state, even when a drag leaves the control.
+  @MainActor protocol WindowPressState: AnyObject {
+    var leftButtonDown: Bool? { get }
+  }
+
   extension View {
     /// Says in `pressed` whether the AppKit control drawn here is held, or its menu open. SwiftUI's
     /// borderless button and menu are AppKit's own, which take a press where the title bar would be, but
@@ -86,7 +92,10 @@
         highlighted = control?.isHighlighted ?? false
         say()
         // Dragged off, a held button is not highlighted, and is again when the pointer comes back.
-        if !highlighted, NSEvent.pressedMouseButtons & 1 == 0 { end() }
+        guard !highlighted else { return }
+        let down =
+          (window as? any WindowPressState)?.leftButtonDown ?? (NSEvent.pressedMouseButtons & 1 != 0)
+        if !down { end() }
       }
 
       private func end() {
