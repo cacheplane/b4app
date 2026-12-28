@@ -158,7 +158,7 @@ Nothing in either app is reachable until someone signs in. "Continue with a pass
 
 ### B4 environment setup
 
-- [Deploy and recover Hello on LangSmith](docs/langsmith-deployment.md) in a private US workspace using the Mac app and `agent-workspace deploy`.
+- [Package a B4 project and deploy Hello or Release Notes on LangSmith](docs/langsmith-deployment.md) in a private US workspace using the Mac app and `agent-workspace deploy`.
 - A local project: under Settings → B4 projects, choose Attach B4 project… and pick the project directory (the B4 app root with `b4.config` and `node_modules/@b4run/cli`), optionally its env file, and start it; connect one of its discovered routes to get a connection you can start threads on. Registration runs the project's config and route modules with Node to discover routes, so register only projects you trust. Node is found on PATH, in nvm/fnm/Volta/Bun/Homebrew layouts, or via `B4APP_NODE_PATH`.
 - An already running local server: Settings → Connections, + → B4 agent…, with Server `http://127.0.0.1:<port>` and the agent's route.
 - A remote endpoint: HTTPS only. Type its API key into the form's API key field: the app stores it in the Keychain through `credential.add` and keeps only the `secret:` reference (`agent-workspace credential add <label>` still works from the CLI). Values never appear in arguments, logs, or results.

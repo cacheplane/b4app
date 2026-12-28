@@ -21,6 +21,61 @@ import WorkspaceProtocol
     return try LangSmithPack(json: Data(contentsOf: url))
   }
 
+  @Test func packingNeedsTrustAndANewDestinationOutsideTheProject() throws {
+    let base = ["deploy", "pack", "--project", "./example"]
+    for args in [
+      ["--output", "./out"], ["--trust-project"],
+      ["--trust-project", "--output", "./example"], ["--trust-project", "--output", "./example/out"],
+      ["--trust-project", "--output", "new\nline"], ["--trust-project", "--output", ""],
+    ] {
+      #expect(throws: (any Error).self) { _ = try AgentWorkspace.parseAsRoot(base + args) }
+    }
+    let parsed = try AgentWorkspace.parseAsRoot(
+      base + ["--output", "./example-staged", "--trust-project", "--json"])
+    let command = try #require(parsed as? DeploymentCommand.Pack)
+    let cwd = FileManager.default.currentDirectoryPath
+    #expect(command.global.json)
+    #expect(command.params.project == cwd + "/example")
+    #expect(command.params.output == cwd + "/example-staged")
+  }
+
+  @Test func packedOutputShowsInventoryAndOnlyOffersToPlanQualifiedExamples() throws {
+    let review = try receipt(.planned)
+    for profile: DeploymentProfile? in [.releaseNotes, nil] {
+      let packed = DeploymentPacked(
+        stage: "/output folder/stage", report: "/output folder/report.json",
+        inspection: review.inspection, files: review.files, profile: profile)
+      let text = try DeploymentOutput.packed(packed, json: false)
+      for field in [packed.stage, packed.report, packed.inspection.stageSha256, "unverified"] + packed.files {
+        #expect(text.contains(field))
+      }
+      #expect(text.contains("deploy plan") == (profile != nil))
+      #expect(!text.contains("--confirm-stage"))
+      let json = try DeploymentOutput.packed(packed, json: true)
+      let result = try JSONCoding.decoder.decode(JSONValue.self, from: Data(json.utf8))["result"]
+      #expect(result?["canPlan"]?.boolValue == (profile != nil))
+      #expect(result?["profile"]?.stringValue == profile?.rawValue)
+      #expect(result?["stage"]?.stringValue == packed.stage)
+      #expect(result?["report"]?.stringValue == packed.report)
+      #expect(result?["inspection"]?["verification"] == "unverified")
+    }
+  }
+
+  @Test func releaseNotesReceiptsDescribeTheRightVerification() throws {
+    let receipt = DeploymentReceipt(
+      id: UUID(), workspaceID: UUID(), name: "notes-1234", phase: .planned,
+      inspection: .init(
+        graphs: ["/release-notes#agent"], fileCount: 1,
+        treeSha256: "source", recipeSha256: "recipe", stageSha256: "stage"),
+      files: ["package.json"], configured: true, updatedAt: Date(), message: "Fixture")
+    let text = try DeploymentOutput.receipt(receipt, json: false)
+    #expect(text.contains(DeploymentProfile.releaseNotes.probeDescription))
+    #expect(!text.contains("greets Ada"))
+    let json = try DeploymentOutput.receipt(receipt, json: true)
+    let result = try JSONCoding.decoder.decode(JSONValue.self, from: Data(json.utf8))["result"]
+    #expect(result?["profile"] == "release-notes")
+  }
+
   @Test func requiresBothLocalInputsAndAReviewForSubmit() {
     for args in [
       ["deployment", "inspect", "--stage", "stage"],

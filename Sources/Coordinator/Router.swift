@@ -160,7 +160,8 @@ public actor Router {
       .settingsRead, .settingsUpdate, .environmentList, .environmentCreate, .environmentUpdate,
       .environmentRename, .environmentDelete, .threadMarkRead, .usageRead, .connectionUpdate,
       .credentialRemove, .threadDelete, .threadStart, .viewSettingsGet, .viewSettingsSet,
-      .backgroundTaskStop, .deploymentInspect, .deploymentConfigure, .deploymentPrepare, .deploymentSubmit,
+      .backgroundTaskStop, .deploymentInspect, .deploymentPack, .deploymentConfigure, .deploymentPrepare,
+      .deploymentSubmit,
       .deploymentList, .deploymentStatus, .deploymentReconcile, .deploymentCleanup:
       return true
     }
@@ -427,6 +428,9 @@ public actor Router {
     case .serverInspect:
       return try JSONValue(
         encoding: try await servers.inspect(id: try command.params(for: ServerInspect.self).serverId))
+    case .deploymentPack:
+      return try JSONValue(
+        encoding: try await scope.deployments.pack(command.params(for: DeploymentPack.self)))
     case .deploymentConfigure:
       return try JSONValue(
         encoding: try await scope.deployments.configure(command.params(for: DeploymentConfigure.self)))

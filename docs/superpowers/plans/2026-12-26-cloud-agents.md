@@ -25,11 +25,15 @@ versions.
 The [Mac deployment pilot](../../langsmith-deployment.md) adds account migration
 0019, typed commands, the US control API client and a shared receipt for
 Settings and Terminal. See the [acceptance record](../../verification/2026-12-27-langsmith-deployment.md).
-For A3, the user supplies an already packed v2 Hello folder and report.
+A3 now accepts either a trusted project with its local v2 CLI or a previously
+packed stage and report. A compatible multi-agent package is exportable.
+Only qualified single-agent Hello and Release Notes builds have hosted tests.
 The coordinator builds its archive in memory after checking the files again.
 A4 marks interrupted work unconfirmed and waits for explicit reconciliation.
-A5 stores keys through the CLI's hidden prompts. Signed Mac acceptance,
-in-app packing, Release Notes, repeat deployment and Hub projection remain open.
+A5 stores keys through the CLI's hidden prompts. The
+[Release Notes check](../../verification/2026-12-27-release-notes-deployment.md)
+covers the product coordinator. Signed Mac acceptance, repeat deployment
+and Hub projection remain open.
 
 Pin one branch per PR. Start with a failing fixture, record the
 failure, implement the smallest change, run the named tests and commit the
@@ -118,6 +122,10 @@ scoped change with its evidence. Keep live provider calls out of CI.
 
 ### A3 · Trust, packaging and credentials
 
+- [x] Add local-only `deployment.pack` to the account coordinator, Settings
+  and `agent-workspace deploy pack`. Test lost consent, aliases, folder
+  replacement, invalid output, process limits and account closure.
+
 - [ ] Create `Tests/CoordinatorTests/DeploymentPlanTests.swift` with traps
   in config and the project CLI. Discovery executes neither. Test copied
   project IDs, root changes, secret-bearing files and a swapped staged file.
@@ -180,6 +188,10 @@ scoped change with its evidence. Keep live provider calls out of CI.
   VoiceOver, focus retention and redacted diagnostics.
 
 ### A6 · Signed Mac acceptance
+
+- [x] Verify Release Notes in the private workspace through the coordinator
+  using the packaged project. Drop the successful owner response and recover
+  one saved run after service restart. Confirm full teardown independently.
 
 - [ ] In an authorized private workspace deploy F2's read-only Release Notes
   from B4 Projects. Verify tool execution, draft, exact deployment and

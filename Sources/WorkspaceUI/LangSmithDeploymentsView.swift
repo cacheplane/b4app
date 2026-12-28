@@ -36,7 +36,8 @@
           Text(title).llaTitle().accessibilityAddTraits(.isHeader)
           Spacer(minLength: 0)
           if session.working {
-            ProgressView().controlSize(.small).accessibilityLabel("Checking deployment")
+            ProgressView().controlSize(.small).accessibilityLabel(
+              session.request == .deploymentPack ? "Packing project" : "Checking deployment")
           }
           if !creating {
             Button("Refresh") { Task { await refresh() } }
@@ -108,7 +109,7 @@
               VStack(alignment: .leading, spacing: LLA.Space.s) {
                 Text("No deployments yet").font(LLAFont.bodyStrong)
                 Text(
-                  "Start with the staged Hello agent. You can review its files, destination and estimated costs before anything is uploaded."
+                  "Pack a trusted B4 project or open a staged package. You can review the files, destination and estimated costs before anything is uploaded."
                 ).llaSmallMuted()
               }
             }
@@ -173,7 +174,15 @@
                 .accessibilityIdentifier("langsmith-submit")
                 .accessibilityHint("Ask the Mac owner to approve this package and destination.")
             }
-          } else if creating {
+          } else if creating && session.source == .project && session.packed == nil {
+            Button(session.request == .deploymentPack ? "Packing…" : "Pack project…") {
+              Task { await session.pack() }
+            }
+            .buttonStyle(.llaPrimary)
+            .disabled(!session.canPack)
+            .accessibilityIdentifier("langsmith-pack")
+            .accessibilityHint("Ask the Mac owner to approve running this local project.")
+          } else if creating && (session.source == .package || session.packed?.profile != nil) {
             Button("Review package") {
               Task {
                 await session.plan()
@@ -182,7 +191,7 @@
             }
             .buttonStyle(.llaPrimary).keyboardShortcut(.defaultAction)
             .disabled(!session.canPlan)
-          } else {
+          } else if !creating {
             Button("New deployment…") { beginReview() }
               .buttonStyle(.llaPrimary).accessibilityIdentifier("langsmith-new-deployment")
           }
@@ -199,12 +208,35 @@
 
     var body: some View {
       VStack(alignment: .leading, spacing: LLA.Space.m) {
-        Text(
-          "Choose the package folder and separate JSON report from b4 pack. This review stays on your Mac. Only the v2 Hello agent is supported."
-        ).llaSmallMuted()
+        Picker("Source", selection: $session.source) {
+          Text("Project folder").tag(DeploymentSession.Source.project)
+          Text("Existing package").tag(DeploymentSession.Source.package)
+        }.pickerStyle(.segmented).labelsHidden()
+        if session.source == .project {
+          if let packed = session.packed {
+            DeploymentPackedView(package: packed) { session.resetPacking() }
+          } else {
+            DeploymentProjectView(session: session)
+          }
+        } else {
+          Text(
+            "Choose the package folder and separate JSON report from b4 pack. You can deploy qualified v2 Hello and Release Notes packages."
+          )
+          .llaSmallMuted()
+          LLAFormGroup {
+            picker(.folder, selection: $session.stage, showing: $choosingFolder)
+            picker(.report, selection: $session.report, showing: $choosingReport)
+          }
+        }
+        if session.source == .package || session.packed?.profile != nil {
+          destination
+        }
+      }
+    }
+
+    private var destination: some View {
+      VStack(alignment: .leading, spacing: LLA.Space.m) {
         LLAFormGroup {
-          picker(.folder, selection: $session.stage, showing: $choosingFolder)
-          picker(.report, selection: $session.report, showing: $choosingReport)
           LLAFormRow(label: "Workspace") {
             LLAFormField(placeholder: "US LangSmith workspace UUID", text: $session.workspace, mono: true)
               .accessibilityLabel("LangSmith workspace UUID")

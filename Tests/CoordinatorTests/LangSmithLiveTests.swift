@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Synchronization
 import Testing
 import WorkspacePlatform
 import WorkspaceProtocol
@@ -12,8 +13,9 @@ import WorkspaceStorage
 struct LangSmithLiveTests {
   private enum TrialError: Error { case input, timeout, verification, cleanup }
   private static let env = ProcessInfo.processInfo.environment
+  private static let interrupt = env["B4APP_LIVE_LANGSMITH"] == "private-release-notes-us-with-cleanup"
   private static let enabled =
-    env["B4APP_LIVE_LANGSMITH"] == "private-hello-us-with-cleanup"
+    (interrupt || env["B4APP_LIVE_LANGSMITH"] == "private-hello-us-with-cleanup")
     && env["CI"] == nil && env["GITHUB_ACTIONS"] == nil
 
   private func readKeys(_ path: String, workspace: UUID) throws -> DeploymentConfigure.Params {
@@ -32,7 +34,7 @@ struct LangSmithLiveTests {
   }
 
   private func announce(_ value: String) {
-    FileHandle.standardError.write(Data("Hello acceptance · \(value)\n".utf8))
+    FileHandle.standardError.write(Data("LangSmith acceptance · \(value)\n".utf8))
   }
 
   private func settled(_ service: DeploymentService, id: UUID) async throws -> DeploymentReceipt {
@@ -63,6 +65,7 @@ struct LangSmithLiveTests {
     let db = try WorkspaceDatabase.temporary()
     defer { try? db.close() }
     let secrets = MemorySecretStore()
+    let completedInvocations = Mutex(0)
     func session() -> DeploymentService {
       DeploymentService(
         database: db, secrets: secrets, gate: ScopeGate(), account: "acceptance",
@@ -73,6 +76,17 @@ struct LangSmithLiveTests {
             request.url?.host == "api.host.langchain.com"
             ? "control" : (request.httpMethod == "PUT" ? "storage" : "runtime")
           announce("\(kind) \(request.httpMethod ?? "-") \(response.0)")
+          if kind == "runtime", request.url?.path.hasSuffix("/runs/wait") == true,
+            response.0 == 200
+          {
+            completedInvocations.withLock { $0 += 1 }
+            if Self.interrupt {
+              // Lose the successful owner response at the client boundary.
+              // Recovery must find the exact tool call and draft in saved state.
+              announce("Dropping the owner response after HTTP success.")
+              throw CloudFailure.unavailable
+            }
+          }
           return response
         },
         approve: { reason in
@@ -84,23 +98,31 @@ struct LangSmithLiveTests {
     let id = UUID()
     let plan = try await service.plan(
       .init(stage: stage, report: report, workspaceID: workspace, name: "b4-smoke"), id: id)
-    guard plan.canSubmit, plan.inspection.stageSha256 == digest else { throw TrialError.input }
+    guard plan.canSubmit, plan.profile == (Self.interrupt ? .releaseNotes : .hello),
+      plan.inspection.stageSha256 == digest
+    else { throw TrialError.input }
     announce(plan.name)
     let request = DeploymentSubmit.Params(id: id, stageSha256: digest)
     var verified = false
     do {
       _ = try await service.submit(request)
       let initial = try await settled(service, id: id)
-      if initial.phase == .verified, initial.revisionID != nil, initial.assistantID != nil {
+      if initial.phase == (Self.interrupt ? .unconfirmed : .verified), initial.revisionID != nil,
+        initial.deploymentID != nil, (initial.assistantID == nil) == Self.interrupt,
+        completedInvocations.withLock({ $0 }) == 1
+      {
         await service.shutdown()
         service = session()
+        try await service.recoverInterrupted()
         let duplicate = try await service.submit(request)
         guard duplicate == initial else { throw TrialError.verification }
         _ = try await service.reconcile(id: id)
         let recovered = try await settled(service, id: id)
         verified =
           recovered.phase == .verified && recovered.deploymentID == initial.deploymentID
-          && recovered.revisionID == initial.revisionID && recovered.assistantID == initial.assistantID
+          && recovered.revisionID == initial.revisionID && recovered.assistantID != nil
+          && (Self.interrupt || recovered.assistantID == initial.assistantID)
+          && completedInvocations.withLock({ $0 }) == 1
       }
     } catch {
       announce("Verification interrupted. Checking for cleanup.")

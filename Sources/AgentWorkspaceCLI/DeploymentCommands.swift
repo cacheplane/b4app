@@ -8,7 +8,7 @@ struct DeploymentCommand: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     commandName: "deployment", abstract: "Review, deploy and recover a private LangSmith agent.",
     subcommands: [
-      Inspect.self, Configure.self, Plan.self, Submit.self, Status.self, List.self, Reconcile.self,
+      Inspect.self, Pack.self, Configure.self, Plan.self, Submit.self, Status.self, List.self, Reconcile.self,
       Cleanup.self,
     ], aliases: ["deploy"])
 
@@ -99,9 +99,54 @@ extension DeploymentCommand {
     }
   }
 
+  struct Pack: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "Pack a trusted B4 project on this Mac without uploading it.",
+      discussion: """
+        Packaging runs local project code. Install its dependencies first. The Mac owner must approve.
+        Choose a new directory outside the project for the stage folder and report.json.
+        Only qualified Hello and Release Notes examples can advance to a deployment plan.
+        """)
+    @OptionGroup var global: GlobalOptions
+    @Option(help: "Trusted B4 project directory.") var project: String
+    @Option(help: "New output directory outside the project.") var output: String
+    @Flag(help: "Confirm you trust this project and its installed dependencies to run on this Mac.")
+    var trustProject = false
+
+    var params: DeploymentPack.Params {
+      .init(project: Server.absolute(project), output: Server.absolute(output))
+    }
+
+    mutating func validate() throws {
+      guard trustProject else {
+        throw ValidationError(
+          "Packaging runs project code. Review the project first, then pass --trust-project.")
+      }
+      guard
+        [project, output].allSatisfy({
+          !$0.trimmingCharacters(in: .whitespaces).isEmpty
+            && $0.rangeOfCharacter(from: .controlCharacters) == nil
+        })
+      else { throw ValidationError("Provide local project and output paths.") }
+      let paths = params
+      guard paths.project != "/", paths.output != "/", paths.project != paths.output,
+        !paths.output.hasPrefix(paths.project + "/")
+      else {
+        throw ValidationError("Choose a new output directory outside the project.")
+      }
+    }
+
+    func run() async throws {
+      await DeploymentCommand.request(DeploymentPack.self, params, json: global.json) {
+        try DeploymentOutput.packed($0, json: global.json)
+      }
+    }
+  }
+
   struct Plan: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
-      abstract: "Review a private deployment of a staged Hello agent (v2) without uploading it.")
+      abstract:
+        "Review a private deployment of a staged v2 Hello or Release Notes agent without uploading it.")
     @OptionGroup var global: GlobalOptions
     @Option(help: "Package directory from b4 pack.") var stage: String
     @Option(help: "JSON report from b4 pack, outside the stage.") var report: String
