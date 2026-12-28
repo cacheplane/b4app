@@ -253,10 +253,21 @@ final class BackgroundWindow: NSWindow, WindowPressState {
   override var backingScaleFactor: CGFloat { scale ?? super.backingScaleFactor }
   override var canBecomeKey: Bool { false }
   override var canBecomeMain: Bool { false }
-  /// Keeps a press from the views, so AppKit never follows one in an event loop of its own.
-  var keepsPresses = false
+  // Send the down to this window's monitors without entering AppKit's button tracking loop
+  // or routing a synthetic event through a different test's menu.
+  private var monitors: [UUID: (NSEvent) -> Void] = [:]
+  func monitorPress(_ receive: @escaping (NSEvent) -> Void) -> () -> Void {
+    let id = UUID()
+    monitors[id] = receive
+    return { [weak self] in self?.monitors[id] = nil }
+  }
+
   override func sendEvent(_ event: NSEvent) {
-    if !keepsPresses || event.type != .leftMouseDown { super.sendEvent(event) }
+    if simulatedButton != nil && event.type == .leftMouseDown {
+      for receive in monitors.values { receive(event) }
+    } else {
+      super.sendEvent(event)
+    }
   }
   override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
@@ -293,15 +304,6 @@ final class BackgroundWindow: NSWindow, WindowPressState {
     window.setFrameOrigin(NSPoint(x: 0, y: 0))
     window.orderFrontRegardless()
     window.layoutIfNeeded()
-  }
-
-  /// Sends `press` through the application, which gives it to every local monitor and then to this window,
-  /// which keeps it. A monitor that kept it would not do: AppKit calls them in no stated order.
-  func sendToMonitors(_ press: NSEvent) {
-    let background = window as? BackgroundWindow
-    background?.keepsPresses = true
-    defer { background?.keepsPresses = false }
-    NSApp.sendEvent(press)
   }
 
   var appearance: NSAppearance? {
