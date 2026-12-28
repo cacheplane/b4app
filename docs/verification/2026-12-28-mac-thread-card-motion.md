@@ -1,0 +1,19 @@
+## 2026-12-28: The card's motion, behind the switch
+
+The gate for D-397, the seventh stage of the Mac thread's redesign. **Followed frame by frame in hosted threads. Not yet seen on a real screen with a real runtime, and VoiceOver itself was not run.**
+
+| Check | Result |
+|---|---|
+| A turn's end: the card stands still, then the reply goes one way, once, and the field never moves | pass, within 1 pt |
+| An approval: the conversation keeps its distance from the card, and the step under the gap and the buttons do not move | pass, within 1 pt in every frame |
+| Resolved while it still opens: it turns round without a jump | pass |
+| A reader who has scrolled back is not moved, and finds the line on return | pass, within 1 pt |
+| A request in a plan of 30 steps comes into view | pass |
+| Reduce Motion: each change is one step | pass |
+| After an answer the keyboard is in the field; a problem is announced once; the reading order is transcript, card, field | pass |
+| Pictures along the way of an approval and of a turn's end | looked at; a step drawn twice as it was ticked was found there and fixed |
+| Every test of `WorkspaceUITests`, `ClaudeAdapterTests` and `CodexAdapterTests` | 2,539 tests in 216 suites pass |
+| iOS app build | builds |
+| The iPhone's banner, composer and Background page tests on the Simulator | 36 pass, none skipped |
+| After review (2026-12-28): a reader who has scrolled back keeps a turn's messages when the next turn begins, and "Show in Transcript" opens it (`aReaderElsewhereKeepsATurnWhenTheNextBegins`) | pass |
+| "Show in Transcript" brings a late command of the running turn, and an early one of a long turn that has just ended, into view | pass |

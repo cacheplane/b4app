@@ -36,6 +36,9 @@ import WorkspaceProtocol
   /// `reveal.groups` open.
   func reveal(_ reveal: DenseTranscript.Reveal, in entries: [DenseTranscript.Entry]) {
     open.formUnion(reveal.groups)
+    // Here, so the change is not taken for a fold as the rows are drawn and is not animated: the row to go to has
+    // to be where it stays.
+    unfolded.subtract(reveal.groups)
     while shown < entries.count,
       !DenseTranscript.window(entries, shown: shown).entries.contains(where: { $0.id == reveal.rowId })
     {
@@ -60,6 +63,22 @@ import WorkspaceProtocol
   func release() {
     if holds { holds = false }
   }
+
+  /// The turns whose messages were last drawn unfolded.
+  @ObservationIgnored private var unfolded: Set<String> = []
+
+  /// The turns whose messages stay unfolded: the card's, and while the reader is elsewhere every one the card has let
+  /// go of meanwhile, so nothing they are reading moves. Asked as the rows are drawn.
+  func unfolded(card turn: String?) -> Set<String> {
+    let last = unfolded
+    if !holds { unfolded = [] }
+    if let turn { unfolded.insert(turn) }
+    if last != unfolded { isFolding = unfolded.isEmpty }
+    return unfolded
+  }
+
+  /// The last change of `unfolded` let a turn's messages fold, and not because one of its steps was asked for.
+  @ObservationIgnored private(set) var isFolding = false
 
   func reset() {
     if !open.isEmpty { open = [] }
@@ -90,7 +109,12 @@ struct TranscriptEnd: Equatable {
   init(_ geometry: ScrollGeometry) {
     height = geometry.contentSize.height
     top = geometry.visibleRect.minY
-    let below = geometry.contentSize.height - geometry.visibleRect.maxY
+    #if os(macOS)
+      // The card and the field are inset in the view, and what is behind them is not in view.
+      let below = geometry.contentSize.height - (geometry.visibleRect.maxY - geometry.contentInsets.bottom)
+    #else
+      let below = geometry.contentSize.height - geometry.visibleRect.maxY
+    #endif
     reached = below <= 8
     away = below > LLA.Metrics.margin + 8
   }
@@ -345,6 +369,9 @@ struct TranscriptContent: View {
   var lineOpened: (String, OpenedLine) -> Void = { _, _ in }
   /// The line pressed open, until its rows have been laid out.
   @State private var opening: String?
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var closing = ClosingRows<Run>()
+  @State private var closed: Date?
 
   /// How tall an opened line is with what it shows, where that ends in the view, and how tall the view is.
   nonisolated struct OpenedLine: Equatable {
@@ -360,60 +387,56 @@ struct TranscriptContent: View {
     // edge pinned it kept that estimate: a thread whose first reply was several windows tall opened
     // partway up it with the later messages never laid out, and a short thread could stop following
     // its stream. Every drawn row is laid out, and `DenseTranscript.window` bounds how many there are.
-    VStack(alignment: .leading, spacing: LLA.Space.l) { rows }
-      .padding(.vertical, LLA.Metrics.margin)
+    let _ = closed
+    let unfolded = card.map { folds.unfolded(card: $0.turn) } ?? []
+    VStack(alignment: .leading, spacing: Self.spacing(card)) { rows(unfolded) }
+      // An ended turn's messages fold, and its line opens, with the card as it closes.
+      .animation(folds.isFolding ? CardMotion.moving(reduceMotion) : nil, value: unfolded)
+      .redraws(asTheyGo: closing, ended: $closed)
+      .padding(.top, LLA.Metrics.margin)
+      .padding(.bottom, card == nil ? LLA.Metrics.margin : 0)
       .transcriptColumn()
   }
 
+  /// With the card each row brings the space under it, which goes with the row as it folds.
+  private static func spacing(_ card: CardTranscript?) -> CGFloat { card == nil ? LLA.Space.l : 0 }
+
   /// Each turn's work folds into a line, an ended turn's open steps settle, and its note goes with it.
-  private var window: DenseTranscript.Window {
+  private func window(_ unfolded: Set<String>) -> DenseTranscript.Window {
     DenseTranscript.window(
       DenseTranscript.entries(
         items: detail.items, turns: detail.turns, open: folds.open,
-        tasks: detail.backgroundTasks, form: card.form, holds: card?.holds),
+        tasks: detail.backgroundTasks, form: card.form, holds: card?.holds, unfolded: unfolded),
       shown: previewLimit ?? folds.shown)
   }
 
-  @ViewBuilder private var rows: some View {
+  @ViewBuilder private func rows(_ unfolded: Set<String>) -> some View {
+    let under = card == nil ? 0 : LLA.Space.l
     if detail.items.isEmpty && pending == nil {
       Text("No messages yet. Say something below.").llaMuted()
     }
-    let window = window
+    let window = window(unfolded)
     if window.hidden > 0 {
       Button("Show earlier") { folds.showEarlier(keeping: window.entries.first?.id) }
         .buttonStyle(.llaLink)
         .frame(maxWidth: .infinity, minHeight: LLA.Metrics.row)
         .accessibilityLabel("Show earlier, \(window.hidden) more")
         .accessibilityIdentifier("show-earlier")
+        .padding(.bottom, under)
     }
-    // A line and the step rows under it are one child of the column, so they stand close.
-    ForEach(DenseTranscript.runs(window.entries), id: \.first?.id) { run in
-      let rows = VStack(alignment: .leading, spacing: 0) {
-        ForEach(run) { entry in self.entry(entry) }
-      }
-      if case .turnLine(let line)? = run.first {
-        rows
-          .onGeometryChange(
-            for: OpenedLine?.self,
-            of: { [opening] geometry in
-              guard opening == line.group, let room = geometry.bounds(of: .scrollView)?.height else {
-                return nil
-              }
-              return OpenedLine(
-                height: geometry.size.height, end: geometry.frame(in: .scrollView).maxY, room: room)
-            }
-          ) { place in
-            guard let place, opening == line.group else { return }
-            opening = nil
-            lineOpened(line.group, place)
-          }
-          .id(Self.runId(line.group))
-      } else {
-        rows
+    let runs = DenseTranscript.runs(window.entries).map(Run.init)
+    if card == nil {
+      ForEach(runs) { run in self.run(run.entries) }
+    } else {
+      ForEach(closing.kept(runs, of: detail.thread.id, animates: folds.isFolding && !reduceMotion)) { kept in
+        run(kept.row.entries).padding(.bottom, under)
+          .closes(kept.closes, to: .top, reduceMotion: reduceMotion)
+          .transition(CardMotion.opening(from: .top, reduceMotion: reduceMotion))
       }
     }
     if let pending {
       PendingMessageRow(send: pending, status: pendingStatus).id("pending-\(pending.id)")
+        .padding(.bottom, under)
     }
     // The Mac's card says it, with what to do about it.
     if card == nil, let turn = detail.activeTurn, turn.status == .reconciling {
@@ -425,7 +448,40 @@ struct TranscriptContent: View {
         .llaSmall().fixedSize(horizontal: false, vertical: true)
       }
     }
-    Color.clear.frame(height: 1).id("bottom")
+    // With the card the end is the end of everything, so following it and resting at it are one place.
+    Color.clear.frame(height: card == nil ? 1 : LLA.Metrics.margin).id("bottom")
+  }
+
+  /// A line and the step rows under it are one child of the column, so they stand close.
+  private struct Run: Identifiable {
+    var entries: [DenseTranscript.Entry]
+    var id: String? { entries.first?.id }
+  }
+
+  @ViewBuilder private func run(_ run: [DenseTranscript.Entry]) -> some View {
+    let rows = VStack(alignment: .leading, spacing: 0) {
+      ForEach(run) { entry in self.entry(entry) }
+    }
+    if case .turnLine(let line)? = run.first {
+      rows
+        .onGeometryChange(
+          for: OpenedLine?.self,
+          of: { [opening] geometry in
+            guard opening == line.group, let room = geometry.bounds(of: .scrollView)?.height else {
+              return nil
+            }
+            return OpenedLine(
+              height: geometry.size.height, end: geometry.frame(in: .scrollView).maxY, room: room)
+          }
+        ) { place in
+          guard let place, opening == line.group else { return }
+          opening = nil
+          lineOpened(line.group, place)
+        }
+        .id(Self.runId(line.group))
+    } else {
+      rows
+    }
   }
 
   @ViewBuilder private func entry(_ entry: DenseTranscript.Entry) -> some View {

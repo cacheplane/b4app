@@ -208,10 +208,11 @@ enum DenseTranscript {
 
   /// `open` holds the groups whose lines are open and the ids of the step rows that are open; an agent's
   /// row draws its children only while its id is there, and in the card's form a plan's step its work.
-  /// `holds`: an ended turn the card keeps (`CardProblem.heldTurn`).
+  /// `holds`: an ended turn the card keeps (`CardProblem.heldTurn`). `unfolded`: turns drawn as the card's is,
+  /// as their messages.
   static func entries(
     items: [DisplayItem], turns: [Turn], open: Set<String>, tasks: [BackgroundTask] = [], form: Form = .line,
-    holds: String? = nil
+    holds: String? = nil, unfolded: Set<String> = []
   ) -> [Entry] {
     #if DEBUG
       countProjection(items)
@@ -255,7 +256,7 @@ enum DenseTranscript {
     }
     var result: [Entry] = []
     var nextGroup = groupOrder.makeIterator()
-    let inCard = form == .card ? WorkCard.turn(in: turns, holding: holds)?.id : nil
+    let inCard = unfolded.union([WorkCard.turn(in: turns, holding: holds)?.id].compactMap { $0 })
     // The plan the turns before a group left, for a runtime that keeps one for its whole session.
     var earlier: TaskList?
     for slot in layoutOrder {
@@ -268,7 +269,7 @@ enum DenseTranscript {
           result += layout(key: key, items: group, turn: known[key], isOpen: open.contains(key), rows: rows)
         case .card:
           result += cardLayout(
-            key: key, items: group, turn: known[key], inCard: key == inCard, open: open, rows: rows,
+            key: key, items: group, turn: known[key], inCard: inCard.contains(key), open: open, rows: rows,
             earlier: earlier)
           earlier = plan(of: group) ?? earlier
         }
@@ -280,7 +281,7 @@ enum DenseTranscript {
     // has its line from the moment it exists; a failed or stopped one, its note.
     for turn in turns where !drawn.contains(turn.id) {
       if form == .card {
-        guard turn.id != inCard else { continue }
+        guard !inCard.contains(turn.id) else { continue }
         result += cardLayout(
           key: turn.id, items: [], turn: turn, inCard: false, open: open, rows: rows, earlier: nil)
         continue

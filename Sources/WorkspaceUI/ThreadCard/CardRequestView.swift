@@ -82,6 +82,7 @@
       AnswerButtons {
         ForEach(request.buttons) { button in
           Button(button.label) {
+            model.answeredInCard.insert(request.id)
             Task { await model.respond(requestId: request.id, decision: button.decision) }
           }
           .buttonStyle(AnswerButtonStyle(weight: button.weight))
@@ -281,9 +282,12 @@
           .accessibilityIdentifier("card-back")
       }
       if request.canDismiss {
-        Button("Dismiss") { Task { await model.dismissQuestion(requestId: request.id) } }
-          .buttonStyle(AnswerButtonStyle(weight: .words))
-          .accessibilityIdentifier("card-dismiss")
+        Button("Dismiss") {
+          model.answeredInCard.insert(request.id)
+          Task { await model.dismissQuestion(requestId: request.id) }
+        }
+        .buttonStyle(AnswerButtonStyle(weight: .words))
+        .accessibilityIdentifier("card-dismiss")
       }
     }
 
@@ -314,6 +318,7 @@
     }
 
     private func pick(_ option: CardQuestion.Option) {
+      model.answeredInCard.insert(request.id)
       Task { await model.give([option.label], to: question, requestId: request.id) }
     }
 
@@ -326,6 +331,7 @@
     private func send() {
       let answer = answer
       let takesTyped = !question.isSecret && !model.typed(for: question, requestId: request.id).isEmpty
+      model.answeredInCard.insert(request.id)
       Task {
         if takesTyped {
           await model.giveTyped(question, requestId: request.id)
