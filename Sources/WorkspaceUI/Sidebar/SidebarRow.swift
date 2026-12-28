@@ -211,7 +211,7 @@ struct SidebarRow: View {
 
   private func open() {
     onClick()
-    model.openFromSidebar(thread, showDetail: showDetail)
+    model.openFromSidebar(thread, showDetail: showDetail.callAsFunction)
   }
 
   /// The card's label for a thread that needs the owner, else the thread's own.

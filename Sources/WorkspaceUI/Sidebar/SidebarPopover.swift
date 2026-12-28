@@ -181,7 +181,7 @@ struct SidebarPopover: View {
   private func press(_ button: CardButton) {
     guard button.answers else {
       close()
-      model.openFromSidebar(thread, showDetail: showDetail)
+      model.openFromSidebar(thread, showDetail: showDetail.callAsFunction)
       return
     }
     SidebarCard.answer(button, model: model, held: answersHeld || hold.holds, pressed: $pressed)
