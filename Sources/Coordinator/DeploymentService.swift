@@ -196,6 +196,7 @@ actor DeploymentService {
       guard prior.path == path, prior.receipt.workspaceID == params.workspaceID,
         String(prior.receipt.name.dropLast(17)) == params.name,
         prior.receipt.inspection == package.inspection,
+        prior.receipt.graphs.map({ $0.probe }) == package.graphs.map({ $0.probe }),
         (prior.receipt.configured ? prior.credentialVersion : nil) == version
       else { throw Self.changed }
       return prior.receipt
@@ -206,10 +207,14 @@ actor DeploymentService {
       inspection: package.inspection, files: package.paths, configured: version != nil, updatedAt: Date(),
       message: version == nil
         ? "Configure LangSmith and OpenAI keys on this Mac, then create a new plan."
-        : "Only submit trusted code. The agent receives the model key at runtime.")
+        : "Only submit trusted code. The project receives the model key at runtime.", graphs: package.graphs)
+    let threadID = UUID()
+    let single = package.graphs.count == 1
+    let witnesses = package.markers.mapValues { DeploymentRecord.Witness(marker: $0, threadID: UUID()) }
     let record = DeploymentRecord(
       receipt: receipt, version: 0, path: path, credentialVersion: version ?? UUID(),
-      marker: package.marker, threadID: UUID())
+      marker: single ? package.markers.values.first : nil, threadID: threadID,
+      witnesses: single ? nil : witnesses)
     guard try database.saveDeployment(record, replacing: nil) else { throw Self.changed }
     return receipt
   }
@@ -230,11 +235,11 @@ actor DeploymentService {
     let action =
       deleting
       ? "Delete this server and its linked tracing project"
-      : "Upload trusted \(receipt.profile.title) code, bind the model key and run its test"
+      : "Upload trusted \(receipt.profile.title) code and bind the model key. \(receipt.probeDescription)"
     let reason = """
       \(action) in US workspace \(receipt.workspaceID.uuidString).
       \(receipt.name) · \(receipt.inspection.stageSha256)
-      \(deleting ? "This permanently removes the hosted agent." : receipt.cost)
+      \(deleting ? "This permanently removes the hosted project and all its agents." : receipt.cost)
       """
     guard await approve(reason) else {
       throw WorkspaceError(.authRequired, "Mac owner approval was not granted.")
@@ -275,7 +280,11 @@ actor DeploymentService {
     let package: DeploymentPackage
     do { package = try await DeploymentPackage.load(record.path) } catch { throw Self.changed }
     guard package.inspection == receipt.inspection, package.paths == receipt.files,
-      package.marker == record.marker
+      package.graphs == receipt.graphs,
+      package.graphs.allSatisfy({ graph in
+        package.markers[graph.route] == record.witness(for: graph.route)?.marker
+          && (graph.probe == nil) == (package.markers[graph.route] == nil)
+      })
     else { throw Self.changed }
     let target = try await destination(receipt)
     let model = try await credential(record.credentialVersion, "model")
@@ -438,31 +447,87 @@ actor DeploymentService {
       if let active = server.active, active != revision { throw CloudFailure.drift }
       guard server.active == revision, server.endpoint != nil else { continue }
 
-      let recovery = record.verificationStarted
       let owner = try await credential(record.threadID, "owner")
       let peer = try await credential(record.threadID, "peer")
-      // Runtime probes need only the synthetic identities. The model key
-      // never belongs on a verification request.
       let proof = CloudBindings(modelKey: "", owner: owner, peer: peer)
-      record.verificationStarted = true
-      try advance(
-        &record, .verifying,
-        recovery
-          ? "Checking the existing run without invoking it again."
-          : "Checking access, tool execution and the saved reply.")
-      let result = try await cloud.verify(
-        destination, revision: .init(deploymentId: id, revisionId: revision),
-        bindings: proof, marker: record.marker, threadID: record.threadID, recover: recovery)
-      try checkOpen()
-      guard result.matches(marker: record.marker),
-        record.receipt.assistantID == nil || record.receipt.assistantID == result.invoked
-      else { throw CloudFailure.verification }
-      record.receipt.assistantID = result.invoked
-      try advance(
-        &record, .verified,
-        "The \(record.receipt.profile.title) reply, saved tool result and private access checks passed.")
+      try await checkGraphs(
+        &record, destination, revision: .init(deploymentId: id, revisionId: revision), bindings: proof)
       return
     }
     throw CloudFailure.unavailable
+  }
+
+  /// All graphs must belong to the same pinned revision. Before issuing any
+  /// model call, commit its exact thread. On restart an already-started
+  /// probe can only read that thread. The other routes keep their own intent.
+  private func checkGraphs(
+    _ record: inout DeploymentRecord, _ destination: CloudDestination,
+    revision: LangSmithDeployment.Revision, bindings: CloudBindings
+  ) async throws {
+    let graphs = record.receipt.graphs
+    guard !graphs.isEmpty, graphs.map(\.route) == record.receipt.inspection.graphs,
+      Set(graphs.map(\.graphID)).count == graphs.count
+    else { throw CloudFailure.verification }
+    // Resolve the whole inventory before a single prompt. On recovery even
+    // an assistant whose response went missing must retain its original ID.
+    if graphs.count > 1 || graphs[0].probe == nil {
+      try advance(&record, .verifying, "Checking each assistant and private access before any invocation.")
+      var found: [String: UUID] = [:]
+      var identities = Set<UUID>()
+      for graph in graphs {
+        try checkOpen()
+        let id = try await cloud.discover(
+          destination, revision: revision, bindings: bindings, graphID: graph.graphID)
+        guard identities.insert(id).inserted, graph.assistantID == nil || graph.assistantID == id
+        else { throw CloudFailure.verification }
+        found[graph.route] = id
+      }
+      guard record.pinnedAssistants == nil || record.pinnedAssistants == found
+      else { throw CloudFailure.verification }
+      record.pinnedAssistants = found
+      for (index, graph) in graphs.enumerated() where graph.probe == nil {
+        record.receipt.graphs[index].assistantID = found[graph.route]
+      }
+      if graphs.count == 1 { record.receipt.assistantID = found[graphs[0].route] }
+      try advance(&record, .verifying, "Confirmed the reviewed agent list and private access.")
+    }
+    for (index, graph) in graphs.enumerated() {
+      try checkOpen()
+      let progress = "Agent \(index + 1) of \(graphs.count)"
+      guard let probe = graph.probe else { continue }
+      guard probe != .project, graph.graphID == probe.rawValue,
+        graph.route == "/\(probe.rawValue)#agent",
+        let witness = record.witness(for: graph.route)
+      else { throw CloudFailure.verification }
+      let recover = record.hasStarted(graph.route)
+      record.markStarted(graph.route)
+      let status = recover ? "Checking the saved run." : "Checking access, tool use and the reply."
+      try advance(&record, .verifying, "\(progress) · \(probe.title). \(status)")
+      var target = destination
+      target.profile = probe
+      target.expectedAssistant = record.pinnedAssistants?[graph.route] ?? graph.assistantID
+      let result = try await cloud.verify(
+        target, revision: revision, bindings: bindings, marker: witness.marker,
+        threadID: witness.threadID, recover: recover)
+      guard result.matches(marker: witness.marker),
+        target.expectedAssistant == nil || target.expectedAssistant == result.invoked
+      else { throw CloudFailure.verification }
+      record.receipt.graphs[index].assistantID = result.invoked
+      if graphs.count == 1 { record.receipt.assistantID = result.invoked }
+      // Save progress before any further provider request, including after
+      // the last result if the service stops before the final state change.
+      try advance(&record, .verifying, "\(progress) · Check passed.")
+    }
+    let invoked = graphs.compactMap(\.probe).count
+    if invoked == graphs.count {
+      try advance(
+        &record, .verified,
+        "All \(graphs.count) agent checks passed, including saved replies, tools and private access.")
+    } else {
+      try advance(
+        &record, .ready,
+        "All \(graphs.count) assistants are available. Private access checks passed. \(invoked) of \(graphs.count) agents were invoked."
+      )
+    }
   }
 }

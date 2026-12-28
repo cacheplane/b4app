@@ -26,6 +26,29 @@ import WorkspaceProtocol
     return value
   }
 
+  @Test func legacyReceiptsKeepTheirOriginalRunAndFreezeRecoveredEvidence() throws {
+    let old = plan()
+    var started = advanced(old, to: .verifying)
+    started.verificationStarted = true
+    let bytes = try JSONCoding.encoder.encode(started)
+    let restored = try JSONCoding.decoder.decode(DeploymentRecord.self, from: bytes)
+    let route = "/release-notes#agent"
+    #expect(restored.receipt.profile == .releaseNotes)
+    #expect(restored.hasStarted(route))
+    #expect(restored.witness(for: route)?.threadID == old.threadID)
+    #expect(!restored.hasStarted("/hello#agent") && restored.witness(for: "/hello#agent") == nil)
+    let db = try WorkspaceDatabase.temporary()
+    defer { try? db.close() }
+    try #require(try db.saveDeployment(old, replacing: nil))
+    try #require(try db.saveDeployment(restored, replacing: 0))
+    var changed = advanced(restored, to: .verified)
+    changed.receipt.graphs = [.init(route: route, graphID: "different", probe: nil)]
+    #expect(try !db.saveDeployment(changed, replacing: 1))
+    var rollback = advanced(restored, to: .unconfirmed)
+    rollback.verificationStarted = false
+    #expect(try !db.saveDeployment(rollback, replacing: 1))
+  }
+
   @Test func duplicateAndChangedPayloadCannotReplaceAReview() throws {
     let db = try WorkspaceDatabase.temporary()
     defer { try? db.close() }
@@ -154,7 +177,8 @@ import WorkspaceProtocol
     let text = try String(contentsOfFile: path, encoding: .utf8).lowercased()
     for value in [
       review.credentialVersion.uuidString, review.receipt.id.uuidString, workspace.uuidString,
-      review.marker.uuidString, review.threadID.uuidString, review.path.stage, review.path.report,
+      try #require(review.marker).uuidString, review.threadID.uuidString, review.path.stage,
+      review.path.report,
     ] {
       #expect(!text.contains(value.lowercased()))
     }

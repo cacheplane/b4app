@@ -2,17 +2,20 @@
 
 Recorded on 2026-10-30 (M0 baseline, updated for M1 the same day, M2 to M6 and M8a on 2026-10-31, M8b on 2026-11-01, hosted-hub tooling, M8c, sign-in, M8f, and M8f APNs on 2026-11-02). Update whenever a pinned version, a verified behavior, or a known limit changes. "Verified" means exercised on the target Mac or against the real published artifact; "reviewed" means read in source or docs only.
 
-## LangSmith deployment pilot (2026-12-27)
+## LangSmith project deployment (2026-12-28)
 
 Both development clients require the coordinator with account migration
 0019 for deployment commands. The US client uses the hosted v2 deployment
 API, private Small Serverless, signed Google Storage uploads, npm lockfile
-v3 and the `hello` and `release-notes` hosted graphs. The Mac can pack
+v3 and the escaped v2 hosted graph IDs. The Mac can pack
 trusted standalone projects using Node 24 and
 the installed v2 project CLI (tested with 0.15.18). Hosted submission
-accepts a single qualified 12-file Hello or Release Notes example with
-the pinned two-principal auth policy. Both package versions remain
-inspectable. See the [packaging checks](verification/2026-12-27-release-notes-deployment.md).
+accepts single- and multi-agent projects with the pinned two-principal
+auth policy. Use a matching app, coordinator and CLI for the new Ready
+phase and per-agent details. New clients can still read old single-agent
+receipts. Hosted execution checks are limited to qualified Hello and
+Release Notes routes. Custom agents get authenticated discovery checks.
+Both package versions remain inspectable. See the [three-agent trial](verification/2026-12-28-langsmith-project.md) and [packaging checks](verification/2026-12-27-release-notes-deployment.md).
 Receipt recovery requires the same local
 account data and secret store. Older clients and the phone have no
 deployment controls. See [verification](verification/2026-12-27-langsmith-deployment.md).

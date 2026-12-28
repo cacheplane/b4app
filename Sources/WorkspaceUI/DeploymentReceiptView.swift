@@ -12,6 +12,7 @@
       case .uploading: "Uploading"
       case .deploying: "Deploying"
       case .verifying: "Verifying"
+      case .ready: "Ready"
       case .verified: "Verified"
       case .unconfirmed: "Unconfirmed"
       case .failed: "Failed"
@@ -23,13 +24,50 @@
     private var color: Color {
       switch receipt.phase {
       case .failed, .unconfirmed: LLA.Color.danger
-      case .verified: LLA.Color.accent
+      case .ready, .verified: LLA.Color.accent
       default: LLA.Color.ink
       }
     }
 
     var body: some View {
       Text(title).font(LLAFont.smallStrong).foregroundStyle(color)
+    }
+  }
+
+  /// One mapping per hosted graph. A saved assistant ID is historical
+  /// evidence, even when reconciliation later reports an uncertain status.
+  struct DeploymentGraphList: View {
+    let graphs: [DeploymentGraph]
+    var phase: DeploymentPhase?
+
+    var body: some View {
+      VStack(alignment: .leading, spacing: LLA.Space.s) {
+        Text("Graph checks").font(LLAFont.smallStrong).accessibilityAddTraits(.isHeader)
+        LLAFormGroup {
+          ForEach(graphs, id: \.route) { graph in
+            VStack(alignment: .leading, spacing: LLA.Space.xs) {
+              Text(verbatim: graph.route).font(LLAFont.codeSmall)
+              Text("LangSmith graph · \(graph.graphID)").llaSmallMuted()
+              Text(
+                verbatim: graph.probe.map {
+                  graph.assistantID == nil ? "Run \($0.title)" : "\($0.title) invocation verified"
+                } ?? "Discovery and access only, no invocation"
+              )
+              .font(LLAFont.smallStrong)
+              if let assistant = graph.assistantID {
+                Text("Last successful check · assistant \(assistant.uuidString)").llaSmallMuted()
+              } else if let phase, phase != .planned {
+                Text("No successful check recorded").llaSmallMuted()
+              }
+            }
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(LLA.Space.m)
+            .accessibilityElement(children: .combine)
+          }
+        }
+      }
     }
   }
 
@@ -72,12 +110,19 @@
           value("Estimate", receipt.cost)
           if let id = receipt.deploymentID { value("Deployment", id.uuidString, code: true) }
           if let id = receipt.revisionID { value("Revision", id.uuidString, code: true) }
-          if let id = receipt.assistantID { value("Assistant", id.uuidString, code: true) }
+          if receipt.graphs.isEmpty, let id = receipt.assistantID {
+            value("Assistant", id.uuidString, code: true)
+          }
           value("Review ID", receipt.id.uuidString, code: true)
         }
+        if !receipt.graphs.isEmpty {
+          DeploymentGraphList(graphs: receipt.graphs, phase: receipt.phase)
+        }
         LLAFormGroup {
-          value("Graphs", receipt.inspection.graphs.joined(separator: "\n"), code: true)
-          value("Test", receipt.profile.probeDescription)
+          if receipt.graphs.isEmpty {
+            value("Graphs", receipt.inspection.graphs.joined(separator: "\n"), code: true)
+          }
+          value("Test", receipt.probeDescription)
           value("Bindings", receipt.bindings.joined(separator: "\n"), code: true)
           value("Stage SHA-256", receipt.inspection.stageSha256, code: true)
         }

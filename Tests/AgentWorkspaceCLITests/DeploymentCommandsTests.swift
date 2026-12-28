@@ -39,7 +39,7 @@ import WorkspaceProtocol
     #expect(command.params.output == cwd + "/example-staged")
   }
 
-  @Test func packedOutputShowsInventoryAndOnlyOffersToPlanQualifiedExamples() throws {
+  @Test func packedOutputOffersPlansOnlyForEligiblePackages() throws {
     let review = try receipt(.planned)
     for profile: DeploymentProfile? in [.releaseNotes, nil] {
       let packed = DeploymentPacked(
@@ -59,6 +59,81 @@ import WorkspaceProtocol
       #expect(result?["report"]?.stringValue == packed.report)
       #expect(result?["inspection"]?["verification"] == "unverified")
     }
+  }
+
+  @Test func aMixedPackageReportsWhichGraphsRunAndKeepsTheAssistantMapping() throws {
+    let probeID = UUID()
+    let customID = UUID()
+    let inspection = DeploymentInspection(
+      graphs: ["/hello#agent", "/support/triage#agent"], fileCount: 2,
+      treeSha256: "source", recipeSha256: "recipe", stageSha256: "stage")
+    let files = ["package.json", "package-lock.json"]
+    func graphs(_ probe: UUID?, _ custom: UUID?) -> [DeploymentGraph] {
+      [
+        .init(route: "/hello#agent", graphID: "hello", probe: .hello, assistantID: probe),
+        .init(route: "/support/triage#agent", graphID: "support_striage", probe: nil, assistantID: custom),
+      ]
+    }
+    let package = DeploymentPacked(
+      stage: "/build/stage", report: "/build/report.json", inspection: inspection,
+      files: files, profile: .project, graphs: graphs(nil, nil))
+    let local = try DeploymentOutput.packed(package, json: false)
+    #expect(local.contains("deploy plan"))
+    #expect(local.contains("Run Hello"))
+    #expect(local.contains("support_striage") && local.contains("no invocation"))
+    let packedJSON = try DeploymentOutput.packed(package, json: true)
+    let packedResult = try JSONCoding.decoder.decode(JSONValue.self, from: Data(packedJSON.utf8))["result"]
+    #expect(packedResult?["canPlan"] == true)
+    #expect(packedResult?["reviewedGraphs"] == nil)
+    #expect(packedResult?["graphs"]?.arrayValue?.last?["graphID"] == "support_striage")
+
+    for phase: DeploymentPhase in [.planned, .unconfirmed, .ready] {
+      let approval = phase == .planned
+      let complete = phase == .ready
+      let review = DeploymentReceipt(
+        id: UUID(), workspaceID: UUID(), name: "demo-1234", phase: phase, inspection: inspection,
+        files: files, configured: true, updatedAt: Date(), message: "Fixture",
+        deploymentID: approval ? nil : UUID(), revisionID: approval ? nil : UUID(),
+        graphs: graphs(approval ? nil : probeID, complete ? customID : nil))
+      let text = try DeploymentOutput.receipt(review, json: false)
+      #expect(text.contains("/support/triage#agent") && text.contains("support_striage"))
+      #expect(text.contains("no invocation"))
+      #expect(text.contains("--confirm-stage") == approval)
+      #expect(text.contains(probeID.uuidString) == !approval)
+      #expect(text.contains(customID.uuidString) == complete)
+      #expect(text.contains(review.probeDescription))
+      #expect(text.contains("Hello invocation verified") == !approval)
+      #expect(text.contains("no successful check recorded") == (phase == .unconfirmed))
+      let json = try DeploymentOutput.receipt(review, json: true)
+      let result = try JSONCoding.decoder.decode(JSONValue.self, from: Data(json.utf8))["result"]
+      #expect(result?["profile"] == "project" && result?["phase"]?.stringValue == phase.rawValue)
+      #expect(result?["reviewedGraphs"] == nil)
+      let entries = try #require(result?["graphs"]?.arrayValue)
+      try #require(entries.count == 2)
+      #expect(entries[0]["probe"] == "hello")
+      #expect(entries[1]["probe"] == .null && entries[1]["route"] == "/support/triage#agent")
+      #expect(entries[0]["assistantID"]?.stringValue == (approval ? nil : probeID.uuidString))
+      #expect(entries[1]["assistantID"]?.stringValue == (complete ? customID.uuidString : nil))
+      if complete {
+        #expect(result?["canCleanup"] == true && result?["canReconcile"] == true)
+        #expect(text.contains("deploy cleanup") && text.contains("deploy reconcile"))
+        let listed = try DeploymentOutput.history(.init(receipts: [review]), json: true)
+        let history = try JSONCoding.decoder.decode(JSONValue.self, from: Data(listed.utf8))
+        #expect(history["result"]?["receipts"]?.arrayValue?.first?["graphs"]?.arrayValue == entries)
+      }
+    }
+  }
+
+  @Test func aCustomAgentNamedHelloGetsNoSampleInvocation() throws {
+    let custom = DeploymentPacked(
+      stage: "/build/stage", report: "/build/report.json",
+      inspection: .init(
+        graphs: ["/hello#agent"], fileCount: 1, treeSha256: "a", recipeSha256: "b", stageSha256: "c"),
+      files: ["package.json"], profile: .project,
+      graphs: [.init(route: "/hello#agent", graphID: "hello", probe: nil)])
+    let local = try DeploymentOutput.packed(custom, json: false)
+    #expect(local.contains("no invocation"))
+    #expect(!local.contains("Run Hello"))
   }
 
   @Test func releaseNotesReceiptsDescribeTheRightVerification() throws {

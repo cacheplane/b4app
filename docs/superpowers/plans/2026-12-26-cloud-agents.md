@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Deploy one private LangSmith agent from the existing Mac app or CLI and recover the exact result after interruption.
+**Goal:** Deploy one private project with multiple LangSmith agents from the Mac app or CLI and recover the original attempt after interruption.
 
 **Architecture:** An account-scoped coordinator service validates the reviewed package, persists a deployment attempt and invokes a trusted LangSmith adapter. Later, the Hub synchronizes a read-only summary to iOS. Existing Mac-owned conversation execution stays unchanged.
 
@@ -26,8 +26,13 @@ The [Mac deployment pilot](../../langsmith-deployment.md) adds account migration
 0019, typed commands, the US control API client and a shared receipt for
 Settings and Terminal. See the [acceptance record](../../verification/2026-12-27-langsmith-deployment.md).
 A3 now accepts either a trusted project with its local v2 CLI or a previously
-packed stage and report. A compatible multi-agent package is exportable.
-Only qualified single-agent Hello and Release Notes builds have hosted tests.
+packed stage and report. A compatible v2 project can host multiple agents in one deployment.
+The coordinator checks each route and records an assistant per graph.
+Only the qualified Hello and Release Notes agents receive test prompts.
+See [the project decision](../../decisions/D-390-project-deployment-checks.md)
+for the distinction between Ready and Verified. The
+[three-agent trial](../../verification/2026-12-28-langsmith-project.md)
+covered separate per-route recovery after losing the final owner reply.
 The coordinator builds its archive in memory after checking the files again.
 A4 marks interrupted work unconfirmed and waits for explicit reconciliation.
 A5 stores keys through the CLI's hidden prompts. The

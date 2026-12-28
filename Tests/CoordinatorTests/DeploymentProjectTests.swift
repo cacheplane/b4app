@@ -41,6 +41,7 @@ struct DeploymentProjectTests {
         return try f.copy(stage)
       }, authorize: {})
     #expect(packed.profile == .hello)
+    #expect(packed.graphs == [DeploymentGraph(route: "/hello#agent", graphID: "hello", probe: .hello)])
     #expect(packed.files.count == 12)
     #expect(packed.stage == DeploymentPack.localPath(f.output.appending(path: "stage").path))
     #expect(packed.report == DeploymentPack.localPath(f.output.appending(path: "report.json").path))
@@ -51,7 +52,19 @@ struct DeploymentProjectTests {
     #expect(throws: WorkspaceError.self) { try DeploymentProject(f.params) }
   }
 
-  @Test func aValidPackWithoutAHostedProbeStillExportsAndInspects() async throws {
+  @Test func aMultiAgentReviewExposesTheSameProbeEligibilityAsTheArchive() async throws {
+    let f = try Fixture()
+    defer { f.clean() }
+    let result = try await DeploymentProject(f.params).publish(
+      build: { _, stage in try DeploymentArchiveTests.project(at: stage, customOnly: false) }, authorize: {})
+    #expect(result.profile == .project)
+    let reviewed = try await DeploymentPackage.load(.init(stage: result.stage, report: result.report))
+    #expect(result.graphs == reviewed.graphs)
+    #expect(result.graphs.map(\.route) == result.inspection.graphs)
+    #expect(result.graphs.compactMap(\.probe) == [.hello, .releaseNotes])
+  }
+
+  @Test func aPackageWithAnUnsupportedPolicyStillExportsAndInspects() async throws {
     let f = try Fixture()
     defer { f.clean() }
     let fixture = DeploymentPlanTests.Fixture()
@@ -62,7 +75,7 @@ struct DeploymentProjectTests {
         try FileManager.default.copyItem(at: fixture.stage, to: stage)
         return try Data(contentsOf: fixture.report)
       }, authorize: {})
-    #expect(result.profile == nil)
+    #expect(result.profile == nil && result.graphs.isEmpty)
     #expect(!result.files.isEmpty)
     #expect(result.inspection.verification == "unverified")
     await #expect(throws: WorkspaceError.self) {

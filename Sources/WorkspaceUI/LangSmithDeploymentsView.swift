@@ -220,7 +220,7 @@
           }
         } else {
           Text(
-            "Choose the package folder and separate JSON report from b4 pack. You can deploy qualified v2 Hello and Release Notes packages."
+            "Choose the package folder and separate JSON report from b4 pack. Review each graph before deploying a supported v2 package. Only recognized examples run during verification."
           )
           .llaSmallMuted()
           LLAFormGroup {
@@ -242,7 +242,7 @@
               .accessibilityLabel("LangSmith workspace UUID")
           }
           LLAFormRow(label: "Name prefix") {
-            LLAFormField(placeholder: "hello", text: $session.prefix)
+            LLAFormField(placeholder: "my-project", text: $session.prefix)
               .accessibilityLabel("Deployment name prefix")
           }
         }

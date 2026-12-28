@@ -109,7 +109,7 @@ struct DeploymentProject: Sendable {
       parsed.recipeSha256 == pack.recipeSha256, parsed.graphs == pack.graphs,
       try fm.contentsOfDirectory(atPath: root.path).sorted() == ["report.json", "stage"]
     else { throw Self.changed }
-    let profile = try? DeploymentPackage(snapshot: snapshot).profile
+    let candidate = try? DeploymentPackage(snapshot: snapshot)
     try check()
     guard (try? Identity(root)) == folder else { throw Self.changed }
     try authorize()
@@ -123,6 +123,6 @@ struct DeploymentProject: Sendable {
       inspection: .init(
         graphs: pack.graphs.keys.sorted(), fileCount: pack.files.count, treeSha256: pack.treeSha256,
         recipeSha256: pack.recipeSha256, stageSha256: pack.stageSha256),
-      files: pack.files.map(\.path), profile: profile)
+      files: pack.files.map(\.path), profile: candidate?.profile, graphs: candidate?.graphs ?? [])
   }
 }

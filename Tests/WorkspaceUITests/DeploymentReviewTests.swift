@@ -111,6 +111,71 @@
       await model.disconnect()
     }
 
+    @Test func aMixedPlanPinsEachCheckAndTracksEachAssistantThroughRecovery() async throws {
+      let transport = ScriptedTransport()
+      let model = try await connected(transport)
+      let session = project(model)
+      let probeID = UUID()
+      let otherID = UUID()
+      let revision = UUID()
+      let inspection = DeploymentInspection(
+        graphs: ["/release-notes#agent", "/review#agent"], fileCount: 1,
+        treeSha256: "source", recipeSha256: "recipe", stageSha256: "stage")
+      let graphs = [
+        DeploymentGraph(route: "/release-notes#agent", graphID: "release-notes", probe: .releaseNotes),
+        DeploymentGraph(route: "/review#agent", graphID: "review", probe: nil),
+      ]
+      let package = DeploymentPacked(
+        stage: "/work/review/stage", report: "/work/review/report.json", inspection: inspection,
+        files: ["package.json"], profile: .project, graphs: graphs)
+      transport.script(.deploymentPack, [.result(try JSONValue(encoding: package))])
+      session.trustProject = true
+      await session.pack()
+      session.workspace = workspace.uuidString
+      #expect(session.canPlan && session.packed?.profile == .project)
+
+      func review(_ phase: DeploymentPhase, _ routes: [DeploymentGraph]) -> DeploymentReceipt {
+        DeploymentReceipt(
+          id: id, workspaceID: workspace, name: "project-1234", phase: phase, inspection: inspection,
+          files: package.files, configured: true, updatedAt: Date(), message: "Fixture",
+          deploymentID: phase == .planned ? nil : deployment, revisionID: phase == .planned ? nil : revision,
+          graphs: routes)
+      }
+      let changed = [graphs[0], DeploymentGraph(route: "/review#agent", graphID: "review", probe: .hello)]
+      transport.script(
+        .deploymentPrepare,
+        [
+          .result(try JSONValue(encoding: review(.planned, changed))),
+          .result(try JSONValue(encoding: review(.planned, graphs))),
+        ])
+      await session.plan()
+      #expect(!session.canSubmit && session.failure != nil)
+      await session.plan()
+      #expect(session.canSubmit && session.selected?.graphs == graphs)
+      let completed = DeploymentGraph(
+        route: graphs[0].route, graphID: graphs[0].graphID, probe: .releaseNotes, assistantID: probeID)
+      let pending = review(.unconfirmed, [completed, graphs[1]])
+      transport.script(.deploymentSubmit, [.result(try JSONValue(encoding: pending))])
+      await session.submit()
+      #expect(session.selected?.graphs.first?.assistantID == probeID)
+      #expect(session.selected?.graphs.last?.assistantID == nil)
+      let matched = DeploymentGraph(
+        route: "/review#agent", graphID: "review", probe: nil, assistantID: otherID)
+      let ready = review(.ready, [completed, matched])
+      transport.script(.deploymentReconcile, [.result(try JSONValue(encoding: ready))])
+      await session.reconcile()
+      #expect(session.selected?.phase == .ready && session.selected?.canCleanup == true)
+      #expect(session.selected?.graphs.last?.assistantID == otherID)
+      #expect(transport.recorded(.deploymentSubmit).count == 1)
+      let swapped = DeploymentGraph(
+        route: "/review#agent", graphID: "review", probe: nil, assistantID: UUID())
+      transport.script(
+        .deploymentStatus, [.result(try JSONValue(encoding: review(.ready, [completed, swapped])))])
+      await session.refresh()
+      #expect(session.needsRefresh && session.selected?.graphs.last?.assistantID == otherID)
+      await model.disconnect()
+    }
+
     @Test func localOnlyPackagesCannotReuseAStaleStage() async throws {
       let transport = ScriptedTransport()
       let model = try await connected(transport)
@@ -284,6 +349,38 @@
       #expect(session.selected == nil && session.history.isEmpty)
       #expect(transport.recorded(.deploymentCleanup).isEmpty)
       #expect(transport.recorded(.deploymentSubmit).count == 1)
+      await model.disconnect()
+    }
+
+    @Test func refreshKeepsTheReviewedFilesAndEveryPinnedIdentity() async throws {
+      let transport = ScriptedTransport()
+      let model = try await connected(transport)
+      let session = setup(model)
+      transport.script(.deploymentPrepare, [.result(try JSONValue(encoding: receipt(.planned)))])
+      await session.plan()
+      let valid = try JSONValue(encoding: receipt(.verified))
+      transport.script(.deploymentStatus, [.result(valid)])
+      await session.refresh()
+      let pinned = try #require(session.selected)
+      try #require(pinned.phase == .verified)
+      let fields = try #require(valid.objectValue)
+      let changes: [(String, JSONValue?)] = [
+        ("deploymentID", nil), ("deploymentID", .string(UUID().uuidString)),
+        ("revisionID", nil), ("revisionID", .string(UUID().uuidString)),
+        ("assistantID", nil), ("assistantID", .string(UUID().uuidString)),
+        ("files", ["package.json", "src/other.ts"]), ("configured", false),
+      ]
+      for (key, replacement) in changes {
+        var changed = fields
+        changed[key] = replacement
+        transport.script(.deploymentStatus, [.result(.object(changed)), .result(valid)])
+        await session.refresh()
+        #expect(session.needsRefresh && session.selected == pinned)
+        await session.cleanup()
+        #expect(transport.recorded(.deploymentCleanup).isEmpty)
+        await session.refresh()
+        #expect(!session.needsRefresh && session.selected == pinned)
+      }
       await model.disconnect()
     }
 

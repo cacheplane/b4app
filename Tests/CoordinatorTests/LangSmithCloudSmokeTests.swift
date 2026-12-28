@@ -92,20 +92,119 @@ struct LangSmithCloudSmokeTests {
   }
 
   private func verify(
-    _ wire: CloudWire, recover: Bool = false, profile: DeploymentProfile = .hello
+    _ wire: CloudWire, recover: Bool = false, profile: DeploymentProfile = .hello,
+    expectedAssistant: UUID? = nil
   ) async throws -> LangSmithDeployment.Smoke {
     var destination = f.destination
     destination.profile = profile
+    destination.expectedAssistant = expectedAssistant
     let identities = CloudBindings(modelKey: "", owner: f.bindings.owner, peer: f.bindings.peer)
     return try await wire.client.verify(
       destination, revision: f.revision, bindings: identities, marker: marker, threadID: thread,
       recover: recover)
   }
 
+  private let graphID = "reports_sQ4_u2026"
+
+  private func discover(_ wire: CloudWire, graph: String? = nil) async throws -> UUID {
+    var destination = f.destination
+    destination.profile = .project
+    let bindings = CloudBindings(modelKey: "", owner: f.bindings.owner, peer: f.bindings.peer)
+    return try await wire.client.discover(
+      destination, revision: f.revision, bindings: bindings, graphID: graph ?? graphID)
+  }
+
+  private func discoveryReplies(
+    first: JSONValue? = nil, second: JSONValue? = nil, anonymous: Int = 401, final: JSONValue? = nil
+  ) -> [(Int, JSONValue)] {
+    let one: JSONValue = [["graph_id": .string(graphID), "assistant_id": assistantID]]
+    return [
+      (200, active), (200, f.build("DEPLOYED")),
+      (200, first ?? one), (200, second ?? one), (anonymous, .null),
+      (200, final ?? active), (200, f.build("DEPLOYED")),
+    ]
+  }
+
+  @Test func projectDiscoveryOnlyReadsTheReviewedGraphBetweenServingChecks() async throws {
+    let wire = CloudWire(discoveryReplies())
+    let id = try await discover(wire)
+    #expect(id == assistant)
+    let requests = await wire.requests
+    try #require(requests.count == 7)
+    let paths = [
+      f.controlPath, f.controlPath + "/revisions/" + f.revision.revisionId.uuidString.lowercased(),
+    ]
+    #expect(requests.prefix(2).compactMap { $0.url?.path } == paths)
+    #expect(requests.suffix(2).compactMap { $0.url?.path } == paths)
+    let tokens: [String?] = ["Bearer owner-test", "Bearer peer-test", nil]
+    let body: JSONValue = ["graph_id": .string(graphID), "limit": 2]
+    for (request, token) in zip(requests[2...4], tokens) {
+      #expect(request.httpMethod == "POST")
+      #expect(request.url?.absoluteString == "https://hello-test-abcd.us.langgraph.app/assistants/search")
+      #expect(request.value(forHTTPHeaderField: "Authorization") == token)
+      #expect(request.value(forHTTPHeaderField: "X-Api-Key") == nil)
+      #expect(request.value(forHTTPHeaderField: "X-Tenant-Id") == nil)
+      #expect(try f.body(request) == body)
+    }
+  }
+
+  @Test func projectDiscoveryRejectsMissingAmbiguousSubstitutedOrPublicAssistants() async throws {
+    let item: JSONValue = ["graph_id": .string(graphID), "assistant_id": assistantID]
+    let other: JSONValue = ["graph_id": .string(graphID), "assistant_id": .string(UUID().uuidString)]
+    let fixtures = [
+      discoveryReplies(first: []), discoveryReplies(first: assistantList),
+      discoveryReplies(first: [item, other]), discoveryReplies(second: [item, item]),
+      discoveryReplies(second: [other]), discoveryReplies(second: notesAssistant),
+      discoveryReplies(first: [["graph_id": .string(graphID), "assistant_id": "invalid"]]),
+      discoveryReplies(anonymous: 200), discoveryReplies(anonymous: 403),
+    ]
+    for replies in fixtures {
+      let wire = CloudWire(replies)
+      await #expect(throws: CloudFailure.verification) { try await discover(wire) }
+      #expect(
+        await wire.requests.allSatisfy { $0.httpMethod == "GET" || $0.url?.path == "/assistants/search" })
+    }
+  }
+
+  @Test func projectDiscoveryFailsOnDriftAndRejectsInvalidRequestsBeforeContact() async {
+    let drift = f.server([
+      "latest_revision_id": f.latest, "active_revision_id": f.latest,
+      "url": "https://hello-test-changed.us.langgraph.app",
+    ])
+    let before = CloudWire([(200, f.server())])
+    await #expect(throws: CloudFailure.drift) { try await discover(before) }
+    #expect(await before.requests.count == 1)
+    let after = CloudWire(discoveryReplies(final: drift))
+    await #expect(throws: CloudFailure.drift) { try await discover(after) }
+    let none = CloudWire([])
+    await #expect(throws: CloudFailure.refused) { try await verify(none, profile: .project) }
+    for invalid in ["", "/reports#agent", "a b", "a\n"] {
+      await #expect(throws: CloudFailure.refused) { try await discover(none, graph: invalid) }
+    }
+    let repeated = CloudBindings(modelKey: "", owner: f.bindings.owner, peer: f.bindings.owner)
+    await #expect(throws: CloudFailure.refused) {
+      try await none.client.discover(
+        f.destination, revision: f.revision, bindings: repeated, graphID: graphID)
+    }
+    #expect(await none.requests.isEmpty)
+  }
+
+  @Test func changedAssistantStopsBeforeAnyThreadOperation() async {
+    for recover in [false, true] {
+      let wire = CloudWire(replies(recovering: recover))
+      await #expect(throws: CloudFailure.verification) {
+        try await verify(wire, recover: recover, expectedAssistant: UUID())
+      }
+      let requests = await wire.requests
+      #expect(requests.count == 4)
+      #expect(requests.dropFirst(2).allSatisfy { $0.url?.path == "/assistants/search" })
+    }
+  }
+
   @Test func releaseNotesProvesTheDraftFromTheChangelogAndRecoversReadOnly() async throws {
     let messages = try notes()
     let wire = CloudWire(replies(notes: messages))
-    let smoke = try await verify(wire, profile: .releaseNotes)
+    let smoke = try await verify(wire, profile: .releaseNotes, expectedAssistant: assistant)
     #expect(smoke.invoked == assistant && smoke.matches(marker: marker))
     let runtime = await wire.requests.filter { $0.url?.host == "hello-test-abcd.us.langgraph.app" }
     try #require(runtime.count == 14)

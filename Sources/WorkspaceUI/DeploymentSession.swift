@@ -175,7 +175,7 @@
       else { return }
       if let packed,
         result.inspection != packed.inspection || result.files != packed.files
-          || result.profile != packed.profile
+          || result.profile != packed.profile || (!packed.graphs.isEmpty && packed.graphs != result.graphs)
       {
         failure = "The local files changed after packaging. Pack the project again before reviewing."
         return
@@ -207,8 +207,18 @@
     private func update<C: WorkspaceCommand>(_ command: C.Type, _ params: C.Params) async
     where C.Result == DeploymentReceipt {
       guard let result = await send(command, params) else { return }
-      guard result.id == selected?.id, result.workspaceID == selected?.workspaceID,
-        result.name == selected?.name, result.inspection == selected?.inspection
+      guard let selected, result.id == selected.id, result.workspaceID == selected.workspaceID,
+        result.name == selected.name, result.inspection == selected.inspection,
+        result.files == selected.files, result.configured == selected.configured,
+        selected.deploymentID == nil || result.deploymentID == selected.deploymentID,
+        selected.revisionID == nil || result.revisionID == selected.revisionID,
+        selected.assistantID == nil || result.assistantID == selected.assistantID,
+        result.graphs.count == selected.graphs.count,
+        zip(selected.graphs, result.graphs).allSatisfy({ original, current in
+          original.route == current.route && original.graphID == current.graphID
+            && original.probe == current.probe
+            && (original.assistantID == nil || original.assistantID == current.assistantID)
+        })
       else {
         needsRefresh = true
         failure = "The response belongs to a different review. Refresh this receipt."
