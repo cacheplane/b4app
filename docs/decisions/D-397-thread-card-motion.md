@@ -8,3 +8,5 @@
   - **A command stays up for a second** before the next of several quick ones replaces it. A word about the turn itself does not wait.
   - **The answers' hold** is a second from when the movement ends, 1.35 s in all.
   - **Call beyond the spec:** the line fades in at its place under the reply with a mark of its own. The card's last mark does not travel there: in a short thread the two places are far apart, and the design rules out a morph between separate views.
+  - **The end that comes to a reader is not the reader coming to the end.** A closing card frees its own height, which brings the end into view for one who had scrolled back less than that. While a turn is kept unfolded for them (`TranscriptFolds.keeps`), only going down, or "Jump to latest", lets it fold (`reachedEnd(from:to:)`). The view still comes down as far as the field, since there would be a gap over it.
+  - **Tests.** Motion is judged only from frames that a machine drew: where more than 80 ms pass between two on the way, only where things begin and end counts. `ThreadCardViewTests` run in the bounded batch of `Scripts/test-swift.sh`.

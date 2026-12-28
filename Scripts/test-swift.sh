@@ -16,7 +16,8 @@ usage() {
 # The coordinator preview also needs to run outside the PostgreSQL-heavy batch.
 # The sidebar's synchronous press loop can occupy the main thread for the entire
 # deadline of a concurrent phone list test. Keep it in the bounded batch too.
-discovery='^(CodexAdapterTests|ClaudeAdapterTests)\..*Session(Discovery|Preview)Tests|^WorkspaceUITests\.(ImportJourneyTests|SessionBrowserTests|MirrorModelTests|SidebarActionsTests)|^CoordinatorTests\.SessionDiscoveryTests'
+# The Mac thread's card is followed frame by frame as it moves, which needs its turns of the main thread.
+discovery='^(CodexAdapterTests|ClaudeAdapterTests)\..*Session(Discovery|Preview)Tests|^WorkspaceUITests\.(ImportJourneyTests|SessionBrowserTests|MirrorModelTests|SidebarActionsTests|ThreadCardViewTests)|^CoordinatorTests\.SessionDiscoveryTests'
 
 database='^(WorkspaceStorageTests|CoordinatorTests)\.'
 already_run="$database|$discovery"

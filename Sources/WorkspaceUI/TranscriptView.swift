@@ -74,7 +74,17 @@ import WorkspaceProtocol
     if !holds { unfolded = [] }
     if let turn { unfolded.insert(turn) }
     if last != unfolded { isFolding = unfolded.isEmpty }
+    keeps = unfolded.contains { $0 != turn }
     return unfolded
+  }
+
+  /// A turn that the card has let go of is still unfolded for the reader.
+  @ObservationIgnored private(set) var keeps = false
+
+  /// The end is in view. Usually the reader has come back to it; but a card that closes brings it up to one who was
+  /// only a little way back, and what they read stays until they go on to the end themselves.
+  func reachedEnd(from old: TranscriptEnd, to new: TranscriptEnd) {
+    if !keeps || new.top > old.top + 0.5 { release() }
   }
 
   /// The last change of `unfolded` let a turn's messages fold, and not because one of its steps was asked for.
@@ -226,7 +236,7 @@ struct TranscriptView: View {
       .defaultScrollAnchor(folds.holds ? .top : .bottom, for: .sizeChanges)
       .onScrollGeometryChange(for: TranscriptEnd.self, of: TranscriptEnd.init) { old, end in
         switch TranscriptEnd.intent(from: old, to: end) {
-        case .following: folds.release()
+        case .following: folds.reachedEnd(from: old, to: end)
         // The layout pass that shortens the viewport moves the view up and down again; that is not
         // the reader.
         case .reading: if !repinning { folds.hold() }

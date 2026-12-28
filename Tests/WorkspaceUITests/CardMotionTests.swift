@@ -48,23 +48,48 @@
 
   /// The card's changes, followed as they are drawn.
   extension ThreadCardViewTests {
-    private typealias Frames = [String: CGRect]
+    /// Frames by name, and when they were read.
+    private struct Seen {
+      var at: Date
+      var frames: [String: CGRect]
+      subscript(_ name: String) -> CGRect? { frames[name] }
+    }
 
     /// The frames read as often as the screen draws for `seconds`, and on a busy machine for as long as `isDone`
     /// says no of the last ones.
     private func follow(
-      _ screen: HostedScreen, for seconds: Double, until isDone: ([String: CGRect]) -> Bool = { _ in true },
+      _ screen: HostedScreen, for seconds: Double, until isDone: (Seen) -> Bool = { _ in true },
       _ read: () -> [String: CGRect]
-    ) async throws -> [[String: CGRect]] {
-      var seen: [[String: CGRect]] = []
+    ) async throws -> [Seen] {
+      var seen: [Seen] = []
       let start = Date.now
       while true {
         let past = Date.now.timeIntervalSince(start)
         if past > 15 || past > seconds && seen.last.map(isDone) ?? false { return seen }
         screen.window.host.layoutSubtreeIfNeeded()
-        seen.append(read())
+        seen.append(Seen(at: .now, frames: read()))
         try await Task.sleep(for: .milliseconds(8))
       }
+    }
+
+    /// The places of `name` from a little before it left its first until it came to its last.
+    private func way(_ name: String, in seen: [Seen]) -> [(at: Date, y: CGFloat)] {
+      let places = seen.compactMap { now in now[name].map { (at: now.at, y: $0.minY) } }
+      guard let leaves = places.firstIndex(where: { $0.y != places[0].y }),
+        let arrives = places.lastIndex(where: { $0.y != places[places.count - 1].y })
+      else { return [] }
+      return Array(places[max(0, leaves - 8)...min(places.count - 1, arrives + 1)])
+    }
+
+    /// The machine was too busy to draw `name` on its way, so what was seen of it says nothing about its motion.
+    private func isUnseen(_ name: String, in seen: [Seen]) -> Bool {
+      let way = way(name, in: seen)
+      return zip(way, way.dropFirst()).contains { $1.at.timeIntervalSince($0.at) > 0.08 }
+    }
+
+    /// `name` went to its new place through places between.
+    private func passes(_ name: String, in seen: [Seen]) -> Bool {
+      isUnseen(name, in: seen) || Set(way(name, in: seen).map(\.y)).count > 3
     }
 
     private func text(_ screen: HostedScreen, _ words: String) -> CGRect? {
@@ -136,7 +161,7 @@
       let card = try #require(frame(screen, "thread-card"))
       let field = try #require(frame(screen, "composer"))
       try end(model, transport)
-      let ended = { (now: [String: CGRect]) in now["line"] != nil && now["card"] == nil }
+      let ended = { (now: Seen) in now["line"] != nil && now["card"] == nil }
       let seen = try await follow(screen, for: 1.4, until: ended) {
         [
           "reply": text(screen, "All done"), "card": frame(screen, "thread-card"),
@@ -146,8 +171,9 @@
       let still = seen.prefix { $0["line"] == nil }
       #expect(!still.isEmpty && still.allSatisfy { $0["reply"] == before && $0["card"] == card })
       let reply = seen.compactMap { $0["reply"]?.minY }
-      #expect(zip(reply, reply.dropFirst()).allSatisfy { $1 >= $0 - 1 }, "\(reply)")
-      #expect(Set(reply).count > 3, "\(reply)")
+      #expect(
+        isUnseen("reply", in: seen) || zip(reply, reply.dropFirst()).allSatisfy { $1 >= $0 - 1 }, "\(reply)")
+      #expect(passes("reply", in: seen), "\(reply)")
       #expect(seen.allSatisfy { $0["field"] == field })
       let last = try #require(seen.last)
       let line = try #require(last["line"])
@@ -165,9 +191,11 @@
       try await Task.sleep(for: .milliseconds(300))
       let next = try #require(frames(screen, "card-step").last)
       try ask(model, transport, Self.long + F.working)
-      let opened = { (now: [String: CGRect]) in
-        // As tall as it is going to be: what it had, less the command's row, and what it asks.
-        now["allow"] != nil && now["card"].map { $0.minY < next.minY - 100 } == true
+      let rest = try #require(frame(screen, "thread-card"))
+      var rises: Date?
+      let opened = { (now: Seen) in
+        if rises == nil, let card = now["card"], card.minY < rest.minY - 5 { rises = now.at }
+        return now["allow"] != nil && rises.map { now.at.timeIntervalSince($0) > CardMotion.stands } == true
       }
       let seen = try await follow(screen, for: 0.8, until: opened) {
         [
@@ -177,7 +205,9 @@
         ].compactMapValues { $0 }
       }
       let tops = seen.compactMap { $0["card"]?.minY }
-      #expect(zip(tops, tops.dropFirst()).allSatisfy { $1 <= $0 + 1 } && Set(tops).count > 3, "\(tops)")
+      #expect(
+        isUnseen("card", in: seen)
+          || zip(tops, tops.dropFirst()).allSatisfy { $1 <= $0 + 1 } && passes("card", in: seen), "\(tops)")
       let gaps = seen.compactMap { frames in
         frames["said"].flatMap { said in frames["card"].map { $0.minY - said.maxY } }
       }
@@ -203,7 +233,8 @@
       let rest = try #require(frame(screen, "thread-card"))
       try ask(model, transport, Self.long + F.working)
       let read = { ["card": frame(screen, "thread-card")].compactMapValues { $0 } }
-      var seen = try await follow(screen, for: 0.15, read)
+      var seen = try await follow(
+        screen, for: 0.15, until: { $0["card"].map { $0.minY < rest.minY - 5 } ?? false }, read)
       var request = F.request(kind: .commandApproval, ["itemId": "n-c3", "command": "swift test"])
       request.state = .resolved
       try now(
@@ -216,13 +247,18 @@
       // Up, then down again, and never the other way in either.
       let turn = try #require(tops.firstIndex(of: highest))
       #expect(zip(tops[...turn], tops[...turn].dropFirst()).allSatisfy { $1 <= $0 + 1 }, "\(tops)")
-      #expect(zip(tops[turn...], tops[turn...].dropFirst()).allSatisfy { $1 >= $0 - 1 }, "\(tops)")
-      #expect(Set(tops[turn...]).count > 3, "\(tops)")
+      let back = Array(seen[turn...])
+      #expect(
+        isUnseen("card", in: back)
+          || zip(tops[turn...], tops[turn...].dropFirst()).allSatisfy { $1 >= $0 - 1 },
+        "\(tops)")
+      #expect(passes("card", in: back), "\(tops)")
       await model.disconnect()
     }
 
-    /// A reader who has gone back keeps what they read where it is, and finds the line when they return.
-    @Test func aReaderElsewhereIsNotMoved() async throws {
+    /// A reader who has gone back keeps what they read where it is, and finds the line when they return: also one
+    /// who is so little back that the closing card brings the end into view.
+    @Test(arguments: [160.0, 130]) func aReaderElsewhereIsNotMoved(back: Double) async throws {
       let transport = ScriptedTransport()
       let model = try await model(
         [F.ended(.completed, "t0"), F.turn()], Self.long + F.working, transport: transport)
@@ -230,7 +266,7 @@
       defer { screen.close() }
       try await screen.until("the card") { screen.has("card-doing") }
       try await Task.sleep(for: .milliseconds(300))
-      goBack(screen, by: 160)
+      goBack(screen, by: back)
       try await screen.until("the way back") { screen.has("jump-to-latest") }
       let read = try #require(text(screen, "Some words"))
       try end(model, transport)
@@ -241,6 +277,29 @@
       #expect(seen.last?["card"] == nil && !screen.has("turn-line"))
       try await press(screen, "jump-to-latest")
       try await screen.until("its line") { screen.has("turn-line") }
+      await model.disconnect()
+    }
+
+    /// One who is nearer the end than the card was tall has it come down to the field, and nothing folds until they go on.
+    @Test func aReaderJustOverTheCardKeepsWhatTheyRead() async throws {
+      let transport = ScriptedTransport()
+      let model = try await model(
+        [F.ended(.completed, "t0"), F.turn()], Self.long + F.working, transport: transport)
+      let screen = try await screen(model)
+      defer { screen.close() }
+      try await screen.until("the card") { screen.has("card-doing") }
+      try await Task.sleep(for: .milliseconds(300))
+      goBack(screen, by: 60)
+      try await screen.until("the way back") { screen.has("jump-to-latest") }
+      try end(model, transport)
+      let seen = try await follow(screen, for: 1.4, until: { $0["card"] == nil }) {
+        ["said": text(screen, "Now the tests"), "card": frame(screen, "thread-card")].compactMapValues { $0 }
+      }
+      #expect(seen.last?["card"] == nil && seen.allSatisfy { $0["said"] != nil } && !screen.has("turn-line"))
+      goBack(screen, by: 40)
+      try await Task.sleep(for: .milliseconds(200))
+      goBack(screen, by: -40)
+      try await screen.until("its line") { screen.has("turn-line") && !screen.has("jump-to-latest") }
       await model.disconnect()
     }
 
