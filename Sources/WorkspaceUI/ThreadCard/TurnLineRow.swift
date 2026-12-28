@@ -86,6 +86,7 @@ struct CardMarkView: View {
     case .todo: Circle().fill(LLA.Color.ghost).frame(width: 3, height: 3)
     case .step(let drawing): StepMarkView(drawing)
     case .asks(let state): ThreadMark(state: state, acknowledged: true)
+    case .problem: StepMarkView(.bang)
     }
   }
 }
@@ -125,6 +126,7 @@ struct CardStepRow<Mark: View>: View {
   let weight: WorkCard.Step.Weight
   /// Muted, at the right.
   var note: String? = nil
+  /// Never cut: what a request asks, and what is wrong.
   var isWhole = false
   let canOpen: Bool
   let open: Bool

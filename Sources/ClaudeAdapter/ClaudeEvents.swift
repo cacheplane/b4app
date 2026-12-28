@@ -484,6 +484,7 @@ public struct ClaudeTurnTracker: Sendable {
             [
               "message": body["error"] ?? "Claude is retrying an API request.", "willRetry": true,
               "errorCode": .string(ErrorCode.endpointUnavailable.rawValue),
+              TurnFailure.payloadKey: .string(Self.cause(ofRetry: body).rawValue),
             ])
         ]
       case "task_started":
@@ -1030,6 +1031,13 @@ public struct ClaudeTurnTracker: Sendable {
     case "server_error", "overloaded", "connection_error": return .endpointUnavailable
     default: return .internalError
     }
+  }
+
+  /// Why Claude Code sends a request again: a rate limit, else a server's own error by its status, else the
+  /// connection, for which there is no status.
+  static func cause(ofRetry body: JSONValue) -> TurnFailure {
+    if body["error"]?.stringValue == "rate_limit" { return .rateLimit }
+    return body["error_status"]?.numberValue == nil ? .connection : .providerBusy
   }
 
   /// The cause of the error Claude Code last named in this turn, finer than its code (the Agent SDK's

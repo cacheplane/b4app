@@ -36,7 +36,46 @@ extension WorkspaceModel {
   func asking(in thread: ConversationThread) -> WorkCard.Asking {
     WorkCard.Asking(
       runtime: { [weak self] request in self?.cardRuntime(thread, shown: request) ?? .harness },
-      folder: thread.context, progress: questionProgress, now: now())
+      folder: thread.context, progress: questionProgress, now: now(), facts: cardFacts(thread),
+      retrying: retrying[thread.id].map { $0.retrying })
+  }
+
+  func cardFacts(_ thread: ConversationThread) -> CardProblem.Facts {
+    let connection = connection(id: thread.connectionId)
+    return CardProblem.Facts(
+      connectionId: thread.connectionId, kind: connection?.kind, label: connection?.label ?? "The agent",
+      authStatus: connection?.authStatus ?? .unknown,
+      continuity: thread.continuity == .available
+        ? nil : ContinuityWords.explanation(thread, nowAs: connection?.nativeScope),
+      unavailable: runtimeUnavailableReason(for: thread), canAbandon: canAbandon(thread), error: lastError,
+      failure: lastFailure, remedy: remediation, failedTurn: failedTurnId)
+  }
+
+  func perform(_ action: CardProblem.Action, in thread: ConversationThread) async {
+    switch action {
+    case .checkAgain: await reconcileThread(id: thread.id)
+    case .moveOn: await abandonTurn(threadId: thread.id)
+    case .newThread: await openNewThreadTakingDraft(from: thread)
+    case .restartAndSend: await send(allowRestart: true)
+    case .signIn(let connectionId): await login(connectionId: connectionId)
+    case .openConnections: openSettings(.connections)
+    case .remedy(.newThread): await openNewThreadTakingDraft(from: thread)
+    case .remedy(let action): await perform(action)
+    case .dismiss: lastError = nil
+    }
+  }
+
+  /// A new thread in the same place, for a thread that cannot go on: what is written here goes with it, over
+  /// whatever was begun there.
+  private func openNewThreadTakingDraft(from thread: ConversationThread) async {
+    let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !text.isEmpty, detail?.thread.id == thread.id {
+      let begun = newThreadDraft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+      newThreadDraft.text = begun.isEmpty || begun == text ? text : "\(text)\n\n\(begun)"
+      composerText = ""
+    }
+    lastError = nil
+    await openNewThread(environmentId: thread.environmentId)
   }
 
   /// Answers one question of a request, and sends them all after its last. False while there are more, and when

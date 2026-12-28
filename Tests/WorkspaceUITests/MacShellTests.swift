@@ -304,6 +304,36 @@
       await model.disconnect()
     }
 
+    /// The list says an error the thread's card has no room for, so while it is hidden the thread's column does.
+    @Test func withTheSidebarHiddenAnErrorIsStillSaid() async throws {
+      let transport = ScriptedTransport()
+      let model = try await ListFixture.model(transport, extra: [ListFixture.approving])
+      var gone = ListFixture.approving
+      gone.continuity = .missing
+      transport.setRead(ThreadRead.Result(thread: gone, turns: [], items: [], requests: []))
+      model.drawsThreadCard = true
+      open(left: false, right: false, in: model)
+      let window = Window(model)
+      defer { window.close() }
+      try await window.until("the hidden sidebar", left: false, right: false)
+      await model.openThread(id: gone.id)
+      try await window.screen.until("the card") { window.screen.has("card-problem") }
+      #expect(!window.screen.has("sidebar-error"))
+      model.lastError = "It could not be renamed."
+      try await window.screen.until("the error") { window.screen.has("sidebar-error") }
+      let column = try #require(window.frame("thread-column"))
+      #expect(column.contains(try #require(window.frame("sidebar-error"))))
+      try window.press("sidebar-toggle")
+      try await window.until("the sidebar", left: true, right: false)
+      // Then only the list does.
+      let edge = window.screen.window.window.frame.minX + 240
+      try await window.screen.until("the list's own") {
+        let said = window.screen.elements.filter { $0.identifier == "sidebar-error" }.compactMap(\.frame)
+        return !said.isEmpty && said.allSatisfy { $0.maxX <= edge }
+      }
+      await model.disconnect()
+    }
+
     @Test func pressingTheCountLetsGoOfThePressedTile() async throws {
       let model = try await ListFixture.model()
       let window = Window(model)

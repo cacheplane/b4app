@@ -10,6 +10,8 @@ struct WorkCard: Equatable, Sendable {
     case step(StepMarkDrawing)
     /// The work waits for the owner here: `.approve` or `.reply`.
     case asks(ThreadState)
+    /// It cannot go on from here, or not by itself.
+    case problem
 
     init(_ mark: TaskStepMark) { self = mark == .pending ? .todo : .step(StepMarkDrawing(mark)) }
 
@@ -18,6 +20,7 @@ struct WorkCard: Equatable, Sendable {
       case .todo: return "not started"
       case .asks(.approve): return "needs your approval"
       case .asks: return "needs your reply"
+      case .problem: return "stopped"
       case .step(.check): return "done"
       case .step(.working): return "running"
       case .step(.bar): return "unfinished"
@@ -38,7 +41,7 @@ struct WorkCard: Equatable, Sendable {
     var place: String? = nil
     /// "1 of 2", at its right: which of the requests that wait is in view.
     var note: String? = nil
-    /// Every line of it is drawn: what a request asks is never cut.
+    /// Every line of it is drawn: what a request asks, and what is wrong, is never cut.
     var isWhole = false
 
     var spoken: String { [place, text, mark.spoken].compactMap { $0 }.joined(separator: ", ") }
@@ -64,6 +67,8 @@ struct WorkCard: Equatable, Sendable {
     case doing(Doing)
     /// What the row over it needs the owner for.
     case request(CardRequest)
+    /// What is wrong, under the step it stopped in or a line of its own.
+    case problem(CardProblem)
 
     var id: String {
       switch self {
@@ -72,6 +77,7 @@ struct WorkCard: Equatable, Sendable {
       case .work(let entry): return entry.id
       case .doing(let doing): return doing.id
       case .request(let request): return "request-\(request.id)"
+      case .problem(let problem): return "problem-\(problem.kind.rawValue)"
       }
     }
   }
@@ -90,9 +96,12 @@ struct WorkCard: Equatable, Sendable {
   var asked: CardRequest?
   /// The question in view of those the agent does not wait on (D-317).
   var aside: CardRequest?
+  var problem: CardProblem?
 
-  /// The work cannot go on until the owner acts: what the card's dark outline says.
-  var needsOwner: Bool { asked?.isBlocking == true }
+  /// The work, or a message, cannot go on until the owner acts: what the card's dark outline says.
+  var needsOwner: Bool { asked?.isBlocking == true || problem?.needsOwner == true }
+  /// There is something in it to read or answer, not only work to follow.
+  var asksOwner: Bool { needsOwner || problem != nil || aside != nil && turnId == nil }
 
   func isOpen(_ id: String) -> Bool { opened.contains(id) }
   var isOpened: Bool { !opened.isEmpty }
@@ -103,6 +112,7 @@ struct WorkCard: Equatable, Sendable {
     var rows: [String]
     var asked: CardRequest?
     var aside: CardRequest?
+    var problem: CardProblem?
   }
 
   var motion: Motion {
@@ -115,7 +125,7 @@ struct WorkCard: Equatable, Sendable {
     return Motion(
       rows: rows.map { row in
         if case .step(let step) = row { "\(step.id) \(step.text)" } else { row.id }
-      }, asked: still(asked), aside: still(aside))
+      }, asked: still(asked), aside: still(aside), problem: problem)
   }
 
   /// The one line of a turn without a plan.
@@ -124,10 +134,11 @@ struct WorkCard: Equatable, Sendable {
   static func askId(_ requestId: String) -> String { "asks-\(requestId)" }
 
   /// The turn whose work the card holds, if any does: the latest one the runtime took, while it runs, while
-  /// agents it started still work, or while nobody knows whether it is over.
-  static func turn(in turns: [Turn]) -> Turn? {
+  /// agents it started still work, or while nobody knows whether it is over. `holding`: an ended one it keeps.
+  static func turn(in turns: [Turn], holding: String? = nil) -> Turn? {
     guard let latest = turns.last(where: { !DenseTranscript.isNeverSent($0) }) else { return nil }
-    return latest.status != .terminal || DenseTranscript.hasOpenWork(latest) ? latest : nil
+    return latest.status != .terminal || DenseTranscript.hasOpenWork(latest) || latest.id == holding
+      ? latest : nil
   }
 
   /// The thread's open requests, oldest first: those the agent waits on, and the questions it does not.
@@ -156,6 +167,9 @@ struct WorkCard: Equatable, Sendable {
     /// How far the owner has come through each request's questions, by request id.
     var progress: [String: QuestionProgress] = [:]
     var now = Date.now
+    var facts = CardProblem.Facts()
+    /// The runtime is trying again by itself: what it says of that.
+    var retrying: String? = nil
   }
 
   /// `isSending`: the owner's message is on its way and nobody has answered for it. `open`: the ids of the
@@ -163,9 +177,13 @@ struct WorkCard: Equatable, Sendable {
   static func of(
     _ detail: ThreadDetail, isSending: Bool = false, open: Set<String> = [], asking: Asking = Asking()
   ) -> WorkCard? {
-    let turn = turn(in: detail.turns)
+    let held = CardProblem.heldTurn(in: detail, facts: asking.facts)
+    let turn = turn(in: detail.turns, holding: held)
     let pending = Pending(detail)
-    guard turn != nil || isSending || pending.asked != nil || pending.aside != nil else { return nil }
+    let asks = pending.asked.map { CardRequest.of($0, item: nil, asking: asking).isBlocking } ?? false
+    let problem = CardProblem.of(detail, facts: asking.facts, isAsked: asks)
+    guard turn != nil || isSending || pending.asked != nil || pending.aside != nil || problem != nil
+    else { return nil }
 
     let ordered = DenseTranscript.drawn(detail.items).enumerated().sorted {
       ($0.element.sequence, $0.offset) < ($1.element.sequence, $1.offset)
@@ -194,7 +212,9 @@ struct WorkCard: Equatable, Sendable {
       let plan = TurnPlan.of(
         group: turn.id, items: items, earlier: DenseTranscript.plan(of: Array(topLevel[..<start])))
       let builder = Builder(
-        turn: turn, tree: tree, items: items, plan: plan, asked: first, open: open,
+        turn: turn, tree: tree, items: items, plan: plan, asked: first,
+        problem: problem?.isOfTurn == true ? problem : nil,
+        retrying: asking.retrying, open: open,
         rows: DenseTranscript.Rows(tree: tree, open: open, tasks: detail.backgroundTasks))
       card = builder.card()
       isPlaced = builder.place != nil
@@ -208,6 +228,8 @@ struct WorkCard: Equatable, Sendable {
       card.asked = first.request
       if !isPlaced { card.append(first, text: first.agentTitle) }
     }
+    card.problem = problem
+    if let problem, !problem.isOfTurn || turn == nil { card.append(problem) }
     if let aside = pending.aside.map({ asked($0, of: pending.asides) }) {
       card.aside = aside.request
       card.append(aside, text: nil)
@@ -217,13 +239,15 @@ struct WorkCard: Equatable, Sendable {
 
   /// What must be open for the card to draw the row of `itemId`, which has run; nil when it is not the card's
   /// to show.
-  static func holders(of itemId: String, in detail: ThreadDetail) -> Set<String>? {
+  static func holders(
+    of itemId: String, in detail: ThreadDetail, asking: Asking = Asking()
+  ) -> Set<String>? {
     let ordered = DenseTranscript.drawn(detail.items).sorted { $0.sequence < $1.sequence }
     let tree = DenseTranscript.Tree(ordered)
     let agents = Set(DenseTranscript.ancestors(of: itemId, in: ordered, tree: tree).map(\.id))
-    for case .step(let step) in of(detail)?.rows ?? [] {
+    for case .step(let step) in of(detail, asking: asking)?.rows ?? [] {
       let open = agents.union([step.id, DenseTranscript.earlierId(step.id)])
-      let rows = of(detail, open: open)?.rows ?? []
+      let rows = of(detail, open: open, asking: asking)?.rows ?? []
       if rows.contains(where: { if case .work(let entry) = $0 { entry.id == itemId } else { false } }) {
         return open
       }
@@ -243,6 +267,24 @@ struct WorkCard: Equatable, Sendable {
     let words = asked.spoken(in: row)
     spoken = spoken.isEmpty ? words : "\(spoken). \(words)"
     if asked.request.isBlocking || top == nil { top = row.id }
+  }
+}
+
+extension WorkCard {
+  /// Something wrong that is not about the turn: a line of its own.
+  fileprivate mutating func append(_ problem: CardProblem) {
+    let mark: Mark =
+      switch problem.kind {
+      case .restart: .asks(.approve)
+      case .readOnly, .connection: .step(.bar)
+      default: .problem
+      }
+    let row = Step(
+      id: "problem", text: problem.title, mark: mark, weight: .current, isWhole: true)
+    rows.append(.step(row))
+    if problem.hasMore { rows.append(.problem(problem)) }
+    spoken = [spoken, problem.spoken].filter { !$0.isEmpty }.joined(separator: ". ")
+    if problem.needsOwner || top == nil { top = row.id }
   }
 }
 
@@ -287,14 +329,18 @@ private struct Builder {
   let items: [DisplayItem]
   let plan: TurnPlan?
   let asked: Asked?
+  /// What stopped this turn.
+  let problem: CardProblem?
+  let retrying: String?
   let open: Set<String>
   let rows: DenseTranscript.Rows
 
   /// The turn itself goes on: not only agents it started, and its state is known.
   private var runs: Bool { DenseTranscript.runningStatuses.contains(turn.status) }
 
-  /// Without a plan, the turn itself has a row to say how it is: not once only its agents go on.
-  private var isSaid: Bool { turn.status != .terminal || agents.isEmpty }
+  /// Without a plan, the turn itself has a row to say how it is, or what stopped it: not once only its agents
+  /// go on.
+  private var isSaid: Bool { turn.status != .terminal || agents.isEmpty || problem != nil }
 
   private static func isInProgress(_ item: DisplayItem) -> Bool {
     item.payload["status"]?.stringValue == "inProgress"
@@ -342,10 +388,14 @@ private struct Builder {
     /// What stands under the row `id`: its request, or what it is doing.
     func under(_ row: WorkCard.Step, _ doing: WorkCard.Doing?) -> WorkCard.Row? {
       if row.id == place, let asked { return .request(asked.under(row)) }
+      if row.weight == .current, let problem { return .problem(problem) }
       return doing.map(WorkCard.Row.doing)
     }
     func say(_ row: WorkCard.Step) -> String {
       if row.id == place, let asked { return asked.spoken(in: row) }
+      if row.weight == .current, let problem {
+        return row.text == problem.title ? problem.spoken : "\(row.spoken). \(problem.spoken)"
+      }
       return row.spoken
     }
     var result: [WorkCard.Row] = []
@@ -361,6 +411,9 @@ private struct Builder {
           place: "Step \(index + 1) of \(plan.steps.count)")
         let isAsked = step.id == place
         if isAsked, let asked { (row.mark, row.weight, row.note) = (asked.mark, .current, asked.note) }
+        if isCurrent, let problem {
+          (row.weight, row.mark) = (.current, problem.kind == .lostContact ? row.mark : .problem)
+        }
         // Work from before any step began shows with the first.
         let work = finished(index == 0 ? plan.loose + step.items : step.items)
         row.canOpen = !work.isEmpty
@@ -384,6 +437,9 @@ private struct Builder {
         // Its request says more than "Working".
         (step.text, step.mark, step.note) = (asked.request.title, asked.mark, asked.note)
         step.isWhole = true
+      } else if let problem {
+        (step.text, step.isWhole) = (problem.title, true)
+        if problem.kind != .lostContact { step.mark = .problem }
       }
       result.append(.step(step))
       top = step.id
@@ -441,7 +497,10 @@ private struct Builder {
   /// The step the work is in now: the one in progress (the last, as `TaskList.currentStep` has it), else the
   /// last one that is done, else the first. None once only agents still work.
   private func current(in plan: TurnPlan) -> Int? {
-    if turn.status == .reconciling { return plan.steps.lastIndex { $0.mark == .unknown } }
+    if turn.status == .reconciling || turn.status == .terminal && problem != nil {
+      return plan.steps.lastIndex { $0.mark == .unknown || $0.mark == .unfinished }
+        ?? plan.steps.lastIndex { $0.mark == .done } ?? 0
+    }
     guard runs else { return nil }
     return plan.steps.lastIndex { $0.mark == .running } ?? plan.steps.lastIndex { $0.mark == .done } ?? 0
   }
@@ -463,6 +522,7 @@ private struct Builder {
   private func doing(under id: String, waits: Bool) -> WorkCard.Doing? {
     if turn.status == .stopping { return word("Stopping", under: id) }
     guard runs else { return nil }
+    if let retrying { return word(retrying, under: id) }
     if let command = command(in: items) {
       var doing = doing(command, under: id)
       if waits { doing.startedAt = nil }

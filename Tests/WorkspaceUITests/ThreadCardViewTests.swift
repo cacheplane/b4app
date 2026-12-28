@@ -20,13 +20,20 @@
 
     func model(
       _ turns: [Turn], _ items: [DisplayItem], requests: [RuntimeRequest] = [], card: Bool = true,
-      permission: String? = "acceptEdits", transport: ScriptedTransport = ScriptedTransport()
+      permission: String? = "acceptEdits", transport: ScriptedTransport = ScriptedTransport(),
+      auth: AuthStatus = .authenticated, change: (inout ConversationThread) -> Void = { _ in }
     ) async throws -> WorkspaceModel {
       var thread = PhoneFixture.thread("t1", owner: nil)
       thread.connectionId = "claude-1"
       thread.model = "opus"
       thread.permission = permission
-      let model = try await Phone.macModel(transport, threads: [thread])
+      change(&thread)
+      let connections = Phone.macConnections.map { connection in
+        var connection = connection
+        connection.authStatus = auth
+        return connection
+      }
+      let model = try await Phone.macModel(transport, threads: [thread], connections: connections)
       model.drawsThreadCard = card
       transport.setRead(
         ThreadRead.Result(thread: thread, turns: turns, items: F.numbered(items), requests: requests))

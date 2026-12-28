@@ -54,14 +54,14 @@ nonisolated enum CardHeight {
       let id = detail.thread.id
       let _ = expired
       Group {
+        let asking = model.asking(in: detail.thread)
         if let card = WorkCard.of(
-          detail, isSending: model.sendingThreadId == id, open: folds.open(in: detail),
-          asking: model.asking(in: detail.thread))
+          detail, isSending: model.sendingThreadId == id, open: folds.open(in: detail, asking: asking),
+          asking: asking)
         {
           CardBox(
-            card: card, folds: folds, model: model, requests: detail.requests,
-            most: card.needsOwner || card.aside != nil && card.rows.count == 2
-              ? room?.askingCap : room?.cardCap
+            card: card, folds: folds, model: model, thread: detail.thread, requests: detail.requests,
+            most: card.asksOwner ? room?.askingCap : room?.cardCap
           )
           .environment(\.answersHeld, held(card))
           .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { room?.measured(.card, $0) }
@@ -81,7 +81,7 @@ nonisolated enum CardHeight {
       // A background task's "Show in Transcript", for work the card holds.
       .onChange(of: model.transcriptReveal) { _, request in
         guard let request, request.threadId == id else { return }
-        folds.reveal(request.itemId, in: detail)
+        folds.reveal(request.itemId, in: detail, asking: model.asking(in: detail.thread))
       }
     }
   }
@@ -93,8 +93,12 @@ nonisolated enum CardHeight {
     /// The row to bring into view, once.
     private(set) var target: String?
 
-    func open(in detail: ThreadDetail) -> Set<String> {
-      turnId == WorkCard.turn(in: detail.turns)?.id ? ids : []
+    func open(in detail: ThreadDetail, asking: WorkCard.Asking) -> Set<String> {
+      turnId == Self.turn(in: detail, asking)?.id ? ids : []
+    }
+
+    private static func turn(in detail: ThreadDetail, _ asking: WorkCard.Asking) -> Turn? {
+      WorkCard.turn(in: detail.turns, holding: CardProblem.heldTurn(in: detail, facts: asking.facts))
     }
 
     func toggle(_ id: String, turnId: String?) {
@@ -103,9 +107,9 @@ nonisolated enum CardHeight {
       target = nil
     }
 
-    func reveal(_ itemId: String, in detail: ThreadDetail) {
-      guard let turn = WorkCard.turn(in: detail.turns),
-        let holders = WorkCard.holders(of: itemId, in: detail)
+    func reveal(_ itemId: String, in detail: ThreadDetail, asking: WorkCard.Asking) {
+      guard let turn = Self.turn(in: detail, asking),
+        let holders = WorkCard.holders(of: itemId, in: detail, asking: asking)
       else { return }
       ids = (turnId == turn.id ? ids : []).union(holders)
       turnId = turn.id
@@ -120,6 +124,7 @@ nonisolated enum CardHeight {
     let card: WorkCard
     let folds: CardFolds
     let model: WorkspaceModel
+    let thread: ConversationThread
     let requests: [RuntimeRequest]
     let most: CGFloat?
 
@@ -130,7 +135,8 @@ nonisolated enum CardHeight {
           ScrollView {
             VStack(alignment: .leading, spacing: 0) {
               ForEach(card.rows) { row in
-                CardRow(row: row, card: card, folds: folds, model: model, requests: requests)
+                CardRow(
+                  row: row, card: card, folds: folds, model: model, thread: thread, requests: requests)
               }
             }
             .scrollTargetLayout()
@@ -139,9 +145,11 @@ nonisolated enum CardHeight {
           }
           .scrollBounceBehavior(.basedOnSize)
           // A request is as tall as what it asks, so nothing pulls it to an edge.
-          .scrollTargetBehavior(CardScroll(rests: !card.needsOwner))
+          .scrollTargetBehavior(CardScroll(rests: !card.asksOwner))
         }
-        .onChange(of: card.needsOwner ? card.asked?.id : nil, initial: true) { _, asked in
+        .onChange(
+          of: card.needsOwner ? card.asked?.id ?? card.problem?.kind.rawValue : nil, initial: true
+        ) { _, asked in
           // It comes into view from its step down, whatever is open.
           if asked != nil, let top = card.top { proxy.scrollTo(top, anchor: .top) }
         }
@@ -153,7 +161,15 @@ nonisolated enum CardHeight {
         }
         .onChange(of: card.needsOwner ? nil : card.aside?.id, initial: true) { _, aside in
           // A question has the last row, which a long plan would leave under the card's edge.
-          if let aside { proxy.scrollTo(WorkCard.askId(aside), anchor: .top) }
+          if let aside {
+            proxy.scrollTo(WorkCard.askId(aside), anchor: .top)
+          } else if let top = card.top, !card.needsOwner, folds.target == nil, !card.isOpened {
+            // Answered, it gives way to the step the work is at, once its row has gone.
+            Task { @MainActor in
+              await Task.yield()
+              proxy.scrollTo(top, anchor: .top)
+            }
+          }
         }
         .onChange(of: folds.target) { _, target in
           guard let target else { return }
@@ -192,6 +208,7 @@ nonisolated enum CardHeight {
     let card: WorkCard
     let folds: CardFolds
     let model: WorkspaceModel
+    let thread: ConversationThread
     let requests: [RuntimeRequest]
 
     private func toggle(_ id: String) { folds.toggle(id, turnId: card.turnId) }
@@ -221,6 +238,9 @@ nonisolated enum CardHeight {
         CardRequestRow(
           model: model, request: request, source: requests.first { $0.id == request.id }, card: card,
           toggle: toggle)
+      case .problem(let problem):
+        CardProblemRow(model: model, thread: thread, problem: problem, card: card)
+          .id("\(thread.id)-\(problem.kind.rawValue)")
       }
     }
   }

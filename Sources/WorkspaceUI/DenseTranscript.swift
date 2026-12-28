@@ -208,8 +208,10 @@ enum DenseTranscript {
 
   /// `open` holds the groups whose lines are open and the ids of the step rows that are open; an agent's
   /// row draws its children only while its id is there, and in the card's form a plan's step its work.
+  /// `holds`: an ended turn the card keeps (`CardProblem.heldTurn`).
   static func entries(
-    items: [DisplayItem], turns: [Turn], open: Set<String>, tasks: [BackgroundTask] = [], form: Form = .line
+    items: [DisplayItem], turns: [Turn], open: Set<String>, tasks: [BackgroundTask] = [], form: Form = .line,
+    holds: String? = nil
   ) -> [Entry] {
     #if DEBUG
       countProjection(items)
@@ -253,7 +255,7 @@ enum DenseTranscript {
     }
     var result: [Entry] = []
     var nextGroup = groupOrder.makeIterator()
-    let inCard = form == .card ? WorkCard.turn(in: turns)?.id : nil
+    let inCard = form == .card ? WorkCard.turn(in: turns, holding: holds)?.id : nil
     // The plan the turns before a group left, for a runtime that keeps one for its whole session.
     var earlier: TaskList?
     for slot in layoutOrder {
@@ -671,7 +673,7 @@ extension DenseTranscript {
   /// A call that starts a sub-agent: Claude Code's `Task` (`Agent` since 2.1), Codex's agent item
   /// (`agent: true`) and its `collabAgentToolCall`, except `wait`, which waits for agents already
   /// started.
-  private static func startsAgent(_ item: DisplayItem) -> Bool {
+  static func startsAgent(_ item: DisplayItem) -> Bool {
     if item.payload["agent"]?.boolValue == true { return true }
     switch item.type {
     case "collabAgentToolCall": return item.payload["tool"]?.stringValue != "wait"
@@ -687,7 +689,9 @@ extension DenseTranscript {
 
   /// "Agent: <text>": the item's `title`, else the call's `input.description`, else the first line of its prompt (Codex's
   /// `prompt`, or `input.prompt`), trimmed and cut at `nameLimit`; "Agent" without one.
-  static func agentTitle(of item: DisplayItem) -> String {
+  static func agentTitle(of item: DisplayItem) -> String { agentName(item).map { "Agent: \($0)" } ?? "Agent" }
+
+  static func agentName(_ item: DisplayItem) -> String? {
     func firstLine(_ value: JSONValue?) -> String {
       let text = value?.stringValue ?? ""
       let first = text.split(separator: "\n", omittingEmptySubsequences: false).first.map(String.init) ?? ""
@@ -697,8 +701,8 @@ extension DenseTranscript {
       item.payload["title"], item.payload["input"]?["description"], item.payload["prompt"],
       item.payload["input"]?["prompt"],
     ]
-    guard let name = sources.lazy.map(firstLine).first(where: { !$0.isEmpty }) else { return "Agent" }
-    return "Agent: " + (name.count > nameLimit ? String(name.prefix(nameLimit - 1)) + "…" : name)
+    guard let name = sources.lazy.map(firstLine).first(where: { !$0.isEmpty }) else { return nil }
+    return name.count > nameLimit ? String(name.prefix(nameLimit - 1)) + "…" : name
   }
 
   /// The detail has something to draw: an input, an output, an exit code, changes, or the payload.
@@ -942,7 +946,7 @@ extension DenseTranscript {
   /// What to open to draw the item `itemId`: its turn's line and the agents it stands under. Nothing
   /// when it is drawn already (an answer, a message of a running turn). Nil when no item has that id.
   static func reveal(
-    itemId: String, items: [DisplayItem], turns: [Turn], form: Form = .line
+    itemId: String, items: [DisplayItem], turns: [Turn], form: Form = .line, holds: String? = nil
   ) -> Reveal? {
     guard items.contains(where: { $0.id == itemId }) else { return nil }
     let ordered = drawn(items).enumerated().sorted {
@@ -958,7 +962,7 @@ extension DenseTranscript {
       groups.insert(key)
       if form == .card, let start = keys.firstIndex(of: key) {
         // The card has its own way to show what its turn did.
-        if WorkCard.turn(in: turns)?.id == key { return nil }
+        if WorkCard.turn(in: turns, holding: holds)?.id == key { return nil }
         groups.formUnion(
           holders(
             of: root, key: key, items: zip(topLevel, keys).filter { $0.1 == key }.map(\.0),
@@ -967,7 +971,9 @@ extension DenseTranscript {
     }
     let reveal = Reveal(groups: groups, rowId: itemId)
     // Drawn with nothing open: nothing to open.
-    if entries(items: items, turns: turns, open: [], form: form).contains(where: { $0.id == itemId }) {
+    if entries(items: items, turns: turns, open: [], form: form, holds: holds).contains(where: {
+      $0.id == itemId
+    }) {
       return Reveal(groups: [], rowId: itemId)
     }
     return reveal

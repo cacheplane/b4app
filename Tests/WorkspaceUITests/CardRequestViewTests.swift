@@ -17,7 +17,7 @@
     }
 
     /// Presses the first element with this identifier, or the one with this label too, once it can be pressed.
-    private func press(_ screen: HostedScreen, _ id: String, _ label: String? = nil) async throws {
+    func press(_ screen: HostedScreen, _ id: String, _ label: String? = nil) async throws {
       func found() -> HostedScreen.Element? {
         screen.elements.first {
           $0.identifier == id && (label == nil || $0.label?.hasPrefix(label!) == true) && $0.enabled
@@ -334,17 +334,29 @@
       #expect(heights[1] > heights[0] + 5 * 14, "\(heights)")
     }
 
-    /// A question the agent does not wait on is under a long plan's last step: it comes into view by itself.
+    /// A question the agent does not wait on is under a long plan's last step: it comes into view by itself, and
+    /// once it is answered the step the work is at does.
     @Test func aQuestionUnderALongPlanComesIntoView() async throws {
       let steps = (1...14).map { "Step number \($0)" }
-      let model = try await model(
-        [F.turn()], [F.user(), F.plan(done: 1, running: 1, steps)], requests: [F.aside()])
+      let transport = ScriptedTransport()
+      let items = [F.user(), F.plan(done: 1, running: 1, steps)]
+      let model = try await model([F.turn()], items, requests: [F.aside()], transport: transport)
       let screen = try await screen(model)
       defer { screen.close() }
       try await screen.until("the choices in the card") {
         guard let card = frame(screen, "thread-card") else { return false }
         let choices = frames(screen, "card-choice")
         return choices.count == 2 && choices.allSatisfy { card.insetBy(dx: 0, dy: -1).contains($0) }
+      }
+      let thread = try #require(model.detail?.thread)
+      transport.setRead(
+        ThreadRead.Result(thread: thread, turns: [F.turn()], items: F.numbered(items), requests: []))
+      await model.openThread(id: "t1")
+      try await screen.until("the running step") {
+        guard let card = frame(screen, "thread-card") else { return false }
+        let rows = frames(screen, "card-step")
+        return !screen.has("card-request") && rows.count == 14
+          && card.insetBy(dx: 0, dy: -1).contains(rows[1])
       }
       await model.disconnect()
     }

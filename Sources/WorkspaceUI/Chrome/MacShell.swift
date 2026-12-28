@@ -314,7 +314,16 @@
         ) { chrome.toggle($0, windowWidth: windowWidth) }
         ThreadsView(model: model)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
-          .safeAreaInset(edge: .top, spacing: 0) { statusBanner?() }
+          .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+              statusBanner?()
+              if columns.left == nil, model.openThreadLeavesErrorOut {
+                SidebarErrorBanner(model: model)
+                  .padding(.horizontal, LLA.Metrics.margin)
+                  .frame(maxWidth: LLA.Metrics.column)
+              }
+            }
+          }
       }
     }
 

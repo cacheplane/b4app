@@ -157,6 +157,8 @@ public enum CodexEventTranslator {
             "willRetry": params["willRetry"] ?? false,
             "errorCode": .string(CodexProtocol.errorCode(codexErrorInfo: error["codexErrorInfo"]).rawValue),
             "codexErrorInfo": error["codexErrorInfo"] ?? .null,
+            TurnFailure.payloadKey: CodexProtocol.turnFailure(codexErrorInfo: error["codexErrorInfo"])
+              .map { .string($0.rawValue) } ?? .null,
           ])
       ]
     case "thread/status/changed":

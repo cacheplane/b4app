@@ -96,6 +96,16 @@ With the switch on, the docked approvals, the floating question card and its chi
 
 **Tests:** `CardRequestTests`, the request half of `WorkCardTests`, `CardRequestViewTests` (pressed and typed).
 
+### Pull request 6: problems
+
+- `CardProblem.of(_:facts:isAsked:)`: the one thing that is wrong, in the spec's order, its words and its buttons. `CardProblem.heldTurn` is the ended turn the card keeps: one that failed for being signed out, while the connection still is.
+- `CardProblem.Facts` is what the model knows (`WorkspaceModel.cardFacts`): the connection, the thread's continuity, why nothing can be sent, the last error and the turn it ended (`failedTurnId`).
+- `WorkCard` puts a turn's problem under the step it stopped in and any other on a line of its own. `CardProblemRow` draws it, runs its buttons (`WorkspaceModel.perform(_:in:)`) and says what came of a press that did not settle it.
+- `WorkspaceModel.retrying`: a runtime's "will retry" is a passing state of its thread. The adapters say why with `turnFailure` in the error event.
+- With the switch on, the field's own notices, the continuity banner and the transcript's note on a lost turn are not drawn.
+
+**Tests:** `CardProblemTests`, `CardProblemViewTests`, one test in each adapter's suite.
+
 ## Pull request 8: on for everyone
 
 The switch, the Mac's header, badge, turn note, running line, docked cards and floating question card go in one change.
