@@ -49,9 +49,9 @@ async function authorized(db, { grant, stillApproved }, generation) {
 }
 
 // Manual removal uses the operator's explicit instruction and original
-// receipt. Automatic retirement also needs a currently authorized successor.
+// receipt. Automatic retirement needs a verified successor and a currently authorized project head.
 // After a lost response only confirm absence, never repeat DELETE.
-async function retire(db, services, job, successor) {
+async function retire(db, services, job, head) {
   const { grant, provider, stillApproved } = services
   const r = job.receipt
   check(r.grant === grant.id && r.workspace === grant.workspace && uuid.test(r.id))
@@ -60,10 +60,10 @@ async function retire(db, services, job, successor) {
   await provider.remove(r, sent, async (intent) => {
     check(!sent && intent === 'remove' && knownTarget(r))
     const approve = async () =>
-      check(successor ? await authorized(db, services, successor.generation) : await stillApproved())
+      check(head ? await authorized(db, services, head.generation) : await stillApproved())
     const previous = job.state
     await approve()
-    await db.save(job, 'removing', { ...r, intent }, successor?.generation)
+    await db.save(job, 'removing', { ...r, intent }, head?.generation)
     // The ledger transaction may have waited for a lock during key rotation.
     // Only undo an intent while still inside this preflight, before any DELETE.
     try {
@@ -76,16 +76,17 @@ async function retire(db, services, job, successor) {
   await db.save(job, 'removed', job.receipt)
 }
 
-async function retireOlder(db, services, scoped, ready) {
+async function retireOlder(db, services, scoped, ready, head = ready) {
   for (const old of scoped) {
     if (
       !['ready', 'superseded', 'failed'].includes(old.state) ||
       !knownTarget(old.receipt) ||
+      old.receipt.id === ready.receipt.id ||
       BigInt(old.generation) >= BigInt(ready.generation)
     )
       continue
-    if (!(await authorized(db, services, ready.generation))) return
-    await retire(db, services, old, ready)
+    if (!(await authorized(db, services, head.generation))) return
+    await retire(db, services, old, head)
   }
 }
 
@@ -203,7 +204,28 @@ export async function tick(db, services, mode = 'work', generation) {
   const job = pending ?? jobs.find((j) => j.state === 'queued' || j.state === 'building')
   // Retain the latest queue entry when a failed deployment or an older grant
   // still holds capacity. Status, cleanup and reconciliation remain usable.
-  if (job && !pending && limits.outstandingServers >= limits.maxActiveServers) return 'capacity-reached'
+  if (job && !pending && limits.outstandingServers >= limits.maxActiveServers) {
+    // A crash after saving readiness can leave both servers live. Only the
+    // current head can authorize cleanup, but only a verified replacement
+    // under this grant sets the cutoff. Never retire that replacement.
+    const ready = scoped.find((j) => j.state === 'ready')
+    if (
+      mode === 'work' &&
+      ready &&
+      uuid.test(ready.receipt.id) &&
+      uuid.test(ready.receipt.revision) &&
+      BigInt(ready.generation) < BigInt(job.generation)
+    ) {
+      try {
+        await retireOlder(db, services, scoped, ready, job)
+      } catch {
+        return 'unconfirmed'
+      }
+      // Re-read the ledger on the next tick before admitting a submission.
+      if (budget(grant, jobs, scoped).outstandingServers < limits.outstandingServers) return 'removed'
+    }
+    return 'capacity-reached'
+  }
   const status = job ? await candidate(db, services, job, pending, limits) : 'idle'
   // Reconciliation is observational. A later work tick can also finish
   // retiring older servers if we restarted just after recording readiness.

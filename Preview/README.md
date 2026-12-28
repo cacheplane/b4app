@@ -234,6 +234,9 @@ Mac and updating the operator's approval.
   expiry, outstanding server count and unresolved operations. Both `budget`
   and `status` use the ledger without provider keys. They do not inspect
   billing. At `capacity-reached` the latest save waits in the queue.
+  If the worker stopped after recording a ready replacement, the next authorized
+  work pass can retire its older server under the same grant. The queued save
+  waits for a fresh capacity check on the following pass.
   Resolve uncertain operations and remove known unused servers using their
   original grants. Confirmed removal frees capacity. A submission remains
   counted against its grant.

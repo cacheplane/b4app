@@ -492,3 +492,33 @@ test('No model secret needed to inspect or confirm removal of a tree-bound previ
   assert.equal((await run('status', undefined, env))[0].state, 'removed')
   assert.equal(await run('remove', '4', env), 'removed')
 })
+
+test('At capacity a newer save does not strand an older server after a ready replacement', async () => {
+  for (const blocked of ['revoked', 'other grant', 'unknown revision', 'same server', 'none']) {
+    const f = fixture()
+    f.services.grant = { ...grant, maxSubmissions: 3 }
+    assert.equal(await f.run(), 'ready')
+    const older = {
+      generation: '3',
+      state: 'ready',
+      receipt: { grant: grant.id, workspace: grant.workspace, id: randomUUID(), revision: randomUUID() },
+    }
+    f.jobs.push(older)
+    enqueue(f)
+    if (blocked === 'revoked') f.revoke()
+    if (blocked === 'same server') older.receipt.id = f.job.receipt.id
+    if (blocked === 'other grant') f.job.receipt.grant = randomUUID()
+    if (blocked === 'unknown revision') delete f.job.receipt.revision
+    assert.equal(await f.run('reconcile'), 'idle')
+    assert.equal(await f.run(), blocked === 'none' ? 'removed' : 'capacity-reached')
+    assert.equal(f.jobs[0].state, 'queued')
+    assert.equal(f.job.state, 'ready')
+    assert.equal(older.state, blocked === 'none' ? 'removed' : 'ready')
+    if (blocked === 'none') {
+      assert.deepEqual(f.actions, ['create', 'publish', 'verify', 'remove'])
+      assert.equal(await f.run(), 'ready')
+    } else {
+      assert.deepEqual(f.actions, ['create', 'publish', 'verify'])
+    }
+  }
+})
