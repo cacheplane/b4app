@@ -164,7 +164,7 @@ private struct TopEdgeDragsWindow: ViewModifier {
 
     /// Moves the collapsed iPhone to the thread column. A sheet takes its environment from where
     /// `.sheet` is attached, outside the `.environment` above, so each sheet is given it explicitly.
-    private var showDetail: @MainActor @Sendable () -> Void { { compactColumn = .detail } }
+    private var showDetail: ShowDetail { ShowDetail(column: $compactColumn) }
 
     @Environment(\.openURL) private var openURL
   }
@@ -229,6 +229,16 @@ extension EnvironmentValues {
   @Entry public var cardButtonFrames:
     (@MainActor (_ threadId: String, _ title: String, _ frame: CGRect, _ enabled: Bool) -> Void)?
 
-  /// Moves a collapsed split view to its detail column (set by `WorkspaceRootView`).
-  @Entry var showDetail: @MainActor @Sendable () -> Void = {}
+  /// Moves a collapsed split view to its detail column (set by `WorkspaceShell`).
+  @Entry var showDetail = ShowDetail()
+}
+
+/// What `showDetail` does, as a value and not a closure. SwiftUI makes a closure in the environment anew
+/// each time the window tells its views something (its screen, the power state, a setting), and never finds
+/// it equal to the last: every card and row that reads it was drawn again each time, under a thread too.
+struct ShowDetail {
+  /// The split view's preferred column; nil where both columns always show.
+  var column: Binding<NavigationSplitViewColumn>?
+
+  @MainActor func callAsFunction() { column?.wrappedValue = .detail }
 }

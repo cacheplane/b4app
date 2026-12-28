@@ -116,11 +116,17 @@
 
     // MARK: Under a thread
 
-    /// How often `view`, on screen, reads the time again when the thread's pager moves the selection: once
-    /// or more for each time it is drawn again.
-    private static func redraws<V: View>(
+    /// What a view does as the thread's pager moves the selection twice: how often it reads the time again,
+    /// and how many of the two moves asked its window for a drawing at once, which is all a covered row that
+    /// follows the selection shows, since its line is not drawn again with it.
+    private struct Following: Equatable {
+      var reads = 0
+      var asked = 0
+    }
+
+    private static func following<V: View>(
       of view: V, _ id: String, in model: WorkspaceModel, presence: ListPresence
-    ) async throws -> Int {
+    ) async throws -> Following {
       let fixed = model.now()
       let counted = Counter()
       model.now = {
@@ -145,12 +151,17 @@
       try await screen.until("the view") { screen.has(id) }
       try await settle()
       let before = counted.reads.withLock { $0 }
+      let host = screen.window.host
+      var asked = 0
       for thread in ["busy", "copy"] {
+        try await screen.until("nothing left to draw") { !host.needsLayout }
+        // Nothing else runs between the move and the question, so what is asked for is the move's own.
         model.selectedThreadId = thread
+        if host.needsLayout { asked += 1 }
         try await settle()
       }
       model.selectedThreadId = nil
-      return counted.reads.withLock { $0 } - before
+      return Following(reads: counted.reads.withLock { $0 } - before, asked: asked)
     }
 
     /// The pager's frames depend on it: a thread covering the list moves the selection, and no card or
@@ -159,24 +170,27 @@
       _ id: String
     ) async throws {
       // Each on a model of its own: a card or row of a closed window can outlive it, and would be counted.
-      func redraws(_ presence: ListPresence) async throws -> Int {
+      func following(_ presence: ListPresence) async throws -> Following {
         let model = try await ListFixture.model()
-        let count: Int
+        let count: Following
         if id == "thread-card" {
           let card = SidebarCard(
             model: model, thread: try Self.thread("asks", in: model), project: nil,
             content: .fallback(reason: "Waiting"))
-          count = try await Self.redraws(of: card, id, in: model, presence: presence)
+          count = try await Self.following(of: card, id, in: model, presence: presence)
         } else {
           let row = SidebarRow(model: model, thread: try Self.thread("quiet", in: model))
-          count = try await Self.redraws(of: row, id, in: model, presence: presence)
+          count = try await Self.following(of: row, id, in: model, presence: presence)
         }
         await model.disconnect()
         return count
       }
-      #expect(try await redraws(ListPresence()) > 0)
-      #expect(try await redraws(ListPresence(active: false)) > 0)
-      #expect(try await redraws(CoveredCard.covered) == 0)
+      for shown in [ListPresence(), ListPresence(active: false)] {
+        let follows = try await following(shown)
+        #expect(follows.reads > 0)
+        #expect(follows.asked == 2)
+      }
+      #expect(try await following(CoveredCard.covered) == Following())
     }
 
     /// The times are read again each minute while the list shows, the app in front or not, never under a
@@ -209,6 +223,54 @@
       shown.presence = ListPresence(since: Date())
       try await ticks("minutes with the list back")
       await model.disconnect()
+    }
+
+    /// The system tells every view in a window again what it already knew: its screen, the power state, the
+    /// accessibility settings. None of it changes what a covered list draws, so none may draw it again, nor
+    /// may the shell around it being drawn again (`inTheShell`).
+    @Test(arguments: ["thread-card", "thread-row", "environment-header"], [true, false])
+    func aCoveredListIgnoresNewsThatChangesNothing(_ id: String, inTheShell: Bool) async throws {
+      let model = try await ListFixture.model()
+      let counted = Self.countsReads(of: model)
+      let shown = CoveredCard()
+      shown.presence = CoveredCard.covered
+      let told = Counter()
+      let turns = ShellProbe<AnyView>.Turns()
+      let part = try Self.timed(id, in: model, shown: shown)
+      let list = VStack {
+        part
+        NewsProbe(told: told)
+      }
+      let screen = HostedScreen(
+        Self.onPhone(inTheShell ? AnyView(ShellProbe(turns: turns) { AnyView(list) }) : AnyView(list)),
+        size: CGSize(width: 390, height: 300))
+      defer { screen.close() }
+      try await screen.until("the view") { screen.has(id) }
+      try await Self.settle(screen)
+      let covered = counted.count
+      for _ in 0..<3 {
+        let before = told.count
+        NotificationCenter.default.post(
+          name: NSWindow.didChangeScreenNotification, object: screen.window.window)
+        try await screen.until("the news") { told.count > before }
+        try await Self.settle(screen)
+      }
+      #expect(counted.count == covered)
+      if inTheShell {
+        let drawn = turns.drawn.count
+        turns.count += 1
+        try await screen.until("the shell drawn again") { turns.drawn.count > drawn }
+        try await Self.settle(screen)
+        #expect(counted.count == covered)
+      }
+      await model.disconnect()
+    }
+
+    /// A row or a card that is opened moves the iPhone to the thread's column.
+    @Test func showDetailMovesToTheDetailColumn() {
+      var column = NavigationSplitViewColumn.sidebar
+      ShowDetail(column: Binding(get: { column }, set: { column = $0 }))()
+      #expect(column == .detail)
     }
 
     /// The list's return reads the times at once: the next minute is an hour away here.
@@ -1339,6 +1401,41 @@
       SidebarCard(model: model, thread: thread, project: nil, content: shown.content, edge: edge)
         .environment(\.listPresence, shown.presence)
     }
+  }
+
+  /// Gives its content `showDetail` as `WorkspaceShell` does, and is drawn again when `turns` counts.
+  private struct ShellProbe<Content: View>: View {
+    @MainActor @Observable final class Turns {
+      var count = 0
+      @ObservationIgnored let drawn = Counter()
+    }
+
+    let turns: Turns
+    @ViewBuilder let content: Content
+    @State private var column = NavigationSplitViewColumn.sidebar
+
+    var body: some View {
+      let _ = turns.count
+      let _ = turns.drawn.add()
+      content.environment(\.showDetail, ShowDetail(column: $column))
+    }
+  }
+
+  /// Counts what the window tells its views: it is drawn again each time, since its value never equals
+  /// itself.
+  private struct NewsProbe: View {
+    let told: Counter
+    @Environment(\.news) private var news
+
+    var body: some View {
+      let _ = told.add()
+      let _ = news
+      Color.clear.frame(height: 1)
+    }
+  }
+
+  extension EnvironmentValues {
+    @Entry fileprivate var news: @MainActor @Sendable () -> Void = {}
   }
 
   /// Part of a list whose presence a test changes while it is on screen.
