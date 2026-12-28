@@ -77,10 +77,13 @@ final class BannerLayoutTests: XCTestCase {
     shot.name = screen
     shot.lifetime = .keepAlways
     add(shot)
-    XCTAssertGreaterThan(heading.frame.height, 0)
+    // Compare every control against the same banner after this transition settles.
+    let bounds = banner.map { contentFrame($0) }
+    let titleFrame = heading.frame
+    XCTAssertGreaterThan(titleFrame.height, 0)
     if isList {
-      if let banner, !scrolled {
-        XCTAssertLessThanOrEqual(contentFrame(banner).maxY, heading.frame.minY, "Banner covers the counts")
+      if let bounds, !scrolled {
+        XCTAssertLessThanOrEqual(bounds.maxY, titleFrame.minY, "Banner covers the counts")
       }
       XCTAssertTrue(app.buttons["sidebar-more"].isHittable)
       XCTAssertTrue(app.buttons["list-search"].isHittable)
@@ -95,15 +98,15 @@ final class BannerLayoutTests: XCTestCase {
       XCTAssertGreaterThan(
         foregroundFraction(titleImage.image), 0.01,
         "The navigation title exists in accessibility but its text is not drawn")
-      if let banner {
+      if let bounds {
         XCTAssertLessThanOrEqual(
-          heading.frame.maxY, contentFrame(banner).minY, "Banner covers \(title)")
+          titleFrame.maxY, bounds.minY, "Banner covers \(title)")
       }
     }
-    for button in app.navigationBars.buttons.allElementsBoundByIndex {
-      if let banner {
+    if let bounds {
+      for button in app.navigationBars.buttons.allElementsBoundByIndex {
         XCTAssertFalse(
-          button.frame.intersects(contentFrame(banner)), "Banner covers \(button.identifier)")
+          button.frame.intersects(bounds), "Banner covers \(button.identifier)")
       }
     }
   }
@@ -137,7 +140,7 @@ final class BannerLayoutTests: XCTestCase {
     let contents =
       element.descendants(matching: .staticText).allElementsBoundByIndex
       + element.descendants(matching: .button).allElementsBoundByIndex
-    let frames = contents.filter { $0.isHittable && $0.frame.height > 0 }.map(\.frame)
+    let frames = contents.filter { $0.isHittable }.map(\.frame).filter { $0.height > 0 }
     return frames.isEmpty ? element.frame : frames.reduce(CGRect.null) { $0.union($1) }
   }
 

@@ -61,10 +61,11 @@ enum DeploymentArchive {
   }
 }
 
-/// Only a v2 agent exposing the tested Hello contract can pass verification.
+/// Only a v2 agent with a qualified hosted probe can pass verification.
 /// The owner remains responsible for trusting the project code.
 struct DeploymentPackage: Sendable {
   let inspection: DeploymentInspection
+  let profile: DeploymentProfile
   let marker: UUID
   let paths: [String]
   let archive: Data
@@ -72,10 +73,19 @@ struct DeploymentPackage: Sendable {
   init(snapshot: DeploymentPlan.Snapshot) throws {
     let pack = snapshot.pack
     let contents = snapshot.contents
+    guard pack.configGraphs.count == 1, let route = pack.configGraphs.keys.first,
+      let profile = DeploymentProfile(rawValue: route)
+    else {
+      throw WorkspaceError(
+        .unsupportedCapability, DeploymentFailure.describe(.unsupportedCapability, method: .deploymentPrepare)
+      )
+    }
+    let tool = profile == .hello ? "greet" : "changelog"
+    let toolPath = "src/app/\(route)/tools/\(tool).ts"
     let allowed: Set<String> = [
-      ".b4/build/auth.ts", ".b4/build/hello.ts", ".b4/routes/hello/tools.json", "b4.config.ts",
-      "langgraph.json", "package.json", "package-lock.json", "src/app/hello/index.ts",
-      "src/app/hello/tools/greet.ts", "src/auth.ts", "src/thread-access.ts", "tsconfig.json",
+      ".b4/build/auth.ts", ".b4/build/\(route).ts", ".b4/routes/\(route)/tools.json", "b4.config.ts",
+      "langgraph.json", "package.json", "package-lock.json", "src/app/\(route)/index.ts",
+      toolPath, "src/auth.ts", "src/thread-access.ts", "tsconfig.json",
     ]
     // Pin the generated auth entry point and the two identity policies.
     // Comments mentioning a token or owner check are insufficient evidence.
@@ -84,9 +94,9 @@ struct DeploymentPackage: Sendable {
       "src/thread-access.ts": "9b77dc5c91e8e57c0a2ff16e8e343d17ad92378926d10eb89c595af9e504f73f",
       ".b4/build/auth.ts": "3145fadd4f71fbf55fdac0cdb83bb78428663dfa6b17410ef61fd7652dae6c38",
     ]
-    guard pack.configGraphs == ["hello": "./.b4/build/hello.ts:graph"],
+    guard pack.graphs == ["/\(route)#agent": "./.b4/build/\(route).ts:graph"],
       Set(contents.keys) == allowed, pack.files.allSatisfy({ !$0.executable }),
-      let source = contents["src/app/hello/tools/greet.ts"].flatMap({ String(data: $0, encoding: .utf8) }),
+      let source = contents[toolPath].flatMap({ String(data: $0, encoding: .utf8) }),
       let match = source.firstMatch(of: #/marker\s*:\s*"([a-fA-F0-9-]{36})"/#),
       let marker = UUID(uuidString: String(match.1)),
       policy.allSatisfy({ path, digest in
@@ -110,6 +120,7 @@ struct DeploymentPackage: Sendable {
         .unsupportedCapability, DeploymentFailure.describe(.unsupportedCapability, method: .deploymentPrepare)
       )
     }
+    self.profile = profile
     self.marker = marker
     paths = pack.files.map(\.path)
     inspection = DeploymentInspection(

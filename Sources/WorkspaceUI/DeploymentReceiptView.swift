@@ -77,10 +77,7 @@
         }
         LLAFormGroup {
           value("Graphs", receipt.inspection.graphs.joined(separator: "\n"), code: true)
-          value(
-            "Test",
-            "The test owner asks Hello to greet Ada. A second user and an anonymous caller must be denied access to this thread."
-          )
+          value("Test", receipt.profile.probeDescription)
           value("Bindings", receipt.bindings.joined(separator: "\n"), code: true)
           value("Stage SHA-256", receipt.inspection.stageSha256, code: true)
         }

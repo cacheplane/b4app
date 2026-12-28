@@ -39,34 +39,135 @@ struct LangSmithCloudSmokeTests {
     ]
   }
 
+  private var notesAssistant: JSONValue {
+    [["graph_id": "release-notes", "assistant_id": assistantID]]
+  }
+
+  private func notes(
+    version: String = "1.0.0", tool: String = "changelog", callID: String = "ch_1",
+    proof: UUID? = nil, changes: [String] = ["Fixed import retries", "Added CSV export"],
+    draft: String = "Release 1.0.0\n- Fixed import retries\n- Added CSV export"
+  ) throws -> [JSONValue] {
+    let call: JSONValue = [
+      "id": .string(callID), "name": .string(tool), "args": ["version": .string(version)],
+    ]
+    let result: JSONValue = [
+      "marker": .string((proof ?? marker).uuidString), "changes": .array(changes.map(JSONValue.string)),
+    ]
+    let text = String(decoding: try JSONCoding.encoder.encode(result), as: UTF8.self)
+    return [
+      ["role": "user", "content": "Draft release notes for 1.0.0"],
+      ["type": "ai", "tool_calls": [call]],
+      [
+        "type": "tool", "name": "changelog", "content": .string(text),
+        "tool_call_id": .string(callID),
+      ],
+      ["role": "assistant", "content": .string(draft)],
+    ]
+  }
+
   private func replies(
-    recovering: Bool = false, assistants: JSONValue? = nil, peerRead: Int = 404,
+    recovering: Bool = false, notes: [JSONValue]? = nil, assistants: JSONValue? = nil, peerRead: Int = 404,
     runs: JSONValue? = nil, state: [JSONValue]? = nil, final: JSONValue? = nil
   ) -> [(Int, JSONValue)] {
+    let graph = notes == nil ? assistantList : notesAssistant
+    let messages = notes ?? messageList
     var responses: [(Int, JSONValue)] = [
       (200, active), (200, f.build("DEPLOYED")),
-      (200, assistants ?? assistantList), (200, assistantList),
+      (200, assistants ?? graph), (200, graph),
     ]
     if !recovering { responses.append((200, owner)) }
     responses += [(200, owner), (401, .null), (peerRead, .null)]
     if !recovering {
       responses += [
         (403, .null), (401, .null), (404, .null), (401, .null), (404, .null),
-        (200, ["messages": .array(messageList)]),
+        (200, ["messages": .array(messages)]),
       ]
     }
     responses += [
-      (200, runs ?? [run]), (200, ["values": ["messages": .array(state ?? messageList)]]),
+      (200, runs ?? [run]), (200, ["values": ["messages": .array(state ?? messages)]]),
       (200, final ?? active), (200, f.build("DEPLOYED")),
     ]
     return responses
   }
 
-  private func verify(_ wire: CloudWire, recover: Bool = false) async throws -> LangSmithDeployment.Smoke {
+  private func verify(
+    _ wire: CloudWire, recover: Bool = false, profile: DeploymentProfile = .hello
+  ) async throws -> LangSmithDeployment.Smoke {
+    var destination = f.destination
+    destination.profile = profile
     let identities = CloudBindings(modelKey: "", owner: f.bindings.owner, peer: f.bindings.peer)
     return try await wire.client.verify(
-      f.destination, revision: f.revision, bindings: identities, marker: marker, threadID: thread,
+      destination, revision: f.revision, bindings: identities, marker: marker, threadID: thread,
       recover: recover)
+  }
+
+  @Test func releaseNotesProvesTheDraftFromTheChangelogAndRecoversReadOnly() async throws {
+    let messages = try notes()
+    let wire = CloudWire(replies(notes: messages))
+    let smoke = try await verify(wire, profile: .releaseNotes)
+    #expect(smoke.invoked == assistant && smoke.matches(marker: marker))
+    let runtime = await wire.requests.filter { $0.url?.host == "hello-test-abcd.us.langgraph.app" }
+    try #require(runtime.count == 14)
+    for search in runtime.prefix(2) {
+      #expect(search.url?.path == "/assistants/search")
+      #expect(try f.body(search)["graph_id"] == "release-notes")
+    }
+    let invocation = try f.body(runtime[11])
+    #expect(invocation["assistant_id"] == assistantID)
+    let prompt = try #require(invocation["input"]?["messages"]?.arrayValue?.first?["content"]?.stringValue)
+    #expect(prompt.contains("changelog") && prompt.contains("1.0.0"))
+    #expect(!prompt.contains("CSV export") && !prompt.contains("import retries"))
+    #expect(!prompt.contains(marker.uuidString))
+    let recovery = CloudWire(replies(recovering: true, notes: messages))
+    let resumed = try await verify(recovery, recover: true, profile: .releaseNotes)
+    #expect(resumed.invoked == smoke.invoked && resumed.matches(marker: marker))
+    let sent = await recovery.requests
+    #expect(sent.allSatisfy { $0.httpMethod == "GET" || $0.url?.path == "/assistants/search" })
+  }
+
+  @Test func releaseNotesRejectsSubstitutedDirectAndPersistedEvidence() async throws {
+    let good = try notes()
+    var duplicateTool = good
+    let call = try #require(good[1]["tool_calls"]?.arrayValue?.first)
+    duplicateTool[1] = ["type": "ai", "tool_calls": [call, call]]
+    let invalid = try [
+      notes(tool: "greet"), notes(version: "2.0.0"), notes(proof: UUID()),
+      notes(changes: ["Added CSV export"]), notes(changes: ["Fixed import retries", "Added XML export"]),
+      notes(draft: "Release 1.0.0\n- Fixed import retries"),
+      notes(draft: "Release 1.0.0\n- Fixed import retries\n- Added CSV export\n- Invented change"),
+      duplicateTool, messageList,
+    ]
+    for wrong in invalid {
+      let direct = CloudWire(replies(notes: wrong, state: good))
+      await #expect(throws: CloudFailure.verification) { try await verify(direct, profile: .releaseNotes) }
+      let saved = CloudWire(replies(recovering: true, notes: good, state: wrong))
+      await #expect(throws: CloudFailure.verification) {
+        try await verify(saved, recover: true, profile: .releaseNotes)
+      }
+    }
+    let replaced = CloudWire(replies(notes: good, state: try notes(callID: "other")))
+    await #expect(throws: CloudFailure.verification) { try await verify(replaced, profile: .releaseNotes) }
+  }
+
+  @Test func releaseNotesRecoveryRequiresOriginalGraphOwnerAndAssistant() async throws {
+    let messages = try notes()
+    var other = try #require(run.objectValue)
+    other["assistant_id"] = .string(UUID().uuidString)
+    let fixtures = [
+      replies(recovering: true, notes: messages, assistants: assistantList),
+      replies(recovering: true, notes: messages, peerRead: 200),
+      replies(recovering: true, notes: messages, runs: [.object(other)]),
+      replies(recovering: true, notes: messages, runs: [run, run]),
+    ]
+    for fixture in fixtures {
+      let wire = CloudWire(fixture)
+      await #expect(throws: CloudFailure.self) {
+        try await verify(wire, recover: true, profile: .releaseNotes)
+      }
+      #expect(
+        await wire.requests.allSatisfy { $0.httpMethod == "GET" || $0.url?.path == "/assistants/search" })
+    }
   }
 
   @Test func runtimeProbeRequiresFreshAdmissionAfterControlChecks() async {

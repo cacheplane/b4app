@@ -260,7 +260,8 @@ public final class AccountScope: Sendable {
       powerAssertions: context.powerAssertions ?? IOKitPowerAssertions(), flavor: context.flavor,
       currentAccount: currentAccount, onUnauthorized: onUnauthorized)
     let deployments = DeploymentService(
-      database: database, secrets: context.secretStore, gate: gate, account: row.id)
+      database: database, secrets: context.secretStore, gate: gate, account: row.id,
+      environment: context.environment)
     do { try await deployments.recoverInterrupted() } catch {
       logger.error("Unable to mark interrupted deployments for reconciliation.")
     }

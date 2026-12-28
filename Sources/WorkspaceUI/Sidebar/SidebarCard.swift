@@ -466,7 +466,7 @@ struct SidebarCard: View {
   }
 
   private func open() {
-    model.openFromSidebar(thread, showDetail: showDetail)
+    model.openFromSidebar(thread, showDetail: showDetail.callAsFunction)
   }
 }
 

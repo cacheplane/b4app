@@ -414,11 +414,20 @@
       func heading() -> CGRect? {
         screen.elements.filter { $0.label == "The agent wants to run a command" }.last?.frame
       }
-      try await screen.until("they can be answered") { allows().count == 2 && allows()[1].enabled }
-      // The card starts 16 over its heading.
-      try screen.scroll(by: 150 - (try #require(heading()).maxY + 16) - (150 - shows))
-      try await screen.until("a few frames", 0.3)
-      let button = try #require(allows()[0].frame)
+      try await screen.until("they can be answered") {
+        let buttons = allows()
+        return buttons.count == 2 && buttons[1].enabled
+      }
+      // The card starts 16 points above its heading. Measure the old button only
+      // when the requested part of the second card is actually in view.
+      let distance = shows - (try #require(heading()).maxY + 16)
+      try screen.scroll(by: distance)
+      try await screen.until("the second heading at the requested depth") {
+        guard let frame = heading(), abs(frame.maxY + 16 - shows) <= 0.5 else { return false }
+        let buttons = allows()
+        return buttons.count == 2 && buttons[0].frame != nil
+      }
+      let button = try #require(allows().first?.frame)
       let changed = ContinuousClock.now
       store.error = "It failed."
       // The hold starts when the cards redraw. A busy main actor can defer that first frame.

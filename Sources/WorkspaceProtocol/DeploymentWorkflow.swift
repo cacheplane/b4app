@@ -1,5 +1,65 @@
 import Foundation
 
+/// Local-only request to execute a trusted project's installed packager.
+/// An accepted folder pair is reusable even without a hosted smoke profile.
+public enum DeploymentPack: WorkspaceCommand {
+  public struct Params: Codable, Sendable, Equatable {
+    public let project: String
+    public let output: String
+    public init(project: String, output: String) {
+      self.project = project
+      self.output = output
+    }
+  }
+  public typealias Result = DeploymentPacked
+  public static let method = Method.deploymentPack
+
+  /// macOS has two public aliases for paths under /private. Resolve
+  /// only these exact prefixes. Do not follow user-supplied links.
+  public static func localPath(_ path: String) -> String {
+    path.hasPrefix("/tmp/") || path.hasPrefix("/var/") ? "/private" + path : path
+  }
+}
+
+public struct DeploymentPacked: Codable, Sendable, Equatable {
+  public let stage: String
+  public let report: String
+  public let inspection: DeploymentInspection
+  public let files: [String]
+  public let profile: DeploymentProfile?
+  public init(
+    stage: String, report: String, inspection: DeploymentInspection, files: [String],
+    profile: DeploymentProfile?
+  ) {
+    self.stage = stage
+    self.report = report
+    self.inspection = inspection
+    self.files = files
+    self.profile = profile
+  }
+}
+
+public enum DeploymentProfile: String, Codable, Sendable {
+  case hello
+  case releaseNotes = "release-notes"
+
+  public var title: String {
+    switch self {
+    case .hello: "Hello"
+    case .releaseNotes: "Release Notes"
+    }
+  }
+
+  public var probeDescription: String {
+    let task =
+      switch self {
+      case .hello: "The owner asks Hello to greet Ada."
+      case .releaseNotes: "The owner requests a draft for 1.0.0 using the synthetic changelog."
+      }
+    return task + " A second user and an anonymous caller must be denied thread access."
+  }
+}
+
 /// Local socket only. These values are consumed by the coordinator's Keychain writer.
 public enum DeploymentConfigure: WorkspaceCommand {
   public struct Params: Codable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
@@ -127,6 +187,11 @@ public struct DeploymentReceipt: Codable, Sendable, Equatable, Identifiable {
     self.assistantID = assistantID
   }
 
+  /// Earlier receipts all represent Hello. The canonical route is already
+  /// persisted and immutable, including after the coordinator restarts.
+  public var profile: DeploymentProfile {
+    inspection.graphs == ["/release-notes#agent"] ? .releaseNotes : .hello
+  }
   public var consoleURL: URL? {
     URL(string: "https://smith.langchain.com/o/\(workspaceID.uuidString.lowercased())/deployments")
   }
@@ -173,13 +238,31 @@ package struct DeploymentRecord: Codable, Sendable, Equatable {
 
 public enum DeploymentFailure {
   public static func describe(_ code: ErrorCode, method: Method) -> String {
-    switch code {
+    if method == .deploymentPack {
+      switch code {
+      case .authRequired: return "Packing requires approval on this Mac to run project code."
+      case .missingExecutable:
+        return "Install Node 24 and the project's npm dependencies, including @b4run/cli."
+      case .incompatibleVersion: return "Use Node 24 and a B4 CLI that produces v2 LangSmith packages."
+      case .signedOut: return "Sign in again before packing this project."
+      case .identityChanged: return "The selected folders changed. Choose the project and output again."
+      case .ownedProcessConflict: return "Choose a new output folder outside the project."
+      case .endpointUnavailable: return "Packing timed out. Check the output folder before retrying."
+      case .unsupportedCapability:
+        return "Check the standalone npm lock, supported routes and ownedThreads() policy."
+      default:
+        return
+          "Check the project, local npm installation and new output folder. Run b4 pack locally for details."
+      }
+    }
+    return switch code {
     case .authRequired: "Mac owner approval was canceled or unavailable. Try again on this Mac."
     case .credentialRejected: "Configure both workspace credentials and make a new plan."
     case .signedOut: "Sign in again on this Mac."
     case .identityChanged: "The reviewed package or destination changed. Create a new plan."
     case .notFound: "No matching deployment was found in this account."
-    case .unsupportedCapability: "Choose a v2 Hello package with the greeting tool and a build marker."
+    case .unsupportedCapability:
+      "Choose a supported v2 Hello or Release Notes package with its test tool and marker."
     case .protocolInvalid where method == .deploymentConfigure:
       "Enter the LangSmith API key and OpenAI model key at the hidden prompts."
     case .protocolInvalid: "Check the workspace, name, original report and package folder."

@@ -36,6 +36,7 @@ public enum Method: String, Codable, Sendable, CaseIterable {
   case serverRestart = "server.restart"
   case serverStop = "server.stop"
   case serverInspect = "server.inspect"
+  case deploymentPack = "deployment.pack"
   case deploymentInspect = "deployment.inspect"
   case deploymentConfigure = "deployment.configure"
   case deploymentPrepare = "deployment.plan"
@@ -114,7 +115,7 @@ public enum Method: String, Codable, Sendable, CaseIterable {
       .accountAddPasskeyFinish, .accountRemoveIdentity, .accountRevokeDevice, .accountDelete,
       .accountDismissNotice,
       .accountAppleLinkFinish, .credentialRemove, .threadDelete, .viewSettingsSet,
-      .backgroundTaskStop, .deploymentConfigure, .deploymentPrepare, .deploymentSubmit,
+      .backgroundTaskStop, .deploymentPack, .deploymentConfigure, .deploymentPrepare, .deploymentSubmit,
       .deploymentReconcile, .deploymentCleanup:
       return true
     case .systemPing, .diagnosticsRead, .connectionList, .connectionCatalog, .threadPreview, .threadDiscover,

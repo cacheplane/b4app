@@ -17,6 +17,9 @@ actor DeploymentService {
   private var workers: [UUID: Task<Void, Never>] = [:]
   private var confirming = Set<UUID>()
   private var closed = false
+  private let buildProject: DeploymentProject.Build
+  private var localBuild: Task<DeploymentPacked, Error>?
+  private var packing = false
   private static let changed = WorkspaceError(.identityChanged, "Review the package and bindings again.")
   private static let missing = WorkspaceError(
     .credentialRejected, "Configure this workspace and review again.")
@@ -25,6 +28,7 @@ actor DeploymentService {
     database: WorkspaceDatabase, secrets: any SecretStore, gate: ScopeGate, account: String,
     cloud: any DeploymentCloud = LangSmithCloud(),
     approve: @escaping Approval = DeploymentService.confirmOwner,
+    environment: [String: String] = [:], buildProject: DeploymentProject.Build? = nil,
     pollInterval: Duration = .seconds(5)
   ) {
     self.database = database
@@ -34,6 +38,11 @@ actor DeploymentService {
     self.cloud = cloud
     self.approve = approve
     self.pollInterval = pollInterval
+    let packager = DeploymentPackager(environment: environment)
+    self.buildProject =
+      buildProject ?? { project, stage in
+        try await packager.run(project: project, stage: stage)
+      }
   }
 
   private static func confirmOwner(_ reason: String) async -> Bool {
@@ -59,6 +68,7 @@ actor DeploymentService {
 
   func shutdown() {
     closed = true
+    localBuild?.cancel()
     for worker in workers.values { worker.cancel() }
   }
 
@@ -139,6 +149,40 @@ actor DeploymentService {
     return value
   }
 
+  /// Local project execution requires separate trust from the later upload.
+  /// Do not resolve any deployment credentials while building.
+  func pack(_ params: DeploymentPack.Params) async throws -> DeploymentPacked {
+    try checkOpen()
+    guard !packing else { throw WorkspaceError(.ownedProcessConflict, "Finish the current package first.") }
+    packing = true
+    defer { packing = false; localBuild = nil }
+    do {
+      let project = try DeploymentProject(params)
+      guard await approve(project.reason) else {
+        throw WorkspaceError(.authRequired, "Mac owner approval was not granted.")
+      }
+      try checkOpen()
+      let task = Task { [gate, buildProject] in
+        try await project.publish(build: buildProject) {
+          guard !gate.isClosing, !Task.isCancelled else {
+            throw WorkspaceError(.signedOut, "This account is closed.")
+          }
+        }
+      }
+      localBuild = task
+      let result = try await withTaskCancellationHandler {
+        try await task.value
+      } onCancel: {
+        task.cancel()
+      }
+      try checkOpen()
+      return result
+    } catch {
+      let code = (error as? WorkspaceError)?.code ?? .protocolInvalid
+      throw WorkspaceError(code, DeploymentFailure.describe(code, method: .deploymentPack))
+    }
+  }
+
   func plan(_ params: DeploymentPrepare.Params, id: UUID) async throws -> DeploymentReceipt {
     try checkOpen()
     guard params.name.wholeMatch(of: /[a-z][a-z0-9-]{1,26}[a-z0-9]/) != nil else {
@@ -186,7 +230,7 @@ actor DeploymentService {
     let action =
       deleting
       ? "Delete this server and its linked tracing project"
-      : "Upload trusted Hello code, bind the model key and run a greeting"
+      : "Upload trusted \(receipt.profile.title) code, bind the model key and run its test"
     let reason = """
       \(action) in US workspace \(receipt.workspaceID.uuidString).
       \(receipt.name) · \(receipt.inspection.stageSha256)
@@ -215,7 +259,7 @@ actor DeploymentService {
         guard !Task.isCancelled, !gate.isClosing,
           try database.deploymentCredentials(workspaceID: receipt.workspaceID) == version
         else { throw CloudFailure.unavailable }
-      }, expectedRevision: receipt.revisionID)
+      }, expectedRevision: receipt.revisionID, profile: receipt.profile)
   }
 
   func submit(_ params: DeploymentSubmit.Params) async throws -> DeploymentReceipt {
@@ -337,7 +381,7 @@ actor DeploymentService {
       let outcome: (DeploymentPhase, String)
       switch error {
       case CloudFailure.verification:
-        outcome = (.failed, "The hosted greeting or access checks failed. Inspect or remove this server.")
+        outcome = (.failed, "The hosted agent or access checks failed. Inspect or remove this server.")
       case CloudFailure.refused where !record.cleanupStarted:
         outcome = (.failed, "LangSmith refused the operation. Check credentials and any allocated resources.")
       case CloudFailure.drift:
@@ -410,9 +454,13 @@ actor DeploymentService {
         destination, revision: .init(deploymentId: id, revisionId: revision),
         bindings: proof, marker: record.marker, threadID: record.threadID, recover: recovery)
       try checkOpen()
-      guard result.matches(marker: record.marker) else { throw CloudFailure.verification }
+      guard result.matches(marker: record.marker),
+        record.receipt.assistantID == nil || record.receipt.assistantID == result.invoked
+      else { throw CloudFailure.verification }
       record.receipt.assistantID = result.invoked
-      try advance(&record, .verified, "The greeting, saved tool result and private access checks passed.")
+      try advance(
+        &record, .verified,
+        "The \(record.receipt.profile.title) reply, saved tool result and private access checks passed.")
       return
     }
     throw CloudFailure.unavailable
