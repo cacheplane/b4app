@@ -46,7 +46,7 @@ case "$*" in *"$FAIL_ON"*) exit 1;; esac
         self.assertIn('--skip ', local[2])
         self.assertTrue(all(line.startswith('2 0 test --skip-build ') for line in local[1:]))
 
-    def test_mirror_model_runs_once_in_the_bounded_batch(self):
+    def test_hosted_suites_run_once_in_their_batches(self):
         for mode in [(), ('--ci',)]:
             status, runs = self.drive(*mode)
             self.assertEqual(status, 0)
@@ -64,6 +64,8 @@ case "$*" in *"$FAIL_ON"*) exit 1;; esac
 
             self.assertEqual(batches('WorkspaceUITests.MirrorModelTests/aCatchUpAfterAMacRelinkResumesTheText()'), [1])
             self.assertEqual(batches('WorkspaceUITests.MirrorModelTests/aDeltaDoesNotReassignTheOpenThreadsDetail()'), [1])
+            self.assertEqual(batches('WorkspaceUITests.SidebarActionsTests/newThreadDimsUnderAPressAsATileDoes(_:)'), [1])
+            self.assertEqual(batches('WorkspaceUITests.PhoneListViewsTests/aCoveredListDoesNotFollowTheSelection(_:)'), [2])
             self.assertEqual(batches('WorkspaceUITests.WorkspaceModelTests/other()'), [2])
             self.assertEqual(batches('WorkspaceMirrorTests.StoreTests/other()'), [2])
 

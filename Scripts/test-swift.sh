@@ -14,7 +14,9 @@ usage() {
 # Run the serialized mirror suite here too. Its relay catch-ups need several main actor turns
 # before their deadlines, which the unbounded UI batch can starve under load.
 # The coordinator preview also needs to run outside the PostgreSQL-heavy batch.
-discovery='^(CodexAdapterTests|ClaudeAdapterTests)\..*Session(Discovery|Preview)Tests|^WorkspaceUITests\.(ImportJourneyTests|SessionBrowserTests|MirrorModelTests)|^CoordinatorTests\.SessionDiscoveryTests'
+# The sidebar's synchronous press loop can occupy the main thread for the entire
+# deadline of a concurrent phone list test. Keep it in the bounded batch too.
+discovery='^(CodexAdapterTests|ClaudeAdapterTests)\..*Session(Discovery|Preview)Tests|^WorkspaceUITests\.(ImportJourneyTests|SessionBrowserTests|MirrorModelTests|SidebarActionsTests)|^CoordinatorTests\.SessionDiscoveryTests'
 
 database='^(WorkspaceStorageTests|CoordinatorTests)\.'
 already_run="$database|$discovery"
