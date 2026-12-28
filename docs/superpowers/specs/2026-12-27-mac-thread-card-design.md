@@ -196,9 +196,11 @@ answer" and Send answers it.
   leaves the thread's permission alone, as D-313 has it, so the field still says Plan mode. **Keep planning**
   declines it, and should tell Claude to keep planning, where today it hears only "User declined".
 
-**Unproven, to check live before building on it:** that the plan's text is in the request (if it is not, the
-card asks "Go ahead with its plan?" under the last message); that Codex takes typed text for a question that
-lists choices (if not, typing is offered only where the question allows it); and what a new file's diff holds.
+**Checked live on 2026-12-27** (Claude Code 2.1.358, Codex 0.178.0). The plan's whole text is in the
+`ExitPlanMode` request (`input.plan`), and Claude reads the words a refusal carries: told to keep planning, it
+stays in plan mode and asks what to change. Codex takes typed text for a question that lists choices, and marks
+such a question `isOther`. A new file's `diff` is the file's content with no `+` before its lines, and its
+change says `kind.type: "add"`, so every line of it counts as added.
 
 ### Problems
 
