@@ -8,6 +8,10 @@ extension EnvironmentValues {
   /// Whether this Mac window's sidebar shows. A hidden one stays mounted beside the window, and nothing in
   /// it moves. Always true on iOS, whose list has `listPresence`.
   @Entry var sidebarShown = true
+
+  /// Rises each time this Mac window's count of waiting threads is pressed: its list then shows the cards,
+  /// letting go of its pressed tile and its scrolled place.
+  @Entry var cardsRequest = 0
 }
 
 #if os(macOS)

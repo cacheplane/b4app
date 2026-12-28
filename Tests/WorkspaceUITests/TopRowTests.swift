@@ -31,6 +31,14 @@ import Testing
     #expect(width(middle: 480, leftShown: false, rightShown: true) == 224)
   }
 
+  /// The count of waiting threads widens the toggle, and the search gives way to it on both sides.
+  @Test func theSearchGivesWayToTheSidebarsCount() {
+    #expect(TopRow.leading(leftShown: false, fullScreen: false, toggle: 20) == 128)
+    #expect(TopRow.leading(leftShown: false, fullScreen: false, toggle: 44) == 144)
+    #expect(TopRow.leading(leftShown: true, fullScreen: false, toggle: 44) == 24)
+    #expect(TopRow.searchWidth(middle: 480, leading: 144, trailing: 24) == 192)
+  }
+
   @Test func fullScreenGivesBackTheLightsRoom() {
     #expect(TopRow.leading(leftShown: false, fullScreen: true) == 52)
     #expect(width(middle: 480, leftShown: false, rightShown: true, fullScreen: true) == 376)

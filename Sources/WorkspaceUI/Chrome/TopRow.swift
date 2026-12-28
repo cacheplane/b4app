@@ -24,10 +24,10 @@ nonisolated enum TopRow {
   private static let padding = LLA.Metrics.margin
 
   /// The leading group: padding while the left side shows; else the lights (not in full screen) and the
-  /// left toggle.
-  static func leading(leftShown: Bool, fullScreen: Bool) -> CGFloat {
+  /// left toggle, `toggle` wide (28 at least): its count of waiting threads widens it.
+  static func leading(leftShown: Bool, fullScreen: Bool, toggle: CGFloat = button) -> CGFloat {
     if leftShown { return padding }
-    return (fullScreen ? edge : lights) + button + edge
+    return (fullScreen ? edge : lights) + max(button, toggle) + edge
   }
 
   /// The trailing group: padding while the right side shows; else the right toggle, `toggle` wide (28

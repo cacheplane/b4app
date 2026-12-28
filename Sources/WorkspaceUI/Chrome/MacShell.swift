@@ -115,6 +115,8 @@
     /// This window, so the palette's "Show Background Tasks" opens the panel in the window it was run over.
     @State private var hostWindow = HostWindow()
     @State private var drawn = DrawnSides()
+    /// How many times a press on the count of waiting threads has opened the sidebar (`\.cardsRequest`).
+    @State private var cardsRequest = 0
     /// A side's width while its divider is dragged; nil between drags.
     @State private var liveLeft: CGFloat?
     @State private var liveRight: CGFloat?
@@ -226,6 +228,7 @@
       return ZStack(alignment: .topLeading) {
         sidebar(windowWidth: size.width)
           .environment(\.sidebarShown, leftShown)
+          .environment(\.cardsRequest, cardsRequest)
           .modifier(SideColumn(rule: .trailing, identifier: "sidebar-column", shown: leftShown))
           .frame(width: left, height: size.height)
           .offset(x: leftShown ? 0 : -left)
@@ -307,7 +310,7 @@
       VStack(spacing: 0) {
         ThreadTopRow(
           model: model, width: columns.middle, leftShown: columns.left != nil,
-          rightShown: columns.right != nil, anchor: commandCenter
+          rightShown: columns.right != nil, anchor: commandCenter, showCards: { cardsRequest += 1 }
         ) { chrome.toggle($0, windowWidth: windowWidth) }
         ThreadsView(model: model)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -361,30 +364,43 @@
     }
   }
 
-  /// Over the thread: the search, centred on the column, and the toggle of each side that does not show.
+  /// Over the thread: the search, centred on the column, and the toggle of each side that does not show. The
+  /// hidden list's toggle says how many other threads wait there.
   private struct ThreadTopRow: View {
     let model: WorkspaceModel
     let width: CGFloat
     let leftShown: Bool
     let rightShown: Bool
     let anchor: CommandCenterAnchor
+    /// Called as the count of waiting threads is pressed, before the list opens.
+    let showCards: () -> Void
     let toggle: (WindowColumns.Side) -> Void
     @Environment(\.windowIsFullScreen) private var isFullScreen
+    /// The left toggle's width, which its count widens.
+    @State private var sidebarToggle = TopBarButton.side
     /// The right toggle's width, which its count widens.
     @State private var inspectorToggle = TopBarButton.side
 
     private var searchWidth: CGFloat {
       TopRow.searchWidth(
-        middle: width, leading: TopRow.leading(leftShown: leftShown, fullScreen: isFullScreen),
+        middle: width,
+        leading: TopRow.leading(leftShown: leftShown, fullScreen: isFullScreen, toggle: sidebarToggle),
         trailing: TopRow.trailing(rightShown: rightShown, toggle: inspectorToggle))
     }
 
     var body: some View {
       ZStack {
         if !leftShown {
-          SidebarToggle(isShown: false) { toggle(.left) }
-            .padding(.leading, isFullScreen ? TopRow.toggleInset : TopRow.lights)
-            .frame(maxWidth: .infinity, alignment: .leading)
+          let waiting = model.waitingThreads
+          SidebarToggle(isShown: false, waiting: waiting) {
+            if waiting != nil { showCards() }
+            toggle(.left)
+          }
+          .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { sidebarToggle = $0 }
+          .padding(
+            .leading, isFullScreen ? SidebarToggle.inset(waiting: waiting != nil) : TopRow.lights
+          )
+          .frame(maxWidth: .infinity, alignment: .leading)
         }
         CommandCenterButton(model: model)
           .background { CommandCenterAnchorReader(anchor: anchor) }
@@ -403,26 +419,52 @@
   }
 
   /// The thread list's toggle, in its own top row while it shows and at the start of the middle's while it
-  /// does not.
+  /// does not. While it does not and other threads wait, it is the most pressing one's mark and how many.
   struct SidebarToggle: View {
     let isShown: Bool
+    var waiting: WaitingThreads? = nil
     let action: () -> Void
 
     static let glyph = Glyph.leftPanel
+    /// The padding inside the button at each end of a count.
+    private static let countPadding = LLA.Space.xs
 
     static func help(isShown: Bool) -> String { isShown ? "Hide Sidebar" : "Show Sidebar" }
 
+    /// From its row's end to the button with no traffic lights beside it, which puts the glyph's ink or the
+    /// mark's box on the margin.
+    static func inset(waiting: Bool) -> CGFloat {
+      waiting ? TopRow.edge - countPadding : TopRow.toggleInset
+    }
+
     var body: some View {
       Button(action: action) {
-        GlyphImage(Self.glyph, role: .control)
-          .foregroundStyle(isShown ? LLA.Color.ink : LLA.Color.muted)
-          .frame(width: TopBarButton.side, height: TopBarButton.side)
-          .contentShape(Rectangle())
+        ZStack {
+          if let waiting {
+            HStack(spacing: LLA.Metrics.badgeGap) {
+              // Still: it says what the hidden list holds, and the list's own marks move.
+              ThreadMark(state: waiting.state, acknowledged: true)
+              Text("\(waiting.count)").font(LLAFont.badgeCount).foregroundStyle(LLA.Color.ink)
+                .monospacedDigit()
+            }
+            .fixedSize()
+            .padding(.horizontal, Self.countPadding)
+            .transition(.opacity)
+          } else {
+            GlyphImage(Self.glyph, role: .control)
+              .foregroundStyle(isShown ? LLA.Color.ink : LLA.Color.muted)
+              .transition(.opacity)
+          }
+        }
+        .frame(minWidth: TopBarButton.side, minHeight: TopBarButton.side)
+        .contentShape(Rectangle())
+        .animation(.easeOut(duration: 0.2), value: waiting == nil)
       }
       .buttonStyle(.borderless)
       .tint(isShown ? LLA.Color.ink : LLA.Color.muted)
-      .help(Self.help(isShown: isShown))
+      .help(waiting?.words ?? Self.help(isShown: isShown))
       .accessibilityLabel(Self.help(isShown: isShown))
+      .accessibilityValue(waiting?.words ?? "")
       .accessibilityIdentifier("sidebar-toggle")
     }
   }
