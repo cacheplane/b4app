@@ -74,16 +74,23 @@
         if let profile = package.profile {
           Text("\(profile.title) is ready for review. Hosted status is unverified.").llaSmallMuted()
         } else {
-          Text("Local package only. This Mac can deploy the qualified Hello and Release Notes examples.")
-            .llaSmallMuted()
+          Text(
+            "Local package only. Check the v2 deployment requirements for routes, authentication and dependencies."
+          )
+          .llaSmallMuted()
         }
         LLAFormGroup {
           row("Package folder", package.stage)
           row("JSON report", package.report)
         }
-        DisclosureGroup("Graphs, included files and SHA-256 hashes") {
+        if package.profile != nil && !package.graphs.isEmpty {
+          DeploymentGraphList(graphs: package.graphs)
+        }
+        DisclosureGroup("Package details and included files") {
           LLAFormGroup {
-            row("Graphs", package.inspection.graphs.joined(separator: "\n"))
+            if package.profile == nil || package.graphs.isEmpty {
+              row("Graphs", package.inspection.graphs.joined(separator: "\n"))
+            }
             row("Stage", package.inspection.stageSha256)
             row("Source", package.inspection.treeSha256)
             row("Recipe", package.inspection.recipeSha256)

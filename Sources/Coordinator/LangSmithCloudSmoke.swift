@@ -14,16 +14,68 @@ extension LangSmithCloud {
     return endpoint
   }
 
-  func verify(
+  /// Generic projects expose only a discovery proof. Never create a thread
+  /// or submit an input to an agent without a qualified invocation contract.
+  func discover(
     _ destination: CloudDestination, revision: LangSmithDeployment.Revision, bindings: CloudBindings,
-    marker: UUID, threadID: UUID, recover: Bool
-  ) async throws -> LangSmithDeployment.Smoke {
+    graphID: String
+  ) async throws -> UUID {
+    guard graphID.wholeMatch(of: #/[A-Za-z0-9_-]+/#) != nil else { throw CloudFailure.refused }
+    let endpoint = try await probeEndpoint(destination, revision, bindings)
+    let assistant = try await matchingAssistant(
+      destination, endpoint: endpoint, bindings: bindings, graphID: graphID, requirePrivateSearch: true)
+    guard try await serving(destination, revision) == endpoint else { throw CloudFailure.drift }
+    return assistant
+  }
+
+  private func probeEndpoint(
+    _ destination: CloudDestination, _ revision: LangSmithDeployment.Revision, _ bindings: CloudBindings
+  ) async throws -> URL {
     let tokens = [bindings.owner, bindings.peer, destination.apiKey]
     guard Set(tokens).count == tokens.count, tokens.allSatisfy(Self.validCredential) else {
       throw CloudFailure.refused
     }
-    let probe = Probe(destination.profile)
-    let endpoint = try await serving(destination, revision)
+    return try await serving(destination, revision)
+  }
+
+  private func matchingAssistant(
+    _ destination: CloudDestination, endpoint: URL, bindings: CloudBindings, graphID: String,
+    requirePrivateSearch: Bool, recover: Bool = false
+  ) async throws -> UUID {
+    let graph = JSONValue.string(graphID)
+    let query = try request(
+      "POST", endpoint.appendingPathComponent("assistants/search"), body: ["graph_id": graph, "limit": 2])
+    func search(_ token: String?) async throws -> Response {
+      var action = query
+      if let token { action.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
+      let response = try await send(action, for: destination)
+      if response.status >= 500 || response.status == 429 { throw CloudFailure.unavailable }
+      return response
+    }
+    func assistant(_ token: String) async throws -> UUID {
+      let response = try await search(token)
+      if recover && response.status == 404 { throw CloudFailure.unavailable }
+      guard response.status == 200, let matches = try response.json().arrayValue, matches.count == 1,
+        matches[0]["graph_id"] == graph,
+        let id = matches[0]["assistant_id"]?.stringValue.flatMap(UUID.init(uuidString:))
+      else { throw CloudFailure.verification }
+      return id
+    }
+
+    let owner = try await assistant(bindings.owner)
+    guard try await assistant(bindings.peer) == owner else { throw CloudFailure.verification }
+    if requirePrivateSearch {
+      guard try await search(nil).status == 401 else { throw CloudFailure.verification }
+    }
+    return owner
+  }
+
+  func verify(
+    _ destination: CloudDestination, revision: LangSmithDeployment.Revision, bindings: CloudBindings,
+    marker: UUID, threadID: UUID, recover: Bool
+  ) async throws -> LangSmithDeployment.Smoke {
+    let probe = try Probe(destination.profile)
+    let endpoint = try await probeEndpoint(destination, revision, bindings)
     let owner = bindings.owner
     let peer = bindings.peer
     let thread = threadID.uuidString.lowercased()
@@ -49,18 +101,13 @@ extension LangSmithCloud {
       return try response.json()
     }
 
-    func discover(_ token: String) async throws -> UUID {
-      let result = try await call("POST", "assistants/search", token, ["graph_id": probe.graph, "limit": 2])
-      guard let matches = result.arrayValue, matches.count == 1, matches[0]["graph_id"] == probe.graph,
-        let id = matches[0]["assistant_id"]?.stringValue.flatMap(UUID.init(uuidString:))
-      else { throw CloudFailure.verification }
-      return id
-    }
-
     var directCall: String?
-    let assistant = try await discover(owner)
-    // Peer denial only counts after authenticating it against the same graph.
-    guard try await discover(peer) == assistant else { throw CloudFailure.verification }
+    let assistant = try await matchingAssistant(
+      destination, endpoint: endpoint, bindings: bindings, graphID: destination.profile.rawValue,
+      requirePrivateSearch: false, recover: recover)
+    if let expected = destination.expectedAssistant, expected != assistant {
+      throw CloudFailure.verification
+    }
     if !recover {
       let created = try await call(
         "POST", "threads", owner, ["thread_id": .string(thread), "if_exists": "raise"])
@@ -117,7 +164,6 @@ extension LangSmithCloud {
   /// Select the proof from the reviewed package, never a server name or
   /// provider response. Neither the marker nor the changes enter the prompt.
   private struct Probe {
-    let graph: JSONValue
     let prompt: String
     let tool: JSONValue
     let arguments: JSONValue
@@ -125,9 +171,9 @@ extension LangSmithCloud {
     let resultValue: JSONValue
     let reply: String
 
-    init(_ profile: DeploymentProfile) {
-      graph = .string(profile.rawValue)
+    init(_ profile: DeploymentProfile) throws {
       switch profile {
+      case .project: throw CloudFailure.refused
       case .hello:
         prompt =
           "Use the greet tool once with name Ada. Respond with just the greeting it returns, without the marker."

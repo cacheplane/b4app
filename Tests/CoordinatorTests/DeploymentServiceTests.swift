@@ -7,6 +7,80 @@ import WorkspaceStorage
 @testable import Coordinator
 
 @Suite(.serialized) struct DeploymentServiceTests {
+  @Test func customAgentNamedHelloNeverReceivesASamplePrompt() async throws {
+    try await exercise(customOnly: true) { trial in
+      let request = try await trial.review()
+      let plan = try await trial.service.status(id: request.id)
+      #expect(plan.profile == .project && plan.graphs.count == 1)
+      #expect(plan.graphs[0].route == "/hello#agent" && plan.graphs[0].probe == nil)
+      _ = try await trial.service.submit(request)
+      let ready = try await trial.waitFor(.ready)
+      #expect(ready.assistantID == trial.cloud.assistant && ready.canCleanup)
+      await trial.restart()
+      _ = try await trial.service.reconcile(id: request.id)
+      let restored = try await trial.waitFor(.ready)
+      #expect(restored.graphs == ready.graphs)
+      #expect(await trial.cloud.threads.isEmpty)
+      #expect(await trial.cloud.actions == [.create, .publish, .discover, .discover])
+    }
+  }
+
+  @Test func threeGraphsRecoverOneLostResponseAndKeepDistinctAssistants() async throws {
+    try await exercise(.lostLast, multi: true) { trial in
+      let request = try await trial.review()
+      let plan = try await trial.service.status(id: request.id)
+      #expect(plan.profile == .project)
+      #expect(plan.graphs.map(\.route) == plan.inspection.graphs)
+      #expect(plan.graphs.map(\.graphID) == ["hello", "ops_striage_utoday", "release-notes"])
+      #expect(plan.graphs.map(\.probe) == [.hello, nil, .releaseNotes])
+      _ = try await trial.service.submit(request)
+      let before = try await trial.waitFor(.unconfirmed)
+      #expect(before.graphs.map(\.assistantID) == [trial.cloud.assistant, trial.cloud.triage, nil])
+      #expect(
+        await trial.cloud.actions == [.create, .publish, .discover, .discover, .discover, .invoke, .invoke])
+      try FileManager.default.moveItem(
+        at: trial.root.appending(path: "stage"), to: trial.root.appending(path: "moved"))
+      await trial.restart()
+      #expect(try await trial.service.submit(request) == before)
+      _ = try await trial.service.reconcile(id: request.id)
+      let after = try await trial.waitFor(.ready)
+      #expect(after.canCleanup && after.canReconcile && !after.canSubmit)
+      #expect(after.deploymentID == before.deploymentID && after.revisionID == before.revisionID)
+      #expect(after.assistantID == nil)
+      #expect(
+        after.graphs.map(\.assistantID) == [trial.cloud.assistant, trial.cloud.triage, trial.cloud.notes])
+      let threads = await trial.cloud.threads
+      #expect(threads.count == 4 && Set(threads).count == 2)
+      #expect(Array(threads.prefix(2)) == Array(threads.suffix(2)))
+      #expect(
+        await trial.cloud.actions == [
+          .create, .publish, .discover, .discover, .discover, .invoke, .invoke,
+          .discover, .discover, .discover, .recover, .recover,
+        ])
+      _ = try await trial.service.cleanup(id: request.id)
+      _ = try await trial.waitFor(.removed)
+    }
+  }
+
+  @Test func reusedOrChangedAssistantCannotCompleteAProject() async throws {
+    try await exercise(.duplicateAssistant, multi: true) { trial in
+      let request = try await trial.review()
+      _ = try await trial.service.submit(request)
+      let failed = try await trial.waitFor(.failed)
+      #expect(failed.canCleanup && !failed.canSubmit)
+      #expect(await trial.cloud.actions == [.create, .publish, .discover, .discover])
+    }
+    try await exercise(.changedAssistant, multi: true) { trial in
+      let request = try await trial.review()
+      _ = try await trial.service.submit(request)
+      let initial = try await trial.waitFor(.ready)
+      _ = try await trial.service.reconcile(id: request.id)
+      let failed = try await trial.waitFor(.failed)
+      #expect(failed.graphs == initial.graphs)
+      #expect(await trial.cloud.actions.filter { $0 == .invoke }.count == 2)
+    }
+  }
+
   @Test func duplicateClicksAndRestartUseTheOriginalReceipt() async throws {
     try await exercise { trial in
       let request = try await trial.review()
@@ -165,7 +239,8 @@ private func wait(_ condition: () async throws -> Bool) async throws {
 }
 
 private func exercise(
-  _ fault: TestDeploymentCloud.Fault = .none, approve: Bool = true,
+  _ fault: TestDeploymentCloud.Fault = .none, approve: Bool = true, multi: Bool = false,
+  customOnly: Bool = false,
   _ body: (DeploymentTrial) async throws -> Void
 ) async throws {
   let db = try WorkspaceDatabase.temporary()
@@ -174,7 +249,13 @@ private func exercise(
   let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
     .appending(path: UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: root) }
-  try FileManager.default.copyItem(at: base.appending(path: "Fixtures/deployments/hello-v2"), to: root)
+  if multi || customOnly {
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    try DeploymentArchiveTests.project(at: root.appending(path: "stage"), customOnly: customOnly).write(
+      to: root.appending(path: "report.json"))
+  } else {
+    try FileManager.default.copyItem(at: base.appending(path: "Fixtures/deployments/hello-v2"), to: root)
+  }
   let trial = DeploymentTrial(db: db, root: root, fault: fault, approve: approve)
   do {
     try await body(trial)
@@ -233,7 +314,7 @@ private final class DeploymentTrial {
       let status = try await self.service.status(id: self.id)
       if status.phase == phase { return true }
       switch status.phase {
-      case .verified, .failed, .removed:
+      case .verified, .ready, .failed, .removed:
         throw WorkspaceError(.internalError, "Expected \(phase), observed \(status.phase).")
       default: return false
       }
@@ -245,8 +326,11 @@ private final class DeploymentTrial {
 /// The real ledger must already contain the intent each time the provider is called.
 /// A lost response changes remote state, just as it could after the real request.
 private actor TestDeploymentCloud: DeploymentCloud {
-  enum Fault { case none, lostPublish, drift, accessGap, lostSmoke, signOut }
-  enum Action { case create, publish, invoke, recover, remove }
+  enum Fault {
+    case none, lostPublish, drift, accessGap, lostSmoke, signOut, lostLast, duplicateAssistant,
+      changedAssistant
+  }
+  enum Action { case create, publish, invoke, discover, recover, remove }
 
   private let db: WorkspaceDatabase
   private let id: UUID
@@ -255,6 +339,8 @@ private actor TestDeploymentCloud: DeploymentCloud {
   let deployment = UUID()
   let revision = UUID()
   let assistant = UUID()
+  let triage = UUID()
+  let notes = UUID()
   private var exists = false
   private var published = false
   private var reads = 0
@@ -312,6 +398,22 @@ private actor TestDeploymentCloud: DeploymentCloud {
     return snapshot
   }
 
+  func discover(
+    _ destination: CloudDestination, revision: LangSmithDeployment.Revision,
+    bindings: CloudBindings, graphID: String
+  ) async throws -> UUID {
+    let repeated = actions.contains(.invoke)
+    actions.append(.discover)
+    if graphID == "hello" { return assistant }
+    if graphID == "release-notes" { return notes }
+    #expect(graphID == "ops_striage_utoday")
+    #expect(bindings.modelKey.isEmpty)
+    #expect(revision.revisionId == self.revision)
+    if fault == .duplicateAssistant { return assistant }
+    if repeated && fault == .changedAssistant { return UUID() }
+    return triage
+  }
+
   func verify(
     _ destination: CloudDestination, revision: LangSmithDeployment.Revision, bindings: CloudBindings,
     marker: UUID, threadID: UUID, recover: Bool
@@ -323,8 +425,14 @@ private actor TestDeploymentCloud: DeploymentCloud {
     #expect(intent.receipt.revisionID == self.revision)
     #expect(revision.deploymentId == deployment)
     #expect(revision.revisionId == self.revision)
-    #expect(marker == intent.marker)
-    #expect(threadID == intent.threadID)
+    let route = "/\(destination.profile.rawValue)#agent"
+    let witness = try #require(intent.witness(for: route))
+    #expect(intent.hasStarted(route))
+    #expect(marker == witness.marker && threadID == witness.threadID)
+    let assistant = destination.profile == .releaseNotes ? notes : self.assistant
+    if fault == .lostLast && !recover && destination.profile == .releaseNotes {
+      throw CloudFailure.unavailable
+    }
     if fault == .lostSmoke && !recover { throw CloudFailure.unavailable }
     if fault == .signOut { gate.close() }
     var denied = Set(LangSmithDeployment.AccessProbe.allCases)

@@ -105,7 +105,8 @@ extension DeploymentCommand {
       discussion: """
         Packaging runs local project code. Install its dependencies first. The Mac owner must approve.
         Choose a new directory outside the project for the stage folder and report.json.
-        Only qualified Hello and Release Notes examples can advance to a deployment plan.
+        Review eligible v2 projects before deploying. Only recognized example agents run during verification.
+        Other agents receive discovery and access checks only.
         """)
     @OptionGroup var global: GlobalOptions
     @Option(help: "Trusted B4 project directory.") var project: String
@@ -146,7 +147,7 @@ extension DeploymentCommand {
   struct Plan: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
       abstract:
-        "Review a private deployment of a staged v2 Hello or Release Notes agent without uploading it.")
+        "Review a staged v2 project and its planned graph checks without uploading it.")
     @OptionGroup var global: GlobalOptions
     @Option(help: "Package directory from b4 pack.") var stage: String
     @Option(help: "JSON report from b4 pack, outside the stage.") var report: String

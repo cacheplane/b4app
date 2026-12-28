@@ -27,35 +27,42 @@ public struct DeploymentPacked: Codable, Sendable, Equatable {
   public let inspection: DeploymentInspection
   public let files: [String]
   public let profile: DeploymentProfile?
+  private let reviewedGraphs: [DeploymentGraph]?
+  public var graphs: [DeploymentGraph] { reviewedGraphs ?? [] }
   public init(
     stage: String, report: String, inspection: DeploymentInspection, files: [String],
-    profile: DeploymentProfile?
+    profile: DeploymentProfile?, graphs: [DeploymentGraph] = []
   ) {
     self.stage = stage
     self.report = report
     self.inspection = inspection
     self.files = files
     self.profile = profile
+    reviewedGraphs = graphs.isEmpty ? nil : graphs
   }
 }
 
 public enum DeploymentProfile: String, Codable, Sendable {
+  case project
   case hello
   case releaseNotes = "release-notes"
 
   public var title: String {
     switch self {
+    case .project: "B4 project"
     case .hello: "Hello"
     case .releaseNotes: "Release Notes"
     }
   }
 
   public var probeDescription: String {
-    let task =
-      switch self {
-      case .hello: "The owner asks Hello to greet Ada."
-      case .releaseNotes: "The owner requests a draft for 1.0.0 using the synthetic changelog."
-      }
+    let task: String
+    switch self {
+    case .project:
+      return "Check each assistant and private access. Only reviewed example checks can run an agent."
+    case .hello: task = "The owner asks Hello to greet Ada."
+    case .releaseNotes: task = "The owner requests a draft for 1.0.0 using the synthetic changelog."
+    }
     return task + " A second user and an anonymous caller must be denied thread access."
   }
 }
@@ -144,13 +151,30 @@ public struct DeploymentListing: Codable, Sendable, Equatable {
 }
 
 public enum DeploymentPhase: String, Codable, Sendable, CaseIterable {
-  case planned, submitting, uploading, deploying, verifying, verified, unconfirmed, failed, removing, removed
+  case planned, submitting, uploading, deploying, verifying, ready, verified, unconfirmed, failed, removing,
+    removed
 
   public var reservesDestination: Bool {
     switch self {
     case .planned, .removed, .failed: false
     default: true
     }
+  }
+}
+
+/// One canonical B4 route and its exact hosted identifier. A nil probe is
+/// discovery only. Project code is never invoked to guess its input schema.
+public struct DeploymentGraph: Codable, Sendable, Equatable {
+  public let route: String
+  public let graphID: String
+  public let probe: DeploymentProfile?
+  public package(set) var assistantID: UUID?
+
+  public init(route: String, graphID: String, probe: DeploymentProfile?, assistantID: UUID? = nil) {
+    self.route = route
+    self.graphID = graphID
+    self.probe = probe
+    self.assistantID = assistantID
   }
 }
 
@@ -168,10 +192,13 @@ public struct DeploymentReceipt: Codable, Sendable, Equatable, Identifiable {
   public package(set) var revisionID: UUID?
   public package(set) var assistantID: UUID?
 
+  private var reviewedGraphs: [DeploymentGraph]?
+
   public init(
     id: UUID, workspaceID: UUID, name: String, phase: DeploymentPhase,
     inspection: DeploymentInspection, files: [String], configured: Bool, updatedAt: Date, message: String,
-    deploymentID: UUID? = nil, revisionID: UUID? = nil, assistantID: UUID? = nil
+    deploymentID: UUID? = nil, revisionID: UUID? = nil, assistantID: UUID? = nil,
+    graphs: [DeploymentGraph] = []
   ) {
     self.id = id
     self.workspaceID = workspaceID
@@ -185,12 +212,35 @@ public struct DeploymentReceipt: Codable, Sendable, Equatable, Identifiable {
     self.deploymentID = deploymentID
     self.revisionID = revisionID
     self.assistantID = assistantID
+    reviewedGraphs = graphs.isEmpty ? nil : graphs
   }
 
-  /// Earlier receipts all represent Hello. The canonical route is already
-  /// persisted and immutable, including after the coordinator restarts.
+  /// Pre-project receipts were restricted to these two exact single routes.
+  /// Never infer a probe for an unknown route or a new project.
+  public package(set) var graphs: [DeploymentGraph] {
+    get {
+      if let reviewedGraphs { return reviewedGraphs }
+      guard inspection.graphs.count == 1, let route = inspection.graphs.first else { return [] }
+      let probe: DeploymentProfile
+      switch route {
+      case "/hello#agent": probe = .hello
+      case "/release-notes#agent": probe = .releaseNotes
+      default: return []
+      }
+      return [.init(route: route, graphID: probe.rawValue, probe: probe, assistantID: assistantID)]
+    }
+    set { reviewedGraphs = newValue }
+  }
   public var profile: DeploymentProfile {
-    inspection.graphs == ["/release-notes#agent"] ? .releaseNotes : .hello
+    graphs.count == 1 ? graphs[0].probe ?? .project : .project
+  }
+  public var probeDescription: String {
+    guard profile == .project else { return profile.probeDescription }
+    let examples = graphs.compactMap(\.probe).map(\.title)
+    if examples.isEmpty { return "Check assistant identities and private access without running any agents." }
+    let invocation = "Run the reviewed checks for " + examples.joined(separator: " and ") + "."
+    return "Check assistant identities and private access. " + invocation
+      + (examples.count < graphs.count ? " Other agents receive no prompts." : "")
   }
   public var consoleURL: URL? {
     URL(string: "https://smith.langchain.com/o/\(workspaceID.uuidString.lowercased())/deployments")
@@ -202,12 +252,13 @@ public struct DeploymentReceipt: Codable, Sendable, Equatable, Identifiable {
   public var canSubmit: Bool { phase == .planned && configured }
   public var canReconcile: Bool {
     switch phase {
-    case .submitting, .uploading, .deploying, .verifying, .unconfirmed, .removing, .verified: true
+    case .submitting, .uploading, .deploying, .verifying, .unconfirmed, .removing, .verified, .ready: true
     default: false
     }
   }
   public var canCleanup: Bool {
-    deploymentID != nil && (phase == .verified || phase == .failed || phase == .unconfirmed)
+    deploymentID != nil
+      && (phase == .ready || phase == .verified || phase == .failed || phase == .unconfirmed)
   }
 }
 
@@ -217,7 +268,20 @@ package struct DeploymentRecord: Codable, Sendable, Equatable {
   package var version: Int
   package let path: DeploymentInspect.Params
   package let credentialVersion: UUID
-  package let marker: UUID
+  package struct Witness: Codable, Sendable, Equatable {
+    package let marker: UUID
+    package let threadID: UUID
+    package init(marker: UUID, threadID: UUID) {
+      self.marker = marker
+      self.threadID = threadID
+    }
+  }
+  /// The original fields also key the deployment's two credentials.
+  /// Missing per-route data denotes a legacy, single-agent receipt.
+  package let marker: UUID?
+  package let witnesses: [String: Witness]?
+  package var startedRoutes: Set<String>?
+  package var pinnedAssistants: [String: UUID]?
   package let threadID: UUID
   package var verificationStarted = false
   package var cleanupStarted = false
@@ -225,7 +289,7 @@ package struct DeploymentRecord: Codable, Sendable, Equatable {
 
   package init(
     receipt: DeploymentReceipt, version: Int, path: DeploymentInspect.Params,
-    credentialVersion: UUID, marker: UUID, threadID: UUID
+    credentialVersion: UUID, marker: UUID?, threadID: UUID, witnesses: [String: Witness]? = nil
   ) {
     self.receipt = receipt
     self.version = version
@@ -233,6 +297,23 @@ package struct DeploymentRecord: Codable, Sendable, Equatable {
     self.credentialVersion = credentialVersion
     self.marker = marker
     self.threadID = threadID
+    self.witnesses = witnesses
+  }
+
+  package func witness(for route: String) -> Witness? {
+    if let witnesses { return witnesses[route] }
+    guard receipt.inspection.graphs == [route], let marker else { return nil }
+    return Witness(marker: marker, threadID: threadID)
+  }
+
+  package func hasStarted(_ route: String) -> Bool {
+    if witnesses != nil { return startedRoutes?.contains(route) == true }
+    return verificationStarted && receipt.inspection.graphs == [route]
+  }
+
+  package mutating func markStarted(_ route: String) {
+    verificationStarted = true
+    if witnesses != nil { startedRoutes = (startedRoutes ?? []).union([route]) }
   }
 }
 
@@ -262,7 +343,7 @@ public enum DeploymentFailure {
     case .identityChanged: "The reviewed package or destination changed. Create a new plan."
     case .notFound: "No matching deployment was found in this account."
     case .unsupportedCapability:
-      "Choose a supported v2 Hello or Release Notes package with its test tool and marker."
+      "Use a v2 npm package with the supported private authentication and ownedThreads() policy."
     case .protocolInvalid where method == .deploymentConfigure:
       "Enter the LangSmith API key and OpenAI model key at the hidden prompts."
     case .protocolInvalid: "Check the workspace, name, original report and package folder."

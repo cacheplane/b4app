@@ -8,6 +8,7 @@ struct CloudDestination: Sendable {
   var authorize: @Sendable () throws -> Void = {}
   var expectedRevision: UUID? = nil
   var profile: DeploymentProfile = .hello
+  var expectedAssistant: UUID? = nil
 }
 
 struct CloudBindings: Sendable {
@@ -33,9 +34,20 @@ protocol DeploymentCloud: Sendable {
     _ destination: CloudDestination, id: UUID, archive: Data, bindings: CloudBindings
   ) async throws -> UUID
   func inspect(_ destination: CloudDestination, id: UUID) async throws -> CloudSnapshot?
+  func discover(
+    _ destination: CloudDestination, revision: LangSmithDeployment.Revision,
+    bindings: CloudBindings, graphID: String
+  ) async throws -> UUID
   func verify(
     _ destination: CloudDestination, revision: LangSmithDeployment.Revision, bindings: CloudBindings,
     marker: UUID, threadID: UUID, recover: Bool
   ) async throws -> LangSmithDeployment.Smoke
   func remove(_ destination: CloudDestination, id: UUID) async throws
+}
+
+extension DeploymentCloud {
+  func discover(
+    _ destination: CloudDestination, revision: LangSmithDeployment.Revision,
+    bindings: CloudBindings, graphID: String
+  ) async throws -> UUID { throw CloudFailure.verification }
 }

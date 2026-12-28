@@ -86,6 +86,18 @@ extension WorkspaceDatabase {
             old.version == version, old.path == value.path,
             old.credentialVersion == value.credentialVersion, old.marker == value.marker,
             old.threadID == value.threadID, old.receipt.workspaceID == receipt.workspaceID,
+            old.witnesses == value.witnesses,
+            old.pinnedAssistants == nil || old.pinnedAssistants == value.pinnedAssistants,
+            (old.startedRoutes ?? []).isSubset(of: value.startedRoutes ?? []),
+            !old.verificationStarted || value.verificationStarted,
+            old.receipt.deploymentID == nil || old.receipt.deploymentID == receipt.deploymentID,
+            old.receipt.revisionID == nil || old.receipt.revisionID == receipt.revisionID,
+            old.receipt.assistantID == nil || old.receipt.assistantID == receipt.assistantID,
+            old.receipt.graphs.count == receipt.graphs.count,
+            zip(old.receipt.graphs, receipt.graphs).allSatisfy({ previous, next in
+              previous.route == next.route && previous.graphID == next.graphID && previous.probe == next.probe
+                && (previous.assistantID == nil || previous.assistantID == next.assistantID)
+            }),
             old.receipt.name == receipt.name, old.receipt.inspection == receipt.inspection,
             old.receipt.files == receipt.files, old.receipt.configured == receipt.configured
           else { return false }

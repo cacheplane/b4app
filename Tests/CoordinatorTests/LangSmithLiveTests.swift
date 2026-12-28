@@ -13,7 +13,9 @@ import WorkspaceStorage
 struct LangSmithLiveTests {
   private enum TrialError: Error { case input, timeout, verification, cleanup }
   private static let env = ProcessInfo.processInfo.environment
-  private static let interrupt = env["B4APP_LIVE_LANGSMITH"] == "private-release-notes-us-with-cleanup"
+  private static let team = env["B4APP_LIVE_LANGSMITH"] == "private-project-us-with-cleanup"
+  private static let interrupt =
+    team || env["B4APP_LIVE_LANGSMITH"] == "private-release-notes-us-with-cleanup"
   private static let enabled =
     (interrupt || env["B4APP_LIVE_LANGSMITH"] == "private-hello-us-with-cleanup")
     && env["CI"] == nil && env["GITHUB_ACTIONS"] == nil
@@ -46,7 +48,7 @@ struct LangSmithLiveTests {
         phase = receipt.phase
       }
       switch receipt.phase {
-      case .verified, .failed, .unconfirmed, .removed: return receipt
+      case .ready, .verified, .failed, .unconfirmed, .removed: return receipt
       default: try await Task.sleep(for: .seconds(2))
       }
     }
@@ -65,7 +67,8 @@ struct LangSmithLiveTests {
     let db = try WorkspaceDatabase.temporary()
     defer { try? db.close() }
     let secrets = MemorySecretStore()
-    let completedInvocations = Mutex(0)
+    let completedInvocations = Mutex<[UUID]>([])
+    let expectedCount = Self.team ? 2 : 1
     func session() -> DeploymentService {
       DeploymentService(
         database: db, secrets: secrets, gate: ScopeGate(), account: "acceptance",
@@ -79,8 +82,15 @@ struct LangSmithLiveTests {
           if kind == "runtime", request.url?.path.hasSuffix("/runs/wait") == true,
             response.0 == 200
           {
-            completedInvocations.withLock { $0 += 1 }
-            if Self.interrupt {
+            guard let body = request.httpBody,
+              let data = try? JSONCoding.decoder.decode(JSONValue.self, from: body),
+              let assistant = data["assistant_id"]?.stringValue.flatMap(UUID.init(uuidString:))
+            else { throw TrialError.verification }
+            let count = completedInvocations.withLock { ids in
+              ids.append(assistant)
+              return ids.count
+            }
+            if Self.interrupt && count == expectedCount {
               // Lose the successful owner response at the client boundary.
               // Recovery must find the exact tool call and draft in saved state.
               announce("Dropping the owner response after HTTP success.")
@@ -98,9 +108,16 @@ struct LangSmithLiveTests {
     let id = UUID()
     let plan = try await service.plan(
       .init(stage: stage, report: report, workspaceID: workspace, name: "b4-smoke"), id: id)
-    guard plan.canSubmit, plan.profile == (Self.interrupt ? .releaseNotes : .hello),
+    let profile: DeploymentProfile = Self.team ? .project : (Self.interrupt ? .releaseNotes : .hello)
+    guard plan.canSubmit, plan.profile == profile,
       plan.inspection.stageSha256 == digest
     else { throw TrialError.input }
+    if Self.team {
+      guard plan.graphs.map(\.route) == ["/hello#agent", "/ops/triage_today#agent", "/release-notes#agent"],
+        plan.graphs.map(\.graphID) == ["hello", "ops_striage_utoday", "release-notes"],
+        plan.graphs.map(\.probe) == [.hello, nil, .releaseNotes]
+      else { throw TrialError.input }
+    }
     announce(plan.name)
     let request = DeploymentSubmit.Params(id: id, stageSha256: digest)
     var verified = false
@@ -109,8 +126,13 @@ struct LangSmithLiveTests {
       let initial = try await settled(service, id: id)
       if initial.phase == (Self.interrupt ? .unconfirmed : .verified), initial.revisionID != nil,
         initial.deploymentID != nil, (initial.assistantID == nil) == Self.interrupt,
-        completedInvocations.withLock({ $0 }) == 1
+        completedInvocations.withLock({ $0.count }) == expectedCount
       {
+        if Self.team {
+          guard initial.graphs.map({ $0.assistantID != nil }) == [true, true, false]
+          else { throw TrialError.verification }
+          announce("Two of three agent checks saved before restart.")
+        }
         await service.shutdown()
         service = session()
         try await service.recoverInterrupted()
@@ -118,11 +140,23 @@ struct LangSmithLiveTests {
         guard duplicate == initial else { throw TrialError.verification }
         _ = try await service.reconcile(id: id)
         let recovered = try await settled(service, id: id)
+        let received = recovered.graphs.compactMap(\.assistantID)
+        let invoked = recovered.graphs.filter { $0.probe != nil }.compactMap(\.assistantID)
+        let calls = completedInvocations.withLock { $0 }
         verified =
-          recovered.phase == .verified && recovered.deploymentID == initial.deploymentID
-          && recovered.revisionID == initial.revisionID && recovered.assistantID != nil
-          && (Self.interrupt || recovered.assistantID == initial.assistantID)
-          && completedInvocations.withLock({ $0 }) == 1
+          recovered.phase == (Self.team ? .ready : .verified)
+          && recovered.deploymentID == initial.deploymentID
+          && recovered.revisionID == initial.revisionID
+          && recovered.graphs.map(\.route) == plan.graphs.map(\.route)
+          && Set(received).count == plan.graphs.count
+          && invoked == calls && calls.count == expectedCount
+          && zip(initial.graphs, recovered.graphs).allSatisfy { old, new in
+            old.assistantID == nil || old.assistantID == new.assistantID
+          }
+        if verified {
+          announce(
+            "Matched \(received.count) assistants and \(calls.count) successful invocations after restart.")
+        }
       }
     } catch {
       announce("Verification interrupted. Checking for cleanup.")
