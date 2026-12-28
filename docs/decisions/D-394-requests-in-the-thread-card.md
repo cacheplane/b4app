@@ -6,6 +6,7 @@
   - **What the card adds to what the runtime says:** the folder, only when the command would run outside the thread's; the host it wants to reach; what Codex's wider file permission opens; and what "for session" covers when that is more than the command shown. A tool's input is shown whole, as JSON when it is not one text.
   - **One at a time**, oldest first, with "1 of 2". An Agent Protocol prompt whose answer is kept gives way to the next (D-352). Every answer waits a second after something moves it; a tick moves nothing.
   - **The field answers a question the agent waits on**, and nothing else: not an approval, a prompt or a secret. A draft that was there when the question came stays a message, and the card says so, until the field has been emptied. After leaving the thread and coming back, a draft counts as such: being sent as a message is the safer mistake.
+  - **Either button sends the whole answer.** Where several may be picked, Send answers takes what is ticked and what is typed for the question, as the field's own button does; a draft that is a message stays in the field.
   - **A question the agent does not wait on** (Codex's) has a line of its own and a light outline, and stays after its turn. An ordinary message still answers it, by D-317.
   - **"Keep planning"** tells Claude just that. Before, it heard "User declined".
   - With several questions the middle ones say **Next** where a button is needed; only the last says Send answers.

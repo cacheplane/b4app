@@ -315,12 +315,19 @@
     private var answer: [String] {
       RequestChoices.answer(
         options: question.options.map(\.label), chosen: question.ticked,
-        other: question.isSecret ? secret : "")
+        other: question.isSecret ? secret : model.typed(for: question, requestId: request.id))
     }
 
     private func send() {
       let answer = answer
-      Task { await model.give(answer, to: question, requestId: request.id) }
+      let takesTyped = !question.isSecret && !model.typed(for: question, requestId: request.id).isEmpty
+      Task {
+        if takesTyped {
+          await model.giveTyped(question, requestId: request.id)
+        } else {
+          await model.give(answer, to: question, requestId: request.id)
+        }
+      }
     }
   }
 

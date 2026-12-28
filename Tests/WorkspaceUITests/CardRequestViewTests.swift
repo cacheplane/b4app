@@ -117,6 +117,54 @@
       await model.disconnect()
     }
 
+    /// The card's own button sends what the field holds for the question too, and leaves a message there.
+    @Test func sendAnswersTakesWhatIsTypedForTheQuestion() async throws {
+      for typedBefore in [false, true] {
+        let transport = ScriptedTransport()
+        let request = F.question(multi: true)
+        let model = try await model([Self.waits], F.working, requests: [request], transport: transport)
+        transport.script(.requestRespond, [try Self.resolved(request)])
+        if typedBefore { model.composerText = "and tell me" }
+        let screen = try await screen(model)
+        defer { screen.close() }
+        if typedBefore { try await screen.until("the note") { screen.has("card-draft-note") } }
+        try await press(screen, "card-choice", "Keep it for one release")
+        try await screen.until("the tick") { model.questionProgress["r1"]?.ticked == ["q0": [1]] }
+        if !typedBefore {
+          model.composerText = "and tell me"
+          try await screen.until("an answer") {
+            model.draftRole.answers(FieldAsk.Target(requestId: "r1", questionId: "q0"))
+          }
+        }
+        try await press(screen, "card-send-answers")
+        try await screen.until("the answer sent") { !transport.recorded(.requestRespond).isEmpty }
+        let typed: [JSONValue] = typedBefore ? [] : ["and tell me"]
+        #expect(answers(transport) == [["q0": .array(["Keep it for one release"] + typed)]])
+        try await screen.until("the request gone") { !screen.has("card-request") }
+        #expect(model.composerText == (typedBefore ? "and tell me" : ""))
+        #expect(transport.recorded(.turnSend).isEmpty)
+        await model.disconnect()
+      }
+    }
+
+    /// An answer begun, then the thread left for a new one: back in it, what is in the field is a message.
+    @Test func anAnswerLeftForANewThreadIsAMessageOnReturn() async throws {
+      let model = try await model([Self.waits], F.working, requests: [F.question()])
+      let target = FieldAsk.Target(requestId: "r1", questionId: "q0")
+      let first = try await screen(model)
+      try await first.until("the question") { first.has("card-request") }
+      model.composerText = "Neither"
+      try await first.until("an answer") { model.draftRole.answers(target) }
+      #expect(!first.has("card-draft-note"))
+      // New thread takes the thread's column away and keeps its details.
+      first.close()
+      let second = try await screen(model)
+      defer { second.close() }
+      try await second.until("the note") { second.has("card-draft-note") }
+      #expect(!model.draftRole.answers(target) && model.composerText == "Neither")
+      await model.disconnect()
+    }
+
     /// What was being written when the question came is a message, and the card says so.
     @Test func aDraftFromBeforeTheQuestionIsAMessage() async throws {
       let transport = ScriptedTransport()

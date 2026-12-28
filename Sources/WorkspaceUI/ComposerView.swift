@@ -238,7 +238,10 @@ struct ComposerView: View {
     .onChange(of: frozenDraft ?? model.composerText) { old, new in slash.textChanged(from: old, to: new) }
     .onChange(of: thread.id, initial: true) { _, id in slash.target = .thread(id) }
     #if os(macOS)
-      .onChange(of: DraftKey(target: fieldAsk.target, hasText: hasText), initial: true) { _, key in
+      .onChange(of: DraftKey(target: fieldAsk.target, hasText: hasText), initial: true) { old, key in
+        // The same twice is this field appearing: what it holds then was not typed for the question here, though
+        // it may have been before the thread was left.
+        if old == key { model.draftRole = DraftRole() }
         model.draftRole.note(key.target, hasText: key.hasText)
       }
     #endif

@@ -55,6 +55,12 @@ extension WorkspaceModel {
 
   func goBack(requestId: String) { questionProgress[requestId]?.back() }
 
+  /// What the field holds for `question`: nothing when that is a message.
+  func typed(for question: CardQuestion, requestId: String) -> String {
+    guard draftRole.answers(FieldAsk.Target(requestId: requestId, questionId: question.id)) else { return "" }
+    return composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
   /// What is typed answers `question`, with what is ticked where several may be picked. The text leaves the field
   /// once it is taken: a request that has gone meanwhile leaves it there.
   func giveTyped(_ question: CardQuestion, requestId: String) async {
