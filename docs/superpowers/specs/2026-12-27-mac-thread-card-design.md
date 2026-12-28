@@ -181,7 +181,9 @@ answer" and Send answers it.
 - With several questions, the text answers the one in view and moves on. Where several may be picked, it goes
   with what is ticked. If the request has gone, the text stays in the field.
 - A question the agent does not wait on takes an ordinary message, which already answers and closes it
-  (D-317). The placeholder is the same, unless an approval is open too; then it is "Message".
+  (D-317). The placeholder is the same, unless an approval is open too; then it is "Message". Such a message
+  ends them all, so where several are open, or one asks several, the text answers the one in view alone, also
+  while an approval is open.
 - It never applies to an approval, an Agent Protocol prompt or a secret question, whose secure field is in the
   card. There the placeholder is "Message without answering" where the agent takes messages, else "Message".
 - The request's own answer already takes free text, so no new command is needed.

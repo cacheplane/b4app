@@ -165,6 +165,190 @@
       await model.disconnect()
     }
 
+    private static func several() -> RuntimeRequest {
+      F.request(
+        "r9", kind: .userQuestion,
+        [
+          "async": true, "itemId": "n-m1",
+          "questions": [
+            ["id": "q0", "title": "Which index?", "options": ["Old", "New"]], ["id": "q1", "title": "Why?"],
+          ],
+        ])
+    }
+
+    /// A message would end the request with its first answer lost, and an approval that comes while the second is
+    /// typed must not make one of it.
+    @Test func typingAnswersOneOfSeveralAside() async throws {
+      let transport = ScriptedTransport()
+      let request = Self.several()
+      let approval = F.request(kind: .commandApproval, ["command": "ls"], at: 9)
+      let model = try await model([F.turn()], F.working, requests: [request], transport: transport)
+      transport.script(.requestRespond, [try Self.resolved(request)])
+      let screen = try await screen(model)
+      defer { screen.close() }
+      try await press(screen, "card-choice", "New")
+      try await screen.until("the second") { model.questionProgress["r9"]?.at == 1 }
+      model.composerText = "It is"
+      let thread = try #require(model.detail?.thread)
+      transport.setRead(
+        ThreadRead.Result(
+          thread: thread, turns: [Self.waits], items: F.numbered(F.working), requests: [request, approval]))
+      await model.openThread(id: "t1")
+      try await screen.until("the approval") { screen.has("allow-once") }
+      model.composerText = "It is smaller"
+      try await press(screen, "send")
+      try await screen.until("both sent") { !transport.recorded(.requestRespond).isEmpty }
+      #expect(answers(transport) == [["q0": ["New"], "q1": ["It is smaller"]]])
+      #expect(transport.recorded(.turnSend).isEmpty)
+      await model.disconnect()
+    }
+
+    /// Two that ask one question each: what is typed answers the one in view and leaves the other.
+    @Test func typingAnswersTheAsideInView() async throws {
+      let transport = ScriptedTransport()
+      let model = try await model(
+        [F.turn()], F.working, requests: [F.aside("r8"), F.aside("r9")], transport: transport)
+      transport.script(.requestRespond, [try Self.resolved(F.aside("r8"))])
+      let screen = try await screen(model)
+      defer { screen.close() }
+      try await screen.until("the question") { screen.has("card-request") }
+      model.composerText = "Neither"
+      try await press(screen, "send")
+      try await screen.until("the answer sent") { !transport.recorded(.requestRespond).isEmpty }
+      #expect(transport.recorded(.requestRespond).first?.params["requestId"] == "r8")
+      #expect(transport.recorded(.turnSend).isEmpty)
+      await model.disconnect()
+    }
+
+    /// The field waits as the buttons do, and what is typed meanwhile stays.
+    @Test func aTypedAnswerWaitsForAMoment() async throws {
+      let transport = ScriptedTransport()
+      let model = try await model([Self.waits], F.working, requests: [F.question()], transport: transport)
+      transport.script(.requestRespond, [try Self.resolved(F.question())])
+      let screen = try await screen(model)
+      defer { screen.close() }
+      model.composerText = "ok"
+      let target = FieldAsk.Target(requestId: "r1", questionId: "q0")
+      try await screen.until("an answer") { model.draftRole.answers(target) }
+      let since = try #require(model.draftRole.since)
+      if Date.now.timeIntervalSince(since) < 0.7 {
+        #expect(screen.element("send")?.enabled == false)
+      }
+      try await press(screen, "send")
+      #expect(Date.now.timeIntervalSince(since) >= AnswerHold.interval)
+      try await screen.until("the answer sent") { !transport.recorded(.requestRespond).isEmpty }
+      await model.disconnect()
+    }
+
+    /// "Use as message" says what its text is.
+    @Test func whatIsMovedToTheFieldIsAMessage() async throws {
+      let model = try await model([Self.waits], F.working, requests: [F.question()])
+      let screen = try await screen(model)
+      defer { screen.close() }
+      try await screen.until("the question") { screen.has("card-request") }
+      let target = FieldAsk.Target(requestId: "r1", questionId: "q0")
+      try await screen.until("noted") { model.draftRole.answers(target) }
+      _ = await model.run(.useAsMessage, target: .workspace, argument: "Also run the linter")
+      try await screen.until("the note") { screen.has("card-draft-note") }
+      #expect(model.composerText == "Also run the linter" && !model.draftRole.answers(target))
+      await model.disconnect()
+    }
+
+    /// An answer on its way when the thread is left is not there as a draft on return.
+    @Test func anAnswerSentIsNoDraftOnceTheThreadIsLeft() async throws {
+      let transport = ScriptedTransport()
+      let request = F.question()
+      let model = try await model([Self.waits], F.working, requests: [request], transport: transport)
+      model.draftSaveDelay = .seconds(600)
+      var other = PhoneFixture.thread("t2", owner: nil)
+      other.connectionId = "claude-1"
+      transport.setRead(ThreadRead.Result(thread: other, turns: [], items: [], requests: []))
+      transport.script(.requestRespond, [.hold])
+      model.composerText = "Neither"
+      let thread = try #require(model.detail?.thread)
+      let question = try #require(
+        CardRequest.of(request, item: nil, asking: model.asking(in: thread)).question)
+      let sending = Task { await model.giveTyped(question, requestId: "r1") }
+      try await waitUntil("the answer on its way") { transport.heldCount(.requestRespond) == 1 }
+      await model.openThread(id: "t2")
+      #expect(model.detail?.thread.id == "t2" && model.composerText.isEmpty)
+      #expect(transport.release(.requestRespond, with: try Self.resolved(request)))
+      await sending.value
+      #expect(transport.calls(.draftSave).last == ["threadId": "t1", "text": ""])
+      await model.disconnect()
+    }
+
+    /// After a step was shown from the panel, the card goes on following the work of the next turn.
+    @Test func theCardFollowsTheWorkAfterAStepWasShown() async throws {
+      let transport = ScriptedTransport()
+      func items(_ turn: String, done: Int) -> [DisplayItem] {
+        let steps = (1...16).map { "Step \($0) of \(turn)" }
+        return [
+          F.user("u-\(turn)", turn: turn), F.plan("p-\(turn)", turn: turn, done: 0, running: 1, steps),
+          F.plan("q-\(turn)", turn: turn, done: done, running: 1, steps),
+        ]
+      }
+      let shown = F.runs("c1", step: 0)
+      let model = try await model([F.turn()], items("t1", done: 1) + [shown], transport: transport)
+      let screen = try await screen(model)
+      defer { screen.close() }
+      try await screen.until("the card") { frames(screen, "card-step").count == 16 }
+      model.transcriptReveal = TranscriptReveal(threadId: "t1", itemId: "c1", serial: 1)
+      try await Task.sleep(for: .milliseconds(200))
+      let thread = try #require(model.detail?.thread)
+      func inView(_ index: Int) -> Bool {
+        guard let card = frame(screen, "thread-card") else { return false }
+        let rows = frames(screen, "card-step")
+        return rows.count == 16 && card.insetBy(dx: 0, dy: -1).contains(rows[index])
+      }
+      for done in [1, 13] {
+        transport.setRead(
+          ThreadRead.Result(
+            thread: thread, turns: [F.ended(), F.turn("t2")],
+            items: F.numbered(items("t1", done: 16) + [shown] + items("t2", done: done)), requests: []))
+        await model.openThread(id: "t1")
+        try await screen.until("step \(done + 1) in view") { inView(done) }
+      }
+      await model.disconnect()
+    }
+
+    /// Every line of a question is there to read before its choices.
+    @Test func aLongQuestionIsWhole() async throws {
+      let long = Array(repeating: "Should the old index stay while the new one is built?", count: 9)
+        .joined(separator: " ")
+      var heights: [CGFloat] = []
+      for text in ["Keep it?", long] {
+        let model = try await model(
+          [Self.waits], [F.user(), F.runs("c1", status: "inProgress")],
+          requests: [
+            F.request(
+              kind: .userQuestion,
+              ["questions": [["id": "q0", "question": .string(text), "options": [["label": "Yes"]]]]])
+          ])
+        let screen = try await screen(model, width: WindowColumns.middleFloor)
+        defer { screen.close() }
+        try await screen.until("the question") { screen.has("card-request") }
+        heights.append(try #require(frame(screen, "card-step")).height)
+        await model.disconnect()
+      }
+      #expect(heights[1] > heights[0] + 5 * 14, "\(heights)")
+    }
+
+    /// A question the agent does not wait on is under a long plan's last step: it comes into view by itself.
+    @Test func aQuestionUnderALongPlanComesIntoView() async throws {
+      let steps = (1...14).map { "Step number \($0)" }
+      let model = try await model(
+        [F.turn()], [F.user(), F.plan(done: 1, running: 1, steps)], requests: [F.aside()])
+      let screen = try await screen(model)
+      defer { screen.close() }
+      try await screen.until("the choices in the card") {
+        guard let card = frame(screen, "thread-card") else { return false }
+        let choices = frames(screen, "card-choice")
+        return choices.count == 2 && choices.allSatisfy { card.insetBy(dx: 0, dy: -1).contains($0) }
+      }
+      await model.disconnect()
+    }
+
     /// What was being written when the question came is a message, and the card says so.
     @Test func aDraftFromBeforeTheQuestionIsAMessage() async throws {
       let transport = ScriptedTransport()

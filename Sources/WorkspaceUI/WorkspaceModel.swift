@@ -1681,6 +1681,15 @@ public final class WorkspaceModel {
     return true
   }
 
+  /// Empties the kept draft of a thread that is not open, unless it has become another than `text`.
+  func forgetDraft(threadId: String, of text: String) async {
+    guard detail?.thread.id != threadId, !deletedThreadIds.contains(threadId),
+      pendingDrafts[threadId].map({ $0.text == text }) ?? true
+    else { return }
+    pendingDrafts[threadId] = DraftEdit(text: "")
+    await saveDraft(threadId: threadId)
+  }
+
   /// Save the open thread's draft shortly after typing stops, so a crash or Quit keeps the text.
   private func scheduleDraftSave() {
     draftSaveTask?.cancel()
@@ -2213,6 +2222,7 @@ public final class WorkspaceModel {
       self.restoringDraft = true
       self.composerText = draft.text
       self.restoringDraft = false
+      if !draft.text.isEmpty { self.draftRole.putBack() }
     }
   }
 
@@ -2249,6 +2259,7 @@ public final class WorkspaceModel {
       !deletedThreadIds.contains(detail.thread.id), composerText.isEmpty
     {
       composerText = text
+      draftRole.putBack()
     }
   }
 

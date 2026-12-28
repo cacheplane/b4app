@@ -29,6 +29,8 @@ struct ComposerView: View {
     @State private var stopHold = StopHoldBox()
     /// Set when Stop's hold runs out, which draws the button again.
     @State private var stopHoldEnded: Date?
+    /// The same, for an answer that is typed.
+    @State private var answerHoldEnded: Date?
   #endif
   @FocusState private var focused: Bool
   /// The `/` completions for this thread.
@@ -106,7 +108,7 @@ struct ComposerView: View {
 
   private var canSend: Bool {
     #if os(macOS)
-      if let asked = answered { return hasText && model.canRespond(requestId: asked.id) }
+      if let asked = answered { return hasText && !isAnswerHeld && model.canRespond(requestId: asked.id) }
     #endif
     return takesMessage && !model.busy && hasText
   }
@@ -120,13 +122,21 @@ struct ComposerView: View {
     }
 
     private var fieldAsk: FieldAsk {
-      FieldAsk.of(asked: asked, aside: inView(pending.aside), takesMessages: takesMessage)
+      FieldAsk.of(
+        asked: asked, aside: inView(pending.aside), asides: pending.asides.count, takesMessages: takesMessage)
+    }
+
+    /// The question came into view a moment ago: what is typed is no answer to it yet.
+    private var isAnswerHeld: Bool {
+      _ = answerHoldEnded
+      return model.draftRole.since.map { Date.now.timeIntervalSince($0) < AnswerHold.interval } ?? false
     }
 
     /// The request what is typed answers, if it does.
     private var answered: CardRequest? {
-      guard let asked, model.draftRole.answers(fieldAsk.target) else { return nil }
-      return asked
+      let target = fieldAsk.target
+      guard model.draftRole.answers(target) else { return nil }
+      return [asked, inView(pending.aside)].compactMap { $0 }.first { $0.id == target?.requestId }
     }
   #endif
 
@@ -244,6 +254,12 @@ struct ComposerView: View {
         if old == key { model.draftRole = DraftRole() }
         model.draftRole.note(key.target, hasText: key.hasText)
       }
+      .task(id: model.draftRole.since) {
+        guard let since = model.draftRole.since else { return }
+        let left = AnswerHold.interval - Date.now.timeIntervalSince(since)
+        try? await Task.sleep(for: .seconds(max(0, left)))
+        if !Task.isCancelled { answerHoldEnded = since }
+      }
     #endif
     // The palette closed, a command finished, or a menu under the field took a choice: writing resumes
     // where it was.
@@ -276,7 +292,12 @@ struct ComposerView: View {
         // A runtime command is a message. While a turn runs it waits in the draft, never a stop, and
         // never joins the turn: a runtime refuses a command mid-turn.
         model.composerText = text
-        if canSend, activeTurn == nil { await model.send() } else { model.composerText = text + " " }
+        if canSend, activeTurn == nil {
+          await model.send()
+        } else {
+          model.composerText = text + " "
+          model.draftRole.putBack()
+        }
       case nil: break
       }
     }

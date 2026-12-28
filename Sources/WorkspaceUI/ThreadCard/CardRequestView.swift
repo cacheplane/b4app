@@ -186,6 +186,11 @@
         } else {
           line.accessibilityIdentifier("card-file")
         }
+        if let to = file.movedTo {
+          Text("Moves to \(to)").font(LLAFont.small).foregroundStyle(LLA.Color.muted)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("card-file-moves")
+        }
         if open, let diff = file.diff { StepOutputBlock(text: diff, copyLabel: "Copy diff") }
       }
     }

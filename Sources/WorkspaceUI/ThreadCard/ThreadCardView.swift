@@ -111,6 +111,9 @@ nonisolated enum CardHeight {
       turnId = turn.id
       target = itemId
     }
+
+    /// The row has been brought into view: the card follows the work again.
+    func reached() { target = nil }
   }
 
   private struct CardBox: View {
@@ -144,13 +147,20 @@ nonisolated enum CardHeight {
         }
         .onChange(of: card.top, initial: true) { _, top in
           // What the owner has opened is theirs to read.
-          if let top, folds.target == nil, !card.isOpened { proxy.scrollTo(top, anchor: .top) }
+          if let top, folds.target == nil, !card.isOpened, card.aside == nil {
+            proxy.scrollTo(top, anchor: .top)
+          }
+        }
+        .onChange(of: card.needsOwner ? nil : card.aside?.id, initial: true) { _, aside in
+          // A question has the last row, which a long plan would leave under the card's edge.
+          if let aside { proxy.scrollTo(WorkCard.askId(aside), anchor: .top) }
         }
         .onChange(of: folds.target) { _, target in
           guard let target else { return }
           Task { @MainActor in
             await Task.yield()
             proxy.scrollTo(target, anchor: .center)
+            folds.reached()
           }
         }
       }
@@ -191,7 +201,8 @@ nonisolated enum CardHeight {
       case .step(let step):
         CardStepRow(
           text: step.text, mark: CardMarkView(mark: step.mark), weight: step.weight, note: step.note,
-          canOpen: step.canOpen, open: card.isOpen(step.id), toggle: { toggle(step.id) }
+          isWhole: step.isWhole, canOpen: step.canOpen, open: card.isOpen(step.id),
+          toggle: { toggle(step.id) }
         )
         .accessibilityLabel(step.spoken)
         .accessibilityIdentifier("card-step")

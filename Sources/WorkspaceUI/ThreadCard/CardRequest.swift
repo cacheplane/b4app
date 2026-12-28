@@ -109,6 +109,8 @@ struct QuestionProgress: Equatable, Sendable {
 /// One file a request would change: its difference and how much of it there is.
 struct FileChange: Equatable, Sendable {
   var path: String
+  /// Where a file that is moved goes.
+  var movedTo: String? = nil
   var diff: String?
   var added = 0
   var removed = 0
@@ -139,9 +141,11 @@ struct FileChange: Equatable, Sendable {
     (changes?.arrayValue ?? []).compactMap { change in
       guard let path = change["path"]?.stringValue else { return nil }
       let kind = change["kind"]?["type"]?.stringValue ?? change["kind"]?.stringValue
-      return FileChange(
+      var file = FileChange(
         path: path, diff: change["diff"]?.stringValue, isWhole: kind == "add" || kind == "delete",
         isRemoval: kind == "delete")
+      file.movedTo = change["kind"]?["move_path"]?.stringValue
+      return file
     }
   }
 
@@ -149,9 +153,11 @@ struct FileChange: Equatable, Sendable {
   static func of(files: JSONValue?) -> [FileChange] {
     (files?.objectValue ?? [:]).sorted { $0.key < $1.key }.map { path, change in
       let kind = change["type"]?.stringValue
-      return FileChange(
+      var file = FileChange(
         path: path, diff: (change["unified_diff"] ?? change["content"])?.stringValue,
         isWhole: kind == "add" || kind == "delete", isRemoval: kind == "delete")
+      file.movedTo = change["move_path"]?.stringValue
+      return file
     }
   }
 
@@ -179,6 +185,26 @@ struct FileChange: Equatable, Sendable {
     case "NotebookEdit":
       return FileChange(
         path: text("notebook_path", in: input), diff: text("new_source", in: input), isWhole: true)
+    default: return nil
+    }
+  }
+
+  /// What one of Claude's edits does that its difference does not show.
+  static func note(tool: String, input: JSONValue?) -> String? {
+    func replacesAll(_ value: JSONValue?) -> Bool { value?["replace_all"]?.boolValue == true }
+    switch tool {
+    case "Edit": return replacesAll(input) ? "Replaces every occurrence in the file." : nil
+    case "MultiEdit":
+      return input?["edits"]?.arrayValue?.contains(where: replacesAll) == true
+        ? "Some of it replaces every occurrence in the file." : nil
+    case "Write": return "Replaces the whole file if there already is one."
+    case "NotebookEdit":
+      let cell = input?["cell_id"]?.stringValue.map { " \($0)" }
+      switch input?["edit_mode"]?.stringValue {
+      case "delete": return "Deletes \(cell.map { "cell\($0)" } ?? "a cell")."
+      case "insert": return "Adds a cell\(cell.map { " after\($0)" } ?? " at the start")."
+      default: return "Replaces \(cell.map { "cell\($0)" } ?? "a cell")."
+      }
     default: return nil
     }
   }
@@ -221,6 +247,9 @@ extension CardRequest {
     return card
   }
 
+  /// What Claude Code gives as its reason when it has none.
+  private static let plainAsk = "This command requires approval"
+
   private static func card(of request: RuntimeRequest, item: DisplayItem?, in context: Context) -> CardRequest
   {
     if case .prompt(let isSupported) = context.runtime {
@@ -251,28 +280,41 @@ extension CardRequest {
     let choices = RequestChoices(payload: request.payload)
     var card = CardRequest(id: request.id, title: "", ask: .tool(nil))
     card.buttons = choices.choices.map(Button.init)
-    card.reason = text(details?["reason"]) ?? text(details?["decisionReason"])
+    // Claude's own words for a command, and why it has to ask: both.
+    let why = text(details?["decisionReason"])
+    card.reason = text(details?["reason"]) ?? why
+    if let why, why != card.reason, why != Self.plainAsk { card.notes.append(why) }
     let tool = text(details?["toolName"]) ?? ""
     if tool == "ExitPlanMode" {
       card.title = "Go ahead with this plan?"
       card.ask = text(details?["input"]?["plan"]).map(Ask.plan) ?? .tool(nil)
       card.reason = nil
+      card.notes = []
       card.buttons = [
         Button(decision: .allowOnce, label: "Go ahead", id: "allow-once", weight: .primary),
         Button(decision: .deny, label: "Keep planning", id: "deny", weight: .words),
       ]
       return card
     }
-    if let command = text(details?["command"]) {
-      card.title = "Run a command"
-      card.saysTitle = false
+    // Codex's input for a command that is already running.
+    let isTyped = details?["kind"]?.stringValue == "writeStdin"
+    let host = text(details?["networkApprovalContext"]?["host"])
+    // Any tool may take a "command": only the shell's is what will run here.
+    if let command = text(details?["command"]), tool.isEmpty || tool == "Bash" {
+      card.title = isTyped ? "Type into a running terminal" : "Run a command"
+      card.saysTitle = isTyped
       card.ask = .command(command)
+      if details?["input"]?["dangerouslyDisableSandbox"]?.boolValue == true {
+        card.notes.append("Runs outside the sandbox.")
+      }
       if let folder = text(details?["cwd"]), !isSame(folder, context.folder) {
         card.notes.append("Runs in \(folder)")
       }
-      if let host = text(details?["networkApprovalContext"]?["host"]) {
-        card.notes.append("It wants to reach \(host).")
-      }
+      if let host { card.notes.append("It wants to reach \(host).") }
+    } else if request.kind == .commandApproval, let host {
+      card.title = "Connect to \(host)"
+    } else if isTyped {
+      card.title = "Type into a running terminal"
     } else if request.kind == .fileChangeApproval {
       var files = FileChange.of(changes: item?.payload["changes"])
       if files.isEmpty { files = FileChange.of(files: details?["fileChanges"]) }
@@ -285,6 +327,7 @@ extension CardRequest {
     } else if let change = FileChange.of(tool: tool, input: details?["input"]) {
       card.title = "Change 1 file"
       card.ask = .files([named(change, in: context.folder)])
+      if let note = FileChange.note(tool: tool, input: details?["input"]) { card.notes.append(note) }
     } else {
       (card.title, card.ask) = using(tool, input: details?["input"], path: text(details?["path"]))
     }
@@ -382,8 +425,10 @@ extension CardRequest {
   private static func named(_ change: FileChange, in folder: String?) -> FileChange {
     guard let folder, !folder.isEmpty else { return change }
     let root = folder.hasSuffix("/") ? folder : folder + "/"
+    func short(_ path: String) -> String { path.hasPrefix(root) ? String(path.dropFirst(root.count)) : path }
     var change = change
-    if change.path.hasPrefix(root) { change.path = String(change.path.dropFirst(root.count)) }
+    change.path = short(change.path)
+    change.movedTo = change.movedTo.map(short)
     return change
   }
 
@@ -419,18 +464,31 @@ struct FieldAsk: Equatable, Sendable {
   var placeholder = "Message"
 
   /// `asked`: the request in view, which the agent waits on. `aside`: the question in view that it does not wait on.
-  /// `takesMessages`: the agent takes a message during its turn.
-  static func of(asked: CardRequest?, aside: CardRequest?, takesMessages: Bool) -> FieldAsk {
+  /// `asides`: how many requests like it are open. `takesMessages`: the agent takes a message during its turn.
+  static func of(
+    asked: CardRequest?, aside: CardRequest?, asides: Int = 1, takesMessages: Bool
+  ) -> FieldAsk {
+    let besides = aside.flatMap { aside in
+      aside.question.map { question in
+        // A message ends every request of this kind, so one question of several is answered only as the card does.
+        FieldAsk(
+          target: (question.count > 1 || asides > 1) && !question.isSecret
+            ? Target(requestId: aside.id, questionId: question.id) : nil,
+          placeholder: question.options.isEmpty ? "Type your answer" : "Or type your answer")
+      }
+    }
     if let asked, asked.isBlocking {
       if let question = asked.question, !question.isSecret {
         return FieldAsk(
           target: Target(requestId: asked.id, questionId: question.id),
           placeholder: question.options.isEmpty ? "Type your answer" : "Or type your answer")
       }
+      // An approval that comes meanwhile does not make a message of an answer begun, which would end the request
+      // without the answers given before it.
+      if asked.question == nil, let besides, besides.target != nil { return besides }
       // A message would also answer the question under it.
       return FieldAsk(placeholder: takesMessages && aside == nil ? "Message without answering" : "Message")
     }
-    guard let question = aside?.question else { return FieldAsk() }
-    return FieldAsk(placeholder: question.options.isEmpty ? "Type your answer" : "Or type your answer")
+    return besides ?? FieldAsk()
   }
 }

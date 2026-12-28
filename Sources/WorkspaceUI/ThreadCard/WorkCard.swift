@@ -38,6 +38,8 @@ struct WorkCard: Equatable, Sendable {
     var place: String? = nil
     /// "1 of 2", at its right: which of the requests that wait is in view.
     var note: String? = nil
+    /// Every line of it is drawn: what a request asks is never cut.
+    var isWhole = false
 
     var spoken: String { [place, text, mark.spoken].compactMap { $0 }.joined(separator: ", ") }
   }
@@ -118,6 +120,8 @@ struct WorkCard: Equatable, Sendable {
 
   /// The one line of a turn without a plan.
   static let soleId = "card-work"
+  /// The row a request has to itself.
+  static func askId(_ requestId: String) -> String { "asks-\(requestId)" }
 
   /// The turn whose work the card holds, if any does: the latest one the runtime took, while it runs, while
   /// agents it started still work, or while nobody knows whether it is over.
@@ -234,7 +238,7 @@ struct WorkCard: Equatable, Sendable {
 
   /// A request with a line to itself: by its agent's name, else in its own words.
   private mutating func append(_ asked: Asked, text: String?) {
-    let row = asked.row(id: "asks-\(asked.request.id)", text: text ?? asked.request.title, weight: .current)
+    let row = asked.row(id: Self.askId(asked.request.id), text: text ?? asked.request.title, weight: .current)
     rows += [.step(row), .request(asked.under(row))]
     let words = asked.spoken(in: row)
     spoken = spoken.isEmpty ? words : "\(spoken). \(words)"
@@ -261,7 +265,7 @@ private struct Asked {
   }
 
   func row(id: String, text: String, weight: WorkCard.Step.Weight) -> WorkCard.Step {
-    WorkCard.Step(id: id, text: text, mark: mark, weight: weight, note: note)
+    WorkCard.Step(id: id, text: text, mark: mark, weight: weight, note: note, isWhole: text == request.title)
   }
 
   /// As it is said under `row`, whose words need not be said twice.
@@ -379,6 +383,7 @@ private struct Builder {
       if let asked, step.id == place {
         // Its request says more than "Working".
         (step.text, step.mark, step.note) = (asked.request.title, asked.mark, asked.note)
+        step.isWhole = true
       }
       result.append(.step(step))
       top = step.id

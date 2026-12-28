@@ -125,6 +125,7 @@ struct CardStepRow<Mark: View>: View {
   let weight: WorkCard.Step.Weight
   /// Muted, at the right.
   var note: String? = nil
+  var isWhole = false
   let canOpen: Bool
   let open: Bool
   let toggle: () -> Void
@@ -157,7 +158,7 @@ struct CardStepRow<Mark: View>: View {
         Text(text)
           .font(weight == .current ? LLAFont.rowStrong : LLAFont.rowMedium)
           .foregroundStyle(weight != .muted || hovering || open ? LLA.Color.ink : LLA.Color.muted)
-          .lineLimit(weight == .current ? 2 : 1)
+          .lineLimit(isWhole ? nil : weight == .current ? 2 : 1)
           .truncationMode(.tail)
           .fixedSize(horizontal: false, vertical: true)
         if canOpen {

@@ -7,9 +7,12 @@ struct DraftRole: Equatable, Sendable {
   private var noted: FieldAsk.Target?
   /// The question this draft will not answer.
   private(set) var passesBy: FieldAsk.Target?
+  /// When the question in view came into it: an answer that is typed waits as a pressed one does (`AnswerHold`).
+  private(set) var since: Date?
 
   /// Notes the question in view, and whether the field has any text.
-  mutating func note(_ target: FieldAsk.Target?, hasText: Bool) {
+  mutating func note(_ target: FieldAsk.Target?, hasText: Bool, now: Date = .now) {
+    if target != noted { since = target == nil ? nil : now }
     if !hasText || target == nil {
       passesBy = nil
     } else if target != noted {
@@ -17,6 +20,9 @@ struct DraftRole: Equatable, Sendable {
     }
     noted = target
   }
+
+  /// The field was given its text back, or a command's, or another device's: nobody typed it as an answer.
+  mutating func putBack() { passesBy = noted }
 
   /// One that was never noted is not answered either.
   func answers(_ target: FieldAsk.Target?) -> Bool {
@@ -66,6 +72,7 @@ extension WorkspaceModel {
   func giveTyped(_ question: CardQuestion, requestId: String) async {
     let draft = composerText
     let threadId = detail?.thread.id
+    let generation = accountGeneration
     let typed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
     let answer =
       question.isMulti
@@ -73,7 +80,12 @@ extension WorkspaceModel {
       : [typed]
     guard !typed.isEmpty, canRespond(requestId: requestId) else { return }
     let arrived = await give(answer, to: question, requestId: requestId)
-    guard arrived || !question.isLast, composerText == draft, detail?.thread.id == threadId else { return }
-    composerText = ""
+    guard arrived || !question.isLast, generation == accountGeneration else { return }
+    if detail?.thread.id == threadId {
+      if composerText == draft { composerText = "" }
+    } else if let threadId {
+      // The thread was left before the answer arrived, and its draft kept with it.
+      await forgetDraft(threadId: threadId, of: draft)
+    }
   }
 }

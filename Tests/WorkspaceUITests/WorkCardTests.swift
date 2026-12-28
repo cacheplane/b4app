@@ -275,6 +275,18 @@ import WorkspaceProtocol
     #expect(both?.asked?.id == "r1" && both?.aside?.id == "r9" && both?.top == F.stepId(2))
   }
 
+  /// What a request says in its row is whole; a step's words may be cut.
+  @Test func aRequestsOwnWordsAreWhole() {
+    func whole(_ card: WorkCard?) -> [Bool] {
+      (card?.rows ?? []).compactMap { if case .step(let step) = $0 { step.isWhole } else { nil } }
+    }
+    let command = [F.user(), F.runs("c1", status: "inProgress")]
+    #expect(whole(made([F.turn()], command)) == [false])
+    #expect(whole(made([F.turn()], command, requests: [F.question()])) == [true])
+    #expect(whole(made([F.turn()], F.working, requests: [F.question()])) == [false, false, false, false])
+    #expect(whole(made([F.turn()], F.working, requests: [F.aside()])) == [false, false, false, false, true])
+  }
+
   @Test func anUnknownOutcomeStopsTheMarks() {
     let turn = F.turn("t1", .reconciling)
     #expect(

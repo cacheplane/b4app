@@ -40,6 +40,54 @@ import WorkspaceProtocol
         ["command": "ls", "cwd": "/etc", "networkApprovalContext": ["host": "example.com"]]))
     #expect(elsewhere.notes == ["Runs in /etc", "It wants to reach example.com."])
     #expect(labels(elsewhere) == ["Allow once", "Deny"])
+    // Codex may ask for the network alone.
+    let network = made(
+      F.request(
+        kind: .commandApproval, ["networkApprovalContext": ["host": "example.com"], "reason": "Why."]))
+    #expect(network.title == "Connect to example.com" && network.saysTitle && network.reason == "Why.")
+  }
+
+  /// Claude says what a command is for, and beside that why it has to ask.
+  @Test func bothOfClaudesReasonsAreSaid() {
+    func bash(_ why: String, _ input: [String: JSONValue] = [:]) -> CardRequest {
+      made(
+        F.request(
+          kind: .toolPermission,
+          [
+            "toolName": "Bash", "command": "make", "reason": "Build it", "decisionReason": .string(why),
+            "input": .object(input),
+          ]))
+    }
+    let plain = bash("This command requires approval")
+    #expect(plain.reason == "Build it" && plain.notes == [])
+    let out = bash("It writes outside the folder.", ["dangerouslyDisableSandbox": true])
+    #expect(out.reason == "Build it")
+    #expect(out.notes == ["It writes outside the folder.", "Runs outside the sandbox."])
+  }
+
+  @Test func inputForARunningCommandIsNotACommand() {
+    for command: [String: JSONValue] in [["command": "y"], [:]] {
+      let card = made(
+        F.request(kind: .commandApproval, command.merging(["kind": "writeStdin"]) { $1 }))
+      #expect(card.title == "Type into a running terminal" && card.saysTitle)
+    }
+  }
+
+  /// Another tool's "command" is not run here, and where it goes is in the rest of its input.
+  @Test func anotherToolsCommandIsNotAShells() {
+    let ssh = made(
+      F.request(
+        kind: .toolPermission,
+        [
+          "toolName": "mcp__ssh__exec", "command": "rm -rf build",
+          "input": ["host": "prod", "command": "rm -rf build"],
+        ]))
+    #expect(ssh.title == "Use exec from ssh" && ssh.saysTitle)
+    guard case .tool(let input?) = ssh.ask else {
+      Issue.record("not a tool: \(ssh.ask)")
+      return
+    }
+    #expect(input.contains("prod") && input.contains("rm -rf build"))
   }
 
   @Test func aWiderYesSaysWhatItCoversWhenThatIsMore() {
@@ -124,6 +172,46 @@ import WorkspaceProtocol
         "edits": [["old_string": "a", "new_string": "b"], ["old_string": "c", "new_string": ""]],
       ])
     #expect(many?.counts == "+1 −2")
+  }
+
+  /// What an edit does that its lines do not show.
+  @Test func anEditSaysWhatItsLinesDoNot() {
+    func notes(_ tool: String, _ input: JSONValue) -> [String] {
+      made(F.request(kind: .toolPermission, ["toolName": .string(tool), "input": input])).notes
+    }
+    #expect(notes("Edit", ["file_path": "a", "old_string": "a", "new_string": "b"]) == [])
+    #expect(
+      notes("Edit", ["file_path": "a", "old_string": "a", "new_string": "b", "replace_all": true])
+        == ["Replaces every occurrence in the file."])
+    #expect(
+      notes("MultiEdit", ["file_path": "a", "edits": [["old_string": "a"], ["replace_all": true]]])
+        == ["Some of it replaces every occurrence in the file."])
+    #expect(
+      notes("Write", ["file_path": "a", "content": "b"]) == [
+        "Replaces the whole file if there already is one."
+      ])
+    func cell(_ input: [String: JSONValue]) -> [String] {
+      notes("NotebookEdit", .object(input.merging(["notebook_path": "a.ipynb", "new_source": ""]) { $1 }))
+    }
+    #expect(cell(["edit_mode": "delete", "cell_id": "c1"]) == ["Deletes cell c1."])
+    #expect(cell(["edit_mode": "insert", "cell_id": "c1"]) == ["Adds a cell after c1."])
+    #expect(cell(["edit_mode": "insert"]) == ["Adds a cell at the start."])
+    #expect(cell(["cell_id": "c1"]) == ["Replaces cell c1."])
+  }
+
+  @Test func aMovedFileSaysWhereItGoes() {
+    var item = F.item("c3", type: "fileChange")
+    item.payload = [
+      "changes": [
+        [
+          "path": "/work/app/a.txt", "kind": ["type": "update", "move_path": "/work/app/old/a.txt"],
+          "diff": "",
+        ]
+      ]
+    ]
+    let card = made(F.request(kind: .fileChangeApproval, ["itemId": "n-c3"]), item: item)
+    guard case .files(let files) = card.ask else { Issue.record("no files"); return }
+    #expect(files.map(\.path) == ["a.txt"] && files.map(\.movedTo) == ["old/a.txt"])
   }
 
   @Test func aToolIsToldInWords() {
@@ -214,6 +302,22 @@ import WorkspaceProtocol
     #expect(ask(nil, aside) == FieldAsk(placeholder: "Or type your answer"))
     #expect(ask(approval, aside) == FieldAsk(placeholder: "Message"))
     #expect(ask(question, aside).target?.requestId == "r1")
+    // One of several is answered as pressing does it: a message would end them all. An approval that comes
+    // meanwhile changes nothing of that.
+    let several = made(
+      F.request(
+        "r9", kind: .userQuestion,
+        [
+          "async": true,
+          "questions": [
+            ["id": "q0", "title": "Which?", "options": ["A", "B"]], ["id": "q1", "title": "Why?"],
+          ],
+        ]))
+    let target = FieldAsk.Target(requestId: "r9", questionId: "q0")
+    for asked in [nil, approval] {
+      #expect(ask(asked, several) == FieldAsk(target: target, placeholder: "Or type your answer"))
+      #expect(FieldAsk.of(asked: asked, aside: aside, asides: 2, takesMessages: true).target == target)
+    }
     let secret = made(
       F.request(kind: .userQuestion, ["questions": [["id": "q0", "question": "Key?", "isSecret": true]]]))
     #expect(ask(secret).target == nil && ask(secret).placeholder == "Message without answering")
@@ -233,10 +337,33 @@ import WorkspaceProtocol
     role.note(first, hasText: false)
     role.note(first, hasText: true)
     #expect(role.answers(first) && role.passesBy == nil)
+    // Text that came back from a refused send is still the message it was.
+    role.note(first, hasText: false)
+    role.putBack()
+    role.note(first, hasText: true)
+    #expect(!role.answers(first) && role.passesBy == first)
+    role.note(first, hasText: false)
+    role.note(first, hasText: true)
+    #expect(role.answers(first))
     // Text left when the next question comes is not that one's answer.
     role.note(second, hasText: true)
     #expect(!role.answers(second) && !role.answers(first))
     role.note(nil, hasText: true)
     #expect(role.passesBy == nil && !role.answers(nil))
+  }
+
+  /// The wait begins when a question comes, not with each key.
+  @Test func theFieldKnowsSinceWhenAQuestionIsInView() {
+    let first = FieldAsk.Target(requestId: "r1", questionId: "q0")
+    let second = FieldAsk.Target(requestId: "r1", questionId: "q1")
+    let start = Date(timeIntervalSince1970: 100)
+    var role = DraftRole()
+    role.note(first, hasText: false, now: start)
+    role.note(first, hasText: true, now: start + 5)
+    #expect(role.since == start)
+    role.note(second, hasText: false, now: start + 9)
+    #expect(role.since == start + 9)
+    role.note(nil, hasText: false, now: start + 12)
+    #expect(role.since == nil)
   }
 }
