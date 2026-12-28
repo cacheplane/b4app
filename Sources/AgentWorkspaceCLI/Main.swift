@@ -50,7 +50,7 @@ struct AgentWorkspace: AsyncParsableCommand {
       Doctor.self, ConnectionCommand.self, ThreadCommand.self, TurnCommand.self, TaskCommand.self,
       RequestCommand.self,
       Server.self, Credential.self, CoordinatorCommand.self, DatabaseCommand.self, HubCommand.self,
-      AccountCommand.self, DeploymentCommand.self, DocsRecord.self,
+      AccountCommand.self, DeploymentCommand.self, ProjectSyncCommand.self, DocsRecord.self,
     ])
 }
 

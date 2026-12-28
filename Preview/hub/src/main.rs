@@ -1,0 +1,37 @@
+//! Standalone companion. No fallback to hosted accounts or AWS resources.
+use b4hub_db::Db;
+
+#[tokio::main]
+async fn main() -> Result<(), &'static str> {
+    let url =
+        std::env::var("B4HUB_PROJECT_STORAGE_URL").map_err(|_| "set B4HUB_PROJECT_STORAGE_URL")?;
+    let token = std::env::var("B4HUB_PROJECT_STORAGE_TOKEN")
+        .map_err(|_| "set B4HUB_PROJECT_STORAGE_TOKEN")?;
+    let database = std::env::var("DATABASE_URL").map_err(|_| "set DATABASE_URL")?;
+    b4hub_db::migrate::validate_app_url(&database)?;
+    let port: u16 = std::env::var("B4HUB_PROJECT_PORT")
+        .unwrap_or_else(|_| "8081".to_owned())
+        .parse()
+        .map_err(|_| "invalid B4HUB_PROJECT_PORT")?;
+    let db = Db::connect(&database)
+        .await
+        .map_err(|_| "Hub database unavailable")?;
+    let ready: bool = sqlx::query_scalar(
+        "SELECT current_user='b4hub_app' AND NOT rolsuper AND NOT rolbypassrls
+         AND to_regclass('b4projects.projects') IS NOT NULL
+         FROM pg_roles WHERE rolname=current_user",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .map_err(|_| "cannot verify Hub role")?;
+    if !ready {
+        return Err("apply project schema and use the unprivileged Hub role");
+    }
+    let app = b4_project_hub::router(db, &url, token)?;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .map_err(|_| "cannot bind project listener")?;
+    axum::serve(listener, app)
+        .await
+        .map_err(|_| "project listener stopped")
+}

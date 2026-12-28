@@ -129,6 +129,7 @@ public final class AccountScope: Sendable {
   public let backgroundTasks: BackgroundTaskService
   public let servers: LocalServerService
   let deployments: DeploymentService
+  let projectSync: ProjectWatcher
   public let environments: EnvironmentService
   public let hub: HubSync
   public let relay: RelayExecutor
@@ -149,7 +150,8 @@ public final class AccountScope: Sendable {
   private init(
     row: AccountRow, instance: UUID, gate: ScopeGate, database: WorkspaceDatabase,
     sessions: SessionService, backgroundTasks: BackgroundTaskService, servers: LocalServerService,
-    environments: EnvironmentService, hub: HubSync, relay: RelayExecutor, deployments: DeploymentService
+    environments: EnvironmentService, hub: HubSync, relay: RelayExecutor, deployments: DeploymentService,
+    projectSync: ProjectWatcher
   ) {
     self.row = Mutex(row)
     self.instance = instance
@@ -159,6 +161,7 @@ public final class AccountScope: Sendable {
     self.backgroundTasks = backgroundTasks
     self.servers = servers
     self.deployments = deployments
+    self.projectSync = projectSync
     self.environments = environments
     self.hub = hub
     self.relay = relay
@@ -175,6 +178,7 @@ public final class AccountScope: Sendable {
     let scope = await open(
       row: row, database: database, context: context, instance: instance, onUnauthorized: onUnauthorized)
     await scope.hub.start()
+    try? await scope.projectSync.restore()
     return scope
   }
 
@@ -265,10 +269,16 @@ public final class AccountScope: Sendable {
     do { try await deployments.recoverInterrupted() } catch {
       logger.error("Unable to mark interrupted deployments for reconciliation.")
     }
+    let projectSync = ProjectWatcher(
+      journal: ProjectJournal(directory: context.paths.dataDir, account: row),
+      gate: gate, hubURL: row.hubURL,
+      client: { [accountID = row.id, userID = row.hubUserId, deviceID = row.deviceId, hubURL = row.hubURL] in
+        try await hub.projectClient(accountID: accountID, userID: userID, deviceID: deviceID, hubURL: hubURL)
+      })
     return AccountScope(
       row: row, instance: instance, gate: gate, database: database, sessions: sessions,
       backgroundTasks: backgroundTasks, servers: servers, environments: environments, hub: hub, relay: relay,
-      deployments: deployments)
+      deployments: deployments, projectSync: projectSync)
   }
 
   /// Close the scope, in this order: refuse new work (before anything suspends, so no command, relayed
@@ -294,6 +304,7 @@ public final class AccountScope: Sendable {
     }
     guard first else { return }
     gate.close()
+    await projectSync.shutdown()
     await deployments.shutdown()
     await hub.close()
     if await !gate.drain(timeout: drainTimeout) {

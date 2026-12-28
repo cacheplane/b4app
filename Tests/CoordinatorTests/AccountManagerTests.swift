@@ -91,7 +91,17 @@ private final class AccountsHub: Sendable {
   }
 }
 
-private struct RoutedAPI: HubAPI {
+private struct RoutedAPI: HubAPI, ProjectSyncAPI {
+  // This fixture only exercises admission to the project client. No test here transfers source.
+  func planProject(_ id: UUID, manifest: ProjectManifest) async throws -> ProjectMissing {
+    throw unauthorized()
+  }
+  func commitProject(_ id: UUID, manifest: ProjectManifest) async throws -> ProjectHead {
+    throw unauthorized()
+  }
+  func pauseProject(_ id: UUID, requestID: UUID) async throws -> ProjectHead { throw unauthorized() }
+  func projectStatus(_ id: UUID) async throws -> ProjectHead { throw unauthorized() }
+
   let hub: AccountsHub
   let token: @Sendable () async throws -> String?
 
@@ -243,6 +253,56 @@ private let acme = AuthSession(
   userId: "0197cccc-0000-7000-8000-00000000c003")
 
 @Suite(.serialized, .timeLimit(.minutes(3))) struct AccountManagerTests {
+  @Test func projectSyncAdmissionRequiresOriginalAccountDeviceAndHub() async throws {
+    let rig = try await AccountRig.start()
+    defer { Task { await rig.close() } }
+    let fake = await rig.hub.add(ann)
+    await fake.setReadiness(Self.protocolReadiness(minimum: 2))
+    await fake.setOrgId("stable-org")
+    func status() async throws -> ProjectSyncListing {
+      try await rig.client.request(ProjectSyncStatus.self, EmptyParams())
+    }
+    let before = await #expect(throws: WorkspaceError.self) { try await status() }
+    #expect(before?.code == .signedOut)
+    _ = try await rig.accounts.signIn(session: ann, hubURL: hubURL)
+    let scope = try rig.accounts.scope()
+    let row = scope.account
+    func admit(
+      account: String? = nil, user: String? = nil, device: String? = nil, base: String? = nil
+    ) async throws {
+      _ = try await scope.hub.projectClient(
+        accountID: account ?? row.id, userID: user ?? row.hubUserId,
+        deviceID: device ?? row.deviceId, hubURL: base ?? row.hubURL)
+    }
+    #expect(try await status().projects.isEmpty)
+    try await admit()
+    await #expect(throws: WorkspaceError.self) { try await admit(account: "other") }
+    await #expect(throws: WorkspaceError.self) { try await admit(user: "other") }
+    await #expect(throws: WorkspaceError.self) { try await admit(device: "other") }
+    await #expect(throws: WorkspaceError.self) { try await admit(base: "https://other.invalid") }
+    // Record a previous approval without an interactive owner prompt.
+    let source = try SourceFixture()
+    defer { source.close() }
+    let root = try ProjectSourceRoot(path: source.project.path)
+    let prior = ProjectJournal.Record(id: UUID(), root: root, preview: false, policy: "")
+    let journal = ProjectJournal(directory: rig.paths.dataDir, account: row)
+    try journal.write([prior.id: prior])
+    #expect(try journal.read().count == 1)
+    _ = await rig.accounts.signOut(reason: nil)
+    await #expect(throws: WorkspaceError.self) { try await admit() }
+    let after = await #expect(throws: WorkspaceError.self) { try await status() }
+    #expect(after?.code == .signedOut)
+    let second = await rig.hub.add(ann)
+    await second.setReadiness(Self.protocolReadiness(minimum: 2))
+    await second.setOrgId("stable-org")
+    _ = try await rig.accounts.signIn(session: ann, hubURL: hubURL)
+    let fresh = try rig.accounts.scope().account
+    #expect(fresh.deviceId == row.deviceId && fresh.id == row.id)
+    let changed = fresh.tokenRef != row.tokenRef
+    #expect(changed)
+    #expect(try await status().projects.isEmpty)
+  }
+
   @Test func adoptsJoinedWorkspace() async throws {
     let paths = try AccountRig.paths()
     let secrets = MemorySecretStore()

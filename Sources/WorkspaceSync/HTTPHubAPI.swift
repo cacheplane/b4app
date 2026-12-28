@@ -362,6 +362,42 @@ public final class HTTPHubAPI: HubAPI {
   }
 }
 
+extension HTTPHubAPI: ProjectSyncAPI {
+  private func writerToken() async throws -> String {
+    guard let value = try await token(), !value.isEmpty else {
+      throw HubError(kind: "request_error", code: "unauthorized", message: "Sign in to the Hub.", status: 401)
+    }
+    try Task.checkCancellation()
+    return value
+  }
+
+  // Confine every response to the original endpoint. A 307 must never replay a source upload.
+  package func planProject(_ id: UUID, manifest: ProjectManifest) async throws -> ProjectMissing {
+    try await send(
+      .post, "v1/projects/\(id.uuidString.lowercased())/plan", body: manifest,
+      bearer: try await writerToken(), confinedStatus: 200)
+  }
+
+  package func commitProject(_ id: UUID, manifest: ProjectManifest) async throws -> ProjectHead {
+    try await send(
+      .post, "v1/projects/\(id.uuidString.lowercased())/commit", body: manifest,
+      bearer: try await writerToken(), confinedStatus: 200)
+  }
+
+  package func projectStatus(_ id: UUID) async throws -> ProjectHead {
+    try await send(
+      .get, "v1/projects/\(id.uuidString.lowercased())/status", bearer: try await writerToken(),
+      confinedStatus: 200)
+  }
+
+  package func pauseProject(_ id: UUID, requestID: UUID) async throws -> ProjectHead {
+    try await send(
+      .post, "v1/projects/\(id.uuidString.lowercased())/pause",
+      body: ["requestId": requestID.uuidString.lowercased()],
+      bearer: try await writerToken(), confinedStatus: 200)
+  }
+}
+
 /// Identity evidence cannot follow redirects, including to another path on the configured host.
 /// Per-task delegation also applies when the caller supplies its own URLSession.
 final class HubIdentityRedirectRefusal: NSObject, URLSessionTaskDelegate, Sendable {

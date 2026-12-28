@@ -616,7 +616,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             Hub/target
-          key: hub-cargo-${{ runner.os }}-${{ hashFiles('Hub/Cargo.lock') }}
+          key: hub-cargo-${{ runner.os }}-${{ hashFiles('Hub/Cargo.lock', 'Preview/hub/Cargo.lock') }}
           restore-keys: hub-cargo-${{ runner.os }}-
       - name: Format
         run: cargo fmt --all -- --check
@@ -624,6 +624,22 @@ jobs:
         run: python3 ../Scripts/ci_resources.py Hub-clippy cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: python3 ../Scripts/ci_resources.py Hub-tests cargo test --workspace --locked
+
+      - name: Check the project sync companion
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/Hub/target
+        run: |
+          cargo fmt --manifest-path ../Preview/hub/Cargo.toml -- --check
+          cargo clippy --locked --manifest-path ../Preview/hub/Cargo.toml --all-targets -- -D warnings
+          cargo test --locked --manifest-path ../Preview/hub/Cargo.toml
+      - name: Set up Node.js for private preview checks
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.20.0
+      - name: Test private previews without provider credentials
+        run: |
+          npm ci --prefix ../Preview --ignore-scripts --no-audit --no-fund
+          npm test --prefix ../Preview
 
       - name: Stop the Hub test database
         if: always()

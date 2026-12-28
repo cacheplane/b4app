@@ -49,8 +49,8 @@ scoped change with its evidence. Keep live provider calls out of CI.
 | G0 | A0 with F0. A1 can use fixtures while F1–F3 proceed. | One approved live trial shared by A1 and F4. F5 records evidence or blocker. |
 | G1 | A2 local storage and A3 pack review after A0. A4 integrates both and A1. A5 delivers GUI and CLI. | A6 demonstrates manual deployment and recovery using a qualified profile. No Hub rollout or phone required. |
 | G2 | A7 after G1 | Read-only status on a paired iPhone. |
-| G3 | A8 after G2 | Explicit source backup and restore with writer fencing. |
-| G4 | A9 after G3 | Isolated LangSmith previews and bounded work. |
+| G3 | A8 backup in parallel with A7, restore before release | Explicit source backup and restore with writer fencing. |
+| G4 | A9 against the A8 commit contract, rollout after G3 | Isolated LangSmith previews and bounded work. |
 | G5 | A10 after G4 | Verified repeat deployments, cleanup, recovery and pilot evidence. |
 
 ## G0 · Prove the provider path
@@ -210,6 +210,18 @@ scoped change with its evidence. Keep live provider calls out of CI.
   local-only use. Record concrete versions and results. Measure time to
   first proven invocation, deployment failures and recovery steps.
 
+## P0 · Local source sync and private preview pilot
+
+These tasks advance A8 and A9 without waiting for the phone. The [design](../specs/2026-12-26-cloud-agents-design.md)
+defines the authorization boundaries. The [trial](../../verification/2026-12-28-project-sync-preview.md)
+records the integrated result.
+
+- [x] **Mac** — journal stable source snapshots, missing uploads and replayable pauses in `Sources/Coordinator/HubSync/`. Expose backup and private preview consent in Settings and the CLI.
+- [x] **Hub** — implement the [revision API](../../../Preview/hub/API.md), immutable storage, transactional queue and one-writer session fence. Keep the schema outside hosted migrations.
+- [x] **Build** — prepare an operator-pinned dependency image, restore only approved objects and reproduce the B4 stage in a restricted offline container.
+- [x] **Deploy** — serialize by project, bound submissions and reconcile receipts. Check private discovery and remove only known previews.
+- [x] **Join** — prove one source edit with a new private preview and clean up. Test burst saves and replacement locally without more provider calls.
+
 ## Follow-on work
 
 ### A7 · G2 read-only Hub summary
@@ -236,7 +248,7 @@ scoped change with its evidence. Keep live provider calls out of CI.
   Before any production migration qualify the new ledger against the current
   floor, backups and isolated restore in `Infra/scripts/compare-recovery.sh`.
 
-### A8 · G3 optional source backup
+### A8 · G3 remaining backup and restore gates
 
 - [ ] Write `Tests/CoordinatorTests/ProjectJournalTests.swift` for atomic
   saves, wake, overflow, empty root, copied ID, denied access and crash.
@@ -252,7 +264,7 @@ scoped change with its evidence. Keep live provider calls out of CI.
   an old device after handoff. Rehearse database and object-version recovery
   and deletion under retention holds. Backup must never trigger publication.
 
-### A9 · G4 private preview
+### A9 · G4 remaining private preview gates
 
 - [ ] Add `Tests/CoordinatorTests/DeploymentPreviewTests.swift` and
   `Sources/Coordinator/DeploymentPreview.swift`. Use a fake clock to

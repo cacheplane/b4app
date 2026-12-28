@@ -45,7 +45,7 @@ actor DeploymentService {
       }
   }
 
-  private static func confirmOwner(_ reason: String) async -> Bool {
+  static func confirmOwner(_ reason: String) async -> Bool {
     let context = LAContext()
     context.touchIDAuthenticationAllowableReuseDuration = 0
     defer { context.invalidate() }

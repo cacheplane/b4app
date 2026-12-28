@@ -421,6 +421,34 @@ public actor HubSync {
     return api
   }
 
+  /// Reuse the installed Hub client only after admission for this account, Hub and
+  /// writer device. Check again for each request, including between plan and commit.
+  func projectClient(
+    accountID: String, userID: String, deviceID: String, hubURL: String
+  ) async throws -> any ProjectSyncAPI {
+    guard !closed, !suspended, let origin = configuredClient,
+      let account = currentAccount?(false), account.id.utf8.elementsEqual(accountID.utf8),
+      account.hubUserId.utf8.elementsEqual(userID.utf8), account.deviceId.utf8.elementsEqual(deviceID.utf8),
+      account.hubURL.utf8.elementsEqual(hubURL.utf8),
+      let client = origin.api as? any ProjectSyncAPI,
+      let proof = try await admitSync(origin), !closed, !suspended, configuredClient === origin
+    else { throw WorkspaceError(.authRequired, "Sign in to the original Hub on this Mac.") }
+    try proof.requireCurrent()
+    // The normal change feed can admit legacy stores without a v2 identity
+    // observation. Transferring source additionally requires the exact owner.
+    if !proof.snapshot.wasObservedWithCredential(origin.rawReference)
+      || proof.snapshot.observation?.binding.hubUserID.utf8.elementsEqual(userID.utf8) != true
+    {
+      let identity = try await origin.api.me()
+      guard identity.userId?.utf8.elementsEqual(userID.utf8) == true,
+        identity.deviceId.utf8.elementsEqual(deviceID.utf8),
+        !closed, !suspended, configuredClient === origin
+      else { throw ProtocolSyncAdmission.comparisonFailure }
+      try proof.requireCurrent()
+    }
+    return client
+  }
+
   /// Whether this account has a hub to talk to.
   var isJoined: Bool { api != nil && !closed }
 

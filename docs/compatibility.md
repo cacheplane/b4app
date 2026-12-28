@@ -2,6 +2,21 @@
 
 Recorded on 2026-10-30 (M0 baseline, updated for M1 the same day, M2 to M6 and M8a on 2026-10-31, M8b on 2026-11-01, hosted-hub tooling, M8c, sign-in, M8f, and M8f APNs on 2026-11-02). Update whenever a pinned version, a verified behavior, or a known limit changes. "Verified" means exercised on the target Mac or against the real published artifact; "reviewed" means read in source or docs only.
 
+## Project sync pilot (2026-12-28)
+
+The opt-in Mac coordinator and CLI use [project routes](../Preview/hub/API.md)
+with an existing Mac session and Hub protocol header. Run the separate Rust
+1.93.1 companion against a local Hub through migration 0026 plus its own
+schema. A Hub without the companion cannot acknowledge project sync.
+Existing manual deployments work independently.
+
+The [pilot](verification/2026-12-28-project-sync-preview.md) used Node 24.20
+on the worker, Docker 27.4, Linux arm64 with Node 24.21 for the build,
+`@b4run/cli` 0.15.18, v2 authenticated stages and US LangSmith. The S3 SDK
+used a versioned Moto 5 bucket on loopback. Operator approval covers the
+reviewed dependency lock, graph inventory, pinned auth and listed entry
+points. There is no automatic upgrade of an approved dependency image.
+
 ## LangSmith project deployment (2026-12-28)
 
 Both development clients require the coordinator with account migration

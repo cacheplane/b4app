@@ -1,0 +1,24 @@
+{
+	admin off
+	persist_config off
+	auto_https off
+}
+
+http://127.0.0.1:8083 {
+	bind 127.0.0.1
+
+	# Preserve the complete /v1/projects/... path for the companion.
+	handle /v1/projects/* {
+		request_body {
+			# 15 MiB for a commit, including base64 and manifest overhead.
+			max_size 15728640
+		}
+		header Cache-Control "no-store"
+		reverse_proxy 127.0.0.1:8081
+	}
+
+	# Normal Hub routes, including the /v1/devices/self/link WebSocket.
+	handle {
+		reverse_proxy 127.0.0.1:8080
+	}
+}

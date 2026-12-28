@@ -1,0 +1,19 @@
+{
+  "name": "@b4app/preview",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs build/*.test.mjs",
+    "worker": "node worker.mjs",
+    "storage": "node storage.mjs"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "3.1197.0",
+    "pg": "8.23.1",
+    "tar-stream": "3.3.0"
+  }
+}

@@ -1,0 +1,329 @@
+import Foundation
+import WorkspacePlatform
+import WorkspaceProtocol
+import WorkspaceStorage
+import WorkspaceSync
+
+/// One writer and at most one pending tree per project. Polling also rescans after
+/// wake and dropped events. Network retries use the original durable operation ID.
+actor ProjectWatcher {
+  typealias Client = @Sendable () async throws -> any ProjectSyncAPI
+  typealias Record = ProjectJournal.Record
+  static let conflict = WorkspaceError(
+    .identityChanged, "The Hub has a different project revision. Stop sync and review the folder.")
+  private static let policyChanged = WorkspaceError(
+    .identityChanged, "Preview configuration or dependencies changed. Stop and reapprove sync.")
+  private static let active = WorkspaceError(
+    .ownedProcessConflict, "Stop the existing project sync before changing settings.")
+  private let gate: ScopeGate
+  private let journal: ProjectJournal
+  private let hubURL: String
+  private let client: Client
+  private let approve: DeploymentService.Approval
+  private let interval: Duration
+  private var records = [UUID: Record]()
+  private var workers = [UUID: Task<Void, Never>]()
+  private var confirming = false
+  private var opened = false
+  private var closed = false
+
+  init(
+    journal: ProjectJournal, gate: ScopeGate, hubURL: String, client: @escaping Client,
+    approve: @escaping DeploymentService.Approval = DeploymentService.confirmOwner,
+    interval: Duration = .seconds(2)
+  ) {
+    self.journal = journal
+    self.gate = gate
+    self.hubURL = hubURL
+    self.client = client
+    self.approve = approve
+    self.interval = interval
+  }
+
+  func restore() throws {
+    guard !opened, !closed else { return }
+    records = try journal.read()
+    opened = true
+    for record in records.values where record.phase != .stopped { schedule(record.id) }
+  }
+
+  func shutdown(deleting: Bool = false) {
+    closed = true
+    for task in workers.values { task.cancel() }
+    workers.removeAll()
+    if deleting { journal.remove() }
+  }
+
+  private func check() throws {
+    guard !closed, !gate.isClosing, !Task.isCancelled else {
+      throw WorkspaceError(.signedOut, "The account has closed.")
+    }
+    guard opened else { throw ProjectJournal.problem }
+  }
+
+  private func save(_ record: Record) throws {
+    try check()
+    if records[record.id] == record { return }
+    var next = records
+    next[record.id] = record
+    try journal.write(next)
+    records = next
+  }
+
+  func status() throws -> ProjectSyncListing {
+    try check()
+    return .init(projects: records.values.map(\.receipt).sorted { $0.project < $1.project })
+  }
+
+  func start(_ request: ProjectSyncStart.Params) async throws -> ProjectSyncReceipt {
+    try check()
+    guard !confirming else { throw Self.active }
+    confirming = true
+    defer { confirming = false }
+    let root = try ProjectSourceRoot(path: request.project)
+    try journal.validateLocation(root)
+    let old = records.values.first { $0.root.sameFolder(root) }
+    if let old, old.phase != .stopped {
+      guard old.root == root, old.preview == request.preview, old.phase != .stopping else {
+        throw Self.active
+      }
+      return old.receipt
+    }
+    let running = records.values.filter { $0.phase != .stopped }
+    guard !running.contains(where: { root.overlaps($0.root.path) }) else { throw Self.active }
+    guard running.count < 8 else {
+      throw WorkspaceError(.allowanceExceeded, "This Mac can watch up to eight active projects.")
+    }
+    let url = try HubURL.validate(hubURL)
+    guard url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
+      throw Self.conflict
+    }
+    let reason = """
+      Continuously upload B4 source, tests, configuration and npm lock to \(url.absoluteString).
+      Folder: \(root.path)
+      .env, dependencies and runtime workspace are excluded. Check for secrets in the files.
+      """
+    guard await approve(reason) else { throw WorkspaceError(.authRequired, "Project sync was not approved.") }
+    try check()
+    let snapshot: ProjectSourceRoot.Snapshot
+    do {
+      snapshot = try await root.capture()
+    } catch {
+      try check()
+      throw ProjectSourceRoot.unsafe
+    }
+    try check()
+    if request.preview {
+      let reason = """
+        Also allow automatic private LangSmith previews for \(root.path)?
+        The Hub operator must grant this project access. Builds and runs can incur charges.
+        This does not authorize publishing.
+        """
+      guard await approve(reason) else {
+        throw WorkspaceError(.authRequired, "Private previews were not approved.")
+      }
+      try check()
+    }
+    var record = Record(id: old?.id ?? UUID(), root: root, preview: request.preview, policy: snapshot.policy)
+    if let old {
+      record.generation = old.generation
+      record.tree = old.tree
+      record.previewState = old.previewState
+    }
+    record.pending = .init(requestId: UUID(), tree: snapshot.tree)
+    try save(record)
+    schedule(record.id)
+    return record.receipt
+  }
+
+  func stop(_ id: UUID) throws -> ProjectSyncReceipt {
+    try check()
+    guard var current = records[id] else { throw WorkspaceError(.notFound, "Unknown project sync ID.") }
+    if current.phase == .stopped || current.phase == .stopping { return current.receipt }
+    current.phase = .stopping
+    current.pauseID = UUID()
+    current.pending = nil
+    current.unresolved = nil
+    current.message = "Local sync stopped. Waiting for the Hub to confirm pause. Existing deployments remain."
+    try save(current)
+    schedule(id)
+    return current.receipt
+  }
+
+  private func schedule(_ id: UUID) {
+    workers[id]?.cancel()
+    workers[id] = Task { [weak self] in await self?.watch(id) }
+  }
+
+  private func watch(_ id: UUID) async {
+    var last: String?
+    var saved: ProjectSourceRoot.Fingerprint?
+    var nextStatus = ContinuousClock.now
+    var failures = 0
+    while !closed, !Task.isCancelled, var record = records[id], record.phase != .stopped {
+      do {
+        try check()
+        if record.phase == .stopping {
+          let api = try await client()
+          try check()
+          let requestID = record.pauseID ?? UUID()
+          record.pauseID = requestID
+          try save(record)
+          let head = try await api.pauseProject(id, requestID: requestID)
+          try check()
+          guard head.previewState == "disabled", head.generation > record.generation else {
+            throw Self.conflict
+          }
+          try record.observe(head)
+          record.phase = .stopped
+          record.pauseID = nil
+          record.message = "Sync paused at the Hub. Existing deployments remain."
+          try save(record)
+          return
+        }
+        if record.phase == .saved, let saved, nextStatus > .now, try await record.root.matches(saved) {
+          try await Task.sleep(for: interval)
+          continue
+        }
+        let source = try await record.root.capture()
+        try check()
+        guard !record.preview || source.policy == record.policy else {
+          throw Self.policyChanged
+        }
+        if record.unresolved != nil
+          || (record.pending?.dispatched == true && record.pending?.tree != source.tree)
+        {
+          try await resolve(&record)
+        }
+        if record.tree == source.tree && record.pending == nil {
+          if nextStatus <= .now {
+            let api = try await client()
+            try check()
+            let head = try await api.projectStatus(id)
+            try check()
+            guard head.generation == record.generation, head.treeSha256 == record.tree else {
+              throw Self.conflict
+            }
+            try record.observe(head)
+            nextStatus = .now + .seconds(30)
+          }
+          record.phase = .saved
+          record.message = "The Hub has this snapshot."
+        } else {
+          if record.pending?.tree != source.tree {
+            if let old = record.pending, old.dispatched {
+              // A 404 or unchanged status is only an observation. Keep evidence until
+              // the base advances, even if this save races a delayed earlier commit.
+              var unresolved = record.unresolved ?? []
+              if !unresolved.contains(where: { $0.tree == old.tree }) {
+                guard unresolved.count < 64 else { throw Self.conflict }
+                unresolved.append(old)
+              }
+              record.unresolved = unresolved
+            }
+            record.pending = .init(requestId: UUID(), tree: source.tree)
+          }
+          record.phase = .pending
+          record.message = "Waiting for a stable project."
+          try save(record)
+          if source.tree == last {
+            try await upload(source, record: &record)
+            nextStatus = .now + .seconds(5)
+          }
+        }
+        if record.phase == .saved { saved = source.fingerprint }
+        last = source.tree
+        try save(record)
+        failures = 0
+      } catch {
+        guard !closed, !Task.isCancelled else { return }
+        failures = min(failures + 1, 5)
+        if record.phase != .stopping {
+          if let failure = error as? HubError {
+            let transient = failure.status == 0 || failure.status >= 500 || failure.status == 429
+            if failure.status == 409, record.unresolved != nil {
+              record.phase = .pending
+              record.message = "Checking whether an earlier save reached the Hub."
+            } else {
+              record.phase = transient ? .pending : .blocked
+              record.message =
+                transient
+                ? "Waiting to reconnect to the Hub."
+                : failure.status == 409
+                  ? Self.conflict.message
+                  : "The Hub refused sync. Check project access, preview grants and the Hub version."
+            }
+          } else {
+            record.phase = .blocked
+            // Never persist arbitrary credential, database or transport diagnostics.
+            let known = [
+              Self.conflict, Self.policyChanged, ProjectJournal.problem, ProjectSourceRoot.changed,
+            ]
+            if let failure = error as? WorkspaceError {
+              record.message =
+                known.contains(failure) || failure == ProjectSourceRoot.unsafe
+                ? failure.message : "Check that this Mac is signed in to the original Hub."
+            } else {
+              record.message = ProjectSourceRoot.unsafe.message
+            }
+          }
+          try? save(record)
+        }
+      }
+      try? await Task.sleep(for: interval * (1 << failures))
+    }
+  }
+
+  /// A prior commit may have succeeded while its reply went missing. If a new save
+  /// superseded that tree, resolve its parent first. Never overwrite an unknown head.
+  private func resolve(_ record: inout Record) async throws {
+    let api = try await client()
+    try check()
+    do {
+      let head = try await api.projectStatus(record.id)
+      try check()
+      if head.generation == record.generation && head.treeSha256 == record.tree { return }
+      let current = record.pending?.dispatched == true && head.treeSha256 == record.pending?.tree
+      let earlier = record.unresolved?.contains { $0.tree == head.treeSha256 && $0.dispatched } == true
+      guard head.generation == record.generation + 1, current || earlier else { throw Self.conflict }
+      try record.observe(head)
+      record.pending = nil
+      record.unresolved = nil
+    } catch let error as HubError where error.status == 404 && record.generation == 0 {
+      try check()
+    }
+  }
+
+  private func upload(_ source: ProjectSourceRoot.Snapshot, record: inout Record) async throws {
+    guard let pending = record.pending, pending.tree == source.tree else { throw Self.conflict }
+    var manifest = ProjectManifest(
+      id: pending.requestId, generation: record.generation, tree: source.tree,
+      files: source.files, preview: record.preview)
+    let api = try await client()
+    try check()
+    let response = try await api.planProject(record.id, manifest: manifest)
+    try check()
+    let missing = Set(response.missing)
+    guard missing.count == response.missing.count, missing.isSubset(of: source.contents.keys) else {
+      throw Self.conflict
+    }
+    manifest.blobs = source.contents.filter { missing.contains($0.key) }
+    guard try await record.root.matches(source.fingerprint) else { throw ProjectSourceRoot.changed }
+    let writer = try await client()
+    try check()
+    record.pending?.dispatched = true
+    record.message = "Sending the source snapshot."
+    try save(record)
+    let head = try await writer.commitProject(record.id, manifest: manifest)
+    try check()
+    let unchanged = head.generation == record.generation && record.tree == source.tree
+    guard unchanged || head.generation == record.generation + 1, head.treeSha256 == source.tree else {
+      throw Self.conflict
+    }
+    try record.observe(head)
+    if !unchanged { record.unresolved = nil }
+    record.pending = nil
+    record.phase = .saved
+    record.message = "The Hub has this snapshot."
+  }
+}
