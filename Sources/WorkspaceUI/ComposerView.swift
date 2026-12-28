@@ -386,7 +386,8 @@ struct ComposerView: View {
           .padding(.horizontal, Self.textLeading)
       }
     }
-    if let turn = activeTurn { turnRow(turn) }
+    // The card says what a turn is doing; what to do about one whose outcome is unknown is still said here.
+    if let turn = activeTurn, !model.drawsThreadCard || turn.status == .reconciling { turnRow(turn) }
   }
 
   #if os(iOS)

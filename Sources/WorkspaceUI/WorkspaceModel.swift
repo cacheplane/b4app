@@ -624,6 +624,11 @@ public final class WorkspaceModel {
   /// leaves a reader who scrolled back where they are (D-254).
   private var ownSendCounts: [String: Int] = [:]
 
+  /// The Mac's thread shows its work in the card over the field, and an ended turn's as a line under its
+  /// reply. Off until the card says all that the docked cards and the notices do; the Mac app turns it on in
+  /// a local build (`ThreadCardSwitch`).
+  public var drawsThreadCard = false
+
   /// The thread this Mac's message is on its way in, until the coordinator has answered.
   private(set) var sendingThreadId: String?
 

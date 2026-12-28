@@ -186,7 +186,7 @@ struct AgentOutputRow: View {
 extension View {
   /// Indents a step row's content `depth` levels, each under its thin rule. The rules run the row's whole
   /// height, so the rows of a run draw one unbroken line per level.
-  fileprivate func stepIndent(_ depth: Int) -> some View {
+  func stepIndent(_ depth: Int) -> some View {
     frame(maxWidth: .infinity, alignment: .leading)
       .padding(.leading, CGFloat(depth) * StepRowView.level)
       .background(alignment: .leading) {

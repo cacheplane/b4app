@@ -68,6 +68,7 @@ import Testing
     "StepRowView.swift": ["command": "a payload key"],
     "ThreadsView.swift": ["pin": "an accessibility identifier"],
     "UsageFormat.swift": ["k": "thousands"],
+    "WorkCard.swift": ["command": "a payload key"],
     "WorkspaceModel.swift": ["message": "a payload key"],
   ]
 

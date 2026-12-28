@@ -44,6 +44,8 @@ import WorkspaceProtocol
     }
     return entries.map { entry in
       switch entry {
+      // The card's form alone has these.
+      case .turnLine, .cause, .planStep, .earlier: return "not drawn: \(entry.id)"
       case .item(let item):
         switch item.role {
         case .user: return "user: \(item.payload["text"]?.stringValue ?? "")"

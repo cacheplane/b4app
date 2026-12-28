@@ -113,7 +113,7 @@ The card belongs to the thread's latest turn.
 - **A done step:** a muted tick and muted words.
 - **The current step:** the working ring, semibold ink. Under it, the command in progress in mono, muted, with
   its clock at the right. The step wraps to two lines; the command stays on one and is cut at its tail.
-- **Pressing a done or current step** opens the commands that already ran in it, beneath, as the line does (my
+- **Pressing a step that has work** opens the commands that already ran in it, beneath, as the line does (my
   call: without it, they would be out of reach until the turn ends).
 - **A step to come:** a small dot and muted words, one line.
 - **Between commands** the command's row says "Working". The row stays, so the card does not change height.
@@ -123,7 +123,8 @@ The card belongs to the thread's latest turn.
 - **Just sent:** "Sending", with no command row, until the runtime takes it. **Stopping:** the command's row
   says "Stopping".
 - **After the reply, with an agent still going:** the card stays until the agent ends (the finished steps stay
-  in it) and then becomes the line. If the owner sends again first, the card moves on to the new turn and the
+  in it) and then becomes the line. With no plan, what ran is one muted row in the line's words, "3 steps",
+  which opens to it. If the owner sends again first, the card moves on to the new turn and the
   older reply gets its line at once, saying "1 agent still working", which settles when the agent ends. From
   then on that agent shows only there. If it asks for something, the request opens on a line of its own in the
   card, by the agent's name.
