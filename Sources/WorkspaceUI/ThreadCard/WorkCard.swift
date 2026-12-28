@@ -1,3 +1,4 @@
+import Foundation
 import WorkspaceProtocol
 
 /// What the Mac's card says of the thread's latest turn while it is at work: the turn's plan, a step a line,
@@ -35,6 +36,8 @@ struct WorkCard: Equatable, Sendable {
     var canOpen = false
     /// "Step 3 of 4", for a step of a plan.
     var place: String? = nil
+    /// "1 of 2", at its right: which of the requests that wait is in view.
+    var note: String? = nil
 
     var spoken: String { [place, text, mark.spoken].compactMap { $0 }.joined(separator: ", ") }
   }
@@ -57,6 +60,8 @@ struct WorkCard: Equatable, Sendable {
     /// Work that ran, under an opened step.
     case work(DenseTranscript.Entry)
     case doing(Doing)
+    /// What the row over it needs the owner for.
+    case request(CardRequest)
 
     var id: String {
       switch self {
@@ -64,6 +69,7 @@ struct WorkCard: Equatable, Sendable {
       case .earlier(let earlier): return earlier.id
       case .work(let entry): return entry.id
       case .doing(let doing): return doing.id
+      case .request(let request): return "request-\(request.id)"
       }
     }
   }
@@ -71,15 +77,44 @@ struct WorkCard: Equatable, Sendable {
   /// Nil while a message is on its way and has no turn yet.
   var turnId: String?
   var rows: [Row]
-  /// The row to keep first in view: the step before the current one, or the current one when it is the first.
+  /// The row to keep first in view: the one whose request waits, else the step before the current one, or the
+  /// current one when it is the first.
   var top: String?
   /// "Step 3 of 4, Run the sync tests, running".
   var spoken: String
   /// The ids that are open, of this card's.
   var opened: Set<String> = []
+  /// The request in view of those the agent waits on.
+  var asked: CardRequest?
+  /// The question in view of those the agent does not wait on (D-317).
+  var aside: CardRequest?
+
+  /// The work cannot go on until the owner acts: what the card's dark outline says.
+  var needsOwner: Bool { asked?.isBlocking == true }
 
   func isOpen(_ id: String) -> Bool { opened.contains(id) }
   var isOpened: Bool { !opened.isEmpty }
+
+  /// What moves the card's buttons: its rows by who they are and how long their words are, and what is asked. A
+  /// tick, and what a command in progress is called, move nothing.
+  struct Motion: Equatable, Sendable {
+    var rows: [String]
+    var asked: CardRequest?
+    var aside: CardRequest?
+  }
+
+  var motion: Motion {
+    func still(_ request: CardRequest?) -> CardRequest? {
+      guard var request, var question = request.question else { return request }
+      question.ticked = []
+      request.ask = .question(question)
+      return request
+    }
+    return Motion(
+      rows: rows.map { row in
+        if case .step(let step) = row { "\(step.id) \(step.text)" } else { row.id }
+      }, asked: still(asked), aside: still(aside))
+  }
 
   /// The one line of a turn without a plan.
   static let soleId = "card-work"
@@ -91,27 +126,89 @@ struct WorkCard: Equatable, Sendable {
     return latest.status != .terminal || DenseTranscript.hasOpenWork(latest) ? latest : nil
   }
 
+  /// The thread's open requests, oldest first: those the agent waits on, and the questions it does not.
+  struct Pending: Equatable, Sendable {
+    var waits: [RuntimeRequest]
+    var asides: [RuntimeRequest]
+
+    init(_ detail: ThreadDetail) {
+      let open = detail.requests.filter { $0.state == .pending }
+        .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+      // With contact lost, nothing can be answered.
+      let isLost = WorkCard.turn(in: detail.turns)?.status == .reconciling
+      waits = isLost ? [] : open.filter { !AsyncQuestions.isAsync($0.payload) }
+      asides = open.filter { AsyncQuestions.isAsync($0.payload) }
+    }
+
+    /// The one in view. An answer that is kept waits for the others, so the next one is.
+    var asked: RuntimeRequest? { waits.first { !$0.isAnswerKept } ?? waits.first }
+    var aside: RuntimeRequest? { asides.first }
+  }
+
+  /// What the card needs to say what the thread's requests ask.
+  struct Asking {
+    var runtime: (RuntimeRequest) -> CardRuntime = { _ in .harness }
+    var folder: String? = nil
+    /// How far the owner has come through each request's questions, by request id.
+    var progress: [String: QuestionProgress] = [:]
+    var now = Date.now
+  }
+
   /// `isSending`: the owner's message is on its way and nobody has answered for it. `open`: the ids of the
   /// steps, agents and commands that are open.
-  static func of(_ detail: ThreadDetail, isSending: Bool = false, open: Set<String> = []) -> WorkCard? {
-    guard let turn = turn(in: detail.turns) else { return isSending ? sole(nil, "Sending") : nil }
-    if turn.status == .submitting { return sole(turn.id, "Sending") }
+  static func of(
+    _ detail: ThreadDetail, isSending: Bool = false, open: Set<String> = [], asking: Asking = Asking()
+  ) -> WorkCard? {
+    let turn = turn(in: detail.turns)
+    let pending = Pending(detail)
+    guard turn != nil || isSending || pending.asked != nil || pending.aside != nil else { return nil }
 
     let ordered = DenseTranscript.drawn(detail.items).enumerated().sorted {
       ($0.element.sequence, $0.offset) < ($1.element.sequence, $1.offset)
     }.map(\.element)
     let tree = DenseTranscript.Tree(ordered)
-    let topLevel = ordered.filter { !tree.isChild($0) }
-    let keys = DenseTranscript.groupKeys(topLevel)
-    let start = keys.firstIndex(of: turn.id) ?? topLevel.count
-    let items = zip(topLevel, keys).filter { $0.1 == turn.id && $0.0.role != .user && $0.0.role != .system }
-      .map { DenseTranscript.settled($0.0, in: turn) }
-    let plan = TurnPlan.of(
-      group: turn.id, items: items, earlier: DenseTranscript.plan(of: Array(topLevel[..<start])))
-    return Builder(
-      turn: turn, tree: tree, items: items, plan: plan, asks: asks(detail.requests, turn: turn), open: open,
-      rows: DenseTranscript.Rows(tree: tree, open: open, tasks: detail.backgroundTasks)
-    ).card()
+    func asked(_ request: RuntimeRequest, of all: [RuntimeRequest]) -> Asked {
+      let native = CardRequest.nativeItemId(of: request)
+      let item = native.flatMap { id in ordered.first { $0.nativeItemId == id } }
+      let at = (all.firstIndex { $0.id == request.id } ?? 0) + 1
+      return Asked(
+        request: CardRequest.of(request, item: item, asking: asking),
+        turnId: request.turnId, item: item,
+        within: item.map { DenseTranscript.ancestors(of: $0.id, in: ordered, tree: tree) + [$0] } ?? [],
+        note: all.count > 1 ? "\(at) of \(all.count)" : nil)
+    }
+
+    let first = pending.asked.map { asked($0, of: pending.waits) }
+    var card: WorkCard
+    var isPlaced = false
+    if let turn, turn.status != .submitting {
+      let topLevel = ordered.filter { !tree.isChild($0) }
+      let keys = DenseTranscript.groupKeys(topLevel)
+      let start = keys.firstIndex(of: turn.id) ?? topLevel.count
+      let items = zip(topLevel, keys).filter { $0.1 == turn.id && $0.0.role != .user && $0.0.role != .system }
+        .map { DenseTranscript.settled($0.0, in: turn) }
+      let plan = TurnPlan.of(
+        group: turn.id, items: items, earlier: DenseTranscript.plan(of: Array(topLevel[..<start])))
+      let builder = Builder(
+        turn: turn, tree: tree, items: items, plan: plan, asked: first, open: open,
+        rows: DenseTranscript.Rows(tree: tree, open: open, tasks: detail.backgroundTasks))
+      card = builder.card()
+      isPlaced = builder.place != nil
+    } else if turn != nil || isSending {
+      card = sole(turn?.id, "Sending")
+    } else {
+      card = WorkCard(turnId: nil, rows: [], top: nil, spoken: "")
+    }
+
+    if let first {
+      card.asked = first.request
+      if !isPlaced { card.append(first, text: first.agentTitle) }
+    }
+    if let aside = pending.aside.map({ asked($0, of: pending.asides) }) {
+      card.aside = aside.request
+      card.append(aside, text: nil)
+    }
+    return card
   }
 
   /// What must be open for the card to draw the row of `itemId`, which has run; nil when it is not the card's
@@ -135,13 +232,47 @@ struct WorkCard: Equatable, Sendable {
     return WorkCard(turnId: turnId, rows: [.step(step)], top: soleId, spoken: text)
   }
 
-  /// What the turn waits on the owner for: its oldest open request, or the turn's own word for it.
-  private static func asks(_ requests: [RuntimeRequest], turn: Turn) -> ThreadState? {
-    let open = requests.filter { $0.state == .pending && !AsyncQuestions.isAsync($0.payload) }
-    guard let first = open.min(by: { $0.createdAt < $1.createdAt }) else {
-      return turn.status == .waitingForUser ? .reply : nil
-    }
-    return [.userQuestion, .elicitation].contains(first.kind) ? .reply : .approve
+  /// A request with a line to itself: by its agent's name, else in its own words.
+  private mutating func append(_ asked: Asked, text: String?) {
+    let row = asked.row(id: "asks-\(asked.request.id)", text: text ?? asked.request.title, weight: .current)
+    rows += [.step(row), .request(asked.under(row))]
+    let words = asked.spoken(in: row)
+    spoken = spoken.isEmpty ? words : "\(spoken). \(words)"
+    if asked.request.isBlocking || top == nil { top = row.id }
+  }
+}
+
+/// A request in view, and what the card knows of where it came from.
+private struct Asked {
+  var request: CardRequest
+  var turnId: String?
+  /// The item it names.
+  var item: DisplayItem?
+  /// That item under the agents it runs in, from the innermost.
+  var within: [DisplayItem]
+  var note: String?
+
+  var mark: WorkCard.Mark { request.isBlocking || request.canDismiss ? .asks(request.state) : .step(.bar) }
+
+  /// The outermost agent it came from.
+  var agentTitle: String? {
+    guard within.count > 1, let agent = within.dropLast().last ?? within.first else { return nil }
+    return DenseTranscript.agentTitle(of: agent)
+  }
+
+  func row(id: String, text: String, weight: WorkCard.Step.Weight) -> WorkCard.Step {
+    WorkCard.Step(id: id, text: text, mark: mark, weight: weight, note: note)
+  }
+
+  /// As it is said under `row`, whose words need not be said twice.
+  func under(_ row: WorkCard.Step) -> CardRequest {
+    var request = request
+    if row.text == request.title { request.saysTitle = false }
+    return request
+  }
+
+  func spoken(in row: WorkCard.Step) -> String {
+    row.text == request.title ? row.spoken : "\(row.spoken). \(request.title)"
   }
 }
 
@@ -151,12 +282,15 @@ private struct Builder {
   let tree: DenseTranscript.Tree
   let items: [DisplayItem]
   let plan: TurnPlan?
-  let asks: ThreadState?
+  let asked: Asked?
   let open: Set<String>
   let rows: DenseTranscript.Rows
 
   /// The turn itself goes on: not only agents it started, and its state is known.
   private var runs: Bool { DenseTranscript.runningStatuses.contains(turn.status) }
+
+  /// Without a plan, the turn itself has a row to say how it is: not once only its agents go on.
+  private var isSaid: Bool { turn.status != .terminal || agents.isEmpty }
 
   private static func isInProgress(_ item: DisplayItem) -> Bool {
     item.payload["status"]?.stringValue == "inProgress"
@@ -181,55 +315,94 @@ private struct Builder {
     items.last { Self.isInProgress($0) && DenseTranscript.isCountedStep($0) && !isAgent($0) }
   }
 
+  /// The row its request opens in: the agent's or the step's that it came from, where it names one, else the
+  /// current one. Nil when it is none of this turn's.
+  var place: String? {
+    guard let asked else { return nil }
+    let within = Set(asked.within.map(\.id))
+    if let agent = agents.first(where: { within.contains($0.id) }) { return agent.id }
+    // An agent of an earlier turn, or one that has ended.
+    if asked.within.count > 1 { return nil }
+    if let turnId = asked.turnId, turnId != turn.id { return nil }
+    guard let plan else { return isSaid ? WorkCard.soleId : nil }
+    if let item = asked.item, let step = plan.steps.first(where: { $0.items.contains { $0.id == item.id } }) {
+      return step.id
+    }
+    return current(in: plan).map { plan.steps[$0].id }
+  }
+
   func card() -> WorkCard {
+    let place = place
+    /// It waits for the owner without saying what for.
+    let waits = asked == nil && turn.status == .waitingForUser
+    /// What stands under the row `id`: its request, or what it is doing.
+    func under(_ row: WorkCard.Step, _ doing: WorkCard.Doing?) -> WorkCard.Row? {
+      if row.id == place, let asked { return .request(asked.under(row)) }
+      return doing.map(WorkCard.Row.doing)
+    }
+    func say(_ row: WorkCard.Step) -> String {
+      if row.id == place, let asked { return asked.spoken(in: row) }
+      return row.spoken
+    }
     var result: [WorkCard.Row] = []
     var top: String?
     var spoken: [String] = []
     if let plan {
-      let at = place(in: plan)
+      let at = current(in: plan)
       for (index, step) in plan.steps.enumerated() {
         let isCurrent = index == at
         var row = WorkCard.Step(
-          id: step.id, text: step.text, mark: mark(step.mark, isCurrent: isCurrent),
+          id: step.id, text: step.text, mark: isCurrent && waits ? .asks(.reply) : WorkCard.Mark(step.mark),
           weight: isCurrent && step.mark != .done ? .current : .muted,
           place: "Step \(index + 1) of \(plan.steps.count)")
+        let isAsked = step.id == place
+        if isAsked, let asked { (row.mark, row.weight, row.note) = (asked.mark, .current, asked.note) }
         // Work from before any step began shows with the first.
         let work = finished(index == 0 ? plan.loose + step.items : step.items)
         row.canOpen = !work.isEmpty
         result.append(.step(row))
         if row.canOpen, open.contains(step.id) { result += opened(work) }
-        guard isCurrent else { continue }
-        top = plan.steps[max(0, index - 1)].id
-        spoken.append(row.spoken)
-        if let doing = doing(under: step.id) { result.append(.doing(doing)) }
+        guard isCurrent || isAsked else { continue }
+        top = isAsked ? step.id : top ?? plan.steps[max(0, index - 1)].id
+        spoken.append(say(row))
+        if let under = under(row, isCurrent ? doing(under: step.id, waits: waits) : nil) {
+          result.append(under)
+        }
       }
-    } else if turn.status != .terminal || agents.isEmpty {
+    } else if isSaid {
       let work = finished(items)
       let isKnown = turn.status != .reconciling
-      let step = WorkCard.Step(
+      var step = WorkCard.Step(
         id: WorkCard.soleId, text: isKnown ? "Working" : "Outcome unknown",
-        mark: isKnown ? asks.map(WorkCard.Mark.asks) ?? .step(.working) : .step(.unknownRing),
-        weight: .current, canOpen: !work.isEmpty)
+        mark: isKnown ? waits ? .asks(.reply) : .step(.working) : .step(.unknownRing), weight: .current,
+        canOpen: !work.isEmpty)
+      if let asked, step.id == place {
+        // Its request says more than "Working".
+        (step.text, step.mark, step.note) = (asked.request.title, asked.mark, asked.note)
+      }
       result.append(.step(step))
       top = step.id
-      spoken.append(isKnown && asks == nil ? step.text : step.spoken)
+      spoken.append(step.mark == .step(.working) ? step.text : say(step))
       if step.canOpen, open.contains(step.id) { result += latest(of: work, in: step.id) }
-      if let doing = doing(under: step.id) { result.append(.doing(doing)) }
+      if let under = under(step, doing(under: step.id, waits: waits)) { result.append(under) }
     } else if let step = ran {
       result.append(.step(step))
       if open.contains(step.id) { result += latest(of: finished(items), in: step.id) }
     }
     for agent in agents {
       let work = finished(tree.children(of: agent))
-      let step = WorkCard.Step(
+      var step = WorkCard.Step(
         id: agent.id, text: DenseTranscript.agentTitle(of: agent), mark: .step(.working), weight: .ink,
         canOpen: !work.isEmpty)
+      let isAsked = agent.id == place
+      if isAsked, let asked { (step.mark, step.weight, step.note) = (asked.mark, .current, asked.note) }
       result.append(.step(step))
       if step.canOpen, open.contains(step.id) { result += opened(work) }
       let command = command(in: tree.children(of: agent))
-      result.append(.doing(command.map { doing($0, under: agent.id) } ?? word("Working", under: agent.id)))
-      spoken.append(step.spoken)
-      top = top ?? agent.id
+      let now = command.map { doing($0, under: agent.id) } ?? word("Working", under: agent.id)
+      if let under = under(step, now) { result.append(under) }
+      spoken.append(say(step))
+      top = isAsked ? agent.id : top ?? agent.id
     }
     return WorkCard(
       turnId: turn.id, rows: result, top: top,
@@ -262,15 +435,10 @@ private struct Builder {
 
   /// The step the work is in now: the one in progress (the last, as `TaskList.currentStep` has it), else the
   /// last one that is done, else the first. None once only agents still work.
-  private func place(in plan: TurnPlan) -> Int? {
+  private func current(in plan: TurnPlan) -> Int? {
     if turn.status == .reconciling { return plan.steps.lastIndex { $0.mark == .unknown } }
     guard runs else { return nil }
     return plan.steps.lastIndex { $0.mark == .running } ?? plan.steps.lastIndex { $0.mark == .done } ?? 0
-  }
-
-  private func mark(_ mark: TaskStepMark, isCurrent: Bool) -> WorkCard.Mark {
-    if isCurrent, let asks { return .asks(asks) }
-    return WorkCard.Mark(mark)
   }
 
   /// Work that has already run.
@@ -287,15 +455,15 @@ private struct Builder {
   }
 
   /// The row under the current step.
-  private func doing(under id: String) -> WorkCard.Doing? {
+  private func doing(under id: String, waits: Bool) -> WorkCard.Doing? {
     if turn.status == .stopping { return word("Stopping", under: id) }
     guard runs else { return nil }
     if let command = command(in: items) {
       var doing = doing(command, under: id)
-      if asks != nil { doing.startedAt = nil }
+      if waits { doing.startedAt = nil }
       return doing
     }
-    if asks != nil { return word("Waiting for you", under: id) }
+    if waits { return word("Waiting for you", under: id) }
     if plan != nil { return word("Working", under: id) }
     // "Working" is already said: the last command stays, with the time it took.
     guard let last = items.last(where: { DenseTranscript.isCountedStep($0) && !isAgent($0) }) else {

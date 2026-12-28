@@ -56,6 +56,7 @@ import Testing
     "B4AppMac.swift": ["wake": "a reason to reconcile"],
     "B4ProjectsView.swift": ["stop": "part of an accessibility identifier"],
     "CardContent.swift": ["command": "a payload key"],
+    "CardRequest.swift": ["command": "a payload key", "message": "a payload key"],
     "CommandCatalog.swift": [
       "folder": "an alias", "k": "a shortcut's key", "pin": "a slash name", "terminal": "an alias",
     ],

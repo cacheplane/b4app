@@ -172,6 +172,10 @@ public final class WorkspaceModel {
   /// What the owner has chosen and typed on each open async question, by request id (in memory, this
   /// device only); kept across Hide and leaving the thread, dropped once the question ends here.
   var questionDrafts: [String: QuestionDraft] = [:]
+  /// How far the owner has come through the questions the Mac's card asks, by request id.
+  var questionProgress: [String: QuestionProgress] = [:]
+  /// Whether the Mac's field answers the question its card asks.
+  var draftRole = DraftRole()
   /// The open thread's streaming assistant messages, by native item id. Outside `detail`, so a delta
   /// does not reassign it and re-evaluate the whole transcript.
   public let streams: MessageStreamStore
@@ -2352,7 +2356,8 @@ public final class WorkspaceModel {
     await answerRequest(RequestRespond.Params(requestId: requestId, decision: decision))
   }
 
-  public func answer(requestId: String, answers: [String: [String]]) async {
+  /// Whether the coordinator took it. The phone's answer is settled by its rows and says nothing here.
+  @discardableResult public func answer(requestId: String, answers: [String: [String]]) async -> Bool {
     await answerRequest(RequestRespond.Params(requestId: requestId, answers: answers))
   }
 
@@ -2362,13 +2367,13 @@ public final class WorkspaceModel {
   }
 
   /// One answer to a runtime request: through the hub on the phone, else straight to the coordinator.
-  private func answerRequest(_ params: RequestRespond.Params) async {
-    guard canRespond(requestId: params.requestId) else { return }
+  @discardableResult private func answerRequest(_ params: RequestRespond.Params) async -> Bool {
+    guard canRespond(requestId: params.requestId) else { return false }
     if relaysThroughHub {
       await relayRespond(params)
-      return
+      return false
     }
-    await localRespond(params)
+    return await localRespond(params)
   }
 
   /// The Mac's answer. Its progress and refusal are kept on the request (`answerStates`), which the
@@ -2376,11 +2381,11 @@ public final class WorkspaceModel {
   /// `lastFailure`: the window's notice takes its words from one and its fix from the other, so both
   /// stay on whatever failure they described. A request another surface answered first
   /// (`staleRuntimeRequest`) says nothing.
-  private func localRespond(_ params: RequestRespond.Params) async {
+  private func localRespond(_ params: RequestRespond.Params) async -> Bool {
     let id = params.requestId
     guard let client else {
       sayNotConnected()
-      return
+      return false
     }
     let context = requestReplyContext(requestId: id)
     let generation = accountGeneration
@@ -2391,17 +2396,19 @@ public final class WorkspaceModel {
       let answered = try await client.request(RequestRespond.self, params, options: Self.mutation()).request
       answerStates[id] = nil
       // A reply for an account that has left says nothing about this one.
-      guard generation == accountGeneration else { return }
+      guard generation == accountGeneration else { return false }
       lastError = nil
       settle(answered, context: context)
       keepAnswer(answered, context: context)
+      return true
     } catch {
       let error = WorkspaceError.from(error)
       guard generation == accountGeneration, error.code != .staleRuntimeRequest else {
         answerStates[id] = nil
-        return
+        return false
       }
       refuseAnswer(requestId: id, .failed(Self.describe(error)), for: error)
+      return false
     }
   }
 
@@ -2843,6 +2850,8 @@ public final class WorkspaceModel {
     backgroundPage = nil
     dismissedCards = [:]
     questionDrafts = [:]
+    questionProgress = [:]
+    draftRole = DraftRole()
     acknowledgedActivity = [:]
     connections = []
     // Before the rows go, so emptying them prunes nothing into the store first.

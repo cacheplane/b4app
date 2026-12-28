@@ -381,8 +381,12 @@ private struct ThreadDock: View {
         // One place over the field with what the composer says there (`OverField`).
         ComposerView(model: model, detail: detail, frozenDraft: frozenDraft, docked: docked)
       #else
-        docked
-        if model.drawsThreadCard { ThreadCardView(model: model, detail: detail) }
+        if model.drawsThreadCard {
+          if detail.thread.continuity != .available { ContinuityBanner(model: model, thread: detail.thread) }
+          ThreadCardView(model: model, detail: detail)
+        } else {
+          docked
+        }
         ComposerView(model: model, detail: detail, frozenDraft: frozenDraft)
       #endif
     }

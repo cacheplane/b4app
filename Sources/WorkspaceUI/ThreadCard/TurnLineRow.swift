@@ -123,6 +123,8 @@ struct CardStepRow<Mark: View>: View {
   let text: String
   let mark: Mark
   let weight: WorkCard.Step.Weight
+  /// Muted, at the right.
+  var note: String? = nil
   let canOpen: Bool
   let open: Bool
   let toggle: () -> Void
@@ -163,6 +165,10 @@ struct CardStepRow<Mark: View>: View {
             .foregroundStyle(LLA.Color.muted)
             .opacity(hovering || open ? 1 : 0)
         }
+      }
+      if let note {
+        Spacer(minLength: 0)
+        Text(note).font(LLAFont.small).monospacedDigit().foregroundStyle(LLA.Color.muted).fixedSize()
       }
     }
     .padding(.vertical, LLA.Space.xs + 1)

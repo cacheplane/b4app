@@ -22,8 +22,9 @@ nonisolated enum RequestsHeight {
 
   /// Nil until the column has been laid out.
   private(set) var cap: CGFloat?
-  /// The card's while it only shows work (`CardHeight`); nil until the column has been laid out.
+  /// The card's while it only shows work, and while it asks (`CardHeight`); nil until the column has been laid out.
   private(set) var cardCap: CGFloat?
+  private(set) var askingCap: CGFloat?
   @ObservationIgnored private var heights: [Part: CGFloat] = [:]
 
   /// `height` is nil once the part is gone.
@@ -38,6 +39,8 @@ nonisolated enum RequestsHeight {
     if cap != self.cap { self.cap = cap }
     let cardCap = room.map(CardHeight.working)
     if cardCap != self.cardCap { self.cardCap = cardCap }
+    let askingCap = room.map(CardHeight.asking)
+    if askingCap != self.askingCap { self.askingCap = askingCap }
   }
 }
 

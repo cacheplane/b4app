@@ -34,14 +34,19 @@ import WorkspaceProtocol
       case .earlier(let earlier): return "+ \(earlier.text)"
       case .work(let entry): return "| \(entry.id)"
       case .doing(let doing): return "  \(doing.text)"
+      case .request(let request): return "! \(request.title)"
       }
     }
   }
 
-  private func request(_ kind: RuntimeRequestKind, state: RuntimeRequestState = .pending) -> RuntimeRequest {
-    RuntimeRequest(
-      id: "r1", nativeRequestId: "nr1", threadId: "t1", turnId: "t1", adapterGeneration: 1, kind: kind,
-      state: state, payload: [:], createdAt: F.began)
+  private func notes(_ card: WorkCard?) -> [String] {
+    (card?.rows ?? []).compactMap { if case .step(let step) = $0 { step.note } else { nil } }
+  }
+
+  private func request(
+    _ kind: RuntimeRequestKind, state: RuntimeRequestState = .pending, _ details: [String: JSONValue] = [:]
+  ) -> RuntimeRequest {
+    F.request(kind: kind, state: state, details)
   }
 
   @Test func everyStepIsALineWithTheCommandUnderTheCurrentOne() throws {
@@ -175,16 +180,99 @@ import WorkspaceProtocol
 
   @Test func theStepThatNeedsTheOwnerSaysSo() {
     let turn = F.turn("t1", .waitingForUser)
-    let approval = made([turn], F.working, requests: [request(.commandApproval)])
-    #expect(drawn(approval)[2] == "= Run the sync tests")
-    #expect(approval?.spoken == "Step 3 of 4, Run the sync tests, needs your approval")
-    // It waits, so its clock does not run.
-    guard case .doing(let doing)? = approval?.rows[3] else { Issue.record("no row"); return }
-    #expect(doing.startedAt == nil)
-    #expect(drawn(made([turn], F.working, requests: [request(.userQuestion)]))[2] == "? Run the sync tests")
-    #expect(drawn(made([turn], [F.user()], requests: [request(.toolPermission)])).first == "= Working")
+    let approval = made(
+      [turn], F.working, requests: [request(.commandApproval, ["itemId": "n-c3", "command": "swift test"])])
+    #expect(
+      drawn(approval) == [
+        "✓ Find the slow query", "✓ Add an index", "= Run the sync tests", "! Run a command",
+        ". Compare the timings",
+      ])
+    #expect(approval?.needsOwner == true && approval?.top == F.stepId(2))
+    #expect(
+      approval?.spoken == "Step 3 of 4, Run the sync tests, needs your approval. Run a command")
+    let asked = made([turn], F.working, requests: [F.question()])
+    #expect(drawn(asked)[2] == "? Run the sync tests")
+    // Without a plan its own words take the place of "Working".
+    let alone = made([turn], [F.user()], requests: [request(.toolPermission, ["toolName": "WebFetch"])])
+    #expect(drawn(alone) == ["= Read a page", "! Read a page"])
+    #expect(alone?.asked?.saysTitle == true)
+    guard case .request(let under)? = alone?.rows.last else { Issue.record("no request"); return }
+    #expect(!under.saysTitle)
     let answered = request(.commandApproval, state: .resolved)
     #expect(drawn(made([F.turn()], F.working, requests: [answered]))[2] == "* Run the sync tests")
+    // The runtime says that it waits before it says what for.
+    #expect(
+      drawn(made([turn], F.working)).prefix(4).suffix(2) == [
+        "? Run the sync tests", "  swift test --filter SyncTests",
+      ])
+    // Nothing can be answered with contact lost.
+    #expect(
+      made([F.turn("t1", .reconciling)], F.working, requests: [request(.commandApproval)])?.asked == nil)
+  }
+
+  @Test func aRequestOpensWhereItCameFrom() {
+    // Its command ran in the second step, though the third has begun.
+    let late = made(
+      [F.turn()], F.working, requests: [request(.commandApproval, ["itemId": "n-c2", "command": "ls"])])
+    #expect(
+      drawn(late).prefix(4) == [
+        "✓ Find the slow query", "= Add an index", "! Run a command", "* Run the sync tests",
+      ])
+    // One that names nothing opens in the current step.
+    #expect(
+      drawn(made([F.turn()], F.working, requests: [request(.commandApproval, ["command": "ls"])]))[2]
+        == "= Run the sync tests")
+
+    // An agent's, by its line, while the turn's own work goes on.
+    let items =
+      F.working + [
+        F.agent("a1", step: 2), F.runs("c9", "psql", status: "inProgress", parent: "a1"),
+      ]
+    let ask = request(.commandApproval, ["itemId": "n-c9", "command": "psql"])
+    #expect(
+      drawn(made([F.turn()], items, requests: [ask])).suffix(5) == [
+        "* Run the sync tests", "  swift test --filter SyncTests", ". Compare the timings",
+        "= Agent: check the hub's query", "! Run a command",
+      ])
+
+    // An agent of an earlier turn has a line of its own, by its name.
+    let old = [
+      F.user(), F.agent("a1"), F.runs("c9", "psql", status: "inProgress", parent: "a1"), F.says("reply"),
+      F.user("u2", turn: "t2"),
+    ]
+    let later = made([F.ended(openWork: 1), F.turn("t2")], old, requests: [ask])
+    #expect(drawn(later) == ["* Working", "= Agent: check the hub's query", "! Run a command"])
+    #expect(later?.top == "asks-r1")
+  }
+
+  @Test func severalComeOneAtATime() {
+    let first = F.request("r1", kind: .commandApproval, ["command": "ls"])
+    let second = F.request("r2", kind: .commandApproval, ["command": "pwd"], at: 5)
+    let card = made([F.turn()], F.working, requests: [second, first])
+    #expect(card?.asked?.id == "r1")
+    #expect(notes(card) == ["1 of 2"])
+    // One whose answer is kept waits for the others (D-352).
+    var kept = first
+    kept.payload = F.payload(kept.payload, with: [RuntimeRequest.answerKeptKey: true])
+    let next = made([F.turn()], F.working, requests: [kept, second])
+    #expect(next?.asked?.id == "r2" && notes(next) == ["2 of 2"])
+    #expect(notes(made([F.turn()], F.working, requests: [first])) == [])
+  }
+
+  @Test func aQuestionTheAgentDoesNotWaitOnHasItsOwnLine() {
+    let aside = F.aside()
+    let card = made([F.turn()], F.working, requests: [aside])
+    #expect(
+      drawn(card).suffix(3) == [". Compare the timings", "? Keep the old index?", "! Keep the old index?"])
+    // The outline stays light, and the card follows the work.
+    #expect(card?.needsOwner == false && card?.top == F.stepId(1))
+    // It outlives the turn.
+    let alone = made([F.ended()], F.finished, requests: [aside])
+    #expect(drawn(alone) == ["? Keep the old index?", "! Keep the old index?"])
+    #expect(alone?.turnId == nil && alone?.top == "asks-r9")
+    // With an approval open too, both are there and the approval leads.
+    let both = made([F.turn()], F.working, requests: [aside, request(.commandApproval, ["command": "ls"])])
+    #expect(both?.asked?.id == "r1" && both?.aside?.id == "r9" && both?.top == F.stepId(2))
   }
 
   @Test func anUnknownOutcomeStopsTheMarks() {
@@ -219,7 +307,24 @@ import WorkspaceProtocol
     #expect(WorkCard.holders(of: "c1", in: F.detail([F.ended()], F.finished)) == nil)
   }
 
+  @Test func aTickMovesNothing() throws {
+    let request = F.question(multi: true)
+    let plain = try #require(made([F.turn()], F.working, requests: [request]))
+    var progress = QuestionProgress()
+    progress.ticked = ["q0": [1]]
+    let ticked = try #require(
+      WorkCard.of(
+        F.detail([F.turn()], F.working, requests: [request]), asking: .init(progress: ["r1": progress])))
+    #expect(ticked != plain && ticked.motion == plain.motion)
+    var items = F.working
+    items[7] = F.runs("c3", "another command", status: "inProgress", step: 2)
+    #expect(made([F.turn()], items)?.motion == made([F.turn()], F.working)?.motion)
+    #expect(made([F.turn()], F.working)?.motion != plain.motion)
+  }
+
   @Test func theCardTakesHalfTheRoom() {
+    #expect(CardHeight.asking(room: 801) == 681)
+    #expect(CardHeight.asking(room: 100) == 76)
     #expect(CardHeight.working(room: 801) == 400)
     #expect(CardHeight.working(room: 60) == 76)
   }

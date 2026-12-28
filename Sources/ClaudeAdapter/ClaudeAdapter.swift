@@ -897,7 +897,7 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing, SessionD
       case .deny:
         line = try ClaudeStream.permissionResponse(
           requestId: ref.nativeRequestId, toolUseId: pending.toolUseId,
-          decision: .deny(message: "User declined", interrupt: false))
+          decision: .deny(message: Self.refusal(of: tool), interrupt: false))
       }
     case ("elicitation", _, .decline):
       line = try ClaudeStream.elicitationDecline(requestId: ref.nativeRequestId)
@@ -920,6 +920,14 @@ public actor ClaudeAdapter: AgentAdapter, LoginCapable, CommandListing, SessionD
       throw error
     }
     pendingRequests[ref.nativeRequestId] = nil
+  }
+
+  /// What Claude is told when the owner says no. A plan is not refused but unfinished: it reads these words, stays in
+  /// plan mode and asks what to change.
+  static func refusal(of tool: String?) -> String {
+    tool == "ExitPlanMode"
+      ? "The user wants to keep planning. Stay in plan mode, do not start the work, and ask what to change."
+      : "User declined"
   }
 
   /// A turn with no live process cannot still be running under this coordinator (D-016).
