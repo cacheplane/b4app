@@ -88,6 +88,29 @@ import WorkspaceStorage
     await rig.h.stop()
   }
 
+  /// A cleared plan, or a new one with nothing begun, has no current step: the old one is not kept.
+  @Test(arguments: [TaskList(steps: []), TaskList(steps: [.init(text: "Other", status: .pending)])])
+  func workAfterAPlanWithNoCurrentStepRecordsNone(_ list: TaskList) async throws {
+    let (rig, _) = try await Rig.make()
+    await rig.settle(
+      plan(rig, .inProgress, .pending),
+      item(rig, .toolStarted, "old", ["status": "inProgress"]),
+      item(rig, .toolStarted, "with", ["status": "inProgress"]),
+      rig.event(
+        .toolCompleted, turn: "n-1", item: "tasks:n-1",
+        payload: ["item": list.payload, "role": "tool", "type": "taskList", "sentTogether": ["with"]]),
+      item(rig, .toolStarted, "tool", ["status": "inProgress"]),
+      item(rig, .messageStarted, "message", type: "agentMessage", role: "assistant", ["text": ""]),
+      item(rig, .toolStarted, "thought", type: "thinking", role: "assistant", ["text": ""]))
+    #expect(try step(rig, "old") == Self.read)
+    for id in ["with", "tool", "message", "thought"] { #expect(try step(rig, id) == nil) }
+    // The next step to begin is followed as ever.
+    await rig.settle(
+      plan(rig, .completed, .inProgress), item(rig, .toolStarted, "next", ["status": "inProgress"]))
+    #expect(try step(rig, "next") == Self.write)
+    await rig.h.stop()
+  }
+
   @Test func anAgentsWorkFollowsTheCallThatStartedIt() async throws {
     let (rig, _) = try await Rig.make()
     await rig.settle(

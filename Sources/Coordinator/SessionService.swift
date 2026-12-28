@@ -2519,12 +2519,14 @@ public actor SessionService {
     return turn.flatMap { planSteps[$0.id] }
   }
 
-  /// The turn's plan changed: its next items go under the step it now gives. Returns the calls sent in the
-  /// same message as the change that were filed under the step before it, moved to the new one.
+  /// The turn's plan changed: its next items go under the step it now gives, or under none when it was
+  /// cleared or replaced by one with nothing begun. Returns the calls sent in the same message as the change
+  /// that were filed under the step before it, moved to where the next items go.
   private func followPlan(
     _ list: TaskList, turn: Turn?, sentTogether: JSONValue?, thread: ConversationThread
   ) throws -> [DisplayItem] {
-    guard let turn, let step = list.currentStep(after: planSteps[turn.id]) else { return [] }
+    guard let turn else { return [] }
+    let step = list.currentStep(after: planSteps[turn.id])
     planSteps[turn.id] = step
     return try (sentTogether?.arrayValue ?? []).compactMap(\.stringValue).compactMap { native in
       guard let item = try db.displayItem(threadId: thread.id, nativeItemId: native), item.turnId == turn.id,
@@ -2532,7 +2534,7 @@ public actor SessionService {
       else { return nil }
       return try db.updateDisplayItem(id: item.id) {
         var fields = $0.payload.objectValue ?? [:]
-        fields[PlanStep.payloadKey] = step.json
+        fields[PlanStep.payloadKey] = step?.json
         $0.payload = .object(fields)
       }
     }
