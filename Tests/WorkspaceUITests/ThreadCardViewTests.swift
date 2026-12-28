@@ -9,24 +9,23 @@
   /// The Mac's thread with its card and lines as they are drawn, behind the switch.
   @Suite(.serialized) @MainActor struct ThreadCardViewTests {
     typealias F = CardFixture
-    private static let columns = [WindowColumns.middleFloor, LLA.Metrics.column]
+    static let columns = [WindowColumns.middleFloor, LLA.Metrics.column]
 
-    private struct Live: View {
+    struct Live: View {
       let model: WorkspaceModel
       var body: some View {
         if let thread = model.detail?.thread { ThreadDetailView(model: model, thread: thread) }
       }
     }
 
-    private func model(
+    func model(
       _ turns: [Turn], _ items: [DisplayItem], requests: [RuntimeRequest] = [], card: Bool = true,
-      permission: String? = "acceptEdits"
+      permission: String? = "acceptEdits", transport: ScriptedTransport = ScriptedTransport()
     ) async throws -> WorkspaceModel {
       var thread = PhoneFixture.thread("t1", owner: nil)
       thread.connectionId = "claude-1"
       thread.model = "opus"
       thread.permission = permission
-      let transport = ScriptedTransport()
       let model = try await Phone.macModel(transport, threads: [thread])
       model.drawsThreadCard = card
       transport.setRead(
@@ -35,7 +34,7 @@
       return model
     }
 
-    private func screen(
+    func screen(
       _ model: WorkspaceModel, width: CGFloat = LLA.Metrics.column, height: CGFloat = 700
     ) async throws -> HostedScreen {
       let screen = HostedScreen(Live(model: model), size: CGSize(width: width, height: height))
@@ -44,14 +43,14 @@
     }
 
     /// From the view's top-left corner: the tree counts from the bottom.
-    private func frames(_ screen: HostedScreen, _ id: String) -> [CGRect] {
+    func frames(_ screen: HostedScreen, _ id: String) -> [CGRect] {
       let height = screen.window.host.bounds.height
       return screen.elements.filter { $0.identifier == id }.compactMap(\.frame).map {
         CGRect(x: $0.minX, y: height - $0.maxY, width: $0.width, height: $0.height)
       }
     }
 
-    private func frame(_ screen: HostedScreen, _ id: String) -> CGRect? { frames(screen, id).first }
+    func frame(_ screen: HostedScreen, _ id: String) -> CGRect? { frames(screen, id).first }
 
     @Test func theCardIsOverTheFieldWithARowAStep() async throws {
       let model = try await model([F.turn()], F.working)

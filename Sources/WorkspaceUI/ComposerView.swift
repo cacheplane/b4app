@@ -23,10 +23,14 @@ struct ComposerView: View {
   #else
     /// Which of the two pickers' choices wait for the next turn.
     private let nextTurn: NextTurn
+    /// What the thread waits on the owner for: the card says it, and the field may answer it.
+    private let pending: WorkCard.Pending
     @State private var fieldWidth: CGFloat = 0
     @State private var stopHold = StopHoldBox()
     /// Set when Stop's hold runs out, which draws the button again.
     @State private var stopHoldEnded: Date?
+    /// The same, for an answer that is typed.
+    @State private var answerHoldEnded: Date?
   #endif
   @FocusState private var focused: Bool
   /// The `/` completions for this thread.
@@ -62,6 +66,7 @@ struct ComposerView: View {
       activeTurn = detail.activeTurn
       openWork = detail.openWork
       nextTurn = NextTurn.of(detail.thread, items: detail.items, activeTurn: detail.activeTurn)
+      pending = WorkCard.Pending(detail)
       _slash = State(initialValue: SlashController(workspace: model, target: .thread(detail.thread.id)))
     }
   #endif
@@ -101,7 +106,39 @@ struct ComposerView: View {
   /// The active turn takes what is sent now.
   private var sendJoinsTurn: Bool { activeTurn.map { steers && Self.joins($0) } ?? false }
 
-  private var canSend: Bool { takesMessage && !model.busy && hasText }
+  private var canSend: Bool {
+    #if os(macOS)
+      if let asked = answered { return hasText && !isAnswerHeld && model.canRespond(requestId: asked.id) }
+    #endif
+    return takesMessage && !model.busy && hasText
+  }
+
+  #if os(macOS)
+    private var asked: CardRequest? { inView(pending.asked) }
+
+    private func inView(_ request: RuntimeRequest?) -> CardRequest? {
+      guard model.drawsThreadCard, let request else { return nil }
+      return CardRequest.of(request, item: nil, asking: model.asking(in: thread))
+    }
+
+    private var fieldAsk: FieldAsk {
+      FieldAsk.of(
+        asked: asked, aside: inView(pending.aside), asides: pending.asides.count, takesMessages: takesMessage)
+    }
+
+    /// The question came into view a moment ago: what is typed is no answer to it yet.
+    private var isAnswerHeld: Bool {
+      _ = answerHoldEnded
+      return model.draftRole.since.map { Date.now.timeIntervalSince($0) < AnswerHold.interval } ?? false
+    }
+
+    /// The request what is typed answers, if it does.
+    private var answered: CardRequest? {
+      let target = fieldAsk.target
+      guard model.draftRole.answers(target) else { return nil }
+      return [asked, inView(pending.aside)].compactMap { $0 }.first { $0.id == target?.requestId }
+    }
+  #endif
 
   /// The agent could take a message now.
   private var takesMessage: Bool {
@@ -162,7 +199,7 @@ struct ComposerView: View {
       } else {
         #if os(macOS)
           // A hidden question's button, over the field: nothing is under it.
-          if model.isQuestionCardHidden(threadId: thread.id) {
+          if !model.drawsThreadCard, model.isQuestionCardHidden(threadId: thread.id) {
             QuestionChip(model: model, threadId: thread.id)
           }
         #endif
@@ -210,6 +247,20 @@ struct ComposerView: View {
     .frame(maxWidth: .infinity)
     .onChange(of: frozenDraft ?? model.composerText) { old, new in slash.textChanged(from: old, to: new) }
     .onChange(of: thread.id, initial: true) { _, id in slash.target = .thread(id) }
+    #if os(macOS)
+      .onChange(of: DraftKey(target: fieldAsk.target, hasText: hasText), initial: true) { old, key in
+        // The same twice is this field appearing: what it holds then was not typed for the question here, though
+        // it may have been before the thread was left.
+        if old == key { model.draftRole = DraftRole() }
+        model.draftRole.note(key.target, hasText: key.hasText)
+      }
+      .task(id: model.draftRole.since) {
+        guard let since = model.draftRole.since else { return }
+        let left = AnswerHold.interval - Date.now.timeIntervalSince(since)
+        try? await Task.sleep(for: .seconds(max(0, left)))
+        if !Task.isCancelled { answerHoldEnded = since }
+      }
+    #endif
     // The palette closed, a command finished, or a menu under the field took a choice: writing resumes
     // where it was.
     .task(id: model.composerFocusRequest) {
@@ -225,6 +276,13 @@ struct ComposerView: View {
     }
   }
 
+  #if os(macOS)
+    private struct DraftKey: Equatable {
+      var target: FieldAsk.Target?
+      var hasText: Bool
+    }
+  #endif
+
   /// Pick the selected completion; a pick may clear the token from the draft or put the slash back.
   private func chooseSlash() {
     Task {
@@ -234,7 +292,12 @@ struct ComposerView: View {
         // A runtime command is a message. While a turn runs it waits in the draft, never a stop, and
         // never joins the turn: a runtime refuses a command mid-turn.
         model.composerText = text
-        if canSend, activeTurn == nil { await model.send() } else { model.composerText = text + " " }
+        if canSend, activeTurn == nil {
+          await model.send()
+        } else {
+          model.composerText = text + " "
+          model.draftRole.putBack()
+        }
       case nil: break
       }
     }
@@ -268,7 +331,7 @@ struct ComposerView: View {
   private var placeholder: String {
     if let reason = unreachable { return reason }
     #if os(macOS)
-      return "Message"
+      return fieldAsk.placeholder
     #else
       return model.connection(id: thread.connectionId).map { "Message \($0.label)" } ?? "Message"
     #endif
@@ -289,7 +352,7 @@ struct ComposerView: View {
     @ViewBuilder private var fieldButton: some View {
       let button = FieldButton.of(
         FieldButton.Input(
-          hasText: hasText, takesMessage: takesMessage, busy: model.busy,
+          hasText: hasText, takesMessage: takesMessage || answered != nil, busy: model.busy,
           sending: model.sendingThreadId == thread.id, works: activeTurn != nil || openWork > 0,
           canStop: canStop))
       // Read here, so that the button is drawn again when the hold ends.
@@ -353,6 +416,12 @@ struct ComposerView: View {
 
   private func send() {
     guard frozenDraft == nil else { return }
+    #if os(macOS)
+      if let asked = answered, let question = asked.question {
+        Task { await model.giveTyped(question, requestId: asked.id) }
+        return
+      }
+    #endif
     Task { await model.send() }
   }
 

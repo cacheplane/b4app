@@ -663,6 +663,7 @@ extension WorkspaceModel {
         newThreadFocusRequest += 1
       } else {
         composerText = text
+        draftRole.putBack()
       }
       return .completed("Moved to the draft. Nothing was sent.")
     case (.draftEnvironment, _):

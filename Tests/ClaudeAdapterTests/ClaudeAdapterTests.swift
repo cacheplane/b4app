@@ -134,6 +134,13 @@ private let clean = ["PATH": "/usr/bin"]
     )
   }
 
+  /// Checked live on 2.1.358: Claude reads these words, and stays in plan mode when they ask it to.
+  @Test func aPlanThatIsNotApprovedIsPlannedFurther() {
+    #expect(ClaudeAdapter.refusal(of: "ExitPlanMode").contains("keep planning"))
+    #expect(ClaudeAdapter.refusal(of: "Bash") == "User declined")
+    #expect(ClaudeAdapter.refusal(of: nil) == "User declined")
+  }
+
   @Test func decodesCanUseToolAndEncodesDecisions() throws {
     let line =
       #"{"type":"control_request","request_id":"abc","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"toolu_1"}}"#

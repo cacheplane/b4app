@@ -122,6 +122,49 @@ enum CardFixture {
     DenseTranscript.entries(items: numbered(items), turns: turns, open: open, form: .card)
   }
 
+  static func request(
+    _ id: String = "r1", kind: RuntimeRequestKind, turn: String? = "t1",
+    state: RuntimeRequestState = .pending,
+    _ details: [String: JSONValue], at: Int = 0
+  ) -> RuntimeRequest {
+    RuntimeRequest(
+      id: id, nativeRequestId: "n-\(id)", threadId: "t1", turnId: turn, adapterGeneration: 1, kind: kind,
+      state: state, payload: ["answerable": true, "request": .object(details)], createdAt: time(at))
+  }
+
+  /// A question the agent waits on, with two choices.
+  static func question(
+    _ id: String = "r1", multi: Bool = false, more: [JSONValue] = [], item: String? = nil
+  ) -> RuntimeRequest {
+    let first: JSONValue = [
+      "id": "q0", "question": "Keep the old index?", "multiSelect": .bool(multi),
+      "options": [
+        ["label": "Remove it", "description": "The new index covers every query that used it."],
+        [
+          "label": "Keep it for one release",
+          "description": "Safer to roll back. Writes stay a little slower.",
+        ],
+      ],
+    ]
+    var details: [String: JSONValue] = ["questions": .array([first] + more)]
+    if let item { details["toolUseId"] = .string("n-\(item)") }
+    return request(id, kind: .userQuestion, details)
+  }
+
+  /// One of Codex's that it does not wait on.
+  static func aside(_ id: String = "r9", turn: String = "t1") -> RuntimeRequest {
+    request(
+      id, kind: .userQuestion, turn: turn,
+      [
+        "async": true, "itemId": "n-m1",
+        "questions": [["id": "q0", "title": "Keep the old index?", "options": ["Remove it", "Keep it"]]],
+      ])
+  }
+
+  static func payload(_ payload: JSONValue, with more: [String: JSONValue]) -> JSONValue {
+    .object((payload.objectValue ?? [:]).merging(more) { $1 })
+  }
+
   static func ids(_ entries: [DenseTranscript.Entry]) -> [String] { entries.map(\.id) }
   static func stepId(_ index: Int, turn: String = "t1") -> String { "plan-\(turn)-\(steps[index])#1" }
 

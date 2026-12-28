@@ -10,6 +10,11 @@ nonisolated enum CardHeight {
   static func working(room: CGFloat) -> CGFloat {
     max(2 * CardMetrics.vertical + 2 * CardMetrics.row, (room / 2).rounded(.down))
   }
+
+  /// While it waits for the owner: all of it but what the transcript keeps.
+  static func asking(room: CGFloat) -> CGFloat {
+    max(working(room: room), room - RequestsHeight.transcriptLeast)
+  }
 }
 
 #if os(macOS)
@@ -20,21 +25,58 @@ nonisolated enum CardHeight {
     @Environment(\.requestsRoom) private var room
     /// The steps, agents and commands that are open, for the turn named.
     @State private var folds = CardFolds()
+    @State private var hold = AnswerHoldBox(interval: AnswerHold.interval)
+    /// The change whose hold has run out: set only to draw the card again with its buttons live.
+    @State private var holdEnded: Date?
+
+    /// Its answers wait for a moment whenever something moves them (`AnswerHold`).
+    private func held(_ card: WorkCard) -> Bool {
+      _ = holdEnded
+      hold.note(
+        .threadCard(
+          card.motion,
+          answers: [card.asked, card.aside].map {
+            $0.flatMap { model.shownAnswerState(requestId: $0.id)?.label }
+          },
+          error: model.lastError))
+      return hold.holds
+    }
+
+    /// The moment an Agent Protocol prompt in view runs out.
+    private var expiry: Date? {
+      detail.requests.lazy.filter { $0.state == .pending }.compactMap {
+        $0.payload["expiresAt"]?.stringValue.flatMap(Timestamp.date)
+      }.filter { $0 > .now }.min()
+    }
+    @State private var expired: Date?
 
     var body: some View {
       let id = detail.thread.id
+      let _ = expired
       Group {
         if let card = WorkCard.of(
-          detail, isSending: model.sendingThreadId == id, open: folds.open(in: detail))
+          detail, isSending: model.sendingThreadId == id, open: folds.open(in: detail),
+          asking: model.asking(in: detail.thread))
         {
-          CardBox(card: card, folds: folds, streams: model.streams, most: room?.cardCap)
-            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { room?.measured(.card, $0) }
-            .onDisappear { room?.measured(.card, nil) }
-            .padding(.horizontal, LLA.Metrics.margin)
-            .padding(.top, LLA.Space.s)
-            .frame(maxWidth: LLA.Metrics.column)
-            .frame(maxWidth: .infinity)
+          CardBox(
+            card: card, folds: folds, model: model, requests: detail.requests,
+            most: card.needsOwner || card.aside != nil && card.rows.count == 2
+              ? room?.askingCap : room?.cardCap
+          )
+          .environment(\.answersHeld, held(card))
+          .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { room?.measured(.card, $0) }
+          .onDisappear { room?.measured(.card, nil) }
+          .padding(.horizontal, LLA.Metrics.margin)
+          .padding(.top, LLA.Space.s)
+          .frame(maxWidth: LLA.Metrics.column)
+          .frame(maxWidth: .infinity)
         }
+      }
+      .redraws(atEndOf: hold, ended: $holdEnded)
+      .task(id: expiry) {
+        guard let expiry else { return }
+        try? await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow) + 0.05))
+        if !Task.isCancelled { expired = expiry }
       }
       // A background task's "Show in Transcript", for work the card holds.
       .onChange(of: model.transcriptReveal) { _, request in
@@ -69,12 +111,16 @@ nonisolated enum CardHeight {
       turnId = turn.id
       target = itemId
     }
+
+    /// The row has been brought into view: the card follows the work again.
+    func reached() { target = nil }
   }
 
   private struct CardBox: View {
     let card: WorkCard
     let folds: CardFolds
-    let streams: MessageStreamStore
+    let model: WorkspaceModel
+    let requests: [RuntimeRequest]
     let most: CGFloat?
 
     var body: some View {
@@ -83,30 +129,44 @@ nonisolated enum CardHeight {
         SharedRoom(most: most, least: most) {
           ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-              ForEach(card.rows) { row in CardRow(row: row, card: card, folds: folds, streams: streams) }
+              ForEach(card.rows) { row in
+                CardRow(row: row, card: card, folds: folds, model: model, requests: requests)
+              }
             }
             .scrollTargetLayout()
             .padding(.vertical, CardMetrics.vertical)
             .padding(.horizontal, CardMetrics.padding)
           }
           .scrollBounceBehavior(.basedOnSize)
-          .scrollTargetBehavior(.viewAligned)
+          // A request is as tall as what it asks, so nothing pulls it to an edge.
+          .scrollTargetBehavior(CardScroll(rests: !card.needsOwner))
+        }
+        .onChange(of: card.needsOwner ? card.asked?.id : nil, initial: true) { _, asked in
+          // It comes into view from its step down, whatever is open.
+          if asked != nil, let top = card.top { proxy.scrollTo(top, anchor: .top) }
         }
         .onChange(of: card.top, initial: true) { _, top in
           // What the owner has opened is theirs to read.
-          if let top, folds.target == nil, !card.isOpened { proxy.scrollTo(top, anchor: .top) }
+          if let top, folds.target == nil, !card.isOpened, card.aside == nil {
+            proxy.scrollTo(top, anchor: .top)
+          }
+        }
+        .onChange(of: card.needsOwner ? nil : card.aside?.id, initial: true) { _, aside in
+          // A question has the last row, which a long plan would leave under the card's edge.
+          if let aside { proxy.scrollTo(WorkCard.askId(aside), anchor: .top) }
         }
         .onChange(of: folds.target) { _, target in
           guard let target else { return }
           Task { @MainActor in
             await Task.yield()
             proxy.scrollTo(target, anchor: .center)
+            folds.reached()
           }
         }
       }
       .background(LLA.Color.bg)
       .clipShape(shape)
-      .overlay { shape.strokeBorder(LLA.Color.rule) }
+      .overlay { shape.strokeBorder(card.needsOwner ? LLA.Color.ink : LLA.Color.rule) }
       .accessibilityElement(children: .contain)
       .accessibilityLabel(card.spoken)
       .accessibilityIdentifier("thread-card")
@@ -118,11 +178,21 @@ nonisolated enum CardHeight {
     }
   }
 
+  /// Rests on whole rows while the card only shows work.
+  private struct CardScroll: ScrollTargetBehavior {
+    let rests: Bool
+
+    func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
+      if rests { ViewAlignedScrollTargetBehavior().updateTarget(&target, context: context) }
+    }
+  }
+
   private struct CardRow: View {
     let row: WorkCard.Row
     let card: WorkCard
     let folds: CardFolds
-    let streams: MessageStreamStore
+    let model: WorkspaceModel
+    let requests: [RuntimeRequest]
 
     private func toggle(_ id: String) { folds.toggle(id, turnId: card.turnId) }
 
@@ -130,15 +200,16 @@ nonisolated enum CardHeight {
       switch row {
       case .step(let step):
         CardStepRow(
-          text: step.text, mark: CardMarkView(mark: step.mark), weight: step.weight, canOpen: step.canOpen,
-          open: card.isOpen(step.id), toggle: { toggle(step.id) }
+          text: step.text, mark: CardMarkView(mark: step.mark), weight: step.weight, note: step.note,
+          isWhole: step.isWhole, canOpen: step.canOpen, open: card.isOpen(step.id),
+          toggle: { toggle(step.id) }
         )
         .accessibilityLabel(step.spoken)
         .accessibilityIdentifier("card-step")
       case .earlier(let earlier):
         EarlierRow(earlier: earlier, open: card.isOpen(earlier.id)) { toggle(earlier.id) }.stepIndent(1)
       case .work(.step(let row)):
-        StepRowView(row: row, streams: streams, open: card.isOpen(row.id)) { toggle(row.id) }
+        StepRowView(row: row, streams: model.streams, open: card.isOpen(row.id)) { toggle(row.id) }
       case .work(.output(let row)):
         AgentOutputRow(row: row)
       case .work:
@@ -146,6 +217,10 @@ nonisolated enum CardHeight {
         EmptyView()
       case .doing(let doing):
         CardDoingRow(doing: doing)
+      case .request(let request):
+        CardRequestRow(
+          model: model, request: request, source: requests.first { $0.id == request.id }, card: card,
+          toggle: toggle)
       }
     }
   }

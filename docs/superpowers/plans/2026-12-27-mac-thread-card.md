@@ -83,6 +83,19 @@ With the switch on, the docked approvals and questions, the notices, the header 
 
 **Tests:** `TurnLineTests` and `WorkCardTests` (the tables, without views), `ThreadCardViewTests` (hosted: rows, opening, scrolling, half the room, the switch off; pictures with `B4APP_SNAPSHOT_DIR`).
 
+### Pull request 5: approvals and questions
+
+- `CardRequest.of(_:item:in:)`: what one request asks, in full, and what answers it. `FileChange` counts what files would change, from Codex's item, an older Codex's request or the input of Claude's edits.
+- `WorkCard.Pending` picks the request in view; `Builder.place` says which row it opens in.
+- `QuestionProgress` (on the model, by request id) carries a request's answers from one question to the next. `WorkspaceModel.give` and `giveTyped` send them.
+- `FieldAsk` says what the field asks for and which question what is typed answers; `DraftRole` keeps a draft from before the question a message.
+- `CardRequestRow` draws it. `CardHeight.asking` lets the card take all but the transcript's 120 pt. `AnswerHold.Watched.threadCard` holds the answers when something moves them.
+- `ClaudeAdapter.refusal(of:)`: what Claude hears when a plan is not approved.
+
+With the switch on, the docked approvals, the floating question card and its chip are not drawn. The sidebar's cards and popovers, and the iPhone, answer as before.
+
+**Tests:** `CardRequestTests`, the request half of `WorkCardTests`, `CardRequestViewTests` (pressed and typed).
+
 ## Pull request 8: on for everyone
 
 The switch, the Mac's header, badge, turn note, running line, docked cards and floating question card go in one change.

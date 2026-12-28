@@ -315,6 +315,8 @@ struct AnswerHold {
     /// way or refused, the continuity banner and the error over the field.
     case docked(
       _ requests: [RuntimeRequest], answers: [String?], continuity: ThreadContinuity, error: String?)
+    /// The Mac thread's card, and what stands between it and the field.
+    case threadCard(WorkCard.Motion, answers: [String?], error: String?)
 
     /// What a popover's content gives the hold.
     static func popover(threadId: String, content: PopoverContent, refusal: String?) -> Watched {

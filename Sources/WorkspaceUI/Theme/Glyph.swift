@@ -24,6 +24,7 @@ public nonisolated enum Glyph: String, CaseIterable, Sendable {
   case send, choose
   case stop, abandonTurn, checkAgain
   case question, showQuestion, hideQuestion, optionChosen, optionNotChosen
+  case optionTicked, optionNotTicked
   case taskDone, taskNotDone
 
   // MARK: Background tasks and servers
@@ -86,6 +87,8 @@ public nonisolated enum Glyph: String, CaseIterable, Sendable {
     case .hideQuestion: "chevron.down"
     case .optionChosen: "largecircle.fill.circle"
     case .optionNotChosen: "circle"
+    case .optionTicked: "checkmark.square.fill"
+    case .optionNotTicked: "square"
     case .taskDone: "checkmark.square"
     case .taskNotDone: "square"
 
