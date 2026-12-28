@@ -123,6 +123,8 @@ struct TranscriptView: View {
   var sent = 0
   /// A background task's "Show in Transcript": the step to scroll to, once, per `serial`.
   var reveal: TranscriptReveal? = nil
+  /// The Mac's thread, whose card holds the work; nil draws a line over each reply.
+  let card: CardTranscript?
   let previewLimit: Int?
   /// Each compact page owns its settled Markdown cache. A role change
   /// transfers pacing, without invalidating every settled message row.
@@ -136,8 +138,9 @@ struct TranscriptView: View {
     detail: ThreadDetail, streams: MessageStreamStore, pending: PendingSend? = nil,
     pendingStatus: String? = nil, sent: Int = 0, reveal: TranscriptReveal? = nil,
     folds: TranscriptFolds = TranscriptFolds(), previewLimit: Int? = nil,
-    settledStreams: MessageStreamStore? = nil
+    settledStreams: MessageStreamStore? = nil, card: CardTranscript? = nil
   ) {
+    self.card = card
     self.settledStreams = settledStreams
     self.previewLimit = previewLimit
     self.reveal = reveal
@@ -172,7 +175,8 @@ struct TranscriptView: View {
       ScrollView {
         TranscriptContent(
           detail: detail, streams: rowStreams, pending: pending, pendingStatus: pendingStatus,
-          folds: folds, previewLimit: previewLimit
+          folds: folds, previewLimit: previewLimit, card: card,
+          lineOpened: { group, place in show(group, at: place, proxy: proxy) }
         )
         .background {
           // A mounted page can trade its preview store for the live one.
@@ -277,16 +281,23 @@ struct TranscriptView: View {
   private func reveal(_ request: TranscriptReveal, proxy: ScrollViewProxy) {
     guard
       let target = DenseTranscript.reveal(
-        itemId: request.itemId, items: detail.items, turns: detail.turns)
+        itemId: request.itemId, items: detail.items, turns: detail.turns, form: card.form)
     else { return }
     let entries = DenseTranscript.entries(
-      items: detail.items, turns: detail.turns, open: folds.open.union(target.groups))
+      items: detail.items, turns: detail.turns, open: folds.open.union(target.groups), form: card.form)
     folds.reveal(target, in: entries)
     // The row exists once the opened rows have been laid out.
     Task { @MainActor in
       await Task.yield()
       proxy.scrollTo(target.rowId, anchor: .center)
     }
+  }
+
+  /// A line was opened, and stands at `place` with what it shows: the view moves just enough to show that,
+  /// and no further than the line at its top.
+  private func show(_ group: String, at place: TranscriptContent.OpenedLine, proxy: ScrollViewProxy) {
+    guard place.end > place.room else { return }
+    proxy.scrollTo(TranscriptContent.runId(group), anchor: place.height > place.room ? .top : .bottom)
   }
 
   /// Keeps the end in view as the thread grows, unless an opened turn or a reader who scrolled back
@@ -328,6 +339,21 @@ struct TranscriptContent: View {
   var pendingStatus: String? = nil
   let folds: TranscriptFolds
   var previewLimit: Int? = nil
+  var card: CardTranscript? = nil
+  /// A line in the card's form was opened: its group, and where it is in the view with what it shows.
+  var lineOpened: (String, OpenedLine) -> Void = { _, _ in }
+  /// The line pressed open, until its rows have been laid out.
+  @State private var opening: String?
+
+  /// How tall an opened line is with what it shows, where that ends in the view, and how tall the view is.
+  nonisolated struct OpenedLine: Equatable {
+    var height: CGFloat
+    var end: CGFloat
+    var room: CGFloat
+  }
+
+  static func runId(_ group: String) -> String { "run-\(group)" }
+
   var body: some View {
     // Not a lazy stack. A lazy stack sizes rows it has not laid out by estimate, and with the bottom
     // edge pinned it kept that estimate: a thread whose first reply was several windows tall opened
@@ -343,7 +369,7 @@ struct TranscriptContent: View {
     DenseTranscript.window(
       DenseTranscript.entries(
         items: detail.items, turns: detail.turns, open: folds.open,
-        tasks: detail.backgroundTasks),
+        tasks: detail.backgroundTasks, form: card.form),
       shown: previewLimit ?? folds.shown)
   }
 
@@ -361,8 +387,28 @@ struct TranscriptContent: View {
     }
     // A line and the step rows under it are one child of the column, so they stand close.
     ForEach(DenseTranscript.runs(window.entries), id: \.first?.id) { run in
-      VStack(alignment: .leading, spacing: 0) {
+      let rows = VStack(alignment: .leading, spacing: 0) {
         ForEach(run) { entry in self.entry(entry) }
+      }
+      if case .turnLine(let line)? = run.first {
+        rows
+          .onGeometryChange(
+            for: OpenedLine?.self,
+            of: { [opening] geometry in
+              guard opening == line.group, let room = geometry.bounds(of: .scrollView)?.height else {
+                return nil
+              }
+              return OpenedLine(
+                height: geometry.size.height, end: geometry.frame(in: .scrollView).maxY, room: room)
+            }
+          ) { place in
+            guard let place, opening == line.group else { return }
+            opening = nil
+            lineOpened(line.group, place)
+          }
+          .id(Self.runId(line.group))
+      } else {
+        rows
       }
     }
     if let pending {
@@ -399,6 +445,28 @@ struct TranscriptContent: View {
       TurnNoteRow(turn: turn, detail: detail).id(entry.id)
     case .output(let row):
       AgentOutputRow(row: row).id(entry.id)
+    case .turnLine(let line):
+      let open = folds.open.contains(line.group)
+      TurnLineRow(line: line, resets: card?.resets(for: line), open: open) {
+        opening = open ? nil : line.group
+        folds.toggle(line.group)
+      }
+      .id(entry.id)
+    case .cause(_, let cause):
+      Text(cause.sentence(agent: card?.agent ?? "The agent"))
+        .llaSmallMuted()
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.vertical, LLA.Space.xs)
+        .stepIndent(1)
+        .id(entry.id)
+    case .planStep(let row):
+      PlanStepRow(row: row, open: folds.open.contains(row.id)) { folds.toggle(row.id) }
+        .stepIndent(1)
+        .id(entry.id)
+    case .earlier(let earlier):
+      EarlierRow(earlier: earlier, open: folds.open.contains(earlier.id)) { folds.toggle(earlier.id) }
+        .stepIndent(1)
+        .id(entry.id)
     }
   }
 }

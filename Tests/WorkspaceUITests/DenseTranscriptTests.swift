@@ -715,7 +715,7 @@ import WorkspaceProtocol
       switch entry {
       case .item(let item): return item.id
       case .step(let row): return row.id
-      case .line, .note, .output: return nil
+      case .line, .note, .output, .turnLine, .cause, .planStep, .earlier: return nil
       }
     }
     #expect(drawn.sorted() == items.map(\.id).sorted())
@@ -1383,7 +1383,7 @@ import WorkspaceProtocol
       switch entry {
       case .item(let item): return item.id
       case .step(let row): return row.id
-      case .line, .note, .output: return nil
+      case .line, .note, .output, .turnLine, .cause, .planStep, .earlier: return nil
       }
     }
     #expect(drawn.sorted() == items.map(\.id).sorted())

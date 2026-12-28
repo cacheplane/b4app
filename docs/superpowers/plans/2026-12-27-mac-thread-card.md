@@ -69,6 +69,20 @@ The step of every tool item, message and thought of a turn with a plan, and why 
 
 `WorkspaceModel.drawsThreadCard`, off unless the Mac app turns it on (local builds, or `B4APP_THREAD_CARD`). First working and the line; then approvals and questions; then problems; then motion, accessibility and the pictures of every state. Each adds its own section here as it starts.
 
+### Pull request 4: working, and the line
+
+New files in `Sources/WorkspaceUI/ThreadCard/`, the first four without SwiftUI views:
+
+- `TurnPlan`: a turn's plan with the work filed under its steps, for the card and the line alike. Steps that an earlier turn finished and this one did not touch are left out.
+- `WorkCard.of(_:isSending:open:)`: the card's rows. `WorkCard.turn(in:)` is the one rule for which turn the card holds; the transcript leaves that turn's work out by it.
+- `TurnLine` and `DenseTranscript.cardLayout`: an ended turn as its messages, its reply, its line and what that opens to. `DenseTranscript.Form` picks it; every caller that names no form keeps today's.
+- `CardTranscript`: what the lines need beyond their turns (the agent's name, when a usage limit ends), and `ThreadCardSwitch`.
+- `TurnLineRow`, `ThreadCardView`: the views.
+
+With the switch on, the docked approvals and questions, the notices, the header and the buttons for an unknown outcome stay. The note about a running turn goes, since the card says it. Changes are not animated until pull request 7.
+
+**Tests:** `TurnLineTests` and `WorkCardTests` (the tables, without views), `ThreadCardViewTests` (hosted: rows, opening, scrolling, half the room, the switch off; pictures with `B4APP_SNAPSHOT_DIR`).
+
 ## Pull request 8: on for everyone
 
 The switch, the Mac's header, badge, turn note, running line, docked cards and floating question card go in one change.

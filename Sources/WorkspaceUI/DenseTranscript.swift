@@ -18,6 +18,14 @@ enum DenseTranscript {
     case note(Turn)
     /// An opened agent's own result, after its children: the call's output, drawn as a step's is.
     case output(StepRow)
+    /// An ended turn's line in the card's form, under its reply.
+    case turnLine(TurnLine)
+    /// Why the turn failed, first under its opened line.
+    case cause(group: String, TurnFailure)
+    /// A step of the plan under an opened line.
+    case planStep(PlanRow)
+    /// "18 earlier": the work a list without steps leaves out.
+    case earlier(Earlier)
 
     var id: String {
       switch self {
@@ -26,6 +34,10 @@ enum DenseTranscript {
       case .step(let row): return row.id
       case .note(let turn): return "note-\(turn.id)"
       case .output(let row): return "output-\(row.id)"
+      case .turnLine(let line): return "steps-\(line.group)"
+      case .cause(let group, _): return "cause-\(group)"
+      case .planStep(let row): return row.id
+      case .earlier(let earlier): return earlier.id
       }
     }
   }
@@ -177,7 +189,7 @@ enum DenseTranscript {
   }
 
   /// The items a thread draws: a task list with no steps (a plan the agent emptied) is not one.
-  private static func drawn(_ items: [DisplayItem]) -> [DisplayItem] {
+  static func drawn(_ items: [DisplayItem]) -> [DisplayItem] {
     items.filter { $0.type != TaskList.itemType || !($0.payload["steps"]?.arrayValue ?? []).isEmpty }
   }
 
@@ -195,9 +207,9 @@ enum DenseTranscript {
   #endif
 
   /// `open` holds the groups whose lines are open and the ids of the step rows that are open; an agent's
-  /// row draws its children only while its id is there.
+  /// row draws its children only while its id is there, and in the card's form a plan's step its work.
   static func entries(
-    items: [DisplayItem], turns: [Turn], open: Set<String>, tasks: [BackgroundTask] = []
+    items: [DisplayItem], turns: [Turn], open: Set<String>, tasks: [BackgroundTask] = [], form: Form = .line
   ) -> [Entry] {
     #if DEBUG
       countProjection(items)
@@ -241,12 +253,23 @@ enum DenseTranscript {
     }
     var result: [Entry] = []
     var nextGroup = groupOrder.makeIterator()
+    let inCard = form == .card ? WorkCard.turn(in: turns)?.id : nil
+    // The plan the turns before a group left, for a runtime that keeps one for its whole session.
+    var earlier: TaskList?
     for slot in layoutOrder {
       if let slot {
         result.append(slot)
       } else if let key = nextGroup.next() {
-        result += layout(
-          key: key, items: members[key] ?? [], turn: known[key], isOpen: open.contains(key), rows: rows)
+        let group = members[key] ?? []
+        switch form {
+        case .line:
+          result += layout(key: key, items: group, turn: known[key], isOpen: open.contains(key), rows: rows)
+        case .card:
+          result += cardLayout(
+            key: key, items: group, turn: known[key], inCard: key == inCard, open: open, rows: rows,
+            earlier: earlier)
+          earlier = plan(of: group) ?? earlier
+        }
       }
     }
 
@@ -254,6 +277,12 @@ enum DenseTranscript {
     // A turn with no items here: a running one (begun on another device, its message not here yet)
     // has its line from the moment it exists; a failed or stopped one, its note.
     for turn in turns where !drawn.contains(turn.id) {
+      if form == .card {
+        guard turn.id != inCard else { continue }
+        result += cardLayout(
+          key: turn.id, items: [], turn: turn, inCard: false, open: open, rows: rows, earlier: nil)
+        continue
+      }
       if runningStatuses.contains(turn.status) {
         result.append(.line(activityLine(key: turn.id, folded: [], turn: turn, tree: tree)))
       }
@@ -306,7 +335,7 @@ enum DenseTranscript {
 
   /// The group each item belongs to, in the order given: its turn, a history group opened by a
   /// turnless user message, or the group of the item before it; nil before any group.
-  private static func groupKeys(_ items: [DisplayItem]) -> [String?] {
+  static func groupKeys(_ items: [DisplayItem]) -> [String?] {
     var current: String?
     return items.map { item in
       if let turnId = item.turnId {
@@ -318,7 +347,7 @@ enum DenseTranscript {
     }
   }
 
-  private static let runningStatuses: Set<TurnStatus> = [.submitting, .running, .waitingForUser, .stopping]
+  static let runningStatuses: Set<TurnStatus> = [.submitting, .running, .waitingForUser, .stopping]
 
   /// Work that is still running past its turn: an agent (`payload.agent`, whatever its type) whose status
   /// is `inProgress`; a background shell is a task row, not open work.
@@ -350,43 +379,13 @@ enum DenseTranscript {
     let users = shown.filter { $0.role == .user }
     let systems = shown.filter { $0.role == .system }
     let rest = shown.filter { $0.role != .user && $0.role != .system }
-    // A sub-agent's item whose call is not here (`Tree` left it at the top level) is still folded work:
-    // never the answer and never drawn after the line.
-    func isSubAgents(_ item: DisplayItem) -> Bool { item.payload["parentNativeItemId"]?.stringValue != nil }
-    func isMessage(_ item: DisplayItem) -> Bool {
-      item.role == .assistant && item.type == "agentMessage" && !isSubAgents(item)
-    }
-    // A message with no text is never the answer: it would stand after the line as an empty row.
-    func hasText(_ item: DisplayItem) -> Bool {
-      !(item.payload["text"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
     // The messages the closed group draws after its line.
     var visible: [DisplayItem]
     if running {
       // A running turn's plan is drawn as its messages are: it says what the agent is doing.
-      visible = rest.filter { isMessage($0) || ($0.type == TaskList.itemType && !isSubAgents($0)) }
+      visible = rest.filter { isReply($0) || ($0.type == TaskList.itemType && !isSubAgents($0)) }
     } else {
-      // Ended: a Codex turn with a final answer in words is read by phase, and every other turn by
-      // position, as before. Partial answers, and final answers before the last, are drawn too, all in
-      // sequence order, as the opened group draws them: one sent after the answer stays below it.
-      let worded = rest.filter { isMessage($0) && hasText($0) }
-      let answer: DisplayItem?
-      if let final = worded.last(where: { phase(of: $0) == .finalAnswer }) {
-        answer = final
-      } else if let last = worded.last,
-        !rest.drop(while: { $0.id != last.id }).contains(where: isCountedStep)
-      {
-        answer = last
-      } else {
-        answer = nil
-      }
-      visible = worded.filter {
-        $0.id == answer?.id || [.partialAnswer, .finalAnswer].contains(phase(of: $0))
-          || ($0.id.hasPrefix("protocol.v1.")
-            && ($0.payload["partial"]?.boolValue == true
-              || $0.payload["effectsUncertain"]?.boolValue == true))
-      }
+      visible = replies(in: rest)
     }
     let shownIds = Set(visible.map(\.id))
     let folded = rest.filter { !shownIds.contains($0.id) }
@@ -424,6 +423,48 @@ enum DenseTranscript {
     return entries
   }
 
+  /// A sub-agent's item whose call is not here (`Tree` left it at the top level) is still folded work:
+  /// never the answer and never drawn after the line.
+  private static func isSubAgents(_ item: DisplayItem) -> Bool {
+    item.payload["parentNativeItemId"]?.stringValue != nil
+  }
+
+  /// A message of the turn's own agent.
+  static func isReply(_ item: DisplayItem) -> Bool {
+    item.role == .assistant && item.type == "agentMessage" && !isSubAgents(item)
+  }
+
+  /// The messages an ended group leaves in view, of `rest` (what is neither the owner's nor the system's). A
+  /// Codex turn with a final answer in words is read by phase, and every other turn by position. Partial
+  /// answers, and final answers before the last, are drawn too, all in sequence order, as the opened group
+  /// draws them: one sent after the answer stays below it. `orLast`: with no answer, the last message stands
+  /// for one.
+  static func replies(in rest: [DisplayItem], orLast: Bool = false) -> [DisplayItem] {
+    // A message with no text is never the answer: it would stand after the line as an empty row.
+    let worded = rest.filter(isOwnMessage)
+    let answer: DisplayItem?
+    if let final = worded.last(where: { phase(of: $0) == .finalAnswer }) {
+      answer = final
+    } else if let last = worded.last,
+      orLast || !rest.drop(while: { $0.id != last.id }).contains(where: isCountedStep)
+    {
+      answer = last
+    } else {
+      answer = nil
+    }
+    return worded.filter {
+      $0.id == answer?.id || [.partialAnswer, .finalAnswer].contains(phase(of: $0))
+        || ($0.id.hasPrefix("protocol.v1.")
+          && ($0.payload["partial"]?.boolValue == true
+            || $0.payload["effectsUncertain"]?.boolValue == true))
+    }
+  }
+
+  /// The last plan among `items`, as it was recorded.
+  static func plan(of items: [DisplayItem]) -> TaskList? {
+    items.last { $0.type == TaskList.itemType && !isSubAgents($0) }.flatMap { TaskList(payload: $0.payload) }
+  }
+
   /// What Codex says a message is: its `agentMessage` item's `phase`, read only here.
   enum MessagePhase: String, Equatable, Sendable {
     case commentary
@@ -439,7 +480,7 @@ enum DenseTranscript {
   }
 
   /// The agent's own words: a message with text that is not a sub-agent's.
-  private static func isOwnMessage(_ item: DisplayItem) -> Bool {
+  static func isOwnMessage(_ item: DisplayItem) -> Bool {
     item.role == .assistant && item.type == "agentMessage"
       && item.payload["parentNativeItemId"]?.stringValue == nil
       && !(item.payload["text"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -481,7 +522,7 @@ enum DenseTranscript {
   /// How long a terminal turn took: `updatedAt` less `createdAt`. `updatedAt` is when the turn ended
   /// because `SessionService` does not touch a terminal turn but for a second `turnFinished`, the one way
   /// a duration reads long. A turn whose outcome is unknown, or a history group, has none.
-  private static func duration(of turn: Turn?) -> Int? {
+  static func duration(of turn: Turn?) -> Int? {
     // A terminal turn whose submission is still unknown ended through a reconcile or an abandon, written
     // when someone next looked: its `updatedAt` is that moment, not its end. This also drops the duration
     // of the rare turn whose acknowledgement was late and which then finished live; that loss is
@@ -524,7 +565,7 @@ enum DenseTranscript {
   /// outcome is unknown. (A stored "stopped" is an agent the coordinator closed, and speaks as such.)
   /// A turn with open work keeps its open agents, and everything under them, in progress
   /// (`underOpenAgent`). The stored item is untouched.
-  private static func settled(
+  static func settled(
     _ item: DisplayItem, in turn: Turn?, underOpenAgent: Bool = false
   )
     -> DisplayItem
@@ -843,12 +884,12 @@ extension DenseTranscript {
     for entry in entries {
       let joins: Bool
       switch entry {
-      case .step, .output: joins = true
-      case .item, .line, .note: joins = false
+      case .step, .output, .cause, .planStep, .earlier: joins = true
+      case .item, .line, .note, .turnLine: joins = false
       }
       if joins, let last = runs.last?.last {
         switch last {
-        case .line, .step, .output:
+        case .line, .step, .output, .turnLine, .cause, .planStep, .earlier:
           runs[runs.count - 1].append(entry)
           continue
         case .item, .note: break
@@ -880,15 +921,8 @@ extension DenseTranscript {
     var rowId: String
   }
 
-  /// What to open to draw the item `itemId`: its turn's line and the agents it stands under. Nothing
-  /// when it is drawn already (an answer, a message of a running turn). Nil when no item has that id.
-  static func reveal(itemId: String, items: [DisplayItem], turns: [Turn]) -> Reveal? {
-    guard items.contains(where: { $0.id == itemId }) else { return nil }
-    let ordered = drawn(items).enumerated().sorted {
-      ($0.element.sequence, $0.offset) < ($1.element.sequence, $1.offset)
-    }.map(\.element)
-    let tree = Tree(ordered)
-    // The item's ancestors, nearest first: the agents it stands under.
+  /// The agents an item stands under, nearest first. `ordered`: the thread's items in sequence order.
+  static func ancestors(of itemId: String, in ordered: [DisplayItem], tree: Tree) -> [DisplayItem] {
     var byNative: [String: DisplayItem] = [:]
     for item in ordered {
       if let native = item.nativeItemId, byNative[native] == nil { byNative[native] = item }
@@ -902,15 +936,38 @@ extension DenseTranscript {
       ancestors.append(parent)
       current = parent
     }
+    return ancestors
+  }
+
+  /// What to open to draw the item `itemId`: its turn's line and the agents it stands under. Nothing
+  /// when it is drawn already (an answer, a message of a running turn). Nil when no item has that id.
+  static func reveal(
+    itemId: String, items: [DisplayItem], turns: [Turn], form: Form = .line
+  ) -> Reveal? {
+    guard items.contains(where: { $0.id == itemId }) else { return nil }
+    let ordered = drawn(items).enumerated().sorted {
+      ($0.element.sequence, $0.offset) < ($1.element.sequence, $1.offset)
+    }.map(\.element)
+    let tree = Tree(ordered)
+    let ancestors = ancestors(of: itemId, in: ordered, tree: tree)
     var groups = Set(ancestors.map(\.id))
     let root = ancestors.last?.id ?? itemId
     let topLevel = ordered.filter { !tree.isChild($0) }
-    if let index = topLevel.firstIndex(where: { $0.id == root }), let key = groupKeys(topLevel)[index] {
+    let keys = groupKeys(topLevel)
+    if let index = topLevel.firstIndex(where: { $0.id == root }), let key = keys[index] {
       groups.insert(key)
+      if form == .card, let start = keys.firstIndex(of: key) {
+        // The card has its own way to show what its turn did.
+        if WorkCard.turn(in: turns)?.id == key { return nil }
+        groups.formUnion(
+          holders(
+            of: root, key: key, items: zip(topLevel, keys).filter { $0.1 == key }.map(\.0),
+            turn: turns.first { $0.id == key }, earlier: plan(of: Array(topLevel[..<start]))))
+      }
     }
     let reveal = Reveal(groups: groups, rowId: itemId)
     // Drawn with nothing open: nothing to open.
-    if entries(items: items, turns: turns, open: []).contains(where: { $0.id == itemId }) {
+    if entries(items: items, turns: turns, open: [], form: form).contains(where: { $0.id == itemId }) {
       return Reveal(groups: [], rowId: itemId)
     }
     return reveal

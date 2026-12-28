@@ -17,6 +17,8 @@ import WorkspaceUI
   model.allowsProtocolExecution = flavor.allowsMacProtocolExecution(accountHubURL:)
   model.signInConfiguration = SignInConfiguration(
     siteDomain: flavor.siteDomain, appleSignIn: flavor.appleSignIn, badge: flavor.badge)
+  model.drawsThreadCard = ThreadCardSwitch.isOn(
+    isLocal: flavor == .local, environment: ProcessInfo.processInfo.environment)
   // Connect only: a log-out never starts a coordinator (or the agent). With none running, there is no
   // session here to end, and the log-out says the coordinator could not be reached.
   model.sideTransportProvider = {

@@ -81,7 +81,7 @@ struct ThreadDetailView: View {
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) {
               requestsRoom.measured(.transcript, $0)
             }
-          Hairline()
+          if !model.drawsThreadCard { Hairline() }
           ThreadDock(model: model, detail: detail).environment(\.requestsRoom, requestsRoom)
         #endif
       } else if model.detailLoading {
@@ -157,7 +157,15 @@ struct ThreadDetailView: View {
     TranscriptView(
       detail: detail, streams: model.streams, pending: model.pendingMessage(for: thread.id),
       pendingStatus: model.sendStatus(for: thread.id), sent: model.ownSends(in: thread.id),
-      reveal: model.transcriptReveal)
+      reveal: model.transcriptReveal, card: card(detail))
+  }
+
+  private func card(_ detail: ThreadDetail) -> CardTranscript? {
+    #if os(macOS)
+      return model.drawsThreadCard ? CardTranscript(detail, in: model) : nil
+    #else
+      return nil
+    #endif
   }
 
   /// Rename, Pin, Archive, Delete: the items of the menu by the Mac header's title and of the phone's
@@ -374,6 +382,7 @@ private struct ThreadDock: View {
         ComposerView(model: model, detail: detail, frozenDraft: frozenDraft, docked: docked)
       #else
         docked
+        if model.drawsThreadCard { ThreadCardView(model: model, detail: detail) }
         ComposerView(model: model, detail: detail, frozenDraft: frozenDraft)
       #endif
     }

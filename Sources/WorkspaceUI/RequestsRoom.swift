@@ -18,21 +18,26 @@ nonisolated enum RequestsHeight {
 /// from what each was given: a list's cap moves height from one to another and not their sum, so what the
 /// header, the banner and the composer take is never asked for. Only the Mac's column makes one.
 @MainActor @Observable final class RequestsRoom {
-  enum Part { case transcript, requests, questions }
+  enum Part { case transcript, requests, questions, card }
 
   /// Nil until the column has been laid out.
   private(set) var cap: CGFloat?
+  /// The card's while it only shows work (`CardHeight`); nil until the column has been laid out.
+  private(set) var cardCap: CGFloat?
   @ObservationIgnored private var heights: [Part: CGFloat] = [:]
 
   /// `height` is nil once the part is gone.
   func measured(_ part: Part, _ height: CGFloat?) {
     heights[part] = height
-    let lists = heights.count { $0.key != .transcript }
+    let lists = heights.count { $0.key != .transcript && $0.key != .card }
+    let room = heights[.transcript] == nil ? nil : heights.values.reduce(0, +)
     var cap: CGFloat?
-    if lists > 0, heights[.transcript] != nil {
-      cap = RequestsHeight.cap(room: heights.values.reduce(0, +), lists: lists)
+    if lists > 0, let room {
+      cap = RequestsHeight.cap(room: room - (heights[.card] ?? 0), lists: lists)
     }
     if cap != self.cap { self.cap = cap }
+    let cardCap = room.map(CardHeight.working)
+    if cardCap != self.cardCap { self.cardCap = cardCap }
   }
 }
 

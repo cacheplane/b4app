@@ -1,0 +1,230 @@
+#if os(macOS)
+  import AppKit
+  import SwiftUI
+  import Testing
+  import WorkspaceProtocol
+
+  @testable import WorkspaceUI
+
+  /// The Mac's thread with its card and lines as they are drawn, behind the switch.
+  @Suite(.serialized) @MainActor struct ThreadCardViewTests {
+    typealias F = CardFixture
+    private static let columns = [WindowColumns.middleFloor, LLA.Metrics.column]
+
+    private struct Live: View {
+      let model: WorkspaceModel
+      var body: some View {
+        if let thread = model.detail?.thread { ThreadDetailView(model: model, thread: thread) }
+      }
+    }
+
+    private func model(
+      _ turns: [Turn], _ items: [DisplayItem], requests: [RuntimeRequest] = [], card: Bool = true,
+      permission: String? = "acceptEdits"
+    ) async throws -> WorkspaceModel {
+      var thread = PhoneFixture.thread("t1", owner: nil)
+      thread.connectionId = "claude-1"
+      thread.model = "opus"
+      thread.permission = permission
+      let transport = ScriptedTransport()
+      let model = try await Phone.macModel(transport, threads: [thread])
+      model.drawsThreadCard = card
+      transport.setRead(
+        ThreadRead.Result(thread: thread, turns: turns, items: F.numbered(items), requests: requests))
+      await model.openThread(id: "t1")
+      return model
+    }
+
+    private func screen(
+      _ model: WorkspaceModel, width: CGFloat = LLA.Metrics.column, height: CGFloat = 700
+    ) async throws -> HostedScreen {
+      let screen = HostedScreen(Live(model: model), size: CGSize(width: width, height: height))
+      try await screen.until("the thread") { screen.has("composer") && screen.has("transcript") }
+      return screen
+    }
+
+    /// From the view's top-left corner: the tree counts from the bottom.
+    private func frames(_ screen: HostedScreen, _ id: String) -> [CGRect] {
+      let height = screen.window.host.bounds.height
+      return screen.elements.filter { $0.identifier == id }.compactMap(\.frame).map {
+        CGRect(x: $0.minX, y: height - $0.maxY, width: $0.width, height: $0.height)
+      }
+    }
+
+    private func frame(_ screen: HostedScreen, _ id: String) -> CGRect? { frames(screen, id).first }
+
+    @Test func theCardIsOverTheFieldWithARowAStep() async throws {
+      let model = try await model([F.turn()], F.working)
+      for width in Self.columns {
+        let screen = try await screen(model, width: width)
+        defer { screen.close() }
+        try await screen.until("the card") { frames(screen, "card-step").count == 4 }
+        let card = try #require(frame(screen, "thread-card"))
+        let field = try #require(frame(screen, "composer"))
+        #expect(card.maxY < field.minY)
+        #expect(card.minX >= LLA.Metrics.margin - 0.5 && card.maxX <= width - LLA.Metrics.margin + 0.5)
+        let rows = frames(screen, "card-step")
+        #expect(rows.allSatisfy { abs($0.height - CardMetrics.row) < 1 }, "\(rows)")
+        // Every row is whole in the card.
+        #expect(rows.allSatisfy { card.insetBy(dx: -1, dy: -1).contains($0) }, "\(card) \(rows)")
+        #expect(screen.label("card-doing")?.contains("swift test --filter SyncTests") == true)
+        #expect(!screen.has("activity-line") && !screen.has("task-list"))
+      }
+      await model.disconnect()
+    }
+
+    @Test func aStepOpensInTheCard() async throws {
+      let model = try await model([F.turn()], F.working)
+      let screen = try await screen(model)
+      defer { screen.close() }
+      try await screen.until("the card") { frames(screen, "card-step").count == 4 }
+      #expect(!screen.has("step-row"))
+      let first = try #require(frames(screen, "card-step").first)
+      screen.click(at: CGPoint(x: first.midX, y: first.midY))
+      try await screen.until("what ran in it") { frames(screen, "step-row").count == 2 }
+      await model.disconnect()
+    }
+
+    @Test func anEndedTurnIsItsReplyAndItsLine() async throws {
+      let model = try await model([F.ended()], F.finished)
+      let screen = try await screen(model)
+      defer { screen.close() }
+      try await screen.until("the line") { screen.has("turn-line") }
+      #expect(!screen.has("thread-card"))
+      #expect(screen.label("turn-line") == "Finished. 4 steps, 2 messages, 2 minutes 10 seconds.")
+      #expect(screen.value("turn-line") == "Collapsed")
+      let line = try #require(frame(screen, "turn-line"))
+      screen.click(at: CGPoint(x: line.minX + 40, y: line.midY))
+      try await screen.until("its steps") { frames(screen, "plan-step").count == 4 }
+      #expect(screen.value("turn-line") == "Expanded")
+      let steps = frames(screen, "plan-step")
+      #expect(steps.allSatisfy { $0.minY > line.minY })
+      screen.click(at: CGPoint(x: steps[0].midX, y: steps[0].midY))
+      try await screen.until("the first step's work") { frames(screen, "step-row").count == 2 }
+      await model.disconnect()
+    }
+
+    /// What a line opens to below the view is brought into it, and the line never goes over the top.
+    @Test(arguments: [(4, 500), (4, 400), (40, 500), (40, 620)] as [(Int, CGFloat)])
+    func openingALineShowsWhatItOpensTo(commands: Int, height: CGFloat) async throws {
+      let items =
+        [
+          F.user("u0", turn: "t0"),
+          F.says("long", turn: "t0", String(repeating: "Some words of a long reply. ", count: 120)), F.user(),
+        ]
+        + (1...commands).map { F.runs("c\($0)") } + [F.says("reply")]
+      let model = try await model([F.ended(.completed, "t0"), F.ended()], items)
+      let screen = try await screen(model, height: height)
+      defer { screen.close() }
+      try await screen.until("the line") { screen.has("turn-line") }
+      try await Task.sleep(for: .milliseconds(200))
+      let before = try #require(frame(screen, "turn-line"))
+      screen.click(at: CGPoint(x: before.minX + 40, y: before.midY))
+      try await screen.until("its work") { frames(screen, "step-row").count == min(commands, 8) }
+      let view = try #require(frame(screen, "transcript"))
+      try await Task.sleep(for: .milliseconds(150))
+      let last = try #require(frames(screen, "step-row").last)
+      let after = try #require(frame(screen, "turn-line"))
+      #expect(after.minY >= view.minY - 1 && after.minY <= before.minY + 1, "\(before) \(after) \(view)")
+      // In view whole, unless what opened is taller than the view.
+      #expect(last.maxY <= view.maxY + 1 || abs(after.minY - view.minY) < 1, "\(last) \(after) \(view)")
+      await model.disconnect()
+    }
+
+    @Test func aTallCardTakesHalfTheRoomAndKeepsTheCurrentStepInView() async throws {
+      let steps = (1...30).map { "Step number \($0)" }
+      let items = [F.user(), F.plan(done: 19, running: 1, steps), F.says("m1")]
+      let model = try await model([F.turn()], items)
+      let screen = try await screen(model, height: WindowColumns.minimumWindow.height)
+      defer { screen.close() }
+      try await screen.until("the card") { screen.has("thread-card") }
+      try await screen.until("the current step in view") {
+        guard let card = frame(screen, "thread-card"),
+          let doing = frame(screen, "card-doing")
+        else { return false }
+        return card.contains(doing)
+      }
+      let card = try #require(frame(screen, "thread-card"))
+      let transcript = try #require(frame(screen, "transcript"))
+      #expect(card.height <= (card.height + transcript.height) / 2 + LLA.Space.s, "\(card) \(transcript)")
+      await model.disconnect()
+    }
+
+    /// Off, the thread is as it was.
+    @Test func withTheSwitchOffNothingChanges() async throws {
+      let model = try await model([F.turn()], F.working, card: false)
+      let screen = try await screen(model)
+      defer { screen.close() }
+      try await screen.until("the line") { screen.has("activity-line") }
+      #expect(screen.has("task-list"))
+      #expect(!screen.has("thread-card"))
+      await model.disconnect()
+    }
+
+    // MARK: To look at
+
+    /// With B4APP_SNAPSHOT_DIR, each state in both appearances at the narrowest and the full column.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"] != nil))
+    func captures() async throws {
+      let directory = try #require(ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"])
+      let long = "Compare the timings with last month's and write down which of the two indexes to keep"
+      let agent =
+        F.working.dropLast() + [
+          F.agent("a1", step: 2),
+          F.runs("c9", "psql -c 'explain analyze select 1'", status: "inProgress", parent: "a1"),
+        ]
+      func stopped(_ failure: TurnFailure? = nil) -> [DisplayItem] {
+        [
+          F.user(failure: failure), F.plan(done: 1, running: 1), F.runs("c1", step: 0), F.says("m1", step: 0),
+          F.runs("c2", step: 1), F.says("m2", "I'm adding the index now.", step: 1),
+        ]
+      }
+      let states: [(String, [Turn], [DisplayItem], [String])] = [
+        ("working", [F.turn()], F.working, []),
+        ("working-open", [F.turn()], F.working, ["card-step"]),
+        (
+          "working-long", [F.turn()],
+          [F.user(), F.plan(done: 0, running: 1, [long, long]), F.runs("c1", long, status: "inProgress")], []
+        ),
+        ("working-agent", [F.turn()], Array(agent), []),
+        (
+          "working-no-plan", [F.turn()],
+          [F.user(), F.runs("c1"), F.runs("c2", "swift build", status: "inProgress")], []
+        ),
+        ("sending", [F.turn("t1", .submitting)], [F.user()], []),
+        ("waiting", [F.turn("t1", .waitingForUser)], F.working, []),
+        ("finished", [F.ended()], F.finished, []),
+        ("finished-open", [F.ended()], F.finished, ["turn-line", "plan-step"]),
+        ("stopped", [F.ended(.cancelled, took: 48)], stopped(), []),
+        ("failed", [F.ended(.failed, took: 52)], stopped(.usageLimit), ["turn-line"]),
+        ("unknown", [F.ended(.failed, submission: .unknown)], stopped() + [F.gaveUp()], []),
+        (
+          "older-agent", [F.ended(openWork: 1), F.turn("t2")],
+          [
+            F.user(), F.agent("a1"), F.says("reply", "Sync is fast again."),
+            F.user("u2", turn: "t2", "And the tests?"),
+          ], []
+        ),
+        (
+          "no-plan-open", [F.ended()], [F.user()] + (1...26).map { F.runs("c\($0)") } + [F.says("reply")],
+          ["turn-line"]
+        ),
+      ]
+      for (name, turns, items, presses) in states {
+        let model = try await model(turns, items)
+        for width in Self.columns {
+          let screen = try await screen(model, width: width, height: 620)
+          defer { screen.close() }
+          try await Task.sleep(for: .milliseconds(150))
+          for id in presses {
+            let frame = try #require(self.frame(screen, id), "\(name): \(id)")
+            screen.click(at: CGPoint(x: frame.minX + 40, y: frame.midY))
+            try await Task.sleep(for: .milliseconds(150))
+          }
+          try await screen.capture(to: "\(directory)/card-\(name)-\(Int(width))")
+        }
+        await model.disconnect()
+      }
+    }
+  }
+#endif
