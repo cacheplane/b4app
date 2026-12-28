@@ -6,9 +6,9 @@
 
   @testable import WorkspaceUI
 
-  /// Where the Mac's row of choices stands: under the field in a thread and on the new-thread screen,
-  /// "Starting…" in its place while a start runs, a failure or a blocked reason under it, and a hidden
-  /// question's button on its left. Read from hosted views through their accessibility identifiers, in a
+  /// Where the Mac's row of choices stands: under the field on the new-thread screen alone, "Starting…" in its
+  /// place while a start runs, and a failure or a blocked reason under it. In a thread a hidden question's
+  /// button is over the field. Read from hosted views through their accessibility identifiers, in a
   /// real (offscreen) window. The row itself is `ComposerChoicesRowTests`'.
   @Suite(.serialized) @MainActor struct ComposerRowPlacementTests {
     private static let size = CGSize(width: 720, height: 480)
@@ -48,41 +48,17 @@
 
     // MARK: in a thread
 
-    @Test func aThreadComposerDrawsTheRow() async throws {
+    /// Nothing is under a thread's field: the two choices are in it (`FieldPickersTests`).
+    @Test func aThreadHasNoRowUnderItsField() async throws {
       let (model, _) = try await listModel()
       let screen = try threadComposer(model)
       defer { screen.close() }
-      try await screen.until("the row") { screen.has("composer-choices") }
-      #expect(!screen.has("picker-place"))
-      #expect(!screen.has("picker-runtime"))
-      #expect(screen.element("picker-provider")?.role == .staticText)
-      #expect(screen.value("picker-provider") == "Claude Code")
-      for menu in ["picker-model", "picker-permission"] {
-        #expect(screen.element(menu)?.role == .menuButton, "\(menu)")
+      try await screen.until("the pickers") { screen.has("picker-permission") }
+      for id in ["composer-choices", "picker-place", "picker-provider", "picker-runtime"] {
+        #expect(!screen.has(id), "\(id)")
       }
       #expect(screen.has("send"))
-      #expect(screen.has("composer"))
-      await model.disconnect()
-    }
-
-    /// A stored row that still says normal density changes nothing: the Mac draws the same row.
-    @Test func aStoredNormalDensityStillDrawsTheRow() async throws {
-      let (model, _) = try await listModel { transport in
-        transport.script(
-          .viewSettingsGet,
-          [
-            .result(
-              .object([
-                "arrangement": "needsYouFirst", "quietThreads": "shown", "showArchived": false,
-                "density": "normal",
-              ]))
-          ])
-      }
-      let screen = try threadComposer(model)
-      defer { screen.close() }
-      try await screen.until("the row") { screen.has("composer-choices") }
-      #expect(screen.has("picker-provider"))
-      #expect(!screen.has("picker-runtime"))
+      #expect(screen.label("composer") == "Message")
       await model.disconnect()
     }
 
@@ -111,69 +87,32 @@
       return model
     }
 
-    @Test func aHiddenQuestionKeepsItsPlace() async throws {
+    /// Over the field, on its left, whole at the widest column and the narrowest.
+    @Test func aHiddenQuestionsButtonIsOverTheField() async throws {
       let model = try await modelWithAHiddenQuestion()
       let detail = try #require(model.detail)
-      // The widest column and the narrowest (the margins are the composer's own).
       for width in [LLA.Metrics.column, WindowColumns.middleFloor] {
         let screen = HostedScreen(
           ComposerView(model: model, detail: detail), size: CGSize(width: width, height: 240))
         defer { screen.close() }
-        try await screen.until("the row") {
-          screen.has("composer-choices") && screen.has("async-question-chip")
+        try await screen.until("the button") {
+          screen.has("picker-permission") && screen.has("async-question-chip")
         }
         let chip = try #require(screen.frame("async-question-chip"))
-        let provider = try #require(screen.frame("picker-provider"))
-        let permission = try #require(screen.frame("picker-permission"))
-        #expect(chip.maxX < provider.minX, "\(width): chip \(chip), provider \(provider)")
-        #expect(abs(chip.midY - provider.midY) < 1, "\(width): chip \(chip), provider \(provider)")
-        #expect(permission.maxX <= width - LLA.Metrics.margin)
+        let field = try #require(screen.frame("composer"))
+        // Screen coordinates: y grows upward.
+        #expect(chip.minY > field.maxY, "\(width): chip \(chip), field \(field)")
+        #expect(chip.minX >= LLA.Metrics.margin - 0.5 && chip.maxX <= width - LLA.Metrics.margin + 0.5)
       }
       await model.disconnect()
     }
 
-    /// The longest words beside a hidden question's button: a long folder, which a thread's row never draws,
-    /// and "Bypass permissions". At the narrowest nothing is pushed out, and the button and the permission are
-    /// whole. The model gives way, as the row's order says: "Default model" is 43 pt of its 102.5 there.
-    @Test func aHiddenQuestionKeepsItsPlaceBesideTheLongestChoices() async throws {
-      let model = try await modelWithAHiddenQuestion { thread in
-        thread.connectionId = "claude-1"
-        thread.context = "/work/" + String(repeating: "a-very-long-folder-name-", count: 5)
-        thread.permission = "bypassPermissions"
-      }
-      let detail = try #require(model.detail)
-      let ids = ["async-question-chip", "picker-provider", "picker-model", "picker-permission"]
-      var widths: [CGFloat: [CGFloat]] = [:]
-      for width in [LLA.Metrics.column, WindowColumns.middleFloor] {
-        let screen = HostedScreen(
-          ComposerView(model: model, detail: detail), size: CGSize(width: width, height: 240))
-        defer { screen.close() }
-        try await screen.until("the row") { ids.allSatisfy { screen.has($0) } }
-        #expect(!screen.has("picker-place"))
-        #expect(screen.value("picker-permission") == "Bypass permissions")
-        let frames = try ids.map { try #require(screen.frame($0)) }
-        for (left, right) in zip(frames, frames.dropFirst()) {
-          #expect(left.maxX <= right.minX + 0.5, "\(width): \(frames)")
-          #expect(abs(left.midY - right.midY) < 1, "\(width): \(frames)")
-        }
-        #expect(frames[0].minX >= LLA.Metrics.margin - 0.5)
-        #expect(frames[3].maxX <= width - LLA.Metrics.margin + 0.5)
-        widths[width] = frames.map(\.width)
-      }
-      let wide = try #require(widths[LLA.Metrics.column])
-      let narrow = try #require(widths[WindowColumns.middleFloor])
-      #expect(abs(wide[0] - narrow[0]) < 0.5, "The button is whole: \(wide), \(narrow)")
-      #expect(abs(wide[3] - narrow[3]) < 0.5, "The permission is whole: \(wide), \(narrow)")
-      await model.disconnect()
-    }
-
-    /// Opening a thread leaves the cursor where it was; what a choice in the row asks for puts it in the
-    /// field.
+    /// Opening a thread leaves the cursor where it was; what a choice asks for puts it in the field.
     @Test func theFieldTakesTheCursorAChoiceAsksFor() async throws {
       let (model, _) = try await listModel()
       let screen = try threadComposer(model)
       defer { screen.close() }
-      try await screen.until("the row") { screen.has("composer-choices") }
+      try await screen.until("the pickers") { screen.has("picker-model") }
       #expect(!(screen.firstResponder is ComposerNSTextView))
       model.composerFocusRequest += 1
       try await screen.until("the cursor in the field") { screen.firstResponder is ComposerNSTextView }

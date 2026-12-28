@@ -32,6 +32,8 @@ struct ChoiceLabel: View {
   var cut: Text.TruncationMode = .tail
   /// The width the label can be cut to, its icon and arrow included; nil has none.
   var floor: CGFloat? = nil
+  /// The words' own font; nil is the style's.
+  var font: Font? = nil
   /// Grows the icon and the arrow with the words, as `RuntimeMark` grows; 1 on the Mac.
   @ScaledMetric(relativeTo: .body) private var growth: CGFloat = 1
 
@@ -64,7 +66,7 @@ struct ChoiceLabel: View {
           .opacity(0.65)
       }
     }
-    .font(style == .mac ? LLAFont.caption : LLAFont.small)
+    .font(font ?? (style == .mac ? LLAFont.caption : LLAFont.small))
     .padding(.horizontal, Self.horizontalInset(style))
     .padding(.vertical, LLA.Space.xs)
     .frame(minHeight: style == .phone ? 44 : 24)
@@ -82,6 +84,24 @@ struct ChoiceLabel: View {
   private func symbol(_ glyph: Glyph) -> some View {
     GlyphImage(glyph, role: .fitted(12 * growth))
       .foregroundStyle(LLA.Color.ghost)
+  }
+}
+
+/// A choice as a system menu whose face is `label`.
+struct ChoiceMenu<Items: View>: View {
+  /// What VoiceOver calls it, and the choice it reads.
+  let title: String
+  let spoken: String
+  let id: String
+  let label: ChoiceLabel
+  @ViewBuilder let items: () -> Items
+
+  var body: some View {
+    Menu(content: items) { label }
+      .pickerMenu()
+      .accessibilityLabel(title)
+      .accessibilityValue(spoken)
+      .accessibilityIdentifier(id)
   }
 }
 

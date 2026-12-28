@@ -1254,9 +1254,14 @@ public actor SessionService {
     try assertNoActiveTurn(thread)
     var turn = try db.insertTurn(
       Turn(id: UUID().uuidString.lowercased(), threadId: thread.id, operationId: operationId))
+    // What it is sent with is kept with it: the thread's choices can change while the turn runs, and apply
+    // from the next one. A B4 agent has neither.
+    let message: [String: JSONValue] = ["text": .string(text)]
     let userItem = try db.upsertDisplayItem(
       threadId: thread.id, turnId: turn.id, nativeItemId: nil, role: .user, type: "userMessage",
-      payload: ["text": .string(text)], provenance: .live)
+      payload: connection.kind == .codex || connection.kind == .claude
+        ? SentWith(model: input.model, permission: input.permission).recorded(in: message) : .object(message),
+      provenance: .live)
     // Cleared, not deleted: the empty text syncs as an ordinary last-writer-wins update.
     try? db.clearDraft(threadId: thread.id)
     await publishVisibleEvent(

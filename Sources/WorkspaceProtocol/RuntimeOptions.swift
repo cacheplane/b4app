@@ -128,6 +128,15 @@ public enum RuntimeOptions {
     }
   }
 
+  /// Whether the permission lets the runtime do anything without asking.
+  public static func neverAsks(_ id: String?, kind: ConnectionKind) -> Bool {
+    switch kind {
+    case .claude: id == "bypassPermissions"
+    case .codex: id.flatMap(CodexPermission.init(rawValue:))?.approvalPolicy == "never"
+    case .b4, .agentProtocol: false
+    }
+  }
+
   /// The label for a stored permission id: "As configured" for none, the id itself when unknown.
   public static func permissionLabel(_ id: String?, kind: ConnectionKind) -> String {
     guard let id else { return asConfiguredLabel }

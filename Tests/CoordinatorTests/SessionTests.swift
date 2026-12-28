@@ -1913,7 +1913,10 @@ actor EventCollector {
     #expect(read.turns.last?.submission == .prepared)
     #expect(read.turns.last?.outcome == .failed)
     let item = try #require(read.items.first { $0.payload["text"]?.stringValue == draft })
-    #expect(item.payload == ["text": .string(draft), "sendFailure": "native_session_archived"])
+    #expect(
+      item.payload == [
+        "text": .string(draft), "sendFailure": "native_session_archived", "sentWith": [:],
+      ])
     #expect(item.turnId == read.turns.last?.id)
     let event = try await h.events.waitFor { $0.kind == .turnFinished && $0.turnId == item.turnId }
     #expect(event.payload["sendFailure"]?.stringValue == "native_session_archived")

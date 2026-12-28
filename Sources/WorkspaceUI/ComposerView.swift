@@ -6,7 +6,8 @@ import WorkspaceProtocol
 /// turn (it steers it); otherwise the draft waits for the turn to finish. The field itself is
 /// `ComposerField` (D-061), or on a compact width the glass cluster `GlassComposer`, whose ＋ holds the
 /// picker row's menus (D-288); this view puts a thread's banners, relay lines, and turn row around it
-/// and supplies send or stop as its trailing control.
+/// and supplies send or stop as its trailing control. On the Mac the model and the permission are in the
+/// field too, beside one button that is Send or Stop (`FieldPickers`, `FieldButton`), and nothing is under it.
 struct ComposerView: View {
   @Bindable var model: WorkspaceModel
   // Keep the transcript out of the editor's inputs. A message edit
@@ -19,6 +20,13 @@ struct ComposerView: View {
   #if os(iOS)
     /// What waits for the owner stands over the field too, in one place with what the composer says there.
     private let docked: DockedCards?
+  #else
+    /// Which of the two pickers' choices wait for the next turn.
+    private let nextTurn: NextTurn
+    @State private var fieldWidth: CGFloat = 0
+    @State private var stopHold = StopHoldBox()
+    /// Set when Stop's hold runs out, which draws the button again.
+    @State private var stopHoldEnded: Date?
   #endif
   @FocusState private var focused: Bool
   /// The `/` completions for this thread.
@@ -53,6 +61,7 @@ struct ComposerView: View {
       thread = detail.thread
       activeTurn = detail.activeTurn
       openWork = detail.openWork
+      nextTurn = NextTurn.of(detail.thread, items: detail.items, activeTurn: detail.activeTurn)
       _slash = State(initialValue: SlashController(workspace: model, target: .thread(detail.thread.id)))
     }
   #endif
@@ -92,11 +101,17 @@ struct ComposerView: View {
   /// The active turn takes what is sent now.
   private var sendJoinsTurn: Bool { activeTurn.map { steers && Self.joins($0) } ?? false }
 
-  private var canSend: Bool {
-    (activeTurn == nil || sendJoinsTurn) && !model.busy
+  private var canSend: Bool { takesMessage && !model.busy && hasText }
+
+  /// The agent could take a message now.
+  private var takesMessage: Bool {
+    (activeTurn == nil || sendJoinsTurn)
       && thread.continuity == .available
       && model.sendBlockedReason(for: thread) == nil
-      && !(frozenDraft ?? model.composerText).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
+  private var hasText: Bool {
+    !(frozenDraft ?? model.composerText).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
   /// The phone's Mac is offline or left the hub: the field is off, and its notice is the reason.
@@ -145,26 +160,42 @@ struct ComposerView: View {
           .preference(key: ComposerFocusKey.self, value: focused)
         #endif
       } else {
+        #if os(macOS)
+          // A hidden question's button, over the field: nothing is under it.
+          if model.isQuestionCardHidden(threadId: thread.id) {
+            QuestionChip(model: model, threadId: thread.id)
+          }
+        #endif
         ComposerField(
           text: $model.composerText, placeholder: placeholder, focused: $focused,
+          measuresTrailing: Self.pickersInField,
           onSlashKey: { slash.handle($0, text: $model.composerText) { chooseSlash() } },
           onReturn: { if canSend { send() } }
         ) {
-          sendOrStop
+          #if os(macOS)
+            HStack(spacing: LLA.Space.s) {
+              FieldPickers(
+                model: model, thread: thread, fieldWidth: fieldWidth, around: aroundPickers,
+                turnRuns: activeTurn != nil, nextTurn: nextTurn, onChoice: { model.composerFocusRequest += 1 }
+              )
+              fieldButton
+            }
+          #else
+            sendOrStop
+          #endif
         }
+        #if os(macOS)
+          .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { fieldWidth = $0 }
+          .task(id: stopHold.value.turnedAt) {
+            guard let until = stopHold.value.until else { return }
+            try? await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow)))
+            if !Task.isCancelled { stopHoldEnded = until }
+          }
+        #endif
         .slashCompletions(slash, placement: .above) { chooseSlash() }
         .disabled(unreachable != nil)
-        // The provider, and the model and permission the next turn uses: on the Mac small menus beside a
-        // hidden question's button, on the iPad the picker row, which names the place too.
-        #if os(macOS)
-          HStack(spacing: LLA.Space.s) {
-            if model.isQuestionCardHidden(threadId: thread.id) {
-              QuestionChip(model: model, threadId: thread.id)
-            }
-            ComposerChoicesRow(
-              model: model, .thread(thread), style: .mac, onChoice: { model.composerFocusRequest += 1 })
-          }
-        #else
+        #if os(iOS)
+          // The iPad: the picker row, which names the place and the provider too.
           if model.isQuestionCardHidden(threadId: thread.id) {
             QuestionChip(model: model, threadId: thread.id)
           }
@@ -220,27 +251,72 @@ struct ComposerView: View {
 
   #if os(iOS)
     private static let bottomPadding = LLA.Space.s
+    private static let pickersInField = false
   #else
     private static let bottomPadding = LLA.Space.l
+    private static let pickersInField = true
+
+    /// What of the field's row is neither text nor picker: the text's leading inset, the gaps on both sides
+    /// of the pickers, the button and its inset.
+    private var aroundPickers: CGFloat {
+      Self.textLeading + 2 * LLA.Space.s + (Self.control + ComposerField<EmptyView>.inset) * scale
+    }
   #endif
 
-  /// "Message Codex": the connection's label, or plain "Message". On the phone, why it cannot send
-  /// instead while its Mac is offline (the field is then off).
+  /// "Message Codex": the connection's label, or plain "Message", which is all the Mac says. On the phone,
+  /// why it cannot send instead while its Mac is offline (the field is then off).
   private var placeholder: String {
     if let reason = unreachable { return reason }
-    return model.connection(id: thread.connectionId).map { "Message \($0.label)" } ?? "Message"
+    #if os(macOS)
+      return "Message"
+    #else
+      return model.connection(id: thread.connectionId).map { "Message \($0.label)" } ?? "Message"
+    #endif
   }
 
   // MARK: Send and stop
 
+  /// While completions show, Return picks one: a typed slash is never sent, and never stops a turn.
+  private var chooseButton: some View {
+    Button(slash.selected?.primary ?? "Choose", systemImage: Glyph.choose.symbol) { chooseSlash() }
+      .buttonStyle(ComposerCircleStyle(diameter: controlSize, glyph: 13 * scale))
+      .disabled(slash.selected?.isAvailable != true)
+      .accessibilityIdentifier("slash-choose")
+  }
+
+  #if os(macOS)
+    /// The Mac's one round button (`FieldButton`).
+    @ViewBuilder private var fieldButton: some View {
+      let button = FieldButton.of(
+        FieldButton.Input(
+          hasText: hasText, takesMessage: takesMessage, busy: model.busy,
+          sending: model.sendingThreadId == thread.id, works: activeTurn != nil || openWork > 0,
+          canStop: canStop))
+      // Read here, so that the button is drawn again when the hold ends.
+      let _ = stopHoldEnded
+      let _ = stopHold.note(button, threadId: thread.id)
+      if slash.isShowing {
+        chooseButton
+      } else {
+        switch button {
+        case .send: sendButton
+        case .stop(let enabled): stopButton(disabled: !enabled || stopHold.holds)
+        }
+      }
+    }
+
+    /// There is something to stop, and it can be named.
+    private var canStop: Bool {
+      model.canStop(thread)
+        && activeTurn.map { $0.nativeTurnId != nil && $0.status != .stopping && $0.status != .reconciling }
+          ?? true
+    }
+  #endif
+
   /// Send, or Stop while a turn runs: one round button in the same place, as in ChatGPT.
   @ViewBuilder private var sendOrStop: some View {
     if slash.isShowing {
-      // While completions show, Return picks one: a typed slash is never sent, and never stops a turn.
-      Button(slash.selected?.primary ?? "Choose", systemImage: Glyph.choose.symbol) { chooseSlash() }
-        .buttonStyle(ComposerCircleStyle(diameter: controlSize, glyph: 13 * scale))
-        .disabled(slash.selected?.isAvailable != true)
-        .accessibilityIdentifier("slash-choose")
+      chooseButton
     } else {
       switch Self.controls(activeTurn: activeTurn, openWork: openWork, steers: steers) {
       case .stop:

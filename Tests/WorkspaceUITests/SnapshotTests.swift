@@ -1502,31 +1502,57 @@ final class BackgroundWindow: NSWindow, WindowPressState {
     try await capture("agent-output", height: 380, taller: 20, done, open: ["t1", "g1"])
   }
 
+  // MARK: the Mac thread's field
+
+  /// The two pickers and the one button in a thread's field, at the widest column and the narrowest: nothing
+  /// chosen, chosen, a permission that never asks, a choice for the next turn while one runs, and a draft of
+  /// two lines.
+  @Test func threadField() async throws {
+    let model = try await ListFixture.model(ScriptedTransport())
+    let base = try #require(model.threads.first { $0.id == "busy" })
+    let running = Turn(id: "turn", threadId: base.id, operationId: "op", nativeTurnId: "n", status: .running)
+    let sent = DisplayItem(
+      id: "m", threadId: base.id, turnId: "turn", role: .user, type: "userMessage",
+      payload: SentWith(model: "opus", permission: "acceptEdits").recorded(in: ["text": "Go"]), sequence: 0,
+      provenance: .live)
+    func shoot(
+      _ name: String, _ chosen: String?, _ permission: String?, draft: String = "", runs: Bool = false
+    ) async throws {
+      var thread = base
+      thread.model = chosen
+      thread.permission = permission
+      model.composerText = draft
+      let detail = ThreadDetail(thread: thread, turns: runs ? [running] : [], items: [sent], requests: [])
+      for (size, width) in [("wide", LLA.Metrics.column), ("narrow", WindowColumns.middleFloor)] {
+        try await render("thread-field-\(name)-\(size)", size: CGSize(width: width, height: 140)) {
+          ComposerView(model: model, detail: detail)
+            .frame(maxHeight: .infinity, alignment: .bottom)
+            .background(LLA.Color.bg)
+        }
+      }
+      model.composerText = ""
+    }
+    try await shoot("default", nil, nil)
+    try await shoot("chosen", "opus", "acceptEdits", draft: "Now the other one")
+    try await shoot("never-asks", "opus", "bypassPermissions")
+    try await shoot("next-turn", "sonnet", "acceptEdits", runs: true)
+    try await shoot(
+      "long", "opus", "acceptEdits",
+      draft:
+        "Then compare the timings with last week's, and write down what changed in the notes file for the team"
+    )
+    await model.disconnect()
+  }
+
   // MARK: the composer's choices
 
-  /// The Mac's composer with its small menus under the field. A thread's, with the default and a chosen
-  /// permission; the new-thread screen as it opens, with a long folder at 420 pt and on the narrowest line
+  /// The Mac's new-thread screen with its small menus under the field: as it opens, with a long folder at 420 pt and on the narrowest line
   /// (432 pt), with the pointer on the model, starting, failed and blocked.
   @Test func composerChoices() async throws {
     func model(_ transport: ScriptedTransport = ScriptedTransport()) async throws -> WorkspaceModel {
       try await ListFixture.model(transport)
     }
-    func composer(_ model: WorkspaceModel, _ thread: ConversationThread) -> some View {
-      ComposerView(model: model, detail: ThreadDetail(thread: thread, turns: [], items: [], requests: []))
-        .frame(maxHeight: .infinity, alignment: .bottom)
-        .background(LLA.Color.bg)
-    }
-
     let composerModel = try await model()
-    var thread = try #require(composerModel.threads.first { $0.id == "busy" })
-    thread.model = "sonnet"
-    try await render("composer-choices-thread", size: CGSize(width: 720, height: 120)) {
-      composer(composerModel, thread)
-    }
-    thread.permission = "plan"
-    try await render("composer-choices-thread-permission", size: CGSize(width: 720, height: 120)) {
-      composer(composerModel, thread)
-    }
     try await render("composer-choices-new-thread", size: CGSize(width: 720, height: 420)) {
       NewThreadView(model: composerModel)
     }

@@ -24,6 +24,8 @@ struct ComposerField<Trailing: View>: View {
   /// where it was going.
   let onSlashKey: ((SlashKey) -> Bool)?
   let trailing: Trailing
+  /// The trailing control is more than one round button, so its own width is what the line leaves the draft.
+  let measuresTrailing: Bool
   @Environment(\.dynamicTypeSize) private var typeSize
   #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -33,18 +35,20 @@ struct ComposerField<Trailing: View>: View {
   /// The draft's natural one-line width and the field's own width, for choosing the shape.
   @State private var draftWidth: CGFloat = 0
   @State private var fieldWidth: CGFloat = 0
+  @State private var trailingWidth: CGFloat = 0
   /// How far Dynamic Type has grown the draft text; the line and the control follow it up to 1.5
   /// times, so the control stays a meaningful size beside large text without crowding the field.
   @ScaledMetric(relativeTo: .callout) private var growth: CGFloat = 1
 
   init(
     text: Binding<String>, placeholder: String, focused: FocusState<Bool>.Binding,
-    onSlashKey: ((SlashKey) -> Bool)? = nil, onReturn: @escaping () -> Void,
+    measuresTrailing: Bool = false, onSlashKey: ((SlashKey) -> Bool)? = nil, onReturn: @escaping () -> Void,
     @ViewBuilder trailing: () -> Trailing
   ) {
     _text = text
     self.placeholder = placeholder
     self.focused = focused
+    self.measuresTrailing = measuresTrailing
     self.onSlashKey = onSlashKey
     self.onReturn = onReturn
     self.trailing = trailing()
@@ -66,6 +70,7 @@ struct ComposerField<Trailing: View>: View {
       HStack(spacing: LLA.Space.s) {
         if shape == .box { Spacer(minLength: 0) }
         trailing
+          .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { trailingWidth = $0 }
       }
     }
     .padding(insetSize)
@@ -117,7 +122,8 @@ struct ComposerField<Trailing: View>: View {
     #endif
     return Self.shape(
       wide: wide, accessibilitySize: typeSize.isAccessibilitySize, draft: text,
-      draftWidth: draftWidth, fieldWidth: fieldWidth, control: controlSize, inset: insetSize)
+      draftWidth: draftWidth, fieldWidth: fieldWidth,
+      control: measuresTrailing ? max(controlSize, trailingWidth) : controlSize, inset: insetSize)
   }
 
   /// The line only where the screen is wide, the text is not at an accessibility size, and the draft

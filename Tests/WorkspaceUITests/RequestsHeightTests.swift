@@ -98,21 +98,24 @@
 
     private static let two = [approval("a"), approval("b")]
 
-    /// In the smallest window the requests give the transcript its least height.
+    /// In the smallest window the requests have their most; in one 32 pt shorter than there is, they give the
+    /// transcript its least height.
     @Test func theRequestsGiveWayInAShortWindow() async throws {
       let column = try await column(height: 600, requests: Self.two)
+      try await column.until(transcript: 150, requests: 240)
+      column.size.height = 568
       try await column.until(transcript: 120, requests: 238)
       await column.close()
     }
 
-    /// The banner leaves 227 pt for both there, less than two least heights: the requests keep theirs.
-    /// 40 pt more and both have it.
+    /// The banner leaves 227 pt for both in a window 32 pt shorter than there is, less than two least heights:
+    /// the requests keep theirs. In the smallest window both have it.
     @Test func withTheBannerTheRequestsKeepTheirLeast() async throws {
-      let short = try await column(height: 600, requests: Self.two, continuity: .missing)
+      let short = try await column(height: 568, requests: Self.two, continuity: .missing)
       try await short.until(transcript: 107, requests: 120)
       await short.close()
-      let taller = try await column(height: 640, requests: Self.two, continuity: .missing)
-      try await taller.until(transcript: 120, requests: 147)
+      let taller = try await column(height: 600, requests: Self.two, continuity: .missing)
+      try await taller.until(transcript: 120, requests: 139)
       await taller.close()
     }
 
@@ -121,7 +124,7 @@
       let minimum = WindowColumns.minimumWindow
       let column = try await column(
         width: minimum.width, height: minimum.height, requests: Self.two, continuity: .missing)
-      try await column.until("the requests' least") { abs(column.requests.height - 120) <= 1 }
+      try await column.until(transcript: 120, requests: 139)
       let actions = try #require(
         column.screen.elements.first { $0.role == .button && $0.label == "Check again" }?.frame)
       let top = column.screen.window.window.frame.maxY - actions.maxY
@@ -134,7 +137,7 @@
     }
 
     @Test func aTallWindowKeepsTheRequestsMost() async throws {
-      for (continuity, transcript) in [(ThreadContinuity.available, CGFloat(418)), (.missing, 287)] {
+      for (continuity, transcript) in [(ThreadContinuity.available, CGFloat(450)), (.missing, 319)] {
         let column = try await column(height: 900, requests: Self.two, continuity: continuity)
         try await column.until(transcript: transcript, requests: 240)
         await column.close()
@@ -144,19 +147,19 @@
     /// The same window made short and tall again.
     @Test func theHeightsFollowTheWindow() async throws {
       let column = try await column(height: 900, requests: Self.two, continuity: .missing)
-      try await column.until(transcript: 287, requests: 240)
-      column.size.height = 640
-      try await column.until(transcript: 120, requests: 147)
+      try await column.until(transcript: 319, requests: 240)
       column.size.height = 600
+      try await column.until(transcript: 120, requests: 139)
+      column.size.height = 568
       try await column.until(transcript: 107, requests: 120)
       column.size.height = 900
-      try await column.until(transcript: 287, requests: 240)
+      try await column.until(transcript: 319, requests: 240)
       await column.close()
     }
 
     @Test func withNoRequestsTheTranscriptHasItAll() async throws {
       let column = try await column(height: 600, requests: [])
-      #expect(column.transcript.height == 359)
+      #expect(column.transcript.height == 391)
       await column.close()
     }
 
