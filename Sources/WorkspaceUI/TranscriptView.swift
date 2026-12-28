@@ -281,10 +281,11 @@ struct TranscriptView: View {
   private func reveal(_ request: TranscriptReveal, proxy: ScrollViewProxy) {
     guard
       let target = DenseTranscript.reveal(
-        itemId: request.itemId, items: detail.items, turns: detail.turns, form: card.form)
+        itemId: request.itemId, items: detail.items, turns: detail.turns, form: card.form, holds: card?.holds)
     else { return }
     let entries = DenseTranscript.entries(
-      items: detail.items, turns: detail.turns, open: folds.open.union(target.groups), form: card.form)
+      items: detail.items, turns: detail.turns, open: folds.open.union(target.groups), form: card.form,
+      holds: card?.holds)
     folds.reveal(target, in: entries)
     // The row exists once the opened rows have been laid out.
     Task { @MainActor in
@@ -369,7 +370,7 @@ struct TranscriptContent: View {
     DenseTranscript.window(
       DenseTranscript.entries(
         items: detail.items, turns: detail.turns, open: folds.open,
-        tasks: detail.backgroundTasks, form: card.form),
+        tasks: detail.backgroundTasks, form: card.form, holds: card?.holds),
       shown: previewLimit ?? folds.shown)
   }
 
@@ -414,7 +415,8 @@ struct TranscriptContent: View {
     if let pending {
       PendingMessageRow(send: pending, status: pendingStatus).id("pending-\(pending.id)")
     }
-    if let turn = detail.activeTurn, turn.status == .reconciling {
+    // The Mac's card says it, with what to do about it.
+    if card == nil, let turn = detail.activeTurn, turn.status == .reconciling {
       HStack(alignment: .top, spacing: LLA.Space.s) {
         LLAStateDot(state: .unknown).padding(.top, 2)
         Text(

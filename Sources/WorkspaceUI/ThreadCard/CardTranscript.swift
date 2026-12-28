@@ -23,6 +23,8 @@ struct CardTranscript: Equatable {
   var latestTurn: String?
   /// When that limit ends: "4:30 PM", "Thu 9:00 AM".
   var resets: String?
+  /// An ended turn the card keeps for now (`CardProblem.heldTurn`).
+  var holds: String? = nil
 
   func resets(for line: TurnLine) -> String? { line.group == latestTurn ? resets : nil }
 
@@ -49,7 +51,8 @@ extension CardTranscript {
     let connection = detail.thread.connectionId
     self.init(
       agent: model.connection(id: connection)?.label ?? "The agent", latestTurn: detail.turns.last?.id,
-      resets: Self.resets(model.usage[connection]?.reading, now: Date()))
+      resets: Self.resets(model.usage[connection]?.reading, now: Date()),
+      holds: CardProblem.heldTurn(in: detail, facts: model.cardFacts(detail.thread)))
   }
 }
 
