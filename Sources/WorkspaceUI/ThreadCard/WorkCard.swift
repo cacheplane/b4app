@@ -195,7 +195,7 @@ private struct Builder {
           place: "Step \(index + 1) of \(plan.steps.count)")
         // Work from before any step began shows with the first.
         let work = finished(index == 0 ? plan.loose + step.items : step.items)
-        row.canOpen = (step.mark == .done || isCurrent) && !work.isEmpty
+        row.canOpen = !work.isEmpty
         result.append(.step(row))
         if row.canOpen, open.contains(step.id) { result += opened(work) }
         guard isCurrent else { continue }
@@ -203,7 +203,7 @@ private struct Builder {
         spoken.append(row.spoken)
         if let doing = doing(under: step.id) { result.append(.doing(doing)) }
       }
-    } else if runs || agents.isEmpty {
+    } else if turn.status != .terminal || agents.isEmpty {
       let work = finished(items)
       let isKnown = turn.status != .reconciling
       let step = WorkCard.Step(
@@ -213,12 +213,11 @@ private struct Builder {
       result.append(.step(step))
       top = step.id
       spoken.append(isKnown && asks == nil ? step.text : step.spoken)
-      if step.canOpen, open.contains(step.id) {
-        let list = DenseTranscript.latest(of: work, id: DenseTranscript.earlierId(step.id), open: open)
-        if let earlier = list.earlier { result.append(.earlier(earlier)) }
-        result += opened(list.items)
-      }
+      if step.canOpen, open.contains(step.id) { result += latest(of: work, in: step.id) }
       if let doing = doing(under: step.id) { result.append(.doing(doing)) }
+    } else if let step = ran {
+      result.append(.step(step))
+      if open.contains(step.id) { result += latest(of: finished(items), in: step.id) }
     }
     for agent in agents {
       let work = finished(tree.children(of: agent))
@@ -235,6 +234,30 @@ private struct Builder {
     return WorkCard(
       turnId: turn.id, rows: result, top: top,
       spoken: spoken.isEmpty ? "Working" : spoken.joined(separator: ". "), opened: open)
+  }
+
+  /// What a turn with no plan ran, once only its agents still work: the transcript leaves that to the card
+  /// until they end, and then the turn's line says it in the same words. Nil when it ran nothing.
+  private var ran: WorkCard.Step? {
+    let work = finished(items)
+    guard work.contains(where: { $0.role == .tool }) else { return nil }
+    let count = work.count(where: DenseTranscript.isCountedStep)
+    let mark: StepMarkDrawing =
+      switch turn.outcome {
+      case .completed: .check
+      case .cancelled: .bar
+      case .failed: .bang
+      default: .unknownRing
+      }
+    return WorkCard.Step(
+      id: WorkCard.soleId, text: count == 0 ? "Worked" : count == 1 ? "1 step" : "\(count) steps",
+      mark: .step(mark), weight: .muted, canOpen: true)
+  }
+
+  /// The latest work of a row that holds a whole turn's, under how much came before it.
+  private func latest(of work: [DisplayItem], in id: String) -> [WorkCard.Row] {
+    let list = DenseTranscript.latest(of: work, id: DenseTranscript.earlierId(id), open: open)
+    return (list.earlier.map { [.earlier($0)] } ?? []) + opened(list.items)
   }
 
   /// The step the work is in now: the one in progress (the last, as `TaskList.currentStep` has it), else the

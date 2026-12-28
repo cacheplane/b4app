@@ -58,7 +58,7 @@ import WorkspaceProtocol
     else { Issue.record("other rows"); return }
     #expect(doing.isMono && doing.startedAt == F.time(60))
     #expect([done.weight, current.weight, next.weight] == [.muted, .current, .muted])
-    // Only what has work to show opens, and a step to come never does.
+    // Only what has work to show opens.
     #expect([done.canOpen, current.canOpen, next.canOpen] == [true, false, false])
   }
 
@@ -137,6 +137,33 @@ import WorkspaceProtocol
     #expect(drawn(made([turn, F.turn("t2")], items + [F.user("u2", turn: "t2")])) == ["* Working"])
     #expect(made([F.ended()], F.finished) == nil)
     #expect(made([], []) == nil)
+  }
+
+  /// The transcript leaves the turn's work to the card for as long as the card has the turn.
+  @Test func whatRanCanBeOpenedWhileOnlyAgentsWork() throws {
+    let turn = F.ended(openWork: 1)
+    let items = [F.user(), F.runs("c1"), F.runs("c2"), F.agent("a1"), F.says("reply")]
+    let card = try #require(made([turn], items))
+    #expect(drawn(card) == ["✓ 2 steps", "* Agent: check the hub's query", "  Working"])
+    // The agent is what goes on: it is what is kept in view and spoken.
+    #expect(card.top == "a1" && card.spoken == "Agent: check the hub's query, running")
+    #expect(
+      drawn(made([turn], items, open: [WorkCard.soleId])).prefix(3) == ["✓ 2 steps", "| c1", "| c2"])
+    #expect(WorkCard.holders(of: "c1", in: F.detail([turn], items))?.contains(WorkCard.soleId) == true)
+    let many = [F.user()] + (1...10).map { F.runs("c\($0)") } + [F.agent("a1")]
+    #expect(WorkCard.holders(of: "c1", in: F.detail([turn], many)) != nil)
+    #expect(drawn(made([F.ended(.cancelled, openWork: 1)], items)).first == "- 2 steps")
+
+    // A plan's step the turn left open has what ran in it too.
+    var planned = F.working
+    planned[7] = F.runs("c3", step: 2)
+    planned.append(F.agent("a1", step: 2))
+    #expect(
+      drawn(made([turn], planned, open: [F.stepId(2)])).suffix(5) == [
+        "- Run the sync tests", "| c3", ". Compare the timings", "* Agent: check the hub's query",
+        "  Working",
+      ])
+    #expect(WorkCard.holders(of: "c3", in: F.detail([turn], planned)) != nil)
   }
 
   @Test func aSendThatNeverLeftTakesNothingFromTheTurnBefore() {
