@@ -167,7 +167,7 @@ public final class WorkspaceModel {
   /// A stop or restart the coordinator refused because a turn is running; the view confirms force.
   public var pendingForceStop: (serverId: String, restart: Bool, threadIds: [String])?
   public private(set) var detail: ThreadDetail? {
-    didSet { if drawsThreadCard { settle(from: oldValue) } }
+    didSet { settle(from: oldValue) }
   }
   /// The turn of the open thread that has just ended, while its card stands still before it closes
   /// (`CardMotion.settles`).
@@ -200,7 +200,7 @@ public final class WorkspaceModel {
   /// The turn that `lastError` ended, when it is one's: the Mac thread's line says it then.
   private(set) var failedTurnId: String?
   /// The threads whose runtime is trying again by itself, each with why, until its work moves on. Only for the
-  /// Mac thread's card (`drawsThreadCard`); elsewhere such an error stays until it is dismissed.
+  /// Mac thread's card; on the phone such an error stays until it is dismissed.
   private(set) var retrying: [String: TurnFailure?] = [:]
   public var composerText = "" {
     didSet {
@@ -641,11 +641,6 @@ public final class WorkspaceModel {
   /// leaves a reader who scrolled back where they are (D-254).
   private var ownSendCounts: [String: Int] = [:]
 
-  /// The Mac's thread shows its work in the card over the field, and an ended turn's as a line under its
-  /// reply. Off until the card says all that the docked cards and the notices do; the Mac app turns it on in
-  /// a local build (`ThreadCardSwitch`).
-  public var drawsThreadCard = false
-
   /// The card's turn ended in view, and no other has the card.
   private func settle(from old: ThreadDetail?) {
     guard let old, let detail, old.thread.id == detail.thread.id,
@@ -658,6 +653,9 @@ public final class WorkspaceModel {
       if self?.settling == turn.id { self?.settling = nil }
     }
   }
+
+  /// The thread the palette was asked to delete, until the window it was over takes it and asks.
+  var deleteRequest: ConversationThread?
 
   /// The thread this Mac's message is on its way in, until the coordinator has answered.
   private(set) var sendingThreadId: String?
@@ -2434,7 +2432,8 @@ public final class WorkspaceModel {
       answerStates[id] = nil
       // A reply for an account that has left says nothing about this one.
       guard generation == accountGeneration else { return false }
-      lastError = nil
+      // What is wrong with the open thread is said beside the request, and is not settled by its answer.
+      if detail?.thread.id != answered.threadId { lastError = nil }
       settle(answered, context: context)
       keepAnswer(answered, context: context)
       return true
@@ -2492,6 +2491,7 @@ public final class WorkspaceModel {
     else { return }
     requestTargetRevisions[target.threadId, default: 0] += 1
     pendingRequestTargets[context.requestId] = nil
+    questionProgress[context.requestId] = nil
     bumpBriefEpoch(target.threadId)
     if detail?.thread.id == target.threadId, detail?.thread.connectionId == context.connectionId,
       detail?.thread.nativeScope == context.threadNativeScope
@@ -2717,6 +2717,14 @@ public final class WorkspaceModel {
     for request in requests where request.threadId == threadId && request.state == .pending {
       pendingRequestTargets[request.id] = PendingRequestTarget(request)
     }
+    forgetEndedQuestions()
+  }
+
+  /// An answer that was begun, and may be secret, goes with its request, whoever ended that.
+  private func forgetEndedQuestions() {
+    guard !questionProgress.isEmpty else { return }
+    let open = questionProgress.filter { pendingRequestTargets[$0.key] != nil }
+    if open.count != questionProgress.count { questionProgress = open }
   }
 
   /// A read's pending requests that this client still knows as pending (a request event came while the
@@ -2768,11 +2776,12 @@ public final class WorkspaceModel {
           || $0.value.adapterGeneration != event.adapterGeneration
       }
     }
+    forgetEndedQuestions()
     return true
   }
 
   private func applyToDetail(_ event: AdapterEvent) {
-    if drawsThreadCard, noteRetry(event) { return }
+    if !relaysThroughHub, noteRetry(event) { return }
     guard var current = detail, event.threadId == current.thread.id else { return }
     if let spoken = Announcement.of(event), announced.insert(spoken.key).inserted { announce(spoken.text) }
     switch event.kind {

@@ -89,18 +89,23 @@ struct CardProblem: Equatable, Sendable {
       }
     }
 
+    /// A conversation of a runtime the app no longer runs: it can be read, and nothing more.
+    var isReadOnly: Bool { kind == .b4 && unavailable != nil }
+
     var isSignedOut: Bool {
       kind?.usesHarnessControls == true && (authStatus == .required || authStatus == .authenticating)
     }
   }
 
-  /// The one to say. What the owner can answer goes before all but lost contact, so with a request in view
-  /// (`isAsked`) only that is left.
+  /// The one to say. What the owner can answer goes before all but lost contact. So with a request in view
+  /// (`isAsked`) there is only that, and an error: something the owner just did came to nothing. In a conversation
+  /// that can only be read nothing can be answered or settled, so it says that and no more.
   static func of(_ detail: ThreadDetail, facts: Facts, isAsked: Bool = false) -> CardProblem? {
+    if facts.isReadOnly, let words = facts.unavailable { return readOnly(words) }
     if let turn = WorkCard.turn(in: detail.turns), turn.status == .reconciling {
       return lostContact(facts, hasPlan: hasPlan(turn, in: detail))
     }
-    if isAsked { return nil }
+    if isAsked, facts.error == nil { return nil }
     return stopsMessages(detail, facts) ?? signedOut(detail, facts) ?? other(detail, facts)
   }
 
@@ -127,8 +132,8 @@ struct CardProblem: Equatable, Sendable {
     _ problem: CardProblem?, isAsked: Bool, in detail: ThreadDetail, facts: Facts
   ) -> Bool {
     if let id = facts.failedTurn, let turn = detail.turns.first(where: { $0.id == id }),
-      // One whose agents still work has no line yet.
-      turn.status != .terminal || !DenseTranscript.hasOpenWork(turn)
+      // One that never left has a note, which does not say why, and one whose agents still work has no line yet.
+      !DenseTranscript.isNeverSent(turn), turn.status != .terminal || !DenseTranscript.hasOpenWork(turn)
     {
       return true
     }
@@ -187,7 +192,6 @@ struct CardProblem: Equatable, Sendable {
     }
     if let words = facts.unavailable {
       let title = words.hasSuffix(".") ? String(words.dropLast()) : words
-      guard facts.kind != .b4 else { return CardProblem(kind: .readOnly, title: title) }
       return CardProblem(
         kind: .connection, title: title,
         buttons: [
@@ -197,6 +201,10 @@ struct CardProblem: Equatable, Sendable {
     }
     if reason(facts.failure) == "restart_required" { return restart(detail, facts) }
     return nil
+  }
+
+  private static func readOnly(_ words: String) -> CardProblem {
+    CardProblem(kind: .readOnly, title: words.hasSuffix(".") ? String(words.dropLast()) : words)
   }
 
   private static func restart(_ detail: ThreadDetail, _ facts: Facts) -> CardProblem {
@@ -252,9 +260,9 @@ struct CardProblem: Equatable, Sendable {
     let ofTurn = failedWithAgents(detail, facts)
     guard let error = facts.error else { return ofTurn }
     // A turn's own failure is its line's to say, where the line knows why. While that turn runs, its end is
-    // still to come.
+    // still to come. A message that never left has a note and no line.
     if let id = facts.failedTurn, let turn = detail.turns.first(where: { $0.id == id }),
-      turn.status != .terminal || cause(of: id, in: detail) != nil
+      !DenseTranscript.isNeverSent(turn), turn.status != .terminal || cause(of: id, in: detail) != nil
     {
       return ofTurn
     }

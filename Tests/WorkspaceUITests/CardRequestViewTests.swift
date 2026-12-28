@@ -200,6 +200,9 @@
       try await screen.until("both sent") { !transport.recorded(.requestRespond).isEmpty }
       #expect(answers(transport) == [["q0": ["New"], "q1": ["It is smaller"]]])
       #expect(transport.recorded(.turnSend).isEmpty)
+      try await screen.until("nothing kept") {
+        model.questionProgress.isEmpty && model.composerText.isEmpty
+      }
       await model.disconnect()
     }
 
@@ -297,7 +300,7 @@
       try await Task.sleep(for: .milliseconds(200))
       let thread = try #require(model.detail?.thread)
       func inView(_ index: Int) -> Bool {
-        guard let card = frame(screen, "thread-card") else { return false }
+        guard let card = frame(screen, "turn-card") else { return false }
         let rows = frames(screen, "card-step")
         return rows.count == 16 && card.insetBy(dx: 0, dy: -1).contains(rows[index])
       }
@@ -344,7 +347,7 @@
       let screen = try await screen(model)
       defer { screen.close() }
       try await screen.until("the choices in the card") {
-        guard let card = frame(screen, "thread-card") else { return false }
+        guard let card = frame(screen, "turn-card") else { return false }
         let choices = frames(screen, "card-choice")
         return choices.count == 2 && choices.allSatisfy { card.insetBy(dx: 0, dy: -1).contains($0) }
       }
@@ -353,7 +356,7 @@
         ThreadRead.Result(thread: thread, turns: [F.turn()], items: F.numbered(items), requests: []))
       await model.openThread(id: "t1")
       try await screen.until("the running step") {
-        guard let card = frame(screen, "thread-card") else { return false }
+        guard let card = frame(screen, "turn-card") else { return false }
         let rows = frames(screen, "card-step")
         return !screen.has("card-request") && rows.count == 14
           && card.insetBy(dx: 0, dy: -1).contains(rows[1])
@@ -384,6 +387,31 @@
       await model.disconnect()
     }
 
+    /// Refused, it comes back to the field as the message it was, with the reason beside the question, which is
+    /// still there once the question is answered.
+    @Test func aRefusedMessageIsNotTheAnswer() async throws {
+      let transport = ScriptedTransport()
+      let request = F.question()
+      let model = try await model([Self.waits], F.working, requests: [request], transport: transport)
+      model.composerText = "/compact"
+      let screen = try await screen(model)
+      defer { screen.close() }
+      try await screen.until("the note") { screen.has("card-draft-note") }
+      transport.script(.turnSend, [.failure(WorkspaceError(.protocolInvalid, "Not during a turn."))])
+      transport.script(.requestRespond, [try Self.resolved(request)])
+      await model.send()
+      try await screen.until("the reason and the note") {
+        screen.has("card-problem") && screen.has("card-draft-note") && screen.has("card-request")
+      }
+      try await Task.sleep(for: .milliseconds(100))
+      #expect(model.composerText == "/compact" && screen.has("card-draft-note"))
+      #expect(model.draftRole.passesBy != nil && transport.recorded(.requestRespond).isEmpty)
+      try await press(screen, "card-choice", "Remove it")
+      try await screen.until("answered") { !screen.has("card-request") }
+      #expect(screen.has("card-problem") && model.lastError != nil)
+      await model.disconnect()
+    }
+
     @Test func aQuestionAsideOutlivesItsTurnUntilDismissed() async throws {
       let transport = ScriptedTransport()
       let request = F.aside()
@@ -395,7 +423,7 @@
       #expect(frames(screen, "card-step").count == 1)
       #expect(!screen.has("async-question-card"))
       try await press(screen, "card-dismiss")
-      try await screen.until("the card gone") { !screen.has("thread-card") }
+      try await screen.until("the card gone") { !screen.has("turn-card") }
       #expect(transport.recorded(.requestRespond).first?.params["decline"] == true)
       await model.disconnect()
     }
@@ -410,13 +438,13 @@
         model, width: WindowColumns.middleFloor, height: WindowColumns.minimumWindow.height)
       defer { screen.close() }
       try await screen.until("the request") {
-        screen.has("card-request") && (frame(screen, "thread-card")?.height ?? 0) > 200
+        screen.has("card-request") && (frame(screen, "turn-card")?.height ?? 0) > 200
       }
       try await Task.sleep(for: .milliseconds(300))
       screen.window.host.layoutSubtreeIfNeeded()
-      let card = try #require(frame(screen, "thread-card"))
+      let card = try #require(frame(screen, "turn-card"))
       let transcript = try #require(frame(screen, "transcript"))
-      #expect(abs(transcript.height - RequestsHeight.transcriptLeast) <= LLA.Space.s + 1, "\(transcript)")
+      #expect(abs(transcript.height - CardHeight.transcriptLeast) <= LLA.Space.s + 1, "\(transcript)")
       let text = try #require(frame(screen, "card-command"))
       #expect(text.height > card.height)
       #expect(try #require(frame(screen, "allow-once")).minY >= text.maxY)

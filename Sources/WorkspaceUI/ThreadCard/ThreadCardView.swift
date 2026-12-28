@@ -1,28 +1,12 @@
 import SwiftUI
 import WorkspaceProtocol
 
-/// How tall the card may be before it scrolls.
-nonisolated enum CardHeight {
-  /// Before the column has been measured.
-  static let unmeasured: CGFloat = 240
-
-  /// While it only shows work: half of what the transcript, the docked lists and the card have between them.
-  static func working(room: CGFloat) -> CGFloat {
-    max(2 * CardMetrics.vertical + 2 * CardMetrics.row, (room / 2).rounded(.down))
-  }
-
-  /// While it waits for the owner: all of it but what the transcript keeps.
-  static func asking(room: CGFloat) -> CGFloat {
-    max(working(room: room), room - RequestsHeight.transcriptLeast)
-  }
-}
-
 #if os(macOS)
   /// The Mac's card, over the field: what the thread's latest turn is doing (`WorkCard`).
   struct ThreadCardView: View {
     let model: WorkspaceModel
     let detail: ThreadDetail
-    @Environment(\.requestsRoom) private var room
+    @Environment(\.cardRoom) private var room
     /// The steps, agents and commands that are open, for the turn named.
     @State private var folds = CardFolds()
     /// A second, from when what moved them stands still.
@@ -70,7 +54,7 @@ nonisolated enum CardHeight {
           let card = kept.row
           CardBox(
             card: card, folds: folds, model: model, thread: detail.thread, requests: detail.requests,
-            most: card.asksOwner ? room?.askingCap : room?.cardCap, heard: $heard
+            most: card.asksOwner ? room?.asking : room?.working, heard: $heard
           )
           .environment(\.answersHeld, held)
           .padding(.horizontal, LLA.Metrics.margin)
@@ -243,7 +227,7 @@ nonisolated enum CardHeight {
       }
       .accessibilityElement(children: .contain)
       .accessibilityLabel(card.spoken)
-      .accessibilityIdentifier("thread-card")
+      .accessibilityIdentifier("turn-card")
     }
 
     /// The field's corners.

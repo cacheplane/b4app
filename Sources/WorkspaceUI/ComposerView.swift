@@ -35,13 +35,13 @@ struct ComposerView: View {
   @FocusState private var focused: Bool
   /// The `/` completions for this thread.
   @State private var slash: SlashController
-  /// Counts the times the error's details were opened, to scroll to them.
-  @State private var openedDetails = 0
-  /// The last error that was laid out. Another is new.
-  @State private var seenError: String?
   /// How far Dynamic Type has grown the draft text; the button follows it like the field does.
   @ScaledMetric(relativeTo: .callout) private var growth: CGFloat = 1
   #if os(iOS)
+    /// Counts the times the error's details were opened, to scroll to them.
+    @State private var openedDetails = 0
+    /// The last error that was laid out. Another is new.
+    @State private var seenError: String?
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var typeSize
   #endif
@@ -66,7 +66,7 @@ struct ComposerView: View {
       activeTurn = detail.activeTurn
       openWork = detail.openWork
       nextTurn = NextTurn.of(detail.thread, items: detail.items, activeTurn: detail.activeTurn)
-      pending = WorkCard.Pending(detail)
+      pending = WorkCard.Pending(detail, isReadOnly: model.cardFacts(detail.thread).isReadOnly)
       _slash = State(initialValue: SlashController(workspace: model, target: .thread(detail.thread.id)))
     }
   #endif
@@ -117,7 +117,7 @@ struct ComposerView: View {
     private var asked: CardRequest? { inView(pending.asked) }
 
     private func inView(_ request: RuntimeRequest?) -> CardRequest? {
-      guard model.drawsThreadCard, let request else { return nil }
+      guard let request else { return nil }
       return CardRequest.of(request, item: nil, asking: model.asking(in: thread))
     }
 
@@ -154,10 +154,13 @@ struct ComposerView: View {
   /// The phone's Mac is offline or left the hub: the field is off, and its notice is the reason.
   private var unreachable: String? { model.controlsDisabledReason(for: thread) }
 
-  /// The error the notice over the field says, unless the continuity banner already does.
-  private var shownError: String? {
-    Remediation.coveredByContinuity(model.lastFailure, continuity: thread.continuity) ? nil : model.lastError
-  }
+  #if os(iOS)
+    /// The error the notice over the field says, unless the continuity banner already does.
+    private var shownError: String? {
+      Remediation.coveredByContinuity(model.lastFailure, continuity: thread.continuity)
+        ? nil : model.lastError
+    }
+  #endif
 
   var body: some View {
     #if os(iOS)
@@ -174,7 +177,7 @@ struct ComposerView: View {
   private var field: some View {
     VStack(alignment: .leading, spacing: LLA.Space.s) {
       #if os(macOS)
-        notices
+        relayLines
       #endif
       if glass {
         // The iPhone (D-288): the field and the picker row's menus in one glass cluster.
@@ -197,12 +200,6 @@ struct ComposerView: View {
           .preference(key: ComposerFocusKey.self, value: focused)
         #endif
       } else {
-        #if os(macOS)
-          // A hidden question's button, over the field: nothing is under it.
-          if !model.drawsThreadCard, model.isQuestionCardHidden(threadId: thread.id) {
-            QuestionChip(model: model, threadId: thread.id)
-          }
-        #endif
         ComposerField(
           text: $model.composerText, placeholder: placeholder, focused: $focused,
           measuresTrailing: Self.pickersInField,
@@ -357,7 +354,8 @@ struct ComposerView: View {
           canStop: canStop))
       // Read here, so that the button is drawn again when the hold ends.
       let _ = stopHoldEnded
-      let _ = stopHold.note(button, threadId: thread.id)
+      // While completions show, the button is theirs: Stop comes after it as it does after Send.
+      let _ = stopHold.note(slash.isShowing ? .send(enabled: true) : button, threadId: thread.id)
       if slash.isShowing {
         chooseButton
       } else {
@@ -376,29 +374,31 @@ struct ComposerView: View {
     }
   #endif
 
-  /// Send, or Stop while a turn runs: one round button in the same place, as in ChatGPT.
-  @ViewBuilder private var sendOrStop: some View {
-    if slash.isShowing {
-      chooseButton
-    } else {
-      switch Self.controls(activeTurn: activeTurn, openWork: openWork, steers: steers) {
-      case .stop:
-        stopButton(
-          disabled: activeTurn.map {
-            $0.nativeTurnId == nil || $0.status == .stopping || $0.status == .reconciling
-              || !model.canStop(thread)
-          } ?? true)
-      case .sendAndStop:
-        HStack(spacing: LLA.Space.s) {
+  #if os(iOS)
+    /// Send, or Stop while a turn runs: one round button in the same place, as in ChatGPT.
+    @ViewBuilder private var sendOrStop: some View {
+      if slash.isShowing {
+        chooseButton
+      } else {
+        switch Self.controls(activeTurn: activeTurn, openWork: openWork, steers: steers) {
+        case .stop:
           stopButton(
-            disabled: !model.canStop(thread) || activeTurn.map { $0.nativeTurnId == nil } == true)
-          sendButton
+            disabled: activeTurn.map {
+              $0.nativeTurnId == nil || $0.status == .stopping || $0.status == .reconciling
+                || !model.canStop(thread)
+            } ?? true)
+        case .sendAndStop:
+          HStack(spacing: LLA.Space.s) {
+            stopButton(
+              disabled: !model.canStop(thread) || activeTurn.map { $0.nativeTurnId == nil } == true)
+            sendButton
+          }
+        case .send:
+          HStack(spacing: LLA.Space.s) { sendButton }
         }
-      case .send:
-        HStack(spacing: LLA.Space.s) { sendButton }
       }
     }
-  }
+  #endif
 
   private func stopButton(disabled: Bool) -> some View {
     Button("Stop", systemImage: Glyph.stop.symbol) { Task { await model.stop() } }
@@ -427,47 +427,39 @@ struct ComposerView: View {
 
   // MARK: Above the field
 
-  /// What the field cannot say itself: an error, the phone's relay, why nothing can be sent, the running turn.
-  /// The Mac's card says all but the phone's part (`CardProblem`).
-  @ViewBuilder private var notices: some View {
-    if model.drawsThreadCard {
-      relayLines
-    } else {
-      ownNotices
-    }
-  }
-
-  @ViewBuilder private var ownNotices: some View {
-    if let error = shownError {
-      ThreadErrorNotice(error: error, failure: model.lastFailure, remedy: model.remediation) { action in
-        Task { await model.perform(action) }
-      } dismiss: {
-        model.lastError = nil
-      } detailsOpened: {
-        openedDetails += 1
-      }
-      .id(ThreadErrorNotice.id)
-    }
-    relayLines
-    if let reason = model.runtimeUnavailableReason(for: thread) {
-      Text(reason)
-        .llaCaption()
-        .lineLimit(2)
-        .padding(.horizontal, Self.textLeading)
-        .accessibilityLabel(reason)
-        .accessibilityIdentifier(
-          model.connection(id: thread.connectionId)?.kind == .b4
-            ? "historical-read-only-reason" : "runtime-unavailable-reason")
-      if WorkspaceDevice.managesWorkspace {
-        Button("Open Connections") { model.openSettings(.connections) }
-          .buttonStyle(.llaLink)
-          .padding(.horizontal, Self.textLeading)
-      }
-    }
-    if let turn = activeTurn { turnRow(turn) }
-  }
-
   #if os(iOS)
+    /// What the field cannot say itself: an error, the phone's relay, why nothing can be sent, the running turn. The
+    /// Mac's card says it (`CardProblem`).
+    @ViewBuilder private var notices: some View {
+      if let error = shownError {
+        ThreadErrorNotice(error: error, failure: model.lastFailure, remedy: model.remediation) { action in
+          Task { await model.perform(action) }
+        } dismiss: {
+          model.lastError = nil
+        } detailsOpened: {
+          openedDetails += 1
+        }
+        .id(ThreadErrorNotice.id)
+      }
+      relayLines
+      if let reason = model.runtimeUnavailableReason(for: thread) {
+        Text(reason)
+          .llaCaption()
+          .lineLimit(2)
+          .padding(.horizontal, Self.textLeading)
+          .accessibilityLabel(reason)
+          .accessibilityIdentifier(
+            model.connection(id: thread.connectionId)?.kind == .b4
+              ? "historical-read-only-reason" : "runtime-unavailable-reason")
+        if WorkspaceDevice.managesWorkspace {
+          Button("Open Connections") { model.openSettings(.connections) }
+            .buttonStyle(.llaLink)
+            .padding(.horizontal, Self.textLeading)
+        }
+      }
+      if let turn = activeTurn { turnRow(turn) }
+    }
+
     /// The requests, then what the composer says, from the error, its first part, down: each scrolls in its share
     /// of the room, or all of it in one (`OverField`).
     private var overField: some View {
@@ -530,53 +522,51 @@ struct ComposerView: View {
     turnNote(for: turn.status, steers: steers && joins(turn))
   }
 
-  /// What the running turn means for the draft, and the reconcile pair when its outcome is unknown.
-  /// The words line up with the text inside the field.
-  private func turnRow(_ turn: Turn) -> some View {
-    // Two lines at most on the Mac, whose smallest window must still fit the detail
-    // (`DetailMinimumSizeTests`); the phone wraps it whole, for large text.
-    let words =
-      model.activeTurnLabel(for: thread) ?? Self.turnNote(for: turn, steers: steers)
-    let text = Text(words)
-      .llaCaption()
-      #if os(macOS)
-        .lineLimit(2)
-      #else
+  #if os(iOS)
+    /// What the running turn means for the draft, and the reconcile pair when its outcome is unknown.
+    /// The words line up with the text inside the field.
+    private func turnRow(_ turn: Turn) -> some View {
+      let words =
+        model.activeTurnLabel(for: thread) ?? Self.turnNote(for: turn, steers: steers)
+      let text = Text(words)
+        .llaCaption()
         .fixedSize(horizontal: false, vertical: true)
-      #endif
-    return Group {
-      if turn.status == .reconciling {
-        ViewThatFits(in: .horizontal) {
-          HStack(spacing: LLA.Space.s) {
-            text
-            Spacer(minLength: LLA.Space.s)
-            reconcileButtons
+      return Group {
+        if turn.status == .reconciling {
+          ViewThatFits(in: .horizontal) {
+            HStack(spacing: LLA.Space.s) {
+              text
+              Spacer(minLength: LLA.Space.s)
+              reconcileButtons
+            }
+            VStack(alignment: .leading, spacing: LLA.Space.s) {
+              text
+              HStack(spacing: LLA.Space.s) { reconcileButtons }
+            }
           }
-          VStack(alignment: .leading, spacing: LLA.Space.s) {
-            text
-            HStack(spacing: LLA.Space.s) { reconcileButtons }
-          }
+        } else {
+          text
         }
-      } else {
-        text
       }
+      .padding(.horizontal, Self.textLeading)
     }
-    .padding(.horizontal, Self.textLeading)
-  }
 
-  @ViewBuilder private var reconcileButtons: some View {
-    Button("Check again") { Task { await model.reconcileThread(id: thread.id) } }
-      .buttonStyle(.llaSecondary)
-      .disabled(model.busy)
-      .accessibilityIdentifier("check-again")
-    Button("Abandon turn", role: .destructive) {
-      Task { await model.abandonTurn(threadId: thread.id) }
+    @ViewBuilder private var reconcileButtons: some View {
+      Button("Check again") { Task { await model.reconcileThread(id: thread.id) } }
+        .buttonStyle(.llaSecondary)
+        .disabled(model.busy)
+        .accessibilityIdentifier("check-again")
+      Button("Abandon turn", role: .destructive) {
+        Task { await model.abandonTurn(threadId: thread.id) }
+      }
+      .buttonStyle(.llaDanger)
+      .disabled(model.busy || !model.canAbandon(thread))
+      .help(
+        "Give up on this turn's unknown outcome so the thread can take a new message. Nothing is re-sent."
+      )
+      .accessibilityIdentifier("abandon")
     }
-    .buttonStyle(.llaDanger)
-    .disabled(model.busy || !model.canAbandon(thread))
-    .help("Give up on this turn's unknown outcome so the thread can take a new message. Nothing is re-sent.")
-    .accessibilityIdentifier("abandon")
-  }
+  #endif
 
   /// The phone's relay, in one caption line each: Stop waiting for the Mac or not confirmed, and a
   /// refused send's reason in place of its message (which the transcript no longer shows).

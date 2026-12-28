@@ -28,7 +28,6 @@ final class WindowChromeSmokeTests: XCTestCase {
     snap(app, "new-thread")
 
     row(app, "Archived recovery fixture").click()
-    try requireElement(app.staticTexts["thread-title"], in: app)
     try requireElement(app.textViews["composer"], in: app)
     // The sidebar's divider, while the panel is closed: it then reaches 400 at any width from 880, but
     // with both sides open in a 1000 pt window the middle is already at 480 and it cannot widen.
@@ -56,7 +55,7 @@ final class WindowChromeSmokeTests: XCTestCase {
       window.frame.width, CGFloat(desktop.width), accuracy: 1, "opening a side resized the window")
     snap(app, "both-sides")
 
-    try await threadActions(app)
+    try await deleteAsks(app)
 
     // Full screen, and back.
     let resting = window.buttons[XCUIIdentifierCloseWindow].frame
@@ -204,7 +203,7 @@ final class WindowChromeSmokeTests: XCTestCase {
     XCTAssertTrue(card.disappears(within: 5), "the card's Hide")
     try requireElement(row(app, "Reading fixture"), in: app)
     // Opening the thread would have taken its card away too.
-    XCTAssertFalse(app.staticTexts["thread-title"].exists, "the click opened the thread")
+    XCTAssertFalse(app.scrollViews["transcript"].exists, "the click opened the thread")
   }
 
   /// By the View menu's own item: its key is fn F on this macOS and Control-Command-F before it.
@@ -219,23 +218,21 @@ final class WindowChromeSmokeTests: XCTestCase {
       .matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
   }
 
-  /// The menu by the thread's title: beside it, and Rename and Delete each raise their alert.
-  @MainActor private func threadActions(_ app: XCUIApplication) async throws {
-    let actions = app.descendants(matching: .any)["thread-actions"].firstMatch
-    XCTAssertEqual(
-      actions.frame.midY, app.staticTexts["thread-title"].frame.midY, accuracy: 3, "the menu by the title")
-    for (item, title) in [("rename", "Rename thread"), ("delete", "Delete thread")] {
-      click(actions)
-      try requireElement(app.menuItems[item], in: app)
-      snap(app, "thread-actions")
-      app.menuItems[item].click()
-      // In the window: an alert's buttons are mirrored in a Touch Bar, where a click is refused.
-      let cancel = app.windows.buttons["Cancel"].firstMatch
-      XCTAssertTrue(cancel.appears(within: 5), "\(title): no alert\n\(app.debugDescription)")
-      snap(app, "alert-\(item)")
-      cancel.click()
-      XCTAssertTrue(cancel.disappears(within: 5))
-    }
+  /// The palette's Delete asks over the window it was run in, and Cancel keeps the thread.
+  @MainActor private func deleteAsks(_ app: XCUIApplication) async throws {
+    app.typeKey("p", modifierFlags: [.command, .shift])
+    try requireElement(app.textFields["palette-field"], in: app)
+    app.typeText("delete")
+    let first = app.buttons.matching(identifier: "palette-row").firstMatch
+    try await wait("Delete to lead") { first.exists && first.label.hasPrefix("Delete") }
+    app.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
+    // In the window: an alert's buttons are mirrored in a Touch Bar, where a click is refused.
+    let cancel = app.windows.buttons["Cancel"].firstMatch
+    XCTAssertTrue(cancel.appears(within: 5), "no alert\n\(app.debugDescription)")
+    snap(app, "alert-delete")
+    cancel.click()
+    XCTAssertTrue(cancel.disappears(within: 5))
+    try requireElement(row(app, "Archived recovery fixture"), in: app)
   }
 
   /// A point of the middle's top row with nothing on it, the sidebar showing: between its divider, which

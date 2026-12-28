@@ -176,13 +176,13 @@
       try await screen.until("the card") { screen.has("card-doing") && text(screen, "All done") != nil }
       try await Task.sleep(for: .milliseconds(300))
       let before = try #require(text(screen, "All done"))
-      let card = try #require(frame(screen, "thread-card"))
+      let card = try #require(frame(screen, "turn-card"))
       let field = try #require(frame(screen, "composer"))
       try end(model, transport)
       let ended = { (now: Seen) in now["line"] != nil && now["card"] == nil }
       let seen = try await follow(screen, for: 1.4, until: ended) {
         [
-          "reply": text(screen, "All done"), "card": frame(screen, "thread-card"),
+          "reply": text(screen, "All done"), "card": frame(screen, "turn-card"),
           "field": frame(screen, "composer"), "line": frame(screen, "turn-line"),
         ].compactMapValues { $0 }
       }
@@ -209,13 +209,13 @@
       try await Task.sleep(for: .milliseconds(300))
       let next = try #require(frames(screen, "card-step").last)
       try ask(model, transport, Self.long + F.working)
-      let rest = try #require(frame(screen, "thread-card"))
+      let rest = try #require(frame(screen, "turn-card"))
       let opened = { (now: Seen) in
         now["allow"] != nil && now["card"].map { $0.minY < rest.minY - 5 } == true
       }
       let seen = try await follow(screen, for: 0.8, until: opened) {
         [
-          "said": text(screen, "Now the tests"), "card": frame(screen, "thread-card"),
+          "said": text(screen, "Now the tests"), "card": frame(screen, "turn-card"),
           "first": frames(screen, "card-step").first, "next": frames(screen, "card-step").last,
           "allow": text(screen, "Allow once"),
         ].compactMapValues { $0 }
@@ -249,9 +249,9 @@
       defer { screen.close() }
       try await screen.until("the card") { screen.has("card-doing") }
       try await Task.sleep(for: .milliseconds(300))
-      let rest = try #require(frame(screen, "thread-card"))
+      let rest = try #require(frame(screen, "turn-card"))
       try ask(model, transport, Self.long + F.working)
-      let read = { ["card": frame(screen, "thread-card")].compactMapValues { $0 } }
+      let read = { ["card": frame(screen, "turn-card")].compactMapValues { $0 } }
       var seen = try await follow(
         screen, for: 0.15, stands: 0, until: { $0["card"].map { $0.minY < rest.minY - 5 } ?? false }, read)
       var request = F.request(kind: .commandApproval, ["itemId": "n-c3", "command": "swift test"])
@@ -294,7 +294,7 @@
       try end(model, transport)
       let seen = try await follow(screen, for: 1.4, until: { $0["card"] == nil }) {
         [
-          "read": text(screen, "Some words"), "card": frame(screen, "thread-card"),
+          "read": text(screen, "Some words"), "card": frame(screen, "turn-card"),
           "reply": text(screen, "All done"), "view": conversation(screen)?.contentView.bounds,
           "all": conversation(screen)?.documentView?.frame,
         ].compactMapValues { $0 }
@@ -325,7 +325,7 @@
       try await screen.until("the way back") { screen.has("jump-to-latest") }
       try end(model, transport)
       let seen = try await follow(screen, for: 1.4, until: { $0["card"] == nil }) {
-        ["said": text(screen, "Now the tests"), "card": frame(screen, "thread-card")].compactMapValues { $0 }
+        ["said": text(screen, "Now the tests"), "card": frame(screen, "turn-card")].compactMapValues { $0 }
       }
       #expect(seen.last?["card"] == nil && seen.allSatisfy { $0["said"] != nil } && !screen.has("turn-line"))
       // Up a little, then down as far as it goes, until a frame was drawn between the two.
@@ -381,13 +381,13 @@
       try await Task.sleep(for: .milliseconds(300))
       model.transcriptReveal = TranscriptReveal(threadId: "t1", itemId: "k15", serial: 1)
       try await screen.until("its row") {
-        guard let card = frame(screen, "thread-card"), let row = text(screen, "Completed, echo 15,") else {
+        guard let card = frame(screen, "turn-card"), let row = text(screen, "Completed, echo 15,") else {
           return false
         }
         return card.contains(row)
       }
       try await Task.sleep(for: .milliseconds(700))
-      let card = try #require(frame(screen, "thread-card"))
+      let card = try #require(frame(screen, "turn-card"))
       #expect(card.contains(try #require(text(screen, "Completed, echo 15,"))))
       await model.disconnect()
     }
@@ -400,7 +400,7 @@
       let model = try await model([before, F.turn()], items, transport: transport)
       let screen = try await screen(model, height: 460)
       defer { screen.close() }
-      try await screen.until("the card") { screen.has("thread-card") }
+      try await screen.until("the card") { screen.has("turn-card") }
       try await Task.sleep(for: .milliseconds(300))
       goBack(screen, by: 160)
       try await screen.until("the way back") { screen.has("jump-to-latest") }
@@ -408,7 +408,7 @@
       try now(
         model, transport, .turnFinished, ["turn": try JSONValue(encoding: turn)], [before, turn],
         items + [F.says("reply", "All done now.")])
-      try await screen.until("no card") { !screen.has("thread-card") }
+      try await screen.until("no card") { !screen.has("turn-card") }
       model.transcriptReveal = TranscriptReveal(threadId: "t1", itemId: "k3", serial: 1)
       let field = try #require(frame(screen, "composer"))
       try await screen.until("its row") {
@@ -437,12 +437,12 @@
       try ask(model, transport, items)
       try await Task.sleep(for: .milliseconds(900))
       try await screen.until("what is asked") {
-        guard let card = frame(screen, "thread-card"), let allow = text(screen, "Allow once") else {
+        guard let card = frame(screen, "turn-card"), let allow = text(screen, "Allow once") else {
           return false
         }
         return card.contains(allow)
       }
-      let card = try #require(frame(screen, "thread-card"))
+      let card = try #require(frame(screen, "turn-card"))
       let allow = try #require(text(screen, "Allow once"))
       #expect(card.contains(allow), "\(card) \(allow)")
       await model.disconnect()
@@ -455,10 +455,10 @@
       let model = try await model([F.turn()], items, transport: transport)
       let screen = try await screen(model)
       defer { screen.close() }
-      try await screen.until("the card") { screen.has("thread-card") }
+      try await screen.until("the card") { screen.has("turn-card") }
       let turn = F.ended()
       try now(model, transport, .turnFinished, ["turn": try JSONValue(encoding: turn)], [turn], items)
-      try await screen.until("no card") { !screen.has("thread-card") }
+      try await screen.until("no card") { !screen.has("turn-card") }
       #expect(!screen.has("turn-line") && text(screen, "Yes, it does") != nil)
       await model.disconnect()
     }
@@ -504,10 +504,10 @@
       try await screen.until("the card") { screen.has("card-doing") }
       try await Task.sleep(for: .milliseconds(300))
       try ask(model, transport, Self.long + F.working)
-      var seen = try await follow(screen, for: 0.6) { ["card": frame(screen, "thread-card") ?? .zero] }
+      var seen = try await follow(screen, for: 0.6) { ["card": frame(screen, "turn-card") ?? .zero] }
       try end(model, transport)
       seen += try await follow(screen, for: 1, until: { $0["card"] == .zero }) {
-        ["card": frame(screen, "thread-card") ?? .zero]
+        ["card": frame(screen, "turn-card") ?? .zero]
       }
       let tops = seen.compactMap { $0["card"]?.minY }
       var places: [CGFloat] = []
@@ -528,7 +528,7 @@
       let screen = try await screen(model)
       defer { screen.close() }
       try await screen.until("the request") { text(screen, "Allow once") != nil }
-      let order = ["transcript", "thread-card", "composer"].map { id in
+      let order = ["transcript", "turn-card", "composer"].map { id in
         screen.elements.firstIndex { $0.identifier == id }
       }
       #expect(order.allSatisfy { $0 != nil } && order.compactMap { $0 } == order.compactMap { $0 }.sorted())

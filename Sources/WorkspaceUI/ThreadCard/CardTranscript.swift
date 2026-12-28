@@ -1,20 +1,6 @@
 import Foundation
 import WorkspaceProtocol
 
-/// Whether the Mac's thread draws its card: in local builds, until it is whole. `B4APP_THREAD_CARD` says
-/// otherwise, either way.
-public enum ThreadCardSwitch {
-  public static let variable = "B4APP_THREAD_CARD"
-
-  public static func isOn(isLocal: Bool, environment: [String: String]) -> Bool {
-    switch environment[variable]?.lowercased() {
-    case "1", "true", "yes", "on": return true
-    case "0", "false", "no", "off": return false
-    default: return isLocal
-    }
-  }
-}
-
 /// What the transcript's lines need to know beyond their turns, in a thread whose work the card holds.
 struct CardTranscript: Equatable {
   /// The connection's name.

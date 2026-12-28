@@ -691,7 +691,7 @@
       let store: Store
       var body: some View {
         OverField {
-          SharedRoom(most: RequestsHeight.most) {
+          SharedRoom(most: LLA.Metrics.requestsMaxHeight) {
             DockedScroll {
               VStack(alignment: .leading, spacing: LLA.Space.m) {
                 ForEach(store.requests) {
@@ -732,7 +732,7 @@
         let _ = hold.note(
           .docked(store.requests + store.questions, answers: [], continuity: .available, error: nil))
         Group {
-          SharedRoom(most: RequestsHeight.most, least: Self.least) {
+          SharedRoom(most: LLA.Metrics.requestsMaxHeight, least: Self.least) {
             DockedScroll {
               VStack(alignment: .leading, spacing: LLA.Space.m) {
                 ForEach(store.requests) {
@@ -748,7 +748,7 @@
           LLACard(fill: .bg) {
             VStack(alignment: .leading, spacing: LLA.Space.m) {
               Text("Codex is asking").font(LLAFont.bodyStrong)
-              SharedRoom(most: RequestsHeight.most, least: Self.least) {
+              SharedRoom(most: LLA.Metrics.requestsMaxHeight, least: Self.least) {
                 DockedScroll {
                   ForEach(store.questions) {
                     AsyncQuestionForm(model: model, request: $0).dockedRequest($0.id)

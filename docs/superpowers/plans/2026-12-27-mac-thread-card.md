@@ -118,3 +118,11 @@ With the switch on, the docked approvals, the floating question card and its chi
 ## Pull request 8: on for everyone
 
 The switch, the Mac's header, badge, turn note, running line, docked cards and floating question card go in one change.
+
+- `ThreadsView`: no header, ••• menu, badge, continuity banner or docked list on the Mac. The title stays as the window's name.
+- `ComposerView`: no notices, turn note, second button or question chip on the Mac.
+- Delete had only the ••• menu and the row's menu, so the palette gets it, and asks in the window it was run in.
+- `CardRoom` replaces `RequestsRoom`; `DockedScroll.swift` keeps what the iPhone and iPad use.
+- `WorkspaceModel.drawsThreadCard` and `ThreadCardSwitch` go, with the tests of the switch, the header and the old room.
+- A conversation that can only be read says so in the card and offers nothing, whatever its last turn left open.
+- The smoke journeys (`Tests/macOSSmoke`) read the card, the line and the palette.

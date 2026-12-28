@@ -62,51 +62,6 @@
       await model.disconnect()
     }
 
-    /// A model whose open thread, a Codex one unless `change` says otherwise, has a question put aside.
-    private func modelWithAHiddenQuestion(
-      _ change: (inout ConversationThread) -> Void = { _ in }
-    ) async throws -> WorkspaceModel {
-      var thread = PhoneFixture.thread("t1", owner: nil)
-      thread.connectionId = "codex-1"
-      change(&thread)
-      let question = RuntimeRequest(
-        id: "q1", nativeRequestId: "ask", threadId: "t1", turnId: "turn", adapterGeneration: 1,
-        kind: .userQuestion,
-        payload: [
-          "kind": "user_question", "method": "request_user_input_async", "answerable": true,
-          "request": AsyncQuestions.requestPayload(
-            itemId: "ask", questions: [["title": "Which one?", "options": ["A", "B"]]]),
-        ], createdAt: PhoneFixture.at(0), updatedAt: PhoneFixture.at(0))
-      let transport = ScriptedTransport()
-      let model = try await Phone.macModel(transport, threads: [thread])
-      let turn = Turn(id: "turn", threadId: "t1", operationId: "op", nativeTurnId: "n1", status: .running)
-      transport.setRead(ThreadRead.Result(thread: thread, turns: [turn], items: [], requests: [question]))
-      await model.openThread(id: "t1")
-      model.hideQuestionCard(threadId: "t1")
-      #expect(model.isQuestionCardHidden(threadId: "t1"))
-      return model
-    }
-
-    /// Over the field, on its left, whole at the widest column and the narrowest.
-    @Test func aHiddenQuestionsButtonIsOverTheField() async throws {
-      let model = try await modelWithAHiddenQuestion()
-      let detail = try #require(model.detail)
-      for width in [LLA.Metrics.column, WindowColumns.middleFloor] {
-        let screen = HostedScreen(
-          ComposerView(model: model, detail: detail), size: CGSize(width: width, height: 240))
-        defer { screen.close() }
-        try await screen.until("the button") {
-          screen.has("picker-permission") && screen.has("async-question-chip")
-        }
-        let chip = try #require(screen.frame("async-question-chip"))
-        let field = try #require(screen.frame("composer"))
-        // Screen coordinates: y grows upward.
-        #expect(chip.minY > field.maxY, "\(width): chip \(chip), field \(field)")
-        #expect(chip.minX >= LLA.Metrics.margin - 0.5 && chip.maxX <= width - LLA.Metrics.margin + 0.5)
-      }
-      await model.disconnect()
-    }
-
     /// Opening a thread leaves the cursor where it was; what a choice asks for puts it in the field.
     @Test func theFieldTakesTheCursorAChoiceAsksFor() async throws {
       let (model, _) = try await listModel()

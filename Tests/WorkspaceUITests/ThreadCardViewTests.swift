@@ -6,7 +6,7 @@
 
   @testable import WorkspaceUI
 
-  /// The Mac's thread with its card and lines as they are drawn, behind the switch.
+  /// The Mac's thread with its card and lines as they are drawn.
   @Suite(.serialized) @MainActor struct ThreadCardViewTests {
     typealias F = CardFixture
     static let columns = [WindowColumns.middleFloor, LLA.Metrics.column]
@@ -19,7 +19,7 @@
     }
 
     func model(
-      _ turns: [Turn], _ items: [DisplayItem], requests: [RuntimeRequest] = [], card: Bool = true,
+      _ turns: [Turn], _ items: [DisplayItem], requests: [RuntimeRequest] = [],
       permission: String? = "acceptEdits", transport: ScriptedTransport = ScriptedTransport(),
       auth: AuthStatus = .authenticated, change: (inout ConversationThread) -> Void = { _ in }
     ) async throws -> WorkspaceModel {
@@ -34,7 +34,6 @@
         return connection
       }
       let model = try await Phone.macModel(transport, threads: [thread], connections: connections)
-      model.drawsThreadCard = card
       transport.setRead(
         ThreadRead.Result(thread: thread, turns: turns, items: F.numbered(items), requests: requests))
       await model.openThread(id: "t1")
@@ -65,7 +64,7 @@
         let screen = try await screen(model, width: width)
         defer { screen.close() }
         try await screen.until("the card") { frames(screen, "card-step").count == 4 }
-        let card = try #require(frame(screen, "thread-card"))
+        let card = try #require(frame(screen, "turn-card"))
         let field = try #require(frame(screen, "composer"))
         #expect(card.maxY < field.minY)
         #expect(card.minX >= LLA.Metrics.margin - 0.5 && card.maxX <= width - LLA.Metrics.margin + 0.5)
@@ -96,7 +95,7 @@
       let screen = try await screen(model)
       defer { screen.close() }
       try await screen.until("the line") { screen.has("turn-line") }
-      #expect(!screen.has("thread-card"))
+      #expect(!screen.has("turn-card"))
       #expect(screen.label("turn-line") == "Finished. 4 steps, 2 messages, 2 minutes 10 seconds.")
       #expect(screen.value("turn-line") == "Collapsed")
       let line = try #require(frame(screen, "turn-line"))
@@ -143,27 +142,34 @@
       let model = try await model([F.turn()], items)
       let screen = try await screen(model, height: WindowColumns.minimumWindow.height)
       defer { screen.close() }
-      try await screen.until("the card") { screen.has("thread-card") }
+      try await screen.until("the card") { screen.has("turn-card") }
       try await screen.until("the current step in view") {
-        guard let card = frame(screen, "thread-card"),
+        guard let card = frame(screen, "turn-card"),
           let doing = frame(screen, "card-doing")
         else { return false }
         return card.contains(doing)
       }
-      let card = try #require(frame(screen, "thread-card"))
+      let card = try #require(frame(screen, "turn-card"))
       let transcript = try #require(frame(screen, "transcript"))
       #expect(card.height <= (card.height + transcript.height) / 2 + LLA.Space.s, "\(card) \(transcript)")
       await model.disconnect()
     }
 
-    /// Off, the thread is as it was.
-    @Test func withTheSwitchOffNothingChanges() async throws {
-      let model = try await model([F.turn()], F.working, card: false)
+    /// The conversation starts at the column's top, and what the card says is said nowhere else.
+    @Test func nothingIsOverTheConversation() async throws {
+      let request = F.request(kind: .commandApproval, ["itemId": "n-c3", "command": "swift test"])
+      let model = try await model([F.turn()], F.working, requests: [request]) {
+        $0.continuity = .missing
+        $0.archived = true
+      }
       let screen = try await screen(model)
       defer { screen.close() }
-      try await screen.until("the line") { screen.has("activity-line") }
-      #expect(screen.has("task-list"))
-      #expect(!screen.has("thread-card"))
+      try await screen.until("the card") { screen.has("allow-once") }
+      #expect(try #require(frame(screen, "transcript")).minY == 0)
+      for old in [
+        "thread-title", "thread-actions", "turn-status", "activity-line", "task-list", "runtime-requests",
+        "continuity-banner", "runtime-unavailable-reason",
+      ] { #expect(!screen.has(old), "\(old)") }
       await model.disconnect()
     }
 

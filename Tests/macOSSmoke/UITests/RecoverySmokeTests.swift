@@ -59,18 +59,16 @@ final class RecoverySmokeTests: XCTestCase {
     XCTAssertTrue(send.isHittable)
     send.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
     try await fixture.waitForResume(after: 0)
-    let message = app.staticTexts["recovery-message"]
-    try requireElement(message, in: app, timeout: 15)
     // These are stable identifiers, not localized button labels or injected fixture error state.
-    let details = app.disclosureTriangles["recovery-details"]
-    try requireElement(details, in: app)
-    try await setDetails(details, message: message, expanded: true)
+    try requireElement(app.buttons["recovery-details"], in: app, timeout: 15)
+    // A new problem's buttons wait a moment, as every answer does.
+    XCTAssertTrue(app.buttons["remediation"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
+    try setDetails(app, expanded: true)
     try checkRecovery(app, expanded: true)
     try await checkContentSize(app, root: fixture.root, width: desktopWidth, height: desktopHeight)
-    try checkRenderedMessage(app, root: fixture.root)
-    try await setDetails(details, message: message, expanded: false)
+    try setDetails(app, expanded: false)
     try checkRecovery(app, expanded: false)
-    try await setDetails(details, message: message, expanded: true)
+    try setDetails(app, expanded: true)
     try checkRecovery(app, expanded: true)
     try await fixture.assertFailedAttempt(in: self)
     let resumes = try fixture.resumeCount()
@@ -85,7 +83,7 @@ final class RecoverySmokeTests: XCTestCase {
     XCTAssertEqual(composer.value as? String, SmokeFixture.draft)
     try await fixture.assertFailedAttempt(in: self)
     app.buttons["recovery-dismiss"].click()
-    XCTAssertTrue(app.descendants(matching: .any)["error-banner"].disappears(within: 5))
+    XCTAssertTrue(app.descendants(matching: .any)["card-problem"].disappears(within: 5))
     XCTAssertEqual(composer.value as? String, SmokeFixture.draft)
     app.typeKey("q", modifierFlags: .command)
     XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))

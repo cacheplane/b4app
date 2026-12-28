@@ -677,9 +677,9 @@
       await model.disconnect()
     }
 
-    /// A model with a thread open whose finished turn draws an activity line, from one edge of the
-    /// transcript's words to the other; `then` is a turn after it.
-    private static func modelWithAnOpenThread(then turn: Turn? = nil) async throws -> WorkspaceModel {
+    /// A model with a thread open whose running turn has its card, from one edge of the
+    /// transcript's words to the other.
+    private static func modelWithAnOpenThread() async throws -> WorkspaceModel {
       let transport = ScriptedTransport()
       let model = try await ListFixture.model(transport)
       let thread = try #require(model.threads.first { $0.id == "quiet" })
@@ -695,8 +695,8 @@
         ThreadRead.Result(
           thread: thread,
           turns: [
-            Turn(id: "t5", threadId: "quiet", operationId: "op", status: .terminal, outcome: .completed)
-          ] + (turn.map { [$0] } ?? []),
+            Turn(id: "t5", threadId: "quiet", operationId: "op", status: .running)
+          ],
           items: [
             item("u1", .user, "userMessage", ["text": .string("Run it")], 1),
             item("c1", .tool, "commandExecution", ["command": .string("true")], 2),
@@ -713,9 +713,9 @@
       for (middle, margin) in [(CGFloat(660), CGFloat(24)), (720, 24), (760, 44), (1000, 164)] {
         let screen = try await Self.shell(model, middle: middle, left: true, right: true, display: display)
         defer { screen.close() }
-        try await screen.until("the transcript") { screen.has("activity-line") }
+        try await screen.until("the transcript") { screen.has("turn-card") }
         let column = try screen.place("thread-column").minX
-        let words = try screen.place("activity-line").offsetBy(dx: -column, dy: 0)
+        let words = try screen.place("turn-card").offsetBy(dx: -column, dy: 0)
         let search = try screen.place("command-center").offsetBy(dx: -column, dy: 0)
         #expect(words.minX == margin && words.maxX == middle - margin, "\(middle): \(words)")
         #expect(search.minX == words.minX && search.maxX == words.maxX, "\(middle): \(search), \(words)")
@@ -802,49 +802,6 @@
         "\(ink?.upperBound ?? -1), \(whole)")
       // Spoken whole at any width.
       #expect(screen.label("inspector-header") == "Background \u{00B7} \(running) running")
-      await model.disconnect()
-    }
-
-    /// The thread's title starts, and the state at the end of its line ends, where the transcript's words do.
-    @Test(arguments: displays)
-    func theThreadsHeaderSitsOnTheTranscriptsEdges(_ display: CGFloat) async throws {
-      let model = try await Self.modelWithAnOpenThread(
-        then: Turn(id: "t6", threadId: "quiet", operationId: "op-2", status: .waitingForUser))
-      for (middle, margin) in [(CGFloat(480), CGFloat(24)), (720, 24), (724, 26), (760, 44), (1000, 164)] {
-        let screen = try await Self.shell(model, middle: middle, left: true, right: true, display: display)
-        defer { screen.close() }
-        try await screen.until("the transcript") { screen.has("activity-line") && screen.has("turn-status") }
-        let column = try screen.place("thread-column").minX
-        let words = try screen.place("activity-line").offsetBy(dx: -column, dy: 0)
-        #expect(words.minX == margin && words.maxX == middle - margin, "\(middle): \(words)")
-        let title = try screen.place("thread-title").offsetBy(dx: -column, dy: 0)
-        let badge = try screen.place("turn-status").offsetBy(dx: -column, dy: 0)
-        #expect(title.minX == words.minX, "\(middle): \(title), \(words)")
-        #expect(badge.maxX == words.maxX, "\(middle): \(badge), \(words)")
-        let actions = try screen.place("thread-actions").offsetBy(dx: -column, dy: 0)
-        #expect(
-          actions.minX == title.maxX + LLA.Space.s && actions.maxX < badge.minX, "\(middle): \(actions)")
-      }
-      await model.disconnect()
-    }
-
-    /// A title too long for its line is cut so that the thread's actions end where the transcript's words do.
-    @Test(arguments: displays)
-    func aLongTitlesActionsEndOnTheTranscriptsEdge(_ display: CGFloat) async throws {
-      let model = try await Self.modelWithAnOpenThread()
-      let index = try #require(model.threads.firstIndex { $0.id == "quiet" })
-      model.threads[index].title = String(repeating: "A long title ", count: 20)
-      for middle in [CGFloat(480), 724, 1000] {
-        let screen = try await Self.shell(model, middle: middle, left: true, right: true, display: display)
-        defer { screen.close() }
-        try await screen.until("the transcript") {
-          screen.has("activity-line") && screen.has("thread-actions")
-        }
-        let words = try screen.place("activity-line")
-        let actions = try screen.place("thread-actions")
-        let end = "\(middle): \(actions), \(words)"
-        #expect(actions.maxX <= words.maxX && actions.maxX > words.maxX - 2 * LLA.Space.m, "\(end)")
-      }
       await model.disconnect()
     }
 

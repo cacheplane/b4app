@@ -258,11 +258,11 @@
       {
         model.selectedThreadId = "quiet"
         try await window.screen.until("the thread") {
-          window.screen.has("thread-title") && !window.screen.has("new-thread")
+          !window.screen.has("new-thread")
         }
         try await start()
         try await window.screen.until("the composer, by \(name)") {
-          window.screen.has("new-thread") && !window.screen.has("thread-title")
+          window.screen.has("new-thread")
         }
         #expect(!window.screen.has("new-thread-toolbar") && !window.screen.has("sidebar-column"))
       }
@@ -311,7 +311,6 @@
       var gone = ListFixture.approving
       gone.continuity = .missing
       transport.setRead(ThreadRead.Result(thread: gone, turns: [], items: [], requests: []))
-      model.drawsThreadCard = true
       open(left: false, right: false, in: model)
       let window = Window(model)
       defer { window.close() }
