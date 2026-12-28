@@ -45,7 +45,11 @@ enum ToolEvidence {
       exitCode: payload["exitCode"]?.numberValue.map { Int($0) }, changes: changes, raw: nil)
     if detail.cwd == nil, detail.input == nil, detail.output == .none, detail.exitCode == nil, changes.isEmpty
     {
-      let whole = text(payload) ?? String(describing: payload)
+      // The coordinator's own note on the item is not the runtime's evidence.
+      let shown = payload.objectValue.map { fields in
+        JSONValue.object(fields.filter { $0.key != PlanStep.payloadKey })
+      }
+      let whole = text(shown ?? payload) ?? String(describing: payload)
       detail.raw = String(whole.prefix(rawLimit))
       detail.rawCut = whole.count > rawLimit
     }

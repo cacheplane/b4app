@@ -78,6 +78,15 @@ public struct ClaudeTurnTracker: Sendable {
   private var failedToolUses: [String: (use: (name: String, input: JSONValue)?, extra: [String: JSONValue])] =
     [:]
   private var lastErrorCode: ErrorCode?
+  /// The error Claude Code named with `lastErrorCode`, set and cleared with it.
+  private var lastErrorName: String?
+  /// Whether the last `rate_limit_event` said the plan refuses requests, and that credits are what is
+  /// missing. A limit of the plan and a short burst both come as the error `rate_limit`.
+  private var planRefuses = false
+  private var creditsRequired = false
+  /// The tool uses of the session's own latest message, so a change to the list can name the calls sent
+  /// with it.
+  private var latestMessage: (id: String, toolUses: [String]) = ("", [])
   /// The session's task list (`TodoWrite` and the task tools): the turn's `taskList` item, not tool rows.
   private var tasks = ClaudeTaskFold()
   /// Task tools a sub-agent used, still waiting for their results. A sub-agent keeps its own list, and
@@ -103,6 +112,7 @@ public struct ClaudeTurnTracker: Sendable {
     tasks.beginTurn()
     interruptRequested = false
     lastErrorCode = nil
+    lastErrorName = nil
   }
 
   /// A message was written to Claude Code under `uuid` during a turn. Whether it joins that turn or runs
@@ -128,6 +138,7 @@ public struct ClaudeTurnTracker: Sendable {
       tasks.beginTurn()
       interruptRequested = false
       lastErrorCode = nil
+      lastErrorName = nil
       events.append(event(.turnAcknowledged, ["userItemId": .string(uuid)]))
       events += releaseHeldInit()
     }
@@ -167,6 +178,7 @@ public struct ClaudeTurnTracker: Sendable {
     tasks.beginTurn()
     interruptRequested = false
     lastErrorCode = nil
+    lastErrorName = nil
     let acknowledged = event(.turnAcknowledged, ["origin": "runtime"])
     return [acknowledged] + releaseHeldInit() + releaseHeldCloses()
   }
@@ -521,6 +533,8 @@ public struct ClaudeTurnTracker: Sendable {
     case .controlCancel(let requestId):
       return [event(.runtimeRequestResolved, ["source": "server"], requestId: requestId)]
     case .rateLimit(let info):
+      planRefuses = info["status"]?.stringValue == "rejected"
+      creditsRequired = planRefuses && info["errorCode"]?.stringValue == "credits_required"
       guard let reading = ClaudeUsage.reading(from: info, observedAt: Timestamp.now()),
         let event = try? AdapterEvent.usageChanged(
           connectionId: connectionId, reading: reading, adapterGeneration: generation)
@@ -558,6 +572,7 @@ public struct ClaudeTurnTracker: Sendable {
         ]
       case "tool_use":
         guard let id = block["id"]?.stringValue else { return [] }
+        if parent == nil { noteToolUse(id, message: messageId) }
         // A task tool is never a row: its `assistant` frame brings the input the list is made from.
         if let name = block["name"]?.stringValue, ClaudeTaskFold.toolNames.contains(name) { return [] }
         toolUses[id] = (block["name"]?.stringValue ?? "tool", .null)
@@ -596,6 +611,7 @@ public struct ClaudeTurnTracker: Sendable {
     if let errorName = value["error"]?.stringValue {
       let code = Self.errorCode(forAssistantError: errorName)
       lastErrorCode = code
+      lastErrorName = errorName
       events.append(
         event(
           .adapterError,
@@ -619,6 +635,7 @@ public struct ClaudeTurnTracker: Sendable {
             itemId: itemId, turn: frameTurn))
       case "tool_use":
         guard let id = block["id"]?.stringValue else { continue }
+        if parent == nil { noteToolUse(id, message: messageId) }
         if let name = block["name"]?.stringValue, ClaudeTaskFold.toolNames.contains(name) {
           if parent != nil {
             subAgentTaskUses.insert(id)
@@ -671,7 +688,7 @@ public struct ClaudeTurnTracker: Sendable {
         declinedToolUses.remove(id)
         let text = Self.text(of: block["content"]) ?? ""
         if let list = tasks.result(toolUseId: id, text: text, isError: failed) {
-          events.append(taskListEvent(list))
+          events.append(taskListEvent(list, changedBy: id))
         }
         continue
       }
@@ -718,10 +735,18 @@ public struct ClaudeTurnTracker: Sendable {
     return events
   }
 
-  private func taskListEvent(_ list: SnapshotItem) -> AdapterEvent {
-    event(
-      .toolCompleted, ["item": list.payload, "role": .string(list.role), "type": .string(list.type)],
-      itemId: list.nativeItemId)
+  private func taskListEvent(_ list: SnapshotItem, changedBy use: String) -> AdapterEvent {
+    var payload: [String: JSONValue] = [
+      "item": list.payload, "role": .string(list.role), "type": .string(list.type),
+    ]
+    let calls = latestMessage.toolUses.contains(use) ? latestMessage.toolUses.filter { $0 != use } : []
+    if !calls.isEmpty { payload[PlanStep.sentTogetherKey] = .array(calls.map(JSONValue.string)) }
+    return event(.toolCompleted, .object(payload), itemId: list.nativeItemId)
+  }
+
+  private mutating func noteToolUse(_ id: String, message: String) {
+    if latestMessage.id != message { latestMessage = (message, []) }
+    if !latestMessage.toolUses.contains(id) { latestMessage.toolUses.append(id) }
   }
 
   /// Rebuild the session's task list from its transcript, for a session whose process was started
@@ -830,6 +855,7 @@ public struct ClaudeTurnTracker: Sendable {
     if let pending = pendingSendUuid, result.userMessageUuid != pending, !interruptRequested {
       // The wake-up's own error ends with it: the send's turn is judged by its own frames.
       lastErrorCode = nil
+      lastErrorName = nil
       return redeclined + releaseHeldCloses() + closeMissingAgents()
     }
     return acknowledged + redeclined + finishActiveTurn(result)
@@ -864,6 +890,9 @@ public struct ClaudeTurnTracker: Sendable {
       ]
       payload["errorCode"] = .string(
         (lastErrorCode ?? Self.errorCode(forResultSubtype: result.subtype)).rawValue)
+      if let cause = turnFailure() ?? Self.turnFailure(forResultSubtype: result.subtype) {
+        payload[TurnFailure.payloadKey] = .string(cause.rawValue)
+      }
     }
     // A turn Claude Code began itself names what began it, from the result.
     if activeTurnIsRuntime { payload["origin"] = .string(result.originKind ?? "runtime") }
@@ -897,6 +926,7 @@ public struct ClaudeTurnTracker: Sendable {
         "outcome": .string(TurnOutcome.failed.rawValue), "status": "exited",
         "errorCode": .string((lastErrorCode ?? .internalError).rawValue),
         "error": ["message": .string("claude exited (\(status)) before the turn finished.")],
+        TurnFailure.payloadKey: .string((turnFailure() ?? .runtimeExited).rawValue),
       ]
       // A turn Claude Code began itself names its origin even when no result came to say which.
       if activeTurnIsRuntime { payload["origin"] = "runtime" }
@@ -999,6 +1029,30 @@ public struct ClaudeTurnTracker: Sendable {
     case "rate_limit", "usage_limit", "billing_error": return .allowanceExceeded
     case "server_error", "overloaded", "connection_error": return .endpointUnavailable
     default: return .internalError
+    }
+  }
+
+  /// The cause of the error Claude Code last named in this turn, finer than its code (the Agent SDK's
+  /// `SDKAssistantMessageError`).
+  private func turnFailure() -> TurnFailure? {
+    switch lastErrorName {
+    case "rate_limit": return creditsRequired ? .billing : planRefuses ? .usageLimit : .rateLimit
+    case "usage_limit": return .usageLimit
+    case "billing_error": return .billing
+    case "authentication_failed", "unauthorized", "cloud_credential_error": return .signedOut
+    case "oauth_org_not_allowed", "account_on_hold": return .accountRefused
+    case "model_not_found": return .modelUnavailable
+    case "server_error", "overloaded": return .providerBusy
+    case "connection_error": return .connection
+    case "max_output_tokens": return .tooLong
+    default: return nil
+    }
+  }
+
+  private static func turnFailure(forResultSubtype subtype: String) -> TurnFailure? {
+    switch subtype {
+    case "error_max_budget_usd", "error_max_turns": return .runtimeLimit
+    default: return nil
     }
   }
 

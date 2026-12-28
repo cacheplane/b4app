@@ -142,6 +142,9 @@ public enum CodexEventTranslator {
         payload["errorCode"] = .string(
           CodexProtocol.errorCode(codexErrorInfo: error["codexErrorInfo"]).rawValue)
         payload["codexErrorInfo"] = error["codexErrorInfo"] ?? .null
+        if let cause = CodexProtocol.turnFailure(codexErrorInfo: error["codexErrorInfo"]) {
+          payload[TurnFailure.payloadKey] = .string(cause.rawValue)
+        }
       }
       return [event(.turnFinished, .object(payload))]
     case "error":
