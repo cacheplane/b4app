@@ -7,7 +7,7 @@ import WorkspaceSync
 
 @testable import Coordinator
 
-/// Operator-only fixture. A temporary Hub companion accepts a backup, then the
+/// Operator-only fixture. A temporary Hub companion (local or through SSM) accepts a backup, then the
 /// coordinator watcher captures an edited copy for an existing fixture project.
 /// No production account, registered Mac session, grant or runtime key is used here.
 struct ProjectSyncAcceptanceTests {
@@ -22,7 +22,16 @@ struct ProjectSyncAcceptanceTests {
   private enum Failure: Error { case invalidInput, transfer, timeout }
   private static let env = ProcessInfo.processInfo.environment
   private static let enabled =
-    env["B4_PROJECT_TEST_MODE"] == "local-only" && env["CI"] == nil && env["GITHUB_ACTIONS"] == nil
+    (env["B4_PROJECT_TEST_MODE"] == "local-only" || env["B4_PROJECT_TEST_MODE"] == "isolated-ssm")
+    && env["CI"] == nil && env["GITHUB_ACTIONS"] == nil
+
+  /// A hosted worker can claim this exact revision while the second identity restores it.
+  /// The original Mac must still have a queued receipt and the head must not change.
+  private func expectedHead(_ state: String) -> Bool {
+    if state == "queued" { return true }
+    return Self.env["B4_PROJECT_TEST_MODE"] == "isolated-ssm"
+      && ["building", "submitting", "unconfirmed", "ready"].contains(state)
+  }
 
   private func localFixture(_ path: String) throws -> Fixture {
     let fd = open(DeploymentPack.localPath(path), O_RDONLY | O_NOFOLLOW_ANY | O_CLOEXEC | O_NONBLOCK)
@@ -36,6 +45,8 @@ struct ProjectSyncAcceptanceTests {
       let fixture = try? JSONDecoder().decode(Fixture.self, from: bytes),
       fixture.hubUrl.wholeMatch(of: #/http:\/\/127\.0\.0\.1:[0-9]{1,5}/#) != nil
     else { throw Failure.invalidInput }
+    let hosted = Self.env["B4_PROJECT_TEST_MODE"] == "isolated-ssm"
+    guard hosted == (fixture.hubUrl == HubURL.hostedBeta.absoluteString) else { throw Failure.invalidInput }
     return fixture
   }
 
@@ -188,7 +199,7 @@ struct ProjectSyncAcceptanceTests {
           let remote = try await client.projectStatus(id)
           guard status.generation == 2, status.treeSha256 == edited.tree,
             status.previewState == "queued", remote.generation == 2, remote.treeSha256 == edited.tree,
-            remote.previewState == "queued"
+            expectedHead(remote.previewState)
           else { throw Failure.transfer }
           print(
             "Project acceptance · Generation 1 backed up. Generation 2 queued after one source edit. Hub status matched both fingerprints."
@@ -234,12 +245,12 @@ struct ProjectSyncAcceptanceTests {
       let current = try await client.projectStatus(id)
       guard result.treeSha256 == original.tree, snapshot.tree == original.tree,
         snapshot.contents == original.contents, current.treeSha256 == edited.tree,
-        current.generation == 2, current.previewState == "queued",
+        current.generation == 2, expectedHead(current.previewState),
         try await reader.status().projects.isEmpty
       else { throw Failure.transfer }
       await reader.shutdown()
       print(
-        "Project recovery · A second Mac restored generation 1 from storage. Generation 2 stayed queued and no watcher started."
+        "Project recovery · A second Mac restored generation 1 from storage. Generation 2 remained current and no watcher started."
       )
     } catch {
       await watcher.shutdown()

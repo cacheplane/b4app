@@ -390,7 +390,7 @@ enum ProtocolPermissionTests {
     #expect(await peer.commands == 1)
   }
 
-  static func verifyCoordinator(in scope: AccountScope) async throws {
+  static func verifyCoordinator(in scope: AccountScope, cliDecline: Bool) async throws {
     let peer = RecoveryPeer(offersAlways: true)
     await peer.holdOpen()
     try insertThread("batch", in: scope, peer)
@@ -412,6 +412,15 @@ enum ProtocolPermissionTests {
     await #expect(throws: WorkspaceError.self) {
       try await sessions.requestRespond(
         .init(requestId: two.id, decision: .allowAlways), fromAnotherDevice: true)
+    }
+    if cliDecline {
+      for invalid in [
+        RequestRespond.Params(requestId: two.id, decision: .allowOnce, decline: true),
+        RequestRespond.Params(requestId: two.id, answers: ["q": ["value"]], decline: true),
+        RequestRespond.Params(requestId: two.id),
+      ] {
+        await #expect(throws: WorkspaceError.self) { try await sessions.requestRespond(invalid) }
+      }
     }
     func marked() async throws -> [String] {
       try await sessions.threadBrief(.init(threadId: "batch")).requests
@@ -447,8 +456,10 @@ enum ProtocolPermissionTests {
       try await sessions.requestRespond(.init(requestId: one.id, decision: .deny))
     }
     #expect(try scope.database.runtimeRequest(id: one.id) == kept.request)
+    // The peer checks the actual input.respond batch for exactly one "always" and one "deny".
     let sent = try await sessions.requestRespond(
-      .init(requestId: two.id, decision: .deny), fromAnotherDevice: true)
+      cliDecline ? .init(requestId: two.id, decline: true) : .init(requestId: two.id, decision: .deny),
+      fromAnotherDevice: !cliDecline)
     #expect(sent.request.state == .pending)
     #expect(try await Set(marked()) == [one.id, two.id])
     #expect(await peer.commands == 1)

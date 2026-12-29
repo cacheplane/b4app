@@ -20,25 +20,25 @@
         .map { $0.closes ? "(\($0.id))" : $0.id }.joined()
     }
 
-    @Test func finishingAPlanKeepsOneCommandRow() throws {
+    /// Two rows and not one that moves: the next step's name would go up over the command that is still there.
+    @Test func aCommandClosesUnderItsStepAsTheNextOpens() throws {
       typealias F = CardFixture
-      let running = try #require(WorkCard.of(F.detail([F.turn()], F.working)))
-      let ended = try #require(
-        WorkCard.of(
-          F.detail([F.ended()], F.finished), asking: .init(facts: .init(settling: "t1"))))
-      let rows = ClosingRows<WorkCard.Row>()
-      let before = rows.kept(running.rows, animates: true, now: start)
-      let after = rows.kept(ended.rows, animates: true, now: start + 0.01)
-      #expect(before.filter { $0.row.isDoing }.count == 1)
-      #expect(after.filter { $0.row.isDoing }.count == 1)
-      #expect(after.count == before.count)
-      #expect(rows.until == nil)
-      guard case .doing(let command) = before.first(where: { $0.row.isDoing })?.row,
-        case .doing(let settled) = after.first(where: { $0.row.isDoing })?.row
-      else { Issue.record("Missing plan command row"); return }
-      #expect(command.id == settled.id)
-      #expect(command.planStepId == F.stepId(2) && settled.planStepId == F.stepId(3))
-      #expect(!command.text.isEmpty && settled.text.isEmpty)
+      let next =
+        [F.user(), F.plan(done: 3, running: 1)] + F.finished.dropFirst(3).dropLast(2)
+        + [F.runs("c4", "swift run sync-bench", status: "inProgress", step: 3, at: 90)]
+      for (turn, items, facts) in [
+        (F.turn(), next, CardProblem.Facts()), (F.ended(), F.finished, .init(settling: "t1")),
+      ] {
+        let rows = ClosingRows<WorkCard.Row>()
+        let running = try #require(WorkCard.of(F.detail([F.turn()], F.working)))
+        let moved = try #require(WorkCard.of(F.detail([turn], items), asking: .init(facts: facts)))
+        _ = rows.kept(running.rows, animates: true, now: start)
+        let kept = rows.kept(moved.rows, animates: true, now: start + 0.01)
+        let tail = kept.suffix(4)
+        #expect(tail.map(\.row.isDoing) == [false, true, false, true])
+        #expect(tail.map(\.closes) == [false, true, false, false])
+        #expect(tail.first?.id == F.stepId(2) && tail.dropFirst(2).first?.id == F.stepId(3))
+      }
     }
 
     @Test func aRowThatGoesClosesWhereItStood() {
@@ -189,8 +189,32 @@
         [F.turn()], items, [request])
     }
 
-    // Exercise the visible, motion-enabled state explicitly, independently of the runner's
-    // desktop and accessibility preferences. The Reduce Motion case sets the opposite value.
+    /// What the other tests here stand on: rows do move in this process. So slow that a busy machine sees it too.
+    @Test func aRowOpensThroughHeightsBetween() async throws {
+      struct Rows: View {
+        @State private var isOpen = false
+        var body: some View {
+          VStack(spacing: 0) {
+            if isOpen {
+              Color.clear.frame(height: 100)
+                .transition(CardMotion.opening(from: .bottom, reduceMotion: false))
+            }
+            Text("Under").accessibilityIdentifier("under")
+          }
+          .frame(maxHeight: .infinity, alignment: .top)
+          .animation(.linear(duration: 5), value: isOpen)
+          .onAppear { isOpen = true }
+        }
+      }
+      let screen = HostedScreen(Rows(), size: CGSize(width: 200, height: 200))
+      defer { screen.close() }
+      try await screen.until("the row under it to go down") { (frame(screen, "under")?.minY ?? 0) > 5 }
+      let place = try #require(frame(screen, "under")).minY
+      #expect(place < 95, "It went down in one step, as under Reduce Motion.")
+    }
+
+    // A visible window whose view has Reduce Motion off. The suite has it off for the system too (`SystemMotion`):
+    // with only this one off, SwiftUI's transitions have no movement and the card's rows no longer add up.
     private func motionScreen(_ model: WorkspaceModel) -> HostedScreen {
       HostedScreen(
         Live(model: model).environment(\._accessibilityReduceMotion, false),
@@ -261,6 +285,42 @@
       return seen.compactMap { sample in
         sample["card"].map { "\(Int(sample.at.timeIntervalSince(start) * 1000))ms: \($0.minY)" }
       }
+    }
+
+    /// The old command closes as fast as the next one opens, so only the step between them moves.
+    @Test func aPlanMovesOnInACardThatStandsStill() async throws {
+      let transport = ScriptedTransport()
+      let model = try await model([F.turn()], Self.long + F.working, transport: transport)
+      let screen = motionScreen(model)
+      defer { screen.close() }
+      try await screen.until("the card") { screen.has("card-doing") }
+      try await prepareToFollow(screen)
+      func positions() -> [String: CGRect] {
+        let elements = screen.elements
+        return [
+          "card": elements.first { $0.identifier == "turn-card" },
+          "step": elements.last { $0.identifier == "card-step" },
+        ].compactMapValues { position($0, in: screen) }
+      }
+      let before = positions()
+      let (card, step) = (try #require(before["card"]), try #require(before["step"]))
+      let next =
+        Self.long + [F.user(), F.plan(done: 3, running: 1)] + F.finished.dropFirst(3).dropLast(2)
+        + [F.runs("c4", "swift run sync-bench", status: "inProgress", step: 3, at: 90)]
+      try now(
+        model, transport, .turnStateChanged, ["turn": try JSONValue(encoding: F.turn())], [F.turn()], next)
+      let seen = try await follow(screen, for: 0.8, until: { $0["step"]?.minY == step.minY - 26 }, positions)
+      let cards = seen.compactMap { $0["card"] }
+      #expect(
+        isUnseen("step", in: seen)
+          || cards.allSatisfy { abs($0.minY - card.minY) <= 1 && abs($0.height - card.height) <= 1 },
+        "\(cards)")
+      let steps = seen.compactMap { $0["step"]?.minY }
+      #expect(
+        isUnseen("step", in: seen) || zip(steps, steps.dropFirst()).allSatisfy { $1 <= $0 + 1 }, "\(steps)")
+      #expect(passes("step", in: seen), "\(steps)")
+      #expect(steps.last == step.minY - 26)
+      await model.disconnect()
     }
 
     /// Everything over the gap rises as one; the step under it, and the buttons in it, are where they stay.

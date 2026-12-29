@@ -1,0 +1,8 @@
+// Only the private Mac builder uses this file. No team, profiles, or automatic signing.
+B4APP_FLAVOR = hosted
+B4APP_SITE_DOMAIN = hosted.invalid
+B4APP_URL_SCHEME = b4app-hosted
+PRODUCT_BUNDLE_IDENTIFIER[sdk=macosx*] = com.cacheplane.b4app.hosted
+DEVELOPMENT_TEAM =
+CODE_SIGN_STYLE = Manual
+CODE_SIGNING_ALLOWED = NO

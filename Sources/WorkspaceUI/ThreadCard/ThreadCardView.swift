@@ -281,7 +281,7 @@ import WorkspaceProtocol
         // `Rows` makes no other entry.
         EmptyView()
       case .doing(let doing):
-        CardDoingRow(doing: doing).id("command-\(doing.planStepId ?? doing.id)")
+        CardDoingRow(doing: doing)
       case .request(let request):
         CardRequestRow(
           model: model, request: request, source: requests.first { $0.id == request.id }, card: card,

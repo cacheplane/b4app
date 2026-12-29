@@ -2,13 +2,22 @@
 
 States: `implemented` (code exists), `fixture-tested` (covered by tests with fixtures or fake executables), `live-tested` (exercised on the target Mac against the real runtime), `blocked` (needs an external action, named). Never mark a mocked path as live.
 
+## Isolated hosted project beta (2026-12-29)
+
+The [four workstreams](roadmaps/2026-12-26-B4run-projects.md#29-december-2026--isolated-hosted-private-beta)
+meet in an operator-run test stack with synthetic Mac identities. See the
+[verification record](verification/2026-12-29-hosted-beta.md) for the boundary
+between hosted checks and remaining device, durability and release work.
+
 ## Inactive approval cards and unused connections (2026-12-29)
 
 The iPhone takes a changed card’s full height while inactive. The Mac can
 remove an unused standalone connection from Settings or the CLI and keep
 its archived threads readable. See [D-401](decisions/D-401-standalone-connection-removal.md)
 and the [simulator and fixture checks](verification/2026-12-29-approval-snapshots-and-connections.md).
-Physical switcher and locked-phone withdrawal checks remain open.
+The owner confirmed locked-phone withdrawal after Stop. A physical switcher
+check and withdrawal after explicit denial remain open. See the
+[CLI decline record](verification/2026-12-29-cli-decline.md).
 
 ## Agent Protocol tool rows and thread creation (2026-12-28)
 
@@ -175,6 +184,7 @@ Every item that is open, blocked or partial, and the parts of finished items tha
 - The Mac window's polish (D-366, amends D-364 and D-365): one hover and press look for New thread, view options and the tiles; tile labels whole at every width; the failure dot on the margin; the thread's header on the transcript's edges; a search prompt and panel heading that fit; no clock in the Mac's list; a window drag that begins at the first movement; docked requests that give up height in a short window. `implemented` and `fixture-tested` (`SidebarActionsTests`, `SidebarGridTests`, `ThreadHeaderTests`, `MacShellTests`, `WindowChromeTests`, `RequestsHeightTests`, at 1x and 2x). Not seen on a real screen by anyone.
 - The Mac thread's redesign (`docs/superpowers/specs/2026-12-27-mac-thread-card-design.md`), in stages. **The count (D-389, amends D-364 and D-365):** with the sidebar hidden, its button in the top row is the most pressing other thread's mark and how many threads wait, and a press shows their cards. `implemented` and `fixture-tested` (`WaitingThreadsTests`, `MacShellTests`, `TopRowTests`; `docs/verification/2026-12-27-hidden-sidebar-count.md`). **The field (D-391, amends D-061, D-224, D-277 and D-356):** a thread's model and permission are in the field, with one round button that is Send or Stop, and what a turn was sent with is kept with its message. `implemented` and `fixture-tested` (`FieldPickersTests`, `FieldFitTests`, `FieldButtonTests`, `StopHoldTests`, `NextTurnTests`, `SentWithTests`; `docs/verification/2026-12-27-mac-thread-field.md`). **The recording (D-392):** each item of a turn with a plan keeps its step, and the owner's message keeps why its turn failed; no screen shows either yet. `implemented` and `fixture-tested` (`PlanStepTests`, `PlanStepRecordingTests`, `ClaudeRecordingTests`; `docs/verification/2026-12-27-plan-step-recording.md`). **The working card and the line (D-393):** the latest turn's steps in a card over the field, and an ended turn as its reply with one line under it. `implemented` and `fixture-tested` (`WorkCardTests`, `TurnLineTests`, `ThreadCardViewTests`; `docs/verification/2026-12-27-mac-thread-card-working.md`). **Approvals and questions in the card (D-394):** a request opens in the step it came from, in full, with its answers under it, and a question can be answered from the field. `implemented` and `fixture-tested` (`CardRequestTests`, `CardRequestViewTests`; `docs/verification/2026-12-27-mac-thread-card-requests.md`). **Problems in the card (D-396):** one thing at a time, in plain words with what fixes it, in place of the banner, the notices and the notes; trying again passes by itself. `implemented` and `fixture-tested` (`CardProblemTests`, `CardProblemViewTests`; `docs/verification/2026-12-28-mac-thread-card-problems.md`). **Motion (D-397):** the card, its rows and the conversation over them move as one sheet, and an ended turn becomes its line in one movement. `implemented` and `fixture-tested` (`ClosingRowsTests`, `CardMotionTests`; `docs/verification/2026-12-28-mac-thread-card-motion.md`). **On for everyone (D-399):** the switch, the Mac's header and ••• menu, badge, notices, docked requests and floating question card are gone, and the palette can delete a thread. `implemented` and `fixture-tested` (`ThreadCardViewTests`, `CardRoomTests`, `PaletteTests`; `docs/verification/2026-12-28-mac-thread-card-for-everyone.md`).
 - The soft glow (D-403, amends D-036, D-341, D-347 and D-393): a card that waits for the owner, in the thread list on the Mac and the iPhone and over the Mac thread's field, has a thin line lit from above and a little light around it, blue where it asks and red where it failed. `implemented` and `fixture-tested` (`CalloutEdgeTests`, `SidebarCardTests`, `CardProblemTests`; `docs/verification/2026-12-28-soft-glow.md`).
+- Step times (D-409, extends D-393): under the opened line of a finished turn on the Mac, each step of its plan says how long it took and, where there is room, when it ran, and the longest stands out. `fixture-tested`, and `live-tested` with Claude Code; `docs/verification/2026-12-29-step-times.md`.
 - Usage against the clock (D-406, extends D-082): each usage meter marks how much of its window had gone and says when the allowance would run out if that is well before the reset, and the line by the owner's name on the Mac says the soonest. `fixture-tested`; `docs/verification/2026-12-29-usage-against-the-clock.md`
 - The horizon on the iPhone and in the light appearance (D-415, amends D-412 and D-413). `implemented`,
   `fixture-tested` (`NewThreadHorizonTests`; `docs/verification/2026-12-29-the-horizon-everywhere.md`).

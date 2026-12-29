@@ -20,6 +20,17 @@ import WorkspaceProtocol
       LockRecord.self, from: Data(#"{"pid":\#(pid),"startedAt":"t","socketPath":"/tmp/s"}"#.utf8))
   }
 
+  @Test func hostedCLIRequiresTheOpenAppAndNeverSpawnsAHelper() async throws {
+    let root = NSTemporaryDirectory() + "hosted-\(UUID().uuidString.prefix(8))"
+    let paths = PlatformPaths(runtimeDir: root, dataDir: root)
+    let failure = await #expect(throws: WorkspaceError.self) {
+      try await CoordinatorLauncher.ensure(
+        paths: paths, environment: ["B4APP_FLAVOR": "hosted"], executablePath: "/missing")
+    }
+    #expect(failure?.code == .endpointUnavailable)
+    #expect(!FileManager.default.fileExists(atPath: root))
+  }
+
   @Test func coordinatorCandidatesCoverOverrideSiblingAndInstalledApp() {
     let env = ["B4APP_COORDINATOR_PATH": "/x/b4app-coordinator", "HOME": "/Users/me"]
     let cli = URL(fileURLWithPath: "/Applications/Agent Workspace.app/Contents/Helpers/agent-workspace")

@@ -11,6 +11,8 @@
     typealias F = CardFixture
     static let columns = [WindowColumns.middleFloor, LLA.Metrics.column]
 
+    init() { SystemMotion.on() }
+
     struct Live: View {
       let model: WorkspaceModel
       var body: some View {
@@ -107,6 +109,45 @@
       screen.click(at: CGPoint(x: steps[0].midX, y: steps[0].midY))
       try await screen.until("the first step's work") { frames(screen, "step-row").count == 2 }
       await model.disconnect()
+    }
+
+    static let longStep =
+      "Compare the timings with last month's and write down which of the two indexes to keep"
+
+    /// Steps of 0:38, 0:12, 1:05 and 0:15, the third with `name`; or, `returned`, back to the first at the end.
+    private static func timed(_ name: String = F.steps[2], returned: Bool = false) -> [DisplayItem] {
+      let steps = [F.steps[0], F.steps[1], name, F.steps[3]]
+      let work = [(0, 2), (1, 38), (2, 50), (returned ? 0 : 3, 115)].map { step, at in
+        var item = F.runs("c\(at)", at: at)
+        item.payload = F.payload(
+          item.payload, with: [PlanStep.payloadKey: PlanStep(index: step, text: steps[step]).json])
+        return item
+      }
+      return [F.user(), F.plan(done: 4, steps)] + work + [F.says("reply", "Sync is fast again.")]
+    }
+
+    /// The times take no height, and a long step gives way to them.
+    @Test func stepTimesKeepTheRowsHeight() async throws {
+      let model = try await model([F.ended()], Self.timed(Self.longStep))
+      for width in Self.columns + [380] {
+        let screen = try await screen(model, width: width)
+        defer { screen.close() }
+        try await screen.until("the line") { frame(screen, "turn-line") != nil }
+        let line = try #require(frame(screen, "turn-line"))
+        screen.click(at: CGPoint(x: line.minX + 40, y: line.midY))
+        try await screen.until("its steps") { frames(screen, "plan-step").count == 4 }
+        let rows = frames(screen, "plan-step")
+        #expect(rows.allSatisfy { abs($0.height - CardMetrics.row) < 1 }, "\(width): \(rows)")
+        #expect(rows.allSatisfy { $0.maxX <= width }, "\(width): \(rows)")
+        #expect(screen.elements.contains { $0.label?.hasSuffix("1 minute 5 seconds, longest step") == true })
+      }
+      await model.disconnect()
+    }
+
+    @Test func aBarIsAlwaysSeenAndStaysOnItsTrack() {
+      #expect(StepTrack.bar(.init(from: 0, to: 0.5)) == (0, 60))
+      #expect(StepTrack.bar(.init(from: 0.5, to: 0.5)) == (60, 3))
+      #expect(StepTrack.bar(.init(from: 1, to: 1)) == (117, 3))
     }
 
     /// A turn that did nothing has a line with nothing to press, for VoiceOver too, and the next one has its own.
@@ -272,6 +313,10 @@
         ("waiting", [F.turn("t1", .waitingForUser)], F.working, []),
         ("finished", [F.ended()], F.finished, []),
         ("finished-open", [F.ended()], F.finished, ["turn-line", "plan-step"]),
+        ("times", [F.ended()], Self.timed(), ["turn-line"]),
+        ("times-returned", [F.ended()], Self.timed(returned: true), ["turn-line"]),
+        ("times-long", [F.ended()], Self.timed(Self.longStep), ["turn-line"]),
+        ("times-unknown", [F.ended(submission: .unknown)], Self.timed(), ["turn-line"]),
         ("stopped", [F.ended(.cancelled, took: 48)], stopped(), []),
         ("failed", [F.ended(.failed, took: 52)], stopped(.usageLimit), ["turn-line"]),
         ("unknown", [F.ended(.failed, submission: .unknown)], stopped() + [F.gaveUp()], []),
