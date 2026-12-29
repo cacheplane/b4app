@@ -1,0 +1,5 @@
+## 2026-12-29 (Codex authentication and billing)
+
+- **D-407 Select Codex authentication at coordinator startup and verify the runtime account before work.** Extends D-011 and the roadmap's section 7. The [App Server authentication guidance](https://learn.chatgpt.com/docs/app-server#auth-endpoints) limits the existing login. We restrict it to the local flavour with a loopback account hub. The account's adapter factory enforces this on cached connections, isolated readers and relayed work alike.
+  - **API billing.** Explicit `B4APP_CODEX_AUTH=api` requires Codex's existing API key login. Codex owns the key. No login, plan usage request or automatic switch to another mode. The schema reports no key identity, so a key change within one Codex home cannot be distinguished.
+  - **B4 OAuth.** Reserve `oauth` and refuse it until OpenAI authorizes the integration. No token exchange, token persistence or substitution of Codex's own OAuth identity. Review the [developer integration](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server) and applicable commercial terms before enabling it.

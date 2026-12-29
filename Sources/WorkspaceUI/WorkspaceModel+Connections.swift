@@ -182,6 +182,12 @@ extension WorkspaceModel {
   }
 
   func applyUsage(_ event: AdapterEvent) {
+    if let connection = connections.first(where: { $0.id == event.connectionId }),
+      ConnectionSummary.usesCodexAPI(connection)
+    {
+      usage[event.connectionId] = nil
+      return
+    }
     // The phone's mirror sends the whole usage (plan reading and token totals) as the Mac wrote it.
     if let usage = try? event.payload["usage"]?.decode(ConnectionUsage.self) {
       self.usage[event.connectionId] = usage

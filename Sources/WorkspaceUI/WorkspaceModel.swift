@@ -2569,6 +2569,7 @@ public final class WorkspaceModel {
   }
 
   func merge(_ connection: Connection) {
+    if ConnectionSummary.usesCodexAPI(connection) { usage[connection.id] = nil }
     if let index = connections.firstIndex(where: { $0.id == connection.id }) {
       connections[index] = connection
     } else {

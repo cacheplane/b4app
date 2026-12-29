@@ -77,13 +77,23 @@ public actor SessionService {
   }
 
   /// Harness adapters; historical B4 and the staged protocol runtime cannot execute here.
-  public static let defaultAdapterFactory: AdapterFactory = { connection, environment, version, secrets in
-    switch connection.kind {
-    case .codex: return CodexAdapter(connection: connection, environment: environment, clientVersion: version)
-    case .claude:
-      return ClaudeAdapter(connection: connection, environment: environment, clientVersion: version)
-    case .b4: throw SessionService.legacyProtocolReadOnlyError
-    case .agentProtocol: throw SessionService.protocolUnavailableError
+  public static let defaultAdapterFactory = runtimeFactory(
+    flavor: .current, hubURL: Flavor.current.hubURL.absoluteString)
+
+  /// Bind policy to the signed-in account before creating any adapter, including short-lived readers.
+  static func runtimeFactory(flavor: Flavor, hubURL: String) -> AdapterFactory {
+    let allowsLocal = flavor == .local && (try? HubURL.validate(hubURL)).map(HubURL.isLoopback) == true
+    return { connection, environment, version, _ in
+      switch connection.kind {
+      case .codex:
+        let mode = try CodexAuthentication.resolve(environment: environment, allowsLocal: allowsLocal)
+        return CodexAdapter(
+          connection: connection, environment: environment, clientVersion: version, authentication: mode)
+      case .claude:
+        return ClaudeAdapter(connection: connection, environment: environment, clientVersion: version)
+      case .b4: throw SessionService.legacyProtocolReadOnlyError
+      case .agentProtocol: throw SessionService.protocolUnavailableError
+      }
     }
   }
 

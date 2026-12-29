@@ -323,6 +323,16 @@ public final class WorkspaceDatabase: Sendable {
       }
       connection.updatedAt = Timestamp.now()
       try update(c, "connections", connection)
+      if connection.kind == .codex, connection.nativeScope == "apiKey" {
+        // A subscription reading belongs to the previous login. Publish an empty usage row
+        // so an already connected phone also drops the reading.
+        _ = try c.execute(#"DELETE FROM "usageReadings" WHERE "connectionId" = $1"#, [id])
+        _ = try c.execute(
+          """
+          UPDATE "connectionUsage" SET "reading" = NULL, "updatedAt" = $2
+          WHERE "connectionId" = $1 AND "reading" IS NOT NULL
+          """, [id, connection.updatedAt])
+      }
       return connection
     }
   }

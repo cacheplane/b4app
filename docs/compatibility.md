@@ -2,6 +2,13 @@
 
 Recorded on 2026-10-30 (M0 baseline, updated for M1 the same day, M2 to M6 and M8a on 2026-10-31, M8b on 2026-11-01, hosted-hub tooling, M8c, sign-in, M8f, and M8f APNs on 2026-11-02). Update whenever a pinned version, a verified behavior, or a known limit changes. "Verified" means exercised on the target Mac or against the real published artifact; "reviewed" means read in source or docs only.
 
+## Codex authentication modes (2026-12-29)
+
+Reviewed the generated Codex CLI 0.178.0 schema and login help. API accounts
+report `apiKey` on reads and `apikey` in update notifications. No account
+identifier is available for keys. The minimum version is unchanged.
+See [setup and limitations](../README.md#codex-authentication-and-billing).
+
 ## Project source recovery (2026-12-28)
 
 The Mac and CLI require the companion's [backup read routes](../Preview/hub/API.md)
