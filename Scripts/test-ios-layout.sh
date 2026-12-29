@@ -92,16 +92,21 @@ print((pro or phones)[0]["identifier"], runtime["identifier"])
   destination="platform=iOS Simulator,id=$device"
 fi
 
-# Names every skipped test, last, where a passing run would not show it; on GitHub as a warning.
+# Names every skipped test and why, last, where a passing run would not show it; on GitHub as a warning.
 name_skipped() {
   xcrun xcresulttool get test-results tests --path "$1" --compact | python3 -c '
 import json, os, sys
+
+def why(node):
+    if node.get("nodeType") == "Failure Message":
+        return ": " + " ".join(node.get("name", "").split())
+    return next((said for said in map(why, node.get("children", [])) if said), "")
 
 def skipped(node, suite=""):
     name = node.get("name", "")
     if node.get("nodeType") == "Test Case":
         if node.get("result") == "Skipped":
-            yield suite + "/" + name
+            yield suite + "/" + name + why(node)
         return
     if node.get("nodeType") == "Test Suite":
         suite = name

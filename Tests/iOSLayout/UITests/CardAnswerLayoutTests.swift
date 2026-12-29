@@ -780,6 +780,12 @@ final class CardAnswerLayoutTests: XCTestCase {
     assertInFront(app, long: false, "after a swipe back")
   }
 
+  /// A time the harness gives in milliseconds.
+  @MainActor private func time(_ mark: String, in app: XCUIApplication) throws -> TimeInterval {
+    let value = app.descendants(matching: .any)[mark].firstMatch.value as? String ?? ""
+    return try XCTUnwrap(Double(value), "\(mark) says no time") / 1000
+  }
+
   /// A card that asks something longer when Back shows it again has its height at once.
   @MainActor func testACardGrownUnderAThreadDoesNotEase() throws {
     let app = launch()
@@ -805,15 +811,15 @@ final class CardAnswerLayoutTests: XCTestCase {
       let motion = motion(app, since: mark)
       XCTAssertEqual(motion.heights.last, 224)
       XCTAssertEqual(motion.space ?? 0, 10, accuracy: 1, "The space under the card")
-      // What the list reads later than half a second after its return eases, as any change does. The first
-      // frame that shows it does not say when it returned: that came a quarter of a second late on a
-      // loaded Mac. What a frame shows was drawn just before it.
-      let shown = app.descendants(matching: .any)["fixture.list-shown"].firstMatch.value as? String ?? ""
-      let returned = try XCTUnwrap(Double(shown), "When the list came back is not known") / 1000
+      // What the list draws later than half a second after its return eases, as any change does. The frames
+      // do not say when that was: the longer ask came on the screen up to 0.8 s after it was laid out, on a
+      // loaded Mac.
+      let returned = try time("fixture.list-shown", in: app)
       XCTAssertGreaterThan(returned, mark, "The list did not come back")
-      let grown = try XCTUnwrap(motion.frames.first { ($0.height ?? 0) > 185 }).at
-      late.append(Int((grown - returned) * 1000))
-      guard grown - returned < 0.45 else { continue }
+      let lowered = try time("fixture.card-lowered", in: app)
+      XCTAssertGreaterThan(lowered, returned, "The longer ask was not laid out after Back")
+      late.append(Int((lowered - returned) * 1000))
+      guard lowered - returned < 0.5 else { continue }
       XCTAssertEqual(motion.heights, [184, 224])
       return
     }
