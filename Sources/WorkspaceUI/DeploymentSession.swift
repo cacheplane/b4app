@@ -15,7 +15,13 @@
     private(set) var selected: DeploymentReceipt?
     private(set) var failure: String?
     private(set) var needsRefresh = false
+    private(set) var workspaces: [UUID] = []
+    private(set) var checkedWorkspace: UUID?
     var workspace = ""
+    var savedWorkspace: UUID? {
+      guard let id = UUID(uuidString: workspace), workspaces.contains(id) else { return nil }
+      return id
+    }
     var prefix = ""
     var stage: URL?
     var report: URL?
@@ -126,6 +132,8 @@
       outputParent = nil
       outputName = "b4-package"
       invalidated.removeAll()
+      workspaces = []
+      checkedWorkspace = nil
       history = []
       selected = nil
       failure = nil
@@ -140,12 +148,62 @@
       guard !working else { return }
       resetPacking()
       selected = nil
+      checkedWorkspace = nil
+      workspaces = []
       guard let result = await send(DeploymentList.self, EmptyParams()) else {
         history = []
         return
       }
       needsRefresh = false
       history = result.receipts.sorted { $0.updatedAt > $1.updatedAt }
+      workspaces = result.workspaceIDs ?? []
+      if savedWorkspace == nil {
+        workspace = workspaces.count == 1 ? workspaces[0].uuidString : ""
+      }
+    }
+
+    private func invalidatePlans(_ id: UUID) {
+      for plan in history where plan.workspaceID == id && plan.phase == .planned {
+        invalidated.insert(plan.id)
+      }
+    }
+
+    func connectWorkspace(_ id: UUID? = nil) async {
+      guard !working else { return }
+      checkedWorkspace = nil
+      guard let result = await send(DeploymentConnect.self, .init(workspaceID: id)) else { return }
+      guard id == nil || id == result.workspaceID else {
+        failure = "The workspace changed. Refresh before continuing."
+        return
+      }
+      if !workspaces.contains(result.workspaceID) { workspaces.append(result.workspaceID) }
+      invalidatePlans(result.workspaceID)
+      workspace = result.workspaceID.uuidString
+      checkedWorkspace = result.workspaceID
+    }
+
+    func verifyWorkspace() async {
+      guard !working, let id = savedWorkspace else { return }
+      checkedWorkspace = nil
+      guard let result = await send(DeploymentVerify.self, .init(workspaceID: id)) else { return }
+      guard result.workspaceID == id else {
+        failure = "The workspace changed. Refresh before continuing."
+        return
+      }
+      checkedWorkspace = id
+    }
+
+    func disconnectWorkspace(_ id: UUID) async {
+      guard !working, savedWorkspace == id else { return }
+      checkedWorkspace = nil
+      guard let result = await send(DeploymentDisconnect.self, .init(workspaceID: id)) else { return }
+      guard result.workspaceID == id else {
+        failure = "The workspace changed. Refresh before continuing."
+        return
+      }
+      invalidatePlans(id)
+      workspaces.removeAll { $0 == id }
+      workspace = ""
     }
 
     func open(_ id: UUID) {
@@ -249,7 +307,13 @@
       request = C.method
       defer { request = nil }
       failure = nil
-      let options = C.method.isMutation ? WorkspaceModel.mutation(timeout: .seconds(180)) : RequestOptions()
+      let options: RequestOptions
+      switch C.method {
+      case .deploymentConnect: options = WorkspaceModel.mutation(timeout: .seconds(600))
+      case .deploymentVerify: options = RequestOptions(timeout: .seconds(270))
+      default:
+        options = C.method.isMutation ? WorkspaceModel.mutation(timeout: .seconds(180)) : RequestOptions()
+      }
       let response: Result<C.Result, WorkspaceError>
       do {
         response = .success(try await client.request(command, params, options: options))

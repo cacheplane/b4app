@@ -8,6 +8,7 @@ struct DeploymentCommand: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     commandName: "deployment", abstract: "Review, deploy and recover a private LangSmith agent.",
     subcommands: [
+      Connect.self, Workspaces.self, Verify.self, Disconnect.self,
       Inspect.self, Pack.self, Configure.self, Plan.self, Submit.self, Status.self, List.self, Reconcile.self,
       Cleanup.self,
     ], aliases: ["deploy"])
@@ -73,6 +74,90 @@ extension DeploymentCommand {
   static func identifier(_ text: String) throws -> UUID {
     guard let id = UUID(uuidString: text) else { throw ValidationError("Enter a UUID.") }
     return id
+  }
+
+  struct Connect: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "Choose a LangSmith US workspace using secure prompts on this Mac.",
+      discussion: """
+        Enter a dedicated LangSmith API key, choose a workspace, and enter the OpenAI key in
+        macOS dialogs. Approve saving or replacing this account’s keys in Keychain. B4 checks
+        deployment read access only. No upload or model request. For stdin see deploy configure.
+        """)
+    @OptionGroup var global: GlobalOptions
+    @Option(help: "Restrict the chooser to this workspace UUID.", transform: DeploymentCommand.identifier)
+    var workspace: UUID?
+
+    func run() async throws {
+      await DeploymentCommand.request(
+        DeploymentConnect.self, .init(workspaceID: workspace), json: global.json
+      ) {
+        global.json
+          ? try Format.jsonOk($0)
+          : "Saved LangSmith US workspace \($0.workspaceID). Deployment read access confirmed. Run deploy plan to review a new package."
+      }
+    }
+  }
+
+  struct Workspaces: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "List this account’s saved workspace IDs on this Mac without contacting LangSmith.")
+    @OptionGroup var global: GlobalOptions
+
+    func render(_ listing: DeploymentListing) throws -> String {
+      guard let ids = listing.workspaceIDs else {
+        throw WorkspaceError(.methodUnknown, "Update the Mac coordinator.")
+      }
+      if global.json { return try Format.jsonOk(["workspaceIDs": ids]) }
+      if ids.isEmpty { return "No saved workspaces. Run agent-workspace deploy connect." }
+      return ids.map { "LangSmith US  \($0)" }.joined(separator: "\n")
+        + "\nCheck read access with agent-workspace deploy verify --workspace <UUID>."
+    }
+
+    func run() async throws {
+      await DeploymentCommand.request(DeploymentList.self, EmptyParams(), json: global.json, render: render)
+    }
+  }
+
+  struct Verify: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "Check saved LangSmith US workspace membership and deployment read access.")
+    @OptionGroup var global: GlobalOptions
+    @Option(help: "Saved workspace UUID.", transform: DeploymentCommand.identifier) var workspace: UUID
+
+    func run() async throws {
+      await DeploymentCommand.request(DeploymentVerify.self, .init(workspaceID: workspace), json: global.json)
+      {
+        global.json
+          ? try Format.jsonOk($0)
+          : "LangSmith US workspace \($0.workspaceID) allows deployment reads. Writes and model access remain untested."
+      }
+    }
+  }
+
+  struct Disconnect: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "Remove both keys from this Mac. Hosted resources and billing continue.",
+      discussion: "Remove hosted deployments first if needed. Revoke the original keys at their providers.")
+    @OptionGroup var global: GlobalOptions
+    @Option(help: "Saved workspace UUID.", transform: DeploymentCommand.identifier) var workspace: UUID
+    @Flag(help: "Request owner approval for local removal.") var confirm = false
+
+    mutating func validate() throws {
+      guard confirm else {
+        throw ValidationError("Review active deployments first, then pass --confirm to remove local keys.")
+      }
+    }
+
+    func run() async throws {
+      await DeploymentCommand.request(
+        DeploymentDisconnect.self, .init(workspaceID: workspace), json: global.json
+      ) {
+        global.json
+          ? try Format.jsonOk($0)
+          : "Removed local keys for \($0.workspaceID). Hosted deployments and billing continue. Revoke keys at their providers."
+      }
+    }
   }
 
   struct Configure: AsyncParsableCommand {
@@ -255,7 +340,12 @@ extension DeploymentCommand {
       let client = try await Link.open()
       let result: C.Result
       do {
-        let options = C.method.isMutation ? Link.mutation(timeout: .seconds(180)) : RequestOptions()
+        let options: RequestOptions
+        switch C.method {
+        case .deploymentConnect: options = Link.mutation(timeout: .seconds(600))
+        case .deploymentVerify: options = RequestOptions(timeout: .seconds(270))
+        default: options = C.method.isMutation ? Link.mutation(timeout: .seconds(180)) : RequestOptions()
+        }
         result = try await client.request(command, input, options: options)
       } catch {
         await client.close()

@@ -169,6 +169,30 @@ import WorkspaceProtocol
     #expect((list as? DeploymentCommand.List)?.global.json == true)
   }
 
+  @Test func workspaceCommandsNeverAcceptKeysAndDisconnectRequiresConfirmation() throws {
+    let workspace = UUID()
+    let target = ["--workspace", workspace.uuidString]
+    for subcommand in ["connect", "workspaces", "verify", "disconnect"] {
+      let base =
+        ["deploy", subcommand] + (subcommand == "workspaces" ? [] : target)
+        + (subcommand == "disconnect" ? ["--confirm"] : [])
+      _ = try AgentWorkspace.parseAsRoot(base + ["--json"])
+      for flag in ["--api-key", "--model-key", "--token"] {
+        #expect(throws: (any Error).self) {
+          _ = try AgentWorkspace.parseAsRoot(base + [flag, "fixture-private-value"])
+        }
+      }
+    }
+    #expect(try DeploymentCommand.Connect.parse([]).workspace == nil)
+    #expect(try DeploymentCommand.Connect.parse(target).workspace == workspace)
+    #expect(throws: (any Error).self) { _ = try DeploymentCommand.Disconnect.parse(target) }
+    #expect(throws: (any Error).self) { _ = try DeploymentCommand.Verify.parse([]) }
+    let command = try DeploymentCommand.Workspaces.parse(["--json"])
+    let json = try command.render(.init(receipts: [receipt(.planned)], workspaceIDs: [workspace]))
+    let result = try JSONCoding.decoder.decode(JSONValue.self, from: Data(json.utf8))["result"]
+    #expect(result == ["workspaceIDs": [.string(workspace.uuidString)]])
+  }
+
   @Test func plansUseAbsoluteClientPathsAndConfigurationRejectsCredentialFlags() throws {
     let workspace = UUID()
     let options = ["--workspace", workspace.uuidString]

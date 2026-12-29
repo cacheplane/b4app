@@ -23,7 +23,7 @@ struct Summary {
     preview_state: String,
 }
 
-// The receipt that created the revision distinguishes a save from a pause
+// The receipt that created the revision distinguishes a save from a pause or handoff
 // (NULL preview). A no-op has its own request ID and adds no second row.
 const SAVES: &str = r#"
     SELECT r.project_id AS id, r.generation, r.tree_sha256,

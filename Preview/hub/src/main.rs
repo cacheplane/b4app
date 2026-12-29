@@ -18,14 +18,18 @@ async fn main() -> Result<(), &'static str> {
         .map_err(|_| "Hub database unavailable")?;
     let ready: bool = sqlx::query_scalar(
         "SELECT current_user='b4hub_app' AND NOT rolsuper AND NOT rolbypassrls
-         AND to_regclass('b4projects.projects') IS NOT NULL
+         AND EXISTS (SELECT 1 FROM information_schema.columns
+                     WHERE table_schema='b4projects' AND table_name='projects'
+                       AND column_name='writer_generation')
          FROM pg_roles WHERE rolname=current_user",
     )
     .fetch_one(&db.pool)
     .await
     .map_err(|_| "cannot verify Hub role")?;
     if !ready {
-        return Err("apply project schema and use the unprivileged Hub role");
+        return Err(
+            "apply the current project schema or writer upgrade and use the unprivileged Hub role",
+        );
     }
     let restore_token = std::env::var("B4HUB_PROJECT_RESTORE_TOKEN").ok();
     let app = b4_project_hub::router(db, &url, token, restore_token)?;

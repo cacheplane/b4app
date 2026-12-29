@@ -99,8 +99,9 @@ private func parse(_ json: String) throws -> ParsedCommand { try parseCommand(Da
       .accountAddPasskeyFinish, .accountRemoveIdentity, .accountRevokeDevice, .accountDelete,
       .accountDismissNotice,
       .accountAppleLinkFinish, .credentialRemove, .threadDelete, .viewSettingsSet, .backgroundTaskStop,
+      .deploymentConnect, .deploymentDisconnect,
       .deploymentPack, .deploymentConfigure, .deploymentPrepare, .deploymentSubmit, .deploymentReconcile,
-      .deploymentCleanup, .projectSyncStart, .projectSyncStop, .projectSyncRestore,
+      .deploymentCleanup, .projectSyncStart, .projectSyncStop, .projectSyncRestore, .projectSyncHandoff,
     ]
     for method in WorkspaceProtocol.Method.allCases {
       #expect(method.isMutation == mutations.contains(method), "\(method)")

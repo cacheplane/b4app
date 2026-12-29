@@ -12,19 +12,23 @@ import { tree } from '../seal.mjs'
 import { sha, uuid } from '../common.mjs'
 
 const env = process.env
-test('Mac edit to Hub to isolated build, lost observation and preview replacement', {
-  skip: env.B4_PROJECT_TEST_MODE !== 'local-only' || !!env.CI,
-}, async () => {
+const options = { skip: env.B4_PROJECT_TEST_MODE !== 'local-only' || !!env.CI }
+test('Mac edits, Hub, isolated build, replacement and rollback', options, async () => {
   const path = env.B4_PROJECT_TEST_FIXTURE
   assert.equal((await stat(path)).mode & 0o777, 0o600)
   const { org, owner, workerUrl, hubUrl, token } = JSON.parse(await readFile(path))
   const project = env.B4_PROJECT_TEST_ID
   assert.ok([org, owner, project].every((id) => uuid.test(id)))
   assert.match(hubUrl, /^http:\/\/127\.0\.0\.1:\d+$/)
-  assert.match(workerUrl, /^postgres:\/\/b4p_[a-f0-9]{32}_worker@127\.0\.0\.1:\d{5}\/b4p_[a-f0-9]{32}$/)
+  assert.match(
+    workerUrl,
+    /^postgres:\/\/b4p_[a-f0-9]{32}_worker@127\.0\.0\.1:\d{5}\/b4p_[a-f0-9]{32}$/,
+  )
   assert.match(env.B4_PREVIEW_LOCAL_S3, /^http:\/\/127\.0\.0\.1:\d+$/)
   const store = await connectObjects()
-  const report = JSON.parse(await readFile(new URL('../example/package/report.json', import.meta.url)))
+  const report = JSON.parse(
+    await readFile(new URL('../example/package/report.json', import.meta.url)),
+  )
   const entry = 'src/app/release-notes/index.ts'
   const grant = {
     id: randomUUID(),
@@ -35,7 +39,8 @@ test('Mac edit to Hub to isolated build, lost observation and preview replacemen
     editable: [entry],
     image: env.B4_PREVIEW_BUILD_IMAGE,
     expiresAt: new Date(Date.now() + 600000).toISOString(),
-    maxSubmissions: 2,
+    maxSubmissions: 4,
+    spend: { maxCents: 30, submissionCents: 2, hourlyCents: 8, maxMinutes: 15 },
     baseline: report.stageSha256,
   }
   const approval = validateGrant(grant, report, grant.image)
@@ -106,7 +111,9 @@ test('Mac edit to Hub to isolated build, lost observation and preview replacemen
   assert.equal((await request('status')).previewState, 'ready')
   const original = await readFile(new URL('../example/project/' + entry, import.meta.url), 'utf8')
   for (const baseGeneration of [2, 3]) {
-    const body = Buffer.from(original.replace('from the changes.', 'for team ' + baseGeneration + '.'))
+    const body = Buffer.from(
+      original.replace('from the changes.', 'for team ' + baseGeneration + '.'),
+    )
     const sha256 = sha(body)
     const files = report.files
       .filter((f) => !f.path.startsWith('.b4/') && f.path !== 'langgraph.json')
@@ -130,16 +137,44 @@ test('Mac edit to Hub to isolated build, lost observation and preview replacemen
   assert.equal(await invoke('work'), 'ready')
   assert.deepEqual(await states(), ['ready', 'superseded', 'removed'])
   assert.equal(await invoke('work'), 'idle')
+  const [replacement] = await invoke('status')
+  const target = { head: '4', sourceGeneration: '2', tree: prior.tree, requestId: randomUUID() }
+  assert.equal(await invoke('rollback', target), 'ready')
+  assert.equal(await invoke('rollback', target), 'ready')
+  const [rollback, replaced] = await invoke('status')
+  assert.equal(rollback.requestId, target.requestId)
+  assert.equal(rollback.sourceGeneration, '2')
+  assert.equal(rollback.stage, prior.stage)
+  assert.equal(rollback.assistants, 3)
+  assert.equal(replaced.state, 'removed')
+  assert.equal(replaced.server, replacement.server)
+  assert.notEqual(rollback.server, prior.server)
+  assert.notEqual(rollback.server, replaced.server)
+  assert.deepEqual(await states(), ['removed', 'superseded', 'removed'])
+  const current = await request('status')
+  assert.equal(current.generation, 4)
+  assert.equal(current.treeSha256, replacement.tree)
+  assert.notEqual(current.treeSha256, rollback.tree)
+  const usage = await invoke('budget')
+  assert.equal(usage.spend.reservedCents, 30)
+  assert.equal(usage.spend.remainingCents, 0)
+  assert.equal(usage.outstandingServers, 1)
+  assert.equal(await invoke('rollback', { ...target, requestId: randomUUID() }), 'budget-reached')
   const pause = { requestId: randomUUID() }
   assert.equal((await request('pause', pause)).generation, 5)
   assert.equal((await request('pause', pause)).generation, 5)
-  assert.equal(await invoke('remove', '4'), 'removed')
+  assert.equal(await invoke('remove', target.requestId), 'removed')
+  assert.equal((await invoke('budget')).outstandingServers, 0)
   assert.equal((await request('status')).previewState, 'disabled')
   assert.deepEqual(calls, [
     'create',
     'publish',
     'verify',
     'verify',
+    'create',
+    'publish',
+    'verify',
+    'remove',
     'create',
     'publish',
     'verify',

@@ -83,6 +83,7 @@ actor ProjectWatcher {
     let root = try ProjectSourceRoot(path: request.project)
     try journal.validateLocation(root)
     let old = records.values.first { $0.root.sameFolder(root) }
+    guard old?.released != true else { throw Self.conflict }
     if let old, old.phase != .stopped {
       guard old.root == root, old.preview == request.preview, old.phase != .stopping else {
         throw Self.active
@@ -126,6 +127,7 @@ actor ProjectWatcher {
     }
     var record = Record(id: old?.id ?? UUID(), root: root, preview: request.preview, policy: snapshot.policy)
     if let old {
+      record.writerGeneration = old.writerGeneration
       record.generation = old.generation
       record.tree = old.tree
       record.previewState = old.previewState
@@ -169,15 +171,30 @@ actor ProjectWatcher {
           let requestID = record.pauseID ?? UUID()
           record.pauseID = requestID
           try save(record)
-          let head = try await api.pauseProject(id, requestID: requestID)
-          try check()
-          guard head.previewState == "disabled", head.generation > record.generation else {
-            throw Self.conflict
+          let generation = record.writerGeneration ?? 0
+          do {
+            let head = try await api.pauseProject(id, requestID: requestID, writerGeneration: generation)
+            try check()
+            guard head.previewState == "disabled", head.generation > record.generation else {
+              throw Self.conflict
+            }
+            try record.observe(head)
+            record.message = "Sync paused at the Hub. Existing deployments remain."
+          } catch let error as HubError where error.status == 403 || error.status == 409 {
+            // A lost release reply may leave a journal that can never pause.
+            // A refusal alone does not prove the binding changed. Never adopt
+            // a new writer generation or pause the replacement writer.
+            let binding = try await writer(id)
+            try check()
+            guard binding.generation >= record.generation, binding.writerGeneration >= generation,
+              binding.state != .current || binding.writerGeneration > generation
+            else { throw Self.conflict }
+            record.released = true
+            record.previewState = nil
+            record.message = "Local sync stopped. Writer permission changed. Check the current writer."
           }
-          try record.observe(head)
           record.phase = .stopped
           record.pauseID = nil
-          record.message = "Sync paused at the Hub. Existing deployments remain."
           try save(record)
           return
         }
@@ -299,6 +316,7 @@ actor ProjectWatcher {
     var manifest = ProjectManifest(
       id: pending.requestId, generation: record.generation, tree: source.tree,
       files: source.files, preview: record.preview)
+    manifest.writerGeneration = record.writerGeneration
     let api = try await client()
     try check()
     let response = try await api.planProject(record.id, manifest: manifest)
@@ -371,6 +389,122 @@ extension ProjectWatcher {
       guard next > 1, next == page.revisions.last?.generation else { throw ProjectRestore.invalidRevision }
     }
     return page
+  }
+
+  func writer(_ id: UUID) async throws -> ProjectWriter {
+    let result = try await readBackup { try await $0.projectWriter(id) }
+    guard result.generation < Int.max - 1, result.savedGeneration > 0,
+      result.savedGeneration <= result.generation,
+      (0...result.generation).contains(result.writerGeneration),
+      result.treeSha256.wholeMatch(of: /[0-9a-f]{64}/) != nil
+    else { throw Self.conflict }
+    return result
+  }
+
+  /// Both Macs approve an exact base. A lost reply is recovered by reading the binding.
+  /// Claim links a stopped folder only. Starting it still needs the normal approvals.
+  func handoff(_ request: ProjectSyncHandoff.Params) async throws -> ProjectWriter {
+    try check()
+    let id = request.id
+    guard !confirming, records[id] == nil || records[id]?.phase == .stopped else {
+      throw WorkspaceError(
+        .ownedProcessConflict, "Stop sync and wait for the Hub to confirm the pause first.")
+    }
+    confirming = true
+    defer { confirming = false }
+    let prior = try await writer(id)
+    guard prior.generation == request.generation, prior.treeSha256 == request.treeSha256,
+      let url = try? HubURL.validate(hubURL), url.user == nil, url.password == nil,
+      url.query == nil, url.fragment == nil
+    else { throw Self.conflict }
+
+    let target: ProjectSourceRoot?
+    let effect: String
+    switch request.action {
+    case .release:
+      guard request.project == nil, prior.state == .current else { throw Self.conflict }
+      target = nil
+      effect = "Release this Mac’s right to save. Another Mac on your account can claim the project."
+    case .claim:
+      // A retry after a dropped claim reply can finish saving the local link.
+      guard
+        prior.state == .released || prior.state == .revoked
+          || (prior.state == .current && prior.writerGeneration > 0
+            && prior.writerGeneration == prior.generation),
+        let path = request.project
+      else { throw Self.conflict }
+      let folder = try ProjectSourceRoot(path: path)
+      try journal.validateLocation(folder)
+      guard
+        !records.values.contains(where: {
+          $0.id != id && ($0.root.sameFolder(folder) || folder.overlaps($0.root.path))
+        })
+      else {
+        throw Self.active
+      }
+      target = folder
+      effect = "Give only this Mac permission to save from \(folder.path). Start sync separately when ready."
+    }
+    let reason = """
+      \(effect)
+      Project \(id.uuidString) on \(url.absoluteString)
+      Head \(prior.generation), saved source \(prior.savedGeneration)
+      \(prior.treeSha256)
+      Automatic previews stay off. Existing deployments remain.
+      """
+    guard await approve(reason) else {
+      throw WorkspaceError(.authRequired, "The Mac owner declined the transfer.")
+    }
+    try check()
+    let snapshot = try await target?.capture()
+    try check()
+    if let snapshot, snapshot.tree != prior.treeSha256 { throw Self.conflict }
+
+    let isClaim = request.action == .claim
+    let alreadyClaimed = isClaim && prior.state == .current
+    if !alreadyClaimed {
+      let transfer = ProjectTransfer(
+        requestId: UUID(), baseGeneration: prior.generation, treeSha256: prior.treeSha256)
+      let api = try await backupClient()
+      do {
+        let receipt = try await api.handoffProject(id, action: request.action, request: transfer)
+        guard receipt.generation == prior.generation + 1, receipt.treeSha256 == prior.treeSha256,
+          receipt.previewState == "disabled"
+        else { throw Self.conflict }
+      } catch {
+        try check()
+        // Do not retransmit an ambiguous write. A subsequent read can establish the result.
+        guard let failure = error as? HubError else {
+          throw WorkspaceError(.endpointUnavailable, "Refresh the writer status before trying again.")
+        }
+        guard failure.status == 0 || failure.status >= 500 else { throw Self.conflict }
+      }
+    }
+    let confirmed = try await writer(id)
+    guard confirmed.generation == prior.generation + (alreadyClaimed ? 0 : 1),
+      confirmed.savedGeneration == prior.savedGeneration, confirmed.treeSha256 == prior.treeSha256,
+      confirmed.state == (isClaim ? .current : .released),
+      !isClaim || confirmed.writerGeneration == confirmed.generation
+    else { throw Self.conflict }
+    if let target, let snapshot {
+      guard try await target.matches(snapshot.fingerprint) else { throw Self.conflict }
+      var record = Record(id: id, root: target, preview: false, policy: snapshot.policy)
+      record.writerGeneration = confirmed.writerGeneration
+      record.generation = confirmed.generation
+      record.tree = confirmed.treeSha256
+      record.previewState = "disabled"
+      record.phase = .stopped
+      record.message = "This Mac can save. Start sync when ready."
+      try save(record)
+    } else if var old = records[id] {
+      old.released = true
+      old.generation = confirmed.generation
+      old.tree = confirmed.treeSha256
+      old.previewState = "disabled"
+      old.message = "Writer released. Check the project history before resuming on another Mac."
+      try save(old)
+    }
+    return confirmed
   }
 
   func restoreRevision(_ request: ProjectSyncRestore.Params) async throws -> ProjectRestoreReceipt {

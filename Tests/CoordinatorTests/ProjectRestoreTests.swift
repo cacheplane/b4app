@@ -108,7 +108,10 @@ struct ProjectRestoreTests {
     }
     #expect(try await watcher.status().projects.isEmpty)
     #expect(try f.journal().read().isEmpty)
-    for method in [Method.projectSyncBackups, .projectSyncHistory, .projectSyncRestore] {
+    for method in [
+      Method.projectSyncBackups, .projectSyncHistory, .projectSyncRestore, .projectSyncWriter,
+      .projectSyncHandoff,
+    ] {
       #expect(RelayMethod(rawValue: method.rawValue) == nil)
     }
     await watcher.shutdown()

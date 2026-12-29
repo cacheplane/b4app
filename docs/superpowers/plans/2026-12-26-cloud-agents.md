@@ -302,6 +302,23 @@ Leave independent execution while the Mac sleeps and B4-managed AWS runners
 for separate, lower-priority design work. Neither gets an implementation
 assignment or a fallback trigger here.
 
+## Private beta acceptance
+
+Use the [local rehearsal](../../../Preview/README.md#rehearse-without-a-provider)
+and [recovery procedure](../../../Preview/RECOVERY.md). Validate Mac connections
+with scripted inventory reads while the other three tracks run together.
+
+1. Independently confirm workspace choice, approval, account changes, loss
+   of access and local disconnect. Keep key material out of project sync.
+2. Save from one Mac. Restore and claim on a second Mac after release.
+   Fence the original writer, restart and resume without previews.
+3. On a preview-enabled save, verify replacement and roll back to a verified
+   generation. Repeat the same request. Inspect reservations and retire all
+   servers before the transfer.
+4. Remove the synthetic source objects and metadata. Restore the archive,
+   verify old and current files and compare all worker receipts. Require a
+   new writer claim. Tear down the database and both buckets.
+
 ## Verification commands
 
 Run from the app root, one heavy suite at a time. Confirm new filters

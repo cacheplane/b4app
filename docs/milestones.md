@@ -17,6 +17,14 @@ the isolated build and checks private assistant discovery. The [pilot](verificat
 live-tested one private preview, recovery and removal. A local provider
 fixture tested replacement. Hosted rollout and phone status remain open.
 
+## Private project beta (2026-12-28)
+
+The [four local tracks](roadmaps/2026-12-26-B4run-projects.md#28-december-2026--local-private-beta)
+cover Mac workspace connection, transfer between writer sessions, budgeted
+private rollback and recovery from project data loss. These are fixture-tested
+with [disposable services](verification/2026-12-28-private-beta-projects.md).
+Native prompts on signed hardware, a real billing check and hosted rollout remain open.
+
 ## Project source recovery (2026-12-28)
 
 The Mac and CLI can discover the owner's backups, inspect history and
