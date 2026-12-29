@@ -14,7 +14,7 @@ alive when they start to write, and on the Mac a view of the work going on. The 
    field.
 2. **Gather:** as they start, the light runs down from the horizon and settles under the field, and the options come in:
    under the field on the Mac, inside it on the iPhone. A press outside the field plays it backwards.
-3. **The greeting follows the time of day.** On the iPhone it is the page's title, in place of "New thread", and there is no
+3. **The greeting follows the time of day, with a variety for each part of it.** On the iPhone it is the page's title, in place of "New thread", and there is no
    headline over the field.
 4. **On the Mac, a capsule for each project with work in it**, resting on the horizon, each opening on its own. No total. When
    they don't all fit: as many as fit, then a "+3" capsule for the rest. **None on the iPhone.**
@@ -27,9 +27,28 @@ or in the title.
 
 ## The greeting
 
-"Early start" (5 to 7), "Good morning" (7 to 12), "What's next?" (12 to 16), "Wrapping up?" (16 to 18), "Good evening" (18 to 22),
-"Still up?" (22 to 5). It is picked as the page opens and does not change while it is open. VoiceOver says "New thread" with it, since the
-greeting alone does not name the page.
+A small set for each part of the day, so the page does not always say the same thing:
+
+| Hours | Greetings (the plain one first) |
+|---|---|
+| 5 to 7 | Early start · Up with the birds · Quiet hours · First one up · A clean slate |
+| 7 to 12 | Good morning · What's first? · Fresh start · Where to begin? · Coffee first? · Big plans? |
+| 12 to 16 | What's next? · Good afternoon · Back at it · Second wind? · On a roll? · What else? |
+| 16 to 18 | Wrapping up? · Home stretch · One more thing · Loose ends? · A quick one? |
+| 18 to 22 | Good evening · After hours · Evening shift · Side project? · Something fun? · One for tomorrow? |
+| 22 to 5 | Still up? · Night owl · Midnight oil · Can't sleep? · One last idea? · The quiet shift |
+
+And five for particular days: "Fresh week" (Monday, 7 to 12), "Friday finish?" (Friday, 16 to 18), "Happy Friday" (Friday, 18 to 22),
+"Weekend project?" (Saturday and Sunday, 7 to 16), "Ready for Monday?" (Sunday, 18 to 22).
+
+- **Which one:** a day's own greeting shows the first time the page opens in its hours that day. Otherwise the page goes through the
+  hours' set in a shuffled order, using each one before any comes again, and never the same one twice running.
+- It is picked as the page opens and does not change while it is open.
+- The device keeps what it has shown only while the app runs. Nothing is stored or synced.
+- None claims anything the app does not know: only the clock and the day are read.
+- **To keep or add one:** at most 18 characters, so it is whole in the iPhone's title. A test holds this.
+- VoiceOver says "New thread" with it, since the greeting alone does not name the page.
+- The UI tests look for the page by its identifier, not by its words.
 
 ## Starting
 
@@ -91,7 +110,7 @@ greeting alone does not name the page.
 - The light stays while writing.
 - A press outside rewinds even when something is typed, and keeps the words.
 - A failed thread counts as needing the owner. Rows open the thread; approving stays in the thread and the list.
-- The greetings and their hours.
+- The greetings, their hours, and the days that have their own.
 
 ## Building it
 
