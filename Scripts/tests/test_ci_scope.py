@@ -105,10 +105,35 @@ class WorkflowTests(unittest.TestCase):
         for name in macos:
             op = "==" if name == "queue-mac" else "!="
             key = {"app-builds": "apps", "ios-layout": "layout"}.get(name, "apple")
-            self.assertIn("    needs: scope\n    if: ${{ !cancelled() && github.event_name "
+            guard = "" if name == "queue-mac" else "needs.scope.outputs.superseded != 'true' && "
+            self.assertIn("    needs: scope\n    if: ${{ !cancelled() && " + guard + "github.event_name "
                           + op + " 'merge_group' && needs.scope.outputs." + key + " != 'false' }}\n",
                           self.jobs[name], name)
         self.assertIn("timeout-minutes: 120\n", self.jobs["queue-mac"])
+
+    def test_pr_guard_precedes_scope_and_rechecks_only_reused_scope(self):
+        scope = self.jobs["scope"]
+        self.assertIn("superseded: ${{ steps.pr-head.outputs.superseded }}", scope)
+        self.assertIn("attempt: ${{ github.run_attempt }}", scope)
+        self.assertIn("if: github.event_name == 'pull_request'", scope)
+        self.assertIn("PR_HEAD: ${{ github.event.pull_request.head.sha }}", scope)
+        self.assertIn("PR_UPDATED: ${{ github.event.pull_request.updated_at }}", scope)
+        self.assertIn("pull-requests: read", scope)
+        self.assertLess(scope.index("Scripts/ci_pr_checkpoint.py"), scope.index("- name: Decide"))
+        self.assertNotIn("continue-on-error", scope)
+        runtime = self.jobs["b4-runtime"]
+        self.assertIn("if: github.event_name == 'pull_request' && needs.scope.outputs.attempt != github.run_attempt", runtime)
+        self.assertIn("env: *pr-event", runtime)
+        self.assertIn("working-directory: .", runtime)
+        self.assertLess(runtime.index("Scripts/ci_pr_checkpoint.py"), runtime.index("setup-node"))
+        for name in ("b4-runtime", "hub", "package", "app-builds", "ios-layout"):
+            worker = self.jobs[name]
+            self.assertIn("permissions: *pr-read", worker)
+            self.assertIn("needs.scope.outputs.superseded != 'true'", worker)
+            self.assertRegex(worker, r"checkout[^\n]*\n(?:      # [^\n]*\n)?      - [&*]retry-head")
+        for name in ("build-mac", "smoke"):
+            step = self.jobs["app-builds"].split("      - &" + name + "\n")[1].split("      - ", 1)[0]
+            self.assertIn("steps.retry-head.outcome != 'failure'", step)
 
     def test_only_the_queue_checks_before_expensive_phases(self):
         command = 'run: python3 Scripts/ci_queue_checkpoint.py'
@@ -135,7 +160,7 @@ class WorkflowTests(unittest.TestCase):
         # Every step except clean main cache publication must be shared. Repeated setup
         # appears once. A newly added unanchored test must fail this check.
         expected = []
-        definitions = {}
+        definitions = {"retry-head": self.jobs["b4-runtime"].split("- &retry-head", 1)[1].split("      - ", 1)[0]}
         for name in ("package", "app-builds", "ios-layout"):
             steps = self.jobs[name].split("    steps:\n", 1)[1]
             for step in re.split(r"^      - ", steps, flags=re.M)[1:]:
@@ -245,7 +270,8 @@ class WorkflowTests(unittest.TestCase):
     def test_a_push_to_main_is_never_cancelled_by_the_next(self):
         # Main's runs save the build caches at their end; a later merge must not cancel them first.
         text = (Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml").read_text()
-        self.assertIn("  cancel-in-progress: ${{ github.event_name != 'push' }}\n", text)
+        self.assertIn("  cancel-in-progress: ${{ github.event_name == 'merge_group' || "
+                      "(github.event_name == 'pull_request' && github.run_attempt == 1) }}\n", text)
 
     def test_swift_cache_contains_a_clean_test_build_before_the_suite_runs(self):
         job = self.jobs["package"]
