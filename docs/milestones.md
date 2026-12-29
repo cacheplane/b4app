@@ -2,6 +2,13 @@
 
 States: `implemented` (code exists), `fixture-tested` (covered by tests with fixtures or fake executables), `live-tested` (exercised on the target Mac against the real runtime), `blocked` (needs an external action, named). Never mark a mocked path as live.
 
+## Isolated hosted project beta (2026-12-29)
+
+The [four workstreams](roadmaps/2026-12-26-B4run-projects.md#29-december-2026--isolated-hosted-private-beta)
+meet in an operator-run test stack with synthetic Mac identities. See the
+[verification record](verification/2026-12-29-hosted-beta.md) for the boundary
+between hosted checks and remaining device, durability and release work.
+
 ## Agent Protocol tool rows and thread creation (2026-12-28)
 
 The CLI omits the local folder for server threads. The Mac syncs tool names

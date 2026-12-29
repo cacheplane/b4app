@@ -151,7 +151,7 @@ private struct AccountRig {
   static func start(
     paths: PlatformPaths? = nil, secrets: any SecretStore = MemorySecretStore(), hub: AccountsHub? = nil,
     environment: [String: String]? = nil, adapterFactory: SessionService.AdapterFactory? = nil,
-    legacySecrets: (any SecretStore)? = nil
+    legacySecrets: (any SecretStore)? = nil, flavor: Flavor = .local
   ) async throws -> AccountRig {
     let paths = try paths ?? Self.paths()
     let hub = hub ?? AccountsHub()
@@ -171,7 +171,8 @@ private struct AccountRig {
           ExecutableLocator.fallbackOverrideVariable: "",
         ],
         secretStore: secrets, adapterFactory: adapterFactory, hubAPIFactory: { hub.api($0, $1) },
-        hubLinkConnection: links, powerAssertions: FakePowerAssertions(), legacyAdoption: adoption))
+        hubLinkConnection: links, powerAssertions: FakePowerAssertions(), legacyAdoption: adoption,
+        flavor: flavor))
     guard case .running(let coordinator) = outcome else {
       throw WorkspaceError(.internalError, "expected running")
     }
@@ -657,7 +658,7 @@ private let acme = AuthSession(
               bundleID: identity.macBundleId + suffix, bundleFlavor: declared.rawValue)
             let allowed = flavor == identity && flavor == declared
             #expect((context.protocolTransport != nil) == allowed)
-            #expect(context.allowsProtocolRelay == (allowed && flavor != .local))
+            #expect(context.allowsProtocolRelay == (allowed && (flavor == .beta || flavor == .prod)))
           }
         }
       }
@@ -672,7 +673,7 @@ private let acme = AuthSession(
         bundleFlavor: nil)
       #expect(context.protocolTransport == nil)
     }
-    for flavor in [Flavor.beta, .prod] {
+    for flavor in [Flavor.beta, .prod, .hosted] {
       let other: Flavor = flavor == .prod ? .beta : .prod
       for hub in [nil, other.hubURL.absoluteString, flavor.hubURL.absoluteString + ".invalid"] {
         for suffix in ["", ".coordinator"] {
@@ -1073,6 +1074,38 @@ private let acme = AuthSession(
     let replay = try await rig.client.request(
       EventsReplay.self, EventsReplay.Params(epoch: rig.coordinator.epoch, afterSequence: 0))
     #expect(replay.events.allSatisfy { $0.event.kind == .accountChanged })
+  }
+
+  @Test func hostedMacRefusesOtherOriginsBeforeSendingTheCode() async throws {
+    let rig = try await AccountRig.start(flavor: .hosted)
+    defer { Task { await rig.close() } }
+    let base = Flavor.hosted.hubURL.absoluteString
+    for wrong in [
+      Flavor.local.hubURL.absoluteString, Flavor.beta.hubURL.absoluteString,
+      Flavor.prod.hubURL.absoluteString,
+      base + "/other", base + "?query", "http://localhost:18083", "http://127.0.0.1:8083",
+    ] {
+      let failure = await #expect(throws: WorkspaceError.self) {
+        try await rig.accounts.join(url: wrong, code: "BCDF2345", deviceName: "Hosted Mac")
+      }
+      #expect(failure?.code == .protocolInvalid)
+    }
+    #expect(rig.hub.calls == 0)
+    await rig.hub.enrollments.setUserId(acme.userId)
+    await rig.hub.enrollments.addEnrollmentCode(
+      "BCDF2345",
+      EnrollResponse(deviceId: acme.deviceId, token: acme.token, org: acme.org, user: acme.user))
+    let joined = try await rig.accounts.join(url: base, code: "BCDF2345", deviceName: "Hosted Mac")
+    #expect(joined.joined && joined.url == base)
+    #expect(joined.link == nil)
+    #expect(joined.keepAwakeHeld == false)
+    await rig.close()
+
+    // Even with a copied registry, another app must not resume the hosted session or contact it.
+    let ordinary = try await AccountRig.start(paths: rig.paths, secrets: rig.secrets, flavor: .beta)
+    defer { Task { await ordinary.close() } }
+    #expect(await ordinary.accounts.status().state == .signedOut)
+    #expect(ordinary.hub.calls == 0)
   }
 
   @Test func hubJoinWhileSignedOutSignsIn() async throws {

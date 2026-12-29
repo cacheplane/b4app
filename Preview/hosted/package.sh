@@ -1,0 +1,27 @@
+#!/bin/bash
+# Build locally. Only the locked Linux runtime and offline builder are transferred.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/../.."
+out=${1:?Private artifact directory}
+[[ "$out" == /* && "$(stat -f '%Lp' "$out")" == 700 && ! -e "$out/runtime.tgz" ]]
+ctx=$(mktemp -d)
+trap 'rm -rf "$ctx"' EXIT
+git archive HEAD Hub/{Cargo.toml,Cargo.lock,crates} Preview/{hub,example} | tar -x -C "$ctx"
+mkdir -p "$ctx/Preview/"{build,hosted}
+cp Preview/{package.json,package-lock.json,*.mjs} "$ctx/Preview/"
+cp Preview/build/*.mjs "$ctx/Preview/build/"
+cp Preview/hosted/{Dockerfile,Caddyfile,start.sh,actions.sh,instance.mjs,provider*.mjs,recovery*.mjs} "$ctx/Preview/hosted/"
+export DOCKER_CONFIG="$ctx/empty"
+mkdir "$DOCKER_CONFIG"
+export DOCKER_HOST="unix://${B4_PREVIEW_DOCKER_SOCKET:-/var/run/docker.sock}"
+builder=$(node Preview/build/image.mjs "$ctx/Preview/example/project")
+docker build --platform linux/arm64 --iidfile "$ctx/runtime.id" -f "$ctx/Preview/hosted/Dockerfile" "$ctx"
+runtime=$(cat "$ctx/runtime.id")
+for image in "$builder" "$runtime";do
+    [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]]
+    [[ "$(docker image inspect --format '{{.Architecture}}' "$image")" == arm64 ]]
+done
+docker image save "$runtime" "$builder" | gzip -1 >"$ctx/runtime.tgz"
+printf '%s %s\n' "$runtime" "$builder" >"$out/images"
+mv "$ctx/runtime.tgz" "$out/runtime.tgz"

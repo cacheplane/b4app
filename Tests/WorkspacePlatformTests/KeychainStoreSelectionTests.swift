@@ -27,6 +27,7 @@ import WorkspacePlatform
       "ABCDE12345.com.cacheplane.b4app.shared",
       "ABCDE12345.com.cacheplane.b4app.beta.shared",
       "ABCDE12345.com.cacheplane.b4app.local.shared",
+      "ABCDE12345.com.cacheplane.b4app.hosted.shared",
     ]
     for flavor in Flavor.allCases {
       let group = KeychainSecretStore.selectGroup(
