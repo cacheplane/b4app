@@ -548,6 +548,8 @@ public actor SessionService {
   private var adoptionOrder: [String] = []
   var scans: [String: SessionScan<NativeSessionPage>] = [:]
   var preview: (id: String, worker: SessionScan<ThreadPreview.Result>)?
+  /// Counts the previews asked for: of those that wait for one to stop, only the last is read.
+  var previewRequests = 0
   private var importReaders: [ImportKey: any AgentAdapter] = [:]
 
   /// Serialize concurrent imports of the same native session across the runtime read. Only the

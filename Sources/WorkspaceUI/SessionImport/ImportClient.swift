@@ -68,7 +68,7 @@
     }
 
     func readPage(_ client: WorkspaceClient, source: Connection) async throws -> ThreadDiscover.Result {
-      let page = try await retryCapacity {
+      let page = try await retryCapacity(for: SessionDiscoveryBudget.timeout) {
         try await client.request(ThreadDiscover.self, .init(connectionId: source.id))
       }
       guard page.connectionId == source.id, page.profileRevision == source.profileRevision else {
@@ -78,13 +78,16 @@
       return page
     }
 
-    func retryCapacity<T>(_ read: () async throws -> T) async throws -> T {
-      do { return try await read() } catch let error as WorkspaceError
-        where ["discovery_busy", "preview_busy", "read_busy"].contains(error.details?["reason"]?.stringValue)
-      {
-        try await Task.sleep(for: .milliseconds(300))
-        try Task.checkCancellation()
-        return try await read()
+    /// Asks a busy coordinator again until `limit` is over: what holds it ends within a limit of its own.
+    func retryCapacity<T>(for limit: Duration, _ read: () async throws -> T) async throws -> T {
+      let deadline = ContinuousClock.now + limit
+      while true {
+        do { return try await read() } catch let error as WorkspaceError
+          where ["discovery_busy", "preview_busy", "read_busy"].contains(
+            error.details?["reason"]?.stringValue) && ContinuousClock.now < deadline
+        {
+          try await Task.sleep(for: .milliseconds(300))
+        }
       }
     }
   }
