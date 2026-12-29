@@ -20,6 +20,27 @@
         .map { $0.closes ? "(\($0.id))" : $0.id }.joined()
     }
 
+    @Test func finishingAPlanKeepsOneCommandRow() throws {
+      typealias F = CardFixture
+      let running = try #require(WorkCard.of(F.detail([F.turn()], F.working)))
+      let ended = try #require(
+        WorkCard.of(
+          F.detail([F.ended()], F.finished), asking: .init(facts: .init(settling: "t1"))))
+      let rows = ClosingRows<WorkCard.Row>()
+      let before = rows.kept(running.rows, animates: true, now: start)
+      let after = rows.kept(ended.rows, animates: true, now: start + 0.01)
+      #expect(before.filter { $0.row.isDoing }.count == 1)
+      #expect(after.filter { $0.row.isDoing }.count == 1)
+      #expect(after.count == before.count)
+      #expect(rows.until == nil)
+      guard case .doing(let command) = before.first(where: { $0.row.isDoing })?.row,
+        case .doing(let settled) = after.first(where: { $0.row.isDoing })?.row
+      else { Issue.record("Missing plan command row"); return }
+      #expect(command.id == settled.id)
+      #expect(command.planStepId == F.stepId(2) && settled.planStepId == F.stepId(3))
+      #expect(!command.text.isEmpty && settled.text.isEmpty)
+    }
+
     @Test func aRowThatGoesClosesWhereItStood() {
       let rows = ClosingRows<Row>()
       #expect(draw(rows, "abcd") == "abcd" && rows.until == nil)

@@ -81,3 +81,18 @@ solve this and was removed. No workflow or test batch changed.
 A separate transcript reveal check missed its final scroll position once
 during local investigation. It passed on the unchanged repeat and in the
 subsequent ten-suite runs.
+
+### Plan completion moved the reply by one row
+
+The single traversal on b7262f9a showed the card growing from 158 to
+184 points and both its top and the reply moving up 26 points. The
+composer stayed put. Advancing from the third step to the fourth on
+completion changed the command row's identity. The old command closed
+as a new placeholder took another 20 points plus 6 points of padding.
+
+The synchronous regression reproduced two command rows, six total
+rows instead of five, and an unexpected closing deadline. Using one row
+identity per plan turn with separate step-specific display state fixed
+all three. The test also checks the final blank text and step change.
+The 28 focused checks passed, including this regression, as did the
+139-test group in 92.1 seconds.
