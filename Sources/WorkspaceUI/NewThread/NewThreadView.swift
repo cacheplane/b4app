@@ -21,7 +21,6 @@ struct NewThreadView: View {
   @State private var slash: SlashController
   /// Where the field's words end, from this view's top: the horizon stays clear of them.
   @State private var contentBottom: CGFloat?
-  @Environment(\.colorScheme) private var scheme
   @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   #if os(macOS)
@@ -63,7 +62,8 @@ struct NewThreadView: View {
       #if os(iOS)
         if compact {
           // Takes only the room every other part leaves, as a `Spacer` does.
-          puttingKeyboardAway(Color.clear).accessibilityHidden(true).layoutPriority(-1)
+          puttingKeyboardAway(Color.clear.background { horizonOverWords(draft) })
+            .accessibilityHidden(true).layoutPriority(-1)
           // Whole, on one line, or not at all: the field, its choices and the notice have the room first.
           let headline = heading.padding(.horizontal, LLA.Metrics.margin)
           ViewThatFits(in: .vertical) {
@@ -89,7 +89,7 @@ struct NewThreadView: View {
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .coordinateSpace(.named(Self.space))
-    .background { horizon(draft) }
+    .background { if !compact { horizon(draft) } }
     .background(LLA.Color.bg)
     .slashCompletionsHost()
     #if os(macOS)
@@ -170,11 +170,22 @@ struct NewThreadView: View {
       NewThreadHorizon(
         top: HorizonPlace.top(
           height: room.size.height, contentBottom: contentBottom,
-          light: scheme == .light, compact: compact,
           contrast: contrast == .increased, reduceTransparency: reduceTransparency),
         isShown: draft.text.isEmpty)
     }
   }
+
+  #if os(iOS)
+    /// The iPhone's: in the empty space itself, so it moves with the words as the keyboard comes and goes.
+    private func horizonOverWords(_ draft: NewThreadDraft) -> some View {
+      GeometryReader { room in
+        NewThreadHorizon(
+          top: HorizonPlace.top(
+            over: room.size, contrast: contrast == .increased, reduceTransparency: reduceTransparency),
+          isShown: draft.text.isEmpty, shaded: false)
+      }
+    }
+  #endif
 
   #if os(macOS)
     /// The veil (the window colour at 60% over the blurred view; a click on it closes) and the palette

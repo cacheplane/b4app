@@ -10,15 +10,17 @@
   /// The light under an empty new thread's field: where it goes, and that it is in nothing's way.
   @Suite(.serialized) @MainActor struct NewThreadHorizonTests {
     private static func top(
-      height: CGFloat, contentBottom: CGFloat?, light: Bool = false,
-      compact: Bool = false,
-      contrast: Bool = false,
-      reduceTransparency: Bool = false
+      height: CGFloat, contentBottom: CGFloat?, contrast: Bool = false, reduceTransparency: Bool = false
     ) -> CGFloat? {
       HorizonPlace.top(
-        height: height, contentBottom: contentBottom, light: light, compact: compact,
-        contrast: contrast,
+        height: height, contentBottom: contentBottom, contrast: contrast,
         reduceTransparency: reduceTransparency)
+    }
+
+    private static func top(
+      over room: CGSize, contrast: Bool = false, reduceTransparency: Bool = false
+    ) -> CGFloat? {
+      HorizonPlace.top(over: room, contrast: contrast, reduceTransparency: reduceTransparency)
     }
 
     @Test func itSitsLowAndClearOfTheWords() {
@@ -41,10 +43,27 @@
     }
 
     @Test func itIsNotDrawnWhereItWouldBeInTheWay() {
-      #expect(Self.top(height: 900, contentBottom: 520, light: true) == nil)
-      #expect(Self.top(height: 900, contentBottom: 520, compact: true) == nil)
       #expect(Self.top(height: 900, contentBottom: 520, contrast: true) == nil)
       #expect(Self.top(height: 900, contentBottom: 520, reduceTransparency: true) == nil)
+      #expect(Self.top(over: CGSize(width: 402, height: 400), contrast: true) == nil)
+      #expect(Self.top(over: CGSize(width: 402, height: 400), reduceTransparency: true) == nil)
+    }
+
+    /// On the iPhone it is low in the empty space over the headline, whose top is the space's end: its sides,
+    /// which are lower than its middle, are clear of the words, whatever the width.
+    @Test(arguments: [320.0, 402, 440, 600])
+    func onTheIPhoneItIsLowInTheEmptySpace(_ width: Double) throws {
+      let top = try #require(Self.top(over: CGSize(width: width, height: 330)))
+      let half = width * 1.05
+      let sides = top + half / 2.7 * (1 - (1 - pow(width / 2 / half, 2)).squareRoot())
+      #expect(sides <= 330 - 15)
+      #expect(sides >= 330 - 24)
+    }
+
+    /// A notice, a failed start, large text or a phone on its side leave too little for its light.
+    @Test func onTheIPhoneItGoesWhereThereIsNoRoom() {
+      #expect(Self.top(over: CGSize(width: 402, height: 140)) != nil)
+      #expect(Self.top(over: CGSize(width: 402, height: 139)) == nil)
     }
 
     private static let size = CGSize(width: 900, height: 800)
@@ -74,32 +93,40 @@
       await model.disconnect()
     }
 
-    /// On white it is a hill, not light: the light appearance goes without it.
-    @Test func theLightAppearanceHasNone() async throws {
+    /// The light appearance has it too (the owner's choice), and text sends it away there as well.
+    @Test func theLightAppearanceHasIt() async throws {
       let model = try await ListFixture.model()
       let screen = HostedScreen(NewThreadView(model: model), size: Self.size)
       defer { screen.close() }
       screen.window.appearance = NSAppearance(named: .aqua)
-      try await screen.until("the row") { screen.has("picker-model") }
-      try await Task.sleep(for: .milliseconds(300))
-      #expect(Self.light(screen, scheme: .light) <= 2)
+      try await screen.until("the line") { Self.light(screen, scheme: .light) > 40 }
+      model.newThreadDraft.text = "Find the flaky test"
+      try await screen.until("no line") { Self.light(screen, scheme: .light) <= 2 }
       await model.disconnect()
     }
 
-    /// The line is brightest where the sun is, and has the hour's colour: 06:57 and 16:52 are Los Angeles's
+    /// The line stands out most where the sun is, and has the hour's colour: 06:57 and 16:52 are Los Angeles's
     /// sunrise and sunset that day.
-    @Test(arguments: [
-      (1_798_556_220.0, 0.2), (1_798_573_800, 0.5), (1_798_591_920, 0.8), (1_798_534_800, 0.5),
-    ])
-    func itsBrightSpotIsWhereTheSunIs(_ moment: Double, _ spot: Double) async throws {
+    @Test(
+      arguments: [
+        (1_798_556_220.0, 0.2), (1_798_573_800, 0.5), (1_798_591_920, 0.8), (1_798_534_800, 0.5),
+      ], [ColorScheme.dark, .light])
+    func itsBrightSpotIsWhereTheSunIs(
+      _ sun: (moment: Double, spot: Double), _ scheme: ColorScheme
+    ) async throws {
+      let (moment, spot) = sun
       let date = Date(timeIntervalSince1970: moment)
       let zone = try #require(TimeZone(identifier: "America/Los_Angeles"))
       let screen = HostedScreen(
         NewThreadHorizon(top: 100, isShown: true, moment: date).environment(\.timeZone, zone)
           .background(LLA.Color.bg), size: CGSize(width: 900, height: 400))
       defer { screen.close() }
-      screen.window.appearance = NSAppearance(named: .darkAqua)
-      func sum(_ colour: SidebarPixels.RGB) -> Int { colour.red + colour.green + colour.blue }
+      screen.window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+      let page = SidebarPixels.RGB(LLA.Palette.bg, scheme)
+      /// How far a colour is from the page's.
+      func sum(_ colour: SidebarPixels.RGB) -> Int {
+        abs(colour.red - page.red) + abs(colour.green - page.green) + abs(colour.blue - page.blue)
+      }
       func line(_ share: Double) -> SidebarPixels.RGB? {
         // The curve's own height there, for an ellipse 2.1 widths wide and 2.7 times as wide as tall.
         let across: Double = (share - 0.5) * 900 / 945
@@ -108,7 +135,6 @@
         let colours = SidebarPixels.rgb(of: screen.window.host, at: points).compactMap { $0 }
         return colours.max { sum($0) < sum($1) }
       }
-      let page = SidebarPixels.RGB(LLA.Palette.bg, .dark)
       try await screen.until("the line") { (line(0.5)?.distance(to: page) ?? 0) > 40 }
       var brightest = (share: 0.0, sum: 0)
       for share in stride(from: 0.1, through: 0.9, by: 0.05) {
@@ -176,17 +202,19 @@
       let bottom = try #require(screen.frame("picker-model")).maxY
       try await screen.capture(to: "\(directory)/words")
       let top = HorizonPlace.top(
-        height: size.height, contentBottom: bottom, light: false, compact: false, contrast: false,
+        height: size.height, contentBottom: bottom, contrast: false,
         reduceTransparency: false)
       for (name, minute) in [
         ("1-night", 60), ("2-dawn", 387), ("3-sunrise", 417), ("4-morning", 480), ("5-noon", 715),
         ("6-gold", 950), ("7-sunset", 1007), ("8-dusk", 1042),
       ] {
         let moment = Date(timeIntervalSince1970: 1_798_531_200 + Double(minute) * 60)
-        try SidebarPixels.write(
-          NewThreadHorizon(top: top, isShown: true, moment: moment).environment(\.timeZone, zone)
-            .frame(width: size.width, height: size.height).background(LLA.Color.bg), scheme: .dark,
-          to: "\(directory)/sky-\(name).png")
+        for (scheme, look) in [(ColorScheme.dark, "dark"), (.light, "light")] {
+          try SidebarPixels.write(
+            NewThreadHorizon(top: top, isShown: true, moment: moment).environment(\.timeZone, zone)
+              .frame(width: size.width, height: size.height).background(LLA.Color.bg), scheme: scheme,
+            to: "\(directory)/sky-\(look)-\(name).png")
+        }
       }
       await model.disconnect()
     }
