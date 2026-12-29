@@ -1,6 +1,6 @@
 ## 2026-12-29: The horizon on the iPhone and in the light appearance
 
-Decision D-414, design `docs/superpowers/specs/2026-12-29-horizon-everywhere-design.md`.
+Decision D-415, design `docs/superpowers/specs/2026-12-29-horizon-everywhere-design.md`.
 
 - **Tests:** `NewThreadHorizonTests` holds the iPhone's place at four widths, that it goes where the space is under 140 pt, that the light appearance has it and loses it to text, and the line's most visible point and colour at sunrise, midday, sunset and night in both appearances. The iPhone's place and the light appearance's line were seen failing first.
 - **Seen, Mac, drawn off screen:** the light appearance at eight times of one day.

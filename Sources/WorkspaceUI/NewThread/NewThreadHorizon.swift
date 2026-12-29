@@ -17,7 +17,7 @@ enum HorizonPlace {
     return height - top >= least ? top : nil
   }
 
-  /// The same on the iPhone (a compact width, D-414), whose words are at the bottom: low in the empty `room` over
+  /// The same on the iPhone (a compact width, D-415), whose words are at the bottom: low in the empty `room` over
   /// them, with the curve's lower ends clear of the headline. A notice or a phone on its side can leave too little.
   static func top(over room: CGSize, contrast: Bool, reduceTransparency: Bool) -> CGFloat? {
     guard room.height >= leastOver, !contrast, !reduceTransparency else { return nil }
@@ -25,7 +25,7 @@ enum HorizonPlace {
   }
 }
 
-/// The top of a very wide, shallow curve with light along it, behind an empty new thread's words (D-412, D-414), in the
+/// The top of a very wide, shallow curve with light along it, behind an empty new thread's words (D-412, D-415), in the
 /// sky's colours at that hour, brightest where the sun is (`HorizonSky`, D-413). It sinks away once there is
 /// text and rises again when the draft is emptied, and animates for nothing else: not as the screen opens, nor
 /// as the window is resized, nor as the minutes change its colours.
