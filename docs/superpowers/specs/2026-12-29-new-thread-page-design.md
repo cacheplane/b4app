@@ -14,7 +14,8 @@ alive when they start to write, and on the Mac a view of the work going on. The 
    field.
 2. **Gather:** as they start, the light runs down from the horizon and settles under the field, and the options come in:
    under the field on the Mac, inside it on the iPhone. A press outside the field plays it backwards.
-3. **The greeting follows the time of day, with a variety for each part of it.** On the iPhone it is the page's title, in place of "New thread", and there is no
+3. **The greeting follows the time of day, with a variety for each part of it, and tells them what their
+   projects and agents are doing.** On the iPhone it is the page's title, in place of "New thread", and there is no
    headline over the field.
 4. **On the Mac, a capsule for each project with work in it**, resting on the horizon, each opening on its own. No total. When
    they don't all fit: as many as fit, then a "+3" capsule for the rest. **None on the iPhone.**
@@ -41,12 +42,37 @@ A small set for each part of the day, so the page does not always say the same t
 And five for particular days: "Fresh week" (Monday, 7 to 12), "Friday finish?" (Friday, 16 to 18), "Happy Friday" (Friday, 18 to 22),
 "Weekend project?" (Saturday and Sunday, 7 to 16), "Ready for Monday?" (Sunday, 18 to 22).
 
-- **Which one:** a day's own greeting shows the first time the page opens in its hours that day. Otherwise the page goes through the
-  hours' set in a shuffled order, using each one before any comes again, and never the same one twice running.
-- It is picked as the page opens and does not change while it is open.
+Others come from the owner's projects and agents ("hub" stands for the project's name, "3" for the count):
+
+| When | Greetings |
+|---|---|
+| A thread needs the owner | hub needs you · hub has a question (only for a question) · One needs you · 3 need you |
+| A thread failed, unread | hub hit a snag · One hit a snag |
+| Threads finished, unread | Fresh from hub · hub wrapped one up · 2 just landed (in the last hour) · 2 finished overnight (after 22:00, said before noon) |
+| Agents are working | hub is on it · Busy in hub · 4 agents on it · hub, nearly there (a plan three quarters done) |
+| None of these | All quiet · All caught up · A blank page |
+
+**Which one,** the first that applies:
+
+1. **News:** something that needs the owner, then a failure, then something finished, if no greeting has told them of it yet.
+   Each piece of news is told once; after that the page goes back to the others.
+2. **The day's own,** the first time the page opens in its hours that day.
+3. **About one time in three, the work:** one of "Agents are working" or "None of these", whichever is true.
+4. **The hours' set.** The page goes through it in a shuffled order, using each one before any comes again.
+
+Never the same one twice running.
+
+- It is picked as the page opens and stays while the page is open, with one exception: words about the work that stop being true
+  fade to the hours' plain greeting. Nothing newer takes their place while the owner is there.
+- **Always true:** words about the work come from the states the thread list shows, never a guess. Until the list has loaded, or on
+  an iPhone that cannot reach the hub, there are only clock greetings; an offline Mac's agents are not called working.
+- A thread in no project, more than one project in the same news, or a name too long for the iPhone's title gets the words
+  without a name. A thread's title, a command or a path is never in a greeting.
+- It is only words: pressing it does nothing.
 - The device keeps what it has shown only while the app runs. Nothing is stored or synced.
-- None claims anything the app does not know: only the clock and the day are read.
-- **To keep or add one:** at most 18 characters, so it is whole in the iPhone's title. A test holds this.
+- The clock ones claim nothing the app does not know.
+- **To add one:** at most 18 characters from the clock and 22 about the work, name included, so it is whole in the iPhone's title. A
+  test holds this.
 - VoiceOver says "New thread" with it, since the greeting alone does not name the page.
 - The UI tests look for the page by its identifier, not by its words.
 
@@ -111,6 +137,7 @@ And five for particular days: "Fresh week" (Monday, 7 to 12), "Friday finish?" (
 - A press outside rewinds even when something is typed, and keeps the words.
 - A failed thread counts as needing the owner. Rows open the thread; approving stays in the thread and the list.
 - The greetings, their hours, and the days that have their own.
+- News is told once, and the work about one time in three, so the page stays varied.
 
 ## Building it
 
@@ -120,7 +147,7 @@ Two pull requests, once the combined horizon (#510) has merged, and for the seco
    (the options are not always there, and on the iPhone they are in the field).
 2. **The Mac's capsules.** Amends D-412 (something moves at rest). The light itself still says nothing (D-413).
 
-Each rule is pure and tested first: the greeting at each hour, when the page is started and when it rests, which capsules in what
+Each rule is pure and tested first: the greeting at each hour and for each state of the work, when the page is started and when it rests, which capsules in what
 order, and what fits. Pictures in both appearances on the Mac, iPad and iPhone, at rest and started, with one, three and seven
 agents. The owner sees each one running before it merges.
 
