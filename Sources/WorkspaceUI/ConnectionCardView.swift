@@ -246,7 +246,14 @@ struct ConnectionCardView: View {
     let windows = ConnectionSummary.windows(reading)
     layout {
       Group {
-        ForEach(windows, id: \.title) { UsageMeter(title: $0.title, window: $0.window, now: now) }
+        ForEach(windows, id: \.title) { shown in
+          UsageMeter(
+            title: shown.title, window: shown.window,
+            pace: UsagePace.of(
+              shown.window, observedAt: reading.observedAt,
+              blocked: ConnectionSummary.isBlocked(reading, now: now), now: now),
+            now: now)
+        }
         // One window keeps the two-column grid, so its bar is as long as on a card with two.
         if windows.count == 1, !typeSize.isAccessibilitySize { Color.clear.frame(height: 0) }
       }
