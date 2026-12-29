@@ -1,6 +1,6 @@
 # The new-thread page: design
 
-Date: 2026-12-29. Status: waiting for the owner's approval. The mockup is `2026-12-29-new-thread-page/mockup.html`.
+Date: 2026-12-29. Status: approved by the owner on 2026-12-29. The mockup is `2026-12-29-new-thread-page/mockup.html`.
 Builds on the horizon (D-412, D-413, D-415) and on plan progress in the list (D-410).
 
 ## Why
@@ -47,9 +47,9 @@ Others come from the owner's projects and agents ("hub" stands for the project's
 | When | Greetings |
 |---|---|
 | A thread needs the owner | hub needs you · hub has a question (only for a question) · One needs you · 3 need you |
-| A thread failed, unread | hub hit a snag · One hit a snag |
-| Threads finished, unread | Fresh from hub · hub wrapped one up · 2 just landed (in the last hour) · 2 finished overnight (after 22:00, said before noon) |
-| Agents are working | hub is on it · Busy in hub · 4 agents on it · hub, nearly there (a plan three quarters done) |
+| A thread failed, unread | hub hit a snag · One hit a snag · 2 hit a snag |
+| Threads finished, unread | Fresh from hub · hub wrapped one up (exactly one) · 2 just landed (in the last hour) · 2 finished overnight (after 22:00, said before noon) · 2 finished (otherwise) |
+| Agents are working | hub is on it · Busy in hub · 4 agents on it · One agent on it (no name to say) · hub, nearly there (a plan three quarters done) |
 | None of these | All quiet · All caught up · A blank page |
 
 **Which one,** the first that applies:
@@ -68,6 +68,7 @@ Never the same one twice running.
   an iPhone that cannot reach the hub, there are only clock greetings; an offline Mac's agents are not called working.
 - A thread in no project, more than one project in the same news, or a name too long for the iPhone's title gets the words
   without a name. A thread's title, a command or a path is never in a greeting.
+- A turn the owner stopped is not news, and a card they hid does not need them. With no name to say, one is "One".
 - It is only words: pressing it does nothing.
 - The device keeps what it has shown only while the app runs. Nothing is stored or synced.
 - The clock ones claim nothing the app does not know.
@@ -81,7 +82,7 @@ Never the same one twice running.
 - **When:** a click or tap in the field, or the first character, whichever is first. The cursor is already in the field when
   the page opens, so opening it does not start this.
 - **The light:** in about 0.9 s the bright spot runs along the line as it folds down to the field's lower edge, and stays as a soft
-  light there while the owner writes. Today it sinks away (D-412).
+  light there while the owner writes, however long the draft gets. Today it sinks away (D-412).
 - **The options:** the folder, model and permission come in one just after another as the light arrives.
   - *The Mac:* under the field. Their room is kept, so the field does not move.
   - *The iPhone:* inside the field, on a second line under the text, beside Send. The field grows upward by that line in the
