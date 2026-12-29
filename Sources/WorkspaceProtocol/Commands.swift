@@ -79,6 +79,7 @@ public enum Method: String, Codable, Sendable, CaseIterable {
   case threadMarkRead = "thread.markRead"
   case usageRead = "usage.read"
   case connectionUpdate = "connection.update"
+  case connectionRemove = "connection.remove"
   case credentialRemove = "credential.remove"
   case threadDelete = "thread.delete"
   case viewSettingsGet = "viewSettings.get"
@@ -122,6 +123,7 @@ public enum Method: String, Codable, Sendable, CaseIterable {
       .databaseRestore,
       .databaseImportSQLite, .hubJoin, .hubLeave, .environmentCreate, .environmentUpdate, .environmentRename,
       .environmentDelete, .threadMarkRead, .threadStart, .settingsUpdate, .connectionUpdate,
+      .connectionRemove,
       .accountPasskeyFinish, .accountAppleFinish, .accountCompleteProfile, .accountLogout,
       .accountAddPasskeyFinish, .accountRemoveIdentity, .accountRevokeDevice, .accountDelete,
       .accountDismissNotice,
@@ -196,6 +198,23 @@ public enum ConnectionList: WorkspaceCommand {
     public init(connections: [Connection]) { self.connections = connections }
   }
   public static let method = Method.connectionList
+}
+
+/// Remove this revision from the picker. Archived threads still reference its disabled row.
+public enum ConnectionRemove: WorkspaceCommand {
+  public static let method = Method.connectionRemove
+  public struct Params: Codable, Sendable, Equatable {
+    public let connectionId: String
+    public let profileRevision: Int
+    public init(connectionId: String, profileRevision: Int) {
+      self.connectionId = connectionId
+      self.profileRevision = profileRevision
+    }
+  }
+  public struct Result: Codable, Sendable, Equatable {
+    public let connection: Connection
+    public init(connection: Connection) { self.connection = connection }
+  }
 }
 
 public enum ThreadList: WorkspaceCommand {

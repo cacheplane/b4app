@@ -163,6 +163,7 @@ public actor Router {
       .databaseRestore, .databaseImportSQLite, .hubStatus, .hubLeave, .hubPair, .hubPairStatus,
       .settingsRead, .settingsUpdate, .environmentList, .environmentCreate, .environmentUpdate,
       .environmentRename, .environmentDelete, .threadMarkRead, .usageRead, .connectionUpdate,
+      .connectionRemove,
       .credentialRemove, .threadDelete, .threadStart, .viewSettingsGet, .viewSettingsSet,
       .projectSyncStart, .projectSyncStatus, .projectSyncStop, .projectSyncBackups, .projectSyncHistory,
       .projectSyncRestore, .projectSyncWriter, .projectSyncHandoff,
@@ -556,6 +557,9 @@ public actor Router {
     case .credentialRemove:
       return try JSONValue(
         encoding: try await sessions.credentialRemove(try command.params(for: CredentialRemove.self)))
+    case .connectionRemove:
+      return try JSONValue(
+        encoding: try await sessions.connectionRemove(try command.params(for: ConnectionRemove.self)))
     case .connectionUpdate:
       return try JSONValue(
         encoding: try await sessions.connectionUpdate(try command.params(for: ConnectionUpdate.self)))

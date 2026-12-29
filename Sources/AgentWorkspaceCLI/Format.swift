@@ -57,7 +57,7 @@ enum Format {
       return "No connections. Add one with `agent-workspace connection add --kind codex`."
     }
     return connections.map {
-      "\(pad($0.label, 16)) \(pad($0.kind.rawValue, 7)) \(pad($0.status.rawValue, 13)) auth=\(pad($0.authStatus.rawValue, 14)) \($0.id)"
+      "\(pad($0.label, 16)) \(pad($0.kind.rawValue, 7)) \(pad($0.enabled ? $0.status.rawValue : "removed", 13)) auth=\(pad($0.authStatus.rawValue, 14)) \($0.id)"
     }.joined(separator: "\n")
   }
 

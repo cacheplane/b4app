@@ -13,3 +13,8 @@ the coordinator socket.
 Live API billing and B4 OAuth are unverified. OAuth requires OpenAI
 authorization. The fixture uses no real credentials and makes no inference
 requests to OpenAI.
+
+Switching from subscription to API billing clears the local reading and publishes an empty
+reading for connected phones. The model drops cached readings and ignores late events.
+The two regression tests failed on five assertions before the fix. The focused storage,
+coordinator and UI run passed all 55 tests in six suites afterward, using fixtures.

@@ -323,7 +323,62 @@ public final class WorkspaceDatabase: Sendable {
       }
       connection.updatedAt = Timestamp.now()
       try update(c, "connections", connection)
+      if connection.kind == .codex, connection.nativeScope == "apiKey" {
+        // A subscription reading belongs to the previous login. Publish an empty usage row
+        // so an already connected phone also drops the reading.
+        _ = try c.execute(#"DELETE FROM "usageReadings" WHERE "connectionId" = $1"#, [id])
+        _ = try c.execute(
+          """
+          UPDATE "connectionUsage" SET "reading" = NULL, "updatedAt" = $2
+          WHERE "connectionId" = $1 AND "reading" IS NOT NULL
+          """, [id, connection.updatedAt])
+      }
       return connection
+    }
+  }
+
+  /// Serialize the final usage check with local writers and incoming archive changes. Keep the
+  /// identity for synced history, just as when its managed project goes away.
+  package func retireConnection(_ params: ConnectionRemove.Params) throws -> (Connection, [String]) {
+    try write(exclusive: true, readCommitted: true) { c in
+      guard
+        var connection = try one(
+          c, Connection.self, #"SELECT * FROM connections WHERE id=$1 FOR UPDATE"#, [params.connectionId]),
+        connection.enabled
+      else { throw WorkspaceError(.notFound, "This connection is no longer available.") }
+      guard connection.profileRevision == params.profileRevision else {
+        throw WorkspaceError(.identityChanged, "The connection changed. Review it and try again.")
+      }
+      guard connection.canRemoveIndividually else {
+        throw WorkspaceError(.protocolInvalid, "Remove this connection from its managed project.")
+      }
+      let id = connection.id
+      let threads = try c.execute(
+        #"SELECT id, archived, "userDeletedAt" FROM threads WHERE "connectionId"=$1"#, [id]
+      ).rows
+      guard !threads.contains(where: { $0.text("userDeletedAt") == nil && $0.text("archived") != "t" })
+      else {
+        throw WorkspaceError(.protocolInvalid, "Archive the connection’s open threads before removing it.")
+      }
+      let work = try c.execute(
+        """
+        SELECT 1 FROM threads t WHERE t."connectionId"=$1 AND (
+          EXISTS (SELECT 1 FROM turns WHERE "threadId"=t.id AND (status<>'terminal' OR "openWork">0))
+          OR EXISTS (SELECT 1 FROM "runtimeRequests" WHERE "threadId"=t.id AND state='pending')
+          OR EXISTS (SELECT 1 FROM "backgroundTasks" WHERE "threadId"=t.id AND status IN ('running','stopping'))
+          OR EXISTS (SELECT 1 FROM "protocolOperations" WHERE "threadId"=t.id
+            AND status IN ('unknown','lookupRequired','uncertain')))
+        LIMIT 1
+        """, [id])
+      guard work.rows.isEmpty else {
+        throw WorkspaceError(.protocolInvalid, "Finish this connection’s pending work before removing it.")
+      }
+      connection.enabled = false
+      connection.status = .offline
+      connection.profileRevision += 1
+      connection.updatedAt = Timestamp.now()
+      try update(c, "connections", connection)
+      return (connection, threads.compactMap { $0.text("id") })
     }
   }
 

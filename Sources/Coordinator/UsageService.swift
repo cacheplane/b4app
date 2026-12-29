@@ -70,7 +70,10 @@ extension SessionService {
 
   /// A runtime reported its plan windows: keep the latest per connection.
   func storeUsage(_ event: AdapterEvent) throws {
-    guard let reading = try event.payload["reading"]?.decode(UsageReading.self) else { return }
+    guard let current = try db.connection(id: event.connectionId),
+      current.kind != .codex || current.nativeScope != "apiKey",
+      let reading = try event.payload["reading"]?.decode(UsageReading.self)
+    else { return }
     try db.saveUsage(connectionId: event.connectionId, reading: reading)
     syncUsage(connectionId: event.connectionId)
   }
@@ -89,6 +92,8 @@ extension SessionService {
   func refreshUsage(connectionId: String, adapter: any AgentAdapter) async {
     guard let reporter = adapter as? any UsageReporting,
       let reading = try? await reporter.readUsage(),
+      let current = try? db.connection(id: connectionId),
+      current.kind != .codex || current.nativeScope != "apiKey",
       (try? db.saveUsage(connectionId: connectionId, reading: reading)) != nil,
       let event = try? AdapterEvent.usageChanged(connectionId: connectionId, reading: reading)
     else { return }
@@ -193,7 +198,7 @@ extension SessionService {
   /// Rename a connection without changing its identity or credentials. Retired B4 credential
   /// requests refuse before any secret access or saved edit.
   public func connectionUpdate(_ params: ConnectionUpdate.Params) async throws -> ConnectionAdd.Result {
-    guard let connection = try db.connection(id: params.connectionId) else {
+    guard let connection = try db.connection(id: params.connectionId), connection.enabled else {
       throw WorkspaceError(.notFound, "Connection \(params.connectionId) does not exist.")
     }
     if connection.kind == .agentProtocol {
@@ -222,6 +227,22 @@ extension SessionService {
         transport: .disconnected
       ).carrying(updated))
     return ConnectionAdd.Result(connection: updated, inspection: ConnectionInspection(status: updated.status))
+  }
+
+  public func connectionRemove(_ params: ConnectionRemove.Params) async throws -> ConnectionRemove.Result {
+    let id = params.connectionId
+    guard !runningChecks.contains(id), connectionUses[id] == nil else {
+      throw WorkspaceError(.protocolInvalid, "The connection is busy. Try again when it finishes.")
+    }
+    let (removed, threads) = try db.retireConnection(params)
+    stagedProtocolProfiles[Data(id.utf8)] = nil
+    for thread in threads { closeProtocolConversation(Data(thread.utf8)) }
+    await evictAdapter(connectionId: id)
+    await context.eventLog.publish(
+      try AdapterEvent.connectionChanged(
+        connectionId: id, status: .offline, authStatus: removed.authStatus, transport: .disconnected
+      ).carrying(removed))
+    return ConnectionRemove.Result(connection: removed)
   }
 
   /// Delete a credential no connection uses (a key the form stored before an add or edit that then
