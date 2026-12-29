@@ -49,6 +49,12 @@
 
     private static let size = CGSize(width: 900, height: 800)
 
+    /// The screen on a Mac whose Reduce Transparency is off, whatever this one's: GitHub's have it on, and the light
+    /// then rightly stays away.
+    private static func newThread(_ model: WorkspaceModel) -> some View {
+      NewThreadView(model: model).environment(\._accessibilityReduceTransparency, false)
+    }
+
     /// How far the colour at the curve's middle is from the page's.
     private static func light(_ screen: HostedScreen, scheme: ColorScheme) -> Int {
       let page = SidebarPixels.RGB(LLA.Palette.bg, scheme)
@@ -62,7 +68,7 @@
     /// emptied, and never there for a draft that already has text.
     @Test func itIsThereWhileTheDraftIsEmpty() async throws {
       let model = try await ListFixture.model()
-      let screen = HostedScreen(NewThreadView(model: model), size: Self.size)
+      let screen = HostedScreen(Self.newThread(model), size: Self.size)
       defer { screen.close() }
       screen.window.appearance = NSAppearance(named: .darkAqua)
       try await screen.until("the field") { screen.has("send") }
@@ -77,7 +83,7 @@
     /// On white it is a hill, not light: the light appearance goes without it.
     @Test func theLightAppearanceHasNone() async throws {
       let model = try await ListFixture.model()
-      let screen = HostedScreen(NewThreadView(model: model), size: Self.size)
+      let screen = HostedScreen(Self.newThread(model), size: Self.size)
       defer { screen.close() }
       screen.window.appearance = NSAppearance(named: .aqua)
       try await screen.until("the row") { screen.has("picker-model") }
@@ -128,7 +134,7 @@
     @Test func aDraftWithTextHasNone() async throws {
       let model = try await ListFixture.model()
       model.newThreadDraft.text = "Find the flaky test"
-      let screen = HostedScreen(NewThreadView(model: model), size: Self.size)
+      let screen = HostedScreen(Self.newThread(model), size: Self.size)
       defer { screen.close() }
       screen.window.appearance = NSAppearance(named: .darkAqua)
       // From the first drawing: no flash of it as the screen opens.
