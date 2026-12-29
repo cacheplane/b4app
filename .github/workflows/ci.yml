@@ -195,8 +195,8 @@ jobs:
           path: |
             .build
             ~/Library/Caches/org.swift.swiftpm
-          key: spm-v9-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
-          restore-keys: spm-v9-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-
+          key: spm-v10-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
+          restore-keys: spm-v10-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-
       - &format-lint
         name: Format lint
         run: swift format lint --strict --recursive Sources Tests Apps Package.swift
@@ -209,9 +209,11 @@ jobs:
       - &fetch-postgres
         name: Fetch PostgreSQL (the tests boot a private cluster from it)
         run: ./Scripts/fetch-postgres.sh
+      # CI uses runtime test discovery and never queries the IDE index. Keep file and line
+      # information for crash reports. Both builds must use the same compiler options.
       - &swift-build
         name: Build
-        run: python3 Scripts/ci_resources.py Swift-build swift build
+        run: python3 Scripts/ci_resources.py Swift-build swift build --disable-index-store -Xswiftc -gline-tables-only
       # The storage and coordinator tests wait on PostgreSQL synchronously, from Swift's cooperative
       # threads (one per core). In one process with everything else they held all of the runner's
       # threads for the first minute (CI's samples: every thread in libpq, most in CREATE DATABASE),
@@ -222,7 +224,7 @@ jobs:
         id: start-db
         env:
           B4APP_TEST_POSTGRES_DIR: ${{ runner.temp }}/pg
-        run: python3 Scripts/ci_resources.py Swift-test-build swift test --filter 'AccountRegistryTests/aLedgerIsCreatedOnlyWhenMissing'
+        run: python3 Scripts/ci_resources.py Swift-test-build swift test --filter 'AccountRegistryTests/aLedgerIsCreatedOnlyWhenMissing' --disable-index-store -Xswiftc -gline-tables-only
       # The clean test bundle linked and the database smoke test passed. Publish
       # before the long suite so a later test failure cannot strand PRs on an
       # older module graph. Cache service errors must never skip the suite.
@@ -234,7 +236,7 @@ jobs:
           path: |
             .build
             ~/Library/Caches/org.swift.swiftpm
-          key: spm-v9-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
+          key: spm-v10-${{ runner.os }}-xcode26.6-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
       # The parser's and the code colouring's linearity checks (ParserTimingTests,
       # CodeColouringTimingTests) compare CPU times, so they run only with
       # B4APP_TIMING, in a process of their own after the others, with no other test running.
