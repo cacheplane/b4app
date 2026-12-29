@@ -1,0 +1,50 @@
+import Foundation
+import WorkspaceProtocol
+
+/// When one step of an ended turn's plan ran, and for how long: from its first work to the next step's, so the
+/// steps add up to the turn, thinking and all. The first begins with the turn and the last ends with it.
+struct StepTimes: Equatable, Sendable {
+  /// Shares of the turn, 0…1.
+  struct Stretch: Equatable, Sendable {
+    var from: Double
+    var to: Double
+  }
+
+  var seconds: Int
+  /// One for each time the agent worked on it.
+  var stretches: [Stretch]
+  /// Longer than every other step.
+  var isLongest = false
+
+  /// By `TurnPlan.Step.id`; a step with no work of its own has none, and its time is with the step before it.
+  /// Empty where a time would be a guess (`DenseTranscript.duration`), while agents still work, and unless at
+  /// least two steps have one.
+  static func of(_ plan: TurnPlan, turn: Turn?) -> [String: StepTimes] {
+    guard let turn, !DenseTranscript.hasOpenWork(turn), let whole = DenseTranscript.duration(of: turn),
+      whole > 0,
+      let start = Timestamp.date(from: turn.createdAt), let end = Timestamp.date(from: turn.updatedAt)
+    else { return [:] }
+    let length = end.timeIntervalSince(start)
+    let work = plan.steps.flatMap { step in step.items.map { (step: step.id, item: $0) } }
+      .sorted { $0.item.sequence < $1.item.sequence }
+    // Where each stretch begins, in seconds from the turn's start; one stamped out of order is held in place.
+    var began: [(step: String, at: Double)] = []
+    for (step, item) in work where step != began.last?.step {
+      guard let date = Timestamp.date(from: item.createdAt) else { return [:] }
+      let at = min(max(date.timeIntervalSince(start), began.last?.at ?? 0), length)
+      began.append((step, began.isEmpty ? 0 : at))
+    }
+    var times: [String: StepTimes] = [:]
+    for (index, stretch) in began.enumerated() {
+      let to = index + 1 < began.count ? began[index + 1].at : length
+      // Of boundaries rounded down, as the turn's own seconds are, so that they add up to it.
+      times[stretch.step, default: StepTimes(seconds: 0, stretches: [])].seconds += Int(to) - Int(stretch.at)
+      times[stretch.step]?.stretches.append(Stretch(from: stretch.at / length, to: to / length))
+    }
+    guard times.count > 1 else { return [:] }
+    let most = times.values.map(\.seconds).max()
+    let longest = times.filter { $0.value.seconds == most }
+    if longest.count == 1, let id = longest.first?.key { times[id]?.isLongest = true }
+    return times
+  }
+}
