@@ -182,9 +182,9 @@ final class ThreadListLayoutTests: XCTestCase {
     XCTAssertEqual(tiles[1].width, tiles[2].width, accuracy: 0.5)
     let screen = app.screenshot()
     attach(screen, "states")
-    let usual = drawnCard(screen, in: card(app, Self.failed).frame)
+    let usual = drawnCard(screen, in: card(app, Self.failed).frame, lit: true)
     XCTAssertEqual(usual.height, Self.ordinaryFailedHeight, accuracy: 0.5)
-    let cards = all(app, "thread-card").map { drawnCard(screen, in: $0.frame) }
+    let cards = all(app, "thread-card").map { drawnCard(screen, in: $0.frame, lit: true) }
     XCTAssertEqual(cards.count, 3)
     for card in cards {
       XCTAssertEqual(card.minX, 16, accuracy: 0.5)
@@ -484,7 +484,7 @@ final class ThreadListLayoutTests: XCTestCase {
       let failed = card(app, Self.failed)
       if failed.exists {
         let frame = failed.frame
-        if frame.minY >= top, frame.maxY <= bottom { grown = drawnCard(screen, in: frame).height }
+        if frame.minY >= top, frame.maxY <= bottom { grown = drawnCard(screen, in: frame, lit: true).height }
       }
       for (upper, lower) in zip([Self.approve, Self.ask, Self.failed], following) where gaps[lower] == nil {
         let above = card(app, upper)
@@ -500,8 +500,10 @@ final class ThreadListLayoutTests: XCTestCase {
         gaps[lower] = gap.map { $0.upperBound - $0.lowerBound } ?? 0
       }
     }
-    XCTAssertEqual(gaps[Self.ask] ?? 0, 10, accuracy: 1, "Two cards are 10 pt apart")
-    XCTAssertEqual(gaps[Self.failed] ?? 0, 10, accuracy: 1, "Two cards are 10 pt apart")
+    // With the lines on either side: the first card's is a hairline, since it has been opened, and the others' are
+    // 1 pt, since they are lit.
+    XCTAssertEqual(gaps[Self.ask] ?? 0, 11.3, accuracy: 0.7, "Two cards are 10 pt apart")
+    XCTAssertEqual(gaps[Self.failed] ?? 0, 12, accuracy: 0.7, "Two cards are 10 pt apart")
     // The section's 16 pt and what is above a row's words in its own line.
     XCTAssertGreaterThan(gaps[Self.finished] ?? 0, 35, "A row starts a section under the last card")
     // Use the upper edge of the tolerance checked by testTheListLinesUp.

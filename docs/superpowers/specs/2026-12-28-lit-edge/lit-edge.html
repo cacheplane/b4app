@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>b4app: the lit edge and its motion</title>
+<style>
+@font-face{font-family:HK;src:url(../../../../Sources/WorkspaceUI/Resources/Fonts/HankenGrotesk-Regular.ttf);font-weight:400}
+@font-face{font-family:HK;src:url(../../../../Sources/WorkspaceUI/Resources/Fonts/HankenGrotesk-Medium.ttf);font-weight:500}
+@font-face{font-family:HK;src:url(../../../../Sources/WorkspaceUI/Resources/Fonts/HankenGrotesk-SemiBold.ttf);font-weight:600}
+@font-face{font-family:JB;src:url(../../../../Sources/WorkspaceUI/Resources/Fonts/JetBrainsMono-Variable.ttf);font-weight:100 800}
+*{box-sizing:border-box;margin:0;padding:0}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+button:focus-visible{outline:2px solid #7f98e0;outline-offset:2px}
+body{font-family:HK,system-ui,sans-serif;background:#26272b;color:#ececec;min-height:100vh;font-size:14px;line-height:1.45}
+
+/* ---- the page's own controls ---- */
+.bar{display:flex;flex-wrap:wrap;gap:10px 20px;align-items:center;padding:14px 24px 10px}
+.seg{display:flex;gap:2px;background:#1a1b1e;border-radius:9px;padding:3px}
+.seg button{padding:5px 13px;border-radius:7px;color:#a9abb2;white-space:nowrap}
+.seg button[aria-pressed=true]{background:#43454c;color:#fff}
+.lab{color:#a9abb2;margin-right:-12px}
+.note{display:flex;gap:24px;align-items:center;padding:0 24px 14px;min-height:56px}
+.note p{max-width:150ch;text-wrap:pretty;color:#c9cbd1}
+.note b{color:#fff;font-weight:600}
+.pick{margin-left:auto;flex:none;background:#ececec;color:#0d0d0d;font-weight:600;border-radius:99px;padding:8px 18px}
+.pick.on{background:#b4ce37}
+.fit{padding:0 24px 24px}
+.stage{width:1420px;display:flex;gap:28px;align-items:center;transform-origin:0 0}
+
+/* ---- tokens: today's app ---- */
+.scr{--bg:#0d0d0d;--side:#161617;--raise:#202022;--ink:#ececec;--mut:#9c9c9c;--rule:#262628;--on:#0d0d0d;
+  --chip:#0d0d0d;--field:#161617;--bubble:#161617;--link:#7f98e0;--lime:#b4ce37;--red:#e07a6a;
+  --needs:88 119 240;--failed:216 84 60;--working:150 176 44;--done:128 142 170;
+  --edge:255 255 255;--edgeA:.34;--edgeB:.05;--glass:rgb(255 255 255/.055);
+  position:relative;overflow:hidden;background:var(--bg);color:var(--ink);isolation:isolate}
+[data-mode=light] .scr{--bg:#fff;--side:#f7f7f8;--raise:#ececee;--ink:#0d0d0d;--mut:#5d5d5d;--rule:#e6e6e8;--on:#fff;
+  --chip:#ececee;--field:#f7f7f8;--bubble:#f5f5f6;--link:#002fa7;--lime:#9db725;--red:#962e1f;
+  --needs:72 106 240;--failed:226 92 66;--working:164 190 60;--done:150 166 200;
+  --edge:255 255 255;--edgeA:1;--edgeB:.55;--glass:rgb(255 255 255/.62)}
+.scr[data-state=needs]{--l:var(--needs)} .scr[data-state=failed]{--l:var(--failed)}
+.scr[data-state=working]{--l:var(--working)} .scr[data-state=done]{--l:var(--done)}
+.is-needs{--l:var(--needs)} .is-failed{--l:var(--failed)}
+
+.mac{width:1104px;height:664px;border-radius:14px;box-shadow:0 0 0 1px rgb(255 255 255/.13),0 24px 60px rgb(0 0 0/.45);display:grid;grid-template-columns:262px 1fr}
+.phone{width:288px;height:624px;border-radius:44px;box-shadow:0 0 0 1px rgb(255 255 255/.18),0 0 0 7px #0a0a0b,0 24px 60px rgb(0 0 0/.45)}
+.sky{position:absolute;inset:0;z-index:-1;pointer-events:none;overflow:hidden}
+
+/* ---- layout shared by every direction ---- */
+.sb{display:flex;flex-direction:column;padding:0 12px 12px;background:var(--side);border-right:1px solid var(--rule);min-height:0}
+.lights{display:flex;gap:8px;height:52px;align-items:center;padding-left:4px;flex:none}
+.lights i{width:12px;height:12px;border-radius:50%;background:#ff5f57}.lights i+i{background:#febc2e}.lights i+i+i{background:#28c840}
+.lights svg{margin-left:auto}
+.new{display:flex;gap:6px;margin-bottom:8px}
+.new span{background:var(--raise);border-radius:9px;height:32px;display:flex;align-items:center;padding:0 11px;font-weight:500}
+.new span:first-child{flex:1;gap:9px}
+.new kbd{margin-left:auto;font:11px JB;color:var(--mut)}
+.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:12px}
+.tile{background:var(--raise);border-radius:10px;padding:7px 9px;line-height:1.3;position:relative}
+.tile b{font-weight:600;font-size:17px;display:flex;gap:6px;align-items:center}
+.tile small{color:var(--mut);font-size:11.5px;white-space:nowrap}
+.call{position:relative;border-radius:12px;padding:10px 11px;margin-bottom:8px;background:var(--raise);box-shadow:inset 0 0 0 1px var(--mut)}
+.call h4{font-weight:600;font-size:13.5px}.call p{color:var(--mut);font-size:12.5px}
+.chip{display:inline-block;font:11.5px/1.45 JB;background:var(--chip);border-radius:6px;padding:4px 8px;margin:5px 0 2px}
+.btns{display:flex;gap:6px;margin-top:8px;align-items:center}
+.btn{border-radius:99px;padding:4px 12px;font-weight:500;font-size:12.5px;background:var(--rule);white-space:nowrap}
+.btn.p{background:var(--ink);color:var(--on)}.btn.q{background:none;color:var(--mut);padding:4px 2px 4px 8px}
+.btns .q:last-child{margin-left:auto}
+.row{display:flex;align-items:center;height:31px;padding:0 8px;margin:0 -4px;border-radius:8px;font-weight:500;font-size:13.5px}
+.row svg{margin-left:auto}.row.sel{background:var(--raise)}
+.gap{height:10px}
+.me{margin-top:auto;display:flex;gap:9px;align-items:center;padding-top:10px;font-weight:500;font-size:13px}
+.me i{width:26px;height:26px;border-radius:50%;background:var(--ink);color:var(--on);font:600 10px/26px HK;text-align:center}
+
+.th{position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;padding:0 48px 18px}
+.find{height:34px;margin:9px 0;border-radius:99px;box-shadow:inset 0 0 0 1px var(--rule);display:flex;align-items:center;gap:10px;padding:0 14px;color:var(--mut);flex:none;position:relative}
+.find kbd{margin-left:auto;font:11px JB}
+.txt{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:flex-end;padding:10px 0 18px;font-size:15px;line-height:1.55;gap:14px;overflow:hidden}
+.txt p{max-width:64ch}.txt code{font:13px JB}
+.you{align-self:flex-end;background:var(--bubble);border-radius:16px;padding:8px 15px}
+.line{color:var(--mut);font-size:13px;display:flex;gap:8px;align-items:center}
+.card{position:relative;border-radius:20px;padding:12px 16px;background:var(--bg);box-shadow:inset 0 0 0 1px var(--rule);margin-bottom:8px;flex:none}
+.card.act{box-shadow:inset 0 0 0 1px var(--ink)}
+.st{display:flex;gap:10px;align-items:center;min-height:25px;color:var(--mut)}
+.st.now{color:var(--ink);font-weight:600}
+.st svg{flex:none}
+.cmd{margin-left:24px;font:12.5px/1.6 JB;color:var(--mut);display:flex;justify-content:space-between}
+.act .cmd{color:var(--ink)}
+.card .btns{margin:7px 0 6px 24px}.card .btn{padding:6px 15px;font-size:13px}.card .btns .q:last-child{margin-left:0}
+.field{position:relative;height:46px;border-radius:23px;background:var(--field);box-shadow:inset 0 0 0 1px var(--rule);display:flex;align-items:center;gap:16px;padding:0 7px 0 18px;color:var(--mut);flex:none;font-size:14px}
+.field span:first-child{flex:1;font-size:15px}
+.field .go{width:32px;height:32px;border-radius:50%;background:var(--raise);color:var(--mut);display:grid;place-items:center}
+.field .go.stop{background:var(--ink);color:var(--on)}
+
+.phone .in{height:100%;display:flex;flex-direction:column;padding:0 14px 22px}
+.phone .clock{height:50px;display:flex;align-items:center;justify-content:space-between;padding:6px 14px 0;font-weight:600;flex:none}
+.phone .tiles{margin-top:8px}.phone .row{height:42px;font-size:15px;margin:0;padding:0 6px}.phone .row svg{margin:0 10px 0 0}
+.phone .call h4{font-size:15px}.phone .call p{font-size:13.5px}
+.phone .btn{padding:8px 15px;font-size:13.5px}
+.phone .field{margin-top:auto}
+
+/* ---- glass, used by A, B and C ---- */
+.g{background:var(--glass)!important;box-shadow:0 1px 3px rgb(0 0 0/.12)!important;-webkit-backdrop-filter:blur(28px) saturate(1.5);backdrop-filter:blur(28px) saturate(1.5)}
+.g::before{content:"";position:absolute;inset:0;border-radius:inherit;padding:1px;pointer-events:none;
+  background:radial-gradient(120% 160% at 12% 0,rgb(var(--edge)/var(--edgeA)),rgb(var(--edge)/var(--edgeB)) 62%);
+  -webkit-mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}
+[data-mode=light] .g{box-shadow:0 0 0 1px rgb(20 30 60/.07),0 3px 12px rgb(20 30 60/.07)!important}
+
+/* ---- A: lit cards ---- */
+[data-dir] .scr{--bg:#0c0c0e;--side:#121215}
+[data-dir][data-mode=light] .scr{--bg:#fff;--side:#f6f6f8}
+.lit{position:relative}.sb,.th,.in{isolation:isolate}
+.lit::after{content:"";position:absolute;z-index:-1;inset:-6px -4px 2px;border-radius:30px;filter:blur(22px);opacity:.62;
+  background:radial-gradient(75% 95% at 22% 8%,rgb(var(--l)),transparent 75%),radial-gradient(60% 80% at 88% 100%,rgb(var(--l)/.55),transparent 75%)}
+[data-mode=light] .lit::after{opacity:.42}
+[data-dir=a] .lit>.g{background:linear-gradient(160deg,rgb(var(--l)/.17),rgb(var(--l)/.04) 60%),rgb(20 20 24/.62)!important}
+[data-dir=a][data-mode=light] .lit>.g{background:linear-gradient(160deg,rgb(var(--l)/.09),transparent 60%),rgb(255 255 255/.82)!important}
+[data-dir=a] .card.g .btn.p,[data-dir=a] .call .btn.p{background:var(--ink)}
+
+@property --a{syntax:"<angle>";inherits:false;initial-value:-52deg}
+/* ordinary surfaces: a faint graphite gradient with a lit top edge */
+[data-dir^=v] .scr{--grey:linear-gradient(170deg,rgb(255 255 255/.095),rgb(255 255 255/.035));--lip:inset 0 1px 0 rgb(255 255 255/.09),inset 0 0 0 1px rgb(255 255 255/.045)}
+[data-dir^=v][data-mode=light] .scr{--grey:linear-gradient(170deg,#fff,#eeeff3);--lip:inset 0 0 0 1px rgb(20 26 50/.08),0 1px 2px rgb(20 26 50/.05)}
+[data-dir^=v] :is(.new span,.tile,.row.sel,.you,.field,.card:not(.g)){background:var(--grey);box-shadow:var(--lip)}
+[data-dir^=v] .btn:not(.p,.q){background:rgb(255 255 255/.1)}
+[data-dir^=v][data-mode=light] .btn:not(.p,.q){background:rgb(20 30 70/.075)}
+[data-dir^=v] .call p{color:var(--ink);opacity:.72}
+[data-dir^=v] .act .st:not(.now){color:var(--ink);opacity:.62}
+[data-dir^=v] .chip{background:rgb(0 0 0/.34)}[data-dir^=v][data-mode=light] .chip{background:rgb(20 30 70/.07)}
+
+/* ---- the lit edge: drawn by the script as SVG strokes ---- */
+.lit::after,.g::before{display:none}
+.lit>.g{background:#141417!important;box-shadow:none!important;-webkit-backdrop-filter:none;backdrop-filter:none}
+[data-mode=light] .lit>.g{background:#fff!important;box-shadow:0 1px 3px rgb(20 26 50/.06)!important}
+.is-needs{--e1:#c4d4ff;--e2:#3f66f6}.is-failed{--e1:#ffc9b0;--e2:#e04c31}
+[data-mode=light] .is-needs{--e1:#6f93ff;--e2:#1746cf}[data-mode=light] .is-failed{--e1:#ff9670;--e2:#b8371d}
+[data-str=today] .lit{--e1:#fff;--e2:#ececec}[data-str=today][data-mode=light] .lit{--e1:#0d0d0d;--e2:#0d0d0d}
+.edge,.bloom{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}
+.edge rect,.bloom rect{x:.5px;y:.5px;width:calc(100% - 1px);height:calc(100% - 1px);fill:none}
+.bloom{z-index:-1;filter:blur(9px)}[data-mode=light] .bloom{filter:blur(8px)}
+[data-str=bright] .bloom{filter:blur(13px)}
+.lit .btn{cursor:pointer}
+.phase{color:#a9abb2;font-variant-numeric:tabular-nums;min-width:13ch}
+
+@media (prefers-reduced-motion:no-preference){
+  .sky::before,.sky{transition:opacity .5s}
+  .spin{animation:s 1.3s linear infinite;transform-origin:50% 50%}
+  @keyframes s{to{transform:rotate(360deg)}}
+}
+.pick{display:none}</style>
+</head>
+<body data-dir="v1" data-mode="dark">
+<div class="bar">
+  <span class="lab" style="margin-right:-12px">Edge</span><div class="seg" id="dir"></div>
+  <span class="lab">Open thread</span><div class="seg" id="state"></div>
+  
+  <div class="seg" id="mode"></div>
+  <span class="lab">Moment</span><div class="seg" id="jump"><button data-t="0">Arrives</button><button data-t="3.7">Holds</button><button data-t="14">Breathes</button></div><span class="phase" id="phase"></span>
+</div>
+<div class="note"><p id="note" aria-live="polite"></p><button class="pick" id="pick"></button></div>
+<div class="fit" id="fit"><div class="stage" id="stage"></div></div>
+
+<script>
+const S={dir:'soft',gone:false,state:'needs',mode:'dark',picked:null};
+const DIR={
+ today:['Today','<b>Today.</b> What the app draws now: a thin neutral line, a point of light that laps twice, a hold, then a faint breath.'],
+ hair:['Hairline','<b>Hairline.</b> The same thin line, now in colour, with no glow outside the card. The light that laps stays, resting along the top.'],
+ soft:['Soft glow','<b>Soft glow.</b> The same line with a little light spilling past the top edge. Visible from the corner of your eye, still quiet beside text.'],
+ bright:['Bright glow','<b>Bright glow.</b> A thicker line and a wide spill, close to what you saw last time. Strongest, and the first to tire you when several cards wait.']};
+const STATE={needs:'Needs you',working:'Working',failed:'Failed',done:'Finished'};
+const MODE={dark:'Dark',light:'Light'};
+
+const svg=(b,s=14)=>`<svg width="${s}" height="${s}" viewBox="0 0 14 14" aria-hidden="true">${b}</svg>`;
+const M={
+ pause:svg('<path fill="currentColor" fill-rule="evenodd" d="M7 1a6 6 0 100 12A6 6 0 007 1zM5 4.6h1.3v4.8H5zM7.7 4.6H9v4.8H7.700z"/>'),
+ bang:svg('<path fill="currentColor" fill-rule="evenodd" d="M7 1a6 6 0 100 12A6 6 0 007 1zM6.300 3.900h1.400v3.900H6.300zM6.300 8.800h1.400v1.400H6.300z"/>'),
+ ring:svg('<circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-opacity=".28" stroke-width="1.6"/><path class="spin" d="M7 2a5 5 0 015 5" fill="none" stroke="var(--lime)" stroke-width="1.8" stroke-linecap="round"/>'),
+ tick:svg('<path d="M3 7.400l2.700 2.700L11 4.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>'),
+ done:svg('<circle cx="7" cy="7" r="5.300" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M4.700 7.200l1.600 1.600 3-3.200" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>'),
+ dot:svg('<circle cx="7" cy="7" r="1.600" fill="currentColor"/>'),
+ side:svg('<rect x="1.500" y="2.500" width="11" height="9" rx="2" fill="none" stroke="currentColor"/><path d="M5.300 2.500v9" stroke="currentColor"/>',16),
+ find:svg('<circle cx="6" cy="6" r="4" fill="none" stroke="currentColor" stroke-width="1.300"/><path d="M9 9l3.500 3.500" stroke="currentColor" stroke-width="1.300" stroke-linecap="round"/>'),
+ up:svg('<path d="M7 11.500v-9M3.300 6L7 2.400 10.700 6" fill="none" stroke="currentColor" stroke-width="1.500" stroke-linecap="round" stroke-linejoin="round"/>'),
+ stop:svg('<rect x="3" y="3" width="8" height="8" rx="1.500" fill="currentColor"/>'),
+ plus:svg('<path d="M7 2v10M2 7h10" stroke="currentColor" stroke-width="1.500" stroke-linecap="round"/>'),
+ sort:svg('<path d="M1.500 4h11M3.500 7h7M5.500 10h3" stroke="currentColor" stroke-width="1.300" stroke-linecap="round"/>')};
+
+const g=()=>' g';
+const gl=()=>'';      // quieter surfaces: glass only in B and C
+const call=(kind,title,sub,chip,btns,phone,rest,lap)=>`<div class="lit is-${kind}" data-rest="${rest?1:0}" data-lap="${lap?1:0}"><div class="call${g()}">
+  <h4>${title}</h4><p>${sub}</p>${chip?`<span class="chip">${chip}</span>`:''}
+  <div class="btns">${btns}${phone?'':'<span class="btn q">Hide</span>'}</div></div></div>`;
+const btn=(t,c='')=>`<button class="btn ${c}">${t}</button>`;
+
+function list(phone){
+  const s=S.state,mine=s==='needs'||s==='failed';
+  const row=(t,m='',sel='')=>`<div class="row ${sel}">${phone?(m||'<svg width="14" height="14"></svg>')+t:t+m}</div>`;
+  const n=(S.gone?0:1)+(mine?1:0),w=2+(S.gone?1:0)+(s==='working'?1:0),f=1+(s==='done'?1:0);
+  return `<div class="tiles"><div class="tile"><b>${M.pause}${n}</b><small>Need you</small></div>
+    <div class="tile"><b>${M.ring}${w}</b><small>Working</small></div><div class="tile"><b>${M.done}${f}</b><small>Finished</small></div></div>
+  ${s==='needs'?call('needs','Speed up sync','Wants to run a command.','swift test --filter Sync',btn('Allow once','p')+btn('Deny'),phone,!phone,phone):''}
+  ${S.gone?'':call('needs','Release checklist','Keep the old column for one more release?','',btn('Keep it','p')+btn('Drop it'),phone,false,!phone||s!=='needs')}
+  ${s==='failed'?call('failed','Speed up sync','Codex is signed out.','',btn('Sign in','p'),phone,!phone,false):''}
+  ${mine?'':row('Speed up sync',s==='working'?M.ring:M.done,phone?'':'sel')}
+  ${row('Hub retention question',M.done)}<div class="gap"></div>
+  ${S.gone?row('Release checklist',M.ring):''}${row('Pricing page research',M.ring)}${row('Flaky test triage',M.ring)}<div class="gap"></div>
+  ${row('Mirror outbox review')}${mine&&!phone?'':row('Landing copy pass')}`;
+}
+function card(){
+  const s=S.state;if(s==='done')return '';
+  const step=(m,t,c='')=>`<div class="st ${c}">${m}${t}</div>`;
+  const head=step(M.tick,'Find the slow query')+step(M.tick,'Add an index'),tail=step(M.dot,'Compare the timings');
+  const mid={
+   working:step(M.ring,'Run the sync tests','now')+'<div class="cmd"><span>swift test --filter SyncTests</span><span>0:43</span></div>',
+   needs:step(M.pause,'Run the sync tests','now')+`<div class="cmd"><span>swift test --filter SyncTests</span></div><div class="btns">${btn('Allow once','p')+btn('Allow for session')+btn('Deny','q')}</div>`,
+   failed:step(M.bang,'Codex is signed out','now')+`<div class="cmd" style="font-family:HK;font-size:13.5px"><span>Sign in, then send a message to continue.</span></div><div class="btns">${btn('Sign in','p')}</div>`}[s];
+  const act=s!=='working',body=`<div class="card ${act?'act':''}${act?g():gl()}">${head+mid+tail}</div>`;
+  return act?`<div class="lit is-${s}" data-rest="0" data-lap="0">${body}</div>`:body;
+}
+
+/* The edge as a pure function of time, on the numbers the app uses now (CalloutEdgeFrame):
+   0.5 s slide, two laps in 3.5 s, settling from 2.9 s over 0.8 s, breath 18% deep every 6 s from 8 s. */
+const now=()=>performance.now()/1000,cl=x=>Math.min(Math.max(x,0),1);let t0=now(),out=null,uid=0;
+const calm=matchMedia('(prefers-reduced-motion: reduce)');
+function addEdges(){
+  for(const el of stage.querySelectorAll('.lit')){
+    const c=el.firstElementChild,rad=parseFloat(getComputedStyle(c).borderRadius)-.5,id='e'+(++uid),w=S.dir==='bright'?1.6:1;
+    const glow=`<g class="r"><rect rx="${rad}" stroke="url(#${id}v)"/><rect rx="${rad}" stroke="url(#${id}h)"/></g><g class="c">`+
+      [14,10.5,7,3.5].map(l=>`<rect rx="${rad}" pathLength="100" stroke="var(--e1)" stroke-opacity=".34" stroke-dasharray="${l} ${100-l}" data-l="${l}"/>`).join('')+'</g>';
+    const defs=`<defs><linearGradient id="${id}v" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--e2)"/><stop offset=".5" stop-color="var(--e2)" stop-opacity=".38"/><stop offset="1" stop-color="var(--e2)" stop-opacity=".14"/></linearGradient>
+      <radialGradient id="${id}h" gradientUnits="objectBoundingBox" cx=".24" cy="0" r=".5"><stop offset="0" stop-color="var(--e1)"/><stop offset="1" stop-color="var(--e1)" stop-opacity="0"/></radialGradient></defs>`;
+    c.insertAdjacentHTML('beforeend',`<svg class="edge" stroke-width="${S.dir==='today'?.75:w}" aria-hidden="true">${defs}<rect class="base" rx="${rad}" stroke="currentColor" stroke-opacity=".11"/>${glow}</svg>`);
+    el.insertAdjacentHTML('beforeend',`<svg class="bloom" stroke-width="${S.dir==='bright'?7:5}" aria-hidden="true">${glow}</svg>`);
+  }
+}
+function tick(){
+  const n=now(),t=calm.matches?5:n-t0,today=S.dir==='today';
+  const breath=calm.matches?1:1-.18*cl((t-8)/6)*(.5-.5*Math.cos(2*Math.PI*(t-8)/6));
+  const spill={today:0,hair:0,soft:.5,bright:.85}[S.dir]*(S.mode==='light'?.62:1);
+  for(const el of stage.querySelectorAll('.lit')){
+    const laps=el.dataset.lap==='1'&&!calm.matches,rest=el.dataset.rest==='1';
+    const gone=out&&out.el===el?1-cl((n-out.at)/.45):1;
+    const settle=laps?cl((t-2.9)/.8):cl(t/.5),ease=settle*settle*(3-2*settle);
+    const hold=rest?0:(today?(laps?cl(t/.5):settle)*.37:ease)*breath*gone;
+    const light=laps?Math.max(0,Math.min(t/.45,(3.5-t)/.45,1))*gone:0,head=2*Math.min(t,3.5)/3.5*100;
+    for(const g of el.querySelectorAll('.r')){g.style.opacity=hold;}
+    for(const h of el.querySelectorAll('radialGradient'))h.setAttribute('r',today?0:.12+.42*ease);
+    for(const g of el.querySelectorAll('.c')){g.style.opacity=light;for(const q of g.children)q.style.strokeDashoffset=-(head-q.dataset.l)}
+    el.querySelector('.bloom').style.opacity=spill;
+    if(today)for(const v of el.querySelectorAll('linearGradient stop'))v.setAttribute('stop-opacity',1);
+    el.style.transform=laps&&t<.5?`translateY(${12*Math.pow(1-cl(t/.5),3)}px)`:'';
+  }
+  phase.textContent=(calm.matches?'Reduce Motion':t<3.7?'Arrives':t<8?'Holds':'Breathes')+(calm.matches?'':' · '+Math.floor(t)+' s');
+  if(out&&n-out.at>.5){const own=out.own;out=null;if(own)S.state='working';else S.gone=true;render()}
+  requestAnimationFrame(tick);
+}
+function render(){
+  const s=S.state;document.body.dataset.dir='v1';document.body.dataset.str=S.dir;document.body.dataset.mode=S.mode;
+  const stop=s==='working'||s==='needs';
+  stage.innerHTML=`<div class="scr mac" data-state="${s}"><div class="sky"></div>
+   <div class="sb${S.dir==='b'?' g':''}"><div class="lights"><i></i><i></i><i></i>${M.side}</div>
+    <div class="new"><span>${M.plus}New thread<kbd>⌘N</kbd></span><span>${M.sort}</span></div>${list(false)}
+    <div class="me"><i>BL</i>Brian Love</div></div>
+   <div class="th${S.dir==='c'?' g':''}"><div class="find${S.dir==='b'?' g':''}">${M.find}Search threads, environments, and commands<kbd>⌘K</kbd></div>
+    <div class="txt"><div class="you">Sync feels slow. Can you find out why and fix it?</div>
+     <p>Found it. Each push reads the whole change table, because <code>changes</code> has no index on the thread and its sequence. I'll add one, run the sync tests, and compare the timings.</p>
+     ${s==='done'?`<p>Sync is fast again: 40 ms, down from 2.1 s. The index is in migration <code>0026</code>, and all 48 sync tests pass.</p><div class="line">${M.tick}4 steps · 1 message · 2m 10s</div>`:''}</div>
+    ${card()}
+    <div class="field${gl()}"><span>Message</span><span>Opus</span><span>Accept edits</span><span class="go ${stop?'stop':''}">${stop?M.stop:M.up}</span></div></div></div>
+  <div class="scr phone" data-state="needs"><div class="sky"></div><div class="in"><div class="clock"><span>9:41</span><span></span></div>${list(true)}
+    <div class="field g">${M.plus}<span>New thread</span></div></div></div>`;
+  note.innerHTML=DIR[S.dir][1];
+  pick.hidden=S.dir==='today';pick.dataset.choice=S.dir;
+  pick.textContent=S.picked===S.dir?'Picked':'Pick '+DIR[S.dir][0].toLowerCase();pick.classList.toggle('on',S.picked===S.dir);
+  for(const [id,o] of [['dir',DIR],['state',STATE],['mode',MODE]])
+    document.getElementById(id).innerHTML=Object.entries(o).map(([k,v])=>`<button data-k="${k}" aria-pressed="${S[id]===k}">${Array.isArray(v)?v[0]:v}</button>`).join('');
+  addEdges();history.replaceState(null,'','#'+[S.dir,s,S.mode].join('-'));fitStage();
+}
+function fitStage(){const w=fit.clientWidth-48,h=innerHeight-fit.offsetTop-24,k=Math.max(.5,Math.min(1.25,w/1420,h/664));
+  stage.style.zoom=k;stage.style.marginLeft=Math.max(0,(w/k-1420)/2)+'px'}
+const [stage,note,pick,fit,phase]=['stage','note','pick','fit','phase'].map(i=>document.getElementById(i));
+for(const id of ['dir','state','mode'])document.getElementById(id).onclick=e=>{const b=e.target.closest('button');if(b){S[id]=b.dataset.k;if(id==='state'){S.gone=false;t0=now()}render();document.querySelector(`#${id} [data-k="${S[id]}"]`).focus({preventScroll:true})}};
+jump.onclick=e=>{const b=e.target.closest('button');if(b){S.gone=false;render();t0=now()-b.dataset.t}};
+stage.onclick=e=>{const b=e.target.closest('.lit .btn'),el=b&&b.closest('.lit');if(!el||out||b.textContent==='Hide')return;out={el,at:now(),own:!/Release checklist/.test(el.textContent)}};
+pick.onclick=()=>{S.picked=S.dir;setTimeout(render)};
+const h=location.hash.slice(1).split('-');if(DIR[h[0]]&&STATE[h[1]]&&MODE[h[2]])[S.dir,S.state,S.mode]=h;
+addEventListener('resize',fitStage);render();requestAnimationFrame(tick);
+</script>
+</body>
+</html>

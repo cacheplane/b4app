@@ -1938,9 +1938,7 @@ private struct CardsColumn: View {
   @Environment(\.colorScheme) private var colorScheme
 
   private var hold: CalloutEdgeFrame {
-    CalloutEdgeFrame(
-      offset: 0, line: colorScheme == .dark ? CalloutEdgeFrame.lineDark : CalloutEdgeFrame.lineLight,
-      shadow: 1, light: 0, head: 0)
+    CalloutEdgeFrame(offset: 0, lit: 1, spread: 1, light: 0, head: 0)
   }
 
   var body: some View {
@@ -1948,7 +1946,9 @@ private struct CardsColumn: View {
       ForEach(Array(cards.enumerated()), id: \.offset) { index, card in
         SidebarCard(
           model: model, thread: card.0, project: nil, content: card.1, refusal: card.2,
-          edge: index == 0 ? hold : .rest)
+          edge: index == 0 || Attention.state(of: card.0) == .failed ? hold : .rest
+        )
+        .zIndex(SidebarList.order(index))
       }
       Spacer(minLength: 0)
     }
@@ -2003,9 +2003,7 @@ private struct ShapeColumn: View {
   @Environment(\.sidebarMetrics) private var metrics
 
   private var hold: CalloutEdgeFrame {
-    CalloutEdgeFrame(
-      offset: 0, line: colorScheme == .dark ? CalloutEdgeFrame.lineDark : CalloutEdgeFrame.lineLight,
-      shadow: 1, light: 0, head: 0)
+    CalloutEdgeFrame(offset: 0, lit: 1, spread: 1, light: 0, head: 0)
   }
 
   var body: some View {
@@ -2022,7 +2020,9 @@ private struct ShapeColumn: View {
           view(item, holds: item.id == firstCard)
             .padding(
               .top,
-              SidebarList.space(above: item, after: index > 0 ? items[index - 1] : nil, metrics: metrics))
+              SidebarList.space(above: item, after: index > 0 ? items[index - 1] : nil, metrics: metrics)
+            )
+            .zIndex(SidebarList.order(index))
         }
       }
       .padding(.horizontal, isMac ? SidebarRow.sidebarPadding : 0)
@@ -2036,7 +2036,7 @@ private struct ShapeColumn: View {
     case .card(let thread, let project):
       SidebarCard(
         model: model, thread: thread, project: project, content: model.cardContent(for: thread),
-        edge: holds ? hold : .rest)
+        edge: holds || Attention.state(of: thread) == .failed ? hold : .rest)
     case .row(let thread, _):
       SidebarRow(model: model, thread: thread)
     case .gap(_, let height):

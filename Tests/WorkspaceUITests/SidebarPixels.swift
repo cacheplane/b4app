@@ -71,6 +71,24 @@
       return colours
     }
 
+    /// Writes what the renderer draws, for a picture with blurs in it.
+    static func write<V: View>(_ view: V, scheme: ColorScheme, to path: String) throws {
+      try bitmap(view, scheme: scheme)?.representation(using: .png, properties: [:])?
+        .write(to: URL(fileURLWithPath: path))
+    }
+
+    /// Every pixel's colour inside `rect`, in the view's own points, over a white page.
+    static func colours<V: View>(of view: V, in rect: CGRect, scheme: ColorScheme) -> [RGB] {
+      guard let rep = bitmap(view.background(.white), scheme: scheme) else { return [] }
+      var colours: [RGB] = []
+      for y in Int(rect.minY * scale)..<Int(rect.maxY * scale) {
+        for x in Int(rect.minX * scale)..<Int(rect.maxX * scale) {
+          if let colour = rep.colorAt(x: x, y: y) { colours.append(rgb(colour)) }
+        }
+      }
+      return colours
+    }
+
     /// The most opaque pixel's alpha (0 to 1) inside `rect`, in the view's own points.
     static func maxAlpha<V: View>(of view: V, in rect: CGRect, scheme: ColorScheme = .light) -> CGFloat {
       guard let rep = bitmap(view, scheme: scheme) else { return 0 }

@@ -65,44 +65,42 @@ extension Arrival {
 }
 
 /// A card's edge at one moment: a pure function of time. When its thread arrives, a point of light laps
-/// the edge twice; the attention line and shadow then hold, and from 8 s they breathe, 18% deep on a 6 s
-/// cycle that every card shares, until the owner opens the thread and the edge eases back to rest.
+/// the edge twice; as the second lap ends the coloured line and its spill come up and stay, and from 8 s they
+/// breathe, 18% deep on a 6 s cycle that every card shares, until the owner opens the thread and the edge eases
+/// back to rest.
 struct CalloutEdgeFrame: Equatable {
   /// The arrival's slide, points below its place.
   var offset: CGFloat
-  /// The attention line's opacity, 0 to `lineLight` or `lineDark`.
-  var line: Double
-  /// The attention shadow's strength, 0 to 1.
-  var shadow: Double
+  /// How lit the edge is, its line and its spill alike, 0 to 1.
+  var lit: Double
+  /// How far the light on the top edge has widened from the corner the laps end at, 0 to 1.
+  var spread: Double
   /// The travelling light's strength, 0 to 1.
   var light: Double
   /// Laps the light has travelled, 0 to 2.
   var head: Double
 
-  /// The attention line's ink, in light and in dark.
-  static let lineLight = 0.32
-  static let lineDark = 0.37
   /// The breath begins 8 s after the card came on screen and eases in over 6 s.
   static let breathStart: TimeInterval = 8
   static let breathEase: TimeInterval = 6
-  /// One breath, and how far the line and shadow dim at its low point.
+  /// One breath, and how far the edge dims at its low point.
   static let breathPeriod: TimeInterval = 6
   static let breathDepth = 0.18
   /// How long the edge takes to ease back to rest once the card stops asking.
   static let release: TimeInterval = 0.45
-  /// How long the line and shadow take to come up on a card that did not lap.
+  /// How long the edge takes to light on a card that did not lap.
   static let lineIn: TimeInterval = 0.5
-  /// A lapping card's shadow comes up as the second lap ends: from 2.9 s over 0.8 s.
+  /// A lapping card's edge lights as the second lap ends: from 2.9 s over 0.8 s.
   static let settleFrom: TimeInterval = 2.9
   static let settleOver: TimeInterval = 0.8
 
   /// A card at rest: what a card draws once it no longer asks.
-  static let rest = CalloutEdgeFrame(offset: 0, line: 0, shadow: 0, light: 0, head: 0)
+  static let rest = CalloutEdgeFrame(offset: 0, lit: 0, spread: 0, light: 0, head: 0)
 
-  init(offset: CGFloat, line: Double, shadow: Double, light: Double, head: Double) {
+  init(offset: CGFloat, lit: Double, spread: Double, light: Double, head: Double) {
     self.offset = offset
-    self.line = line
-    self.shadow = shadow
+    self.lit = lit
+    self.spread = spread
     self.light = light
     self.head = head
   }
@@ -115,7 +113,7 @@ struct CalloutEdgeFrame: Equatable {
   /// - clock: seconds on the one clock every card breathes on.
   init(
     sinceShown: TimeInterval, arrivalElapsed: TimeInterval?, laps: Bool,
-    sinceAcknowledged: TimeInterval?, clock: TimeInterval, dark: Bool, reduceMotion: Bool
+    sinceAcknowledged: TimeInterval?, clock: TimeInterval, reduceMotion: Bool
   ) {
     let strength = sinceAcknowledged.map { min(max(1 - $0 / Self.release, 0), 1) } ?? 1
     let breath: Double
@@ -126,16 +124,17 @@ struct CalloutEdgeFrame: Equatable {
       let wave = 0.5 - 0.5 * cos(2 * .pi * clock / Self.breathPeriod)
       breath = 1 - Self.breathDepth * ease * wave
     }
-    // Under Reduce Motion the line and shadow are at strength from the first frame.
+    // Under Reduce Motion the edge is lit from the first frame.
     let shown = reduceMotion ? 1 : min(max(sinceShown, 0) / Self.lineIn, 1)
-    line = (dark ? Self.lineDark : Self.lineLight) * shown * breath * strength
     let settling: Double
     if let arrivalElapsed, laps, !reduceMotion {
       settling = min(max((arrivalElapsed - Self.settleFrom) / Self.settleOver, 0), 1)
     } else {
       settling = shown
     }
-    shadow = settling * breath * strength
+    lit = settling * breath * strength
+    // With no light there is no width: a card at rest is `rest`.
+    spread = lit > 0 ? settling : 0
     let trace =
       arrivalElapsed.map { ArrivalTraceFrame(elapsed: $0, laps: laps, reduceMotion: reduceMotion) } ?? .rest
     offset = trace.offset
@@ -148,7 +147,7 @@ enum CalloutEdge {
   /// How often a card's edge is drawn anew.
   enum Cadence: Equatable { case everyFrame, twelveASecond, still }
 
-  /// How long an arrival is drawn every frame: through its laps and its shadow settling.
+  /// How long an arrival is drawn every frame: through its laps and its edge settling.
   static let travel: TimeInterval = CalloutEdgeFrame.settleFrom + CalloutEdgeFrame.settleOver
 
   /// Every frame only while something travels: the arrival's 0.5 s slide (whether or not the card
@@ -201,11 +200,60 @@ enum CalloutEdge {
   /// The card's edge line at rest: black 10% in light, white 10% in dark.
   static func restLine(dark: Bool) -> Color { dark ? Color.white.opacity(0.1) : Color.black.opacity(0.1) }
 
-  /// The attention shadow at full strength: in light, black 10% with radius 5, 2 pt down; in dark,
-  /// white 8% with radius 4.5.
-  static func shadow(dark: Bool) -> (color: Color, opacity: Double, radius: CGFloat, y: CGFloat) {
-    dark ? (.white, 0.08, 4.5, 0) : (.black, 0.10, 5, 2)
+  /// What a lit edge says: the thread asks the owner something, or it failed.
+  enum Tone: Equatable, Sendable {
+    case asks, failed
+
+    var line: LLA.Dynamic { self == .asks ? LLA.Palette.edgeAsksLine : LLA.Palette.edgeFailedLine }
+    var highlight: LLA.Dynamic {
+      self == .asks ? LLA.Palette.edgeAsksHighlight : LLA.Palette.edgeFailedHighlight
+    }
   }
+
+  /// How far the spill may reach past the card, in points: never onto another card, a word or a button.
+  struct Reach: Equatable, Sendable {
+    var top: CGFloat
+    var sides: CGFloat
+    var bottom: CGFloat
+
+    /// Up behind the card above, which covers it (`SidebarList`), and down to the 6 pt gap's end.
+    static let macList = Reach(top: 12, sides: 12, bottom: 6)
+    /// Within the 10 pt gap: which of two rows of a `List` is drawn over the other is the system's to say.
+    static let phoneList = Reach(top: 10, sides: 10, bottom: 10)
+    /// Within the card's own space, clear of the reply's last line and of the field.
+    static let threadCard = Reach(top: LLA.Space.s, sides: 12, bottom: LLA.Space.s)
+  }
+
+  /// The line's strength at `y`, 0 at the card's top and 1 at its bottom: light falls from above. With Increase
+  /// Contrast it is whole all the way round.
+  static func strength(at y: Double, contrast: Bool) -> Double {
+    if contrast { return 1 }
+    let (middle, bottom) = (0.38, 0.14)
+    return y <= 0.5 ? 1 - (1 - middle) * y / 0.5 : middle - (middle - bottom) * (y - 0.5) / 0.5
+  }
+
+  /// The strength of the brighter light on the top edge: none with Increase Contrast, where it would pale the line.
+  static func highlight(contrast: Bool) -> Double { contrast ? 0 : 1 }
+
+  /// The spill's strength where the edge is lit.
+  static func spill(dark: Bool, contrast: Bool, reduceTransparency: Bool) -> Double {
+    contrast || reduceTransparency ? 0 : dark ? 0.5 : 0.3
+  }
+
+  /// How long an edge that is lit takes to change its tone.
+  static let toneChange: TimeInterval = 0.2
+}
+
+/// What a card's edge is drawn as, whatever the moment.
+struct CalloutEdgeStyle {
+  var tone: CalloutEdge.Tone
+  var radius: CGFloat
+  var reach: CalloutEdge.Reach
+  var corners: RoundedCornerStyle = .continuous
+  /// The line under the light, there at rest too: nil for `CalloutEdge.restLine`, one device pixel wide.
+  var rest: (color: Color, width: CGFloat)?
+
+  var shape: RoundedRectangle { RoundedRectangle(cornerRadius: radius, style: corners) }
 }
 
 /// When a card's edge began and when it stopped asking, from what the card asks and whether its list is in
@@ -258,60 +306,135 @@ struct CalloutEdgeTimes: Equatable {
 extension View {
   /// A card's edge, live: its arrival's laps, the hold and the breath while it asks for attention, and
   /// the release when it stops. Apply it to the view that draws the card's fill on its own frame; the
-  /// shape is a continuous rounded rectangle of `radius`. It draws the card's one edge line, the rest
-  /// line giving way to the attention line as it comes up; the card's own shadows are left as they
-  /// are, and the attention shadow adds to them. While `presence` is not in front, the window is not
+  /// shape and its colours are `style`'s. It draws the card's rest line, the light over it, and the spill
+  /// behind the card, which the fill covers; the card's own shadows are left as they
+  /// are. While `presence` is not in front, the window is not
   /// visible or its sidebar is hidden (the Mac), or the card's row is off screen (iOS), nothing is redrawn.
   func calloutEdge(
-    arrival: Arrival?, asksForAttention: Bool, radius: CGFloat, presence: ListPresence = ListPresence()
+    arrival: Arrival?, asksForAttention: Bool, style: CalloutEdgeStyle,
+    presence: ListPresence = ListPresence()
   ) -> some View {
     modifier(
       CalloutEdgeModifier(
         arrival: arrival, watched: CalloutEdgeTimes.Watched(asks: asksForAttention, presence: presence),
-        radius: radius))
+        style: style))
   }
 
   /// A card's edge at one given moment, with no clock.
-  func calloutEdge(frame: CalloutEdgeFrame, radius: CGFloat) -> some View {
-    modifier(CalloutEdgeDrawing(frame: frame, radius: radius))
+  func calloutEdge(frame: CalloutEdgeFrame, style: CalloutEdgeStyle) -> some View {
+    modifier(CalloutEdgeDrawing(frame: frame, style: style))
   }
 }
 
-/// Draws one frame on the card's shape: the attention shadow under the card, the edge line (one device
-/// pixel, inset) and the travelling light over it, and the arrival's slide. The edge is one line: the
-/// rest line fades out as the attention line comes up, so at the hold it is ink at the attention
-/// line's strength over the fill, never the two stacked.
+/// Draws one frame on the card's shape: the spill behind the card; the rest line, the coloured line, the light on
+/// its top edge and the travelling light over it; and the arrival's slide.
 private struct CalloutEdgeDrawing: ViewModifier {
   let frame: CalloutEdgeFrame
-  let radius: CGFloat
+  let style: CalloutEdgeStyle
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.colorSchemeContrast) private var contrast
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   @Environment(\.pixelLength) private var pixelLength
 
   func body(content: Content) -> some View {
-    let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
     let dark = colorScheme == .dark
-    let shadow = CalloutEdge.shadow(dark: dark)
-    let full = dark ? CalloutEdgeFrame.lineDark : CalloutEdgeFrame.lineLight
-    let attention = min(max(frame.line / full, 0), 1)
+    let whole = contrast == .increased
+    let rest = style.rest ?? (CalloutEdge.restLine(dark: dark), pixelLength)
+    let spill = CalloutEdge.spill(dark: dark, contrast: whole, reduceTransparency: reduceTransparency)
+    let toneChange = Animation.smooth(duration: CalloutEdge.toneChange)
     content
-      // Flattened, so the shadow is the card's outline alone (cast by its opaque fill), never one per
-      // line of text.
-      .compositingGroup()
-      .shadow(
-        color: shadow.color.opacity(shadow.opacity * frame.shadow), radius: shadow.radius, y: shadow.y
-      )
+      .background {
+        if spill > 0, frame.lit > 0 {
+          // Flattened under its opacity, so a breath changes that alone and the blur is not made again.
+          EdgeSpill(style: style).compositingGroup().opacity(spill * frame.lit)
+            .animation(toneChange, value: style.tone)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+      }
       .overlay {
         ZStack {
-          shape.strokeBorder(CalloutEdge.restLine(dark: dark).opacity(1 - attention), lineWidth: pixelLength)
-          shape.strokeBorder(LLA.Color.ink.opacity(frame.line), lineWidth: pixelLength)
+          style.shape.strokeBorder(rest.color, lineWidth: rest.width)
+          if frame.lit > 0 {
+            EdgeLight(style: style, spread: frame.spread, contrast: whole).opacity(frame.lit)
+          }
           if frame.light > 0 {
-            TravellingLight(cornerRadius: radius, head: frame.head).opacity(frame.light)
+            TravellingLight(cornerRadius: style.radius, head: frame.head, color: style.tone.highlight.color)
+              .opacity(frame.light)
           }
         }
+        .animation(toneChange, value: style.tone)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
       }
       .offset(y: frame.offset)
+  }
+}
+
+extension CalloutEdgeStyle {
+  /// The tone's line from the card's top to its bottom.
+  fileprivate func falling(contrast: Bool) -> LinearGradient {
+    LinearGradient(
+      stops: [0, 0.5, 1].map {
+        Gradient.Stop(
+          color: tone.line.color.opacity(CalloutEdge.strength(at: $0, contrast: contrast)), location: $0)
+      }, startPoint: .top, endPoint: .bottom)
+  }
+}
+
+/// The coloured line, 1 pt inside the card's edge, and the light on its top.
+private struct EdgeLight: View {
+  let style: CalloutEdgeStyle
+  let spread: Double
+  let contrast: Bool
+
+  /// Where on the top edge the light is brightest, and how far from there it is gone, as shares of the width.
+  static let brightest = 0.24
+  static let fades = 0.5
+
+  var body: some View {
+    let spread = max(spread, 0.01)
+    let color = style.tone.highlight.color
+    ZStack {
+      style.shape.strokeBorder(style.falling(contrast: contrast), lineWidth: 1)
+      style.shape
+        .strokeBorder(
+          LinearGradient(
+            stops: [
+              .init(color: color.opacity(1 - Self.brightest / Self.fades), location: 0),
+              .init(color: color, location: Self.brightest * spread),
+              .init(color: color.opacity(0), location: (Self.brightest + Self.fades) * spread),
+            ], startPoint: .leading, endPoint: .trailing), lineWidth: 1
+        )
+        .opacity(CalloutEdge.highlight(contrast: contrast))
+        .mask(alignment: .top) {
+          LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+            .frame(height: style.radius)
+        }
+    }
+  }
+}
+
+/// The line's light outside the card, at full strength. The card's fill covers what is under it.
+private struct EdgeSpill: View {
+  let style: CalloutEdgeStyle
+  static let blur: CGFloat = 6
+  /// How far the cut at the reach's end takes to fade.
+  static let fade: CGFloat = 4
+
+  var body: some View {
+    let reach = style.reach
+    style.shape.fill(style.falling(contrast: false))
+      .blur(radius: Self.blur)
+      // Before the mask, whose frame is the reach: a mask is cut to what it masks.
+      .padding(.init(top: reach.top, leading: reach.sides, bottom: reach.bottom, trailing: reach.sides))
+      .mask {
+        RoundedRectangle(cornerRadius: style.radius + reach.sides - Self.fade, style: style.corners)
+          .padding(Self.fade / 2)
+          .blur(radius: Self.fade / 4)
+      }
+      .padding(
+        .init(top: -reach.top, leading: -reach.sides, bottom: -reach.bottom, trailing: -reach.sides))
   }
 }
 
@@ -321,9 +444,8 @@ private struct CalloutEdgeDrawing: ViewModifier {
 private struct CalloutEdgeModifier: ViewModifier {
   let arrival: Arrival?
   let watched: CalloutEdgeTimes.Watched
-  let radius: CGFloat
+  let style: CalloutEdgeStyle
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @Environment(\.colorScheme) private var colorScheme
   @Environment(\.sidebarShown) private var sidebarShown
   @State private var times: CalloutEdgeTimes
   /// Whether the card can be seen, its list apart: the Mac's window, or iOS's row on screen. It only stops
@@ -339,10 +461,10 @@ private struct CalloutEdgeModifier: ViewModifier {
   /// the phase ended.
   @State private var settledAt = Date.distantPast
 
-  init(arrival: Arrival?, watched: CalloutEdgeTimes.Watched, radius: CGFloat) {
+  init(arrival: Arrival?, watched: CalloutEdgeTimes.Watched, style: CalloutEdgeStyle) {
     self.arrival = arrival
     self.watched = watched
-    self.radius = radius
+    self.style = style
     _times = State(initialValue: CalloutEdgeTimes(watched, now: Date()))
   }
 
@@ -357,7 +479,7 @@ private struct CalloutEdgeModifier: ViewModifier {
     TimelineView(
       .animation(minimumInterval: cadence == .twelveASecond ? 1.0 / 12 : nil, paused: cadence == .still)
     ) { context in
-      content.calloutEdge(frame: frame(at: max(context.date, settledAt)), radius: radius)
+      content.calloutEdge(frame: frame(at: max(context.date, settledAt)), style: style)
     }
     // Wakes once at the next phase's end, so the cadence is read again; no timer otherwise.
     .task(id: nextChange(after: now)) {
@@ -396,7 +518,7 @@ private struct CalloutEdgeModifier: ViewModifier {
       sinceShown: date.timeIntervalSince(times.shownAt), arrivalElapsed: arrivalElapsed(at: date),
       laps: arrival?.laps ?? false,
       sinceAcknowledged: times.acknowledgedAt.map { date.timeIntervalSince($0) },
-      clock: date.timeIntervalSinceReferenceDate, dark: colorScheme == .dark, reduceMotion: reduceMotion)
+      clock: date.timeIntervalSinceReferenceDate, reduceMotion: reduceMotion)
   }
 
   /// None while the list is not in front, where nothing is redrawn.
