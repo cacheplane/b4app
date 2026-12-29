@@ -130,6 +130,12 @@ enum ProtocolRuntimeCheck {
     _ = try await sessions.requestRespond(.init(requestId: request.id, decision: decision))
     try await waitForTurn(database, operation: operation, outcome: .completed)
     guard try database.pendingRuntimeRequests(threadId: thread).isEmpty else { throw Failure.permission }
+    // The transcript is mirrored. Neither the tool's arguments nor its result belong in this row.
+    let tools = try database.displayItems(threadId: thread).filter { $0.role == .tool }
+    let status: JSONValue = decision == .allowOnce ? "completed" : "declined"
+    guard tools.count == 1, tools.first?.type == "toolCall",
+      tools.first?.payload == ["name": "fixture_guarded", "status": status]
+    else { throw Failure.tool }
     // Tool proposals can have an empty assistant message before the final text.
     try verifyReply(
       database, thread: thread, prompt: prompt,

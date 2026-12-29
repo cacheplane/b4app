@@ -42,13 +42,14 @@ struct ProjectJournal: Sendable {
       else { throw ProjectWatcher.conflict }
       generation = head.generation
       tree = head.treeSha256 == LangSmithDeployment.digest([]) ? nil : head.treeSha256
-      let states = [
-        "disabled", "queued", "building", "submitting", "unconfirmed", "failed", "ready", "superseded",
-        "removing", "removed",
-      ]
-      previewState = states.contains(head.previewState) ? head.previewState : "unknown"
+      previewState = ProjectJournal.previewStates.contains(head.previewState) ? head.previewState : "unknown"
     }
   }
+
+  static let previewStates: Set<String> = [
+    "disabled", "queued", "building", "submitting", "unconfirmed", "failed", "ready", "superseded",
+    "removing", "removed",
+  ]
 
   private let file: URL
   static let problem = WorkspaceError(.internalError, "Cannot access the local project sync journal.")
@@ -65,9 +66,12 @@ struct ProjectJournal: Sendable {
     file = URL(filePath: directory).appending(path: "project-sync/\(name).json")
   }
 
+  var directory: String {
+    DeploymentPack.localPath(file.deletingLastPathComponent().resolvingSymlinksInPath().path)
+  }
+
   func validateLocation(_ root: ProjectSourceRoot) throws {
-    let directory = file.deletingLastPathComponent().resolvingSymlinksInPath()
-    guard !root.overlaps(DeploymentPack.localPath(directory.path)) else {
+    guard !root.overlaps(directory) else {
       throw WorkspaceError(.protocolInvalid, "Select a project outside the Mac sync journal.")
     }
   }

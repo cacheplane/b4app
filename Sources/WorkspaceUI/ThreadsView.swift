@@ -77,12 +77,25 @@ struct ThreadDetailView: View {
           transcript(detail)
             .safeAreaBar(edge: .bottom, spacing: 0) { ThreadDock(model: model, detail: detail) }
         #else
-          transcript(detail)
-            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) {
-              requestsRoom.measured(.transcript, $0)
-            }
-          if !model.drawsThreadCard { Hairline() }
-          ThreadDock(model: model, detail: detail).environment(\.requestsRoom, requestsRoom)
+          if model.drawsThreadCard {
+            // The transcript goes on behind the card and the field, which are inset in it, so the end of the
+            // conversation keeps its distance from the card in every frame as the card moves.
+            transcript(detail)
+              .safeAreaInset(edge: .bottom, spacing: 0) {
+                ThreadDock(model: model, detail: detail).background(LLA.Color.bg)
+                  .environment(\.requestsRoom, requestsRoom)
+              }
+              .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) {
+                requestsRoom.measured(.column, $0)
+              }
+          } else {
+            transcript(detail)
+              .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) {
+                requestsRoom.measured(.transcript, $0)
+              }
+            Hairline()
+            ThreadDock(model: model, detail: detail).environment(\.requestsRoom, requestsRoom)
+          }
         #endif
       } else if model.detailLoading {
         ProgressView("Loading thread…").llaSmallMuted().padding(LLA.Space.xxl)
@@ -368,6 +381,9 @@ private struct ThreadDock: View {
   let model: WorkspaceModel
   let detail: ThreadDetail
   var frozenDraft: String? = nil
+  #if os(macOS)
+    @Environment(\.requestsRoom) private var requestsRoom
+  #endif
 
   /// Pending requests, the continuity banner, and the composer, under the transcript.
   var body: some View {
@@ -382,11 +398,13 @@ private struct ThreadDock: View {
         ComposerView(model: model, detail: detail, frozenDraft: frozenDraft, docked: docked)
       #else
         if model.drawsThreadCard {
-          ThreadCardView(model: model, detail: detail)
+          // Another thread's card is another card: it is there at once, and its folds and its hold are its own.
+          ThreadCardView(model: model, detail: detail).id(detail.thread.id)
         } else {
           docked
         }
         ComposerView(model: model, detail: detail, frozenDraft: frozenDraft)
+          .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { requestsRoom?.measured(.field, $0) }
       #endif
     }
   }

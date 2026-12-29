@@ -15,6 +15,8 @@ struct ProjectSyncAcceptanceTests {
     let owner: UUID
     let device: UUID
     let token: String
+    let readerDevice: UUID
+    let readerToken: String
     let hubUrl: String
   }
   private enum Failure: Error { case invalidInput, transfer, timeout }
@@ -119,6 +121,49 @@ struct ProjectSyncAcceptanceTests {
         guard ContinuousClock.now < deadline else { throw Failure.timeout }
         try await Task.sleep(for: .milliseconds(100))
       }
+      await watcher.shutdown()
+
+      // A fresh Mac has no local watcher, access to the original checkout or stored blobs.
+      // It can recover an older revision using the project ID and owner account alone.
+      guard fixture.readerDevice != fixture.device, fixture.readerToken != fixture.token else {
+        throw Failure.invalidInput
+      }
+      try FileManager.default.removeItem(at: dir)
+      let readerAPI = HTTPHubAPI(
+        baseURL: try HubURL.validate(fixture.hubUrl), token: { fixture.readerToken })
+      let readerAccount = AccountRow(
+        id: "reader", hubURL: fixture.hubUrl, hubUserId: fixture.owner.uuidString,
+        deviceId: fixture.readerDevice.uuidString, database: "fixture", displayName: "", orgName: "")
+      let reader = ProjectWatcher(
+        journal: ProjectJournal(directory: temp.path, account: readerAccount),
+        gate: ScopeGate(), hubURL: fixture.hubUrl, client: { readerAPI }, approve: { _ in true })
+      try await reader.restore()
+      let backups = try await reader.backups(.init(after: nil))
+      guard backups.backups.map(\.id) == [id],
+        backups.backups.first?.latest.treeSha256 == edited.tree
+      else { throw Failure.transfer }
+      let history = try await reader.history(.init(id: id))
+      let older = try await reader.history(.init(id: id, before: 2))
+      guard history.revisions.map(\.generation) == [2, 1], history.nextBefore == nil,
+        older.revisions.count == 1, let first = older.revisions.first,
+        first.generation == 1, first.previewState == "disabled",
+        first.treeSha256 == original.tree, first.fileCount == 11
+      else { throw Failure.transfer }
+      let restored = temp.appending(path: "Restored Release Team")
+      let result = try await reader.restoreRevision(
+        .init(
+          id: id, generation: first.generation, treeSha256: first.treeSha256, destination: restored.path))
+      let snapshot = try await ProjectSourceRoot(path: restored.path).capture()
+      let current = try await client.projectStatus(id)
+      guard result.treeSha256 == original.tree, snapshot.tree == original.tree,
+        snapshot.contents == original.contents, current.treeSha256 == edited.tree,
+        current.generation == 2, current.previewState == "queued",
+        try await reader.status().projects.isEmpty
+      else { throw Failure.transfer }
+      await reader.shutdown()
+      print(
+        "Project recovery · A second Mac restored generation 1 from storage. Generation 2 stayed queued and no watcher started."
+      )
     } catch {
       await watcher.shutdown()
       throw Failure.transfer

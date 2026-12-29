@@ -1,0 +1,586 @@
+#if os(macOS)
+  import AppKit
+  import SwiftUI
+  import Testing
+  import WorkspaceProtocol
+
+  @testable import WorkspaceUI
+
+  /// Rows that close before they go.
+  @Suite @MainActor struct ClosingRowsTests {
+    private struct Row: Identifiable, Equatable { var id: String }
+    private let start = Date(timeIntervalSince1970: 1_000)
+
+    private func draw(
+      _ rows: ClosingRows<Row>, _ ids: String, animates: Bool = true, after: TimeInterval = 0
+    )
+      -> String
+    {
+      rows.kept(ids.map { Row(id: String($0)) }, animates: animates, now: start + after)
+        .map { $0.closes ? "(\($0.id))" : $0.id }.joined()
+    }
+
+    @Test func aRowThatGoesClosesWhereItStood() {
+      let rows = ClosingRows<Row>()
+      #expect(draw(rows, "abcd") == "abcd" && rows.until == nil)
+      #expect(draw(rows, "ad") == "a(b)(c)d")
+      #expect(rows.until == start + CardMotion.stands)
+      // Drawn again on the way, and with a row that came.
+      #expect(draw(rows, "adx", after: 0.1) == "a(b)(c)dx")
+      #expect(draw(rows, "adx", after: CardMotion.stands) == "adx" && rows.until == nil)
+    }
+
+    @Test func oneThatComesBackOpensAgain() {
+      let rows = ClosingRows<Row>()
+      _ = draw(rows, "abc")
+      #expect(draw(rows, "ac") == "a(b)c")
+      #expect(draw(rows, "abc", after: 0.1) == "abc" && rows.until == nil)
+      #expect(draw(rows, "bc", after: 0.2) == "(a)bc")
+    }
+
+    @Test func nothingClosesUnlessAskedNorInAnotherList() {
+      let rows = ClosingRows<Row>()
+      _ = draw(rows, "abc")
+      #expect(draw(rows, "ac", animates: false) == "ac")
+      #expect(rows.kept([Row(id: "z")], of: "another", animates: true, now: start).map(\.id) == ["z"])
+    }
+  }
+
+  /// The card's changes, followed as they are drawn.
+  extension ThreadCardViewTests {
+    /// Frames by name, and when they were read.
+    private struct Seen {
+      var at: Date
+      var frames: [String: CGRect]
+      subscript(_ name: String) -> CGRect? { frames[name] }
+    }
+
+    /// The frames read as often as the screen draws for `seconds` at least, and until `isDone` has been so of them
+    /// for as long as a movement takes (`stands`): a busy machine begins one late.
+    private func follow(
+      _ screen: HostedScreen, for seconds: Double, stands: TimeInterval = CardMotion.stands,
+      until isDone: (Seen) -> Bool = { _ in true },
+      _ read: () -> [String: CGRect]
+    ) async throws -> [Seen] {
+      var seen: [Seen] = []
+      let start = Date.now
+      var done: Date?
+      while true {
+        screen.window.host.layoutSubtreeIfNeeded()
+        let now = Seen(at: .now, frames: read())
+        seen.append(now)
+        done = isDone(now) ? done ?? now.at : nil
+        let past = now.at.timeIntervalSince(start)
+        if past > 30 || past > seconds && done.map({ now.at.timeIntervalSince($0) >= stands }) == true {
+          return seen
+        }
+        try await Task.sleep(for: .milliseconds(8))
+      }
+    }
+
+    /// The places of `name` from a little before it left its first until it came to its last.
+    private func way(_ name: String, in seen: [Seen]) -> [(at: Date, y: CGFloat)] {
+      let places = seen.compactMap { now in now[name].map { (at: now.at, y: $0.minY) } }
+      guard let leaves = places.firstIndex(where: { $0.y != places[0].y }),
+        let arrives = places.lastIndex(where: { $0.y != places[places.count - 1].y })
+      else { return [] }
+      return Array(places[max(0, leaves - 8)...min(places.count - 1, arrives + 1)])
+    }
+
+    /// The machine was too busy to draw `name` on its way, so what was seen of it says nothing about its motion.
+    private func isUnseen(_ name: String, in seen: [Seen]) -> Bool {
+      let way = way(name, in: seen)
+      return zip(way, way.dropFirst()).contains { $1.at.timeIntervalSince($0.at) > 0.08 }
+    }
+
+    /// `name` went to its new place through places between.
+    private func passes(_ name: String, in seen: [Seen]) -> Bool {
+      isUnseen(name, in: seen) || Set(way(name, in: seen).map(\.y)).count > 3
+    }
+
+    private func text(_ screen: HostedScreen, _ words: String) -> CGRect? {
+      let height = screen.window.host.bounds.height
+      return screen.elements.first { $0.label?.hasPrefix(words) == true && $0.frame != nil }?.frame.map {
+        CGRect(x: $0.minX, y: height - $0.maxY, width: $0.width, height: $0.height)
+      }
+    }
+
+    /// The conversation, the tallest of the thread's scroll views.
+    private func conversation(_ screen: HostedScreen) -> NSScrollView? {
+      func all(_ view: NSView) -> [NSScrollView] {
+        (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(all)
+      }
+      return all(screen.window.host).max { $0.frame.height < $1.frame.height }
+    }
+
+    /// The reader scrolls the conversation back.
+    private func goBack(_ screen: HostedScreen, by points: CGFloat) {
+      guard let scroll = conversation(screen) else { return }
+      var origin = scroll.contentView.bounds.origin
+      origin.y -= points
+      scroll.contentView.setBoundsOrigin(origin)
+      scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
+    /// The reader scrolls the conversation down as far as it goes.
+    private func goToEnd(_ screen: HostedScreen) {
+      guard let scroll = conversation(screen) else { return }
+      var bounds = scroll.contentView.bounds
+      bounds.origin.y += 10_000
+      scroll.contentView.setBoundsOrigin(scroll.contentView.constrainBoundsRect(bounds).origin)
+      scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
+    /// More than fits over the card.
+    private static let long = [
+      F.user("u0", turn: "t0"),
+      F.says("long", turn: "t0", String(repeating: "Some words of a long reply. ", count: 120)),
+    ]
+    private static let done = long + F.finished.dropLast() + [F.says("reply", "All done now.")]
+
+    /// What the coordinator says from now on, and the event that says so.
+    private func now(
+      _ model: WorkspaceModel, _ transport: ScriptedTransport, _ kind: EventKind, _ payload: JSONValue,
+      _ turns: [Turn], _ items: [DisplayItem], _ requests: [RuntimeRequest] = []
+    ) throws {
+      transport.setRead(
+        ThreadRead.Result(
+          thread: try #require(model.detail?.thread), turns: turns, items: F.numbered(items),
+          requests: requests))
+      transport.emit(
+        AdapterEvent(kind: kind, connectionId: "claude-1", threadId: "t1", turnId: "t1", payload: payload))
+    }
+
+    private func end(_ model: WorkspaceModel, _ transport: ScriptedTransport) throws {
+      let turn = F.ended()
+      try now(
+        model, transport, .turnFinished, ["turn": try JSONValue(encoding: turn)],
+        [F.ended(.completed, "t0"), turn], Self.done)
+    }
+
+    private func ask(_ model: WorkspaceModel, _ transport: ScriptedTransport, _ items: [DisplayItem]) throws {
+      let request = F.request(kind: .commandApproval, ["itemId": "n-c3", "command": "swift test"])
+      try now(
+        model, transport, .runtimeRequestOpened, ["runtimeRequest": try JSONValue(encoding: request)],
+        [F.turn()], items, [request])
+    }
+
+    /// The last mark lands on a card that stands still; then it closes, and the reply goes down with it, one way,
+    /// at the same distance over it, to stand over its line.
+    @Test func aTurnsEndMovesTheReplyOnce() async throws {
+      let transport = ScriptedTransport()
+      let working = Self.long + F.working + [F.says("reply", "All done now.")]
+      let model = try await model([F.ended(.completed, "t0"), F.turn()], working, transport: transport)
+      let screen = try await screen(model)
+      defer { screen.close() }
+      try await screen.until("the card") { screen.has("card-doing") && text(screen, "All done") != nil }
+      try await Task.sleep(for: .milliseconds(300))
+      let before = try #require(text(screen, "All done"))
+      let card = try #require(frame(screen, "thread-card"))
+      let field = try #require(frame(screen, "composer"))
+      try end(model, transport)
+      let ended = { (now: Seen) in now["line"] != nil && now["card"] == nil }
+      let seen = try await follow(screen, for: 1.4, until: ended) {
+        [
+          "reply": text(screen, "All done"), "card": frame(screen, "thread-card"),
+          "field": frame(screen, "composer"), "line": frame(screen, "turn-line"),
+        ].compactMapValues { $0 }
+      }
+      let still = seen.prefix { $0["line"] == nil }
+      #expect(!still.isEmpty && still.allSatisfy { $0["reply"] == before && $0["card"] == card })
+      let reply = seen.compactMap { $0["reply"]?.minY }
+      #expect(
+        isUnseen("reply", in: seen) || zip(reply, reply.dropFirst()).allSatisfy { $1 >= $0 - 1 }, "\(reply)")
+      #expect(passes("reply", in: seen), "\(reply)")
+      #expect(seen.allSatisfy { $0["field"] == field })
+      let last = try #require(seen.last)
+      let line = try #require(last["line"])
+      #expect(last["card"] == nil && line.minY > (last["reply"]?.maxY ?? .infinity) && line.maxY < field.minY)
+      await model.disconnect()
+    }
+
+    /// Everything over the gap rises as one; the step under it, and the buttons in it, are where they stay.
+    @Test func anApprovalOpensAGapUnderItsStep() async throws {
+      let transport = ScriptedTransport()
+      let model = try await model([F.turn()], Self.long + F.working, transport: transport)
+      let screen = try await screen(model)
+      defer { screen.close() }
+      try await screen.until("the card") { screen.has("card-doing") }
+      try await Task.sleep(for: .milliseconds(300))
+      let next = try #require(frames(screen, "card-step").last)
+      try ask(model, transport, Self.long + F.working)
+      let rest = try #require(frame(screen, "thread-card"))
+      let opened = { (now: Seen) in
+        now["allow"] != nil && now["card"].map { $0.minY < rest.minY - 5 } == true
+      }
+      let seen = try await follow(screen, for: 0.8, until: opened) {
+        [
+          "said": text(screen, "Now the tests"), "card": frame(screen, "thread-card"),
+          "first": frames(screen, "card-step").first, "next": frames(screen, "card-step").last,
+          "allow": text(screen, "Allow once"),
+        ].compactMapValues { $0 }
+      }
+      let tops = seen.compactMap { $0["card"]?.minY }
+      #expect(
+        isUnseen("card", in: seen)
+          || zip(tops, tops.dropFirst()).allSatisfy { $1 <= $0 + 1 } && passes("card", in: seen), "\(tops)")
+      let gaps = seen.compactMap { frames in
+        frames["said"].flatMap { said in frames["card"].map { $0.minY - said.maxY } }
+      }
+      #expect(isUnseen("card", in: seen) || gaps.allSatisfy { abs($0 - gaps[0]) <= 1 }, "\(gaps)")
+      let firsts = seen.compactMap { frames in
+        frames["first"].flatMap { first in frames["card"].map { first.minY - $0.minY } }
+      }
+      #expect(isUnseen("card", in: seen) || firsts.allSatisfy { abs($0 - firsts[0]) <= 1 }, "\(firsts)")
+      let steps = seen.compactMap { $0["next"]?.minY }
+      #expect(isUnseen("card", in: seen) || steps.allSatisfy { abs($0 - next.minY) <= 1 }, "\(next) \(steps)")
+      let allow = seen.compactMap { $0["allow"]?.minY }
+      #expect(
+        !allow.isEmpty && (isUnseen("card", in: seen) || allow.allSatisfy { abs($0 - allow[0]) <= 1 }),
+        "\(allow)")
+      await model.disconnect()
+    }
+
+    /// Answered while it still opens, it turns round where it is.
+    @Test func aChangeOnTheWayTurnsRoundWithoutAJump() async throws {
+      let transport = ScriptedTransport()
+      let model = try await model([F.turn()], Self.long + F.working, transport: transport)
+      let screen = try await screen(model)
+      defer { screen.close() }
+      try await screen.until("the card") { screen.has("card-doing") }
+      try await Task.sleep(for: .milliseconds(300))
+      let rest = try #require(frame(screen, "thread-card"))
+      try ask(model, transport, Self.long + F.working)
+      let read = { ["card": frame(screen, "thread-card")].compactMapValues { $0 } }
+      var seen = try await follow(
+        screen, for: 0.15, stands: 0, until: { $0["card"].map { $0.minY < rest.minY - 5 } ?? false }, read)
+      var request = F.request(kind: .commandApproval, ["itemId": "n-c3", "command": "swift test"])
+      request.state = .resolved
+      try now(
+        model, transport, .runtimeRequestResolved, ["runtimeRequest": try JSONValue(encoding: request)],
+        [F.turn()], Self.long + F.working)
+      seen += try await follow(screen, for: 0.8, until: { $0["card"]?.minY == rest.minY }, read)
+      let tops = seen.compactMap { $0["card"]?.minY }
+      let highest = try #require(tops.min())
+      #expect(highest < rest.minY - 5 && tops.last == rest.minY, "\(tops)")
+      // Up, then down again, and never the other way in either.
+      let turn = try #require(tops.firstIndex(of: highest))
+      let (there, back) = (Array(seen[...turn]), Array(seen[turn...]))
+      #expect(
+        isUnseen("card", in: there)
+          || zip(tops[...turn], tops[...turn].dropFirst()).allSatisfy { $1 <= $0 + 1 },
+        "\(tops)")
+      #expect(
+        isUnseen("card", in: back)
+          || zip(tops[turn...], tops[turn...].dropFirst()).allSatisfy { $1 >= $0 - 1 },
+        "\(tops)")
+      #expect(passes("card", in: back), "\(tops)")
+      await model.disconnect()
+    }
+
+    /// A reader who has gone back keeps what they read where it is, and finds the line when they return: also one
+    /// who is so little back that the closing card brings the end into view.
+    @Test(arguments: [160.0, 130]) func aReaderElsewhereIsNotMoved(back: Double) async throws {
+      let transport = ScriptedTransport()
+      let model = try await model(
+        [F.ended(.completed, "t0"), F.turn()], Self.long + F.working, transport: transport)
+      let screen = try await screen(model)
+      defer { screen.close() }
+      try await screen.until("the card") { screen.has("card-doing") }
+      try await Task.sleep(for: .milliseconds(300))
+      goBack(screen, by: back)
+      try await screen.until("the way back") { screen.has("jump-to-latest") }
+      let read = try #require(text(screen, "Some words"))
+      try end(model, transport)
+      let seen = try await follow(screen, for: 1.4, until: { $0["card"] == nil }) {
+        [
+          "read": text(screen, "Some words"), "card": frame(screen, "thread-card"),
+          "reply": text(screen, "All done"), "view": conversation(screen)?.contentView.bounds,
+          "all": conversation(screen)?.documentView?.frame,
+        ].compactMapValues { $0 }
+      }
+      // A frame in which the text could not be read says nothing of where it is. A machine that drew nothing
+      // between the reply and the closing card may take the view to the end it had before the reply.
+      let places = seen.compactMap { $0["read"]?.minY }
+      let isDrawn = seen.contains { $0["card"] != nil && $0["reply"] != nil }
+      #expect(
+        !places.isEmpty && (!isDrawn || places.allSatisfy { abs($0 - read.minY) <= 1 }),
+        "\(read) \(seen.map(\.frames))")
+      #expect(seen.last?["card"] == nil && !screen.has("turn-line"))
+      try await press(screen, "jump-to-latest")
+      try await screen.until("its line") { screen.has("turn-line") }
+      await model.disconnect()
+    }
+
+    /// One who is nearer the end than the card was tall has it come down to the field, and nothing folds until they go on.
+    @Test func aReaderJustOverTheCardKeepsWhatTheyRead() async throws {
+      let transport = ScriptedTransport()
+      let model = try await model(
+        [F.ended(.completed, "t0"), F.turn()], Self.long + F.working, transport: transport)
+      let screen = try await screen(model)
+      defer { screen.close() }
+      try await screen.until("the card") { screen.has("card-doing") }
+      try await Task.sleep(for: .milliseconds(300))
+      goBack(screen, by: 60)
+      try await screen.until("the way back") { screen.has("jump-to-latest") }
+      try end(model, transport)
+      let seen = try await follow(screen, for: 1.4, until: { $0["card"] == nil }) {
+        ["said": text(screen, "Now the tests"), "card": frame(screen, "thread-card")].compactMapValues { $0 }
+      }
+      #expect(seen.last?["card"] == nil && seen.allSatisfy { $0["said"] != nil } && !screen.has("turn-line"))
+      // Up a little, then down as far as it goes, until a frame was drawn between the two.
+      for _ in 0..<20 where !screen.has("turn-line") || screen.has("jump-to-latest") {
+        goBack(screen, by: 40)
+        try await Task.sleep(for: .milliseconds(200))
+        screen.window.host.layoutSubtreeIfNeeded()
+        goToEnd(screen)
+        try await Task.sleep(for: .milliseconds(200))
+        screen.window.host.layoutSubtreeIfNeeded()
+      }
+      try await screen.until("its line") { screen.has("turn-line") && !screen.has("jump-to-latest") }
+      await model.disconnect()
+    }
+
+    /// Nor when the next turn takes the card: what the last one said stays until they return, or ask to see a step.
+    @Test func aReaderElsewhereKeepsATurnWhenTheNextBegins() async throws {
+      let transport = ScriptedTransport()
+      let before = F.ended(.completed, "t0")
+      let model = try await model([before, F.turn()], Self.long + F.working, transport: transport)
+      let screen = try await screen(model)
+      defer { screen.close() }
+      try await screen.until("the card") { screen.has("card-doing") }
+      try await Task.sleep(for: .milliseconds(300))
+      goBack(screen, by: 160)
+      try await screen.until("the way back") { screen.has("jump-to-latest") }
+      let said = "Now the tests"
+      let read = try #require(text(screen, said))
+      let next = F.turn("t2")
+      try now(
+        model, transport, .turnStateChanged, ["turn": try JSONValue(encoding: next)],
+        [before, F.ended(), next], Self.done + [F.user("u2", turn: "t2")])
+      let seen = try await follow(screen, for: 1, until: { _ in model.detail?.turns.count == 3 }) {
+        ["read": text(screen, said)].compactMapValues { $0 }
+      }
+      #expect(seen.allSatisfy { abs(($0["read"]?.minY ?? 0) - read.minY) <= 1 })
+      // "Show in Transcript" for one of its steps opens its line over there.
+      model.transcriptReveal = TranscriptReveal(threadId: "t1", itemId: "c1", serial: 1)
+      try await screen.until("the step") { screen.has("turn-line") && screen.has("step-row") }
+      await model.disconnect()
+    }
+
+    private static let commands = (1...24).map { F.runs("k\($0)", "echo \($0)", step: nil) }
+
+    /// "Show in Transcript" for a late command of the running turn: its row ends up in view, though the card's rows
+    /// open under it.
+    @Test func aStepAskedForComesIntoViewInTheCard() async throws {
+      let items = [F.user()] + Self.commands + [F.runs("now", "sleep 9", status: "inProgress", step: nil)]
+      let model = try await model([F.turn()], items)
+      let screen = try await screen(model)
+      defer { screen.close() }
+      try await screen.until("the card") { screen.has("card-doing") }
+      try await Task.sleep(for: .milliseconds(300))
+      model.transcriptReveal = TranscriptReveal(threadId: "t1", itemId: "k15", serial: 1)
+      try await screen.until("its row") {
+        guard let card = frame(screen, "thread-card"), let row = text(screen, "Completed, echo 15,") else {
+          return false
+        }
+        return card.contains(row)
+      }
+      try await Task.sleep(for: .milliseconds(700))
+      let card = try #require(frame(screen, "thread-card"))
+      #expect(card.contains(try #require(text(screen, "Completed, echo 15,"))))
+      await model.disconnect()
+    }
+
+    /// The same for an early command of a long turn that ended while the reader was elsewhere.
+    @Test func aStepAskedForComesIntoViewInAnEndedTurn() async throws {
+      let transport = ScriptedTransport()
+      let before = F.ended(.completed, "t0")
+      let items = Self.long + [F.user()] + Self.commands
+      let model = try await model([before, F.turn()], items, transport: transport)
+      let screen = try await screen(model, height: 460)
+      defer { screen.close() }
+      try await screen.until("the card") { screen.has("thread-card") }
+      try await Task.sleep(for: .milliseconds(300))
+      goBack(screen, by: 160)
+      try await screen.until("the way back") { screen.has("jump-to-latest") }
+      let turn = F.ended()
+      try now(
+        model, transport, .turnFinished, ["turn": try JSONValue(encoding: turn)], [before, turn],
+        items + [F.says("reply", "All done now.")])
+      try await screen.until("no card") { !screen.has("thread-card") }
+      model.transcriptReveal = TranscriptReveal(threadId: "t1", itemId: "k3", serial: 1)
+      let field = try #require(frame(screen, "composer"))
+      try await screen.until("its row") {
+        text(screen, "Completed, echo 3,").map { $0.minY >= 0 && $0.maxY <= field.minY } == true
+      }
+      try await Task.sleep(for: .milliseconds(700))
+      #expect(screen.has("turn-line"))
+      let row = try #require(text(screen, "Completed, echo 3,"))
+      #expect(row.minY >= 0 && row.maxY <= field.minY, "\(row) \(field)")
+      await model.disconnect()
+    }
+
+    /// In a plan longer than the card, what is asked comes into view, whole.
+    @Test func aLongPlansRequestComesIntoView() async throws {
+      let transport = ScriptedTransport()
+      let steps = (1...30).map { "Step number \($0)" }
+      let items = [
+        F.user(), F.plan(done: 19, running: 1, steps), F.says("m1"),
+        F.runs("c3", "swift test", status: "inProgress", step: nil),
+      ]
+      let model = try await model([F.turn()], items, transport: transport)
+      let screen = try await screen(model, height: 560)
+      defer { screen.close() }
+      try await screen.until("the card") { screen.has("card-doing") }
+      try await Task.sleep(for: .milliseconds(300))
+      try ask(model, transport, items)
+      try await Task.sleep(for: .milliseconds(900))
+      try await screen.until("what is asked") {
+        guard let card = frame(screen, "thread-card"), let allow = text(screen, "Allow once") else {
+          return false
+        }
+        return card.contains(allow)
+      }
+      let card = try #require(frame(screen, "thread-card"))
+      let allow = try #require(text(screen, "Allow once"))
+      #expect(card.contains(allow), "\(card) \(allow)")
+      await model.disconnect()
+    }
+
+    /// A turn that only replied leaves no line: its card closes and that is all.
+    @Test func aTurnThatOnlyRepliedJustCloses() async throws {
+      let transport = ScriptedTransport()
+      let items = [F.user(), F.says("reply", "Yes, it does.")]
+      let model = try await model([F.turn()], items, transport: transport)
+      let screen = try await screen(model)
+      defer { screen.close() }
+      try await screen.until("the card") { screen.has("thread-card") }
+      let turn = F.ended()
+      try now(model, transport, .turnFinished, ["turn": try JSONValue(encoding: turn)], [turn], items)
+      try await screen.until("no card") { !screen.has("thread-card") }
+      #expect(!screen.has("turn-line") && text(screen, "Yes, it does") != nil)
+      await model.disconnect()
+    }
+
+    /// Of several quick commands each is up for a second; a word about the turn itself does not wait.
+    @Test func aCommandStaysUpForASecond() async throws {
+      let doing = { (text: String, startedAt: String?) in
+        WorkCard.Doing(id: "d", text: text, isMono: startedAt != nil, startedAt: startedAt)
+      }
+      let ls = doing("ls", "2026-12-27T10:00:00.000Z")
+      #expect(doing("pwd", "2026-12-27T10:00:01.000Z").waits(for: ls) && doing("Working", nil).waits(for: ls))
+      #expect(!ls.waits(for: ls) && !doing("Stopping", nil).waits(for: ls) && !doing("", nil).waits(for: ls))
+      #expect(!ls.waits(for: doing("Working", nil)))
+
+      let transport = ScriptedTransport()
+      let model = try await model([F.turn()], F.working, transport: transport)
+      let screen = try await screen(model)
+      defer { screen.close() }
+      // When it was last seen not to be up: a busy machine sees it late.
+      var up = Date.now
+      try await screen.until("the command") {
+        if screen.label("card-doing")?.contains("swift test") == true { return true }
+        up = .now
+        return false
+      }
+      let items = F.working.dropLast() + [F.runs("c9", "ls Sources", status: "inProgress", step: 2)]
+      try now(
+        model, transport, .turnStateChanged, ["turn": try JSONValue(encoding: F.turn())], [F.turn()],
+        Array(items))
+      try await screen.until("the next") { screen.label("card-doing")?.contains("ls Sources") == true }
+      #expect(Date.now.timeIntervalSince(up) > 0.8)
+      await model.disconnect()
+    }
+
+    /// With Reduce Motion places change at once, in one step each way.
+    @Test func withReduceMotionPlacesChangeAtOnce() async throws {
+      let transport = ScriptedTransport()
+      let model = try await model([F.turn()], Self.long + F.working, transport: transport)
+      let screen = HostedScreen(
+        Live(model: model).environment(\._accessibilityReduceMotion, true),
+        size: CGSize(width: LLA.Metrics.column, height: 700))
+      defer { screen.close() }
+      try await screen.until("the card") { screen.has("card-doing") }
+      try await Task.sleep(for: .milliseconds(300))
+      try ask(model, transport, Self.long + F.working)
+      var seen = try await follow(screen, for: 0.6) { ["card": frame(screen, "thread-card") ?? .zero] }
+      try end(model, transport)
+      seen += try await follow(screen, for: 1, until: { $0["card"] == .zero }) {
+        ["card": frame(screen, "thread-card") ?? .zero]
+      }
+      let tops = seen.compactMap { $0["card"]?.minY }
+      var places: [CGFloat] = []
+      for top in tops where places.last != top { places.append(top) }
+      // As it worked, as it asks, as it stands when the turn has ended, and gone.
+      #expect(places.count <= 4 && places.last == 0, "\(places)")
+      await model.disconnect()
+    }
+
+    /// The transcript, the card and the field are read, and reached with the keyboard, in that order; an answer
+    /// leaves the reader in the field.
+    @Test func theReaderGoesOnFromAnAnswer() async throws {
+      let transport = ScriptedTransport()
+      let request = F.request(kind: .commandApproval, ["itemId": "n-c3", "command": "swift test"])
+      let model = try await model([F.turn()], F.working, requests: [request], transport: transport)
+      var heard: [String] = []
+      model.announce = { heard.append($0) }
+      let screen = try await screen(model)
+      defer { screen.close() }
+      try await screen.until("the request") { text(screen, "Allow once") != nil }
+      let order = ["transcript", "thread-card", "composer"].map { id in
+        screen.elements.firstIndex { $0.identifier == id }
+      }
+      #expect(order.allSatisfy { $0 != nil } && order.compactMap { $0 } == order.compactMap { $0 }.sorted())
+      #expect(!(screen.firstResponder is NSTextView))
+      var answered = request
+      answered.state = .resolved
+      transport.script(
+        .requestRespond, [.result(try JSONValue(encoding: RequestRespond.Result(request: answered)))])
+      try await press(screen, "allow-once")
+      try await screen.until("the field") { screen.firstResponder is NSTextView }
+      // What stops the thread is said once, when it comes.
+      transport.emit(
+        AdapterEvent(
+          kind: .adapterError, connectionId: "claude-1", threadId: "t1",
+          payload: ["message": "npm run dev did not stop.", "backgroundTaskId": "b1"]))
+      try await screen.until("the problem") { screen.has("card-problem") }
+      #expect(heard.filter { $0.contains("npm run dev") }.count == 1, "\(heard)")
+      await model.disconnect()
+    }
+
+    /// With B4APP_SNAPSHOT_DIR: an approval opening and a turn ending, drawn along the way.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"] != nil))
+    func capturesOfMotion() async throws {
+      let directory = try #require(ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"])
+      for (name, moments) in [("asks", [0.03, 0.08, 0.14, 0.22, 0.5]), ("ends", [0.3, 0.56, 0.62, 0.7, 1])] {
+        let transport = ScriptedTransport()
+        let items = Self.long + F.working + (name == "ends" ? [F.says("reply", "All done now.")] : [])
+        let model = try await model([F.ended(.completed, "t0"), F.turn()], items, transport: transport)
+        let screen = HostedScreen(
+          Live(model: model).background(LLA.Color.bg), size: CGSize(width: 560, height: 420))
+        defer { screen.close() }
+        try await screen.until("the card") { screen.has("card-doing") }
+        try await Task.sleep(for: .milliseconds(300))
+        let host = screen.window.host
+        let pictures = try moments.map { _ in
+          try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        }
+        if name == "asks" { try ask(model, transport, items) } else { try end(model, transport) }
+        let start = Date.now
+        for (moment, picture) in zip(moments, pictures) {
+          while Date.now.timeIntervalSince(start) < moment {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(3))
+          }
+          host.cacheDisplay(in: host.bounds, to: picture)
+        }
+        for (index, picture) in pictures.enumerated() {
+          let data = try #require(picture.representation(using: .png, properties: [:]))
+          try data.write(to: URL(filePath: "\(directory)/motion-\(name)-\(index).png"))
+        }
+        await model.disconnect()
+      }
+    }
+  }
+#endif

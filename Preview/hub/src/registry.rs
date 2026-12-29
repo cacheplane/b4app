@@ -1,10 +1,10 @@
 //! Project registry. A plan is advisory. Repeat session, writer and
 //! generation checks after object I/O. Release the DB lease for all transfers.
 use crate::capture::{tree, File, Request};
+use crate::Account;
 use axum::http::StatusCode;
 use b4hub::error::ApiError;
-use b4hub_core::protocol::ClientProtocol;
-use b4hub_db::{devices::AuthedDevice, Db};
+use b4hub_db::Db;
 use serde::Serialize;
 use sqlx::{types::Json, Postgres, Transaction};
 use std::collections::BTreeMap;
@@ -72,10 +72,8 @@ impl Head {
 }
 
 pub(crate) struct Scope {
-    pub device: AuthedDevice,
+    pub account: Account,
     pub project: Uuid,
-    pub protocol: ClientProtocol,
-    pub token_hash: [u8; 32],
 }
 
 fn conflict() -> ApiError {
@@ -86,7 +84,7 @@ fn conflict() -> ApiError {
     )
 }
 
-fn database(_: sqlx::Error) -> ApiError {
+pub(crate) fn database(_: sqlx::Error) -> ApiError {
     // Neither database details nor source paths belong in logs or on the wire.
     ApiError::internal()
 }
@@ -109,8 +107,14 @@ struct Locked {
     head: Option<Head>,
 }
 
-impl Scope {
-    async fn open(&self, db: &Db, writing: bool) -> Result<Locked, ApiError> {
+impl Account {
+    // Readers share the account, session and protocol checks. Only the writer
+    // needs a project lock and the original writer binding.
+    pub(crate) async fn session(
+        &self,
+        db: &Db,
+        writing: bool,
+    ) -> Result<(Transaction<'static, Postgres>, Registration), ApiError> {
         let d = self.device;
         let (mut tx, _) = db.protocol_write_tx(d.org_id, self.protocol).await?;
         if writing {
@@ -158,6 +162,14 @@ impl Scope {
         .await
         .map_err(database)?
         .ok_or_else(ApiError::unauthorized)?;
+        Ok((tx, Registration { revision, token }))
+    }
+}
+
+impl Scope {
+    async fn open(&self, db: &Db, writing: bool) -> Result<Locked, ApiError> {
+        let d = self.account.device;
+        let (mut tx, Registration { revision, token }) = self.account.session(db, writing).await?;
         // Serialize first commit vs. first pause when no row exists yet.
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
             .bind(format!(
@@ -210,8 +222,8 @@ impl Scope {
              FROM b4projects.receipts
              WHERE org_id=$1 AND owner_id=$2 AND project_id=$3 AND request_id=$4",
         )
-        .bind(self.device.org_id)
-        .bind(self.device.user_id)
+        .bind(self.account.device.org_id)
+        .bind(self.account.device.user_id)
         .bind(self.project)
         .bind(intent.id())
         .fetch_optional(&mut *lock.tx)
@@ -251,8 +263,8 @@ impl Scope {
               preview,generation,preview_state)
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
         )
-        .bind(self.device.org_id)
-        .bind(self.device.user_id)
+        .bind(self.account.device.org_id)
+        .bind(self.account.device.user_id)
         .bind(self.project)
         .bind(intent.id())
         .bind(lock.head.as_ref().map_or(0, |h| h.generation))
@@ -345,7 +357,7 @@ impl Scope {
             .ok_or_else(conflict)?;
         let preview = opt_in == Some(true);
         let state = if preview { "queued" } else { "disabled" };
-        let d = self.device;
+        let d = self.account.device;
         sqlx::query(
             "INSERT INTO b4projects.projects
              (org_id,owner_id,project_id,writer_id,writer_revision,writer_token,

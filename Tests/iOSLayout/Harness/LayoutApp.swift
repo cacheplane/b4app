@@ -535,6 +535,7 @@ struct LayoutApp: App {
               CardMotionMark(probe: motion).frame(width: 1, height: 1)
               CardMotionMark(probe: motion, firstRows: true).frame(width: 1, height: 1)
               CardMotionMark(probe: motion, listShown: true).frame(width: 1, height: 1)
+              CardMotionMark(probe: motion, growthCount: true).frame(width: 1, height: 1)
             }
           }
         }
@@ -666,7 +667,10 @@ struct LayoutApp: App {
             LiftedTouch.shared.ask()
             mac.endTurn(of: "thread-1")
           }
-          listen("grow-ask") { mac.ask(long: true) }
+          listen("grow-ask") {
+            mac.ask(long: true)
+            motion.publishedGrowths += 1
+          }
           listen("shrink-ask") { mac.ask(long: false) }
           await relay.start()
           // The fake hub answers every link as the hub does: it greets each one and answers its pings.

@@ -166,7 +166,15 @@ public final class WorkspaceModel {
   public private(set) var serverLogs: [String: ServerLogs.Result] = [:]
   /// A stop or restart the coordinator refused because a turn is running; the view confirms force.
   public var pendingForceStop: (serverId: String, restart: Bool, threadIds: [String])?
-  public private(set) var detail: ThreadDetail?
+  public private(set) var detail: ThreadDetail? {
+    didSet { if drawsThreadCard { settle(from: oldValue) } }
+  }
+  /// The turn of the open thread that has just ended, while its card stands still before it closes
+  /// (`CardMotion.settles`).
+  private(set) var settling: String?
+  /// Requests answered with the buttons of the Mac thread's card: once one has gone, its reader goes on to what
+  /// comes next.
+  @ObservationIgnored var answeredInCard: Set<String> = []
   /// Per thread, the async questions open when the owner hid their card (in memory, this device only).
   var hiddenQuestions: [String: Set<String>] = [:]
   /// What the owner has chosen and typed on each open async question, by request id (in memory, this
@@ -637,6 +645,19 @@ public final class WorkspaceModel {
   /// reply. Off until the card says all that the docked cards and the notices do; the Mac app turns it on in
   /// a local build (`ThreadCardSwitch`).
   public var drawsThreadCard = false
+
+  /// The card's turn ended in view, and no other has the card.
+  private func settle(from old: ThreadDetail?) {
+    guard let old, let detail, old.thread.id == detail.thread.id,
+      let turn = WorkCard.turn(in: old.turns), WorkCard.turn(in: detail.turns) == nil,
+      detail.turns.contains(where: { $0.id == turn.id })
+    else { return }
+    settling = turn.id
+    Task { [weak self] in
+      try? await Task.sleep(for: .seconds(CardMotion.settles))
+      if self?.settling == turn.id { self?.settling = nil }
+    }
+  }
 
   /// The thread this Mac's message is on its way in, until the coordinator has answered.
   private(set) var sendingThreadId: String?

@@ -109,10 +109,19 @@ async fn serve(root: &Path, port: u16, name: &str, role: &str) -> Result<()> {
     )
     .await?;
     let mac = devices::redeem(&app, &code, "Test Mac", "macos").await?;
+    let reader_code = devices::create_enrollment_code(
+        &admin,
+        user.org_id,
+        user.user_id,
+        Duration::from_secs(120),
+    )
+    .await?;
+    let reader = devices::redeem(&app, &reader_code, "Reader Mac", "macos").await?;
     let router = b4_project_hub::router(
         app,
         &var("B4HUB_PROJECT_STORAGE_URL")?,
         var("B4HUB_PROJECT_STORAGE_TOKEN")?,
+        var("B4HUB_PROJECT_RESTORE_TOKEN").ok(),
     )?;
     let listen = var("B4HUB_PROJECT_PORT")
         .unwrap_or_else(|_| "0".into())
@@ -120,6 +129,7 @@ async fn serve(root: &Path, port: u16, name: &str, role: &str) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", listen)).await?;
     let mut terminate = signal(SignalKind::terminate())?;
     let body = json!({"org":user.org_id,"owner":user.user_id,"device":mac.device_id,"token":mac.token,
+        "readerDevice": reader.device_id, "readerToken": reader.token,
         "workerUrl":format!("postgres://{role}@{base}"),"hubUrl":format!("http://{}",listener.local_addr()?)});
     let tmp = root.join(format!("{name}.tmp"));
     let mut file = OpenOptions::new()

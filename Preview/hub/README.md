@@ -3,7 +3,7 @@
 An opt-in Rust service for the local Hub. It authenticates existing Hub Mac
 registrations and commits immutable project revisions to an isolated schema.
 The service has no LangSmith credentials or AWS credentials. The Swift client
-uses [four authenticated routes](API.md). The preview worker consumes the
+uses [seven authenticated routes](API.md). The preview worker consumes the
 transactional queue through a separate database role.
 
 ## Run against a dedicated development Hub
@@ -33,6 +33,11 @@ Configure the companion's process environment separately.
 - `B4HUB_PROJECT_STORAGE_TOKEN` is a dedicated storage bearer secret with
   32–4096 printable non-space ASCII characters. Inject it into the service
   environment, outside project files.
+- Set `B4HUB_PROJECT_RESTORE_TOKEN` on the companion and storage service to
+  enable downloads. Use a separate bearer secret with the same length and
+  character limits as the upload token. Downloads require a literal loopback
+  storage address. Leave this variable unset on both services to keep
+  downloads disabled. Saves, previews and history still work.
 - `B4HUB_PROJECT_PORT` defaults to 8081. The service binds IPv4 loopback only.
 
 ```sh
@@ -82,8 +87,9 @@ service on port 8082 private to the companion and worker.
    .build/debug/agent-workspace hub status
    ```
 
-Use the bare origin without a path. The Mac appends `/v1/projects/{id}/`
-and the [operation](API.md). Caddy forwards that path, authorization and
+Use the bare origin without a path. The Mac lists backups at
+`/v1/projects/backups` and uses `/v1/projects/{id}/` for each project's
+[operations](API.md). Caddy forwards both paths, authorization and
 `B4-Protocol` to port 8081 without redirects or prefix stripping. It caps
 project requests at 15 MiB. The companion also enforces 2 MiB for plan and
 pause. Other paths go to the Hub on port 8080, including enrollment,
@@ -110,11 +116,13 @@ cargo +1.93.1 test --manifest-path Preview/hub/Cargo.toml --locked
 ### Disposable end-to-end fixture
 
 This helper uses a fresh database in the local test cluster, migrates the
-Hub, applies the project schema and creates a worker role. It enrolls a
-synthetic Mac and serves just the project routes using that registration.
+Hub, applies the project schema and creates a worker role. It enrolls two
+synthetic Macs for one owner so the second Mac can read the first Mac's
+history and download a copy. It serves only the project routes.
 It expects the separately started storage service on IPv4 loopback.
 Set the storage URL to http://127.0.0.1 with that service's port, set
-the storage token and use a fresh private directory for each run.
+the storage token and the optional restore token, and use a fresh private
+directory for each run.
 
 ```sh
 export CARGO_TARGET_DIR="$PWD/Hub/target"
@@ -126,9 +134,10 @@ export B4HUB_PROJECT_PORT=0
 ```
 
 The fixture writes `$TEST_DIRECTORY/fixture.json` with mode 0600 once ready.
-Fields are `org`, `owner`, `device`, `token`, `workerUrl` and `hubUrl`.
+Fields are `org`, `owner`, `device`, `token`, `readerDevice`, `readerToken`,
+`workerUrl` and `hubUrl`.
 Keep these values private. The file contains short-lived **test setup**
-information, including an active Mac credential for the lifetime of the
+information, including active Mac credentials for the lifetime of the
 fixture. Interrupt the helper with Ctrl-C or send SIGTERM and wait for exit.
 It removes the file and drops its database and role. After all tests,
 run `./Hub/scripts/test-db.sh --stop`.
@@ -136,10 +145,12 @@ run `./Hub/scripts/test-db.sh --stop`.
 ## Limits
 
 Project revision metadata and receipts live outside the ordinary Hub change
-feed. Account deletion cascades through device deletion and removes that
-metadata. It does not itself remove versioned objects or external LangSmith
-resources. Before discarding a pilot, stop writers and workers, reconcile
-and remove outstanding preview servers and tracing resources, and clear all
-versions of that project's objects under the chosen retention policy.
+feed. Revoking a lost Mac preserves backups for the owner's other Macs.
+Deleting the writer's device row, including through account deletion,
+removes that project's metadata and prevents further downloads. Versioned
+objects and external LangSmith resources remain. Before discarding a pilot,
+stop writers and workers, reconcile and remove outstanding preview servers
+and tracing resources, and clear all versions of that project's objects
+under the chosen retention policy.
 Production rollout still needs scoped object retention and deletion,
-quota enforcement across requests, restoration tests and writer handoff.
+quota enforcement across requests, hosted restore drills and writer handoff.

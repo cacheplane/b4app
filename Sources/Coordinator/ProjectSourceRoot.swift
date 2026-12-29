@@ -10,7 +10,11 @@ struct ProjectSourceRoot: Sendable, Codable, Equatable {
   let path: String
   private let volume: dev_t
   private let inode: ino_t
-  private static let flags = O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW_ANY
+  static let maxFiles = 1000
+  static let maxFileBytes = 2_097_152
+  static let maxTotalBytes = 8_388_608
+  static let maxEntries = 4000
+  static let flags = O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW_ANY
   static let unsafe = WorkspaceError(
     .protocolInvalid,
     "Check the project folder, lockfile, file sizes, permissions and exclusions. Remove links and credential literals."
@@ -18,14 +22,19 @@ struct ProjectSourceRoot: Sendable, Codable, Equatable {
   static let changed = WorkspaceError(
     .identityChanged, "The source changed during capture or the original folder is missing.")
 
-  init(path: String) throws {
+  static func localPath(_ path: String) throws -> String {
     let local = DeploymentPack.localPath(path.hasSuffix("/") ? String(path.dropLast()) : path)
     guard local.hasPrefix("/"), local.utf8.count <= 3800,
       local.rangeOfCharacter(from: .controlCharacters) == nil,
-      local.dropFirst().split(separator: "/", omittingEmptySubsequences: false).allSatisfy({
-        !$0.isEmpty && $0 != "." && $0 != ".."
+      local.utf8.dropFirst().split(separator: 47, omittingEmptySubsequences: false).allSatisfy({
+        !$0.isEmpty && !$0.elementsEqual(".".utf8) && !$0.elementsEqual("..".utf8)
       })
     else { throw Self.unsafe }
+    return local
+  }
+
+  init(path: String) throws {
+    let local = try Self.localPath(path)
     let fd = open(local, Self.flags)
     guard fd >= 0 else { throw Self.unsafe }
     defer { close(fd) }
@@ -38,9 +47,18 @@ struct ProjectSourceRoot: Sendable, Codable, Equatable {
 
   func sameFolder(_ other: Self) -> Bool { volume == other.volume && inode == other.inode }
 
+  func matchesDirectory(_ descriptor: Int32) -> Bool {
+    var info = stat()
+    return fstat(descriptor, &info) == 0 && info.st_dev == volume && info.st_ino == inode
+  }
+
   /// Also compare location, since a replacement folder has a new inode. Keep
   /// overlapping paths off the watch list even on case-insensitive Mac volumes.
   func overlaps(_ location: String) -> Bool {
+    Self.overlaps(path, location)
+  }
+
+  static func overlaps(_ path: String, _ location: String) -> Bool {
     let first = path.lowercased() + "/"
     let second = location.lowercased() + "/"
     return first.hasPrefix(second) || second.hasPrefix(first)
@@ -102,14 +120,11 @@ struct ProjectSourceRoot: Sendable, Codable, Equatable {
       let bytes = try DeploymentPlan.readFile(in: root, name: name, expected: claimed)
       guard DeploymentPackage.safeFile(name, bytes: bytes) else { throw Self.unsafe }
       if name == "package.json" || name == "package-lock.json" { npm[name] = bytes }
-      let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+      let digest = Self.digest(bytes)
       files.append(.init(path: name, sha256: digest, size: bytes.count, executable: false))
       contents[digest] = bytes
     }
-    guard before["b4.config.ts"] != nil, files.contains(where: { $0.path.hasPrefix("src/app/") }),
-      DeploymentPackage.standaloneNpm(npm)
-    else { throw Self.unsafe }
-    try LangSmithPack.checkConflicts(files)
+    try Self.validate(files, npm: npm)
     guard before == (try inventory(root)), try Self(path: path) == self else { throw Self.changed }
     // Re-authorize previewing if dependencies or the security boundary change.
     let policy = files.filter {
@@ -118,6 +133,17 @@ struct ProjectSourceRoot: Sendable, Codable, Equatable {
     return Snapshot(
       tree: LangSmithDeployment.digest(files), files: files, contents: contents,
       policy: LangSmithDeployment.digest(policy), fingerprint: Fingerprint(entries: before))
+  }
+
+  static func digest(_ bytes: Data) -> String {
+    SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+  }
+
+  static func validate(_ files: [LangSmithPack.File], npm: [String: Data]) throws {
+    guard files.contains(where: { $0.path == "b4.config.ts" }),
+      files.contains(where: { $0.path.hasPrefix("src/app/") }), DeploymentPackage.standaloneNpm(npm)
+    else { throw unsafe }
+    try LangSmithPack.checkConflicts(files)
   }
 
   private func inventory(_ root: Int32) throws -> [String: Entry] {
@@ -149,7 +175,7 @@ struct ProjectSourceRoot: Sendable, Codable, Equatable {
         }
         if name == "." || name == ".." { continue }
         visits += 1
-        guard visits <= 4000 else { throw Self.unsafe }
+        guard visits <= Self.maxEntries else { throw Self.unsafe }
         guard try Self.include(name, in: folder) else { continue }
         let path = folder.isEmpty ? name : folder + "/" + name
         guard LangSmithPack.validPath(path), fstatat(descriptor, name, &info, AT_SYMLINK_NOFOLLOW) == 0,
@@ -164,7 +190,7 @@ struct ProjectSourceRoot: Sendable, Codable, Equatable {
           guard name.contains(#/\.(?:[cm]?[jt]s|[jt]sx|json|txt|md)$/#) else { continue }
           count += 1
           total += entry.size
-          guard count <= 1000, entry.size <= 2_097_152, total <= 8_388_608,
+          guard count <= Self.maxFiles, entry.size <= Self.maxFileBytes, total <= Self.maxTotalBytes,
             info.st_nlink == 1, info.st_mode & 0o111 == 0
           else { throw Self.unsafe }
         }
@@ -176,7 +202,7 @@ struct ProjectSourceRoot: Sendable, Codable, Equatable {
 
   private static let folders = ["src", "test", "tests"]
 
-  private static func include(_ name: String, in folder: String) throws -> Bool {
+  static func include(_ name: String, in folder: String) throws -> Bool {
     let lower = name.lowercased()
     if [
       "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "pnpm-lock.yml", "bun.lockb", "bun.lock",

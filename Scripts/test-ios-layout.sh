@@ -94,25 +94,7 @@ fi
 
 # Names every skipped test, last, where a passing run would not show it; on GitHub as a warning.
 name_skipped() {
-  xcrun xcresulttool get test-results tests --path "$1" --compact | python3 -c '
-import json, os, sys
-
-def skipped(node, suite=""):
-    name = node.get("name", "")
-    if node.get("nodeType") == "Test Case":
-        if node.get("result") == "Skipped":
-            yield suite + "/" + name
-        return
-    if node.get("nodeType") == "Test Suite":
-        suite = name
-    for child in node.get("children", []):
-        yield from skipped(child, suite)
-
-prefix = "::warning::" if os.environ.get("GITHUB_ACTIONS") == "true" else ""
-for root in json.load(sys.stdin).get("testNodes", []):
-    for test in skipped(root):
-        print(prefix + "Skipped, neither passed nor failed: " + test)
-' || true
+  python3 Scripts/ios_layout_results.py "$1" || true
 }
 
 results=${B4APP_LAYOUT_RESULTS:-"$PWD/.build/iOSLayout/Results-$(date -u +%Y%m%dT%H%M%S).xcresult"}

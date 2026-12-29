@@ -316,7 +316,10 @@ public final class HTTPHubAPI: HubAPI {
     let data: Data
     let response: URLResponse
     do {
-      if confinedStatus != nil {
+      if path.hasPrefix("v1/projects/") {
+        let limit = path.contains("/revisions/") ? 15 * 1024 * 1024 : 128 * 1024
+        (data, response) = try await projectResponse(request, limit: limit)
+      } else if confinedStatus != nil {
         (data, response) = try await session.data(for: request, delegate: HubIdentityRedirectRefusal.shared)
       } else {
         (data, response) = try await session.data(for: request)
@@ -363,6 +366,50 @@ public final class HTTPHubAPI: HubAPI {
 }
 
 extension HTTPHubAPI: ProjectSyncAPI {
+  // Do not store authenticated snapshots in the shared URL cache. Check both the declared
+  // length and the decompressed stream, including error bodies and chunked responses.
+  private func projectResponse(_ input: URLRequest, limit: Int) async throws -> (Data, URLResponse) {
+    var request = input
+    request.cachePolicy = .reloadIgnoringLocalCacheData
+    request.httpShouldHandleCookies = false
+    request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+    let configuration = session.configuration
+    configuration.urlCache = nil
+    configuration.httpCookieStorage = nil
+    configuration.urlCredentialStorage = nil
+    let transport = URLSession(configuration: configuration)
+    defer { transport.invalidateAndCancel() }
+    let (bytes, response) = try await transport.bytes(
+      for: request, delegate: HubIdentityRedirectRefusal.shared)
+    guard response.expectedContentLength <= limit else { throw URLError(.dataLengthExceedsMaximum) }
+    var data = Data()
+    for try await byte in bytes {
+      if data.count.isMultiple(of: 8192) { try Task.checkCancellation() }
+      guard data.count < limit else { throw URLError(.dataLengthExceedsMaximum) }
+      data.append(byte)
+    }
+    return (data, response)
+  }
+
+  package func projectBackups(after: UUID?) async throws -> ProjectBackupPage {
+    let query = after.map { [URLQueryItem(name: "after", value: $0.uuidString.lowercased())] } ?? []
+    return try await send(
+      .get, "v1/projects/backups", query: query, bearer: try await writerToken(), confinedStatus: 200)
+  }
+
+  package func projectHistory(_ id: UUID, before: Int?) async throws -> ProjectHistoryPage {
+    let query = before.map { [URLQueryItem(name: "before", value: String($0))] } ?? []
+    return try await send(
+      .get, "v1/projects/\(id.uuidString.lowercased())/history", query: query,
+      bearer: try await writerToken(), confinedStatus: 200)
+  }
+
+  package func projectRevision(_ id: UUID, generation: Int) async throws -> ProjectRevision {
+    try await send(
+      .get, "v1/projects/\(id.uuidString.lowercased())/revisions/\(generation)", timeout: 120,
+      bearer: try await writerToken(), confinedStatus: 200)
+  }
+
   private func writerToken() async throws -> String {
     guard let value = try await token(), !value.isEmpty else {
       throw HubError(kind: "request_error", code: "unauthorized", message: "Sign in to the Hub.", status: 401)

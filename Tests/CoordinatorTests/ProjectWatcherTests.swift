@@ -92,7 +92,7 @@ private actor ProjectStub: ProjectSyncAPI {
   }
 }
 
-private extension SourceFixture {
+extension SourceFixture {
   func journal(
     device: String = "mac", directory: String? = nil, reference: String = "session"
   ) -> ProjectJournal {
@@ -102,7 +102,7 @@ private extension SourceFixture {
         id: "test", hubURL: "https://hub.invalid", hubUserId: "owner",
         deviceId: device, database: "test", displayName: "", orgName: "", tokenRef: reference))
   }
-  func watcher(
+  fileprivate func watcher(
     _ api: ProjectStub, approve: @escaping DeploymentService.Approval = { _ in true }
   ) async throws -> ProjectWatcher {
     let watcher = ProjectWatcher(
