@@ -122,11 +122,13 @@ def rehearse(root, stack):
 
     storage = port()
     token = secrets.token_hex(32)
+    restore_token = secrets.token_hex(32)
     start(
         ["node", "Preview/storage.mjs"],
         storage,
         B4_PREVIEW_LOCAL_S3=endpoint,
         B4_PREVIEW_STORAGE_PORT=str(storage),
+        B4HUB_PROJECT_RESTORE_TOKEN=restore_token,
         B4HUB_PROJECT_STORAGE_TOKEN=token,
     )
     start(
@@ -134,6 +136,7 @@ def rehearse(root, stack):
         None,
         DATABASE_URL=database,
         TEST_DIRECTORY=str(root),
+        B4HUB_PROJECT_RESTORE_TOKEN=restore_token,
         B4HUB_PROJECT_STORAGE_TOKEN=token,
         B4HUB_PROJECT_STORAGE_URL=f"http://127.0.0.1:{storage}",
     )

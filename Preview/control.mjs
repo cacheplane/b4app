@@ -8,15 +8,18 @@ import { approve, restore, seal } from './seal.mjs'
 
 export function validateGrant(grant, report, image) {
   const { org, owner, project, workspace, id, expiresAt, maxSubmissions } = grant
-  check([org, owner, project, workspace, id].every((x) => uuid.test(x)))
+  check([org, owner, project, workspace, id].every((x) => typeof x === 'string' && uuid.test(x)))
+  check(grant.maxActiveServers === undefined || [1, 2].includes(grant.maxActiveServers))
   check(Number.isSafeInteger(maxSubmissions) && maxSubmissions >= 1 && maxSubmissions <= 100)
   check(
-    Number.isFinite(Date.parse(expiresAt)) &&
+    typeof expiresAt === 'string' &&
+      Number.isFinite(Date.parse(expiresAt)) &&
       image === grant.image &&
       /^sha256:[a-f0-9]{64}$/.test(image),
   )
   check(Array.isArray(grant.editable) && grant.baseline === report.stageSha256)
-  if (grant.modelTree) check(hex.test(grant.modelTree))
+  if (grant.modelTree !== undefined)
+    check(typeof grant.modelTree === 'string' && hex.test(grant.modelTree))
   return approve(report, grant.editable)
 }
 
@@ -41,14 +44,14 @@ const knownTarget = (r) => uuid.test(r.id) && (uuid.test(r.revision) || beforePu
 
 async function authorized(db, { grant, stillApproved }, generation) {
   return (
-    Date.now() < Date.parse(grant.expiresAt) && (await stillApproved()) && (await db.active(generation))
+    (await db.active(generation)) && (await stillApproved()) && Date.now() < Date.parse(grant.expiresAt)
   )
 }
 
 // Manual removal uses the operator's explicit instruction and original
-// receipt. Automatic retirement also needs a currently authorized successor.
+// receipt. Automatic retirement needs a verified successor and a currently authorized project head.
 // After a lost response only confirm absence, never repeat DELETE.
-async function retire(db, services, job, successor) {
+async function retire(db, services, job, head) {
   const { grant, provider, stillApproved } = services
   const r = job.receipt
   check(r.grant === grant.id && r.workspace === grant.workspace && uuid.test(r.id))
@@ -56,26 +59,38 @@ async function retire(db, services, job, successor) {
   const sent = job.state === 'removing'
   await provider.remove(r, sent, async (intent) => {
     check(!sent && intent === 'remove' && knownTarget(r))
-    check(successor ? await authorized(db, services, successor.generation) : await stillApproved())
-    await db.save(job, 'removing', { ...r, intent }, successor?.generation)
+    const approve = async () =>
+      check(head ? await authorized(db, services, head.generation) : await stillApproved())
+    const previous = job.state
+    await approve()
+    await db.save(job, 'removing', { ...r, intent }, head?.generation)
+    // The ledger transaction may have waited for a lock during key rotation.
+    // Only undo an intent while still inside this preflight, before any DELETE.
+    try {
+      await approve()
+    } catch (error) {
+      await db.save(job, previous, r)
+      throw error
+    }
   })
   await db.save(job, 'removed', job.receipt)
 }
 
-async function retireOlder(db, services, scoped, ready) {
+async function retireOlder(db, services, scoped, ready, head = ready) {
   for (const old of scoped) {
     if (
       !['ready', 'superseded', 'failed'].includes(old.state) ||
       !knownTarget(old.receipt) ||
+      old.receipt.id === ready.receipt.id ||
       BigInt(old.generation) >= BigInt(ready.generation)
     )
       continue
-    if (!(await authorized(db, services, ready.generation))) return
-    await retire(db, services, old, ready)
+    if (!(await authorized(db, services, head.generation))) return
+    await retire(db, services, old, head)
   }
 }
 
-async function candidate(db, services, scoped, job, pending) {
+async function candidate(db, services, job, pending, limits) {
   const { grant, provider } = services
   const authorize = async () => check(await authorized(db, services, job.generation))
   const save = (state, extra = {}, current = false) =>
@@ -83,7 +98,7 @@ async function candidate(db, services, scoped, job, pending) {
   try {
     if (!pending) {
       await authorize()
-      check(scoped.filter((j) => j.receipt.name).length < grant.maxSubmissions)
+      check(limits.submissionsRemaining > 0)
       const revision = await db.revision(job.generation)
       if (grant.modelTree) check(grant.modelTree === revision.tree_sha256)
       await save(
@@ -99,7 +114,16 @@ async function candidate(db, services, scoped, job, pending) {
       // A restart may observe the result, never repeat a mutation.
       const before = async (intent) => {
         await authorize()
+        const previous = { state: job.state, receipt: job.receipt }
         await save('submitting', { name, stage, recipe, graphs, intent }, true)
+        try {
+          await authorize()
+        } catch (error) {
+          // Nothing has been sent yet. Preserve prior known targets and don't
+          // consume a submission for a create stopped by this final check.
+          await db.save(job, previous.state, previous.receipt)
+          throw error
+        }
       }
       const id = await provider.create({ name }, before)
       await save('submitting', { id })
@@ -124,12 +148,32 @@ async function candidate(db, services, scoped, job, pending) {
   return job.state
 }
 
+// Count create intents conservatively until a receipt proves removal. Changing
+// grants never frees a server slot. Removal never refunds a submission.
+function budget(grant, jobs, scoped) {
+  const submissions = scoped.filter(({ receipt }) => receipt.name || receipt.id).length
+  return {
+    expired: Date.now() >= Date.parse(grant.expiresAt),
+    submissions,
+    maxSubmissions: grant.maxSubmissions,
+    submissionsRemaining: Math.max(0, grant.maxSubmissions - submissions),
+    outstandingServers: jobs.filter(
+      ({ state, receipt }) => state !== 'removed' && (receipt.name || receipt.id),
+    ).length,
+    maxActiveServers: grant.maxActiveServers ?? 2,
+    unconfirmed: jobs.filter(({ state }) => ['unconfirmed', 'submitting', 'removing'].includes(state))
+      .length,
+  }
+}
+
 export async function tick(db, services, mode = 'work', generation) {
   const { grant } = services
   const jobs = await db.list()
   const scoped = jobs.filter(
     (j) => j.receipt.grant === grant.id && j.receipt.workspace === grant.workspace,
   )
+  const limits = budget(grant, jobs, scoped)
+  if (mode === 'budget') return limits
   if (mode === 'remove') {
     const match = scoped.find((j) => String(j.generation) === generation)
     check(match)
@@ -158,7 +202,31 @@ export async function tick(db, services, mode = 'work', generation) {
   }
   if (!pending && mode === 'reconcile') return 'idle'
   const job = pending ?? jobs.find((j) => j.state === 'queued' || j.state === 'building')
-  const status = job ? await candidate(db, services, scoped, job, pending) : 'idle'
+  // Retain the latest queue entry when a failed deployment or an older grant
+  // still holds capacity. Status, cleanup and reconciliation remain usable.
+  if (job && !pending && limits.outstandingServers >= limits.maxActiveServers) {
+    // A crash after saving readiness can leave both servers live. Only the
+    // current head can authorize cleanup, but only a verified replacement
+    // under this grant sets the cutoff. Never retire that replacement.
+    const ready = scoped.find((j) => j.state === 'ready')
+    if (
+      mode === 'work' &&
+      ready &&
+      uuid.test(ready.receipt.id) &&
+      uuid.test(ready.receipt.revision) &&
+      BigInt(ready.generation) < BigInt(job.generation)
+    ) {
+      try {
+        await retireOlder(db, services, scoped, ready, job)
+      } catch {
+        return 'unconfirmed'
+      }
+      // Re-read the ledger on the next tick before admitting a submission.
+      if (budget(grant, jobs, scoped).outstandingServers < limits.outstandingServers) return 'removed'
+    }
+    return 'capacity-reached'
+  }
+  const status = job ? await candidate(db, services, job, pending, limits) : 'idle'
   // Reconciliation is observational. A later work tick can also finish
   // retiring older servers if we restarted just after recording readiness.
   const ready = job ?? scoped.find((j) => j.state === 'ready')

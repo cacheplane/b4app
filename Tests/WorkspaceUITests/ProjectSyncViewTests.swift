@@ -127,5 +127,157 @@
       #expect(transport.recorded(.projectSyncStart).count == 1)
       await model.disconnect()
     }
+
+    private func revision(_ generation: Int) -> ProjectRevisionSummary {
+      .init(
+        generation: generation, treeSha256: String(repeating: generation == 2 ? "a" : "b", count: 64),
+        createdAt: "2026-12-01T00:00:00Z", fileCount: 5, byteCount: 1024, previewState: "failed")
+    }
+
+    private func page(_ generations: [Int], next: Int? = nil) throws -> ScriptedTransport.Reply {
+      let page = ProjectHistoryPage(revisions: generations.map { revision($0) }, nextBefore: next)
+      return .result(try JSONValue(encoding: page))
+    }
+
+    private func copy(destination: String = "/work/b4-restore-2") -> ProjectRestoreReceipt {
+      .init(
+        id: id, generation: 2, treeSha256: revision(2).treeSha256, destination: destination,
+        fileCount: 5, byteCount: 1024)
+    }
+
+    @Test func browsePagesAndReturnsFromHistoryWithoutALocalJournal() async throws {
+      let transport = ScriptedTransport()
+      let model = try await connected(transport)
+      let session = ProjectSyncSession(model: model)
+      let start = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000001"))
+      let first = ProjectBackupSummary(id: start, latest: revision(6))
+      let last = ProjectBackupSummary(id: id, latest: revision(2))
+      let one = ProjectBackupPage(backups: [first], nextAfter: start)
+      let two = ProjectBackupPage(backups: [last], nextAfter: nil)
+      transport.script(
+        .projectSyncBackups,
+        [
+          .result(try JSONValue(encoding: one)), .result(try JSONValue(encoding: one)),
+          .result(try JSONValue(encoding: two)),
+        ])
+      await session.browse()
+      #expect(session.backups == one && session.projects.isEmpty)
+      await session.browse(more: true)
+      #expect(session.backups == one && session.failure != nil)
+      await session.browse(more: true)
+      await session.browse(more: true)
+      let reads = transport.recorded(.projectSyncBackups)
+      #expect(reads.count == 3 && reads.allSatisfy { $0.operationId == nil })
+      #expect(try reads.last?.params.decode(ProjectSyncBackups.Params.self).after == start)
+      #expect(session.backups?.backups == [first, last] && session.failure == nil)
+      transport.script(.projectSyncHistory, [try page([2])])
+      await session.showHistory(last.id)
+      #expect(session.history?.id == last.id)
+      session.back()
+      #expect(session.history == nil && session.backups?.backups == [first, last])
+      session.back()
+      #expect(session.backups == nil)
+      await model.disconnect()
+    }
+
+    @Test func secondMacPagesByIDAndRestoresAnOlderSnapshotEvenAfterPreviewFailure() async throws {
+      let transport = ScriptedTransport()
+      let model = try await connected(transport)
+      let session = ProjectSyncSession(model: model)
+      transport.script(.projectSyncHistory, [try page([6, 4], next: 4), try page([2])])
+      await session.showHistory(id)
+      await session.showHistory(UUID(), older: true)
+      await session.showHistory(id, older: true)
+      await session.showHistory(id, older: true)
+      let reads = transport.recorded(.projectSyncHistory)
+      #expect(reads.count == 2 && reads.allSatisfy { $0.operationId == nil })
+      let params = try reads.map { try $0.params.decode(ProjectSyncHistory.Params.self) }
+      #expect(params == [.init(id: id), .init(id: id, before: 4)])
+      #expect(session.history?.revisions == [revision(6), revision(4), revision(2)])
+      #expect(session.history?.nextBefore == nil)
+      session.review(revision(5))
+      #expect(session.selection == nil)
+      session.review(revision(2))
+      #expect(session.selection?.previewState == "failed")
+      #expect(!session.canRestore)
+      session.restoreParent = URL(filePath: "/work")
+      #expect(session.canRestore)
+      transport.script(.projectSyncRestore, [.result(try JSONValue(encoding: copy()))])
+      await session.restore()
+      await session.restore()
+      let calls = transport.recorded(.projectSyncRestore)
+      #expect(calls.count == 1 && calls.first?.operationId != nil)
+      let call = try #require(calls.first)
+      let request = try call.params.decode(ProjectSyncRestore.Params.self)
+      #expect(
+        request
+          == .init(
+            id: id, generation: 2, treeSha256: revision(2).treeSha256, destination: "/work/b4-restore-2"))
+      #expect(session.restored == copy() && !session.canRestore)
+      #expect(session.projects.isEmpty && transport.recorded(.projectSyncStart).isEmpty)
+      #expect(transport.recorded(.deploymentSubmit).isEmpty)
+      session.back()
+      #expect(session.history?.id == id && session.restored == nil && session.restoreParent == nil)
+      session.back()
+      #expect(session.history == nil)
+      await model.disconnect()
+    }
+
+    @Test func rejectsOverlappingPagesAndUnconfirmedRestoreReceipts() async throws {
+      let transport = ScriptedTransport()
+      let model = try await connected(transport)
+      let session = ProjectSyncSession(model: model)
+      let projects = ProjectSyncListing(projects: [receipt(.saved)])
+      transport.script(.projectSyncStatus, [.result(try JSONValue(encoding: projects))])
+      await session.refresh()
+      transport.script(.projectSyncHistory, [try page([2], next: 2), try page([2, 1])])
+      await session.showHistory(id)
+      await session.showHistory(id, older: true)
+      #expect(session.failure != nil && session.history?.revisions == [revision(2)])
+      session.review(revision(2))
+      session.restoreParent = folder.appending(path: "subfolder")
+      #expect(!session.canRestore)
+      session.restoreParent = URL(filePath: "/work")
+      for name in ["", "..", "../copy", ".hidden", "a/b", "a:b", "a\nb"] {
+        session.restoreName = name
+        await session.restore()
+        #expect(!session.canRestore && session.restoreIssue != nil)
+      }
+      #expect(transport.recorded(.projectSyncRestore).isEmpty)
+      session.restoreName = "another"
+      transport.script(
+        .projectSyncRestore,
+        [
+          .failure(WorkspaceError(.authRequired, "sensitive context")),
+          .result(try JSONValue(encoding: copy())),
+        ])
+      await session.restore()
+      #expect(session.failure?.contains("sensitive") == false && session.restored == nil)
+      await session.restore()
+      #expect(session.failure != nil && session.restored == nil)
+      #expect(session.projects == projects.projects)
+      await model.disconnect()
+    }
+
+    @Test func switchingAccountsDuringApprovalDropsTheSelectionAndLateReceipt() async throws {
+      let transport = ScriptedTransport()
+      let model = try await connected(transport)
+      let session = ProjectSyncSession(model: model)
+      transport.script(.projectSyncHistory, [try page([2])])
+      await session.showHistory(id)
+      session.review(revision(2))
+      session.restoreParent = URL(filePath: "/work")
+      transport.script(.projectSyncRestore, [.hold])
+      let task = Task { await session.restore() }
+      try await waitUntil("restore approval") { transport.heldCount(.projectSyncRestore) == 1 }
+      await session.restore()
+      model.forgetWorkspace()
+      transport.release(.projectSyncRestore, with: .result(try JSONValue(encoding: copy())))
+      await task.value
+      #expect(transport.recorded(.projectSyncRestore).count == 1)
+      #expect(session.restored == nil && session.selection == nil && session.history == nil)
+      #expect(session.restoreParent == nil && session.restoreName.isEmpty)
+      await model.disconnect()
+    }
   }
 #endif

@@ -37,6 +37,16 @@ public final class ScopeGate: Sendable {
     state.withLock { $0.inside -= 1 }
   }
 
+  /// Serialize the final exclusive rename with sign-out. Only the rename belongs inside the gate.
+  func publishIfOpen(_ publish: () throws -> Void) throws {
+    try state.withLock { state in
+      guard !state.closing, !Task.isCancelled else {
+        throw WorkspaceError(.signedOut, AccountManager.signedOutMessage)
+      }
+      try publish()
+    }
+  }
+
   /// Refuse every later `enter()`.
   func close() {
     state.withLock { $0.closing = true }

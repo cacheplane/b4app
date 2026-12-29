@@ -214,6 +214,24 @@ is the recovery record. A lost response cannot authorize a fresh submission.
 See the [pilot runbook](../../../Preview/README.md) for process boundaries,
 local verification, limitations and removal.
 
+### Recovery and deployment limits
+
+For the G3 recovery path, the Mac can lose its entire local journal.
+Discover committed projects by the owner of a new, authenticated Mac
+registration. Use UUID cursors for the backup list and generation cursors
+for history. A restore pins a generation and the full source digest.
+The companion returns the checked inventory and bounded contents only
+after another session check. The coordinator privately stages the validated
+tree, verifies access again and publishes it to a new folder after owner
+approval. Writer authority and stored secrets stay with the original setup.
+
+For G4, count unresolved create intents across grants for the same project.
+Allow one serving preview and one candidate by default. Stop new work at
+capacity while permitting receipt recovery and cleanup. The operator can
+inspect the ledger without credentials and rotate a mounted control key.
+Recheck approval after writing intent, before dispatching a provider change.
+See [D-398](../../decisions/D-398-project-recovery.md) for scope and limits.
+
 ## Future design only
 
 Independent conversations while the Mac is asleep and B4-hosted runners on

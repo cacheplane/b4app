@@ -54,11 +54,14 @@ public actor Router {
     let requestId = command.envelope.requestId
     // Import replay belongs to the account gate and must re-read the current owner.
     // A read of another profile must never see a previously cached discovery result.
-    // A local package can change between requests, even with the same operation ID.
+    // A local package or restore destination can change between requests, even with the same
+    // operation ID. Always check the current account before reading project history.
     let cacheable =
       command.method != .hubPair && command.method != .threadPreview && command.method != .threadDiscover
       && command.method != .threadImport && command.method != .accountDevices
       && command.method != .accountRevokeDevice && !command.method.rawValue.hasPrefix("deployment.")
+      && command.method != .projectSyncBackups && command.method != .projectSyncHistory
+      && command.method != .projectSyncRestore
     let operationState = context.accounts.operationState
     let operationKey =
       cacheable
@@ -160,7 +163,8 @@ public actor Router {
       .settingsRead, .settingsUpdate, .environmentList, .environmentCreate, .environmentUpdate,
       .environmentRename, .environmentDelete, .threadMarkRead, .usageRead, .connectionUpdate,
       .credentialRemove, .threadDelete, .threadStart, .viewSettingsGet, .viewSettingsSet,
-      .projectSyncStart, .projectSyncStatus, .projectSyncStop,
+      .projectSyncStart, .projectSyncStatus, .projectSyncStop, .projectSyncBackups, .projectSyncHistory,
+      .projectSyncRestore,
       .backgroundTaskStop, .deploymentInspect, .deploymentPack, .deploymentConfigure, .deploymentPrepare,
       .deploymentSubmit,
       .deploymentList, .deploymentStatus, .deploymentReconcile, .deploymentCleanup:
@@ -435,6 +439,15 @@ public actor Router {
     case .projectSyncStop:
       return try JSONValue(
         encoding: try await scope.projectSync.stop(command.params(for: ProjectSyncStop.self).id))
+    case .projectSyncBackups:
+      return try JSONValue(
+        encoding: try await scope.projectSync.backups(command.params(for: ProjectSyncBackups.self)))
+    case .projectSyncHistory:
+      return try JSONValue(
+        encoding: try await scope.projectSync.history(command.params(for: ProjectSyncHistory.self)))
+    case .projectSyncRestore:
+      return try JSONValue(
+        encoding: try await scope.projectSync.restoreRevision(command.params(for: ProjectSyncRestore.self)))
     case .projectSyncStatus:
       _ = try command.params(for: ProjectSyncStatus.self)
       return try JSONValue(encoding: try await scope.projectSync.status())

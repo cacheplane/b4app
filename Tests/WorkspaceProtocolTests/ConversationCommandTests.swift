@@ -59,6 +59,30 @@ private func parse(_ json: String) throws -> ParsedCommand { try parseCommand(Da
     #expect(all == BackgroundTaskStop.Params(threadId: "t", all: true))
   }
 
+  @Test func projectSourceReadsNeedNoOperationButRestorePinsAnExactSnapshot() throws {
+    let id = UUID()
+    let digest = String(repeating: "a", count: 64)
+    let browse = try parse(
+      #"{"protocolVersion":1,"kind":"command","requestId":"r","method":"projectSync.backups","params":{}}"#)
+    #expect(browse.method == ProjectSyncBackups.method)
+    #expect(try browse.params(for: ProjectSyncBackups.self) == .init())
+    let history = try parse(
+      #"{"protocolVersion":1,"kind":"command","requestId":"r","method":"projectSync.history","params":{"id":"\#(id.uuidString)","before":9}}"#
+    )
+    #expect(history.method == ProjectSyncHistory.method)
+    #expect(try history.params(for: ProjectSyncHistory.self) == .init(id: id, before: 9))
+    let copy =
+      #"{"protocolVersion":1,"kind":"command","requestId":"r","method":"projectSync.restore","params":{"id":"\#(id.uuidString)","generation":7,"treeSha256":"\#(digest)","destination":"/work/copy"}}"#
+    #expect(throws: WorkspaceError.self) { try parse(copy) }
+    let restore = try parse(
+      copy.replacingOccurrences(of: #""kind":"command""#, with: #""kind":"command","operationId":"op""#))
+    #expect(restore.method == ProjectSyncRestore.method)
+    #expect(
+      try restore.params(for: ProjectSyncRestore.self)
+        == .init(
+          id: id, generation: 7, treeSha256: digest, destination: "/work/copy"))
+  }
+
   @Test func everyNewMethodDeclaresItsMutationFlag() {
     let mutations: Set<WorkspaceProtocol.Method> = [
       .connectionAdd, .connectionInspect, .connectionLogin, .threadCreate, .threadImport, .threadUpdate,
@@ -76,7 +100,7 @@ private func parse(_ json: String) throws -> ParsedCommand { try parseCommand(Da
       .accountDismissNotice,
       .accountAppleLinkFinish, .credentialRemove, .threadDelete, .viewSettingsSet, .backgroundTaskStop,
       .deploymentPack, .deploymentConfigure, .deploymentPrepare, .deploymentSubmit, .deploymentReconcile,
-      .deploymentCleanup, .projectSyncStart, .projectSyncStop,
+      .deploymentCleanup, .projectSyncStart, .projectSyncStop, .projectSyncRestore,
     ]
     for method in WorkspaceProtocol.Method.allCases {
       #expect(method.isMutation == mutations.contains(method), "\(method)")

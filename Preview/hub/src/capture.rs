@@ -75,16 +75,17 @@ pub(crate) fn tree(files: &[File]) -> String {
     format!("{:x}", hash.finalize())
 }
 
-impl Request {
-    pub fn validate(&mut self) -> Result<(), ApiError> {
-        if self.base_generation < 0 || self.files.len() > 1000 {
+impl File {
+    /// Recheck stored manifests by the same rules used to admit a new save.
+    pub fn inventory(files: &mut [Self], digest: &str) -> Result<BTreeMap<String, u32>, ApiError> {
+        if files.len() > 1000 {
             return Err(invalid());
         }
-        self.files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
         let mut sizes = BTreeMap::new();
         let mut keys = Vec::new();
         let mut total = 0;
-        for file in &self.files {
+        for file in files.iter() {
             if file.executable
                 || !path_allowed(&file.path)
                 || file.size > 2 * 1024 * 1024
@@ -94,7 +95,7 @@ impl Request {
                     .bytes()
                     .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
                 || sizes
-                    .insert(&file.sha256, file.size)
+                    .insert(file.sha256.clone(), file.size)
                     .is_some_and(|old| old != file.size)
             {
                 return Err(invalid());
@@ -132,12 +133,21 @@ impl Request {
         }
         if ["b4.config.ts", "package.json", "package-lock.json"]
             .iter()
-            .any(|path| !self.files.iter().any(|file| file.path == *path))
-            || tree(&self.files) != self.tree_sha256
+            .any(|path| !files.iter().any(|file| file.path == *path))
+            || tree(files) != digest
         {
             return Err(invalid());
         }
-        Ok(())
+        Ok(sizes)
+    }
+}
+
+impl Request {
+    pub fn validate(&mut self) -> Result<(), ApiError> {
+        if self.base_generation < 0 {
+            return Err(invalid());
+        }
+        File::inventory(&mut self.files, &self.tree_sha256).map(|_| ())
     }
 
     pub fn missing(&self, previous: &[File]) -> Result<BTreeMap<String, u32>, ApiError> {
@@ -185,16 +195,17 @@ impl Request {
                     return Err(invalid());
                 }
                 let bytes = STANDARD.decode(encoded).map_err(|_| invalid())?;
-                if bytes.len() != size
-                    || format!("{:x}", Sha256::digest(&bytes)) != sha
-                    || !source_allowed(&bytes)
-                {
+                if !valid_content(&bytes, size, &sha) {
                     return Err(invalid());
                 }
                 Ok((sha, bytes))
             })
             .collect()
     }
+}
+
+pub(crate) fn valid_content(bytes: &[u8], size: usize, sha: &str) -> bool {
+    bytes.len() == size && format!("{:x}", Sha256::digest(bytes)) == sha && source_allowed(bytes)
 }
 
 // A second guard against common accidental inclusions. The Mac checks before

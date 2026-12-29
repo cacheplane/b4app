@@ -1572,3 +1572,32 @@ func asyncQuestion(_ id: String) -> RuntimeRequest {
     ],
     createdAt: "2026-10-31T13:00:00Z", updatedAt: "2026-10-31T13:00:00Z")
 }
+
+extension MirrorTransportTests {
+  @Test func projectHistoryAndRestoreRemainOnTheMac() async throws {
+    for method in WorkspaceProtocol.Method.allCases where method.rawValue.hasPrefix("projectSync.") {
+      #expect(!MirrorTransport.served.contains(method))
+      #expect(MirrorTransport.relayed[method] == nil)
+    }
+    let client = WorkspaceClient(
+      transport: MirrorTransport(store: try MirrorStore.inMemory(), version: "0.2.0"))
+    _ = try await client.ready()
+    let id = UUID()
+    let browse = await #expect(throws: WorkspaceError.self) {
+      try await client.request(ProjectSyncBackups.self, .init())
+    }
+    #expect(browse?.code == .unsupportedCapability)
+    let read = await #expect(throws: WorkspaceError.self) {
+      try await client.request(ProjectSyncHistory.self, .init(id: id))
+    }
+    let copy = await #expect(throws: WorkspaceError.self) {
+      try await client.request(
+        ProjectSyncRestore.self,
+        .init(id: id, generation: 5, treeSha256: String(repeating: "a", count: 64), destination: "/copy"),
+        options: .init(operationId: "restore"))
+    }
+    #expect(read?.code == .unsupportedCapability)
+    #expect(copy?.code == .unsupportedCapability)
+    await client.close()
+  }
+}

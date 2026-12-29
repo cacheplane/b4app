@@ -9,7 +9,9 @@ scoped to the authenticated organization and owner. The first committed
 write binds it to one Mac registration and session. Replacing or revoking
 that registration, or ending the session, prevents new work under that
 binding. The pilot requires new enrollment under a fresh project ID if the
-session is replaced.
+session is replaced and the owner wants to resume writes. The owner's
+other active Mac sessions can still read history and download saved revisions
+while the project metadata exists.
 
 ## Save a revision
 
@@ -39,7 +41,7 @@ session is replaced.
    `"blobs":{"<content digest>":"<standard padded base64>"}`. Include exactly
    the missing contents, or an empty object when the server already has
    them. The server recomputes the missing set and checks every new file
-   before transferring bytes. The write-only object service accepts
+   before transferring bytes. The companion uses a write-only credential for
    immutable, checksum-bound PUTs under organization, owner, project and
    digest. It can acknowledge duplicates after confirming identical bytes.
    A timeout or rejection leaves the previous revision intact. Interrupted
@@ -84,6 +86,72 @@ permission. No credentials travel with the source manifest.
   for the current head. Sharing an ID between a commit and a pause in the
   same project returns HTTP 409 `project_conflict`. Pausing does not delete
   a hosted server or cancel a request already accepted by a provider.
+
+## Read history and restore a copy
+
+Any active Mac registration for the same owner in the same organization
+can find and read backups, including paused projects. The original writer
+still owns status, saves and pauses. These reads leave the head and preview
+queue unchanged and use `Cache-Control: no-store`. Unknown and other owners'
+project IDs return HTTP 404.
+
+**GET** `/v1/projects/backups` finds projects even if the original Mac is
+unavailable. The response contains `backups` and `nextAfter`. Each backup
+has a project UUID in `id` and its newest saved revision summary in `latest`,
+in the same format as an entry in `revisions` below. Use that UUID to read
+history or download a revision. Projects with no saves are omitted. An
+account with no saves receives `{"backups":[],"nextAfter":null}`.
+
+Each page contains up to 25 projects in ascending UUID byte order. When
+`nextAfter` is a UUID, pass it as `/backups?after=<uuid>` to fetch the next
+page, starting strictly after that UUID. A null cursor ends the list.
+Revoking a lost Mac keeps existing backups available to the owner's other
+Macs. Deleting the writer's device row removes the project metadata and
+ends recovery through this service.
+
+**GET** `/v1/projects/{projectId}/history` lists up to 25 committed revisions
+in descending generation order. Each revision appears once. Pause generations
+and repeated saves that left the head unchanged are absent. A project paused
+before its first save has an empty list. The server returns HTTP 200 with
+a page like this one.
+
+```json
+{
+  "revisions": [
+    {
+      "generation": 1,
+      "treeSha256": "<project tree digest>",
+      "createdAt": "2026-12-28T12:00:00Z",
+      "fileCount": 4,
+      "byteCount": 320,
+      "previewState": "disabled"
+    }
+  ],
+  "nextBefore": null
+}
+```
+
+When `nextBefore` is a number, pass that number in the next request as
+`/history?before=123`. This positive generation is an exclusive upper bound.
+A null cursor ends the list. `createdAt` is UTC in RFC 3339 format.
+`byteCount` counts each file, even when files share content.
+`previewState` reflects the revision's current job state or `disabled`
+when it has no job. History needs no object reads.
+
+**GET** `/v1/projects/{projectId}/revisions/{generation}` downloads one
+positive generation. Missing revisions and pauses return HTTP 404. HTTP 200
+includes `generation`, `treeSha256`, the full `files` array and a `blobs`
+object mapping each distinct digest to its standard padded base64 content,
+using the same fields as a commit. Check the inventory and digests again
+on the Mac before restoring to a new directory.
+
+The companion checks the stored inventory, reads each object with a
+dedicated credential and checks its length, digest and source content.
+It releases the database transaction during the transfer and rechecks
+the reader's registration, session, protocol and revision before returning
+source. Transfer time is limited to 15 seconds per object and 60 seconds
+in total. Disabled downloads, missing or invalid content and storage failures
+return HTTP 503 without partial source.
 
 ## Inventory and limits
 

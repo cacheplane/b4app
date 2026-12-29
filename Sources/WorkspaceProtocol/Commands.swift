@@ -39,6 +39,9 @@ public enum Method: String, Codable, Sendable, CaseIterable {
   case projectSyncStart = "projectSync.start"
   case projectSyncStop = "projectSync.stop"
   case projectSyncStatus = "projectSync.status"
+  case projectSyncBackups = "projectSync.backups"
+  case projectSyncHistory = "projectSync.history"
+  case projectSyncRestore = "projectSync.restore"
   case deploymentPack = "deployment.pack"
   case deploymentInspect = "deployment.inspect"
   case deploymentConfigure = "deployment.configure"
@@ -119,7 +122,7 @@ public enum Method: String, Codable, Sendable, CaseIterable {
       .accountDismissNotice,
       .accountAppleLinkFinish, .credentialRemove, .threadDelete, .viewSettingsSet,
       .backgroundTaskStop, .deploymentPack, .deploymentConfigure, .deploymentPrepare, .deploymentSubmit,
-      .deploymentReconcile, .deploymentCleanup, .projectSyncStart, .projectSyncStop:
+      .deploymentReconcile, .deploymentCleanup, .projectSyncStart, .projectSyncStop, .projectSyncRestore:
       return true
     case .systemPing, .diagnosticsRead, .connectionList, .connectionCatalog, .threadPreview, .threadDiscover,
       .threadList,
@@ -130,7 +133,8 @@ public enum Method: String, Codable, Sendable, CaseIterable {
       .usageRead, .accountStatus, .accountPasskeyBegin, .accountAppleStart, .accountIdentities,
       .accountDevices,
       .accountAddPasskeyBegin, .accountAppleLinkStart, .accountStepUpBegin, .accountStepUpAppleStart,
-      .viewSettingsGet, .deploymentInspect, .deploymentStatus, .deploymentList, .projectSyncStatus:
+      .viewSettingsGet, .deploymentInspect, .deploymentStatus, .deploymentList, .projectSyncStatus,
+      .projectSyncHistory, .projectSyncBackups:
       return false
     }
   }

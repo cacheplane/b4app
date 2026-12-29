@@ -6,7 +6,40 @@ package protocol ProjectSyncAPI: Sendable {
   func planProject(_ id: UUID, manifest: ProjectManifest) async throws -> ProjectMissing
   func commitProject(_ id: UUID, manifest: ProjectManifest) async throws -> ProjectHead
   func projectStatus(_ id: UUID) async throws -> ProjectHead
+  func projectBackups(after: UUID?) async throws -> ProjectBackupPage
+  func projectHistory(_ id: UUID, before: Int?) async throws -> ProjectHistoryPage
+  func projectRevision(_ id: UUID, generation: Int) async throws -> ProjectRevision
   func pauseProject(_ id: UUID, requestID: UUID) async throws -> ProjectHead
+}
+
+// The write-only pilot and older test clients have no read capability.
+extension ProjectSyncAPI {
+  package func projectBackups(after: UUID?) async throws -> ProjectBackupPage {
+    throw WorkspaceError(.unsupportedCapability, "Project backups are unavailable.")
+  }
+
+  package func projectHistory(_ id: UUID, before: Int?) async throws -> ProjectHistoryPage {
+    throw WorkspaceError(.unsupportedCapability, "Project history is unavailable.")
+  }
+
+  package func projectRevision(_ id: UUID, generation: Int) async throws -> ProjectRevision {
+    throw WorkspaceError(.unsupportedCapability, "Project restore is unavailable.")
+  }
+}
+
+/// Local to the authenticated Mac transport. Never forward file contents in a command response.
+package struct ProjectRevision: Decodable, Sendable {
+  package let generation: Int
+  package let treeSha256: String
+  package let files: [LangSmithPack.File]
+  package let blobs: [String: Data]
+
+  package init(generation: Int, treeSha256: String, files: [LangSmithPack.File], blobs: [String: Data]) {
+    self.generation = generation
+    self.treeSha256 = treeSha256
+    self.files = files
+    self.blobs = blobs
+  }
 }
 
 package struct ProjectManifest: Encodable, Sendable {
