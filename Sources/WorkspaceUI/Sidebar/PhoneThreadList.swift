@@ -192,9 +192,10 @@
           growths.rowsMove = true
         }
         .task(id: listMotion.moves) {
+          let move = listMotion.moves
           await listMotion.settle()
-          // Cancelled, another of these has begun for a newer move, or the list has gone.
-          if !Task.isCancelled { growths.rowsMove = false }
+          // The rows have moved again, which another of these waits for, or the list has gone.
+          if !Task.isCancelled, move == listMotion.moves { growths.rowsMove = false }
         }
         .onDisappear { growths.rowsMove = false }
     }

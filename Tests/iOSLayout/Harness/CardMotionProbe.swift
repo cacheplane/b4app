@@ -60,6 +60,16 @@ import UIKit
     }
   }
 
+  /// Takes the list past its first card, in one frame, and leaves it there with the second still on the screen.
+  func scrollPastTheFirstCard() {
+    guard let list, last.count > 1 else { return }
+    // Past what it may still grow by.
+    let past = last[1].lowerBound - list.convert(list.bounds.origin, to: nil).y + 50
+    list.contentInset.bottom += past
+    list.setContentOffset(
+      CGPoint(x: list.contentOffset.x, y: list.contentOffset.y + past), animated: false)
+  }
+
   func start() {
     guard link == nil else { return }
     link = CADisplayLink(target: self, selector: #selector(tick))

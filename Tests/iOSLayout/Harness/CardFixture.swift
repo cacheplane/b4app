@@ -241,13 +241,18 @@ nonisolated final class CountedTransport: LocalThreadTransport {
   /// The thread whose card next holds the main thread, and for how many seconds: as what it draws is laid out,
   /// before anything of it is on the screen.
   var drawsLate: (threadId: String, by: TimeInterval)?
+  /// When the main thread was stuck so in the very pass that began to hold the answers, on the clock of the log.
+  private(set) var heldLateAt: TimeInterval?
 
   func note(threadId: String, title: String, frame: CGRect, enabled: Bool) {
+    let index = buttons.firstIndex { $0.threadId == threadId && $0.title == title }
     if let late = drawsLate, late.threadId == threadId {
       drawsLate = nil
+      if !enabled, index.map({ buttons[$0].enabled }) == true {
+        heldLateAt = ProcessInfo.processInfo.systemUptime
+      }
       Thread.sleep(forTimeInterval: late.by)
     }
-    let index = buttons.firstIndex { $0.threadId == threadId && $0.title == title }
     guard !frame.isNull else {
       guard let index else { return }
       buttons.remove(at: index)
@@ -291,6 +296,7 @@ struct CardButtonMarks: View {
       }
       mark("fixture.card-button-log", probe.log.joined(separator: "\n"))
       mark("fixture.card-lowered", probe.loweredAt.map { "\(Int($0 * 1000))" } ?? "")
+      mark("fixture.card-held-late", probe.heldLateAt.map { "\(Int($0 * 1000))" } ?? "")
       // Counted outside the view's state, so read again every tenth of a second.
       TimelineView(.periodic(from: .now, by: 0.1)) { _ in mark("fixture.brief-reads", "\(briefs.total)") }
       mark("fixture.answers", "\(answers.total)")

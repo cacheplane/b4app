@@ -792,6 +792,10 @@ struct LayoutApp: App {
         motion.onceGrowing { raiseApproval(false) }
         mac.ask(long: true)
       }
+      listen("grow-then-scroll") {
+        motion.onceGrowing(motion.scrollPastTheFirstCard)
+        mac.ask(long: true)
+      }
       // The new card's growth, which waits for the rows, is given up while it is owed.
       for (name, giveUp) in [
         ("covered", { model.requestOpenThread("thread-4") }), ("gone", { mac.delete("thread-5") }),

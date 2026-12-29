@@ -374,8 +374,9 @@ final class AnswerHoldBox {
 }
 
 /// The cards that have yet to come to the height of what they say, and the phone's rows while they have yet to
-/// come to their places. Whoever adds one takes it away again when it has come there or never will: nothing
-/// else ends it, no clock either.
+/// come to their places. Whoever adds one takes it away again when it has come there or never will. No clock
+/// ends a card's; the rows' is given up two seconds after they should have been still (`ListRows`), so the
+/// answers come back whatever they do.
 @Observable final class OwedGrowths {
   @ObservationIgnored private var cards: Set<ObjectIdentifier> = []
   /// Whether the `List` moves its rows, or is about to.

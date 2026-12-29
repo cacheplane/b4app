@@ -129,19 +129,19 @@ final class CardAnswerLayoutTests: XCTestCase {
     XCTAssertEqual(notify_post("com.cacheplane.b4app.layout.\(name)"), 0)
   }
 
-  /// A change to a button of the approval's card as the harness wrote it down, with the app's own time: a
-  /// look at the app can take longer than the second a change holds the answers.
+  /// A change to a button of a card, the approval's unless another is asked for, as the harness wrote it down,
+  /// with the app's own time: a look at the app can take longer than the second a change holds the answers.
   private struct Change: Equatable {
     let at: Double
     let state: String
     let title: String
   }
 
-  @MainActor private func changes(_ app: XCUIApplication) -> [Change] {
+  @MainActor private func changes(_ app: XCUIApplication, of thread: String = "thread-1") -> [Change] {
     let log = app.descendants(matching: .any)["fixture.card-button-log"].firstMatch.value as? String ?? ""
     return log.split(separator: "\n").compactMap { line in
       let parts = line.split(separator: " ", maxSplits: 3)
-      guard parts.count == 4, parts[1] == "thread-1", let at = Double(parts[0]) else { return nil }
+      guard parts.count == 4, parts[1] == thread, let at = Double(parts[0]) else { return nil }
       return Change(at: at / 1000, state: String(parts[2]), title: String(parts[3]))
     }
   }
@@ -523,7 +523,7 @@ final class CardAnswerLayoutTests: XCTestCase {
 
   /// A card goes and the main thread is stuck as the rest are laid out: the rows close up that much later, after
   /// the second that holds the answers. No card owes a growth, and the answers wait for the rows all the same.
-  @MainActor func testRowsThatMoveLateHoldTheAnswers() {
+  @MainActor func testRowsThatMoveLateHoldTheAnswers() throws {
     let app = launch()
     waitForLiveAnswers(app)
     var mark = uptime
@@ -531,7 +531,12 @@ final class CardAnswerLayoutTests: XCTestCase {
     XCTAssertEqual(motion(app, since: mark).frames.last?.cards.count, 4, "The second approval is not a card")
     mark = uptime
     post("lower-drawn-late")
-    XCTAssertEqual(motion(app, since: mark).frames.last?.cards.count, 3, "The card did not go")
+    let motion = motion(app, since: mark)
+    XCTAssertEqual(motion.frames.last?.cards.count, 3, "The card did not go")
+    // Without these two the rows would have moved within the second, and nothing would have been tested.
+    let held = try time("fixture.card-held-late", in: app)
+    XCTAssertGreaterThan(held, mark, "The main thread was not stuck in the pass that held the answers")
+    XCTAssertGreaterThan(motion.end - held, 1, "The rows were still before the second was over")
   }
 
   /// A new card arrives while another grows: that one stays as it is until the rows have moved, when a
@@ -591,6 +596,27 @@ final class CardAnswerLayoutTests: XCTestCase {
       for gap in motion.gaps.suffix(2) { XCTAssertEqual(gap, 10, accuracy: 1, change) }
       app.terminate()
     }
+  }
+
+  /// A card scrolled away in the middle of its growth, and left there, holds nothing: the answers of the card
+  /// after it come back.
+  @MainActor func testACardScrolledAwayAsItGrowsHoldsNothing() throws {
+    for _ in 0..<5 {
+      let app = launch()
+      waitForLiveAnswers(app)
+      let mark = uptime
+      post("grow-then-scroll")
+      wait("The next card's answers were not held, or did not come back") {
+        let next = changes(app, of: "thread-2").filter { $0.at > mark }
+        return next.contains { $0.state == "disabled" } && next.last?.state == "enabled"
+      }
+      let own = changes(app).last { $0.title == "Allow once" }
+      XCTAssertEqual(own?.state, "gone", "The card did not leave the screen, or came back")
+      // A slow app can draw the growth's end before the frame that scrolls: the card then owed nothing any more.
+      let left = motion(app, after: mark).frames.last { $0.cards.count == 3 }?.height ?? 224
+      if left < 223 { return }
+    }
+    throw XCTSkip("The app drew no frame in the middle of the growth")
   }
 
   @MainActor func testACardGrowsAtOnceUnderReduceMotion() {
