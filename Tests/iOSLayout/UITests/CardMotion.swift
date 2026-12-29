@@ -93,13 +93,15 @@ struct CardMotion {
     return part
   }
 
-  /// Only what followed once the first card had come to its place: the rows have moved.
+  /// The inserted card can settle before the row it pushed down. Start when both the inserted card
+  /// and the growing card's top have arrived. Keep every subsequent frame, including any jump below it.
   var afterTheRows: CardMotion {
-    let place = frames.last?.cards.first
+    guard let final = frames.last, final.cards.count >= 2 else { return self }
     let settled = frames.firstIndex { frame in
-      frame.cards.count == frames.last?.cards.count
-        && abs((frame.cards.first?.lowerBound ?? 0) - (place?.lowerBound ?? 0)) < 0.5
-        && abs((frame.cards.first?.upperBound ?? 0) - (place?.upperBound ?? 0)) < 0.5
+      frame.cards.count == final.cards.count
+        && abs(frame.cards[0].lowerBound - final.cards[0].lowerBound) < 0.5
+        && abs(frame.cards[0].upperBound - final.cards[0].upperBound) < 0.5
+        && abs(frame.cards[1].lowerBound - final.cards[1].lowerBound) < 0.5
     }
     var part = self
     part.frames = Array(frames.dropFirst(settled ?? 0))
@@ -117,7 +119,7 @@ struct CardMotion {
   /// negative one).
   /// A frame may take it 14 pt. One the app was late with may take it as far as the easing goes in that
   /// long, and says nothing once that is most of the way.
-  func look(ofCard index: Int = 1, growth: Double) -> Look {
+  func look(ofCard index: Int = 1, growth: Double, duration: TimeInterval = CardMotion.duration) -> Look {
     let tops = frames.map { $0.cards.count > index ? $0.cards[index].lowerBound : .nan }
     guard let from = tops.first, let to = tops.last, abs(to - from - growth) < 1 else {
       return .jumped("The next card went from \(tops.first ?? .nan) to \(tops.last ?? .nan)")
@@ -125,7 +127,7 @@ struct CardMotion {
     var late = false
     for (index, frame) in frames.enumerated().dropFirst() {
       let step = abs(tops[index] - tops[index - 1])
-      let share = Self.eased(frame.since / Self.duration)
+      let share = Self.eased(frame.since / duration)
       if step > max(14, abs(growth) * share + 1) {
         return .jumped("A step of \(step) pt \(Int(frame.since * 1000)) ms after the frame before the last")
       }

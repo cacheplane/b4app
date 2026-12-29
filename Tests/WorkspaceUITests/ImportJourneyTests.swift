@@ -54,6 +54,82 @@
       await h.stop()
     }
 
+    /// Claude's account is asked for twice around a read, 2.2 s each time here. Its preview is still being read when
+    /// another session is chosen, and that one's comes all the same.
+    @Test func aSessionChosenWhileAnotherIsReadHasItsPreview() async throws {
+      let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: home) }
+      let projects = home.appendingPathComponent("projects")
+      let cwd = home.appendingPathComponent("work")
+      let dir = projects.appendingPathComponent("fixture")
+      for url in [dir, cwd] {
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+      }
+      let id = UUID().uuidString.lowercased()
+      var lines = Data()
+      for (role, text) in [("user", "Check layouts"), ("assistant", "The layout is ready")] {
+        let user = role == "user"
+        let content: JSONValue = user ? .string(text) : [["type": "text", "text": .string(text)]]
+        let row: JSONValue = [
+          "sessionId": .string(id), "cwd": .string(cwd.path), "type": .string(role), "uuid": .string(role),
+          "parentUuid": user ? .null : "user", "message": ["role": .string(role), "content": content],
+        ]
+        lines.append(try JSONCoding.encoder.encode(row))
+        lines.append(10)
+      }
+      try lines.write(to: dir.appendingPathComponent(id + ".jsonl"))
+      let h = try await ModelHarness.start(extraEnvironment: [
+        "FAKE_CODEX_CWD": cwd.path, "FAKE_CLAUDE_PROJECTS": projects.path,
+        "FAKE_CLAUDE_SLOW_AUTH_FILE": home.appendingPathComponent("slow").path,
+      ])
+      do {
+        let socket = h.coordinator.paths.socketPath
+        let model = h.model
+        model.sideTransportProvider = { try await UnixSocketTransport.connect(path: socket) }
+        let second = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+          .appendingPathComponent("ClaudeAdapterTests/Fixtures/fake-claude.py").path
+        _ = try #require(await model.addConnection(kind: .codex, label: "First", executablePath: fakeCodex))
+        _ = try #require(await model.addConnection(kind: .claude, label: "Second", executablePath: second))
+        model.importPresenter = UUID()
+        _ = await model.run(.importSession, target: .workspace)
+        let browser = try #require(model.importBrowser)
+        let screen = HostedScreen(ImportSheet(browser: browser), size: CGSize(width: 1040, height: 680))
+        defer { screen.close() }
+        func press(_ suffix: String) async throws {
+          let id = "sessionImport." + suffix
+          try await screen.until(id) { screen.has(id) }
+          let control = try #require(screen.element(id))
+          try #require(control.object.accessibilityPerformPress?() == true)
+        }
+        try await press("show")
+        try await waitUntil("both providers", timeout: .seconds(20)) {
+          browser.scans.count == 2 && !browser.scans.values.contains(.loading)
+        }
+        try await press("codex")
+        try await waitUntil("a first preview", timeout: .seconds(20)) {
+          browser.selected?.source.kind == .codex && browser.preview != nil
+        }
+        try Data().write(to: home.appendingPathComponent("slow"))
+        try await press("claude")
+        let sessions = try #require(h.coordinator.accounts.current).sessions
+        let deadline = ContinuousClock.now + .seconds(20)
+        while await sessions.preview == nil {
+          try #require(ContinuousClock.now < deadline)
+          try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(browser.selected?.source.kind == .claude && browser.preview == nil)
+        try await press("codex")
+        try await waitUntil("the other preview", timeout: .seconds(20)) {
+          browser.selected?.source.kind == .codex && browser.preview != nil
+        }
+        #expect(browser.preview == PreviewText.pair("earlier question", "earlier answer"))
+      } catch {
+        await h.stop()
+        throw error
+      }
+      await h.stop()
+    }
+
     private func journey(_ model: WorkspaceModel, projects: Bool, expected: String) async throws {
       _ = await model.run(.importSession, target: .workspace)
       let browser = try #require(model.importBrowser)

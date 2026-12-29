@@ -16,7 +16,7 @@ final class CardAnswerLayoutTests: XCTestCase {
 
   @MainActor private func launch(
     answer: String? = nil, notice: String = "healthy", textSize: String? = nil, reduceMotion: Bool = false,
-    catchUp: Int? = nil
+    catchUp: Int? = nil, growthDuration: TimeInterval = CardMotion.duration
   ) -> XCUIApplication {
     continueAfterFailure = false
     if XCUIDevice.shared.orientation.isLandscape { XCUIDevice.shared.orientation = .portrait }
@@ -25,6 +25,9 @@ final class CardAnswerLayoutTests: XCTestCase {
     if let answer { app.launchEnvironment["LAYOUT_ANSWER"] = answer }
     if reduceMotion { app.launchEnvironment["LAYOUT_REDUCE_MOTION"] = "1" }
     if let catchUp { app.launchEnvironment["LAYOUT_CATCH_UP"] = "\(catchUp)" }
+    if growthDuration != CardMotion.duration {
+      app.launchEnvironment["LAYOUT_CARD_GROWTH"] = "\(growthDuration)"
+    }
     if let textSize { app.launchArguments += ["-UIPreferredContentSizeCategoryName", textSize] }
     app.launch()
     XCTAssertTrue(card(app, Self.approve).appears(within: 60), "The approval's card is not shown")
@@ -474,31 +477,30 @@ final class CardAnswerLayoutTests: XCTestCase {
   }
 
   /// A `List` takes a row's new height in one frame, and what is under the card would jump by it.
+  // Try the real animation first. On a slow Simulator a single frame can take longer than the whole
+  // growth. Stretch only the growth on the next launch and judge each step against the slower curve.
+  private let growthDurations = [CardMotion.duration, 3.2, 6.4]
+
   @MainActor func testACardGrowsSmoothly() throws {
-    let app = launch()
-    waitForLiveAnswers(app)
-    for (change, back, growth) in [("grow-ask", "shrink-ask", 40.0), ("shrink-ask", "grow-ask", -40.0)] {
-      var look = CardMotion.Look.unseen
-      // A loaded Mac can miss the frames that tell easing from a jump: the change is then made again.
-      for attempt in 0..<5 where look == .unseen {
-        if attempt > 0 {
-          let mark = uptime
-          post(back)
-          _ = motion(app, since: mark)
-        }
+    attempts: for duration in growthDurations {
+      let app = launch(growthDuration: duration)
+      waitForLiveAnswers(app)
+      for (change, growth) in [("grow-ask", 40.0), ("shrink-ask", -40.0)] {
         let owed = owedGrowths(app)
         let mark = uptime
         post(change)
         let motion = motion(app, since: mark)
         XCTAssertGreaterThan(owedGrowths(app), owed, "\(change): the card was not to ease")
-        look = motion.look(growth: growth)
-        if case .jumped(let how) = look { XCTFail("\(change): \(how)") }
         for gap in motion.gaps { XCTAssertEqual(gap, 10, accuracy: 1, "\(change): the space under a card") }
+        switch motion.look(growth: growth, duration: duration) {
+        case .eased: break
+        case .jumped(let how): return XCTFail("\(change): \(how)")
+        case .unseen: continue attempts
+        }
       }
-      if look == .unseen {
-        throw XCTSkip("\(change): the app drew too few frames to tell easing from a jump")
-      }
+      return
     }
+    throw XCTSkip("The app drew too few frames to tell easing from a jump")
   }
 
   /// A new card's brief comes while the `List` still moves its rows, when it takes no height from one: the
@@ -542,6 +544,21 @@ final class CardAnswerLayoutTests: XCTestCase {
     XCTAssertEqual(motion.space ?? 0, 10, accuracy: 1, "The space under the card")
   }
 
+  /// The inserted card reached its place while the next row still had 9 pt to travel. That move is
+  /// part of the insertion. A jump under the growing card after the insertion must still fail.
+  func testTheInsertedCardCanSettleBeforeTheGrowingRow() {
+    let log = """
+      0 16 33 held 202:328 347:525 545:671 681:807
+      80 16 33 held 202:328 338:517 527:653 663:789
+      96 16 33 held 202:328 338:542 552:678 688:814
+      """
+    let rest = CardMotion(log: log, after: 0).afterTheRows
+    XCTAssertEqual(rest.way(ofCard: 2), 25)
+    guard case .jumped = rest.look(ofCard: 2, growth: 25) else {
+      return XCTFail("The step after the rows settled was missed")
+    }
+  }
+
   /// A card goes and the main thread is stuck as the rest are laid out: the rows close up that much later, after
   /// the second that holds the answers. No card owes a growth, and the answers wait for the rows all the same.
   @MainActor func testRowsThatMoveLateHoldTheAnswers() throws {
@@ -563,8 +580,9 @@ final class CardAnswerLayoutTests: XCTestCase {
   /// A new card arrives while another grows: that one stays as it is until the rows have moved, when a
   /// `List` takes no height from it, then grows on.
   @MainActor func testACardThatIsGrowingWaitsForANewOne() throws {
-    for _ in 0..<5 {
-      let app = launch()
+    var details: [String] = []
+    for duration in growthDurations {
+      let app = launch(growthDuration: duration)
       waitForLiveAnswers(app)
       let mark = uptime
       post("grow-then-raise")
@@ -573,12 +591,18 @@ final class CardAnswerLayoutTests: XCTestCase {
       for gap in motion.gaps.suffix(3) { XCTAssertEqual(gap, 10, accuracy: 1, "The space under a card") }
       // Growing on while the rows move, it would be drawn over the next card, which would then jump.
       let rest = motion.afterTheRows
-      let look = rest.look(ofCard: 2, growth: rest.way(ofCard: 2))
-      if case .jumped(let how) = look { XCTFail(how) }
+      let look = rest.look(ofCard: 2, growth: rest.way(ofCard: 2), duration: duration)
+      if case .jumped(let how) = look {
+        let trace = rest.frames.prefix(12).map { frame in
+          "\(frame.since): \(frame.cards.map { Int($0.lowerBound) }) \(frame.heights.map(Int.init))"
+        }
+        return XCTFail("\(duration)s: \(how) \(trace)")
+      }
       // With little left to grow there was no jump to see: a late frame let the new card in too late.
+      details.append("\(duration)s: \(look), \(rest.way(ofCard: 2)) pt, \(rest.frames.count) frames")
       if look == .eased, rest.way(ofCard: 2) > 14 { return }
     }
-    throw XCTSkip("The app drew too few frames, or let the new card in too late")
+    throw XCTSkip("The app drew too few frames, or let the new card in too late: \(details)")
   }
 
   /// A growth that waits for the rows and never comes leaves no answer held, and moves nothing under one

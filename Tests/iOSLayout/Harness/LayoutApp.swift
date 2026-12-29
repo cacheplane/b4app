@@ -583,6 +583,7 @@ struct LayoutApp: App {
           }
         }
         .catchesUpForLonger()
+        .slowerCardGrowth()
         .overlay(alignment: .bottomTrailing) {
           if screen.hasPrefix("notification") || screen == "protocol-tabs", !notificationSynced {
             VStack {

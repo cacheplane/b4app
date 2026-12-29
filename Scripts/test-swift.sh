@@ -16,11 +16,13 @@ usage() {
 # The coordinator preview also needs to run outside the PostgreSQL-heavy batch.
 # The sidebar's synchronous press loop can occupy the main thread for the entire
 # deadline of a concurrent phone list test. Keep it in the bounded batch too.
-# The Mac thread's card is followed frame by frame as it moves, which needs its turns of the main thread.
-discovery='^(CodexAdapterTests|ClaudeAdapterTests)\..*Session(Discovery|Preview)Tests|^WorkspaceUITests\.(ImportJourneyTests|SessionBrowserTests|MirrorModelTests|SidebarActionsTests|ThreadCardViewTests)|^CoordinatorTests\.SessionDiscoveryTests'
+discovery='^(CodexAdapterTests|ClaudeAdapterTests)\..*Session(Discovery|Preview)Tests|^WorkspaceUITests\.(ImportJourneyTests|SessionBrowserTests|MirrorModelTests|SidebarActionsTests)|^CoordinatorTests\.SessionDiscoveryTests'
 
+# These tests follow the Mac card frame by frame. Even the bounded discovery
+# batch kept its main thread busy for an entire animation on a hosted Mac.
+motion='^WorkspaceUITests\.ThreadCardViewTests/'
 database='^(WorkspaceStorageTests|CoordinatorTests)\.'
-already_run="$database|$discovery"
+already_run="$database|$discovery|$motion"
 
 if [[ $# == 1 && $1 == --ci ]]; then
   status=0
@@ -28,6 +30,8 @@ if [[ $# == 1 && $1 == --ci ]]; then
     swift test --skip-build --filter "$database" --skip "$discovery" || status=1
   SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=4 \
     swift test --skip-build --filter "$discovery" || status=1
+  SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=1 \
+    swift test --skip-build --filter "$motion" || status=1
   swift test --skip-build --skip "$already_run" || status=1
   B4APP_TIMING=1 swift test --skip-build --filter 'ParserTimingTests|CodeColouringTimingTests' || status=1
   exit "$status"
@@ -44,4 +48,5 @@ fi
 # Build once. Stop on a failed build or batch, so a stale binary never runs.
 swift test -j "$jobs" --filter "$database" --skip "$discovery"
 swift test --skip-build --filter "$discovery"
+SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=1 swift test --skip-build --filter "$motion"
 swift test --skip-build --skip "$already_run"
