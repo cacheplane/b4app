@@ -1,7 +1,7 @@
 import Foundation
 
 /// The sun's day around a moment, where the time zone's main city is (`ZoneCities`): good to a few minutes there
-/// by the usual sunrise equation, and an hour or so out at a zone's far edge.
+/// by the usual sunrise equation, an hour or so out at the edge of most zones and three in the widest.
 nonisolated struct SunDay {
   /// The solar noon nearest the moment.
   var noon: Date

@@ -12,7 +12,8 @@ to right with the sun. Dark appearance only, on the Mac and a full-width iPad, o
 ## Decided
 
 - **Sunrise and sunset** are worked out on the device from the date and the time zone's main city. No location prompt,
-  no request, nothing stored. They can be an hour or so out for someone far from that city, which the owner accepted.
+  no request, nothing stored. They can be an hour or so out for someone far from that city, which the owner accepted,
+  and about three in the widest zones (China's).
 - **Colours:** violet at night, pink before sunrise, amber at sunrise, pale gold after it, a cool near-white by day,
   gold again, pink and orange at sunset, violet dusk. They keep off the cards' blue (asks) and red (failed).
 - **The bright spot** goes from a fifth to four fifths of the width between sunrise and sunset. At night it is in the
