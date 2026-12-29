@@ -2,12 +2,6 @@
 
 States: `implemented` (code exists), `fixture-tested` (covered by tests with fixtures or fake executables), `live-tested` (exercised on the target Mac against the real runtime), `blocked` (needs an external action, named). Never mark a mocked path as live.
 
-## Codex authentication modes (2026-12-29)
-
-Implemented local ChatGPT and explicit API account selection with fixture
-coverage for the adapter and coordinator. B4 OAuth is blocked pending
-OpenAI authorization. Live API inference remains unverified.
-
 ## Agent Protocol tool rows and thread creation (2026-12-28)
 
 The CLI omits the local folder for server threads. The Mac syncs tool names
@@ -216,6 +210,12 @@ Manual verification runs archive explicitly recorded native IDs with `Scripts/ar
 - [x] Window close without duplicating or cancelling a turn. Window close keeps the coordinator alive (`implemented`); turn dedupe by `operationId` `fixture-tested`; a second send during a running Codex or Claude Code turn no longer refuses but joins it (D-277, `SteerTests`, live in `docs/verification/2026-12-11-send-during-turn-live.md`), and `turn_active` still refuses a send while a turn is submitting, stopping or reconciling.
 
 Exit gate status: closed. (1) A real `item/commandExecution/requestApproval` was answered live on 2026-10-31 (`docs/verification/2026-10-31-m3-b4-local-and-remote-conversation.md`, "Live Codex approval") and again on 2026-12-11. (2) The packaged Finder launch passed live in M6 (`docs/verification/2026-10-31-m6-package-and-accept.md`, A01).
+
+### Codex authentication modes (2026-12-29)
+
+Implemented local ChatGPT and explicit API account selection with fixture
+coverage for the adapter and coordinator. B4 OAuth is blocked pending
+OpenAI authorization. Live API inference remains unverified.
 
 ## M2: Claude Code
 

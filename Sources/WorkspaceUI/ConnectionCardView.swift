@@ -192,11 +192,13 @@ struct ConnectionCardView: View {
         Button("Check") { Task { await model.checkConnection(id: connection.id) } }
       }
       Button("Edit…", action: edit)
-      if connection.kind == .codex || connection.kind == .claude, connection.authStatus != .authenticated,
-        !ConnectionSummary.usesCodexAPI(connection)
-      {
-        Button(connection.kind == .codex ? "Sign in with ChatGPT…" : "Sign in to Claude…") {
-          Task { await model.login(connectionId: connection.id) }
+      if connection.kind == .codex || connection.kind == .claude, connection.authStatus != .authenticated {
+        if ConnectionSummary.usesCodexAPI(connection) {
+          Text("Check the API key login in Codex.")
+        } else {
+          Button(connection.kind == .codex ? "Sign in with ChatGPT…" : "Sign in to Claude…") {
+            Task { await model.login(connectionId: connection.id) }
+          }
         }
       }
     } label: {

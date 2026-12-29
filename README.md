@@ -150,13 +150,7 @@ Nothing in either app is reachable until someone signs in. "Continue with a pass
 - **CLI.** `agent-workspace account status [--json]` and `agent-workspace account logout [--stop-work]`. While nobody is signed in, every thread, turn, environment, draft, server, and hub command prints "Nobody is signed in. Sign in from the Agent Workspace app." and exits 4. Signed out, `agent-workspace hub join <url>` signs in with an enrollment code, the operator's path for a hub with sign-up closed.
 - **"Continue with Apple" shows no page, or a passkey sheet says "That didn't work", on the Mac.** If the sign-in screen shows "Sign-in couldn't open: macOS has N other copies of this app registered", or Console (`SafariLaunchAgent` for Apple, `swcd` for passkeys) shows "Application with identifier <team>.com.cacheplane.b4app[.beta|.local] is not associated with domain b4.run" (or `test.b4.run`, `local.b4.run`) while `https://app-site-association.cdn-apple.com/a/v1/<domain>` lists the app, macOS has the bundle id registered from more than one copy. Xcode registers every build it makes: `package.sh`'s Release intermediate under `.build/DerivedData` in every checkout and worktree (now unregistered by the script itself), the Debug builds under `~/Library/Developer/Xcode/DerivedData` (the local flavour), other checkouts' `dist/`, and scratch copies, none with the team and the associated domain, and the daemon that checks the association can pick any of them; Apple's https callback then ends like a closed window and the passkey sheet fails with 1004. Run `./Scripts/fix-app-registrations.sh` from the checkout whose `dist/` you run: it lists every registration of the three flavours' bundle ids outside that `dist/`; `--apply` unregisters them (paths that no longer exist too), registers the apps in `dist/` again, and leaves a running copy alone until you quit it. `--keep <path>` (repeatable) keeps another app, or the apps in a directory, as well: an app installed in `/Applications` beside the checkout's `dist/`. Then open the app again. (`lsregister -dump`, with `lsregister` from `/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/`, is what it reads.)
 
-### First sign-in to Codex and Claude
-
-- Codex (local build and loopback hub only for ChatGPT sign-in): install the Codex CLI (`brew install --cask codex`), then under Connections add a Codex connection and press "Sign in with ChatGPT"; the official browser flow runs and the connection shows the account it is signed in as. Or from a terminal: `agent-workspace connection add --kind codex` and `agent-workspace connection login codex`.
-- Claude Code: install the `claude` executable, then add a Claude connection and press "Sign in to Claude" (or run `claude auth login` in a terminal). Plan allowances apply; the app never switches to API-key billing on its own.
-- Nothing is typed into this app: both runtimes keep their own credentials.
-
-#### Codex authentication and billing
+### Codex authentication and billing
 
 Set `B4APP_CODEX_AUTH` in the **Mac coordinator's** environment before it
 starts. Restart the coordinator after a change, then check the connection.
@@ -180,6 +174,12 @@ does not change that coordinator. The choice applies to all its Codex connection
 Existing workspace history is retained. A thread linked to a ChatGPT
 account cannot continue on API billing. See the
 [App Server authentication guidance](https://learn.chatgpt.com/docs/app-server#auth-endpoints).
+
+### First sign-in to Codex and Claude
+
+- Codex (local build and loopback hub only for ChatGPT sign-in): install the Codex CLI (`brew install --cask codex`), then under Connections add a Codex connection and press "Sign in with ChatGPT"; the official browser flow runs and the connection shows the account it is signed in as. Or from a terminal: `agent-workspace connection add --kind codex` and `agent-workspace connection login codex`.
+- Claude Code: install the `claude` executable, then add a Claude connection and press "Sign in to Claude" (or run `claude auth login` in a terminal). Plan allowances apply; the app never switches to API-key billing on its own.
+- Nothing is typed into this app: both runtimes keep their own credentials.
 
 ### B4 environment setup
 
