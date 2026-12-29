@@ -137,7 +137,9 @@ public enum CoordinatorLauncher {
     if let client = await tryConnect(socketPath: paths.socketPath) {
       return Result(client: client, spawned: false)
     }
-    if connectOnly {
+    // The private beta always hosts its own coordinator in-process. Do not fall back to an
+    // installed app or a helper from a development checkout.
+    if connectOnly || Flavor.resolve(environment: env, executableURL: Bundle.main.executableURL) == .hosted {
       throw WorkspaceError(.endpointUnavailable, "No coordinator is listening at \(paths.socketPath).")
     }
     guard let executable = executablePath ?? self.executablePath(environment: env) else {

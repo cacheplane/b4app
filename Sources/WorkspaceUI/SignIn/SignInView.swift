@@ -40,6 +40,13 @@ struct SignInContent: Equatable {
     if case .signedOut(let line?) = model.accountState {
       reason = ScreenElement(id: "signIn.reason", text: line)
     }
+    if configuration.enrollmentOnly {
+      title.text = "Connect this Mac"
+      intro.text = "With the private tunnel open, run Preview/hosted/mac.sh join in Terminal."
+      newHere.text = "Enter the one-time code at the hidden prompt. Keep this window open."
+      badge = configuration.badge.map { ScreenElement(id: "signIn.badge", text: $0) }
+      return
+    }
     if let question = progress.confirmation {
       confirmation = ScreenElement(id: "signIn.confirmation", text: question)
       createAccount = ScreenElement(id: "signIn.createAccount", text: SignInCopy.createAccount)

@@ -670,8 +670,31 @@ private func sha256Hex(_ text: String) -> String {
 
   // MARK: Flavours
 
+  @Test func hostedMacExplainsEnrollmentWithoutAppleOrPasskeys() async throws {
+    let flavor = Flavor.hosted
+    let configuration = SignInConfiguration(
+      siteDomain: flavor.siteDomain, appleSignIn: false, badge: flavor.badge, enrollmentOnly: true)
+    let model = try await mac(signedOut, transport: ScriptedTransport(), configuration: configuration)
+    let content = SignInContent(model: model)
+    #expect(content.apple == nil && content.passkey == nil && content.terms == nil)
+    #expect(content.intro.text.contains("mac.sh join"))
+    #expect(content.badge?.text == "Private hosted beta")
+    #expect(!AccountSettingsContent(model: model).showsSignInMethods)
+    await model.disconnect()
+
+    let transport = ScriptedTransport()
+    let profile = try await mac(onboarding(), transport: transport, configuration: configuration)
+    transport.script(.accountCompleteProfile, [try status(signedIn)])
+    await profile.completeProfile(fullName: "Test Mac")
+    #expect(profile.accountState == .signedIn)
+    #expect(!profile.showAddPhone)
+    await profile.disconnect()
+  }
+
   @Test func thePhoneFlavourAgreesWithTheMacs() {
-    for flavor in Flavor.allCases {
+    let sharedFlavors = Flavor.allCases.filter { $0 != .hosted }
+    #expect(PhoneFlavor(rawValue: Flavor.hosted.rawValue) == nil)
+    for flavor in sharedFlavors {
       let phone = PhoneFlavor(rawValue: flavor.rawValue)
       #expect(phone?.hubURL == flavor.hubURL)
       #expect(phone?.siteDomain == flavor.siteDomain)
@@ -680,7 +703,7 @@ private func sha256Hex(_ text: String) -> String {
       #expect(phone?.urlScheme == flavor.urlScheme)
       #expect(phone?.dirSuffix == flavor.dirSuffix)
     }
-    #expect(PhoneFlavor.allCases.count == Flavor.allCases.count)
+    #expect(PhoneFlavor.allCases.count == sharedFlavors.count)
   }
 
   @Test func theNoncesAreHashedAndNeverPrinted() {

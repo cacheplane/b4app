@@ -176,7 +176,7 @@ public actor HubSync {
     self.secretStore = secretStore
     self.eventLog = eventLog
     self.makeAPI = makeAPI
-    self.makeLink = makeLink
+    self.makeLink = flavor == .hosted ? nil : makeLink
     self.onUnauthorized = onUnauthorized
     self.currentAccount = currentAccount
     self.pairing = pairing
@@ -346,7 +346,7 @@ public actor HubSync {
     started = true
     do {
       if let link = try database.hubLink() {
-        if let url = URL(string: link.url), let ref = SecretRef(rawValue: link.tokenRef) {
+        if let url = try? flavor.checkedHub(link.url), let ref = SecretRef(rawValue: link.tokenRef) {
           database.deviceId = link.deviceId
           let origin = makeConfiguredClient(baseURL: url, reference: ref)
           try installConfiguredClient(origin)
@@ -467,7 +467,7 @@ public actor HubSync {
 
   public func join(url: String, code: String, deviceName: String) async throws -> HubStatus.Result {
     guard !closed else { throw WorkspaceError(.signedOut, AccountManager.signedOutMessage) }
-    let base = try HubURL.validate(url)
+    let base = try flavor.checkedHub(url)
     let linked = try database.hubLink() != nil
     if joining || linked {
       throw WorkspaceError(
@@ -551,6 +551,9 @@ public actor HubSync {
   /// nowhere else. The result carries the site's pairing link only when this Mac is joined to its
   /// flavour's hub: the link names no hub, so on any other it would send the phone to the wrong one.
   public func pair() async throws -> HubPair.Result {
+    guard flavor != .hosted else {
+      throw WorkspaceError(.unsupportedCapability, "Phone pairing is unavailable in the private Mac beta.")
+    }
     guard let api, let baseURL, try database.hubLink() != nil else {
       throw WorkspaceError(.protocolInvalid, "Join a hub first")
     }
@@ -596,7 +599,8 @@ public actor HubSync {
   public func keepAwakeHeld() -> Bool { keepAwake.isHeld }
 
   private func keepAwakeEnabled() throws -> Bool {
-    try database.settings(key: Self.keepAwakeKey)?.boolValue ?? true
+    if flavor == .hosted { return false }
+    return try database.settings(key: Self.keepAwakeKey)?.boolValue ?? true
   }
 
   /// Holds the assertion exactly while the preference is on and this Mac is joined. A preference that

@@ -125,6 +125,63 @@ final class TokenSequence: @unchecked Sendable {
     return Dictionary(uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value ?? "") })
   }
 
+  @Test func hostedMacChecksTheTunnelBeforeEnrollmentAndEveryAuthenticatedRequest() async throws {
+    let host = "127.0.0.1"
+    let session = StubProtocol.session()
+    defer { session.invalidateAndCancel(); StubProtocol.unregister(host: host) }
+    let recorder = Recorder()
+    let reads = Counter()
+    let api = HTTPHubAPI(
+      baseURL: HubURL.hostedBeta,
+      token: {
+        reads.increment()
+        return "fixture"
+      }, session: session)
+    let enrollment = EnrollRequest(code: "BCDF2345", deviceName: "Test Mac", platform: "macos")
+    StubProtocol.register(host: host) { captured in
+      recorder.add(captured)
+      // Enrollment has no token. The subsequent /me must probe after the Keychain returns.
+      #expect(reads.value == recorder.all.count - 1)
+      return .json(200, "unrelated local listener")
+    }
+    await #expect(throws: HubError.self) { try await api.enroll(enrollment) }
+    await #expect(throws: HubError.self) { try await api.me() }
+    #expect(recorder.all.map { $0.request.url?.path } == ["/hosted-beta", "/hosted-beta"])
+    #expect(recorder.all.allSatisfy { $0.request.value(forHTTPHeaderField: "Authorization") == nil })
+    #expect(recorder.all.allSatisfy { $0.body.isEmpty })
+
+    StubProtocol.register(host: host) { captured in
+      recorder.add(captured)
+      if captured.request.url?.path == "/hosted-beta" { return .json(200, "b4-isolated-preview-v1\n") }
+      return .json(
+        200,
+        #"{"ok":true,"migrations":"current","relay":"ok","instances":"ok","minClientProtocol":1,"supportedClientProtocol":2}"#
+      )
+    }
+    await #expect(throws: HubError.self) { try await api.enroll(enrollment) }
+    #expect(recorder.all.last?.request.url?.path == "/readyz")
+    #expect(recorder.all.allSatisfy { $0.body.isEmpty })
+
+    StubProtocol.register(host: host) { captured in
+      recorder.add(captured)
+      switch captured.request.url?.path {
+      case "/hosted-beta": return .json(200, "b4-isolated-preview-v1")
+      case "/readyz":
+        return .json(
+          200,
+          #"{"ok":true,"migrations":"current","relay":"ok","instances":"ok","minClientProtocol":2,"supportedClientProtocol":2}"#
+        )
+      default: return Self.accountReply(captured)
+      }
+    }
+    let result = try await api.enroll(enrollment)
+    #expect(result.deviceId == "d1")
+    #expect(
+      recorder.all.suffix(4).map { $0.request.url?.path }
+        == ["/hosted-beta", "/readyz", "/hosted-beta", "/v1/enroll"])
+    #expect(recorder.all.filter { !$0.body.isEmpty }.count == 1)
+  }
+
   @Test func readinessReportsSupportSeparatelyFromActiveMinimumAndUsesTheDeploymentBase() async throws {
     let host = "readiness-base.test"
     let recorder = Recorder()

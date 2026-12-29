@@ -51,7 +51,13 @@ extension SettingsPage {
     case .servers: B4ProjectsView(model: model)
     case .remoteAccess:
       #if os(macOS)
-        RemoteAccessView(model: model)
+        if model.signInConfiguration.enrollmentOnly {
+          LLAEmptyState(
+            "Private hosted beta",
+            text: "Keep the private tunnel open while syncing. Phone pairing is unavailable in this build.")
+        } else {
+          RemoteAccessView(model: model)
+        }
       #else
         EmptyView()
       #endif
