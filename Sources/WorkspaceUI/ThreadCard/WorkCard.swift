@@ -46,8 +46,12 @@ struct WorkCard: Equatable, Sendable, Identifiable {
     var note: String? = nil
     /// Every line of it is drawn: what a request asks, and what is wrong, is never cut.
     var isWhole = false
+    /// A word about the thread, not work: its mark says nothing of its own.
+    var isNotice = false
 
-    var spoken: String { [place, text, mark.spoken].compactMap { $0 }.joined(separator: ", ") }
+    var spoken: String {
+      [place, text, isNotice ? nil : mark.spoken].compactMap { $0 }.joined(separator: ", ")
+    }
   }
 
   /// The row under a step at work: the command in progress, or a word for what it is doing.
@@ -300,7 +304,8 @@ extension WorkCard {
       default: .problem
       }
     let row = Step(
-      id: "problem", text: problem.title, mark: mark, weight: .current, isWhole: true)
+      id: "problem", text: problem.title, mark: mark, weight: .current, isWhole: true,
+      isNotice: mark == .step(.bar))
     rows.append(.step(row))
     if problem.hasMore { rows.append(.problem(problem)) }
     spoken = [spoken, problem.spoken].filter { !$0.isEmpty }.joined(separator: ". ")

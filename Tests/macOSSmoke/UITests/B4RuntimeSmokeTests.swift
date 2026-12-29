@@ -104,8 +104,11 @@ final class HistoricalCacheSmokeTests: XCTestCase {
     allow.click()
     let toolState = try await waitForTurns(fixture, id: currentId, completed: 1, cancelled: 1)
     try requireElement(text("Command completed.", in: app), in: app)
-    // The turn's work is one closed line; its step is a row once the line is opened.
-    let line = app.buttons["turn-line"].firstMatch
+    // The turn's work is one closed line; its step is a row once the line is opened. The stopped turn over it
+    // did nothing, and its line opens to nothing.
+    let line = app.buttons.matching(identifier: "turn-line").matching(
+      NSPredicate(format: "label CONTAINS %@", "1 step")
+    ).firstMatch
     try requireElement(line, in: app)
     line.click()
     let tool = app.descendants(matching: .any).matching(identifier: "step-row").matching(

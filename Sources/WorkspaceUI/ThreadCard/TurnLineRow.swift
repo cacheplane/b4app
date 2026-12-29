@@ -23,15 +23,16 @@ struct TurnLineRow: View {
         #if os(macOS)
           .onHover { hovering = $0 }
         #endif
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { toggle() }
       } else {
-        content
+        // An action, even one that does nothing, would make it a button.
+        content.accessibilityElement(children: .ignore)
       }
     }
-    .accessibilityElement(children: .ignore)
     .accessibilityLabel(line.spoken(resets: resets))
     .accessibilityValue(line.canOpen ? open ? "Expanded" : "Collapsed" : "")
-    .accessibilityAddTraits(line.canOpen ? .isButton : [])
-    .accessibilityAction { if line.canOpen { toggle() } }
     .accessibilityIdentifier("turn-line")
   }
 

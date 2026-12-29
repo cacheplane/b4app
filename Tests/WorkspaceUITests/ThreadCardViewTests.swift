@@ -109,6 +109,71 @@
       await model.disconnect()
     }
 
+    /// A turn that did nothing has a line with nothing to press, for VoiceOver too, and the next one has its own.
+    @Test func aLineWithNothingInItIsNoButton() async throws {
+      let items = [
+        F.user("u0", turn: "t0"), F.says("r0", turn: "t0", "Partial reply so far"), F.user(), F.runs("c1"),
+        F.says("reply"),
+      ]
+      let model = try await model([F.ended(.cancelled, "t0"), F.ended()], items)
+      let screen = try await screen(model)
+      defer { screen.close() }
+      try await screen.until("both lines") { frames(screen, "turn-line").count == 2 }
+      let lines = screen.elements.filter { $0.identifier == "turn-line" }
+      #expect(
+        lines[0].label?.hasPrefix("Stopped.") == true && lines[0].role != .button, "\(lines.map(\.role))")
+      #expect(lines[1].label?.hasPrefix("Finished.") == true && lines[1].role == .button)
+      await model.disconnect()
+    }
+
+    /// A conversation of a runtime that is gone: its turn never ended, and what it asked can no longer be answered.
+    @Test func aHistoricalConversationSaysSoAndOffersNothing() async throws {
+      var turn = F.turn()
+      turn.status = .reconciling
+      turn.submission = .unknown
+      let items = [
+        F.says("text", "Historical cached text remains readable."), F.runs("tool", "cached lookup"),
+        F.item(
+          "task", turn: "t1", role: .tool, type: "taskList",
+          payload: [
+            "type": "taskList", "status": "completed",
+            "steps": [["text": "Historical task remains unresolved", "status": "inProgress"]],
+          ]),
+      ]
+      let requests = [
+        F.request(kind: .commandApproval, ["command": "cached approval", "cwd": "/old"]),
+        F.request(
+          "r2", kind: .userQuestion,
+          [
+            "questions": [
+              [
+                "id": "old-choice", "header": "Historical choice", "question": "Keep the old choice?",
+                "options": [], "isOther": true, "isSecret": false,
+              ]
+            ]
+          ]),
+      ]
+      let model = try await model([turn], items, requests: requests) { $0.connectionId = "b4-remote" }
+      model.composerText = "  Keep this historical draft exactly.  "
+      let screen = try await screen(model)
+      defer { screen.close() }
+      try await screen.until("the card") { screen.has("turn-card") && screen.has("card-step") }
+      let step = try #require(frames(screen, "card-step").first)
+      screen.click(at: CGPoint(x: step.midX, y: step.midY))
+      try await screen.until("its work") {
+        screen.elements.contains {
+          $0.identifier == "step-row" && $0.label?.contains("cached lookup") == true
+        }
+      }
+      let rows = screen.elements.filter { $0.identifier == "card-step" }.map(\.label)
+      #expect(rows.count == 2 && rows.last == "This historical conversation is read-only", "\(rows)")
+      for id in ["allow-once", "allow-wider", "deny", "card-choice", "check-again", "abandon", "send"] {
+        #expect(!screen.has(id), "It offers \(id)")
+      }
+      #expect(screen.element("stop")?.enabled == false)
+      await model.disconnect()
+    }
+
     /// What a line opens to below the view is brought into it, and the line never goes over the top.
     @Test(arguments: [(4, 500), (4, 400), (40, 500), (40, 620)] as [(Int, CGFloat)])
     func openingALineShowsWhatItOpensTo(commands: Int, height: CGFloat) async throws {
