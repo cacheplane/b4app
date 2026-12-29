@@ -169,7 +169,7 @@ struct NewThreadView: View {
     GeometryReader { room in
       NewThreadHorizon(
         top: HorizonPlace.top(
-          height: room.size.height, contentBottom: contentBottom, under: room.safeAreaInsets.bottom,
+          height: room.size.height, contentBottom: contentBottom,
           light: scheme == .light, compact: compact,
           contrast: contrast == .increased, reduceTransparency: reduceTransparency),
         isShown: draft.text.isEmpty)

@@ -5,19 +5,15 @@ enum HorizonPlace {
   /// The least it is drawn in.
   private static let least: CGFloat = 40
 
-  /// Less than any keyboard takes under the screen, and more than the home indicator or the thin bar the system
-  /// keeps there while the field is focused and no keyboard shows.
-  private static let keyboard: CGFloat = 120
-
   /// The top of its curve, from the screen's; nil where it is not drawn. Three quarters of the way down, and
-  /// clear of the words, which end at `contentBottom` (nil until they have been laid out). A keyboard,
-  /// which adds to the safe area `under` the screen, sends it away. The light
-  /// appearance has none: on white there is no light to add, and the curve reads as a hill.
+  /// clear of the words, which end at `contentBottom` (nil until they have been laid out). An iPad's keyboard
+  /// takes room from the screen, and the curve stands in what is left. The light appearance has none: on white
+  /// there is no light to add, and the curve reads as a hill.
   static func top(
-    height: CGFloat, contentBottom: CGFloat?, under: CGFloat, light: Bool, compact: Bool, contrast: Bool,
+    height: CGFloat, contentBottom: CGFloat?, light: Bool, compact: Bool, contrast: Bool,
     reduceTransparency: Bool
   ) -> CGFloat? {
-    guard let contentBottom, under < keyboard, !light, !compact, !contrast, !reduceTransparency else {
+    guard let contentBottom, !light, !compact, !contrast, !reduceTransparency else {
       return nil
     }
     let top = max(height * 0.75, contentBottom + LLA.Space.xl)
@@ -75,12 +71,13 @@ struct NewThreadHorizon: View {
       glow.addFilter(.blur(radius: blur))
       glow.fill(curve.offsetBy(dx: 0, dy: -blur / 2), with: .color(light.opacity(opacity)))
     }
+    // The shade is gone by the screen's end, or an iPad's keyboard would cut it off.
     context.fill(
       curve,
       with: .linearGradient(
         Gradient(colors: [light.opacity(0.2), light.opacity(0)]),
         startPoint: CGPoint(x: box.midX, y: box.minY),
-        endPoint: CGPoint(x: box.midX, y: box.minY + box.height * 0.24)))
+        endPoint: CGPoint(x: box.midX, y: min(box.minY + box.height * 0.24, size.height))))
     context.stroke(
       Path(ellipseIn: box.insetBy(dx: 0.75, dy: 0.75)), with: .color(light.opacity(0.75)), lineWidth: 1.5)
   }
