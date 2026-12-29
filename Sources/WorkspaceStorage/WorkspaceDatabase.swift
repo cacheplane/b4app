@@ -469,6 +469,8 @@ public final class WorkspaceDatabase: Sendable {
   /// for approval (`RuntimeRequestKind.isApproval`), the sum of the thread's turns' `openWork`, the thread's running (and stopping) background tasks and its
   /// failures ended since `tasksSeenAt`, and
   /// the newest of the thread's `createdAt` and its latest turn's and latest request's `updatedAt`.
+  /// `planRows`, only while the latest turn runs and has a plan of its own: that plan and the last one of any other
+  /// turn, no sub-agent's (`ThreadActivity` makes `planProgress` of them).
   /// Timestamps are ISO-8601 text, compared bytewise (`COLLATE "C"`). Callers append a WHERE clause
   /// on `t`.
   static let threadWithActivity = """
@@ -485,12 +487,22 @@ public final class WorkspaceDatabase: Sendable {
       'runningTasks', bt."running",
       'failedTasks', bt."failed",
       'lastActivityAt', (
-        SELECT max(v."x" COLLATE "C") FROM (VALUES (t."createdAt"), (lt."updatedAt"), (lr."updatedAt")) AS v("x"))
+        SELECT max(v."x" COLLATE "C") FROM (VALUES (t."createdAt"), (lt."updatedAt"), (lr."updatedAt")) AS v("x")),
+      'planRows', CASE WHEN pl."payload" IS NOT NULL THEN jsonb_build_object(
+        'list', pl."payload",
+        'earlier', (
+          SELECT "payload" FROM "displayItems" WHERE "threadId" = t."id" AND "type" = 'taskList'
+            AND "turnId" IS DISTINCT FROM lt."id" AND "payload"->>'parentNativeItemId' IS NULL
+          ORDER BY "sequence" DESC LIMIT 1)) END
     ) AS "activity"
     FROM "threads" t
     LEFT JOIN LATERAL (
       SELECT "id", "status", "outcome", "updatedAt" FROM "turns" WHERE "threadId" = t."id"
       ORDER BY "createdAt" COLLATE "C" DESC, "id" COLLATE "C" DESC LIMIT 1) lt ON true
+    LEFT JOIN LATERAL (
+      SELECT "payload" FROM "displayItems" WHERE lt."status" <> 'terminal' AND "threadId" = t."id"
+        AND "type" = 'taskList' AND "turnId" = lt."id" AND "payload"->>'parentNativeItemId' IS NULL
+      ORDER BY "sequence" DESC LIMIT 1) pl ON true
     LEFT JOIN LATERAL (
       SELECT "updatedAt" FROM "runtimeRequests" WHERE "threadId" = t."id"
       ORDER BY "updatedAt" COLLATE "C" DESC LIMIT 1) lr ON true

@@ -255,7 +255,8 @@ public final class MirrorStore: @unchecked Sendable {
   /// same as the Mac's query, and `openWork`, the sum of the thread's turns' open work (a null counts
   /// as 0), `runningTasks` (tasks that are running or stopping) and `failedTasks` (failed, or lost as vanished
   /// or runtimeExited, ended after the thread's `tasksSeenAt` or the thread has none; a null `endedAt`
-  /// never compares greater, as in the Mac's query). Callers append a WHERE clause on `t`.
+  /// never compares greater, as in the Mac's query), and `planRows`, the running turn's plan and the last one
+  /// before it, as the Mac's query gives them. Callers append a WHERE clause on `t`.
   static let threadWithActivity = """
     SELECT t.*, d."name" AS "ownerDeviceName", json_object(
       'hasMessagesWithoutTurn', json(CASE WHEN lt."id" IS NULL AND EXISTS (
@@ -280,11 +281,21 @@ public final class MirrorStore: @unchecked Sendable {
           AND (t."tasksSeenAt" IS NULL OR "endedAt" > t."tasksSeenAt")),
       'lastActivityAt', max(
         t."createdAt", coalesce(lt."updatedAt", ''),
-        coalesce((SELECT max("updatedAt") FROM "runtimeRequests" WHERE "threadId" = t."id"), ''))
+        coalesce((SELECT max("updatedAt") FROM "runtimeRequests" WHERE "threadId" = t."id"), '')),
+      'planRows', CASE WHEN pl."id" IS NOT NULL THEN json_object(
+        'list', json(pl."payload"),
+        'earlier', json((
+          SELECT "payload" FROM "displayItems" WHERE "threadId" = t."id" AND "type" = 'taskList'
+            AND "turnId" IS NOT lt."id" AND json_extract("payload", '$.parentNativeItemId') IS NULL
+          ORDER BY "sequence" DESC LIMIT 1))) END
     ) AS "activity"
     FROM "threads" t
     LEFT JOIN "turns" lt ON lt."id" = (
       SELECT "id" FROM "turns" WHERE "threadId" = t."id" ORDER BY "createdAt" DESC, "id" DESC LIMIT 1)
+    LEFT JOIN "displayItems" pl ON lt."status" <> 'terminal' AND pl."id" = (
+      SELECT "id" FROM "displayItems" WHERE "threadId" = t."id" AND "type" = 'taskList'
+        AND "turnId" = lt."id" AND json_extract("payload", '$.parentNativeItemId') IS NULL
+      ORDER BY "sequence" DESC LIMIT 1)
     LEFT JOIN "devices" d ON d."id" = t."ownerDeviceId"
     """
 
