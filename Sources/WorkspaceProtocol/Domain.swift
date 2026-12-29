@@ -126,6 +126,9 @@ public struct Connection: Codable, Sendable, Equatable, Identifiable {
   /// Historical B4 profiles are read-only immediately, independently of delayed mirrored facts.
   public var isProtocolReadOnly: Bool { kind == .b4 }
 
+  /// Managed connections leave with their project.
+  public var canRemoveIndividually: Bool { enabled && localServerId == nil && b4Mode != .managedLocal }
+
   public init(
     id: String, kind: ConnectionKind, label: String, enabled: Bool = true, profileRevision: Int = 0,
     target: String, routeKey: String? = nil, b4Mode: B4Mode? = nil, localServerId: String? = nil,

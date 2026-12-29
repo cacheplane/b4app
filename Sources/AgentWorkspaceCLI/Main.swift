@@ -77,7 +77,7 @@ struct Doctor: AsyncParsableCommand {
 struct ConnectionCommand: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     commandName: "connection", abstract: "Manage connections.",
-    subcommands: [AddHarness.self, List.self, Inspect.self, Login.self])
+    subcommands: [AddHarness.self, List.self, Inspect.self, Login.self, Remove.self])
 }
 
 struct Credential: AsyncParsableCommand {

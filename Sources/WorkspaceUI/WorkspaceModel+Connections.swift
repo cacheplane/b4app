@@ -99,6 +99,17 @@ extension WorkspaceModel {
     return true
   }
 
+  func removeConnection(_ connection: Connection) async {
+    guard connection.canRemoveIndividually, WorkspaceDevice.managesWorkspace else { return }
+    let params = ConnectionRemove.Params(
+      connectionId: connection.id, profileRevision: connection.profileRevision)
+    if let removed = await perform({
+      try await $0.request(ConnectionRemove.self, params, options: Self.mutation()).connection
+    }) {
+      merge(removed)
+    }
+  }
+
   /// Rename a connection and, for B4, replace or remove its key. Returns whether the change was made.
   @discardableResult
   public func updateConnection(id: String, label: String?, apiKey: String?, clearKey: Bool) async -> Bool {

@@ -36,6 +36,34 @@ private func thread(
     try again.close()
   }
 
+  @Test func standaloneRemovalPreservesHistoryAndRefusesBusyOrManagedConnections() throws {
+    let db = try WorkspaceDatabase.temporary()
+    defer { try? db.close() }
+    let profile = Connection(
+      id: "standalone", kind: .agentProtocol, label: "Local fixture", target: "http://127.0.0.1:8000",
+      b4Mode: .attachedLocal, nativeScope: "fixture", peerProfile: .b4, agentId: "/chat#agent",
+      authMode: ConnectionAuthMode.none)
+    _ = try db.insertConnection(profile)
+    let retired = try db.retireConnection(.init(connectionId: profile.id, profileRevision: 0))
+    #expect(!retired.0.enabled && retired.1.isEmpty)
+    #expect(try db.connection(id: profile.id) == retired.0)
+    var managed = connection("managed", kind: .b4)
+    managed.b4Mode = .managedLocal
+    _ = try db.insertConnection(managed)
+    #expect(throws: WorkspaceError.self) {
+      try db.retireConnection(.init(connectionId: "managed", profileRevision: 0))
+    }
+    _ = try db.insertConnection(connection("busy"))
+    var archived = thread("t", "busy", native: "native")
+    archived.archived = true
+    _ = try db.insertThread(archived)
+    _ = try db.insertTurn(Turn(id: "u", threadId: "t", operationId: "op"))
+    #expect(throws: WorkspaceError.self) {
+      try db.retireConnection(.init(connectionId: "busy", profileRevision: 0))
+    }
+    #expect(try db.listConnections().map(\.id).sorted() == ["busy", "managed"])
+  }
+
   @Test func allowsSameNativeIdUnderDifferentConnections() throws {
     let db = try WorkspaceDatabase.temporary()
     _ = try db.insertConnection(connection("c1"))
