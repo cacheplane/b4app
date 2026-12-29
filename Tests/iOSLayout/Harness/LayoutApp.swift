@@ -536,6 +536,7 @@ struct LayoutApp: App {
               CardMotionMark(probe: motion, firstRows: true).frame(width: 1, height: 1)
               CardMotionMark(probe: motion, listShown: true).frame(width: 1, height: 1)
               CardMotionMark(probe: motion, growthCount: true).frame(width: 1, height: 1)
+              CardMotionMark(probe: motion, owedGrowths: true).frame(width: 1, height: 1)
             }
           }
         }
@@ -564,6 +565,7 @@ struct LayoutApp: App {
         .background { FixtureTouchTrace() }
         // Reduce Motion as the views read it, without changing the Simulator's own setting.
         .environment(\._accessibilityReduceMotion, reduceMotion)
+        .catchesUpForLonger()
         .overlay(alignment: .bottomTrailing) {
           if screen.hasPrefix("notification") || screen == "protocol-tabs", !notificationSynced {
             VStack {
@@ -668,8 +670,14 @@ struct LayoutApp: App {
             mac.endTurn(of: "thread-1")
           }
           listen("grow-ask") {
+            let before = askedAt
             mac.ask(long: true)
-            motion.publishedGrowths += 1
+            // Sent is not arrived: the model hears of the change in a later turn of the main thread, and a
+            // list that is back before then reads the longer ask late.
+            Task {
+              while askedAt == before { try? await Task.sleep(for: .milliseconds(20)) }
+              motion.arrivedGrowths += 1
+            }
           }
           listen("shrink-ask") { mac.ask(long: false) }
           await relay.start()
@@ -698,6 +706,9 @@ struct LayoutApp: App {
       status: sync.status, relayRefused: notice == "refused" ? SyncBanner.signInRequiredMessage : nil,
       syncPaused: notice == "blocked")
   }
+
+  /// When the thread of the approval that `grow-ask` changes last moved, by the phone's own row.
+  private var askedAt: String? { model.threads.first { $0.id == "thread-1" }?.activity?.lastActivityAt }
 
   /// Picks a permission for a thread, as the `/` list does, whose change then fails.
   private func changeAThread(_ id: String) {
