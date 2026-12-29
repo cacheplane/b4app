@@ -473,7 +473,7 @@ struct ProfileLogOutAlerts: ViewModifier {
               .font(LLAFont.rowStrong).foregroundStyle(LLA.Color.ink).lineLimit(1)
             line(now: now).font(LLAFont.caption).foregroundStyle(LLA.Color.muted)
           }
-          Spacer(minLength: LLA.Space.xs)
+          Spacer(minLength: 0)
           GlyphImage(.opensProfileMenu, role: .indicator).foregroundStyle(LLA.Color.muted)
             .padding(.trailing, -Self.chevronBearing)
         }
