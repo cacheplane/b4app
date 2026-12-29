@@ -199,6 +199,18 @@
       await model.disconnect()
     }
 
+    private func position(_ element: HostedScreen.Element?, in screen: HostedScreen) -> CGRect? {
+      guard let f = element?.frame else { return nil }
+      return CGRect(x: f.minX, y: screen.window.host.bounds.height - f.maxY, width: f.width, height: f.height)
+    }
+
+    private func samples(_ seen: [Seen]) -> [String] {
+      guard let start = seen.first?.at else { return [] }
+      return seen.compactMap { sample in
+        sample["card"].map { "\(Int(sample.at.timeIntervalSince(start) * 1000))ms: \($0.minY)" }
+      }
+    }
+
     /// Everything over the gap rises as one; the step under it, and the buttons in it, are where they stay.
     @Test func anApprovalOpensAGapUnderItsStep() async throws {
       let transport = ScriptedTransport()
@@ -208,22 +220,27 @@
       try await screen.until("the card") { screen.has("card-doing") }
       try await Task.sleep(for: .milliseconds(300))
       let next = try #require(frames(screen, "card-step").last)
-      try ask(model, transport, Self.long + F.working)
       let rest = try #require(frame(screen, "turn-card"))
+      try ask(model, transport, Self.long + F.working)
       let opened = { (now: Seen) in
         now["allow"] != nil && now["card"].map { $0.minY < rest.minY - 5 } == true
       }
       let seen = try await follow(screen, for: 0.8, until: opened) {
-        [
-          "said": text(screen, "Now the tests"), "card": frame(screen, "turn-card"),
-          "first": frames(screen, "card-step").first, "next": frames(screen, "card-step").last,
-          "allow": text(screen, "Allow once"),
-        ].compactMapValues { $0 }
+        // Read the five positions from one traversal, so the step and the gap belong to the same frame.
+        let elements = screen.elements
+        let steps = elements.filter { $0.identifier == "card-step" }
+        let said = elements.first { $0.label?.hasPrefix("Now the tests") == true && $0.frame != nil }
+        let allow = elements.first { $0.label?.hasPrefix("Allow once") == true && $0.frame != nil }
+        return [
+          "said": said, "card": elements.first { $0.identifier == "turn-card" },
+          "first": steps.first, "next": steps.last, "allow": allow,
+        ].compactMapValues { position($0, in: screen) }
       }
       let tops = seen.compactMap { $0["card"]?.minY }
       #expect(
         isUnseen("card", in: seen)
-          || zip(tops, tops.dropFirst()).allSatisfy { $1 <= $0 + 1 } && passes("card", in: seen), "\(tops)")
+          || zip(tops, tops.dropFirst()).allSatisfy { $1 <= $0 + 1 } && passes("card", in: seen),
+        "\(samples(seen))")
       let gaps = seen.compactMap { frames in
         frames["said"].flatMap { said in frames["card"].map { $0.minY - said.maxY } }
       }
@@ -249,11 +266,14 @@
       defer { screen.close() }
       try await screen.until("the card") { screen.has("card-doing") }
       try await Task.sleep(for: .milliseconds(300))
-      let rest = try #require(frame(screen, "turn-card"))
+      // Read the same live card throughout. Walking the whole accessibility tree for every sample can
+      // take longer than the movement on a busy Mac. Answer as soon as the gap is visibly opening.
+      let card = try #require(screen.element("turn-card"))
+      let read = { ["card": position(card, in: screen)].compactMapValues { $0 } }
+      let rest = try #require(read()["card"])
       try ask(model, transport, Self.long + F.working)
-      let read = { ["card": frame(screen, "turn-card")].compactMapValues { $0 } }
       var seen = try await follow(
-        screen, for: 0.15, stands: 0, until: { $0["card"].map { $0.minY < rest.minY - 5 } ?? false }, read)
+        screen, for: 0, stands: 0, until: { $0["card"].map { $0.minY < rest.minY - 5 } ?? false }, read)
       var request = F.request(kind: .commandApproval, ["itemId": "n-c3", "command": "swift test"])
       request.state = .resolved
       try now(
@@ -274,7 +294,7 @@
         isUnseen("card", in: back)
           || zip(tops[turn...], tops[turn...].dropFirst()).allSatisfy { $1 >= $0 - 1 },
         "\(tops)")
-      #expect(passes("card", in: back), "\(tops)")
+      #expect(passes("card", in: back), "\(samples(seen))")
       await model.disconnect()
     }
 

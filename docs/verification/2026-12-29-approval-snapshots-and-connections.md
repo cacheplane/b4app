@@ -40,3 +40,17 @@ routes, standalone Agent Protocol removal, archived reads, event publication,
 picker and filter updates, and adding a runtime again. They used a private
 PostgreSQL cluster. The run also included notification outstanding-state and
 push environment checks. Swift format lint and the documentation check passed.
+
+### Mac motion checks
+
+Three hosted package runs sampled only the extremes of the reversing card.
+The opening test on main also missed intermediate positions. Both tests
+measure the Mac thread view, separate from the phone sidebar. The opening
+check now takes its five positions from a single accessibility traversal.
+The reversal check reads the same live card and answers when it has moved
+over five points, without first waiting 150 ms. Failures report positions
+with elapsed milliseconds. The motion assertions are unchanged.
+
+In one local diagnostic run the card started at 474 points, reached 464.5
+when answered, rose to 441 and returned through intermediate values to 474.
+Both tests passed together seven times locally after the sampling changes.
