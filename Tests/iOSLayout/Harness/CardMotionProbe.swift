@@ -17,14 +17,19 @@ import UIKit
   private var last: [ClosedRange<CGFloat>] = []
   private weak var list: UICollectionView?
   private let buttons: CardButtonProbe
-  /// How many frames in a row have had live answers.
+  /// How many frames in a row have had live answers, and the holds there had been by the last of them: a slow
+  /// app can draw no frame while the answers are held.
   private var liveFrames = 0
+  private var holds = 0
   private var wasLive = false
 
   /// What to do once the first card is taller than `from`.
   private var whenGrowing: (from: CGFloat, action: () -> Void)?
   /// What to do once `threadId`'s new card owes a growth, the list having had `cards` before it.
   private var whenOwed: (threadId: String, cards: Int, action: () -> Void)?
+
+  /// What to do once the list has no card.
+  private var whenGone: (() -> Void)?
 
   init(buttons: CardButtonProbe) { self.buttons = buttons }
 
@@ -39,18 +44,30 @@ import UIKit
     whenOwed = (threadId, last.count, action)
   }
 
-  /// Takes the list to where no card is on the screen, in one frame, and back 0.75 s later. A `List` keeps
-  /// the cells it has until its rows have moved, so an earlier return would find the card still there. No
-  /// answer comes alive in that time: the second that holds them has only begun.
+  /// Takes the list to where no card is on the screen, in one frame, and back once it has none: a `List` keeps
+  /// the cells it has until its rows have moved, however late that is, and a return before then would find the
+  /// card still there.
   func scrollAwayAndBack() {
     guard let list else { return }
     let (offset, inset) = (list.contentOffset, list.contentInset)
-    list.contentInset.bottom = inset.bottom + list.contentSize.height
-    list.setContentOffset(CGPoint(x: offset.x, y: offset.y + list.contentSize.height), animated: false)
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) {
+    // A screen more than its content, whose height may not count the new card yet.
+    let away = list.contentSize.height + list.bounds.height
+    list.contentInset.bottom = inset.bottom + away
+    list.setContentOffset(CGPoint(x: offset.x, y: offset.y + away), animated: false)
+    whenGone = {
       list.contentInset = inset
       list.setContentOffset(offset, animated: false)
     }
+  }
+
+  /// Takes the list past its first card, in one frame, and leaves it there with the second still on the screen.
+  func scrollPastTheFirstCard() {
+    guard let list, last.count > 1 else { return }
+    // Past what it may still grow by.
+    let past = last[1].lowerBound - list.convert(list.bounds.origin, to: nil).y + 50
+    list.contentInset.bottom += past
+    list.setContentOffset(
+      CGPoint(x: list.contentOffset.x, y: list.contentOffset.y + past), animated: false)
   }
 
   func start() {
@@ -71,8 +88,13 @@ import UIKit
       whenOwed = nil
       owed.action()
     }
+    if cards.isEmpty, let back = whenGone {
+      whenGone = nil
+      back()
+    }
     // A button is told of before what was drawn with it is on the screen, which the frame after is.
-    liveFrames = buttons.answersLive ? liveFrames + 1 : 0
+    liveFrames = buttons.answersLive && buttons.holds == holds ? liveFrames + 1 : 0
+    holds = buttons.holds
     let live = liveFrames > 1
     guard cards != last || live != wasLive, let before = frames.last, let earlier = frames.first else {
       return

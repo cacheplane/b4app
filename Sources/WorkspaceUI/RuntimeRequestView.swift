@@ -48,6 +48,11 @@ struct RuntimeRequestCard: View {
 
   private var details: JSONValue? { request.payload["request"] }
   private var answerable: Bool { request.payload["answerable"]?.boolValue ?? false }
+  /// With no command or path, what it asks is its tool and its reason. A question asks by its own words.
+  private var asksInWords: Bool {
+    details?["command"]?.stringValue == nil && details?["path"]?.stringValue == nil
+      && request.kind != .userQuestion
+  }
 
   var body: some View {
     LLACard(fill: .surface) {
@@ -57,18 +62,20 @@ struct RuntimeRequestCard: View {
           Text(title).font(LLAFont.bodyStrong).foregroundStyle(LLA.Color.ink)
         }
         if let toolName = details?["toolName"]?.stringValue {
-          Text(toolName).llaCaption()
+          Text(toolName).llaCaption().dockedAsk(asksInWords)
         }
         if let command = details?["command"]?.stringValue {
           Text(command).llaCode().textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            .dockedAsk()
         } else if let path = details?["path"]?.stringValue {
-          Text(path).llaCode().textSelection(.enabled)
+          Text(path).llaCode().textSelection(.enabled).dockedAsk()
         }
         if let cwd = details?["cwd"]?.stringValue {
           Text("in \(cwd)").llaCaption()
         }
         if let reason = details?["reason"]?.stringValue {
           Text(reason).llaSmall().fixedSize(horizontal: false, vertical: true)
+            .dockedAsk(asksInWords)
         }
         if connection?.kind == .b4 {
           Text("Historical request. No response will be sent.").llaCaption()
@@ -109,6 +116,7 @@ struct RuntimeRequestCard: View {
     if let kind = request.payload["kind"]?.stringValue { Text(kind).llaCaption() }
     if let detail = request.payload["detail"]?.stringValue {
       Text(detail).llaCode().textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        .dockedAsk()
     }
     TimelineView(.periodic(from: .now, by: 1)) { context in
       let supported = RequestChoices.protocolPromptSupported(request, connection: connection)
@@ -170,13 +178,16 @@ struct RuntimeRequestCard: View {
       let id = question["id"]?.stringValue ?? ""
       VStack(alignment: .leading, spacing: LLA.Space.xs) {
         Text(question["header"]?.stringValue ?? id).font(LLAFont.smallStrong).foregroundStyle(LLA.Color.ink)
+          .dockedAsk()
         Text(question["question"]?.stringValue ?? "").llaSmall().fixedSize(horizontal: false, vertical: true)
+          .dockedAsk()
         let options = question["options"]?.arrayValue ?? []
         if RequestChoices.isMultiSelect(question) {
           ForEach(Array(options.enumerated()), id: \.offset) { index, option in
             let label = option["label"]?.stringValue ?? ""
             Toggle(label, isOn: ticked(index, in: id))
               .font(LLAFont.small)
+              .dockedAsk()
               #if os(macOS)
                 .toggleStyle(.checkbox)
               #endif
@@ -191,6 +202,7 @@ struct RuntimeRequestCard: View {
           }
           .labelsHidden()
           .font(LLAFont.small)
+          .dockedAsk()
         }
         if options.isEmpty || question["isOther"]?.boolValue == true {
           LLAField("Answer", text: binding(for: id), secure: question["isSecret"]?.boolValue == true)
