@@ -56,11 +56,8 @@ struct WorkCard: Equatable, Sendable, Identifiable {
 
   /// The row under a step at work: the command in progress, or a word for what it is doing.
   struct Doing: Equatable, Sendable, Identifiable {
-    /// By its owner. A plan moves one command row between its steps, even when the last
-    /// update both advances the plan and ends the turn.
+    /// By the row it is under, so it stays one row while what it says changes.
     var id: String
-    /// A new step starts its own command display interval.
-    var planStepId: String? = nil
     var text: String
     var isMono = false
     /// Its clock counts from here.
@@ -469,9 +466,9 @@ private struct Builder {
         guard isCurrent || isAsked else { continue }
         top = isAsked ? step.id : top ?? plan.steps[max(0, index - 1)].id
         spoken.append(say(row))
-        var command = isCurrent ? doing(under: "plan-\(turn.id)", waits: waits) : nil
-        command?.planStepId = step.id
-        if let under = under(row, command) { result.append(under) }
+        if let under = under(row, isCurrent ? doing(under: step.id, waits: waits) : nil) {
+          result.append(under)
+        }
       }
     } else if isSaid {
       let work = finished(items)
