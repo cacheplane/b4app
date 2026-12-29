@@ -11,9 +11,10 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use std::collections::BTreeMap;
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 use std::time::Duration;
 use tokio::{net::TcpListener, sync::Notify};
@@ -23,8 +24,13 @@ use uuid::Uuid;
 
 const TOKEN: &str = "local-storage-test-only-0123456789";
 
+const RESTORE: &str = "local-restore-test-only-0123456789";
+
 #[derive(Default)]
 struct Store {
+    project: Mutex<Uuid>,
+    objects: Mutex<BTreeMap<String, Bytes>>,
+    gets: AtomicUsize,
     puts: AtomicUsize,
     fail: AtomicBool,
     block: AtomicBool,
@@ -67,6 +73,10 @@ async fn enroll(admin: &Db, app: &Db, org: &str, name: &str, platform: &str) -> 
 
 impl Test {
     async fn new(pool: PgPool) -> Self {
+        Self::with_restore(pool, Some(RESTORE.into())).await
+    }
+
+    async fn with_restore(pool: PgPool, restore_token: Option<String>) -> Self {
         let mut admin_url = Url::parse(&std::env::var("DATABASE_URL").unwrap()).unwrap();
         // Hub migration also configures a cluster-wide login. Run only on
         // the disposable local test cluster or the CI container.
@@ -90,14 +100,19 @@ impl Test {
         let app = Db::connect(app_url.as_str()).await.unwrap();
         let device = enroll(&admin, &app, "fixture", "user", "macos").await;
         let id = Uuid::new_v4();
-        let prefix = format!("{}/{}/{id}/", device.org_id, device.user_id);
+        let prefix = format!("{}/{}/", device.org_id, device.user_id);
         let store = Arc::new(Store::default());
         let storage = store.clone();
+        let reader = store.clone();
         let stub = Router::new().route(
             "/v1/objects/{*file}",
             put(
                 move |Path(path): Path<String>, h: HeaderMap, bytes: Bytes| async move {
-                    assert_eq!(path, format!("{prefix}{:x}", Sha256::digest(&bytes)));
+                    let project = *storage.project.lock().unwrap();
+                    assert_eq!(
+                        path,
+                        format!("{prefix}{project}/{:x}", Sha256::digest(&bytes))
+                    );
                     assert_eq!(h["authorization"], format!("Bearer {TOKEN}"));
                     storage.puts.fetch_add(1, Ordering::SeqCst);
                     if storage.block.swap(false, Ordering::SeqCst) {
@@ -107,15 +122,32 @@ impl Test {
                     if storage.fail.load(Ordering::SeqCst) {
                         StatusCode::INTERNAL_SERVER_ERROR
                     } else {
+                        storage.objects.lock().unwrap().insert(path, bytes);
                         StatusCode::NO_CONTENT
                     }
                 },
-            ),
+            )
+            .get(move |Path(path): Path<String>, h: HeaderMap| async move {
+                assert_eq!(h["authorization"], format!("Bearer {RESTORE}"));
+                reader.gets.fetch_add(1, Ordering::SeqCst);
+                if reader.block.swap(false, Ordering::SeqCst) {
+                    reader.entered.notify_one();
+                    reader.release.notified().await;
+                }
+                reader
+                    .objects
+                    .lock()
+                    .unwrap()
+                    .get(&path)
+                    .cloned()
+                    .ok_or(StatusCode::NOT_FOUND)
+            }),
         );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let task = tokio::spawn(async move { axum::serve(listener, stub).await.unwrap() });
-        let router = b4_project_hub::router(app.clone(), &origin, TOKEN.to_owned()).unwrap();
+        let router =
+            b4_project_hub::router(app.clone(), &origin, TOKEN.to_owned(), restore_token).unwrap();
         Self {
             admin,
             app,
@@ -128,17 +160,30 @@ impl Test {
     }
 
     async fn send(&self, action: &str, body: &Value, token: &str, protocol: u32) -> (u16, Value) {
+        *self.store.project.lock().unwrap() = self.id;
+        let path = if action.starts_with("backups") {
+            format!("/v1/projects/{action}")
+        } else {
+            format!("/v1/projects/{}/{action}", self.id)
+        };
         let request = Request::builder()
-            .method(if action == "status" { "GET" } else { "POST" })
-            .uri(format!("/v1/projects/{}/{action}", self.id))
+            .method(if body.is_null() { "GET" } else { "POST" })
+            .uri(path)
             .header("B4-Protocol", protocol.to_string())
             .header("Authorization", format!("Bearer {token}"))
             .header("Content-Type", "application/json")
-            .body(Body::from(body.to_string()))
+            .body(if body.is_null() {
+                Body::empty()
+            } else {
+                Body::from(body.to_string())
+            })
             .unwrap();
         let response = self.router.clone().oneshot(request).await.unwrap();
+        if body.is_null() {
+            assert_eq!(response.headers()["cache-control"], "no-store");
+        }
         let code = response.status().as_u16();
-        let data = to_bytes(response.into_body(), 4096).await.unwrap();
+        let data = to_bytes(response.into_body(), 16384).await.unwrap();
         (code, serde_json::from_slice(&data).unwrap())
     }
 
@@ -457,4 +502,303 @@ async fn head_and_events_are_atomic_and_deletion_cascades(pool: PgPool) {
             .unwrap();
         assert_eq!(n, 0);
     }
+}
+
+#[sqlx::test(migrations = false)]
+async fn owner_can_restore_paused_history_on_another_mac_without_taking_over(pool: PgPool) {
+    let f = Test::new(pool).await;
+    f.check("history", &Value::Null, 404).await;
+    let first = payload(0, true, "first");
+    f.check("commit", &first, 200).await;
+    let mut same = payload(1, true, "first");
+    same["blobs"] = json!({});
+    f.check("commit", &same, 200).await;
+    let mut second = payload(1, false, "second");
+    let sha = second["files"][3]["sha256"].as_str().unwrap().to_owned();
+    second["blobs"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|k, _| *k == sha);
+    f.check("commit", &second, 200).await;
+    let paused = f.check("pause", &pause_request(), 200).await;
+    let mac = enroll(&f.admin, &f.app, "fixture", "user", "macos").await;
+    let (code, page) = f.send("history", &Value::Null, &mac.token, 2).await;
+    assert_eq!(code, 200);
+    assert!(page["nextBefore"].is_null());
+    let rows = page["revisions"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["generation"], 2);
+    assert_eq!(rows[0]["previewState"], "disabled");
+    assert_eq!(rows[1]["generation"], 1);
+    assert_eq!(rows[1]["previewState"], "superseded");
+    assert_eq!(rows[1]["treeSha256"], first["treeSha256"]);
+    assert_eq!(rows[1]["fileCount"], 4);
+    assert_eq!(
+        rows[1]["byteCount"],
+        "export default {}".len() + 4 + "first".len()
+    );
+    let date = rows[1]["createdAt"].as_str().unwrap();
+    assert!(date.len() == 20 && date.ends_with('Z') && date.contains('T'));
+    assert!(!page.to_string().contains("package.json"));
+    assert_eq!(f.store.gets.load(Ordering::SeqCst), 0);
+    for action in ["revisions/3", "revisions/4"] {
+        f.check(action, &Value::Null, 404).await;
+    }
+    assert_eq!(
+        f.send("backups", &Value::Null, &mac.token, 2).await,
+        (
+            200,
+            json!({"backups":[{"id":f.id,"latest":rows[0]}],"nextAfter":null})
+        )
+    );
+    let (code, snapshot) = f.send("revisions/1", &Value::Null, &mac.token, 2).await;
+    assert_eq!(code, 200);
+    assert_eq!(
+        snapshot,
+        json!({"generation":1,"treeSha256":first["treeSha256"],
+        "files":first["files"],"blobs":first["blobs"]})
+    );
+    assert_eq!(f.store.gets.load(Ordering::SeqCst), 3);
+    assert_eq!(f.store.puts.load(Ordering::SeqCst), 4);
+    assert_eq!(f.check("status", &Value::Null, 200).await, paused);
+    assert_eq!(
+        f.send("pause", &pause_request(), &mac.token, 2).await.0,
+        403
+    );
+    assert!(f.authorized().await.is_empty());
+    devices::end_session(&f.app, &f.device.token).await.unwrap();
+    assert_eq!(
+        f.send("revisions/1", &Value::Null, &mac.token, 2).await.1,
+        snapshot
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn history_paginates_only_commits_and_validates_cursors(pool: PgPool) {
+    let f = Test::new(pool).await;
+    f.check("pause", &pause_request(), 200).await;
+    assert_eq!(
+        f.check("history", &Value::Null, 200).await,
+        json!({"revisions":[],"nextBefore":null})
+    );
+    for base in 1..=27 {
+        let mut req = payload(base, base % 2 == 1, "same");
+        if base > 1 {
+            req["blobs"] = json!({});
+        }
+        f.check("commit", &req, 200).await;
+    }
+    let first = f.check("history", &Value::Null, 200).await;
+    assert_eq!(first["revisions"].as_array().unwrap().len(), 25);
+    assert_eq!(first["revisions"][0]["generation"], 28);
+    assert_eq!(first["revisions"][0]["previewState"], "queued");
+    assert_eq!(first["nextBefore"], 4);
+    let next = f.check("history?before=4", &Value::Null, 200).await;
+    assert_eq!(next["revisions"].as_array().unwrap().len(), 2);
+    assert_eq!(next["revisions"][0]["generation"], 3);
+    assert_eq!(next["revisions"][1]["generation"], 2);
+    assert!(next["nextBefore"].is_null());
+    for action in [
+        "history?before=0",
+        "history?before=-1",
+        "history?before=1&before=2",
+        "history?before=9223372036854775808",
+        "history?owner=other",
+        "revisions/0",
+        "revisions/bad",
+    ] {
+        f.check(action, &Value::Null, 400).await;
+    }
+    assert_eq!(f.store.gets.load(Ordering::SeqCst), 0);
+    assert_eq!(f.authorized().await, [28]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn only_active_macs_of_the_owner_can_read(pool: PgPool) {
+    let f = Test::new(pool).await;
+    f.check("commit", &payload(0, true, "first"), 200).await;
+    settings::raise_protocol_floor(&f.admin, 2).await.unwrap();
+    let phone = enroll(&f.admin, &f.app, "fixture", "user", "ios").await;
+    let neighbor = enroll(&f.admin, &f.app, "fixture", "other", "macos").await;
+    let outsider = enroll(&f.admin, &f.app, "elsewhere", "other", "macos").await;
+    let mac = enroll(&f.admin, &f.app, "fixture", "user", "macos").await;
+    devices::end_session(&f.app, &mac.token).await.unwrap();
+    for other in [&neighbor, &outsider] {
+        assert_eq!(
+            f.send("backups", &Value::Null, &other.token, 2).await,
+            (200, json!({"backups":[], "nextAfter":null}))
+        );
+    }
+    assert_eq!(
+        f.send("backups", &Value::Null, &phone.token, 2).await.0,
+        403
+    );
+    assert_eq!(f.send("backups", &Value::Null, &mac.token, 2).await.0, 401);
+    assert_eq!(
+        f.send("backups", &Value::Null, &f.device.token, 1).await.0,
+        409
+    );
+    for action in ["history", "revisions/1"] {
+        for (token, code) in [
+            (&phone.token, 403),
+            (&neighbor.token, 404),
+            (&outsider.token, 404),
+            (&mac.token, 401),
+        ] {
+            assert_eq!(f.send(action, &Value::Null, token, 2).await.0, code);
+        }
+        assert_eq!(
+            f.send(action, &Value::Null, &f.device.token, 1).await.0,
+            409
+        );
+    }
+    assert_eq!(f.store.gets.load(Ordering::SeqCst), 0);
+}
+
+#[sqlx::test(migrations = false)]
+async fn restore_rechecks_reader_after_storage_and_releases_database_locks(pool: PgPool) {
+    let f = Test::new(pool).await;
+    f.check("commit", &payload(0, false, "private"), 200).await;
+    f.store.block.store(true, Ordering::SeqCst);
+    let read = f.check("revisions/1", &Value::Null, 401);
+    let logout = async {
+        f.store.entered.notified().await;
+        devices::end_session(&f.app, &f.device.token).await.unwrap();
+        f.store.release.notify_one();
+    };
+    tokio::time::timeout(Duration::from_secs(8), async { tokio::join!(read, logout) })
+        .await
+        .unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn corrupt_missing_or_oversize_objects_never_return_partial_source(pool: PgPool) {
+    let f = Test::new(pool).await;
+    f.check("commit", &payload(0, false, "private"), 200).await;
+    let (key, data) = f.store.objects.lock().unwrap().pop_last().unwrap();
+    f.check("revisions/1", &Value::Null, 503).await;
+    for length in [data.len(), data.len() - 1, data.len() + 1] {
+        f.store
+            .objects
+            .lock()
+            .unwrap()
+            .insert(key.clone(), Bytes::from(vec![b'x'; length]));
+        let error = f.check("revisions/1", &Value::Null, 503).await;
+        assert!(!error.to_string().contains("blobs"));
+    }
+    f.store.objects.lock().unwrap().insert(key, data);
+    sqlx::query("UPDATE b4projects.revisions SET tree_sha256=repeat('f',64)")
+        .execute(&f.admin.pool)
+        .await
+        .unwrap();
+    let before = f.store.gets.load(Ordering::SeqCst);
+    f.check("revisions/1", &Value::Null, 503).await;
+    assert_eq!(f.store.gets.load(Ordering::SeqCst), before);
+}
+
+#[sqlx::test(migrations = false)]
+async fn absent_read_credential_preserves_backup_and_history(pool: PgPool) {
+    let f = Test::with_restore(pool, None).await;
+    f.check("commit", &payload(0, false, "private"), 200).await;
+    f.check("history", &Value::Null, 200).await;
+    f.check("revisions/1", &Value::Null, 503).await;
+    assert_eq!(f.store.gets.load(Ordering::SeqCst), 0);
+}
+
+#[sqlx::test(migrations = false)]
+async fn backups_page_by_uuid_without_empty_projects_or_object_reads(pool: PgPool) {
+    let mut f = Test::with_restore(pool, None).await;
+    f.check("pause", &pause_request(), 200).await;
+    assert_eq!(
+        f.check("backups", &Value::Null, 200).await,
+        json!({"backups":[],"nextAfter":null})
+    );
+    let mut ids = vec![];
+    for _ in 0..27 {
+        f.id = Uuid::new_v4();
+        f.check("commit", &payload(0, false, "private"), 200).await;
+        ids.push(f.id);
+    }
+    ids.sort();
+    let first = f.check("backups", &Value::Null, 200).await;
+    let cursor = first["nextAfter"].as_str().unwrap();
+    assert_eq!(cursor, ids[24].to_string());
+    let next = f
+        .check(&format!("backups?after={cursor}"), &Value::Null, 200)
+        .await;
+    let rows = first["backups"].as_array().unwrap();
+    let rest = next["backups"].as_array().unwrap();
+    assert_eq!(rows.len(), 25);
+    assert_eq!(rest.len(), 2);
+    assert!(next["nextAfter"].is_null());
+    for (row, id) in rows.iter().chain(rest).zip(ids) {
+        assert_eq!(row["id"], id.to_string());
+        assert_eq!(row["latest"]["generation"], 1);
+    }
+    for action in [
+        "backups?after=",
+        "backups?after=bad",
+        "backups?owner=other",
+        &format!("backups?after={cursor}&after={cursor}"),
+    ] {
+        f.check(action, &Value::Null, 400).await;
+    }
+    assert_eq!(f.store.gets.load(Ordering::SeqCst), 0);
+}
+
+#[sqlx::test(migrations = false)]
+async fn second_mac_can_discover_and_restore_after_writer_revocation_until_deletion(pool: PgPool) {
+    let f = Test::new(pool).await;
+    let original = payload(0, true, "private");
+    f.check("commit", &original, 200).await;
+    let mac = enroll(&f.admin, &f.app, "fixture", "user", "macos").await;
+    let caller = devices::authenticate(&f.app, &mac.token)
+        .await
+        .unwrap()
+        .unwrap();
+    let revision = sqlx::query_scalar("SELECT revision FROM public.devices WHERE id=$1")
+        .bind(f.device.device_id)
+        .fetch_one(&f.admin.pool)
+        .await
+        .unwrap();
+    let revoked = devices::revoke_other(
+        &f.app,
+        caller,
+        devices::SessionKey::of(&mac.token),
+        f.device.device_id,
+        revision,
+    )
+    .await
+    .unwrap();
+    assert_eq!(revoked, Some(devices::Platform::Macos));
+    f.check("backups", &Value::Null, 401).await;
+    let (code, page) = f.send("backups", &Value::Null, &mac.token, 2).await;
+    assert_eq!(code, 200);
+    let row = &page["backups"][0];
+    assert_eq!(row["id"], f.id.to_string());
+    assert_eq!(row["latest"]["treeSha256"], original["treeSha256"]);
+    let path = format!("revisions/{}", row["latest"]["generation"]);
+    let (code, snapshot) = f.send(&path, &Value::Null, &mac.token, 2).await;
+    assert_eq!(code, 200);
+    assert_eq!(snapshot["blobs"], original["blobs"]);
+    assert!(f.authorized().await.is_empty());
+    assert_eq!(
+        f.send("pause", &pause_request(), &mac.token, 2).await.0,
+        403
+    );
+    sqlx::query("DELETE FROM public.enrollment_codes WHERE org_id=$1")
+        .bind(f.device.org_id)
+        .execute(&f.admin.pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM public.devices WHERE id=$1")
+        .bind(f.device.device_id)
+        .execute(&f.admin.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.send("backups", &Value::Null, &mac.token, 2).await,
+        (200, json!({"backups":[], "nextAfter":null}))
+    );
+    assert_eq!(f.send(&path, &Value::Null, &mac.token, 2).await.0, 404);
 }

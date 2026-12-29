@@ -1,0 +1,8 @@
+## 2026-12-28 (Restore an immutable project copy on a second Mac)
+
+- **D-398 Keep recovery independent of writer and deployment permission.** This extends [D-395](D-395-project-sync-private-previews.md). An active Mac registration in the same organization and owner account can discover backups and read an older generation even if the original writer was revoked. The original writer binding still controls all uploads. Deleting its database row or account cascades to metadata and deployment receipts.
+  - History returns one row per committed source revision. Omit pauses and duplicate requests. Show the associated preview result separately. The project ID, date, inventory size and digest identify a backup without sending local paths.
+  - Restore requires the exact generation, tree digest, a fresh destination and Mac owner approval. Verify the bounded source inventory and its contents, stage privately and recheck Hub access before an exclusive rename. No watcher, code execution, promotion or provider call follows a restore. Phones cannot invoke these commands.
+  - Separate the loopback storage read token from the upload token. A service without the read token can still save and list revisions. Neither the Mac nor project code receives either credential.
+  - A project may have at most two outstanding private preview servers across grants. An operator can lower this to one. A confirmed removal frees a server slot. Submission limits still count prior attempts. Operators can inspect these limits without provider credentials and rotate a mounted control key between passes. These counters cannot bound billing duration.
+  - Continue using disposable services. The [operator guide](../../Preview/README.md) covers setup, recovery limits and cleanup.

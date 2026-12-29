@@ -1315,7 +1315,7 @@ private struct LegacyOnlyHubAPI: HubAPI {
 }
 
 /// Owns only the finite HTTP peer resources used by the identity redirect test.
-private final class IdentityRedirectPeer {
+final class IdentityRedirectPeer {
   private enum SetupError: Error { case missingPort, samePort }
 
   struct Facts {

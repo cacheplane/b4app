@@ -43,3 +43,50 @@ test('An existing object is usable only after verifying the stored version and b
   obj.VersionId = 'null'
   await assert.rejects(s.get(key))
 })
+
+test('Only a distinct restore token can read a versioned object using its exact scoped key', async (t) => {
+  const write = 'synthetic-write'.repeat(3)
+  const read = 'synthetic-read'.repeat(3)
+  const content = Buffer.from('private agent')
+  const key = objectKey(randomUUID(), randomUUID(), randomUUID(), sha(content))
+  const calls = []
+  const objects = {
+    get: async (path) => {
+      calls.push(path)
+      return content
+    },
+    put: () => calls.push('wrong access'),
+  }
+  assert.throws(() => storageServer(objects, write, write))
+  assert.throws(() => storageServer(objects, write, 'short'))
+  for (const token of [undefined, read]) {
+    const server = storageServer(objects, write, token).listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    t.after(() => server.close())
+    const url = 'http://127.0.0.1:' + server.address().port + '/v1/objects/' + key
+    const request = (value, suffix = '', method = 'GET') =>
+      fetch(url + suffix, {
+        method,
+        headers: { authorization: 'Bearer ' + value },
+        body: method === 'PUT' ? content : undefined,
+      })
+    for (const args of [[write], [read, '', 'PUT'], [read, '?version=2'], [read, '/more']]) {
+      assert.equal((await request(...args)).status, 400)
+    }
+    const response = await request(read)
+    if (!token) {
+      assert.equal(response.status, 400)
+      assert.deepEqual(calls, [])
+      continue
+    }
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    assert.equal(response.headers.get('content-type'), 'application/octet-stream')
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), content)
+    assert.deepEqual(calls, [key])
+    objects.get = async () => Buffer.from('wrong file')
+    const damaged = await request(read)
+    assert.equal(damaged.status, 400)
+    assert.equal(await damaged.text(), '')
+  }
+})

@@ -26,6 +26,24 @@ another submission.
 | G4 | Opt into automatic private previews. | A burst creates bounded work with test-only privileges. A failed preview leaves the published deployment alone. |
 | G5 | Trust repeat deployments. | Verify update and recovery limits, deletion, cost controls, signed builds and unaided repeat use. |
 
+## 28 December 2026 · Private beta work
+
+The [local recovery workflow](../../Preview/README.md#recover-a-saved-project)
+advances the source restore portion of G3 alongside G4. Keep the next four
+workstreams independent until a hosted rehearsal.
+
+| Workstream | Local capability | Before a hosted beta |
+| --- | --- | --- |
+| Services | Separate upload and restore credentials. The Mac requests a committed revision. Storage verifies the contents. | Provision a private versioned bucket, migration, worker isolation, access monitoring and a tested retention policy after separate rollout approval. |
+| Mac | Browse account backups from a second Mac, inspect revision history with preview results and save a verified copy to a new folder. | Exercise signed approval prompts, improve project identification and test onboarding without operator help. |
+| Recovery | One writer per project. Restore never grants permission to upload, execute or deploy. | Test disaster recovery across database and object versions, then add deliberate writer handoff, conflict handling and cleanup. |
+| Previews | Count submission attempts and outstanding servers. Rotate a mounted control credential between worker passes. | Connect LangSmith through a self-service workflow. Enforce spending limits, test provider rollback and keep publishing behind explicit approval. |
+
+A successful restore proves the source tree can be recovered. It leaves the
+current preview in place. A Mac must still be awake to detect new edits.
+Phone visibility remains G2. Independent runners and while-asleep behavior
+remain future design work.
+
 ## 28 December 2026 · Project sync and private previews
 
 The [three-agent trial](../verification/2026-12-28-langsmith-project.md) shipped
@@ -45,8 +63,8 @@ agents. The project is the unit of revision, even when it contains many agents.
 The first pilot uses disposable services with an optional Hub companion and
 its own database schema. Rollout to a hosted environment needs separate
 approval and migration, restore, retention, secret rotation and cost drills.
-G2 phone summaries, a product restore flow, multi-writer conflict handling,
-custom behavior checks and automatic production updates remain outside P0.
+G2 phone summaries, multi-writer conflict handling, custom behavior checks
+and automatic production updates remain outside the local pilot.
 A preview requires Mac opt-in and a scoped, expiring operator grant.
 Publication still requires owner confirmation.
 

@@ -6,6 +6,8 @@
   struct ProjectSyncView: View {
     @State private var session: ProjectSyncSession
     @State private var choosing = false
+    @State private var finding = false
+    @State private var projectID = ""
     @State private var pausing: ProjectSyncReceipt?
     @Environment(\.dismiss) private var dismiss
 
@@ -13,30 +15,42 @@
       _session = State(initialValue: ProjectSyncSession(model: model))
     }
 
+    private var title: String {
+      if session.restored != nil { return "Copy restored" }
+      if session.selection != nil { return "Restore a copy" }
+      if session.history != nil { return "Snapshot history" }
+      return session.backups == nil ? "Project sync" : "Hub backups"
+    }
+
     var body: some View {
       VStack(alignment: .leading, spacing: LLA.Space.l) {
         HStack(spacing: LLA.Space.m) {
-          Text("Project sync").llaTitle().accessibilityAddTraits(.isHeader)
+          Text(title).llaTitle().accessibilityAddTraits(.isHeader)
           Spacer()
           if session.working {
             ProgressView().controlSize(.small).accessibilityLabel("Checking sync")
           }
-          if session.folder == nil {
+          if session.folder == nil && session.selection == nil {
             Button("Refresh") { Task { await session.refresh() } }
               .buttonStyle(.llaOutline).keyboardShortcut("r").disabled(session.working)
           }
         }
         ScrollView {
           VStack(alignment: .leading, spacing: LLA.Space.m) {
-            if let folder = session.folder {
+            if let history = session.history {
+              ProjectHistoryView(session: session, history: history)
+            } else if let backups = session.backups {
+              ProjectBackupsView(session: session, page: backups)
+            } else if let folder = session.folder {
               setup(folder)
             } else {
               Text(
                 "Back up trusted B4 projects from this Mac to your Hub. Sync continues when you close this window."
               )
               .llaSmallMuted()
+              findBackup
               if session.projects.isEmpty && !session.working && session.failure == nil {
-                Text("Choose a folder to start your first backup.").font(LLAFont.bodyStrong)
+                Text("Browse existing backups or choose a folder to start a backup.").font(LLAFont.bodyStrong)
               }
               ForEach(session.projects) { project in
                 row(project)
@@ -47,19 +61,28 @@
           .disabled(session.working)
         }
         .scrollBounceBehavior(.basedOnSize)
+        .id(title)
         if let failure = session.failure {
           Text(failure).font(LLAFont.small).foregroundStyle(LLA.Color.danger)
         }
         HStack(spacing: LLA.Space.s) {
-          if session.folder != nil {
-            Button("Back") { session.choose(nil) }.buttonStyle(.llaLink).disabled(session.working)
+          if session.folder != nil || session.history != nil || session.backups != nil {
+            Button("Back") { session.back() }.buttonStyle(.llaLink).disabled(session.working)
+          } else {
+            Button("Browse backups") { Task { await session.browse() } }
+              .buttonStyle(.llaOutline).disabled(session.working)
+              .accessibilityIdentifier("project-sync-backups")
           }
           Spacer()
           Button("Done") { dismiss() }.buttonStyle(.llaSecondary).keyboardShortcut(.cancelAction)
-          if session.folder == nil {
+          if session.selection != nil && session.restored == nil {
+            Button("Restore copy…") { Task { await session.restore() } }
+              .buttonStyle(.llaPrimary).disabled(!session.canRestore)
+              .accessibilityIdentifier("project-sync-restore")
+          } else if session.history == nil && session.backups == nil && session.folder == nil {
             Button("Choose folder…") { choosing = true }.buttonStyle(.llaPrimary)
               .disabled(session.working)
-          } else {
+          } else if session.folder != nil {
             Button("Start sync…") { Task { await session.start() } }
               .buttonStyle(.llaPrimary).disabled(!session.canStart)
           }
@@ -91,12 +114,37 @@
         await session.refresh()
         while !Task.isCancelled {
           do { try await Task.sleep(for: .seconds(5)) } catch { return }
-          if session.folder == nil, pausing == nil, !choosing, !session.working, session.failure == nil {
+          guard session.isCurrent else {
+            session.close()
+            dismiss()
+            return
+          }
+          if session.folder == nil, session.history == nil, session.backups == nil, pausing == nil, !choosing,
+            !finding,
+            !session.working, session.failure == nil
+          {
             await session.refresh()
           }
         }
       }
       .onDisappear { session.close() }
+    }
+
+    private var findBackup: some View {
+      DisclosureGroup("Find a backup by project ID", isExpanded: $finding) {
+        VStack(alignment: .leading, spacing: LLA.Space.s) {
+          Text("Use the project ID from the original Mac while signed in to the same Hub account.")
+            .llaSmallMuted()
+          HStack(spacing: LLA.Space.s) {
+            LLAFormField(placeholder: "Project UUID", text: $projectID, mono: true)
+              .accessibilityLabel("Backup project ID")
+            let id = UUID(uuidString: projectID.trimmingCharacters(in: .whitespacesAndNewlines))
+            Button("Show history") {
+              if let id { Task { await session.showHistory(id) } }
+            }.buttonStyle(.llaOutline).disabled(id == nil)
+          }
+        }.padding(.top, LLA.Space.s)
+      }.font(LLAFont.smallStrong)
     }
 
     @ViewBuilder private func setup(_ folder: URL) -> some View {
@@ -134,6 +182,9 @@
               .font(LLAFont.bodyStrong).textSelection(.enabled)
               .fixedSize(horizontal: false, vertical: true)
             Spacer()
+            Button("History…") { Task { await session.showHistory(project.id) } }
+              .buttonStyle(.llaOutline)
+              .accessibilityLabel("Show snapshot history for \(project.project)")
             switch project.phase {
             case .stopped:
               Button("Set up again…") {

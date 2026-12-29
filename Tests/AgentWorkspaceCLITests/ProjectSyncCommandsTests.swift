@@ -35,4 +35,63 @@ struct ProjectSyncCommandsTests {
     #expect(result.contains("source"))
     #expect(result.contains("failed"))
   }
+
+  @Test func backupListPagesByProjectUUIDAndDoesNotNeedAnOriginalMac() throws {
+    let id = UUID()
+    let args = ["project-sync", "backups"]
+    let first = try #require(AgentWorkspace.parseAsRoot(args) as? ProjectSyncCommand.Backups)
+    #expect(first.after == nil)
+    let next = try #require(
+      AgentWorkspace.parseAsRoot(args + ["--after", id.uuidString, "--json"]) as? ProjectSyncCommand.Backups)
+    #expect(next.after == id && next.global.json)
+    #expect(throws: (any Error).self) { try AgentWorkspace.parseAsRoot(args + ["--after", "123"]) }
+    let revision = ProjectRevisionSummary(
+      generation: 8, treeSha256: String(repeating: "a", count: 64), createdAt: "2026-12-01T00:00:00Z",
+      fileCount: 12, byteCount: 1234, previewState: "failed")
+    let text = first.render(.init(backups: [.init(id: id, latest: revision)], nextAfter: id))
+    #expect(text.contains("saved") && text.contains("failed") && text.contains(revision.createdAt))
+    #expect(text.contains("--after \(id.uuidString.lowercased())"))
+  }
+
+  @Test func historyUsesTheOriginalProjectUUIDAndAnExclusiveGenerationCursor() throws {
+    let id = UUID()
+    let args = ["project-sync", "history", id.uuidString]
+    let first = try #require(AgentWorkspace.parseAsRoot(args) as? ProjectSyncCommand.History)
+    #expect(first.id == id && first.before == nil)
+    let next = try #require(
+      AgentWorkspace.parseAsRoot(args + ["--before", "8", "--json"]) as? ProjectSyncCommand.History)
+    #expect(next.id == id && next.before == 8 && next.global.json)
+    #expect(throws: (any Error).self) { try AgentWorkspace.parseAsRoot(args + ["--before", "0"]) }
+    #expect(throws: (any Error).self) { try AgentWorkspace.parseAsRoot(["project-sync", "history", "bad"]) }
+    let revision = ProjectRevisionSummary(
+      generation: 8, treeSha256: String(repeating: "a", count: 64), createdAt: "2026-12-01T00:00:00Z",
+      fileCount: 12, byteCount: 1234, previewState: "failed")
+    let page = ProjectHistoryPage(revisions: [revision], nextBefore: 8)
+    let text = first.render(page)
+    #expect(text.contains("saved") && text.contains("failed") && text.contains(revision.treeSha256))
+    #expect(text.contains("--before 8"))
+    let json = try JSONDecoder().decode(JSONValue.self, from: Data(Format.jsonOk(page).utf8))
+    #expect(try json["result"]?.decode(ProjectHistoryPage.self) == page)
+  }
+
+  @Test func restoreRequiresAPinnedSnapshotAndNewDestination() throws {
+    let id = UUID()
+    let digest = String(repeating: "4c", count: 32)
+    let base = ["project-sync", "restore", id.uuidString]
+    let args = base + ["--generation", "7", "--tree", digest, "--destination", "My copy"]
+    let cmd = try #require(AgentWorkspace.parseAsRoot(args + ["--json"]) as? ProjectSyncCommand.Restore)
+    #expect(cmd.global.json && cmd.params.id == id)
+    #expect(cmd.params.generation == 7 && cmd.params.treeSha256 == digest)
+    #expect(cmd.params.destination.hasPrefix("/") && cmd.params.destination.hasSuffix("/My copy"))
+    for invalid in [
+      base, args + ["--preview"], Array(args.dropLast(2)),
+      base + ["--generation", "0", "--tree", digest, "--destination", "/copy"],
+      base + ["--generation", "7", "--tree", "4c", "--destination", "/copy"],
+      base + ["--generation", "7", "--tree", digest.uppercased(), "--destination", "/copy"],
+      base + ["--generation", "7", "--tree", digest, "--destination", " "],
+      base + ["--generation", "7", "--tree", digest, "--destination", "a\nb"],
+    ] {
+      #expect(throws: (any Error).self) { try AgentWorkspace.parseAsRoot(invalid) }
+    }
+  }
 }

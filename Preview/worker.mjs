@@ -3,22 +3,28 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { buildProject } from './build/index.mjs'
 import { check, required, sha } from './common.mjs'
 import { tick, validateGrant } from './control.mjs'
+import { controlCredential } from './credentials.mjs'
 import { withLedger } from './db.mjs'
 import { langsmith } from './langsmith.mjs'
 import { connectObjects } from './storage.mjs'
 
 export async function run(mode, generation, env = process.env) {
-  check(['work', 'reconcile', 'status', 'remove'].includes(mode))
+  check(['work', 'reconcile', 'status', 'budget', 'remove'].includes(mode))
   const path = required(env.B4_PREVIEW_GRANT)
   const raw = await readFile(path)
   const grant = JSON.parse(raw)
   const ids = [grant.org, grant.owner, grant.project]
   const report = JSON.parse(await readFile(required(env.B4_PREVIEW_REPORT)))
   const approval = validateGrant(grant, report, env.B4_PREVIEW_BUILD_IMAGE)
-  const stillApproved = async () => sha(await readFile(path)) === sha(raw)
+  if (mode === 'status' || mode === 'budget') {
+    return withLedger(env.B4_PREVIEW_DATABASE_URL, ids, (db) => tick(db, { grant }, mode))
+  }
+  const credential = await controlCredential(env)
+  const stillApproved = async () =>
+    sha(await readFile(path)) === sha(raw) && (await credential.current())
   const provider = langsmith({
     workspace: grant.workspace,
-    apiKey: env.LANGSMITH_API_KEY,
+    apiKey: credential.apiKey(),
     seed: env.B4_PREVIEW_SEED,
     modelKey: mode === 'work' && grant.modelTree ? required(env.OPENAI_API_KEY) : undefined,
   })
@@ -50,7 +56,8 @@ if (import.meta.main) {
       prior = status
       if (watch) await sleep(5000)
     } while (watch)
-    if (['failed', 'unconfirmed', 'other-grant-pending'].includes(prior)) process.exitCode = 2
+    if (['failed', 'unconfirmed', 'other-grant-pending', 'capacity-reached'].includes(prior))
+      process.exitCode = 2
   } catch {
     console.error(
       'Preview unavailable. Check grant, bindings, storage, ledger and current provider receipt.',
