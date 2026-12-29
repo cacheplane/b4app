@@ -9,6 +9,35 @@ import SwiftUI
 /// LiveLoveApp tokens (design: `docs/superpowers/specs/2026-10-31-lla-visual-system-design.md`).
 /// Views compose these; no literal colours, radii, or font names live outside this folder.
 public enum LLA {
+  /// One moment's colours of the horizon's light, as sRGB hex: its line, and the line's bright spot.
+  nonisolated struct SkyTones: Sendable, Equatable {
+    var line: UInt32
+    var light: UInt32
+
+    var lineColor: SwiftUI.Color { Dynamic(light: line, dark: line).color }
+    var lightColor: SwiftUI.Color { Dynamic(light: light, dark: light).color }
+
+    /// For the light around the line, whose bright spot is nearer the line's own colour.
+    var soft: SkyTones {
+      SkyTones(line: line, light: mixed(with: SkyTones(line: light, light: light), by: 0.35).line)
+    }
+
+    /// For the light appearance, whose bright spot is a deeper one.
+    var onWhite: SkyTones {
+      SkyTones(line: line, light: mixed(with: SkyTones(line: 0, light: 0), by: 0.08).line)
+    }
+
+    func mixed(with other: SkyTones, by share: Double) -> SkyTones {
+      func mix(_ from: UInt32, _ to: UInt32) -> UInt32 {
+        [16, 8, 0].reduce(0) { mixed, shift in
+          let (a, b) = (Double(from >> shift & 0xFF), Double(to >> shift & 0xFF))
+          return mixed | UInt32((a + (b - a) * share).rounded()) << UInt32(shift)
+        }
+      }
+      return SkyTones(line: mix(line, other.line), light: mix(light, other.light))
+    }
+  }
+
   /// A light/dark pair of sRGB hex values that resolves with the window's appearance.
   /// Nonisolated on purpose: AppKit and UIKit resolve a dynamic provider on whatever thread is
   /// drawing or snapshotting, and a main-actor closure trapped there (SIGTRAP in the iOS scene
@@ -82,6 +111,14 @@ public enum LLA {
     public static let selection = Dynamic(light: 0xD9E0F5, dark: 0x1F2A4D)
     /// Supplementary marks (the runtime logos on thread rows); below the graphics floor on purpose.
     public static let ghost = Dynamic(light: 0xB8B8BC, dark: 0x5A5A5E)
+    /// The light behind an empty new thread through a day (D-413), kept off the cards' blue and red.
+    static let skyNight = SkyTones(line: 0x5A55B8, light: 0xB9B4F2)
+    static let skyDawn = SkyTones(line: 0x8A5BB0, light: 0xF0B6D6)
+    static let skySunrise = SkyTones(line: 0xE88A4A, light: 0xFFE0B0)
+    static let skyGold = SkyTones(line: 0xD9B26A, light: 0xFFF1D2)
+    static let skyDay = SkyTones(line: 0x8FB6CF, light: 0xF2F8FB)
+    static let skySunset = SkyTones(line: 0xD9628F, light: 0xFFC48A)
+    static let skyDusk = SkyTones(line: 0x7E54B8, light: 0xE6A9DA)
   }
 
   public enum Color {

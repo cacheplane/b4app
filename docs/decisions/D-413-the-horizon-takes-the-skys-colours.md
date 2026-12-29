@@ -1,0 +1,8 @@
+## 2026-12-29 (the horizon's colours)
+
+- **D-413 The light under an empty new thread has the sky's colours at that hour where the owner is, and its bright spot goes from left to right with the sun (extends D-412).** The owner asked for it on 2026-12-29 and chose it from a mockup of a whole day. The design is `docs/superpowers/specs/2026-12-29-horizon-sky-design.md`.
+  - **The sun's hours, `SunDay`,** come from the date and the time zone's main city (`ZoneCities`, the time zone database's own table, to a tenth of a degree), by the usual sunrise equation, on the device. No location prompt and no request, for a decoration. It is good to a few minutes in that city an hour or so out at the edge of most zones, and about three in the widest (China's). A zone with no city counts as the equator at its offset.
+  - **The colours, `HorizonSky.at`,** are violet at night, pink before sunrise, amber at it, pale gold, a cool near-white by day, gold again, pink and orange at sunset, and violet dusk, mixed between by the minute. A day or night too short for them all has them closer together. Where the sun does not rise or set that day, the night's or the day's stay.
+  - **The bright spot** is a fifth of the way across at sunrise and four fifths at sunset. At night it is in the middle, and slides there and back through dusk and dawn.
+  - **It is drawn as the cards' light is,** a coloured line with a bright spot and soft light around it, but it says nothing: its colours keep off the cards' blue (asks) and red (failed), and only an empty new thread has it. The light appearance still has none.
+  - **It is drawn again once a minute** while the new-thread screen is open, with no animation of its own.
