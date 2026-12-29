@@ -67,6 +67,39 @@ import WorkspaceStorage
     await rig.h.stop()
   }
 
+  /// The thread list shows how far along the plan is: it hears when that moves, after the plan itself, and
+  /// never of a plan written again, or reworded.
+  @Test func theListHearsOfAStepOnce() async throws {
+    let (rig, _) = try await Rig.make()
+    let reworded = TaskList(steps: [
+      .init(text: "Read it all", status: .inProgress), .init(text: "Write", status: .pending),
+    ])
+    let before = await rig.h.events.events.count
+    await rig.settle(
+      plan(rig, .inProgress, .pending), plan(rig, .inProgress, .pending),
+      rig.event(
+        .toolCompleted, turn: "n-1", item: "tasks:n-1",
+        payload: ["item": reworded.payload, "role": "tool", "type": "taskList"]),
+      plan(rig, .completed, .inProgress))
+    let heard = await rig.h.events.events.map(\.event).dropFirst(before)
+      .filter { $0.kind == .toolCompleted || $0.kind == .threadUpdated }
+    #expect(
+      heard.map(\.kind) == [
+        .toolCompleted, .threadUpdated, .toolCompleted, .toolCompleted, .toolCompleted, .threadUpdated,
+      ])
+    let told = heard.filter { $0.kind == .threadUpdated }
+      .map { $0.payload["thread"]?["activity"]?["planProgress"] }
+    #expect(told == [["done": 0, "total": 2], ["done": 1, "total": 2]])
+
+    // Nothing about a deleted thread reaches a client.
+    _ = try rig.db.updateThread(id: rig.thread.id) { $0.userDeletedAt = Timestamp.now() }
+    let count = await rig.h.events.events.count
+    await rig.settle(plan(rig, .inProgress, .pending))
+    let after = await rig.h.events.events.map(\.event).dropFirst(count)
+    #expect(!after.contains { $0.kind == .toolCompleted || $0.kind == .threadUpdated })
+    await rig.h.stop()
+  }
+
   @Test func aCallSentWithTheChangeMovesToTheNewStep() async throws {
     let (rig, _) = try await Rig.make()
     await rig.settle(

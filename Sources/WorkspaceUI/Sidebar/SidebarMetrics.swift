@@ -134,6 +134,9 @@ struct SidebarMetrics: Equatable, Sendable {
   /// Whether a row's mark comes last, its disc ending where the row's content does, rather than first in
   /// the marks' column.
   var markTrails: Bool
+  /// A working row's plan (`PlanStrip`).
+  var planStripWidth: CGFloat = 40
+  var planStripHeight: CGFloat = 4
   var headingHeight: CGFloat
   var headingSize: CGFloat
   /// From a heading's name to its chevron.

@@ -59,6 +59,8 @@ public struct ThreadActivity: Codable, Sendable, Equatable {
   /// The newest of the thread's `createdAt` and its latest turn's and requests' `updatedAt`. Never
   /// the thread's own `updatedAt`, which moves on renames and pins.
   public var lastActivityAt: String
+  /// How far the running turn is through its plan, for a thread at work on one. Older peers omit it.
+  public var planProgress: PlanProgress? = nil
 
   public init(
     latestTurnId: String? = nil, latestTurnStatus: TurnStatus? = nil, latestTurnOutcome: TurnOutcome? = nil,
@@ -80,7 +82,15 @@ public struct ThreadActivity: Codable, Sendable, Equatable {
   private enum CodingKeys: String, CodingKey {
     case hasMessagesWithoutTurn, latestTurnId, latestTurnStatus, latestTurnOutcome, pendingRequests,
       pendingApprovals, openWork,
-      runningTasks, failedTasks, lastActivityAt
+      runningTasks, failedTasks, lastActivityAt, planProgress
+  }
+
+  /// What a store's query gives in place of `planProgress`: the running turn's plan and the last one before it,
+  /// as their items' payloads. Read here and never written, so no step's words leave the store this way.
+  private struct PlanRows: Decodable {
+    enum Key: String, CodingKey { case planRows }
+    var list: JSONValue?
+    var earlier: JSONValue?
   }
 
   public init(from decoder: any Decoder) throws {
@@ -95,6 +105,12 @@ public struct ThreadActivity: Codable, Sendable, Equatable {
     runningTasks = try c.decodeIfPresent(Int.self, forKey: .runningTasks) ?? 0
     failedTasks = try c.decodeIfPresent(Int.self, forKey: .failedTasks) ?? 0
     lastActivityAt = try c.decode(String.self, forKey: .lastActivityAt)
+    planProgress = try c.decodeIfPresent(PlanProgress.self, forKey: .planProgress)
+    let store = try decoder.container(keyedBy: PlanRows.Key.self)
+    if planProgress == nil, let rows = try store.decodeIfPresent(PlanRows.self, forKey: .planRows) {
+      planProgress = PlanProgress.of(
+        rows.list.flatMap(TaskList.init(payload:)), after: rows.earlier.flatMap(TaskList.init(payload:)))
+    }
   }
 }
 

@@ -469,9 +469,30 @@ public final class WorkspaceDatabase: Sendable {
   /// for approval (`RuntimeRequestKind.isApproval`), the sum of the thread's turns' `openWork`, the thread's running (and stopping) background tasks and its
   /// failures ended since `tasksSeenAt`, and
   /// the newest of the thread's `createdAt` and its latest turn's and latest request's `updatedAt`.
+  /// `planRows`, only while the latest turn runs and has a plan of its own: that plan and the last one of any other
+  /// turn, no sub-agent's, both from one pass over the thread's items (`ThreadActivity` makes `planProgress` of them).
   /// Timestamps are ISO-8601 text, compared bytewise (`COLLATE "C"`). Callers append a WHERE clause
   /// on `t`.
-  static let threadWithActivity = """
+  static let threadWithActivity = threadQuery(plan: true)
+  /// The same without `planRows`, for `threadForEvent`.
+  private static let threadForEvent = threadQuery(plan: false)
+
+  private static let planField = """
+    ,
+      'planRows', CASE WHEN pl."list" IS NOT NULL
+        THEN jsonb_build_object('list', pl."list", 'earlier', pl."earlier") END
+    """
+  private static let planJoin = """
+    CROSS JOIN LATERAL (
+      SELECT (array_agg("payload" ORDER BY "sequence" DESC) FILTER (WHERE "turnId" = lt."id"))[1] AS "list",
+        (array_agg("payload" ORDER BY "sequence" DESC)
+          FILTER (WHERE "turnId" IS DISTINCT FROM lt."id"))[1] AS "earlier"
+      FROM "displayItems" WHERE lt."status" <> 'terminal' AND "threadId" = t."id" AND "type" = 'taskList'
+        AND "payload"->>'parentNativeItemId' IS NULL) pl
+    """
+
+  private static func threadQuery(plan: Bool) -> String {
+    """
     SELECT t.*, jsonb_build_object(
       'hasMessagesWithoutTurn', CASE WHEN lt."id" IS NULL THEN EXISTS (
         SELECT 1 FROM "displayItems" WHERE "threadId" = t."id" AND "role" IN ('user', 'assistant'))
@@ -485,12 +506,13 @@ public final class WorkspaceDatabase: Sendable {
       'runningTasks', bt."running",
       'failedTasks', bt."failed",
       'lastActivityAt', (
-        SELECT max(v."x" COLLATE "C") FROM (VALUES (t."createdAt"), (lt."updatedAt"), (lr."updatedAt")) AS v("x"))
+        SELECT max(v."x" COLLATE "C") FROM (VALUES (t."createdAt"), (lt."updatedAt"), (lr."updatedAt")) AS v("x"))\(plan ? planField : "")
     ) AS "activity"
     FROM "threads" t
     LEFT JOIN LATERAL (
       SELECT "id", "status", "outcome", "updatedAt" FROM "turns" WHERE "threadId" = t."id"
       ORDER BY "createdAt" COLLATE "C" DESC, "id" COLLATE "C" DESC LIMIT 1) lt ON true
+    \(plan ? planJoin : "")
     LEFT JOIN LATERAL (
       SELECT "updatedAt" FROM "runtimeRequests" WHERE "threadId" = t."id"
       ORDER BY "updatedAt" COLLATE "C" DESC LIMIT 1) lr ON true
@@ -508,6 +530,7 @@ public final class WorkspaceDatabase: Sendable {
             AND (t."tasksSeenAt" IS NULL OR "endedAt" COLLATE "C" > t."tasksSeenAt" COLLATE "C")) AS "failed"
       FROM "backgroundTasks" WHERE "threadId" = t."id") bt
     """
+  }
 
   public func listThreads(_ filter: ThreadFilter = ThreadFilter()) throws -> [ConversationThread] {
     try read { c in
@@ -548,13 +571,25 @@ public final class WorkspaceDatabase: Sendable {
 
   /// Resolve a native thread id within one connection (newest first if scopes ever overlap).
   public func thread(connectionId: String, nativeThreadId: String) throws -> ConversationThread? {
+    try thread(Self.threadWithActivity, connectionId: connectionId, nativeThreadId: nativeThreadId)
+  }
+
+  private func thread(
+    _ query: String, connectionId: String, nativeThreadId: String
+  ) throws -> ConversationThread? {
     try read {
       try one(
         $0, ConversationThread.self,
-        Self.threadWithActivity
+        query
           + " WHERE t.\"connectionId\" = $1 AND t.\"nativeThreadId\" = $2 ORDER BY t.\"createdAt\" DESC LIMIT 1",
         [connectionId, nativeThreadId])
     }
+  }
+
+  /// The thread a runtime's event is about, read for every piece of streamed text: without its plan's
+  /// progress, which would take a pass over all its items each time.
+  public func threadForEvent(connectionId: String, nativeThreadId: String) throws -> ConversationThread? {
+    try thread(Self.threadForEvent, connectionId: connectionId, nativeThreadId: nativeThreadId)
   }
 
   public func insertThread(_ thread: ConversationThread) throws -> ConversationThread {
