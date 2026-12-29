@@ -253,9 +253,9 @@ Exit gate status: closed. (1) A real `item/commandExecution/requestApproval` was
 
 ### Codex authentication modes (2026-12-29)
 
-Implemented local ChatGPT and explicit API account selection with fixture
-coverage for the adapter and coordinator. B4 OAuth is blocked pending
-OpenAI authorization. Live API inference remains unverified.
+The installed Codex ChatGPT login remains the default on all builds.
+API billing requires explicit selection. Adapter and coordinator tests use
+fixtures. Live API inference remains unverified.
 
 ## M2: Claude Code
 

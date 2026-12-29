@@ -28,7 +28,7 @@ struct Harness {
   let events: EventCollector
 
   static func start(
-    paths: PlatformPaths? = nil, extraEnvironment: [String: String] = [:],
+    paths: PlatformPaths? = nil, extraEnvironment: [String: String] = [:], flavor: Flavor = .current,
     secretStore: any SecretStore = MemorySecretStore(), checkRetryDelays: [Duration] = [.zero, .zero],
     adapterFactory: SessionService.AdapterFactory? = nil, threadDeleteSweep: Duration = .zero,
     backgroundTaskTiming: BackgroundTaskService.Timing = .init()
@@ -46,7 +46,7 @@ struct Harness {
     let outcome = try await Coordinator.startSignedIn(
       options: CoordinatorOptions(
         paths: paths, environment: env, secretStore: secretStore, adapterFactory: adapterFactory,
-        checkRetryDelays: checkRetryDelays, threadDeleteSweep: threadDeleteSweep,
+        flavor: flavor, checkRetryDelays: checkRetryDelays, threadDeleteSweep: threadDeleteSweep,
         backgroundTaskTiming: backgroundTaskTiming))
     guard case .running(let coordinator) = outcome else {
       throw WorkspaceError(.internalError, "expected running")
@@ -2478,25 +2478,25 @@ actor EventCollector {
 }
 
 @Suite struct CodexAuthenticationBoundaryTests {
-  @Test func onlyLocalBuildAndLoopbackAccountCanUseCodexSubscription() throws {
-    let connection = Connection(id: "c", kind: .codex, label: "Codex", target: fakeCodex)
-    for flavor in Flavor.allCases {
-      for hub in ["http://localhost:8080", "https://hub.b4.run", "https://other.example", "invalid"] {
-        let factory = SessionService.runtimeFactory(flavor: flavor, hubURL: hub)
-        let secrets = MemorySecretStore()
-        if flavor == .local && hub == "http://localhost:8080" {
-          _ = try factory(connection, [:], "test", secrets)
-        } else {
-          for env in [[:], ["B4APP_CODEX_AUTH": "local"]] {
-            let failure = #expect(throws: WorkspaceError.self) {
-              try factory(connection, env, "test", secrets)
-            }
-            #expect(failure?.code == .authModeConflict)
-          }
-        }
-        _ = try factory(connection, ["B4APP_CODEX_AUTH": "api"], "test", secrets)
-      }
+  @Test(arguments: Flavor.allCases)
+  func codexLoginAndExistingSessionsWorkWithEveryHub(_ flavor: Flavor) async throws {
+    let paths = try temporaryPaths()
+    try TestAccount.register(paths, hubURL: flavor.hubURL.absoluteString)
+    let harness = try await Harness.start(paths: paths, flavor: flavor)
+    do {
+      let connection = try await harness.addCodex()
+      #expect(connection.authStatus == .authenticated)
+      let thread = try await harness.newThread(connection)
+      #expect(thread.nativeScope == "owner@example.com")
+      let login = try await harness.client.request(
+        ConnectionLogin.self, .init(connectionId: connection.id),
+        options: .init(operationId: UUID().uuidString))
+      #expect(login.loginId == "login_1")
+    } catch {
+      await harness.stop()
+      throw error
     }
+    await harness.stop()
   }
 
   @Test func explicitAPIModeReachesTheAccountScopedAdapter() async throws {

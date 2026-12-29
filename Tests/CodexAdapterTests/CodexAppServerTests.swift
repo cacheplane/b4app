@@ -658,17 +658,14 @@ private func paramsFile() -> URL {
 
 @Suite struct CodexAuthenticationTests {
   @Test func selectionRequiresExplicitBillingAndNeverFallsBack() throws {
-    #expect(try CodexAuthentication.resolve(environment: [:], allowsLocal: true) == .local)
-    #expect(
-      try CodexAuthentication.resolve(environment: ["B4APP_CODEX_AUTH": "api"], allowsLocal: false) == .api)
-    for choice in ["", "local", "typo", "oauth"] {
+    #expect(try CodexAuthentication.resolve(environment: [:]) == .local)
+    #expect(try CodexAuthentication.resolve(environment: ["B4APP_CODEX_AUTH": "local"]) == .local)
+    #expect(try CodexAuthentication.resolve(environment: ["B4APP_CODEX_AUTH": "api"]) == .api)
+    for choice in ["", "typo", "oauth"] {
       let error = #expect(throws: WorkspaceError.self) {
-        try CodexAuthentication.resolve(environment: ["B4APP_CODEX_AUTH": choice], allowsLocal: false)
+        try CodexAuthentication.resolve(environment: ["B4APP_CODEX_AUTH": choice])
       }
-      #expect(error?.code == (choice == "oauth" ? .unsupportedCapability : .authModeConflict))
-    }
-    #expect(throws: WorkspaceError.self) {
-      try CodexAuthentication.resolve(environment: [:], allowsLocal: false)
+      #expect(error?.code == .authModeConflict)
     }
   }
 
@@ -722,16 +719,5 @@ private func paramsFile() -> URL {
     for method in ["turn/start", "thread/list", "thread/read", "thread/resume"] {
       #expect(try recordedParams(method, in: file).isEmpty)
     }
-  }
-
-  @Test func unapprovedOAuthNeverLaunchesCodex() async throws {
-    let adapter = CodexAdapter(connectionId: "oauth", executablePath: "/missing", authentication: .oauth)
-    let error = await #expect(throws: WorkspaceError.self) { try await adapter.startLogin() }
-    #expect(error?.code == .unsupportedCapability)
-    let create = await #expect(throws: WorkspaceError.self) {
-      try await adapter.createSession(NewSessionInput())
-    }
-    #expect(create?.code == .unsupportedCapability)
-    await adapter.dispose()
   }
 }

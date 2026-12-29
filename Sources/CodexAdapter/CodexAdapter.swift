@@ -107,7 +107,6 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
   // MARK: - Lifecycle
 
   private func ensureStarted() async throws -> CodexAppServer {
-    try authentication.requireAvailable()
     if disposed { throw Self.disposedError }
     if let server {
       try await server.ensureStarted()
@@ -299,7 +298,6 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
   ) async throws -> T {
     try Task.checkCancellation()
     guard !disposed else { throw Self.disposedError }
-    try authentication.requireAvailable()
     // A cached inspection can outlive a downgrade to a server that ignores useStateDbOnly.
     let deadline = ContinuousClock.now + budget
     let inspection = await CodexInspector.inspect(
@@ -380,7 +378,6 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
   /// Start the official ChatGPT sign-in. The caller opens `authUrl` in the system browser; completion
   /// arrives as a `connection.changed` event.
   public func startLogin() async throws -> LoginStart {
-    try authentication.requireAvailable()
     guard authentication == .local else {
       throw WorkspaceError(.authModeConflict, authentication.signInGuidance)
     }
@@ -412,7 +409,7 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
       inspection.commands = CodexProtocol.commands
     } catch {
       let failure = WorkspaceError.from(error)
-      if failure.code == .authModeConflict || failure.code == .unsupportedCapability {
+      if failure.code == .authModeConflict {
         inspection.status = .error
         inspection.authStatus = .error
         inspection.error = failure
