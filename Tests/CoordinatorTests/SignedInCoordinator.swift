@@ -13,7 +13,9 @@ import WorkspaceStorage
 enum TestAccount {
   /// Register an active account for `paths`' store, unless one is active already (a restart).
   /// `database` names another database for the account (one that does not exist, to fail its restore).
-  static func register(_ paths: PlatformPaths, database: String? = nil) throws {
+  static func register(
+    _ paths: PlatformPaths, database: String? = nil, hubURL: String = "http://localhost:8080"
+  ) throws {
     let endpoint = paths.postgres
     let registry = try AccountRegistry(
       endpoint: endpoint, binDir: endpoint.binDir!,
@@ -21,7 +23,7 @@ enum TestAccount {
     defer { registry.close() }
     guard try registry.active() == nil else { return }
     let row = AccountRow(
-      id: AccountRegistry.newId(), hubURL: "http://localhost:8080",
+      id: AccountRegistry.newId(), hubURL: hubURL,
       hubUserId: "o-test/u-\(UUID().uuidString.prefix(8).lowercased())", deviceId: "local",
       database: database ?? endpoint.database, displayName: "Test", orgName: "Test Org")
     try registry.insert(row)

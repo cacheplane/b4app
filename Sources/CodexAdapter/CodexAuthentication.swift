@@ -1,27 +1,16 @@
 import WorkspaceProtocol
 
 /// One billing choice for the lifetime of a coordinator's Codex adapters. Credentials stay in Codex.
-/// B4 OAuth requires a separate OpenAI authorization. Never substitute Codex's own browser flow.
+/// Local refers to the Codex login on this Mac, independent of B4 flavour or sync hub.
 public enum CodexAuthentication: String, Sendable {
-  case local, api, oauth
+  case local, api
 
-  public static func resolve(environment: [String: String], allowsLocal: Bool) throws -> Self {
+  public static func resolve(environment: [String: String]) throws -> Self {
     let choice = environment["B4APP_CODEX_AUTH"] ?? "local"
     guard let mode = Self(rawValue: choice) else {
-      throw WorkspaceError(.authModeConflict, "Unknown B4APP_CODEX_AUTH. Choose local, api or oauth.")
+      throw WorkspaceError(.authModeConflict, "Unknown B4APP_CODEX_AUTH. Choose local or api.")
     }
-    guard mode != .local || allowsLocal else {
-      throw WorkspaceError(
-        .authModeConflict, "Local Codex sign-in is unavailable here. API billing requires explicit setup.")
-    }
-    try mode.requireAvailable()
     return mode
-  }
-
-  func requireAvailable() throws {
-    guard self != .oauth else {
-      throw WorkspaceError(.unsupportedCapability, "B4 OAuth for Codex is awaiting OpenAI authorization.")
-    }
   }
 
   var signInGuidance: String {
@@ -29,7 +18,6 @@ public enum CodexAuthentication: String, Sendable {
     case .local: "Sign in with ChatGPT in Codex."
     case .api:
       "API billing is selected. Use codex login --with-api-key on this Mac, then check the connection."
-    case .oauth: "B4 OAuth for Codex is unavailable."
     }
   }
 
@@ -37,12 +25,10 @@ public enum CodexAuthentication: String, Sendable {
     switch self {
     case .local: mode == "chatgpt"
     case .api: mode == "apikey"
-    case .oauth: false
     }
   }
 
   func account(from result: JSONValue) throws -> CodexAccount? {
-    try requireAvailable()
     if result["account"]?.isNull == true {
       if self == .api { throw WorkspaceError(.authModeConflict, signInGuidance) }
       return nil

@@ -246,9 +246,7 @@ public final class AccountScope: Sendable {
     var sessionContext = SessionService.Context(
       database: database, eventLog: eventLog, diagnostics: context.diagnostics,
       environment: context.environment, clientVersion: CoordinatorVersion.current,
-      secretStore: context.secretStore, environments: environments,
-      adapterFactory: context.adapterFactory
-        ?? SessionService.runtimeFactory(flavor: context.flavor, hubURL: row.hubURL),
+      secretStore: context.secretStore, environments: environments, adapterFactory: context.adapterFactory,
       servers: servers, checkRetryDelays: context.checkRetryDelays,
       threadDeleteSweep: context.threadDeleteSweep, backgroundTasks: backgroundTasks)
     if let currentAccount { sessionContext.currentProtocolAccount = { currentAccount(false) } }
