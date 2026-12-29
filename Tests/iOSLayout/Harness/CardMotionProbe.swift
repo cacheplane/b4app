@@ -9,8 +9,8 @@ import UIKit
   /// milliseconds, those since the frame before and since the one before that, `live` or `held`, then each
   /// card's top and bottom in the window, from the top down.
   private(set) var log: [String] = []
-  // Read on demand so acknowledging the fixture change cannot itself redraw the list.
-  /// How many longer asks the phone's row has, which is later than when the Mac sent them.
+  /// How many longer asks the phone's row has, which is later than when the Mac sent them. Read on demand, so
+  /// that saying it cannot itself redraw the list.
   var arrivedGrowths = 0
   private var link: CADisplayLink?
   private var frames: [CFTimeInterval] = []

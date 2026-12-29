@@ -815,7 +815,9 @@ final class CardAnswerLayoutTests: XCTestCase {
     XCTAssertTrue(card(app, Self.approve).appears(within: 30))
     wait("The card does not say the longer ask") { card(app, Self.approve).label.contains("signed out") }
     let motion = motion(app, since: mark)
-    XCTAssertEqual(motion.heights, [184, 224])
+    // A slow app can miss the frame that has the old height, but none has a height between the two.
+    XCTAssertEqual(motion.heights.last, 224)
+    XCTAssertEqual(motion.heights.filter { $0 != 184 && $0 != 224 }, [], "The card eased")
     XCTAssertEqual(motion.space ?? 0, 10, accuracy: 1, "The space under the card")
     let returned = try time("fixture.list-shown", in: app)
     XCTAssertGreaterThan(returned, mark, "The list did not come back")
