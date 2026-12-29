@@ -272,6 +272,9 @@ public final class WorkspaceModel {
   /// the root view moves the iPhone back to the list on a change. A selection cleared for a new thread
   /// asks for nothing.
   public internal(set) var sidebarRequest = 0
+  /// The open thread went away and nobody has opened another or asked for a new one since: the iPhone's
+  /// detail column, still in sight as it slides off, draws no new-thread screen the owner did not ask for.
+  private var isLeavingForList = false
   // A background rename invalidates every observer of the thread list,
   // including the pager. Publish cosmetic updates together at rest. Anything
   // affecting attention, membership, read state or the open thread goes through.
@@ -378,6 +381,8 @@ public final class WorkspaceModel {
     /// Nothing can start a conversation yet.
     case noConnection
     case newThread
+    /// Nothing: the iPhone is going back to the list from a thread that went away (`isLeavingForList`).
+    case leaving
   }
 
   var detailPane: DetailPane {
@@ -388,6 +393,7 @@ public final class WorkspaceModel {
     #endif
     if let thread = threads.first(where: { $0.id == selectedThreadId }) { return .thread(thread) }
     if selectedThreadId != nil, detailLoading || pendingThreadOpen == selectedThreadId { return .opening }
+    if tabsEnabled, isLeavingForList { return .leaving }
     return conversationReadyConnections.isEmpty ? .noConnection : .newThread
   }
 
@@ -406,6 +412,7 @@ public final class WorkspaceModel {
       visibleReadTurnId = nil
       if selectedThreadId != oldValue {
         navigationGeneration += 1
+        isLeavingForList = false
         if backgroundPage != nil { backgroundPage = nil }
         if let oldValue, hiddenQuestions[oldValue] != nil { hiddenQuestions[oldValue] = nil }
         holdSelectedState(restart: true)
@@ -1474,6 +1481,7 @@ public final class WorkspaceModel {
     editingEnvironmentId = nil
     let open = detail?.thread.id
     selectedThreadId = nil
+    isLeavingForList = false
     preselect(newThreadDraft)
     newThreadFocusRequest += 1
     detailRequest += 1
@@ -2123,6 +2131,7 @@ public final class WorkspaceModel {
       return
     }
     selectedThreadId = nil
+    isLeavingForList = true
     sidebarRequest += 1
   }
 

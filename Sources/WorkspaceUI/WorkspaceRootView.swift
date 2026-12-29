@@ -92,6 +92,7 @@ private struct TopEdgeDragsWindow: ViewModifier {
     // Popping Background can reset the preferred column to sidebar while the
     // thread remains visible. Only leave its tabs when the list actually appears.
     @State private var sidebarVisible = true
+    @State private var columnBack = ColumnBack()
 
     /// Whether the detail column shows: on a compact width (iPhone) only while it is the column showing;
     /// always on a regular width. The selected thread's hold lasts only while it does.
@@ -115,6 +116,7 @@ private struct TopEdgeDragsWindow: ViewModifier {
         // `navigationDestination` in a split view's last column with no stack of its own is ignored.
         NavigationStack {
           detailColumn
+            .background { ColumnBackHost(back: columnBack) }
             .modifier(WorkspaceWindowBackground())
             // Empty detail has no scrolling large-title host; use the thread's inline mode there too.
             .navigationBarTitleDisplayMode(.inline)
@@ -130,7 +132,14 @@ private struct TopEdgeDragsWindow: ViewModifier {
       }
       // The open thread was deleted (here or on another device), or the account ended: the iPhone goes
       // back to the list. A selection cleared for a new thread keeps the detail column, which shows it.
-      .onChange(of: model.sidebarRequest) { compactColumn = .sidebar }
+      .onChange(of: model.sidebarRequest) {
+        if horizontalSizeClass == .compact, compactColumn == .sidebar, !sidebarVisible {
+          // Back from the Background page already said the list, so saying it again moves nothing.
+          columnBack()
+        } else {
+          compactColumn = .sidebar
+        }
+      }
       .onChange(of: detailColumnShown) { _, shown in
         guard !shown else { return }
         model.cancelThreadOpen()

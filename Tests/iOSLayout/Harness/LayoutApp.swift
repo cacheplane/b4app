@@ -373,7 +373,10 @@ struct LayoutApp: App {
     }
     self.store = store
     FixtureTrace.watchMainThread()
-    if screen.hasPrefix("background") { NavigationLayouts.watch() }
+    if screen.hasPrefix("background") {
+      NavigationLayouts.watch()
+      DrawnScreens.watch()
+    }
     let connection = FakeHubLinkConnection()
     self.connection = connection
     let relay = MirrorRelay(
@@ -561,6 +564,9 @@ struct LayoutApp: App {
         .overlay(alignment: .topTrailing) {
           if screen.hasPrefix("background") { NavigationLayoutsMark().frame(width: 1, height: 1) }
         }
+        .overlay(alignment: .topTrailing) {
+          if screen.hasPrefix("background") { DrawnScreensMark().frame(width: 1, height: 1) }
+        }
         .background { FixtureTouchTrace() }
         // Reduce Motion as the views read it, without changing the Simulator's own setting.
         .environment(\._accessibilityReduceMotion, reduceMotion)
@@ -652,6 +658,12 @@ struct LayoutApp: App {
             sync.status = MirrorSyncStatus(lastError: "The Internet connection appears to be offline.")
           }
           listen("rename") { mac.rename("thread-1", to: "Fix the login bug that signs everybody out") }
+          for (name, id) in [("delete-first", Self.backgroundThread), ("delete-second", "thread-2")] {
+            listen(name) {
+              DrawnScreens.restart()
+              mac.delete(id)
+            }
+          }
           listen("delete-working") { mac.delete("thread-5") }
           listen("touch-finished") { mac.touch("thread-4") }
           listen("open-finished") { model.requestOpenThread("thread-4") }

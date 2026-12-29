@@ -8,6 +8,29 @@ struct ThreadsView: View {
   let model: WorkspaceModel
 
   var body: some View {
+    #if os(iOS)
+      // On a container that stays, and not on the thread's view: that one goes away with a deleted thread
+      // and takes the destination with it, and then the page is never popped and hides the list. The page
+      // is the selected thread's, whose id is still there while Back slides it away.
+      ZStack { pane }
+        .navigationDestination(isPresented: backgroundPageOpen) {
+          BackgroundPage(model: model, threadId: model.selectedThreadId ?? "")
+        }
+    #else
+      pane
+    #endif
+  }
+
+  #if os(iOS)
+    /// The Background page is pushed while the model names its thread; leaving it closes it.
+    private var backgroundPageOpen: Binding<Bool> {
+      Binding(
+        get: { model.backgroundPage != nil },
+        set: { if !$0 { model.closeBackgroundPage() } })
+    }
+  #endif
+
+  @ViewBuilder private var pane: some View {
     switch model.detailPane {
     case .environment(let environment):
       #if os(macOS)
@@ -38,6 +61,8 @@ struct ThreadsView: View {
       .navigationTitle("Threads")
     case .newThread:
       NewThreadView(model: model)
+    case .leaving:
+      LLA.Color.bg
     }
   }
 }
@@ -130,20 +155,8 @@ struct ThreadDetailView: View {
         Text("The title is local to this app; the runtime's own history is not changed.")
       }
       .deleteThreadAlert(model: model, thread: $deleting)
-      .navigationDestination(isPresented: backgroundPageOpen) {
-        BackgroundPage(model: model, threadId: thread.id)
-      }
     #endif
   }
-
-  #if os(iOS)
-    /// The Background page is pushed while the model says it is this thread's; leaving it closes it.
-    private var backgroundPageOpen: Binding<Bool> {
-      Binding(
-        get: { model.backgroundPage == thread.id },
-        set: { if !$0 { model.closeBackgroundPage() } })
-    }
-  #endif
 
   /// The iPhone shows the thread as one of its tabs' pages (D-288): while it is the current tab on
   /// screen and is read, or once it is.

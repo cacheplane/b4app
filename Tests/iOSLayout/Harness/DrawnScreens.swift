@@ -1,0 +1,50 @@
+import SwiftUI
+import UIKit
+
+/// Which of the navigation stack's screens were in the window, by their titles, after each turn of the
+/// main thread. A test that looks for a screen can miss one that is there for a moment, and on a slow Mac
+/// sees one that is not: this has every screen the app gave the system to draw, however long it stayed.
+enum DrawnScreens {
+  /// One line for each change: the titles in the window, with " + " between two that slide past each other.
+  private(set) static var log: [String] = []
+  /// Every screen seen. One that is popped leaves its stack at once and slides away for half a second more.
+  private static let screens = NSHashTable<UIViewController>.weakObjects()
+
+  static func watch() {
+    // After Core Animation's own observer, of order 2,000,000, which sends what the turn drew.
+    let observer = CFRunLoopObserverCreateWithHandler(
+      nil, CFRunLoopActivity([.beforeWaiting, .exit]).rawValue, true, 2_000_001
+    ) { _, _ in MainActor.assumeIsolated { note() } }
+    CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+  }
+
+  /// Starts again from the screens in the window now.
+  static func restart() {
+    log = []
+    note()
+  }
+
+  private static func note() {
+    for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+      scene.windows.forEach { $0.rootViewController.map(find) }
+    }
+    let titles = screens.allObjects.filter { $0.viewIfLoaded?.window != nil }
+      .map { $0.navigationItem.title ?? "untitled" }
+    let line = titles.sorted().joined(separator: " + ")
+    if line != log.last { log.append(line) }
+  }
+
+  private static func find(in controller: UIViewController) {
+    if controller.parent is UINavigationController { screens.add(controller) }
+    controller.children.forEach(find)
+  }
+}
+
+/// Says `DrawnScreens.log` when a test reads its value, so nothing has to draw for it to be right.
+struct DrawnScreensMark: UIViewRepresentable {
+  func makeUIView(context: Context) -> CardMotionMark.Mark {
+    CardMotionMark.Mark("fixture.drawn-screens") { DrawnScreens.log.joined(separator: "\n") }
+  }
+
+  func updateUIView(_ view: CardMotionMark.Mark, context: Context) {}
+}

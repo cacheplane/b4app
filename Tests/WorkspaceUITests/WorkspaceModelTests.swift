@@ -267,6 +267,24 @@ func waitUntil(
     #expect(model.sidebarRequest == 1)
   }
 
+  /// The iPhone's column slides away empty when its thread goes, not as a new thread nobody asked for. A wide
+  /// window has the new thread beside the list, and a new thread that is asked for is always drawn.
+  @Test func aThreadThatGoesLeavesThePhonesColumnEmpty() async throws {
+    let transport = ScriptedTransport()
+    let model = try await ListFixture.model(transport)
+    model.tabsEnabled = true
+    model.selectedThreadId = "asks"
+    transport.set(threads: ListFixture.threads.filter { $0.id != "asks" })
+    try await model.refreshSnapshot()
+    #expect(model.sidebarRequest == 1)
+    #expect(model.detailPane == .leaving)
+    model.tabsEnabled = false
+    #expect(model.detailPane == .newThread)
+    model.tabsEnabled = true
+    await model.openNewThread()
+    #expect(model.detailPane == .newThread)
+  }
+
   /// Opening a thread that no longer exists (a stale notification or widget row) selects nothing.
   @Test func openingAThreadThatIsGoneClearsTheSelection() async throws {
     let model = try await ListFixture.model()
