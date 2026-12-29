@@ -62,14 +62,35 @@ agent-workspace deploy pack --project "$project" --output "$package" --trust-pro
 
 ## 2. Configure this Mac
 
-Choose a dedicated US workspace where you can create **and delete** deployments. Replace the placeholder with its workspace UUID and run this once for your active Mac account.
+Use a dedicated US workspace where you can create and delete deployments.
+Open **Settings → B4 projects → LangSmith deployments… → Connect workspace…**
+or start the same workflow from Terminal on this Mac.
 
 ```sh
+agent-workspace deploy connect
+agent-workspace deploy workspaces
 workspace='YOUR-WORKSPACE-UUID'
-agent-workspace deploy configure --workspace "$workspace"
+agent-workspace deploy verify --workspace "$workspace"
 ```
 
-Enter the LangSmith API key at the first hidden prompt, then the OpenAI key at the second. Keep both out of shell arguments, the project and the report. The Mac coordinator stores the keys in its local secret store. When you approve a deployment, LangSmith receives the model key as a runtime secret along with two generated test credentials. The management key stays out of the agent. Changing keys requires a fresh plan for any pending deployment.
+Enter the LangSmith key in the secure Mac prompt. Pick an active workspace
+and enter your OpenAI key. Approve the exact account and workspace to save
+the keys in Keychain. **Check access** checks membership and deployment reads.
+It cannot confirm creation, deletion or model access. Connecting never deploys
+or gives a server access to these keys. The private preview worker requires
+an [independent grant](../Preview/README.md#authorize-one-worker).
+
+Use **Replace keys…** or `deploy connect --workspace "$workspace"` to rotate.
+Make fresh plans after a key change. The earlier `deploy configure --workspace
+"$workspace"` path still accepts hidden terminal input without verifying
+provider access. Keep secrets out of shell arguments, source and reports.
+An approved deployment sends the model key and two generated test credentials
+to LangSmith. The control key stays out of the agent.
+
+Clean up billable deployments before disconnecting. **Disconnect…** or
+`agent-workspace deploy disconnect --workspace "$workspace" --confirm`
+removes local access after approval. It leaves remote resources, charges and
+provider keys in place.
 
 ## 3. Review and deploy
 

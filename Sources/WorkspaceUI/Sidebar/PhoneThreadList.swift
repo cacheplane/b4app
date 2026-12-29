@@ -165,13 +165,14 @@
     let chosen: ListChoices
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.listPresence) private var presence
+    @Environment(\.listCatchUp) private var catchUp
     /// Whether changes animate: off until the connected model's threads have been drawn once.
     @State private var animates = false
     /// Noted in the pass that draws a change, so a card never takes a new height while the rows move.
     @State private var listMotion = ListMotion()
 
     func body(content: Content) -> some View {
-      let catchesUp = listMotion.catchesUp(chosen, after: presence)
+      let catchesUp = listMotion.catchesUp(chosen, after: presence, within: catchUp)
       let animated = animates && !reduceMotion && !catchesUp
       let _ = listMotion.note(shown.motion.identities, animated: animated)
       content

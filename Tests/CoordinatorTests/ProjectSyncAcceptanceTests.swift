@@ -39,6 +39,83 @@ struct ProjectSyncAcceptanceTests {
     return fixture
   }
 
+  @Test(.enabled(if: enabled && env["B4_PROJECT_TRANSFER_TEST"] == "after-cleanup"))
+  func transferAfterRemoval() async throws {
+    guard let path = Self.env["B4_PROJECT_TEST_FIXTURE"], let raw = Self.env["B4_PROJECT_TEST_ID"],
+      let id = UUID(uuidString: raw)
+    else { throw Failure.invalidInput }
+    let fixture = try localFixture(path)
+    let url = try HubURL.validate(fixture.hubUrl)
+    let source = HTTPHubAPI(baseURL: url, token: { fixture.token })
+    let destination = HTTPHubAPI(baseURL: url, token: { fixture.readerToken })
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(
+      at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: dir) }
+    func session(_ device: UUID, _ client: HTTPHubAPI) -> ProjectWatcher {
+      let account = AccountRow(
+        id: device.uuidString, hubURL: fixture.hubUrl, hubUserId: fixture.owner.uuidString,
+        deviceId: device.uuidString, database: "fixture", displayName: "", orgName: "")
+      return ProjectWatcher(
+        journal: ProjectJournal(directory: dir.path, account: account),
+        gate: ScopeGate(), hubURL: fixture.hubUrl, client: { client }, approve: { _ in true },
+        interval: .milliseconds(50))
+    }
+    let sender = session(fixture.device, source)
+    let reader = session(fixture.readerDevice, destination)
+    let restarted = session(fixture.readerDevice, destination)
+    do {
+      try await sender.restore()
+      try await reader.restore()
+      let head = try await reader.writer(id)
+      guard head.state == .active, head.generation == 5, head.savedGeneration == 4 else {
+        throw Failure.transfer
+      }
+      let copy = dir.appending(path: "New writer")
+      let restored = try await reader.restoreRevision(
+        .init(
+          id: id, generation: head.savedGeneration,
+          treeSha256: head.treeSha256, destination: copy.path))
+      let released = try await sender.handoff(
+        .init(id: id, action: .release, generation: head.generation, treeSha256: head.treeSha256))
+      guard released.generation == 6, released.state == .released else { throw Failure.transfer }
+      let claimed = try await reader.handoff(
+        .init(
+          id: id, action: .claim, generation: released.generation,
+          treeSha256: head.treeSha256, project: restored.destination))
+      guard claimed.writerGeneration == 7, claimed.state == .current,
+        try await source.projectWriter(id).state == .active,
+        try await reader.status().projects.first?.phase == .stopped
+      else { throw Failure.transfer }
+      do {
+        _ = try await source.pauseProject(id, requestID: UUID())
+        throw Failure.transfer
+      } catch let error as HubError where error.status == 403 || error.status == 409 {}
+      await reader.shutdown()
+      try await restarted.restore()
+      let receipt = try await restarted.start(.init(project: restored.destination))
+      guard receipt.id == id, !receipt.preview else { throw Failure.transfer }
+      try await waitForSync { try await restarted.status().projects.first?.phase == .saved }
+      let saved = try await destination.projectStatus(id)
+      guard saved.generation == 8, saved.treeSha256 == head.treeSha256, saved.previewState == "disabled"
+      else { throw Failure.transfer }
+      _ = try await restarted.stop(id)
+      try await waitForSync { try await restarted.status().projects.first?.phase == .stopped }
+      guard try await destination.projectWriter(id).generation == 9 else { throw Failure.transfer }
+      print(
+        "Writer transfer · Release, claim, stale writer rejection, restart, backup and pause succeeded. Previews remained disabled."
+      )
+    } catch {
+      await sender.shutdown()
+      await reader.shutdown()
+      await restarted.shutdown()
+      throw Failure.transfer
+    }
+    await sender.shutdown()
+    await reader.shutdown()
+    await restarted.shutdown()
+  }
+
   @Test(.enabled(if: enabled)) func backupThenPreviewEdit() async throws {
     guard let path = Self.env["B4_PROJECT_TEST_FIXTURE"],
       let source = Self.env["B4_PROJECT_TEST_SOURCE"], let raw = Self.env["B4_PROJECT_TEST_ID"],

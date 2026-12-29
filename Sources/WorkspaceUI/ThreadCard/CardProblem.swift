@@ -44,7 +44,7 @@ struct CardProblem: Equatable, Sendable {
   /// Drawn as code.
   var path: String? = nil
   var buttons: [Button] = []
-  /// The work, or the message, waits for the owner: the card's dark outline.
+  /// The work, or the message, waits for the owner: the card's lit edge.
   var needsOwner = false
   /// The runtime's own words, behind Details.
   var details: Details? = nil

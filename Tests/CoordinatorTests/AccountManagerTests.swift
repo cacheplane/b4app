@@ -693,6 +693,14 @@ private let acme = AuthSession(
     try await ProtocolOperationTests.verifyCoordinator(in: rig.accounts.scope(), finishFirst: finishFirst)
   }
 
+  /// A read that fails for a moment is made again. A refusal is not.
+  @Test(arguments: ProtocolOperationTests.QuietRefusal.allCases)
+  func aQuietProtocolTurnIsReadAgainAfterAnOutage(refusal: ProtocolOperationTests.QuietRefusal) async throws {
+    let rig = try await Self.protocolRig()
+    defer { Task { await rig.close() } }
+    try await ProtocolOperationTests.verifyQuietReads(in: rig.accounts.scope(), refusal)
+  }
+
   @Test func protocolApprovalResumesWithOneStreamingReply() async throws {
     let rig = try await Self.protocolRig()
     defer { Task { await rig.close() } }
@@ -765,6 +773,19 @@ private let acme = AuthSession(
       try await ProtocolPermissionTests.observe(try rig.accounts.scope(), peer, thread: "refused", refused: 3)
     }
     #expect(await peer.observations == 3)
+  }
+
+  /// An agent that cannot be read for a moment is an outage to the observer, which reads again after one.
+  /// Before, it was a refusal, which ends the observer with the prompt unseen.
+  @Test func stagedProtocolObservationSaysAnAgentOutageIsOne() async throws {
+    let rig = try await Self.protocolRig()
+    defer { Task { await rig.close() } }
+    let peer = RecoveryPeer()
+    await peer.failAgentLookup(true)
+    await #expect(throws: AgentProtocolTransportError.unavailable(code: nil)) {
+      try await ProtocolPermissionTests.observe(
+        try rig.accounts.scope(), peer, thread: "agentless", refused: 0)
+    }
   }
 
   /// A signed-in scope whose hub admits protocol 2, with the staged profile enrolled.

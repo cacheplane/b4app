@@ -61,7 +61,8 @@ public actor Router {
       && command.method != .threadImport && command.method != .accountDevices
       && command.method != .accountRevokeDevice && !command.method.rawValue.hasPrefix("deployment.")
       && command.method != .projectSyncBackups && command.method != .projectSyncHistory
-      && command.method != .projectSyncRestore
+      && command.method != .projectSyncRestore && command.method != .projectSyncWriter
+      && command.method != .projectSyncHandoff
     let operationState = context.accounts.operationState
     let operationKey =
       cacheable
@@ -164,7 +165,8 @@ public actor Router {
       .environmentRename, .environmentDelete, .threadMarkRead, .usageRead, .connectionUpdate,
       .credentialRemove, .threadDelete, .threadStart, .viewSettingsGet, .viewSettingsSet,
       .projectSyncStart, .projectSyncStatus, .projectSyncStop, .projectSyncBackups, .projectSyncHistory,
-      .projectSyncRestore,
+      .projectSyncRestore, .projectSyncWriter, .projectSyncHandoff,
+      .deploymentConnect, .deploymentVerify, .deploymentDisconnect,
       .backgroundTaskStop, .deploymentInspect, .deploymentPack, .deploymentConfigure, .deploymentPrepare,
       .deploymentSubmit,
       .deploymentList, .deploymentStatus, .deploymentReconcile, .deploymentCleanup:
@@ -445,6 +447,12 @@ public actor Router {
     case .projectSyncHistory:
       return try JSONValue(
         encoding: try await scope.projectSync.history(command.params(for: ProjectSyncHistory.self)))
+    case .projectSyncWriter:
+      return try JSONValue(
+        encoding: try await scope.projectSync.writer(command.params(for: ProjectSyncWriter.self).id))
+    case .projectSyncHandoff:
+      return try JSONValue(
+        encoding: try await scope.projectSync.handoff(command.params(for: ProjectSyncHandoff.self)))
     case .projectSyncRestore:
       return try JSONValue(
         encoding: try await scope.projectSync.restoreRevision(command.params(for: ProjectSyncRestore.self)))
@@ -454,6 +462,15 @@ public actor Router {
     case .deploymentPack:
       return try JSONValue(
         encoding: try await scope.deployments.pack(command.params(for: DeploymentPack.self)))
+    case .deploymentConnect:
+      return try JSONValue(
+        encoding: try await scope.deployments.connect(command.params(for: DeploymentConnect.self)))
+    case .deploymentVerify:
+      return try JSONValue(
+        encoding: try await scope.deployments.verify(command.params(for: DeploymentVerify.self)))
+    case .deploymentDisconnect:
+      return try JSONValue(
+        encoding: try await scope.deployments.disconnect(command.params(for: DeploymentDisconnect.self)))
     case .deploymentConfigure:
       return try JSONValue(
         encoding: try await scope.deployments.configure(command.params(for: DeploymentConfigure.self)))

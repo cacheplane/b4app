@@ -55,6 +55,8 @@
     @Bindable var session: ProjectSyncSession
     let history: ProjectSyncSession.History
     @State private var choosingParent = false
+    @State private var choosingCopy = false
+    @State private var expectedWriter: ProjectWriter?
 
     var body: some View {
       VStack(alignment: .leading, spacing: LLA.Space.m) {
@@ -71,6 +73,8 @@
         } else {
           if history.revisions.isEmpty {
             Text("No saved snapshots yet.").llaSmallMuted()
+          } else {
+            writerControls
           }
           LazyVStack(alignment: .leading, spacing: LLA.Space.m) {
             ForEach(history.revisions, id: \.generation) { revision in
@@ -81,6 +85,51 @@
                 Task { await session.showHistory(history.id, older: true) }
               }.buttonStyle(.llaOutline)
             }
+          }
+        }
+      }
+    }
+
+    private var writerControls: some View {
+      LLACard(fill: .surface) {
+        VStack(alignment: .leading, spacing: LLA.Space.s) {
+          HStack {
+            Text("Which Mac can save?").font(LLAFont.bodyStrong)
+            Spacer()
+            Button(session.writer == nil ? "Check writer" : "Check again") {
+              Task { await session.checkWriter() }
+            }.buttonStyle(.llaOutline)
+          }
+          if let writer = session.writer {
+            if let note = session.writerNote { Text(note).llaSmallMuted() }
+            switch writer.state {
+            case .active:
+              Text("Another Mac can save. Stop sync there and release the project from History.")
+                .llaSmallMuted()
+            case .current:
+              Text("This Mac can save. Stop sync before moving to another Mac.").llaSmallMuted()
+              Button("Release this Mac…") {
+                Task { await session.handoff(.release, expected: writer) }
+              }.buttonStyle(.llaOutline)
+            case .released, .revoked:
+              Text(
+                "Restore generation \(writer.savedGeneration) below. Choose that folder to give this Mac permission to save."
+              ).llaSmallMuted()
+            }
+            if writer.state == .released || writer.state == .revoked
+              || (writer.state == .current && writer.writerGeneration == writer.generation)
+            {
+              Button(writer.state == .current ? "Relink restored folder…" : "Claim on this Mac…") {
+                expectedWriter = writer
+                choosingCopy = true
+              }.buttonStyle(.llaOutline)
+                .fileImporter(isPresented: $choosingCopy, allowedContentTypes: [.folder]) { result in
+                  guard let expected = expectedWriter, case .success(let folder) = result else { return }
+                  Task { await session.handoff(.claim, expected: expected, folder: folder) }
+                }
+            }
+          } else {
+            Text("Check before moving this project to a different Mac.").llaSmallMuted()
           }
         }
       }

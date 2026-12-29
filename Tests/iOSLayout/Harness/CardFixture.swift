@@ -4,7 +4,8 @@ import Synchronization
 import WorkspaceClient
 import WorkspaceProtocol
 import WorkspaceSync
-import WorkspaceUI
+
+@testable import WorkspaceUI
 
 /// The Mac's side of an answer given from a card on the "states" screen, by `LAYOUT_ANSWER`: `accept` (the
 /// default) replies and syncs the thread's rows a second later, `accept-on-signal` waits for the test
@@ -311,4 +312,21 @@ struct CardButtonMarks: View {
       .accessibilityLabel(identifier)
       .accessibilityValue(value)
   }
+}
+
+extension View {
+  /// Lets the phone's list catch up for `LAYOUT_CATCH_UP` seconds after Back, in place of the app's half second.
+  @ViewBuilder func catchesUpForLonger() -> some View {
+    if let time = ProcessInfo.processInfo.environment["LAYOUT_CATCH_UP"].flatMap(TimeInterval.init) {
+      environment(\.listCatchUp, time)
+    } else {
+      self
+    }
+  }
+}
+
+extension CardMotionProbe {
+  /// How many growths the cards have ever owed: a change of height that eases adds one, unless its card still
+  /// owes the one before.
+  static var owedGrowths: Int { OwedGrowths.total }
 }

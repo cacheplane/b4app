@@ -22,6 +22,8 @@
     }
     private(set) var backups: ProjectBackupPage?
     private(set) var history: History?
+    private(set) var writer: ProjectWriter?
+    private(set) var writerNote: String?
     private(set) var selection: ProjectRevisionSummary?
     private(set) var restored: ProjectRestoreReceipt?
     var restoreParent: URL?
@@ -144,8 +146,57 @@
         history?.revisions.append(contentsOf: page.revisions)
         history?.nextBefore = page.nextBefore
       } else {
+        writer = nil
+        writerNote = nil
         history = History(id: id, revisions: page.revisions, nextBefore: page.nextBefore)
       }
+    }
+
+    func checkWriter() async {
+      guard let history, selection == nil, !working else { return }
+      writerNote = nil
+      writer = nil
+      guard let result = await send(ProjectSyncWriter.self, .init(id: history.id)) else { return }
+      guard result.generation >= result.savedGeneration, result.generation < Int.max - 1,
+        result.savedGeneration == history.revisions.first?.generation,
+        result.treeSha256 == history.revisions.first?.treeSha256
+      else { failure = Self.mismatch; return }
+      writer = result
+    }
+
+    func handoff(_ action: ProjectSyncHandoff.Action, expected: ProjectWriter, folder: URL? = nil) async {
+      guard let history, selection == nil, !working, writer == expected else { return }
+      let path: String?
+      if action == .claim {
+        guard let folder, folder.isFileURL, (folder.host ?? "").isEmpty,
+          expected.state == .released || expected.state == .revoked
+            || (expected.state == .current && expected.writerGeneration == expected.generation)
+        else { return }
+        path = DeploymentPack.localPath(folder.path)
+      } else {
+        guard expected.state == .current, folder == nil else { return }
+        path = nil
+      }
+      writer = nil
+      writerNote = nil
+      let request = ProjectSyncHandoff.Params(
+        id: history.id, action: action,
+        generation: expected.generation, treeSha256: expected.treeSha256, project: path)
+      guard let result = await send(ProjectSyncHandoff.self, request) else { return }
+      let resume = action == .claim && expected.state == .current
+      guard result.state == (action == .claim ? .current : .released),
+        result.generation == expected.generation + (resume ? 0 : 1),
+        result.treeSha256 == expected.treeSha256, result.savedGeneration == expected.savedGeneration,
+        action != .claim || result.writerGeneration == result.generation
+      else {
+        failure = Self.mismatch
+        return
+      }
+      writer = result
+      writerNote =
+        action == .release
+        ? "Released. Open this project’s history on the other Mac to claim it."
+        : "Linked. Return to Project sync and start the selected folder when ready. Previews are off."
     }
 
     func review(_ revision: ProjectRevisionSummary) {
@@ -199,6 +250,8 @@
       if selection != nil {
         clearRestore()
       } else if history != nil {
+        writer = nil
+        writerNote = nil
         history = nil
       } else if backups != nil {
         backups = nil
@@ -220,6 +273,8 @@
       projects = []
       backups = nil
       history = nil
+      writer = nil
+      writerNote = nil
       clearRestore()
       folder = nil
       preview = false
@@ -260,6 +315,18 @@
         failure = nil
         return result
       case .failure(let error):
+        if C.method == .projectSyncHandoff || C.method == .projectSyncWriter {
+          failure =
+            switch error.code {
+            case .authRequired: "Check this Mac’s account access and approve the transfer."
+            case .ownedProcessConflict:
+              "Stop sync first. Wait for the pause to finish and choose a folder outside other projects."
+            case .identityChanged, .protocolInvalid:
+              "Refresh history and restore the latest saved files before claiming."
+            default: "Check the writer again to confirm the current Mac and generation."
+            }
+          return nil
+        }
         // Transport failures can include a local path or a provider diagnostic.
         if C.method == .projectSyncRestore || C.method == .projectSyncHistory
           || C.method == .projectSyncBackups

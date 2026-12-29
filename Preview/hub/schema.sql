@@ -4,8 +4,9 @@ BEGIN;
 CREATE SCHEMA b4projects;
 REVOKE ALL ON SCHEMA b4projects FROM PUBLIC;
 
--- The first writer owns the project within their account. A revoked session
--- cannot authorize new work. Deleting the Mac row deletes all project metadata.
+-- The first save or pause binds a project to one registration. A release
+-- retains that FK until a claim moves it to the new writer. Only deleting the
+-- currently bound device cascades through this project's metadata.
 CREATE TABLE b4projects.projects (
     org_id uuid NOT NULL,
     owner_id uuid NOT NULL,
@@ -19,6 +20,9 @@ CREATE TABLE b4projects.projects (
     preview boolean NOT NULL,
     preview_state text NOT NULL CHECK (preview_state IN
         ('disabled','queued','building','submitting','unconfirmed','failed','ready','superseded','removing','removed')),
+    writer_generation bigint NOT NULL DEFAULT 0 CHECK (writer_generation BETWEEN 0 AND generation),
+    writer_released boolean NOT NULL DEFAULT false
+        CHECK (NOT writer_released OR (paused AND NOT preview AND preview_state='disabled')),
     PRIMARY KEY (org_id, owner_id, project_id)
 );
 
@@ -35,7 +39,8 @@ CREATE TABLE b4projects.revisions (
     FOREIGN KEY (org_id, owner_id, project_id) REFERENCES b4projects.projects ON DELETE CASCADE
 );
 
--- Pauses and commits (including no-ops) share one request ID namespace.
+-- All operations share one request ID namespace. Handoffs must be replayable
+-- by their caller even after the binding changed. Store row IDs, never secrets.
 CREATE TABLE b4projects.receipts (
     org_id uuid NOT NULL,
     owner_id uuid NOT NULL,
@@ -43,9 +48,16 @@ CREATE TABLE b4projects.receipts (
     request_id uuid NOT NULL,
     base_generation bigint NOT NULL,
     tree_sha256 text NOT NULL,
-    preview boolean, -- NULL marks a pause, false marks a save with previews disabled.
+    preview boolean, -- NULL marks a pause or handoff. False marks a backup.
     generation bigint NOT NULL,
     preview_state text NOT NULL,
+    handoff text CHECK (handoff IN ('release','claim')),
+    actor_id uuid,
+    actor_revision uuid,
+    actor_token uuid,
+    CHECK ((handoff IS NULL AND actor_id IS NULL AND actor_revision IS NULL AND actor_token IS NULL)
+        OR (handoff IS NOT NULL AND actor_id IS NOT NULL AND actor_revision IS NOT NULL
+            AND actor_token IS NOT NULL AND preview IS NULL AND preview_state='disabled')),
     PRIMARY KEY (org_id, owner_id, project_id, request_id),
     FOREIGN KEY (org_id, owner_id, project_id, generation) REFERENCES b4projects.revisions ON DELETE CASCADE
 );
@@ -90,7 +102,8 @@ WHERE j.org_id = NULLIF(current_setting('b4hub.org_id', true), '')::uuid
 
 GRANT USAGE ON SCHEMA b4projects TO b4hub_app;
 GRANT SELECT, INSERT ON b4projects.revisions, b4projects.receipts TO b4hub_app;
-GRANT SELECT, INSERT, UPDATE (generation, tree_sha256, preview, preview_state, paused)
+GRANT SELECT, INSERT, UPDATE (generation, tree_sha256, preview, preview_state, paused,
+                              writer_id, writer_revision, writer_token, writer_generation, writer_released)
     ON b4projects.projects TO b4hub_app;
 GRANT SELECT (org_id, owner_id, project_id, generation, state),
     INSERT (org_id, owner_id, project_id, generation), UPDATE (state, updated_at)

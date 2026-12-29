@@ -15,7 +15,8 @@ final class CardAnswerLayoutTests: XCTestCase {
   // MARK: Reading the app
 
   @MainActor private func launch(
-    answer: String? = nil, notice: String = "healthy", textSize: String? = nil, reduceMotion: Bool = false
+    answer: String? = nil, notice: String = "healthy", textSize: String? = nil, reduceMotion: Bool = false,
+    catchUp: Int? = nil
   ) -> XCUIApplication {
     continueAfterFailure = false
     if XCUIDevice.shared.orientation.isLandscape { XCUIDevice.shared.orientation = .portrait }
@@ -23,6 +24,7 @@ final class CardAnswerLayoutTests: XCTestCase {
     app.launchEnvironment = ["LAYOUT_SCREEN": "states", "LAYOUT_NOTICE": notice]
     if let answer { app.launchEnvironment["LAYOUT_ANSWER"] = answer }
     if reduceMotion { app.launchEnvironment["LAYOUT_REDUCE_MOTION"] = "1" }
+    if let catchUp { app.launchEnvironment["LAYOUT_CATCH_UP"] = "\(catchUp)" }
     if let textSize { app.launchArguments += ["-UIPreferredContentSizeCategoryName", textSize] }
     app.launch()
     XCTAssertTrue(card(app, Self.approve).appears(within: 60), "The approval's card is not shown")
@@ -190,7 +192,7 @@ final class CardAnswerLayoutTests: XCTestCase {
     XCTAssertTrue(label.contains("in /Users/dev/app"), label)
     let allow = button(app, "Allow once").frame
     let deny = button(app, "Deny").frame
-    let card = drawnCard(screen, in: card(app, Self.approve).frame)
+    let card = drawnCard(screen, in: card(app, Self.approve).frame, lit: true)
     XCTAssertEqual(buttons(app).count, 2)
     XCTAssertEqual(allow.height, 44, accuracy: 0.5)
     XCTAssertEqual(deny.height, 44, accuracy: 0.5)
@@ -418,8 +420,8 @@ final class CardAnswerLayoutTests: XCTestCase {
     XCTAssertEqual(buttons(app).count, 2)
     // A row measured with the cards still set for the old width would keep that height.
     let screen = app.screenshot()
-    let approval = drawnCard(screen, in: card(app, Self.approve).frame)
-    let question = drawnCard(screen, in: card(app, Self.ask).frame)
+    let approval = drawnCard(screen, in: card(app, Self.approve).frame, lit: true)
+    let question = drawnCard(screen, in: card(app, Self.ask).frame, lit: true)
     XCTAssertEqual(question.minY - approval.maxY, 10, accuracy: 1, "Two cards are 10 pt apart")
     XCTAssertEqual(motion(app, after: mark).heights.count, 2, "A new width gives a card its height at once")
     let after = Array(changes(app).dropFirst(before))
@@ -463,9 +465,11 @@ final class CardAnswerLayoutTests: XCTestCase {
           post(back)
           _ = motion(app, since: mark)
         }
+        let owed = owedGrowths(app)
         let mark = uptime
         post(change)
         let motion = motion(app, since: mark)
+        XCTAssertGreaterThan(owedGrowths(app), owed, "\(change): the card was not to ease")
         look = motion.look(growth: growth)
         if case .jumped(let how) = look { XCTFail("\(change): \(how)") }
         for gap in motion.gaps { XCTAssertEqual(gap, 10, accuracy: 1, "\(change): the space under a card") }
@@ -786,44 +790,40 @@ final class CardAnswerLayoutTests: XCTestCase {
     return try XCTUnwrap(Double(value), "\(mark) says no time") / 1000
   }
 
-  /// A card that asks something longer when Back shows it again has its height at once.
+  /// How many times a card was to ease to another height, by the app and not by its frames.
+  @MainActor private func owedGrowths(_ app: XCUIApplication) -> Int {
+    Int(app.descendants(matching: .any)["fixture.owed-growths"].firstMatch.value as? String ?? "") ?? -1
+  }
+
+  /// A card that asks something longer when Back shows it again has its height at once. The list catches up for
+  /// half a second after Back, and a hosted Mac draws the longer ask about a second after it: the harness makes
+  /// that time long, and `CalloutEdgeTests` holds the app to the half second.
   @MainActor func testACardGrownUnderAThreadDoesNotEase() throws {
-    let app = launch()
+    let app = launch(catchUp: 120)
     waitForLiveAnswers(app)
-    // A loaded Mac can read the ask too late: the thread is then opened over the shorter one again.
-    var late: [Int] = []
-    for attempt in 0..<5 {
-      if attempt > 0 {
-        let mark = uptime
-        post("shrink-ask")
-        _ = motion(app, since: mark)
-      }
-      row(app, Self.finished).tap()
-      XCTAssertTrue(app.navigationBars.staticTexts[Self.finished].appears(within: 30), "No thread opened")
-      XCTAssertTrue(card(app, Self.approve).disappears(within: 30), "The thread does not cover the list")
-      // Wait for this attempt's publication, without requiring a covered list to redraw.
-      post("grow-ask")
-      let count = app.descendants(matching: .any)["fixture.growth-count"].firstMatch
-      wait("The fixture did not publish the longer ask") { count.value as? String == String(attempt + 1) }
-      let mark = uptime
-      app.navigationBars.buttons.element(boundBy: 0).tap()
-      XCTAssertTrue(card(app, Self.approve).appears(within: 30))
-      wait("The card does not say the longer ask") { card(app, Self.approve).label.contains("signed out") }
-      let motion = motion(app, since: mark)
-      XCTAssertEqual(motion.heights.last, 224)
-      XCTAssertEqual(motion.space ?? 0, 10, accuracy: 1, "The space under the card")
-      // What the list draws later than half a second after its return eases, as any change does. The frames
-      // do not say when that was: the longer ask came on the screen up to 0.8 s after it was laid out, on a
-      // loaded Mac.
-      let returned = try time("fixture.list-shown", in: app)
-      XCTAssertGreaterThan(returned, mark, "The list did not come back")
-      let lowered = try time("fixture.card-lowered", in: app)
-      XCTAssertGreaterThan(lowered, returned, "The longer ask was not laid out after Back")
-      late.append(Int((lowered - returned) * 1000))
-      guard lowered - returned < 0.5 else { continue }
-      XCTAssertEqual(motion.heights, [184, 224])
-      return
-    }
-    throw XCTSkip("The ask was drawn too late after the list was back: \(late) ms")
+    row(app, Self.finished).tap()
+    XCTAssertTrue(app.navigationBars.staticTexts[Self.finished].appears(within: 30), "No thread opened")
+    XCTAssertTrue(card(app, Self.approve).disappears(within: 30), "The thread does not cover the list")
+    // Wait until the phone's row has the longer ask, without requiring a covered list to redraw.
+    post("grow-ask")
+    let count = app.descendants(matching: .any)["fixture.growth-count"].firstMatch
+    wait("The longer ask did not reach the phone's row") { count.value as? String == "1" }
+    let owed = owedGrowths(app)
+    XCTAssertGreaterThanOrEqual(owed, 0, "The growths are not counted")
+    let mark = uptime
+    app.navigationBars.buttons.element(boundBy: 0).tap()
+    XCTAssertTrue(card(app, Self.approve).appears(within: 30))
+    wait("The card does not say the longer ask") { card(app, Self.approve).label.contains("signed out") }
+    let motion = motion(app, since: mark)
+    // A slow app can miss the frame that has the old height, but none has a height between the two.
+    XCTAssertEqual(motion.heights.last, 224)
+    XCTAssertEqual(motion.heights.filter { $0 != 184 && $0 != 224 }, [], "The card eased")
+    XCTAssertEqual(motion.space ?? 0, 10, accuracy: 1, "The space under the card")
+    let returned = try time("fixture.list-shown", in: app)
+    XCTAssertGreaterThan(returned, mark, "The list did not come back")
+    XCTAssertGreaterThan(
+      try time("fixture.card-lowered", in: app), returned, "The longer ask was not laid out after Back")
+    // A late frame shows an eased height as it shows one taken at once.
+    XCTAssertEqual(owedGrowths(app), owed, "The card was to ease")
   }
 }

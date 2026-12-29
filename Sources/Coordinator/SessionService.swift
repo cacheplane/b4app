@@ -32,6 +32,8 @@ public actor SessionService {
     public var backgroundTasks: BackgroundTaskService?
     // The coordinator checks its own bundle and the scope's hub independently of the app.
     var protocolTransport: ProtocolConversation.Transport?
+    /// How long a running protocol turn stays quiet before the thread is read for an end nobody announced.
+    var protocolQuietInterval: Duration = .seconds(4)
     private(set) var allowsProtocolRelay = false
     var currentProtocolAccount: (@Sendable () -> AccountRow?)?
 

@@ -160,6 +160,7 @@ Nothing in either app is reachable until someone signs in. "Continue with a pass
 
 - [Recover a saved B4 project on another Mac](Preview/README.md#recover-a-saved-project) using Settings or the CLI.
 - [Sync source changes and automatically build private LangSmith previews](Preview/README.md) with disposable local B4 services, the Mac app and `agent-workspace project-sync`.
+- [Transfer sync to another Mac](Preview/README.md#move-a-project-to-another-mac), [roll back a private preview](Preview/README.md#roll-back-a-private-preview) or [recover a lost project](Preview/RECOVERY.md) in the local private beta.
 - [Package and deploy a single- or multi-agent B4 project on LangSmith](docs/langsmith-deployment.md) in a private US workspace using the Mac app and `agent-workspace deploy`.
 - A local project: under Settings → B4 projects, choose Attach B4 project… and pick the project directory (the B4 app root with `b4.config` and `node_modules/@b4run/cli`), optionally its env file, and start it; connect one of its discovered routes to get a connection you can start threads on. Registration runs the project's config and route modules with Node to discover routes, so register only projects you trust. Node is found on PATH, in nvm/fnm/Volta/Bun/Homebrew layouts, or via `B4APP_NODE_PATH`.
 - An already running local server: Settings → Connections, + → B4 agent…, with Server `http://127.0.0.1:<port>` and the agent's route.

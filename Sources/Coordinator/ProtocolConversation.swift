@@ -344,9 +344,15 @@ extension SessionService {
     _ owner: ProtocolConversation, thread: ConversationThread, coverage: ProtocolProjectionCoverage
   ) async {
     let key = Data(thread.id.utf8)
+    var asked = Duration.zero
+    var lookups = (run: "", count: 0)
     for await _ in owner.progress.stream {
-      guard let prior = owner.image else { continue }
-      do { try await Task.sleep(for: .seconds(4)) } catch { return }
+      guard let prior = owner.image else {
+        asked = .zero
+        continue
+      }
+      do { try await Task.sleep(for: max(context.protocolQuietInterval, asked)) } catch { return }
+      asked = .zero
       guard !closing, protocolConversations[key]?.owner === owner, let token = protocolObservers[key],
         let current = owner.image, current.thread.replay.through == prior.thread.replay.through,
         let active = try? db.activeTurn(threadId: thread.id), active.status != .waitingForUser
@@ -360,14 +366,20 @@ extension SessionService {
           owner.image?.thread.replay.through == current.thread.replay.through
         else { continue }
         owner.update(image)
-        if image.recovery?.run?.phase == .settled {
+        if let run = image.recovery?.run, run.phase == .settled {
+          // Only the result is missing, and nothing says why a lookup of it failed, so there is an end to them.
+          let ended = active.id + run.runID.rawValue.uuidString
+          if lookups.run != ended { lookups = (ended, 0) }
+          guard lookups.count < 7 else { continue }
+          lookups.count += 1
           try await reconcileProtocolReceipts(image, via: owner)
         }
-      } catch AgentProtocolTransportError.unavailable {
-        owner.progress.continuation.yield(())
       } catch {
-        // A concurrent observation or account change supersedes this read.
-        continue
+        // A concurrent observation or account change supersedes this read, and a refusal ends it.
+        guard let wait = Self.outageWait(for: error) else { continue }
+        // The subscription is still open, so nothing else would ask again. The server can name any wait.
+        asked = min(wait, .seconds(300))
+        owner.progress.continuation.yield(())
       }
     }
   }
@@ -381,6 +393,8 @@ extension SessionService {
 
   /// Only lookups. A reconnect cannot submit a command or repeat a cancellation.
   func reconcileProtocolReceipts(_ image: RecoveryResult, via owner: ProtocolConversation) async throws {
+    // A lookup that fails leaves an ended turn open, and no event will follow.
+    defer { if image.recovery?.run?.phase == .settled { owner.progress.continuation.yield(()) } }
     let state = image.thread.projection
     let thread = state.precondition.owner.threadId
     if let turn = try db.activeTurn(threadId: thread), let id = UUID(uuidString: turn.operationId) {

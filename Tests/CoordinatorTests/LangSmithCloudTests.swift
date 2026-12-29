@@ -18,7 +18,7 @@ actor CloudWire {
     LangSmithCloud { request in try await self.respond(request) }
   }
 
-  private func respond(_ request: URLRequest) throws -> (Int, Data) {
+  func respond(_ request: URLRequest) throws -> (Int, Data) {
     requests.append(request)
     guard !replies.isEmpty else { throw URLError(.networkConnectionLost) }
     let (status, body) = replies.removeFirst()

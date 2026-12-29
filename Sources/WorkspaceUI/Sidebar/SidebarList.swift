@@ -108,6 +108,9 @@ struct SidebarList: View {
     var titles: [String: String] = [:]
   }
 
+  /// An item is drawn over the ones after it, so that a lit card's light goes behind the card above.
+  static func order(_ index: Int) -> Double { Double(-index) }
+
   static func motion(
     _ items: [SidebarLayout.Item], contents: [String: CardContent], refusals: [String: String] = [:]
   ) -> Motion {
@@ -174,6 +177,7 @@ struct SidebarList: View {
           // while the list did not animate yet (every row of the first load) vanished at once the first
           // time it left, beside neighbours that faded.
           .transition(SidebarMotion.transition(reduceMotion: reduceMotion))
+          .zIndex(Self.order(index))
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -379,9 +383,12 @@ final class AnswerHoldBox {
   @ObservationIgnored private var cards: Set<ObjectIdentifier> = []
   /// Observed, so the list is drawn again with live answers once the last one has ended.
   private(set) var areOwed = false
+  /// How many growths any list has ever owed, for the layout harness: a height that is taken at once owes none,
+  /// which the frames of a slow app do not show.
+  static private(set) var total = 0
 
   func add(_ card: ObjectIdentifier) {
-    cards.insert(card)
+    if cards.insert(card).inserted { Self.total += 1 }
     if !areOwed { areOwed = true }
   }
 
