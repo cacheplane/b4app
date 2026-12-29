@@ -178,13 +178,16 @@ struct RuntimeRequestCard: View {
       let id = question["id"]?.stringValue ?? ""
       VStack(alignment: .leading, spacing: LLA.Space.xs) {
         Text(question["header"]?.stringValue ?? id).font(LLAFont.smallStrong).foregroundStyle(LLA.Color.ink)
+          .dockedAsk()
         Text(question["question"]?.stringValue ?? "").llaSmall().fixedSize(horizontal: false, vertical: true)
+          .dockedAsk()
         let options = question["options"]?.arrayValue ?? []
         if RequestChoices.isMultiSelect(question) {
           ForEach(Array(options.enumerated()), id: \.offset) { index, option in
             let label = option["label"]?.stringValue ?? ""
             Toggle(label, isOn: ticked(index, in: id))
               .font(LLAFont.small)
+              .dockedAsk()
               #if os(macOS)
                 .toggleStyle(.checkbox)
               #endif
@@ -199,12 +202,12 @@ struct RuntimeRequestCard: View {
           }
           .labelsHidden()
           .font(LLAFont.small)
+          .dockedAsk()
         }
         if options.isEmpty || question["isOther"]?.boolValue == true {
           LLAField("Answer", text: binding(for: id), secure: question["isSecret"]?.boolValue == true)
         }
       }
-      .dockedAsk()
     }
     Button("Submit answers") {
       let payload = answerPayload(list)

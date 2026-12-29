@@ -81,7 +81,8 @@ nonisolated struct DockedDrawing: Equatable {
   /// What the scroll does when this is drawn after `old`, so that no request's buttons are in view without its words:
   /// it goes to the top of the one the edge cuts. It stays where the edge cuts none, or one that it cut before, that
   /// had been read (`DockedMemory`), and that stands where it stood or is as it was with only something else changed.
-  /// A change of the offset alone is the owner's own scrolling. A new error is gone to, unless that would cut a
+  /// A change of the offset alone is the owner's own scrolling, and less room alone, as the keyboard opens, brings
+  /// nothing into view: neither moves it. A new error is gone to, unless that would cut a
   /// request that had not been read: that one is stopped at, with the error under it.
   func move(after old: DockedDrawing, read: Set<String>) -> Move? {
     // Where it stood. If it can stay, whatever the offset did in this pass is the owner's. If it cannot, it ends up
@@ -94,7 +95,7 @@ nonisolated struct DockedDrawing: Equatable {
     if let newError {
       let error = min(newError, end)
       goal = cut(at: error).flatMap { read.contains($0.id) ? nil : $0.top } ?? error
-    } else if requests == old.requests, height == old.height, room == old.room {
+    } else if requests == old.requests, height == old.height, room <= old.room {
       return nil
     } else if let cut = cut(at: after) {
       let was = old.cut(at: before)

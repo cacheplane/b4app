@@ -284,6 +284,14 @@ import Testing
     #expect(Self.move(after: [(0, 240, true), (0, 77, true)]) == itsTop, "Neither room shows it")
   }
 
+  /// Less room brings nothing into view, so nothing moves: the owner may be typing in a field there. More room can.
+  @Test func lessRoomMovesNothing() {
+    let old = Self.drawing(heading: 200, offset: 60)
+    #expect(old.cut(at: 60)?.id == "a" && old.asked.isEmpty)
+    #expect(Self.drawing(heading: 200, room: 77, offset: 60).move(after: old, read: []) == nil)
+    #expect(Self.drawing(heading: 200, room: 240, offset: 60).move(after: old, read: []) == .goes(to: 16))
+  }
+
   /// Seen is whole in view, or filling it from its start or from further down: not a heading under another card, and
   /// not what a list of its own hides.
   @Test func aHeadingUnderAnotherIsNotSeen() {
