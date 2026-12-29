@@ -22,6 +22,44 @@
         treeSha256: nil, previewState: preview ? "failed" : nil, message: "Fixture")
     }
 
+    @Test func hostedPhoneCodeNeedsASavedProjectAndTheSameSignedInAccount() async throws {
+      let transport = ScriptedTransport()
+      let model = try await connected(transport)
+      let origin = try #require(HubURL.hostedOrigin("https://preview.test.b4.run"))
+      let account = AccountStatus.Account(
+        id: "one", displayName: "Tester", orgName: "Test", hubURL: origin.absoluteString)
+      model.applyAccountStatus(.init(state: .signedIn, account: account))
+      let session = ProjectSyncSession(model: model)
+      let saved = ProjectSyncReceipt(
+        id: id, project: folder.path, preview: true, phase: .saved, generation: 2,
+        treeSha256: String(repeating: "a", count: 64), previewState: "ready", message: "")
+      transport.script(
+        .projectSyncStatus, [.result(try JSONValue(encoding: ProjectSyncListing(projects: [saved])))])
+      await session.refresh()
+      let expected = id
+      let text = "b4s_" + String(repeating: "X", count: 43)
+      model.hostedPhoneCode = { project, accountID in
+        guard project == expected, accountID == "one" else {
+          throw WorkspaceError(.authRequired, "Wrong account.")
+        }
+        let expiry = Int(Date().timeIntervalSince1970) + 850
+        return try JSONDecoder().decode(
+          HostedPhoneCode.self, from: Data(#"{"code":"\#(text)","expiresAt":\#(expiry)}"#.utf8))
+      }
+      #expect(!session.canShowPhoneCode(saved))
+      model.signInConfiguration = .init(
+        siteDomain: "hosted.invalid", appleSignIn: false, badge: nil, enrollmentOnly: true,
+        hostedOrigin: origin)
+      #expect(!session.canShowPhoneCode(receipt(.watching)))
+      #expect(await session.issuePhoneCode(saved)?.code == text)
+      #expect(QRCode.image(for: text) != nil && transport.recorded(.hubPair).isEmpty)
+      model.applyAccountStatus(.init(state: .signedOut))
+      #expect(await session.issuePhoneCode(saved) == nil)
+      session.close()
+      #expect(!session.canShowPhoneCode(saved))
+      await model.disconnect()
+    }
+
     @Test func transferBindsOnlyTheDisplayedBackupAndDoesNotStartSync() async throws {
       let transport = ScriptedTransport()
       let model = try await connected(transport)

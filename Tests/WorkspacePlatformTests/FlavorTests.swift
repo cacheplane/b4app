@@ -7,7 +7,7 @@ import WorkspaceProtocol
 @Suite struct FlavorTests {
   /// A scratch `X.app` whose Info.plist optionally names a flavour, with a helper executable path
   /// at `Contents/Helpers/agent-workspace` (the file need not exist).
-  private func makeApp(flavor: String?) throws -> (root: URL, executable: URL) {
+  private func makeApp(flavor: String?, pin: String? = nil) throws -> (root: URL, executable: URL) {
     let root = URL(fileURLWithPath: NSTemporaryDirectory())
       .appendingPathComponent("flavor-\(UUID().uuidString)", isDirectory: true)
     let contents = root.appendingPathComponent("X.app/Contents", isDirectory: true)
@@ -15,6 +15,7 @@ import WorkspaceProtocol
       at: contents.appendingPathComponent("Helpers"), withIntermediateDirectories: true)
     var plist: [String: Any] = ["CFBundleIdentifier": "com.example.x"]
     if let flavor { plist["B4AppFlavor"] = flavor }
+    if let pin { plist["B4HostedOrigin"] = pin }
     try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
       .write(to: contents.appendingPathComponent("Info.plist"))
     return (root, contents.appendingPathComponent("Helpers/agent-workspace"))
@@ -125,6 +126,26 @@ import WorkspaceProtocol
       #expect(try flavor.checkedHub(ordinary).absoluteString == ordinary)
       let remote = "https://example.invalid:18083"
       #expect(try flavor.checkedHub(remote).absoluteString == remote)
+    }
+  }
+
+  @Test func hostedMacAndHelperReadOnlyTheBakedHTTPSOrigin() throws {
+    let origin = "https://abcd123456.execute-api.us-east-2.amazonaws.com"
+    let app = try makeApp(flavor: "hosted", pin: origin)
+    defer { try? FileManager.default.removeItem(at: app.root) }
+    let main = app.root.appending(path: "X.app/Contents/MacOS/Agent Workspace")
+    for binary in [app.executable, main] {
+      #expect(Flavor.hostedHub(enclosing: binary)?.absoluteString == origin)
+    }
+    #expect(HubURL.hostedOrigin("https://preview.test.b4.run") != nil)
+    for invalid in [
+      "", Flavor.beta.hubURL.absoluteString, Flavor.prod.hubURL.absoluteString, "http://127.0.0.1:18083",
+      origin + "/", origin + ":443", origin + "#", origin + "?x", origin + ".invalid", origin + "@other.net",
+      origin.uppercased(), origin.replacingOccurrences(of: "east-2", with: "west-2"),
+    ] {
+      let wrong = try makeApp(flavor: "hosted", pin: invalid)
+      defer { try? FileManager.default.removeItem(at: wrong.root) }
+      #expect(Flavor.hostedHub(enclosing: wrong.executable) == nil)
     }
   }
 

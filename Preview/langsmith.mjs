@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { bounded, check, required, uuid } from './common.mjs'
 const host = 'https://api.host.langchain.com/v2/deployments'
 export class CheckFailed extends Error {}
-export function langsmith({ workspace, apiKey, modelKey, seed, send = fetch, delay = sleep }) {
+export function langsmith({ workspace, apiKey, modelKey, seed, send = fetch, delay = sleep, poll = true }) {
   check(uuid.test(workspace))
   const keys = [apiKey, seed, ...(modelKey ? [modelKey] : [])]
   check(keys.every((k) => /^[!-~]{20,4096}$/.test(required(k))) && new Set(keys).size === keys.length)
@@ -190,6 +190,7 @@ export function langsmith({ workspace, apiKey, modelKey, seed, send = fetch, del
         await authorize()
         const url = await serving(r)
         if (!url) {
+          if (!poll) break
           await delay(8000)
           continue
         }
@@ -242,6 +243,7 @@ export function langsmith({ workspace, apiKey, modelKey, seed, send = fetch, del
       }
       for (let i = 0; i < 30; i++) {
         if (!(await inspect(r)) && (await vacant(r))) return
+        if (!poll) break
         await delay(3000)
       }
       throw new Error('Removal unconfirmed')

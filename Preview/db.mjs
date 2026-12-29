@@ -36,6 +36,16 @@ export async function withLedger(database, ids, run) {
       (await db.query('SELECT 1 FROM b4projects.authorized_jobs WHERE ' + exact, [...ids, generation]))
         .rowCount === 1
     return await run({
+      // Read both decisions at one snapshot. Checking a previously listed job
+      // can mistake a newer authorized head for a pause and tear down its fallback.
+      authority: () =>
+        transaction(async () =>
+          (await db.query(
+            'SELECT preview,preview_state,EXISTS(SELECT 1 FROM b4projects.authorized_jobs WHERE ' +
+              scope + ') AS authorized FROM b4projects.projects WHERE ' + scope,
+            ids,
+          )).rows[0],
+        ),
       list: () =>
         transaction(
           async () =>

@@ -23,7 +23,7 @@ export function configuration(env) {
 
 // No default credential chain, profile, caller-supplied endpoint or IMDSv1 fallback.
 export async function instanceCredentials({ account, role }, request = fetch) {
-  check(account === ACCOUNT && /^b4-preview-[a-f0-9]{12}$/.test(role))
+  check(account === ACCOUNT && /^b4-preview-[a-f0-9]{12}(?:-worker)?$/.test(role))
   const read = async (path, options) => {
     const response = await request('http://169.254.169.254/latest/' + path, {
       ...options,

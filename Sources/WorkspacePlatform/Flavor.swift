@@ -37,7 +37,8 @@ public enum Flavor: String, Sendable, CaseIterable {
   }
 
   public static func resolution(environment: [String: String], executableURL: URL?) -> Resolution {
-    let bundled = executableURL.flatMap { bundleFlavor(enclosing: $0) }.flatMap(Flavor.init(rawValue:))
+    let bundled = executableURL.flatMap { bundleInfo(enclosing: $0)?["B4AppFlavor"] as? String }
+      .flatMap(Flavor.init(rawValue:))
     if bundled == .hosted { return Resolution(flavor: .hosted, source: .bundle) }
     if let value = environment["B4APP_FLAVOR"], let flavor = Flavor(rawValue: value),
       flavor != .hosted || bundled == nil
@@ -48,8 +49,8 @@ public enum Flavor: String, Sendable, CaseIterable {
     return Resolution(flavor: .local, source: .default)
   }
 
-  /// `B4AppFlavor` from `Contents/Info.plist` of the nearest ancestor of `url` named `*.app`.
-  private static func bundleFlavor(enclosing url: URL) -> String? {
+  /// Read the enclosing app for both the Mac executable and its bundled CLI.
+  private static func bundleInfo(enclosing url: URL) -> [String: Any]? {
     // From an absolute, standardised path: a relative one (a binary run as `.build/debug/x`) would
     // otherwise climb through `..` without end. Symlinks are followed first, since the CLI on PATH is
     // one into its app (`Scripts/install-cli.sh`).
@@ -65,7 +66,7 @@ public enum Flavor: String, Sendable, CaseIterable {
           let object = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
           let dictionary = object as? [String: Any]
         else { return nil }
-        return dictionary["B4AppFlavor"] as? String
+        return dictionary
       }
       let parent = directory.deletingLastPathComponent()
       if parent.path == directory.path { return nil }
@@ -94,12 +95,24 @@ public enum Flavor: String, Sendable, CaseIterable {
     }
   }
 
+  /// An absent destination identifies the SSH rehearsal. A malformed pin must never
+  /// downgrade a tester build to the loopback listener.
+  static func hostedHub(enclosing executable: URL?) -> URL? {
+    guard let executable, let info = bundleInfo(enclosing: executable),
+      info["B4AppFlavor"] as? String == "hosted", let pin = info["B4HostedOrigin"]
+    else { return HubURL.hostedBeta }
+    guard let value = pin as? String else { return nil }
+    return HubURL.hostedOrigin(value)
+  }
+
+  private static let hostedHubURL = hostedHub(enclosing: Bundle.main.executableURL)
+
   public var hubURL: URL {
     switch self {
     case .prod: URL(string: "https://hub.b4.run")!
     case .beta: URL(string: "https://hub.test.b4.run")!
     case .local: URL(string: "http://localhost:8080")!
-    case .hosted: HubURL.hostedBeta
+    case .hosted: Self.hostedHubURL ?? URL(string: "https://hosted.invalid")!
     }
   }
 
@@ -119,8 +132,8 @@ public enum Flavor: String, Sendable, CaseIterable {
   package func checkedHub(_ url: String) throws -> URL {
     let base = try HubURL.validate(url)
     let reserved = HubURL.isLoopback(base) && base.port == HubURL.hostedBeta.port
-    guard self == .hosted ? base.absoluteString == hubURL.absoluteString : !reserved else {
-      throw WorkspaceError(.protocolInvalid, "The private beta requires its own Hub tunnel.")
+    guard self == .hosted ? base.absoluteString == Self.hostedHubURL?.absoluteString : !reserved else {
+      throw WorkspaceError(.protocolInvalid, "The private beta requires its own Hub.")
     }
     return base
   }

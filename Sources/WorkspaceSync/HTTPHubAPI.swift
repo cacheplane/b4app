@@ -12,15 +12,17 @@ public final class HTTPHubAPI: HubAPI {
   private let token: @Sendable () async throws -> String?
   private let session: URLSession
   private let client: HubSyncClient
+  private let hostedOrigin: URL?
 
   public init(
     baseURL: URL, token: @escaping @Sendable () async throws -> String?, session: URLSession = .shared,
-    client: HubSyncClient = .coordinator
+    client: HubSyncClient = .coordinator, hostedOrigin: URL? = nil
   ) {
     self.baseURL = baseURL
     self.token = token
+    self.hostedOrigin = hostedOrigin ?? (baseURL == HubURL.hostedBeta ? baseURL : nil)
     self.session =
-      baseURL == HubURL.hostedBeta && session === URLSession.shared ? Self.hostedSession : session
+      self.hostedOrigin != nil && session === URLSession.shared ? Self.hostedSession : session
     self.client = client
   }
 
@@ -29,9 +31,9 @@ public final class HTTPHubAPI: HubAPI {
   }
 
   public func enroll(_ request: EnrollRequest, replacingToken token: String?) async throws -> EnrollResponse {
-    if baseURL == HubURL.hostedBeta {
+    if hostedOrigin != nil {
       let facts = try await readiness()
-      guard facts.reportsActiveProtocolTwo, facts.maintenance == nil else { throw Self.tunnelUnavailable }
+      guard facts.reportsActiveProtocolTwo, facts.maintenance == nil else { throw Self.hostedUnavailable }
     }
     return try await send(.post, "v1/enroll", body: request, authenticated: false, bearer: token)
   }
@@ -301,23 +303,26 @@ public final class HTTPHubAPI: HubAPI {
     return URLSession(configuration: configuration)
   }()
 
-  private static let tunnelUnavailable = HubError(
+  private static let hostedUnavailable = HubError(
     kind: "execution_error", code: "transport",
-    message: "Check the private beta tunnel and Hub readiness with Preview/hosted/mac.sh check.", status: 0)
+    message: "Check the private beta connection and Hub readiness.", status: 0)
 
-  /// A port can be reused after a Session Manager disconnect. Probe without credentials before
-  /// every request, including background retries. SSM authenticates the target, not this marker.
-  private func checkHostedTunnel() async throws {
-    let endpoint = HubURL.hostedBeta.appendingPathComponent("hosted-beta")
+  /// Probe without credentials before every request, including background retries.
+  /// The marker distinguishes services. Platform TLS or the operator's SSH authenticates the host.
+  private func checkHostedOrigin() async throws {
+    guard let hostedOrigin, baseURL.absoluteString == hostedOrigin.absoluteString,
+      hostedOrigin == HubURL.hostedBeta || HubURL.hostedOrigin(hostedOrigin.absoluteString) != nil
+    else { throw Self.hostedUnavailable }
+    let endpoint = hostedOrigin.appendingPathComponent("hosted-beta")
     let request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
     do {
       let (body, response) = try await session.data(for: request, delegate: HubIdentityRedirectRefusal.shared)
       guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.url == endpoint,
         body == Data("b4-isolated-preview-v1".utf8) || body == Data("b4-isolated-preview-v1\n".utf8)
-      else { throw Self.tunnelUnavailable }
+      else { throw Self.hostedUnavailable }
     } catch {
       try Task.checkCancellation()
-      throw Self.tunnelUnavailable
+      throw Self.hostedUnavailable
     }
   }
 
@@ -348,8 +353,8 @@ public final class HTTPHubAPI: HubAPI {
     }
     if let stepUp { request.setValue(stepUp, forHTTPHeaderField: Self.stepUpHeader) }
     // The token lookup may wait indefinitely for a Keychain prompt. Check only after it returns.
-    let hosted = baseURL == HubURL.hostedBeta
-    if hosted { try await checkHostedTunnel() }
+    let hosted = hostedOrigin != nil
+    if hosted { try await checkHostedOrigin() }
 
     let data: Data
     let response: URLResponse
@@ -386,7 +391,15 @@ public final class HTTPHubAPI: HubAPI {
         kind: "execution_error", code: "unexpected_status",
         message: "Expected HTTP \(confinedStatus) from the hub.", status: http.statusCode)
     }
-    guard (200..<300).contains(http.statusCode) else { throw Self.error(from: data, status: http.statusCode) }
+    guard (200..<300).contains(http.statusCode) else {
+      // A proxy or malformed upstream could reflect a one-time credential in an error body.
+      if hosted && (path == "v1/enroll" || path.hasSuffix("/phone-status")) {
+        throw HubError(
+          kind: "request_error", code: "http_\(http.statusCode)",
+          message: "The private Hub declined the code request.", status: http.statusCode)
+      }
+      throw Self.error(from: data, status: http.statusCode)
+    }
     return (data, http.statusCode)
   }
 
@@ -404,6 +417,17 @@ public final class HTTPHubAPI: HubAPI {
 }
 
 extension HTTPHubAPI: ProjectSyncAPI {
+  package func hostedPhoneCode(_ id: UUID) async throws -> HostedPhoneCode {
+    guard let hostedOrigin, HubURL.hostedOrigin(hostedOrigin.absoluteString) != nil else {
+      throw Self.hostedUnavailable
+    }
+    let answer: HostedPhoneCode = try await send(
+      .post, "v1/projects/\(id.uuidString.lowercased())/phone-status", body: EmptyBody(),
+      bearer: try await writerToken(), confinedStatus: 200)
+    guard answer.isValid(at: Date()) else { throw Self.hostedUnavailable }
+    return answer
+  }
+
   // Do not store authenticated snapshots in the shared URL cache. Check both the declared
   // length and the decompressed stream, including error bodies and chunked responses.
   private func projectResponse(_ input: URLRequest, limit: Int) async throws -> (Data, URLResponse) {

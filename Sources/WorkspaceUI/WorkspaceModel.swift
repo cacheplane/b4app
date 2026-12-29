@@ -543,6 +543,11 @@ public final class WorkspaceModel {
   public internal(set) var onboardingFailure: String?
   /// The flavour's site, Apple flag, and badge; the app sets it (`WorkspaceUI` cannot read `Flavor`).
   public var signInConfiguration: SignInConfiguration = .local
+  #if os(macOS)
+    /// Only the in-process hosted coordinator can mint a project status code.
+    @ObservationIgnored public var hostedPhoneCode:
+      (@Sendable (UUID, String) async throws -> HostedPhoneCode)?
+  #endif
   /// Re-evaluate the app's rollout policy when the signed-in account changes.
   public var allowsProtocolExecution: (String?) -> Bool = { _ in false }
   public var allowsProtocolRelay: () -> Bool = { false }

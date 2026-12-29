@@ -2,6 +2,7 @@
 //! and protocol floor. No new authentication scheme or public listener.
 mod capture;
 mod history;
+mod phone;
 mod registry;
 
 use std::collections::BTreeMap;
@@ -34,6 +35,7 @@ use registry::{writer, Plan, Receipt, Scope};
 #[derive(Clone)]
 struct Service {
     db: Db,
+    grants: phone::Grants,
     storage: Arc<Storage>,
     slots: Arc<Semaphore>,
 }
@@ -349,12 +351,39 @@ pub fn router(
     token: String,
     restore_token: Option<String>,
 ) -> Result<Router, &'static str> {
+    routes(db, url, token, restore_token, false)
+}
+
+/// Explicitly opt into short-lived read-only phone grants for the hosted beta.
+pub fn router_with_phone_status(
+    db: Db,
+    url: &str,
+    token: String,
+    restore_token: Option<String>,
+) -> Result<Router, &'static str> {
+    routes(db, url, token, restore_token, true)
+}
+
+fn routes(
+    db: Db,
+    url: &str,
+    token: String,
+    restore_token: Option<String>,
+    phone_status: bool,
+) -> Result<Router, &'static str> {
     let state = Service {
         db,
+        grants: Default::default(),
         storage: Arc::new(Storage::new(url, token, restore_token)?),
         slots: Arc::new(Semaphore::new(4)),
     };
-    Ok(Router::new()
+    let mut routes = Router::new();
+    if phone_status {
+        routes = routes
+            .route("/v1/projects/{project}/phone-status", post(phone::issue))
+            .route("/v1/phone/status", get(phone::read));
+    }
+    Ok(routes
         .route("/v1/projects/backups", get(history::backups))
         .route("/v1/projects/{project}/plan", post(plan))
         .route(

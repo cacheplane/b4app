@@ -1,0 +1,35 @@
+{
+	admin off
+	auto_https off
+}
+
+http://:8083 {
+	header Cache-Control "no-store"
+	handle /hosted-beta {
+		respond "b4-isolated-preview-v1"
+	}
+	handle /readyz {
+		reverse_proxy 127.0.0.1:8080
+	}
+	@projects path /v1/projects/* /v1/phone/status
+	handle @projects {
+		request_body {
+			max_size 10485760
+		}
+		reverse_proxy 127.0.0.1:8081
+	}
+	@account {
+		path /v1/me
+		method GET
+	}
+	handle @account {
+		reverse_proxy 127.0.0.1:8080
+	}
+	@hub path /v1/enroll /v1/changes /v1/snapshot /v1/me/profile /v1/devices /v1/sessions/self /v1/devices/self
+	handle @hub {
+		reverse_proxy 127.0.0.1:8080
+	}
+	handle {
+		respond 404
+	}
+}

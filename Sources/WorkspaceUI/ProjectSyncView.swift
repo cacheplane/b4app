@@ -9,6 +9,7 @@
     @State private var finding = false
     @State private var projectID = ""
     @State private var pausing: ProjectSyncReceipt?
+    @State private var phoneProject: ProjectSyncReceipt?
     @Environment(\.dismiss) private var dismiss
 
     init(model: WorkspaceModel) {
@@ -95,6 +96,9 @@
       .fileImporter(isPresented: $choosing, allowedContentTypes: [.folder]) {
         if case .success(let url) = $0 { session.choose(url) }
       }
+      .sheet(item: $phoneProject) { project in
+        HostedPhoneCodeSheet(session: session, project: project)
+      }
       .alert(
         "Pause project sync?",
         isPresented: .init(
@@ -120,7 +124,7 @@
             return
           }
           if session.folder == nil, session.history == nil, session.backups == nil, pausing == nil, !choosing,
-            !finding,
+            !finding, phoneProject == nil,
             !session.working, session.failure == nil
           {
             await session.refresh()
@@ -205,9 +209,86 @@
             Text("Last snapshot \(digest)").font(LLAFont.codeSmall)
               .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
           }
+          if session.canShowPhoneCode(project) {
+            Button("Show phone code…") { phoneProject = project }
+              .buttonStyle(.llaOutline)
+              .accessibilityLabel("Show phone status code for \(project.project)")
+          }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
       }
+    }
+  }
+
+  private struct HostedPhoneCodeSheet: View {
+    let session: ProjectSyncSession
+    let project: ProjectSyncReceipt
+    @Environment(\.dismiss) private var dismiss
+    @State private var credential: HostedPhoneCode?
+    @State private var requested = false
+    @State private var failure: String?
+    @State private var revealed = false
+
+    var body: some View {
+      VStack(alignment: .leading, spacing: LLA.Space.m) {
+        Text("View project status on iPhone").llaTitle()
+        Text(verbatim: B4ProjectSummary.folder(project.project)).font(LLAFont.bodyStrong)
+        if let origin = session.phoneOrigin { Text(verbatim: origin.absoluteString).llaSmallMuted() }
+        if let credential, session.canShowPhoneCode(project), credential.isValid(at: Date()) {
+          Text("Scan in the private beta app. Keep this code private.").llaSmallMuted()
+          if let image = QRCode.image(for: credential.code) {
+            Image(decorative: image, scale: 1).interpolation(.none).resizable()
+              .frame(width: 196, height: 196).frame(maxWidth: .infinity)
+              .privacySensitive()
+          }
+          Text("Expires \(Date(timeIntervalSince1970: Double(credential.expiresAt)), style: .time)")
+            .llaSmallMuted()
+          Button(revealed ? "Hide code" : "Reveal for manual entry") { revealed.toggle() }
+            .buttonStyle(.llaLink)
+          if revealed {
+            Text(verbatim: credential.code).font(LLAFont.codeSmall).privacySensitive()
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        } else if let failure {
+          Text(failure).font(LLAFont.small).foregroundStyle(LLA.Color.danger)
+        } else if requested {
+          ProgressView("Creating code…")
+        } else {
+          Text(
+            "Anyone with this code can read this project’s status for 15 minutes. Creating a code replaces the previous one. The phone cannot read source files or make changes."
+          )
+          .llaSmallMuted().fixedSize(horizontal: false, vertical: true)
+        }
+        HStack {
+          Spacer()
+          Button(requested ? "Done" : "Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            .buttonStyle(.llaSecondary)
+          if !requested {
+            Button("Create code") { requested = true }.buttonStyle(.llaPrimary)
+          }
+        }
+      }
+      .padding(LLA.Space.xl)
+      .frame(width: 440)
+      .background(LLA.Color.bg)
+      .task(id: requested) {
+        guard requested else { return }
+        credential = await session.issuePhoneCode(project)
+        guard credential != nil else {
+          failure = "Couldn’t confirm the code. Check your connection and the saved project."
+          return
+        }
+        while session.canShowPhoneCode(project), credential?.isValid(at: Date()) == true {
+          do { try await Task.sleep(for: .seconds(1)) } catch { return }
+        }
+        credential = nil
+        failure = "This code is no longer available. Close this sheet to request another."
+      }
+      .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+        credential = nil
+        dismiss()
+      }
+      .onDisappear { credential = nil }
     }
   }
 

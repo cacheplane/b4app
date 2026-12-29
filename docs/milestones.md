@@ -2,6 +2,14 @@
 
 States: `implemented` (code exists), `fixture-tested` (covered by tests with fixtures or fake executables), `live-tested` (exercised on the target Mac against the real runtime), `blocked` (needs an external action, named). Never mark a mocked path as live.
 
+## Self-service project beta (2026-12-29)
+
+The [invitation flow](../Preview/hosted/BETA.md) joins the Mac build,
+backup operator, supervised preview worker and read-only phone target.
+The [verification record](verification/2026-12-29-self-service-beta.md)
+separates the automated rehearsal from physical hardware and tester feedback.
+A continuing service and external invitations still require review.
+
 ## Isolated hosted project beta (2026-12-29)
 
 The [four workstreams](roadmaps/2026-12-26-B4run-projects.md#29-december-2026--isolated-hosted-private-beta)
