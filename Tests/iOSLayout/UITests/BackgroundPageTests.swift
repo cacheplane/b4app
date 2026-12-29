@@ -610,15 +610,23 @@ final class BackgroundPageTests: XCTestCase {
   }
 
   /// The thread goes as Back slides to the list, and before that slide ends another is chosen in the list:
-  /// it stays. The harness presses the row, since a test's touch waits for the slide to end. The slide is half
-  /// a second, which a busy Mac can spend on drawing the empty column: then it says nothing, and is run again.
+  /// it stays. The harness presses the row, since a test's touch waits for the slide to end. If drawing
+  /// the empty column takes the whole Back animation, hold the same transition open with an edge swipe.
   @MainActor func testAThreadOpenedAsTheListSlidesInStaysOpen() {
     var missed: [[String]] = []
-    for _ in 0..<5 {
+    for hold in [false, true] {
       let app = launchIntoThePage()
       leaveThePage(app, swiping: false)
       armForTheNextSlide(app, "delete-first-open-second-mid-slide")
-      tapBack(app)
+      if hold {
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let y = app.frame.height * 0.5
+        origin.withOffset(CGVector(dx: 2, dy: y)).press(
+          forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: app.frame.width * 0.75, dy: y)),
+          withVelocity: .slow, thenHoldForDuration: 4)
+      } else {
+        tapBack(app)
+      }
       let drawn = element(app, "fixture.drawn-screens")
       let deadline = Date.now.addingTimeInterval(30)
       while Date.now < deadline, screens(drawn).last != second.1 {
