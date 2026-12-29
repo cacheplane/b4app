@@ -2035,7 +2035,7 @@ public actor SessionService {
         return
       }
       if let nativeThreadId = raw.nativeIds["threadId"] {
-        thread = try db.thread(connectionId: raw.connectionId, nativeThreadId: nativeThreadId)
+        thread = try db.threadForEvent(connectionId: raw.connectionId, nativeThreadId: nativeThreadId)
       }
       if let thread { turn = try resolveTurn(for: raw, thread: thread) }
       event.threadId = thread?.id
@@ -2614,7 +2614,8 @@ public actor SessionService {
     // A per-thread runtime (Claude: one process per session) reports exits with the native thread id.
     // Only that thread is affected; the connection itself stays as it was.
     if disconnected, let nativeThreadId = raw.nativeIds["threadId"] {
-      guard let thread = try db.thread(connectionId: raw.connectionId, nativeThreadId: nativeThreadId) else {
+      guard let thread = try db.threadForEvent(connectionId: raw.connectionId, nativeThreadId: nativeThreadId)
+      else {
         return
       }
       for request in try db.pendingRuntimeRequests(threadId: thread.id, includeAsync: false) {

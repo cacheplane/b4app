@@ -158,6 +158,11 @@ private struct PlanCase: Decodable {
     for one in cases {
       #expect(try db.thread(id: one.name)?.activity?.planProgress == one.expected, "\(one.name)")
       #expect(listed[one.name]?.activity?.planProgress == one.expected, "\(one.name), listed")
+      // An event's read leaves the plan out, and is otherwise the same.
+      var read = listed[one.name]
+      read?.activity?.planProgress = nil
+      #expect(
+        try db.threadForEvent(connectionId: "c1", nativeThreadId: "n-\(one.name)") == read, "\(one.name)")
     }
   }
 
