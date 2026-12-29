@@ -341,13 +341,14 @@ final class GlassComposerTests: XCTestCase {
   /// `room`, looking once at each stop. Gives the rows that never were, when the list goes no further. With
   /// `whole` false a row's middle is enough: where one row fills the room, a stop is seldom just at one.
   @MainActor private func unreached(
-    _ labels: [String], in room: CGRect, whole: Bool = true, by step: CGFloat, _ app: XCUIApplication
+    _ labels: [String], in room: CGRect, whole: Bool = true, by step: CGFloat, _ app: XCUIApplication,
+    startingWith initial: [(label: String, frame: CGRect)]? = nil
   ) -> [String] {
+    var rows = initial ?? slashRows(app)
     var left = labels
     var top = CGFloat.nan
     var stuck = 0
     while true {
-      let rows = slashRows(app)
       for row in rows {
         let seen = whole ? row.frame.minY...row.frame.maxY : row.frame.midY...row.frame.midY
         if seen.lowerBound >= room.minY - 0.5 && seen.upperBound <= room.maxY + 0.5 {
@@ -358,12 +359,13 @@ final class GlassComposerTests: XCTestCase {
       stuck = abs(now - top) < 1 ? stuck + 1 : 0
       if left.isEmpty || stuck == 2 || rows.isEmpty { return left }
       top = now
-      let from = app.coordinate(withNormalizedOffset: .zero)
-        .withOffset(CGVector(dx: room.midX, dy: room.midY))
+      // Centre the stroke in the room so a longer drag still starts and ends inside the list.
+      let from = point(app, room.midX, room.midY - step / 2)
       // Held at its end, so the rows stop where the finger does.
       from.press(
         forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: step)), withVelocity: .slow,
         thenHoldForDuration: 0.1)
+      rows = slashRows(app)
     }
   }
 
@@ -398,9 +400,10 @@ final class GlassComposerTests: XCTestCase {
   /// The card is exactly as wide as the composer it stands over, 16 pt from each side of the screen. Its rows
   /// stand one under the other inside it, each tall enough to tap, and nothing is drawn over the edges of one
   /// that is wholly in `room`: words taller or wider than their row leave dark marks there.
+  @discardableResult
   @MainActor private func checkSlashList(
     _ app: XCUIApplication, _ card: CGRect, room: CGRect, _ name: String, line: UInt = #line
-  ) {
+  ) -> [(label: String, frame: CGRect)] {
     let edge = (app.frame.width - 375) / 2
     XCTAssertEqual(card.minX, edge + 16, accuracy: 0.5, "\(name): the card's side", line: line)
     XCTAssertEqual(card.maxX, edge + 375 - 16, accuracy: 0.5, "\(name): the card's side", line: line)
@@ -426,6 +429,7 @@ final class GlassComposerTests: XCTestCase {
           "\(name): words over an edge of \(label)", line: line)
       }
     }
+    return rows
   }
 
   /// With more commands than there is room for over the field, the keyboard up, on a 375 pt phone: the list
@@ -437,18 +441,20 @@ final class GlassComposerTests: XCTestCase {
       if screen == "detail" { writeInThread(app, name) } else { newThread(app) }
       let card = typeSlash(app, name)
       let room = slashRoom(app, card)
-      let labels = slashRows(app).map(\.label)
+      let rows = checkSlashList(app, card, room: room, name)
+      let labels = rows.map(\.label)
       XCTAssertEqual(labels.count, own + 12, "\(name): \(labels)")
       XCTAssertLessThanOrEqual(card.maxY, editor(app).frame.minY, name)
-      checkSlashList(app, card, room: room, name)
       // At a standard text size a row is one line, 44 pt tall, and the footer 40.
-      for row in slashRows(app) {
+      for row in rows {
         XCTAssertEqual(row.frame.height, 44, accuracy: 0.5, "\(name): \(row.label)")
       }
       XCTAssertEqual(card.maxY - room.maxY, 41, accuracy: 0.5, "\(name): the hairline and the footer")
-      // Down to the last command, and back up to the first. A stop moves less than the rows seen whole.
-      let step = min(room.height * 0.4, room.height - 44)
-      XCTAssertEqual(unreached(labels, in: room, by: -step, app), [], "\(name): out of reach in \(room)")
+      // Leave at least one row of overlap so a row cut at one stop fits wholly at the next.
+      let step = min(room.height * 0.75, room.height - 44)
+      XCTAssertEqual(
+        unreached(labels, in: room, by: -step, app, startingWith: rows), [],
+        "\(name): out of reach in \(room)")
       XCTAssertTrue(hittable(slashRow(app, labels[labels.count - 1])), "\(name): the last can be tapped")
       XCTAssertEqual(unreached([labels[0]], in: room, by: step, app), [], "\(name): back to the first")
       XCTAssertGreaterThanOrEqual(
@@ -604,13 +610,12 @@ final class GlassComposerTests: XCTestCase {
   @MainActor private func checkStackedRows(
     _ app: XCUIApplication, _ card: CGRect, room: CGRect, count: Int, _ name: String, line: UInt = #line
   ) -> [(label: String, frame: CGRect)] {
-    let rows = slashRows(app)
+    let rows = checkSlashList(app, card, room: room, name, line: line)
     XCTAssertEqual(rows.count, count, "\(name): \(rows.map(\.label))", line: line)
     for row in rows {
       XCTAssertGreaterThan(row.frame.height, 80, "\(name): \(row.label)", line: line)
       XCTAssertLessThanOrEqual(row.frame.height, room.height, "\(name): \(row.label)", line: line)
     }
-    checkSlashList(app, card, room: room, name, line: line)
     return rows
   }
 
@@ -645,9 +650,8 @@ final class GlassComposerTests: XCTestCase {
     let keyboard = settledFrame(app.keyboards.firstMatch).minY
     let card = typeSlash(app, "long-value")
     let room = slashRoom(app, card)
-    let first = slashRows(app).first
+    let first = checkSlashList(app, card, room: room, "A long value").first
     XCTAssertEqual(first?.label.contains("customer-portal-billing-service"), true, "Spoken whole")
-    checkSlashList(app, card, room: room, "A long value")
     let inside = point(app, room.midX, room.midY)
     drag(inside, 0, -80)
     XCTAssertLessThan(
@@ -762,9 +766,9 @@ final class GlassComposerTests: XCTestCase {
   @MainActor private func checkKeyboardStays(
     _ app: XCUIApplication, at top: CGFloat, _ step: String, line: UInt = #line
   ) {
-    let keyboard = app.keyboards.firstMatch
-    XCTAssertTrue(keyboard.exists, "\(step): the keyboard stays", line: line)
-    guard keyboard.exists else { return }
+    guard let keyboard = try? app.keyboards.firstMatch.snapshot() else {
+      return XCTFail("\(step): the keyboard stays", line: line)
+    }
     XCTAssertEqual(keyboard.frame.minY, top, accuracy: 0.5, step, line: line)
     XCTAssertFalse(app.descendants(matching: .any)["tab-strip"].exists, step, line: line)
   }
@@ -799,13 +803,17 @@ final class GlassComposerTests: XCTestCase {
   /// the next one.
   @MainActor private func fieldActions(_ app: XCUIApplication, line: UInt = #line) -> String {
     let answer = app.descendants(matching: .any)["fixture.field-actions"].firstMatch
-    func count() -> Int { answer.exists ? Int(answer.label.prefix { $0 != ":" }) ?? 0 : 0 }
-    let before = count()
+    func read() -> String { answer.exists ? answer.label : "" }
+    func count(_ actions: String) -> Int { Int(actions.prefix { $0 != ":" }) ?? 0 }
+    let before = count(read())
     notify_post("com.cacheplane.b4app.layout.read-field-actions")
     let deadline = Date.now.addingTimeInterval(10)
-    while count() == before, Date.now < deadline { pause(afterLookStartedAt: .now, atLeast: 0.1) }
-    XCTAssertGreaterThan(count(), before, "The harness answers", line: line)
-    let actions = answer.label
+    var actions = read()
+    while count(actions) == before, Date.now < deadline {
+      pause(afterLookStartedAt: .now, atLeast: 0.1)
+      actions = read()
+    }
+    XCTAssertGreaterThan(count(actions), before, "The harness answers", line: line)
     XCTAssertFalse(actions.contains("no field"), "The harness finds the field: \(actions)", line: line)
     return actions
   }
@@ -843,15 +851,16 @@ final class GlassComposerTests: XCTestCase {
     let top = settledFrame(app.keyboards.firstMatch).minY
     // On the notice's upper half. Its background, and so its frame, goes on up under the navigation bar, and
     // SwiftUI gives the empty space the touches up to about 15 pt over it.
-    let onNotice = notice.frame.maxY - 26
+    let noticeFrame = notice.frame
+    let onNotice = noticeFrame.maxY - 26
     XCTAssertGreaterThan(onNotice, app.navigationBars.firstMatch.frame.maxY, "Under the bar")
-    let line = point(app, notice.frame.midX, onNotice)
+    let line = point(app, noticeFrame.midX, onNotice)
     line.tap()
     checkKeyboardStays(app, at: top, "A tap on the notice")
     drag(line, 0, 60, .default)
     checkKeyboardStays(app, at: top, "Down from the notice")
-    let space = emptySpace(app)
     let words = headline(app)
+    let space = point(app, app.frame.midX, (noticeFrame.maxY + words.minY) / 2)
     let onHeadline = point(app, words.midX, words.midY)
     for (from, dx, dy, step) in [
       (space, -60, 5, "Sideways"), (onHeadline, -150, 10, "Sideways on the headline"),
