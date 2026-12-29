@@ -138,7 +138,16 @@ extension DenseTranscript {
     var text: String
     var mark: TaskStepMark
     var canOpen: Bool
-    var spoken: String { "\(text), \(mark.spoken)" }
+    /// Nil where it is not known.
+    var time: StepTimes? = nil
+
+    /// "Run the sync tests, done, 1 minute 5 seconds, longest step".
+    var spoken: String {
+      [
+        text, mark.spoken, time.map { ActivityTime.words($0.seconds) },
+        time?.isLongest == true ? "longest step" : nil,
+      ].compactMap { $0 }.joined(separator: ", ")
+    }
   }
 
   /// The coordinator's note on a turn the owner gave up on, whose outcome nobody knows.
@@ -232,9 +241,12 @@ extension DenseTranscript {
     key: String, folded: [DisplayItem], plan: TurnPlan?, turn: Turn?, open: Set<String>, rows: Rows
   ) -> [Entry] {
     var entries: [Entry] = []
+    let times = plan.map { StepTimes.of($0, turn: turn) } ?? [:]
     for step in plan?.steps ?? [] {
       let canOpen = step.items.contains(where: isWork)
-      entries.append(.planStep(PlanRow(id: step.id, text: step.text, mark: step.mark, canOpen: canOpen)))
+      entries.append(
+        .planStep(
+          PlanRow(id: step.id, text: step.text, mark: step.mark, canOpen: canOpen, time: times[step.id])))
       for item in step.items where open.contains(step.id) || !isWork(item) {
         entries += rows.entries(for: item, turn: turn, depth: 2)
       }

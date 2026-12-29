@@ -23,6 +23,36 @@ import WorkspaceProtocol
     F.runs("c2", status: "inProgress", step: 1),
   ]
 
+  // MARK: The steps' times
+
+  /// 0:38, 0:12, 1:05 and 0:15 of a turn of 2m 10s.
+  static let timed = [
+    F.user(), F.plan(done: 4), F.runs("c1", step: 0, at: 2), F.runs("c2", step: 1, at: 38),
+    F.runs("c3", step: 2, at: 50), F.runs("c4", step: 3, at: 115), F.says("reply", step: 3),
+  ]
+
+  private func planRows(_ turn: Turn, _ items: [DisplayItem]) -> [DenseTranscript.PlanRow] {
+    F.entries([turn], items, open: ["t1"]).compactMap { if case .planStep(let row) = $0 { row } else { nil } }
+  }
+
+  @Test func anOpenedLinesStepsSayHowLongTheyTook() {
+    let rows = planRows(F.ended(), Self.timed)
+    #expect(rows.map { $0.time?.seconds } == [38, 12, 65, 15])
+    #expect(rows[2].spoken == "Run the sync tests, done, 1 minute 5 seconds, longest step")
+    #expect(rows[1].spoken == "Add an index, done, 12 seconds")
+    // Not known: as it was.
+    let unknown = planRows(F.ended(submission: .unknown), Self.timed)
+    #expect(unknown.map(\.spoken).first == "Find the slow query, done")
+    #expect(unknown.allSatisfy { $0.time == nil })
+  }
+
+  /// The iPhone's and iPad's form has no rows of a plan's steps to say it on.
+  @Test func theOtherFormIsUnchanged() {
+    let entries = DenseTranscript.entries(
+      items: F.numbered(Self.timed), turns: [F.ended()], open: ["t1"], form: .line)
+    #expect(!entries.contains { if case .planStep = $0 { true } else { false } })
+  }
+
   // MARK: The table
 
   @Test func aFinishedTurnCountsItsStepsAndMessages() throws {
