@@ -167,6 +167,13 @@
           list(390).environment(\.sidebarMetrics, .phone).environment(\.dynamicTypeSize, .accessibility2)
             .background(LLA.Color.bg), scheme: scheme, to: "\(directory)/plan-phone-large-\(name).png")
       }
+      model.selectedThreadId = "busy"
+      for scheme in [ColorScheme.light, .dark] {
+        let row = SidebarRow(model: model, thread: try Self.planned(model, .init(done: 3, total: 5)))
+        try SidebarPixels.write(
+          row.frame(width: 216).padding(12).background(LLA.Color.surface), scheme: scheme,
+          to: "\(directory)/plan-selected-\(scheme == .dark ? "dark" : "light").png")
+      }
       await model.disconnect()
     }
 
