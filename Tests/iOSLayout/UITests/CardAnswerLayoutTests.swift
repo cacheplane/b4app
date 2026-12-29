@@ -465,9 +465,11 @@ final class CardAnswerLayoutTests: XCTestCase {
           post(back)
           _ = motion(app, since: mark)
         }
+        let owed = owedGrowths(app)
         let mark = uptime
         post(change)
         let motion = motion(app, since: mark)
+        XCTAssertGreaterThan(owedGrowths(app), owed, "\(change): the card was not to ease")
         look = motion.look(growth: growth)
         if case .jumped(let how) = look { XCTFail("\(change): \(how)") }
         for gap in motion.gaps { XCTAssertEqual(gap, 10, accuracy: 1, "\(change): the space under a card") }
@@ -788,9 +790,14 @@ final class CardAnswerLayoutTests: XCTestCase {
     return try XCTUnwrap(Double(value), "\(mark) says no time") / 1000
   }
 
+  /// How many times a card was to ease to another height, by the app and not by its frames.
+  @MainActor private func owedGrowths(_ app: XCUIApplication) -> Int {
+    Int(app.descendants(matching: .any)["fixture.owed-growths"].firstMatch.value as? String ?? "") ?? -1
+  }
+
   /// A card that asks something longer when Back shows it again has its height at once. The list catches up for
   /// half a second after Back, and a hosted Mac draws the longer ask about a second after it: the harness makes
-  /// that time long, and `CalloutEdgeTests` holds the rule itself to the half second.
+  /// that time long, and `CalloutEdgeTests` holds the app to the half second.
   @MainActor func testACardGrownUnderAThreadDoesNotEase() throws {
     let app = launch(catchUp: 120)
     waitForLiveAnswers(app)
@@ -801,6 +808,8 @@ final class CardAnswerLayoutTests: XCTestCase {
     post("grow-ask")
     let count = app.descendants(matching: .any)["fixture.growth-count"].firstMatch
     wait("The longer ask did not reach the phone's row") { count.value as? String == "1" }
+    let owed = owedGrowths(app)
+    XCTAssertGreaterThanOrEqual(owed, 0, "The growths are not counted")
     let mark = uptime
     app.navigationBars.buttons.element(boundBy: 0).tap()
     XCTAssertTrue(card(app, Self.approve).appears(within: 30))
@@ -812,5 +821,7 @@ final class CardAnswerLayoutTests: XCTestCase {
     XCTAssertGreaterThan(returned, mark, "The list did not come back")
     XCTAssertGreaterThan(
       try time("fixture.card-lowered", in: app), returned, "The longer ask was not laid out after Back")
+    // A late frame shows an eased height as it shows one taken at once.
+    XCTAssertEqual(owedGrowths(app), owed, "The card was to ease")
   }
 }

@@ -147,6 +147,7 @@ struct CardMotionMark: UIViewRepresentable {
   var firstRows = false
   var listShown = false
   var growthCount = false
+  var owedGrowths = false
 
   func makeUIView(context: Context) -> Mark {
     if firstRows { return Mark("fixture.first-rows") { FirstRows.count.map(String.init) ?? "" } }
@@ -156,6 +157,7 @@ struct CardMotionMark: UIViewRepresentable {
     if growthCount {
       return Mark("fixture.growth-count") { [probe] in String(probe.arrivedGrowths) }
     }
+    if owedGrowths { return Mark("fixture.owed-growths") { String(CardMotionProbe.owedGrowths) } }
     probe.start()
     return Mark("fixture.card-motion") { [probe] in probe.log.joined(separator: "\n") }
   }

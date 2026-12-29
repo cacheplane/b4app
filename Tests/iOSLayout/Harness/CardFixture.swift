@@ -324,3 +324,8 @@ extension View {
     }
   }
 }
+
+extension CardMotionProbe {
+  /// How many growths the cards have ever owed: one for each change of height that eases.
+  static var owedGrowths: Int { OwedGrowths.total }
+}

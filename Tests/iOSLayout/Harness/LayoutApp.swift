@@ -536,6 +536,7 @@ struct LayoutApp: App {
               CardMotionMark(probe: motion, firstRows: true).frame(width: 1, height: 1)
               CardMotionMark(probe: motion, listShown: true).frame(width: 1, height: 1)
               CardMotionMark(probe: motion, growthCount: true).frame(width: 1, height: 1)
+              CardMotionMark(probe: motion, owedGrowths: true).frame(width: 1, height: 1)
             }
           }
         }
