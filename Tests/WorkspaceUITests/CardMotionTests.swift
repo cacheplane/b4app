@@ -165,6 +165,30 @@
         [F.turn()], items, [request])
     }
 
+    /// What the other tests here stand on: rows do move in this process. So slow that a busy machine sees it too.
+    @Test func aRowOpensThroughHeightsBetween() async throws {
+      struct Rows: View {
+        @State private var isOpen = false
+        var body: some View {
+          VStack(spacing: 0) {
+            if isOpen {
+              Color.clear.frame(height: 100)
+                .transition(CardMotion.opening(from: .bottom, reduceMotion: false))
+            }
+            Text("Under").accessibilityIdentifier("under")
+          }
+          .frame(maxHeight: .infinity, alignment: .top)
+          .animation(.linear(duration: 5), value: isOpen)
+          .onAppear { isOpen = true }
+        }
+      }
+      let screen = HostedScreen(Rows(), size: CGSize(width: 200, height: 200))
+      defer { screen.close() }
+      try await screen.until("the row under it to go down") { (frame(screen, "under")?.minY ?? 0) > 5 }
+      let place = try #require(frame(screen, "under")).minY
+      #expect(place < 95, "It went down in one step, as under Reduce Motion.")
+    }
+
     /// The last mark lands on a card that stands still; then it closes, and the reply goes down with it, one way,
     /// at the same distance over it, to stand over its line.
     @Test func aTurnsEndMovesTheReplyOnce() async throws {
