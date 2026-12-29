@@ -347,7 +347,7 @@ final class BackgroundPageTests: XCTestCase {
 
   /// The app launched into thread-1 with its Background page on top, as a failed task's notification does
   /// when its tap starts the app.
-  @MainActor private func launchIntoThePage() -> XCUIApplication {
+  @MainActor private func launchIntoThePage(reduceMotion: Bool = false) -> XCUIApplication {
     continueAfterFailure = false
     if XCUIDevice.shared.orientation.isLandscape { XCUIDevice.shared.orientation = .portrait }
     let app = XCUIApplication()
@@ -355,6 +355,7 @@ final class BackgroundPageTests: XCTestCase {
       "LAYOUT_SCREEN": "background-notification", "LAYOUT_NOTICE": "healthy",
       "LAYOUT_OPEN_AT_LAUNCH": first.0, "LAYOUT_OPEN_PAGE_AT_LAUNCH": "1",
     ]
+    if reduceMotion { app.launchEnvironment["LAYOUT_REDUCE_MOTION"] = "1" }
     app.launch()
     XCTAssertTrue(pageTitle(app).appears(within: 60), "The launch opens the Background page")
     XCTAssertTrue(element(app, "background-page").appears(within: 10))
@@ -474,6 +475,177 @@ final class BackgroundPageTests: XCTestCase {
     post("compact-width")
     assertInFront(app, true, "narrowed with its list hidden")
     XCTAssertFalse(list.exists, "The thread is on screen")
+  }
+
+  /// Deletes the thread on screen as another device does, and checks that the list came back with no
+  /// new-thread screen drawn on the way, not even one that slid off.
+  @MainActor private func assertDeletingGoesToTheList(
+    _ app: XCUIApplication, _ name: String, _ when: String, line: UInt = #line
+  ) {
+    post(name)
+    let screens = assertTheList(app, when, line: line)
+    XCTAssertGreaterThan(screens.count, 1, "The screens on the way are not seen, \(when)", line: line)
+    XCTAssertFalse(
+      screens.contains { $0.contains("New thread") }, "A new thread was drawn, \(when): \(screens)",
+      line: line)
+  }
+
+  /// The list, alone on screen. Returns the screens drawn since the last `delete-`, or the launch.
+  @discardableResult @MainActor private func assertTheList(
+    _ app: XCUIApplication, _ when: String, line: UInt = #line
+  ) -> [String] {
+    XCTAssertTrue(
+      app.buttons["new-thread-dock"].appears(within: 30), "The list does not come back, \(when)", line: line)
+    let drawn = element(app, "fixture.drawn-screens")
+    let deadline = Date.now.addingTimeInterval(10)
+    var screens: [String] = []
+    repeat {
+      let began = Date.now
+      screens = (drawn.value as? String ?? "").components(separatedBy: "\n")
+      if screens.last == "Threads" { break }
+      pause(afterLookStartedAt: began, atLeast: 0.1)
+    } while Date.now < deadline
+    XCTAssertEqual(screens.last, "Threads", "The list is not alone on screen, \(when)", line: line)
+    return screens
+  }
+
+  /// Leaves the page as the owner does, by the button or from the edge.
+  @MainActor private func leaveThePage(_ app: XCUIApplication, swiping: Bool) {
+    if swiping { swipeBack(app, fromX: 2, y: app.frame.height * 0.5) } else { tapBack(app) }
+    onThread(app, "Back returns to thread-1")
+  }
+
+  /// Begins the swipe from the edge and lets go before it is Back.
+  @MainActor private func swipeBackHalfway(_ app: XCUIApplication) {
+    let origin = app.coordinate(withNormalizedOffset: .zero)
+    let y = app.frame.height * 0.5
+    origin.withOffset(CGVector(dx: 2, dy: y)).press(
+      forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: app.frame.width * 0.25, dy: y)),
+      withVelocity: .slow, thenHoldForDuration: 1)
+  }
+
+  @MainActor private func assertOneBackToTheList(
+    _ app: XCUIApplication, from title: String, _ when: String, line: UInt = #line
+  ) {
+    let bar = app.navigationBars[title]
+    XCTAssertTrue(bar.appears(within: 30), "\(title) is not in front, \(when)", line: line)
+    bar.buttons["BackButton"].firstMatch.tap()
+    assertTheList(app, when, line: line)
+  }
+
+  /// Back from the page leaves the split view preferring the list with the thread in front. What opens
+  /// then takes the thread's place: one Back goes to the list.
+  @MainActor func testWhatOpensAfterBackFromThePageIsPushedOnce() {
+    for swiping in [false, true] {
+      let app = launchIntoThePage()
+      leaveThePage(app, swiping: swiping)
+      post("open-third")
+      assertOneBackToTheList(app, from: third.1, "after a notification, swiping \(swiping)")
+      openFirstFromTheList(app)
+      push(app)
+      leaveThePage(app, swiping: swiping)
+      post("new-thread")
+      assertOneBackToTheList(app, from: "New thread", "after a new thread, swiping \(swiping)")
+      app.terminate()
+    }
+  }
+
+  @MainActor func testAThreadDeletedOnceAnotherOpenedAfterBackFromThePage() {
+    let app = launchIntoThePage()
+    leaveThePage(app, swiping: false)
+    post("open-third")
+    XCTAssertTrue(title(app, third).appears(within: 30), "The notification opens thread-3")
+    post("delete-third")
+    XCTAssertTrue(title(app, first).appears(within: 30), "Its neighbour takes its place")
+    assertDeletingGoesToTheList(app, "delete-first", "after its neighbour went")
+    app.terminate()
+
+    let again = launchIntoThePage()
+    leaveThePage(again, swiping: false)
+    post("new-thread")
+    XCTAssertTrue(again.navigationBars["New thread"].appears(within: 30), "A new thread opens")
+    post("delete-first")
+    pause(afterLookStartedAt: .now, atLeast: 1.5)
+    assertOneBackToTheList(again, from: "New thread", "after the thread before it went")
+  }
+
+  /// Deleted while a slide is under way: the owner's Back from the page, one let go of early, and one
+  /// from the thread to the list let go of early.
+  @MainActor func testAThreadDeletedInTheMiddleOfASlideGoesToTheList() {
+    let tapped = launchIntoThePage()
+    post("delete-first-mid-slide")
+    pause(afterLookStartedAt: .now, atLeast: 0.5)
+    tapBack(tapped)
+    assertTheList(tapped, "as its page slid away")
+    tapped.terminate()
+
+    let onThePage = launchIntoThePage()
+    post("delete-first-mid-slide")
+    pause(afterLookStartedAt: .now, atLeast: 0.5)
+    swipeBackHalfway(onThePage)
+    assertTheList(onThePage, "in a swipe on its page let go of early")
+    onThePage.terminate()
+
+    let onTheThread = launchIntoThePage()
+    leaveThePage(onTheThread, swiping: false)
+    post("delete-first-mid-slide")
+    pause(afterLookStartedAt: .now, atLeast: 0.5)
+    swipeBackHalfway(onTheThread)
+    assertTheList(onTheThread, "in a swipe to the list let go of early")
+  }
+
+  /// With another tab open the thread's neighbour takes the screen, not the list.
+  @MainActor func testAThreadDeletedUnderItsPageGivesWayToItsNeighbour() {
+    let app = launch()
+    waitForThread(app)
+    push(app)
+    post("delete-first")
+    XCTAssertTrue(title(app, second).appears(within: 30), "Its neighbour takes its place")
+    XCTAssertTrue(pageTitle(app).disappears(within: 10), "The page is gone")
+    let screens = element(app, "fixture.drawn-screens").value as? String ?? ""
+    XCTAssertFalse(screens.contains("New thread"), "A new thread was drawn: \(screens)")
+    assertOneBackToTheList(app, from: second.1, "from the neighbour")
+  }
+
+  @MainActor func testAThreadDeletedUnderItsPageGoesToTheList() {
+    for reduceMotion in [false, true] {
+      let app = launchIntoThePage(reduceMotion: reduceMotion)
+      if reduceMotion {
+        // The page a second time, after Back from it.
+        tapBack(app)
+        onThread(app, "Back returns to thread-1")
+        push(app)
+      }
+      assertDeletingGoesToTheList(app, "delete-first", "under its page, Reduce Motion \(reduceMotion)")
+      shot(app, "deleted-under-its-page")
+      app.buttons["new-thread-dock"].tap()
+      XCTAssertTrue(app.navigationBars["New thread"].appears(within: 30), "A new thread still opens")
+      app.terminate()
+    }
+  }
+
+  /// With no page over it: once after Back from its page, and once never under one. After that Back,
+  /// closing the thread's only tab goes to the list too.
+  @MainActor func testAThreadDeletedInFrontGoesToTheList() {
+    let app = launchIntoThePage()
+    tapBack(app)
+    onThread(app, "Back returns to thread-1")
+    element(app, "thread-actions").tap()
+    XCTAssertTrue(app.buttons["close-tab"].appears(within: 10))
+    app.buttons["close-tab"].tap()
+    XCTAssertTrue(app.buttons["new-thread-dock"].appears(within: 30), "Closing the only tab shows the list")
+    openFirstFromTheList(app)
+    push(app)
+    tapBack(app)
+    onThread(app, "Back returns to thread-1 again")
+    assertDeletingGoesToTheList(app, "delete-first", "after Back from its page")
+    let row = app.buttons.matching(
+      NSPredicate(format: "identifier IN {'thread-row', 'thread-card'} AND label CONTAINS %@", second.1)
+    ).firstMatch
+    XCTAssertTrue(row.appears(within: 30), "The list has thread-2")
+    row.tap()
+    XCTAssertTrue(title(app, second).appears(within: 30), "Another thread opens straight after")
+    assertDeletingGoesToTheList(app, "delete-second", "opened from the list")
   }
 
   /// A reply's notification for the thread under its page shows the transcript: a plain open drops the
