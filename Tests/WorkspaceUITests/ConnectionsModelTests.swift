@@ -67,6 +67,21 @@ import WorkspaceProtocol
     #expect(model.checks[codex.id] == nil)
   }
 
+  @Test func removalTakesTheConnectionOutOfSettingsAndNewThreads() async throws {
+    let h = try await ModelHarness.start()
+    defer { Task { await h.stop() } }
+    let model = h.model
+    let profile = try #require(
+      await model.addConnection(kind: .codex, label: "Temporary", executablePath: fakeCodex))
+    #expect(model.enabledConnections.contains { $0.id == profile.id })
+    model.connectionFilter = profile.id
+    await model.removeConnection(profile)
+    #expect(model.connectionFilter == nil)
+    #expect(model.connection(id: profile.id)?.enabled == false)
+    #expect(!model.enabledConnections.contains { $0.id == profile.id })
+    #expect(!model.conversationReadyConnections.contains { $0.id == profile.id })
+  }
+
   @Test func renameUpdatesTheList() async throws {
     let h = try await ModelHarness.start()
     defer { Task { await h.stop() } }

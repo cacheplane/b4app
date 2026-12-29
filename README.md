@@ -156,6 +156,17 @@ Nothing in either app is reachable until someone signs in. "Continue with a pass
 - Claude Code: install the `claude` executable, then add a Claude connection and press "Sign in to Claude" (or run `claude auth login` in a terminal). Plan allowances apply; the app never switches to API-key billing on its own.
 - Nothing is typed into this app: both runtimes keep their own credentials.
 
+### Remove an unused connection
+
+On the Mac, open Settings → Connections, choose the connection’s … menu and select Remove.
+Finish any outstanding work and archive its remaining threads first. Archived conversations
+stay readable. Removal leaves sign-in credentials, local files and upstream sessions alone.
+A route managed by a B4 project goes away with that project.
+
+In the CLI, use `agent-workspace connection list` to find the exact ID, then run
+`agent-workspace connection remove <id>`. Use `connection list --all` to include
+removed profiles retained for history.
+
 ### B4 environment setup
 
 - [Recover a saved B4 project on another Mac](Preview/README.md#recover-a-saved-project) using Settings or the CLI.

@@ -7,6 +7,7 @@ import WorkspaceProtocol
 struct ConnectionsView: View {
   @Bindable var model: WorkspaceModel
   @State private var editing: Connection?
+  @State private var removing: Connection?
 
   var body: some View {
     ScrollView {
@@ -25,7 +26,9 @@ struct ConnectionsView: View {
           .llaSmallMuted()
         }
         ForEach(model.enabledConnections) { connection in
-          ConnectionCardView(model: model, connection: connection) { editing = connection }
+          ConnectionCardView(
+            model: model, connection: connection, edit: { editing = connection },
+            remove: { removing = connection })
         }
         if let error = model.lastError, model.settingsVisible, model.settingsPage == .connections {
           Text(error).font(LLAFont.small).foregroundStyle(LLA.Color.danger)
@@ -37,6 +40,18 @@ struct ConnectionsView: View {
     }
     .background(LLA.Color.bg)
     .navigationTitle("Connections")
+    .alert(
+      "Remove connection?",
+      isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+      presenting: removing
+    ) { connection in
+      Button("Cancel", role: .cancel) {}
+      Button("Remove", role: .destructive) { Task { await model.removeConnection(connection) } }
+    } message: { connection in
+      Text(
+        "Remove \(connection.label) from the connection list? Archived threads stay readable. Stored credentials are kept."
+      )
+    }
     .sheet(item: $editing) { connection in
       if connection.kind == .agentProtocol {
         B4ConnectionSheet(model: model, connection: connection)

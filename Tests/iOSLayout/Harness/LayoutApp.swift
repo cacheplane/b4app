@@ -60,6 +60,7 @@ struct LayoutApp: App {
   @State private var shellShorter =
     ProcessInfo.processInfo.environment["LAYOUT_SHORTER"].flatMap(Double.init) ?? 0
   /// Reduce Motion as the views read it.
+  @State private var switcher = false
   @State private var reduceMotion = ProcessInfo.processInfo.environment["LAYOUT_REDUCE_MOTION"] == "1"
   private let relay: MirrorRelay
   private let connection: FakeHubLinkConnection
@@ -564,6 +565,13 @@ struct LayoutApp: App {
         .background { FixtureTouchTrace() }
         // Reduce Motion as the views read it, without changing the Simulator's own setting.
         .environment(\._accessibilityReduceMotion, reduceMotion)
+        .transformEnvironment(\.scenePhase) { if switcher { $0 = .inactive } }
+        .overlay {
+          if switcher {
+            Color.clear.frame(width: 1, height: 1).accessibilityElement()
+              .accessibilityIdentifier("fixture.switcher")
+          }
+        }
         .overlay(alignment: .bottomTrailing) {
           if screen.hasPrefix("notification") || screen == "protocol-tabs", !notificationSynced {
             VStack {
@@ -667,6 +675,8 @@ struct LayoutApp: App {
             LiftedTouch.shared.ask()
             mac.endTurn(of: "thread-1")
           }
+          listen("switcher") { switcher = true }
+          listen("resume-list") { switcher = false }
           listen("grow-ask") {
             mac.ask(long: true)
             motion.publishedGrowths += 1

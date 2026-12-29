@@ -106,6 +106,13 @@ public actor SessionService {
   var temporaryCredentials: Set<SecretRef> = []
   var stagedProtocolProfiles: [Data: StagedProtocolProfile] = [:]
   var pumps: [String: Task<Void, Never>] = [:]
+  /// A create or send may be waiting on the adapter before any work is visible in storage.
+  var connectionUses: [String: Int] = [:]
+
+  private func endUse(_ id: String) {
+    if connectionUses[id] == 1 { connectionUses[id] = nil } else { connectionUses[id, default: 0] -= 1 }
+  }
+
   /// Connections with a background check in progress (`inspectInBackground`).
   var runningChecks: Set<String> = []
   /// Set by `shutdown`; no adapter is made after it.
@@ -289,6 +296,9 @@ public actor SessionService {
     // Check before a cached or injected factory can create/reuse any upstream adapter.
     if connection.isProtocolReadOnly { throw Self.legacyProtocolReadOnlyError }
     if connection.kind == .agentProtocol { throw Self.protocolUnavailableError }
+    guard connection.enabled else {
+      throw WorkspaceError(.endpointUnavailable, "This connection was removed.")
+    }
     if let existing = adapters[connection.id] { return existing }
     let adapter = try context.adapterFactory(
       connection, context.environment, context.clientVersion, context.secretStore)
@@ -340,7 +350,8 @@ public actor SessionService {
     let located = ExecutableLocator.find(
       executableName, explicitPath: params.executablePath, environment: context.environment)
     let target = params.executablePath ?? located?.path ?? ""
-    if let existing = try db.connections(kind: params.kind).first(where: { $0.target == target }) {
+    if let existing = try db.connections(kind: params.kind).first(where: { $0.enabled && $0.target == target }
+    ) {
       return try await connectionInspect(ConnectionInspect.Params(connectionId: existing.id))
     }
     let connection = try db.insertConnection(
@@ -388,6 +399,8 @@ public actor SessionService {
   }
 
   public func connectionInspect(_ params: ConnectionInspect.Params) async throws -> ConnectionAdd.Result {
+    connectionUses[params.connectionId, default: 0] += 1
+    defer { endUse(params.connectionId) }
     let (connection, adapter) = try connectionAndAdapter(id: params.connectionId)
     if params.background == true { return inspectInBackground(connection) }
     let inspection: ConnectionInspection
@@ -421,6 +434,8 @@ public actor SessionService {
   }
 
   public func connectionLogin(_ params: ConnectionLogin.Params) async throws -> ConnectionLogin.Result {
+    connectionUses[params.connectionId, default: 0] += 1
+    defer { endUse(params.connectionId) }
     let (_, adapter) = try connectionAndAdapter(id: params.connectionId)
     guard let capable = adapter as? any LoginCapable else {
       throw WorkspaceError.unsupported("login", plannedFor: "M3")
@@ -445,6 +460,8 @@ public actor SessionService {
   func threadCreate(
     _ params: ThreadCreate.Params, model: String?, permission: String?, operationId: String? = nil
   ) async throws -> ThreadCreate.Result {
+    connectionUses[params.connectionId, default: 0] += 1
+    defer { endUse(params.connectionId) }
     if context.protocolTransport != nil, let connection = try db.connection(id: params.connectionId),
       connection.kind == .agentProtocol
     {
@@ -536,6 +553,8 @@ public actor SessionService {
   public func threadImport(
     _ params: ThreadImport.Params, operationId: String? = nil, accountId: String? = nil
   ) async throws -> ThreadImport.Result {
+    connectionUses[params.connectionId, default: 0] += 1
+    defer { endUse(params.connectionId) }
     let session = params.nativeSessionId.trimmingCharacters(in: .whitespacesAndNewlines)
     guard session.wholeMatch(of: /[A-Za-z0-9_-]+/) != nil else {
       throw WorkspaceError(.protocolInvalid, "Supply a valid native session id.")
@@ -797,7 +816,9 @@ public actor SessionService {
       throw WorkspaceError(.notFound, "Thread \(params.threadId) does not exist.")
     }
     let connection = try db.connection(id: thread.connectionId)
-    if connection?.isProtocolReadOnly == true { return try readResult(thread) }
+    if connection?.enabled == false || connection?.isProtocolReadOnly == true {
+      return try readResult(thread)
+    }
     if connection?.kind == .agentProtocol {
       if context.protocolTransport != nil, !params.peek, protocolConversations[Data(thread.id.utf8)] == nil {
         try? await reconcileProtocolConversation(thread)
@@ -844,7 +865,7 @@ public actor SessionService {
     guard let connection = try db.connection(id: thread.connectionId) else {
       throw WorkspaceError(.notFound, "Connection \(thread.connectionId) does not exist.")
     }
-    if connection.isProtocolReadOnly { return try readResult(thread) }
+    if !connection.enabled || connection.isProtocolReadOnly { return try readResult(thread) }
     if connection.kind == .agentProtocol, context.protocolTransport != nil {
       try await reconcileProtocolConversation(thread)
       return try readResult(try db.thread(id: thread.id) ?? thread)
@@ -1069,6 +1090,8 @@ public actor SessionService {
   public func threadStart(
     _ params: ThreadStart.Params, operationId: String, fromAnotherDevice: Bool
   ) async throws -> ThreadStart.Result {
+    connectionUses[params.connectionId, default: 0] += 1
+    defer { endUse(params.connectionId) }
     try Self.requireStorableText(params.text)
     // The caller mints the id; the thread row keeps it, so only the form this Mac mints is taken.
     guard Self.isLowercaseUUID(params.threadId) else {
@@ -1219,10 +1242,14 @@ public actor SessionService {
     let text = params.text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else { throw WorkspaceError(.protocolInvalid, "Turn text must not be empty.") }
     if let thread = try protocolConversationThread(params.threadId) {
+      connectionUses[thread.connectionId, default: 0] += 1
+      defer { endUse(thread.connectionId) }
       return try await sendProtocolMessage(thread, text: text, operationId: operationId)
     }
     if let existing = try priorSend(threadId: params.threadId, operationId: operationId) { return existing }
     let (thread, connection, adapter) = try threadContext(id: params.threadId)
+    connectionUses[connection.id, default: 0] += 1
+    defer { endUse(connection.id) }
     // A Codex or Claude thread's folder deleted or unmounted since: its runtime has nowhere to work. The
     // cached transcript still reads; the remedy is a new thread.
     if connection.kind != .b4, let path = thread.context, !path.isEmpty,

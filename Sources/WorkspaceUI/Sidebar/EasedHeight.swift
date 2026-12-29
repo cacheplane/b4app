@@ -75,9 +75,13 @@ import SwiftUI
     @Environment(\.listMotion) private var listMotion
     @Environment(\.listRoom) private var room
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+
+    // A snapshot must measure the current content even if a growth was waiting for the rows.
+    private var immediate: Bool { reduceMotion || scenePhase != .active }
 
     func body(content: Content) -> some View {
-      let height = given?.room == room && !reduceMotion ? given?.height : nil
+      let height = given?.room == room && !immediate ? given?.height : nil
       content
         .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: Measure.self, of: { Measure(height: $0.size.height, room: room) }) { new in
@@ -96,7 +100,7 @@ import SwiftUI
         // A card that is given its first height does not open from nothing.
         .animation(nil, value: height == nil)
         .onChange(of: listMotion?.moves) { rest() }
-        .onChange(of: reduceMotion) { if reduceMotion, let natural { settle(at: natural) } }
+        .onChange(of: immediate) { if immediate, let natural { settle(at: natural) } }
         // Off the screen, scrolled away or under a thread. A card that had a height still to come to is as
         // tall as its content when it is seen again. One that was at rest keeps its height, and eases from
         // it as it scrolls back in when it says something of another height by then.
@@ -108,7 +112,7 @@ import SwiftUI
         .task(id: Trigger(natural: natural, moves: listMotion?.moves ?? 0)) { await ease() }
     }
 
-    private var eases: Bool { !reduceMotion && listMotion?.animates == true }
+    private var eases: Bool { !immediate && listMotion?.animates == true }
 
     /// Goes to the content's height, once the `List` has moved its rows.
     private func ease() async {
