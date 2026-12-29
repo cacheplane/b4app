@@ -794,10 +794,11 @@ final class CardAnswerLayoutTests: XCTestCase {
       }
       row(app, Self.finished).tap()
       XCTAssertTrue(app.navigationBars.staticTexts[Self.finished].appears(within: 30), "No thread opened")
-      // The list is told once the thread has slid over it.
-      Thread.sleep(forTimeInterval: 1.5)
+      XCTAssertTrue(card(app, Self.approve).disappears(within: 30), "The thread does not cover the list")
+      // Wait for this attempt's publication, without requiring a covered list to redraw.
       post("grow-ask")
-      Thread.sleep(forTimeInterval: 1)
+      let count = app.descendants(matching: .any)["fixture.growth-count"].firstMatch
+      wait("The fixture did not publish the longer ask") { count.value as? String == String(attempt + 1) }
       let mark = uptime
       app.navigationBars.buttons.element(boundBy: 0).tap()
       XCTAssertTrue(card(app, Self.approve).appears(within: 30))
