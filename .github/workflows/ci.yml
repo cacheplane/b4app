@@ -157,7 +157,10 @@ jobs:
         uses: actions/checkout@v5
       - &select-xcode
         name: Select Xcode 26.6
-        run: sudo xcode-select -s /Applications/Xcode_26.6.app
+        id: select-xcode
+        run: |
+          echo "started=$(date +%s)" >> "$GITHUB_OUTPUT"
+          sudo xcode-select -s /Applications/Xcode_26.6.app
       - &file-times
         name: File times from content
         run: python3 Scripts/restore_mtimes.py
@@ -408,18 +411,23 @@ jobs:
         name: Collect the fixture app's trace
         # The fixture app's own account of the run (Tests/iOSLayout/Harness/FixtureTrace.swift): when
         # its main thread stalled and when each touch reached it, to read a failed gesture test by.
-        if: always() && needs.scope.outputs.layout != 'false' && steps.simulator.outputs.udid != ''
+        # Request a trace for missing results, skips and successful retries (D-297).
+        if: >-
+          always() && needs.scope.outputs.layout != 'false' && steps.simulator.outputs.udid != '' &&
+          (steps.layout-tests.outcome != 'success' || steps.layout-tests.outputs.clean != 'true')
         env:
           B4APP_LAYOUT_SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
-        run: |
-          xcrun simctl spawn "$B4APP_LAYOUT_SIMULATOR_UDID" log show --last 30m --style compact \
-            --predicate 'eventMessage CONTAINS "LAYOUT-TRACE"' > .build/iOSLayout/layout-trace.log || true
+          MAC_SETUP_STARTED: ${{ steps.select-xcode.outputs.started }}
+          MAC_JOB_MINUTES: ${{ github.event_name == 'merge_group' && '120' || '90' }}
+        run: python3 Scripts/collect_layout_trace.py "$B4APP_LAYOUT_SIMULATOR_UDID"
       - &upload-layout
         name: Save iOS layout screenshots and test results
         if: always() && needs.scope.outputs.layout != 'false'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ios-layout-results
+          # Store the full result including screenshots and recordings without recompressing it.
+          compression-level: 0
           path: |
             .build/iOSLayout/Results-*.xcresult
             .build/iOSLayout/layout-trace.log
