@@ -133,6 +133,23 @@
       }
       try await Task.sleep(for: .milliseconds(600))
       try await capture("opened")
+      for step in screen.elements where step.identifier == "plan-step" { print("step:", step.label ?? "-") }
+      printTimes(of: model.detail?.items.filter { $0.turnId == turn.id } ?? [], in: turn)
+    }
+
+    /// When each piece of the turn was stamped, to hold its steps' times (`StepTimes`) against: seconds from the
+    /// turn's start, what it is, how long it ran, and the step it is filed under. None of its words.
+    private func printTimes(of items: [DisplayItem], in turn: Turn) {
+      guard let start = Timestamp.date(from: turn.createdAt) else { return }
+      func at(_ time: String?) -> String {
+        time.flatMap(Timestamp.date(from:)).map { String(format: "%.1f", $0.timeIntervalSince(start)) } ?? "-"
+      }
+      for item in items {
+        let step = item.planStep.map { "\($0.index + 1)" } ?? "-"
+        print(
+          "at:", at(item.createdAt), item.type, "to", at(item.payload["endedAt"]?.stringValue), "step", step)
+      }
+      print("at:", at(turn.updatedAt), "the turn's end")
     }
   }
 #endif

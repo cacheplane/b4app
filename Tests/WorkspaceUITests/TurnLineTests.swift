@@ -23,6 +23,73 @@ import WorkspaceProtocol
     F.runs("c2", status: "inProgress", step: 1),
   ]
 
+  // MARK: The steps' times
+
+  /// 0:38, 0:12, 1:05 and 0:15 of a turn of 2m 10s.
+  static let timed = [
+    F.user(), F.plan(done: 4), F.runs("c1", step: 0, at: 2), F.runs("c2", step: 1, at: 38),
+    F.runs("c3", step: 2, at: 50), F.runs("c4", step: 3, at: 115), F.says("reply", step: 3),
+  ]
+
+  private func planRows(_ turn: Turn, _ items: [DisplayItem]) -> [DenseTranscript.PlanRow] {
+    F.entries([turn], items, open: ["t1"]).compactMap { if case .planStep(let row) = $0 { row } else { nil } }
+  }
+
+  @Test func anOpenedLinesStepsSayHowLongTheyTook() {
+    let rows = planRows(F.ended(), Self.timed)
+    #expect(rows.map { $0.time?.seconds } == [38, 12, 65, 15])
+    #expect(rows[2].spoken == "Run the sync tests, done, 1 minute 5 seconds, longest step")
+    #expect(rows[1].spoken == "Add an index, done, 12 seconds")
+    // Not known: as it was.
+    let unknown = planRows(F.ended(submission: .unknown), Self.timed)
+    #expect(unknown.map(\.spoken).first == "Find the slow query, done")
+    #expect(unknown.allSatisfy { $0.time == nil })
+  }
+
+  private func at(_ seconds: Int, _ item: DisplayItem) -> DisplayItem {
+    var item = item
+    item.createdAt = F.runs("at", at: seconds).createdAt
+    return item
+  }
+
+  /// The reply is drawn over the line and not under its step, and is that step's work all the same.
+  @Test func writingTheReplyIsTheLastStepsTime() {
+    let items = [
+      F.user(), F.plan(done: 3, ["Find the cause", "Fix it", "Write it up"]),
+      F.runs("c1", step: 0, at: 0), F.runs("c2", step: 1, at: 30),
+    ]
+    var reply = at(50, F.says("reply"))
+    reply.payload = F.payload(
+      reply.payload, with: [PlanStep.payloadKey: PlanStep(index: 2, text: "Write it up").json])
+    let rows = planRows(F.ended(), items + [reply])
+    #expect(rows.map { $0.time?.seconds } == [30, 20, 80])
+    #expect(rows.map { $0.time?.isLongest } == [false, false, true])
+    #expect(rows.map(\.canOpen) == [true, true, false])
+  }
+
+  /// The turn's end moves to the last agent's, so what follows the reply is no step's time.
+  @Test func anAgentThatOutlivedTheTurnLeavesNoTimes() {
+    func agent(endedAt seconds: Int) -> DisplayItem {
+      var agent = F.agent("a1", status: "completed", step: 0)
+      agent.payload = F.payload(
+        agent.payload, with: ["endedAt": .string(F.runs("at", at: seconds).createdAt)])
+      return agent
+    }
+    let work = [F.runs("c2", step: 1, at: 30), at(50, F.says("reply", step: 1))]
+    func seconds(_ agent: DisplayItem) -> [Int?] {
+      planRows(F.ended(), [F.user(), F.plan(done: 4), agent] + work).map { $0.time?.seconds }
+    }
+    #expect(seconds(agent(endedAt: 20)) == [30, 100, nil, nil])
+    #expect(seconds(agent(endedAt: 130)) == [nil, nil, nil, nil])
+  }
+
+  /// The iPhone's and iPad's form has no rows of a plan's steps to say it on.
+  @Test func theOtherFormIsUnchanged() {
+    let entries = DenseTranscript.entries(
+      items: F.numbered(Self.timed), turns: [F.ended()], open: ["t1"], form: .line)
+    #expect(!entries.contains { if case .planStep = $0 { true } else { false } })
+  }
+
   // MARK: The table
 
   @Test func aFinishedTurnCountsItsStepsAndMessages() throws {
