@@ -8,6 +8,9 @@ import WorkspaceProtocol
 
 /// A single linked account exercises both the A5 event writer and A6 receipt writer.
 enum ProtocolOperationTests {
+  /// Set around a Stop, so the peer can tell Stop's own reads from the observer's.
+  @TaskLocal fileprivate static var isStopping = false
+
   @Test static func passiveObservationRespectsRetryAfterAndStopsAtItsLimit() {
     let retry = AgentProtocolTransportError.http(status: 503, retryAfter: .seconds(1))
     let excessive = AgentProtocolTransportError.http(status: 503, retryAfter: .seconds(6))
@@ -168,21 +171,23 @@ enum ProtocolOperationTests {
     #expect(await peer.cancelled.isEmpty)
     // A long stream can starve thread snapshots while exact Run control is still available.
     await peer.setHead(.unreadable)
-    let reads = await peer.threadReads
     let before = try revision()
-    let stale = TurnInterrupt.Params(threadId: id, expectedTurnId: "previous-turn")
-    await #expect(throws: WorkspaceError.self) {
-      try await sessions.turnInterrupt(
-        stale, operationId: UUID().uuidString, fromAnotherDevice: true)
+    func stop(_ turn: String) async throws -> TurnInterrupt.Result {
+      try await $isStopping.withValue(true) {
+        try await sessions.turnInterrupt(
+          .init(threadId: id, expectedTurnId: turn), operationId: UUID().uuidString, fromAnotherDevice: true)
+      }
     }
+    await #expect(throws: WorkspaceError.self) { try await stop("previous-turn") }
     #expect(await peer.cancelled.isEmpty)
-    let stopping = try await sessions.turnInterrupt(
-      .init(threadId: id, expectedTurnId: active.id), operationId: UUID().uuidString, fromAnotherDevice: true)
-    #expect(await peer.threadReads == reads)
+    let stopping = try await stop(active.id)
+    // The observer reads a quiet run by itself every four seconds, which a busy Mac can take to get here.
+    #expect(await peer.stopReads == 0)
     #expect(await peer.cancelled.map { $0.uuidString.lowercased() } == [peer.runID])
-    await peer.setHead(.running)
     #expect(stopping.turn.status == .stopping && stopping.turn.outcome == nil)
+    // Only now can that read find the end, and write it.
     #expect(try revision() == before)
+    await peer.setHead(.running)
     // The peer completes normally but never emits the final lifecycle event.
     // Leave the original subscription open, with no thread read or manual reconcile.
     let deadline = ContinuousClock.now + .seconds(9)
@@ -582,6 +587,7 @@ private actor OperationPeer: ProtocolRecoveryTransport {
   enum Head { case empty, busy, interrupted, running, waiting, unreadable, stale, completed }
   var head = Head.empty
   var threadReads = 0
+  var stopReads = 0
 
   func setHead(_ head: Head) { self.head = head }
 
@@ -717,6 +723,7 @@ private actor OperationPeer: ProtocolRecoveryTransport {
 
   func thread(id: UUID) async throws -> AgentProtocol.Thread {
     threadReads += 1
+    if ProtocolOperationTests.isStopping { stopReads += 1 }
     // Don't consume the simulated outage on a liveness read while the owner is still subscribed.
     if let refuseRead, outageOwner?.image == nil {
       self.refuseRead = nil
