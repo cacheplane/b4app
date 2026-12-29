@@ -17,15 +17,18 @@ struct StepTimes: Equatable, Sendable {
   var isLongest = false
 
   /// By `TurnPlan.Step.id`; a step with no work of its own has none, and its time is with the step before it.
-  /// Empty where a time would be a guess (`DenseTranscript.duration`), while agents still work, and unless at
-  /// least two steps have one.
-  static func of(_ plan: TurnPlan, turn: Turn?) -> [String: StepTimes] {
+  /// `said`: the turn's messages drawn outside its plan, whose writing is their step's work too. Empty where a
+  /// time would be a guess (`DenseTranscript.duration`), while agents still work or where one outlived the
+  /// turn, and unless at least two steps have one.
+  static func of(_ plan: TurnPlan, said: [DisplayItem] = [], turn: Turn?) -> [String: StepTimes] {
     guard let turn, !DenseTranscript.hasOpenWork(turn), let whole = DenseTranscript.duration(of: turn),
       whole > 0,
       let start = Timestamp.date(from: turn.createdAt), let end = Timestamp.date(from: turn.updatedAt)
     else { return [:] }
     let length = end.timeIntervalSince(start)
-    let work = plan.steps.flatMap { step in step.items.map { (step: step.id, item: $0) } }
+    let filed = plan.steps.flatMap { step in step.items.map { (step: step.id, item: $0) } }
+    guard !filed.isEmpty, !agentOutlived(filed.map(\.item) + said) else { return [:] }
+    let work = (filed + said.compactMap { item in plan.step(of: item).map { (step: $0.id, item: item) } })
       .sorted { $0.item.sequence < $1.item.sequence }
     // Where each stretch begins, in seconds from the turn's start; one stamped out of order is held in place.
     var began: [(step: String, at: Double)] = []
@@ -46,5 +49,15 @@ struct StepTimes: Equatable, Sendable {
     let longest = times.filter { $0.value.seconds == most }
     if longest.count == 1, let id = longest.first?.key { times[id]?.isLongest = true }
     return times
+  }
+
+  /// Whether an agent ended after the last thing the turn began. The turn's end is moved to the last agent's
+  /// and its own is not kept, so how long the last step took is not known.
+  private static func agentOutlived(_ items: [DisplayItem]) -> Bool {
+    guard let last = items.compactMap({ Timestamp.date(from: $0.createdAt) }).max() else { return false }
+    return items.contains { item in
+      DisplayItem.isBackgroundWork(item.payload)
+        && (item.payload["endedAt"]?.stringValue).flatMap(Timestamp.date(from:)).map { $0 > last } == true
+    }
   }
 }

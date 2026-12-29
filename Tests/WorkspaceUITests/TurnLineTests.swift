@@ -46,6 +46,43 @@ import WorkspaceProtocol
     #expect(unknown.allSatisfy { $0.time == nil })
   }
 
+  private func at(_ seconds: Int, _ item: DisplayItem) -> DisplayItem {
+    var item = item
+    item.createdAt = F.runs("at", at: seconds).createdAt
+    return item
+  }
+
+  /// The reply is drawn over the line and not under its step, and is that step's work all the same.
+  @Test func writingTheReplyIsTheLastStepsTime() {
+    let items = [
+      F.user(), F.plan(done: 3, ["Find the cause", "Fix it", "Write it up"]),
+      F.runs("c1", step: 0, at: 0), F.runs("c2", step: 1, at: 30),
+    ]
+    var reply = at(50, F.says("reply"))
+    reply.payload = F.payload(
+      reply.payload, with: [PlanStep.payloadKey: PlanStep(index: 2, text: "Write it up").json])
+    let rows = planRows(F.ended(), items + [reply])
+    #expect(rows.map { $0.time?.seconds } == [30, 20, 80])
+    #expect(rows.map { $0.time?.isLongest } == [false, false, true])
+    #expect(rows.map(\.canOpen) == [true, true, false])
+  }
+
+  /// The turn's end moves to the last agent's, so what follows the reply is no step's time.
+  @Test func anAgentThatOutlivedTheTurnLeavesNoTimes() {
+    func agent(endedAt seconds: Int) -> DisplayItem {
+      var agent = F.agent("a1", status: "completed", step: 0)
+      agent.payload = F.payload(
+        agent.payload, with: ["endedAt": .string(F.runs("at", at: seconds).createdAt)])
+      return agent
+    }
+    let work = [F.runs("c2", step: 1, at: 30), at(50, F.says("reply", step: 1))]
+    func seconds(_ agent: DisplayItem) -> [Int?] {
+      planRows(F.ended(), [F.user(), F.plan(done: 4), agent] + work).map { $0.time?.seconds }
+    }
+    #expect(seconds(agent(endedAt: 20)) == [30, 100, nil, nil])
+    #expect(seconds(agent(endedAt: 130)) == [nil, nil, nil, nil])
+  }
+
   /// The iPhone's and iPad's form has no rows of a plan's steps to say it on.
   @Test func theOtherFormIsUnchanged() {
     let entries = DenseTranscript.entries(
