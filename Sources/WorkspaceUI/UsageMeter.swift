@@ -7,7 +7,7 @@ import WorkspaceProtocol
 struct UsageMeter: View {
   let title: String
   let window: UsageWindow
-  var pace: UsagePace?
+  let pace: UsagePace?
   let now: Date
 
   private static let mark = CGSize(width: 2, height: 12)

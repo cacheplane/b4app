@@ -13,16 +13,19 @@ struct UsagePace: Equatable, Sendable {
   static let settled = 0.2
   /// How long before the reset it has to run out, and how old the reading may be, as shares of the window.
   static let margin = 0.1
+  /// How far apart the clock that took the reading and this one may be, in seconds.
+  static let drift = 300.0
 
   /// Nil where the window's place in time is not known: no reset or length, a reset that has passed, or a
-  /// reading from outside the window.
+  /// reading from outside the window or from the future.
   static func of(_ window: UsageWindow, observedAt: String, blocked: Bool, now: Date) -> UsagePace? {
     guard let reset = window.resetsAt.flatMap(Timestamp.date(from:)), let minutes = window.windowMinutes,
       minutes > 0, let observed = Timestamp.date(from: observedAt)
     else { return nil }
     let length = Double(minutes) * 60
     let opened = reset.addingTimeInterval(-length)
-    guard now < reset, observed >= opened, observed < reset else { return nil }
+    guard now < reset, observed >= opened, observed < reset, observed.timeIntervalSince(now) <= drift
+    else { return nil }
     let elapsed = observed.timeIntervalSince(opened)
     var pace = UsagePace(gone: elapsed / length)
     let used = window.usedPercent
@@ -70,9 +73,11 @@ struct UsagePace: Equatable, Sendable {
       guard connection.kind == .codex || connection.kind == .claude,
         let reading = usage[connection.id]?.reading
       else { return nil }
+      // Its own trouble, a refusal included, is what there is to say of it.
       let blocked = ConnectionSummary.isBlocked(reading, now: now)
+      guard ConnectionSummary.reason(connection, blocked: blocked) == nil else { return nil }
       let date = [reading.fiveHour, reading.weekly].compactMap { window in
-        window.flatMap { of($0, observedAt: reading.observedAt, blocked: blocked, now: now)?.runsOutAt }
+        window.flatMap { of($0, observedAt: reading.observedAt, blocked: false, now: now)?.runsOutAt }
       }.min()
       return date.map {
         Warning(name: connection.label, when: when($0, now: now, calendar: calendar), date: $0)

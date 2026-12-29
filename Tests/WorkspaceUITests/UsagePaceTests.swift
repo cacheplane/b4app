@@ -89,6 +89,31 @@ import WorkspaceProtocol
         now: now) == nil)
   }
 
+  /// A clock an hour behind the Mac that took the reading would put the end an hour late.
+  @Test func aReadingFromTheFutureSaysNothing() {
+    #expect(pace(window(90, resetsIn: 134), read: 60) == nil)
+    #expect(pace(window(90, resetsIn: 134), read: 6) == nil)
+  }
+
+  /// Its own trouble is what the owner needs to hear of, and it hides no other connection's warning.
+  @Test(arguments: [
+    (ConnectionStatus.offline, AuthStatus.authenticated), (.error, .authenticated),
+    (.incompatible, .authenticated), (.ready, .required), (.ready, .error),
+  ])
+  func aConnectionInTroubleWarnsOfNothing(status: ConnectionStatus, auth: AuthStatus) {
+    var codex = connection("codex", .codex, "Codex")
+    codex.status = status
+    codex.authStatus = auth
+    let claude = connection("claude", .claude, "Claude Code")
+    func usage(_ id: String, _ used: Double) -> ConnectionUsage {
+      ConnectionUsage(
+        connectionId: id, reading: UsageReading(fiveHour: window(used, resetsIn: 134), observedAt: iso(0)))
+    }
+    let all = ["codex": usage("codex", 80), "claude": usage("claude", 62)]
+    #expect(UsagePace.soonest([codex], usage: all, now: now, calendar: utc) == nil)
+    #expect(UsagePace.soonest([codex, claude], usage: all, now: now, calendar: utc)?.name == "Claude Code")
+  }
+
   @Test func aClockAMinuteBehindIsFresh() {
     #expect(pace(window(62, resetsIn: 134), read: 1)?.runsOutAt != nil)
   }
