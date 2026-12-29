@@ -48,7 +48,8 @@ extension WorkspaceModel {
       continuity: thread.continuity == .available
         ? nil : ContinuityWords.explanation(thread, nowAs: connection?.nativeScope),
       unavailable: runtimeUnavailableReason(for: thread), canAbandon: canAbandon(thread), error: lastError,
-      failure: lastFailure, remedy: remediation, failedTurn: failedTurnId)
+      failure: lastFailure, remedy: remediation, failedTurn: failedTurnId,
+      settling: settling)
   }
 
   func perform(_ action: CardProblem.Action, in thread: ConversationThread) async {

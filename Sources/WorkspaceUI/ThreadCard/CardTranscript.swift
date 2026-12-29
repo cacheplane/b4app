@@ -25,6 +25,8 @@ struct CardTranscript: Equatable {
   var resets: String?
   /// An ended turn the card keeps for now (`CardProblem.heldTurn`).
   var holds: String? = nil
+  /// The turn whose work the card has now.
+  var turn: String? = nil
 
   func resets(for line: TurnLine) -> String? { line.group == latestTurn ? resets : nil }
 
@@ -49,10 +51,11 @@ struct CardTranscript: Equatable {
 extension CardTranscript {
   @MainActor init(_ detail: ThreadDetail, in model: WorkspaceModel) {
     let connection = detail.thread.connectionId
+    let holds = CardProblem.heldTurn(in: detail, facts: model.cardFacts(detail.thread))
     self.init(
       agent: model.connection(id: connection)?.label ?? "The agent", latestTurn: detail.turns.last?.id,
       resets: Self.resets(model.usage[connection]?.reading, now: Date()),
-      holds: CardProblem.heldTurn(in: detail, facts: model.cardFacts(detail.thread)))
+      holds: holds, turn: WorkCard.turn(in: detail.turns, holding: holds)?.id)
   }
 }
 

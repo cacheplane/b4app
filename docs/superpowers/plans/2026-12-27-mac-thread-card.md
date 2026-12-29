@@ -106,6 +106,15 @@ With the switch on, the docked approvals, the floating question card and its chi
 
 **Tests:** `CardProblemTests`, `CardProblemViewTests`, one test in each adapter's suite.
 
+### Pull request 7: motion and accessibility
+
+- `CardMotion` holds every time and spring. `CardReveal` shows part of a row at its full layout; `ClosingRows` keeps a row that has gone until it has closed, since SwiftUI takes a removed view out of the layout at once.
+- The card and the field are a safe-area inset of the transcript, so the conversation keeps its distance from the card in every frame. `RequestsRoom` measures the column and the field, which do not change as the card moves.
+- `WorkspaceModel.settling`: the turn that has just ended keeps its card, still, for half a second (`CardProblem.heldTurn`). `TranscriptFolds.unfolded(card:)` folds its messages with the card, and not under a reader who has scrolled back.
+- After an answer the reader goes to the next request or to the field; a problem is announced once.
+
+**Tests:** `ClosingRowsTests`, `CardMotionTests` (frames followed in a hosted thread).
+
 ## Pull request 8: on for everyone
 
 The switch, the Mac's header, badge, turn note, running line, docked cards and floating question card go in one change.

@@ -18,7 +18,12 @@ nonisolated enum RequestsHeight {
 /// from what each was given: a list's cap moves height from one to another and not their sum, so what the
 /// header, the banner and the composer take is never asked for. Only the Mac's column makes one.
 @MainActor @Observable final class RequestsRoom {
-  enum Part { case transcript, requests, questions, card }
+  enum Part {
+    case transcript, requests, questions
+    /// With the thread's card: all of the thread under its header, and the field. Neither changes as the card
+    /// moves, so the card's cap does not either.
+    case column, field
+  }
 
   /// Nil until the column has been laid out.
   private(set) var cap: CGFloat?
@@ -30,17 +35,21 @@ nonisolated enum RequestsHeight {
   /// `height` is nil once the part is gone.
   func measured(_ part: Part, _ height: CGFloat?) {
     heights[part] = height
-    let lists = heights.count { $0.key != .transcript && $0.key != .card }
-    let room = heights[.transcript] == nil ? nil : heights.values.reduce(0, +)
+    if let column = heights[.column], let field = heights[.field] {
+      let room = column - field - LLA.Space.s
+      let (cardCap, askingCap) = (CardHeight.working(room: room), CardHeight.asking(room: room))
+      if cardCap != self.cardCap { self.cardCap = cardCap }
+      if askingCap != self.askingCap { self.askingCap = askingCap }
+    }
+    guard part != .column, part != .field else { return }
+    let lists = heights.count { $0.key == .requests || $0.key == .questions }
+    let parts = heights.filter { $0.key != .column && $0.key != .field }.values
+    let room = heights[.transcript] == nil ? nil : parts.reduce(0, +)
     var cap: CGFloat?
     if lists > 0, let room {
-      cap = RequestsHeight.cap(room: room - (heights[.card] ?? 0), lists: lists)
+      cap = RequestsHeight.cap(room: room, lists: lists)
     }
     if cap != self.cap { self.cap = cap }
-    let cardCap = room.map(CardHeight.working)
-    if cardCap != self.cardCap { self.cardCap = cardCap }
-    let askingCap = room.map(CardHeight.asking)
-    if askingCap != self.askingCap { self.askingCap = askingCap }
   }
 }
 

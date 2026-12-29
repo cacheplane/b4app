@@ -77,6 +77,8 @@ struct CardProblem: Equatable, Sendable {
     var failure: WorkspaceError? = nil
     var remedy: Remediation? = nil
     var failedTurn: String? = nil
+    /// The turn that has just ended, while its card stands still before it closes.
+    var settling: String? = nil
 
     /// What the owner calls it, whatever the connection is named.
     var agent: String {
@@ -102,9 +104,14 @@ struct CardProblem: Equatable, Sendable {
     return stopsMessages(detail, facts) ?? signedOut(detail, facts) ?? other(detail, facts)
   }
 
-  /// The ended turn the card keeps, because a button there can still fix what ended it: one that failed for
-  /// being signed out, until that is no longer so or another message is sent.
+  /// The ended turn the card keeps: for a moment, one that has just ended; and one a button there can still
+  /// fix, until that is no longer so or another message is sent.
   static func heldTurn(in detail: ThreadDetail, facts: Facts) -> String? {
+    signedOutTurn(in: detail, facts: facts) ?? facts.settling
+  }
+
+  /// It failed for being signed out, and the connection still is.
+  private static func signedOutTurn(in detail: ThreadDetail, facts: Facts) -> String? {
     guard facts.isSignedOut, let latest = detail.turns.last(where: { !DenseTranscript.isNeverSent($0) }),
       latest.id == detail.turns.last?.id, latest.status == .terminal, latest.outcome == .failed,
       cause(of: latest.id, in: detail) == .signedOut,
@@ -223,7 +230,7 @@ struct CardProblem: Equatable, Sendable {
   }
 
   private static func signedOut(_ detail: ThreadDetail, _ facts: Facts) -> CardProblem? {
-    let isOfTurn = heldTurn(in: detail, facts: facts) != nil
+    let isOfTurn = signedOutTurn(in: detail, facts: facts) != nil
     // Or it refused the message before there was a turn.
     guard isOfTurn || facts.isSignedOut && facts.failure?.code == .authRequired else { return nil }
     return CardProblem(
