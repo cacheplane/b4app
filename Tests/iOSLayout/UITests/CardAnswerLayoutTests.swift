@@ -521,6 +521,19 @@ final class CardAnswerLayoutTests: XCTestCase {
     XCTAssertEqual(motion.space ?? 0, 10, accuracy: 1, "The space under the card")
   }
 
+  /// A card goes and the main thread is stuck as the rest are laid out: the rows close up that much later, after
+  /// the second that holds the answers. No card owes a growth, and the answers wait for the rows all the same.
+  @MainActor func testRowsThatMoveLateHoldTheAnswers() {
+    let app = launch()
+    waitForLiveAnswers(app)
+    var mark = uptime
+    post("raise-approval")
+    XCTAssertEqual(motion(app, since: mark).frames.last?.cards.count, 4, "The second approval is not a card")
+    mark = uptime
+    post("lower-drawn-late")
+    XCTAssertEqual(motion(app, since: mark).frames.last?.cards.count, 3, "The card did not go")
+  }
+
   /// A new card arrives while another grows: that one stays as it is until the rows have moved, when a
   /// `List` takes no height from it, then grows on.
   @MainActor func testACardThatIsGrowingWaitsForANewOne() throws {

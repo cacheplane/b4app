@@ -71,7 +71,6 @@ import SwiftUI
     /// What the card is given; the content's own height without one.
     @State private var given: Measure?
     @State private var drawn = Drawn()
-    @State private var rows = ListRows()
     @Environment(\.listMotion) private var listMotion
     @Environment(\.listRoom) private var room
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -92,7 +91,7 @@ import SwiftUI
           }
         }
         .modifier(HeightFrame(height: height, drawn: drawn))
-        .background { if listMotion != nil { ListRowsWatch(rows: rows) } }
+        .background { if let listMotion { ListRowsWatch(rows: listMotion.rows) } }
         // A card that is given its first height does not open from nothing.
         .animation(nil, value: height == nil)
         .onChange(of: listMotion?.moves) { rest() }
@@ -113,7 +112,7 @@ import SwiftUI
     /// Goes to the content's height, once the `List` has moved its rows.
     private func ease() async {
       if let end = listMotion?.endsAt { try? await Task.sleep(until: end, clock: .continuous) }
-      if natural != given { await rows.settle() }
+      if natural != given { await listMotion?.rows.settle() }
       // Cancelled, it has gone off the screen, or another of these has begun for a newer height or move.
       guard !Task.isCancelled, let natural else { return }
       guard natural != given else {
@@ -197,20 +196,19 @@ import SwiftUI
     }
   }
 
-  /// The rows of the `List` a card is in, as UIKit moves them. The `List` starts to move them only once it has
-  /// been laid out, which a main thread that is late does well after the pass that `ListMotion` counts from:
-  /// a growth begun by that time alone would be drawn over the next card, and jump.
+  /// The `List`'s rows, as UIKit moves them. The `List` starts to move them only once it has been laid out,
+  /// which a main thread that is late does well after the pass that `ListMotion` counts from: a growth begun
+  /// by that time alone would be drawn over the next card, and jump, and an answer that came back by it would
+  /// still be on its way under the finger.
   final class ListRows {
-    /// A growth is not held back for longer, whatever the rows do.
+    /// Neither a growth nor an answer is held back for longer, whatever the rows do.
     private static let longest: Duration = .seconds(2)
 
-    fileprivate weak var view: UIView?
+    /// Known once a card has been in it; without one there is no answer to hold.
+    fileprivate weak var list: UICollectionView?
 
     private var areMoving: Bool {
-      var above = view?.superview
-      while let view = above, !(view is UICollectionView) { above = view.superview }
-      guard let list = above as? UICollectionView else { return false }
-      return list.visibleCells.contains { $0.layer.animationKeys()?.isEmpty == false }
+      list?.visibleCells.contains { $0.layer.animationKeys()?.isEmpty == false } ?? false
     }
 
     /// Returns once no row moves, or the task is cancelled.
@@ -220,18 +218,32 @@ import SwiftUI
     }
   }
 
-  /// Behind a card, tells `rows` where it is.
+  /// Behind a card, tells `rows` which `List` it is in.
   private struct ListRowsWatch: UIViewRepresentable {
     let rows: ListRows
 
-    func makeUIView(context: Context) -> UIView {
-      let view = UIView()
+    func makeUIView(context: Context) -> Watch {
+      let view = Watch()
       view.isUserInteractionEnabled = false
-      rows.view = view
       return view
     }
 
-    func updateUIView(_ view: UIView, context: Context) { rows.view = view }
+    func updateUIView(_ view: Watch, context: Context) { view.rows = rows }
+
+    final class Watch: UIView {
+      var rows: ListRows? { didSet { tell() } }
+
+      override func didMoveToWindow() {
+        super.didMoveToWindow()
+        tell()
+      }
+
+      private func tell() {
+        var above = superview
+        while let view = above, !(view is UICollectionView) { above = view.superview }
+        if let list = above as? UICollectionView { rows?.list = list }
+      }
+    }
   }
 
   extension EnvironmentValues {
@@ -287,6 +299,16 @@ extension EnvironmentValues {
 
   /// Tells the cards that the list moves its rows. Not said in the pass that `note` is in.
   func moved() { moves += 1 }
+
+  #if os(iOS)
+    @ObservationIgnored let rows = ListRows()
+
+    /// Returns once the rows have moved, or the task is cancelled.
+    func settle() async {
+      try? await Task.sleep(until: endsAt, clock: .continuous)
+      await rows.settle()
+    }
+  #endif
 }
 
 /// What the owner has chosen to see in the list: the pressed tile, the folded projects, the hidden cards.

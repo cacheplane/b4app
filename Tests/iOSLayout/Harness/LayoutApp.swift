@@ -779,8 +779,14 @@ struct LayoutApp: App {
       listen("raise-approval") { raiseApproval(false) }
       listen("raise-long-approval") { raiseApproval(true) }
       listen("raise-drawn-late") {
-        buttons.drawsLate = "thread-5"
+        buttons.drawsLate = ("thread-5", 0.25)
         raiseApproval(true)
+      }
+      // The raised approval goes, and the main thread is stuck as the cards are laid out without it: the rows
+      // start to close up once the answers' second is over.
+      listen("lower-drawn-late") {
+        buttons.drawsLate = ("thread-1", 1.2)
+        mac.delete("thread-5")
       }
       listen("grow-then-raise") {
         motion.onceGrowing { raiseApproval(false) }

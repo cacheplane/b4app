@@ -355,8 +355,8 @@ struct AnswerHold {
 /// change it holds for, so a change is never drawn with live answers.
 final class AnswerHoldBox {
   private(set) var value: AnswerHold
-  /// The growths still owed, which hold the answers past the interval, however late they start or end.
-  /// Only the phone's cards owe any (`EasedHeight`).
+  /// The growths still owed and the rows still moving, which hold the answers past the interval, however late
+  /// they start or end. Only the phone has any (`EasedHeight`, `PhoneListMotion`).
   let growths = OwedGrowths()
   /// Whether a thread covers this window's list, for an answer pressed in a menu that opened before it did:
   /// that menu's closures keep the presence they were made with. Only `SidebarView.updatePresence` sets it.
@@ -373,10 +373,13 @@ final class AnswerHoldBox {
   var refuses: Bool { holds || covered }
 }
 
-/// The cards that have yet to come to the height of what they say. Whoever adds one takes it away again
-/// when it has come there or never will: nothing else ends it, no clock either.
+/// The cards that have yet to come to the height of what they say, and the phone's rows while they have yet to
+/// come to their places. Whoever adds one takes it away again when it has come there or never will: nothing
+/// else ends it, no clock either.
 @Observable final class OwedGrowths {
   @ObservationIgnored private var cards: Set<ObjectIdentifier> = []
+  /// Whether the `List` moves its rows, or is about to.
+  @ObservationIgnored var rowsMove = false { didSet { note() } }
   /// Observed, so the list is drawn again with live answers once the last one has ended.
   private(set) var areOwed = false
   /// How many growths any list has ever owed, for the layout harness: a height that is taken at once owes none,
@@ -385,12 +388,17 @@ final class AnswerHoldBox {
 
   func add(_ card: ObjectIdentifier) {
     if cards.insert(card).inserted { Self.total += 1 }
-    if !areOwed { areOwed = true }
+    note()
   }
 
   func remove(_ card: ObjectIdentifier) {
     cards.remove(card)
-    if areOwed, cards.isEmpty { areOwed = false }
+    note()
+  }
+
+  private func note() {
+    let owed = rowsMove || !cards.isEmpty
+    if owed != areOwed { areOwed = owed }
   }
 }
 

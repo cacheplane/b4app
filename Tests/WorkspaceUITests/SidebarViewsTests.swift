@@ -951,6 +951,25 @@
       #expect(!hold.holds)
     }
 
+    /// So do the phone's rows until they have moved, whatever the cards owe. They are no growth.
+    @Test func rowsThatMoveHoldTheAnswers() {
+      let card = NSObject()
+      let hold = AnswerHoldBox(interval: 0)
+      hold.note(.list(SidebarList.motion([], contents: [:]), around: .init()))
+      let growths = OwedGrowths.total
+      hold.growths.rowsMove = true
+      #expect(hold.holds)
+      #expect(OwedGrowths.total == growths)
+      hold.growths.add(ObjectIdentifier(card))
+      hold.growths.remove(ObjectIdentifier(card))
+      #expect(hold.holds, "The rows still move")
+      hold.growths.add(ObjectIdentifier(card))
+      hold.growths.rowsMove = false
+      #expect(hold.holds, "The card still grows")
+      hold.growths.remove(ObjectIdentifier(card))
+      #expect(!hold.holds)
+    }
+
     /// The list holds its cards' answers from the pass that draws a change: with a long interval the
     /// card's Allow once sends nothing, and with none it sends the answer.
     @Test func theListHoldsItsCardsAnswers() async throws {

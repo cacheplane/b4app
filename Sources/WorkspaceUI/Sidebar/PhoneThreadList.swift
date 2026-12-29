@@ -150,11 +150,13 @@
     /// cards say: eased, a command set for a wide card would be drawn in it while it is still narrow. The
     /// cards are told of both, for the easing of their heights (`EasedHeight`). A list that Back shows
     /// catches up at once, with what is read only then too, until the owner changes what it shows
-    /// (`chosen`).
+    /// (`chosen`). While the rows move no answer can be pressed, however late they start (`growths`).
     func easesPhoneList(
-      _ shown: PhoneThreadList.Shown, in room: ListRoom, linkReady: Bool, chosen: ListChoices
+      _ shown: PhoneThreadList.Shown, in room: ListRoom, linkReady: Bool, chosen: ListChoices,
+      owing growths: OwedGrowths
     ) -> some View {
-      modifier(PhoneListMotion(shown: shown, room: room, linkReady: linkReady, chosen: chosen))
+      modifier(
+        PhoneListMotion(shown: shown, room: room, linkReady: linkReady, chosen: chosen, growths: growths))
     }
   }
 
@@ -163,6 +165,7 @@
     let room: ListRoom
     let linkReady: Bool
     let chosen: ListChoices
+    let growths: OwedGrowths
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.listPresence) private var presence
     @Environment(\.listCatchUp) private var catchUp
@@ -183,7 +186,17 @@
           animated ? SidebarMotion.animation(reduceMotion: false) : nil, value: shown.motion
         )
         .startsAnimating($animates, linkReady: linkReady)
-        .onChange(of: shown.motion.identities) { if animated { listMotion.moved() } }
+        .onChange(of: shown.motion.identities) {
+          guard animated else { return }
+          listMotion.moved()
+          growths.rowsMove = true
+        }
+        .task(id: listMotion.moves) {
+          await listMotion.settle()
+          // Cancelled, another of these has begun for a newer move, or the list has gone.
+          if !Task.isCancelled { growths.rowsMove = false }
+        }
+        .onDisappear { growths.rowsMove = false }
     }
   }
 #endif

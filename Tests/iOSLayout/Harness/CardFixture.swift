@@ -228,6 +228,8 @@ nonisolated final class CountedTransport: LocalThreadTransport {
   private(set) var buttons: [Button] = []
   /// Whether an answer can be pressed on any card. Open and Review only open the thread.
   var answersLive: Bool { buttons.contains { $0.enabled && !["Open", "Review"].contains($0.title) } }
+  /// How many times a button could no longer be pressed.
+  @ObservationIgnored private(set) var holds = 0
   /// One line for each change: milliseconds, the thread's id, the state, and the button's title.
   private(set) var log: [String] = []
   /// When a button was last laid out more than 20 points lower than before, on the clock of the log: its card
@@ -236,14 +238,14 @@ nonisolated final class CountedTransport: LocalThreadTransport {
   /// Where each button was laid out last, also once it is gone.
   @ObservationIgnored private var bottoms: [String: CGFloat] = [:]
 
-  /// The thread whose new card holds the main thread for a quarter of a second as it is first laid out, before
-  /// anything of it is on the screen.
-  var drawsLate: String?
+  /// The thread whose card next holds the main thread, and for how many seconds: as what it draws is laid out,
+  /// before anything of it is on the screen.
+  var drawsLate: (threadId: String, by: TimeInterval)?
 
   func note(threadId: String, title: String, frame: CGRect, enabled: Bool) {
-    if threadId == drawsLate {
+    if let late = drawsLate, late.threadId == threadId {
       drawsLate = nil
-      Thread.sleep(forTimeInterval: 0.25)
+      Thread.sleep(forTimeInterval: late.by)
     }
     let index = buttons.firstIndex { $0.threadId == threadId && $0.title == title }
     guard !frame.isNull else {
@@ -253,6 +255,7 @@ nonisolated final class CountedTransport: LocalThreadTransport {
     }
     if index.map({ buttons[$0].enabled }) != enabled {
       write(threadId, title, enabled ? "enabled" : "disabled")
+      if !enabled { holds += 1 }
     }
     let button = Button(threadId: threadId, title: title, frame: frame, enabled: enabled)
     if let bottom = bottoms.updateValue(frame.maxY, forKey: button.id), frame.maxY > bottom + 20 {

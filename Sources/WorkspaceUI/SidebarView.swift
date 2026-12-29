@@ -280,7 +280,8 @@ struct SidebarView: View {
       }
       .easesPhoneList(
         list, in: room, linkReady: model.link == .ready,
-        chosen: ListChoices(filter: filter, collapsed: collapsedRaw, hidden: model.dismissedCards)
+        chosen: ListChoices(filter: filter, collapsed: collapsedRaw, hidden: model.dismissedCards),
+        owing: hold.growths
       )
       .environment(\.listPresence, presence)
       .threadAlerts(alerts, model: model)
