@@ -165,6 +165,20 @@
         [F.turn()], items, [request])
     }
 
+    // A single sleep may resume after another window has kept the main actor busy for the
+    // entire animation. Require the same 300 ms of settling with the card alone and the sampler
+    // keeping up, before sending the event. Once sent, judge the first recording.
+    private func prepareToFollow(_ screen: HostedScreen) async throws {
+      var start = ContinuousClock.now
+      var previous = start
+      try await screen.until("the card ready for frame sampling") {
+        let now = ContinuousClock.now
+        if !screen.isOnlyOpenScreen || now - previous > .milliseconds(80) { start = now }
+        previous = now
+        return now - start >= .milliseconds(300)
+      }
+    }
+
     /// The last mark lands on a card that stands still; then it closes, and the reply goes down with it, one way,
     /// at the same distance over it, to stand over its line.
     @Test func aTurnsEndMovesTheReplyOnce() async throws {
@@ -174,7 +188,7 @@
       let screen = try await screen(model)
       defer { screen.close() }
       try await screen.until("the card") { screen.has("card-doing") && text(screen, "All done") != nil }
-      try await Task.sleep(for: .milliseconds(300))
+      try await prepareToFollow(screen)
       let before = try #require(text(screen, "All done"))
       let card = try #require(frame(screen, "turn-card"))
       let field = try #require(frame(screen, "composer"))
@@ -218,7 +232,7 @@
       let screen = try await screen(model)
       defer { screen.close() }
       try await screen.until("the card") { screen.has("card-doing") }
-      try await Task.sleep(for: .milliseconds(300))
+      try await prepareToFollow(screen)
       let next = try #require(frames(screen, "card-step").last)
       let rest = try #require(frame(screen, "turn-card"))
       try ask(model, transport, Self.long + F.working)
@@ -265,7 +279,7 @@
       let screen = try await screen(model)
       defer { screen.close() }
       try await screen.until("the card") { screen.has("card-doing") }
-      try await Task.sleep(for: .milliseconds(300))
+      try await prepareToFollow(screen)
       // Read the same live card throughout. Walking the whole accessibility tree for every sample can
       // take longer than the movement on a busy Mac. Answer as soon as the gap is visibly opening.
       let card = try #require(screen.element("turn-card"))

@@ -74,3 +74,13 @@ After integrating the list catch-up change from b593d95d, the iPhone
 the inactive approval and the card that grew under another thread.
 The first simulator stalled before running tests. The prebuilt suite
 passed after restarting only that simulator, which was then deleted.
+
+The full hosted iOS suite on fd36b9dc passed 123 tests with no skips.
+The Mac batch still missed a turn end on one run and a reversal on
+another. Six isolated runs of the three motion tests all passed.
+
+With main through bce5b31b the three checks require 300 ms of settling
+with just the card screen open and no sample gap over 80 ms before the
+event. They measure the first event, with the original assertions.
+The focused run passed 38 tests. The original ten-suite batch passed
+in 104.5 seconds. The reversal waited for the sidebar checks to finish.

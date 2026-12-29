@@ -17,6 +17,8 @@
     let window: SnapshotWindow<AnyView>
     private var closed = false
 
+    var isOnlyOpenScreen: Bool { !closed && Self.open == 1 }
+
     /// `titled` gives the window a title bar, as the app's has, and the view all of the window. `scale` is
     /// the pixels a point has in it: a Retina display's on every Mac, unless a test asks for another's.
     init<V: View>(_ view: V, size: CGSize, titled: Bool = false, scale: CGFloat = 2) {
