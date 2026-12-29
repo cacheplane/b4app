@@ -54,3 +54,10 @@ with elapsed milliseconds. The motion assertions are unchanged.
 In one local diagnostic run the card started at 474 points, reached 464.5
 when answered, rose to 441 and returned through intermediate values to 474.
 Both tests passed together seven times locally after the sampling changes.
+
+The hosted reversal then passed. The opening check recorded a 1,320 ms
+pause after 121 ms of a 350 ms movement. The test now records a fresh opening
+at most twice if the sampler loses an entire movement interval during the
+opening. It fails if the final recording also stalls. Both motion checks
+and a regression for the recorded timestamps and uninterrupted controls
+passed locally.

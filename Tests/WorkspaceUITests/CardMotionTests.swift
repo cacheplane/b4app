@@ -211,8 +211,24 @@
       }
     }
 
-    /// Everything over the gap rises as one; the step under it, and the buttons in it, are where they stay.
-    @Test func anApprovalOpensAGapUnderItsStep() async throws {
+    // A different suite can hold the main actor longer than the whole animation. Only resample
+    // when that happens during opening. A jump in an uninterrupted recording still fails.
+    private func missedOpening(_ times: [Date]) -> Bool {
+      guard let start = times.first else { return false }
+      return zip(times, times.dropFirst()).contains { a, b in
+        a.timeIntervalSince(start) < CardMotion.move && b.timeIntervalSince(a) > CardMotion.move
+      }
+    }
+
+    @Test func openingSampleRequiresAStallDuringTheMovementToRetry() {
+      let start = Date.now
+      func missed(_ ms: [Int]) -> Bool { missedOpening(ms.map { start + Double($0) / 1000 }) }
+      #expect(missed([0, 77, 92, 107, 121, 1441]))
+      #expect(!missed([0, 77, 92, 107, 121, 351, 1441]))
+      #expect(!missed([0, 16, 32, 48, 64]))
+    }
+
+    private func opening() async throws -> (CGRect, [Seen]) {
       let transport = ScriptedTransport()
       let model = try await model([F.turn()], Self.long + F.working, transport: transport)
       let screen = try await screen(model)
@@ -236,6 +252,18 @@
           "first": steps.first, "next": steps.last, "allow": allow,
         ].compactMapValues { position($0, in: screen) }
       }
+      await model.disconnect()
+      return (next, seen)
+    }
+
+    /// Everything over the gap rises as one; the step under it, and the buttons in it, are where they stay.
+    @Test func anApprovalOpensAGapUnderItsStep() async throws {
+      var (next, seen) = try await opening()
+      for _ in 0..<2 {
+        guard missedOpening(seen.map(\.at)) else { break }
+        (next, seen) = try await opening()
+      }
+      try #require(!missedOpening(seen.map(\.at)), "\(samples(seen))")
       let tops = seen.compactMap { $0["card"]?.minY }
       #expect(
         isUnseen("card", in: seen)
@@ -255,7 +283,6 @@
       #expect(
         !allow.isEmpty && (isUnseen("card", in: seen) || allow.allSatisfy { abs($0 - allow[0]) <= 1 }),
         "\(allow)")
-      await model.disconnect()
     }
 
     /// Answered while it still opens, it turns round where it is.
