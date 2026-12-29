@@ -74,6 +74,7 @@ import SwiftUI
     @State private var rows = ListRows()
     @Environment(\.listMotion) private var listMotion
     @Environment(\.listRoom) private var room
+    @Environment(\.cardGrowthDuration) private var growthDuration
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
@@ -122,7 +123,7 @@ import SwiftUI
       }
       guard eases else { return settle(at: natural) }
       let growth = drawn.begin()
-      withAnimation(SidebarMotion.animation(reduceMotion: false)) {
+      withAnimation(SidebarMotion.animation(reduceMotion: false, duration: growthDuration)) {
         given = natural
       } completion: {
         ended(growth)
@@ -138,7 +139,7 @@ import SwiftUI
     private func seeOut(to measure: Measure) async {
       let growth = drawn.begun
       for _ in 0..<10 {
-        try? await Task.sleep(for: .seconds(SidebarMotion.height))
+        try? await Task.sleep(for: .seconds(growthDuration))
         guard !Task.isCancelled, drawn.isGrowing, drawn.begun == growth else { return }
         if drawn.height == measure.height { return ended(growth) }
       }
@@ -246,6 +247,8 @@ extension EnvironmentValues {
   /// How long after Back the phone's list catches up without easing. Only the layout harness sets it: a slow
   /// Mac draws what the list missed later than half a second after Back.
   @Entry var listCatchUp: TimeInterval = ListMotion.duration
+  /// Only the layout harness stretches a growth to see it across slow frames. Row motion stays at system speed.
+  @Entry var cardGrowthDuration: TimeInterval = SidebarMotion.height
 }
 
 /// When the `List`'s own motion ends, for the cards whose height waits for it. The list notes what it

@@ -566,6 +566,7 @@ struct LayoutApp: App {
         // Reduce Motion as the views read it, without changing the Simulator's own setting.
         .environment(\._accessibilityReduceMotion, reduceMotion)
         .catchesUpForLonger()
+        .slowerCardGrowth()
         .overlay(alignment: .bottomTrailing) {
           if screen.hasPrefix("notification") || screen == "protocol-tabs", !notificationSynced {
             VStack {
