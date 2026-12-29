@@ -34,25 +34,19 @@
 
     private func journey(_ kind: ConnectionKind, model name: String?, permission: String) async throws {
       let h = try await ModelHarness.start()
-      let model = h.model
-      let connection = try #require(await model.addConnection(kind: kind, label: "Live", executablePath: nil))
-      try await waitUntil("ready", timeout: .seconds(60)) {
-        model.connection(id: connection.id)?.authStatus == .authenticated
+      let thread: ConversationThread
+      do { thread = try await create(kind, in: h) } catch {
+        await h.stop()
+        throw error
       }
-      await model.createThread(connectionId: connection.id, directory: h.workDir, title: "Live card")
-      let thread = try #require(model.threads.first { $0.title == "Live card" })
-      await model.setThreadRuntime(threadId: thread.id, model: name, permission: permission)
-      await model.openThread(id: thread.id)
+      // From here the runtime holds a thread of its own, which goes whatever fails next.
       func run() async throws {
-        try await drive(model, thread: thread.id, folder: h.workDir, name: kind.rawValue)
+        await h.model.setThreadRuntime(threadId: thread.id, model: name, permission: permission)
+        await h.model.openThread(id: thread.id)
+        try await drive(h.model, thread: thread.id, folder: h.workDir, name: kind.rawValue)
       }
       if kind == .codex {
-        // A thread has its native id once the runtime made it.
-        try await waitUntil("the native thread", timeout: .seconds(60)) {
-          model.detail?.thread.nativeThreadId.isEmpty == false
-        }
-        let id = try #require(model.detail?.thread.nativeThreadId)
-        try await withCodexTestThread(id, tearDown: { await h.stop() }) { try await run() }
+        try await withCodexTestThread(thread.nativeThreadId, tearDown: { await h.stop() }) { try await run() }
       } else {
         do { try await run() } catch {
           await h.stop()
@@ -60,6 +54,17 @@
         }
         await h.stop()
       }
+    }
+
+    /// The new thread, whose row has the runtime's own id from the start.
+    private func create(_ kind: ConnectionKind, in h: ModelHarness) async throws -> ConversationThread {
+      let model = h.model
+      let connection = try #require(await model.addConnection(kind: kind, label: "Live", executablePath: nil))
+      try await waitUntil("ready", timeout: .seconds(60)) {
+        model.connection(id: connection.id)?.authStatus == .authenticated
+      }
+      await model.createThread(connectionId: connection.id, directory: h.workDir, title: "Live card")
+      return try #require(model.threads.first { $0.title == "Live card" })
     }
 
     private func drive(_ model: WorkspaceModel, thread: String, folder: String, name: String) async throws {
