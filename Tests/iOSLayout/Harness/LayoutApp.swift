@@ -677,9 +677,19 @@ struct LayoutApp: App {
           listen("touch-finished") { mac.touch("thread-4") }
           listen("open-finished") { model.requestOpenThread("thread-4") }
           listen("open-third") { model.requestOpenThread("thread-3") }
-          listen("open-third-mid-slide") {
+          listen("delete-first-open-second-mid-slide") {
             DrawnScreens.restart()
-            DrawnScreens.midSlide = { model.requestOpenThread("thread-3") }
+            DrawnScreens.slowSlides()
+            DrawnScreens.midSlide = {
+              mac.delete(Self.backgroundThread)
+              Task {
+                while model.selectedThreadId != nil { try? await Task.sleep(for: .milliseconds(10)) }
+                // Once the shell has been asked for the list.
+                try? await Task.sleep(for: .milliseconds(100))
+                DrawnScreens.noteDone("chosen")
+                FieldActions.press(row: "Layout thread 02")
+              }
+            }
           }
           listen("new-thread") { Task { await model.openNewThread() } }
           listen("replace-ask") { mac.replaceAsk(with: nextAsk) }

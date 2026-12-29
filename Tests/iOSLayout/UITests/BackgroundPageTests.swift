@@ -377,6 +377,24 @@ final class BackgroundPageTests: XCTestCase {
     XCTAssertEqual(notify_post("com.cacheplane.b4app.layout.\(name)"), 0)
   }
 
+  /// Posts what the harness does in the middle of the next slide, once the one that brought this screen is
+  /// over: on a busy Mac its title is there while it still slides in, and Back does nothing yet.
+  @MainActor private func armForTheNextSlide(_ app: XCUIApplication, _ name: String) {
+    let drawn = element(app, "fixture.drawn-screens")
+    let deadline = Date.now.addingTimeInterval(30)
+    while Date.now < deadline, screens(drawn).last?.contains(" + ") != false {
+      pause(afterLookStartedAt: .now, atLeast: 0.1)
+    }
+    XCTAssertEqual(screens(drawn).last?.contains(" + "), false, "A slide does not end: \(screens(drawn))")
+    post(name)
+    pause(afterLookStartedAt: .now, atLeast: 0.5)
+  }
+
+  /// Every screen the app drew, in order (`DrawnScreens`).
+  @MainActor private func screens(_ drawn: XCUIElement) -> [String] {
+    (drawn.value as? String ?? "").components(separatedBy: "\n")
+  }
+
   @MainActor private func openFirstFromTheList(_ app: XCUIApplication) {
     let row = app.buttons.matching(
       NSPredicate(format: "identifier IN {'thread-row', 'thread-card'} AND label CONTAINS %@", first.1)
@@ -573,25 +591,42 @@ final class BackgroundPageTests: XCTestCase {
   /// from the thread to the list let go of early.
   @MainActor func testAThreadDeletedInTheMiddleOfASlideGoesToTheList() {
     let tapped = launchIntoThePage()
-    post("delete-first-mid-slide")
-    pause(afterLookStartedAt: .now, atLeast: 0.5)
+    armForTheNextSlide(tapped, "delete-first-mid-slide")
     tapBack(tapped)
     assertTheList(tapped, "as its page slid away")
     tapped.terminate()
 
     let onThePage = launchIntoThePage()
-    post("delete-first-mid-slide")
-    pause(afterLookStartedAt: .now, atLeast: 0.5)
+    armForTheNextSlide(onThePage, "delete-first-mid-slide")
     swipeBackHalfway(onThePage)
     assertTheList(onThePage, "in a swipe on its page let go of early")
     onThePage.terminate()
 
     let onTheThread = launchIntoThePage()
     leaveThePage(onTheThread, swiping: false)
-    post("delete-first-mid-slide")
-    pause(afterLookStartedAt: .now, atLeast: 0.5)
+    armForTheNextSlide(onTheThread, "delete-first-mid-slide")
     swipeBackHalfway(onTheThread)
     assertTheList(onTheThread, "in a swipe to the list let go of early")
+  }
+
+  /// The thread goes as Back slides to the list, and before that slide ends another is chosen in the list:
+  /// it stays. The harness presses the row, since a test's touch waits for the slide to end.
+  @MainActor func testAThreadOpenedAsTheListSlidesInStaysOpen() {
+    let app = launchIntoThePage()
+    leaveThePage(app, swiping: false)
+    armForTheNextSlide(app, "delete-first-open-second-mid-slide")
+    tapBack(app)
+    let drawn = element(app, "fixture.drawn-screens")
+    let deadline = Date.now.addingTimeInterval(30)
+    while Date.now < deadline, screens(drawn).last != second.1 {
+      pause(afterLookStartedAt: .now, atLeast: 0.1)
+    }
+    // A request that still waited would run now that the slides are over.
+    pause(afterLookStartedAt: .now, atLeast: 1.5)
+    let seen = screens(drawn)
+    XCTAssertTrue(seen.contains("chosen over Threads + untitled"), "Not chosen during the slide: \(seen)")
+    XCTAssertTrue(seen.contains { $0.contains(second.1) }, "Thread-2 does not open: \(seen)")
+    XCTAssertEqual(seen.last, second.1, "The thread chosen is not in front: \(seen)")
   }
 
   /// With another tab open the thread's neighbour takes the screen, not the list.

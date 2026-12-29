@@ -33,6 +33,14 @@ Each was tried after a tapped and after a swiped Back, on main's code and on thi
 | A thread chosen in the list, after a second Back | One Back | One Back |
 | The same, then deleted | Its neighbour | Its neighbour |
 
+### A thread chosen in the list while it slides in
+
+The thread in front is deleted as Back slides to the list, and before that slide ends another is chosen in the list. The request for the list waited for the slide, and for the next one too, and then closed the thread just opened. Main does not wait, so it has no such request. A thread chosen in the list now drops it (`testAThreadOpenedAsTheListSlidesInStaysOpen`, with slides ten times as long; the harness presses the row, as VoiceOver does).
+
+Whether a finger can do this is likely but not shown: during the slide UIKit's hit test at one point of the list found the list's own view, both times it was asked, so the list is not shut off there. No real touch was made in the slide: a UI test's touch came only after it had ended.
+
+A notification's thread opened during a Back that completes, and Back from the page once the window had been made wide and narrow again, with a deletion or a notification after it, were each walked once: right, and one Back to the list.
+
 ### Causes
 
 - The page's `navigationDestination` was on the thread's view. The thread's view left in the update that closed the page, so nothing popped the page, and SwiftUI ignores a change of the preferred column while a page is pushed. With the destination on a container that stays, the page and the column leave together.
@@ -47,9 +55,14 @@ Each was tried after a tapped and after a swiped Back, on main's code and on thi
 | The two of the first round on main's sources | Both failed the same way |
 | Those two with only the empty column taken out | `testAThreadDeletedInFrontGoesToTheList` failed on "A new thread was drawn"; `testAThreadDeletedUnderItsPageGoesToTheList` passed, since the column under the page leaves with it unseen |
 | `BackgroundPageTests`, `TabSwipeTests`, `TabStripTests`, all, on the branch with main merged in | 40 of 40 passed |
-| `ThreadListLayoutTests`, `BannerLayoutTests` (with the two tab suites, 36 in all) | Passed on the first version of the change, not run again |
+| `testAThreadOpenedAsTheListSlidesInStaysOpen` with the request not dropped | Failed: the list was in front, not the thread chosen |
+| `BackgroundPageTests`, `TabStripTests`, `TabSwipeTests`, `ThreadListLayoutTests`, all, on the final code | 60 of 60 passed |
+| The same four, twice before that | 58 of 60 and 59 of 60. Two failures were the tests' own: the new test's first form asked for the wrong screens, and a deletion meant for Back's slide was armed while the launch still slid the page in, which the test now waits out. The third, `testOpeningACardAndComingBack`, touched Back as the thread's slide ended and nothing happened; it has not come back in 10 runs here, 10 on main's sources and two whole suites, and its cause is not known |
+| `BannerLayoutTests` | Passed on the first version of the change, not run again |
 | `WorkspaceUITests`: the model, delete, open-request, tabs and background-task suites, with main merged in | 75 passed |
-| Every row of the first two tables but "Close tab" and "Never under a page" walked once more on the final code | All as the "After" columns say |
+| The same with `PhoneListViewsTests`, on the final code | 120 passed |
+| The other rows of the first table and every row of the second, walked once more, with main merged in | All as the "After" columns say |
+| "Under its Background page", "After Back from that page", "Never under a page" and "Close tab" | Not in that walk: checked by the layout tests of the first round, in the whole suites above |
 | The model's test of the empty column, without the opening case | Failed on it, as it should |
 
 ### The square Back button

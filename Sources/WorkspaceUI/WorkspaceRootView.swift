@@ -164,10 +164,11 @@ private struct TopEdgeDragsWindow: ViewModifier {
     /// Shows a column on the iPhone. After Back from the Background page the split view says it prefers the
     /// list while the thread is still in front. Asked for the list then, it moves nothing, and asked for the
     /// detail it pushes the column a second time: so the list is reached as by Back, and the detail is there
-    /// already.
+    /// already. The model says whether the width is compact: the window's may change during the wait, and this
+    /// view is the one of the time it was asked.
     private func show(_ column: NavigationSplitViewColumn) {
       detailStack.settled {
-        guard horizontalSizeClass == .compact, compactColumn == .sidebar, detailStack.isInFront else {
+        guard model.tabsEnabled, compactColumn == .sidebar, detailStack.isInFront else {
           compactColumn = column
           return
         }
@@ -180,7 +181,7 @@ private struct TopEdgeDragsWindow: ViewModifier {
 
     /// Moves the collapsed iPhone to the thread column. A sheet takes its environment from where
     /// `.sheet` is attached, outside the `.environment` above, so each sheet is given it explicitly.
-    private var showDetail: ShowDetail { ShowDetail(column: $compactColumn) }
+    private var showDetail: ShowDetail { ShowDetail(column: $compactColumn, stack: detailStack) }
 
     @Environment(\.openURL) private var openURL
   }
@@ -255,6 +256,15 @@ extension EnvironmentValues {
 struct ShowDetail {
   /// The split view's preferred column; nil where both columns always show.
   var column: Binding<NavigationSplitViewColumn>?
+  #if os(iOS)
+    /// What `WorkspaceShell.show` waits in: a thread chosen while the list slides in is the last word.
+    var stack: DetailStack?
+  #endif
 
-  @MainActor func callAsFunction() { column?.wrappedValue = .detail }
+  @MainActor func callAsFunction() {
+    #if os(iOS)
+      stack?.forget()
+    #endif
+    column?.wrappedValue = .detail
+  }
 }
