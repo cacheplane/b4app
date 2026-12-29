@@ -8,6 +8,18 @@ import WorkspaceProtocol
 @Suite struct ThreadNewCommandTests {
   private let codex = Connection(id: "c-codex", kind: .codex, label: "Codex", target: "/usr/bin/codex")
 
+  @Test(arguments: [ConnectionKind.agentProtocol, .b4])
+  func serverThreadsNeverSendALocalFolder(kind: ConnectionKind) throws {
+    let target = Connection(id: "remote", kind: kind, label: "Chat", target: "https://example.invalid")
+    for flags in [[], ["--cwd", "/tmp/app"], ["--no-folder"]] {
+      let command = try ThreadCommand.New.parse(["--connection", "Chat", "--title", "Note"] + flags)
+      let params = command.createParams(for: target)
+      #expect(params.connectionId == target.id)
+      #expect(params.title == "Note")
+      #expect(params.workingDirectory == nil)
+    }
+  }
+
   @Test func noFolderSendsNoWorkingDirectory() throws {
     let command = try ThreadCommand.New.parse(["--connection", "codex", "--no-folder"])
     let params = command.createParams(for: codex)
