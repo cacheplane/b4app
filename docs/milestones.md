@@ -9,12 +9,22 @@ meet in an operator-run test stack with synthetic Mac identities. See the
 [verification record](verification/2026-12-29-hosted-beta.md) for the boundary
 between hosted checks and remaining device, durability and release work.
 
+## Inactive approval cards and unused connections (2026-12-29)
+
+The iPhone takes a changed card’s full height while inactive. The Mac can
+remove an unused standalone connection from Settings or the CLI and keep
+its archived threads readable. See [D-401](decisions/D-401-standalone-connection-removal.md)
+and the [simulator and fixture checks](verification/2026-12-29-approval-snapshots-and-connections.md).
+Physical switcher and locked-phone withdrawal checks remain open.
+
 ## Agent Protocol tool rows and thread creation (2026-12-28)
 
 The CLI omits the local folder for server threads. The Mac syncs tool names
 and outcomes while keeping raw tool inputs and results private.
 [Fixture checks](verification/2026-12-28-protocol-tool-rows.md) cover both
-permission decisions. Signed device verification remains open.
+permission decisions. The paired iPhone showed the tool names, allowed and
+declined a guarded tool, and continued after Stop. The installed build
+number was not independently verified in that walkthrough.
 
 ## Project sync and private previews (2026-12-28)
 

@@ -19,13 +19,15 @@
 
     /// `titled` gives the window a title bar, as the app's has, and the view all of the window. `scale` is
     /// the pixels a point has in it: a Retina display's on every Mac, unless a test asks for another's.
-    init<V: View>(_ view: V, size: CGSize, titled: Bool = false, scale: CGFloat = 2) {
+    init<V: View>(
+      _ view: V, size: CGSize, titled: Bool = false, scale: CGFloat = 2, simulatesVisibleWindow: Bool = false
+    ) {
       if Self.open == 0 { Self.oldValue = NSApplication.shared.accessibilityAttributeValue(Self.enhanced) }
       Self.open += 1
       NSApplication.shared.accessibilitySetValue(true, forAttribute: Self.enhanced)
       window = SnapshotWindow(
         rootView: titled ? AnyView(view) : AnyView(view.frame(width: size.width, height: size.height)),
-        untitled: !titled, size: size, scale: scale)
+        untitled: !titled, size: size, scale: scale, simulatesVisibleWindow: simulatesVisibleWindow)
       window.host.layoutSubtreeIfNeeded()
     }
 

@@ -44,6 +44,43 @@ actor RefusingRemoveStore: SecretStore {
 }
 
 @Suite(.serialized) struct UsageTests {
+  @Test func removalKeepsArchivedHistoryAndRefusesAnOpenThread() async throws {
+    let h = try await Harness.start()
+    let connection = try await h.addCodex()
+    let thread = try await h.newThread(connection)
+    func remove(_ revision: Int) async throws -> Connection {
+      try await h.client.request(
+        ConnectionRemove.self, .init(connectionId: connection.id, profileRevision: revision),
+        options: RequestOptions(operationId: UUID().uuidString)
+      ).connection
+    }
+    func refused(_ revision: Int) async throws -> ErrorCode? {
+      do { _ = try await remove(revision); return nil } catch let error as WorkspaceError {
+        return error.code
+      }
+    }
+    #expect(try await refused(connection.profileRevision) == .protocolInvalid)
+    _ = try await h.client.request(
+      ThreadUpdate.self, ThreadUpdate.Params(threadId: thread.id, archived: true),
+      options: RequestOptions(operationId: UUID().uuidString))
+    #expect(try await refused(connection.profileRevision + 1) == .identityChanged)
+    let removed = try await remove(connection.profileRevision)
+    #expect(!removed.enabled && removed.status == .offline)
+    #expect(removed.profileRevision == connection.profileRevision + 1)
+    try await h.events.waitFor {
+      $0.kind == .connectionChanged && $0.connectionId == connection.id
+        && (try? $0.payload["connection"]?.decode(Connection.self)) == removed
+    }
+    let visible = try await h.client.request(ConnectionList.self, ConnectionList.Params())
+    #expect(!visible.connections.contains { $0.id == connection.id })
+    #expect(try await h.read(thread).thread.archived)
+    await #expect(throws: WorkspaceError.self) { try await h.newThread(connection) }
+    let added = try await h.addCodex()
+    #expect(added.enabled)
+    #expect(added.id != connection.id)
+    await h.stop()
+  }
+
   @Test func tokenBoundariesAreLocalMidnightAndMonday() throws {
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = try #require(TimeZone(identifier: "America/Denver"))

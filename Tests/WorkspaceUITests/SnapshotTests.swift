@@ -246,6 +246,11 @@ final class BackgroundWindow: NSWindow, WindowPressState {
 
   /// The pixels a point has here; nil for the screen's own.
   var scale: CGFloat?
+  // Motion tests model an unobscured window even though the fixture sits below the desktop.
+  var simulatesVisibleWindow = false
+  override var occlusionState: NSWindow.OcclusionState {
+    simulatesVisibleWindow ? [.visible] : super.occlusionState
+  }
   override var backingScaleFactor: CGFloat { scale ?? super.backingScaleFactor }
   override var canBecomeKey: Bool { false }
   override var canBecomeMain: Bool { false }
@@ -277,7 +282,8 @@ final class BackgroundWindow: NSWindow, WindowPressState {
   /// pixels to a point, whatever this Mac's has (not `onScreen`).
   init(
     rootView: Content, onScreen: Bool = false, untitled: Bool = false,
-    size: CGSize = CGSize(width: 1200, height: 800), scale: CGFloat? = nil
+    size: CGSize = CGSize(width: 1200, height: 800), scale: CGFloat? = nil,
+    simulatesVisibleWindow: Bool = false
   ) {
     host = NSHostingView(rootView: rootView)
     // Offscreen, the sidebar's `.toolbar` would be bridged into this plain window and its bottom edge
@@ -290,6 +296,7 @@ final class BackgroundWindow: NSWindow, WindowPressState {
       backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     (window as? BackgroundWindow)?.scale = scale
+    (window as? BackgroundWindow)?.simulatesVisibleWindow = simulatesVisibleWindow
     window.contentView = host
     // AppKit populates the split view's sidebar only once the window is on screen, so the window is
     // ordered in beneath the desktop picture: the window server draws it, nobody sees it.

@@ -165,6 +165,7 @@
     let chosen: ListChoices
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.listPresence) private var presence
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.listCatchUp) private var catchUp
     /// Whether changes animate: off until the connected model's threads have been drawn once.
     @State private var animates = false
@@ -173,7 +174,9 @@
 
     func body(content: Content) -> some View {
       let catchesUp = listMotion.catchesUp(chosen, after: presence, within: catchUp)
-      let animated = animates && !reduceMotion && !catchesUp
+      // A background brief can replace the short fallback while iOS takes its snapshot.
+      // Read the phase in this pass, before SidebarView's onChange records it in presence.
+      let animated = scenePhase == .active && animates && !reduceMotion && !catchesUp
       let _ = listMotion.note(shown.motion.identities, animated: animated)
       content
         .environment(\.listMotion, listMotion)
@@ -182,6 +185,12 @@
         .animation(
           animated ? SidebarMotion.animation(reduceMotion: false) : nil, value: shown.motion
         )
+        .transaction { transaction in
+          if scenePhase != .active {
+            transaction.animation = nil
+            transaction.disablesAnimations = true
+          }
+        }
         .startsAnimating($animates, linkReady: linkReady)
         .onChange(of: shown.motion.identities) { if animated { listMotion.moved() } }
     }
