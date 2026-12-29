@@ -24,6 +24,12 @@ private func connection(
     )
   }
 
+  @Test func apiBillingHidesAPreviousSubscriptionLimit() {
+    let api = connection(.codex, scope: "apiKey")
+    let previous = UsageReading(blocked: true, planType: "pro", observedAt: "2026-11-01T18:00:00.000Z")
+    #expect(ConnectionSummary.subtitle(api, reading: previous, check: nil) == "OpenAI API billing")
+  }
+
   @Test func subtitleShowsTheTryWhileChecking() {
     #expect(
       ConnectionSummary.subtitle(

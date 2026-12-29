@@ -12,6 +12,10 @@ import WorkspaceProtocol
     let codexFix = Remediation.for(WorkspaceError(.authRequired, "signed out"), connection: codex)
     #expect(codexFix.action == .signIn(connectionId: "c1"))
     #expect(codexFix.actionTitle == "Sign in with ChatGPT")
+    var api = codex
+    api.nativeScope = "apiKey"
+    #expect(
+      Remediation.for(WorkspaceError(.authRequired, "expired"), connection: api).action == .openConnections)
     let b4Fix = Remediation.for(WorkspaceError(.authRequired, "401"), connection: b4)
     #expect(b4Fix.action == .openConnections)
     #expect(b4Fix.message.contains("credential add"))

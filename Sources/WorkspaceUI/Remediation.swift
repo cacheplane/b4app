@@ -44,6 +44,10 @@ public struct Remediation: Equatable, Sendable {
   public static func `for`(_ error: WorkspaceError, connection: Connection?) -> Remediation {
     let reason = reason(for: error)
     switch error.code {
+    case .authRequired where connection.map(ConnectionSummary.usesCodexAPI) == true:
+      return Remediation(
+        message: "Check the Codex API key login on this Mac, then check the connection again.",
+        action: .openConnections, actionTitle: "Open Connections")
     case .authRequired:
       switch connection?.kind {
       case .codex?:
