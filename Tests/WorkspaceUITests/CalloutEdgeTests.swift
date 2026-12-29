@@ -111,6 +111,11 @@ import Testing
     #expect(CalloutEdge.strength(at: 1, contrast: true) == 1)
   }
 
+  @Test func moreContrastLeavesTheLineItsOwnColour() {
+    #expect(CalloutEdge.highlight(contrast: false) == 1)
+    #expect(CalloutEdge.highlight(contrast: true) == 0)
+  }
+
   @Test func theSpillGivesWay() {
     #expect(CalloutEdge.spill(dark: true, contrast: false, reduceTransparency: false) == 0.5)
     #expect(CalloutEdge.spill(dark: false, contrast: false, reduceTransparency: false) == 0.3)

@@ -232,6 +232,9 @@ enum CalloutEdge {
     return y <= 0.5 ? 1 - (1 - middle) * y / 0.5 : middle - (middle - bottom) * (y - 0.5) / 0.5
   }
 
+  /// The strength of the brighter light on the top edge: none with Increase Contrast, where it would pale the line.
+  static func highlight(contrast: Bool) -> Double { contrast ? 0 : 1 }
+
   /// The spill's strength where the edge is lit.
   static func spill(dark: Bool, contrast: Bool, reduceTransparency: Bool) -> Double {
     contrast || reduceTransparency ? 0 : dark ? 0.5 : 0.3
@@ -403,6 +406,7 @@ private struct EdgeLight: View {
               .init(color: color.opacity(0), location: (Self.brightest + Self.fades) * spread),
             ], startPoint: .leading, endPoint: .trailing), lineWidth: 1
         )
+        .opacity(CalloutEdge.highlight(contrast: contrast))
         .mask(alignment: .top) {
           LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
             .frame(height: style.radius)

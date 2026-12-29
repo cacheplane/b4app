@@ -6,4 +6,4 @@
   - **Light falls from above:** the line is whole at the top, 38% halfway and 14% at the bottom, with a brighter light on the top edge a quarter of the way across. The spill is the same colour blurred behind the card.
   - **The times are as they were** (the slide, two laps, the breath from 8 s, the release), but for one: the line of a card that laps now comes up with the spill as the laps end, rather than under them.
   - **The light stays off its neighbours.** It reaches 12 pt at the sides and top of a Mac card and 6 below, and an earlier item is drawn over a later one. On the phone it stays within the 10 pt gap, since which row of a `List` is drawn over the other is the system's to say. The thread's card keeps it within 8 pt above and below, clear of the reply and the field.
-  - **Increase Contrast** draws the line whole all the way round with no spill; **Reduce Transparency** draws no spill; Reduce Motion is as before.
+  - **Increase Contrast** draws the line whole all the way round, with no spill and no pale light over it; **Reduce Transparency** draws no spill; Reduce Motion is as before.
