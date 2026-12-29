@@ -22,7 +22,11 @@ import WorkspaceProtocol
     #expect(allowance.action == .none)
     #expect(allowance.message.contains("never switches to API billing"))
     let conflict = Remediation.for(WorkspaceError(.authModeConflict, "key"), connection: codex)
-    #expect(conflict.message.contains("ANTHROPIC_API_KEY"))
+    #expect(conflict.message == "key")
+    let claude = Connection(id: "c3", kind: .claude, label: "Claude", target: "/opt/claude")
+    #expect(
+      Remediation.for(WorkspaceError(.authModeConflict, "key"), connection: claude).message.contains(
+        "ANTHROPIC_API_KEY"))
   }
 
   @Test func continuityAndRecoveryFailuresNameTheNextStep() {

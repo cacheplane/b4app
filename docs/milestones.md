@@ -2,6 +2,12 @@
 
 States: `implemented` (code exists), `fixture-tested` (covered by tests with fixtures or fake executables), `live-tested` (exercised on the target Mac against the real runtime), `blocked` (needs an external action, named). Never mark a mocked path as live.
 
+## Codex authentication modes (2026-12-29)
+
+Implemented local ChatGPT and explicit API account selection with fixture
+coverage for the adapter and coordinator. B4 OAuth is blocked pending
+OpenAI authorization. Live API inference remains unverified.
+
 ## Agent Protocol tool rows and thread creation (2026-12-28)
 
 The CLI omits the local folder for server threads. The Mac syncs tool names

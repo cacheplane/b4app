@@ -3,6 +3,7 @@ import WorkspaceProtocol
 
 /// Read only the provider's index. A list must never resume, repair or read a thread.
 struct CodexSessionDiscovery {
+  let authentication: CodexAuthentication
   let server: CodexAppServer
   let expectedScope: String
   let deadline: ContinuousClock.Instant
@@ -35,7 +36,7 @@ struct CodexSessionDiscovery {
 
   private func checkScope() async throws {
     let result = try await request("account/read", CodexProtocol.accountReadParams())
-    guard let actual = CodexAccount(accountReadResult: result)?.nativeScope, !actual.isEmpty,
+    guard let actual = try authentication.account(from: result)?.nativeScope, !actual.isEmpty,
       !expectedScope.isEmpty
     else {
       throw WorkspaceError(.authRequired, "Sign in before listing sessions.")

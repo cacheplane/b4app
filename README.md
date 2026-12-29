@@ -152,9 +152,34 @@ Nothing in either app is reachable until someone signs in. "Continue with a pass
 
 ### First sign-in to Codex and Claude
 
-- Codex: install the Codex CLI (`brew install --cask codex`), then under Connections add a Codex connection and press "Sign in with ChatGPT"; the official browser flow runs and the connection shows the account it is signed in as. Or from a terminal: `agent-workspace connection add --kind codex` and `agent-workspace connection login codex`.
+- Codex (local build and loopback hub only for ChatGPT sign-in): install the Codex CLI (`brew install --cask codex`), then under Connections add a Codex connection and press "Sign in with ChatGPT"; the official browser flow runs and the connection shows the account it is signed in as. Or from a terminal: `agent-workspace connection add --kind codex` and `agent-workspace connection login codex`.
 - Claude Code: install the `claude` executable, then add a Claude connection and press "Sign in to Claude" (or run `claude auth login` in a terminal). Plan allowances apply; the app never switches to API-key billing on its own.
 - Nothing is typed into this app: both runtimes keep their own credentials.
+
+#### Codex authentication and billing
+
+Set `B4APP_CODEX_AUTH` in the **Mac coordinator's** environment before it
+starts. Restart the coordinator after a change, then check the connection.
+Setting a variable on a CLI that connects to an already running coordinator
+does not change that coordinator. The choice applies to all its Codex connections.
+
+- `local` (default) uses the installed Codex ChatGPT login. Only a local
+  build with a loopback account hub accepts this mode. Beta and production
+  refuse it, including for previously connected accounts.
+- `api` opts into separate OpenAI API charges. Configure the installed Codex
+  CLI with `codex login --with-api-key` using a secure source on standard
+  input. Use the same Mac user and Codex home as the coordinator. Changing
+  the CLI login affects other clients using that home. B4 never accepts a
+  raw key in this setting. Use a separate Codex home per billing identity.
+  Codex reports only the account type for keys, so B4 cannot detect a change
+  from one key to another. Check the connection and start a new thread when
+  changing billing identities.
+- `oauth` is reserved for B4's own OpenAI authorization. It currently
+  refuses access. No mode falls back to another.
+
+Existing workspace history is retained. A thread linked to a ChatGPT
+account cannot continue on API billing. See the
+[App Server authentication guidance](https://learn.chatgpt.com/docs/app-server#auth-endpoints).
 
 ### B4 environment setup
 

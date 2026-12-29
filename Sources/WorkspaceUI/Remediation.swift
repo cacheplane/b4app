@@ -68,6 +68,8 @@ public struct Remediation: Equatable, Sendable {
         message:
           "The plan's allowance or rate limit is exhausted. Wait for it to reset or change the plan; the app never switches to API billing and nothing was re-sent.",
         action: .none)
+    case .authModeConflict where connection?.kind != .claude:
+      return Remediation(message: error.message, action: .openConnections, actionTitle: "Open Connections")
     case .authModeConflict:
       return Remediation(
         message:

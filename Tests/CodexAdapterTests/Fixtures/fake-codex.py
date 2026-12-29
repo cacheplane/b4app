@@ -62,6 +62,23 @@ def log(text):
 
 
 def read():
+    # Service account checks even when a steer or approval is outstanding.
+    while True:
+        msg = read_message()
+        if msg.get("method") != "account/read":
+            return msg
+        mode = os.environ.get("FAKE_CODEX_ACCOUNT", "chatgpt")
+        if os.environ.get("FAKE_CODEX_MODE_FILE"):
+            with open(os.environ["FAKE_CODEX_MODE_FILE"]) as f:
+                mode = f.read().strip()
+        account = {"type": mode} if mode else None
+        if mode == "chatgpt":
+            account.update(email=os.environ.get("FAKE_CODEX_EMAIL", "owner@example.com"),
+                           planType="plus", workspaceName=None)
+        send({"id": msg["id"], "result": {"account": account, "requiresOpenaiAuth": True}})
+
+
+def read_message():
     line = sys.stdin.readline()
     if not line:
         if os.environ.get("FAKE_CODEX_SLOW_BUSY"):
@@ -357,7 +374,7 @@ while True:
         experimental = bool((params.get("capabilities") or {}).get("experimentalApi"))
         send({"id": req_id, "result": {"userAgent": "fake-codex/0.178.0", "codexHome": "/tmp/fake-codex",
                                        "platformFamily": "unix", "platformOs": "macos"}})
-        notify("account/updated", {"authMode": "chatgpt", "planType": "plus"})
+        notify("account/updated", {"authMode": os.environ.get("FAKE_CODEX_ACCOUNT", "chatgpt").lower() or None, "planType": "plus"})
     elif method == "initialized":
         pass
     elif method == "thread/list":
@@ -417,10 +434,6 @@ while True:
             end = offset + (50 if mode == "full" else 1)
             page = {"data": [candidate(i) for i in range(offset, end)], "nextCursor": str(end)}
         send({"id": req_id, "result": page})
-    elif method == "account/read":
-        send({"id": req_id, "result": {"account": {"type": "chatgpt", "email": os.environ.get("FAKE_CODEX_EMAIL", "owner@example.com"),
-                                                   "planType": "plus", "workspaceName": None},
-                                       "requiresOpenaiAuth": True}})
     elif method == "account/rateLimits/read":
         allowed = os.environ.get("FAKE_CODEX_BLOCKED") != "1"
         send({"id": req_id, "result": {"rateLimits": rate_limits(), "ordinaryUsageAllowed": allowed}})

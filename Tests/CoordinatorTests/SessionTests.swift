@@ -2476,3 +2476,49 @@ actor EventCollector {
     await h.stop()
   }
 }
+
+@Suite struct CodexAuthenticationBoundaryTests {
+  @Test func onlyLocalBuildAndLoopbackAccountCanUseCodexSubscription() throws {
+    let connection = Connection(id: "c", kind: .codex, label: "Codex", target: fakeCodex)
+    for flavor in Flavor.allCases {
+      for hub in ["http://localhost:8080", "https://hub.b4.run", "https://other.example", "invalid"] {
+        let factory = SessionService.runtimeFactory(flavor: flavor, hubURL: hub)
+        let secrets = MemorySecretStore()
+        if flavor == .local && hub == "http://localhost:8080" {
+          _ = try factory(connection, [:], "test", secrets)
+        } else {
+          for env in [[:], ["B4APP_CODEX_AUTH": "local"]] {
+            let failure = #expect(throws: WorkspaceError.self) {
+              try factory(connection, env, "test", secrets)
+            }
+            #expect(failure?.code == .authModeConflict)
+          }
+        }
+        _ = try factory(connection, ["B4APP_CODEX_AUTH": "api"], "test", secrets)
+      }
+    }
+  }
+
+  @Test func explicitAPIModeReachesTheAccountScopedAdapter() async throws {
+    let harness = try await Harness.start(extraEnvironment: [
+      "B4APP_CODEX_AUTH": "api", "FAKE_CODEX_ACCOUNT": "apiKey",
+    ])
+    do {
+      let connection = try await harness.addCodex()
+      #expect(connection.authStatus == .authenticated)
+      #expect(connection.nativeScope == "apiKey")
+      let thread = try await harness.newThread(connection)
+      #expect(thread.nativeScope == "apiKey")
+      let failure = await #expect(throws: WorkspaceError.self) {
+        try await harness.client.request(
+          ConnectionLogin.self, .init(connectionId: connection.id),
+          options: .init(operationId: UUID().uuidString))
+      }
+      #expect(failure?.code == .authModeConflict)
+    } catch {
+      await harness.stop()
+      throw error
+    }
+    await harness.stop()
+  }
+}

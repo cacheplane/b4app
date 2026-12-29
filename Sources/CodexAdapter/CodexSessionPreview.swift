@@ -3,6 +3,7 @@ import WorkspaceProtocol
 
 /// A fresh app-server can read an unloaded thread. Never use ensureLoaded here.
 struct CodexSessionPreview {
+  let authentication: CodexAuthentication
   let server: CodexAppServer
   let deadline: ContinuousClock.Instant
 
@@ -17,7 +18,7 @@ struct CodexSessionPreview {
 
   private func verifyAccount(_ ref: NativeSessionRef) async throws {
     let account = try await request("account/read", CodexProtocol.accountReadParams())
-    guard let scope = CodexAccount(accountReadResult: account)?.nativeScope, !scope.isEmpty,
+    guard let scope = try authentication.account(from: account)?.nativeScope, !scope.isEmpty,
       scope == ref.nativeScope
     else { throw SessionPreviewBudget.changed }
   }

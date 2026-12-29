@@ -655,3 +655,83 @@ private func paramsFile() -> URL {
     await adapter.dispose()
   }
 }
+
+@Suite struct CodexAuthenticationTests {
+  @Test func selectionRequiresExplicitBillingAndNeverFallsBack() throws {
+    #expect(try CodexAuthentication.resolve(environment: [:], allowsLocal: true) == .local)
+    #expect(
+      try CodexAuthentication.resolve(environment: ["B4APP_CODEX_AUTH": "api"], allowsLocal: false) == .api)
+    for choice in ["", "local", "typo", "oauth"] {
+      let error = #expect(throws: WorkspaceError.self) {
+        try CodexAuthentication.resolve(environment: ["B4APP_CODEX_AUTH": choice], allowsLocal: false)
+      }
+      #expect(error?.code == (choice == "oauth" ? .unsupportedCapability : .authModeConflict))
+    }
+    #expect(throws: WorkspaceError.self) {
+      try CodexAuthentication.resolve(environment: [:], allowsLocal: false)
+    }
+  }
+
+  @Test func apiUsesOnlyAnExistingCodexKeyLogin() async throws {
+    let file = paramsFile()
+    defer { try? FileManager.default.removeItem(at: file) }
+    var env = ProcessInfo.processInfo.environment
+    env["FAKE_CODEX_ACCOUNT"] = "apiKey"
+    env["FAKE_CODEX_PARAMS"] = file.path
+    let adapter = CodexAdapter(
+      connectionId: "api", executablePath: fakeCodexPath(), environment: env, authentication: .api)
+    let inspection = try await adapter.inspectConnection()
+    #expect(inspection.authStatus == .authenticated)
+    #expect(inspection.nativeScope == "apiKey")
+    #expect(try await adapter.readUsage() == nil)
+    let error = await #expect(throws: WorkspaceError.self) { try await adapter.startLogin() }
+    #expect(error?.code == .authModeConflict)
+    let ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp"))
+    _ = try await adapter.sendTurn(ref, input: TurnInput(operationId: "op", text: "hello"))
+    await adapter.dispose()
+    #expect(try recordedParams("account/login/start", in: file).isEmpty)
+    #expect(try recordedParams("account/rateLimits/read", in: file).isEmpty)
+    #expect(try recordedParams("turn/start", in: file).count == 1)
+  }
+
+  @Test func wrongBillingModeRefusesEvenAWarmThreadAndIsolatedReaders() async throws {
+    let file = paramsFile()
+    let mode = paramsFile()
+    defer {
+      try? FileManager.default.removeItem(at: file)
+      try? FileManager.default.removeItem(at: mode)
+    }
+    try "chatgpt".write(to: mode, atomically: true, encoding: .utf8)
+    let adapter = makeAdapter(["FAKE_CODEX_PARAMS": file.path, "FAKE_CODEX_MODE_FILE": mode.path])
+    var ref = try await adapter.createSession(NewSessionInput(workingDirectory: "/tmp"))
+    try "apiKey".write(to: mode, atomically: true, encoding: .utf8)
+    let inspection = try await adapter.inspectConnection()
+    #expect(inspection.error?.code == .authModeConflict)
+    #expect(inspection.authStatus == .error)
+    let error = await #expect(throws: WorkspaceError.self) {
+      try await adapter.sendTurn(ref, input: TurnInput(operationId: "op", text: "hello"))
+    }
+    #expect(error?.code == .authModeConflict)
+    await #expect(throws: WorkspaceError.self) { try await adapter.createSession(NewSessionInput()) }
+    await #expect(throws: WorkspaceError.self) { try await adapter.discoverSessions(expectedScope: "apiKey") }
+    ref.nativeScope = "apiKey"
+    ref.importDirectory = "/tmp"
+    await #expect(throws: WorkspaceError.self) { try await adapter.previewSession(ref) }
+    await adapter.dispose()
+    #expect(try recordedParams("thread/start", in: file).count == 1)
+    for method in ["turn/start", "thread/list", "thread/read", "thread/resume"] {
+      #expect(try recordedParams(method, in: file).isEmpty)
+    }
+  }
+
+  @Test func unapprovedOAuthNeverLaunchesCodex() async throws {
+    let adapter = CodexAdapter(connectionId: "oauth", executablePath: "/missing", authentication: .oauth)
+    let error = await #expect(throws: WorkspaceError.self) { try await adapter.startLogin() }
+    #expect(error?.code == .unsupportedCapability)
+    let create = await #expect(throws: WorkspaceError.self) {
+      try await adapter.createSession(NewSessionInput())
+    }
+    #expect(create?.code == .unsupportedCapability)
+    await adapter.dispose()
+  }
+}

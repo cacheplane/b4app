@@ -42,6 +42,7 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
     var generation: Int
   }
 
+  private let authentication: CodexAuthentication
   private let executablePath: String?
   private let environment: [String: String]
   private let clientVersion: String
@@ -71,8 +72,10 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
 
   public init(
     connectionId: String, executablePath: String?,
-    environment: [String: String] = ProcessInfo.processInfo.environment, clientVersion: String = "0.0.0"
+    environment: [String: String] = ProcessInfo.processInfo.environment, clientVersion: String = "0.0.0",
+    authentication: CodexAuthentication = .local
   ) {
+    self.authentication = authentication
     self.connectionId = connectionId
     self.executablePath = executablePath
     self.environment = environment
@@ -92,15 +95,19 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
   }
 
   /// Convenience for a connection whose executable was already recorded.
-  public init(connection: Connection, environment: [String: String], clientVersion: String) {
+  public init(
+    connection: Connection, environment: [String: String], clientVersion: String,
+    authentication: CodexAuthentication = .local
+  ) {
     self.init(
       connectionId: connection.id, executablePath: connection.target.isEmpty ? nil : connection.target,
-      environment: environment, clientVersion: clientVersion)
+      environment: environment, clientVersion: clientVersion, authentication: authentication)
   }
 
   // MARK: - Lifecycle
 
   private func ensureStarted() async throws -> CodexAppServer {
+    try authentication.requireAvailable()
     if disposed { throw Self.disposedError }
     if let server {
       try await server.ensureStarted()
@@ -171,6 +178,16 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
           await autoDecline(key: key, nativeIds: ids, generation: generation, method: method)
         }
         return
+      }
+      if case .notification("account/updated", let params) = message {
+        account = nil
+        if let mode = params["authMode"]?.stringValue, !authentication.acceptsNotification(mode) {
+          eventContinuation.yield(
+            .connectionChanged(
+              connectionId: connectionId, status: .ready, authStatus: .error, transport: .connected,
+              message: authentication.signInGuidance, adapterGeneration: generation))
+          return
+        }
       }
       if case .notification("account/rateLimits/updated", _) = message {
         Task { await self.followRateLimits(generation: generation) }
@@ -258,7 +275,9 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
   public func discoverSessions(expectedScope: String) async throws -> NativeSessionPage {
     try await withIsolatedServer(budget: SessionDiscoveryBudget.timeout, privateRead: false) {
       server, deadline in
-      try await CodexSessionDiscovery(server: server, expectedScope: expectedScope, deadline: deadline).read()
+      try await CodexSessionDiscovery(
+        authentication: self.authentication, server: server, expectedScope: expectedScope, deadline: deadline
+      ).read()
     }
   }
 
@@ -269,7 +288,8 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
     return try await withIsolatedServer(budget: SessionPreviewBudget.timeout(for: .codex), privateRead: true)
     {
       server, deadline in
-      try await CodexSessionPreview(server: server, deadline: deadline).read(ref)
+      try await CodexSessionPreview(authentication: self.authentication, server: server, deadline: deadline)
+        .read(ref)
     }
   }
 
@@ -279,6 +299,7 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
   ) async throws -> T {
     try Task.checkCancellation()
     guard !disposed else { throw Self.disposedError }
+    try authentication.requireAvailable()
     // A cached inspection can outlive a downgrade to a server that ignores useStateDbOnly.
     let deadline = ContinuousClock.now + budget
     let inspection = await CodexInspector.inspect(
@@ -334,12 +355,13 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
   public func accountStatus() async throws -> CodexAccount? {
     let server = try await ensureStarted()
     let result = try await server.request("account/read", CodexProtocol.accountReadParams())
-    account = CodexAccount(accountReadResult: result)
+    account = try authentication.account(from: result)
     return account
   }
 
   /// The plan's 5-hour and weekly windows through `account/rateLimits/read`.
   public func readUsage() async throws -> UsageReading? {
+    guard authentication == .local else { return nil }
     let server = try await ensureStarted()
     let result = try await server.request("account/rateLimits/read", .null)
     return CodexUsage.reading(from: result, observedAt: Timestamp.now())
@@ -358,10 +380,14 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
   /// Start the official ChatGPT sign-in. The caller opens `authUrl` in the system browser; completion
   /// arrives as a `connection.changed` event.
   public func startLogin() async throws -> LoginStart {
+    try authentication.requireAvailable()
+    guard authentication == .local else {
+      throw WorkspaceError(.authModeConflict, authentication.signInGuidance)
+    }
     let server = try await ensureStarted()
     let result = try await server.request("account/login/start", CodexProtocol.loginStartParams())
     guard let url = result["authUrl"]?.stringValue, let loginId = result["loginId"]?.stringValue else {
-      throw WorkspaceError(.protocolInvalid, "account/login/start returned no authUrl.", details: result)
+      throw WorkspaceError(.protocolInvalid, "account/login/start returned no authUrl.")
     }
     return LoginStart(authUrl: url, loginId: loginId)
   }
@@ -377,12 +403,22 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
       inspection.nativeScope = account?.nativeScope
       inspection.message =
         account.map { "Signed in as \($0.email ?? $0.type) (\($0.planType ?? "plan unknown"))." }
-        ?? "Codex is signed out. Sign in with ChatGPT to start a conversation."
+        ?? authentication.signInGuidance
+      if authentication == .api, account != nil {
+        inspection.message = "Signed in to Codex with API billing."
+      }
       inspection.capabilities = Self.capabilities
       inspection.models = await listModels()
       inspection.commands = CodexProtocol.commands
     } catch {
       let failure = WorkspaceError.from(error)
+      if failure.code == .authModeConflict || failure.code == .unsupportedCapability {
+        inspection.status = .error
+        inspection.authStatus = .error
+        inspection.error = failure
+        inspection.message = failure.message
+        return inspection
+      }
       inspection.status = failure.code == .missingExecutable ? .error : .incompatible
       inspection.error = failure
       inspection.message = "codex app-server did not answer: \(failure.message)"
@@ -423,11 +459,15 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
   }
 
   private func requireAccount() async throws -> CodexAccount {
-    if let account { return account }
     guard let fetched = try await accountStatus() else {
-      throw WorkspaceError(.authRequired, "Codex is signed out. Sign in with ChatGPT first.")
+      throw WorkspaceError(.authRequired, authentication.signInGuidance)
     }
     return fetched
+  }
+
+  private func verifyAccount(_ ref: NativeSessionRef, server: CodexAppServer) async throws {
+    let read = try await server.request("account/read", CodexProtocol.accountReadParams())
+    try ref.checkImportScope(authentication.account(from: read)?.nativeScope)
   }
 
   /// `thread/resume` once per process generation for app-created threads.
@@ -436,9 +476,8 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
     _ ref: NativeSessionRef, cwd: String?, server: CodexAppServer, requireIdle: Bool = false
   ) async throws -> JSONValue? {
     let imported = ref.importDirectory != nil
+    try await verifyAccount(ref, server: server)
     if imported {
-      let read = try await server.request("account/read", CodexProtocol.accountReadParams())
-      try ref.checkImportScope(CodexAccount(accountReadResult: read)?.nativeScope)
       if let cwd { try ref.checkImportDirectory(cwd) }
     } else if loadedThreads.contains(ref.nativeSessionId) {
       return nil
@@ -649,6 +688,7 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
   private func startSteered(
     _ ref: NativeSessionRef, text: String, itemId: String, server: CodexAppServer
   ) async throws {
+    try await verifyAccount(ref, server: server)
     agents.noteSend(threadId: ref.nativeSessionId, itemId: itemId)
     do {
       _ = try await server.request(
@@ -688,6 +728,8 @@ public actor CodexAdapter: AgentAdapter, LoginCapable, UsageReporting, SessionDi
       } catch let error as WorkspaceError where error.code == .nativeSessionMissing {
         return .alreadyGone
       }
+    } else {
+      try await verifyAccount(ref, server: server)
     }
     do {
       _ = try await server.request("thread/delete", ["threadId": .string(ref.nativeSessionId)])
