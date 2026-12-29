@@ -699,6 +699,41 @@ private let acme = AuthSession(
     try await ProtocolPermissionTests.verifyResumedReply(in: rig.accounts.scope())
   }
 
+  @Test func protocolToolRecoveryMirrorsOnlyNameAndOutcome() async throws {
+    let rig = try await Self.protocolRig()
+    defer { Task { await rig.close() } }
+    let scope = try rig.accounts.scope()
+    let peer = RecoveryPeer()
+    try ProtocolPermissionTests.insertThread("tools", in: scope, peer)
+    func recover() async throws {
+      _ = try await scope.sessions.recoverStagedProtocolThread(
+        connectionId: "recovery", threadId: "tools", coverage: ProtocolPermissionTests.coverage(),
+        via: peer.link)
+    }
+    var result = AgentProtocol.Value.object([
+      "id": .string("result"), "role": .string("tool"), "content": .string("private output"),
+      "tool_call_id": .string("call"), "status": .string("success"),
+      "additional_kwargs": .object([
+        "b4_step": .object(["v": .integer(1), "kind": .string("server"), "status": .string("denied")])
+      ]),
+    ])
+    await peer.showTool(result)
+    try await recover()
+    let first = try #require(try scope.database.displayItems(threadId: "tools").first { $0.role == .tool })
+    #expect(first.type == "toolCall")
+    #expect(first.payload == ["name": "Tool", "status": "declined"])
+    result["name"] = .string("save_note")
+    await peer.showTool(result)
+    try await recover()
+    let rows = try scope.database.displayItems(threadId: "tools").filter { $0.role == .tool }
+    #expect(rows.map(\.id) == [first.id])
+    #expect(rows.first?.payload == ["name": "save_note", "status": "declined"])
+    result["name"] = .string("private-authorized-token")
+    await peer.showTool(result)
+    await #expect(throws: WorkspaceError.self) { try await recover() }
+    #expect(try scope.database.displayItems(threadId: "tools").filter { $0.role == .tool } == rows)
+  }
+
   @Test func protocolCoordinatorCollectsTheWholePermissionBatch() async throws {
     let rig = try await Self.protocolRig()
     defer { Task { await rig.close() } }

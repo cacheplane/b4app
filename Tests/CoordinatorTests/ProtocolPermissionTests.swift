@@ -66,6 +66,8 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
   func changeProposal(_ value: Bool) { changed = value }
   func failAgentLookup(_ value: Bool) { unavailable = value }
   func echoGrant(_ value: Bool) { unsafeMessage = value }
+  private var toolResult: AgentProtocol.Value?
+  func showTool(_ result: AgentProtocol.Value) { toolResult = result }
   func advanceHead() { advanced = true }
   private var reply: (draft: String?, checkpoint: String, independent: Bool)?
   func showReply(_ draft: String?, checkpoint: String = "ready", independent: Bool = false) {
@@ -169,6 +171,7 @@ actor RecoveryPeer: ProtocolRecoveryTransport {
       if let draft = reply.draft { messages.insert(message("draft", draft), at: 0) }
       source["messages"] = .array(messages)
     }
+    if let toolResult { source["messages"] = .array([toolResult]) }
     source["metadata"] = .object(["b4": image])
     return try JSONDecoder().decode(AgentProtocol.Thread.self, from: JSONEncoder().encode(source))
   }

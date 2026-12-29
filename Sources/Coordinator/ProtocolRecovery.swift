@@ -173,7 +173,9 @@ extension SessionService {
       guard !id.isEmpty, seen.insert(Data(id.utf8)).inserted else { throw recoveryRefusal }
       let role = DisplayItemRole(rawValue: message.role) ?? .system
       let content: ProtocolProjectionPresentation.Content
-      if let body = message.content.publicText, role == .assistant || role == .user {
+      if role == .tool {
+        content = .tool(name: message.displayToolName, status: message.displayToolStatus)
+      } else if let body = message.content.publicText, role == .assistant || role == .user {
         content = .text(body)
       } else {
         content = .unknown
@@ -411,6 +413,37 @@ extension SessionService {
   static let observeAttempts = 3
   static let observeRetried: Set<AgentProtocolDiagnostic> = [.resyncRequired, .staleGeneration]
   static func observeBackoff(_ attempt: Int) -> Duration { .milliseconds(100 << attempt) }
+}
+
+private extension AgentProtocol.Message {
+  // Only the tool identifier and a known outcome can cross into the synced transcript.
+  var displayToolName: String {
+    guard case .string(let name) = raw["name"], !name.isEmpty, name.utf8.count <= 128,
+      name.rangeOfCharacter(from: .controlCharacters.union(.whitespacesAndNewlines)) == nil
+    else { return "Tool" }
+    return name
+  }
+
+  var displayToolStatus: ProtocolProjectionPresentation.ToolStatus? {
+    // A successful tool message can carry a refusal. Prefer the versioned step over
+    // the envelope status and never infer success from the presence of a result.
+    if let step = raw["additional_kwargs"]?["b4_step"] ?? metadata?["b4.step"] {
+      guard step["v"] == .integer(1) else { return nil }
+      switch step["status"] {
+      case .string("completed"): return .completed
+      case .string("failed"): return .failed
+      case .string("denied"): return .declined
+      case .string("cancelled"): return .stopped
+      case .string("running"): return .inProgress
+      default: return nil
+      }
+    }
+    switch raw["status"] {
+    case .string("error"): return .failed
+    case .string("success"): return .completed
+    default: return nil
+    }
+  }
 }
 
 extension AgentProtocol.Recovery {

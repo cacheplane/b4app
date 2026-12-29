@@ -2,6 +2,13 @@
 
 States: `implemented` (code exists), `fixture-tested` (covered by tests with fixtures or fake executables), `live-tested` (exercised on the target Mac against the real runtime), `blocked` (needs an external action, named). Never mark a mocked path as live.
 
+## Agent Protocol tool rows and thread creation (2026-12-28)
+
+The CLI omits the local folder for server threads. The Mac syncs tool names
+and outcomes while keeping raw tool inputs and results private.
+[Fixture checks](verification/2026-12-28-protocol-tool-rows.md) cover both
+permission decisions. Signed device verification remains open.
+
 ## Project sync and private previews (2026-12-28)
 
 One Mac can back up a trusted project to a local Hub companion and opt into

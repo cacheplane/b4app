@@ -167,10 +167,10 @@ struct ThreadCommand: AsyncParsableCommand {
     subcommands: [New.self, Import.self, List.self, Show.self, Update.self])
 
   struct New: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(abstract: "Start a new native thread on a connection.")
+    static let configuration = CommandConfiguration(abstract: "Start a new thread on a connection.")
     @OptionGroup var global: GlobalOptions
     @Option(help: "Connection id, label, or kind.") var connection: String?
-    @Option(help: "Working directory for the agent (default: current directory; ignored for B4 routes).")
+    @Option(help: "Working directory for local sessions. B4 and Agent Protocol ignore this option.")
     var cwd: String?
     @Flag(help: "Start with no folder: the app makes one for the thread, which has no environment.")
     var noFolder = false
@@ -180,8 +180,11 @@ struct ThreadCommand: AsyncParsableCommand {
     }
     /// The `thread.create` this command sends to `target`.
     func createParams(for target: Connection) -> ThreadCreate.Params {
-      let directory: String? =
-        target.kind == .b4 || noFolder ? nil : (cwd ?? FileManager.default.currentDirectoryPath)
+      let directory: String?
+      switch target.kind {
+      case .agentProtocol, .b4: directory = nil
+      case .codex, .claude: directory = noFolder ? nil : (cwd ?? FileManager.default.currentDirectoryPath)
+      }
       return ThreadCreate.Params(connectionId: target.id, workingDirectory: directory, title: title)
     }
     func run() async throws {
