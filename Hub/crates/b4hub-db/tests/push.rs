@@ -2133,8 +2133,10 @@ async fn seeing_the_tasks_withdraws_the_notification_once(pool: PgPool) {
 async fn a_seen_time_before_the_failure_keeps_the_notification(pool: PgPool) {
     let w = world(&pool).await;
     with_thread(&w, "Unseen").await;
-    let ended = stamp(&w.app, &w.mac, "0 seconds").await;
+    // The earlier time is read first: `stamp` drops the fraction of a second, so read second it
+    // equals `ended` whenever the clock ticks between the two.
     let before = stamp(&w.app, &w.mac, "-1 second").await;
+    let ended = stamp(&w.app, &w.mac, "0 seconds").await;
     push_batch(
         &w,
         &[task(3, "task-1", "failed", Some("exited"), Some(&ended))],

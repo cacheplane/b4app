@@ -14,6 +14,12 @@ import UIKit
       ?? "\(reads): no row"
   }
 
+  /// Opens the row whose label has `title` in it, as VoiceOver's double tap does.
+  static func press(row title: String) {
+    let rows = elements { isCalled("thread-row", $0) && $0.accessibilityLabel?.contains(title) == true }
+    _ = rows.first { $0.accessibilityActivate() }
+  }
+
   private static func read(_ matches: (NSObject) -> Bool) -> String? {
     reads += 1
     return all(matches).map { "\(reads): " + $0.map(\.name).joined(separator: ", ") }
@@ -21,12 +27,16 @@ import UIKit
 
   /// Nil when nothing matches. More than one element can carry an identifier, and one of them the actions.
   private static func all(_ matches: (NSObject) -> Bool) -> [UIAccessibilityCustomAction]? {
+    let actions = elements(matches).map { $0.accessibilityCustomActions ?? [] }
+    return actions.first { !$0.isEmpty } ?? actions.first
+  }
+
+  private static func elements(_ matches: (NSObject) -> Bool) -> [NSObject] {
     var found: [NSObject] = []
     for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
       for window in scene.windows { collect(&found, matches, in: window, depth: 0) }
     }
-    let actions = found.map { $0.accessibilityCustomActions ?? [] }
-    return actions.first { !$0.isEmpty } ?? actions.first
+    return found
   }
 
   static func run(_ name: String) {

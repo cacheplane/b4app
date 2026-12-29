@@ -94,7 +94,7 @@ private func parse(_ json: String) throws -> ParsedCommand { try parseCommand(Da
       .databaseBackup,
       .databaseRestore, .databaseImportSQLite, .hubJoin, .hubLeave, .environmentCreate, .environmentUpdate,
       .environmentRename, .environmentDelete, .threadMarkRead, .threadStart, .settingsUpdate,
-      .connectionUpdate,
+      .connectionUpdate, .connectionRemove,
       .accountPasskeyFinish, .accountAppleFinish, .accountCompleteProfile, .accountLogout,
       .accountAddPasskeyFinish, .accountRemoveIdentity, .accountRevokeDevice, .accountDelete,
       .accountDismissNotice,

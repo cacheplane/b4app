@@ -92,6 +92,7 @@ private struct TopEdgeDragsWindow: ViewModifier {
     // Popping Background can reset the preferred column to sidebar while the
     // thread remains visible. Only leave its tabs when the list actually appears.
     @State private var sidebarVisible = true
+    @State private var detailStack = DetailStack()
 
     /// Whether the detail column shows: on a compact width (iPhone) only while it is the column showing;
     /// always on a regular width. The selected thread's hold lasts only while it does.
@@ -115,6 +116,7 @@ private struct TopEdgeDragsWindow: ViewModifier {
         // `navigationDestination` in a split view's last column with no stack of its own is ignored.
         NavigationStack {
           detailColumn
+            .background { DetailStackMark(stack: detailStack) }
             .modifier(WorkspaceWindowBackground())
             // Empty detail has no scrolling large-title host; use the thread's inline mode there too.
             .navigationBarTitleDisplayMode(.inline)
@@ -126,11 +128,11 @@ private struct TopEdgeDragsWindow: ViewModifier {
       // `initial` so a request made before this view mounted (a cold launch from a notification tap)
       // still moves the iPhone to the thread column.
       .onChange(of: model.detailRequest, initial: true) { _, count in
-        if count > 0 { compactColumn = .detail }
+        if count > 0 { show(.detail) }
       }
       // The open thread was deleted (here or on another device), or the account ended: the iPhone goes
       // back to the list. A selection cleared for a new thread keeps the detail column, which shows it.
-      .onChange(of: model.sidebarRequest) { compactColumn = .sidebar }
+      .onChange(of: model.sidebarRequest) { show(.sidebar) }
       .onChange(of: detailColumnShown) { _, shown in
         guard !shown else { return }
         model.cancelThreadOpen()
@@ -159,12 +161,27 @@ private struct TopEdgeDragsWindow: ViewModifier {
       }
     }
 
+    /// Shows a column on the iPhone. After Back from the Background page the split view says it prefers the
+    /// list while the thread is still in front. Asked for the list then, it moves nothing, and asked for the
+    /// detail it pushes the column a second time: so the list is reached as by Back, and the detail is there
+    /// already. The model says whether the width is compact: the window's may change during the wait, and this
+    /// view is the one of the time it was asked.
+    private func show(_ column: NavigationSplitViewColumn) {
+      detailStack.settled {
+        guard model.tabsEnabled, compactColumn == .sidebar, detailStack.isInFront else {
+          compactColumn = column
+          return
+        }
+        if column == .sidebar { detailStack.back() }
+      }
+    }
+
     /// The selected thread or the new-thread screen.
     private var detailColumn: some View { ThreadsView(model: model) }
 
     /// Moves the collapsed iPhone to the thread column. A sheet takes its environment from where
     /// `.sheet` is attached, outside the `.environment` above, so each sheet is given it explicitly.
-    private var showDetail: ShowDetail { ShowDetail(column: $compactColumn) }
+    private var showDetail: ShowDetail { ShowDetail(column: $compactColumn, stack: detailStack) }
 
     @Environment(\.openURL) private var openURL
   }
@@ -239,6 +256,15 @@ extension EnvironmentValues {
 struct ShowDetail {
   /// The split view's preferred column; nil where both columns always show.
   var column: Binding<NavigationSplitViewColumn>?
+  #if os(iOS)
+    /// What `WorkspaceShell.show` waits in: a thread chosen while the list slides in is the last word.
+    var stack: DetailStack?
+  #endif
 
-  @MainActor func callAsFunction() { column?.wrappedValue = .detail }
+  @MainActor func callAsFunction() {
+    #if os(iOS)
+      stack?.forget()
+    #endif
+    column?.wrappedValue = .detail
+  }
 }

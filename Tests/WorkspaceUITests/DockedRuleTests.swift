@@ -11,8 +11,12 @@ import Testing
     var id: Int
     var top: CGFloat = 0
     var height: CGFloat
-    /// The first line of what it asks, and its buttons.
-    var words: ClosedRange<CGFloat> { top + 44...top + 62 }
+    /// The accessibility sizes: a heading taller than any room here, and all of what it asks in large lines.
+    var isLarge = false
+    /// What it asks: its first line, or all of it in large text. And its buttons.
+    var words: ClosedRange<CGFloat> {
+      isLarge ? top + 260...top + height - 62 : top + 44...top + 62
+    }
     var buttons: ClosedRange<CGFloat> { top + height - 46...top + height - 16 }
   }
 
@@ -36,8 +40,11 @@ import Testing
       }
       y += 4 + line
       return DockedDrawing(
-        requests: cards.map { .init(id: "\($0.id)", top: $0.top, bottom: $0.top + $0.height) },
-        newError: errorIsNew ? y : nil, height: y + (error ?? 0), room: room, offset: offset)
+        requests: cards.map {
+          .init(id: "\($0.id)", top: $0.top, bottom: $0.top + $0.height, asks: $0.words)
+        },
+        newError: errorIsNew ? y : nil, height: y + (error ?? 0), room: room, offset: offset,
+        isLargeText: cards.contains(where: \.isLarge))
     }
   }
 
@@ -64,11 +71,13 @@ import Testing
     var kinds: [String: Int] = [:]
     var wrong: [String: Int] = [:]
     var first: [String: String] = [:]
-    for _ in 0..<40_000 {
+    for walk in 0..<40_000 {
       var serial = 0
+      let isLarge = walk % 4 == 0
       func card() -> Card {
         serial += 1
-        return Card(id: serial, height: [130, 200, 400].randomElement(using: &random)!)
+        let height: CGFloat = [130, 200, 400].randomElement(using: &random)!
+        return Card(id: serial, height: isLarge ? 260 + height : height, isLarge: isLarge)
       }
       var page = Page()
       page.cards = (0..<Int.random(in: 1...3, using: &random)).map { _ in card() }
@@ -76,8 +85,13 @@ import Testing
       var drawn = page.place()
       var memory = DockedMemory()
       var wordsShown: Set<Int> = []
+      /// A line, or in large text all of them, or a view full but for less than a line.
+      func areSeen(_ card: Card, in view: ClosedRange<CGFloat>) -> Bool {
+        let words = card.words.upperBound - card.words.lowerBound
+        return Self.overlap(card.words, view) > (isLarge ? min(words, page.room) - 18 : 17)
+      }
       func look() {
-        for card in page.cards where Self.overlap(card.words, page.view) > 17 { wordsShown.insert(card.id) }
+        for card in page.cards where areSeen(card, in: page.view) { wordsShown.insert(card.id) }
       }
       look()
       var history: [String] = []
@@ -119,7 +133,7 @@ import Testing
           let to = CGFloat.random(in: 0...max(0, drawn.end), using: &random)
           let passed = min(page.offset, to)...max(page.offset, to) + page.room
           for card in page.cards
-          where Self.overlap(card.words, passed) > 17 || Self.overlap(card.buttons, passed) > 0 {
+          where areSeen(card, in: passed) || Self.overlap(card.buttons, passed) > 0 {
             wordsShown.insert(card.id)
           }
           page.offset = to
@@ -188,6 +202,94 @@ import Testing
       #expect(new.move(after: old, read: []) == nil)
       old = new
     }
+  }
+
+  /// One request, its heading `heading` tall and what it asks under it.
+  private static func drawing(
+    heading: CGFloat, asks: CGFloat = 150, room: CGFloat = 100, offset: CGFloat = 0, isLargeText: Bool = true,
+    list: ClosedRange<CGFloat> = -.infinity ... .infinity, newError: Bool = false
+  ) -> DockedDrawing {
+    let end = 16 + heading + asks + 62
+    return DockedDrawing(
+      requests: [
+        .init(id: "a", top: 16, bottom: end, list: list, asks: 16 + heading...16 + heading + asks)
+      ],
+      newError: newError ? end + 16 : nil, height: end + 16 + (newError ? 40 : 0), room: room, offset: offset,
+      isLargeText: isLargeText)
+  }
+
+  /// A heading that fills the view is not what the request asks. At the accessibility sizes that is in view once it
+  /// is whole there, or fills the view but for the margin; at the others once its first line is.
+  @Test func whatItAsksIsInView() {
+    func asked(
+      _ offset: CGFloat, heading: CGFloat = 200, asks: CGFloat = 150, isLargeText: Bool = true,
+      list: ClosedRange<CGFloat> = -.infinity ... .infinity
+    ) -> Bool {
+      let drawing = Self.drawing(
+        heading: heading, asks: asks, offset: offset, isLargeText: isLargeText, list: list)
+      #expect(drawing.shown == ["a"], "Its card fills the view")
+      return drawing.asked == ["a"]
+    }
+    // Longer than the view: from 216 to 366.
+    for (offset, isInView) in [
+      (0, false), (116, false), (199, false), (200, true), (216, true), (250, true), (282, true),
+      (283, false),
+    ] as [(CGFloat, Bool)] {
+      #expect(asked(offset) == isInView, "At \(offset)")
+    }
+    // It would fit: from 216 to 276. All of it, not a part.
+    #expect(!asked(175, asks: 60))
+    #expect(asked(176, asks: 60) && asked(216, asks: 60))
+    #expect(!asked(217, asks: 60))
+    // The standard sizes: a line of it, and as before from the top of a request with a long command.
+    #expect(!asked(0, isLargeText: false) && !asked(127, isLargeText: false))
+    #expect(asked(128, isLargeText: false))
+    #expect(asked(0, heading: 44, isLargeText: false))
+    // What its own list hides is not in view.
+    #expect(!asked(200, list: 0...210))
+  }
+
+  /// What the scroll does with a new error after the owner has gone through `steps`, each with its room and text.
+  private static func move(
+    after steps: [(offset: CGFloat, room: CGFloat, isLargeText: Bool)],
+    heading: (Bool) -> CGFloat = { $0 ? 200 : 44 }
+  ) -> DockedDrawing.Move? {
+    var memory = DockedMemory()
+    let drawings = steps.map {
+      drawing(
+        heading: heading($0.isLargeText), room: $0.room, offset: $0.offset,
+        isLargeText: $0.isLargeText)
+    }
+    for (old, new) in zip(drawings, drawings.dropFirst()) { _ = memory.move(from: old, to: new) }
+    let last = steps.last!
+    return memory.move(
+      from: drawings.last!,
+      to: drawing(
+        heading: heading(last.isLargeText), room: last.room, offset: last.offset,
+        isLargeText: last.isLargeText, newError: true))
+  }
+
+  /// What a request asks is seen once, and stays seen: back at its heading, in the least room and at another text size.
+  @Test func whatItAskedStaysSeen() {
+    // As far as an error of 40 points under a card of 412 goes, which leaves the card's buttons in view.
+    func error(_ room: CGFloat) -> DockedDrawing.Move { .goes(to: 484 - room) }
+    let itsTop = DockedDrawing.Move.goes(to: 16)
+    #expect(Self.move(after: [(0, 100, true)]) == itsTop, "The heading alone")
+    #expect(Self.move(after: [(0, 100, true), (120, 100, true)]) == itsTop, "With some of it")
+    #expect(Self.move(after: [(0, 100, true), (210, 100, true)]) == error(100), "With a view full of it")
+    #expect(Self.move(after: [(0, 100, true), (210, 100, true), (0, 100, true)]) == error(100), "And back")
+    #expect(
+      Self.move(after: [(0, 240, true), (210, 240, true), (0, 77, true)]) == error(77), "The room shrinks")
+    #expect(Self.move(after: [(0, 240, false), (0, 77, true)]) == error(77), "The text grows")
+    #expect(Self.move(after: [(0, 240, true), (0, 77, true)]) == itsTop, "Neither room shows it")
+  }
+
+  /// Less room brings nothing into view, so nothing moves: the owner may be typing in a field there. More room can.
+  @Test func lessRoomMovesNothing() {
+    let old = Self.drawing(heading: 200, offset: 60)
+    #expect(old.cut(at: 60)?.id == "a" && old.asked.isEmpty)
+    #expect(Self.drawing(heading: 200, room: 77, offset: 60).move(after: old, read: []) == nil)
+    #expect(Self.drawing(heading: 200, room: 240, offset: 60).move(after: old, read: []) == .goes(to: 16))
   }
 
   /// Seen is whole in view, or filling it from its start or from further down: not a heading under another card, and

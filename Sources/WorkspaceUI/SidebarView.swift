@@ -280,7 +280,8 @@ struct SidebarView: View {
       }
       .easesPhoneList(
         list, in: room, linkReady: model.link == .ready,
-        chosen: ListChoices(filter: filter, collapsed: collapsedRaw, hidden: model.dismissedCards)
+        chosen: ListChoices(filter: filter, collapsed: collapsedRaw, hidden: model.dismissedCards),
+        owing: hold.growths
       )
       .environment(\.listPresence, presence)
       .threadAlerts(alerts, model: model)
@@ -500,11 +501,11 @@ struct MoreMenu: View {
   }
 
   @ViewBuilder private var connectionPicker: some View {
-    if model.connections.count > 1 {
+    if model.enabledConnections.count > 1 {
       Divider()
       Picker("Connections", selection: $model.connectionFilter) {
         Text("All connections").tag(String?.none)
-        ForEach(model.connections) { connection in
+        ForEach(model.enabledConnections) { connection in
           Text(connection.label).tag(String?.some(connection.id))
         }
       }

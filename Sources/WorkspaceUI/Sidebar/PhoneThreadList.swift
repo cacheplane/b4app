@@ -150,11 +150,13 @@
     /// cards say: eased, a command set for a wide card would be drawn in it while it is still narrow. The
     /// cards are told of both, for the easing of their heights (`EasedHeight`). A list that Back shows
     /// catches up at once, with what is read only then too, until the owner changes what it shows
-    /// (`chosen`).
+    /// (`chosen`). While the rows move no answer can be pressed, however late they start (`growths`).
     func easesPhoneList(
-      _ shown: PhoneThreadList.Shown, in room: ListRoom, linkReady: Bool, chosen: ListChoices
+      _ shown: PhoneThreadList.Shown, in room: ListRoom, linkReady: Bool, chosen: ListChoices,
+      owing growths: OwedGrowths
     ) -> some View {
-      modifier(PhoneListMotion(shown: shown, room: room, linkReady: linkReady, chosen: chosen))
+      modifier(
+        PhoneListMotion(shown: shown, room: room, linkReady: linkReady, chosen: chosen, growths: growths))
     }
   }
 
@@ -163,8 +165,10 @@
     let room: ListRoom
     let linkReady: Bool
     let chosen: ListChoices
+    let growths: OwedGrowths
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.listPresence) private var presence
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.listCatchUp) private var catchUp
     /// Whether changes animate: off until the connected model's threads have been drawn once.
     @State private var animates = false
@@ -173,7 +177,9 @@
 
     func body(content: Content) -> some View {
       let catchesUp = listMotion.catchesUp(chosen, after: presence, within: catchUp)
-      let animated = animates && !reduceMotion && !catchesUp
+      // A background brief can replace the short fallback while iOS takes its snapshot.
+      // Read the phase in this pass, before SidebarView's onChange records it in presence.
+      let animated = scenePhase == .active && animates && !reduceMotion && !catchesUp
       let _ = listMotion.note(shown.motion.identities, animated: animated)
       content
         .environment(\.listMotion, listMotion)
@@ -182,8 +188,25 @@
         .animation(
           animated ? SidebarMotion.animation(reduceMotion: false) : nil, value: shown.motion
         )
+        .transaction { transaction in
+          if scenePhase != .active {
+            transaction.animation = nil
+            transaction.disablesAnimations = true
+          }
+        }
         .startsAnimating($animates, linkReady: linkReady)
-        .onChange(of: shown.motion.identities) { if animated { listMotion.moved() } }
+        .onChange(of: shown.motion.identities) {
+          guard animated else { return }
+          listMotion.moved()
+          growths.rowsMove = true
+        }
+        .task(id: listMotion.moves) {
+          let move = listMotion.moves
+          await listMotion.settle()
+          // The rows have moved again, which another of these waits for, or the list has gone.
+          if !Task.isCancelled, move == listMotion.moves { growths.rowsMove = false }
+        }
+        .onDisappear { growths.rowsMove = false }
     }
   }
 #endif
