@@ -183,23 +183,31 @@
       let screen = try await HostedScreen.sidebar(model, scale: scale)
       defer { screen.close() }
       let faces = try Self.faces.map { try Face($0, in: screen) }
-      let rest = try faces.map { try $0.drawn(in: screen).fill }
+      // All three fills belong to one frame. Drawing a whole bitmap for each fill and each unused
+      // ink sample held the main actor through other screens' animations.
+      func fills() -> [SidebarPixels.RGB?] {
+        SidebarPixels.rgb(of: screen.window.host, at: faces.map(\.fill))
+      }
+      let rest = try fills().map { try #require($0) }
       #expect(rest.allSatisfy { $0 == SidebarPixels.RGB(LLA.Palette.surfaceRaised, .light) }, "\(rest)")
       var over: [SidebarPixels.RGB] = []
       for (index, face) in faces.enumerated() {
         screen.move(to: CGPoint(x: face.fill.x, y: face.words.midY))
-        try screen.layout("\(face.id) under the pointer") {
-          (try? face.drawn(in: screen).fill != rest[index]) ?? false
+        var sample: [SidebarPixels.RGB?] = []
+        try await screen.until("\(face.id) under the pointer", timeout: .seconds(30)) {
+          sample = fills()
+          return sample[index] != nil && sample[index] != rest[index]
         }
-        over.append(try face.drawn(in: screen).fill)
-        for other in faces where other.id != face.id {
-          #expect(try other.drawn(in: screen).fill == rest[index], "\(other.id) under \(face.id)")
+        over.append(try #require(sample[index]))
+        for other in faces.indices where other != index {
+          #expect(sample[other] == rest[other], "\(faces[other].id) under \(face.id)")
         }
+        await Task.yield()
       }
       #expect(over.allSatisfy { $0 == over[0] && $0.red < rest[0].red }, "\(over)")
       screen.move(to: CGPoint(x: 120, y: 480))
-      try screen.layout("nothing under the pointer") {
-        (try? faces.allSatisfy { try $0.drawn(in: screen).fill == rest[0] }) ?? false
+      try await screen.until("nothing under the pointer", timeout: .seconds(30)) {
+        fills().elementsEqual(rest) { $0 == $1 }
       }
       await model.disconnect()
     }

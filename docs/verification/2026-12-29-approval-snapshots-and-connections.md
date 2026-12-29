@@ -56,8 +56,21 @@ when answered, rose to 441 and returned through intermediate values to 474.
 Both tests passed together seven times locally after the sampling changes.
 
 The hosted reversal then passed. The opening check recorded a 1,320 ms
-pause after 121 ms of a 350 ms movement. The test now records a fresh opening
-at most twice if the sampler loses an entire movement interval during the
-opening. It fails if the final recording also stalls. Both motion checks
-and a regression for the recorded timestamps and uninterrupted controls
-passed locally.
+pause after 121 ms of a 350 ms movement. Repeating the opening on a
+stalled sample still failed in the hosted batch. The same batch locally
+showed a 5,368 ms gap and a preview timeout while the sidebar pointer
+check took 11.95 seconds. The pointer check was drawing full bitmaps for
+each control and measuring ink it never used.
+
+Removed the experimental retries. The pointer test now takes all three
+fills from one bitmap and yields between pointer positions. Both scales
+and the original 30-second deadlines are retained. The unchanged batch
+of 139 tests in ten suites passed twice locally, with the pointer check
+taking 3.91 and 1.73 seconds. The five opt-in capture and menu cases
+stayed off. No test job or scheduling changes.
+
+After integrating the list catch-up change from b593d95d, the iPhone
+17 Pro simulator on iOS 26.5 passed seven tests with zero skips, including
+the inactive approval and the card that grew under another thread.
+The first simulator stalled before running tests. The prebuilt suite
+passed after restarting only that simulator, which was then deleted.
