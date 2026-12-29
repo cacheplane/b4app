@@ -11,6 +11,7 @@
 | Before, the deletion made to arrive 0.7 s late | fails, five tries out of five, with the screens in the order GitHub had |
 | After, the deletion on time, 0.7 s and 4 s late | passes, one launch each, the row pressed during the slide |
 | After, with the app no longer dropping the move to the list when a thread is chosen (`stack?.forget()` taken out), on time and 0.7 s late | fails: "The thread chosen is not in front" |
+| `BackgroundPageTests` on the final code | 27 passed, 0 skipped |
 
 Neither the speed of the window's layers, nor `UIAnimationDragCoefficient`, nor the transition's `transitionDuration` made the slide any longer.
 
