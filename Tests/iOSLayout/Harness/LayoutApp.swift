@@ -518,7 +518,10 @@ struct LayoutApp: App {
           PhoneSignInHooks(
             hasCamera: screen != "sign-in-no-camera", scan: {}, enroll: {}, sheetClosed: {})
         )
-        .preferredColorScheme(ProcessInfo.processInfo.environment["LAYOUT_DARK"] == "1" ? .dark : .light)
+        // Light unless asked, whatever the Simulator's; "system" follows its switch, for a look by hand.
+        .preferredColorScheme(
+          ["1": .dark, "system": nil][ProcessInfo.processInfo.environment["LAYOUT_DARK"] ?? ""] ?? .light
+        )
         .transformEnvironment(\.horizontalSizeClass) { if regularWidth { $0 = .regular } }
         .frame(width: narrow ? 240 : shellWidth)
         .frame(maxWidth: .infinity, alignment: shellWidth == nil ? .leading : .center)
