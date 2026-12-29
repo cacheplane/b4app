@@ -136,6 +136,19 @@ import WorkspaceStorage
     }
   }
 
+  @Test func disconnectFencesPendingPlansAndRetainsLocalHistory() async throws {
+    try await exercise { trial in
+      let request = try await trial.review()
+      let plan = try await trial.service.status(id: request.id)
+      _ = try await trial.service.disconnect(.init(workspaceID: plan.workspaceID))
+      #expect(try await trial.service.list().receipts == [plan])
+      await #expect(throws: WorkspaceError.self) { try await trial.service.submit(request) }
+      try await trial.configure(suffix: "reconnected")
+      await #expect(throws: WorkspaceError.self) { try await trial.service.submit(request) }
+      #expect(await trial.cloud.untouched)
+    }
+  }
+
   @Test func rotatedCredentialsInvalidateTheReview() async throws {
     try await exercise { trial in
       let request = try await trial.review()

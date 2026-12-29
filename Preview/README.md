@@ -24,13 +24,13 @@ python Preview/test/rehearse.py
 ./Hub/scripts/test-db.sh --stop
 ```
 
-The rehearsal starts loopback services, injects test consent, edits a copy
-of Release Team and builds two revisions. It removes the source copy and
-uses a second synthetic Mac session to find and restore the original tree.
-A simulated provider tests lost
-observations, coalescing, replacement and removal. The harness disposes
-of the fixture database and object store. Retire the image after testing.
-The remaining steps describe manual setup for an authorized preview.
+The rehearsal creates a disposable PostgreSQL database, two private versioned
+buckets on loopback and two synthetic Macs for one owner. The first Mac saves
+Release Team and edits a prompt. The second recovers the original source.
+Three isolated builds exercise replacement and an explicit rollback with a
+simulated provider. After removal, the Macs transfer the writer and test a
+restart. The final drill recovers from the loss of both project metadata and
+the source objects. Retire the build image after testing.
 
 ## Start the local services
 
@@ -53,16 +53,17 @@ npm --prefix Preview test
    export B4_PREVIEW_BUCKET=b4-local-preview AWS_REGION=us-east-1
    ```
 
-   With the AWS CLI installed, initialize only this disposable emulator.
+   Initialize the source and recovery buckets once, then audit both.
+   The command refuses existing bucket names and remote endpoints.
 
    ```sh
-   AWS_ACCESS_KEY_ID=local-test AWS_SECRET_ACCESS_KEY=local-test \
-   aws --endpoint-url "$B4_PREVIEW_LOCAL_S3" s3api create-bucket \
-     --bucket "$B4_PREVIEW_BUCKET" --region us-east-1
-   AWS_ACCESS_KEY_ID=local-test AWS_SECRET_ACCESS_KEY=local-test \
-   aws --endpoint-url "$B4_PREVIEW_LOCAL_S3" s3api put-bucket-versioning \
-     --bucket "$B4_PREVIEW_BUCKET" --versioning-configuration Status=Enabled
+   node Preview/local-services.mjs init
+   node Preview/local-services.mjs audit
    ```
+
+   Check for two buckets with versioning and all four public access blocks.
+   Storage reports aggregate read, write, refused and busy counts to stdout.
+   See [disaster recovery](RECOVERY.md) for checkpoint and retention procedures.
 
 2. Give storage and the Rust companion the same fresh
    `B4HUB_PROJECT_STORAGE_TOKEN` (32–4096 printable non-space ASCII characters).
@@ -146,8 +147,42 @@ local credentials, generated stage or runtime workspace. Restore does
 not execute project code, start sync, move the project head or change any
 LangSmith deployment. To sync the copy, enroll it separately and review
 any new preview grant. Device revocation and account deletion are distinct.
-Deleting the original device row or the account cascades to project
-metadata and receipts. Restore copies and clean up previews before deletion.
+Deleting the currently bound device row or the account cascades to project
+metadata and receipts. Keep the old registration until the new Mac has claimed
+the project. Clean up previews before hard deletion.
+
+## Move a project to another Mac
+
+The Hub allows one Mac to upload. Both Macs must be signed into the same
+organization and account. If the first Mac is offline and its session is
+still valid, wait for it or explicitly revoke it. Going offline alone never
+transfers control.
+
+1. On the first Mac, stop sync. Wait until the Hub confirms the pause.
+   Choose **History… → Check writer → Release this Mac…** and approve.
+2. On the second Mac, open **Browse backups → History…**. Restore the latest
+   saved generation to a fresh folder and return to history. Choose
+   **Check writer → Claim on this Mac…** and select the exact restored folder.
+   An edited or older copy is refused. After a lost reply, check the writer
+   again. **Relink restored folder…** can finish a claim before the next save.
+3. Start sync on that folder when ready. Review previews separately. A claim
+   leaves uploads and previews off. Reclaiming on the original Mac cancels a
+   release if no other Mac claimed it first.
+
+In Terminal, set `head`, `saved` and `tree` from each Mac’s own `writer`
+output. Pauses and handoffs advance the head. Only saved generations have files.
+
+```sh
+# First Mac after project-sync stop and the confirmed pause
+agent-workspace project-sync writer "$project_id"
+agent-workspace project-sync handoff "$project_id" release --generation "$head" --tree "$tree"
+
+# Second Mac, using the new head
+agent-workspace project-sync writer "$project_id"
+agent-workspace project-sync restore "$project_id" --generation "$saved" --tree "$tree" --destination "$copy"
+agent-workspace project-sync handoff "$project_id" claim --generation "$head" --tree "$tree" --project "$copy"
+agent-workspace project-sync start --project "$copy"
+```
 
 ## Authorize one worker
 
@@ -176,9 +211,25 @@ and a short UTC deadline.
   "editable": ["src/app/release-notes/index.ts"],
   "expiresAt": "<ISO 8601 UTC timestamp>",
   "maxSubmissions": 1,
-  "maxActiveServers": 2
+  "maxActiveServers": 2,
+  "spend": { "maxCents": 10, "submissionCents": 2, "hourlyCents": 8, "maxMinutes": 15 }
 }
 ```
+
+These example prices are synthetic. Use a conservative ceiling for the
+approved workload including build, runtime and any inference. The worker
+reserves the submission plus each started hour in whole USD cents before
+create. The example reserves 10 cents. Failures and cleanup do not refund it.
+Each project grant has its own total. Changing prices on an existing grant
+or missing historical reservations blocks new work. Inspect and retire old
+servers with their original grant. Use a new reviewed grant for new prices.
+
+The worker attempts to retire a known server at the earlier of the lease
+deadline and grant expiry. Keep the worker running with valid credentials,
+monitor `budget` for overdue and unconfirmed attempts, and check provider
+inventory after outages. These estimates limit admission. Actual costs can
+exceed them, including while the worker is unavailable. Use provider billing
+alerts independently.
 
 The grant permits changes to listed, existing agent entry points only.
 The worker pins the rest of the inventory, graph mapping and trial auth.
@@ -240,6 +291,9 @@ Mac and updating the operator's approval.
   Resolve uncertain operations and remove known unused servers using their
   original grants. Confirmed removal frees capacity. A submission remains
   counted against its grant.
+- At `dependencies-unavailable`, restore the granted model credential or
+  object storage access. The watcher can retry an untouched queued save.
+  For a rollback, retry the same request ID after the dependency recovers.
 - `node Preview/worker.mjs status` shows receipts bound to this grant.
   `ready` means the exact revision serves distinct assistants, both test
   identities agree and anonymous discovery fails.
@@ -249,12 +303,36 @@ Mac and updating the operator's approval.
   mutation, missing ID or `other-grant-pending`, inspect the original receipt
   and provider inventory before authorizing further work. Never blindly retry.
 
+## Roll back a private preview
+
+Check `status` and `budget` first. Use the current settled, preview-enabled
+head and a previously verified source generation in this project and workspace.
+The earlier server may have been removed. Record a fresh lowercase request UUID
+and the original full source digest. The current grant needs capacity and
+budget for one new submission. The one-submission example above cannot also
+fund a rollback.
+
+```sh
+node Preview/worker.mjs rollback "$head" "$source_generation" "$tree" "$request_id"
+node Preview/worker.mjs status
+node Preview/worker.mjs budget
+```
+
+The worker rebuilds the original source, checks its stage digest and verifies
+the replacement before retiring older servers under this grant. The project
+head stays unchanged. The next approved save can still replace the preview.
+Check the rollback row by request UUID. Reuse that UUID for the same request
+after a lost reply. Reconcile uncertain operations before trying new work.
+This command only changes private previews. Published deployments have a
+separate approval and recovery path.
+
 ## Tear down before deleting the account
 
 Stop the worker loop, pause sync and wait for Hub confirmation. Pausing
 leaves saved objects, accepted requests and deployments intact. Reconcile
-outstanding operations, then run `node Preview/worker.mjs remove "$generation"`
-for each confirmed server using its original grant and recorded generation.
+outstanding operations. With each original grant use
+`node Preview/worker.mjs remove "$generation"` for the primary server and
+`node Preview/worker.mjs remove "$request_id"` for **each rollback**.
 Check for `removed` and compare provider inventory with the starting inventory.
 Removal requests deletion of the linked trace project. Check separately for
 remaining companion tracing projects and remove only those attributed to this

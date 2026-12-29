@@ -29,7 +29,7 @@ use url::Url;
 use uuid::Uuid;
 
 use capture::Request;
-use registry::{Plan, Receipt, Scope};
+use registry::{writer, Plan, Receipt, Scope};
 
 #[derive(Clone)]
 struct Service {
@@ -321,6 +321,8 @@ async fn commit(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Pause {
     request_id: Uuid,
+    #[serde(default)]
+    writer_generation: i64,
 }
 
 async fn pause(
@@ -329,7 +331,10 @@ async fn pause(
     ApiJson(pause): ApiJson<Pause>,
 ) -> Result<Json<Receipt>, ApiError> {
     Ok(Json(
-        caller.scope.pause(&service.db, pause.request_id).await?,
+        caller
+            .scope
+            .pause(&service.db, pause.request_id, pause.writer_generation)
+            .await?,
     ))
 }
 
@@ -358,6 +363,9 @@ pub fn router(
         )
         .route("/v1/projects/{project}/pause", post(pause))
         .route("/v1/projects/{project}/status", get(status))
+        .route("/v1/projects/{project}/writer", get(writer::inspect))
+        .route("/v1/projects/{project}/release", post(writer::release))
+        .route("/v1/projects/{project}/claim", post(writer::claim))
         .route("/v1/projects/{project}/history", get(history::list))
         .route(
             "/v1/projects/{project}/revisions/{generation}",

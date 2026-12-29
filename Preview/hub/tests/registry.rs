@@ -188,7 +188,17 @@ impl Test {
     }
 
     async fn check(&self, action: &str, body: &Value, code: u16) -> Value {
-        let (actual, data) = self.send(action, body, &self.device.token, 2).await;
+        self.check_as(&self.device, action, body, code).await
+    }
+
+    async fn check_as(
+        &self,
+        mac: &devices::Enrolled,
+        action: &str,
+        body: &Value,
+        code: u16,
+    ) -> Value {
+        let (actual, data) = self.send(action, body, &mac.token, 2).await;
         assert_eq!(actual, code, "{action}: {data}");
         data
     }
@@ -332,6 +342,303 @@ async fn wrong_writer_stale_registration_and_other_accounts_cannot_use_a_project
 
 fn pause_request() -> Value {
     json!({"requestId": Uuid::new_v4()})
+}
+
+fn handoff(head: &Value) -> Value {
+    json!({
+        "requestId": Uuid::new_v4(),
+        "baseGeneration": head["generation"],
+        "treeSha256": head["treeSha256"],
+    })
+}
+
+#[sqlx::test(migrations = false)]
+async fn release_and_claim_fence_both_writers_and_keep_source_history(pool: PgPool) {
+    let f = Test::new(pool).await;
+    let mac = enroll(&f.admin, &f.app, "fixture", "user", "macos").await;
+    let first = payload(0, true, "one");
+    let head = f.check("commit", &first, 200).await;
+    let mut state = json!({"state":"current", "generation":1, "savedGeneration":1,
+                           "writerGeneration":0, "treeSha256":head["treeSha256"]});
+    assert_eq!(f.check("writer", &Value::Null, 200).await, state);
+    state["state"] = json!("active");
+    assert_eq!(f.check_as(&mac, "writer", &Value::Null, 200).await, state);
+    let release = handoff(&head);
+    f.check_as(&mac, "release", &release, 403).await;
+    f.check_as(&mac, "claim", &release, 409).await;
+    f.check("claim", &release, 409).await;
+    assert_eq!(f.authorized().await, [1]);
+
+    let (released, retry) = tokio::join!(
+        f.check("release", &release, 200),
+        f.check("release", &release, 200)
+    );
+    assert_eq!(released, retry);
+    assert_eq!(
+        released,
+        json!({"generation":2,"treeSha256":head["treeSha256"],"previewState":"disabled"})
+    );
+    state["generation"] = json!(2);
+    state["state"] = json!("released");
+    assert_eq!(f.check("writer", &Value::Null, 200).await, state);
+    assert_eq!(f.check_as(&mac, "writer", &Value::Null, 200).await, state);
+    f.check("pause", &pause_request(), 403).await;
+    f.check("commit", &first, 403).await;
+    f.check("status", &Value::Null, 403).await;
+    assert!(f.authorized().await.is_empty());
+    let claim = handoff(&released);
+    let claimed = f.check_as(&mac, "claim", &claim, 200).await;
+    assert_eq!(
+        claimed,
+        json!({"generation":3,"treeSha256":head["treeSha256"],"previewState":"disabled"})
+    );
+    assert_eq!(f.check_as(&mac, "status", &Value::Null, 200).await, claimed);
+    state["generation"] = json!(3);
+    state["writerGeneration"] = json!(3);
+    state["state"] = json!("current");
+    assert_eq!(f.check_as(&mac, "writer", &Value::Null, 200).await, state);
+    f.check("plan", &metadata(&first), 403).await;
+    f.check("commit", &first, 403).await;
+    f.check("pause", &pause_request(), 403).await;
+    let history = f.check("history", &Value::Null, 200).await;
+    assert_eq!(history["revisions"].as_array().unwrap().len(), 1);
+    assert_eq!(history["revisions"][0]["previewState"], "superseded");
+    f.check("revisions/2", &Value::Null, 404).await;
+    f.check("revisions/3", &Value::Null, 404).await;
+    assert!(f.authorized().await.is_empty());
+    assert_eq!(f.store.puts.load(Ordering::SeqCst), 3);
+    assert_eq!(f.store.gets.load(Ordering::SeqCst), 0);
+
+    let mut next = payload(3, true, "one");
+    next["blobs"] = json!({});
+    f.check_as(&mac, "plan", &metadata(&next), 409).await;
+    f.check_as(&mac, "commit", &next, 409).await;
+    f.check_as(&mac, "pause", &pause_request(), 409).await;
+    next["writerGeneration"] = json!(3);
+    f.check_as(&mac, "plan", &metadata(&next), 200).await;
+    let saved = f.check_as(&mac, "commit", &next, 200).await;
+    assert_eq!(saved["generation"], 4);
+    assert_eq!(f.check("release", &release, 200).await, released);
+    assert_eq!(f.check_as(&mac, "claim", &claim, 200).await, claimed);
+    assert_eq!(f.check_as(&mac, "status", &Value::Null, 200).await, saved);
+    assert_eq!(f.authorized().await, [4]);
+    let pause = json!({"requestId":Uuid::new_v4(),"writerGeneration":3});
+    f.check_as(&mac, "pause", &pause, 200).await;
+    assert!(f.authorized().await.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+async fn handoffs_require_a_saved_head_and_an_admitted_mac(pool: PgPool) {
+    let f = Test::new(pool).await;
+    let first = payload(0, false, "one");
+    let missing =
+        json!({"requestId":Uuid::new_v4(),"baseGeneration":1,"treeSha256":first["treeSha256"]});
+    f.check("writer", &Value::Null, 404).await;
+    f.check("claim", &missing, 404).await;
+    f.check("pause", &pause_request(), 200).await;
+    f.check("writer", &Value::Null, 404).await;
+    f.check("release", &missing, 404).await;
+    let saved = f.check("commit", &payload(1, true, "two"), 200).await;
+    let head = f.check("pause", &pause_request(), 200).await;
+    let release = handoff(&head);
+    assert_eq!(
+        f.check("writer", &Value::Null, 200).await["savedGeneration"],
+        2
+    );
+    f.check("release", &handoff(&saved), 409).await;
+    let mut changed = release.clone();
+    changed["treeSha256"] = first["treeSha256"].clone();
+    f.check("release", &changed, 409).await;
+    changed["treeSha256"] = json!("bogus");
+    f.check("release", &changed, 400).await;
+    changed = release.clone();
+    changed["preview"] = json!(true);
+    f.check("claim", &changed, 400).await;
+
+    let phone = enroll(&f.admin, &f.app, "fixture", "user", "ios").await;
+    let neighbor = enroll(&f.admin, &f.app, "fixture", "other", "macos").await;
+    let outsider = enroll(&f.admin, &f.app, "other", "other", "macos").await;
+    settings::raise_protocol_floor(&f.admin, 2).await.unwrap();
+    for (action, body) in [
+        ("writer", &Value::Null),
+        ("release", &release),
+        ("claim", &release),
+    ] {
+        f.check_as(&phone, action, body, 403).await;
+        f.check_as(&neighbor, action, body, 404).await;
+        f.check_as(&outsider, action, body, 404).await;
+        assert_eq!(f.send(action, body, &f.device.token, 1).await.0, 409);
+    }
+    settings::set_maintenance(&f.admin, Some(&settings::Maintenance::read_only(None)))
+        .await
+        .unwrap();
+    f.check("writer", &Value::Null, 200).await;
+    f.check("release", &release, 503).await;
+    f.check("claim", &release, 503).await;
+    assert_eq!(f.check("status", &Value::Null, 200).await, head);
+}
+
+#[sqlx::test(migrations = false)]
+async fn reclaim_fences_delayed_requests_even_on_the_same_registration(pool: PgPool) {
+    let f = Test::new(pool).await;
+    let mut first = payload(0, true, "one");
+    f.check("commit", &first, 200).await;
+    let mut pause = pause_request();
+    let head = f.check("pause", &pause, 200).await;
+    let release = handoff(&head);
+    for request in [&pause, &first] {
+        let mut reused = release.clone();
+        reused["requestId"] = request["requestId"].clone();
+        f.check("release", &reused, 409).await;
+    }
+    let released = f.check("release", &release, 200).await;
+    f.check("claim", &release, 409).await;
+    let claim = handoff(&released);
+    let claimed = f.check("claim", &claim, 200).await;
+    let mut changed = release.clone();
+    changed["baseGeneration"] = json!(3);
+    f.check("release", &changed, 409).await;
+    f.check("pause", &pause_request(), 409).await;
+    f.check("pause", &pause, 409).await;
+    f.check("commit", &first, 409).await;
+    // Merely refreshing the writer generation cannot revive an old receipt.
+    pause["writerGeneration"] = json!(4);
+    first["writerGeneration"] = json!(4);
+    f.check("commit", &first, 409).await;
+    for request in [&pause, &release, &claim] {
+        let reused = json!({"requestId":request["requestId"], "writerGeneration":4});
+        f.check("pause", &reused, 409).await;
+    }
+    let released_again = f.check("release", &handoff(&claimed), 200).await;
+    let current = f.check("claim", &handoff(&released_again), 200).await;
+    assert_eq!(current["generation"], 6);
+    assert_eq!(f.check("claim", &claim, 200).await, claimed);
+    assert_eq!(f.check("release", &release, 200).await, released);
+    f.check(
+        "pause",
+        &json!({"requestId":Uuid::new_v4(),"writerGeneration":4}),
+        409,
+    )
+    .await;
+    assert_eq!(f.check("status", &Value::Null, 200).await, current);
+    assert_eq!(
+        f.check("writer", &Value::Null, 200).await["writerGeneration"],
+        6
+    );
+    assert!(f.authorized().await.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+async fn only_one_concurrent_claim_wins_and_inflight_upload_is_fenced(pool: PgPool) {
+    let f = Test::new(pool).await;
+    let a = enroll(&f.admin, &f.app, "fixture", "user", "macos").await;
+    let b = enroll(&f.admin, &f.app, "fixture", "user", "macos").await;
+    let head = f.check("commit", &payload(0, true, "one"), 200).await;
+    let mut edit = payload(1, true, "two");
+    let sha = edit["files"][3]["sha256"].as_str().unwrap().to_owned();
+    edit["blobs"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|k, _| *k == sha);
+    f.store.block.store(true, Ordering::SeqCst);
+    let transfer = async {
+        f.store.entered.notified().await;
+        let released = f.check("release", &handoff(&head), 200).await;
+        let claim = handoff(&released);
+        let (x, y) = tokio::join!(
+            f.send("claim", &claim, &a.token, 2),
+            f.send("claim", &claim, &b.token, 2)
+        );
+        let (winner, loser) = match (x.0, y.0) {
+            (200, 409) => (&a, &b),
+            (409, 200) => (&b, &a),
+            _ => panic!("expected exactly one claim"),
+        };
+        assert_eq!(
+            f.check_as(winner, "claim", &claim, 200).await["generation"],
+            3
+        );
+        f.check_as(loser, "claim", &claim, 409).await;
+        f.check_as(loser, "claim", &handoff(&released), 409).await;
+        f.store.release.notify_one();
+    };
+    tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(f.check("commit", &edit, 403), transfer)
+    })
+    .await
+    .unwrap();
+    let state = f.check("writer", &Value::Null, 200).await;
+    assert_eq!(state["generation"], 3);
+    assert_eq!(state["treeSha256"], head["treeSha256"]);
+    assert!(f.authorized().await.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+async fn revoked_registration_can_be_recovered_without_replaying_old_authority(pool: PgPool) {
+    let f = Test::new(pool).await;
+    let mac = enroll(&f.admin, &f.app, "fixture", "user", "macos").await;
+    let head = f.check("commit", &payload(0, true, "one"), 200).await;
+    devices::end_session(&f.app, &f.device.token).await.unwrap();
+    f.check("writer", &Value::Null, 401).await;
+    let status = f.check_as(&mac, "writer", &Value::Null, 200).await;
+    assert_eq!(status["state"], "revoked");
+    let claim = handoff(&head);
+    let claimed = f.check_as(&mac, "claim", &claim, 200).await;
+    assert_eq!(claimed["previewState"], "disabled");
+    assert_eq!(claimed["generation"], 2);
+    // The old device no longer owns the FK. Deleting it preserves the source.
+    sqlx::query("DELETE FROM public.enrollment_codes WHERE org_id=$1")
+        .bind(f.device.org_id)
+        .execute(&f.admin.pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM public.devices WHERE id=$1")
+        .bind(f.device.device_id)
+        .execute(&f.admin.pool)
+        .await
+        .unwrap();
+    f.check_as(&mac, "revisions/1", &Value::Null, 200).await;
+    sqlx::query("UPDATE public.devices SET revision=gen_random_uuid() WHERE id=$1")
+        .bind(mac.device_id)
+        .execute(&f.admin.pool)
+        .await
+        .unwrap();
+    // A replacement registration cannot replay the first claim, even on the
+    // same Mac. It can recover with a fresh confirmation at the new head.
+    f.check_as(&mac, "claim", &claim, 409).await;
+    f.check_as(&mac, "status", &Value::Null, 403).await;
+    assert_eq!(
+        f.check_as(&mac, "writer", &Value::Null, 200).await["state"],
+        "revoked"
+    );
+    f.check_as(&mac, "claim", &handoff(&claimed), 200).await;
+    assert!(f.authorized().await.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+async fn previous_pilot_upgrade_preserves_bound_heads_and_pending_retries(pool: PgPool) {
+    let f = Test::new(pool).await;
+    let first = payload(0, true, "one");
+    let receipt = f.check("commit", &first, 200).await;
+    // Recreate the previous pilot's columns and grants in this test database.
+    sqlx::raw_sql(
+        "ALTER TABLE b4projects.projects DROP COLUMN writer_generation, DROP COLUMN writer_released;
+         ALTER TABLE b4projects.receipts DROP COLUMN handoff, DROP COLUMN actor_id,
+             DROP COLUMN actor_revision, DROP COLUMN actor_token;
+         REVOKE UPDATE (writer_id,writer_revision,writer_token) ON b4projects.projects FROM b4hub_app;",
+    )
+    .execute(&f.admin.pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!("../upgrade-writer.sql"))
+        .execute(&f.admin.pool)
+        .await
+        .unwrap();
+    assert_eq!(f.check("commit", &first, 200).await, receipt);
+    assert_eq!(f.authorized().await, [1]);
+    let released = f.check("release", &handoff(&receipt), 200).await;
+    f.check("claim", &handoff(&released), 200).await;
+    assert!(f.authorized().await.is_empty());
 }
 
 #[sqlx::test(migrations = false)]

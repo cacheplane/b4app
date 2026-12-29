@@ -17,6 +17,8 @@ private actor ProjectStub: ProjectSyncAPI {
   private(set) var statusCalls = 0
   private(set) var pauses = 0
   private(set) var pauseAttempts = [UUID]()
+  private(set) var writerReads = 0
+  private var pauseRefusal: (status: Int, writer: ProjectWriter?)?
   private var pauseReceipts = [UUID: ProjectHead]()
   private var unblock: CheckedContinuation<Void, Never>?
   private var released = false
@@ -73,8 +75,24 @@ private actor ProjectStub: ProjectSyncAPI {
     }
     return head
   }
+  func refusePause(status: Int, writer: ProjectWriter?) {
+    pauseRefusal = (status, writer)
+  }
+  func projectWriter(_ id: UUID) throws -> ProjectWriter {
+    writerReads += 1
+    guard let writer = pauseRefusal?.writer else {
+      throw HubError(
+        kind: "request_error", code: "not_found", message: "private server diagnostics", status: 404)
+    }
+    return writer
+  }
   func pauseProject(_ id: UUID, requestID: UUID) throws -> ProjectHead {
     pauseAttempts.append(requestID)
+    if let pauseRefusal, !released {
+      throw HubError(
+        kind: "request_error", code: "refused", message: "private server diagnostics",
+        status: pauseRefusal.status)
+    }
     if fault == .lostPause && !released, pauseReceipts[requestID] != nil {
       throw HubError(kind: "network", code: "lost", message: "", status: 0)
     }
@@ -353,6 +371,68 @@ struct ProjectWatcherTests {
     _ = try await api.pauseProject(id, requestID: requestID)
     #expect(try await api.projectStatus(id).previewState == "queued")
     await next.shutdown()
+  }
+
+  @Test(arguments: [ProjectWriter.State.released, .active, .current, .revoked])
+  func stopAfterLostHandoffConfirmationRetiresOnlyTheOldWriter(state: ProjectWriter.State) async throws {
+    let f = try SourceFixture()
+    defer { f.close() }
+    let api = ProjectStub(.none)
+    let watcher = try await f.watcher(api)
+    let id = try await watcher.start(.init(project: f.project.path, preview: true)).id
+    try await waitForSync { try await watcher.status().projects.first?.phase == .saved }
+    let tree = try #require(f.journal().read()[id]?.tree)
+    let claimed = state == .current || state == .active
+    let binding = ProjectWriter(
+      state: state, generation: claimed ? 3 : 2, savedGeneration: 1, treeSha256: tree,
+      writerGeneration: claimed ? 3 : 0)
+    await api.refusePause(status: state == .current ? 409 : 403, writer: binding)
+    _ = try await watcher.stop(id)
+    try await waitForSync { try await watcher.status().projects.first?.phase == .stopped }
+    await watcher.shutdown()
+    let stopped = try #require(f.journal().read()[id])
+    #expect(stopped.released == true && stopped.pauseID == nil && stopped.previewState == nil)
+    #expect(stopped.writerGeneration == nil && stopped.generation == 1)
+    #expect(!stopped.message.contains("private server diagnostics"))
+    #expect(await api.pauseAttempts.count == 1)
+    #expect(await api.pauses == 0)
+    let restarted = try await f.watcher(api)
+    await #expect(throws: WorkspaceError.self) {
+      _ = try await restarted.start(.init(project: f.project.path))
+    }
+    if state == .current {
+      _ = try await restarted.handoff(
+        .init(id: id, action: .claim, generation: 3, treeSha256: tree, project: f.project.path))
+      let linked = try #require(f.journal().read()[id])
+      #expect(linked.writerGeneration == 3 && linked.phase == .stopped && !linked.preview)
+    }
+    await restarted.shutdown()
+  }
+
+  @Test(arguments: [false, true])
+  func refusedPauseStillRetriesUnlessWriterChangeIsConfirmed(unavailable: Bool) async throws {
+    let f = try SourceFixture()
+    defer { f.close() }
+    let api = ProjectStub(.none)
+    let watcher = try await f.watcher(api)
+    let id = try await watcher.start(.init(project: f.project.path)).id
+    try await waitForSync { try await watcher.status().projects.first?.phase == .saved }
+    let tree = try #require(f.journal().read()[id]?.tree)
+    let binding = ProjectWriter(
+      state: .current, generation: 1, savedGeneration: 1, treeSha256: tree, writerGeneration: 0)
+    await api.refusePause(status: 409, writer: unavailable ? nil : binding)
+    _ = try await watcher.stop(id)
+    try await waitForSync { await api.writerReads >= 2 }
+    let stopping = try #require(f.journal().read()[id])
+    #expect(stopping.phase == .stopping && stopping.released != true)
+    #expect(!stopping.message.contains("private server diagnostics"))
+    let requestID = try #require(stopping.pauseID)
+    await api.release()
+    try await waitForSync { try await watcher.status().projects.first?.phase == .stopped }
+    #expect(await api.pauseAttempts.allSatisfy { $0 == requestID })
+    #expect(await api.pauses == 1)
+    #expect(try f.journal().read()[id]?.released != true)
+    await watcher.shutdown()
   }
 
   @Test func stopFencesPendingPlanAndSurvivesRestart() async throws {

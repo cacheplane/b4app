@@ -64,13 +64,22 @@ function credential(value) {
   return Buffer.from('Bearer ' + value)
 }
 
-export function storageServer(store, token, restoreToken) {
+// Emit only aggregate counts. No object key, source path, credentials or request bodies.
+export function storageServer(store, token, restoreToken, audit = () => {}) {
+  const totals = { read: 0, write: 0, refused: 0, busy: 0 }
+  function record(event) {
+    totals[event]++
+    audit({ ...totals })
+  }
   const write = credential(token)
   const read = restoreToken === undefined ? null : credential(restoreToken)
   check(restoreToken !== token)
   let active = 0
   const server = createServer(async (req, res) => {
-    if (active >= 8) return res.writeHead(503).end()
+    if (active >= 8) {
+      record('busy')
+      return res.writeHead(503).end()
+    }
     active++
     try {
       res.setHeader('Cache-Control', 'no-store')
@@ -84,6 +93,7 @@ export function storageServer(store, token, restoreToken) {
       if (req.method === 'GET') {
         const bytes = await store.get(key)
         check(bytes.length <= maxBytes && sha(bytes) === parts[3])
+        record('read')
         res.writeHead(200, {
           'Content-Type': 'application/octet-stream',
           'Content-Length': bytes.length,
@@ -94,8 +104,10 @@ export function storageServer(store, token, restoreToken) {
       const data = await bounded(req, maxBytes)
       check(parts[3] === sha(data))
       await store.put(key, data)
+      record('write')
       res.writeHead(204).end()
     } catch {
+      record('refused')
       res.writeHead(400).end()
     } finally {
       active--
@@ -111,6 +123,7 @@ if (import.meta.main) {
       store,
       process.env.B4HUB_PROJECT_STORAGE_TOKEN,
       process.env.B4HUB_PROJECT_RESTORE_TOKEN,
+      (counts) => console.log(JSON.stringify({ storage: counts })),
     ).listen(Number(process.env.B4_PREVIEW_STORAGE_PORT || 8082), '127.0.0.1')
   } catch {
     console.error(

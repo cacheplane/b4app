@@ -67,6 +67,38 @@ public enum DeploymentProfile: String, Codable, Sendable {
   }
 }
 
+/// The coordinator asks for both keys in macOS secure prompts. Neither client handles the values.
+public enum DeploymentConnect: WorkspaceCommand {
+  public struct Params: Codable, Sendable, Equatable {
+    public let workspaceID: UUID?
+    public init(workspaceID: UUID? = nil) { self.workspaceID = workspaceID }
+
+    /// Reject extra fields before opening a system prompt, including attempted key material.
+    public init(from decoder: Decoder) throws {
+      let fields = try JSONValue(from: decoder).objectValue
+      if fields?.isEmpty == true { workspaceID = nil; return }
+      guard fields?.count == 1,
+        let id = fields?["workspaceID"]?.stringValue.flatMap(UUID.init(uuidString:))
+      else { throw WorkspaceError(.protocolInvalid, "Only a workspace UUID is accepted.") }
+      workspaceID = id
+    }
+  }
+  public typealias Result = DeploymentConfigured
+  public static let method = Method.deploymentConnect
+}
+
+public enum DeploymentVerify: WorkspaceCommand {
+  public typealias Params = DeploymentConfigured
+  public typealias Result = DeploymentConfigured
+  public static let method = Method.deploymentVerify
+}
+
+public enum DeploymentDisconnect: WorkspaceCommand {
+  public typealias Params = DeploymentConfigured
+  public typealias Result = DeploymentConfigured
+  public static let method = Method.deploymentDisconnect
+}
+
 /// Local socket only. These values are consumed by the coordinator's Keychain writer.
 public enum DeploymentConfigure: WorkspaceCommand {
   public struct Params: Codable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
@@ -88,6 +120,12 @@ public enum DeploymentConfigure: WorkspaceCommand {
 public struct DeploymentConfigured: Codable, Sendable, Equatable {
   public let workspaceID: UUID
   public init(workspaceID: UUID) { self.workspaceID = workspaceID }
+  public init(from decoder: Decoder) throws {
+    guard let id = try DeploymentConnect.Params(from: decoder).workspaceID else {
+      throw WorkspaceError(.protocolInvalid, "A workspace UUID is required.")
+    }
+    workspaceID = id
+  }
 }
 
 public enum DeploymentPrepare: WorkspaceCommand {
@@ -147,7 +185,12 @@ public enum DeploymentList: WorkspaceCommand {
 }
 public struct DeploymentListing: Codable, Sendable, Equatable {
   public let receipts: [DeploymentReceipt]
-  public init(receipts: [DeploymentReceipt]) { self.receipts = receipts }
+  /// Local profile IDs, including those configured offline. A listing never tests credentials.
+  public let workspaceIDs: [UUID]?
+  public init(receipts: [DeploymentReceipt], workspaceIDs: [UUID]? = nil) {
+    self.receipts = receipts
+    self.workspaceIDs = workspaceIDs
+  }
 }
 
 public enum DeploymentPhase: String, Codable, Sendable, CaseIterable {
@@ -319,6 +362,21 @@ package struct DeploymentRecord: Codable, Sendable, Equatable {
 
 public enum DeploymentFailure {
   public static func describe(_ code: ErrorCode, method: Method) -> String {
+    if method == .deploymentConnect || method == .deploymentVerify || method == .deploymentDisconnect {
+      switch code {
+      case .authRequired: return "The secure prompt was canceled or unavailable. Try again on this Mac."
+      case .credentialRejected:
+        return "Check the LangSmith US key, workspace access and OpenAI key, then connect again."
+      case .notFound: return "No matching workspace. Check the account and LangSmith US workspace."
+      case .identityChanged: return "The workspace changed. Refresh before trying again."
+      case .signedOut: return "Sign in again on this Mac."
+      case .workRunning: return "Finish the current workspace operation before trying again."
+      case .endpointUnavailable: return "Couldn’t confirm access. Check your connection and refresh."
+      case .protocolInvalid: return "LangSmith returned an unexpected workspace or deployment list."
+      case .methodUnknown: return "Update the Mac coordinator to manage workspace connections."
+      default: return "Unable to finish. Check Keychain access and refresh the saved workspaces."
+      }
+    }
     if method == .deploymentPack {
       switch code {
       case .authRequired: return "Packing requires approval on this Mac to run project code."

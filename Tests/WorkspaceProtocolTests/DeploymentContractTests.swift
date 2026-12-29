@@ -8,6 +8,22 @@ struct DeploymentContractTests {
     return try Data(contentsOf: tests.appending(path: "Fixtures/deployments/qualification-\(version).json"))
   }
 
+  @Test func connectionActionsOnlyCarryWorkspaceIDs() throws {
+    let id = UUID()
+    let empty: JSONValue = [:]
+    #expect(try empty.decode(DeploymentConnect.Params.self).workspaceID == nil)
+    #expect(throws: WorkspaceError.self) { try empty.decode(DeploymentVerify.Params.self) }
+    for key in ["apiKey", "modelKey", "token"] {
+      let input: JSONValue = ["workspaceID": .string(id.uuidString), key: "fixture-private-value"]
+      #expect(throws: WorkspaceError.self) { try input.decode(DeploymentConnect.Params.self) }
+      #expect(throws: WorkspaceError.self) { try input.decode(DeploymentVerify.Params.self) }
+      #expect(throws: WorkspaceError.self) { try input.decode(DeploymentDisconnect.Params.self) }
+    }
+    let checked = try JSONValue(encoding: DeploymentConfigured(workspaceID: id))
+    #expect(checked == ["workspaceID": .string(id.uuidString)])
+    #expect(try checked.decode(DeploymentVerify.Params.self).workspaceID == id)
+  }
+
   @Test func inspectionIsTypedAndNeedsNoOperationID() throws {
     let line =
       #"{"protocolVersion":1,"kind":"command","requestId":"r","method":"deployment.inspect","params":{"stage":"/package","report":"/report.json"}}"#

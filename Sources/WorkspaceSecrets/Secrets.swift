@@ -21,6 +21,8 @@ public protocol SecretStore: Sendable {
   func put(_ ref: SecretRef, value: String) async throws
   func read(_ ref: SecretRef) async throws -> String?
   func remove(_ ref: SecretRef) async throws -> Bool
+  /// An explicit disconnect must be retryable until every copy is gone. Missing items are fine.
+  func removeAllCopies(_ ref: SecretRef) async throws
   /// Where values live, for diagnostics; never a value.
   var backend: String { get }
   /// The value this store itself holds for `ref`, with no fallback to another keychain and nothing
@@ -33,6 +35,7 @@ public protocol SecretStore: Sendable {
 
 extension SecretStore {
   public var backend: String { String(describing: Self.self) }
+  public func removeAllCopies(_ ref: SecretRef) async throws { _ = try await remove(ref) }
   public func readHere(_ ref: SecretRef) async throws -> String? { try await read(ref) }
   public func putHere(_ ref: SecretRef, value: String) async throws { try await put(ref, value: value) }
 }
@@ -173,6 +176,15 @@ public struct KeychainSecretStore: SecretStore {
       guard usesDataProtection, accessGroup != nil else { return removed }
       let legacy = (try? delete(ref, dataProtection: false)) ?? false
       return removed || legacy
+    }
+  }
+
+  /// Delete the fallback first so a failed delete can't leave just a legacy copy to migrate back.
+  /// Ordinary callers of remove(_:) retain best-effort cleanup of the login keychain.
+  public func removeAllCopies(_ ref: SecretRef) async throws {
+    try await KeychainCall.run { [self] in
+      if usesDataProtection && accessGroup != nil { _ = try delete(ref, dataProtection: false) }
+      _ = try delete(ref, dataProtection: usesDataProtection)
     }
   }
 

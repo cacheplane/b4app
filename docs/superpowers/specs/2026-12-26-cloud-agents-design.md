@@ -7,6 +7,16 @@ The user should know which files left their Mac, where the agent is running,
 which revision answered and how to recover from a failed attempt. Keep the
 entire first workflow inside the existing Mac app, its CLI and LangSmith.
 
+## Private beta boundaries
+
+A Mac manages workspace access and approved source. The authenticated Hub
+serializes writer transitions. The worker independently checks source,
+deployment scope, the estimated cost reservation and the serving revision.
+The recovery operator can restore a missing project without enabling a writer
+or deployment. [D-400](../../decisions/D-400-private-beta-projects.md) defines
+these boundaries. The rollout target remains a disposable local stack until
+hosted migration and credential management are authorized separately.
+
 ## Baseline and decisions to make
 
 Reviewed the local app at `9f6b0a45` and the later main snapshot `f8c07ce2`.

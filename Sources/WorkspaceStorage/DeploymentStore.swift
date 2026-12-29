@@ -15,6 +15,26 @@ extension WorkspaceDatabase {
     }
   }
 
+  package func deploymentWorkspaces() throws -> [UUID] {
+    try deploymentStore {
+      try read { c in
+        try c.execute(#"SELECT "workspaceID" FROM "deploymentProfiles" ORDER BY "workspaceID""#)
+          .rows.compactMap { $0.text("workspaceID").flatMap(UUID.init(uuidString:)) }
+      }
+    }
+  }
+
+  package func removeDeploymentCredentials(workspaceID: UUID, version: UUID) throws -> Bool {
+    try deploymentStore {
+      try write { c in
+        try c.execute(
+          #"DELETE FROM "deploymentProfiles" WHERE "workspaceID" = $1 AND "credentialVersion" = $2"#,
+          [workspaceID.uuidString, version.uuidString]
+        ).affected == 1
+      }
+    }
+  }
+
   package func deploymentCredentialVersions() throws -> [UUID] {
     try deploymentStore {
       try read { c in

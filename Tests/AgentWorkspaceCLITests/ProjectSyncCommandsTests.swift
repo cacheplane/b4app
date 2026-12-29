@@ -6,6 +6,19 @@ import WorkspaceProtocol
 @testable import AgentWorkspaceCLI
 
 struct ProjectSyncCommandsTests {
+  @Test func transferPinsTheReviewedHeadAndRequiresAFolderOnlyForClaim() throws {
+    let id = UUID()
+    let base = ["project-sync", "handoff", id.uuidString]
+    let args = ["--generation", "6", "--tree", String(repeating: "a", count: 64), "--json"]
+    let claim = base + ["claim"] + args
+    let folder = ["--project", "/work/agent"]
+    let parsed = try #require(AgentWorkspace.parseAsRoot(claim + folder) as? ProjectSyncCommand.Handoff)
+    #expect(parsed.params.id == id && parsed.params.generation == 6 && parsed.global.json)
+    #expect(parsed.params.project == "/work/agent" && parsed.params.action == .claim)
+    #expect(throws: (any Error).self) { try AgentWorkspace.parseAsRoot(claim) }
+    #expect(throws: (any Error).self) { try AgentWorkspace.parseAsRoot(base + ["release"] + args + folder) }
+    #expect(throws: (any Error).self) { try AgentWorkspace.parseAsRoot(base + ["take"] + args) }
+  }
   @Test func automaticPreviewsAreOptionalAndCommandsHaveNoCredentialParameters() throws {
     let args = ["project-sync", "start", "--project", "my-project"]
     let backup = try #require(AgentWorkspace.parseAsRoot(args) as? ProjectSyncCommand.Start)

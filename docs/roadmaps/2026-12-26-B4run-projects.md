@@ -26,6 +26,23 @@ another submission.
 | G4 | Opt into automatic private previews. | A burst creates bounded work with test-only privileges. A failed preview leaves the published deployment alone. |
 | G5 | Trust repeat deployments. | Verify update and recovery limits, deletion, cost controls, signed builds and unaided repeat use. |
 
+## 28 December 2026 · Local private beta
+
+[Decision D-400](../decisions/D-400-private-beta-projects.md) ·
+[Verification](../verification/2026-12-28-private-beta-projects.md)
+
+| P0 workstream | Local implementation | Remaining hosted or device gate |
+| --- | --- | --- |
+| Connect | [Choose a workspace](../langsmith-deployment.md#2-configure-this-mac) in a secure Mac prompt, check read access, replace or forget keys. The CLI uses the same coordinator. | Check a signed build with a real dedicated account and no operator assistance. |
+| Transfer | [Move writing to a second Mac](../../Preview/README.md#move-a-project-to-another-mac) after a confirmed pause or revocation. Check the exact tree and resume separately. | Exercise real device loss, sign-out, access revocation and offline edits on two physical Macs. |
+| Preview | [Roll back](../../Preview/README.md#roll-back-a-private-preview) a private preview using a verified source, request ID, reserved cost estimate and retirement deadline. | Validate prices and alerts against billing. Verify provider rollback and explicit promotion independently of source sync. |
+| Services | [Checkpoint and recover](../../Preview/RECOVERY.md) project records and source objects using separate versioned buckets. Fence restored writers and verify retained deployment records. | Isolate roles, vault and worker on separate infrastructure. Drill disaster recovery, retention and account deletion before hosted rollout. |
+
+No recurring worker permission follows from a Mac connection. The product keeps
+the last local source copy, server backup and serving preview separate.
+The single writer must be awake to notice edits. iOS status remains G2.
+Independent runners and deployment while the Mac sleeps stay deferred.
+
 ## 28 December 2026 · Private beta work
 
 The [local recovery workflow](../../Preview/README.md#recover-a-saved-project)
