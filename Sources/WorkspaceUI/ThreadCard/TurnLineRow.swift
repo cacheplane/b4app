@@ -77,17 +77,25 @@ struct PlanStepRow: View {
   }
 }
 
-/// A step's mark, in the card and under an opened line.
+/// A step's mark, in the card and under an opened line. One gives way to the next where it stands.
 struct CardMarkView: View {
   let mark: WorkCard.Mark
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
-    switch mark {
-    case .todo: Circle().fill(LLA.Color.ghost).frame(width: 3, height: 3)
-    case .step(let drawing): StepMarkView(drawing)
-    case .asks(let state): ThreadMark(state: state, acknowledged: true)
-    case .problem: StepMarkView(.bang)
+    ZStack {
+      switch mark {
+      case .todo: Circle().fill(LLA.Color.ghost).frame(width: 3, height: 3)
+      case .step(.check) where reduceMotion: StepMarkView(.check)
+      case .step(.working), .step(.check):
+        RingToTick(progress: mark == .step(.check) ? 1 : 0)
+          .animation(.smooth(duration: CardMotion.move), value: mark)
+      case .step(let drawing): StepMarkView(drawing)
+      case .asks(let state): ThreadMark(state: state, acknowledged: true)
+      case .problem: StepMarkView(.bang)
+      }
     }
+    .animation(CardMotion.fading, value: mark)
   }
 }
 
@@ -148,8 +156,10 @@ struct CardStepRow<Mark: View>: View {
       #if os(macOS)
         .onHover { hovering = $0 }
       #endif
+      // It may become one that opens while the card moves: it is never drawn as both.
+      .transition(.identity)
     } else {
-      content.accessibilityElement(children: .ignore)
+      content.accessibilityElement(children: .ignore).transition(.identity)
     }
   }
 
@@ -160,6 +170,8 @@ struct CardStepRow<Mark: View>: View {
         Text(text)
           .font(weight == .current ? LLAFont.rowStrong : LLAFont.rowMedium)
           .foregroundStyle(weight != .muted || hovering || open ? LLA.Color.ink : LLA.Color.muted)
+          .contentTransition(.identity)
+          .animation(CardMotion.fading, value: weight)
           .lineLimit(isWhole ? nil : weight == .current ? 2 : 1)
           .truncationMode(.tail)
           .fixedSize(horizontal: false, vertical: true)

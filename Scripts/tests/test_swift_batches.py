@@ -65,6 +65,7 @@ case "$*" in *"$FAIL_ON"*) exit 1;; esac
             self.assertEqual(batches('WorkspaceUITests.MirrorModelTests/aCatchUpAfterAMacRelinkResumesTheText()'), [1])
             self.assertEqual(batches('WorkspaceUITests.MirrorModelTests/aDeltaDoesNotReassignTheOpenThreadsDetail()'), [1])
             self.assertEqual(batches('WorkspaceUITests.SidebarActionsTests/newThreadDimsUnderAPressAsATileDoes(_:)'), [1])
+            self.assertEqual(batches('WorkspaceUITests.ThreadCardViewTests/aTurnsEndMovesTheReplyOnce()'), [1])
             self.assertEqual(batches('WorkspaceUITests.PhoneListViewsTests/aCoveredListDoesNotFollowTheSelection(_:)'), [2])
             self.assertEqual(batches('WorkspaceUITests.WorkspaceModelTests/other()'), [2])
             self.assertEqual(batches('WorkspaceMirrorTests.StoreTests/other()'), [2])

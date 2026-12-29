@@ -74,9 +74,14 @@ public enum ProtocolProjectionPosition: Sendable {
 }
 
 /// One canonical standard message image. Its established role and raw message ID do not change
-/// with content kind or Run continuation. Tool facts remain private; tool presentation is deferred.
+/// with content kind or Run continuation. Tool inputs, results and raw activity stay private.
 public struct ProtocolProjectionPresentation: Sendable {
-  public enum Content: Sendable { case text(String), unknown }
+  public enum ToolStatus: String, Sendable { case completed, failed, declined, stopped, inProgress }
+  public enum Content: Sendable {
+    case text(String)
+    case tool(name: String, status: ToolStatus?)
+    case unknown
+  }
   public let nativeItemId: String
   public let role: DisplayItemRole
   public let content: Content
@@ -538,9 +543,14 @@ enum ProjectionStore {
       try text(item.nativeItemId)
       guard itemIds.insert(Data(item.nativeItemId.utf8)).inserted, coverage.channels.contains("messages")
       else { throw failure() }
-      if case .text(let body) = item.content {
+      switch item.content {
+      case .text(let body):
         guard item.role == .user || item.role == .assistant else { throw failure() }
         try text(body, empty: true)
+      case .tool(let name, _):
+        guard item.role == .tool else { throw failure() }
+        try text(name)
+      case .unknown: break
       }
     }
   }
@@ -620,6 +630,8 @@ enum ProjectionStore {
     switch (lhs.content, rhs.content) {
     case (.unknown, .unknown): return true
     case (.text(let lhs), .text(let rhs)): return equal(lhs, rhs)
+    case (.tool(let name, let status), .tool(let other, let outcome)):
+      return equal(name, other) && status == outcome
     default: return false
     }
   }
@@ -657,6 +669,10 @@ enum ProjectionStore {
     case .text(let text):
       content = ["text": .string(text)]
       type = item.role == .user ? "userMessage" : "agentMessage"
+    case .tool(let name, let status):
+      content = ["name": .string(name)]
+      if let status { content["status"] = .string(status.rawValue) }
+      type = "toolCall"
     case .unknown: content = ["text": "Unsupported protocol content."]; type = "unknown"
     }
     if item.partial { content["partial"] = true }

@@ -3,7 +3,10 @@ import WorkspaceProtocol
 
 /// What the Mac's card says of the thread's latest turn while it is at work: the turn's plan, a step a line,
 /// and under the current one what it is doing now. No SwiftUI: `ThreadCardView` only draws it.
-struct WorkCard: Equatable, Sendable {
+struct WorkCard: Equatable, Sendable, Identifiable {
+  /// A thread has one, whatever it shows.
+  var id: String { "card" }
+
   enum Mark: Equatable, Sendable {
     /// A step to come.
     case todo
@@ -57,6 +60,14 @@ struct WorkCard: Equatable, Sendable {
     var startedAt: String? = nil
     /// How long it took: a command that is over, where nothing else is known to run.
     var seconds: Int? = nil
+
+    /// It waits until what is up has been up for a moment (`CardMotion.commandStays`): the next of several quick
+    /// commands. A word about the turn itself does not wait.
+    func waits(for shown: Doing) -> Bool {
+      shown.startedAt != nil && text != shown.text && (startedAt != nil || text == Self.working)
+    }
+
+    static let working = "Working"
   }
 
   enum Row: Equatable, Sendable, Identifiable {
@@ -80,6 +91,11 @@ struct WorkCard: Equatable, Sendable {
       case .problem(let problem): return "problem-\(problem.kind.rawValue)"
       }
     }
+
+    var isDoing: Bool { if case .doing = self { true } else { false } }
+
+    /// "" for a row that asks nothing.
+    var requestId: String { if case .request(let request) = self { request.id } else { "" } }
   }
 
   /// Nil while a message is on its way and has no turn yet.
@@ -337,6 +353,18 @@ private struct Builder {
 
   /// The turn itself goes on: not only agents it started, and its state is known.
   private var runs: Bool { DenseTranscript.runningStatuses.contains(turn.status) }
+  /// It has just ended, and its card stands still for a moment.
+  private var settles: Bool {
+    turn.status == .terminal && !DenseTranscript.hasOpenWork(turn) && problem == nil
+  }
+  /// How it ended, where that is more than its plan says.
+  private var ending: WorkCard.Mark? {
+    switch turn.outcome {
+    case .failed?: return .problem
+    case .cancelled?: return .step(.bar)
+    default: return nil
+    }
+  }
 
   /// Without a plan, the turn itself has a row to say how it is, or what stopped it: not once only its agents
   /// go on.
@@ -411,6 +439,7 @@ private struct Builder {
           place: "Step \(index + 1) of \(plan.steps.count)")
         let isAsked = step.id == place
         if isAsked, let asked { (row.mark, row.weight, row.note) = (asked.mark, .current, asked.note) }
+        if isCurrent, settles, let ending { row.mark = ending }
         if isCurrent, let problem {
           (row.weight, row.mark) = (.current, problem.kind == .lostContact ? row.mark : .problem)
         }
@@ -431,7 +460,9 @@ private struct Builder {
       let isKnown = turn.status != .reconciling
       var step = WorkCard.Step(
         id: WorkCard.soleId, text: isKnown ? "Working" : "Outcome unknown",
-        mark: isKnown ? waits ? .asks(.reply) : .step(.working) : .step(.unknownRing), weight: .current,
+        mark: isKnown
+          ? waits ? .asks(.reply) : settles ? ending ?? .step(.check) : .step(.working) : .step(.unknownRing),
+        weight: .current,
         canOpen: !work.isEmpty)
       if let asked, step.id == place {
         // Its request says more than "Working".
@@ -497,7 +528,7 @@ private struct Builder {
   /// The step the work is in now: the one in progress (the last, as `TaskList.currentStep` has it), else the
   /// last one that is done, else the first. None once only agents still work.
   private func current(in plan: TurnPlan) -> Int? {
-    if turn.status == .reconciling || turn.status == .terminal && problem != nil {
+    if turn.status == .reconciling || turn.status == .terminal && problem != nil || settles {
       return plan.steps.lastIndex { $0.mark == .unknown || $0.mark == .unfinished }
         ?? plan.steps.lastIndex { $0.mark == .done } ?? 0
     }
@@ -521,6 +552,10 @@ private struct Builder {
   /// The row under the current step.
   private func doing(under id: String, waits: Bool) -> WorkCard.Doing? {
     if turn.status == .stopping { return word("Stopping", under: id) }
+    // Its words go and their line stays, so nothing moves.
+    if settles {
+      return plan != nil || items.contains(where: DenseTranscript.isCountedStep) ? word("", under: id) : nil
+    }
     guard runs else { return nil }
     if let retrying { return word(retrying, under: id) }
     if let command = command(in: items) {
@@ -529,7 +564,7 @@ private struct Builder {
       return doing
     }
     if waits { return word("Waiting for you", under: id) }
-    if plan != nil { return word("Working", under: id) }
+    if plan != nil { return word(WorkCard.Doing.working, under: id) }
     // "Working" is already said: the last command stays, with the time it took.
     guard let last = items.last(where: { DenseTranscript.isCountedStep($0) && !isAgent($0) }) else {
       return nil

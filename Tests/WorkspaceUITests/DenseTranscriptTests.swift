@@ -6,6 +6,16 @@ import WorkspaceProtocol
 
 /// What a thread draws, decided without SwiftUI.
 @Suite struct DenseTranscriptTests {
+  @Test func cachedUnsupportedToolHasAReadableTitle() {
+    let old = item("protocol.v1.legacy", role: .tool, type: "unknown")
+    #expect(DenseTranscript.title(of: old) == "Tool")
+    let updated = item(
+      old.id, role: .tool, type: "toolCall", status: "declined", payload: ["name": "fixture_guarded"])
+    let row = DenseTranscript.stepRow(updated, in: .terminal)
+    #expect(row.title == "fixture_guarded")
+    #expect(row.mark == .declined)
+  }
+
   // MARK: fixtures
 
   /// When every fixture turn and item was made: an ended turn of them took "1s".
