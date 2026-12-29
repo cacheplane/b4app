@@ -122,6 +122,15 @@
       scroll.reflectScrolledClipView(scroll.contentView)
     }
 
+    /// The reader scrolls the conversation down as far as it goes.
+    private func goToEnd(_ screen: HostedScreen) {
+      guard let scroll = conversation(screen) else { return }
+      var bounds = scroll.contentView.bounds
+      bounds.origin.y += 10_000
+      scroll.contentView.setBoundsOrigin(scroll.contentView.constrainBoundsRect(bounds).origin)
+      scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
     /// More than fits over the card.
     private static let long = [
       F.user("u0", turn: "t0"),
@@ -319,12 +328,12 @@
         ["said": text(screen, "Now the tests"), "card": frame(screen, "thread-card")].compactMapValues { $0 }
       }
       #expect(seen.last?["card"] == nil && seen.allSatisfy { $0["said"] != nil } && !screen.has("turn-line"))
-      // Up a little and down again, until a frame was drawn between the two.
-      for _ in 0..<20 where !screen.has("turn-line") {
+      // Up a little, then down as far as it goes, until a frame was drawn between the two.
+      for _ in 0..<20 where !screen.has("turn-line") || screen.has("jump-to-latest") {
         goBack(screen, by: 40)
         try await Task.sleep(for: .milliseconds(200))
         screen.window.host.layoutSubtreeIfNeeded()
-        goBack(screen, by: -40)
+        goToEnd(screen)
         try await Task.sleep(for: .milliseconds(200))
         screen.window.host.layoutSubtreeIfNeeded()
       }
