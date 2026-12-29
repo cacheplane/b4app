@@ -27,9 +27,9 @@ let mutedShade: UInt8 = 160
   return Double(count) / Double(image.width * image.height)
 }
 
-/// Where a light card is drawn inside `rect`, in points: the white in it, with the one-pixel hairline
-/// around that. A list gives a row's only element the whole row's frame, so a card's own is read here.
-@MainActor func drawnCard(_ screenshot: XCUIScreenshot, in rect: CGRect) -> CGRect {
+/// Where a light card is drawn inside `rect`, in points: the white in it, with the line around that, which is one
+/// pixel wide at rest and 1 pt while the card is lit. A list gives a row's only element the whole row's frame, so a card's own is read here.
+@MainActor func drawnCard(_ screenshot: XCUIScreenshot, in rect: CGRect, lit: Bool = false) -> CGRect {
   let part = cropped(screenshot, to: rect)
   guard let image = part.cgImage, let pixels = rgbaPixels(image) else { return .null }
   var box = CGRect.null
@@ -42,14 +42,15 @@ let mutedShade: UInt8 = 160
     box = box.union(CGRect(x: first, y: y, width: last - first + 1, height: 1))
   }
   guard !box.isNull else { return .null }
-  return box.insetBy(dx: -1, dy: -1)
+  let line = lit ? part.scale : 1
+  return box.insetBy(dx: -line, dy: -line)
     .applying(CGAffineTransform(scaleX: 1 / part.scale, y: 1 / part.scale))
     .offsetBy(dx: rect.minX, dy: rect.minY)
 }
 
 /// The first stretch of bare page down `rect` with something drawn on both sides of it, in points: from
 /// the bottom of a light card to the top of what follows. Nil when they touch or overlap. Drawn is a
-/// card's white and dark text; a card's soft shadow is page.
+/// card's white and dark text; a card's line, its light and its soft shadow are page.
 @MainActor func drawnGap(_ screenshot: XCUIScreenshot, in rect: CGRect) -> ClosedRange<CGFloat>? {
   let part = cropped(screenshot, to: rect)
   guard let image = part.cgImage, let pixels = rgbaPixels(image) else { return nil }

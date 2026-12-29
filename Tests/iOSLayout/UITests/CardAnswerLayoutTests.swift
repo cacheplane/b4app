@@ -192,7 +192,7 @@ final class CardAnswerLayoutTests: XCTestCase {
     XCTAssertTrue(label.contains("in /Users/dev/app"), label)
     let allow = button(app, "Allow once").frame
     let deny = button(app, "Deny").frame
-    let card = drawnCard(screen, in: card(app, Self.approve).frame)
+    let card = drawnCard(screen, in: card(app, Self.approve).frame, lit: true)
     XCTAssertEqual(buttons(app).count, 2)
     XCTAssertEqual(allow.height, 44, accuracy: 0.5)
     XCTAssertEqual(deny.height, 44, accuracy: 0.5)
@@ -420,8 +420,8 @@ final class CardAnswerLayoutTests: XCTestCase {
     XCTAssertEqual(buttons(app).count, 2)
     // A row measured with the cards still set for the old width would keep that height.
     let screen = app.screenshot()
-    let approval = drawnCard(screen, in: card(app, Self.approve).frame)
-    let question = drawnCard(screen, in: card(app, Self.ask).frame)
+    let approval = drawnCard(screen, in: card(app, Self.approve).frame, lit: true)
+    let question = drawnCard(screen, in: card(app, Self.ask).frame, lit: true)
     XCTAssertEqual(question.minY - approval.maxY, 10, accuracy: 1, "Two cards are 10 pt apart")
     XCTAssertEqual(motion(app, after: mark).heights.count, 2, "A new width gives a card its height at once")
     let after = Array(changes(app).dropFirst(before))

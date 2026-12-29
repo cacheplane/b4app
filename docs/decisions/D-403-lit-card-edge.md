@@ -1,0 +1,9 @@
+## 2026-12-28 (a card that waits is lit from above)
+
+- **D-403 A card that waits for the owner has a thin coloured line lit from above, with a little light around it (amends D-036, D-341, D-347 and D-393).** The owner picked it on 2026-12-28 from mockups that began with the Polaris design file, and asked that the cards themselves stay plain. The design is `docs/superpowers/specs/2026-12-28-lit-edge-design.md`.
+  - **What changed:** the ink attention line and shadow of the thread list's cards, on the Mac and the phone, and the dark outline of the Mac thread's card. Fill, corners, padding and words are as they were. A plain row's arrival trace stays ink.
+  - **Two colours, four tokens** (`edgeAsks…`, `edgeFailed…`): blue where a thread asks, red where it failed. D-036 kept colour for states; this is one, and the mark and the words still say it without colour. In the thread's card a restart is blue, since nothing has failed; lost contact, signed out and a missing folder are red.
+  - **Light falls from above:** the line is whole at the top, 38% halfway and 14% at the bottom, with a brighter light on the top edge a quarter of the way across. The spill is the same colour blurred behind the card.
+  - **The times are as they were** (the slide, two laps, the breath from 8 s, the release), but for one: the line of a card that laps now comes up with the spill as the laps end, rather than under them.
+  - **The light stays off its neighbours.** It reaches 12 pt at the sides and top of a Mac card and 6 below, and an earlier item is drawn over a later one. On the phone it stays within the 10 pt gap, since which row of a `List` is drawn over the other is the system's to say. The thread's card keeps it within 8 pt above and below, clear of the reply and the field.
+  - **Increase Contrast** draws the line whole all the way round, with no spill and no pale light over it; **Reduce Transparency** draws no spill; Reduce Motion is as before.
