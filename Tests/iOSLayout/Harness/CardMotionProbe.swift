@@ -10,7 +10,8 @@ import UIKit
   /// card's top and bottom in the window, from the top down.
   private(set) var log: [String] = []
   // Read on demand so acknowledging the fixture change cannot itself redraw the list.
-  var publishedGrowths = 0
+  /// How many longer asks the phone's row has, which is later than when the Mac sent them.
+  var arrivedGrowths = 0
   private var link: CADisplayLink?
   private var frames: [CFTimeInterval] = []
   private var last: [ClosedRange<CGFloat>] = []
@@ -153,7 +154,7 @@ struct CardMotionMark: UIViewRepresentable {
       return Mark("fixture.list-shown") { FirstRows.shownAt.map { "\(Int($0 * 1000))" } ?? "" }
     }
     if growthCount {
-      return Mark("fixture.growth-count") { [probe] in String(probe.publishedGrowths) }
+      return Mark("fixture.growth-count") { [probe] in String(probe.arrivedGrowths) }
     }
     probe.start()
     return Mark("fixture.card-motion") { [probe] in probe.log.joined(separator: "\n") }

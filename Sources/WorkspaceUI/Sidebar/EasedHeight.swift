@@ -239,6 +239,9 @@ import SwiftUI
     @Entry var listMotion: ListMotion?
     /// The room the phone's list has now.
     @Entry var listRoom: ListRoom?
+    /// How long after Back the phone's list catches up without easing. Only the layout harness sets it: a
+    /// slow Mac draws what the list missed later than half a second after Back.
+    @Entry var listCatchUp: TimeInterval = ListMotion.duration
   }
 #endif
 
@@ -261,11 +264,14 @@ import SwiftUI
   @ObservationIgnored private var changedAfter: Date?
 
   /// Whether what the list draws now is only what it had missed under a thread: for a moment after Back,
-  /// until the owner chooses to see something else.
-  func catchesUp(_ choices: ListChoices, after presence: ListPresence, now: Date = .now) -> Bool {
+  /// `time`, until the owner chooses to see something else.
+  func catchesUp(
+    _ choices: ListChoices, after presence: ListPresence, within time: TimeInterval = ListMotion.duration,
+    now: Date = .now
+  ) -> Bool {
     if let chosen, chosen != choices { changedAfter = presence.uncoveredAt }
     chosen = choices
-    return presence.uncovered(within: Self.duration, now: now) && changedAfter != presence.uncoveredAt
+    return presence.uncovered(within: time, now: now) && changedAfter != presence.uncoveredAt
   }
 
   /// Notes the items the list draws, by identity and in order, and whether a change animates.
