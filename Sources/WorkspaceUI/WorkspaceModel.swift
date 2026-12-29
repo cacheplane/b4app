@@ -2896,6 +2896,7 @@ public final class WorkspaceModel {
   /// hold message text), or timer of it may stay, or write into the next account's store.
   func forgetWorkspace() {
     #if os(macOS)
+      HostedCodeReference.eraseAll(for: self)
       importBrowser?.close()
     #endif
     stopThreadOpen()

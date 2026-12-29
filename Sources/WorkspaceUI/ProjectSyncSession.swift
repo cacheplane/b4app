@@ -108,8 +108,11 @@
         && projects.contains(project) && project.treeSha256 != nil && project.generation > 0
     }
 
-    /// Keep the credential in the presenting sheet alone. A stale request never displays a code.
-    func issuePhoneCode(_ project: ProjectSyncReceipt) async -> HostedPhoneCode? {
+    @ObservationIgnored private weak var issuedPhoneCode: HostedCodeReference?
+
+    /// Only return a disposable reference to the sheet. Never retain a credential on the session.
+    func issuePhoneCode(_ project: ProjectSyncReceipt) async -> HostedCodeReference? {
+      issuedPhoneCode?.erase()
       guard !working, !Task.isCancelled, canShowPhoneCode(project),
         let issue = model.hostedPhoneCode, let accountID = model.accountStatus?.account?.id
       else { return nil }
@@ -119,7 +122,10 @@
         canShowPhoneCode(project), accountID == model.accountStatus?.account?.id,
         answer.isValid(at: Date())
       else { return nil }
-      return answer
+      let reference = HostedCodeReference(
+        answer.code, expiresAt: Date(timeIntervalSince1970: Double(answer.expiresAt)), owner: model)
+      issuedPhoneCode = reference
+      return reference
     }
 
     func browse(more: Bool = false) async {
@@ -293,6 +299,7 @@
     }
 
     func close() {
+      issuedPhoneCode?.erase()
       closed = true
       projects = []
       backups = nil

@@ -51,13 +51,45 @@
         siteDomain: "hosted.invalid", appleSignIn: false, badge: nil, enrollmentOnly: true,
         hostedOrigin: origin)
       #expect(!session.canShowPhoneCode(receipt(.watching)))
-      #expect(await session.issuePhoneCode(saved)?.code == text)
+      let initial = try #require(await session.issuePhoneCode(saved))
+      #expect(initial.read() == text)
       #expect(QRCode.image(for: text) != nil && transport.recorded(.hubPair).isEmpty)
+      // A failed replacement must not leave the prior capability available, even to retained views.
+      let issue = model.hostedPhoneCode
+      model.hostedPhoneCode = { _, _ in throw CancellationError() }
+      #expect(await session.issuePhoneCode(saved) == nil)
+      #expect(initial.read() == nil)
+      model.hostedPhoneCode = issue
+      let active = try #require(await session.issuePhoneCode(saved))
       model.applyAccountStatus(.init(state: .signedOut))
+      #expect(active.read() == nil)
       #expect(await session.issuePhoneCode(saved) == nil)
       session.close()
       #expect(!session.canShowPhoneCode(saved))
       await model.disconnect()
+    }
+
+    @Test func hostedCodeReferencesAreOpaqueExpiringAndIsolatedByPresentation() {
+      let expiry = Date().addingTimeInterval(600)
+      let owner = NSObject()
+      let other = NSObject()
+      let entered = "BCDF2345"
+      let invite = HostedCodeReference(entered, expiresAt: expiry, owner: owner)
+      let dismissed = HostedCodeReference(entered, expiresAt: expiry, owner: owner)
+      let active = HostedCodeReference(entered, expiresAt: expiry, owner: other)
+      #expect(invite.id != dismissed.id)
+      #expect(!String(reflecting: invite).contains(entered))
+      #expect(Set(Mirror(reflecting: invite).children.compactMap(\.label)) == ["id", "expiresAt"])
+      dismissed.erase()
+      #expect(dismissed.read() == nil)
+      #expect(invite.consume() == entered)
+      #expect(invite.consume() == nil)
+      let replacement = HostedCodeReference(entered, expiresAt: expiry, owner: owner)
+      HostedCodeReference.eraseAll(for: owner)
+      #expect(replacement.read() == nil && active.read() == entered)
+      #expect(active.read(at: expiry) == nil)
+      // Even a subsequent clock correction cannot revive a discarded code.
+      #expect(active.read(at: expiry.addingTimeInterval(-1)) == nil)
     }
 
     @Test func transferBindsOnlyTheDisplayedBackupAndDoesNotStartSync() async throws {

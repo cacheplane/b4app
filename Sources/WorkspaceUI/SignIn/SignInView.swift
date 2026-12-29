@@ -295,28 +295,64 @@ public struct SignInView: View {
     let model: WorkspaceModel
     let invite: ScreenElement
     let origin: URL
-    @State private var code = ""
+    @State private var reference: HostedCodeReference?
     @State private var confirming = false
 
+    private var input: Binding<String> {
+      Binding(
+        get: { reference?.read() ?? "" },
+        set: { value in
+          reference?.erase()
+          reference =
+            value.isEmpty
+            ? nil
+            : HostedCodeReference(
+              value, expiresAt: Date().addingTimeInterval(600), owner: model)
+        })
+    }
+
+    private var valid: Bool {
+      guard let value = reference?.read() else { return false }
+      return HubURL.hostedInvite(value) != nil
+    }
+
+    private func clear() {
+      reference?.erase()
+      reference = nil
+      confirming = false
+    }
+
     var body: some View {
-      SecureField("One-time invite code", text: $code)
+      SecureField("One-time invite code", text: input)
         .textFieldStyle(.roundedBorder)
         .controlSize(.large)
         .privacySensitive()
         .accessibilityIdentifier("signIn.invite.code")
-        .onSubmit { if HubURL.hostedInvite(code) != nil { confirming = true } }
-        .onDisappear { code = "" }
+        .onSubmit { if valid { confirming = true } }
+        .task(id: reference?.id) {
+          guard let pending = reference else { return }
+          let delay = max(0, pending.expiresAt.timeIntervalSinceNow)
+          do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+          if pending === reference { clear() }
+        }
+        .onChange(of: model.accountState) { _, _ in clear() }
+        .onChange(of: origin) { _, _ in clear() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) {
+          _ in
+          clear()
+        }
+        .onDisappear { clear() }
       Button(invite.text) { confirming = true }
         .buttonStyle(SignInPillStyle(kind: .primary))
         .accessibilityIdentifier(invite.id)
-        .disabled(HubURL.hostedInvite(code) == nil)
+        .disabled(!valid)
         .alert("Sync this Mac’s beta conversations?", isPresented: $confirming) {
           Button("Connect and sync") {
-            let submitted = code
-            code = ""
+            guard let submitted = reference?.consume() else { return }
+            clear()
             Task { await model.enrollHostedMac(invite: submitted) }
           }
-          Button("Cancel", role: .cancel) { code = "" }
+          Button("Cancel", role: .cancel) { clear() }
         } message: {
           Text(
             "This sends your invite and a random Mac label to \(origin.absoluteString). Existing and future conversations in this beta profile will sync to that Hub. Project files stay local until you approve a backup."

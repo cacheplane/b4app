@@ -1,4 +1,6 @@
+import Observation
 import SwiftUI
+import UIKit
 import WorkspaceSync
 import WorkspaceUI
 
@@ -23,7 +25,7 @@ struct B4Status: App {
 private struct PreviewStatusView: View {
   let status: PhonePreviewStatus
   let origin: String
-  @State private var code = ""
+  @State private var entry = PhoneCodeEntry()
   @State private var scanning = false
   @Environment(\.scenePhase) private var phase
 
@@ -55,20 +57,20 @@ private struct PreviewStatusView: View {
     .overlay { if phase != .active { LLA.Color.bg.ignoresSafeArea() } }
     .sheet(isPresented: $scanning) {
       QRScannerView(deniedMessage: "Allow camera access in Settings or enter the phone code by hand.") {
-        code = $0
+        entry.fill($0)
       }
     }
     .onChange(of: phase) { _, phase in
-      if phase == .background { code = "" }
+      if phase == .background {
+        entry.fill(nil)
+        if status.checking { status.forget() }
+      }
       status.expire()
     }
-    .task(id: status.summary?.expiresAt) {
-      guard let summary = status.summary else { return }
-      // A slow device clock must never extend the server's remaining grant lifetime.
-      let end = summary.expiresAt
-      let remaining = min(end.timeIntervalSinceNow, end.timeIntervalSince(summary.observedAt))
-      try? await Task.sleep(for: .seconds(max(0, remaining)))
-      if !Task.isCancelled { status.expire(at: end) }
+    .task(id: entry.hasInput) {
+      guard entry.hasInput else { return }
+      try? await Task.sleep(for: .seconds(900))
+      if !Task.isCancelled { entry.fill(nil) }
     }
   }
 
@@ -77,26 +79,25 @@ private struct PreviewStatusView: View {
       "Check a private preview",
       intro: "On your Mac, open Project sync and choose Show phone code. The code lasts 15 minutes.")
     if QRScannerView.isAvailable {
-      Button("Scan QR code") { scanning = true }.buttonStyle(.llaSecondary)
+      Button("Scan QR code") {
+        entry.fill(nil)
+        scanning = true
+      }.buttonStyle(.llaSecondary)
         .accessibilityIdentifier("status.scan")
     }
     VStack(alignment: .leading, spacing: LLA.Space.s) {
       Text("Phone code").llaBody()
-      LLAField("Enter code", text: $code, secure: true)
-        .textContentType(.oneTimeCode)
-        .textInputAutocapitalization(.never)
-        .autocorrectionDisabled()
-        .accessibilityLabel("Phone code")
-        .accessibilityIdentifier("status.code")
+      PhoneCodeField(entry: entry)
+        .padding(.horizontal, 10)
+        .frame(minHeight: LLA.Metrics.control)
+        .background(LLA.Color.surface, in: RoundedRectangle(cornerRadius: LLA.Radius.input))
       Text("Read-only access to one project through \(origin)").llaSmallMuted()
     }
     Button("View status") {
-      let value = code
-      code = ""
-      Task { await status.open(value) }
+      Task { await status.open { entry.take() } }
     }
     .buttonStyle(.llaPrimary)
-    .disabled(code.isEmpty)
+    .disabled(!entry.hasInput)
     .accessibilityIdentifier("status.open")
   }
 
@@ -163,5 +164,54 @@ private struct PreviewStatusView: View {
         : "Refresh failed. Showing the last known status."
     case .invalidResponse: "Couldn’t verify this status. Check your device clock and beta service."
     }
+  }
+}
+
+/// Only the native secure field holds draft text. The view can observe whether it is empty.
+@MainActor
+@Observable
+private final class PhoneCodeEntry {
+  @ObservationIgnored weak var field: UITextField?
+  var hasInput = false
+
+  func fill(_ value: String?) {
+    field?.text = value
+    hasInput = field?.hasText == true
+  }
+
+  func take() -> String {
+    defer { fill(nil) }
+    return field?.text ?? ""
+  }
+}
+
+private struct PhoneCodeField: UIViewRepresentable {
+  let entry: PhoneCodeEntry
+
+  func makeUIView(context: Context) -> UITextField {
+    let field = UITextField()
+    field.isSecureTextEntry = true
+    field.autocapitalizationType = .none
+    field.autocorrectionType = .no
+    field.textContentType = .oneTimeCode
+    field.keyboardType = .asciiCapable
+    field.adjustsFontForContentSizeCategory = true
+    field.font = .preferredFont(forTextStyle: .body)
+    field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    field.placeholder = "Enter code"
+    field.accessibilityLabel = "Phone code"
+    field.accessibilityIdentifier = "status.code"
+    entry.field = field
+    field.addAction(
+      UIAction { [weak entry] _ in
+        entry?.hasInput = entry?.field?.hasText == true
+      }, for: .editingChanged)
+    return field
+  }
+
+  func updateUIView(_ field: UITextField, context: Context) {}
+
+  static func dismantleUIView(_ field: UITextField, coordinator: ()) {
+    field.text = nil
   }
 }

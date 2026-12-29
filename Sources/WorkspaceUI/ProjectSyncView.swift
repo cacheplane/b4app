@@ -224,29 +224,42 @@
     let session: ProjectSyncSession
     let project: ProjectSyncReceipt
     @Environment(\.dismiss) private var dismiss
-    @State private var credential: HostedPhoneCode?
+    @State private var reference: HostedCodeReference?
+    @State private var closed = false
     @State private var requested = false
     @State private var failure: String?
     @State private var revealed = false
+
+    private func clear() {
+      reference?.erase()
+      reference = nil
+      revealed = false
+    }
+
+    private func close() {
+      closed = true
+      clear()
+      dismiss()
+    }
 
     var body: some View {
       VStack(alignment: .leading, spacing: LLA.Space.m) {
         Text("View project status on iPhone").llaTitle()
         Text(verbatim: B4ProjectSummary.folder(project.project)).font(LLAFont.bodyStrong)
         if let origin = session.phoneOrigin { Text(verbatim: origin.absoluteString).llaSmallMuted() }
-        if let credential, session.canShowPhoneCode(project), credential.isValid(at: Date()) {
+        if let reference, session.canShowPhoneCode(project), let code = reference.read() {
           Text("Scan in the private beta app. Keep this code private.").llaSmallMuted()
-          if let image = QRCode.image(for: credential.code) {
+          if let image = QRCode.image(for: code) {
             Image(decorative: image, scale: 1).interpolation(.none).resizable()
               .frame(width: 196, height: 196).frame(maxWidth: .infinity)
               .privacySensitive()
           }
-          Text("Expires \(Date(timeIntervalSince1970: Double(credential.expiresAt)), style: .time)")
+          Text("Expires \(reference.expiresAt, style: .time)")
             .llaSmallMuted()
           Button(revealed ? "Hide code" : "Reveal for manual entry") { revealed.toggle() }
             .buttonStyle(.llaLink)
           if revealed {
-            Text(verbatim: credential.code).font(LLAFont.codeSmall).privacySensitive()
+            Text(verbatim: code).font(LLAFont.codeSmall).privacySensitive()
               .fixedSize(horizontal: false, vertical: true)
           }
         } else if let failure {
@@ -261,7 +274,7 @@
         }
         HStack {
           Spacer()
-          Button(requested ? "Done" : "Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+          Button(requested ? "Done" : "Cancel") { close() }.keyboardShortcut(.cancelAction)
             .buttonStyle(.llaSecondary)
           if !requested {
             Button("Create code") { requested = true }.buttonStyle(.llaPrimary)
@@ -272,23 +285,31 @@
       .frame(width: 440)
       .background(LLA.Color.bg)
       .task(id: requested) {
-        guard requested else { return }
-        credential = await session.issuePhoneCode(project)
-        guard credential != nil else {
+        guard requested, !closed else { return }
+        defer { clear() }
+        guard let issued = await session.issuePhoneCode(project) else {
           failure = "Couldn’t confirm the code. Check your connection and the saved project."
           return
         }
-        while session.canShowPhoneCode(project), credential?.isValid(at: Date()) == true {
-          do { try await Task.sleep(for: .seconds(1)) } catch { return }
+        defer { issued.erase() }
+        guard !closed, !Task.isCancelled else { return }
+        reference = issued
+        while !closed, session.canShowPhoneCode(project), issued.read() != nil {
+          let remaining = max(0, issued.expiresAt.timeIntervalSinceNow)
+          do { try await Task.sleep(for: .seconds(min(1, remaining))) } catch { return }
         }
-        credential = nil
         failure = "This code is no longer available. Close this sheet to request another."
       }
-      .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
-        credential = nil
-        dismiss()
+      .onChange(of: session.canShowPhoneCode(project)) { _, allowed in
+        if !allowed { close() }
       }
-      .onDisappear { credential = nil }
+      .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+        close()
+      }
+      .onDisappear {
+        closed = true
+        clear()
+      }
     }
   }
 

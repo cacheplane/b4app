@@ -30,7 +30,8 @@ public final class PhonePreviewStatus {
 
   private let endpoint: URL
   private let configuration: URLSessionConfiguration
-  @ObservationIgnored private var code: String?
+  @ObservationIgnored private var grant: HostedCodeReference?
+  @ObservationIgnored private var expiry: Task<Void, Never>?
   @ObservationIgnored private var sequence = 0
   @ObservationIgnored private var request: Task<Result<Summary, Issue>, Never>?
 
@@ -52,7 +53,10 @@ public final class PhonePreviewStatus {
     sequence += 1
     request?.cancel()
     request = nil
-    code = nil
+    expiry?.cancel()
+    expiry = nil
+    grant?.erase()
+    grant = nil
     checking = false
     summary = nil
     issue = nil
@@ -64,29 +68,41 @@ public final class PhonePreviewStatus {
     issue = .expired
   }
 
-  public func open(_ value: String) async {
+  /// Take and clear the secure field synchronously. Never capture its text in an async task.
+  public func open(_ take: () -> String) async {
     forget()
-    guard HostedPhoneCode.accepts(value) else {
+    guard let reference = Self.reference(for: take()) else {
       issue = .invalidCode
       return
     }
-    code = value
+    grant = reference
     await refresh()
+  }
+
+  private static func reference(for value: String) -> HostedCodeReference? {
+    guard HostedPhoneCode.accepts(value) else { return nil }
+    return HostedCodeReference(value, expiresAt: Date.now.addingTimeInterval(900))
   }
 
   public func refresh() async {
     expire()
-    guard let code, !checking else { return }
+    guard let grant, !checking else { return }
+    guard !Task.isCancelled else { forget(); return }
     checking = true
     let current = sequence
     let task = Task { [endpoint, configuration] in
-      await Self.fetch(endpoint, configuration: configuration, code: code)
+      await Self.fetch(endpoint, configuration: configuration, grant: grant)
     }
     request = task
-    let result = await task.value
+    let result = await withTaskCancellationHandler {
+      await task.value
+    } onCancel: {
+      task.cancel()
+    }
     expire()
     // A cancelled request must never repopulate a forgotten or replaced grant.
     guard current == sequence else { return }
+    guard !Task.isCancelled else { forget(); return }
     request = nil
     checking = false
     switch result {
@@ -111,19 +127,37 @@ public final class PhonePreviewStatus {
         issue = .invalidResponse
         return
       }
+      if expiry == nil {
+        // A slow device clock must never extend the service's remaining lifetime.
+        let end = next.expiresAt
+        let remaining = min(end.timeIntervalSinceNow, end.timeIntervalSince(next.observedAt))
+        expiry = Task { [weak self] in
+          try? await Task.sleep(for: .seconds(max(0, remaining)))
+          guard !Task.isCancelled, self?.sequence == current else { return }
+          self?.expire(at: end)
+        }
+      }
       summary = next
       issue = nil
     }
   }
 
-  private static func fetch(
-    _ url: URL, configuration: URLSessionConfiguration, code: String
-  ) async -> Result<Summary, Issue> {
+  private static func authorizedRequest(_ url: URL, grant: HostedCodeReference) -> URLRequest? {
+    guard let code = grant.read() else { return nil }
     var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
     request.httpShouldHandleCookies = false
     request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
     request.setValue("application/json", forHTTPHeaderField: "Accept")
     request.setValue("Bearer \(code)", forHTTPHeaderField: "Authorization")
+    return request
+  }
+
+  private static func fetch(
+    _ url: URL, configuration: URLSessionConfiguration, grant: HostedCodeReference
+  ) async -> Result<Summary, Issue> {
+    guard !Task.isCancelled, let request = authorizedRequest(url, grant: grant) else {
+      return .failure(.expired)
+    }
     let session = URLSession(configuration: configuration)
     defer { session.invalidateAndCancel() }
     do {
