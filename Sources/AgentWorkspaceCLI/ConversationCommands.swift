@@ -97,13 +97,39 @@ extension ConnectionCommand {
   struct List: AsyncParsableCommand {
     static let configuration = CommandConfiguration(abstract: "List connections.")
     @OptionGroup var global: GlobalOptions
+    @Flag(help: "Include removed connections retained for history.") var all = false
     func run() async throws {
       do {
         let client = try await Link.open()
         let result = try await client.request(
-          ConnectionList.self, ConnectionList.Params(includeDisabled: true))
+          ConnectionList.self, ConnectionList.Params(includeDisabled: all))
         await client.close()
         print(global.json ? try Format.jsonOk(result) : Format.connections(result.connections))
+      } catch {
+        Output.fail(error, json: global.json)
+      }
+    }
+  }
+
+  struct Remove: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+      abstract: "Remove an unused standalone connection by ID. Archived threads stay readable.")
+    @OptionGroup var global: GlobalOptions
+    @Argument var id: String
+
+    func run() async throws {
+      do {
+        let client = try await Link.open()
+        let list = try await client.request(ConnectionList.self, ConnectionList.Params())
+        guard let target = list.connections.first(where: { $0.id == id }) else {
+          throw WorkspaceError(.notFound, "Supply an enabled connection ID from connection list.")
+        }
+        let result = try await client.request(
+          ConnectionRemove.self,
+          ConnectionRemove.Params(connectionId: target.id, profileRevision: target.profileRevision),
+          options: Link.mutation())
+        await client.close()
+        print(global.json ? try Format.jsonOk(result) : "Removed \(result.connection.label)")
       } catch {
         Output.fail(error, json: global.json)
       }
