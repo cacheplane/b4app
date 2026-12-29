@@ -273,11 +273,15 @@ final class RowPreviewLayoutTests: XCTestCase {
         notify_post("com.cacheplane.b4app.layout.raise-approval")
       }
       deny.press(forDuration: 1.5)
+      var cameAt: Double?
+      var pressedAt: Double?
       self.wait("A card did not come") {
-        drawn(app, "thread-5", after: began) != nil && drawn(app, "thread-1", after: began) != nil
+        let log = mark(app, "card-button-log")
+        cameAt = drawn("thread-5", in: log, after: began)
+        pressedAt = drawn("thread-1", in: log, after: began)
+        return cameAt != nil && pressedAt != nil
       }
-      let came = drawn(app, "thread-5", after: began) ?? 0
-      let pressed = drawn(app, "thread-1", after: began) ?? 0
+      guard let came = cameAt, let pressed = pressedAt else { return }
       guard came < pressed, pressed < came + 0.9 else {
         late.append("\(pressed - came)")
         wait = max(wait + pressed - came - 0.45, 0)
@@ -292,8 +296,8 @@ final class RowPreviewLayoutTests: XCTestCase {
   }
 
   /// When a button of the thread's card was first drawn after a time, both on this Mac's clock.
-  @MainActor private func drawn(_ app: XCUIApplication, _ threadId: String, after time: Double) -> Double? {
-    for line in mark(app, "card-button-log").split(separator: "\n") {
+  private func drawn(_ threadId: String, in log: String, after time: Double) -> Double? {
+    for line in log.split(separator: "\n") {
       let words = line.split(separator: " ")
       guard words.count > 2, words[1] == threadId, let at = Double(words[0]) else { continue }
       if at / 1000 > time { return at / 1000 }
