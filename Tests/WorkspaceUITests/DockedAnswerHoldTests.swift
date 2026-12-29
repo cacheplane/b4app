@@ -531,9 +531,9 @@
       await model.disconnect()
     }
 
-    /// The owner is at the first question's field at the largest text, with some of the heading over it, when the
-    /// keyboard takes some of the room. The list stays at the field, whether or not another question is under it.
-    @Test(arguments: [1, 2]) func theKeyboardLeavesTheFieldInView(_ count: Int) async throws {
+    /// The owner is a little way into a question at the largest text when the keyboard takes some of the room. The
+    /// list stays where it is, whether or not another question is under it.
+    @Test(arguments: [1, 2]) func theKeyboardLeavesTheListWhereItIs(_ count: Int) async throws {
       let store = Store([Self.typed(count)])
       store.room = 90
       let (model, screen) = try await Self.hostOneScroll(store, height: 240) {

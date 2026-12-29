@@ -156,9 +156,10 @@ private struct DockedFrames: PreferenceKey {
   static func reduce(value: inout [Frame], nextValue: () -> [Frame]) { value += nextValue() }
 }
 
-/// A scroll around docked requests. Whenever they are laid out anew it goes at once, by one rule
-/// (`DockedDrawing.move`), to where what a request asks is seen over its buttons. A move of its own holds the answers
-/// in it for a second, since another request's may have come under the finger; the owner's scrolling holds nothing.
+/// A scroll around docked requests. Whenever they are laid out anew, but for less room alone, it goes at once, by one
+/// rule (`DockedDrawing.move`), to where what a request asks is seen over its buttons. A move of its own holds the
+/// answers in it for a second, since another request's may have come under the finger; the owner's scrolling holds
+/// nothing.
 struct DockedScroll<Content: View>: View {
   /// For a scroll whose content is arranged another way once there is more than is in view (`OverField`): whether
   /// there is. That moves the requests though nothing scrolls, so it holds the answers as a move does.
