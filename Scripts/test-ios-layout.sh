@@ -92,7 +92,7 @@ print((pro or phones)[0]["identifier"], runtime["identifier"])
   destination="platform=iOS Simulator,id=$device"
 fi
 
-# Names every skipped test, last, where a passing run would not show it; on GitHub as a warning.
+# Names every skipped test and why, last, where a passing run would not show it; on GitHub as a warning.
 name_skipped() {
   python3 Scripts/ios_layout_results.py "$1" || true
 }

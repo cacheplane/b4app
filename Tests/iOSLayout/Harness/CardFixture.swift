@@ -229,6 +229,11 @@ nonisolated final class CountedTransport: LocalThreadTransport {
   var answersLive: Bool { buttons.contains { $0.enabled && !["Open", "Review"].contains($0.title) } }
   /// One line for each change: milliseconds, the thread's id, the state, and the button's title.
   private(set) var log: [String] = []
+  /// When a button was last laid out more than 20 points lower than before, on the clock of the log: its card
+  /// says something longer. That is as the change is drawn, before the card has grown or is on the screen.
+  private(set) var loweredAt: TimeInterval?
+  /// Where each button was laid out last, also once it is gone.
+  @ObservationIgnored private var bottoms: [String: CGFloat] = [:]
 
   /// The thread whose new card holds the main thread for a quarter of a second as it is first laid out, before
   /// anything of it is on the screen.
@@ -249,6 +254,9 @@ nonisolated final class CountedTransport: LocalThreadTransport {
       write(threadId, title, enabled ? "enabled" : "disabled")
     }
     let button = Button(threadId: threadId, title: title, frame: frame, enabled: enabled)
+    if let bottom = bottoms.updateValue(frame.maxY, forKey: button.id), frame.maxY > bottom + 20 {
+      loweredAt = ProcessInfo.processInfo.systemUptime
+    }
     if let index { buttons[index] = button } else { buttons.append(button) }
   }
 
@@ -278,6 +286,7 @@ struct CardButtonMarks: View {
           .offset(x: button.frame.minX, y: button.frame.minY)
       }
       mark("fixture.card-button-log", probe.log.joined(separator: "\n"))
+      mark("fixture.card-lowered", probe.loweredAt.map { "\(Int($0 * 1000))" } ?? "")
       // Counted outside the view's state, so read again every tenth of a second.
       TimelineView(.periodic(from: .now, by: 0.1)) { _ in mark("fixture.brief-reads", "\(briefs.total)") }
       mark("fixture.answers", "\(answers.total)")

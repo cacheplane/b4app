@@ -6,11 +6,17 @@ import sys
 from pathlib import Path
 
 
+def why(node):
+    if node.get("nodeType") == "Failure Message":
+        return ": " + " ".join(node.get("name", "").split())
+    return next((said for said in map(why, node.get("children", [])) if said), "")
+
+
 def skipped(node, suite=""):
     name = node.get("name", "")
     if node.get("nodeType") == "Test Case":
         if node.get("result") == "Skipped":
-            yield suite + "/" + name
+            yield suite + "/" + name + why(node)
         return
     if node.get("nodeType") == "Test Suite":
         suite = name

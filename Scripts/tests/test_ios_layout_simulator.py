@@ -260,7 +260,7 @@ class SimulatorWorkflowTests(unittest.TestCase):
                 'xcodebuild': 'printf "%s\\n" "$*" >> "$CALLS"; for a; do [ "$prev" = -resultBundlePath ] && mkdir -p "$a"; prev=$a; done',
                 'xcrun': """case "$*" in
                     simctl*) echo simctl >> "$CALLS"; exit 1;;
-                    *"test-results tests"*) echo "$TESTS";;
+                    *"test-results tests"*) printf "%s" "$TESTS";;
                     *) echo "$SUMMARY";;
                 esac""",
             }.items():
@@ -312,6 +312,9 @@ class SimulatorWorkflowTests(unittest.TestCase):
                 ('retry', summary, [dict(case, children=[dict(nodeType='Repetition', result='Failed'),
                                                         dict(nodeType='Repetition', result='Passed')])]),
                 ('skip', dict(summary, passedTests=0, skippedTests=1), [dict(case, result='Skipped')]),
+                ('reason', dict(summary, passedTests=0, skippedTests=1), [
+                    dict(case, result='Skipped', children=[dict(nodeType='Repetition', children=[
+                        dict(nodeType='Failure Message', name='  late\n  frame ')])])]),
                 ('missing', summary, []),
                 ('inconsistent', dict(summary, totalTestCount=2, passedTests=2), [case]),
             ]:
@@ -322,6 +325,8 @@ class SimulatorWorkflowTests(unittest.TestCase):
                                             capture_output=True, text=True, timeout=20)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertFalse(output.exists())
+                    if label == 'reason':
+                        self.assertIn('Gestures/testGesture(): late frame', result.stdout)
                     if label == 'skip':
                         self.assertIn('::warning::Skipped, neither passed nor failed: Gestures/testGesture()', result.stdout)
 
