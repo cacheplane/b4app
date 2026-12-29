@@ -247,6 +247,15 @@ class WorkflowTests(unittest.TestCase):
         text = (Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml").read_text()
         self.assertIn("  cancel-in-progress: ${{ github.event_name != 'push' }}\n", text)
 
+    def test_ci_package_and_test_build_use_the_same_debug_settings(self):
+        job = self.jobs["package"]
+        flags = "--disable-index-store -Xswiftc -gline-tables-only"
+        self.assertIn("Swift-build swift build " + flags + "\n", job)
+        test_build = next(line for line in job.splitlines() if "Swift-test-build " in line)
+        self.assertTrue(test_build.endswith(" " + flags), test_build)
+        for step in ("swift-build", "start-postgres"):
+            self.assertIn("      - *" + step, self.jobs["queue-mac"])
+
     def test_swift_cache_contains_a_clean_test_build_before_the_suite_runs(self):
         job = self.jobs["package"]
         start = job.index("      - &start-postgres")
