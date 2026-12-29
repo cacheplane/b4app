@@ -140,14 +140,15 @@
       return (model, sheet)
     }
 
-    func discovery() throws -> ScriptedTransport {
+    func discovery(_ source: String = "a") throws -> ScriptedTransport {
       let t = ScriptedTransport(guardedImport: 1, preview: 1)
       t.script(
         .threadDiscover,
         [
           try reply(
             ThreadDiscover.Result(
-              connectionId: "a", profileRevision: 0, items: [item(), item("second", "/Other/app", nil)],
+              connectionId: source, profileRevision: 0,
+              items: [item(), item("second", "/Other/app", nil)],
               limited: true, skipped: 1))
         ])
       return t
@@ -221,13 +222,15 @@
         [
           try reply(
             ThreadDiscover.Result(
-              connectionId: "a", profileRevision: 0, items: [item()], limited: false, skipped: 0))
+              connectionId: claude.id, profileRevision: 0, items: [item()], limited: false, skipped: 0))
         ])
       let reader = ScriptedTransport(guardedImport: 1, preview: 1)
       let pair = PreviewText.pair("question", "reply")
       reader.script(.threadPreview, busy("preview_busy", times: 3) + [try reply(pair)])
       let clock = TestClock()
       let (model, b) = try await browser([scan, reader], clock: clock)
+      // Claude's limit leaves a busy Mac the time to ask four times.
+      b.chosen = [claude.id]
       b.show()
       try await waitUntil("the list", timeout: .seconds(15)) { b.selected != nil && clock.sleepingCount > 0 }
       clock.advance(by: .milliseconds(250))
@@ -245,7 +248,9 @@
       let pair = PreviewText.pair("question", "reply")
       next.script(.threadPreview, [try reply(pair)])
       let clock = TestClock()
-      let (model, b) = try await browser([try discovery(), reader, next], clock: clock)
+      let source = movesOn ? claude.id : codex.id
+      let (model, b) = try await browser([try discovery(source), reader, next], clock: clock)
+      b.chosen = [source]
       b.show()
       try await waitUntil("the list", timeout: .seconds(15)) { b.selected != nil && clock.sleepingCount > 0 }
       clock.advance(by: .milliseconds(250))

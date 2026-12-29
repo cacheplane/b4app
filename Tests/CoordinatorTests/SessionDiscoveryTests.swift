@@ -168,6 +168,8 @@ import WorkspaceProtocol
       var changed = codex
       changed.profileRevision += 1
       await #expect(throws: SessionPreviewBudget.changed) { try await preview(changed, with: h.client) }
+      // A stop is not waited for: it would have ended the read by now.
+      try await Task.sleep(for: .milliseconds(500))
       #expect(await sessions.preview != nil)
       let busy = await #expect(throws: WorkspaceError.self) {
         if next == "preview" {

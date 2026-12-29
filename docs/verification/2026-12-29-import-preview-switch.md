@@ -11,6 +11,7 @@ Mac only, with the fake Codex and Claude. Claude's account answers in 2.2 s in t
 | A coordinator that stays busy (`aCoordinatorThatStaysBusyIsLeft`) | Not tested | "Unavailable" at the preview's limit; no more asking once another session is chosen |
 | A request with an old profile revision, while a preview is read | Not tested | Refused, and the preview is not stopped |
 | Every suite with import, discovery or preview in its name | | 108 of 108 |
+| `WorkspaceUITests` and `CoordinatorTests` | | 2,918 of 2,918 |
 
 Two tests that had failed now and then make the same move, from a Claude session to a Codex one: `ImportSmokeTests.testRecentSession` in GitHub's run 52465385684 and `ImportJourneyTests.recentsAndProjects` here under load. Neither recorded that the coordinator was busy, so that this was their cause is likely and not proven.
 
