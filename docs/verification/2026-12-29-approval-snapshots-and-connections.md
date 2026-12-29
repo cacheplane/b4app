@@ -101,3 +101,11 @@ are confined to the test harness. All 42 sidebar, grid and motion tests
 passed together. The ten-suite run passed the three motion checks but
 missed the scroll position in a separate transcript reveal case. An
 unchanged repeat passed all ten suites in 109.7 seconds.
+
+On d5332db9 the first change took 47 ms and the sampler kept up,
+so a busy main actor alone does not explain the failures. Removed the
+sidebar window coordination. The three animation fixtures now model a
+visible window with Reduce Motion off, and ask AppKit to display pending
+updates before reading positions. The real windows stay below the desktop.
+The separate Reduce Motion test still sets it on. No system setting changed.
+The focused 15 tests passed, as did the ten-suite run in 110.6 seconds.

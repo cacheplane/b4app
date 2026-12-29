@@ -10,7 +10,6 @@
     static func sidebar(
       _ model: WorkspaceModel, width: CGFloat = LLA.Metrics.sidebarWidth, scale: CGFloat = 2
     ) async throws -> HostedScreen {
-      try await waitForRecording()
       let screen = HostedScreen(
         SidebarView(model: model).frame(width: width).environment(SidebarPeek()),
         size: CGSize(width: width, height: 500), scale: scale)

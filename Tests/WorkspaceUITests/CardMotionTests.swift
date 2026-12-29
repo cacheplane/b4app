@@ -67,6 +67,9 @@
       var done: Date?
       while true {
         screen.window.host.layoutSubtreeIfNeeded()
+        if (screen.window.window as? BackgroundWindow)?.simulatesVisibleWindow == true {
+          screen.window.window.displayIfNeeded()
+        }
         let now = Seen(at: .now, frames: read())
         seen.append(now)
         done = isDone(now) ? done ?? now.at : nil
@@ -165,11 +168,18 @@
         [F.turn()], items, [request])
     }
 
+    // Exercise the visible, motion-enabled state explicitly, independently of the runner's
+    // desktop and accessibility preferences. The Reduce Motion case sets the opposite value.
+    private func motionScreen(_ model: WorkspaceModel) -> HostedScreen {
+      HostedScreen(
+        Live(model: model).environment(\._accessibilityReduceMotion, false),
+        size: CGSize(width: LLA.Metrics.column, height: 700), simulatesVisibleWindow: true)
+    }
+
     // A single sleep may resume after another window has kept the main actor busy for the
     // entire animation. Require the same 300 ms of settling with the sampler
     // keeping up, before sending the event. Once sent, judge the first recording.
     private func prepareToFollow(_ screen: HostedScreen) async throws {
-      screen.beginRecording()
       var start = ContinuousClock.now
       var previous = start
       try await screen.until("the card ready for frame sampling") {
@@ -186,7 +196,7 @@
       let transport = ScriptedTransport()
       let working = Self.long + F.working + [F.says("reply", "All done now.")]
       let model = try await model([F.ended(.completed, "t0"), F.turn()], working, transport: transport)
-      let screen = try await screen(model)
+      let screen = motionScreen(model)
       defer { screen.close() }
       try await screen.until("the card") { screen.has("card-doing") && text(screen, "All done") != nil }
       try await prepareToFollow(screen)
@@ -230,7 +240,7 @@
     @Test func anApprovalOpensAGapUnderItsStep() async throws {
       let transport = ScriptedTransport()
       let model = try await model([F.turn()], Self.long + F.working, transport: transport)
-      let screen = try await screen(model)
+      let screen = motionScreen(model)
       defer { screen.close() }
       try await screen.until("the card") { screen.has("card-doing") }
       try await prepareToFollow(screen)
@@ -288,7 +298,7 @@
     private func reverseWhileOpening() async throws -> [String]? {
       let transport = ScriptedTransport()
       let model = try await model([F.turn()], Self.long + F.working, transport: transport)
-      let screen = try await screen(model)
+      let screen = motionScreen(model)
       defer { screen.close() }
       try await screen.until("the card") { screen.has("card-doing") }
       try await prepareToFollow(screen)

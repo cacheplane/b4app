@@ -17,31 +17,17 @@
     let window: SnapshotWindow<AnyView>
     private var closed = false
 
-    // Sidebar bitmaps are synchronous on the same main actor as the card's frame reader.
-    // Let existing windows finish, but defer new sidebar captures until the recording closes.
-    private static weak var recording: HostedScreen?
-
-    func beginRecording() { Self.recording = self }
-
-    static func waitForRecording() async throws {
-      let deadline = ContinuousClock.now + .seconds(60)
-      while recording != nil {
-        guard ContinuousClock.now < deadline else {
-          throw WorkspaceError(.internalError, "timed out waiting for the card recording")
-        }
-        try await Task.sleep(for: .milliseconds(16))
-      }
-    }
-
     /// `titled` gives the window a title bar, as the app's has, and the view all of the window. `scale` is
     /// the pixels a point has in it: a Retina display's on every Mac, unless a test asks for another's.
-    init<V: View>(_ view: V, size: CGSize, titled: Bool = false, scale: CGFloat = 2) {
+    init<V: View>(
+      _ view: V, size: CGSize, titled: Bool = false, scale: CGFloat = 2, simulatesVisibleWindow: Bool = false
+    ) {
       if Self.open == 0 { Self.oldValue = NSApplication.shared.accessibilityAttributeValue(Self.enhanced) }
       Self.open += 1
       NSApplication.shared.accessibilitySetValue(true, forAttribute: Self.enhanced)
       window = SnapshotWindow(
         rootView: titled ? AnyView(view) : AnyView(view.frame(width: size.width, height: size.height)),
-        untitled: !titled, size: size, scale: scale)
+        untitled: !titled, size: size, scale: scale, simulatesVisibleWindow: simulatesVisibleWindow)
       window.host.layoutSubtreeIfNeeded()
     }
 
@@ -63,7 +49,6 @@
       window.close()
       guard !closed else { return }
       closed = true
-      if Self.recording === self { Self.recording = nil }
       Self.open -= 1
       if Self.open == 0 {
         NSApplication.shared.accessibilitySetValue(Self.oldValue ?? false, forAttribute: Self.enhanced)
