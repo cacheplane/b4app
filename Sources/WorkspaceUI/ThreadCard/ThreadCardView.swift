@@ -135,6 +135,8 @@ import WorkspaceProtocol
     @State private var closing = ClosingRows<WorkCard.Row>()
     @State private var closed: Date?
     @State private var aim = Aim()
+    /// The edge's last colour, which it keeps while its light goes out.
+    @State private var tone = CalloutEdge.Tone.asks
 
     /// The row to keep where it was brought to while the card's rows open: until they have, it may not be able to
     /// stand there.
@@ -221,10 +223,13 @@ import WorkspaceProtocol
       }
       .background(LLA.Color.bg)
       .clipShape(shape)
-      .overlay {
-        shape.strokeBorder(card.needsOwner ? LLA.Color.ink : LLA.Color.rule)
-          .animation(CardMotion.fading, value: card.needsOwner)
-      }
+      .calloutEdge(
+        arrival: nil, asksForAttention: card.needsOwner,
+        style: CalloutEdgeStyle(
+          tone: card.tone ?? tone, radius: Self.radius, reach: .threadCard, corners: .circular,
+          rest: (LLA.Color.rule, 1))
+      )
+      .onChange(of: card.tone, initial: true) { _, new in if let new { tone = new } }
       .accessibilityElement(children: .contain)
       .accessibilityLabel(card.spoken)
       .accessibilityIdentifier("turn-card")
@@ -232,8 +237,9 @@ import WorkspaceProtocol
 
     /// The field's corners.
     private var shape: RoundedRectangle {
-      RoundedRectangle(cornerRadius: ComposerView.line / 2, style: .circular)
+      RoundedRectangle(cornerRadius: Self.radius, style: .circular)
     }
+    private static let radius = ComposerView.line / 2
   }
 
   /// Rests on whole rows while the card only shows work.

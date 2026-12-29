@@ -143,6 +143,7 @@ struct ArrivalTraceEdge: View {
 struct TravellingLight: View {
   let cornerRadius: CGFloat
   let head: Double
+  var color = LLA.Color.ink
   /// How many steps the light's fade is drawn in.
   static let slices = 16
 
@@ -158,7 +159,7 @@ struct TravellingLight: View {
         let pieces = end > 0 ? ArrivalTraceFrame.pieces(head: end, length: slice) : []
         ForEach(pieces.indices, id: \.self) { piece in
           edge.trim(from: pieces[piece].from, to: pieces[piece].to)
-            .stroke(LLA.Color.ink.opacity(Double(index + 1) / Double(Self.slices)), lineWidth: 1)
+            .stroke(color.opacity(Double(index + 1) / Double(Self.slices)), lineWidth: 1)
         }
       }
     }

@@ -80,6 +80,8 @@ struct SidebarMetrics: Equatable, Sendable {
   var cardPadding: CGFloat
   /// Between two cards.
   var cardGap: CGFloat
+  /// How far a lit card's light reaches past it.
+  var cardReach: CalloutEdge.Reach
   /// Whether a card's title follows its thread's status mark, which its text is then indented under.
   var cardShowsMark: Bool
   /// Whether a card's title line ends with its thread's task marker.
@@ -152,7 +154,8 @@ struct SidebarMetrics: Equatable, Sendable {
     tilePadding: EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10), tileLine: nil, tileCount: 18,
     tileCountScale: 1, tileLabel: 10.5, tileLabelScale: 1, tileLabelNarrow: [10, 9.5],
     fillPadding: -macRowInset, cardInset: 0, contentInset: macRowInset, markSlot: 12, markGap: 8,
-    cardRadius: 10, cardPadding: 10, cardGap: 6, cardShowsMark: false, cardShowsTasks: true, headerLine: 18,
+    cardRadius: 10, cardPadding: 10, cardGap: 6, cardReach: .macList, cardShowsMark: false,
+    cardShowsTasks: true, headerLine: 18,
     askSize: 11.5, askLine: 16, askSpacing: 2,
     projectSize: 10.5, projectLine: 14, projectSpacing: 2,
     chipSize: 10.5, chipLine: 14, chipSpacing: 4, chipPadding: CGSize(width: 6, height: 4), chipRadius: 6,
@@ -170,7 +173,8 @@ struct SidebarMetrics: Equatable, Sendable {
     tilePadding: EdgeInsets(top: 10, leading: 12, bottom: 9, trailing: 12), tileLine: 26, tileCount: 22,
     tileCountScale: 0.7, tileLabel: 12.5, tileLabelScale: 0.7, tileLabelNarrow: [],
     fillPadding: 16, cardInset: 16, contentInset: 12, markSlot: 14, markGap: 9,
-    cardRadius: 18, cardPadding: 12, cardGap: 10, cardShowsMark: true, cardShowsTasks: false, headerLine: 22,
+    cardRadius: 18, cardPadding: 12, cardGap: 10, cardReach: .phoneList, cardShowsMark: true,
+    cardShowsTasks: false, headerLine: 22,
     askSize: 15, askLine: 20, askSpacing: 4,
     projectSize: 12.5, projectLine: 16, projectSpacing: 3,
     chipSize: 13, chipLine: 18, chipSpacing: 8, chipPadding: CGSize(width: 8, height: 6), chipRadius: 8,

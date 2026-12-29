@@ -64,6 +64,12 @@ public enum LLA {
     public static let working = Dynamic(light: 0xB4CE37, dark: 0xB4CE37)
     /// The running accessory glyph's tint: the lime is 1.66:1 on the light surface, so light mode is darker.
     public static let workingGlyph = Dynamic(light: 0x5F7A10, dark: 0xB4CE37)
+    /// The edge of a card that waits for the owner, and of one that failed: the line, and the brighter light on
+    /// its top edge. Nothing else is drawn in them.
+    public static let edgeAsksLine = Dynamic(light: 0x1746CF, dark: 0x3F66F6)
+    public static let edgeAsksHighlight = Dynamic(light: 0x6F93FF, dark: 0xC4D4FF)
+    public static let edgeFailedLine = Dynamic(light: 0xB8371D, dark: 0xE04C31)
+    public static let edgeFailedHighlight = Dynamic(light: 0xFF9670, dark: 0xFFC9B0)
     public static let codeBg = Dynamic(light: 0x0D0D0D, dark: 0x161617)
     public static let codeFg = Dynamic(light: 0xECECEC, dark: 0xECECEC)
     /// Code's colours (the Accent family): the card is dark in both modes, so each is one colour. Each

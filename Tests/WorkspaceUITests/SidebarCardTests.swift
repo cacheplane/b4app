@@ -55,6 +55,58 @@
       await model.disconnect()
     }
 
+    @Test func aFailureIsRedAndTheRestAsk() {
+      #expect(SidebarCard.tone(for: .failed) == .failed)
+      for state in [ThreadState.approve, .reply] { #expect(SidebarCard.tone(for: state) == .asks) }
+    }
+
+    /// Two cards at the list's gap, in the list's order: whichever is lit, nothing changes inside the other.
+    @Test(arguments: [ColorScheme.light, .dark]) func aLitCardLightsNoNeighbour(
+      scheme: ColorScheme
+    ) async throws {
+      let model = try await ListFixture.model()
+      let upper = try #require(model.threads.first { $0.id == "asks" })
+      let lower = try #require(model.threads.first { $0.id == "failed" })
+      let lit = CalloutEdgeFrame(offset: 0, lit: 1, spread: 1, light: 0, head: 0)
+      func card(_ thread: ConversationThread, _ edge: CalloutEdgeFrame) -> SidebarCard {
+        SidebarCard(model: model, thread: thread, project: nil, edge: edge)
+      }
+      func column(_ first: CalloutEdgeFrame, _ second: CalloutEdgeFrame) -> some View {
+        VStack(spacing: SidebarMetrics.mac.cardGap) {
+          card(upper, first).zIndex(SidebarList.order(0))
+          card(lower, second).zIndex(SidebarList.order(1))
+        }
+        .padding(SidebarRow.sidebarPadding).frame(width: LLA.Metrics.sidebarWidth)
+      }
+      let margin = SidebarRow.sidebarPadding
+      let heights = [upper, lower].map { Self.height(card($0, .rest)) }
+      let width = LLA.Metrics.sidebarWidth - 2 * margin
+      let above = CGRect(x: margin, y: margin, width: width, height: heights[0])
+      let below = CGRect(
+        x: margin, y: above.maxY + SidebarMetrics.mac.cardGap, width: width, height: heights[1])
+      // Clear of the corners, where a card's box shows what is behind it: a continuous corner bends from about
+      // one and a half times its radius.
+      func most(_ one: some View, _ other: some View, in box: CGRect) -> Int {
+        let box = box.insetBy(dx: SidebarMetrics.mac.cardRadius * 1.6, dy: 0)
+        let pairs = zip(
+          SidebarPixels.colours(of: one, in: box, scheme: scheme),
+          SidebarPixels.colours(of: other, in: box, scheme: scheme))
+        return pairs.map { $0.distance(to: $1) }.max() ?? 255
+      }
+      #expect(most(column(.rest, .rest), column(.rest, lit), in: above) == 0)
+      #expect(most(column(.rest, .rest), column(lit, .rest), in: below) == 0)
+      // And it does light the space beside itself.
+      let beside = CGRect(x: margin - 4, y: below.minY + 6, width: 2, height: 8)
+      #expect(SidebarPixels.maxAlpha(of: column(.rest, lit), in: beside, scheme: scheme) > 0.05)
+      if let directory = ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"] {
+        // A window's capture draws no blur, so the light is looked at here.
+        try SidebarPixels.write(
+          column(lit, lit).background(LLA.Color.surface), scheme: scheme,
+          to: "\(directory)/lit-cards-\(scheme == .dark ? "dark" : "light").png")
+      }
+      await model.disconnect()
+    }
+
     @Test func aLongTitleStaysOnOneLine() async throws {
       let model = try await ListFixture.model()
       var thread = try #require(model.threads.first { $0.id == "asks" })
@@ -158,43 +210,33 @@
       await model.disconnect()
     }
 
-    /// At the hold the edge is one line: ink at 32% over the card's fill in light, 37% in dark (the
-    /// design's ceiling), not the rest line with the attention line stacked on it; at rest it is the
-    /// rest line alone. Read one device pixel inside the card's leading edge, halfway down.
-    @Test func theHeldEdgeIsOneLineAtTheDesignsStrength() async throws {
+    /// The lit edge is the state's line, brightest at the top and faint at the bottom; at rest it is the rest line
+    /// alone. Read one device pixel inside the card's edge.
+    @Test func theLitEdgeIsBrightAtTheTopAndFaintBelow() async throws {
       let model = try await ListFixture.model()
       let thread = try #require(model.threads.first { $0.id == "asks" })
-      let middle = Self.height(SidebarCard(model: model, thread: thread, project: nil, edge: .rest)) / 2
-      // x 12 is the card's edge; at 4x its first device pixel is 12 to 12.25.
-      let edge = CGPoint(x: 12.1, y: middle)
-      func over(_ fill: SidebarPixels.RGB, _ line: SidebarPixels.RGB, _ alpha: Double) -> SidebarPixels.RGB {
-        func mix(_ a: Int, _ b: Int) -> Int { Int((Double(a) * (1 - alpha) + Double(b) * alpha).rounded()) }
-        return SidebarPixels.RGB(
-          red: mix(fill.red, line.red), green: mix(fill.green, line.green), blue: mix(fill.blue, line.blue))
+      func card(_ edge: CalloutEdgeFrame) -> some View {
+        Self.inColumn(SidebarCard(model: model, thread: thread, project: nil, edge: edge))
       }
-      let cases: [(ColorScheme, LLA.Dynamic, Double)] = [
-        (.light, LLA.Palette.bg, 0.32), (.dark, LLA.Palette.surfaceRaised, 0.37),
-      ]
-      for (scheme, fill, strength) in cases {
-        let held = CalloutEdgeFrame(offset: 0, line: strength, shadow: 1, light: 0, head: 0)
-        let drawn = try #require(
-          SidebarPixels.rgb(
-            of: Self.inColumn(SidebarCard(model: model, thread: thread, project: nil, edge: held)), at: edge,
-            scheme: scheme))
-        let expected = over(
-          SidebarPixels.RGB(fill, scheme), SidebarPixels.RGB(LLA.Palette.ink, scheme), strength)
-        #expect(drawn.distance(to: expected) <= 3, "\(scheme): drew \(drawn), expected \(expected)")
-        // At rest, the rest line alone: black 10% in light, white 10% in dark.
-        let rest = try #require(
-          SidebarPixels.rgb(
-            of: Self.inColumn(SidebarCard(model: model, thread: thread, project: nil, edge: .rest)), at: edge,
-            scheme: scheme))
-        let restLine =
-          scheme == .dark
-          ? SidebarPixels.RGB(red: 255, green: 255, blue: 255) : .init(red: 0, green: 0, blue: 0)
-        let restExpected = over(SidebarPixels.RGB(fill, scheme), restLine, 0.1)
+      let height = Self.height(SidebarCard(model: model, thread: thread, project: nil, edge: .rest))
+      let lit = CalloutEdgeFrame(offset: 0, lit: 1, spread: 1, light: 0, head: 0)
+      // x 180 is 78% across, where the light on the top edge has gone.
+      let top = CGPoint(x: 180, y: 0.1)
+      let bottom = CGPoint(x: 120, y: height - 0.1)
+      for (scheme, fill) in [(ColorScheme.light, LLA.Palette.bg), (.dark, LLA.Palette.surfaceRaised)] {
+        let fill = SidebarPixels.RGB(fill, scheme)
+        let line = SidebarPixels.RGB(LLA.Palette.edgeAsksLine, scheme)
+        let above = try #require(SidebarPixels.rgb(of: card(lit), at: top, scheme: scheme))
+        #expect(above.distance(to: line) < 20, "\(scheme): drew \(above), expected \(line)")
+        // The rest line and 14% of the line's colour, over the fill.
+        let below = try #require(SidebarPixels.rgb(of: card(lit), at: bottom, scheme: scheme))
+        #expect(below.distance(to: fill) < 60 && below != fill, "\(scheme): drew \(below)")
+        let restLine = try #require(SidebarPixels.rgb(of: card(.rest), at: top, scheme: scheme))
+        let ink = scheme == .dark ? 255.0 : 0
+        let expected = [fill.red, fill.green, fill.blue].map { Int((Double($0) * 0.9 + ink * 0.1).rounded()) }
         #expect(
-          rest.distance(to: restExpected) <= 3, "\(scheme) at rest: drew \(rest), expected \(restExpected)")
+          restLine.distance(to: .init(red: expected[0], green: expected[1], blue: expected[2])) <= 3,
+          "\(scheme) at rest: drew \(restLine)")
       }
       await model.disconnect()
     }
