@@ -145,6 +145,8 @@ public actor SessionService {
   static let outputFlushDelay: Duration = .milliseconds(250)
   /// The step of its plan each running turn is at, by turn id: what the turn's next item is filed under.
   private var planSteps: [String: PlanStep] = [:]
+  /// How far each running turn's plan was when the thread list was last told, by the app's turn id.
+  private var planProgress: [String: PlanProgress] = [:]
   /// The most of a running tool's output its item keeps (the end of it); its completion stores the whole.
   static let liveOutputLimit = 64_000
   /// Deleted threads whose runtime copy is being deleted right now, so two sweeps never both try one.
@@ -2032,6 +2034,8 @@ public actor SessionService {
     var turn: Turn?
     var recount: String?  // the turn whose open work an agent item just changed
     var restep: [DisplayItem] = []  // calls a change to the plan moved to the step it began
+    // Whether the event wrote a plan.
+    var planned = false
     do {
       // Only harness adapters can project runtime events. A queued event cannot change retained
       // history or project runtime work for a protocol connection that has no admitted adapter.
@@ -2041,7 +2045,7 @@ public actor SessionService {
         return
       }
       if let nativeThreadId = raw.nativeIds["threadId"] {
-        thread = try db.thread(connectionId: raw.connectionId, nativeThreadId: nativeThreadId)
+        thread = try db.threadForEvent(connectionId: raw.connectionId, nativeThreadId: nativeThreadId)
       }
       if let thread { turn = try resolveTurn(for: raw, thread: thread) }
       event.threadId = thread?.id
@@ -2151,6 +2155,7 @@ public actor SessionService {
         if let item = try environmentItem(raw, thread: thread, turn: turn) {
           event.payload = merge(raw.payload, ["displayItem": try JSONValue(encoding: item)])
           if let list = TaskList(payload: item.payload) {
+            planned = true
             restep = try followPlan(
               list, turn: turn, sentTogether: raw.payload[PlanStep.sentTogetherKey], thread: thread)
           }
@@ -2189,6 +2194,7 @@ public actor SessionService {
         try await completeStreamedItems(thread: thread)
         liveOutput[thread.id] = nil
         planSteps[turn.id] = nil
+        planProgress[turn.id] = nil
         let outcome = raw.payload["outcome"]?.stringValue.flatMap(TurnOutcome.init(rawValue:))
         let updated = try db.updateTurn(id: turn.id) {
           if $0.nativeTurnId == nil { $0.nativeTurnId = raw.nativeIds["turnId"] }
@@ -2290,6 +2296,7 @@ public actor SessionService {
     // After the plan's own event, so a client sees the step before the calls moved to it.
     if let thread, thread.userDeletedAt == nil {
       for item in restep { await publishStep(item, thread: thread) }
+      if planned, let turn { await publishPlanProgress(turnId: turn.id, threadId: thread.id) }
     }
     // After the item's own event, so a client sees the agent before the turn's count of it.
     if let thread, let recount {
@@ -2357,6 +2364,19 @@ public actor SessionService {
           ]))
     } catch {
       logger.error("live output write failed: \(String(describing: error), privacy: .public)")
+    }
+  }
+
+  /// Tells the thread list when a running turn's plan has moved, and not each time it is written again.
+  private func publishPlanProgress(turnId: String, threadId: String) async {
+    do {
+      guard let thread = try db.thread(id: threadId), thread.activity?.latestTurnId == turnId,
+        thread.activity?.planProgress != planProgress[turnId]
+      else { return }
+      planProgress[turnId] = thread.activity?.planProgress
+      await publishVisibleEvent(try AdapterEvent.threadUpdated(thread))
+    } catch {
+      logger.error("plan progress failed: \(String(describing: error), privacy: .public)")
     }
   }
 
@@ -2604,7 +2624,8 @@ public actor SessionService {
     // A per-thread runtime (Claude: one process per session) reports exits with the native thread id.
     // Only that thread is affected; the connection itself stays as it was.
     if disconnected, let nativeThreadId = raw.nativeIds["threadId"] {
-      guard let thread = try db.thread(connectionId: raw.connectionId, nativeThreadId: nativeThreadId) else {
+      guard let thread = try db.threadForEvent(connectionId: raw.connectionId, nativeThreadId: nativeThreadId)
+      else {
         return
       }
       for request in try db.pendingRuntimeRequests(threadId: thread.id, includeAsync: false) {

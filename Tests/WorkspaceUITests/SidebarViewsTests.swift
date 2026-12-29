@@ -50,6 +50,133 @@
       await model.disconnect()
     }
 
+    // MARK: A plan's progress
+
+    /// `busy`, with a plan `progress` far along.
+    private static func planned(
+      _ model: WorkspaceModel, _ progress: PlanProgress?, title: String? = nil, tasks: Int = 0
+    ) throws -> ConversationThread {
+      var thread = try #require(model.threads.first { $0.id == "busy" })
+      thread.activity?.planProgress = progress
+      thread.activity?.runningTasks = tasks
+      if let title { thread.title = title }
+      return thread
+    }
+
+    /// The strip takes the spinner's place, 40 pt wide and ending on the margin whatever is done, and moves
+    /// neither the title nor the row's height.
+    @Test func aWorkingRowsPlanIsAStripInTheMarksPlace() async throws {
+      let model = try await ListFixture.model()
+      func row(_ progress: PlanProgress?) throws -> some View {
+        Self.inColumn(SidebarRow(model: model, thread: try Self.planned(model, progress)))
+      }
+      func alpha(_ progress: PlanProgress?, _ from: CGFloat, _ to: CGFloat) throws -> CGFloat {
+        SidebarPixels.maxAlpha(
+          of: try row(progress), in: CGRect(x: from, y: 13.5, width: to - from, height: 3))
+      }
+      let title = CGRect(x: 0, y: 0, width: 120, height: 30)
+      let plain = SidebarPixels.inkColumns(of: try row(nil).background(LLA.Color.bg), in: title)
+      for (done, total) in [(0, 2), (1, 2), (3, 8), (7, 8), (0, 30), (15, 30), (29, 30)] {
+        let progress = PlanProgress(done: done, total: total)
+        #expect(try alpha(progress, 188.5, 190) > 0.2, "\(progress)")
+        #expect(try alpha(progress, 226, 227.5) > 0.2, "\(progress)")
+        #expect(try alpha(progress, 184, 187.5) == 0 && alpha(progress, 228.5, 236) == 0, "\(progress)")
+        let host = NSHostingView(rootView: try row(progress))
+        host.layoutSubtreeIfNeeded()
+        #expect(host.fittingSize.height == 30)
+        #expect(SidebarPixels.inkColumns(of: try row(progress).background(LLA.Color.bg), in: title) == plain)
+      }
+      #expect(try alpha(nil, 188.5, 190) == 0)
+      await model.disconnect()
+    }
+
+    /// Not when the turn has ended and its agents still work, nor when the thread waits for the owner.
+    @Test func onlyARunningTurnHasAStrip() async throws {
+      let model = try await ListFixture.model()
+      let progress = PlanProgress(done: 3, total: 5)
+      var thread = try Self.planned(model, progress)
+      #expect(SidebarRow.progress(of: thread) == progress)
+      thread.activity?.latestTurnStatus = .waitingForUser
+      #expect(SidebarRow.progress(of: thread) == nil)
+      thread.activity?.latestTurnStatus = .terminal
+      thread.activity?.openWork = 1
+      #expect(Attention.state(of: thread) == .working && SidebarRow.progress(of: thread) == nil)
+      await model.disconnect()
+    }
+
+    @Test func aRowSpeaksItsStepOnce() async throws {
+      let model = try await ListFixture.model()
+      let plain = SidebarRow.accessibilityLabel(model: model, thread: try Self.planned(model, nil))
+      let spoken = SidebarRow.accessibilityLabel(
+        model: model, thread: try Self.planned(model, .init(done: 3, total: 5)))
+      #expect(!plain.contains("step"))
+      #expect(spoken.components(separatedBy: "step 4 of 5").count == 2)
+      #expect(spoken.contains("Working"))
+      await model.disconnect()
+    }
+
+    /// A plan that moves on moves nothing in the list, so the cards' answers stay live and nothing eases.
+    @Test func aStepFinishingHoldsNothing() async throws {
+      let transport = ScriptedTransport()
+      let busy = ListFixture.thread(
+        "busy", "Pricing page research", environment: nil, turn: "t6", status: .running, at: 50)
+      let model = try await ListFixture.model(transport, extra: [ListFixture.approving])
+      func motion(_ progress: PlanProgress?) -> SidebarList.Motion {
+        var threads = model.threads.filter { $0.id != "busy" }
+        var moved = busy
+        moved.activity?.planProgress = progress
+        threads.append(moved)
+        let items: [SidebarLayout.Item] = threads.map { .row($0, rank: Attention.state(of: $0)) }
+        return SidebarList.motion(items, contents: [:])
+      }
+      #expect(motion(nil) == motion(.init(done: 1, total: 5)))
+      #expect(motion(.init(done: 1, total: 5)) == motion(.init(done: 2, total: 5)))
+      await model.disconnect()
+    }
+
+    /// Pictures of the strip in the rows, with `B4APP_SNAPSHOT_DIR` set.
+    @Test func planPictures() async throws {
+      guard let directory = ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"] else { return }
+      let model = try await ListFixture.model()
+      let long = "Compare the timings with last month's and write them down"
+      let rows: [(PlanProgress?, String, Int)] = [
+        (nil, "No plan", 0), (.init(done: 1, total: 2), "Two steps", 0),
+        (.init(done: 3, total: 5), "Five", 0),
+        (.init(done: 4, total: 8), "Eight", 0), (.init(done: 4, total: 9), "Nine", 0),
+        (.init(done: 21, total: 30), "Thirty", 0), (.init(done: 2, total: 6), long, 0),
+        (.init(done: 2, total: 6), "With two tasks", 2),
+      ]
+      for scheme in [ColorScheme.light, .dark] {
+        let name = scheme == .dark ? "dark" : "light"
+        let threads = try rows.map { try Self.planned(model, $0.0, title: $0.1, tasks: $0.2) }
+        func list(_ width: CGFloat) -> some View {
+          VStack(spacing: 1) {
+            ForEach(Array(threads.enumerated()), id: \.offset) {
+              SidebarRow(model: model, thread: $0.element)
+            }
+          }
+          .frame(width: width)
+        }
+        try SidebarPixels.write(
+          list(216).padding(12).background(LLA.Color.surface), scheme: scheme,
+          to: "\(directory)/plan-mac-\(name).png")
+        try SidebarPixels.write(
+          list(390).environment(\.sidebarMetrics, .phone).background(LLA.Color.bg), scheme: scheme,
+          to: "\(directory)/plan-phone-\(name).png")
+        try SidebarPixels.write(
+          list(390).environment(\.sidebarMetrics, .phone).environment(\.dynamicTypeSize, .accessibility2)
+            .background(LLA.Color.bg), scheme: scheme, to: "\(directory)/plan-phone-large-\(name).png")
+      }
+      model.selectedThreadId = "busy"
+      for scheme in [ColorScheme.light, .dark] {
+        let row = SidebarRow(model: model, thread: try Self.planned(model, .init(done: 3, total: 5)))
+        try SidebarPixels.write(
+          row.frame(width: 216).padding(12).background(LLA.Color.surface), scheme: scheme,
+          to: "\(directory)/plan-selected-\(scheme == .dark ? "dark" : "light").png")
+      }
+      await model.disconnect()
+    }
+
     /// The pointer as the window sends it, through the tracking areas SwiftUI asks for.
     @Test func aRowReportsItsHover() async throws {
       let model = try await ListFixture.model()
