@@ -393,7 +393,8 @@ public final class WorkspaceModel {
     #endif
     if let thread = threads.first(where: { $0.id == selectedThreadId }) { return .thread(thread) }
     if selectedThreadId != nil, detailLoading || pendingThreadOpen == selectedThreadId { return .opening }
-    if tabsEnabled, isLeavingForList { return .leaving }
+    // A notification's thread waits for the link with nothing selected.
+    if tabsEnabled, isLeavingForList { return pendingThreadOpen == nil ? .leaving : .opening }
     return conversationReadyConnections.isEmpty ? .noConnection : .newThread
   }
 

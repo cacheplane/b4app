@@ -281,6 +281,9 @@ func waitUntil(
     model.tabsEnabled = false
     #expect(model.detailPane == .newThread)
     model.tabsEnabled = true
+    // Selected only once the link is up, so nothing is until then.
+    model.requestOpenThread("waits")
+    #expect(model.selectedThreadId == nil && model.detailPane == .opening)
     await model.openNewThread()
     #expect(model.detailPane == .newThread)
   }

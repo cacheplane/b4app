@@ -10,6 +10,9 @@ enum DrawnScreens {
   /// Every screen seen. One that is popped leaves its stack at once and slides away for half a second more.
   private static let screens = NSHashTable<UIViewController>.weakObjects()
 
+  /// Run once, as soon as two screens slide past each other: what happens in the middle of a slide.
+  static var midSlide: (() -> Void)?
+
   static func watch() {
     // After Core Animation's own observer, of order 2,000,000, which sends what the turn drew.
     let observer = CFRunLoopObserverCreateWithHandler(
@@ -32,6 +35,10 @@ enum DrawnScreens {
       .map { $0.navigationItem.title ?? "untitled" }
     let line = titles.sorted().joined(separator: " + ")
     if line != log.last { log.append(line) }
+    if titles.count > 1, let act = midSlide {
+      midSlide = nil
+      act()
+    }
   }
 
   private static func find(in controller: UIViewController) {
