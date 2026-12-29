@@ -250,11 +250,4 @@ import WorkspaceProtocol
     let line = try #require(ending(F.ended(.failed), [F.user(failure: .usageLimit)]))
     #expect(card.resets(for: line) == nil)
   }
-
-  @Test func theSwitchFollowsTheBuildUnlessToldOtherwise() {
-    #expect(ThreadCardSwitch.isOn(isLocal: true, environment: [:]))
-    #expect(!ThreadCardSwitch.isOn(isLocal: false, environment: [:]))
-    #expect(ThreadCardSwitch.isOn(isLocal: false, environment: ["B4APP_THREAD_CARD": "1"]))
-    #expect(!ThreadCardSwitch.isOn(isLocal: true, environment: ["B4APP_THREAD_CARD": "0"]))
-  }
 }

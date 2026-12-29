@@ -46,8 +46,12 @@ struct WorkCard: Equatable, Sendable, Identifiable {
     var note: String? = nil
     /// Every line of it is drawn: what a request asks, and what is wrong, is never cut.
     var isWhole = false
+    /// A word about the thread, not work: its mark says nothing of its own.
+    var isNotice = false
 
-    var spoken: String { [place, text, mark.spoken].compactMap { $0 }.joined(separator: ", ") }
+    var spoken: String {
+      [place, text, isNotice ? nil : mark.spoken].compactMap { $0 }.joined(separator: ", ")
+    }
   }
 
   /// The row under a step at work: the command in progress, or a word for what it is doing.
@@ -162,9 +166,13 @@ struct WorkCard: Equatable, Sendable, Identifiable {
     var waits: [RuntimeRequest]
     var asides: [RuntimeRequest]
 
-    init(_ detail: ThreadDetail) {
-      let open = detail.requests.filter { $0.state == .pending }
-        .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+    /// `isReadOnly`: nothing asked there can be answered any more.
+    init(_ detail: ThreadDetail, isReadOnly: Bool = false) {
+      let open =
+        isReadOnly
+        ? []
+        : detail.requests.filter { $0.state == .pending }
+          .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
       // With contact lost, nothing can be answered.
       let isLost = WorkCard.turn(in: detail.turns)?.status == .reconciling
       waits = isLost ? [] : open.filter { !AsyncQuestions.isAsync($0.payload) }
@@ -195,7 +203,7 @@ struct WorkCard: Equatable, Sendable, Identifiable {
   ) -> WorkCard? {
     let held = CardProblem.heldTurn(in: detail, facts: asking.facts)
     let turn = turn(in: detail.turns, holding: held)
-    let pending = Pending(detail)
+    let pending = Pending(detail, isReadOnly: asking.facts.isReadOnly)
     let asks = pending.asked.map { CardRequest.of($0, item: nil, asking: asking).isBlocking } ?? false
     let problem = CardProblem.of(detail, facts: asking.facts, isAsked: asks)
     guard turn != nil || isSending || pending.asked != nil || pending.aside != nil || problem != nil
@@ -296,11 +304,12 @@ extension WorkCard {
       default: .problem
       }
     let row = Step(
-      id: "problem", text: problem.title, mark: mark, weight: .current, isWhole: true)
+      id: "problem", text: problem.title, mark: mark, weight: .current, isWhole: true,
+      isNotice: mark == .step(.bar))
     rows.append(.step(row))
     if problem.hasMore { rows.append(.problem(problem)) }
     spoken = [spoken, problem.spoken].filter { !$0.isEmpty }.joined(separator: ". ")
-    if problem.needsOwner || top == nil { top = row.id }
+    if problem.needsOwner && asked?.isBlocking != true || top == nil { top = row.id }
   }
 }
 

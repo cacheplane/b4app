@@ -6,7 +6,7 @@
 
   @testable import WorkspaceUI
 
-  /// The Mac's thread with its card and lines as they are drawn, behind the switch.
+  /// The Mac's thread with its card and lines as they are drawn.
   @Suite(.serialized) @MainActor struct ThreadCardViewTests {
     typealias F = CardFixture
     static let columns = [WindowColumns.middleFloor, LLA.Metrics.column]
@@ -19,7 +19,7 @@
     }
 
     func model(
-      _ turns: [Turn], _ items: [DisplayItem], requests: [RuntimeRequest] = [], card: Bool = true,
+      _ turns: [Turn], _ items: [DisplayItem], requests: [RuntimeRequest] = [],
       permission: String? = "acceptEdits", transport: ScriptedTransport = ScriptedTransport(),
       auth: AuthStatus = .authenticated, change: (inout ConversationThread) -> Void = { _ in }
     ) async throws -> WorkspaceModel {
@@ -34,7 +34,6 @@
         return connection
       }
       let model = try await Phone.macModel(transport, threads: [thread], connections: connections)
-      model.drawsThreadCard = card
       transport.setRead(
         ThreadRead.Result(thread: thread, turns: turns, items: F.numbered(items), requests: requests))
       await model.openThread(id: "t1")
@@ -65,7 +64,7 @@
         let screen = try await screen(model, width: width)
         defer { screen.close() }
         try await screen.until("the card") { frames(screen, "card-step").count == 4 }
-        let card = try #require(frame(screen, "thread-card"))
+        let card = try #require(frame(screen, "turn-card"))
         let field = try #require(frame(screen, "composer"))
         #expect(card.maxY < field.minY)
         #expect(card.minX >= LLA.Metrics.margin - 0.5 && card.maxX <= width - LLA.Metrics.margin + 0.5)
@@ -96,7 +95,7 @@
       let screen = try await screen(model)
       defer { screen.close() }
       try await screen.until("the line") { screen.has("turn-line") }
-      #expect(!screen.has("thread-card"))
+      #expect(!screen.has("turn-card"))
       #expect(screen.label("turn-line") == "Finished. 4 steps, 2 messages, 2 minutes 10 seconds.")
       #expect(screen.value("turn-line") == "Collapsed")
       let line = try #require(frame(screen, "turn-line"))
@@ -107,6 +106,71 @@
       #expect(steps.allSatisfy { $0.minY > line.minY })
       screen.click(at: CGPoint(x: steps[0].midX, y: steps[0].midY))
       try await screen.until("the first step's work") { frames(screen, "step-row").count == 2 }
+      await model.disconnect()
+    }
+
+    /// A turn that did nothing has a line with nothing to press, for VoiceOver too, and the next one has its own.
+    @Test func aLineWithNothingInItIsNoButton() async throws {
+      let items = [
+        F.user("u0", turn: "t0"), F.says("r0", turn: "t0", "Partial reply so far"), F.user(), F.runs("c1"),
+        F.says("reply"),
+      ]
+      let model = try await model([F.ended(.cancelled, "t0"), F.ended()], items)
+      let screen = try await screen(model)
+      defer { screen.close() }
+      try await screen.until("both lines") { frames(screen, "turn-line").count == 2 }
+      let lines = screen.elements.filter { $0.identifier == "turn-line" }
+      #expect(
+        lines[0].label?.hasPrefix("Stopped.") == true && lines[0].role != .button, "\(lines.map(\.role))")
+      #expect(lines[1].label?.hasPrefix("Finished.") == true && lines[1].role == .button)
+      await model.disconnect()
+    }
+
+    /// A conversation of a runtime that is gone: its turn never ended, and what it asked can no longer be answered.
+    @Test func aHistoricalConversationSaysSoAndOffersNothing() async throws {
+      var turn = F.turn()
+      turn.status = .reconciling
+      turn.submission = .unknown
+      let items = [
+        F.says("text", "Historical cached text remains readable."), F.runs("tool", "cached lookup"),
+        F.item(
+          "task", turn: "t1", role: .tool, type: "taskList",
+          payload: [
+            "type": "taskList", "status": "completed",
+            "steps": [["text": "Historical task remains unresolved", "status": "inProgress"]],
+          ]),
+      ]
+      let requests = [
+        F.request(kind: .commandApproval, ["command": "cached approval", "cwd": "/old"]),
+        F.request(
+          "r2", kind: .userQuestion,
+          [
+            "questions": [
+              [
+                "id": "old-choice", "header": "Historical choice", "question": "Keep the old choice?",
+                "options": [], "isOther": true, "isSecret": false,
+              ]
+            ]
+          ]),
+      ]
+      let model = try await model([turn], items, requests: requests) { $0.connectionId = "b4-remote" }
+      model.composerText = "  Keep this historical draft exactly.  "
+      let screen = try await screen(model)
+      defer { screen.close() }
+      try await screen.until("the card") { screen.has("turn-card") && screen.has("card-step") }
+      let step = try #require(frames(screen, "card-step").first)
+      screen.click(at: CGPoint(x: step.midX, y: step.midY))
+      try await screen.until("its work") {
+        screen.elements.contains {
+          $0.identifier == "step-row" && $0.label?.contains("cached lookup") == true
+        }
+      }
+      let rows = screen.elements.filter { $0.identifier == "card-step" }.map(\.label)
+      #expect(rows.count == 2 && rows.last == "This historical conversation is read-only", "\(rows)")
+      for id in ["allow-once", "allow-wider", "deny", "card-choice", "check-again", "abandon", "send"] {
+        #expect(!screen.has(id), "It offers \(id)")
+      }
+      #expect(screen.element("stop")?.enabled == false)
       await model.disconnect()
     }
 
@@ -143,27 +207,34 @@
       let model = try await model([F.turn()], items)
       let screen = try await screen(model, height: WindowColumns.minimumWindow.height)
       defer { screen.close() }
-      try await screen.until("the card") { screen.has("thread-card") }
+      try await screen.until("the card") { screen.has("turn-card") }
       try await screen.until("the current step in view") {
-        guard let card = frame(screen, "thread-card"),
+        guard let card = frame(screen, "turn-card"),
           let doing = frame(screen, "card-doing")
         else { return false }
         return card.contains(doing)
       }
-      let card = try #require(frame(screen, "thread-card"))
+      let card = try #require(frame(screen, "turn-card"))
       let transcript = try #require(frame(screen, "transcript"))
       #expect(card.height <= (card.height + transcript.height) / 2 + LLA.Space.s, "\(card) \(transcript)")
       await model.disconnect()
     }
 
-    /// Off, the thread is as it was.
-    @Test func withTheSwitchOffNothingChanges() async throws {
-      let model = try await model([F.turn()], F.working, card: false)
+    /// The conversation starts at the column's top, and what the card says is said nowhere else.
+    @Test func nothingIsOverTheConversation() async throws {
+      let request = F.request(kind: .commandApproval, ["itemId": "n-c3", "command": "swift test"])
+      let model = try await model([F.turn()], F.working, requests: [request]) {
+        $0.continuity = .missing
+        $0.archived = true
+      }
       let screen = try await screen(model)
       defer { screen.close() }
-      try await screen.until("the line") { screen.has("activity-line") }
-      #expect(screen.has("task-list"))
-      #expect(!screen.has("thread-card"))
+      try await screen.until("the card") { screen.has("allow-once") }
+      #expect(try #require(frame(screen, "transcript")).minY == 0)
+      for old in [
+        "thread-title", "thread-actions", "turn-status", "activity-line", "task-list", "runtime-requests",
+        "continuity-banner", "runtime-unavailable-reason",
+      ] { #expect(!screen.has(old), "\(old)") }
       await model.disconnect()
     }
 

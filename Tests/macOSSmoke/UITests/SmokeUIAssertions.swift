@@ -2,21 +2,13 @@ import AppKit
 import XCTest
 
 extension XCTestCase {
-  @MainActor func setDetails(
-    _ details: XCUIElement, message: XCUIElement, expanded: Bool
-  ) async throws {
-    // The native AX frame includes focus padding and expands around its diagnostics. Anchor the
-    // actual arrow beside the primary message rather than the center of that changing frame.
-    let arrowX = message.frame.minX - details.frame.minX + 4
-    details.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: arrowX, dy: 8.5)).click()
-    let expected = expanded ? "1" : "0"
-    let deadline = ContinuousClock.now + .seconds(5)
-    while String(describing: details.value ?? "") != expected {
-      guard ContinuousClock.now < deadline else {
-        XCTFail("Details did not become \(expanded ? "expanded" : "collapsed")")
-        throw NSError(domain: "SmokeAssertion", code: 3)
-      }
-      try await Task.sleep(for: .milliseconds(100))
+  @MainActor func setDetails(_ app: XCUIApplication, expanded: Bool) throws {
+    app.buttons["recovery-details"].click()
+    let words = app.descendants(matching: .any)["problem-details"]
+    if expanded {
+      try requireElement(words, in: app)
+    } else {
+      XCTAssertTrue(words.disappears(within: 5), "Details did not close")
     }
   }
 
@@ -70,9 +62,8 @@ extension XCTestCase {
   @MainActor func checkRecovery(
     _ app: XCUIApplication, expanded: Bool, draft: String = SmokeFixture.draft
   ) throws {
-    let notices = app.descendants(matching: .any).matching(identifier: "error-banner")
-    XCTAssertEqual(notices.count, 1, app.debugDescription)
-    XCTAssertFalse(app.descendants(matching: .any)["continuity-banner"].exists)
+    let problem = app.descendants(matching: .any).matching(identifier: "card-problem")
+    XCTAssertEqual(problem.count, 1, app.debugDescription)
     let action = app.buttons["remediation"]
     let dismiss = app.buttons["recovery-dismiss"]
     try requireElement(action, in: app)
@@ -84,16 +75,10 @@ extension XCTestCase {
     XCTAssertTrue(app.textViews["composer"].isHittable)
     XCTAssertEqual(app.textViews["composer"].value as? String, draft)
     let window = app.windows.firstMatch.frame.insetBy(dx: -1, dy: -1)
-    for element in [app.staticTexts["recovery-message"], action, dismiss, app.textViews["composer"]] {
+    for element in [action, dismiss, app.textViews["composer"]] {
       XCTAssertTrue(window.contains(element.frame), "Recovery controls extend outside the window")
     }
-    let diagnostics = notices.firstMatch.scrollViews.firstMatch
-    if expanded {
-      try requireElement(diagnostics, in: app)
-      XCTAssertLessThanOrEqual(diagnostics.frame.height, 121)
-    } else {
-      XCTAssertFalse(diagnostics.exists, "Collapsing Details must hide the diagnostics")
-    }
+    XCTAssertEqual(app.descendants(matching: .any)["problem-details"].exists, expanded)
     let screenshot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
     screenshot.name = expanded ? "recovery-expanded" : "recovery-collapsed"
     screenshot.lifetime = .keepAlways

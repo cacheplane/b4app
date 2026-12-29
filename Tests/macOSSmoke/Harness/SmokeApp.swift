@@ -75,10 +75,6 @@ import WorkspaceUI
       CommandMenu("Fixture") {
         Button("Show read observer") { ReadObserver.show(model) }
           .keyboardShortcut("o", modifiers: [.command, .option])
-        Button("Render recovery reference") {
-          RecoveryReference.show(socket: ProcessInfo.processInfo.environment["SMOKE_SOCKET"] ?? "")
-        }
-        .keyboardShortcut("r", modifiers: [.command, .option])
       }
     }
   }

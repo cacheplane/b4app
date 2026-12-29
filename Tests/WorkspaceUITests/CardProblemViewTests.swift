@@ -151,7 +151,7 @@
       try await press(screen, "recovery-details")
       try await screen.until("its details") { screen.has("problem-details") }
       try await press(screen, "recovery-dismiss")
-      try await screen.until("nothing") { !screen.has("thread-card") }
+      try await screen.until("nothing") { !screen.has("turn-card") }
       await model.disconnect()
     }
 
@@ -176,8 +176,6 @@
       #expect(model.sidebarError() == nil)
       try await setContinuity(.missing, model, transport)
       #expect(model.sidebarError() == "It could not be renamed.")
-      model.drawsThreadCard = false
-      #expect(model.sidebarError() == nil)
       await model.disconnect()
     }
 

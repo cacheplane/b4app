@@ -2,7 +2,7 @@ import SwiftUI
 import WorkspaceProtocol
 
 /// The pending requests between the transcript and the composer. The list sizes to its cards up
-/// to `LLA.Metrics.requestsMaxHeight` (less in a short Mac window, `RequestsHeight`) and scrolls past
+/// to `LLA.Metrics.requestsMaxHeight` and scrolls past
 /// that: a card's texts wrap with `fixedSize(vertical:)`, and outside a scroll view that made the
 /// detail's minimum height grow with the command's length, which on macOS 26 blanked the whole
 /// `NavigationSplitView` once it exceeded the window (D-047). Inside the scroll view the measurement
@@ -17,7 +17,7 @@ struct RuntimeRequestList: View {
   }
 
   var body: some View {
-    DockedList(part: .requests) {
+    DockedList {
       VStack(alignment: .leading, spacing: LLA.Space.m) {
         ForEach(requests) { request in
           RuntimeRequestCard(model: model, request: request).dockedRequest(request.id)

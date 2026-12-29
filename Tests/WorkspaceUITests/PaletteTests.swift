@@ -214,6 +214,22 @@ struct SelectionMotionTests {
     await model.disconnect()
   }
 
+  /// The palette deletes nothing itself: it names the thread, and the window asks.
+  @Test func deleteAsksFirst() async throws {
+    let (model, transport) = try await connected()
+    let target = CommandTarget.thread("quiet")
+    #expect(model.commands(for: target).last == .threadDelete)
+    #expect(model.title(of: .threadDelete, target: target) == "Delete\u{2026}")
+    #expect(model.primaryLabel(of: .threadDelete, target: target) == "Delete")
+    #expect(!model.slashCommands(for: target).contains(.threadDelete))
+    guard case .completed = await model.run(.threadDelete, target: target) else {
+      Issue.record("the command was refused")
+      return
+    }
+    #expect(model.deleteRequest?.id == "quiet" && transport.calls(.threadDelete).isEmpty)
+    await model.disconnect()
+  }
+
   @Test func stopIsAvailableWhileAFinishedTurnsAgentsStillWork() async throws {
     let (model, transport) = try await connected()
     func finished(openWork: Int) -> Turn {

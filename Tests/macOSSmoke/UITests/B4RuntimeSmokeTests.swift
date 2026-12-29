@@ -104,8 +104,11 @@ final class HistoricalCacheSmokeTests: XCTestCase {
     allow.click()
     let toolState = try await waitForTurns(fixture, id: currentId, completed: 1, cancelled: 1)
     try requireElement(text("Command completed.", in: app), in: app)
-    // The turn's work is one closed line; its step is a row once the line is opened.
-    let line = app.buttons["activity-line"].firstMatch
+    // The turn's work is one closed line; its step is a row once the line is opened. The stopped turn over it
+    // did nothing, and its line opens to nothing.
+    let line = app.buttons.matching(identifier: "turn-line").matching(
+      NSPredicate(format: "label CONTAINS %@", "1 step")
+    ).firstMatch
     try requireElement(line, in: app)
     line.click()
     let tool = app.descendants(matching: .any).matching(identifier: "step-row").matching(
@@ -120,14 +123,15 @@ final class HistoricalCacheSmokeTests: XCTestCase {
     try await assertDraft(Self.continuation, fixture: fixture, id: currentId)
     // Reading the old cache never resumes, retries, cancels or abandons its unknown turn.
     try select("Historical B4 cache fixture", draft: Self.historicalDraft, app: app)
-    let historicalLine = app.buttons["activity-line"].firstMatch
-    try requireElement(historicalLine, in: app)
-    // The thread opens at its end, and in a 600 pt window its first line is then under the header.
-    app.scrollViews["transcript"].firstMatch.scroll(byDeltaX: 0, deltaY: 2000)
-    XCTAssertTrue(historicalLine.wait(for: \.isHittable, toEqual: true, timeout: 5), "the line is covered")
-    historicalLine.click()
+    // Its turn never ended here, so the card over the field holds the plan, and its step opens to the work.
+    let card = app.descendants(matching: .any)["turn-card"]
+    try requireElement(card, in: app)
     try requireElement(text("Historical cached text remains readable.", in: app), in: app)
-    try requireElement(app.descendants(matching: .any).matching(identifier: "task-list").firstMatch, in: app)
+    let step = card.descendants(matching: .any).matching(identifier: "card-step").matching(
+      NSPredicate(format: "label CONTAINS %@", "Historical task remains unresolved")
+    ).firstMatch
+    try requireElement(step, in: app)
+    step.click()
     try requireElement(
       app.descendants(matching: .any).matching(identifier: "step-row").matching(
         NSPredicate(format: "label CONTAINS %@", "cached lookup")
@@ -172,57 +176,22 @@ final class HistoricalCacheSmokeTests: XCTestCase {
     try assertCurrentItems(final, prompts: ["partial", "approve", Self.continuation])
 
     try select("Historical B4 cache fixture", draft: Self.editedDraft, app: app)
-    // Historical Check again is an allowed cache read: the coordinator returns before any adapter.
-    let checkAgain = app.buttons["check-again"]
-    try requireElement(checkAgain, in: app)
-    XCTAssertTrue(checkAgain.isEnabled)
-    XCTAssertTrue(checkAgain.isHittable)
-    checkAgain.click()
+    // It says that it can only be read, once, and offers nothing: what it asked can be neither answered nor
+    // settled any more, though the cache keeps it.
+    let reason = card.descendants(matching: .any).matching(
+      NSPredicate(format: "label CONTAINS %@", "This historical conversation is read-only")
+    ).firstMatch
+    try requireElement(reason, in: app)
+    XCTAssertTrue(reason.isHittable)
     try assertHistorical(try await read(fixture, id: fixture.threadId), seed: seed)
     try await assertDraft(Self.editedDraft, fixture: fixture, id: fixture.threadId)
     XCTAssertEqual(composer.value as? String, Self.editedDraft)
-    let reason = app.staticTexts["historical-read-only-reason"]
-    try requireElement(reason, in: app)
-    XCTAssertTrue(reason.isHittable)
-    XCTAssertEqual(reason.value as? String, "This historical conversation is read-only.")
-    // If local answer entry remains editable, make it nonempty before testing Submit answers.
-    // Otherwise an empty-answer predicate alone could make the historical question check vacuous.
-    let requests = app.scrollViews["runtime-requests"]
-    let answer = requests.textFields["Answer"]
-    try requireElement(answer, in: app)
-    if answer.isEnabled {
-      // AX exposes the question even when its card is below the scroll view's visible area.
-      let deadline = ContinuousClock.now + .seconds(10)
-      while !requests.frame.contains(answer.frame) {
-        guard ContinuousClock.now < deadline else {
-          XCTFail("Answer field \(answer.frame) is outside the request viewport \(requests.frame)")
-          return
-        }
-        requests.scroll(byDeltaX: 0, deltaY: answer.frame.midY > requests.frame.midY ? -300 : 300)
-        try await Task.sleep(for: .milliseconds(100))
-      }
-      XCTAssertTrue(answer.isHittable)
-      answer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
-      answer.typeText("retained answer")
-      XCTAssertEqual(answer.value as? String, "retained answer")
+    for id in ["allow-once", "allow-wider", "deny", "card-choice", "check-again", "abandon"] {
+      XCTAssertFalse(app.buttons[id].exists, "A historical conversation offers \(id)")
     }
-    try requireElement(
-      app.buttons.matching(identifier: "check-again").matching(NSPredicate(format: "enabled == true"))
-        .firstMatch,
-      in: app)
-    XCTAssertTrue(
-      checkAgain.isEnabled,
-      "Historical cache refresh must be settled and available while execution controls stay disabled")
-    XCTAssertFalse(app.buttons["allow-wider"].exists)
-    XCTAssertFalse(app.buttons["Allow for session"].exists)
-    for button in [
-      app.buttons["stop"], app.buttons["abandon"],
-      app.buttons["allow-once"], app.buttons["deny"],
-      app.buttons["Submit answers"],
-    ] {
-      try requireElement(button, in: app)
-      XCTAssertFalse(button.isEnabled, "Historical execution control must be disabled: \(button)")
-    }
+    let held = app.buttons["stop"]
+    try requireElement(held, in: app)
+    XCTAssertFalse(held.isEnabled, "Historical execution control must be disabled")
     XCTAssertFalse(app.buttons["send"].exists, "The unresolved historical turn is preserved")
     try assertJournal(
       fixture, nativeId: nativeId, prompts: ["partial", "approve", Self.continuation], interrupted: true)
@@ -248,11 +217,8 @@ final class HistoricalCacheSmokeTests: XCTestCase {
     ).firstMatch
     try requireElement(row, in: app, timeout: 30)
     row.click()
-    // The thread's title is the window's own text, whose words are its value, not its label.
-    let shown = app.staticTexts.matching(
-      NSPredicate(format: "label == %@ OR value == %@ OR identifier == %@", title, title, title)
-    ).firstMatch
-    try requireElement(shown, in: app)
+    // The thread's title is the window's name, which nothing on screen says.
+    try requireElement(app.windows[title], in: app)
     let settled = NSPredicate(format: "value == %@", draft)
     let matchingComposer = app.textViews.matching(identifier: "composer").matching(settled).firstMatch
     try requireElement(matchingComposer, in: app)

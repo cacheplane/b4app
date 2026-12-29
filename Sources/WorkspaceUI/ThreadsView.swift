@@ -47,20 +47,22 @@ struct ThreadDetailView: View {
   let thread: ConversationThread
   #if os(iOS)
     @State private var previews = TabPreviews()
-  #else
-    @State private var requestsRoom = RequestsRoom()
-  #endif
-  @State private var renaming = false
-  @State private var deleting: ConversationThread?
-  @State private var newTitle = ""
-  @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var renaming = false
+    @State private var deleting: ConversationThread?
+    @State private var newTitle = ""
+    @Environment(\.dynamicTypeSize) private var typeSize
 
-  private var connection: Connection? { model.connection(id: thread.connectionId) }
+    private var connection: Connection? { model.connection(id: thread.connectionId) }
+  #else
+    @State private var cardRoom = CardRoom()
+  #endif
 
   var body: some View {
     VStack(spacing: 0) {
-      header
-      Hairline()
+      #if os(iOS)
+        header
+        Hairline()
+      #endif
       // Whether its Mac can be reached; the transcript below stays browsable either way.
       if let notice = model.threadNotice(for: thread) {
         HostNotice(message: notice)
@@ -77,25 +79,14 @@ struct ThreadDetailView: View {
           transcript(detail)
             .safeAreaBar(edge: .bottom, spacing: 0) { ThreadDock(model: model, detail: detail) }
         #else
-          if model.drawsThreadCard {
-            // The transcript goes on behind the card and the field, which are inset in it, so the end of the
-            // conversation keeps its distance from the card in every frame as the card moves.
-            transcript(detail)
-              .safeAreaInset(edge: .bottom, spacing: 0) {
-                ThreadDock(model: model, detail: detail).background(LLA.Color.bg)
-                  .environment(\.requestsRoom, requestsRoom)
-              }
-              .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) {
-                requestsRoom.measured(.column, $0)
-              }
-          } else {
-            transcript(detail)
-              .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) {
-                requestsRoom.measured(.transcript, $0)
-              }
-            Hairline()
-            ThreadDock(model: model, detail: detail).environment(\.requestsRoom, requestsRoom)
-          }
+          // The transcript goes on behind the card and the field, which are inset in it, so the end of the
+          // conversation keeps its distance from the card in every frame as the card moves.
+          transcript(detail)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+              ThreadDock(model: model, detail: detail).background(LLA.Color.bg)
+                .environment(\.cardRoom, cardRoom)
+            }
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { cardRoom.measured(column: $0) }
         #endif
       } else if model.detailLoading {
         ProgressView("Loading thread…").llaSmallMuted().padding(LLA.Space.xxl)
@@ -113,6 +104,7 @@ struct ThreadDetailView: View {
       // copy, so the transcript starts under one title rather than two.
       .navigationBarTitleDisplayMode(.inline)
     #else
+      // Not on screen: the window's name, for VoiceOver, Mission Control and the Window menu.
       .navigationTitle(thread.title.isEmpty ? "Untitled" : thread.title)
     #endif
     .task(id: thread.id) { await model.openShownThread(id: thread.id) }
@@ -130,16 +122,14 @@ struct ThreadDetailView: View {
           .accessibilityIdentifier("thread-actions")
         }
       }
-    #endif
-    .alert("Rename thread", isPresented: $renaming) {
-      TextField("Title", text: $newTitle)
-      Button("Rename") { Task { await model.updateThread(id: thread.id, title: newTitle) } }
-      Button("Cancel", role: .cancel) {}
-    } message: {
-      Text("The title is local to this app; the runtime's own history is not changed.")
-    }
-    .deleteThreadAlert(model: model, thread: $deleting)
-    #if os(iOS)
+      .alert("Rename thread", isPresented: $renaming) {
+        TextField("Title", text: $newTitle)
+        Button("Rename") { Task { await model.updateThread(id: thread.id, title: newTitle) } }
+        Button("Cancel", role: .cancel) {}
+      } message: {
+        Text("The title is local to this app; the runtime's own history is not changed.")
+      }
+      .deleteThreadAlert(model: model, thread: $deleting)
       .navigationDestination(isPresented: backgroundPageOpen) {
         BackgroundPage(model: model, threadId: thread.id)
       }
@@ -175,46 +165,44 @@ struct ThreadDetailView: View {
 
   private func card(_ detail: ThreadDetail) -> CardTranscript? {
     #if os(macOS)
-      return model.drawsThreadCard ? CardTranscript(detail, in: model) : nil
+      return CardTranscript(detail, in: model)
     #else
       return nil
     #endif
   }
 
-  /// Rename, Pin, Archive, Delete: the items of the menu by the Mac header's title and of the phone's
-  /// overflow menu. Not private, so a test can read them.
-  @ViewBuilder var threadActions: some View {
-    Button("Rename", systemImage: Glyph.rename.symbol) {
-      newTitle = thread.title
-      renaming = true
-    }
-    .accessibilityIdentifier("rename")
-    Button(thread.pinned ? "Unpin" : "Pin", systemImage: (thread.pinned ? Glyph.unpin : .pin).symbol) {
-      Task { await model.updateThread(id: thread.id, pinned: !thread.pinned) }
-    }
-    .accessibilityIdentifier("pin")
-    Button(
-      thread.archived ? "Unarchive" : "Archive",
-      systemImage: (thread.archived ? Glyph.unarchive : .archive).symbol
-    ) {
-      Task { await model.updateThread(id: thread.id, archived: !thread.archived) }
-    }
-    .accessibilityIdentifier("archive")
-    #if os(iOS)
+  #if os(iOS)
+    /// Rename, Pin, Archive, Delete: the phone's overflow menu. The Mac has them in the thread's row and in the
+    /// palette.
+    @ViewBuilder private var threadActions: some View {
+      Button("Rename", systemImage: Glyph.rename.symbol) {
+        newTitle = thread.title
+        renaming = true
+      }
+      .accessibilityIdentifier("rename")
+      Button(thread.pinned ? "Unpin" : "Pin", systemImage: (thread.pinned ? Glyph.unpin : .pin).symbol) {
+        Task { await model.updateThread(id: thread.id, pinned: !thread.pinned) }
+      }
+      .accessibilityIdentifier("pin")
+      Button(
+        thread.archived ? "Unarchive" : "Archive",
+        systemImage: (thread.archived ? Glyph.unarchive : .archive).symbol
+      ) {
+        Task { await model.updateThread(id: thread.id, archived: !thread.archived) }
+      }
+      .accessibilityIdentifier("archive")
       if model.tabsEnabled {
         Button("Close tab", systemImage: Glyph.close.symbol) { Task { await model.closeTab(thread.id) } }
           .accessibilityIdentifier("close-tab")
       }
       Divider()
-    #endif
-    Button("Delete…", systemImage: Glyph.delete.symbol, role: .destructive) { deleting = thread }
-      .accessibilityIdentifier("delete")
-  }
+      Button("Delete…", systemImage: Glyph.delete.symbol, role: .destructive) { deleting = thread }
+        .accessibilityIdentifier("delete")
+    }
 
-  /// Connection, kind, and directory or route; "on <device>" when the phone's mirror knows the Mac
-  /// that owns the thread (the Mac itself reports none).
-  private var subtitle: String {
-    #if os(iOS)
+    /// Connection, kind, and directory or route; "on <device>" when the phone's mirror knows the Mac
+    /// that owns the thread (the Mac itself reports none).
+    private var subtitle: String {
       // The phone's line is short enough to read whole: the connection (its kind only when the label
       // does not already say it), the folder's name rather than its path, and the Mac.
       var parts = [connection?.label ?? "Unknown connection"]
@@ -228,64 +216,10 @@ struct ThreadDetailView: View {
       } else if let context = thread.context, !context.isEmpty {
         parts.append((context as NSString).lastPathComponent)
       }
-    #else
-      let place =
-        connection?.kind == .b4 ? "route \(thread.context ?? "?")" : (thread.context ?? "no directory")
-      var parts = [
-        connection?.label ?? "Unknown connection", connection?.kind.rawValue ?? "?",
-        connection?.agentId ?? place,
-      ]
-    #endif
-    if let device = thread.ownerDeviceName, !device.isEmpty { parts.append("on \(device)") }
-    return parts.joined(separator: " · ")
-  }
-
-  #if os(macOS)
-    private var header: some View {
-      VStack(alignment: .leading, spacing: LLA.Space.xs) {
-        HStack(alignment: .firstTextBaseline, spacing: LLA.Space.m) {
-          HStack(spacing: LLA.Space.s) {
-            Text(thread.title.isEmpty ? "Untitled" : thread.title).llaDisplay().lineLimit(1)
-              .accessibilityIdentifier("thread-title")
-              // The first to give up width: a long title is cut short before anything else moves.
-              .layoutPriority(-1)
-            actionsMenu
-          }
-          if thread.archived { LLABadge("Archived") }
-          Spacer(minLength: 0).layoutPriority(-2)
-          turnBadge
-        }
-        Text(subtitle).llaSmallMuted().lineLimit(1).truncationMode(.middle)
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(.vertical, LLA.Space.l)
-      // Over the transcript and under the search, which have the same edges.
-      .transcriptColumn()
+      if let device = thread.ownerDeviceName, !device.isEmpty { parts.append("on \(device)") }
+      return parts.joined(separator: " · ")
     }
 
-    /// The thread's actions, after its title: the window has no toolbar to hold them. A plain button, so
-    /// the whole 28 pt square takes the press; AppKit's borderless one is only as large as the symbol.
-    private var actionsMenu: some View {
-      Menu {
-        threadActions
-      } label: {
-        GlyphImage(.more, role: .control)
-          .foregroundStyle(LLA.Color.muted)
-          .frame(width: TopBarButton.side, height: TopBarButton.side)
-          .contentShape(Rectangle())
-          .accessibilityLabel("Thread actions")
-      }
-      .menuIndicator(.hidden)
-      .menuStyle(.button)
-      .buttonStyle(.plain)
-      .tint(LLA.Color.muted)
-      .frame(width: TopBarButton.side, height: TopBarButton.side)
-      .fixedSize()
-      .help("Thread actions")
-      .accessibilityLabel("Thread actions")
-      .accessibilityIdentifier("thread-actions")
-    }
-  #else
     /// Where the thread runs and its state, under the navigation bar's title. The badges move below
     /// the line at accessibility sizes, where the line wraps instead of truncating.
     private var header: some View {
@@ -303,13 +237,13 @@ struct ThreadDetailView: View {
       .padding(.horizontal, LLA.Metrics.margin)
       .padding(.vertical, LLA.Space.s)
     }
-  #endif
 
-  @ViewBuilder private var turnBadge: some View {
-    if let live = model.detail, live.thread.id == thread.id, let turn = live.activeTurn {
-      TurnStatusBadge(turn: turn, offline: model.activeTurnLabel(for: thread))
+    @ViewBuilder private var turnBadge: some View {
+      if let live = model.detail, live.thread.id == thread.id, let turn = live.activeTurn {
+        TurnStatusBadge(turn: turn, offline: model.activeTurnLabel(for: thread))
+      }
     }
-  }
+  #endif
 }
 
 #if os(iOS)
@@ -381,36 +315,35 @@ private struct ThreadDock: View {
   let model: WorkspaceModel
   let detail: ThreadDetail
   var frozenDraft: String? = nil
-  #if os(macOS)
-    @Environment(\.requestsRoom) private var requestsRoom
-  #endif
-
-  /// Pending requests, the continuity banner, and the composer, under the transcript.
-  var body: some View {
-    let docked = DockedCards(
-      model: model, thread: detail.thread, requests: RuntimeRequestList.docked(detail.requests))
-    ThreadControls(
-      prioritizingRecovery: !model.drawsThreadCard && model.lastError != nil
-        && !Remediation.coveredByContinuity(model.lastFailure, continuity: detail.thread.continuity)
-    ) {
-      #if os(iOS)
+  #if os(iOS)
+    /// Pending requests, the continuity banner, and the composer, under the transcript.
+    var body: some View {
+      let docked = DockedCards(
+        model: model, thread: detail.thread, requests: RuntimeRequestList.docked(detail.requests))
+      ThreadControls(
+        prioritizingRecovery: model.lastError != nil
+          && !Remediation.coveredByContinuity(model.lastFailure, continuity: detail.thread.continuity)
+      ) {
         // One place over the field with what the composer says there (`OverField`).
         ComposerView(model: model, detail: detail, frozenDraft: frozenDraft, docked: docked)
-      #else
-        if model.drawsThreadCard {
-          // Another thread's card is another card: it is there at once, and its folds and its hold are its own.
-          ThreadCardView(model: model, detail: detail).id(detail.thread.id)
-        } else {
-          docked
-        }
-        ComposerView(model: model, detail: detail, frozenDraft: frozenDraft)
-          .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { requestsRoom?.measured(.field, $0) }
-      #endif
+      }
     }
-  }
+  #else
+    @Environment(\.cardRoom) private var cardRoom
+
+    /// The turn's card and the field, over the end of the transcript.
+    var body: some View {
+      VStack(spacing: 0) {
+        // Another thread's card is another card: it is there at once, and its folds and its hold are its own.
+        ThreadCardView(model: model, detail: detail).id(detail.thread.id)
+        ComposerView(model: model, detail: detail, frozenDraft: frozenDraft)
+          .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { cardRoom?.measured(field: $0) }
+      }
+    }
+  #endif
 }
 
-/// What waits for the owner between the transcript and the composer. Its answers are held for a moment whenever
+/// What waits for the owner between the iPhone's transcript and its composer; the Mac has the thread's card. Its answers are held for a moment whenever
 /// the cards, the continuity banner or the error under them change (`AnswerHold`), as the thread list holds its
 /// cards'. A line under them that comes or goes, or a draft that grows, moves them by that much and holds nothing,
 /// unless a scroll around them then moves itself, or they go into one scroll or out of it (`DockedScroll`).
@@ -418,19 +351,14 @@ struct DockedCards: View {
   let model: WorkspaceModel
   let thread: ConversationThread
   let requests: [RuntimeRequest]
-  @Environment(\.requestsRoom) private var requestsRoom
   /// By the scroll around them all.
   @Environment(\.answersHeld) private var heldAround
   @State private var hold = AnswerHoldBox(interval: AnswerHold.interval)
   /// The change whose hold has run out: set only to draw the cards again with their buttons live.
   @State private var holdEnded: Date?
 
-  #if os(iOS)
-    /// The lists of requests are the first to give way (`SharedRoom`), then what the composer says over its field.
-    private static let listPriority = -1.0
-  #else
-    private static let listPriority = 0.0
-  #endif
+  /// The lists of requests are the first to give way (`SharedRoom`), then what the composer says over its field.
+  private static let listPriority = -1.0
 
   var body: some View {
     // Codex's async questions, raised over the composer until hidden into its bar.
@@ -439,15 +367,6 @@ struct DockedCards: View {
     Group {
       if !requests.isEmpty {
         RuntimeRequestList(model: model, requests: requests)
-          #if os(macOS)
-            // Reserve the recovery row's height when continuity also needs attention. The requests
-            // already scroll; the composer and recovery actions must still fit the smallest window.
-            // Once the column has been measured, the list's own cap leaves the banner its height.
-            .frame(
-              maxHeight: thread.continuity == .available || requestsRoom?.cap != nil
-                ? nil : LLA.Metrics.requestsMaxHeight - LLA.Metrics.control - LLA.Space.l
-            )
-          #endif
           .layoutPriority(Self.listPriority)
         Hairline()
       }

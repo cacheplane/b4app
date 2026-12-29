@@ -11,7 +11,7 @@ extension WorkspaceModel {
   /// The Mac's card says one thing at a time, so a standing problem or a request can keep an error out of it.
   private var cardSaysError: Bool {
     #if os(macOS)
-      guard drawsThreadCard, let detail, detail.thread.id == selectedThreadId else { return true }
+      guard let detail, detail.thread.id == selectedThreadId else { return true }
       let card = WorkCard.of(detail, asking: asking(in: detail.thread))
       return CardProblem.isErrorSaid(
         card?.problem, isAsked: card?.asked?.isBlocking == true, in: detail, facts: cardFacts(detail.thread))

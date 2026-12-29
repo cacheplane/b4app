@@ -117,6 +117,8 @@
     @State private var drawn = DrawnSides()
     /// How many times a press on the count of waiting threads has opened the sidebar (`\.cardsRequest`).
     @State private var cardsRequest = 0
+    /// The thread the palette was asked to delete over this window, while it asks.
+    @State private var deleting: ConversationThread?
     /// A side's width while its divider is dragged; nil between drags.
     @State private var liveLeft: CGFloat?
     @State private var liveRight: CGFloat?
@@ -156,6 +158,14 @@
             chrome.inspector.paneId = "tasks"
             chrome.open(.right, windowWidth: size.width)
           }
+          // The palette's "Delete…": the same window, which asks as the thread's row does.
+          .onChange(of: model.deleteRequest) { _, thread in
+            guard let thread, BackgroundRequestWindow.takes(hostWindow.window, keyWindow: NSApp.keyWindow)
+            else { return }
+            model.deleteRequest = nil
+            deleting = thread
+          }
+          .deleteThreadAlert(model: model, thread: $deleting)
       }
       .modifier(WorkspaceWindowBackground())
       // Over the columns: a row's popover stands beside the sidebar, above the thread.

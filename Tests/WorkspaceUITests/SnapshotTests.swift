@@ -168,9 +168,8 @@ private let fakeClaude =
     #expect(FileManager.default.fileExists(atPath: "\(dir)/settings-diagnostics-dark.png"))
   }
 
-  /// Codex's async question on the Mac (D-317): the card floating above the composer, then hidden into
-  /// the chip beside the composer's line. `async-question-<card|chip>-<light|dark>.png`.
-  @Test func asyncQuestionCardAndChip() async throws {
+  /// Codex's async question on the Mac (D-317), in the thread's card. `async-question-<light|dark>.png`.
+  @Test func asyncQuestionInTheCard() async throws {
     let dir = ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"]!
     try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
     let h = try await ModelHarness.start()
@@ -188,10 +187,7 @@ private let fakeClaude =
     defer { window.close() }
     for (appearance, suffix) in [(NSAppearance.Name.aqua, "light"), (.darkAqua, "dark")] {
       window.appearance = NSAppearance(named: appearance)
-      model.showQuestionCard(threadId: thread.id)
-      try await window.capture(to: "\(dir)/async-question-card-\(suffix).png")
-      model.hideQuestionCard(threadId: thread.id)
-      try await window.capture(to: "\(dir)/async-question-chip-\(suffix).png")
+      try await window.capture(to: "\(dir)/async-question-\(suffix).png")
     }
   }
 }
@@ -1750,6 +1746,37 @@ final class BackgroundWindow: NSWindow, WindowPressState {
       draft.selectPermission("bypassPermissions")
       try await pictures("macWindowNew")
       await model.disconnect()
+    #endif
+  }
+
+  /// A thread as the Mac's window shows it, at its smallest and at an ordinary size: at work, asking, stopped,
+  /// and ended.
+  @Test(arguments: [CGSize(width: 740, height: 600), CGSize(width: 1200, height: 800)])
+  func macThreadInItsWindow(_ size: CGSize) async throws {
+    #if os(macOS)
+      typealias F = CardFixture
+      let states: [(String, [Turn], [DisplayItem], [RuntimeRequest])] = [
+        ("working", [F.turn()], F.working, []),
+        (
+          "asking", [F.turn("t1", .waitingForUser)], F.working,
+          [F.request(kind: .commandApproval, ["command": "swift test --filter SyncTests", "cwd": "/work"])]
+        ),
+        ("question", [F.turn("t1", .waitingForUser)], F.working, [F.question()]),
+        ("lost", [F.turn("t1", .reconciling)], F.working, []),
+        ("ended", [F.ended()], F.finished, []),
+      ]
+      for (name, turns, items, requests) in states {
+        let transport = ScriptedTransport()
+        let thread = PhoneFixture.thread("t1", owner: nil)
+        let model = try await ListFixture.model(transport, extra: [thread])
+        transport.setRead(
+          ThreadRead.Result(thread: thread, turns: turns, items: F.numbered(items), requests: requests))
+        await model.openThread(id: "t1")
+        try #require(model.detail?.thread.id == "t1")
+        SidebarState(isOpen: true).save(to: model.preferences)
+        try await render("macThread-\(name)-\(Int(size.width))", size: size) { MacShell(model: model) }
+        await model.disconnect()
+      }
     #endif
   }
 

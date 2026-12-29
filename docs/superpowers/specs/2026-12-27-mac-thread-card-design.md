@@ -224,7 +224,9 @@ fixes it.
 
 - **When several hold, one is said**, in this order: lost contact, since nothing can be answered then; a
   request, which can still be answered when its connection is off; what stops a new message (folder, session,
-  connection, read-only); the turn's failure; any other error. The next one shows when the first is settled.
+  connection, read-only); the turn's failure; any other error. The next one shows when the first is settled. An error is the exception:
+  something you just did came to nothing (a message was refused, Stop did not arrive), so it is said beside a
+  request too (D-399).
 - **A turn that failed keeps the card while a button here can fix it**, until the fix works or another message
   is sent. It then becomes the line. A failure with nothing to press, such as a usage limit, becomes the line
   at once (my call).

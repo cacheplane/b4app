@@ -157,6 +157,21 @@ import WorkspaceProtocol
     #expect(old?.rows.count == 1 && old?.problem?.buttons.isEmpty == true && old?.needsOwner == false)
   }
 
+  /// Whatever its last turn left open, there is nothing there to answer or to find out.
+  @Test(arguments: [TurnStatus.reconciling, .waitingForUser])
+  func aConversationThatCanOnlyBeReadOffersNothing(_ status: TurnStatus) {
+    let asked = F.request(kind: .commandApproval, ["command": "ls"])
+    let old = card(
+      [F.turn("t1", status)], F.working,
+      facts {
+        $0.kind = .b4
+        $0.unavailable = "This historical conversation is read-only."
+      }, requests: [asked])
+    #expect(old?.problem?.kind == .readOnly && old?.problem?.buttons.isEmpty == true)
+    #expect(old?.asked == nil && old?.needsOwner == false)
+    #expect(steps(old).map(\.text) == F.steps + ["This historical conversation is read-only"])
+  }
+
   @Test func oneIsSaidAtATime() {
     let folder = facts(refused("folder_gone")) { $0.continuity = "It is gone." }
     #expect(card([F.ended()], F.finished, folder)?.problem?.kind == .folder)
@@ -170,7 +185,12 @@ import WorkspaceProtocol
     // What the owner can answer goes first.
     let asked = F.request(kind: .commandApproval, ["command": "ls"])
     let waiting = [F.turn("t1", .waitingForUser)]
-    #expect(card(waiting, F.working, folder, requests: [asked])?.problem == nil)
+    let off = facts { $0.unavailable = "Connection inactive." }
+    #expect(card(waiting, F.working, off, requests: [asked])?.problem == nil)
+    // What the owner just did, and came to nothing, is said beside it. The request stays the one in view.
+    let both = card(waiting, F.working, folder, requests: [asked])
+    #expect(both?.problem?.kind == .folder && both?.asked?.id == asked.id)
+    #expect(both?.top == F.stepId(2))
     // A question the agent does not wait on leaves room for it.
     let aside = card([F.ended()], F.finished, folder, requests: [F.aside()])
     #expect(aside?.problem?.kind == .folder && aside?.aside != nil)
@@ -198,6 +218,13 @@ import WorkspaceProtocol
     let ofTurn = facts(error) { $0.failedTurn = "t1" }
     let known = [F.user(failure: .usageLimit)] + F.working.dropFirst()
     #expect(card([F.ended(.failed)], known, ofTurn) == nil)
+    // A message that never left has no line to say it: the reason and its fix are the card's.
+    let missing = facts(WorkspaceError(.missingExecutable, "Codex was not found.")) {
+      $0.failedTurn = "t1"
+    }
+    let unsent = card(
+      [F.ended(.failed, submission: .prepared)], [F.user(failure: .runtimeMissing)], missing)
+    #expect(unsent?.problem?.kind == .other && unsent?.problem?.buttons.isEmpty == false)
     // Its end is on its way.
     #expect(card([F.turn()], F.working, ofTurn)?.problem == nil)
     // The line can only say "Failed": the words are not lost.
@@ -265,7 +292,7 @@ import WorkspaceProtocol
     // Which it has not while its agents work: its card says it, unless there is something else to say.
     let agents = F.detail([F.ended(.failed, openWork: 1)], [F.user(failure: .usageLimit), F.agent("a1")])
     let own = facts(error) { $0.failedTurn = "t1" }
-    #expect(said(own, agents) && !said(own, agents, asked: true) && !said(failed, agents))
+    #expect(said(own, agents) && said(own, agents, asked: true) && !said(failed, agents))
   }
 
   @Test func tryingAgainIsTheCommandsRow() {

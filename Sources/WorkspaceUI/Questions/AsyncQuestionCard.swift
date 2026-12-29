@@ -36,7 +36,7 @@ struct AsyncQuestionCard: View {
         if movedOn {
           Text(Self.movedOnNote).llaCaption().fixedSize(horizontal: false, vertical: true)
         }
-        DockedList(part: .questions) {
+        DockedList {
           VStack(alignment: .leading, spacing: LLA.Space.l) {
             ForEach(requests) { request in
               AsyncQuestionForm(model: model, request: request).dockedRequest(request.id)

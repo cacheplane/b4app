@@ -168,7 +168,7 @@ let package = Package(
       name: "WorkspaceUITests",
       dependencies: [
         "WorkspaceUI", "Coordinator", "NIOTransport", "WorkspaceMirror", "WorkspaceSync", "WorkspaceSecrets",
-        "WorkspacePlatform", "CodeHighlight",
+        "WorkspacePlatform", "CodeHighlight", "CodexTestSupport",
       ],
       swiftSettings: mainActorDefault),
   ],

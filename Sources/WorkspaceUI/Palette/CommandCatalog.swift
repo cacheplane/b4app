@@ -24,6 +24,7 @@ public nonisolated struct CommandID: RawRepresentable, Hashable, Sendable {
   public static let threadRename = CommandID("thread.rename")
   public static let threadPin = CommandID("thread.pin")
   public static let threadArchive = CommandID("thread.archive")
+  public static let threadDelete = CommandID("thread.delete")
   public static let threadMarkUnread = CommandID("thread.markUnread")
   public static let threadModel = CommandID("thread.model")
   public static let threadPermission = CommandID("thread.permission")
@@ -166,6 +167,7 @@ public enum CommandCatalog {
     CommandDefinition(.threadPin, "Pin", symbol: .pin, aliases: ["unpin", "favorite"], slash: "pin"),
     CommandDefinition(
       .threadArchive, "Archive", symbol: .archive, aliases: ["unarchive", "hide"], slash: "archive"),
+    CommandDefinition(.threadDelete, "Delete\u{2026}", symbol: .delete, aliases: ["remove"]),
     CommandDefinition(
       .threadMarkUnread, "Mark as unread", symbol: .markUnread, aliases: ["unread"], slash: "unread"),
     CommandDefinition(
@@ -277,6 +279,10 @@ extension WorkspaceModel {
       // For read-only profiles the coordinator returns the local cache before adapter lookup.
       if needsRecovery(thread) { list.append(.threadCheckAgain) }
       if turn?.status == .reconciling, canAbandon(thread) { list.append(.threadAbandon) }
+      // The Mac's thread has no menu of its own, and its row can be out of the list. Last: it cannot be undone.
+      #if os(macOS)
+        list.append(.threadDelete)
+      #endif
       return list
     }
   }
@@ -724,6 +730,10 @@ extension WorkspaceModel {
       return await update(
         ThreadUpdate.Params(threadId: threadId, archived: !thread.archived),
         done: thread.archived ? "Unarchived" : "Archived")
+    case .threadDelete:
+      // Nothing is deleted here: the window the palette is over asks first, as the thread's row does.
+      deleteRequest = thread
+      return .completed("Confirm to delete \(ThreadSearch.shownTitle(thread))")
     case .threadMarkUnread:
       await markUnread(id: threadId)
       return settled("Marked as unread")

@@ -1,63 +1,5 @@
 import SwiftUI
 
-/// How tall a list docked under the transcript may be before it scrolls: the pending requests, and Codex's
-/// async questions. In a short window they give way so that the transcript keeps `transcriptLeast`, but
-/// never go under `least` themselves: past that the transcript takes what is left.
-nonisolated enum RequestsHeight {
-  static let most = LLA.Metrics.requestsMaxHeight
-  static let least: CGFloat = 120
-  static let transcriptLeast: CGFloat = 120
-
-  /// Each list's cap, with `room` for the transcript and the `lists` lists together.
-  static func cap(room: CGFloat, lists: Int = 1) -> CGFloat {
-    min(most, max(least, (room - transcriptLeast) / CGFloat(max(1, lists))))
-  }
-}
-
-/// The height the transcript and the lists docked under it have between them in one thread's column, read
-/// from what each was given: a list's cap moves height from one to another and not their sum, so what the
-/// header, the banner and the composer take is never asked for. Only the Mac's column makes one.
-@MainActor @Observable final class RequestsRoom {
-  enum Part {
-    case transcript, requests, questions
-    /// With the thread's card: all of the thread under its header, and the field. Neither changes as the card
-    /// moves, so the card's cap does not either.
-    case column, field
-  }
-
-  /// Nil until the column has been laid out.
-  private(set) var cap: CGFloat?
-  /// The card's while it only shows work, and while it asks (`CardHeight`); nil until the column has been laid out.
-  private(set) var cardCap: CGFloat?
-  private(set) var askingCap: CGFloat?
-  @ObservationIgnored private var heights: [Part: CGFloat] = [:]
-
-  /// `height` is nil once the part is gone.
-  func measured(_ part: Part, _ height: CGFloat?) {
-    heights[part] = height
-    if let column = heights[.column], let field = heights[.field] {
-      let room = column - field - LLA.Space.s
-      let (cardCap, askingCap) = (CardHeight.working(room: room), CardHeight.asking(room: room))
-      if cardCap != self.cardCap { self.cardCap = cardCap }
-      if askingCap != self.askingCap { self.askingCap = askingCap }
-    }
-    guard part != .column, part != .field else { return }
-    let lists = heights.count { $0.key == .requests || $0.key == .questions }
-    let parts = heights.filter { $0.key != .column && $0.key != .field }.values
-    let room = heights[.transcript] == nil ? nil : parts.reduce(0, +)
-    var cap: CGFloat?
-    if lists > 0, let room {
-      cap = RequestsHeight.cap(room: room, lists: lists)
-    }
-    if cap != self.cap { self.cap = cap }
-  }
-}
-
-extension EnvironmentValues {
-  /// The Mac's thread column's; nil on iOS, where a docked list's cap is `RequestsHeight.most`.
-  @Entry var requestsRoom: RequestsRoom?
-}
-
 extension EnvironmentValues {
   /// The answers of the cards docked over a thread's composer wait: something there has just changed (`AnswerHold`).
   @Entry var answersHeld = false
@@ -262,23 +204,12 @@ extension View {
   }
 }
 
-/// A list docked under the transcript: as tall as its content up to its cap. On iOS it also gives way to the message
-/// field (`SharedRoom`).
+/// A list docked under the iPhone's transcript: as tall as its content up to a cap. It gives way to the message field
+/// (`SharedRoom`).
 struct DockedList<Content: View>: View {
-  let part: RequestsRoom.Part
   @ViewBuilder let content: Content
-  @Environment(\.requestsRoom) private var room
 
   var body: some View {
-    let list = DockedScroll { content }
-    #if os(iOS)
-      SharedRoom(most: RequestsHeight.most) { list }
-    #else
-      list
-        .frame(maxHeight: room?.cap ?? RequestsHeight.most)
-        .fixedSize(horizontal: false, vertical: true)
-        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { room?.measured(part, $0) }
-        .onDisappear { room?.measured(part, nil) }
-    #endif
+    SharedRoom(most: LLA.Metrics.requestsMaxHeight) { DockedScroll { content } }
   }
 }
