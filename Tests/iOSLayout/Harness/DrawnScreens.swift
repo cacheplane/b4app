@@ -1,3 +1,4 @@
+import ObjectiveC
 import SwiftUI
 import UIKit
 
@@ -20,6 +21,47 @@ enum DrawnScreens {
     ) { _, _ in MainActor.assumeIsolated { note() } }
     CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
   }
+
+  /// Runs `act` in the middle of the next slide, which is not over until `letGo`, however long the app takes to
+  /// draw what `act` did: a slide is less than half a second, and a busy Mac can spend that on one drawing.
+  /// The screens stand still at the slide's end meanwhile. UIKit takes it for under way until its transition
+  /// is told that it is complete, and only that word is kept back.
+  static func holdNextSlide(_ act: @escaping () -> Void) {
+    guard canHold else {
+      log.append("This iOS has no slide to hold")
+      return
+    }
+    midSlide = {
+      isHolding = true
+      act()
+    }
+  }
+
+  /// The slide held is over.
+  static func letGo() {
+    isHolding = false
+    let ends = heldEnds
+    heldEnds = []
+    ends.forEach { $0() }
+  }
+
+  private static var isHolding = false
+  private static var heldEnds: [() -> Void] = []
+
+  private static let canHold: Bool = {
+    let selector = #selector(UIViewControllerContextTransitioning.completeTransition(_:))
+    guard let context = NSClassFromString("_UIViewControllerTransitionContext"),
+      let method = class_getInstanceMethod(context, selector)
+    else { return false }
+    typealias Complete = @convention(c) (AnyObject, Selector, Bool) -> Void
+    let original = unsafeBitCast(method_getImplementation(method), to: Complete.self)
+    let held: @convention(block) (AnyObject, Bool) -> Void = { context, didComplete in
+      let end = { original(context, selector, didComplete) }
+      if isHolding { heldEnds.append(end) } else { end() }
+    }
+    method_setImplementation(method, imp_implementationWithBlock(held))
+    return true
+  }()
 
   /// Notes something done, and over which screens.
   static func noteDone(_ what: String) { log.append("\(what) over \(log.last ?? "")") }
