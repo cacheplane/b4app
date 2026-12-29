@@ -20,6 +20,9 @@
       if !isWaiting { runWhenStill() }
     }
 
+    /// Drops an action that waits for a slide.
+    func forget() { next = nil }
+
     private func runWhenStill() {
       if let slide = controller?.transitionCoordinator,
         slide.animate(
