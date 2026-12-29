@@ -21,14 +21,18 @@ enum HorizonPlace {
   }
 }
 
-/// The top of a very wide, shallow curve with light along it, behind an empty new thread's words (D-412). It
-/// sinks away once there is text and rises again when the draft is emptied, and animates for nothing else:
-/// not as the screen opens, nor as the window is resized.
+/// The top of a very wide, shallow curve with light along it, behind an empty new thread's words (D-412), in the
+/// sky's colours at that hour, brightest where the sun is (`HorizonSky`, D-413). It sinks away once there is
+/// text and rises again when the draft is emptied, and animates for nothing else: not as the screen opens, nor
+/// as the window is resized, nor as the minutes change its colours.
 struct NewThreadHorizon: View {
   /// The curve's top (`HorizonPlace`), from this view's.
   let top: CGFloat?
   let isShown: Bool
+  /// The moment whose sky it has; nil for now, kept up by the minute.
+  var moment: Date?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.timeZone) private var timeZone
 
   private static let sinks: CGFloat = 26
 
@@ -37,11 +41,14 @@ struct NewThreadHorizon: View {
     // in the screen's own frame.
     ZStack {
       if let top {
-        Canvas { context, size in Self.draw(top: top, in: size, context) }
-          .mask { Self.sides }
-          .offset(y: isShown || reduceMotion ? 0 : Self.sinks)
-          .opacity(isShown ? 1 : 0)
-          .animation(.easeOut(duration: reduceMotion ? 0.2 : 1.1), value: isShown)
+        TimelineView(.everyMinute) { now in
+          let sky = HorizonSky.at(moment ?? now.date, in: timeZone)
+          Canvas { context, size in Self.draw(sky, top: top, in: size, context) }
+            .mask { Self.sides(around: sky.spot) }
+        }
+        .offset(y: isShown || reduceMotion ? 0 : Self.sinks)
+        .opacity(isShown ? 1 : 0)
+        .animation(.easeOut(duration: reduceMotion ? 0.2 : 1.1), value: isShown)
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -50,35 +57,54 @@ struct NewThreadHorizon: View {
     .accessibilityHidden(true)
   }
 
-  /// Nothing at either side and whole in the middle, with no crease where the two halves meet.
-  private static let sides = LinearGradient(
-    stops: (0...16).map { index in
-      let place = Double(index) / 16
-      return .init(color: .black.opacity((1 - cos(place * 2 * .pi)) / 2), location: place)
-    }, startPoint: .leading, endPoint: .trailing)
+  /// Nothing at either side, and whole at the bright spot, with no crease there.
+  private static func sides(around spot: Double) -> LinearGradient {
+    let steps = (0...8).map { Double($0) / 8 }
+    func stop(_ step: Double, at place: Double) -> Gradient.Stop {
+      Gradient.Stop(color: .black.opacity((1 - cos(step * .pi)) / 2), location: place)
+    }
+    let stops =
+      steps.map { stop($0, at: $0 * spot) } + steps.reversed().map { stop($0, at: 1 - $0 * (1 - spot)) }
+    return LinearGradient(stops: stops, startPoint: .leading, endPoint: .trailing)
+  }
 
-  private static func draw(top: CGFloat, in size: CGSize, _ context: GraphicsContext) {
+  private static func draw(_ sky: HorizonSky, top: CGFloat, in size: CGSize, _ context: GraphicsContext) {
     let width = size.width * 2.1
     let box = CGRect(x: (size.width - width) / 2, y: top, width: width, height: width / 2.7)
     let curve = Path(ellipseIn: box)
-    let light = LLA.Color.horizon
+
+    /// Along the curve: the line's colour, and the light's at the bright spot.
+    func along(_ tones: LLA.SkyTones, _ opacity: Double) -> GraphicsContext.Shading {
+      let line = tones.lineColor.opacity(opacity)
+      let stops: [Gradient.Stop] = [
+        .init(color: line, location: max(sky.spot - 0.3, 0)),
+        .init(color: tones.lightColor.opacity(opacity), location: sky.spot),
+        .init(color: line, location: min(sky.spot + 0.3, 1)),
+      ]
+      return .linearGradient(
+        Gradient(stops: stops), startPoint: .zero, endPoint: CGPoint(x: size.width, y: 0))
+    }
+    let soft = sky.tones.soft
 
     // The light is over the curve only: under it is the shade.
     var above = context
     above.clip(to: curve, options: .inverse)
-    for (blur, opacity) in [(55.0, 0.17), (11.0, 0.24)] {
+    for (blur, opacity) in [(55.0, 0.3), (11.0, 0.45)] {
       var glow = above
       glow.addFilter(.blur(radius: blur))
-      glow.fill(curve.offsetBy(dx: 0, dy: -blur / 2), with: .color(light.opacity(opacity)))
+      glow.fill(curve.offsetBy(dx: 0, dy: -blur / 2), with: along(soft, opacity))
     }
     // The shade is gone by the screen's end, or an iPad's keyboard would cut it off.
-    context.fill(
-      curve,
-      with: .linearGradient(
-        Gradient(colors: [light.opacity(0.2), light.opacity(0)]),
-        startPoint: CGPoint(x: box.midX, y: box.minY),
-        endPoint: CGPoint(x: box.midX, y: min(box.minY + box.height * 0.24, size.height))))
+    context.drawLayer { shade in
+      shade.fill(curve, with: along(soft, 0.24))
+      shade.blendMode = .destinationIn
+      shade.fill(
+        Path(CGRect(origin: .zero, size: size)),
+        with: .linearGradient(
+          Gradient(colors: [.black, .clear]), startPoint: CGPoint(x: 0, y: box.minY),
+          endPoint: CGPoint(x: 0, y: min(box.minY + box.height * 0.24, size.height))))
+    }
     context.stroke(
-      Path(ellipseIn: box.insetBy(dx: 0.75, dy: 0.75)), with: .color(light.opacity(0.75)), lineWidth: 1.5)
+      Path(ellipseIn: box.insetBy(dx: 0.75, dy: 0.75)), with: along(sky.tones, 0.9), lineWidth: 1.5)
   }
 }

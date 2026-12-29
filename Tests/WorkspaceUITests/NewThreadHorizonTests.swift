@@ -86,6 +86,45 @@
       await model.disconnect()
     }
 
+    /// The line is brightest where the sun is, and has the hour's colour: 06:57 and 16:52 are Los Angeles's
+    /// sunrise and sunset that day.
+    @Test(arguments: [
+      (1_798_556_220.0, 0.2), (1_798_573_800, 0.5), (1_798_591_920, 0.8), (1_798_534_800, 0.5),
+    ])
+    func itsBrightSpotIsWhereTheSunIs(_ moment: Double, _ spot: Double) async throws {
+      let date = Date(timeIntervalSince1970: moment)
+      let zone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+      let screen = HostedScreen(
+        NewThreadHorizon(top: 100, isShown: true, moment: date).environment(\.timeZone, zone)
+          .background(LLA.Color.bg), size: CGSize(width: 900, height: 400))
+      defer { screen.close() }
+      screen.window.appearance = NSAppearance(named: .darkAqua)
+      func sum(_ colour: SidebarPixels.RGB) -> Int { colour.red + colour.green + colour.blue }
+      func line(_ share: Double) -> SidebarPixels.RGB? {
+        // The curve's own height there, for an ellipse 2.1 widths wide and 2.7 times as wide as tall.
+        let across: Double = (share - 0.5) * 900 / 945
+        let y: Double = 100 + 350 * (1 - (1 - across * across).squareRoot())
+        let points = stride(from: y - 1, through: y + 3, by: 0.5).map { CGPoint(x: share * 900, y: $0) }
+        let colours = SidebarPixels.rgb(of: screen.window.host, at: points).compactMap { $0 }
+        return colours.max { sum($0) < sum($1) }
+      }
+      let page = SidebarPixels.RGB(LLA.Palette.bg, .dark)
+      try await screen.until("the line") { (line(0.5)?.distance(to: page) ?? 0) > 40 }
+      var brightest = (share: 0.0, sum: 0)
+      for share in stride(from: 0.1, through: 0.9, by: 0.05) {
+        let here = line(share).map { sum($0) } ?? 0
+        if here > brightest.sum { brightest = (share, here) }
+      }
+      #expect(abs(brightest.share - spot) < 0.08)
+      // Its colour is the sky's: at sunrise and sunset more red than blue, and at night and by day the other way.
+      let colour = try #require(line(spot))
+      if spot == 0.5 {
+        #expect(colour.blue >= colour.red)
+      } else {
+        #expect(colour.red > colour.blue + 20)
+      }
+    }
+
     @Test func aDraftWithTextHasNone() async throws {
       let model = try await ListFixture.model()
       model.newThreadDraft.text = "Find the flaky test"
@@ -123,25 +162,31 @@
       await model.disconnect()
     }
 
-    /// Pictures, with `B4APP_SNAPSHOT_DIR` set. A window's capture draws no blur, so the light is written by
-    /// itself, to be laid under the capture of the screen's words.
+    /// Pictures, with `B4APP_SNAPSHOT_DIR` set: Los Angeles through 29 December. A window's capture draws no blur,
+    /// so the light is written by itself, to be laid under the capture of the screen's words.
     @Test func pictures() async throws {
       guard let directory = ProcessInfo.processInfo.environment["B4APP_SNAPSHOT_DIR"] else { return }
       let model = try await ListFixture.model()
-      for size in [CGSize(width: 740, height: 600), CGSize(width: 1000, height: 860)] {
-        let name = "\(directory)/horizon-\(Int(size.width))"
-        let screen = HostedScreen(
-          NewThreadView(model: model).environment(\._accessibilityReduceTransparency, true), size: size)
-        defer { screen.close() }
-        try await screen.until("the row") { screen.has("picker-model") }
-        let bottom = try #require(screen.frame("picker-model")).maxY
-        try await screen.capture(to: "\(name)-words")
-        let top = HorizonPlace.top(
-          height: size.height, contentBottom: bottom, light: false, compact: false, contrast: false,
-          reduceTransparency: false)
+      let zone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+      let size = CGSize(width: 1000, height: 700)
+      let screen = HostedScreen(
+        NewThreadView(model: model).environment(\._accessibilityReduceTransparency, true), size: size)
+      defer { screen.close() }
+      try await screen.until("the row") { screen.has("picker-model") }
+      let bottom = try #require(screen.frame("picker-model")).maxY
+      try await screen.capture(to: "\(directory)/words")
+      let top = HorizonPlace.top(
+        height: size.height, contentBottom: bottom, light: false, compact: false, contrast: false,
+        reduceTransparency: false)
+      for (name, minute) in [
+        ("1-night", 60), ("2-dawn", 387), ("3-sunrise", 417), ("4-morning", 480), ("5-noon", 715),
+        ("6-gold", 950), ("7-sunset", 1007), ("8-dusk", 1042),
+      ] {
+        let moment = Date(timeIntervalSince1970: 1_798_531_200 + Double(minute) * 60)
         try SidebarPixels.write(
-          NewThreadHorizon(top: top, isShown: true).frame(width: size.width, height: size.height)
-            .background(LLA.Color.bg), scheme: .dark, to: "\(name)-light-alone-dark.png")
+          NewThreadHorizon(top: top, isShown: true, moment: moment).environment(\.timeZone, zone)
+            .frame(width: size.width, height: size.height).background(LLA.Color.bg), scheme: .dark,
+          to: "\(directory)/sky-\(name).png")
       }
       await model.disconnect()
     }
