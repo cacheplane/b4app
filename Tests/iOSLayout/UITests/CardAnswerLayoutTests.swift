@@ -452,6 +452,27 @@ final class CardAnswerLayoutTests: XCTestCase {
     return CardMotion(log: log, after: mark)
   }
 
+  /// Drive the inactive scene phase while the display link can still sample every frame.
+  @MainActor func testInactiveApprovalUsesItsFullHeightImmediately() {
+    let app = launch()
+    waitForLiveAnswers(app)
+    let marker = app.descendants(matching: .any)["fixture.switcher"].firstMatch
+    post("switcher")
+    XCTAssertTrue(marker.appears(within: 10))
+    let mark = uptime
+    post("grow-ask")
+    wait("The new brief did not reach the inactive card") {
+      card(app, Self.approve).label.contains("signed out")
+    }
+    waitForStillCards(app)
+    let change = motion(app, after: mark)
+    XCTAssertEqual(change.heights, [184, 224])
+    XCTAssertEqual(change.space ?? 0, 10, accuracy: 1)
+    post("resume-list")
+    XCTAssertTrue(marker.disappears(within: 10))
+    waitForLiveAnswers(app)
+  }
+
   /// A `List` takes a row's new height in one frame, and what is under the card would jump by it.
   @MainActor func testACardGrowsSmoothly() throws {
     let app = launch()

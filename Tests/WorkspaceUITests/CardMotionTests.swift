@@ -20,6 +20,27 @@
         .map { $0.closes ? "(\($0.id))" : $0.id }.joined()
     }
 
+    @Test func finishingAPlanKeepsOneCommandRow() throws {
+      typealias F = CardFixture
+      let running = try #require(WorkCard.of(F.detail([F.turn()], F.working)))
+      let ended = try #require(
+        WorkCard.of(
+          F.detail([F.ended()], F.finished), asking: .init(facts: .init(settling: "t1"))))
+      let rows = ClosingRows<WorkCard.Row>()
+      let before = rows.kept(running.rows, animates: true, now: start)
+      let after = rows.kept(ended.rows, animates: true, now: start + 0.01)
+      #expect(before.filter { $0.row.isDoing }.count == 1)
+      #expect(after.filter { $0.row.isDoing }.count == 1)
+      #expect(after.count == before.count)
+      #expect(rows.until == nil)
+      guard case .doing(let command) = before.first(where: { $0.row.isDoing })?.row,
+        case .doing(let settled) = after.first(where: { $0.row.isDoing })?.row
+      else { Issue.record("Missing plan command row"); return }
+      #expect(command.id == settled.id)
+      #expect(command.planStepId == F.stepId(2) && settled.planStepId == F.stepId(3))
+      #expect(!command.text.isEmpty && settled.text.isEmpty)
+    }
+
     @Test func aRowThatGoesClosesWhereItStood() {
       let rows = ClosingRows<Row>()
       #expect(draw(rows, "abcd") == "abcd" && rows.until == nil)
@@ -67,6 +88,9 @@
       var done: Date?
       while true {
         screen.window.host.layoutSubtreeIfNeeded()
+        if (screen.window.window as? BackgroundWindow)?.simulatesVisibleWindow == true {
+          screen.window.window.displayIfNeeded()
+        }
         let now = Seen(at: .now, frames: read())
         seen.append(now)
         done = isDone(now) ? done ?? now.at : nil
@@ -165,29 +189,57 @@
         [F.turn()], items, [request])
     }
 
+    // Exercise the visible, motion-enabled state explicitly, independently of the runner's
+    // desktop and accessibility preferences. The Reduce Motion case sets the opposite value.
+    private func motionScreen(_ model: WorkspaceModel) -> HostedScreen {
+      HostedScreen(
+        Live(model: model).environment(\._accessibilityReduceMotion, false),
+        size: CGSize(width: LLA.Metrics.column, height: 700), simulatesVisibleWindow: true)
+    }
+
+    // A single sleep may resume after another window has kept the main actor busy for the
+    // entire animation. Require the same 300 ms of settling with the sampler
+    // keeping up, before sending the event. Once sent, judge the first recording.
+    private func prepareToFollow(_ screen: HostedScreen) async throws {
+      var start = ContinuousClock.now
+      var previous = start
+      try await screen.until("the card ready for frame sampling") {
+        let now = ContinuousClock.now
+        if now - previous > .milliseconds(80) { start = now }
+        previous = now
+        return now - start >= .milliseconds(300)
+      }
+    }
+
     /// The last mark lands on a card that stands still; then it closes, and the reply goes down with it, one way,
     /// at the same distance over it, to stand over its line.
     @Test func aTurnsEndMovesTheReplyOnce() async throws {
       let transport = ScriptedTransport()
       let working = Self.long + F.working + [F.says("reply", "All done now.")]
       let model = try await model([F.ended(.completed, "t0"), F.turn()], working, transport: transport)
-      let screen = try await screen(model)
+      let screen = motionScreen(model)
       defer { screen.close() }
       try await screen.until("the card") { screen.has("card-doing") && text(screen, "All done") != nil }
-      try await Task.sleep(for: .milliseconds(300))
-      let before = try #require(text(screen, "All done"))
-      let card = try #require(frame(screen, "turn-card"))
-      let field = try #require(frame(screen, "composer"))
+      try await prepareToFollow(screen)
+      func positions() -> [String: CGRect] {
+        let elements = screen.elements
+        let reply = elements.first { $0.label?.hasPrefix("All done") == true && $0.frame != nil }
+        return [
+          "reply": reply, "card": elements.first { $0.identifier == "turn-card" },
+          "field": elements.first { $0.identifier == "composer" },
+          "line": elements.first { $0.identifier == "turn-line" },
+        ].compactMapValues { position($0, in: screen) }
+      }
+      let initial = positions()
+      let before = try #require(initial["reply"])
+      let card = try #require(initial["card"])
+      let field = try #require(initial["field"])
       try end(model, transport)
       let ended = { (now: Seen) in now["line"] != nil && now["card"] == nil }
-      let seen = try await follow(screen, for: 1.4, until: ended) {
-        [
-          "reply": text(screen, "All done"), "card": frame(screen, "turn-card"),
-          "field": frame(screen, "composer"), "line": frame(screen, "turn-line"),
-        ].compactMapValues { $0 }
-      }
+      let seen = try await follow(screen, for: 1.4, until: ended, positions)
       let still = seen.prefix { $0["line"] == nil }
-      #expect(!still.isEmpty && still.allSatisfy { $0["reply"] == before && $0["card"] == card })
+      let moved = still.first { $0["reply"] != before || $0["card"] != card }
+      #expect(!still.isEmpty && moved == nil, "Initial \(initial), first change \(String(describing: moved))")
       let reply = seen.compactMap { $0["reply"]?.minY }
       #expect(
         isUnseen("reply", in: seen) || zip(reply, reply.dropFirst()).allSatisfy { $1 >= $0 - 1 }, "\(reply)")
@@ -199,31 +251,48 @@
       await model.disconnect()
     }
 
+    private func position(_ element: HostedScreen.Element?, in screen: HostedScreen) -> CGRect? {
+      guard let f = element?.frame else { return nil }
+      return CGRect(x: f.minX, y: screen.window.host.bounds.height - f.maxY, width: f.width, height: f.height)
+    }
+
+    private func samples(_ seen: [Seen]) -> [String] {
+      guard let start = seen.first?.at else { return [] }
+      return seen.compactMap { sample in
+        sample["card"].map { "\(Int(sample.at.timeIntervalSince(start) * 1000))ms: \($0.minY)" }
+      }
+    }
+
     /// Everything over the gap rises as one; the step under it, and the buttons in it, are where they stay.
     @Test func anApprovalOpensAGapUnderItsStep() async throws {
       let transport = ScriptedTransport()
       let model = try await model([F.turn()], Self.long + F.working, transport: transport)
-      let screen = try await screen(model)
+      let screen = motionScreen(model)
       defer { screen.close() }
       try await screen.until("the card") { screen.has("card-doing") }
-      try await Task.sleep(for: .milliseconds(300))
+      try await prepareToFollow(screen)
       let next = try #require(frames(screen, "card-step").last)
-      try ask(model, transport, Self.long + F.working)
       let rest = try #require(frame(screen, "turn-card"))
+      try ask(model, transport, Self.long + F.working)
       let opened = { (now: Seen) in
         now["allow"] != nil && now["card"].map { $0.minY < rest.minY - 5 } == true
       }
       let seen = try await follow(screen, for: 0.8, until: opened) {
-        [
-          "said": text(screen, "Now the tests"), "card": frame(screen, "turn-card"),
-          "first": frames(screen, "card-step").first, "next": frames(screen, "card-step").last,
-          "allow": text(screen, "Allow once"),
-        ].compactMapValues { $0 }
+        // Read the five positions from one traversal, so the step and the gap belong to the same frame.
+        let elements = screen.elements
+        let steps = elements.filter { $0.identifier == "card-step" }
+        let said = elements.first { $0.label?.hasPrefix("Now the tests") == true && $0.frame != nil }
+        let allow = elements.first { $0.label?.hasPrefix("Allow once") == true && $0.frame != nil }
+        return [
+          "said": said, "card": elements.first { $0.identifier == "turn-card" },
+          "first": steps.first, "next": steps.last, "allow": allow,
+        ].compactMapValues { position($0, in: screen) }
       }
       let tops = seen.compactMap { $0["card"]?.minY }
       #expect(
         isUnseen("card", in: seen)
-          || zip(tops, tops.dropFirst()).allSatisfy { $1 <= $0 + 1 } && passes("card", in: seen), "\(tops)")
+          || zip(tops, tops.dropFirst()).allSatisfy { $1 <= $0 + 1 } && passes("card", in: seen),
+        "\(samples(seen))")
       let gaps = seen.compactMap { frames in
         frames["said"].flatMap { said in frames["card"].map { $0.minY - said.maxY } }
       }
@@ -243,17 +312,37 @@
 
     /// Answered while it still opens, it turns round where it is.
     @Test func aChangeOnTheWayTurnsRoundWithoutAJump() async throws {
+      var missed: [[String]] = []
+      for _ in 0..<3 {
+        guard let late = try await reverseWhileOpening() else { return }
+        missed.append(late)
+      }
+      Issue.record("No opening sampled in time to answer: \(missed)")
+    }
+
+    /// A busy main actor can resume after the opening has finished. Start with a fresh fixture
+    /// only if the trigger was missed. An answer is sent once and its reversal is always judged.
+    private func reverseWhileOpening() async throws -> [String]? {
       let transport = ScriptedTransport()
       let model = try await model([F.turn()], Self.long + F.working, transport: transport)
-      let screen = try await screen(model)
+      let screen = motionScreen(model)
       defer { screen.close() }
       try await screen.until("the card") { screen.has("card-doing") }
-      try await Task.sleep(for: .milliseconds(300))
-      let rest = try #require(frame(screen, "turn-card"))
+      try await prepareToFollow(screen)
+      // Read the same live card throughout. Walking the whole accessibility tree for every sample can
+      // take longer than the movement on a busy Mac. Answer as soon as the gap is visibly opening.
+      let card = try #require(screen.element("turn-card"))
+      let read = { ["card": position(card, in: screen)].compactMapValues { $0 } }
+      let rest = try #require(read()["card"])
+      let start = ContinuousClock.now
       try ask(model, transport, Self.long + F.working)
-      let read = { ["card": frame(screen, "turn-card")].compactMapValues { $0 } }
       var seen = try await follow(
-        screen, for: 0.15, stands: 0, until: { $0["card"].map { $0.minY < rest.minY - 5 } ?? false }, read)
+        screen, for: 0, stands: 0, until: { $0["card"].map { $0.minY < rest.minY - 5 } ?? false }, read)
+      try #require(seen.last?["card"].map { $0.minY < rest.minY - 5 } == true, "\(samples(seen))")
+      if ContinuousClock.now - start >= .seconds(CardMotion.move) || isUnseen("card", in: seen) {
+        await model.disconnect()
+        return samples(seen)
+      }
       var request = F.request(kind: .commandApproval, ["itemId": "n-c3", "command": "swift test"])
       request.state = .resolved
       try now(
@@ -274,8 +363,9 @@
         isUnseen("card", in: back)
           || zip(tops[turn...], tops[turn...].dropFirst()).allSatisfy { $1 >= $0 - 1 },
         "\(tops)")
-      #expect(passes("card", in: back), "\(tops)")
+      #expect(passes("card", in: back), "\(samples(seen))")
       await model.disconnect()
+      return nil
     }
 
     /// A reader who has gone back keeps what they read where it is, and finds the line when they return: also one
