@@ -104,21 +104,15 @@ def rehearse(root, stack):
             time.sleep(0.1)
         raise TimeoutError(f"{command[0]} failed to become ready")
 
-    import boto3
-
     s3, bucket = port(), os.environ["B4_PREVIEW_BUCKET"]
     endpoint = f"http://127.0.0.1:{s3}"
     start([Path(sys.executable).with_name("moto_server"), "-H", "127.0.0.1", "-p", str(s3)], s3)
-    client = boto3.client(
-        "s3",
-        aws_access_key_id="local-test",
-        aws_secret_access_key="local-test",
-        region_name="us-east-1",
-        endpoint_url=endpoint,
+    subprocess.run(
+        ["node", "Preview/local-services.mjs", "init"],
+        env={**os.environ, "B4_PREVIEW_LOCAL_S3": endpoint},
+        check=True,
+        timeout=30,
     )
-    client.create_bucket(Bucket=bucket)
-    client.put_bucket_versioning(Bucket=bucket, VersioningConfiguration={"Status": "Enabled"})
-    client.close()
 
     storage = port()
     token = secrets.token_hex(32)
@@ -170,6 +164,23 @@ def rehearse(root, stack):
         start_new_session=True,
         check=True,
         timeout=360,
+    )
+    check_interrupt()
+    # Run only after the worker has closed every trial receipt.
+    subprocess.run(
+        ["swift", "test", "--skip-build", "--filter", "ProjectSyncAcceptanceTests/transferAfterRemoval"],
+        env={**tests, "B4_PROJECT_TRANSFER_TEST": "after-cleanup"},
+        start_new_session=True,
+        check=True,
+        timeout=120,
+    )
+    check_interrupt()
+    subprocess.run(
+        ["node", "Preview/test/recovery-drill.mjs"],
+        env={**tests, "TEST_DIRECTORY": str(root)},
+        start_new_session=True,
+        check=True,
+        timeout=180,
     )
     check_interrupt()
 

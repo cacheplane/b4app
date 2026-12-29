@@ -166,3 +166,21 @@ test('Confirmation requires a real not-found response as well as a vacant name',
     await assert.rejects(client.remove(r, true))
   }
 })
+
+test('Private preview cleanup refuses a changed tier, deployment mode or sharing policy', async () => {
+  for (const drift of [
+    { shareable: true },
+    { source: 'github' },
+    { deployment_tier: 'PRODUCTION' },
+    { source_config: { deployment_type: 'production' } },
+    { compute_tier: 'STANDARD' },
+  ]) {
+    const { client, r, server, calls } = fixture()
+    r.id = await client.create(r, authorize)
+    r.revision = await client.publish(r, Buffer.from('pack'), authorize)
+    Object.assign(server, drift)
+    await assert.rejects(client.verify(r, authorize))
+    await assert.rejects(client.remove(r, false, authorize))
+    assert.ok(!calls.some((c) => c.startsWith('DELETE')))
+  }
+})

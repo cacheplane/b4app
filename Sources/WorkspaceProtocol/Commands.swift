@@ -41,9 +41,14 @@ public enum Method: String, Codable, Sendable, CaseIterable {
   case projectSyncStatus = "projectSync.status"
   case projectSyncBackups = "projectSync.backups"
   case projectSyncHistory = "projectSync.history"
+  case projectSyncWriter = "projectSync.writer"
+  case projectSyncHandoff = "projectSync.handoff"
   case projectSyncRestore = "projectSync.restore"
   case deploymentPack = "deployment.pack"
   case deploymentInspect = "deployment.inspect"
+  case deploymentConnect = "deployment.connect"
+  case deploymentVerify = "deployment.verify"
+  case deploymentDisconnect = "deployment.disconnect"
   case deploymentConfigure = "deployment.configure"
   case deploymentPrepare = "deployment.plan"
   case deploymentSubmit = "deployment.submit"
@@ -121,8 +126,10 @@ public enum Method: String, Codable, Sendable, CaseIterable {
       .accountAddPasskeyFinish, .accountRemoveIdentity, .accountRevokeDevice, .accountDelete,
       .accountDismissNotice,
       .accountAppleLinkFinish, .credentialRemove, .threadDelete, .viewSettingsSet,
+      .deploymentConnect, .deploymentDisconnect,
       .backgroundTaskStop, .deploymentPack, .deploymentConfigure, .deploymentPrepare, .deploymentSubmit,
-      .deploymentReconcile, .deploymentCleanup, .projectSyncStart, .projectSyncStop, .projectSyncRestore:
+      .deploymentReconcile, .deploymentCleanup, .projectSyncStart, .projectSyncStop, .projectSyncRestore,
+      .projectSyncHandoff:
       return true
     case .systemPing, .diagnosticsRead, .connectionList, .connectionCatalog, .threadPreview, .threadDiscover,
       .threadList,
@@ -133,8 +140,9 @@ public enum Method: String, Codable, Sendable, CaseIterable {
       .usageRead, .accountStatus, .accountPasskeyBegin, .accountAppleStart, .accountIdentities,
       .accountDevices,
       .accountAddPasskeyBegin, .accountAppleLinkStart, .accountStepUpBegin, .accountStepUpAppleStart,
-      .viewSettingsGet, .deploymentInspect, .deploymentStatus, .deploymentList, .projectSyncStatus,
-      .projectSyncHistory, .projectSyncBackups:
+      .viewSettingsGet, .deploymentVerify, .deploymentInspect, .deploymentStatus, .deploymentList,
+      .projectSyncStatus,
+      .projectSyncWriter, .projectSyncHistory, .projectSyncBackups:
       return false
     }
   }

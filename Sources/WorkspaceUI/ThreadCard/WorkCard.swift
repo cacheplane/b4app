@@ -118,8 +118,14 @@ struct WorkCard: Equatable, Sendable, Identifiable {
   var aside: CardRequest?
   var problem: CardProblem?
 
-  /// The work, or a message, cannot go on until the owner acts: what the card's dark outline says.
+  /// The work, or a message, cannot go on until the owner acts: what the card's lit edge says.
   var needsOwner: Bool { asked?.isBlocking == true || problem?.needsOwner == true }
+  /// The lit edge's colour, nil where it is at rest: blue where the thread asks, red where something went wrong.
+  /// A restart is only asked for: nothing has failed.
+  var tone: CalloutEdge.Tone? {
+    guard needsOwner else { return nil }
+    return asked?.isBlocking == true || problem?.kind == .restart ? .asks : .failed
+  }
   /// There is something in it to read or answer, not only work to follow.
   var asksOwner: Bool { needsOwner || problem != nil || aside != nil && turnId == nil }
 

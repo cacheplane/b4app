@@ -384,6 +384,61 @@
       await model.disconnect()
     }
 
+    @Test func macWorkspaceManagementSendsOnlyIDsAndInvalidatesOldPlans() async throws {
+      let transport = ScriptedTransport()
+      let model = try await connected(transport)
+      let session = DeploymentSession(model: model)
+      let plan = receipt(.planned)
+      let history = DeploymentListing(receipts: [plan], workspaceIDs: [workspace])
+      transport.script(.deploymentList, [.result(try JSONValue(encoding: history))])
+      await session.list()
+      #expect(session.savedWorkspace == workspace && session.checkedWorkspace == nil)
+      let result = try JSONValue(encoding: DeploymentConfigured(workspaceID: workspace))
+      transport.script(.deploymentVerify, [.result(result)])
+      await session.verifyWorkspace()
+      #expect(session.checkedWorkspace == workspace)
+      #expect(transport.recorded(.deploymentVerify).first?.operationId == nil)
+      transport.script(.deploymentConnect, [.result(result)])
+      await session.connectWorkspace()
+      let connect = try #require(transport.recorded(.deploymentConnect).first)
+      #expect(connect.operationId != nil && connect.params == [:])
+      #expect(session.checkedWorkspace == workspace && session.workspaces == [workspace])
+      transport.script(.deploymentDisconnect, [.result(result)])
+      await session.disconnectWorkspace(workspace)
+      let disconnect = try #require(transport.recorded(.deploymentDisconnect).first)
+      #expect(disconnect.operationId != nil && disconnect.params == result)
+      #expect(session.workspaces.isEmpty && session.checkedWorkspace == nil)
+      #expect(session.workspace.isEmpty && session.history == [plan])
+      session.open(id)
+      #expect(session.requiresNewPlan && !session.canSubmit)
+      #expect(transport.recorded(.deploymentConfigure).isEmpty)
+      #expect(transport.recorded(.deploymentSubmit).isEmpty && transport.recorded(.deploymentCleanup).isEmpty)
+      await model.disconnect()
+    }
+
+    @Test func wrongWorkspacePrivateErrorsAndLateRepliesCannotChangeTheSelection() async throws {
+      let transport = ScriptedTransport()
+      let model = try await connected(transport)
+      let session = DeploymentSession(model: model)
+      let wrong = try JSONValue(encoding: DeploymentConfigured(workspaceID: UUID()))
+      transport.script(
+        .deploymentConnect,
+        [
+          .result(wrong), .failure(.init(.credentialRejected, "private provider body")), .hold,
+        ])
+      await session.connectWorkspace(workspace)
+      #expect(session.workspaces.isEmpty && session.checkedWorkspace == nil && session.failure != nil)
+      await session.connectWorkspace(workspace)
+      #expect(session.failure?.contains("private provider body") == false)
+      let request = Task { await session.connectWorkspace() }
+      try await waitUntil("pending connection") { transport.heldCount(.deploymentConnect) == 1 }
+      model.forgetWorkspace()
+      transport.release(.deploymentConnect, with: .result(wrong))
+      await request.value
+      #expect(session.workspaces.isEmpty && session.checkedWorkspace == nil && session.failure == nil)
+      await model.disconnect()
+    }
+
     @Test func historyAndCleanupUseOnlyTheChosenReceipt() async throws {
       let transport = ScriptedTransport()
       let model = try await connected(transport)

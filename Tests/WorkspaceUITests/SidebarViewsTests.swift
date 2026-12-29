@@ -88,6 +88,23 @@
       await model.disconnect()
     }
 
+    /// An earlier item is drawn over a later one (`SidebarList.order`); it is still read first.
+    @Test func theListIsReadFromTheTop() async throws {
+      let model = try await ListFixture.model()
+      let screen = HostedScreen(
+        ListProbe(model: model, peek: SidebarPeek()), size: CGSize(width: 240, height: 700))
+      defer { screen.close() }
+      let items: Set<String> = ["thread-card", "thread-row"]
+      try await screen.until("the list") {
+        screen.elements.filter { items.contains($0.identifier ?? "") }.count > 4
+      }
+      // The tree counts from the bottom.
+      let tops = screen.elements.filter { items.contains($0.identifier ?? "") }.compactMap { $0.frame?.maxY }
+      #expect(tops == tops.sorted(by: >), "\(tops)")
+      #expect(Set(tops).count > 4)
+      await model.disconnect()
+    }
+
     @Test func aRowThatLeftTheListClosesItsPopover() async throws {
       let model = try await ListFixture.model()
       let peek = SidebarPeek()

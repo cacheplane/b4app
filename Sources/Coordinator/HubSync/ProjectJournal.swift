@@ -19,6 +19,8 @@ struct ProjectJournal: Sendable {
     let root: ProjectSourceRoot
     let preview: Bool
     let policy: String
+    var writerGeneration: Int?
+    var released: Bool?
     var generation = 0
     var tree: String?
     var previewState: String?

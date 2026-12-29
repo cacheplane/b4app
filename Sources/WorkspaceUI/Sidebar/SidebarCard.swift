@@ -310,12 +310,14 @@ struct SidebarCard: View {
     // its content already sits at its new place, and is not drawn past the card's shape.
     .clipShape(shape)
     .background { surface(shape) }
-    // On the card's own frame and shape: the arrival's laps, then the attention line and shadow that hold
-    // and breathe until the owner opens the thread.
+    // On the card's own frame and shape: the arrival's laps, then the light that holds
+    // and breathes until the owner opens the thread.
     .modifier(
       EdgeChoice(
         edge: edge, arrival: look.arrival, asksForAttention: look.asksForAttention,
-        radius: metrics.cardRadius, presence: presence)
+        style: CalloutEdgeStyle(
+          tone: Self.tone(for: Attention.state(of: thread)), radius: metrics.cardRadius,
+          reach: metrics.cardReach), presence: presence)
     )
     .contentShape(shape)
     #if os(iOS)
@@ -456,6 +458,9 @@ struct SidebarCard: View {
     }
   }
 
+  /// The edge's colour: red for a thread that failed, blue for one that asks.
+  static func tone(for state: ThreadState) -> CalloutEdge.Tone { state == .failed ? .failed : .asks }
+
   /// The fill and, in light, the two shadows, on the card's shape. The edge line, at rest and while
   /// the card asks, is `calloutEdge`'s, so it is one line.
   private func surface(_ shape: RoundedRectangle) -> some View {
@@ -475,15 +480,15 @@ private struct EdgeChoice: ViewModifier {
   let edge: CalloutEdgeFrame?
   let arrival: Arrival?
   let asksForAttention: Bool
-  let radius: CGFloat
+  let style: CalloutEdgeStyle
   let presence: ListPresence
 
   @ViewBuilder func body(content: Content) -> some View {
     if let edge {
-      content.calloutEdge(frame: edge, radius: radius)
+      content.calloutEdge(frame: edge, style: style)
     } else {
       content.calloutEdge(
-        arrival: arrival, asksForAttention: asksForAttention, radius: radius, presence: presence)
+        arrival: arrival, asksForAttention: asksForAttention, style: style, presence: presence)
     }
   }
 }

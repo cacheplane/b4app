@@ -10,6 +10,9 @@ use sqlx::{types::Json, Postgres, Transaction};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+pub(super) mod writer;
+use writer::{Action, Transfer};
+
 #[derive(Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Receipt {
@@ -22,6 +25,7 @@ pub(crate) struct Receipt {
 enum Intent<'a> {
     Commit(&'a Request),
     Pause(Uuid),
+    Handoff(Action, &'a Transfer),
 }
 
 impl Intent<'_> {
@@ -29,13 +33,22 @@ impl Intent<'_> {
         match self {
             Self::Commit(request) => request.request_id,
             Self::Pause(id) => id,
+            Self::Handoff(_, request) => request.request_id,
         }
     }
 
     fn preview(self) -> Option<bool> {
         match self {
             Self::Commit(request) => Some(request.preview),
-            Self::Pause(_) => None,
+            Self::Pause(_) | Self::Handoff(..) => None,
+        }
+    }
+
+    fn handoff(self) -> Option<&'static str> {
+        match self {
+            Self::Handoff(Action::Release, _) => Some("release"),
+            Self::Handoff(Action::Claim, _) => Some("claim"),
+            _ => None,
         }
     }
 }
@@ -44,6 +57,10 @@ impl Intent<'_> {
 struct Saved {
     base_generation: i64,
     preview: Option<bool>,
+    handoff: Option<String>,
+    actor_id: Option<Uuid>,
+    actor_revision: Option<Uuid>,
+    actor_token: Option<Uuid>,
     #[sqlx(flatten)]
     receipt: Receipt,
 }
@@ -58,10 +75,18 @@ struct Head {
     writer_id: Uuid,
     writer_revision: Uuid,
     writer_token: Uuid,
+    writer_generation: i64,
+    writer_released: bool,
     files: Json<Vec<File>>,
 }
 
 impl Head {
+    fn current(&self, device: Uuid, lock: &Locked) -> bool {
+        !self.writer_released
+            && (self.writer_id, self.writer_revision, self.writer_token)
+                == (device, lock.revision, lock.token)
+    }
+
     fn receipt(&self) -> Receipt {
         Receipt {
             generation: self.generation,
@@ -108,8 +133,7 @@ struct Locked {
 }
 
 impl Account {
-    // Readers share the account, session and protocol checks. Only the writer
-    // needs a project lock and the original writer binding.
+    // Readers share the account, session and protocol checks.
     pub(crate) async fn session(
         &self,
         db: &Db,
@@ -167,7 +191,7 @@ impl Account {
 }
 
 impl Scope {
-    async fn open(&self, db: &Db, writing: bool) -> Result<Locked, ApiError> {
+    async fn lock(&self, db: &Db, writing: bool) -> Result<Locked, ApiError> {
         let d = self.account.device;
         let (mut tx, Registration { revision, token }) = self.account.session(db, writing).await?;
         // Serialize first commit vs. first pause when no row exists yet.
@@ -190,13 +214,6 @@ impl Scope {
         .fetch_optional(&mut *tx)
         .await
         .map_err(database)?;
-        if head.as_ref().is_some_and(|h| {
-            (h.writer_id, h.writer_revision, h.writer_token) != (d.device_id, revision, token)
-        }) {
-            return Err(ApiError::forbidden(
-                "the original Mac registration is required",
-            ));
-        }
         Ok(Locked {
             tx,
             revision,
@@ -205,8 +222,25 @@ impl Scope {
         })
     }
 
+    // A previously issued pause has no base generation. Check the writer
+    // generation on every mutation even when the same Mac claims it back.
+    async fn open(&self, db: &Db, writer_generation: Option<i64>) -> Result<Locked, ApiError> {
+        let lock = self.lock(db, writer_generation.is_some()).await?;
+        if let Some(head) = &lock.head {
+            if !head.current(self.account.device.device_id, &lock) {
+                return Err(ApiError::forbidden("current project writer required"));
+            }
+        }
+        if writer_generation
+            .is_some_and(|w| w != lock.head.as_ref().map_or(0, |h| h.writer_generation))
+        {
+            return Err(conflict());
+        }
+        Ok(lock)
+    }
+
     pub async fn status(&self, db: &Db) -> Result<Receipt, ApiError> {
-        let lock = self.open(db, false).await?;
+        let lock = self.open(db, None).await?;
         let receipt = lock.head.ok_or_else(ApiError::not_found)?.receipt();
         lock.tx.commit().await.map_err(database)?;
         Ok(receipt)
@@ -218,7 +252,8 @@ impl Scope {
         intent: Intent<'_>,
     ) -> Result<Option<Receipt>, ApiError> {
         let row: Option<Saved> = sqlx::query_as(
-            "SELECT base_generation,tree_sha256,preview,generation,preview_state
+            "SELECT base_generation,tree_sha256,preview,generation,preview_state,
+                    handoff,actor_id,actor_revision,actor_token
              FROM b4projects.receipts
              WHERE org_id=$1 AND owner_id=$2 AND project_id=$3 AND request_id=$4",
         )
@@ -230,15 +265,29 @@ impl Scope {
         .await
         .map_err(database)?;
         if let Some(saved) = row {
-            if saved.preview != intent.preview() {
+            if saved.preview != intent.preview() || saved.handoff.as_deref() != intent.handoff() {
                 return Err(conflict());
             }
-            if let Intent::Commit(request) = intent {
-                if saved.base_generation != request.base_generation
-                    || saved.receipt.tree_sha256 != request.tree_sha256
-                {
-                    return Err(conflict());
+            let matches = match intent {
+                Intent::Handoff(_, request) => {
+                    saved.actor_id == Some(self.account.device.device_id)
+                        && saved.actor_revision == Some(lock.revision)
+                        && saved.actor_token == Some(lock.token)
+                        && saved.base_generation == request.base_generation
+                        && saved.receipt.tree_sha256 == request.tree_sha256
                 }
+                Intent::Commit(request) => {
+                    saved.base_generation >= request.writer_generation
+                        && saved.base_generation == request.base_generation
+                        && saved.receipt.tree_sha256 == request.tree_sha256
+                }
+                Intent::Pause(_) => lock
+                    .head
+                    .as_ref()
+                    .is_some_and(|h| saved.base_generation >= h.writer_generation),
+            };
+            if !matches {
+                return Err(conflict());
             }
             return Ok(Some(saved.receipt));
         }
@@ -257,11 +306,12 @@ impl Scope {
         receipt: Receipt,
     ) -> Result<Receipt, ApiError> {
         // The locked head is the parent even when advance has written a new revision.
+        let handoff = intent.handoff();
         sqlx::query(
             "INSERT INTO b4projects.receipts
              (org_id,owner_id,project_id,request_id,base_generation,tree_sha256,
-              preview,generation,preview_state)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+              preview,generation,preview_state,handoff,actor_id,actor_revision,actor_token)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
         )
         .bind(self.account.device.org_id)
         .bind(self.account.device.user_id)
@@ -272,6 +322,10 @@ impl Scope {
         .bind(intent.preview())
         .bind(receipt.generation)
         .bind(&receipt.preview_state)
+        .bind(handoff)
+        .bind(handoff.map(|_| self.account.device.device_id))
+        .bind(handoff.map(|_| lock.revision))
+        .bind(handoff.map(|_| lock.token))
         .execute(&mut *lock.tx)
         .await
         .map_err(database)?;
@@ -280,7 +334,7 @@ impl Scope {
     }
 
     pub async fn plan(&self, db: &Db, request: &Request) -> Result<Plan, ApiError> {
-        let mut lock = self.open(db, true).await?;
+        let mut lock = self.open(db, Some(request.writer_generation)).await?;
         let plan = if let Some(receipt) = self.replay(&mut lock, Intent::Commit(request)).await? {
             Plan::Replay(receipt)
         } else {
@@ -302,7 +356,7 @@ impl Scope {
         request: Request,
         before: Registration,
     ) -> Result<Receipt, ApiError> {
-        let mut lock = self.open(db, true).await?;
+        let mut lock = self.open(db, Some(request.writer_generation)).await?;
         if lock.revision != before.revision || lock.token != before.token {
             return Err(ApiError::unauthorized());
         }
@@ -323,8 +377,13 @@ impl Scope {
         self.finish(lock, intent, receipt).await
     }
 
-    pub async fn pause(&self, db: &Db, id: Uuid) -> Result<Receipt, ApiError> {
-        let mut lock = self.open(db, true).await?;
+    pub async fn pause(
+        &self,
+        db: &Db,
+        id: Uuid,
+        writer_generation: i64,
+    ) -> Result<Receipt, ApiError> {
+        let mut lock = self.open(db, Some(writer_generation)).await?;
         let intent = Intent::Pause(id);
         if let Some(receipt) = self.replay(&mut lock, intent).await? {
             lock.tx.commit().await.map_err(database)?;

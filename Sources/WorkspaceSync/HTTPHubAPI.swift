@@ -437,6 +437,29 @@ extension HTTPHubAPI: ProjectSyncAPI {
       confinedStatus: 200)
   }
 
+  package func projectWriter(_ id: UUID) async throws -> ProjectWriter {
+    try await send(
+      .get, "v1/projects/\(id.uuidString.lowercased())/writer", bearer: try await writerToken(),
+      confinedStatus: 200)
+  }
+
+  package func handoffProject(
+    _ id: UUID, action: ProjectSyncHandoff.Action, request: ProjectTransfer
+  ) async throws -> ProjectHead {
+    try await send(
+      .post, "v1/projects/\(id.uuidString.lowercased())/\(action.rawValue)", body: request,
+      bearer: try await writerToken(), confinedStatus: 200)
+  }
+
+  package func pauseProject(_ id: UUID, requestID: UUID, writerGeneration: Int) async throws -> ProjectHead {
+    guard writerGeneration != 0 else { return try await pauseProject(id, requestID: requestID) }
+    struct Pause: Encodable { let requestId: UUID; let writerGeneration: Int }
+    return try await send(
+      .post, "v1/projects/\(id.uuidString.lowercased())/pause",
+      body: Pause(requestId: requestID, writerGeneration: writerGeneration), bearer: try await writerToken(),
+      confinedStatus: 200)
+  }
+
   package func pauseProject(_ id: UUID, requestID: UUID) async throws -> ProjectHead {
     try await send(
       .post, "v1/projects/\(id.uuidString.lowercased())/pause",

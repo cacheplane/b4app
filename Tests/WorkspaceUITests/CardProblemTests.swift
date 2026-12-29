@@ -42,6 +42,33 @@ import WorkspaceProtocol
     (card?.rows ?? []).compactMap { if case .step(let step) = $0 { step } else { nil } }
   }
 
+  /// The card's edge is lit exactly when the owner has to act: red where something failed, blue where the thread
+  /// only asks.
+  @Test func theEdgesToneFollowsWhatIsWrong() throws {
+    var card = try #require(self.card([F.turn()], F.working, facts()))
+    #expect(card.tone == nil)
+    let kinds: [CardProblem.Kind] = [
+      .lostContact, .signedOut, .folder, .session, .connection, .readOnly, .restart, .other,
+    ]
+    for kind in kinds {
+      card.problem = CardProblem(kind: kind, title: "")
+      #expect(card.tone == nil && !card.needsOwner, "\(kind)")
+      card.problem?.needsOwner = true
+      #expect(card.tone == (kind == .restart ? .asks : .failed), "\(kind)")
+    }
+    // What it asks comes first: that is what the owner can answer.
+    var asking = try #require(
+      self.card(
+        [F.turn("t1", .waitingForUser)], F.working, facts(),
+        requests: [F.request(kind: .commandApproval, ["command": "ls"])]))
+    #expect(asking.tone == .asks)
+    asking.problem = CardProblem(kind: .signedOut, title: "", needsOwner: true)
+    #expect(asking.tone == .asks)
+    asking.problem = nil
+    asking.asked?.isBlocking = false
+    #expect(asking.tone == nil)
+  }
+
   @Test func lostContactIsSaidWhereItWasLost() throws {
     let lost = try #require(card([F.turn("t1", .reconciling)], F.working, facts()))
     #expect(lost.problem?.kind == .lostContact && lost.needsOwner)

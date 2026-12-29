@@ -22,6 +22,35 @@
         treeSha256: nil, previewState: preview ? "failed" : nil, message: "Fixture")
     }
 
+    @Test func transferBindsOnlyTheDisplayedBackupAndDoesNotStartSync() async throws {
+      let transport = ScriptedTransport()
+      let model = try await connected(transport)
+      let session = ProjectSyncSession(model: model)
+      let digest = String(repeating: "a", count: 64)
+      let source = ProjectRevisionSummary(
+        generation: 4, treeSha256: digest, createdAt: "2026-12-01T00:00:00Z", fileCount: 11, byteCount: 88,
+        previewState: "removed")
+      let released = ProjectWriter(
+        state: .released, generation: 6, savedGeneration: 4, treeSha256: digest, writerGeneration: 0)
+      let claimed = ProjectWriter(
+        state: .current, generation: 7, savedGeneration: 4, treeSha256: digest, writerGeneration: 7)
+      transport.script(
+        .projectSyncHistory,
+        [.result(try JSONValue(encoding: ProjectHistoryPage(revisions: [source], nextBefore: nil)))])
+      transport.script(.projectSyncWriter, [.result(try JSONValue(encoding: released))])
+      transport.script(.projectSyncHandoff, [.result(try JSONValue(encoding: claimed))])
+      await session.showHistory(id)
+      await session.checkWriter()
+      await session.handoff(.claim, expected: claimed, folder: folder)
+      #expect(transport.recorded(.projectSyncHandoff).isEmpty)
+      await session.handoff(.claim, expected: released, folder: folder)
+      #expect(transport.recorded(.projectSyncHandoff).count == 1)
+      #expect(session.writer == claimed && session.writerNote != nil)
+      #expect(transport.recorded(.projectSyncStart).isEmpty)
+      session.close()
+      #expect(session.writer == nil && session.writerNote == nil)
+    }
+
     @Test func previewChoiceIsScopedToTheSelectedFolder() async throws {
       let transport = ScriptedTransport()
       let model = try await connected(transport)

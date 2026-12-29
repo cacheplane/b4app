@@ -137,6 +137,14 @@ private func withEmptyFontBundle(_ check: (Bundle) -> Void) throws {
     }
   }
 
+  /// A card's edge line is a graphic: 3:1 with the card it is on.
+  @Test func theEdgesLinesClearTheGraphicsContrast() {
+    for line in [LLA.Palette.edgeAsksLine, LLA.Palette.edgeFailedLine] {
+      #expect(LLA.contrast(line.light, LLA.Palette.bg.light) >= 3)
+      #expect(LLA.contrast(line.dark, LLA.Palette.surfaceRaised.dark) >= 3)
+    }
+  }
+
   @Test func workingIsTheSameLimeInBothModes() {
     #expect(LLA.Palette.working.light == 0xB4CE37)
     #expect(LLA.Palette.working.dark == 0xB4CE37)

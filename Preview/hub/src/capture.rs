@@ -24,6 +24,8 @@ pub(crate) struct File {
 pub(crate) struct Request {
     pub request_id: Uuid,
     pub base_generation: i64,
+    #[serde(default)]
+    pub writer_generation: i64,
     pub tree_sha256: String,
     pub preview: bool,
     pub files: Vec<File>,
@@ -144,7 +146,7 @@ impl File {
 
 impl Request {
     pub fn validate(&mut self) -> Result<(), ApiError> {
-        if self.base_generation < 0 {
+        if self.base_generation < 0 || self.writer_generation < 0 {
             return Err(invalid());
         }
         File::inventory(&mut self.files, &self.tree_sha256).map(|_| ())
@@ -238,6 +240,7 @@ mod tests {
         Request {
             request_id: Uuid::new_v4(),
             base_generation: 0,
+            writer_generation: 0,
             tree_sha256: tree(&files),
             preview: false,
             files,
