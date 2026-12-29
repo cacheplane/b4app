@@ -41,71 +41,43 @@ picker and filter updates, and adding a runtime again. They used a private
 PostgreSQL cluster. The run also included notification outstanding-state and
 push environment checks. Swift format lint and the documentation check passed.
 
+### Checks after integrating main
+
+After integrating b593d95d, seven iPhone 17 Pro simulator checks passed
+with no skips. They covered the inactive approval, foreground and reduced
+motion, answering, returning to the list, and two notification journeys.
+The first simulator stalled before testing. The prebuilt suite passed after
+restarting that simulator, which was then deleted. Hosted iOS on fd36b9dc
+passed 123 tests with no skips.
+
 ### Mac motion checks
 
-Three hosted package runs sampled only the extremes of the reversing card.
-The opening test on main also missed intermediate positions. Both tests
-measure the Mac thread view, separate from the phone sidebar. The opening
-check now takes its five positions from a single accessibility traversal.
-The reversal check reads the same live card and answers when it has moved
-over five points, without first waiting 150 ms. Failures report positions
-with elapsed milliseconds. The motion assertions are unchanged.
+The desktop motion fixtures run with other UI suites. The runner sometimes
+observed only the endpoints. One recording missed 1,710 ms of a 350 ms
+opening. Another jumped 42 points in 47 ms even with regular samples.
+The main branch also showed failures. Deferring sidebar windows did not
+solve this and was removed. No workflow or test batch changed.
 
-In one local diagnostic run the card started at 474 points, reached 464.5
-when answered, rose to 441 and returned through intermediate values to 474.
-Both tests passed together seven times locally after the sampling changes.
+- The sidebar pointer check reads the three fills from one bitmap. This
+  avoids holding the main actor while drawing full images for unused ink.
+- The animated cases model a visible window with Reduce Motion off, below
+  the desktop. The separate Reduce Motion test sets it on. No system
+  preference changes. The tests wait for the sampler to keep up for 300 ms
+  before sending the event and display pending updates before reading.
+- Opening and turn end each read one accessibility tree per sample.
+  The reversal test monitors the live card and answers when the card has
+  moved over five points. A missed opening can start a fresh fixture
+  before any answer, up to three attempts. A missing opening fails.
+  The first reversal is always judged. The original motion assertions
+  and gap threshold remain in place.
+- In a local negative control on 616c474d, setting Reduce Motion on for
+  the three movement tests failed all three, while the dedicated Reduce
+  Motion test passed. Restoring the source passed all four. Both approval
+  tests then passed hosted, but the pre-line reply comparison failed.
+  After switching the reply check to one traversal, 15 focused tests
+  passed and the ten-suite batch passed in 99 seconds. The five opt-in
+  menu and capture cases remained off.
 
-The hosted reversal then passed. The opening check recorded a 1,320 ms
-pause after 121 ms of a 350 ms movement. Repeating the opening on a
-stalled sample still failed in the hosted batch. The same batch locally
-showed a 5,368 ms gap and a preview timeout while the sidebar pointer
-check took 11.95 seconds. The pointer check was drawing full bitmaps for
-each control and measuring ink it never used.
-
-Removed the experimental retries. The pointer test now takes all three
-fills from one bitmap and yields between pointer positions. Both scales
-and the original 30-second deadlines are retained. The unchanged batch
-of 139 tests in ten suites passed twice locally, with the pointer check
-taking 3.91 and 1.73 seconds. The five opt-in capture and menu cases
-stayed off. No test job or scheduling changes.
-
-After integrating the list catch-up change from b593d95d, the iPhone
-17 Pro simulator on iOS 26.5 passed seven tests with zero skips, including
-the inactive approval and the card that grew under another thread.
-The first simulator stalled before running tests. The prebuilt suite
-passed after restarting only that simulator, which was then deleted.
-
-The full hosted iOS suite on fd36b9dc passed 123 tests with no skips.
-The Mac batch still missed a turn end on one run and a reversal on
-another. Six isolated runs of the three motion tests all passed.
-
-With main through bce5b31b the three checks require 300 ms of settling
-with just the card screen open and no sample gap over 80 ms before the
-event. They measure the first event, with the original assertions.
-The focused run passed 38 tests. The original ten-suite batch passed
-in 104.5 seconds. The reversal waited for the sidebar checks to finish.
-
-On 56f19671 the hosted runner did settle, then sampled the first change
-1,710 ms after the initial position. That is later than the entire
-350 ms opening. Before sending an answer the reversal test now requires
-a timely sample of the opening. It creates at most three fixtures to
-obtain that precondition and fails with the traces if none qualify.
-A missing opening fails and the first answer is always judged. All
-three focused tests passed and the ten-suite group passed in 115.2 s.
-
-Hosted 22350bb0 passed the reversal, but a sidebar fixture could still
-start during the opening. New sidebar windows now wait while one of
-the three card tests records. Already open windows can finish. Closing
-the card releases the wait, including on a thrown error. These changes
-are confined to the test harness. All 42 sidebar, grid and motion tests
-passed together. The ten-suite run passed the three motion checks but
-missed the scroll position in a separate transcript reveal case. An
-unchanged repeat passed all ten suites in 109.7 seconds.
-
-On d5332db9 the first change took 47 ms and the sampler kept up,
-so a busy main actor alone does not explain the failures. Removed the
-sidebar window coordination. The three animation fixtures now model a
-visible window with Reduce Motion off, and ask AppKit to display pending
-updates before reading positions. The real windows stay below the desktop.
-The separate Reduce Motion test still sets it on. No system setting changed.
-The focused 15 tests passed, as did the ten-suite run in 110.6 seconds.
+A separate transcript reveal check missed its final scroll position once
+during local investigation. It passed on the unchanged repeat and in the
+subsequent ten-suite runs.

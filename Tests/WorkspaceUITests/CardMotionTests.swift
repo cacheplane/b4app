@@ -200,19 +200,25 @@
       defer { screen.close() }
       try await screen.until("the card") { screen.has("card-doing") && text(screen, "All done") != nil }
       try await prepareToFollow(screen)
-      let before = try #require(text(screen, "All done"))
-      let card = try #require(frame(screen, "turn-card"))
-      let field = try #require(frame(screen, "composer"))
+      func positions() -> [String: CGRect] {
+        let elements = screen.elements
+        let reply = elements.first { $0.label?.hasPrefix("All done") == true && $0.frame != nil }
+        return [
+          "reply": reply, "card": elements.first { $0.identifier == "turn-card" },
+          "field": elements.first { $0.identifier == "composer" },
+          "line": elements.first { $0.identifier == "turn-line" },
+        ].compactMapValues { position($0, in: screen) }
+      }
+      let initial = positions()
+      let before = try #require(initial["reply"])
+      let card = try #require(initial["card"])
+      let field = try #require(initial["field"])
       try end(model, transport)
       let ended = { (now: Seen) in now["line"] != nil && now["card"] == nil }
-      let seen = try await follow(screen, for: 1.4, until: ended) {
-        [
-          "reply": text(screen, "All done"), "card": frame(screen, "turn-card"),
-          "field": frame(screen, "composer"), "line": frame(screen, "turn-line"),
-        ].compactMapValues { $0 }
-      }
+      let seen = try await follow(screen, for: 1.4, until: ended, positions)
       let still = seen.prefix { $0["line"] == nil }
-      #expect(!still.isEmpty && still.allSatisfy { $0["reply"] == before && $0["card"] == card })
+      let moved = still.first { $0["reply"] != before || $0["card"] != card }
+      #expect(!still.isEmpty && moved == nil, "Initial \(initial), first change \(String(describing: moved))")
       let reply = seen.compactMap { $0["reply"]?.minY }
       #expect(
         isUnseen("reply", in: seen) || zip(reply, reply.dropFirst()).allSatisfy { $1 >= $0 - 1 }, "\(reply)")
