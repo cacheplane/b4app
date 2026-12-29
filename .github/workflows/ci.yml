@@ -11,7 +11,8 @@ on:
 # it, which publishes clean build caches (D-244, D-388).
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'push' }}
+  # Retrying an older PR must not cancel an active run for a newer head.
+  cancel-in-progress: ${{ github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.run_attempt == 1) }}
 
 jobs:
   # Scope the exact tree under test against its base. With rename detection off
@@ -20,9 +21,12 @@ jobs:
     name: Change scope
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
+    permissions: &pr-read
       contents: read
+      pull-requests: read
     outputs:
+      attempt: ${{ github.run_attempt }}
+      superseded: ${{ steps.pr-head.outputs.superseded }}
       apple: ${{ steps.scope.outputs.apple }}
       apps: ${{ steps.scope.outputs.apps }}
       layout: ${{ steps.scope.outputs.layout }}
@@ -30,6 +34,16 @@ jobs:
       runtime: ${{ steps.scope.outputs.runtime }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Fail before computing scope. Missing scope outputs keep the protected gates red.
+      - name: Check PR head before dispatch
+        id: pr-head
+        if: github.event_name == 'pull_request'
+        env: &pr-event
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_UPDATED: ${{ github.event.pull_request.updated_at }}
+        run: python3 Scripts/ci_pr_checkpoint.py
       - name: Decide
         id: scope
         env:
@@ -45,15 +59,22 @@ jobs:
           fi
 
   b4-runtime:
+    permissions: *pr-read
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.runtime != 'false' }}
+    if: ${{ !cancelled() && needs.scope.outputs.superseded != 'true' && needs.scope.outputs.runtime != 'false' }}
     name: B4 runtime integration (aimock)
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    permissions:
-      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Failed-job reruns reuse the earlier scope. Check again only in that case.
+      - &retry-head
+        name: Check PR head on retry
+        id: retry-head
+        if: github.event_name == 'pull_request' && needs.scope.outputs.attempt != github.run_attempt
+        env: *pr-event
+        working-directory: .
+        run: python3 Scripts/ci_pr_checkpoint.py
       - name: Set up Node.js 24.20.0
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -148,13 +169,15 @@ jobs:
     name: Swift package tests
     runs-on: macos-26
     timeout-minutes: 45
+    permissions: *pr-read
     needs: scope
-    if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.scope.outputs.apple != 'false' }}
+    if: ${{ !cancelled() && needs.scope.outputs.superseded != 'true' && github.event_name != 'merge_group' && needs.scope.outputs.apple != 'false' }}
     outputs:
       swift-tests: ${{ steps.swift-tests.outcome }}
     steps:
       - &checkout-mac
         uses: actions/checkout@v5
+      - *retry-head
       - &select-xcode
         name: Select Xcode 26.6
         run: sudo xcode-select -s /Applications/Xcode_26.6.app
@@ -230,14 +253,16 @@ jobs:
     name: App builds
     runs-on: macos-26
     timeout-minutes: 35
+    permissions: *pr-read
     needs: scope
-    if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.scope.outputs.apps != 'false' }}
+    if: ${{ !cancelled() && needs.scope.outputs.superseded != 'true' && github.event_name != 'merge_group' && needs.scope.outputs.apps != 'false' }}
     outputs:
       ios-app: ${{ steps.ios-app.outcome }}
       macos-app: ${{ steps.macos-app.outcome }}
       smoke: ${{ steps.smoke.outcome }}
     steps:
       - *checkout-mac
+      - *retry-head
       - *select-xcode
       - &install-xcodegen
         name: Install XcodeGen
@@ -289,6 +314,7 @@ jobs:
         id: macos-app
         if: >-
           !cancelled() && needs.scope.outputs.apps != 'false' &&
+          steps.retry-head.outcome != 'failure' &&
           (github.event_name != 'merge_group' || steps.ios-app.outcome == 'success' || steps.ios-app.outcome == 'failure')
         run: >
           python3 Scripts/ci_resources.py macOS-build xcodebuild build -project B4App.xcodeproj -scheme B4App-macOS -destination 'platform=macOS'
@@ -298,6 +324,7 @@ jobs:
         id: smoke
         if: >-
           !cancelled() && needs.scope.outputs.apps != 'false' &&
+          steps.retry-head.outcome != 'failure' &&
           (github.event_name != 'merge_group' || steps.ios-app.outcome == 'success' || steps.ios-app.outcome == 'failure')
         timeout-minutes: 20
         # The virtual desktop is 1024 points wide; keep both journeys fully on-screen.
@@ -335,12 +362,14 @@ jobs:
     name: iOS layout tests
     runs-on: macos-26
     timeout-minutes: 90
+    permissions: *pr-read
     needs: scope
-    if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.scope.outputs.layout != 'false' }}
+    if: ${{ !cancelled() && needs.scope.outputs.superseded != 'true' && github.event_name != 'merge_group' && needs.scope.outputs.layout != 'false' }}
     outputs:
       layout-tests: ${{ steps.layout-tests.outcome }}
     steps:
       - *checkout-mac
+      - *retry-head
       - *select-xcode
       - *install-xcodegen
       - *xcode-deps
@@ -457,6 +486,7 @@ jobs:
       layout-tests: ${{ steps.layout-tests.outcome }}
     steps:
       - *checkout-mac
+      - *retry-head
       - *select-xcode
       - *file-times
       - *restore-swift
@@ -591,8 +621,9 @@ jobs:
 
   hub:
     name: Hub checks
+    permissions: *pr-read
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.hub != 'false' }}
+    if: ${{ !cancelled() && needs.scope.outputs.superseded != 'true' && needs.scope.outputs.hub != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -603,6 +634,7 @@ jobs:
       DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v5
+      - *retry-head
       - name: Start the Hub test database
         run: bash ../Scripts/ci-postgres.sh
       - name: Install Rust 1.93.1
