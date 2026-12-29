@@ -470,7 +470,7 @@ public final class WorkspaceDatabase: Sendable {
   /// failures ended since `tasksSeenAt`, and
   /// the newest of the thread's `createdAt` and its latest turn's and latest request's `updatedAt`.
   /// `planRows`, only while the latest turn runs and has a plan of its own: that plan and the last one of any other
-  /// turn, no sub-agent's (`ThreadActivity` makes `planProgress` of them).
+  /// turn, no sub-agent's, both from one pass over the thread's items (`ThreadActivity` makes `planProgress` of them).
   /// Timestamps are ISO-8601 text, compared bytewise (`COLLATE "C"`). Callers append a WHERE clause
   /// on `t`.
   static let threadWithActivity = """
@@ -488,21 +488,19 @@ public final class WorkspaceDatabase: Sendable {
       'failedTasks', bt."failed",
       'lastActivityAt', (
         SELECT max(v."x" COLLATE "C") FROM (VALUES (t."createdAt"), (lt."updatedAt"), (lr."updatedAt")) AS v("x")),
-      'planRows', CASE WHEN pl."payload" IS NOT NULL THEN jsonb_build_object(
-        'list', pl."payload",
-        'earlier', (
-          SELECT "payload" FROM "displayItems" WHERE "threadId" = t."id" AND "type" = 'taskList'
-            AND "turnId" IS DISTINCT FROM lt."id" AND "payload"->>'parentNativeItemId' IS NULL
-          ORDER BY "sequence" DESC LIMIT 1)) END
+      'planRows', CASE WHEN pl."list" IS NOT NULL
+        THEN jsonb_build_object('list', pl."list", 'earlier', pl."earlier") END
     ) AS "activity"
     FROM "threads" t
     LEFT JOIN LATERAL (
       SELECT "id", "status", "outcome", "updatedAt" FROM "turns" WHERE "threadId" = t."id"
       ORDER BY "createdAt" COLLATE "C" DESC, "id" COLLATE "C" DESC LIMIT 1) lt ON true
-    LEFT JOIN LATERAL (
-      SELECT "payload" FROM "displayItems" WHERE lt."status" <> 'terminal' AND "threadId" = t."id"
-        AND "type" = 'taskList' AND "turnId" = lt."id" AND "payload"->>'parentNativeItemId' IS NULL
-      ORDER BY "sequence" DESC LIMIT 1) pl ON true
+    CROSS JOIN LATERAL (
+      SELECT (array_agg("payload" ORDER BY "sequence" DESC) FILTER (WHERE "turnId" = lt."id"))[1] AS "list",
+        (array_agg("payload" ORDER BY "sequence" DESC)
+          FILTER (WHERE "turnId" IS DISTINCT FROM lt."id"))[1] AS "earlier"
+      FROM "displayItems" WHERE lt."status" <> 'terminal' AND "threadId" = t."id" AND "type" = 'taskList'
+        AND "payload"->>'parentNativeItemId' IS NULL) pl
     LEFT JOIN LATERAL (
       SELECT "updatedAt" FROM "runtimeRequests" WHERE "threadId" = t."id"
       ORDER BY "updatedAt" COLLATE "C" DESC LIMIT 1) lr ON true

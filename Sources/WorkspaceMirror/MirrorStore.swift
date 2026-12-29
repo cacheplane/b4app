@@ -248,6 +248,14 @@ public final class MirrorStore: @unchecked Sendable {
     }
   }
 
+  /// A plan that is not a sub-agent's. Its native id (`TaskList.nativeItemId`) and the `+` before `sequence` in the
+  /// queries keep the search to the thread's few plans, by `displayItemsByNativeId`: a thread can have tens of
+  /// thousands of items.
+  private static let isPlan = """
+    "nativeItemId" >= 'tasks:' AND "nativeItemId" < 'tasks;' AND "type" = 'taskList'
+        AND json_extract("payload", '$.parentNativeItemId') IS NULL
+    """
+
   /// Every thread column, the owner's device name from `devices`, and `activity`: the latest turn
   /// (greatest `createdAt`, ties by greatest `id`), the count of pending runtime requests and of those
   /// that ask for approval (`RuntimeRequestKind.isApproval`), and the newest of the thread's
@@ -285,17 +293,15 @@ public final class MirrorStore: @unchecked Sendable {
       'planRows', CASE WHEN pl."id" IS NOT NULL THEN json_object(
         'list', json(pl."payload"),
         'earlier', json((
-          SELECT "payload" FROM "displayItems" WHERE "threadId" = t."id" AND "type" = 'taskList'
-            AND "turnId" IS NOT lt."id" AND json_extract("payload", '$.parentNativeItemId') IS NULL
-          ORDER BY "sequence" DESC LIMIT 1))) END
+          SELECT "payload" FROM "displayItems" WHERE "threadId" = t."id" AND \(isPlan)
+            AND "turnId" IS NOT lt."id" ORDER BY +"sequence" DESC LIMIT 1))) END
     ) AS "activity"
     FROM "threads" t
     LEFT JOIN "turns" lt ON lt."id" = (
       SELECT "id" FROM "turns" WHERE "threadId" = t."id" ORDER BY "createdAt" DESC, "id" DESC LIMIT 1)
     LEFT JOIN "displayItems" pl ON lt."status" <> 'terminal' AND pl."id" = (
-      SELECT "id" FROM "displayItems" WHERE "threadId" = t."id" AND "type" = 'taskList'
-        AND "turnId" = lt."id" AND json_extract("payload", '$.parentNativeItemId') IS NULL
-      ORDER BY "sequence" DESC LIMIT 1)
+      SELECT "id" FROM "displayItems" WHERE "threadId" = t."id" AND \(isPlan)
+        AND "turnId" = lt."id" ORDER BY +"sequence" DESC LIMIT 1)
     LEFT JOIN "devices" d ON d."id" = t."ownerDeviceId"
     """
 

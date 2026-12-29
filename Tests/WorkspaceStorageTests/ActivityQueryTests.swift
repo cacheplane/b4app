@@ -122,7 +122,8 @@ private struct PlanCase: Decodable {
       var payload = list.payload.objectValue ?? [:]
       if let parent { payload["parentNativeItemId"] = .string(parent) }
       return DisplayItem(
-        id: "\(id)-\(name)", threadId: name, turnId: "\(turn)-\(name)", nativeItemId: "n-\(id)-\(name)",
+        id: "\(id)-\(name)", threadId: name, turnId: "\(turn)-\(name)",
+        nativeItemId: TaskList.nativeItemId(turn: "\(id)-\(name)"),
         role: .tool,
         type: TaskList.itemType, payload: .object(payload), sequence: sequence, provenance: .live)
     }
