@@ -1,4 +1,4 @@
-## 2026-12-29: Count only Stop's own reads in the protocol coordinator test
+## 2026-12-29: Count only Stop's own reads, and keep reading a quiet turn through an outage
 
 `protocolCoordinatorRequiresObservationAndReconcilesWithoutResending` failed once in CI, in the case `finishFirst: false`: `Expectation failed: await peer.threadReads == reads`. It says that Stop does not read the thread, and it counted every read.
 
@@ -16,4 +16,18 @@
 
 The case `finishFirst: true` counts reads too and is not open to this: its conversation has had nothing to start the four seconds. The read counts in `ProtocolPermissionTests` and in `verify` are made with no live conversation.
 
-**Found on the way, and not changed here.** One HTTP 503 to that background read ends it until something else happens on the thread. With the subscription still open, 13 seconds held four reads without the 503 and one with it. A turn whose end was not announced would then stay as running. `refreshQuietTurns` tries again only after `AgentProtocolTransportError.unavailable`.
+### A quiet turn and an outage (D-402)
+
+Found on the way: one HTTP 503 to that background read ended it. With the subscription still open, 13 seconds held four reads without the 503 and one with it, so a turn whose end was not announced stayed as running.
+
+`aQuietProtocolTurnIsReadAgainAfterAnOutage` ends a turn with no event while the next reads are refused, at an interval of 20 ms:
+
+| What the reads are answered with | Before | Now |
+|---|---|---|
+| 503, plain, with a storage diagnostic, or with a `Retry-After` of 0.3 s or 6 s | still running after 20 s | completed, and never sooner than the server asked |
+| a dropped connection | completed | completed |
+| 403 | the reads stop | the reads stop |
+| the thread is read, the lookup of the run's result gets three 503s and the thread ten between them | still running after 20 s, with the lookup's three alone | completed |
+| the lookup of the result fails for ever | not run | seven lookups, then none |
+
+An independent reading of the change found that failed reads of the thread used up the lookups, that an outage of the agent's read still hid a permission prompt, and that the 403 case could pass with no read made. All three are put right, and `stagedProtocolObservationSaysAnAgentOutageIsOne` holds the second. That case with a live server was not run.

@@ -223,6 +223,91 @@ enum ProtocolOperationTests {
     #expect(await peer.threadReads == priorReads + 1)
   }
 
+  /// What the read of a quiet turn is answered with while the turn ends unannounced.
+  enum QuietRefusal: CaseIterable {
+    case unavailable, dropped, storage, later, muchLater, denied, result, resultNeverSaid
+
+    /// The first refusals can meet a read that was already due, so one alone would prove nothing.
+    var count: Int { self == .muchLater ? 1 : 3 }
+
+    var error: any Error {
+      switch self {
+      case .unavailable, .result, .resultNeverSaid: AgentProtocolTransportError.http(status: 503)
+      case .dropped: AgentProtocolTransportError.unavailable(code: nil)
+      case .storage: AgentProtocolRESTFailure(status: 503, diagnostic: .storageUnavailable)
+      case .later, .muchLater: AgentProtocolTransportError.http(status: 503, retryAfter: wait)
+      case .denied: AgentProtocolRESTFailure(status: 403, diagnostic: .permissionDenied)
+      }
+    }
+
+    /// The server's own wait; the last one is over the five seconds a lost subscription waits.
+    var wait: Duration {
+      switch self {
+      case .later: .milliseconds(300)
+      case .muchLater: .seconds(6)
+      default: .zero
+      }
+    }
+  }
+
+  static func verifyQuietReads(in scope: AccountScope, _ refusal: QuietRefusal) async throws {
+    let peer = OperationPeer()
+    let id = UUID().uuidString.lowercased()
+    let operation = peer.token.uuidString.lowercased()
+    var context = await scope.sessions.context
+    context.protocolTransport = { _ in peer }
+    context.protocolQuietInterval = .milliseconds(20)
+    let sessions = SessionService(context: context)
+    defer { Task { await sessions.shutdown() } }
+    let params = ThreadStart.Params(threadId: id, connectionId: "recovery", text: "hello")
+    await peer.allowObservation()
+    // The first create loses its reply.
+    await #expect(throws: WorkspaceError.self) {
+      try await sessions.threadStart(params, operationId: operation, fromAnotherDevice: false)
+    }
+    _ = try await sessions.threadStart(params, operationId: operation, fromAnotherDevice: false)
+    await peer.exposeReceipt()
+    _ = await sessions.reconcileAll(reason: "reconnect")
+    #expect(try scope.database.activeTurn(threadId: id)?.submission == .acknowledged)
+
+    func outcome(within limit: Duration) async throws -> TurnOutcome? {
+      let deadline = ContinuousClock.now + limit
+      while ContinuousClock.now < deadline {
+        if let outcome = try scope.database.turn(operationId: operation)?.outcome { return outcome }
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      return nil
+    }
+    let began = ContinuousClock.now
+    switch refusal {
+    case .result:
+      // The thread cannot be read either after the first lookup. That must not use up the lookups.
+      await peer.finishUnannounced(refusingRuns: 3, then: Array(repeating: refusal.error, count: 10))
+    case .resultNeverSaid: await peer.finishUnannounced(refusingRuns: .max)
+    default:
+      await peer.finishUnannounced(refusing: Array(repeating: refusal.error, count: refusal.count))
+    }
+    func wait(for met: () async -> Bool) async throws {
+      let deadline = ContinuousClock.now + .seconds(20)
+      while await !met() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    }
+    if refusal == .denied {
+      try await wait { await peer.refusedReads.count < refusal.count }
+      #expect(try await outcome(within: .seconds(1)) == nil)
+      // One, or two if another read was already due. Never all three.
+      #expect(await (1...2).contains(peer.refusedReads.count))
+    } else if refusal == .resultNeverSaid {
+      try await wait { await peer.runReads == 7 }
+      #expect(try await outcome(within: .seconds(1)) == nil)
+      #expect(await peer.runReads == 7)
+    } else {
+      #expect(try await outcome(within: .seconds(20)) == .completed)
+      #expect(began.duration(to: .now) >= refusal.wait * refusal.count)
+    }
+    #expect(await peer.commands.count == 1)
+    #expect(await peer.cancelled.isEmpty)
+  }
+
   static func verifyBusyStarts(in scope: AccountScope) async throws {
     let peer = OperationPeer()
     let db = scope.database
@@ -591,6 +676,24 @@ private actor OperationPeer: ProtocolRecoveryTransport {
 
   func setHead(_ head: Head) { self.head = head }
 
+  private var endedUnannounced = false
+  private(set) var refusedReads: [any Error] = []
+  private var refusedRuns = 0
+  private var refusedAfterRun: [any Error] = []
+  var runReads = 0
+
+  /// The run completes with no event, and the next reads of the thread, or of the run, are refused.
+  func finishUnannounced(
+    refusing errors: [any Error] = [], refusingRuns runs: Int = 0, then later: [any Error] = []
+  ) {
+    head = .completed
+    endedUnannounced = true
+    refusedReads = errors
+    refusedRuns = runs
+    refusedAfterRun = later
+    runReads = 0
+  }
+
   let generation = UUID().uuidString.lowercased()
   let token = UUID()
   let runID = UUID().uuidString.lowercased()
@@ -697,6 +800,11 @@ private actor OperationPeer: ProtocolRecoveryTransport {
   }
 
   func run(id: UUID) async throws -> AgentProtocol.Run {
+    runReads += 1
+    guard runReads > refusedRuns else {
+      if runReads == 1 { refusedReads = refusedAfterRun }
+      throw AgentProtocolTransportError.http(status: 503)
+    }
     #expect(id.uuidString.lowercased() == current)
     return try JSONDecoder().decode(AgentProtocol.Run.self, from: runData())
   }
@@ -724,6 +832,7 @@ private actor OperationPeer: ProtocolRecoveryTransport {
   func thread(id: UUID) async throws -> AgentProtocol.Thread {
     threadReads += 1
     if ProtocolOperationTests.isStopping { stopReads += 1 }
+    if !refusedReads.isEmpty { throw refusedReads.removeFirst() }
     // Don't consume the simulated outage on a liveness read while the owner is still subscribed.
     if let refuseRead, outageOwner?.image == nil {
       self.refuseRead = nil
@@ -750,7 +859,7 @@ private actor OperationPeer: ProtocolRecoveryTransport {
       summary = #""turn":null,"run":null"#
     }
     let status = head == .interrupted ? "interrupted" : (head == .busy ? "busy" : "idle")
-    let recovered = observations > 1 && !cancelled.isEmpty && id == creations.first
+    let recovered = observations > 1 && (endedUnannounced || !cancelled.isEmpty) && id == creations.first
     let seq = recovered ? 2 : 1
     let reply =
       recovered ? #""messages":[{"id":"reply","role":"assistant","content":"complete reply"}],"# : ""
