@@ -15,6 +15,9 @@
       guard let method = class_getInstanceMethod(NSWorkspace.self, getter) else { return }
       let off: @convention(block) (AnyObject) -> Bool = { _ in false }
       method_setImplementation(method, imp_implementationWithBlock(off))
+      // SwiftUI keeps what the first view that asked was told, and asks again only when told of a change.
+      NSWorkspace.shared.notificationCenter.post(
+        name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: NSWorkspace.shared)
     }()
   }
 #endif
