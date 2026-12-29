@@ -11,6 +11,8 @@
     typealias F = CardFixture
     static let columns = [WindowColumns.middleFloor, LLA.Metrics.column]
 
+    init() { SystemMotion.on() }
+
     struct Live: View {
       let model: WorkspaceModel
       var body: some View {
