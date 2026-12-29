@@ -19,6 +19,11 @@ struct NewThreadView: View {
   @FocusState private var focused: Bool
   /// The `/` completions for the draft.
   @State private var slash: SlashController
+  /// Where the field's words end, from this view's top: the horizon stays clear of them.
+  @State private var contentBottom: CGFloat?
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.colorSchemeContrast) private var contrast
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   #if os(macOS)
     @State private var placesOpen: Bool
     @State private var choosingFolder = false
@@ -75,9 +80,16 @@ struct NewThreadView: View {
         .padding(.horizontal, LLA.Metrics.margin)
         .padding(.bottom, compact ? LLA.Space.s : 0)
         .frame(maxWidth: LLA.Metrics.column)
+        .onGeometryChange(for: CGFloat.self) {
+          $0.frame(in: .named(Self.space)).maxY
+        } action: {
+          contentBottom = $0
+        }
       if !compact { Spacer(minLength: 0) }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .coordinateSpace(.named(Self.space))
+    .background { horizon(draft) }
     .background(LLA.Color.bg)
     .slashCompletionsHost()
     #if os(macOS)
@@ -149,6 +161,18 @@ struct NewThreadView: View {
     }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("new-thread")
+  }
+
+  private static let space = "new-thread"
+
+  private func horizon(_ draft: NewThreadDraft) -> some View {
+    GeometryReader { room in
+      NewThreadHorizon(
+        top: HorizonPlace.top(
+          height: room.size.height, contentBottom: contentBottom, light: scheme == .light, compact: compact,
+          contrast: contrast == .increased, reduceTransparency: reduceTransparency),
+        isShown: draft.text.isEmpty)
+    }
   }
 
   #if os(macOS)

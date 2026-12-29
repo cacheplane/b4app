@@ -82,6 +82,8 @@ public enum LLA {
     public static let selection = Dynamic(light: 0xD9E0F5, dark: 0x1F2A4D)
     /// Supplementary marks (the runtime logos on thread rows); below the graphics floor on purpose.
     public static let ghost = Dynamic(light: 0xB8B8BC, dark: 0x5A5A5E)
+    /// The light under an empty new thread's field, and nothing else; the light appearance draws none.
+    static let horizon = Dynamic(light: 0xE2E2E6, dark: 0xE2E2E6)
   }
 
   public enum Color {
@@ -108,6 +110,7 @@ public enum LLA {
     public static let codeComment = Palette.codeComment.color
     public static let selection = Palette.selection.color
     public static let ghost = Palette.ghost.color
+    static let horizon = Palette.horizon.color
   }
 
   public enum Radius {
